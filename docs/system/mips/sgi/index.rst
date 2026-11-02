@@ -187,6 +187,7 @@ Audio
    hardware/rad1-audio
    hardware/ad1843
    hardware/sonic-hdsp
+   hardware/sgi-dm8
 
 References
 ----------
