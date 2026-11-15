@@ -190,6 +190,7 @@ struct SonicHDSPState {
     int64_t iop_slice_ns;
     uint64_t iop_slice_cycles;
     bool iop_in_slice;
+    bool dma_running;               /* inside dma_run, not saved */
     MemoryRegion dram;
     uint8_t *dram_ptr;
     uint8_t flash[SONIC_HDSP_FLASH_SIZE];
@@ -265,6 +266,7 @@ void sonic_hdsp_iop_unrealize(SonicHDSPState *h);
 void sonic_hdsp_iop_kick(SonicHDSPState *h);
 int64_t sonic_hdsp_local_ns(SonicHDSPState *h);
 void sonic_hdsp_dsp_sync(SonicHDSPState *h);
+void sonic_hdsp_dsp_wait_present(SonicHDSPState *h);
 SonicHDSPDSPState *sonic_hdsp_dsp_at(SonicHDSPState *h, uint64_t pci_addr);
 bool sonic_hdsp_dsp_tx_room(const SonicHDSPDSPState *s);
 bool sonic_hdsp_dsp_rx_ready(const SonicHDSPDSPState *s);

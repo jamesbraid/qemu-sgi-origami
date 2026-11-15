@@ -1002,6 +1002,8 @@ static unsigned dsp_words(Card *c, unsigned n, uint32_t *out, unsigned max)
 #define JSR(a)          (0x0d0000u | (a))
 #define DSP_WAIT        0x000086u
 #define DSP_RTI         0x000004u
+#define DSP_RTS         0x00000cu
+#define JSR_LONG        0x0bf080u       /* jsr to the next word */
 #define ANDI_MR(m)      (0x0000b8u | ((m) << 8))
 #define REG_A1          0x0c
 /* MOVEP X:qq,D and D,X:qq: the six-bit qq splits around bit 5. */
@@ -2374,6 +2376,76 @@ static void test_dma2_chain_to_dsp_long(void)
     dma2_to_dsp(300);
 }
 
+/*
+ * A word the i960 sends after the time a running channel 2 chain needs comes
+ * after the chain's words: the channel runs beside the core.
+ */
+static void test_dma2_ahead_of_core_write(void)
+{
+    Card c = card_start(FW_PROXY, "");
+    Proxy *p = g_new0(Proxy, 1);
+    uint32_t out[64];
+    unsigned got = 0, n;
+    const uint32_t prog[] = {
+        /* 0x100 */ JCLR_PP(2, X_DSR), 0x100,           /* wait for a word */
+        /* 0x102 */ MOVEP_RD(REG_A1, X_DRXR),
+        /* 0x103 */ JCLR_PP(1, X_DSR), 0x103,           /* room to send */
+        /* 0x105 */ MOVEP_WR(REG_A1, X_DTXS),
+        /* 0x106 */ 0x06ffa1,                           /* rep #511 */
+        /* 0x107 */ 0x000000,                           /* nop */
+        /* 0x108 */ JMP(0x100),
+    };
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, ARRAY_SIZE(prog));
+    qtest_clock_step(c.qts, 500 * 1000);
+    for (unsigned i = 0; i < 24; i++) {
+        px_write(p, DMA2_BUF + 4 * i, 0x300001 + i);
+    }
+    px_write(p, DMA2_DESC, 0);
+    px_write(p, DMA2_DESC + 4, DSP_BASE(0) + HP_DATA);
+    px_write(p, DMA2_DESC + 8, 0);
+    px_write(p, DMA2_DESC + 12, DMA2_BUF);
+    px_write(p, DMA2_DESC + 16, 4 * 24);
+    px_write(p, DMA2_DESC + 20, 0x17);
+    px_write(p, DMA2, 1);
+    px_write(p, DMA2 + 0x10, DMA2_DESC);
+    /* Keep the core busy, reading the echoes, for longer than the chain. */
+    for (unsigned i = 0; i < 200; i++) {
+        px_hp_read(p, 0, HP_DATA);
+    }
+    px_hp_write(p, 0, HP_DATA, 0xaaaaaa);
+    n = p->n;
+    px_run(&c, p);
+    for (unsigned i = 0; i < n; i++) {
+        if (p->op[i] == PX_READ && p->addr[i] == SEC_WINDOW + DSP_BASE(0) +
+            HP_DATA && p->val[i]) {
+            out[got++] = p->val[i];
+        }
+    }
+    g_free(p);
+    for (unsigned i = 0; i < 400 && (got < 25 || out[got - 1] != 0xaaaaaa);
+         i++) {
+        Proxy *q = g_new0(Proxy, 1);
+        unsigned dat;
+
+        qtest_clock_step(c.qts, 100 * 1000);
+        dat = px_hp_read(q, 0, HP_DATA);
+        px_run(&c, q);
+        if (q->val[dat]) {
+            out[got++] = q->val[dat];
+        }
+        g_free(q);
+    }
+    g_assert_cmpuint(got, ==, 25);
+    for (unsigned i = 0; i < 24; i++) {
+        g_assert_cmphex(out[i], ==, 0x300001 + i);
+    }
+    g_assert_cmphex(out[24], ==, 0xaaaaaa);
+    card_quit(&c);
+}
+
 /* From the DSP: the channel waits for each word the DSP has to give. */
 static void test_dma2_from_dsp(void)
 {
@@ -2893,6 +2965,52 @@ static void test_dsp_host_poll_sees_drain(void)
     card_quit(&c);
 }
 
+/*
+ * DMA rewrites code in external RAM through X, which shares the array with
+ * P: the core runs the new words, not what it ran there before.
+ */
+static void test_dsp_ext_code_rewritten(void)
+{
+    Card c = card_start(FW_PROXY, "");
+    uint32_t out[4], prog[48];
+    unsigned i = 0, wait;
+
+    for (unsigned pass = 0; pass < 2; pass++) {
+        PUT_PP(prog, i, X_DSR_CH(0), X_DRXR);
+        PUT_PP(prog, i, X_DDR_CH(0), 0x400100);
+        PUT_PP(prog, i, X_DCO_CH(0), 2);
+        PUT_PP(prog, i, X_DCR_CH(0), DCR(0x1c, DAM_INC_NONE, SP_X, SP_X));
+        wait = 0x100 + i;
+        prog[i++] = JCLR_PP(3, X_DSR);          /* HF0: the words are in */
+        prog[i++] = wait;
+        prog[i++] = JSR_LONG;
+        prog[i++] = 0x400100;
+        wait = 0x100 + i;
+        prog[i++] = JCLR_PP(3, X_DSR) | 0x20;   /* until HF0 clears */
+        prog[i++] = wait;
+    }
+    prog[i] = JMP(0x100 + i);
+    i++;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    for (unsigned pass = 0; pass < 2; pass++) {
+        uint32_t word = pass ? 0xbbbbbb : 0xaaaaaa;
+
+        qtest_clock_step(c.qts, 500 * 1000);
+        hp_write(&c, 0, HP_DATA, MOVEP_IPP(X_DTXS));
+        hp_write(&c, 0, HP_DATA, word);
+        hp_write(&c, 0, HP_DATA, DSP_RTS);
+        hp_write(&c, 0, HP_HCTR, 0x908);
+        qtest_clock_step(c.qts, 500 * 1000);
+        g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
+        g_assert_cmphex(out[0], ==, word);
+        hp_write(&c, 0, HP_HCTR, 0x900);
+    }
+    card_quit(&c);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2980,8 +3098,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/dsp/essi0-pc1", test_dsp_essi0_pc1);
     qtest_add_func("/sgi-sonic-hdsp/dsp/essi0-on-demand",
                    test_dsp_essi0_on_demand);
+    qtest_add_func("/sgi-sonic-hdsp/dsp/ext-code-rewritten",
+                   test_dsp_ext_code_rewritten);
     qtest_add_func("/sgi-sonic-hdsp/dsp/ext-p-shares-xy",
                    test_dsp_ext_p_shares_xy);
+    qtest_add_func("/sgi-sonic-hdsp/dma2-ahead-of-core-write",
+                   test_dma2_ahead_of_core_write);
     qtest_add_func("/sgi-sonic-hdsp/dsp/host-fifo-holds",
                    test_dsp_host_fifo_holds);
     qtest_add_func("/sgi-sonic-hdsp/dsp/host-poll-sees-drain",

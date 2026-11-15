@@ -351,8 +351,12 @@ static void dsp_mem_write(SonicHDSPDSPState *s, unsigned space, uint32_t addr,
         SONIC_DSP_XMEM_WORDS, SONIC_DSP_YMEM_WORDS, SONIC_DSP_PMEM_WORDS,
     };
 
-    if (s->jit && space == DSP56300_SPACE_P) {
-        /* Through the core, which notes the change for its code cache. */
+    if (s->jit && (space == DSP56300_SPACE_P ||
+                   addr - SONIC_DSP_EXT_BASE < SONIC_DSP_EXT_WORDS)) {
+        /*
+         * Through the core, which notes the change for its code cache; X
+         * and Y share the external array with P.
+         */
         dsp_core_p_write(s, addr, val);
         return;
     }
@@ -1469,16 +1473,10 @@ static void dsp_catch_up(SonicHDSPDSPState *s)
     SonicHDSPState *h = s->hub;
 
     if (h->iop_in_slice) {
-        int64_t ahead = h->dsp_last_ns - sonic_hdsp_local_ns(h);
-
+        sonic_hdsp_dsp_wait_present(h);
         h->cpu.insn_cycles += MAX(1, muldiv64(DSP_HOSTPORT_ACCESS_NS,
                                               h->iop_clock,
                                               NANOSECONDS_PER_SECOND));
-        if (ahead > 0) {
-            /* The DSPs ran ahead of the i960: wait for their present. */
-            h->cpu.insn_cycles += muldiv64(ahead, h->iop_clock,
-                                           NANOSECONDS_PER_SECOND) + 1;
-        }
     }
     dsp_catch_up_to(h);
 }
@@ -2022,6 +2020,17 @@ static void dsp_catch_up_to(SonicHDSPState *h)
 {
     if (h->dsp_timer && timer_pending(h->dsp_timer)) {
         dsp_advance(h, sonic_hdsp_local_ns(h));
+    }
+}
+
+/* Make the core wait out any lead the DSPs have on it, as a port does. */
+void sonic_hdsp_dsp_wait_present(SonicHDSPState *h)
+{
+    int64_t ahead = h->dsp_last_ns - sonic_hdsp_local_ns(h);
+
+    if (h->iop_in_slice && ahead > 0) {
+        h->cpu.insn_cycles += muldiv64(ahead, h->iop_clock,
+                                       NANOSECONDS_PER_SECOND) + 1;
     }
 }
 

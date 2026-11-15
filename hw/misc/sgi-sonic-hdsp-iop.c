@@ -571,7 +571,7 @@ static void local_write_buf(SonicHDSPState *h, uint32_t addr,
  * finished stays active and the slice timer calls this again with @resume,
  * so a huge or looping descriptor never holds the main loop for long.
  */
-static void dma_run(SonicHDSPState *h, unsigned ch, bool resume)
+static void dma_run_chan(SonicHDSPState *h, unsigned ch, bool resume)
 {
     SonicHDSPDMA *d = &h->dma[ch];
     PCIDevice *atu = PCI_DEVICE(h->atu);
@@ -704,6 +704,29 @@ out:
     d->csr &= ~DMA_CSR_ACTIVE;
     d->ccr &= ~2u;
     sonic_hdsp_update_irq(h);
+}
+
+static void dma_run(SonicHDSPState *h, unsigned ch, bool resume)
+{
+    if (h->dma_running) {
+        return;
+    }
+    h->dma_running = true;
+    dma_run_chan(h, ch, resume);
+    h->dma_running = false;
+}
+
+/*
+ * The DMA engine runs beside the core, but the model steps it once a slice:
+ * bring channel 2 up to the core's present before the core reaches a DSP port.
+ */
+static void dma_catch_up(SonicHDSPState *h)
+{
+    if (h->iop_in_slice && !h->dma_running &&
+        (h->dma[2].csr & DMA_CSR_ACTIVE)) {
+        sonic_hdsp_dsp_wait_present(h);
+        dma_run(h, 2, true);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1519,6 +1542,7 @@ uint32_t sonic_hdsp_local_read(SonicHDSPState *h, uint32_t addr, unsigned size)
         uint32_t pci = (h->atu_x[(0x1268 - 0x1240) / 4] & 0xfc000000u) |
                        (addr & (LOCAL_OUT_SIZE - 1));
 
+        dma_catch_up(h);
         if (address_space_read(&PCI_BRIDGE(h)->as_mem, pci,
                                MEMTXATTRS_UNSPECIFIED, buf, size) != MEMTX_OK) {
             return 0xffffffffu >> (32 - 8 * size);
@@ -1610,6 +1634,7 @@ void sonic_hdsp_local_write(SonicHDSPState *h, uint32_t addr, uint32_t val,
         uint32_t pci = (h->atu_x[(0x1268 - 0x1240) / 4] & 0xfc000000u) |
                        (addr & (LOCAL_OUT_SIZE - 1));
 
+        dma_catch_up(h);
         stn_le_p(buf, size, val);
         address_space_write(&PCI_BRIDGE(h)->as_mem, pci,
                             MEMTXATTRS_UNSPECIFIED, buf, size);
