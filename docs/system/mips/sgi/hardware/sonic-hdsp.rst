@@ -1172,9 +1172,11 @@ it; the contract below is what the firmware needs to run.
        full, and a transfer out of it waits while the DSP has no word, since
        the HI32 holds the cycle in wait states and then retries it
        (:src:`nxp-dsp56301um-4 pp. 6-62, 6-63`); the transfer carries on
-       from the next i960 slice. Completion sets EOC (EOT when a descriptor
-       follows), clears the active bit, and raises XINT6 while a descriptor
-       with DCR bit 4 is done and unacknowledged. The module's block and
+       from the next i960 slice, and first catches up to the i960's time
+       when the i960 reaches a DSP's port (an *approximation*: the channel
+       runs beside the core on the card). Completion sets EOC (EOT when a
+       descriptor follows), clears the active bit, and raises XINT6 while a
+       descriptor with DCR bit 4 is done and unacknowledged. The module's block and
        chain transfers to the DSPs are channel 2 DMA that holds the module's
        DSP lock until completion (*software expectation*,
        :src:`sonic-hdsp-module-1.0`).
@@ -2086,9 +2088,12 @@ contention are stored or ignored, and cycle counts are the best case. A
 callback may not touch the core's registers. The JIT keeps its state outside
 migration, so a card on it blocks migration and snapshots. All four cores
 still run in one slice timer, on one thread. The JIT learns of program
-memory writes only through ``dsp_mem_write`` in space P; a write to the
-external RAM that aliases code, through X or Y space, DMA included, can leave stale
-compiled code (*inferred* from the crate's design, not tested).
+memory writes through ``dsp_mem_write``, which sends every DMA write to
+the external RAM through the core's P space, since X, Y and P share it.
+A store by the core itself to external X or Y that aliases code still
+leaves stale compiled code. Smoke 5.0's DSP programs do rewrite code
+there: in a run that dropped the whole code cache after such stores, the
+guest took a different path (*inferred*).
 
 The converter box
 =================
