@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 1f472fa..9e4b14e 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -840,6 +840,11 @@ impl DspState {
+                     if self.pc == mask_pc(self.interrupts.vector_addr + 1) {
+                         let instr = self.read_memory(MemSpace::P, self.pc);
+                         self.detect_long_interrupt(instr);
++                    } else if self.interrupts.state != InterruptState::Long
++                        && self.pc == mask_pc(self.interrupts.vector_addr + 2)
++                    {
++                        // One two-word instruction was the whole fast routine.
++                        self.pc = self.interrupts.saved_pc;
+                     }
+                     self.interrupts.pipeline_stage -= 1;
+                     return;
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+index 1b546fb..4f49988 100644
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -3162,3 +3162,26 @@ fn test_interrupt_conditional_call_taken_is_long() {
+     assert_eq!(s.interrupts.state, InterruptState::None);
+     assert!(s.pc < 0x11);
+ }
++
++#[test]
++fn test_fast_interrupt_two_word_instruction_returns() {
++    // DSP56300FM 2.3.2.5: a fast routine may be one two-word instruction.
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0x10] = 0x0C0000; // jmp $0
++    pram[0x40] = 0x44F400; // move #>$123456,x0
++    pram[0x41] = 0x123456;
++    pram[0x42] = 0x000008; // inc a: the next vector, must not run
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::SR] = 0; // interrupts unmasked
++    s.interrupts.raise(0x20, 1, false);
++    for _ in 0..20 {
++        run_one(&mut s, &mut jit);
++    }
++    assert_eq!(s.registers[reg::X0], 0x123456);
++    assert_eq!(s.registers[reg::A0], 0, "ran past the vector");
++    assert_eq!(s.interrupts.state, InterruptState::None);
++    assert!(s.pc < 0x11);
++}

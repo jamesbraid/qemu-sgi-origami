@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+index da733d3..8d31a1e 100644
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -517,6 +517,8 @@ pub unsafe extern "C" fn dsp56300_raise_interrupt(
+     level: bool,
+ ) {
+     let dsp = unsafe { &mut *dsp };
++    // From a callback, ends the block or inline loop running it.
++    dsp.state.exit_requested = true;
+     dsp.state
+         .interrupts
+         .raise((vector / 2) as usize, ipl.min(3) as i8, level);
+@@ -941,6 +943,54 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn test_interrupt_raised_in_inline_loop_taken_promptly() {
++        // Hardware loops are interruptible (DSP56300FM p.13-62; REP is not,
++        // p.13-160): a request raised mid-loop must not wait out the loop.
++        static DSP: std::sync::atomic::AtomicPtr<DspJit> =
++            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
++        static READS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut c_void, _: u32) -> u32 {
++            if READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2 {
++                let dsp = DSP.load(std::sync::atomic::Ordering::Relaxed);
++                unsafe { dsp56300_raise_interrupt(dsp, 0x40, 1, false) };
++            }
++            0
++        }
++        unsafe extern "C" fn write(_: *mut c_void, _: u32, _: u32) {}
++
++        unsafe {
++            let dsp = make_dsp();
++            DSP.store(dsp, std::sync::atomic::Ordering::Relaxed);
++            (*dsp).state.map.x_regions.push(MemoryRegion {
++                start: 0xFFFF80,
++                end: 0x1000000,
++                kind: RegionKind::Callback {
++                    opaque: std::ptr::null_mut(),
++                    read_fn: read,
++                    write_fn: write,
++                },
++            });
++            let prog = [
++                0x06E883, 0x000004, // do #1000,$4
++                0x44F000, 0xFFFF80, // move x:$ffff80,x0
++                0x000009, // inc b
++                0x0AF080, 0x000005, // jmp *
++            ];
++            for (a, w) in prog.into_iter().enumerate() {
++                dsp56300_write_memory(dsp, CMemSpace::P, a as u32, w);
++            }
++            dsp56300_write_memory(dsp, CMemSpace::P, 0x40, 0x511000); // move b0,x:$10
++            (*dsp).state.registers[dsp56300_emu::core::reg::SR] = 0; // unmasked
++            for _ in 0..100 {
++                dsp56300_run(dsp, 1000);
++            }
++            let pass = dsp56300_read_memory(dsp, CMemSpace::X, 0x10);
++            assert!(pass > 0 && pass < 10, "taken at pass {pass}");
++            dsp56300_destroy(dsp);
++        }
++    }
++
+     #[test]
+     fn test_c_quickstart() {
+         assert_eq!(unsafe { quickstart_test() }, 0);
+diff --git a/crates/emu/src/emit/loops.rs b/crates/emu/src/emit/loops.rs
+index 5a1a815..50a375a 100644
+--- a/crates/emu/src/emit/loops.rs
++++ b/crates/emu/src/emit/loops.rs
+@@ -44,10 +44,20 @@ impl<'a> Emitter<'a> {
+             .builder
+             .ins()
+             .iconst(types::I32, self.loop_quantum as i64);
+-        let exceeded = self
++        let over = self
+             .builder
+             .ins()
+             .icmp(IntCC::SignedGreaterThanOrEqual, total, quantum);
++        // A callback that raised an interrupt asks for the exit too: DO
++        // loops are interruptible (manual DO and REP pages).
++        let exit = self.builder.ins().load(
++            types::I8,
++            Self::flags(),
++            self.state_ptr,
++            offset_of!(DspState, exit_requested) as i32,
++        );
++        let exit = self.builder.ins().icmp_imm_u(IntCC::NotEqual, exit, 0);
++        let exceeded = self.builder.ins().bor(over, exit);
+ 
+         let bail = self.builder.create_block();
+         let cont = self.builder.create_block();

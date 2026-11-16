@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 596216a..1f472fa 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -301,6 +301,9 @@ pub struct InterruptPipeline {
+     /// next countdown tick (the deferral counts from after the
+     /// writing instruction's own completion).
+     pub parked_sp_write: bool,
++    /// SP before a conditional subroutine call in the vector words, which
++    /// forms a long interrupt only if it calls (`finish_vector_call`).
++    pub vector_call_sp: Option<u32>,
+ }
+ 
+ impl Default for InterruptPipeline {
+@@ -329,6 +332,7 @@ impl InterruptPipeline {
+             fault_budget: INVALID_FAULT_BUDGET,
+             parked_countdown: 0,
+             parked_sp_write: false,
++            vector_call_sp: None,
+         }
+     }
+ 
+@@ -813,6 +817,7 @@ impl DspState {
+ 
+         // Handle interrupt pipeline if an interrupt is in flight
+         if self.interrupts.state == InterruptState::Fast {
++            self.finish_vector_call();
+             match self.interrupts.pipeline_stage {
+                 5 => {
+                     self.interrupts.pipeline_stage -= 1;
+@@ -942,6 +947,7 @@ impl DspState {
+         // Vector address = VBA[23:8] | slot_offset[7:0] (per Section 5.4.4.4)
+         let vba = self.registers[reg::VBA] & 0xFFFF00;
+         self.interrupts.vector_addr = vba | interrupt::vector_addr(idx) as u32;
++        self.interrupts.vector_call_sp = None;
+         self.interrupts.ipl_to_raise = new_ipl as u8;
+         if (idx == interrupt::STACK_ERROR || idx == interrupt::ILLEGAL || idx == interrupt::TRAP)
+             && self.interrupts.fault_budget != INVALID_FAULT_BUDGET
+@@ -1001,15 +1007,19 @@ impl DspState {
+     /// the interrupt long (for example, JScc, BSSET, and so on.)"
+     fn detect_long_interrupt(&mut self, instr: u32) {
+         use dsp56300_core::{Instruction, decode};
++        let inst = decode::decode(instr);
+         let is_long = matches!(
+-            decode::decode(instr),
++            inst,
+             Instruction::Jsr { .. }
+                 | Instruction::JsrEa { .. }
+-                | Instruction::Jscc { .. }
+-                | Instruction::JsccEa { .. }
+                 | Instruction::Bsr { .. }
+                 | Instruction::BsrLong
+                 | Instruction::BsrRn { .. }
++        );
++        let is_conditional_call = matches!(
++            inst,
++            Instruction::Jscc { .. }
++                | Instruction::JsccEa { .. }
+                 | Instruction::Bscc { .. }
+                 | Instruction::BsccLong { .. }
+                 | Instruction::BsccRn { .. }
+@@ -1034,23 +1044,48 @@ impl DspState {
+                 | Instruction::BssetQq { .. }
+                 | Instruction::BssetReg { .. }
+         );
++        if is_conditional_call && self.interrupts.state != InterruptState::Long {
++            self.interrupts.vector_call_sp = Some(self.registers[reg::SP]);
++        }
+ 
+         if is_long && self.interrupts.state != InterruptState::Long {
+             self.interrupts.state = InterruptState::Long;
+             self.stack_push(self.interrupts.saved_pc, self.registers[reg::SR]);
+-            // Manual Section 2.3.2.5: clear LF, S1, S0, SA, and set IPL.
+-            // FV is NOT cleared (not listed in the manual).
+-            let clear_mask = (1 << sr::LF)
+-                | (1 << sr::S1)
+-                | (1 << sr::S0)
+-                | (1 << sr::I0)
+-                | (1 << sr::I1)
+-                | (1 << sr::SA);
+-            self.registers[reg::SR] &= !clear_mask;
+-            self.registers[reg::SR] |= (self.interrupts.ipl_to_raise as u32) << sr::I0;
++            self.enter_long_interrupt();
+         }
+     }
+ 
++    /// A conditional call in the vector words that called makes the
++    /// routine long: the call's frame returns to the interrupted code.
++    fn finish_vector_call(&mut self) {
++        let Some(sp) = self.interrupts.vector_call_sp else {
++            return;
++        };
++        if self.pc.wrapping_sub(self.interrupts.vector_addr) < 2 {
++            return; // still in the vector words
++        }
++        self.interrupts.vector_call_sp = None;
++        let top = self.registers[reg::SP] & 0xF;
++        if top == (sp + 1) & 0xF {
++            self.stack[0][top as usize] = self.interrupts.saved_pc;
++            self.registers[reg::SSH] = self.interrupts.saved_pc;
++            self.enter_long_interrupt();
++        }
++    }
++
++    /// Manual Section 2.3.2.5: clear LF, S1, S0, SA, and set IPL.
++    /// FV is NOT cleared (not listed in the manual).
++    fn enter_long_interrupt(&mut self) {
++        let clear_mask = (1 << sr::LF)
++            | (1 << sr::S1)
++            | (1 << sr::S0)
++            | (1 << sr::I0)
++            | (1 << sr::I1)
++            | (1 << sr::SA);
++        self.registers[reg::SR] &= !clear_mask;
++        self.registers[reg::SR] |= (self.interrupts.ipl_to_raise as u32) << sr::I0;
++    }
++
+     // Memory access
+ 
+     /// Read a 24-bit word from the specified memory space.
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+index 03aae4c..1b546fb 100644
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -1736,9 +1736,8 @@ fn test_do_inline_cycle_count() {
+ 
+ #[test]
+ fn test_interrupt_long_jscc() {
+-    // detect_long_interrupt only recognized plain JSR, not JScc.
+     // Place JScc (cc=0000=CC "carry clear") at the ILLEGAL vector.
+-    // With C=0 the condition is true, so JScc should be detected as long.
++    // With C=0 the condition is true, so the JScc forms a long routine.
+     let mut jit = JitEngine::new(PRAM_SIZE);
+     let mut xram = [0u32; XRAM_SIZE];
+     let mut yram = [0u32; YRAM_SIZE];
+@@ -1758,12 +1757,15 @@ fn test_interrupt_long_jscc() {
+ 
+     run_one(&mut s, &mut jit); // ILLEGAL executes -> Armed, budget 0
+     assert_eq!(s.interrupts.state, InterruptState::Armed);
+-    run_one(&mut s, &mut jit); // delivery: JScc at vector -> long
++    run_one(&mut s, &mut jit); // delivery: JScc at vector
++    run_one(&mut s, &mut jit); // the JScc calls -> long
++    assert_eq!(s.pc, 0x100);
+     assert_eq!(
+-        s.interrupts.state,
+-        InterruptState::Long,
+-        "JScc at interrupt vector should be detected as long interrupt"
++        s.registers[reg::SSH],
++        1,
++        "a JScc that calls at the vector stacks the interrupted PC"
+     );
++    assert_eq!(s.registers[reg::SR] & (3 << sr::I0), 3 << sr::I0);
+ }
+ 
+ #[test]
+@@ -3111,3 +3113,52 @@ fn test_block_exit_requested_inside_skip_arm() {
+         "skip-path cycles diverge from step mode"
+     );
+ }
++
++/// Main loop of NOPs at P:0, an interrupt whose vector at P:$40 is
++/// `jscs $100; inc a`, and `inc b; rti` at P:$100. Raises it twice.
++fn run_conditional_call_vector(carry: bool) -> DspState {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let xram = Box::leak(Box::new([0u32; XRAM_SIZE]));
++    let yram = Box::leak(Box::new([0u32; YRAM_SIZE]));
++    let pram = Box::leak(Box::new([0u32; PRAM_SIZE]));
++    pram[0x10] = 0x0C0000; // jmp $0
++    pram[0x40] = 0x0F8100; // jscs $100
++    pram[0x41] = 0x000008; // inc a
++    pram[0x100] = 0x000009; // inc b
++    pram[0x101] = 0x000004; // rti
++    let mut s = DspState::new(MemoryMap::test(xram, yram, pram));
++    s.registers[reg::SR] = carry as u32; // interrupts unmasked
++    for _ in 0..2 {
++        s.interrupts.raise(0x20, 1, false);
++        for _ in 0..40 {
++            run_one(&mut s, &mut jit);
++        }
++    }
++    s
++}
++
++#[test]
++fn test_interrupt_conditional_call_not_taken_is_fast() {
++    // DSP56300FM 2.3.2.5: only a JSR that executes forms a long routine.
++    let s = run_conditional_call_vector(false);
++    assert_eq!(s.registers[reg::A0], 2, "the fast routine ran twice");
++    assert_eq!(s.registers[reg::B0], 0);
++    assert_eq!(s.registers[reg::SP] & 0x3F, 0, "nothing left stacked");
++    assert_eq!(s.interrupts.state, InterruptState::None);
++    assert!(s.pc < 0x11);
++}
++
++#[test]
++fn test_interrupt_conditional_call_taken_is_long() {
++    let s = run_conditional_call_vector(true);
++    assert_eq!(s.registers[reg::B0], 2, "the long routine ran twice");
++    assert_eq!(s.registers[reg::A0], 0);
++    assert_eq!(s.registers[reg::SP] & 0x3F, 0, "RTI unstacked the context");
++    assert_eq!(
++        s.registers[reg::SR] & (3 << sr::I0),
++        0,
++        "RTI restored the mask"
++    );
++    assert_eq!(s.interrupts.state, InterruptState::None);
++    assert!(s.pc < 0x11);
++}

@@ -1,0 +1,830 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 6b62d9e..596216a 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -671,7 +671,7 @@ impl DspState {
+     #[inline]
+     pub(crate) fn check_unimplemented_modes(&mut self) {
+         // Fast path: combined mask of all unimplemented SR bits we care about.
+-        const SR_UNIMPL: u32 = (1 << sr::SC) | (1 << sr::SA) | (1 << sr::DM);
++        const SR_UNIMPL: u32 = (1 << sr::SA) | (1 << sr::DM);
+         const OMR_UNIMPL: u32 = (1 << 20) | (1 << 7); // SEN, MS
+         let sr = self.registers[reg::SR];
+         let omr = self.registers[reg::OMR];
+@@ -693,7 +693,6 @@ impl DspState {
+         let omr = self.registers[reg::OMR];
+         // Each warning bit corresponds to one unimplemented feature.
+         // We only print once per feature (sticky in warned_bits).
+-        const W_SC: u32 = 1 << 0;
+         const W_SA: u32 = 1 << 1;
+         const W_DM: u32 = 1 << 2;
+         const W_SEN: u32 = 1 << 3;
+@@ -701,13 +700,6 @@ impl DspState {
+ 
+         let mut new_warnings = 0u32;
+ 
+-        if sr & (1 << sr::SC) != 0 && self.warned_bits & W_SC == 0 {
+-            eprintln!(
+-                "WARNING: DSP56300 16-bit compatibility mode (SC, SR bit 13) enabled at PC=${:06X} - not implemented",
+-                self.pc
+-            );
+-            new_warnings |= W_SC;
+-        }
+         if sr & (1 << sr::SA) != 0 && self.warned_bits & W_SA == 0 {
+             eprintln!(
+                 "WARNING: DSP56300 16-bit arithmetic mode (SA, SR bit 17) enabled at PC=${:06X} - not implemented",
+diff --git a/crates/emu/src/emit/agu.rs b/crates/emu/src/emit/agu.rs
+index a05157b..281efb1 100644
+--- a/crates/emu/src/emit/agu.rs
++++ b/crates/emu/src/emit/agu.rs
+@@ -87,7 +87,11 @@ impl<'a> Emitter<'a> {
+     /// causing modulo wrapping to produce wildly wrong addresses.
+     fn load_nn_signed(&mut self, numreg: usize) -> Value {
+         let nn = self.load_reg(reg::N0 + numreg);
+-        let c8 = self.builder.ins().iconst(types::I32, 8);
++        // Under SC the sign bit is bit 15 (manual 4.2).
++        let c8 = self
++            .builder
++            .ins()
++            .iconst(types::I32, if self.sc { 16 } else { 8 });
+         let shifted = self.builder.ins().ishl(nn, c8);
+         self.builder.ins().sshr(shifted, c8)
+     }
+@@ -183,5 +187,11 @@ impl<'a> Emitter<'a> {
+         self.builder.seal_block(merge_blk);
+         self.merge_conditional(&cond_state);
+         self.end_conditional_keep_flags();
++        if self.sc {
++            // An address calculation clears the eight MSBs (manual 4.2).
++            let rn = self.load_reg(r_idx);
++            let rn = self.mask_sc(rn);
++            self.store_reg(r_idx, rn);
++        }
+     }
+ }
+diff --git a/crates/emu/src/emit/bitops.rs b/crates/emu/src/emit/bitops.rs
+index 31b2e90..cf14c56 100644
+--- a/crates/emu/src/emit/bitops.rs
++++ b/crates/emu/src/emit/bitops.rs
+@@ -78,6 +78,7 @@ impl<'a> Emitter<'a> {
+     }
+ 
+     pub(super) fn emit_bit_op_reg(&mut self, reg_idx: u8, bit_num: u8, op: BitOp) {
++        self.sr_written |= reg_idx as usize == reg::SR && !matches!(op, BitOp::Test);
+         self.set_inst_len(1);
+         self.set_cycles(2);
+         // SSH is special (hardware-verified): BTST reads it like a move
+diff --git a/crates/emu/src/emit/logical.rs b/crates/emu/src/emit/logical.rs
+index 687ca4c..f07fa78 100644
+--- a/crates/emu/src/emit/logical.rs
++++ b/crates/emu/src/emit/logical.rs
+@@ -8,6 +8,7 @@ impl<'a> Emitter<'a> {
+         self.set_cycles(3);
+         match dest {
+             0 => {
++                self.sr_written = true;
+                 // AND with MR (SR bits 15:8) - transparent RMW
+                 let sr_val = self.load_sr_transparent();
+                 let m = self
+@@ -57,6 +58,7 @@ impl<'a> Emitter<'a> {
+         self.set_cycles(3);
+         match dest {
+             0 => {
++                self.sr_written = true;
+                 // OR with MR (SR bits 15:8) - transparent RMW
+                 let sr_val = self.load_sr_transparent();
+                 let bits = self
+diff --git a/crates/emu/src/emit/loops.rs b/crates/emu/src/emit/loops.rs
+index edfb4ee..5a1a815 100644
+--- a/crates/emu/src/emit/loops.rs
++++ b/crates/emu/src/emit/loops.rs
+@@ -81,6 +81,18 @@ impl<'a> Emitter<'a> {
+         self.builder.ins().band(val, lc_mask)
+     }
+ 
++    /// A DO count under SC: 16 bits, and zero runs the body 65,536 times
++    /// (manual Table 5-1 and DO, p.13-56).
++    fn sc_loop_count(&mut self, lc: Value) -> Value {
++        if !self.sc {
++            return lc;
++        }
++        let low = self.builder.ins().band_imm_u(lc, 0xFFFF);
++        let full = self.builder.ins().iconst(types::I32, 0x1_0000);
++        let is_zero = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
++        self.builder.ins().select(is_zero, full, low)
++    }
++
+     /// Returns true if the instruction is a REP variant (handled inline
+     /// by `emit_block` as a Cranelift loop rather than as a block terminator).
+     pub(super) fn is_rep_instruction(inst: &Instruction) -> bool {
+@@ -264,7 +276,7 @@ impl<'a> Emitter<'a> {
+             if Self::needs_exit_check(&inst) {
+                 return false;
+             }
+-            if Self::writes_p_memory(&inst) {
++            if Self::ends_block(&inst) {
+                 return false;
+             }
+             // A fault-arming instruction inside an inline body would post
+@@ -293,7 +305,7 @@ impl<'a> Emitter<'a> {
+                 // emit_block handles.
+                 if Self::is_block_terminator(&rep_inst)
+                     || Self::needs_exit_check(&rep_inst)
+-                    || Self::writes_p_memory(&rep_inst)
++                    || Self::ends_block(&rep_inst)
+                     || Self::may_arm_stack_fault(&rep_inst)
+                     || Self::is_rep_instruction(&rep_inst)
+                     || Self::is_do_instruction(&rep_inst)
+@@ -380,7 +392,7 @@ impl<'a> Emitter<'a> {
+             if Self::is_do_instruction(&inst)
+                 || Self::is_rep_instruction(&inst)
+                 || Self::is_block_terminator(&inst)
+-                || Self::writes_p_memory(&inst)
++                || Self::ends_block(&inst)
+             {
+                 return None;
+             }
+@@ -575,6 +587,7 @@ impl<'a> Emitter<'a> {
+         self.set_cycles(overhead_cycles);
+ 
+         let lc_val = self.emit_do_lc_value(do_inst);
++        let lc_val = self.sc_loop_count(lc_val);
+         let la_val = self.builder.ins().iconst(types::I32, la as i64);
+         let forever = matches!(do_inst, Instruction::DoForever | Instruction::DorForever);
+         self.emit_do_setup(la_val, lc_val, do_pc + 2, forever);
+@@ -986,7 +999,7 @@ impl<'a> Emitter<'a> {
+     /// No-op for DO FOREVER (forever flag set).
+     ///
+     /// Per DOR page 13-61: "If the LC initial value is zero [...] the DO
+-    /// loop is not executed." (SC=0 behavior; SC=1 not implemented.)
++    /// loop is not executed." Under SC `sc_loop_count` has made a zero count 65,536.
+     pub(super) fn emit_do_annul_check(
+         &mut self,
+         lc_val: Value,
+@@ -1057,6 +1070,7 @@ impl<'a> Emitter<'a> {
+ 
+     /// Shared tail for non-forever DO/DOR: setup, annul check, merge block.
+     fn emit_do_tail(&mut self, la_val: Value, lc_val: Value, pc: u32, la: u32) {
++        let lc_val = self.sc_loop_count(lc_val);
+         let merge = self.builder.create_block();
+         self.emit_do_setup(la_val, lc_val, pc + 2, false);
+         self.emit_do_annul_check(lc_val, false, pc, la, merge, false);
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 2354e2e..ed914e0 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -435,6 +435,10 @@ pub struct Emitter<'a> {
+     /// to the run loop (see `emit_loop_preemption_check`). Fixed for the
+     /// engine that built this emitter; only the differential tests move it.
+     loop_quantum: i32,
++    /// SR.SC when compilation started; the block ends where SC may change.
++    sc: bool,
++    /// The instruction being emitted wrote SR (`ends_block` must agree).
++    sr_written: bool,
+ }
+ 
+ impl<'a> Emitter<'a> {
+@@ -530,9 +534,16 @@ impl<'a> Emitter<'a> {
+             fault_anchor_bump: 0,
+             fault_arm_sites: 0,
+             loop_quantum: loops::INLINE_LOOP_QUANTUM,
++            sc: false,
++            sr_written: false,
+         }
+     }
+ 
++    /// Compile for Sixteen-bit Compatibility mode (SR.SC set).
++    pub fn set_sc(&mut self, sc: bool) {
++        self.sc = sc;
++    }
++
+     /// Override the inline-loop preemption quantum for this block. Set from
+     /// the engine before emission; see `JitEngine::set_inline_loop_quantum`.
+     pub fn set_loop_quantum(&mut self, cycles: i32) {
+@@ -1684,15 +1695,42 @@ impl<'a> Emitter<'a> {
+         )
+     }
+ 
+-    /// Returns true if the instruction writes to P-space memory.
+-    /// Such instructions must end the block so the next instruction is
+-    /// compiled fresh from the (potentially modified) PRAM.
+-    fn writes_p_memory(inst: &Instruction) -> bool {
++    /// The instruction ends its block: it writes P memory, so what follows
++    /// compiles afresh, or SR, whose SC bit compiled code is specialised on.
++    fn ends_block(inst: &Instruction) -> bool {
+         match inst {
+             // movem: w == false means write register -> P memory
+-            Instruction::MovemEa { w, .. } | Instruction::MovemAa { w, .. } => !w,
++            Instruction::MovemEa { w, .. } | Instruction::MovemAa { w, .. } => {
++                !w || Self::writes_sr(inst)
++            }
+             // movep_1 / movep_qq_pea: w == false means write peripheral -> P:ea
+             Instruction::Movep1 { w, .. } | Instruction::MovepQqPea { w, .. } => !w,
++            _ => Self::writes_sr(inst),
++        }
++    }
++
++    /// Every encoding that can write SR other than through the flags: the
++    /// register-destination moves, ANDI/ORI on MR and bit operations on SR.
++    fn writes_sr(inst: &Instruction) -> bool {
++        const SR: u8 = reg::SR as u8;
++        match inst {
++            Instruction::MovecEa { numreg, w, .. }
++            | Instruction::MovecAa { numreg, w, .. }
++            | Instruction::MovemEa { numreg, w, .. }
++            | Instruction::MovemAa { numreg, w, .. }
++            | Instruction::MoveLongDisp { numreg, w, .. }
++            | Instruction::MoveShortDisp { numreg, w, .. } => *w && *numreg == SR,
++            Instruction::Movep0 { reg_idx, w, .. } | Instruction::MovepQqR { reg_idx, w, .. } => {
++                !*w && *reg_idx == SR
++            }
++            Instruction::MovecReg {
++                src_reg, dst_reg, ..
++            } => *src_reg == SR || *dst_reg == SR,
++            Instruction::MovecImm { dest, .. } => *dest == SR,
++            Instruction::AndI { dest: 0, .. } | Instruction::OrI { dest: 0, .. } => true,
++            Instruction::BsetReg { reg_idx, .. }
++            | Instruction::BclrReg { reg_idx, .. }
++            | Instruction::BchgReg { reg_idx, .. } => *reg_idx == SR,
+             _ => false,
+         }
+     }
+@@ -1858,7 +1896,9 @@ impl<'a> Emitter<'a> {
+ 
+                 // Emit the instruction IR
+                 let arm_mark = self.fault_arm_sites;
++                self.sr_written = false;
+                 self.emit_instruction(&inst, pc, next_word);
++                debug_assert!(!self.sr_written || Self::ends_block(&inst));
+ 
+                 count += 1;
+                 pc += inst_len;
+@@ -1916,7 +1956,7 @@ impl<'a> Emitter<'a> {
+                     self.builder.seal_block(cont);
+                 }
+ 
+-                if is_terminator || pc >= stop_pc || Self::writes_p_memory(&inst) {
++                if is_terminator || pc >= stop_pc || Self::ends_block(&inst) {
+                     ended_with_terminator = true;
+                     break;
+                 }
+diff --git a/crates/emu/src/emit/moves.rs b/crates/emu/src/emit/moves.rs
+index 3094a16..4f496b5 100644
+--- a/crates/emu/src/emit/moves.rs
++++ b/crates/emu/src/emit/moves.rs
+@@ -787,6 +787,7 @@ impl<'a> Emitter<'a> {
+         let off = self.builder.ins().iconst(types::I32, aa_signed as i64);
+         let result = self.builder.ins().iadd(rn, off);
+         let result = self.mask24(result);
++        let result = self.mask_sc(result);
+ 
+         if dest_is_n {
+             self.store_reg(reg::N0 + dst_reg as usize, result);
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+index d6f875d..be06746 100644
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -68,6 +68,32 @@ impl<'a> Emitter<'a> {
+         val
+     }
+ 
++    /// Clear the eight MSBs under SC (manual 4.2 and Table 5-1).
++    pub(super) fn mask_sc(&mut self, val: Value) -> Value {
++        if !self.sc {
++            return val;
++        }
++        let narrow = self.builder.ins().iconst(types::I32, 0xFFFF);
++        self.builder.ins().band(val, narrow)
++    }
++
++    /// AGU and PCU registers whose moves clear the eight MSBs under SC.
++    fn sc_narrow(idx: usize) -> bool {
++        (reg::R0..reg::M0 + 8).contains(&idx)
++            || matches!(
++                idx,
++                reg::LA
++                    | reg::LC
++                    | reg::SP
++                    | reg::SSL
++                    | reg::SSH
++                    | reg::EP
++                    | reg::SZ
++                    | reg::VBA
++                    | reg::SC
++            )
++    }
++
+     /// Extract a single sub-register from the promoted i64 accumulator Variable.
+     fn load_acc_subreg(&mut self, idx: usize) -> Value {
+         let (acc, extract): (Accumulator, fn(&mut Self, Value) -> Value) = match idx {
+@@ -570,6 +596,15 @@ impl<'a> Emitter<'a> {
+     /// Read register for move, handling A/B accumulator 24-bit read with
+     /// scaling and limiting, and SSH stack pop semantics on SSH read.
+     pub(super) fn read_reg_for_move(&mut self, idx: usize) -> Value {
++        let val = self.read_reg_for_move_wide(idx);
++        if Self::sc_narrow(idx) || idx == reg::SR || idx == reg::OMR {
++            self.mask_sc(val)
++        } else {
++            val
++        }
++    }
++
++    fn read_reg_for_move_wide(&mut self, idx: usize) -> Value {
+         if idx == reg::A || idx == reg::B {
+             self.read_accu24(idx)
+         } else if idx == reg::SSH {
+@@ -613,6 +648,18 @@ impl<'a> Emitter<'a> {
+     /// Write register for move, handling A/B accumulator write-through,
+     /// SSH stack push, SSL stack update, and SP recompute.
+     pub(super) fn write_reg_for_move(&mut self, idx: usize, val: Value) {
++        self.sr_written |= idx == reg::SR;
++        let val = if Self::sc_narrow(idx) {
++            self.mask_sc(val)
++        } else if self.sc && (idx == reg::SR || idx == reg::OMR) {
++            // Under SC a move leaves the destination's eight MSBs as they were.
++            let old = self.load_reg(idx);
++            let old_hi = self.builder.ins().band_imm_u(old, 0xFF_0000);
++            let new_lo = self.builder.ins().band_imm_u(val, 0xFFFF);
++            self.builder.ins().bor(old_hi, new_lo)
++        } else {
++            val
++        };
+         if idx == reg::A || idx == reg::B {
+             // Construct full 56-bit accumulator: A0=0, A1=val, A2=sign_ext(bit23).
+             let acc = if idx == reg::A {
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index cf3dfc5..997f57b 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -37,6 +37,8 @@ struct CompiledBlock {
+     /// PRAM generation at compilation time. When this matches the current
+     /// pram_dirty.generation, the dirty bitmap scan is skipped (the block is known clean).
+     generation: u32,
++    /// Compiled for SR.SC set; the run loop evicts it when SC differs.
++    sc: bool,
+     /// The block ended on the instruction cap, not on a terminator or a DO
+     /// boundary. Its successor dispatch exists only because of the cap.
+     ends_open: bool,
+@@ -235,8 +237,8 @@ pub struct JitEngine {
+     ptr_ty: cranelift_codegen::ir::Type,
+     cache: CodeCache,
+     /// Cache for single-instruction compilation (used by execute_one).
+-    /// Key: (pc, opcode, next_word) -> (compiled function, instruction length).
+-    instr_cache: HashMap<(u32, u32, u32), (CompiledFn, u32)>,
++    /// Key: (pc, opcode, next_word, SR.SC) -> (compiled function, instruction length).
++    instr_cache: HashMap<(u32, u32, u32, bool), (CompiledFn, u32)>,
+     /// Perf map file for profiling JIT blocks with `perf record` (Linux only).
+     #[cfg(target_os = "linux")]
+     perf_map: Option<std::fs::File>,
+@@ -245,8 +247,8 @@ pub struct JitEngine {
+     /// Block execution profiler, one entry per PC. See `BlockProfile`.
+     block_profile: Option<BlockProfile>,
+     /// Translations kept past invalidation, keyed by the code itself.
+-    /// Key: (start_pc, stop_pc) -> candidates (the words translated, function).
+-    translations: HashMap<(u32, u32), Vec<Translation>>,
++    /// Key: (start_pc, stop_pc, SR.SC) -> candidates (the words translated, function).
++    translations: HashMap<(u32, u32, bool), Vec<Translation>>,
+     /// Total candidates held, so the cache can be bounded.
+     translation_count: usize,
+     /// Inline-loop preemption quantum baked into the blocks this engine
+@@ -256,6 +258,8 @@ pub struct JitEngine {
+     /// Instruction cap for the blocks this engine compiles. `MAX_BLOCK_LEN`
+     /// except in the bench that measures what the cap costs.
+     max_block_len: u32,
++    /// SR.SC for the code being compiled.
++    compile_sc: bool,
+     /// Translation accounting. Cheap enough to keep unconditional, and the
+     /// only thing that distinguishes a slow program from one whose code is
+     /// being rebuilt faster than it runs.
+@@ -352,6 +356,7 @@ impl JitEngine {
+             translation_count: 0,
+             loop_quantum: crate::emit::INLINE_LOOP_QUANTUM,
+             max_block_len: MAX_BLOCK_LEN,
++            compile_sc: false,
+             stats: JitStats::default(),
+         }
+     }
+@@ -488,7 +493,8 @@ impl JitEngine {
+     /// Invalidate only blocks whose code overlaps P-memory range [lo, hi].
+     pub fn invalidate_range(&mut self, lo: u32, hi: u32) {
+         self.cache.invalidate_range(lo, hi);
+-        self.instr_cache.retain(|&(pc, _, _), _| pc < lo || pc > hi);
++        self.instr_cache
++            .retain(|&(pc, _, _, _), _| pc < lo || pc > hi);
+     }
+ 
+     /// Dump the block execution profile to a file, ordered by host time
+@@ -677,6 +683,7 @@ impl JitEngine {
+         pc: u32,
+         opcode: u32,
+         next_word: u32,
++        sc: bool,
+         map: &MemoryMap,
+     ) -> (CompiledFn, u32) {
+         let inst = decode::decode(opcode);
+@@ -687,10 +694,11 @@ impl JitEngine {
+             0
+         };
+         let nw_key = if inst_len > 1 { next_word } else { 0 };
+-        let key = (pc_key, opcode, nw_key);
++        let key = (pc_key, opcode, nw_key, sc);
+         if let Some(&entry) = self.instr_cache.get(&key) {
+             return entry;
+         }
++        self.compile_sc = sc;
+         let func = self.compile_instruction(&inst, pc, next_word, map);
+         self.instr_cache.insert(key, (func, inst_len));
+         (func, inst_len)
+@@ -784,6 +792,7 @@ impl JitEngine {
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+             let mut emitter = Emitter::new(builder, self.ptr_ty, map);
+             emitter.set_loop_quantum(self.loop_quantum);
++            emitter.set_sc(self.compile_sc);
+             // Single-instruction functions are cached by opcode and reused
+             // at other addresses; fault shadow budgets are opcode
+             // properties (no PC involved), so this is cache-safe.
+@@ -817,9 +826,11 @@ impl JitEngine {
+         start_pc: u32,
+         stop_pc: u32,
+         generation: u32,
++        sc: bool,
+         map: &MemoryMap,
+     ) -> CompiledBlock {
+-        if let Some(candidates) = self.translations.get(&(start_pc, stop_pc)) {
++        self.compile_sc = sc;
++        if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+             for (words, func, ends_open) in candidates {
+                 if pram_matches(map, start_pc, words) {
+                     self.stats.cache_hits += 1;
+@@ -827,6 +838,7 @@ impl JitEngine {
+                         func: *func,
+                         end_pc: start_pc + words.len() as u32,
+                         generation,
++                        sc,
+                         ends_open: *ends_open,
+                     };
+                 }
+@@ -845,7 +857,7 @@ impl JitEngine {
+             self.translation_count = 0;
+         }
+         self.translations
+-            .entry((start_pc, stop_pc))
++            .entry((start_pc, stop_pc, sc))
+             .or_default()
+             .push((
+                 block_words(map, start_pc, block.end_pc),
+@@ -882,6 +894,7 @@ impl JitEngine {
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+             let mut emitter = Emitter::new(builder, self.ptr_ty, map);
+             emitter.set_loop_quantum(self.loop_quantum);
++            emitter.set_sc(self.compile_sc);
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
+             let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
+             emitter.finalize_and_return(frontend_config);
+@@ -894,6 +907,7 @@ impl JitEngine {
+             func,
+             end_pc,
+             generation,
++            sc: self.compile_sc,
+             ends_open,
+         }
+     }
+@@ -943,6 +957,11 @@ impl Default for JitEngine {
+ }
+ 
+ impl DspState {
++    /// SR.SC, Sixteen-bit Compatibility mode, which compiled code bakes in.
++    fn sc_mode(&self) -> bool {
++        self.registers[reg::SR] & (1 << sr::SC) != 0
++    }
++
+     /// Execute exactly one instruction at the current PC.
+     /// Returns cycles consumed. Does not touch cycle_budget.
+     pub fn execute_one(&mut self, jit: &mut JitEngine) -> i32 {
+@@ -956,7 +975,7 @@ impl DspState {
+         let next_word = self.map.read_pram(mask_pc(self.pc + 1));
+ 
+         let (func, inst_len) =
+-            jit.get_or_compile_instruction(self.pc, opcode, next_word, &self.map);
++            jit.get_or_compile_instruction(self.pc, opcode, next_word, self.sc_mode(), &self.map);
+ 
+         // Armed core fault: instructions execute while the remaining
+         // stream-word budget lasts (branches followed - a jmp in the
+@@ -1116,6 +1135,7 @@ impl DspState {
+             // called from inside a DO loop) and doesn't affect this block.
+             if let Some(block) = &mut jit.cache.blocks[pc as usize] {
+                 let needs_evict = (stop_pc > pc && stop_pc < block.end_pc)
++                    || block.sc != self.sc_mode()
+                     || (block.generation != self.pram_dirty.generation
+                         && self.pram_dirty.is_range_dirty(pc, block.end_pc));
+                 if needs_evict {
+@@ -1133,8 +1153,13 @@ impl DspState {
+             let mut compile_ticks_here = 0u64;
+             if jit.cache.blocks[pc as usize].is_none() {
+                 let tc0 = if profiling { read_ticks() } else { 0 };
+-                let block =
+-                    jit.get_or_compile_block(pc, stop_pc, self.pram_dirty.generation, &self.map);
++                let block = jit.get_or_compile_block(
++                    pc,
++                    stop_pc,
++                    self.pram_dirty.generation,
++                    self.sc_mode(),
++                    &self.map,
++                );
+                 // The dirty bits are shared by every block covering these
+                 // words, so they can only be cleared once no cached block
+                 // still needs them. Blocks overlapping the range are exactly
+@@ -1267,7 +1292,7 @@ mod tests {
+         let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
+         pram[0] = 0x000008; // inc A
+         pram[1] = 0x0C0000; // jmp $0
+-        s.registers[reg::SR] |= 1 << 13; // SC (16-bit compatibility mode)
++        s.registers[reg::SR] |= 1 << 14; // DM (double-precision multiply)
+         assert_eq!(s.warned_bits, 0);
+         s.run(&mut jit, 4); // one block, no interrupt/single-step fallback
+         assert_ne!(s.warned_bits, 0, "block path missed the mode check");
+@@ -1309,13 +1334,13 @@ mod tests {
+         run_one(&mut s, &mut jit); // compiles jsclr at pc=0x10
+ 
+         // Both should be cached with their actual PCs (PC-dependent)
+-        assert!(jit.instr_cache.keys().any(|&(pc, _, _)| pc == 0x00));
+-        assert!(jit.instr_cache.keys().any(|&(pc, _, _)| pc == 0x10));
++        assert!(jit.instr_cache.keys().any(|&(pc, _, _, _)| pc == 0x00));
++        assert!(jit.instr_cache.keys().any(|&(pc, _, _, _)| pc == 0x10));
+ 
+         // Invalidate range [0, 1] - should only affect instruction at PC=0
+         jit.invalidate_range(0, 1);
+-        assert!(!jit.instr_cache.keys().any(|&(pc, _, _)| pc == 0x00));
+-        assert!(jit.instr_cache.keys().any(|&(pc, _, _)| pc == 0x10));
++        assert!(!jit.instr_cache.keys().any(|&(pc, _, _, _)| pc == 0x00));
++        assert!(jit.instr_cache.keys().any(|&(pc, _, _, _)| pc == 0x10));
+     }
+ 
+     #[test]
+diff --git a/crates/emu/tests/emu/loops.rs b/crates/emu/tests/emu/loops.rs
+index caaf7d0..e0fc770 100644
+--- a/crates/emu/tests/emu/loops.rs
++++ b/crates/emu/tests/emu/loops.rs
+@@ -765,7 +765,7 @@ fn test_do_body_with_block_terminator() {
+ 
+ #[test]
+ fn test_do_body_with_p_write() {
+-    // DO #1 with movem write in body -> writes_p_memory -> not inlineable
++    // DO #1 with movem write in body -> ends_block -> not inlineable
+     let mut jit = JitEngine::new(PRAM_SIZE);
+     let mut xram = [0u32; XRAM_SIZE];
+     let mut yram = [0u32; YRAM_SIZE];
+@@ -911,7 +911,7 @@ fn test_do_body_nested_inner_not_inlineable() {
+ #[test]
+ fn test_do_body_movep1_writes_p() {
+     // DO body containing Movep1 with W=0 (write to P memory)
+-    // writes_p_memory check for Movep1 -> not inlineable (line 575)
++    // ends_block check for Movep1 -> not inlineable (line 575)
+     let mut jit = JitEngine::new(PRAM_SIZE);
+     let mut xram = [0u32; XRAM_SIZE];
+     let mut yram = [0u32; YRAM_SIZE];
+diff --git a/crates/emu/tests/emu/main.rs b/crates/emu/tests/emu/main.rs
+index b6dad28..4de3191 100644
+--- a/crates/emu/tests/emu/main.rs
++++ b/crates/emu/tests/emu/main.rs
+@@ -43,4 +43,5 @@ mod infra;
+ mod logical;
+ mod loops;
+ mod moves;
++mod sc;
+ mod sixcomb;
+diff --git a/crates/emu/tests/emu/moves.rs b/crates/emu/tests/emu/moves.rs
+index 6dbd9e5..b513e54 100644
+--- a/crates/emu/tests/emu/moves.rs
++++ b/crates/emu/tests/emu/moves.rs
+@@ -1608,7 +1608,7 @@ fn test_movep_23_ea_write() {
+ 
+ #[test]
+ fn test_movep_1_writes_p_block() {
+-    // Standalone Movep1 W=0 compiled via s.run() to trigger writes_p_memory
++    // Standalone Movep1 W=0 compiled via s.run() to trigger ends_block
+     // check in emit_block (line 575/690).
+     let mut jit = JitEngine::new(PRAM_SIZE);
+     let mut xram = [0u32; XRAM_SIZE];
+diff --git a/crates/emu/tests/emu/sc.rs b/crates/emu/tests/emu/sc.rs
+new file mode 100644
+index 0000000..746a0a8
+--- /dev/null
++++ b/crates/emu/tests/emu/sc.rs
+@@ -0,0 +1,186 @@
++//! Sixteen-bit Compatibility mode, SR.SC (DSP56300FM rev 5, section 4.2,
++//! Table 5-1 bit 13, DO p.13-56).
++use super::*;
++
++const SC: u32 = 1 << sr::SC;
++
++/// Run `prog` from P:0 with SC set until PC reaches `park` (a `jmp *`).
++fn run_sc(s: &mut DspState, jit: &mut JitEngine, park: u32) {
++    s.registers[reg::SR] |= SC;
++    for _ in 0..1000 {
++        if s.pc == park {
++            return;
++        }
++        s.run(jit, 100_000);
++    }
++    panic!("program did not reach P:{park:04X}");
++}
++
++#[test]
++fn test_sc_do_zero_runs_65536_times() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..4].copy_from_slice(&[0x060080, 0x000002, 0x000008, 0x0C0003]); // do #0; inc a
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    run_sc(&mut s, &mut jit, 3);
++    assert_eq!(s.registers[reg::A0], 0x10000);
++    assert_eq!(s.registers[reg::SR] & (1 << sr::LF), 0);
++}
++
++#[test]
++fn test_sc_do_count_is_16_bits() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..4].copy_from_slice(&[0x06C400, 0x000002, 0x000008, 0x0C0003]); // do x0; inc a
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::X0] = 0xFF_FFFF;
++    run_sc(&mut s, &mut jit, 3);
++    assert_eq!(s.registers[reg::A0], 0xFFFF);
++}
++
++#[test]
++fn test_sc_agu_moves_and_updates() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..7].copy_from_slice(&[
++        0x60F400, 0x123456, // move #>$123456,r0
++        0x222400, // move r1,x0
++        0x045A13, // lua (r2)+,r3
++        0x46CC00, // move x:(r4)+n4,y0
++        0x000000, // nop
++        0x0C0006, // jmp *
++    ]);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::R1] = 0xAABBCC;
++    s.registers[reg::R2] = 0x123456;
++    s.registers[reg::R4] = 0x000100;
++    s.registers[reg::N4] = 0x818000;
++    run_sc(&mut s, &mut jit, 6);
++    assert_eq!(
++        s.registers[reg::R0],
++        0x003456,
++        "a write clears the register's MSBs"
++    );
++    assert_eq!(s.registers[reg::X0], 0x00BBCC, "a read clears the bus copy");
++    assert_eq!(s.registers[reg::R1], 0xAABBCC, "a read leaves the register");
++    assert_eq!(s.registers[reg::R3], 0x003457);
++    assert_eq!(s.registers[reg::R2], 0x123456);
++    assert_eq!(
++        s.registers[reg::R4],
++        0x008100,
++        "N's bits 23-16 do not count"
++    );
++}
++
++#[test]
++fn test_sc_pcu_moves() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..7].copy_from_slice(&[
++        0x0445B9, // movec sr,x1
++        0x04C4B9, // movec x0,sr
++        0x05F43F, 0xFEDCBA, // movec #>$fedcba,lc
++        0x0447BE, // movec la,y1
++        0x000000, // nop
++        0x0C0006, // jmp *
++    ]);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::X0] = SC;
++    s.registers[reg::LA] = 0xABCDEF;
++    run_sc(&mut s, &mut jit, 6);
++    assert_eq!(
++        s.registers[reg::X1],
++        0x002300,
++        "SR as a source loses its MSBs"
++    );
++    assert_eq!(
++        s.registers[reg::SR],
++        0xC0_2000,
++        "SR as a destination keeps them"
++    );
++    assert_eq!(s.registers[reg::LC], 0x00DCBA);
++    assert_eq!(s.registers[reg::Y1], 0x00CDEF);
++    assert_eq!(s.registers[reg::LA], 0xABCDEF);
++}
++
++#[test]
++fn test_sc_takes_effect_inside_a_block() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..13].copy_from_slice(&[
++        0x0020F8, 0, 0, 0, // ori #$20,mr; 3 nops
++        0x60F400, 0x123456, // move #>$123456,r0
++        0x00DFB8, 0, 0, 0, // andi #$df,mr; 3 nops
++        0x61F400, 0x123456, // move #>$123456,r1
++        0x0C000C, // jmp *
++    ]);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    for _ in 0..100 {
++        if s.pc == 12 {
++            break;
++        }
++        s.run(&mut jit, 100);
++    }
++    assert_eq!(s.pc, 12);
++    assert_eq!(s.registers[reg::R0], 0x003456);
++    assert_eq!(s.registers[reg::R1], 0x123456);
++}
++
++#[test]
++fn test_sc_set_by_generic_move_to_sr() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..8].copy_from_slice(&[
++        0x0A70F9, 0x000003, // move x:(r0+3),sr
++        0, 0, 0, // 3 nops
++        0x61F400, 0x123456, // move #>$123456,r1
++        0x0C0007, // jmp *
++    ]);
++    xram[3] = 0x000300 | SC;
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    for _ in 0..100 {
++        if s.pc == 7 {
++            break;
++        }
++        s.run(&mut jit, 100);
++    }
++    assert_eq!(s.pc, 7);
++    assert_eq!(s.registers[reg::R1], 0x003456);
++}
++
++#[test]
++fn test_sc_set_by_movem_to_sr() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..7].copy_from_slice(&[
++        0x07E0B9, // movem p:(r0),sr
++        0, 0, 0, // 3 nops
++        0x61F400, 0x123456, // move #>$123456,r1
++        0x0C0006, // jmp *
++    ]);
++    pram[0x40] = 0x000300 | SC;
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::R0] = 0x40;
++    for _ in 0..100 {
++        if s.pc == 6 {
++            break;
++        }
++        s.run(&mut jit, 100);
++    }
++    assert_eq!(s.pc, 6);
++    assert_eq!(s.registers[reg::R1], 0x003456);
++}
+diff --git a/docs/LIMITATIONS.md b/docs/LIMITATIONS.md
+index 8dc0db2..f01559b 100644
+--- a/docs/LIMITATIONS.md
++++ b/docs/LIMITATIONS.md
+@@ -7,7 +7,7 @@ below are stored in registers but do not affect execution behavior.
+ 
+ ## 1. Unimplemented SR Mode Bits
+ 
+-SA, SC, and DM are silicon-characterized and **deliberately
++SA and DM are silicon-characterized and **deliberately
+ deferred**, not TODO: they are DSP56000-compat shims / a DMAC-superseded
+ multiply mode with no observed use in the workloads tested. The sticky runtime
+ warnings (`check_unimplemented_modes`) will surface any program that
+@@ -33,10 +33,10 @@ the upper 8 MSBs. The AGU clears the 8 MSBs of address calculations. The N
+ register sign bit moves from bit 23 to bit 15. Loop count zero causes the loop
+ to execute 2^16 times (instead of 2^24).
+ 
+-**Status:** Setting SC=1 prints a warning but does not change behavior.
+-Silicon-characterized (probe_sc): all probed behavior matches
+-the manual (write-clears-register vs read-clears-bus, address-calc MSB
+-clearing, PCU move clearing). See ARCHITECTURE-NOTES "Arithmetic Mode
++**Status:** Implemented, except that the memory map is the embedder's:
++the core does not drop an absolute address's 8 MSBs when it picks a
++region. Compiled code is specialised on SC, and a block ends after an
++instruction that may change it. See ARCHITECTURE-NOTES "Arithmetic Mode
+ Bits".
+ 
+ ### 1.3 Double-Precision Multiply Mode -- SR bit 14 (DM)

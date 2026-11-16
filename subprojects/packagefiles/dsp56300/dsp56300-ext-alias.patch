@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 09c1e94..6b62d9e 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -96,6 +96,27 @@ impl MemoryMap {
+         0
+     }
+ 
++    /// The P address whose word is the same buffer element as `addr` in
++    /// `space`, when an X or Y buffer region shares memory with P.
++    pub fn p_alias(&self, space: MemSpace, addr: u32) -> Option<u32> {
++        let r = self.lookup(space, addr)?;
++        let RegionKind::Buffer { base, offset } = r.kind else {
++            return None;
++        };
++        let elem = base.wrapping_add((addr - r.start + offset) as usize) as usize;
++        self.p_regions.iter().find_map(|p| {
++            let RegionKind::Buffer {
++                base: pb,
++                offset: po,
++            } = p.kind
++            else {
++                return None;
++            };
++            let i = elem.wrapping_sub(pb.wrapping_add(po as usize) as usize) / 4;
++            (i < (p.end - p.start) as usize).then(|| p.start + i as u32)
++        })
++    }
++
+     /// Return the highest P-space address (exclusive) across all regions.
+     pub fn p_space_end(&self) -> u32 {
+         self.p_regions.iter().map(|r| r.end).max().unwrap_or(0)
+@@ -1348,6 +1369,13 @@ pub unsafe extern "C" fn jit_write_mem(
+             state.write_memory(MemSpace::P, address, masked);
+             state.pram_dirty.mark_dirty(address);
+         }
++    } else if let Some(p) = state.map.p_alias(space, address) {
++        // X/Y RAM shared with P: the store may rewrite code.
++        let masked = value & 0x00FF_FFFF;
++        if state.map.read_pram(p) != masked {
++            state.write_memory(space, address, masked);
++            state.pram_dirty.mark_dirty(p);
++        }
+     } else {
+         state.write_memory(space, address, value)
+     }
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+index f5a53c2..1d4589a 100644
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -147,6 +147,12 @@ impl<'a> Emitter<'a> {
+ 
+     /// Write to a memory space at a constant address (compile-time map lookup).
+     pub(super) fn write_mem(&mut self, space: MemSpace, addr: u32, val: Value) {
++        if space != MemSpace::P && self.map.p_alias(space, addr).is_some() {
++            // The helper marks the code cache.
++            let masked = self.mask24(val);
++            let addr_val = self.builder.ins().iconst(types::I32, addr as i64);
++            return self.emit_write_mem_helper(space, addr_val, masked);
++        }
+         if let Some(region) = self.map.lookup(space, addr) {
+             let masked = self.mask24(val);
+             match region.kind {
+@@ -296,7 +302,9 @@ impl<'a> Emitter<'a> {
+         }
+         let regions = self.map.regions(space);
+         let masked = self.mask24(val);
+-        let Some((base, offset, end)) = Self::ram_region(regions) else {
++        let ram = Self::ram_region(regions).filter(|_| self.map.p_alias(space, 0).is_none());
++        let Some((base, offset, end)) = ram else {
++            // No RAM fast path, or the RAM is also P and the helper marks code.
+             self.emit_write_mem_helper(space, addr, masked);
+             return;
+         };
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index c940942..cf3dfc5 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1654,6 +1654,55 @@ mod tests {
+         );
+     }
+ 
++    /// `jsr L; <store>; jsr L; L: inc a; rts` with X on P's array: returns
++    /// A0 (1 if the store's NOP replaced `inc a`) and if block $20 survived.
++    fn run_aliased_x_rewrite(store: u32) -> (u32, bool) {
++        use crate::core::{MemoryRegion, RegionKind};
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[0x20..0x28].copy_from_slice(&[
++            0x0BF080, 0x000026, // jsr $26
++            store, 0x0BF080, 0x000026, // jsr $26
++            0x0C0025, // jmp *
++            0x000008, // inc a
++            0x00000C, // rts
++        ]);
++        let mut map = MemoryMap::test(&mut [], &mut yram, &mut pram);
++        map.x_regions = vec![MemoryRegion {
++            start: 0,
++            end: PRAM_SIZE as u32,
++            kind: RegionKind::Buffer {
++                base: pram.as_mut_ptr(),
++                offset: 0,
++            },
++        }];
++        let mut s = DspState::new(map);
++        s.registers[reg::R0] = 0x26;
++        s.pc = 0x20;
++        for _ in 0..16 {
++            s.run(&mut jit, 8);
++        }
++        assert_eq!(s.pc, 0x25, "program did not reach the parking loop");
++        (s.registers[reg::A0], jit.cache.blocks[0x20].is_some())
++    }
++
++    #[test]
++    fn test_x_store_into_aliased_p_seen() {
++        // move x0,x:(r0) (dynamic address) and move x0,x:$26 (constant):
++        // the rewritten word's block is dropped, the others kept.
++        assert_eq!(
++            run_aliased_x_rewrite(0x446000),
++            (1, true),
++            "dynamic X store"
++        );
++        assert_eq!(
++            run_aliased_x_rewrite(0x442600),
++            (1, true),
++            "constant X store"
++        );
++    }
++
+     #[test]
+     fn test_profiling_enable_and_counters() {
+         let mut jit = JitEngine::new(PRAM_SIZE);
