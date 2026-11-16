@@ -2082,20 +2082,37 @@ model's own, reached through the crate's memory callbacks, and the on-chip
 and external RAM arrays are shared with the interpreter. The crate's C
 interface has no call to raise an interrupt, so ``dsp56300-raise-interrupt.patch``
 adds one, and a fix for a ``WAIT`` that never finishes dispatching the
-interrupt that woke it.
+interrupt that woke it. ``dsp56300-vector-conditional-call.patch`` makes a
+conditional subroutine call at a vector form a long routine only when it
+calls (*inferred*: :src:`nxp-dsp56300fm-5 section 2.3.2.5` describes a JSR
+that executes and does not cover one that is not taken).
+``dsp56300-displacement-modifier.patch`` applies Mn to the (Rn +
+displacement) modes of MOVE (*established*, :src:`nxp-dsp56300fm-5 Table
+4-1`) and to LUA (Rn + aa) (*inferred* from the same table).
+``dsp56300-fast-vector-two-word.patch`` returns from a fast interrupt whose
+routine is one two-word instruction (*established*,
+:src:`nxp-dsp56300fm-5 section 2.3.2.5`). Smoke 5.0's DSP programs have
+one; without it the core ran on through the vector table.
+``dsp56300-loop-interrupt-exit.patch`` returns from a compiled DO loop when
+a callback raises an interrupt, rather than after up to 4096 cycles.
 
 Limits, from the crate's own list (*established* from its documentation, not
-yet checked against the card's firmware): 16-bit arithmetic and compatibility
-modes, double-precision multiply, the stack extension, wait states and DMA
+yet checked against the card's firmware): 16-bit arithmetic mode,
+double-precision multiply, the stack extension, wait states and DMA
 contention are stored or ignored, and cycle counts are the best case. A
 callback may not touch the core's registers. The JIT keeps its state outside
 migration, so a card on it blocks migration and snapshots. The JIT learns of program
 memory writes through ``dsp_mem_write``, which sends every DMA write to
 the external RAM through the core's P space, since X, Y and P share it.
-A store by the core itself to external X or Y that aliases code still
-leaves stale compiled code. Smoke 5.0's DSP programs do rewrite code
-there: in a run that dropped the whole code cache after such stores, the
-guest took a different path (*inferred*).
+For the core's own stores, ``dsp56300-ext-alias.patch`` has the crate
+mark the P word behind any X or Y buffer word that shares P's memory, so
+the code cache drops only the code that store rewrote.
+``dsp56300-sixteen-bit-compat.patch`` adds Sixteen-bit Compatibility mode
+(SR.SC): moves to and from the AGU and PCU registers, address
+calculations and DO loop counts are 16 bits wide while SC is set
+(*established*, :src:`nxp-dsp56300fm-5 section 4.2, Table 5-1`). The
+model's memory map still decodes all 24 address bits under SC, and the
+interpreter engine still only stores SC, so the engines differ under it.
 
 .. _sgi-sonic-hdsp-dsp-threads:
 
@@ -2933,6 +2950,13 @@ with what would settle it:
    * - Flash backing file in migration
      - Not in the stream; the destination names the same image
      - Nothing on the card's side
+   * - JIT Sixteen-bit Compatibility mode
+     - SR.SC makes AGU and PCU moves, address calculations and DO counts 16
+       bits wide in the JIT (*established*, :src:`nxp-dsp56300fm-5 section
+       4.2`); the memory map still decodes 24 address bits and the
+       interpreter only stores SC, so the engines differ while it is set
+     - A card program that sets SC. No qtest sets it; the crate's
+       ``test_sc_*`` unit tests are the only checks
    * - JIT cycle counts, double-precision multiply, stack extension, wait
        states and DMA contention
      - Cycle counts are the best case; the stack extension and double-precision

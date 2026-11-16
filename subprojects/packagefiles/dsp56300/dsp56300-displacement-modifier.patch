@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/agu.rs b/crates/emu/src/emit/agu.rs
+index 281efb1..861dbc0 100644
+--- a/crates/emu/src/emit/agu.rs
++++ b/crates/emu/src/emit/agu.rs
+@@ -48,17 +48,10 @@ impl<'a> Emitter<'a> {
+                 (rn, false)
+             }
+             5 => {
+-                // (Rn+Nn) : Compute effective address using update_rn logic,
+-                // but restore Rn afterwards (transient address, no side-effect).
++                // (Rn+Nn) : transient address, no side-effect.
+                 self.pending_cycles += 1;
+-                let rn = self.load_reg(reg::R0 + numreg);
+                 let nn = self.load_nn_signed(numreg);
+-                // Update Rn to compute the modulo-aware address
+-                self.emit_update_rn(numreg, nn);
+-                let addr = self.load_reg(reg::R0 + numreg);
+-                // Restore original Rn
+-                self.store_reg(reg::R0 + numreg, rn);
+-                (addr, false)
++                (self.emit_rn_plus(numreg, nn), false)
+             }
+             6 => {
+                 // Absolute (RRR=0) or immediate (RRR=4): value from next program word
+@@ -78,6 +71,16 @@ impl<'a> Emitter<'a> {
+         }
+     }
+ 
++    /// Rn + `offset` with Mn's arithmetic, leaving Rn as it was: (Rn+Nn)
++    /// and the displacement modes (manual Table 4-1).
++    pub(super) fn emit_rn_plus(&mut self, numreg: usize, offset: Value) -> Value {
++        let rn = self.load_reg(reg::R0 + numreg);
++        self.emit_update_rn(numreg, offset);
++        let addr = self.load_reg(reg::R0 + numreg);
++        self.store_reg(reg::R0 + numreg, rn);
++        addr
++    }
++
+     /// Load N register and sign-extend from 24-bit to i32.
+     ///
+     /// N registers are 24-bit unsigned values stored in u32. When used as
+diff --git a/crates/emu/src/emit/moves.rs b/crates/emu/src/emit/moves.rs
+index 4f496b5..971fbd4 100644
+--- a/crates/emu/src/emit/moves.rs
++++ b/crates/emu/src/emit/moves.rs
+@@ -684,11 +684,10 @@ impl<'a> Emitter<'a> {
+         let offreg = reg::R0 + offreg_idx as usize;
+         let numreg = numreg as usize;
+ 
+-        // Address = Rn + offset
+-        let rn = self.load_reg(offreg);
+-        let offset = self.builder.ins().iconst(types::I32, next_word as i64);
+-        let addr = self.builder.ins().iadd(rn, offset);
+-        let addr = self.mask24(addr);
++        // A signed 24-bit displacement, for the modifier arithmetic.
++        let disp = ((next_word << 8) as i32) >> 8;
++        let offset = self.builder.ins().iconst(types::I32, disp as i64);
++        let addr = self.emit_rn_plus(offreg - reg::R0, offset);
+ 
+         if w {
+             let val = self.read_mem_dyn(space, addr);
+@@ -715,10 +714,8 @@ impl<'a> Emitter<'a> {
+ 
+         // Sign-extend 7-bit offset
+         let sext_xxx = ((offset as i32) << 25) >> 25;
+-        let rn = self.load_reg(offreg);
+         let off_val = self.builder.ins().iconst(types::I32, sext_xxx as i64);
+-        let addr = self.builder.ins().iadd(rn, off_val);
+-        let addr = self.mask24(addr);
++        let addr = self.emit_rn_plus(offreg - reg::R0, off_val);
+ 
+         if w {
+             // Read: mem -> register
+@@ -783,11 +780,8 @@ impl<'a> Emitter<'a> {
+             aa as i32
+         };
+ 
+-        let rn = self.load_reg(reg::R0 + addr_reg as usize);
+         let off = self.builder.ins().iconst(types::I32, aa_signed as i64);
+-        let result = self.builder.ins().iadd(rn, off);
+-        let result = self.mask24(result);
+-        let result = self.mask_sc(result);
++        let result = self.emit_rn_plus(addr_reg as usize, off);
+ 
+         if dest_is_n {
+             self.store_reg(reg::N0 + dst_reg as usize, result);
+diff --git a/crates/emu/tests/emu/agu.rs b/crates/emu/tests/emu/agu.rs
+index 3335778..0223b35 100644
+--- a/crates/emu/tests/emu/agu.rs
++++ b/crates/emu/tests/emu/agu.rs
+@@ -931,3 +931,43 @@ fn test_modulo_pointer_advances_inside_a_repeated_instruction() {
+     );
+     assert_eq!(run(&looped, false), run(&looped, true));
+ }
++
++#[test]
++fn test_displacement_uses_modifier() {
++    // DSP56300FM Table 4-1: (Rn + displacement) uses the Mn modifier.
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..6].copy_from_slice(&[
++        0x040801, // lua (r0+16),r1
++        0x024094, // move x:(r0+16),x0
++        0x0A70C6, 0x000010, // move x:(r0+$10),y0 (long displacement)
++        0x0C0004, // jmp *
++        0,
++    ]);
++    xram[0x208] = 0x123456;
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::R0] = 0x2F8;
++    s.registers[reg::M0] = 0xFF; // modulo 256, buffer $200-$2FF
++    s.run(&mut jit, 20);
++    assert_eq!(s.registers[reg::R1], 0x208);
++    assert_eq!(s.registers[reg::X0], 0x123456);
++    assert_eq!(s.registers[reg::Y0], 0x123456);
++    assert_eq!(s.registers[reg::R0], 0x2F8, "Rn is unchanged");
++}
++
++#[test]
++fn test_negative_long_displacement_uses_modifier() {
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..3].copy_from_slice(&[0x0A70C6, 0xFFFFF0, 0x0C0002]); // move x:(r0-16),y0; jmp *
++    xram[0x2F8] = 0x654321;
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::R0] = 0x208;
++    s.registers[reg::M0] = 0xFF; // modulo 256: $1F8 wraps to $2F8
++    s.run(&mut jit, 10);
++    assert_eq!(s.registers[reg::Y0], 0x654321);
++}
