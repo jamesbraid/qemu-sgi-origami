@@ -1438,7 +1438,8 @@ static void test_io6g_rad1_type1_output_stream(void)
 
 /*
  * Bind the RAD1 voice to a wav audiodev at @path, at the voice's own
- * format so the mixer does not resample.
+ * format so the mixer does not resample. The output lead is off: the
+ * captures count seeded frames, not the lead's silence.
  */
 static char *rad1_wav_args(const char *path)
 {
@@ -1446,7 +1447,8 @@ static char *rad1_wav_args(const char *path)
 
     return g_strdup_printf("-audiodev wav,id=rad1wav,path=%s,"
                            "out.frequency=%u,out.channels=2,out.format=s16 "
-                           "-global sgi-rad1-audio.audiodev=rad1wav",
+                           "-global sgi-rad1-audio.audiodev=rad1wav "
+                           "-global sgi-rad1-audio.output-lead-ns=0",
                            quoted, RAD1_OUT_FREQ);
 }
 
@@ -2392,7 +2394,8 @@ static void test_io6g_rad1_digital_output_samples(void)
         "-audiodev wav,id=adatwav,path=%s,out.frequency=%u,out.channels=2,"
         "out.format=s16 "
         "-global sgi-rad1-audio.aes-audiodev=aeswav "
-        "-global sgi-rad1-audio.adat-audiodev=adatwav",
+        "-global sgi-rad1-audio.adat-audiodev=adatwav "
+        "-global sgi-rad1-audio.output-lead-ns=0",
         aes_wav, rad1_aes_out.freq, adat_wav, rad1_adat_out.freq);
 
     qts = start_module_with(",baseio-preset=io6g", extra);

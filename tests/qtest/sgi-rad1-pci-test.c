@@ -946,6 +946,156 @@ static void test_audio_out_trace(void)
     g_unlink(log);
 }
 
+/*
+ * A burst larger than the voice's buffer is queued, not dropped: 100 ms in
+ * one clock step is 4800 frames against the 1024 a null voice holds. The
+ * lead is the voice buffer's, at most the 40 ms the property asks for.
+ */
+static void test_audio_out_queue(void)
+{
+    g_autofree char *log = NULL, *text = NULL, *extra = NULL;
+    g_auto(GStrv) lines = NULL;
+    uint64_t accepted = 0, lead = 0, pushed = 0, queued = 0, maxq = 0;
+    int fd = g_file_open_tmp("sgi-rad1-trace-XXXXXX", &log, NULL);
+    Rad r;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-audiodev none,id=a -D %s "
+                            "-trace sgi_rad1_audio_*", log);
+    r = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+    chan_start(&r, &ANALOG_OUT, guest_alloc(&alloc, 4096), 4096);
+    qtest_clock_step(r.qts, MS(100));
+    for (unsigned i = 0; i < 20; i++) {
+        qtest_clock_step(r.qts, MS(10));
+    }
+    rad_quit(&r);
+
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    lines = g_strsplit(text, "\n", -1);
+    for (unsigned i = 0; lines[i]; i++) {
+        unsigned ch;
+        unsigned long long a, q, n, ns, host;
+        const char *at = strstr(lines[i], "sgi_rad1_audio_");
+
+        if (!at) {
+            continue;
+        }
+        if (sscanf(at, "sgi_rad1_audio_accepted ch %u voice took "
+                   "%llu frames, %llu still queued", &ch, &a, &q) == 3) {
+            accepted += a;
+            queued = q;
+            maxq = MAX(maxq, q);
+        } else if (sscanf(at, "sgi_rad1_audio_lead ch %u silence "
+                          "lead %llu frames", &ch, &a) == 2) {
+            lead = a;
+        } else if (sscanf(at, "sgi_rad1_audio_out ch %u pushed "
+                          "%llu frames (+%llu) at virtual %llu ns, host "
+                          "%llu ns", &ch, &a, &n, &ns, &host) == 5) {
+            pushed = a;
+        }
+    }
+    g_assert_cmpuint(lead, >, 0);
+    g_assert_cmpuint(lead, <=, 1920);
+    g_assert_cmpuint(pushed, >=, 4800);
+    g_assert_cmpuint(maxq, >, 0);
+    g_assert_cmpuint(accepted + queued, ==, pushed + lead);
+    g_unlink(log);
+}
+
+/* Sum the queue trace of a log: frames accepted, left queued, pushed, lead. */
+static void queue_totals(const char *log, uint64_t *accepted,
+                         uint64_t *queued, uint64_t *pushed, uint64_t *lead)
+{
+    g_autofree char *text = NULL;
+    g_auto(GStrv) lines = NULL;
+
+    *accepted = *queued = *pushed = *lead = 0;
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    lines = g_strsplit(text, "\n", -1);
+    for (unsigned i = 0; lines[i]; i++) {
+        unsigned ch;
+        unsigned long long a, q, n, ns, host;
+        const char *at = strstr(lines[i], "sgi_rad1_audio_");
+
+        if (!at) {
+            continue;
+        }
+        if (sscanf(at, "sgi_rad1_audio_accepted ch %u voice took "
+                   "%llu frames, %llu still queued", &ch, &a, &q) == 3) {
+            *accepted += a;
+            *queued = q;
+        } else if (sscanf(at, "sgi_rad1_audio_lead ch %u silence "
+                          "lead %llu frames", &ch, &a) == 2) {
+            *lead = a;
+        } else if (sscanf(at, "sgi_rad1_audio_out ch %u pushed "
+                          "%llu frames (+%llu) at virtual %llu ns, host "
+                          "%llu ns", &ch, &a, &n, &ns, &host) == 5) {
+            *pushed = a;
+        }
+    }
+}
+
+/*
+ * Stopping a channel with output still queued keeps its voice open until the
+ * queue has drained: every frame pushed, and the lead, reaches the voice.
+ * With the voice closed at the stop the tail stays queued for good.
+ */
+static void test_audio_out_stop_drains(void)
+{
+    g_autofree char *log = NULL, *extra = NULL;
+    uint64_t accepted, queued, pushed, lead;
+    int fd = g_file_open_tmp("sgi-rad1-trace-XXXXXX", &log, NULL);
+    Rad r;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-audiodev none,id=a -D %s "
+                            "-trace sgi_rad1_audio_*", log);
+    r = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+    chan_start(&r, &ANALOG_OUT, guest_alloc(&alloc, 4096), 4096);
+    qtest_clock_step(r.qts, MS(100));
+    chan_stop(&r, &ANALOG_OUT);
+    for (unsigned i = 0; i < 40; i++) {
+        qtest_clock_step(r.qts, MS(10));
+    }
+    rad_quit(&r);
+
+    queue_totals(log, &accepted, &queued, &pushed, &lead);
+    g_assert_cmpuint(pushed, >=, 4800 - 480);
+    g_assert_cmpuint(queued, ==, 0);
+    g_assert_cmpuint(accepted, ==, pushed + lead);
+    g_unlink(log);
+}
+
+/* A reset drops what a stopped channel still had queued. */
+static void test_audio_out_reset_drops_queue(void)
+{
+    g_autofree char *log = NULL, *extra = NULL;
+    uint64_t accepted, queued, pushed, lead;
+    int fd = g_file_open_tmp("sgi-rad1-trace-XXXXXX", &log, NULL);
+    Rad r;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-audiodev none,id=a -D %s "
+                            "-trace sgi_rad1_audio_*", log);
+    r = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+    chan_start(&r, &ANALOG_OUT, guest_alloc(&alloc, 4096), 4096);
+    qtest_clock_step(r.qts, MS(100));
+    chan_stop(&r, &ANALOG_OUT);
+    qtest_system_reset(r.qts);
+    for (unsigned i = 0; i < 40; i++) {
+        qtest_clock_step(r.qts, MS(10));
+    }
+    rad_quit(&r);
+
+    queue_totals(log, &accepted, &queued, &pushed, &lead);
+    g_assert_cmpuint(pushed, >=, 4800 - 480);
+    g_assert_cmpuint(accepted, <, pushed + lead);
+    g_unlink(log);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -972,6 +1122,11 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-rad1-pci/positions", test_positions);
     qtest_add_func("/sgi-rad1-pci/subcode-positions", test_subcode_positions);
     qtest_add_func("/sgi-rad1-pci/audio-out-trace", test_audio_out_trace);
+    qtest_add_func("/sgi-rad1-pci/audio-out-queue", test_audio_out_queue);
+    qtest_add_func("/sgi-rad1-pci/audio-out-stop-drains",
+                   test_audio_out_stop_drains);
+    qtest_add_func("/sgi-rad1-pci/audio-out-reset-drops-queue",
+                   test_audio_out_reset_drops_queue);
     qtest_add_func("/sgi-rad1-pci/reset", test_reset);
     qtest_add_func("/sgi-rad1-pci/migration", test_migration);
 

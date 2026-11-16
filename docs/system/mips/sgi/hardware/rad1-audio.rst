@@ -622,6 +622,19 @@ the first time its channel runs, so with a capture-capable backend the
 guest records the host's input. With no backend, or one that cannot
 capture, the input records silence.
 
+Output frames are read at the sample clock and handed to the voice; what the
+voice refuses waits in a queue of about 170 ms and goes out on its next
+callback, so a timer that fires late loses no sound unless the queue itself
+fills, when the newest frames are dropped. A rate change plays the queued
+tail at the new rate. A migration drops it, as the queue is host audio and
+not guest state. The ``output-lead-ns`` property (default 40 ms, 0 to
+disable) queues that much silence when an output channel starts, bounded by
+the voice's buffer (a 1024-frame voice holds about 23 ms at 44.1 kHz), so
+the host has sound to play while a late timer catches up. The sound then
+trails the DMA positions by the lead, an *approximation*, and the lead is
+an audio delay against the guest's video: set it to 0 for audio and video
+sync work. A stall longer than the lead still underruns the host.
+
 On the Octane only the analog input (``0x4c`` bit 0, both sets the same
 nonzero address, control ``0xfffff000``), the analog output (``0x58`` =
 ``0x20000001``, control ``0xfffff008``), the AES3-input subcode channel

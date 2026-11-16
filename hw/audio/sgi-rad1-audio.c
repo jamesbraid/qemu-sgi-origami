@@ -642,13 +642,15 @@ static void sgi_rad1_audio_status_ring_stop(SGIRad1AudioState *s)
     }
 }
 
+static void sgi_rad1_audio_out_drain(SGIRad1AudioChannel *c);
+
 /*
  * The backend calls these when a voice has room or has samples. The engines
- * move frames on their own timers
- * instead, so nothing happens here.
+ * move frames on their own timers; an output only drains its queue here.
  */
 static void sgi_rad1_audio_out_callback(void *opaque, int avail)
 {
+    sgi_rad1_audio_out_drain(opaque);
 }
 
 static void sgi_rad1_audio_in_callback(void *opaque, int avail)
@@ -801,7 +803,7 @@ static void sgi_rad1_audio_retune_voice(SGIRad1AudioChannel *c)
                                   sgi_rad1_audio_out_callback, &as);
         if (voice) {
             c->out_voice = voice;
-            sgi_rad1_audio_set_voice(c, c->running);
+            sgi_rad1_audio_set_voice(c, c->running || c->out_q_len);
             audio_be_close_out(be, old);
         }
     } else {
@@ -888,7 +890,10 @@ static void sgi_rad1_audio_chan_stop(SGIRad1AudioChannel *c,
         return;
     }
     c->running = false;
-    sgi_rad1_audio_set_voice(c, false);
+    /* A voice with output still queued stays active until it drains. */
+    if (!c->out_q_len) {
+        sgi_rad1_audio_set_voice(c, false);
+    }
     trace_sgi_rad1_audio_stop(sgi_rad1_audio_chan_index(c),
                               sgi_rad1_audio_chan_pointer(c), c->frames);
     trace_sgi_rad1_audio_stop_reason(sgi_rad1_audio_chan_index(c), reason,
@@ -918,13 +923,79 @@ static bool sgi_rad1_octane_out_muted(SGIRad1AudioChannel *c)
                 SGI_RAD1_AUDIO_REG_SHIFT_LOAD_DATA)] == 3);
 }
 
+/* Offer the queue to the voice; what it refuses waits for its callback. */
+static void sgi_rad1_audio_out_drain(SGIRad1AudioChannel *c)
+{
+    AudioBackend *be = sgi_rad1_audio_chan_be(c);
+    size_t took;
+
+    if (!be || !c->out_voice || !c->out_q_len) {
+        return;
+    }
+    took = audio_be_write(be, c->out_voice, c->out_q, c->out_q_len);
+    /* A backend may take part of a frame; keep queued frames whole. */
+    took -= took % (SGI_RAD1_AUDIO_HOST_CHANNELS * 2);
+    memmove(c->out_q, c->out_q + took, c->out_q_len - took);
+    c->out_q_len -= took;
+    trace_sgi_rad1_audio_accepted(sgi_rad1_audio_chan_index(c),
+                                  took / (SGI_RAD1_AUDIO_HOST_CHANNELS * 2),
+                                  c->out_q_len /
+                                  (SGI_RAD1_AUDIO_HOST_CHANNELS * 2));
+    if (!c->out_q_len && !c->running) {
+        sgi_rad1_audio_set_voice(c, false);
+    }
+}
+
+/* Queue PCM bytes (silence for a null buffer) behind what is waiting. */
+static void sgi_rad1_audio_out_feed(SGIRad1AudioChannel *c, const void *pcm,
+                                    size_t len)
+{
+    size_t room = sizeof(c->out_q) - c->out_q_len;
+
+    if (len > room) {
+        trace_sgi_rad1_audio_dropped(sgi_rad1_audio_chan_index(c),
+                                     (len - room) /
+                                     (SGI_RAD1_AUDIO_HOST_CHANNELS * 2));
+        len = room;
+    }
+    if (pcm) {
+        memcpy(c->out_q + c->out_q_len, pcm, len);
+    } else {
+        memset(c->out_q + c->out_q_len, 0, len);
+    }
+    c->out_q_len += len;
+    sgi_rad1_audio_out_drain(c);
+}
+
+/*
+ * Queue silence ahead of a stream, up to the voice's buffer. A restart
+ * drops any tail still queued, and so does an output with no backend.
+ */
+static void sgi_rad1_audio_out_lead(SGIRad1AudioChannel *c)
+{
+    AudioBackend *be = sgi_rad1_audio_chan_be(c);
+    uint64_t frames = muldiv64(c->dev->output_lead_ns,
+                               sgi_rad1_audio_chan_freq(c),
+                               NANOSECONDS_PER_SECOND);
+
+    c->out_q_len = 0;
+    if (!be || !c->out_voice || !frames) {
+        return;
+    }
+    frames = MIN(frames, audio_be_get_buffer_size_out(be, c->out_voice) /
+                         (SGI_RAD1_AUDIO_HOST_CHANNELS * 2));
+    trace_sgi_rad1_audio_lead(sgi_rad1_audio_chan_index(c), frames);
+    sgi_rad1_audio_out_feed(c, NULL,
+                            frames * SGI_RAD1_AUDIO_HOST_CHANNELS * 2);
+}
+
 /*
  * One step of an output: read the ring frames at the pointer and push them to
  * the voice as stereo 16-bit frames
  * (sgi-rad1-audio-pcm.h). The read happens whatever the backend accepts, so
  * the pointer and positions advance the
- * same with or without an audio device; a backend that takes less drops the
- * rest.
+ * same with or without an audio device; a backend that takes less leaves
+ * the rest queued.
  */
 static bool sgi_rad1_audio_out_chunk(SGIRad1AudioChannel *c, uint8_t *ring,
                                      size_t frames)
@@ -943,8 +1014,8 @@ static bool sgi_rad1_audio_out_chunk(SGIRad1AudioChannel *c, uint8_t *ring,
         if (sgi_rad1_octane_out_muted(c)) {
             memset(pcm, 0, frames * SGI_RAD1_AUDIO_HOST_CHANNELS * 2);
         }
-        audio_be_write(be, c->out_voice, pcm,
-                       frames * SGI_RAD1_AUDIO_HOST_CHANNELS * 2);
+        sgi_rad1_audio_out_feed(c, pcm,
+                                frames * SGI_RAD1_AUDIO_HOST_CHANNELS * 2);
         c->pushed += frames;
         if (trace_event_get_state_backends(TRACE_SGI_RAD1_AUDIO_OUT)) {
             trace_sgi_rad1_audio_out(sgi_rad1_audio_chan_index(c), c->pushed,
@@ -1167,6 +1238,9 @@ static void sgi_rad1_audio_chan_start(SGIRad1AudioChannel *c)
     c->start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     c->running = true;
     sgi_rad1_audio_set_voice(c, true);
+    if (sgi_rad1_audio_chan_info(c)->output) {
+        sgi_rad1_audio_out_lead(c);
+    }
     trace_sgi_rad1_audio_start(sgi_rad1_audio_chan_index(c), base, c->len,
                                tag);
     sgi_rad1_audio_chan_arm(c);
@@ -2245,6 +2319,9 @@ static void sgi_rad1_audio_reset_hold(Object *obj, ResetType type)
         SGIRad1AudioChannel *c = &s->chan[i];
 
         sgi_rad1_audio_chan_stop(c, "reset");
+        /* A stopped channel's queued tail does not play into the next boot. */
+        c->out_q_len = 0;
+        sgi_rad1_audio_set_voice(c, false);
         c->base = 0;
         c->len = 0;
         c->offset = 0;
@@ -2409,6 +2486,7 @@ static int sgi_rad1_audio_post_load(void *opaque, int version_id)
         if (!sgi_rad1_audio_chan_valid(&s->chan[i])) {
             return -EINVAL;
         }
+        s->chan[i].out_q_len = 0;
     }
     if (s->status_ring_slots > SGI_RAD1_AUDIO_SLOT_MAX ||
         (s->status_ring_slots &&
@@ -2679,6 +2757,8 @@ static const Property sgi_rad1_audio_properties[] = {
     DEFINE_PROP_STRING("genlock", SGIRad1AudioState, genlock),
     DEFINE_PROP_UINT32("status-batch-ns", SGIRad1AudioState,
                        status_batch_ns, 0),
+    DEFINE_PROP_UINT32("output-lead-ns", SGIRad1AudioState,
+                       output_lead_ns, 40000000),
 };
 
 static void sgi_rad1_audio_class_init(ObjectClass *klass, const void *data)
