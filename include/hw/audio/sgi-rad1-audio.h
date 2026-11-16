@@ -632,6 +632,8 @@ typedef enum SGIRad1AudioGenlock {
 #define SGI_RAD1_AUDIO_TICK_FRAMES          8
 /* Ring bytes moved per DMA access; a whole number of frames of any type. */
 #define SGI_RAD1_AUDIO_CHUNK_BYTES          1024
+/* Room for the voice's refusals: about 170 ms of 48 kHz stereo. */
+#define SGI_RAD1_AUDIO_OUT_Q_BYTES          32768
 
 /*
  * The digital channels, flagged defaults for AES3 and ADAT, where the words
@@ -708,6 +710,9 @@ typedef struct SGIRad1AudioChannel {
     int64_t start_ns;
     uint64_t frames;
     uint64_t pushed;            /* frames handed to the voice, ever */
+    /* Output bytes the voice has not yet taken, oldest first. */
+    uint8_t out_q[SGI_RAD1_AUDIO_OUT_Q_BYTES];
+    uint32_t out_q_len;
     /* Octane analog channels: the rate their clock generator sets. */
     uint32_t freq;
 } SGIRad1AudioChannel;
@@ -786,6 +791,8 @@ struct SGIRad1AudioState {
     uint64_t status_done;
     /* Wake the status engine about this often, in whole intervals (0: each). */
     uint32_t status_batch_ns;
+    /* Silence queued ahead of an output stream so a late timer finds sound. */
+    uint32_t output_lead_ns;
     /* While a batched slot is filled, the time it is filled for. */
     bool fill_at_valid;
     int64_t fill_at_ns;

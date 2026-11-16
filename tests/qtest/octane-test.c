@@ -4662,7 +4662,9 @@ static void octane_rad_output_samples(uint64_t elapsed_ns,
     quoted = g_shell_quote(path);
     extra = g_strdup_printf("-audiodev wav,id=radwav,path=%s,"
                              "out.frequency=44100,out.channels=2,out.format=s16 "
-                             "-global sgi-rad1-octane.audiodev=radwav", quoted);
+                             "-global sgi-rad1-octane.audiodev=radwav "
+                             "-global sgi-rad1-octane.output-lead-ns=0",
+                             quoted);
     qts = octane_start_args(extra);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     octane_rad_map(qts);
@@ -4984,13 +4986,15 @@ static void octane_rad_tune_setup(QTestState *qts, uint64_t pci,
     qtest_writel(qts, RAD_BAR0 + 0x88, 3);
 }
 
+/* The output lead is off: the WAV counts frames, not the lead's silence. */
 static QTestState *octane_rad_wav_start(const char *path, uint32_t rate,
                                         const char *extra)
 {
     g_autofree char *quoted = g_shell_quote(path);
     g_autofree char *args = g_strdup_printf(
         "-audiodev wav,id=radwav,path=%s,out.frequency=%u,out.channels=2,"
-        "out.format=s16 -global sgi-rad1-octane.audiodev=radwav %s",
+        "out.format=s16 -global sgi-rad1-octane.audiodev=radwav "
+        "-global sgi-rad1-octane.output-lead-ns=0 %s",
         quoted, rate, extra);
     QTestState *qts = octane_start_args(args);
 
