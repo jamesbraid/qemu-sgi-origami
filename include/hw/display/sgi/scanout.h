@@ -89,6 +89,11 @@ typedef struct SGIScanoutGpuOps {
                     void *done_opaque);
     /* No compose is running or will call done after this returns. */
     void (*quiesce)(void *opaque);
+    /*
+     * Optional: display lines first .. first + count - 1 were invalidated.
+     * Any thread, and not a mark of what the next compose reads.
+     */
+    void (*damaged)(void *opaque, int first, int count);
 } SGIScanoutGpuOps;
 
 typedef struct SGIScanoutGpu SGIScanoutGpu;
@@ -178,12 +183,16 @@ void sgi_scanout_invalidate_plane(SGIScanout *s, const SGIPlane *p,
 
 /*
  * Lend GPU-image viewers the family's GPU-composed picture; others keep
- * resolve_row(). Call after sgi_scanout_init() with the cursor off.
+ * resolve_row(). Call after sgi_scanout_init(). With composite_cursor set the
+ * composed picture has to carry the cursor image as sgi_scanout_resolve_line()
+ * draws it.
  */
 void sgi_scanout_set_gpu(SGIScanout *s, const SGIScanoutGpuOps *ops,
                          void *opaque);
 /* The family's GPU has finished opening: viewers refused for it may have it. */
 void sgi_scanout_gpu_ready(SGIScanout *s);
+/* Display line y as a shared-memory viewer sees it: resolved, cursor drawn. */
+void sgi_scanout_resolve_line(SGIScanout *s, unsigned y, uint32_t *dst);
 
 /* Resolve the dirty lines, draw the cursor if composited, present. */
 void sgi_scanout_update(SGIScanout *s);
