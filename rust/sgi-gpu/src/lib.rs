@@ -14,6 +14,9 @@ mod frame;
 mod frame_viewer_test;
 mod scanout;
 mod scanout_common;
+mod scanout_mgras;
+#[cfg(test)]
+mod test_util;
 mod vpro;
 
 // The board engines' C entries link into this one static library, so a QEMU
