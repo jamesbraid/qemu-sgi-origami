@@ -13,6 +13,7 @@ mod frame;
 #[cfg(all(test, target_os = "linux"))]
 mod frame_viewer_test;
 mod scanout;
+mod scanout_common;
 mod vpro;
 
 // The board engines' C entries link into this one static library, so a QEMU

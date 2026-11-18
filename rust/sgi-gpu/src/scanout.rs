@@ -3,15 +3,14 @@
 //! A worker thread uploads the table snapshot and changed id rows, submits and waits; `done` runs there.
 
 use std::ffi::c_void;
-use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use sgi_gpu_core::Gpu;
 
 use crate::device::{from_c, SgiGpu};
 use crate::frame::SgiGpuFrame;
 use crate::plane::SgiGpuPlane;
+use crate::scanout_common::{compose_job, DoneFn, Kernel, Raw, Worker};
 
 const LUT_WORDS: usize = 0x2000;
 const DISPMODES: usize = 32;
@@ -47,8 +46,7 @@ pub struct IdRows {
 /// The GPU side of one board's scan-out: pipeline, tables, id planes.
 pub struct VproCompose {
     gpu: Arc<Gpu>,
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
+    kernel: Kernel,
     tables: wgpu::Buffer,
     ids: wgpu::Buffer,
     overlay: wgpu::Buffer,
@@ -57,41 +55,18 @@ pub struct VproCompose {
     plane_height: u32,
 }
 
-fn storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None },
-        count: None,
-    }
-}
-
 impl VproCompose {
     /// For planes of `plane_width` x `plane_height` words.
     pub fn new(gpu: &Arc<Gpu>, plane_width: u32, plane_height: u32) -> Result<VproCompose, String> {
         if plane_width == 0 || plane_height == 0 || plane_width % 4 != 0 {
             return Err(format!("scanout: bad plane size {plane_width} x {plane_height}"));
         }
-        let layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("vpro scanout"),
-            entries: &[storage(0, true), storage(1, false), storage(2, true), storage(3, true), storage(4, true), storage(5, true)],
-        });
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("vpro scanout"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-        let playout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("vpro scanout"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("vpro scanout"),
-            layout: Some(&playout),
-            module: &module,
-            entry_point: Some("scanout"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let kernel = Kernel::new(gpu, "vpro scanout", SHADER, &["scanout"], 6, &[1]);
         let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let id_bytes = plane_width as u64 * plane_height as u64;
         Ok(VproCompose {
             gpu: Arc::clone(gpu),
-            layout,
-            pipeline,
+            kernel,
             tables: gpu.buffer("vpro scanout tables", TABLE_WORDS as u64 * 4, usage),
             ids: gpu.buffer("vpro scanout ids", id_bytes.next_multiple_of(4), usage),
             overlay: gpu.buffer("vpro scanout overlay", id_bytes.next_multiple_of(4), usage),
@@ -121,28 +96,7 @@ impl VproCompose {
             at += part.len();
         }
         self.gpu.write(&self.tables, 0, bytemuck::cast_slice(&words));
-        let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("vpro scanout"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.tables.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: frame.buffer().as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: buf0.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: buf1.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: self.ids.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: self.overlay.as_entire_binding() },
-            ],
-        });
-        let mut enc = self.gpu.encoder("vpro scanout");
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("vpro scanout"), timestamp_writes: None });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
-        }
-        let index = self.gpu.submit(enc);
-        self.gpu.check()?;
-        Ok(index)
+        self.kernel.run(&self.gpu, &[&self.tables, frame.buffer(), buf0, buf1, &self.ids, &self.overlay], &[(0, w.div_ceil(8), h.div_ceil(8))])
     }
 
     /// Compose and wait for the GPU: the host-fence mode.
@@ -152,56 +106,11 @@ impl VproCompose {
     }
 }
 
-// ---- the worker and the C interface (include/hw/display/sgi-gpu-scanout.h) ----
-
-struct Raw<T>(*mut T);
-// SAFETY: the C side keeps each pointee alive until the job's `done` ran or
-// `sgi_gpu_vpro_scanout_quiesce` returned.
-unsafe impl<T> Send for Raw<T> {}
-
-enum Job {
-    Compose { tables: Box<SgiGpuVproTables>, rows: Vec<IdRows>, planes: [Raw<SgiGpuPlane>; 2], frame: Raw<SgiGpuFrame>, done: DoneFn, opaque: Raw<c_void> },
-    Quiesce(Sender<()>),
-}
-
-type DoneFn = unsafe extern "C" fn(opaque: *mut c_void, ok: bool);
+// ---- the C interface (include/hw/display/sgi-gpu-scanout.h) ----
 
 pub struct SgiGpuVproScanout {
     compose: Arc<VproCompose>,
-    jobs: Option<Sender<Job>>,
-    worker: Option<JoinHandle<()>>,
-}
-
-fn run(compose: Arc<VproCompose>, jobs: std::sync::mpsc::Receiver<Job>) {
-    for job in jobs {
-        match job {
-            Job::Compose { tables, rows, planes, frame, done, opaque } => {
-                // SAFETY: see Raw.
-                let ok = unsafe {
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let (b0, b1) = ((*planes[0].0).buffer(), (*planes[1].0).buffer());
-                        compose.compose_wait(&tables, &rows, b0, b1, &*frame.0)
-                    }));
-                    match r {
-                        Ok(Ok(())) => true,
-                        Ok(Err(e)) => {
-                            eprintln!("sgi-gpu: scanout compose: {e}");
-                            false
-                        }
-                        Err(_) => {
-                            eprintln!("sgi-gpu: scanout compose panicked");
-                            false
-                        }
-                    }
-                };
-                // SAFETY: the C callback is valid for `opaque`.
-                unsafe { done(opaque.0, ok) };
-            }
-            Job::Quiesce(ack) => {
-                let _ = ack.send(());
-            }
-        }
-    }
+    worker: Worker,
 }
 
 /// # Safety
@@ -209,20 +118,9 @@ fn run(compose: Arc<VproCompose>, jobs: std::sync::mpsc::Receiver<Job>) {
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_vpro_scanout_new(gpu: *mut SgiGpu, width: u32, height: u32) -> *mut SgiGpuVproScanout {
     let Some(gpu) = from_c(gpu).and_then(|g| g.gpu()) else { return std::ptr::null_mut() };
-    match VproCompose::new(gpu, width, height) {
-        Ok(c) => {
-            let compose = Arc::new(c);
-            let (tx, rx) = channel();
-            let c2 = Arc::clone(&compose);
-            let worker = std::thread::Builder::new().name("sgi-gpu scanout".into()).spawn(move || run(c2, rx));
-            match worker {
-                Ok(worker) => Box::into_raw(Box::new(SgiGpuVproScanout { compose, jobs: Some(tx), worker: Some(worker) })),
-                Err(e) => {
-                    eprintln!("sgi-gpu: scanout worker: {e}");
-                    std::ptr::null_mut()
-                }
-            }
-        }
+    let made = VproCompose::new(gpu, width, height).and_then(|c| Ok(SgiGpuVproScanout { compose: Arc::new(c), worker: Worker::new("sgi-gpu scanout")? }));
+    match made {
+        Ok(sc) => Box::into_raw(Box::new(sc)),
         Err(e) => {
             eprintln!("sgi-gpu: {e}");
             std::ptr::null_mut()
@@ -236,13 +134,8 @@ pub unsafe extern "C" fn sgi_gpu_vpro_scanout_new(gpu: *mut SgiGpu, width: u32, 
 /// `sc` is from `sgi_gpu_vpro_scanout_new`.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_vpro_scanout_free(sc: *mut SgiGpuVproScanout) {
-    if sc.is_null() {
-        return;
-    }
-    let mut sc = Box::from_raw(sc);
-    sc.jobs = None;
-    if let Some(w) = sc.worker.take() {
-        let _ = w.join();
+    if !sc.is_null() {
+        drop(Box::from_raw(sc));
     }
 }
 
@@ -252,10 +145,8 @@ pub unsafe extern "C" fn sgi_gpu_vpro_scanout_free(sc: *mut SgiGpuVproScanout) {
 /// `sc` is live.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_vpro_scanout_quiesce(sc: *mut SgiGpuVproScanout) {
-    let Some(sc) = sc.as_ref() else { return };
-    let (ack, wait) = channel();
-    if sc.jobs.as_ref().is_some_and(|j| j.send(Job::Quiesce(ack)).is_ok()) {
-        let _ = wait.recv();
+    if let Some(sc) = sc.as_ref() {
+        sc.worker.quiesce();
     }
 }
 
@@ -291,8 +182,12 @@ pub unsafe extern "C" fn sgi_gpu_vpro_scanout_compose(
         }
         rows.push(IdRows { y: row_y, did: std::slice::from_raw_parts(did, len).to_vec(), overlay: std::slice::from_raw_parts(overlay, len).to_vec() });
     }
-    let job = Job::Compose { tables: Box::new(tables.clone()), rows, planes: [Raw(buf0), Raw(buf1)], frame: Raw(frame), done, opaque: Raw(opaque) };
-    sc.jobs.as_ref().is_some_and(|j| j.send(job).is_ok())
+    let (tables, planes, frame, compose) = (Box::new(tables.clone()), [Raw(buf0), Raw(buf1)], Raw(frame), Arc::clone(&sc.compose));
+    sc.worker.run(compose_job("scanout compose", done, Raw(opaque), move || {
+        // SAFETY: the planes and the frame stay until `done` ran.
+        let (b0, b1, frame) = unsafe { ((*planes[0].get()).buffer(), (*planes[1].get()).buffer(), &*frame.get()) };
+        compose.compose_wait(&tables, &rows, b0, b1, frame)
+    }))
 }
 
 #[cfg(test)]
