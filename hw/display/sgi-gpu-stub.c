@@ -126,3 +126,29 @@ bool sgi_gpu_vpro_scanout_compose(SgiGpuVproScanout *sc,
 {
     return false;
 }
+
+SgiGpuMgrasScanout *sgi_gpu_mgras_scanout_new(SgiGpu *gpu, uint32_t width,
+                                              uint32_t height)
+{
+    return NULL;
+}
+
+void sgi_gpu_mgras_scanout_free(SgiGpuMgrasScanout *sc)
+{
+}
+
+void sgi_gpu_mgras_scanout_quiesce(SgiGpuMgrasScanout *sc)
+{
+}
+
+bool sgi_gpu_mgras_scanout_compose(SgiGpuMgrasScanout *sc,
+                                   const SgiGpuMgrasTables *tables,
+                                   uint32_t row_y, uint32_t row_count,
+                                   const uint8_t *overlay,
+                                   SgiGpuPlane *const *planes,
+                                   SgiGpuFrame *frame,
+                                   void (*done)(void *opaque, bool ok),
+                                   void *opaque)
+{
+    return false;
+}
