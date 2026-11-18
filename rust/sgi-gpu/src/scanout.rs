@@ -193,25 +193,10 @@ pub unsafe extern "C" fn sgi_gpu_vpro_scanout_compose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sgi_gpu_core::GpuOptions;
+    use crate::test_util::{open_gpu, Rng};
 
     const W: u32 = 160;
     const H: u32 = 96;
-
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u32 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            (self.0 >> 16) as u32
-        }
-
-        fn below(&mut self, n: u32) -> u32 {
-            self.next() % n
-        }
-    }
 
     /// odyssey_resolve_row() and odyssey_cursor_row() in hw/misc/sgi-odyssey.c,
     /// written out again for one row.
@@ -295,16 +280,9 @@ mod tests {
     }
 
     fn open() -> Option<(Arc<Gpu>, wgpu::Buffer, wgpu::Buffer)> {
-        let gpu = match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!("SKIPPED: no GPU for the scanout parity test: {e}");
-                return None;
-            }
-        };
-        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let size = W as u64 * H as u64 * 4;
-        let (b0, b1) = (gpu.buffer("b0", size, usage), gpu.buffer("b1", size, usage));
+        let gpu = open_gpu("scanout")?;
+        let size = W as usize * H as usize;
+        let (b0, b1) = (crate::test_util::plane_buffer(&gpu, "b0", size), crate::test_util::plane_buffer(&gpu, "b1", size));
         Some((gpu, b0, b1))
     }
 
@@ -357,7 +335,6 @@ mod tests {
     #[test]
     fn matches_the_cpu_resolve_on_random_planes() {
         let Some((gpu, b0, b1)) = open() else { return };
-        eprintln!("adapter: {}", gpu.caps);
         let (differing, total) = compare(&gpu, &b0, &b1, 21, false);
         assert_eq!(differing, 0, "{differing} of {total} words differ");
         let (spoiled, _) = compare(&gpu, &b0, &b1, 2, true);
