@@ -11,6 +11,8 @@ use sgi_gpu_core::{Gpu, GpuOptions};
 
 use crate::frame::{SgiGpuFrame, EXPORT_DMABUF};
 use crate::scanout::{IdRows, SgiGpuVproTables, VproCompose};
+use crate::scanout_mgras::{MgrasCompose, SgiGpuMgrasTables};
+use crate::test_util::plane_buffer;
 
 const W: u32 = 1280;
 const H: u32 = 1024;
@@ -140,35 +142,18 @@ fn percentile(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p) as usize]
 }
 
-#[test]
-fn a_viewer_imports_the_lent_frame_and_the_routes_are_timed() {
-    let gpu: Arc<Gpu> = match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("SKIPPED: no GPU: {e}");
-            return;
-        }
-    };
-    let frame = SgiGpuFrame::new(&gpu, W, H).unwrap();
+/// The frame a viewer imports must show what the producer reads back, then the producer side per
+/// frame is timed for a GPU slot against readback into a memfd. `compose(i)` changes one row of the
+/// board's input, composes into `frame` and waits.
+fn check_and_time(name: &str, gpu: &Arc<Gpu>, frame: &SgiGpuFrame, mut compose: impl FnMut(u32)) {
     let info = frame.export_info();
     if info.kind != EXPORT_DMABUF {
         eprintln!("SKIPPED: {} cannot export a dma-buf; the frame is read back instead", gpu.caps.adapter);
         return;
     }
     let viewer = Viewer::new().expect("a viewer device");
-    let compose = VproCompose::new(&gpu, W, H).unwrap();
-    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
     let size = W as u64 * H as u64 * 4;
-    let (b0, b1) = (gpu.buffer("b0", size, usage), gpu.buffer("b1", size, usage));
-    // Plane words that differ pixel to pixel, through colormap group 0.
-    let plane: Vec<u32> = (0..W * H).map(|i| i.wrapping_mul(2654435761)).collect();
-    gpu.write(&b0, 0, bytemuck::cast_slice(&plane));
-    let mut t = SgiGpuVproTables { width: W, height: H, displayed_buffer: 0, lut: [0; 0x2000], dispmode: [0; 32], overlay_mode: [0; 8], cursor: [0; 0x100] };
-    t.lut.iter_mut().enumerate().for_each(|(i, w)| *w = (i as u32).wrapping_mul(0x9e37_79b1) & 0x3fff_ffff);
-    let rows = [IdRows { y: 0, did: vec![0; (W * H) as usize], overlay: vec![0; (W * H) as usize] }];
-    compose.compose_wait(&t, &rows, &b0, &b1, &frame).unwrap();
-
-    // The viewer's import must show what the producer reads back.
+    compose(0);
     let mut readback = vec![0u32; (W * H) as usize];
     frame.read(&mut readback, W as usize).unwrap();
     let want = checksum(&readback, W as usize, H as usize, W as usize);
@@ -176,23 +161,20 @@ fn a_viewer_imports_the_lent_frame_and_the_routes_are_timed() {
     assert!(fd >= 0);
     let seen = viewer.read(fd, info.stride as u64 * H as u64).expect("import and read");
     let got = checksum(&seen, W as usize, H as usize, info.stride as usize / 4);
-    assert_eq!(got, want, "the viewer's import differs from the readback");
+    assert_eq!(got, want, "{name}: the viewer's import differs from the readback");
     assert_ne!(want, 0);
 
-    // Timing: producer side per frame, GPU slot against readback and a memfd.
     let frames = 300;
     let memfd = unsafe { libc::memfd_create(c"shm-slot".as_ptr(), 0) };
     assert!(memfd >= 0 && unsafe { libc::ftruncate(memfd, size as i64) } == 0);
     let map = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, memfd, 0) } as *mut u32;
     assert!(map as isize != -1);
     let mut verified = 0;
-    for (name, shm) in [("gpu-slot", false), ("shm", true)] {
+    for (route, shm) in [("gpu-slot", false), ("shm", true)] {
         let (mut lat, mut cpu) = (Vec::new(), 0u64);
         for i in 0..frames + 30 {
-            // One row of the plane changes each frame, so each compose is new.
-            gpu.write(&b0, 0, bytemuck::cast_slice(&vec![i as u32 ^ 0x5a5a_5a5a; W as usize]));
             let (c0, t0) = (cpu_ns(), Instant::now());
-            compose.compose_wait(&t, &[], &b0, &b1, &frame).unwrap();
+            compose(i + 1);
             if shm {
                 frame.read(&mut readback, W as usize).unwrap();
                 // SAFETY: the map is `size` bytes.
@@ -208,22 +190,87 @@ fn a_viewer_imports_the_lent_frame_and_the_routes_are_timed() {
                 frame.read(&mut readback, W as usize).unwrap();
                 let fd = unsafe { libc::dup(info.handle as RawFd) };
                 let seen = viewer.read(fd, info.stride as u64 * H as u64).unwrap();
-                assert_eq!(checksum(&seen, W as usize, H as usize, info.stride as usize / 4), checksum(&readback, W as usize, H as usize, W as usize), "frame {i}");
+                assert_eq!(checksum(&seen, W as usize, H as usize, info.stride as usize / 4), checksum(&readback, W as usize, H as usize, W as usize), "{name} frame {i}");
                 verified += 1;
             }
         }
         eprintln!(
-            "TIMING {name} {W}x{H} on {}: producer latency p50 {:.2} ms p95 {:.2} ms, producer CPU {:.2} ms/frame ({frames} frames)",
+            "TIMING {name} {route} {W}x{H} on {}: producer latency p50 {:.2} ms p95 {:.2} ms, producer CPU {:.2} ms/frame ({frames} frames)",
             gpu.caps.adapter,
             percentile(&mut lat.clone(), 0.5),
             percentile(&mut lat, 0.95),
             cpu as f64 / frames as f64 / 1e6
         );
     }
-    eprintln!("viewer verified {verified} frames of the lent route");
+    eprintln!("{name}: viewer verified {verified} frames of the lent route");
     // SAFETY: undo the map and fd made above.
     unsafe {
         libc::munmap(map as *mut _, size as usize);
         libc::close(memfd);
     }
+}
+
+fn open() -> Option<(Arc<Gpu>, SgiGpuFrame)> {
+    let gpu: Arc<Gpu> = match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("SKIPPED: no GPU: {e}");
+            return None;
+        }
+    };
+    let frame = SgiGpuFrame::new(&gpu, W, H).unwrap();
+    Some((gpu, frame))
+}
+
+#[test]
+fn a_viewer_imports_the_vpro_frame_and_the_routes_are_timed() {
+    let Some((gpu, frame)) = open() else { return };
+    let compose = VproCompose::new(&gpu, W, H).unwrap();
+    let size = (W * H) as usize;
+    let (b0, b1) = (plane_buffer(&gpu, "b0", size), plane_buffer(&gpu, "b1", size));
+    // Plane words that differ pixel to pixel, through colormap group 0.
+    let plane: Vec<u32> = (0..W * H).map(|i| i.wrapping_mul(2654435761)).collect();
+    gpu.write(&b0, 0, bytemuck::cast_slice(&plane));
+    let mut t = SgiGpuVproTables { width: W, height: H, displayed_buffer: 0, lut: [0; 0x2000], dispmode: [0; 32], overlay_mode: [0; 8], cursor: [0; 0x100] };
+    t.lut.iter_mut().enumerate().for_each(|(i, w)| *w = (i as u32).wrapping_mul(0x9e37_79b1) & 0x3fff_ffff);
+    let rows = [IdRows { y: 0, did: vec![0; size], overlay: vec![0; size] }];
+    compose.compose_wait(&t, &rows, &b0, &b1, &frame).unwrap();
+    check_and_time("vpro", &gpu, &frame, |i| {
+        // One row of the plane changes each frame, so each compose is new.
+        gpu.write(&b0, 0, bytemuck::cast_slice(&vec![i ^ 0x5a5a_5a5a; W as usize]));
+        compose.compose_wait(&t, &[], &b0, &b1, &frame).unwrap();
+    });
+}
+
+#[test]
+fn a_viewer_imports_the_mgras_frame_and_the_routes_are_timed() {
+    let Some((gpu, frame)) = open() else { return };
+    let compose = MgrasCompose::new(&gpu, W, H).unwrap();
+    let size = (W * H) as usize;
+    let planes: Vec<_> = (0..5).map(|i| plane_buffer(&gpu, &format!("plane {i}"), size)).collect();
+    let words: Vec<u32> = (0..W * H).map(|i| i.wrapping_mul(2654435761)).collect();
+    // Colour-indexed and direct pixels alternate.
+    let formats: Vec<u32> = (0..W * H).map(|i| i % 2).collect();
+    gpu.write(&planes[0], 0, bytemuck::cast_slice(&words));
+    gpu.write(&planes[1], 0, bytemuck::cast_slice(&formats));
+    let mut t = Box::new(SgiGpuMgrasTables {
+        width: W, height: H, enabled: 1, cursor_on: 1, cursor_x: 200, cursor_y: 200, cursor_ink: 0xff00ff, main_entry: 0x40, overlay_entry: 0x40 + H, buf_select: 0,
+        mode: [0; 32], overlay_mode: [0; 32], cmap: [0; 8192], cursor_mask: [0xffff_0000; 32], cursor_select: [0; 32], sram: [0; 0x8000], lut: [[0; 256]; 3],
+    });
+    t.cmap.iter_mut().enumerate().for_each(|(i, c)| *c = (i as u32).wrapping_mul(0x9e37_79b1));
+    for c in 0..3 {
+        t.lut[c].iter_mut().enumerate().for_each(|(i, l)| *l = (i as u8).wrapping_mul(3));
+    }
+    // Every line: display ID 0 from column 0, then a second ID from column 640.
+    for y in 0..H as usize {
+        t.sram[0x40 + y] = 0x1000;
+        t.sram[0x40 + H as usize + y] = 0x1000;
+    }
+    t.sram[0x1000..0x1004].copy_from_slice(&[0, (640 << 5) | 1, 0xffe0, 0]);
+    let rows = [crate::scanout_mgras::OverlayRows { y: 0, bytes: vec![0; size] }];
+    compose.compose_wait(&t, &rows, [&planes[0], &planes[1], &planes[2], &planes[3], &planes[4]], W, &frame).unwrap();
+    check_and_time("mgras", &gpu, &frame, |i| {
+        gpu.write(&planes[0], 0, bytemuck::cast_slice(&vec![i ^ 0x5a5a_5a5a; W as usize]));
+        compose.compose_wait(&t, &[], [&planes[0], &planes[1], &planes[2], &planes[3], &planes[4]], W, &frame).unwrap();
+    });
 }
