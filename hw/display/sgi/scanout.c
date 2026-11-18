@@ -132,6 +132,14 @@ static void sgi_scanout_retrace(void *opaque)
     sgi_scanout_arm(s);
 }
 
+/* A GPU compose in flight, until the main loop has told display-shm. */
+struct SGIScanoutGpu {
+    SGIScanout *s;              /* NULL once the scanout is gone */
+    const SGIScanoutGpuOps *ops;
+    void *opaque;
+    unsigned inflight;
+};
+
 void sgi_scanout_invalidate(SGIScanout *s, int first, int count)
 {
     int h = s->frame ? s->mode.height : 0;
@@ -148,8 +156,13 @@ void sgi_scanout_invalidate(SGIScanout *s, int first, int count)
      */
     sgi_display_head_invalidated(s, first, last - first + 1);
     /* Its GPU frames are drawn from marks of their own, never from dirty. */
-    if (s->gpu && dshm_head_active(s->dshm)) {
-        dshm_head_mark(s->dshm, first, last - first + 1);
+    if (s->gpu) {
+        if (s->gpu->ops->damaged) {
+            s->gpu->ops->damaged(s->gpu->opaque, first, last - first + 1);
+        }
+        if (dshm_head_active(s->dshm)) {
+            dshm_head_mark(s->dshm, first, last - first + 1);
+        }
     }
     /*
      * A band-parallel draw marks rows from several threads at once, a
@@ -528,14 +541,6 @@ static const GraphicHwOps sgi_scanout_gfx_ops = {
     .gfx_update = sgi_scanout_gfx_update,
 };
 
-/* A GPU compose in flight, until the main loop has told display-shm. */
-struct SGIScanoutGpu {
-    SGIScanout *s;              /* NULL once the scanout is gone */
-    const SGIScanoutGpuOps *ops;
-    void *opaque;
-    unsigned inflight;
-};
-
 typedef struct SGIScanoutGpuJob {
     SGIScanoutGpu *g;
     uint32_t id;
@@ -571,14 +576,17 @@ static const DShmGpuOps sgi_scanout_dshm_gpu_ops = {
 };
 
 /* The shared-memory viewers' line, as resolve_row() and the cursor give it. */
-static void sgi_scanout_dshm_resolve(void *opaque, unsigned y, uint32_t *dst)
+void sgi_scanout_resolve_line(SGIScanout *s, unsigned y, uint32_t *dst)
 {
-    SGIScanout *s = opaque;
-
     s->ops->resolve_row(s->opaque, y, dst);
     if (s->composite_cursor) {
         sgi_scanout_draw_cursor_row(s, y, dst);
     }
+}
+
+static void sgi_scanout_dshm_resolve(void *opaque, unsigned y, uint32_t *dst)
+{
+    sgi_scanout_resolve_line(opaque, y, dst);
 }
 
 static void sgi_scanout_gpu_finish(void *opaque)
@@ -661,7 +669,7 @@ static void sgi_scanout_dshm_sample(void *opaque)
 void sgi_scanout_set_gpu(SGIScanout *s, const SGIScanoutGpuOps *ops,
                          void *opaque)
 {
-    assert(!s->gpu && !s->composite_cursor);
+    assert(!s->gpu);
     s->gpu = g_new0(SGIScanoutGpu, 1);
     s->gpu->s = s;
     s->gpu->ops = ops;
