@@ -323,21 +323,27 @@ scales the console's 0 to 32767 range onto the far edge on both axes,
 *approximation*: a real tablet's active area is what the stylus can reach,
 not the console's.
 
-The ``margin`` option (0 to 49, default 0) insets the console's range by that
-percent of the axis at each end. Give it at creation, as
-``-chardev wacom-iv,id=tablet,margin=5``, or change it later with ``qom-set``
-on ``/chardevs/ID``. A value outside 0 to 49 is refused either way.
-It is host-side input mapping only: the device's replies are unchanged. It
-exists because dlwacom 3.03 under Inferno 4.7.2 IR2 appears to leave about 5
-percent of the tablet at each edge outside its screen mapping, *inferred*
-from a fit to the measured slope (1.11 times the ideal) and offset. With the
-default margin, host positions in the outer 5 percent of the console all land
-on the screen edge. Measured on the Onyx2 at 1280x1024, ``margin`` 5 brings
-the model's cursor to within 3 pixels of the host position.
-The root cause is *unknown*: ``DLMargin "2"`` in the driver's configuration
-does not obviously give 5 percent and the driver was not traced. The stock
-IRIX ``wacom`` module and the Linux driver were not checked for the same
-inset. A real tablet has no such property, so it is an *approximation*.
+The ``margin`` option (0 to 49, default 0) insets the tablet range the
+console's 0 to 32767 maps onto by that percent of the axis at each end. Give
+it at creation, as ``-chardev wacom-iv,id=tablet,margin=5``, or change it
+later with ``qom-set`` on ``/chardevs/ID``. A value outside 0 to 49 is refused
+either way. It is host-side input mapping only: the device's replies are
+unchanged. It exists because dlwacom maps only the middle
+of the count range the tablet reports onto the screen, *inferred*. Under Flame
+7.6OCT (Octane MXI, 1280x1024) with the default margin the cursor sat at 1.11
+times the ideal position, *observed* on the model. A linear fit of five
+cursor positions (screen x = 0.09318 times the count minus 70) puts the
+screen edges at about 5 percent from each end of the 15240 range, *inferred*
+from that fit. With ``~C`` and the packets scaled to 12700 the four cursor
+positions measured were the same, so the inset looks like a fraction of the
+``~C`` range rather than a fixed count, *inferred* from that single test.
+Flame 7.6OCT's ``init.cfg`` has no margin setting, *observed*. Why the
+driver insets is *unknown*: it was not disassembled. With ``margin`` 5 the
+cursor landed within 0.5 pixel in x and 1.5 pixels in y of the host position
+at five points, *observed*. The stock IRIX ``wacom`` module and the Linux
+driver were not checked for the same inset, so the default stays 0. The
+tablet manual (:src:`wtc-1002`, searched for margin, border and edge) gives
+no such setting, so this option is an *approximation*.
 
 The pressure is an 8-bit two's complement value spread over P0 and Sp with
 P6 to P1: P0 is bit 2 of byte 4, and byte 7 holds Sp and P6 to P1
