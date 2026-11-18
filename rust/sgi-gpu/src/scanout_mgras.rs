@@ -472,6 +472,12 @@ mod tests {
         (differing, total)
     }
 
+    /// The size include/hw/display/sgi-gpu-scanout.h asserts for the C copy.
+    #[test]
+    fn the_tables_have_the_c_layout() {
+        assert_eq!(std::mem::size_of::<SgiGpuMgrasTables>(), 99624);
+    }
+
     #[test]
     fn matches_the_cpu_resolve_on_random_planes() {
         let Some(gpu) = open_gpu("mgras scanout") else { return };
