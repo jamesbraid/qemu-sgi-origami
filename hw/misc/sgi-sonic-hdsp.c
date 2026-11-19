@@ -19,6 +19,7 @@
 #include "qemu/log.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/pci/pci.h"
@@ -46,14 +47,19 @@ static uint64_t atu_bar_read(void *opaque, hwaddr off, unsigned size)
 {
     SonicHDSPATUState *a = opaque;
     SonicHDSPState *h = a->hub;
-    uint32_t local;
+    uint32_t local, v;
 
-    if (off < 0x1000) {
-        return sonic_hdsp_mu_host_read(h, off, size);
-    }
     /* The Rx rule: the limit's bits cleared, ORed with the translate value. */
-    local = ((uint32_t)off & ~h->atu_x[0]) | h->atu_x[1];
-    return sonic_hdsp_local_read(h, local, size);
+    local = ((uint32_t)off & ~qatomic_read(&h->atu_x[0])) |
+            qatomic_read(&h->atu_x[1]);
+    if (off >= 0x1000 && sonic_hdsp_dram_access(h, local, &v, size, false)) {
+        return v;
+    }
+    sonic_hdsp_card_lock(h);
+    v = off < 0x1000 ? sonic_hdsp_mu_host_read(h, off, size) :
+                       sonic_hdsp_local_read(h, local, size);
+    sonic_hdsp_card_unlock(h);
+    return v;
 }
 
 static void atu_bar_write(void *opaque, hwaddr off, uint64_t val,
@@ -61,14 +67,22 @@ static void atu_bar_write(void *opaque, hwaddr off, uint64_t val,
 {
     SonicHDSPATUState *a = opaque;
     SonicHDSPState *h = a->hub;
+    uint32_t local = ((uint32_t)off & ~qatomic_read(&h->atu_x[0])) |
+                     qatomic_read(&h->atu_x[1]);
+    uint32_t v = val;
 
-    if (off < 0x1000) {
-        sonic_hdsp_mu_host_write(h, off, val, size);
+    if (off >= 0x1000 && sonic_hdsp_dram_access(h, local, &v, size, true)) {
+        sonic_hdsp_iop_kick(h);
         return;
     }
-    sonic_hdsp_local_write(h, ((uint32_t)off & ~h->atu_x[0]) | h->atu_x[1],
-                           val, size);
-    sonic_hdsp_iop_kick(h);
+    sonic_hdsp_card_lock(h);
+    if (off < 0x1000) {
+        sonic_hdsp_mu_host_write(h, off, val, size);
+    } else {
+        sonic_hdsp_local_write(h, local, val, size);
+        sonic_hdsp_iop_kick(h);
+    }
+    sonic_hdsp_card_unlock(h);
 }
 
 static const MemoryRegionOps atu_bar_ops = {
@@ -255,6 +269,9 @@ static void hdsp_realize(PCIDevice *d, Error **errp)
         sonic_hdsp_iop_unrealize(h);
         return;
     }
+    if (h->dsp_threads) {
+        sonic_hdsp_iop_thread_start(h);
+    }
     pci_bridge_initfn(d, TYPE_PCI_BUS);
     d->config[PCI_HEADER_TYPE] |= PCI_HEADER_TYPE_MULTI_FUNCTION;
     /* The bridge's own configuration beyond the header is the chip's. */
@@ -295,6 +312,7 @@ static void hdsp_realize(PCIDevice *d, Error **errp)
     return;
 
 fail:
+    sonic_hdsp_iop_thread_stop(h);
     pci_bridge_exitfn(d);
     sonic_hdsp_dsp_unrealize(h);
     sonic_hdsp_iop_unrealize(h);
@@ -302,6 +320,7 @@ fail:
 
 static void hdsp_exit(PCIDevice *d)
 {
+    sonic_hdsp_iop_thread_stop(SGI_SONIC_HDSP(d));
     pci_bridge_exitfn(d);
     sonic_hdsp_dsp_unrealize(SGI_SONIC_HDSP(d));
     sonic_hdsp_iop_unrealize(SGI_SONIC_HDSP(d));
@@ -309,9 +328,22 @@ static void hdsp_exit(PCIDevice *d)
 
 static void hdsp_reset(DeviceState *qdev)
 {
+    SonicHDSPState *h = SGI_SONIC_HDSP(qdev);
+
     pci_bridge_reset(qdev);
-    sonic_hdsp_iop_reset(SGI_SONIC_HDSP(qdev));
-    sonic_hdsp_dsp_board_reset(SGI_SONIC_HDSP(qdev));
+    sonic_hdsp_card_lock(h);
+    sonic_hdsp_iop_reset(h);
+    sonic_hdsp_dsp_board_reset(h);
+    sonic_hdsp_card_unlock(h);
+}
+
+/* Written atomically while card threads run: read it atomically. */
+static void hdsp_get_atomic_u64(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    uint64_t val = qatomic_read((uint64_t *)opaque);
+
+    visit_type_uint64(v, name, &val, errp);
 }
 
 static void hdsp_instance_init(Object *obj)
@@ -321,6 +353,27 @@ static void hdsp_instance_init(Object *obj)
     object_property_add_uint64_ptr(obj, "config-retries",
                                    &SGI_SONIC_HDSP(obj)->config_retries,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-iop-max-lead-ns",
+                                   &SGI_SONIC_HDSP(obj)->iop_max_lead_ns,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add(obj, "x-dsp-access-waits", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_access_waits);
+    object_property_add(obj, "x-dsp-catchup-caps", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_catchup_caps);
+    object_property_add(obj, "x-dsp-level-updates", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_level_updates);
+    object_property_add_uint64_ptr(obj, "x-dsp-bound-fallbacks",
+                                   &SGI_SONIC_HDSP(obj)->dsp_bound_fallbacks,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add(obj, "x-card-bql-drops", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->card_bql_drops);
+    object_property_add(obj, "x-dsp-inline-cycles", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_inline_cycles);
 }
 
 static int hdsp_pre_save(void *opaque)
@@ -461,6 +514,12 @@ static const Property hdsp_properties[] = {
     DEFINE_PROP_UINT32("sample-rate", SonicHDSPState, sample_rate, 48000),
     DEFINE_PROP_STRING("dsp-engine", SonicHDSPState, dsp_engine),
     DEFINE_PROP_BOOL("x-essi1-chain", SonicHDSPState, essi1_chain, false),
+    DEFINE_PROP_ON_OFF_AUTO("dsp-threads", SonicHDSPState, dsp_threads_prop,
+                            ON_OFF_AUTO_AUTO),
+    DEFINE_PROP_UINT64("x-dsp-skew-ns", SonicHDSPState, dsp_skew_ns, 20000),
+    DEFINE_PROP_BOOL("x-dsp-sync", SonicHDSPState, dsp_sync, false),
+    DEFINE_PROP_ON_OFF_AUTO("x-iop-sync", SonicHDSPState, iop_sync_prop,
+                            ON_OFF_AUTO_AUTO),
     DEFINE_PROP_LINK("box", SonicHDSPState, box, TYPE_SGI_SONIC_ADA8824,
                      SonicAda8824State *),
 };

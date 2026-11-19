@@ -171,8 +171,9 @@ NXP manuals, with the i960 core derived from MAME's BSD-3-Clause i960
 core, and are libraries with no PCI or board knowledge
 (``hw/coproc/i960`` and ``hw/coproc/dsp56300``). The processors
 advance from a virtual-clock timer under the main loop lock in slices of
-guest time and stop early when idle (:ref:`sgi-sonic-hdsp-timing`). The
-model has no host thread of its own.
+guest time and stop early when idle (:ref:`sgi-sonic-hdsp-timing`). With
+``dsp-threads`` each DSP core runs on a host thread of its own instead, and
+the i960 on one more (:ref:`sgi-sonic-hdsp-dsp-threads`).
 
 PCI identity
 ============
@@ -1225,7 +1226,9 @@ it; the contract below is what the firmware needs to run.
        count at zero, also load the count (*software expectation*, the
        boot-time timer set-up; the manual does not say so). A timer set to
        the largest reload at bus clock over 8 therefore does not interrupt
-       for minutes.
+       for minutes. The model counts the i960's own time, its slice's start
+       plus the cycles it has run, so a busy-wait on the count ends inside a
+       slice.
      - *inferred*
    * - I2C ``0x1680``-``0x1690``: ICR, ISR, ISAR, IDBR, ICCR
      - The operating system's driver table points at these five registers.
@@ -2086,14 +2089,114 @@ yet checked against the card's firmware): 16-bit arithmetic and compatibility
 modes, double-precision multiply, the stack extension, wait states and DMA
 contention are stored or ignored, and cycle counts are the best case. A
 callback may not touch the core's registers. The JIT keeps its state outside
-migration, so a card on it blocks migration and snapshots. All four cores
-still run in one slice timer, on one thread. The JIT learns of program
+migration, so a card on it blocks migration and snapshots. The JIT learns of program
 memory writes through ``dsp_mem_write``, which sends every DMA write to
 the external RAM through the core's P space, since X, Y and P share it.
 A store by the core itself to external X or Y that aliases code still
 leaves stale compiled code. Smoke 5.0's DSP programs do rewrite code
 there: in a run that dropped the whole code cache after such stores, the
 guest took a different path (*inferred*).
+
+.. _sgi-sonic-hdsp-dsp-threads:
+
+Host threads for the cores
+--------------------------
+
+On one thread the four cores cannot keep up with the clock: with icount
+off, the slice timer holds the main loop lock for most of each second and
+the guest's processor starves. ``dsp-threads`` gives each core a host
+thread. It is on by default when neither icount, record/replay nor qtest
+is in use, and runs with either engine. On a Smoke 5.0 boot each JIT core
+kept up with the clock on its own thread; interpreter cores did not.
+
+- Each core keeps its own time and takes its frame syncs and network
+  slots on its own timeline, from the card's one sample-clock epoch. It
+  runs in chunks of at most 20 us towards a shared horizon, the latest
+  virtual-clock reading any core has made, and reads the clock again only
+  when it has reached the horizon; a core less than 20 us behind sleeps
+  20 us first. A core does not run more than ``x-dsp-skew-ns`` (20 us by
+  default, at most 1 s, 0 for no bound) ahead of the slowest running core, so the shared memory and the
+  TIO1 to IRQC wire see their peers within that bound. A core that falls
+  behind catches up; no time is dropped.
+- A per-core lock covers everything the core owns. The i960 takes it for
+  a host-port, configuration or reset access. The i960 runs each slice
+  ahead of the clock, so an accessed core is often behind its local time.
+  The access then raises the horizon and waits up to 0.5 ms of host time
+  for the core's own thread; only after that does the accessing thread run
+  the core, and then at most 2 ms of it; the rest stays with the thread and no
+  frame is dropped (``x-dsp-catchup-caps`` counts the cut accesses; no qtest
+  reaches the cap, as it needs a core thread 2 ms behind on demand).
+  When the cores are ahead instead, the i960 is charged the lead of the
+  furthest running core (above). DMA channel 2's FIFO wait does the same for all
+  four cores. ``x-dsp-inline-cycles`` counts the core cycles run by a
+  thread other than the core's own. A core still taking its bootstrap words has no work, so an access
+  to it only moves its clock and leaves its thread asleep;
+  ``x-dsp-access-waits`` counts the accesses that waited for their core's
+  thread. Locks nest only upwards in DSP index: DSP 0 takes DSP 3's lock to
+  deliver the IRQC edge, and DSP *n* takes DSP *n* + 1's for
+  ``x-essi1-chain``.
+- The skew bound. The i960 runs each slice in chunks of ``x-dsp-skew-ns``
+  and, before each chunk, waits up to 50 us of host time (2 s under
+  ``x-iop-sync``, which the qtests turn on) for every running
+  core to reach the i960's time. A slice ends where a core is still behind,
+  and the cycles it did not run are owed to the next. After eight such
+  slices in a row the i960 runs on without waiting until a core has caught
+  up, so a core that cannot keep up with the clock does not stop it. Each
+  such slice is counted by ``x-dsp-bound-fallbacks`` and the
+  ``sonic_hdsp_bound_fallback`` trace event. ``x-iop-max-lead-ns`` reads
+  the most the i960 has been past the slowest running core at the end of a
+  bounded chunk.
+- A core's thread never takes the main loop lock or the card lock below.
+  The shared memory (``0xfff000``) is read and written word by word with
+  atomic accesses. The glue's request byte is updated atomically, and a
+  change the i960 must see (the request byte, HINTA) wakes the i960's
+  thread, which applies it before its next chunk. A host command the i960 writes is taken at once: the
+  access runs the core 1 us of its time past the write, so the i960 sees
+  what the command's handler changes, such as a cleared HINTA, before it
+  looks again. The box keeps a ring with one producer, the core that
+  owns DSP 2, and one consumer, the audio callback on the main loop; the
+  audio API is never called from a core's thread.
+- The i960 runs on a thread of its own, ``hdsp-i960``, which holds the
+  card lock while it runs. The lock covers the i960, its units, flash, the
+  board glue and the messaging unit. The slice timer still fires on the
+  main loop, which only hands the slice to the thread; a host access that
+  could wake the i960 wakes the thread directly. Locks are taken in the
+  order card lock, main loop lock, core locks. The thread takes the main
+  loop lock only for INTA, the bridge windows, its own and the secondary
+  bus's configuration cycles, primary-bus DMA and the console. A host
+  access already holds the main loop lock, since it comes through the
+  Bridge; if the card lock is busy it lets the main loop lock go while it
+  waits (``x-card-bql-drops`` counts these). The DSP host ports take only
+  their core's lock, so the i960 reaches them without the main loop lock.
+- What the host sees of this: its accesses to the messaging unit and to the
+  rest of the local bus still land between the i960's slices, as without
+  the thread; the host's processor waits for a slice to end without the
+  main loop lock. Accesses through the window to local DRAM take no lock:
+  the host and the i960 see ordinary shared memory, at any point in a
+  slice, and the card lock taken by every messaging-unit access orders a
+  DRAM write before the doorbell or message that announces it.
+- A stopped VM parks every thread: the run-state handler takes each
+  core's lock once, and a thread starts no chunk while the VM is
+  stopped; the i960's thread runs no slice until the VM runs again.
+  Threads end when the first DSP function is unrealized, and the i960's
+  when the card is.
+- The cores' interleaving depends on host scheduling, so ``dsp-threads=on``
+  refuses icount and record/replay, and the card blocks migration and
+  snapshots.
+- The JIT's code cache is per core and is only touched under that core's
+  lock: program memory written by the host bootstrap or by the core's own
+  DMA invalidates it as before.
+
+``x-dsp-sync`` (test only) keeps the threads parked and runs the cores
+from the main loop a frame at a time in index order, as without threads,
+so the qtests give the same results either way. ``x-iop-sync`` (test only,
+``auto`` is on under qtest) makes the slice timer wait for the i960's
+thread to finish each slice, so a clock step still runs the i960;
+``threads/iop-async`` turns it off and checks the card under host accesses
+while the i960's thread runs on its own. Under it the i960 waits up to 2 s
+of host time for the cores instead of 50 us, so a clock step never ends a
+slice with a core behind. ``x-dsp-level-updates`` counts the interrupt-level
+recomputes of all cores.
 
 The converter box
 =================
@@ -2518,6 +2621,10 @@ two held.
        ``jit`` runs them on the dsp56300 crate's JIT
        (:ref:`sgi-sonic-hdsp-dsp-jit`) and needs a build configured with
        ``--enable-dsp56300-jit``.
+   * - ``dsp-threads``
+     - ``auto`` (default), ``on`` or ``off``: run each DSP core on its own
+       host thread (:ref:`sgi-sonic-hdsp-dsp-threads`). ``auto`` turns it on
+       unless icount, record/replay or qtest is in use.
    * - ``box``
      - Link to a ``sonic-ada8824``. Optional. Without one the scan finds
        no box.
@@ -2753,6 +2860,33 @@ with what would settle it:
    * - Timer resolution
      - Events counted per 100 us slice, each compare served
      - A trace of a timer's pin
+   * - Core skew with ``dsp-threads``
+     - Each core runs on its own time, at most ``x-dsp-skew-ns`` ahead of
+       the slowest; the shared memory and TIO1 see peers that late
+     - Not a hardware question: the cores share one clock on the card
+   * - i960 skew bound with ``dsp-threads``
+     - The i960 runs ahead of the slowest running core by at most
+       ``x-dsp-skew-ns`` (20 us by default) plus the one access in progress.
+       A host-port access still waits for its own core to reach the i960's
+       time, so a value it reads is the core's at that moment. After eight
+       late slices in a row the bound is dropped until a core catches up,
+       and the i960 may then be further ahead (``x-dsp-bound-fallbacks``
+       counts those slices)
+     - Not a hardware question: the cores share one clock on the card. The
+       bound is not visible through values the i960 reads, as the access
+       wait hides it, so ``threads/iop-bounded`` checks the order of a
+       core's words and the lead through ``x-iop-max-lead-ns``;
+       ``threads/click-rate`` checks that a frame count read through the
+       host port keeps pace with the i960's timer, with the core's thread
+       late or not
+   * - Host command latency with ``dsp-threads``
+     - The i960's host-command write runs the core 1 us of core time past
+       it, so a handler shorter than that has run before the i960's next
+       access; without threads the next access runs the cores to it
+     - Not a hardware question: on the card the core takes the command
+       within its interrupt latency, core cycles rather than microseconds
+       (*inferred*); a handler longer than 1 us is seen later.
+       ``threads/hinta-rate`` checks one XINT4 per HINTA raise
    * - ``x-essi1-chain``
      - Off by default; when on, DSP *n*'s ESSI1 transmit feeds DSP
        *n* + 1's ESSI1 receive; no hardware fact

@@ -162,6 +162,7 @@ static inline void branch_to(Asm *a, uint32_t target)
 #define S_DSP0_CSID     (SCRATCH + 0x3c)
 #define S_IPH_READ      (SCRATCH + 0x40)
 #define S_MASK_READ     (SCRATCH + 0x44)
+#define S_XINT4         (SCRATCH + 0x48)
 #define FRAME           0xa0001000u
 #define QBAR            0xa0100000u
 
@@ -183,6 +184,7 @@ enum {
     FW_DMA_LOOP = 32,       /* a DMA chain whose descriptor is its own next */
     FW_DMA_BIG = 64,        /* the same, 16 MiB long, started by MSG_DMA */
     FW_PROXY = 128,         /* run a host-built list of local bus accesses */
+    FW_XINT4_CLEAR = 256,   /* clear DSP 2's HINTA on XINT4, counting each */
 };
 
 /*
@@ -546,6 +548,20 @@ static inline void build_image(uint8_t *flash, const Image *img)
         patch_cobr(&a, end_px, a.pc);
         st32(&a, PROXY_GO, 0);
         patch_cobr(&a, skip_px, a.pc);
+    }
+    if (flags & FW_XINT4_CLEAR) {
+        /* As the module's handler: HNMI command 0xfc, then read the port. */
+        uint32_t skip_x;
+
+        ld_abs(&a, M_LD, G(1), 0xff008500);             /* IPND */
+        emit(&a, reg3(OP_AND, 0x10, true, G(1), G(2)));
+        skip_x = cobr_here(&a, C_CMPOBE, 0, true, G(2));
+        st32(&a, 0x88030018, 0x80fd);                   /* DSP 2's HCVR */
+        ld_abs(&a, M_LD, G(3), 0x88030014);             /* its HSTR */
+        ld_abs(&a, M_LD, G(4), S_XINT4);
+        emit(&a, reg3(OP_ADDO, 1, true, G(4), G(4)));
+        st_abs(&a, M_ST, G(4), S_XINT4);
+        patch_cobr(&a, skip_x, a.pc);
     }
     branch_to(&a, loop);
     g_assert_cmpuint(a.pc, <, 0xe80);

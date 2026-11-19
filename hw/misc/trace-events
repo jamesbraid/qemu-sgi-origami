@@ -840,3 +840,6 @@ sgi_l1_signal_resync(uint32_t epoch, unsigned int changed, unsigned int lost, bo
 
 # DMA-only Hub buffers and the scalar packet fallback
 sgi_hub_ii_packet_access(uint64_t addr, unsigned size, bool write) "addr=0x%" PRIx64 " size=%u write=%d"
+
+# sgi-sonic-hdsp-iop.c
+sonic_hdsp_bound_fallback(uint64_t count, int64_t local_ns) "slice ran unbounded: fallback %" PRIu64 " at i960 time %" PRId64 " ns"

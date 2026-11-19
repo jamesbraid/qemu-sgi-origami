@@ -17,6 +17,9 @@
 #include "hw/coproc/i960/i960.h"
 #include "hw/coproc/dsp56300/dsp56300.h"
 #include "qemu/timer.h"
+#include "qemu/thread.h"
+#include "qapi/qapi-types-common.h"
+#include "system/runstate.h"
 #include "qom/object.h"
 #include "hw/misc/sgi-sonic-ada8824.h"
 
@@ -123,10 +126,23 @@ struct SonicHDSPDSPState {
     uint32_t hc_raised;
     uint32_t dma_busy;          /* inside the DMA loop; not migrated */
     uint32_t cyc_rem;           /* core cycles not yet a timer count */
+    uint32_t irq_key;           /* inputs of the last level update; no migr */
+    int8_t irq_level[64];       /* last level sent per vector / 2; -1 unknown */
     SonicDspDma dma[SONIC_DSP_NDMA];
     SonicDspEssi essi[SONIC_DSP_NESSI];
     SonicDspTimer timer[SONIC_DSP_NTIMER];
     uint32_t periph[SONIC_DSP_PERIPH_WORDS];    /* stored-only registers */
+
+    /* dsp-threads: the lock covers all above; peers read t_ns unlocked. */
+    QemuThread thread;
+    bool thread_live;
+    bool parked;                /* waiting on wake; peers ignore its time */
+    QemuMutex lock;
+    QemuCond wake;
+    int lock_waiters;           /* main-loop callers queued for the lock */
+    int64_t t_ns;
+    uint64_t t_ns_rem;
+    uint64_t frame_count;
 };
 
 /* Function 1: the primary ATU and its messaging unit. */
@@ -170,7 +186,26 @@ struct SonicHDSPState {
     char *dsp_engine;           /* interp (default) or jit */
     bool dsp_jit;
     bool essi1_chain;
+    OnOffAuto dsp_threads_prop;
+    uint64_t dsp_skew_ns;
+    bool dsp_sync;
     SonicAda8824State *box;
+
+    /* One host thread per DSP core (sgi-sonic-hdsp-dsp.c). */
+    bool dsp_threads;
+    bool threads_run;           /* the VM runs: cores may advance */
+    bool threads_quit;
+    bool main_holds_all;        /* the main loop runs the cores itself */
+    uint64_t dsp_inline_cycles; /* core cycles the main loop ran */
+    uint32_t dsp_late;          /* slices in a row that ended at the bound */
+    uint64_t dsp_bound_fallbacks;   /* slices that ran on, unbounded */
+    uint64_t dsp_access_waits;  /* accesses that waited for a core's thread */
+    uint64_t dsp_catchup_caps;  /* inline catch-ups cut at the 2 ms cap */
+    uint64_t dsp_level_updates; /* interrupt level recomputes, all cores */
+    uint64_t iop_max_lead_ns;   /* most the i960 got past the slowest core */
+    int64_t dsp_horizon;        /* the cores run up to this clock reading */
+    VMChangeStateEntry *vmse;
+    Error *threads_blocker;
 
     /* DSP scheduling: one timer runs the four cores and the sample clock. */
     QEMUTimer *dsp_timer;
@@ -181,6 +216,22 @@ struct SonicHDSPState {
     int64_t mig_dsp_age, mig_frame_epoch_age;
     /* The four DSPs' shared memory, X and Y at SONIC_DSP_IO_BASE. */
     uint32_t io_ram[SONIC_DSP_IO_WORDS];
+
+    /* dsp-threads: the i960's own thread, which owns card_lock. */
+    QemuThread iop_thread;
+    bool iop_thread_live;
+    OnOffAuto iop_sync_prop;
+    bool iop_sync;              /* the slice timer waits for each slice */
+    QemuMutex card_lock;        /* before the BQL, then the cores' locks */
+    int card_owner;             /* thread id holding card_lock, or 0 */
+    unsigned card_depth;
+    int card_waiters;
+    uint64_t card_bql_drops;    /* lock waits that let the BQL go */
+    QemuMutex iop_wake_lock;    /* a leaf: guards the four flags below */
+    QemuCond iop_wake;
+    bool iop_due, iop_kicked, iop_quit, iop_done;
+    QemuCond iop_done_cond;     /* waited on with the BQL */
+    bool xint_dirty;            /* a core thread changed the i960's inputs */
 
     /* The processor. */
     I960State cpu;
@@ -264,12 +315,23 @@ void sonic_hdsp_iop_realize(SonicHDSPState *h, Error **errp);
 void sonic_hdsp_iop_reset(SonicHDSPState *h);
 void sonic_hdsp_iop_unrealize(SonicHDSPState *h);
 void sonic_hdsp_iop_kick(SonicHDSPState *h);
+void sonic_hdsp_iop_thread_start(SonicHDSPState *h);
+void sonic_hdsp_iop_thread_stop(SonicHDSPState *h);
+void sonic_hdsp_card_lock(SonicHDSPState *h);
+void sonic_hdsp_card_unlock(SonicHDSPState *h);
+bool sonic_hdsp_card_held(SonicHDSPState *h);
+bool sonic_hdsp_iop_caller(SonicHDSPState *h);
+void sonic_hdsp_xint_changed(SonicHDSPState *h);
+bool sonic_hdsp_dram_access(SonicHDSPState *h, uint32_t addr, uint32_t *val,
+                            unsigned size, bool write);
 int64_t sonic_hdsp_local_ns(SonicHDSPState *h);
 void sonic_hdsp_dsp_sync(SonicHDSPState *h);
-void sonic_hdsp_dsp_wait_present(SonicHDSPState *h);
+void sonic_hdsp_dsp_wait_present(SonicHDSPState *h, SonicHDSPDSPState *only);
+bool sonic_hdsp_dsp_bound(SonicHDSPState *h, int64_t t);
+int64_t sonic_hdsp_dsp_lead(SonicHDSPState *h, int64_t t);
 SonicHDSPDSPState *sonic_hdsp_dsp_at(SonicHDSPState *h, uint64_t pci_addr);
-bool sonic_hdsp_dsp_tx_room(const SonicHDSPDSPState *s);
-bool sonic_hdsp_dsp_rx_ready(const SonicHDSPDSPState *s);
+bool sonic_hdsp_dsp_tx_room(SonicHDSPDSPState *s);
+bool sonic_hdsp_dsp_rx_ready(SonicHDSPDSPState *s);
 bool sonic_hdsp_iop_state_valid(SonicHDSPState *h);
 void sonic_hdsp_iop_pre_save(SonicHDSPState *h);
 void sonic_hdsp_iop_post_load(SonicHDSPState *h);

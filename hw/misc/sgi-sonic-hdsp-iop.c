@@ -23,6 +23,13 @@
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_host.h"
 #include "hw/misc/sgi-sonic-hdsp.h"
+#include "qemu/main-loop.h"
+#include "system/qtest.h"
+#include "trace.h"
+
+#ifdef CONFIG_LINUX
+#include <sys/prctl.h>
+#endif
 
 #define LOCAL_DRAM_BASE     0xa0000000u
 #define LOCAL_BANK0_BASE    0xfe000000u
@@ -101,6 +108,7 @@
  */
 #define SLICE_NS            (100 * 1000)
 #define IDLE_SLICE_NS       (1000 * 1000)
+#define DSP_LATE_SLICES     8
 #define MAX_CATCHUP_NS      (2 * 1000 * 1000)
 
 /* AT29C040A: load period and write cycle times (data sheet). */
@@ -112,6 +120,23 @@
 static inline int64_t now_ns(void)
 {
     return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+/* The i960's thread takes the BQL for PCI, DMA and chardev work, last. */
+static bool card_bql_get(void)
+{
+    if (bql_locked()) {
+        return false;
+    }
+    bql_lock();
+    return true;
+}
+
+static void card_bql_put(bool taken)
+{
+    if (taken) {
+        bql_unlock();
+    }
 }
 
 static uint8_t *bridge_cfg(SonicHDSPState *h)
@@ -187,7 +212,7 @@ static uint8_t flash_read8(SonicHDSPState *h, uint32_t off)
     if (!h->fl_loading && !h->fl_committing) {
         return h->flash[off];
     }
-    flash_sync(h, now_ns());
+    flash_sync(h, sonic_hdsp_local_ns(h));
     if (!h->fl_committing) {
         return h->flash[off];
     }
@@ -212,7 +237,7 @@ static const struct { uint16_t addr; uint8_t data; } fl_disable_seq[6] = {
 
 static void flash_write8(SonicHDSPState *h, uint32_t off, uint8_t val)
 {
-    int64_t now = now_ns();
+    int64_t now = sonic_hdsp_local_ns(h);
 
     if (!h->flash_writable) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -316,7 +341,9 @@ static uint64_t timer_ticks(SonicHDSPState *h, SonicHDSPTimer *t, int64_t now)
 {
     uint64_t hz = h->iop_clock / timer_prescale(t->tmr);
 
-    return muldiv64(now - t->start_ns, hz, NANOSECONDS_PER_SECOND);
+    /* The i960's time can trail the clock the last sync used. */
+    return now > t->start_ns ?
+           muldiv64(now - t->start_ns, hz, NANOSECONDS_PER_SECOND) : 0;
 }
 
 static uint32_t timer_count(SonicHDSPState *h, unsigned n, int64_t now)
@@ -386,7 +413,7 @@ static uint32_t timer_reg_read(SonicHDSPState *h, uint32_t addr)
 {
     unsigned n = (addr >> 4) & 1;
     SonicHDSPTimer *t = &h->timer[n];
-    int64_t now = now_ns();
+    int64_t now = sonic_hdsp_local_ns(h);
     uint32_t v;
 
     timers_sync(h, now);
@@ -408,7 +435,7 @@ static void timer_reg_write(SonicHDSPState *h, uint32_t addr, uint32_t val)
 {
     unsigned n = (addr >> 4) & 1;
     SonicHDSPTimer *t = &h->timer[n];
-    int64_t now = now_ns();
+    int64_t now = sonic_hdsp_local_ns(h);
 
     timers_sync(h, now);
     switch (addr & 0xc) {
@@ -483,8 +510,11 @@ void sonic_hdsp_update_irq(SonicHDSPState *h)
     pin = pin && atu_cfg(h)[PCI_INTERRUPT_PIN] >= 1 &&
           atu_cfg(h)[PCI_INTERRUPT_PIN] <= PCI_NUM_PINS;
     if (pin != h->irq_level) {
+        bool took = card_bql_get();
+
         h->irq_level = pin;
         pci_set_irq(PCI_DEVICE(h->atu), pin);
+        card_bql_put(took);
     }
 
     for (unsigned c = 0; c < 3; c++) {
@@ -500,7 +530,8 @@ void sonic_hdsp_update_irq(SonicHDSPState *h)
     }
     /* The DSPs' HINTA outputs are ORed into XINT4 (inferred). */
     for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
-        if (h->dsp[n] && !h->dsp[n]->in_reset && (h->dsp[n]->dctr & 0x40)) {
+        if (h->dsp[n] && !h->dsp[n]->in_reset &&
+            (qatomic_read(&h->dsp[n]->dctr) & 0x40)) {
             xint |= 1u << 4;
         }
     }
@@ -635,6 +666,7 @@ static void dma_run_chan(SonicHDSPState *h, unsigned ch, bool resume)
             uint8_t buf[4096];
             uint32_t n = MIN(d->bcr, sizeof(buf));
             MemTxResult r;
+            bool took;
 
             if (!budget) {
                 return;     /* still active: the next slice continues */
@@ -679,9 +711,13 @@ static void dma_run_chan(SonicHDSPState *h, unsigned ch, bool resume)
             }
             if (to_pci) {
                 local_read_buf(h, d->ladr, buf, n);
+                took = card_bql_get();
                 r = pci_dma_write(atu, d->padr, buf, n);
+                card_bql_put(took);
             } else {
+                took = card_bql_get();
                 r = pci_dma_read(atu, d->padr, buf, n);
+                card_bql_put(took);
                 if (r == MEMTX_OK) {
                     local_write_buf(h, d->ladr, buf, n);
                 }
@@ -722,9 +758,9 @@ static void dma_run(SonicHDSPState *h, unsigned ch, bool resume)
  */
 static void dma_catch_up(SonicHDSPState *h)
 {
-    if (h->iop_in_slice && !h->dma_running &&
+    if (sonic_hdsp_iop_caller(h) && !h->dma_running &&
         (h->dma[2].csr & DMA_CSR_ACTIVE)) {
-        sonic_hdsp_dsp_wait_present(h);
+        sonic_hdsp_dsp_wait_present(h, NULL);
         dma_run(h, 2, true);
     }
 }
@@ -929,6 +965,8 @@ static uint32_t soccdp_access(SonicHDSPState *h, bool write, uint32_t val,
      * the host's type 1 conversion does; lines 11 to 15 are private to the
      * chip and have no device.
      */
+    bool took = card_bql_get();
+
     h->iop_access = true;
     if (write) {
         sonic_hdsp_secondary_config_write(h, addr, byte, len, val);
@@ -936,6 +974,7 @@ static uint32_t soccdp_access(SonicHDSPState *h, bool write, uint32_t val,
         val = sonic_hdsp_secondary_config_read(h, addr, byte, len);
     }
     h->iop_access = false;
+    card_bql_put(took);
     return val;
 }
 
@@ -1271,6 +1310,7 @@ static uint32_t pmmr_read(SonicHDSPState *h, uint32_t addr, unsigned size)
     uint8_t *p = pmmr_cfg_byte(h, addr);
 
     if (p) {
+        bool took = card_bql_get();     /* the host's config cycles write it */
         uint32_t v = 0;
 
         for (unsigned i = 0; i < size; i++) {
@@ -1278,6 +1318,7 @@ static uint32_t pmmr_read(SonicHDSPState *h, uint32_t addr, unsigned size)
 
             v |= (uint32_t)(q ? *q : 0) << (8 * i);
         }
+        card_bql_put(took);
         return v;
     }
     if (addr >= 0x12b0 && addr < 0x12b4) {
@@ -1313,6 +1354,8 @@ static void pmmr_write(SonicHDSPState *h, uint32_t addr, uint32_t val,
     uint8_t *p = pmmr_cfg_byte(h, addr);
 
     if (p) {
+        bool took = card_bql_get();
+
         for (unsigned i = 0; i < size; i++) {
             uint8_t *q = pmmr_cfg_byte(h, addr + i);
 
@@ -1329,6 +1372,7 @@ static void pmmr_write(SonicHDSPState *h, uint32_t addr, uint32_t val,
             h->irq_level = false;
             sonic_hdsp_update_irq(h);
         }
+        card_bql_put(took);
         return;
     }
     if (size != 4) {
@@ -1398,7 +1442,7 @@ static uint8_t glue_read8(SonicHDSPState *h, uint32_t off)
                       "0x%06x\n", off);
         return 0;
     }
-    return *r;
+    return qatomic_read(r);     /* the request byte moves with DSP threads */
 }
 
 static void glue_write8(SonicHDSPState *h, uint32_t off, uint8_t val)
@@ -1532,7 +1576,11 @@ uint32_t sonic_hdsp_local_read(SonicHDSPState *h, uint32_t addr, unsigned size)
         uint32_t pci = (h->atu_x[(0x1254 - 0x1240) / 4] & 0xfc000000u) |
                        (addr & (LOCAL_OUT_SIZE - 1));
 
-        if (pci_dma_read(PCI_DEVICE(h->atu), pci, buf, size) != MEMTX_OK) {
+        bool took = card_bql_get();
+        MemTxResult r = pci_dma_read(PCI_DEVICE(h->atu), pci, buf, size);
+
+        card_bql_put(took);
+        if (r != MEMTX_OK) {
             return 0xffffffffu >> (32 - 8 * size);
         }
         return ldn_le_p(buf, size);
@@ -1603,8 +1651,10 @@ void sonic_hdsp_local_write(SonicHDSPState *h, uint32_t addr, uint32_t val,
         }
         if (n == 0xb) {
             uint8_t c = val;
+            bool took = card_bql_get();
 
             qemu_chr_fe_write_all(&h->iop_console, &c, 1);
+            card_bql_put(took);
         } else if (n != 9) {
             qemu_log_mask(LOG_UNIMP, "sgi-sonic-hdsp: byte register %u "
                           "write 0x%02x\n", n, (uint8_t)val);
@@ -1625,8 +1675,12 @@ void sonic_hdsp_local_write(SonicHDSPState *h, uint32_t addr, uint32_t val,
         uint32_t pci = (h->atu_x[(0x1254 - 0x1240) / 4] & 0xfc000000u) |
                        (addr & (LOCAL_OUT_SIZE - 1));
 
+        bool took;
+
         stn_le_p(buf, size, val);
+        took = card_bql_get();
         pci_dma_write(PCI_DEVICE(h->atu), pci, buf, size);
+        card_bql_put(took);
         return;
     }
     if (addr - LOCAL_SOUT_BASE < LOCAL_OUT_SIZE) {
@@ -1673,16 +1727,18 @@ static int uart_can_read(void *opaque)
 {
     SonicHDSPState *h = opaque;
 
-    return sizeof(h->uart_rx) - h->uart_rx_n;
+    return sizeof(h->uart_rx) - qatomic_read(&h->uart_rx_n);
 }
 
 static void uart_read(void *opaque, const uint8_t *buf, int size)
 {
     SonicHDSPState *h = opaque;
 
+    sonic_hdsp_card_lock(h);
     for (int i = 0; i < size && h->uart_rx_n < sizeof(h->uart_rx); i++) {
         h->uart_rx[h->uart_rx_n++] = buf[i];
     }
+    sonic_hdsp_card_unlock(h);
 }
 
 static void iop_system_error(void *opaque, uint32_t code)
@@ -1702,9 +1758,16 @@ static const I960Ops iop_ops = {
 /* Slice timer                                                        */
 /* ------------------------------------------------------------------ */
 
-static void iop_slice(void *opaque)
+/* Between chunks, take a core thread's change to the i960's inputs. */
+static void iop_take_xint(SonicHDSPState *h)
 {
-    SonicHDSPState *h = opaque;
+    if (h->iop_thread_live && qatomic_xchg(&h->xint_dirty, false)) {
+        sonic_hdsp_update_irq(h);
+    }
+}
+
+static void iop_slice(SonicHDSPState *h)
+{
     int64_t now = now_ns();
     int64_t elapsed = MIN(now - h->iop_last_ns, MAX_CATCHUP_NS);
     int64_t next, t;
@@ -1721,10 +1784,47 @@ static void iop_slice(void *opaque)
         int64_t cycles = muldiv64(MAX(elapsed, SLICE_NS), h->iop_clock,
                                   NANOSECONDS_PER_SECOND);
 
+        int64_t chunk = h->dsp_threads && h->dsp_skew_ns ?
+            MAX(1, muldiv64(h->dsp_skew_ns, h->iop_clock,
+                            NANOSECONDS_PER_SECOND)) : cycles;
+        bool bound = h->dsp_threads && h->dsp_skew_ns;
+
         h->iop_slice_ns = now;
         h->iop_slice_cycles = h->cpu.cycles;
         h->iop_in_slice = true;
-        i960_run(&h->cpu, cycles);
+
+        /*
+         * With threads the i960 stays within dsp-skew-ns of the cores; a core
+         * late for DSP_LATE_SLICES slices in a row is left to catch up.
+         */
+        while (cycles > 0) {
+            int64_t want = MIN(cycles, chunk);
+            int64_t ran;
+
+            iop_take_xint(h);
+            if (bound && sonic_hdsp_dsp_bound(h, sonic_hdsp_local_ns(h))) {
+                h->dsp_late = 0;
+            } else if (bound) {
+                if (h->dsp_late < DSP_LATE_SLICES) {
+                    h->dsp_late++;
+                    h->iop_last_ns -= muldiv64(cycles, NANOSECONDS_PER_SECOND,
+                                               h->iop_clock);
+                    break;
+                }
+                trace_sonic_hdsp_bound_fallback(++h->dsp_bound_fallbacks,
+                                                sonic_hdsp_local_ns(h));
+                bound = false;
+            }
+            ran = i960_run(&h->cpu, want);
+            if (bound) {
+                h->iop_max_lead_ns = MAX(h->iop_max_lead_ns,
+                    sonic_hdsp_dsp_lead(h, sonic_hdsp_local_ns(h)));
+            }
+            cycles -= ran;
+            if (ran < want) {
+                break;  /* halted or idle */
+            }
+        }
         h->iop_in_slice = false;
     }
     next = (h->cpu.idle_hint || h->cpu.halted || h->cpu.failed) ?
@@ -1733,25 +1833,205 @@ static void iop_slice(void *opaque)
     if (t >= 0 && t < next) {
         next = MAX(t, 1000);
     }
-    timer_mod(h->iop_timer, now + next);
+    /* From the slice's end, so a slow slice leaves the vCPU a turn. */
+    timer_mod(h->iop_timer, now_ns() + next);
+}
+
+/* With dsp-threads the slice runs on the i960's thread; x-iop-sync waits. */
+static void iop_alarm(void *opaque)
+{
+    SonicHDSPState *h = opaque;
+
+    if (!h->iop_thread_live) {
+        iop_slice(h);
+        return;
+    }
+    qemu_mutex_lock(&h->iop_wake_lock);
+    h->iop_due = true;
+    qatomic_set(&h->iop_done, false);
+    qemu_cond_signal(&h->iop_wake);
+    qemu_mutex_unlock(&h->iop_wake_lock);
+    while (h->iop_sync && !qatomic_read(&h->iop_done)) {
+        qemu_cond_wait_bql(&h->iop_done_cond);
+    }
+}
+
+static void *iop_thread(void *opaque)
+{
+    SonicHDSPState *h = opaque;
+
+#ifdef CONFIG_LINUX
+    prctl(PR_SET_TIMERSLACK, 1000UL);
+#endif
+    qemu_mutex_lock(&h->iop_wake_lock);
+    while (!h->iop_quit) {
+        bool due = h->iop_due;
+
+        if (!due && !h->iop_kicked) {
+            qemu_cond_wait(&h->iop_wake, &h->iop_wake_lock);
+            continue;
+        }
+        h->iop_due = h->iop_kicked = false;
+        qemu_mutex_unlock(&h->iop_wake_lock);
+        if (due || qatomic_read(&h->threads_run)) {
+            sonic_hdsp_card_lock(h);
+            iop_slice(h);
+            sonic_hdsp_card_unlock(h);
+            while (qatomic_read(&h->card_waiters)) {
+                g_thread_yield();   /* a host access waiting for the slice */
+            }
+        } else {
+            timer_mod(h->iop_timer, now_ns());  /* a stopped VM: on resume */
+        }
+        if (due && h->iop_sync) {
+            bql_lock();
+            qatomic_set(&h->iop_done, true);
+            qemu_cond_broadcast(&h->iop_done_cond);
+            bql_unlock();
+        }
+        qemu_mutex_lock(&h->iop_wake_lock);
+    }
+    qemu_mutex_unlock(&h->iop_wake_lock);
+    return NULL;
+}
+
+void sonic_hdsp_iop_thread_start(SonicHDSPState *h)
+{
+    h->iop_sync = h->iop_sync_prop == ON_OFF_AUTO_AUTO ? qtest_enabled() :
+                  h->iop_sync_prop == ON_OFF_AUTO_ON;
+    qemu_mutex_init(&h->card_lock);
+    qemu_mutex_init(&h->iop_wake_lock);
+    qemu_cond_init(&h->iop_wake);
+    qemu_cond_init(&h->iop_done_cond);
+    qemu_thread_create(&h->iop_thread, "hdsp-i960", iop_thread, h,
+                       QEMU_THREAD_JOINABLE);
+    h->iop_thread_live = true;
+}
+
+/* The thread may be waiting for the BQL: let it go while it leaves. */
+void sonic_hdsp_iop_thread_stop(SonicHDSPState *h)
+{
+    bool held = bql_locked();
+
+    if (!h->iop_thread_live) {
+        return;
+    }
+    qemu_mutex_lock(&h->iop_wake_lock);
+    h->iop_quit = true;
+    qemu_cond_signal(&h->iop_wake);
+    qemu_mutex_unlock(&h->iop_wake_lock);
+    if (held) {
+        bql_unlock();
+    }
+    qemu_thread_join(&h->iop_thread);
+    if (held) {
+        bql_lock();
+    }
+    h->iop_thread_live = false;
+}
+
+/* Taken before the BQL: a BQL holder lets the BQL go while it waits. */
+void sonic_hdsp_card_lock(SonicHDSPState *h)
+{
+    int self;
+
+    if (!h->iop_thread_live) {
+        return;
+    }
+    self = qemu_get_thread_id();
+    if (qatomic_read(&h->card_owner) == self) {
+        h->card_depth++;
+        return;
+    }
+    qatomic_inc(&h->card_waiters);
+    if (qemu_mutex_trylock(&h->card_lock)) {
+        if (bql_locked()) {
+            qatomic_inc(&h->card_bql_drops);
+            bql_unlock();
+            qemu_mutex_lock(&h->card_lock);
+            bql_lock();
+        } else {
+            qemu_mutex_lock(&h->card_lock);
+        }
+    }
+    qatomic_dec(&h->card_waiters);
+    qatomic_set(&h->card_owner, self);
+    h->card_depth = 1;
+}
+
+void sonic_hdsp_card_unlock(SonicHDSPState *h)
+{
+    if (!h->iop_thread_live || --h->card_depth) {
+        return;
+    }
+    qatomic_set(&h->card_owner, 0);
+    qemu_mutex_unlock(&h->card_lock);
+}
+
+/* Whether this thread owns the card's state: the BQL without the thread. */
+bool sonic_hdsp_card_held(SonicHDSPState *h)
+{
+    if (!h->iop_thread_live) {
+        return bql_locked();
+    }
+    return qatomic_read(&h->card_owner) == qemu_get_thread_id();
+}
+
+/* Whether the caller is the i960 itself, inside its slice. */
+bool sonic_hdsp_iop_caller(SonicHDSPState *h)
+{
+    return (!h->iop_thread_live || qemu_thread_is_self(&h->iop_thread)) &&
+           h->iop_in_slice;
+}
+
+/* A core thread changed what the i960 sees: its thread applies it. */
+void sonic_hdsp_xint_changed(SonicHDSPState *h)
+{
+    qatomic_set(&h->xint_dirty, true);
+    sonic_hdsp_iop_kick(h);
+}
+
+/* Window access to local DRAM, shared memory with no lock; else false. */
+bool sonic_hdsp_dram_access(SonicHDSPState *h, uint32_t addr, uint32_t *val,
+                            unsigned size, bool write)
+{
+    uint32_t off = addr - LOCAL_DRAM_BASE;
+
+    if (addr < LOCAL_DRAM_BASE || off >= h->dram_size) {
+        return false;
+    }
+    if (write) {
+        stn_le_p(h->dram_ptr + off, size, *val);
+        memory_region_set_dirty(&h->dram, off, size);
+    } else {
+        *val = ldn_le_p(h->dram_ptr + off, size);
+    }
+    return true;
 }
 
 /* Time inside a slice is its start plus the cycles the i960 has used. */
 int64_t sonic_hdsp_local_ns(SonicHDSPState *h)
 {
-    int64_t now = now_ns();
-
-    if (h->iop_in_slice) {
-        now = h->iop_slice_ns + muldiv64(h->cpu.cycles - h->iop_slice_cycles,
-                                         NANOSECONDS_PER_SECOND,
-                                         h->iop_clock);
+    if (sonic_hdsp_iop_caller(h)) {
+        return h->iop_slice_ns + muldiv64(h->cpu.cycles - h->iop_slice_cycles,
+                                          NANOSECONDS_PER_SECOND,
+                                          h->iop_clock);
     }
-    return now;
+    return now_ns();
 }
 
+/* Inside its own slice the i960 needs no kick: the slice re-arms itself. */
 void sonic_hdsp_iop_kick(SonicHDSPState *h)
 {
-    if (h->iop_timer) {
+    if (h->iop_thread_live && !h->iop_sync) {
+        if (qemu_thread_is_self(&h->iop_thread)) {
+            return;
+        }
+        qemu_mutex_lock(&h->iop_wake_lock);
+        h->iop_kicked = true;
+        qemu_cond_signal(&h->iop_wake);
+        qemu_mutex_unlock(&h->iop_wake_lock);
+    } else if (h->iop_timer) {
         timer_mod(h->iop_timer, now_ns());
     }
 }
@@ -1819,7 +2099,7 @@ void sonic_hdsp_iop_realize(SonicHDSPState *h, Error **errp)
                              NULL, h, NULL, true);
     i960_init(&h->cpu, I960_VARIANT_RX, &iop_ops, h);
     h->cpu.device_id = PDIDR_VALUE;
-    h->iop_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, iop_slice, h);
+    h->iop_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, iop_alarm, h);
 }
 
 void sonic_hdsp_iop_unrealize(SonicHDSPState *h)
@@ -1899,7 +2179,7 @@ void sonic_hdsp_iop_reset(SonicHDSPState *h)
     memset(h->lmcon, 0, sizeof(h->lmcon));
     h->glue_reset = 0;
     h->glue_cmd = h->glue_080000 = h->glue_038000 = 0;
-    h->glue_intreq = 0;
+    qatomic_set(&h->glue_intreq, 0);
     h->glue_enable[0] = h->glue_enable[1] = 0;
     memset(h->uart_regs, 0, sizeof(h->uart_regs));
     h->uart_rx_n = 0;
