@@ -16,10 +16,9 @@ fork_unit_tests = [
   'test-sgi-bedrock-ni', 'test-sgi-pi-gfx', 'test-sgi-head-guard',
   'test-sgi-graphics-host',
   'test-sgi-rad1-audio-pcm',
-  'test-sgi-kona-ports', 'test-sgi-kona-gl-decode', 'test-sgi-x-gc',
+  'test-sgi-x-gc',
   'test-sgi-memory', 'test-sgi-dma', 'test-sgi-scanout', 'test-sgi-gl',
-  'test-sgi-gl-vmstate', 'test-sgi-kona-texture',
-  'test-sgi-kona-mesa-provider',
+  'test-sgi-gl-vmstate',
   'test-sgi-renderer', 'test-sgi-renderer-gl',
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
   'test-sgi-gbe-scan', 'test-sgi-o2-regs', 'test-crime-texture-differential',
@@ -275,9 +274,6 @@ if have_system
                       migration, io],
     'test-sgi-head-guard': ['../../hw/display/sgi/head-guard.c'],
     'test-sgi-graphics-host': ['../../hw/mips/sgi/sgi-graphics-host.c'],
-    'test-sgi-kona-ports': ['../../hw/misc/sgi-command-port.c',
-                            '../../hw/misc/sgi-kona-ports.c'],
-    'test-sgi-kona-gl-decode': ['../../hw/misc/sgi-kona-gl-decode.c'],
     'test-sgi-x-gc': ['../../hw/display/sgi/x-gc.c',
                       '../../hw/display/sgi/board-memory.c', migration, io],
     'test-sgi-memory': ['../../hw/display/sgi/board-memory.c',
@@ -288,19 +284,6 @@ if have_system
                     '../../hw/display/sgi/board-memory.c',
                     migration, io],
     'test-sgi-render-resource': ['../../hw/display/sgi/render-resource.c'],
-    'test-sgi-kona-texture': ['../../hw/misc/sgi-kona-texture.c',
-                              '../../hw/misc/sgi-kona-gl-decode.c',
-                              '../../hw/display/sgi/gl-context.c',
-                              '../../hw/display/sgi/x-gc.c',
-                              '../../hw/display/sgi/rasterizer.c',
-                              '../../hw/display/sgi/board-memory.c',
-                              migration, io],
-    'test-sgi-kona-mesa-provider': [
-      '../../hw/misc/sgi-kona-mesa-provider.c',
-      '../../hw/display/sgi/board-memory.c',
-      '../../hw/display/sgi/render-resource.c',
-      migration, io,
-    ],
     'test-sgi-gl-vmstate': ['../../hw/display/sgi/gl-context.c',
                             migration, io],
     'test-sgi-dma': ['../../hw/display/sgi/board-memory.c',
@@ -474,7 +457,7 @@ foreach test_name, extra: tests
   endif
   # Same flag as hw/display/sgi/meson.build, so the digests match on arm64.
   if test_name in ['test-sgi-gl', 'test-sgi-gl-vmstate',
-                   'test-sgi-kona-texture', 'test-sgi-renderer',
+                   'test-sgi-renderer',
                    'test-sgi-renderer-gl', 'test-crime-engine-differential']
     test_c_args += ['-ffp-contract=off']
   endif

@@ -422,10 +422,8 @@ config SGI_XT_DIGVID
 config SGI_KONA
     bool
     select SGI_DISPLAY
+    select SGI_PI_GFX
     select SGI_XIO_BOARD
-    select ONEWIRE
-    select SGI_BRIDGE
-    select SGI_KONA_PORTS
 
 config SGI_ODYSSEY
     bool
@@ -496,14 +494,6 @@ config SGI_BEDROCK
 # right; an owner selects it. sgi-kona will be the first real owner.
 config SGI_COMMAND_PORT
     bool
-
-# InfiniteReality/KONA's own port roles and selector tables: data only,
-# no device or MemoryRegion of its own. sgi-kona increment 2 selects
-# this to wire SGI_KONA_PORT_TEXTPORT into its own command port; the
-# FIFO and doorbell tables remain unplaced by any device.
-config SGI_KONA_PORTS
-    bool
-    select SGI_COMMAND_PORT
 
 config MEMORY_TRANSACTION_TEST
     bool
