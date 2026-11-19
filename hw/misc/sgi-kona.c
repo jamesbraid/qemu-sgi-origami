@@ -20656,6 +20656,14 @@ static void sgi_kona_work_cleanup(SGIKonaState *s)
     s->work_head = 0;
 }
 
+/* The virtual time of a traced access, so a replay can reproduce it. */
+static uint64_t sgi_kona_trace_vtime(void)
+{
+    return trace_event_get_state_backends(TRACE_SGI_KONA_PIO_READ) ||
+           trace_event_get_state_backends(TRACE_SGI_KONA_PIO_WRITE) ?
+           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
+}
+
 /*
  * An access from inside any SGI head's access or work on this thread: a
  * board's DMA aimed through the Crossbow at these registers. Refused and
@@ -20676,7 +20684,7 @@ static MemTxResult sgi_kona_read(void *opaque, hwaddr addr,
 {
     SGIKonaState *s = opaque;
     int cpu = current_cpu ? current_cpu->cpu_index : -1;
-    uint64_t sequence;
+    uint64_t sequence, vtime;
     uint64_t value;
 
     if (!sgi_head_work_enter()) {
@@ -20689,6 +20697,7 @@ static MemTxResult sgi_kona_read(void *opaque, hwaddr addr,
         sgi_kona_work_drain(s, addr);
     }
     sequence = s->trace_sequence++;
+    vtime = sgi_kona_trace_vtime();
     if (size != 8) {
         value = sgi_kona_read_word(opaque, addr, size);
     } else {
@@ -20696,7 +20705,7 @@ static MemTxResult sgi_kona_read(void *opaque, hwaddr addr,
         value = (sgi_kona_read_word(opaque, addr, 4) << 32) |
                 sgi_kona_read_word(opaque, addr + 4, 4);
     }
-    trace_sgi_kona_pio_read(sequence, cpu, addr, value, size);
+    trace_sgi_kona_pio_read(sequence, cpu, addr, value, size, vtime);
     if (unlikely(s->rec)) {
         sgi_kona_record_load(s->rec, size, addr, value);
     }
@@ -20753,7 +20762,8 @@ static MemTxResult sgi_kona_write(void *opaque, hwaddr addr,
         sgi_head_work_leave();
         return MEMTX_OK;
     }
-    trace_sgi_kona_pio_write(s->trace_sequence++, cpu, addr, value, size);
+    trace_sgi_kona_pio_write(s->trace_sequence++, cpu, addr, value, size,
+                             sgi_kona_trace_vtime());
     if (unlikely(s->rec)) {
         sgi_kona_record_store(s->rec, size, addr, value);
     }

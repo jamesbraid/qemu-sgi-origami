@@ -214,6 +214,13 @@ static void odyssey_wait(SGIOdysseyState *s)
     sgi_engine_wait_idle(s->engine, 100 * SCALE_MS);
 }
 
+/* The virtual time of a traced access, so a replay can reproduce it. */
+static uint64_t odyssey_trace_vtime(void)
+{
+    return trace_event_get_state_backends(TRACE_SGI_ODYSSEY_MMIO) ?
+           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
+}
+
 /* The board changed: the first change since a compose marks every line. */
 static void odyssey_frame_changed(SGIOdysseyState *s)
 {
@@ -230,6 +237,7 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     SGIOdysseyState *s = opaque;
     uint64_t value = 0;
     uint64_t seq = s->trace_sequence++;
+    uint64_t vtime = odyssey_trace_vtime();
     int r;
 
     /* A status read sees finished work and the retrace that is due. */
@@ -242,7 +250,7 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
         value = 0;
         odyssey_check_fault(s);
     }
-    trace_sgi_odyssey_mmio(seq, addr, size, value, false);
+    trace_sgi_odyssey_mmio(seq, addr, size, value, false, vtime);
     *data = value;
     return MEMTX_OK;
 }
@@ -257,7 +265,8 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     bool fifo = odyssey_fifo_port(addr);
     int r;
 
-    trace_sgi_odyssey_mmio(s->trace_sequence++, addr, size, value, true);
+    trace_sgi_odyssey_mmio(s->trace_sequence++, addr, size, value, true,
+                           odyssey_trace_vtime());
     odyssey_frame_changed(s);
     /* The engine returns the credit of a FIFO store once it retires it. */
     iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, counted && fifo);
