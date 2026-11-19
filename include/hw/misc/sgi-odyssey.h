@@ -6,6 +6,7 @@
 #ifndef HW_MISC_SGI_ODYSSEY_H
 #define HW_MISC_SGI_ODYSSEY_H
 
+#include "qemu/thread.h"
 #include "hw/display/sgi/pixel-dma.h"
 #include "hw/display/sgi/scanout.h"
 #include "hw/mips/sgi/xio-board.h"
@@ -73,6 +74,10 @@ struct SGIOdysseyState {
     uint8_t *saved_state;
     uint32_t saved_len;
     uint32_t engine_version;
+
+    /* Events the engine has raised, and what a waiting access sleeps on. */
+    unsigned progress;
+    QemuCond wake;
 
     /* Host-only qtest state. */
     uint8_t test_counted_stores;

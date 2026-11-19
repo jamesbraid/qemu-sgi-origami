@@ -62,6 +62,8 @@
 #define ODSY_FRAME_PIXELS (1920 * 1200)
 /* The engine's credit source for stores the processor interface counted. */
 #define ODSY_CREDIT_SOURCE 1
+/* An access that sees no event from the engine this long stops the machine. */
+#define ODSY_STALL_NS (30 * NANOSECONDS_PER_SECOND)
 /* How long a VM stop, reset or save waits for the engine to finish. */
 #define ODSY_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
 
@@ -196,6 +198,8 @@ static void odyssey_notify(void *opaque)
 {
     SGIOdysseyState *s = opaque;
 
+    qatomic_inc(&s->progress);
+    qemu_cond_broadcast(&s->wake);
     qemu_bh_schedule(s->bh);
 }
 
@@ -209,10 +213,37 @@ static void odyssey_timer(void *opaque)
     odyssey_pump(opaque, false);
 }
 
-/* Wait for the engine's CPU work, then try the access again. */
-static void odyssey_wait(SGIOdysseyState *s)
+/* One access's wait: when its stall began and the progress it last saw. */
+typedef struct OdysseyWait {
+    int64_t since;
+    unsigned seen;
+} OdysseyWait;
+
+/*
+ * Wait for the engine, big lock let go, then try the access again. False
+ * after ODSY_STALL_NS with no event from the engine: the machine stops.
+ */
+static bool odyssey_wait(SGIOdysseyState *s, OdysseyWait *w)
 {
-    sgi_engine_wait_idle(s->engine, 100 * SCALE_MS);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    unsigned progress = qatomic_read(&s->progress);
+
+    if (!w->since || progress != w->seen) {
+        w->since = now;
+        w->seen = progress;
+    } else if (now - w->since > ODSY_STALL_NS) {
+        odyssey_fault(s, "an access waited too long for the engine");
+        return false;
+    }
+    if (sgi_engine_wait_idle(s->engine, 0)) {
+        return true;
+    }
+    if (bql_locked()) {
+        qemu_cond_timedwait_bql(&s->wake, 2);
+    } else {
+        g_usleep(2000);
+    }
+    return !s->fault_reported;
 }
 
 /* The virtual time of a traced access, so a replay can reproduce it. */
@@ -239,13 +270,17 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     uint64_t value = 0;
     uint64_t seq = s->trace_sequence++;
     uint64_t vtime = odyssey_trace_vtime();
+    OdysseyWait waited = { 0 };
     int r;
 
     /* A status read sees finished work and the retrace that is due. */
     odyssey_pump(s, false);
     while ((r = iris_engine_read(s->engine, addr, size * 8, &value)) ==
            IRIS_ENGINE_BUSY) {
-        odyssey_wait(s);
+        if (!odyssey_wait(s, &waited)) {
+            r = IRIS_ENGINE_FAULT;
+            break;
+        }
     }
     if (r != IRIS_ENGINE_OK) {
         value = 0;
@@ -264,16 +299,23 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     bool counted = sgi_pi_gfx_take_mark() ||
                    (s->test_counted_stores && !current_cpu);
     bool fifo = odyssey_fifo_port(addr);
+    OdysseyWait waited = { 0 };
     int r;
 
     trace_sgi_odyssey_mmio(s->trace_sequence++, addr, size, value, true,
                            odyssey_trace_vtime());
     odyssey_frame_changed(s);
-    /* The engine returns the credit of a FIFO store once it retires it. */
-    iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, counted && fifo);
-    while ((r = iris_engine_write(s->engine, addr, size * 8, value)) ==
-           IRIS_ENGINE_BUSY) {
-        odyssey_wait(s);
+    for (;;) {
+        /* Sticky engine state, so again on each try: the lock drops between. */
+        iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, counted && fifo);
+        r = iris_engine_write(s->engine, addr, size * 8, value);
+        if (r != IRIS_ENGINE_BUSY) {
+            break;
+        }
+        if (!odyssey_wait(s, &waited)) {
+            r = IRIS_ENGINE_FAULT;
+            break;
+        }
     }
     if (r != IRIS_ENGINE_OK) {
         odyssey_check_fault(s);
@@ -688,13 +730,17 @@ static void odyssey_instance_init(Object *obj)
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
 
+    qemu_cond_init(&s->wake);
     qdev_init_gpio_in_named(DEVICE(obj), odyssey_link_reset, "link-reset", 1);
     memory_region_init_io(&s->regs, obj, &odyssey_ops, s, "sgi-odyssey.regs",
                           ODSY_APERTURE);
+    /* An access that waits for the engine lets go of the big lock. */
+    s->regs.disable_reentrancy_guard = true;
     for (unsigned i = 0; i < ARRAY_SIZE(s->fifo_page); i++) {
         memory_region_init_io(&s->fifo_page[i], obj, &odyssey_fifo_page_ops,
                               &s->fifo_page[i], "sgi-odyssey.fifo-page",
                               ODSY_FIFO_PAGE);
+        s->fifo_page[i].disable_reentrancy_guard = true;
         memory_region_add_subregion(&s->regs, odyssey_fifo_page_base[i],
                                     &s->fifo_page[i]);
     }
