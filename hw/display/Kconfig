@@ -72,7 +72,7 @@ config BOCHS_DISPLAY
 
 config PSITECH_RAD1
     bool
-    depends on PCI
+    depends on PCI && HAVE_SGI_GPU
 
 # Plain PCI card, not tied to an SGI board: SGI_SN1 implies it, and any other
 # target turns it on with CONFIG_ATI_R300=y in its devices file.

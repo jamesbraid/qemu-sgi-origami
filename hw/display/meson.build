@@ -23,8 +23,9 @@ system_ss.add(when: 'CONFIG_VGA_ISA', if_true: files('vga-isa.c'))
 system_ss.add(when: 'CONFIG_VGA_MMIO', if_true: files('vga-mmio.c'))
 system_ss.add(when: 'CONFIG_VMWARE_VGA', if_true: files('vmware_vga.c'))
 system_ss.add(when: 'CONFIG_BOCHS_DISPLAY', if_true: files('bochs-display.c'))
-# RAD4's scan-out arithmetic is the Rust psitech-rad4 crate, in sgi_gpu_dep.
-system_ss.add(when: 'CONFIG_PSITECH_RAD1', if_true: files('psitech-rad1.c'))
+# Their scan-out arithmetic is the Rust psitech-rad4 crate, in sgi_gpu_dep.
+system_ss.add(when: 'CONFIG_PSITECH_RAD1',
+              if_true: [files('psitech-rad1.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_ATI_R300',
               if_true: [files('ati-r300.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_PSITECH_RAD4',

@@ -13,7 +13,9 @@ chip's own integrated RAMDAC (:src:`ti-tvp4020-programmers-reference p.
 304`). It has no separate bus bridge or RAMDAC, unlike the
 :doc:`psitech-rad4`. It is unrelated to SGI's RAD1 audio controller
 (:doc:`rad1-audio`). QEMU models it as ``psitech-rad1`` in
-``hw/display/psitech-rad1.c``.
+``hw/display/psitech-rad1.c``. Its scan-out conversion is in the Rust crate
+``rust/psitech-rad4``, so a build without the Rust library (``HAVE_SGI_GPU``)
+has no ``psitech-rad1``.
 
 .. seealso::
 

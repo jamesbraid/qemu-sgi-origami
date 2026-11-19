@@ -114,7 +114,7 @@ config SGI_SN0
     select OR_IRQ
     select PCF8584
     select PFLASH_CFI02
-    select PSITECH_RAD1
+    imply PSITECH_RAD1
     imply PSITECH_RAD4
     select QLOGIC_ISP_SCSI_PCI
     select SGI_BASEIO
