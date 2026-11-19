@@ -310,7 +310,7 @@ typedef struct DShmFrame {              /* 72 bytes, then damage */
     uint64_t guest_ns;
     uint16_t lease;
     uint16_t frame_flags;
-    uint32_t reserved;
+    uint32_t input_seq;                 /* last INPUT_ECHO seq, pre-sample */
     uint64_t lease_seq;
 } DShmFrame;
 
@@ -511,7 +511,7 @@ typedef struct DShmInputEcho {          /* 40 bytes */
     uint64_t reserved;
 } DShmInputEcho;
 
-/* 96 bytes: ten u64 counters, then the u32 sets and max_queued. */
+/* 112 bytes: ten u64 counters, the u32 sets and max_queued, two more u64. */
 typedef struct DShmStats {
     DShmHdr hdr;
     uint64_t samples;
@@ -526,6 +526,8 @@ typedef struct DShmStats {
     uint64_t retained_bytes;
     uint32_t sets;
     uint32_t max_queued;
+    uint64_t frames_acked;
+    uint64_t frames_replaced;
 } DShmStats;
 
 #define DSHM_CHECK(type, field, off) \
@@ -600,6 +602,7 @@ DSHM_CHECK(DShmFrame, publish_ns, 40);
 DSHM_CHECK(DShmFrame, guest_ns, 48);
 DSHM_CHECK(DShmFrame, lease, 56);
 DSHM_CHECK(DShmFrame, frame_flags, 58);
+DSHM_CHECK(DShmFrame, input_seq, 60);
 DSHM_CHECK(DShmFrame, lease_seq, 64);
 QEMU_BUILD_BUG_ON(sizeof(DShmGpuOffer) != 8);
 QEMU_BUILD_BUG_ON(sizeof(DShmGpuAccept) != 8);
@@ -636,9 +639,11 @@ QEMU_BUILD_BUG_ON(sizeof(DShmStimulus) != 32);
 QEMU_BUILD_BUG_ON(sizeof(DShmControl) != 24);
 QEMU_BUILD_BUG_ON(sizeof(DShmControlDone) != 16);
 QEMU_BUILD_BUG_ON(sizeof(DShmInputEcho) != 40);
-QEMU_BUILD_BUG_ON(sizeof(DShmStats) != 96);
+QEMU_BUILD_BUG_ON(sizeof(DShmStats) != 112);
 DSHM_CHECK(DShmStats, retained_bytes, 80);
 DSHM_CHECK(DShmStats, sets, 88);
 DSHM_CHECK(DShmStats, max_queued, 92);
+DSHM_CHECK(DShmStats, frames_acked, 96);
+DSHM_CHECK(DShmStats, frames_replaced, 104);
 
 #endif

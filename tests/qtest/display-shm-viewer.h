@@ -97,6 +97,7 @@ typedef struct VFrame {
     uint16_t damage_kind, damage_count;
     uint64_t sample_ns, publish_ns, guest_ns;
     uint16_t lease, flags;
+    uint32_t input_seq;
     uint64_t lease_seq;
     uint8_t damage[2048];
     size_t damage_len;
@@ -774,6 +775,7 @@ static inline void v_frame_parse(const VMsg *m, VFrame *f)
     f->guest_ns = le64(d + 48);
     f->lease = le16(d + 56);
     f->flags = le16(d + 58);
+    f->input_seq = le32(d + 60);
     f->lease_seq = le64(d + 64);
     f->damage_len = m->len - 72;
     g_assert_cmpuint(f->damage_len, <=, sizeof(f->damage));
@@ -999,6 +1001,7 @@ typedef struct VStats {
     uint64_t samples, fills, lines_produced, lines_stored, lines_copied;
     uint64_t bytes_copied, publishes, frames_sent, wakeups, retained;
     uint32_t sets, max_queued;
+    uint64_t frames_acked, frames_replaced;
 } VStats;
 
 static inline VStats v_stats(Viewer *v)
@@ -1008,7 +1011,7 @@ static inline VStats v_stats(Viewer *v)
 
     v_send_msg(v, v_ext(v, DSHM_TEST_STATS_REQUEST), 0, NULL, 0);
     g_assert_true(v_take(v, v_ext(v, DSHM_TEST_STATS), &m, V_WAIT_MS));
-    g_assert_cmpuint(m.len, ==, 96);
+    g_assert_cmpuint(m.len, ==, 112);
     s = (VStats) {
         .samples = le64(m.d + 8), .fills = le64(m.d + 16),
         .lines_produced = le64(m.d + 24), .lines_stored = le64(m.d + 32),
@@ -1016,6 +1019,7 @@ static inline VStats v_stats(Viewer *v)
         .publishes = le64(m.d + 56), .frames_sent = le64(m.d + 64),
         .wakeups = le64(m.d + 72), .sets = le32(m.d + 88),
         .max_queued = le32(m.d + 92), .retained = le64(m.d + 80),
+        .frames_acked = le64(m.d + 96), .frames_replaced = le64(m.d + 104),
     };
     v_msg_free(&m);
     return s;

@@ -100,6 +100,19 @@ while no lease names it.
 * After a re-home or a mode change ``frame_seen`` and the last serial lent
   read as 0 until the first byte of a frame from the new set is sent.
 * A viewer that disconnects has the slots it was sent retired and replaced.
+* ``FRAME`` carries ``input_seq`` in what were reserved bytes: the
+  ``INPUT_ECHO`` ``seq`` of the last input event injected into the head's
+  console before the sample began, 0 if none, as a producer without it
+  writes. It says the event reached the input layer, not that the guest has
+  read it, so a latency built on it is a lower bound.
+
+The producer's ``frames-sent``, ``frames-acked``, ``frames-replaced`` and
+``input-seq`` are read-only properties of the device, readable over QMP
+without ``x-test``. ``frames-sent`` counts a ``FRAME`` when it is queued, so
+it includes the replaced ones; ``frames-acked`` counts leases the viewer
+released, seen when the producer next reads the release table, which is the
+viewer's next ``REQUEST``, so it can trail by one frame per head. They are
+totals over all viewers and heads.
 
 Damage is the union of changed lines since the viewer's previous ``FRAME``:
 line runs as rectangles, a line bitmap past 64 runs, or the whole frame.
@@ -264,7 +277,9 @@ its lines from a second thread with a pause between the bit and the flag
 event as it reaches the guest's input layer, and ``STATS`` reports the
 producer's counters: ten u64 from offset 8 (samples, fills, lines produced,
 stored and copied, bytes copied, publishes, frames sent, wake-ups, retained
-bytes), then the u32 ``sets`` at 88 and ``max_queued`` at 92.
+bytes), then the u32 ``sets`` at 88 and ``max_queued`` at 92, then two
+u64: ``frames_acked`` at 96 and ``frames_replaced`` at 104 (the counters
+above). A viewer reads ``STATS`` by its length: it only grows by appending.
 
 Not yet
 =======

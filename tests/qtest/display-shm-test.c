@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include "qemu/memfd.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "display-shm-viewer.h"
 
 #ifndef F_SEAL_FUTURE_WRITE
@@ -21,8 +22,22 @@ static char *sock_path;
 static QTestState *start_with(const char *extra)
 {
     return qtest_initf("-machine none -nodefaults "
-                       "-device display-shm,path=%s,x-test=on%s",
+                       "-device display-shm,id=dshm,path=%s,x-test=on%s",
                        sock_path, extra);
+}
+
+/* A counter as QMP reads it, which needs neither x-test nor a viewer. */
+static uint64_t qom_counter(QTestState *qts, const char *name)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': '/machine/peripheral/dshm', "
+                           "'property': %s}}", name);
+    uint64_t value;
+
+    g_assert_true(qdict_haskey(rsp, "return"));
+    value = qdict_get_int(rsp, "return");
+    qobject_unref(rsp);
+    return value;
 }
 
 static QTestState *start(void)
@@ -1482,6 +1497,63 @@ static void test_replace_queued_frame(void)
     g_assert_false(v_frame(v, &g, V_QUIET_MS));
     s = v_stats(v);
     g_assert_cmpuint(s.max_queued, ==, 1);
+    g_assert_cmpuint(s.frames_sent, ==, 3);
+    g_assert_cmpuint(s.frames_replaced, ==, 1);
+    g_assert_cmpuint(s.frames_acked, ==, 1);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* Acknowledged frames are the ones the viewer released, not those sent. */
+static void test_frames_acked(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_v(1, 0);
+    uint64_t seen = 0;
+    VFrame f;
+    VStats s;
+
+    for (uint32_t step = 0; step < 3; step++) {
+        v_pattern(v, 0, 3, 17, step);
+        g_assert_true(fresh_frame(v, 0, seen, &f));
+        seen = f.serial;
+        s = v_stats(v);
+        g_assert_cmpuint(s.frames_sent, ==, step + 1);
+        g_assert_cmpuint(s.frames_acked, ==, step);
+        g_assert_cmpuint(s.frames_replaced, ==, 0);
+        v_release(v, &f);
+    }
+    g_assert_cmpuint(qom_counter(qts, "frames-sent"), ==, 3);
+    g_assert_cmpuint(qom_counter(qts, "frames-replaced"), ==, 0);
+    g_assert_cmpuint(qom_counter(qts, "frames-acked"), ==, 2);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A frame names the last input event injected before its sample began. */
+static void test_frame_input_tag(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_input(1);
+    VEcho e = { };
+    uint64_t seen = 0;
+    VFrame f;
+
+    v_pattern(v, 0, 3, 17, 0);
+    g_assert_true(fresh_frame(v, 0, seen, &f));
+    g_assert_cmpuint(f.input_seq, ==, 0);
+    seen = f.serial;
+    v_release(v, &f);
+    v_key(v, 0, 30, 1);
+    v_sync(v, false, 0);
+    for (unsigned i = 0; i < 2; i++) {
+        g_assert_true(v_echo(v, &e, V_WAIT_MS));
+    }
+    g_assert_cmpuint(e.seq, ==, 2);
+    v_pattern(v, 0, 3, 17, 1);
+    g_assert_true(fresh_frame(v, 0, seen, &f));
+    g_assert_cmpuint(f.input_seq, ==, e.seq);
+    g_assert_cmpuint(qom_counter(qts, "input-seq"), ==, e.seq);
     v_close(v);
     qtest_quit(qts);
 }
@@ -2170,6 +2242,8 @@ int main(int argc, char **argv)
                    test_unbound_sample_now_kept);
     qtest_add_func("display-shm/replace-queued-frame",
                    test_replace_queued_frame);
+    qtest_add_func("display-shm/frames-acked", test_frames_acked);
+    qtest_add_func("display-shm/frame-input-tag", test_frame_input_tag);
     qtest_add_func("display-shm/head-removal-frees", test_head_removal_frees);
     qtest_add_func("display-shm/import-failed-moves",
                    test_import_failed_moves);
