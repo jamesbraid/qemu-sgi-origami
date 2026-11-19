@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Standalone workspace, like rust/sgi-gpu: QEMU's root workspace is resolved
+# crate by crate through meson wraps.
+[workspace]
+
+[package]
+name = "ati-r300"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+description = "R300 board engine: command processor, register state and, later, the shader units"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+doctest = false

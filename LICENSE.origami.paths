@@ -1553,6 +1553,13 @@ rust/psitech-rad4/src/tests/golden.rs
 rust/psitech-rad4/src/tests/mod.rs
 rust/psitech-rad4/src/tests/rad1.rs
 rust/psitech-rad4/src/tests/rad4.rs
+rust/ati-r300/Cargo.toml
+rust/ati-r300/clippy.toml
+rust/ati-r300/src/lib.rs
+rust/ati-r300/src/regdefs.rs
+rust/ati-r300/src/regs.rs
+rust/ati-r300/src/state.rs
+rust/ati-r300/tools/gen-regdefs.py
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
