@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! What only the R300 engine does: the draw path's ordering, memory reporting,
+//! refusals, saved state and reset.
+
+use sgi_engine::{BoardEngine, Chunk, DirtyRun, Event, Idle, Read, VecSource};
+
+use crate::acceptance::*;
+use crate::backend::Cpu;
+use crate::regs::*;
+
+fn bench() -> Bench {
+    Bench::new(Box::new(Cpu))
+}
+
+fn dirty(b: &mut Bench) -> Vec<DirtyRun> {
+    let mut v = Vec::new();
+    b.eng.drain_dirty(&mut v);
+    v
+}
+
+#[test]
+fn draws_report_the_board_memory_they_wrote_and_nothing_else() {
+    let mut b = bench();
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    let runs = dirty(&mut b);
+    // 64x32 ARGB8888 is 8 KB: one 16 KB block, the first.
+    assert_eq!(
+        runs,
+        [DirtyRun {
+            offset: 0,
+            len: 16384
+        }]
+    );
+    assert!(dirty(&mut b).is_empty(), "a drain forgets what it reported");
+    // The written bytes all fall inside the reported run.
+    let bytes = b.board.bytes();
+    assert!(bytes[16384..].iter().all(|&x| x == 0));
+}
+
+#[test]
+fn a_write_that_leaves_a_draw_queued_wakes_the_shell_and_a_read_of_state_never_runs_it() {
+    let mut b = bench();
+    let mut p = Pm4::default();
+    p.reg(0x4e0c, &[0xf]);
+    p.0.push(t3(crate::packet::op::DRAW_VBUF_2, 1));
+    p.0.push(4 | 2 << 4);
+    for (i, &w) in p.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    let before = b.notifications();
+    b.wr(CP_RB_WPTR, p.0.len() as u32);
+    assert!(
+        b.notifications() > before,
+        "the shell is told there is work"
+    );
+    assert!(matches!(b.eng.read(CP_RB_RPTR, 32), Read::Value(_)));
+    assert_ne!(b.eng.advance(0).idle, Idle::Yes, "the draw has not run yet");
+    b.settle();
+}
+
+#[test]
+fn a_vertex_fetch_that_reaches_no_memory_is_a_bus_fault_and_a_refused_draw_not_a_dead_engine() {
+    let mut b = bench();
+    let sc = Scene::new();
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(0xff0_0000, VERTS));
+    p.0.extend(draw_list(4, 3));
+    b.submit_ib(&p.0);
+    let mut ev = Vec::new();
+    b.eng.drain_events(&mut ev, usize::MAX);
+    assert!(
+        ev.iter().any(|e| matches!(
+            e,
+            Event::BusFault {
+                addr: 0xff0_0000,
+                write: false
+            }
+        )),
+        "{ev:?}"
+    );
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Note(t) if t.contains("refused"))),
+        "{ev:?}"
+    );
+    assert!(b.eng.fault().is_none());
+    assert_eq!(b.eng.stats().refused, 1);
+    // The next draw works.
+    draw_with(&mut b, &sc, &LOWER_LEFT, &[FLAT, FLAT, FLAT].concat(), 4);
+    assert_eq!(b.pixel(1, 30), 0xff33_66cc);
+}
+
+#[test]
+fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing() {
+    for (reg, val, what) in [
+        (0x4e04, 1, "alpha blending"),
+        (0x4f00, 1, "stencil"),
+        (0x42b4, 1, "polygon offset"),
+        (0x4e18, 4, "raster operations"),
+        (0x4288, 1, "polygon mode"),
+        (0x4e38, (W / 2) << 1 | 3 << 21, "ARGB8888"),
+    ] {
+        let mut b = bench();
+        let sc = Scene::new();
+        b.b_program_then(&sc, &[(reg, val)]);
+        let notes = b.notes();
+        assert!(notes.iter().any(|n| n.contains(what)), "{what}: {notes:?}");
+        assert_eq!(b.eng.stats().fragments, 0, "{what}");
+    }
+}
+
+#[test]
+fn hyper_z_clears_and_push_mode_are_reported_not_swallowed() {
+    let mut b = bench();
+    b.submit(&[t3(crate::packet::op::CLEAR_HIZ, 3), 0, 4, 0]);
+    assert!(b.notes().iter().any(|n| n.contains("Hyper-Z")));
+    assert_eq!(b.eng.push_words(0, &[1, 2]), 0);
+    assert!(b.notes().iter().any(|n| n.contains("push-mode")));
+}
+
+#[test]
+fn saved_state_resumes_a_draw_sequence_in_another_engine() {
+    let mut a = bench();
+    let sc = Scene::new();
+    draw_with(&mut a, &sc, &LOWER_LEFT, &[RED, GREEN, BLUE].concat(), 4);
+    a.settle();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    a.eng.save(&mut chunks).unwrap();
+    assert_eq!(chunks[0].name, "meta");
+
+    // Another engine takes the state and the board memory (the shell saves that as RAM).
+    let mut b = bench();
+    for (i, w) in a.board.bytes().chunks(8).enumerate() {
+        b.poke(8 * i as u32, w);
+    }
+    b.ram
+        .put(0, &(0..0x400).map(|i| a.ram.get(4 * i)).collect::<Vec<_>>());
+    b.eng.load(&mut VecSource::new(chunks)).unwrap();
+    b.wptr = a.wptr;
+    // Both engines now draw a second triangle; the results must agree.
+    let more = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    for e in [&mut a, &mut b] {
+        e.ram.put(VERTS, &floats(&more));
+        e.ram
+            .put(VERTS + 0x1_0000, &floats(&[BLUE, RED, GREEN].concat()));
+        let mut p = Pm4::default();
+        p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+        p.0.extend(draw_list(4, 3));
+        e.submit_ib(&p.0);
+    }
+    assert!(a.board.bytes() == b.board.bytes());
+    assert_eq!(scan(&mut a), scan(&mut b));
+}
+
+#[test]
+fn a_state_from_another_version_or_a_torn_one_is_refused() {
+    let mut a = bench();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    a.eng.save(&mut chunks).unwrap();
+    for name in ["engine", "cp"] {
+        let mut torn = chunks.clone();
+        let c = torn.iter_mut().find(|c| c.name == name).unwrap();
+        c.bytes.truncate(c.bytes.len() - 1);
+        assert!(a.eng.load(&mut VecSource::new(torn)).is_err(), "{name}");
+        a.eng.reset().unwrap();
+    }
+    let mut wrong = chunks.clone();
+    wrong[0].bytes[4] = 9;
+    assert!(a.eng.load(&mut VecSource::new(wrong)).is_err());
+}
+
+#[test]
+fn reset_returns_the_registers_and_the_pending_draw_state_to_power_on() {
+    let mut b = bench();
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    assert_eq!(b.rd(0x4e0c), 0xf);
+    b.settle();
+    b.eng.reset().unwrap();
+    assert_eq!(b.rd(0x4e0c), 0);
+    assert_eq!(b.rd(CP_RB_WPTR), 0);
+    let mut v = Vec::new();
+    assert_eq!(
+        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        None,
+        "the display is off after reset"
+    );
+}
+
+#[test]
+fn scan_out_of_a_head_that_is_off_or_programmed_outside_the_memory_is_none_and_says_why() {
+    let mut b = bench();
+    let mut v = Vec::new();
+    assert_eq!(
+        b.eng.scanout(crate::scanout::Head::Two, &mut v).unwrap(),
+        None
+    );
+    b.wr(0x50, 1 << 25 | 6 << 8);
+    b.wr(0x200, 0);
+    b.wr(0x208, 7 << 16);
+    b.wr(0x224, 0xf_fff0);
+    b.wr(0x22c, 1);
+    assert_eq!(
+        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        None
+    );
+    assert!(b.notes().iter().any(|n| n.contains("runs past")));
+    b.wr(0x50, 1 << 25 | 7 << 8);
+    assert_eq!(
+        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        None
+    );
+    assert!(b.notes().iter().any(|n| n.contains("pixel width")));
+}
+
+#[test]
+fn the_second_head_scans_out_its_own_registers() {
+    let mut b = bench();
+    b.poke(0x2000, &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+    b.wr(0x3f8, 1 << 25 | 6 << 8);
+    b.wr(0x300, 0);
+    b.wr(0x308, 0);
+    b.wr(0x324, 0x2000);
+    b.wr(0x32c, 1);
+    let mut v = Vec::new();
+    assert_eq!(
+        b.eng.scanout(crate::scanout::Head::Two, &mut v).unwrap(),
+        Some((8, 1))
+    );
+    assert_eq!(v[..2], [0xff33_2211, 0xff77_6655]);
+}

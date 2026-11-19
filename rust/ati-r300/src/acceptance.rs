@@ -1,0 +1,954 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The bounded acceptance suite: a few command streams, written the way a
+//! driver writes them (ring, indirect buffers, PVS and US uploads), run
+//! through the engine on a back end, with the whole outcome returned so a
+//! caller can compare back ends word for word. Unit tests check the CPU
+//! outcome against independent expectations; `tests/gpu.rs` runs the same
+//! scenes on a GPU and requires identical words.
+//!
+//! Covered: ring wrap, type-0, 1, 2 and 3 packets, IB1, IB2 with INDX_BUFFER,
+//! SET_SCISSORS, wait-for-idle and scratch write-back; vertex-list, indexed
+//! and immediate draws, lists, strips and fans; interleaved and separate
+//! float and byte arrays; passthrough, transform and math vertex programs;
+//! passthrough, constant, multi-slot and two-level fragment programs; depth
+//! test and write, culling, scissor, perspective; scan-out at 8, 15, 16, 24
+//! and 32 bits per pixel. Not covered: what `pipeline` refuses.
+
+use std::sync::{Arc, Mutex};
+
+use sgi_engine::{BoardEngine, Event, HostMem, Idle, Lent, MemFault, Swap};
+
+use crate::backend::Backend;
+use crate::engine::{DrawStats, R300Engine};
+use crate::packet::op;
+use crate::regs::*;
+use crate::scanout::Head;
+
+pub const RING: u32 = 0x1_0000;
+pub const RING_DWORDS: u32 = 256;
+pub const RPTR_WB: u32 = 0x800;
+pub const SCRATCH_WB: u32 = 0x900;
+pub const IB1: u32 = 0x2_0000;
+pub const IB2: u32 = 0x3_0000;
+pub const VERTS: u32 = 0x4_0000;
+pub const W: u32 = 64;
+pub const H: u32 = 32;
+pub const VRAM_BYTES: usize = 1 << 20;
+const COLOR_AT: u32 = 0;
+const DEPTH_AT: u32 = 0x4_0000;
+
+/// 1 MB of host memory at bus address 0; anything else is a fault.
+#[derive(Clone)]
+pub struct Ram(Arc<Mutex<Vec<u8>>>);
+
+impl Ram {
+    pub fn new() -> Ram {
+        Ram(Arc::new(Mutex::new(vec![0; 1 << 20])))
+    }
+
+    pub fn put(&self, addr: u32, words: &[u32]) {
+        let mut b = self.0.lock().unwrap();
+        for (i, w) in words.iter().enumerate() {
+            b[addr as usize + 4 * i..][..4].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+
+    pub fn get(&self, addr: u32) -> u32 {
+        u32::from_le_bytes(
+            self.0.lock().unwrap()[addr as usize..][..4]
+                .try_into()
+                .unwrap(),
+        )
+    }
+}
+
+impl Default for Ram {
+    fn default() -> Ram {
+        Ram::new()
+    }
+}
+
+impl HostMem for Ram {
+    fn ram_read(&self, addr: u64, out: &mut [u8], _: Swap) -> Result<(), MemFault> {
+        let b = self.0.lock().unwrap();
+        out.copy_from_slice(
+            b.get(addr as usize..addr as usize + out.len())
+                .ok_or(MemFault)?,
+        );
+        Ok(())
+    }
+
+    fn ram_write(&self, addr: u64, data: &[u8], _: Swap) -> Result<(), MemFault> {
+        let mut b = self.0.lock().unwrap();
+        b.get_mut(addr as usize..addr as usize + data.len())
+            .ok_or(MemFault)?
+            .copy_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Board memory: a host-owned buffer lent to the engine for its lifetime.
+pub struct Board {
+    words: Box<[u64]>,
+}
+
+impl Board {
+    pub fn new() -> Board {
+        Board {
+            words: vec![0u64; VRAM_BYTES / 8].into_boxed_slice(),
+        }
+    }
+
+    /// The buffer outlives every `Lent` made from it: `Bench` keeps both.
+    #[allow(unsafe_code)]
+    pub fn lend(&mut self) -> Lent {
+        // SAFETY: 8-aligned, `VRAM_BYTES` long, owned by the bench next to the engine.
+        unsafe { Lent::new(self.words.as_mut_ptr().cast(), VRAM_BYTES).unwrap() }
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        self.words.iter().flat_map(|w| w.to_ne_bytes()).collect()
+    }
+
+    pub fn dword(&self, off: u32) -> u32 {
+        let b = self.bytes();
+        u32::from_le_bytes(b[off as usize..][..4].try_into().unwrap())
+    }
+}
+
+impl Default for Board {
+    fn default() -> Board {
+        Board::new()
+    }
+}
+
+pub struct Bench {
+    pub eng: R300Engine<Ram>,
+    pub ram: Ram,
+    /// The CPU's view of board memory, as the shell's mapping would be.
+    pub cpu: Lent,
+    pub board: Board,
+    /// Where the next ring packet goes: a bench that takes over a saved CP state sets it.
+    pub wptr: u32,
+    notified: Arc<std::sync::atomic::AtomicU32>,
+}
+
+pub fn f(v: f32) -> u32 {
+    v.to_bits()
+}
+
+pub fn t0(reg: u32, n: u32) -> u32 {
+    (n - 1) << 16 | reg >> 2
+}
+
+pub fn t3(opcode: u8, n: u32) -> u32 {
+    3 << 30 | (n - 1) << 16 | (opcode as u32) << 8
+}
+
+/// A packet stream under construction.
+#[derive(Default)]
+pub struct Pm4(pub Vec<u32>);
+
+impl Pm4 {
+    pub fn reg(&mut self, r: u32, v: &[u32]) -> &mut Pm4 {
+        self.0.push(t0(r, v.len() as u32));
+        self.0.extend_from_slice(v);
+        self
+    }
+
+    /// One register written `v.len()` times (the one-register-write form).
+    pub fn burst(&mut self, r: u32, v: &[u32]) -> &mut Pm4 {
+        self.0.push(t0(r, v.len() as u32) | 1 << 15);
+        self.0.extend_from_slice(v);
+        self
+    }
+
+    pub fn t3(&mut self, opcode: u8, body: &[u32]) -> &mut Pm4 {
+        self.0.push(t3(opcode, body.len() as u32));
+        self.0.extend_from_slice(body);
+        self
+    }
+}
+
+impl Bench {
+    pub fn new(backend: Box<dyn Backend>) -> Bench {
+        let ram = Ram::new();
+        let mut board = Board::new();
+        let notified = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let n = notified.clone();
+        let eng = R300Engine::new(
+            ram.clone(),
+            board.lend(),
+            backend,
+            Some(Box::new(move || {
+                n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })),
+        );
+        let cpu = board.lend();
+        let mut b = Bench {
+            eng,
+            ram,
+            cpu,
+            board,
+            wptr: 0,
+            notified,
+        };
+        // A 256-dword ring, block size 0x3f, write-back and scratch, bus-master mode, as the IRIX driver sets them.
+        b.wr(CP_RB_BASE, RING);
+        b.wr(CP_RB_CNTL, 7 | 0x3f << 8);
+        b.wr(CP_RB_RPTR_ADDR, RPTR_WB);
+        b.wr(SCRATCH_ADDR, SCRATCH_WB);
+        b.wr(SCRATCH_UMSK, 0x3f);
+        b.wr(CP_CSQ_CNTL, 8 << 28);
+        b
+    }
+
+    pub fn wr(&mut self, off: u32, val: u32) {
+        assert_eq!(self.eng.write(off, 32, val as u64), sgi_engine::Write::Done);
+    }
+
+    pub fn rd(&mut self, off: u32) -> u32 {
+        match self.eng.read(off, 32) {
+            sgi_engine::Read::Value(v) => v as u32,
+            other => panic!("read {off:#x}: {other:?}"),
+        }
+    }
+
+    /// Run everything to completion.
+    pub fn settle(&mut self) {
+        assert_eq!(
+            self.eng.wait_idle(0, u64::MAX),
+            Idle::Yes,
+            "{:?}",
+            self.eng.fault()
+        );
+    }
+
+    /// Put `words` in the ring, in pieces that fit, running the engine between them.
+    pub fn submit(&mut self, words: &[u32]) {
+        for piece in words.chunks(RING_DWORDS as usize / 2) {
+            self.settle();
+            for &w in piece {
+                self.ram.put(RING + 4 * self.wptr, &[w]);
+                self.wptr = (self.wptr + 1) % RING_DWORDS;
+            }
+            self.wr(CP_RB_WPTR, self.wptr);
+        }
+        self.settle();
+    }
+
+    /// Run `words` from indirect buffer 1.
+    pub fn submit_ib(&mut self, words: &[u32]) {
+        self.ram.put(IB1, words);
+        let mut p = Pm4::default();
+        p.reg(CP_IB_BASE, &[IB1, words.len() as u32]);
+        self.submit(&p.0);
+    }
+
+    /// Program `scene`, apply `(register, value)` overrides, draw one triangle and settle.
+    pub fn b_program_then(&mut self, scene: &Scene, over: &[(u32, u32)]) {
+        self.ram.put(VERTS, &floats(&LOWER_LEFT));
+        self.ram.put(COL_AT, &floats(&[FLAT, FLAT, FLAT].concat()));
+        let mut p = scene.program();
+        for &(r, v) in over {
+            p.reg(r, &[v]);
+        }
+        p.0.extend(load_two_arrays(VERTS, COL_AT));
+        p.0.extend(draw_list(4, 3));
+        self.submit_ib(&p.0);
+    }
+
+    pub fn notes(&mut self) -> Vec<String> {
+        let mut v = Vec::new();
+        self.eng.drain_events(&mut v, usize::MAX);
+        v.into_iter()
+            .filter_map(|e| {
+                if let Event::Note(t) = e {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub fn notifications(&self) -> u32 {
+        self.notified.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A CPU store of `bytes` at board-memory offset `off`.
+    pub fn poke(&self, off: u32, bytes: &[u8]) {
+        for (i, &v) in bytes.iter().enumerate() {
+            let a = off as usize + i;
+            let mut w = self.cpu.load(a / 8).to_ne_bytes();
+            w[a % 8] = v;
+            self.cpu.store(a / 8, u64::from_ne_bytes(w));
+        }
+    }
+
+    pub fn pixel(&self, x: u32, y: u32) -> u32 {
+        self.board.dword(COLOR_AT + 4 * (y * W + x))
+    }
+}
+
+// ---------------------------------------------------------------- assemblers
+
+/// A PVS source: file 0 temp, 1 input, 2 constant, 3 alternate temp.
+pub fn vsrc(file: u32, off: u32, swz: [u32; 4]) -> u32 {
+    file | off << 5 | swz[0] << 13 | swz[1] << 16 | swz[2] << 19 | swz[3] << 22
+}
+
+pub const XYZW: [u32; 4] = [0, 1, 2, 3];
+
+/// A PVS instruction. `code`: vector op number, or math op number with `math`.
+pub fn vinst(code: u32, math: bool, dst_file: u32, dst: u32, mask: u32, s: [u32; 3]) -> [u32; 4] {
+    [
+        code | (math as u32) << 6 | dst_file << 8 | dst << 13 | mask << 20,
+        s[0],
+        s[1],
+        s[2],
+    ]
+}
+
+pub const V_DOT: u32 = 1;
+pub const V_MUL: u32 = 2;
+pub const V_ADD: u32 = 3;
+pub const V_MAD: u32 = 4;
+pub const M_RCP: u32 = 7;
+const OUT: u32 = 2;
+const TEMP: u32 = 0;
+
+/// Pass the position and the colour through (an ADD of zero).
+pub fn vs_pass() -> Vec<[u32; 4]> {
+    let zero = vsrc(2, 0, [4, 4, 4, 4]);
+    vec![
+        vinst(V_ADD, false, OUT, 0, 15, [vsrc(1, 0, XYZW), zero, zero]),
+        vinst(V_ADD, false, OUT, 1, 15, [vsrc(1, 1, XYZW), zero, zero]),
+    ]
+}
+
+/// Position through the matrix whose rows are constants 0 to 3 (one DOT per component), colour passed through.
+pub fn vs_transform() -> Vec<[u32; 4]> {
+    let zero = vsrc(2, 0, [4, 4, 4, 4]);
+    let mut v: Vec<_> = (0..4)
+        .map(|c| {
+            vinst(
+                V_DOT,
+                false,
+                OUT,
+                0,
+                1 << c,
+                [vsrc(1, 0, XYZW), vsrc(2, c, XYZW), zero],
+            )
+        })
+        .collect();
+    v.push(vinst(
+        V_ADD,
+        false,
+        OUT,
+        1,
+        15,
+        [vsrc(1, 1, XYZW), zero, zero],
+    ));
+    v
+}
+
+/// The position through, and the colour scaled by the reciprocal of its alpha and offset by constant 4:
+/// the math engine, a temporary and a multiply-add.
+pub fn vs_math() -> Vec<[u32; 4]> {
+    let zero = vsrc(2, 0, [4, 4, 4, 4]);
+    vec![
+        vinst(V_ADD, false, OUT, 0, 15, [vsrc(1, 0, XYZW), zero, zero]),
+        vinst(
+            M_RCP,
+            true,
+            TEMP,
+            0,
+            15,
+            [vsrc(1, 1, [3, 3, 3, 3]), zero, zero],
+        ),
+        vinst(
+            V_MAD,
+            false,
+            OUT,
+            1,
+            15,
+            [vsrc(1, 1, XYZW), vsrc(0, 0, XYZW), vsrc(2, 4, XYZW)],
+        ),
+    ]
+}
+
+/// A fragment ALU slot: colour op and operands, alpha op and operands, as the registers hold them.
+#[derive(Clone, Copy)]
+pub struct Slot {
+    pub rgb_addr: u32,
+    pub alpha_addr: u32,
+    pub rgb_inst: u32,
+    pub alpha_inst: u32,
+}
+
+const ONE_RGB: u32 = 21;
+const ZERO_RGB: u32 = 20;
+const ONE_A: u32 = 17;
+const ZERO_A: u32 = 16;
+
+/// out0 = p0 * p1 + p2 for the colour half, with addresses `a` and selects (rgb) and (alpha).
+pub fn slot(
+    op_rgb: u32,
+    sel: [u32; 3],
+    op_a: u32,
+    asel: [u32; 3],
+    a: [u32; 3],
+    dest: u32,
+    out: bool,
+) -> Slot {
+    let (wm, om) = if out { (0, 7) } else { (7, 0) };
+    Slot {
+        rgb_addr: a[0] | a[1] << 6 | a[2] << 12 | dest << 18 | wm << 23 | om << 26,
+        alpha_addr: a[0]
+            | a[1] << 6
+            | a[2] << 12
+            | dest << 18
+            | (!out as u32) << 23
+            | (out as u32) << 24,
+        rgb_inst: sel[0] | sel[1] << 7 | sel[2] << 14 | op_rgb << 23,
+        alpha_inst: asel[0] | asel[1] << 7 | asel[2] << 14 | op_a << 23,
+    }
+}
+
+/// r0 passed to the output.
+pub fn fs_pass() -> Vec<Vec<Slot>> {
+    vec![vec![slot(
+        0,
+        [0, ONE_RGB, ZERO_RGB],
+        0,
+        [9, ONE_A, ZERO_A],
+        [0, 0, 0],
+        0,
+        true,
+    )]]
+}
+
+/// out = r0 * k0 + k1: constants as addresses 32 and 33.
+pub fn fs_constants() -> Vec<Vec<Slot>> {
+    vec![vec![slot(
+        0,
+        [0, 4, 8],
+        0,
+        [9, 10, 11],
+        [0, 32, 33],
+        0,
+        true,
+    )]]
+}
+
+/// Two slots: r1 = min(r0 * k0, k1) (alpha: a * k0.a), out = dot3(r1, r1) in colour with r1's alpha through.
+pub fn fs_chain() -> Vec<Vec<Slot>> {
+    vec![vec![
+        slot(0, [0, 4, 8], 0, [9, 10, ZERO_A], [0, 32, 0], 1, false),
+        slot(
+            1,
+            [0, 0, ZERO_RGB],
+            0,
+            [9, ONE_A, ZERO_A],
+            [1, 1, 0],
+            0,
+            true,
+        ),
+    ]]
+}
+
+/// Two indirection levels, ALU only: level 0 r1 = r0 * k0, level 1 out = r1 + k1.
+pub fn fs_levels() -> Vec<Vec<Slot>> {
+    vec![
+        vec![slot(
+            0,
+            [0, 4, ZERO_RGB],
+            0,
+            [9, 10, ZERO_A],
+            [0, 32, 0],
+            1,
+            false,
+        )],
+        vec![slot(
+            0,
+            [0, ONE_RGB, 8],
+            0,
+            [9, ONE_A, 11],
+            [1, 0, 33],
+            0,
+            true,
+        )],
+    ]
+}
+
+// ------------------------------------------------------------------ the state
+
+pub struct Scene {
+    pub vs: Vec<[u32; 4]>,
+    pub vs_consts: Vec<[u32; 4]>,
+    pub fs: Vec<Vec<Slot>>,
+    pub fs_consts: Vec<[u32; 4]>,
+    /// Vertex arrays: (element type, destination input, last of its array) and swizzle write mask per element.
+    pub stream: Vec<(u32, u32, bool, bool)>,
+    pub depth: Option<(u32, bool)>,
+    pub cull: u32,
+    pub w0_inverse: bool,
+}
+
+impl Scene {
+    pub fn new() -> Scene {
+        Scene {
+            vs: vs_pass(),
+            vs_consts: vec![],
+            fs: fs_pass(),
+            fs_consts: vec![],
+            // Position as float3 in its own array, then colour as float4 in another.
+            stream: vec![(2, 0, true, false), (3, 1, true, false)],
+            depth: None,
+            cull: 0,
+            w0_inverse: true,
+        }
+    }
+
+    /// The register writes that set the whole pipeline up.
+    pub fn program(&self) -> Pm4 {
+        let mut p = Pm4::default();
+        p.reg(0x2200, &[0]);
+        p.burst(
+            0x2208,
+            &self.vs.iter().flatten().copied().collect::<Vec<_>>(),
+        );
+        p.reg(0x2284, &[0]);
+        let last = self.vs.len() as u32 - 1;
+        p.reg(0x22d0, &[last << 10 | last << 20]);
+        if !self.vs_consts.is_empty() {
+            p.reg(0x2200, &[0x200]);
+            p.burst(
+                0x2208,
+                &self.vs_consts.iter().flatten().copied().collect::<Vec<_>>(),
+            );
+        }
+        // Stream program: two elements per register, with their swizzles.
+        let mut cntl = [0u32; 8];
+        let mut ext = [0u32; 8];
+        for (i, &(ty, dst, last, norm)) in self.stream.iter().enumerate() {
+            let c = ty | dst << 8 | (last as u32) << 13 | (norm as u32) << 15;
+            let e = 0xf688u32;
+            cntl[i / 2] |= c << (16 * (i % 2));
+            ext[i / 2] |= e << (16 * (i % 2));
+        }
+        p.reg(0x2150, &cntl).reg(0x21e0, &ext);
+        p.reg(0x2090, &[0b11]).reg(0x2094, &[0]);
+        let vte = 0x3f | if self.w0_inverse { 1 << 10 } else { 0 };
+        p.reg(0x20b0, &[vte]);
+        p.reg(
+            0x2098,
+            &[f(32.0), f(32.0), f(-16.0), f(16.0), f(0.5), f(0.5)],
+        );
+        // Rasterizer: one colour, Gouraud, into register 0.
+        p.reg(0x4300, &[1 << 7])
+            .reg(0x4304, &[0])
+            .reg(0x4310, &[0])
+            .reg(0x4330, &[1 << 14]);
+        p.reg(0x4278, &[0xa]).reg(0x42b8, &[self.cull]);
+        // Fragment program: levels, code, constants.
+        let nlevel = self.fs.len() as u32 - 1;
+        let (mut addr, mut at) = ([0u32; 4], 0u32);
+        for (i, lvl) in self.fs.iter().enumerate() {
+            let slot = 4 - self.fs.len() + i;
+            // A level after the first carries a one-instruction no-op texture segment.
+            addr[slot] = at | (lvl.len() as u32 - 1) << 6;
+            at += lvl.len() as u32;
+        }
+        p.reg(0x4600, &[nlevel, 8, 0]).reg(0x4610, &addr);
+        for (i, s) in self.fs.iter().flatten().enumerate() {
+            let o = 4 * i as u32;
+            p.reg(0x46c0 + o, &[s.rgb_addr])
+                .reg(0x47c0 + o, &[s.alpha_addr]);
+            p.reg(0x48c0 + o, &[s.rgb_inst])
+                .reg(0x49c0 + o, &[s.alpha_inst]);
+        }
+        for (i, k) in self.fs_consts.iter().enumerate() {
+            p.reg(0x4c00 + 16 * i as u32, k);
+        }
+        p.reg(0x46a4, &[0x1b00]);
+        // Targets: ARGB8888 colour buffer, optional 24-bit depth.
+        p.reg(0x4e0c, &[0xf])
+            .reg(0x4e28, &[COLOR_AT])
+            .reg(0x4e38, &[(W / 2) << 1 | 6 << 21]);
+        if let Some((func, write)) = self.depth {
+            p.reg(0x4f00, &[2 | (write as u32) << 2])
+                .reg(0x4f04, &[func])
+                .reg(0x4f10, &[2]);
+            p.reg(0x4f20, &[DEPTH_AT]).reg(0x4f24, &[(W / 4) << 2]);
+        } else {
+            p.reg(0x4f00, &[0]);
+        }
+        p
+    }
+}
+
+impl Default for Scene {
+    fn default() -> Scene {
+        Scene::new()
+    }
+}
+
+/// A DRAW_VBUF_2 of `n` vertices: `prim` 4 list, 5 fan, 6 strip.
+pub fn draw_list(prim: u32, n: u32) -> Vec<u32> {
+    vec![t3(op::DRAW_VBUF_2, 1), prim | 2 << 4 | n << 16]
+}
+
+/// LOAD_VBPNTR for two arrays: positions (3 dwords) and colours (4 dwords).
+pub fn load_two_arrays(pos: u32, col: u32) -> Vec<u32> {
+    vec![
+        t3(op::LOAD_VBPNTR, 4),
+        2,
+        3 | 3 << 8 | 4 << 16 | 4 << 24,
+        pos,
+        col,
+    ]
+}
+
+/// Everything a scene leaves behind.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub irq: u64,
+    pub regs: [u32; 2],
+    pub dwords: u64,
+    pub vram: Vec<u8>,
+    pub host: Vec<u8>,
+    pub scan: Vec<u32>,
+    pub notes: Vec<String>,
+    pub stats: DrawStats,
+}
+
+fn outcome(mut b: Bench, scan: Vec<u32>) -> Outcome {
+    let notes = b.notes();
+    let host = b.ram.0.lock().unwrap()[..0x1000].to_vec();
+    let regs = [b.rd(CP_RB_RPTR), b.rd(CP_RB_WPTR)];
+    Outcome {
+        irq: b.eng.irq_levels(),
+        regs,
+        dwords: b.eng.cp().stats().dwords,
+        vram: b.board.bytes(),
+        host,
+        scan,
+        notes,
+        stats: b.eng.stats(),
+    }
+}
+
+fn set_display(b: &mut Bench, pix: u32, w: u32, h: u32, pitch_px: u32, offset: u32) {
+    b.wr(0x50, 1 << 25 | pix << 8);
+    b.wr(0x200, (w / 8 - 1) << 16);
+    b.wr(0x208, (h - 1) << 16);
+    b.wr(0x224, offset);
+    b.wr(0x22c, pitch_px / 8);
+}
+
+pub fn floats(v: &[f32]) -> Vec<u32> {
+    v.iter().map(|&x| f(x)).collect()
+}
+
+/// An fp24 word for the fragment unit's constants.
+pub fn h(v: f32) -> u32 {
+    crate::shader::float::FP24.from_f32_bits(v.to_bits())
+}
+
+const COL_AT: u32 = VERTS + 0x1_0000;
+
+/// Draw `pos` (3 floats a vertex) with `col` (4 a vertex) from separate arrays, after programming `scene`.
+pub fn draw_with(b: &mut Bench, scene: &Scene, pos: &[f32], col: &[f32], prim: u32) {
+    let n = pos.len() as u32 / 3;
+    b.ram.put(VERTS, &floats(pos));
+    b.ram.put(COL_AT, &floats(col));
+    let mut p = scene.program();
+    p.0.extend(load_two_arrays(VERTS, COL_AT));
+    p.0.extend(draw_list(prim, n));
+    b.submit_ib(&p.0);
+}
+
+pub const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+pub const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+pub const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+pub const FLAT: [f32; 4] = [0.2, 0.4, 0.8, 1.0];
+
+fn colors(c: &[[f32; 4]]) -> Vec<f32> {
+    c.iter().flatten().copied().collect()
+}
+
+/// The lower-left half of the screen.
+pub const LOWER_LEFT: [f32; 9] = [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, -1.0, 1.0, 0.0];
+
+type Scn = fn(&mut Bench);
+
+fn finish(mut b: Bench) -> Outcome {
+    let s = scan(&mut b);
+    outcome(b, s)
+}
+
+pub fn scan(b: &mut Bench) -> Vec<u32> {
+    let mut v = Vec::new();
+    if b.rd(0x50) >> 25 & 1 != 0 {
+        b.eng.scanout(Head::One, &mut v).unwrap();
+    }
+    v
+}
+
+fn flat(b: &mut Bench) {
+    draw_with(b, &Scene::new(), &LOWER_LEFT, &colors(&[FLAT; 3]), 4);
+}
+
+fn gouraud(b: &mut Bench) {
+    draw_with(
+        b,
+        &Scene::new(),
+        &[-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0],
+        &colors(&[RED, GREEN, BLUE]),
+        4,
+    );
+    set_display(b, 6, W, H, W, COLOR_AT);
+}
+
+/// Identity matrix in constants 0 to 3, then the extra rows a scene wants.
+pub fn identity() -> Vec<[u32; 4]> {
+    (0..4)
+        .map(|r| {
+            (0..4)
+                .map(|c| f((r == c) as u32 as f32))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect()
+}
+
+fn depth(b: &mut Bench) {
+    // 24-bit depth cleared to 1.0 by a CPU store, then a far triangle over everything, a near one over the
+    // left half and a farther one over everything again: only the first two show.
+    for i in 0..(W * H) {
+        b.poke(DEPTH_AT + 4 * i, &0xffff_ff00u32.to_le_bytes());
+    }
+    let mut sc = Scene::new();
+    sc.vs = vs_transform();
+    sc.vs_consts = identity();
+    sc.depth = Some((1, true));
+    let big = |z: f32| [-1.0, -1.0, z, 3.0, -1.0, z, -1.0, 3.0, z];
+    let half = |z: f32| [-1.0, -1.0, z, 0.0, -1.0, z, -1.0, 3.0, z];
+    draw_with(b, &sc, &big(0.0), &colors(&[RED; 3]), 4);
+    draw_with(b, &sc, &half(-0.5), &colors(&[BLUE; 3]), 4);
+    draw_with(b, &sc, &big(0.5), &colors(&[GREEN; 3]), 4);
+}
+
+fn state_between_draws(b: &mut Bench) {
+    // Two draws in one stream with a register write between them: each must run under the state its
+    // own packets left. The second draw writes only the blue channel.
+    let sc = Scene::new();
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram.put(COL_AT, &floats(&colors(&[FLAT; 3])));
+    b.ram.put(COL_AT + 0x1000, &floats(&colors(&[[1.0; 4]; 3])));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, COL_AT));
+    p.0.extend(draw_list(4, 3));
+    p.reg(0x4e0c, &[1]);
+    p.0.extend(load_two_arrays(VERTS, COL_AT + 0x1000));
+    p.0.extend(draw_list(4, 3));
+    b.submit_ib(&p.0);
+}
+
+fn cull_scissor(b: &mut Bench) {
+    // Cull back faces, where a front face has positive screen-space area. A scissor keeps columns 4 to 13
+    // and rows 16 to 27. The negative-area triangle must not show; the positive one shows inside the scissor.
+    let mut sc = Scene::new();
+    sc.cull = 2;
+    let back = [-1.0, -1.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0];
+    let front = [-1.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
+    b.submit(&[t3(op::SET_SCISSORS, 2), 4 | 16 << 16, 13 | 27 << 16]);
+    draw_with(b, &sc, &back, &colors(&[RED; 3]), 4);
+    draw_with(b, &sc, &front, &colors(&[GREEN; 3]), 4);
+}
+
+fn quad_forms(b: &mut Bench) {
+    // One quad three ways, each in its own quarter of the screen: two triangles in the lower right, a strip
+    // in the upper right, a fan in the upper left.
+    let q = [[0.0, -1.0], [1.0, -1.0], [1.0, 0.0], [0.0, 0.0]];
+    let at = |i: &[usize], dx: f32, dy: f32| {
+        i.iter()
+            .flat_map(|&k| [q[k][0] + dx, q[k][1] + dy, 0.0])
+            .collect::<Vec<f32>>()
+    };
+    let flat = |n: usize| colors(&vec![FLAT; n]);
+    let sc = Scene::new();
+    draw_with(b, &sc, &at(&[0, 1, 2, 0, 2, 3], 0.0, 0.0), &flat(6), 4);
+    draw_with(b, &sc, &at(&[0, 1, 3, 2], 0.0, 1.0), &flat(4), 6);
+    draw_with(b, &sc, &at(&[0, 1, 2, 3], -1.0, 1.0), &flat(4), 5);
+}
+
+fn indexed_immediate(b: &mut Bench) {
+    let sc = Scene::new();
+    // Indices 2, 0, 1 through the second indirect buffer, over the position and colour arrays.
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram.put(COL_AT, &floats(&colors(&[RED, GREEN, BLUE])));
+    b.ram.put(IB2, &[2, 1]);
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, COL_AT));
+    p.0.push(t3(op::DRAW_INDX_2, 1));
+    p.0.push(4 | 1 << 4 | 3 << 16);
+    p.t3(op::INDX_BUFFER, &[0x2040 >> 2, IB2, 2]);
+    b.submit_ib(&p.0);
+    // The same triangle again as immediate vertices, interleaved, in the upper right.
+    let mut sc2 = Scene::new();
+    sc2.stream = vec![(2, 0, false, false), (3, 1, true, false)];
+    let v = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+    let mut imm = vec![];
+    for (i, p) in v.iter().enumerate() {
+        imm.extend(floats(p));
+        imm.extend(floats(&[RED, GREEN, BLUE][i]));
+    }
+    let mut p = sc2.program();
+    p.reg(0x20b4, &[7]);
+    let mut body = vec![4 | 3 << 4 | 3 << 16];
+    body.extend(imm);
+    p.t3(op::DRAW_IMMD_2, &body);
+    b.submit_ib(&p.0);
+}
+
+fn perspective(b: &mut Bench) {
+    // w = z + 2: the three vertices have w 1, 2 and 3.
+    let mut sc = Scene::new();
+    sc.vs = vs_transform();
+    let mut m = identity();
+    m[3] = [0, 0, f(1.0), f(2.0)];
+    sc.vs_consts = m;
+    let pos = [-1.0, -1.0, -1.0, 1.0, -1.0, 0.0, -1.0, 1.0, 1.0];
+    draw_with(b, &sc, &pos, &colors(&[RED, GREEN, BLUE]), 4);
+}
+
+fn programs(b: &mut Bench) {
+    let mut sc = Scene::new();
+    sc.vs = vs_math();
+    let z = [0, 0, 0, 0];
+    sc.vs_consts = vec![z, z, z, z, [f(0.05), f(0.12), 0, 0]];
+    sc.fs = fs_constants();
+    sc.fs_consts = vec![
+        [h(0.5), h(0.3), h(0.5), h(1.0)],
+        [h(0.1), h(0.2), h(0.05), h(0.0)],
+    ];
+    // Each program draws a band of the screen: a scissor per draw.
+    let band = |y: u32| [t3(op::SET_SCISSORS, 2), y << 16, (W - 1) | (y + 7) << 16];
+    b.submit(&band(0));
+    draw_with(b, &sc, &LOWER_LEFT, &colors(&[FLAT; 3]), 4);
+    sc.vs = vs_pass();
+    sc.fs = fs_chain();
+    sc.fs_consts = vec![[h(0.5), h(0.3), h(-0.5), h(0.6)]];
+    b.submit(&band(8));
+    draw_with(b, &sc, &LOWER_LEFT, &colors(&[FLAT; 3]), 4);
+    sc.fs = fs_levels();
+    sc.fs_consts = vec![
+        [h(0.5), h(0.3), h(0.5), h(0.6)],
+        [h(0.1), h(0.2), h(0.05), h(0.12)],
+    ];
+    b.submit(&band(16));
+    draw_with(b, &sc, &LOWER_LEFT, &colors(&[FLAT; 3]), 4);
+}
+
+/// A packed-byte colour array next to a float position array, and a D3D-order variant.
+fn byte_colors(b: &mut Bench) {
+    let mut sc = Scene::new();
+    sc.stream = vec![(2, 0, true, false), (4, 1, true, true)];
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram.put(COL_AT, &[0xff00_00ff, 0xff00_ff00, 0xffff_0000]);
+    let mut p = sc.program();
+    p.0.extend([
+        t3(op::LOAD_VBPNTR, 4),
+        2,
+        3 | 3 << 8 | 1 << 16 | 1 << 24,
+        VERTS,
+        COL_AT,
+    ]);
+    p.0.extend(draw_list(4, 3));
+    b.submit_ib(&p.0);
+}
+
+fn stream(b: &mut Bench) {
+    // The ring wraps (the stream is longer than 256 dwords), with filler, a two-register packet, a
+    // scratch fence, an idle wait, and a software interrupt acknowledged by the host.
+    let sc = Scene::new();
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram.put(COL_AT, &floats(&colors(&[FLAT; 3])));
+    for round in 0..4u32 {
+        let mut p = sc.program();
+        p.0.push(0x8000_0000);
+        p.0.push(1 << 30 | (0x15e8 >> 2) << 11 | 0x15e4 >> 2);
+        p.0.extend([0x1111_0000 + round, 0x2222_0000 + round]);
+        p.0.extend(load_two_arrays(VERTS, COL_AT));
+        p.0.extend(draw_list(4, 3));
+        p.t3(op::WAIT_FOR_IDLE, &[0]);
+        p.reg(0x15e0, &[0xf00d_0000 + round]);
+        b.submit(&p.0);
+    }
+    b.wr(0x40, 1 << 25);
+    b.wr(0x44, 1 << 26);
+    b.settle();
+}
+
+/// A pattern in board memory scanned out at each pixel width.
+fn scan_formats(b: &mut Bench) {
+    let bytes: Vec<u8> = (0..2048u32).map(|i| (i * 37 + 11) as u8).collect();
+    b.poke(0x1000, &bytes);
+    b.wr(0xb0, 0);
+    for i in 0..256u32 {
+        b.wr(0xb4, (i * 3) << 16 | (255 - i) << 8 | i);
+    }
+}
+
+pub type SceneFn = fn(Box<dyn Backend>) -> Outcome;
+
+fn build(be: Box<dyn Backend>, f: Scn) -> Outcome {
+    let mut b = Bench::new(be);
+    f(&mut b);
+    finish(b)
+}
+
+macro_rules! scenes {
+    ($($n:ident),*) => {
+        pub const SCENES: &[(&str, SceneFn)] = &[$((stringify!($n), |be| build(be, $n))),*];
+    };
+}
+
+scenes!(
+    flat,
+    gouraud,
+    depth,
+    state_between_draws,
+    cull_scissor,
+    quad_forms,
+    indexed_immediate,
+    perspective,
+    programs,
+    byte_colors,
+    stream
+);
+
+/// The scan-out formats, one outcome per pixel width (8, 15, 16, 24, 32 bits).
+pub fn scan_outcomes(be: &mut dyn FnMut() -> Box<dyn Backend>) -> Vec<Outcome> {
+    [2u32, 3, 4, 5, 6]
+        .iter()
+        .map(|&pix| {
+            let mut b = Bench::new(be());
+            scan_formats(&mut b);
+            set_display(&mut b, pix, 32, 8, 40, 0x1000);
+            finish(b)
+        })
+        .collect()
+}
+
+pub fn run(name: &str, be: Box<dyn Backend>) -> Outcome {
+    let (_, f) = SCENES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("no scene {name}"));
+    f(be)
+}

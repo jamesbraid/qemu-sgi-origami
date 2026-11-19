@@ -1585,6 +1585,11 @@ rust/ati-r300/src/raster.rs
 rust/ati-r300/src/rop.rs
 rust/ati-r300/src/scanout.rs
 rust/ati-r300/src/vram.rs
+rust/ati-r300/src/acceptance.rs
+rust/ati-r300/src/engine.rs
+rust/ati-r300/src/tests/conformance.rs
+rust/ati-r300/src/tests/draw.rs
+rust/ati-r300/src/tests/engine.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
