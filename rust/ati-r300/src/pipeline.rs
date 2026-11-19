@@ -5,7 +5,8 @@
 //! This is a deliberately bounded subset of the chip: triangle lists, strips
 //! and fans; float and unsigned-byte vertex components; fragment programs
 //! with 2D point or bilinear lookups (`texture`); an ARGB8888 colour buffer and a 16-bit or
-//! 24-bit depth buffer, both linear; alpha blending (`blend`); no stencil, fog, alpha test,
+//! 24-bit depth buffer with an optional 8-bit stencil, both linear; alpha blending
+//! (`blend`); no fog, alpha test,
 //! clipping or Hyper-Z. `Config::capture` refuses a draw outside it with the
 //! reason, which the engine reports as an `Event::Note`; nothing is guessed.
 //! Register and field meanings are AMD's R3xx 3D Register Reference and
@@ -63,6 +64,8 @@ const RB3D_COLORPITCH: u32 = 0x4e38;
 const ZB_CNTL: u32 = 0x4f00;
 const ZB_ZSTENCILCNTL: u32 = 0x4f04;
 const ZB_FORMAT: u32 = 0x4f10;
+const ZB_STENCILREFMASK: u32 = 0x4f08;
+const GB_ENABLE: u32 = 0x4008;
 const ZB_DEPTHOFFSET: u32 = 0x4f20;
 const ZB_DEPTHPITCH: u32 = 0x4f24;
 const MC_FB_LOCATION: u32 = 0x148;
@@ -98,8 +101,65 @@ pub struct Depth {
     pub pitch_px: u32,
     /// 16 or 24 (the 24-bit format keeps stencil in the low byte).
     pub bits: u32,
+    /// Whether the depth test (and so the depth write) is on.
+    pub z_test: bool,
     pub func: ZFunc,
     pub write: bool,
+    pub stencil: Option<Stencil>,
+}
+
+impl Stencil {
+    /// Whether a stored stencil value passes the function. The reference is the left operand
+    /// (OpenGL's convention: *inferred*, the guide does not say which side is which).
+    pub fn test(&self, func: u32, stored: u32) -> bool {
+        let (r, s) = (self.reference & self.mask, stored & self.mask);
+        match func {
+            0 => false,
+            1 => r < s,
+            2 => r <= s,
+            3 => r == s,
+            4 => r >= s,
+            5 => r > s,
+            6 => r != s,
+            _ => true,
+        }
+    }
+
+    /// The new stencil value after operation `op` on `old`, under the write mask.
+    pub fn apply(&self, op: u32, old: u32) -> u32 {
+        let new = match op {
+            0 => old,
+            1 => 0,
+            2 => self.reference,
+            3 => (old + 1).min(255),
+            4 => old.saturating_sub(1),
+            5 => !old & 0xff,
+            6 => (old + 1) & 0xff,
+            _ => old.wrapping_sub(1) & 0xff,
+        };
+        (old & !self.write_mask) | (new & self.write_mask)
+    }
+}
+
+/// The operations of one face: function, then the stencil value to write on a stencil
+/// failure, a depth failure and a pass (guide codes 0 to 7 for each).
+#[derive(Clone, Copy, Debug)]
+pub struct StencilFace {
+    pub func: u32,
+    pub fail: u32,
+    pub zfail: u32,
+    pub zpass: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stencil {
+    pub front: StencilFace,
+    pub back: StencilFace,
+    /// Whether back faces use `back`.
+    pub two_sided: bool,
+    pub reference: u32,
+    pub mask: u32,
+    pub write_mask: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +225,6 @@ impl Config {
             r(RB3D_CCTL) & (3 << 5 | 1 << 9) == 0,
             "multiple colour buffers or AA compression",
         )?;
-        need(r(ZB_CNTL) & 1 == 0, "stencil")?;
 
         // Vertex program.
         let c0 = r(VAP_PVS_CODE_CNTL_0);
@@ -244,11 +303,20 @@ impl Config {
         need(color.pitch_px != 0, "a colour buffer pitch of zero")?;
 
         let zc = r(ZB_CNTL);
-        let depth = if zc & 2 != 0 {
+        need(
+            r(GB_ENABLE) >> 4 & 3 == 0,
+            "automatic stencil increment and decrement",
+        )?;
+        let (z_on, s_on) = (zc & 2 != 0, zc & 1 != 0);
+        let depth = if z_on || s_on {
             let (fmt, dp) = (r(ZB_FORMAT) & 15, r(ZB_DEPTHPITCH));
             need(
                 fmt == 0 || fmt == 2,
                 "depth format other than 16-bit or 24-bit integer",
+            )?;
+            need(
+                !s_on || fmt == 2,
+                "stencil without the 24-bit depth and 8-bit stencil format",
             )?;
             need(
                 dp & (1 << 16 | 3 << 17 | 3 << 19) == 0,
@@ -256,6 +324,7 @@ impl Config {
             )?;
             need(zc & 8 == 0, "signed depth compare")?;
             use ZFunc::*;
+            let sc = r(ZB_ZSTENCILCNTL);
             let func = [
                 Never,
                 Less,
@@ -265,13 +334,33 @@ impl Config {
                 Greater,
                 NotEqual,
                 Always,
-            ][(r(ZB_ZSTENCILCNTL) & 7) as usize];
+            ][(sc & 7) as usize];
+            let (rm, face) = (r(ZB_STENCILREFMASK), |s: u32| StencilFace {
+                func: sc >> s & 7,
+                fail: sc >> (s + 3) & 7,
+                zpass: sc >> (s + 6) & 7,
+                zfail: sc >> (s + 9) & 7,
+            });
             Some(Depth {
                 offset: mc(r(ZB_DEPTHOFFSET) & !0x1f)?,
                 pitch_px: (dp >> 2 & 0xfff) * 4,
                 bits: if fmt == 0 { 16 } else { 24 },
+                z_test: z_on,
                 func,
-                write: zc & 4 != 0,
+                write: z_on && zc & 4 != 0,
+                stencil: s_on.then(|| Stencil {
+                    front: face(3),
+                    back: StencilFace {
+                        func: sc >> 15 & 7,
+                        fail: sc >> 18 & 7,
+                        zpass: sc >> 21 & 7,
+                        zfail: sc >> 24 & 7,
+                    },
+                    two_sided: zc >> 4 & 1 != 0,
+                    reference: rm & 0xff,
+                    mask: rm >> 8 & 0xff,
+                    write_mask: rm >> 16 & 0xff,
+                }),
             })
         } else {
             None
@@ -631,5 +720,54 @@ mod tests {
         };
         let v = unpack(&e, &[2.0f32.to_bits(), 3.0f32.to_bits()]);
         assert_eq!(v.map(f32::from_bits), [3.0, 2.0, 0.0, 1.0]);
+    }
+}
+
+#[cfg(test)]
+mod stencil_tests {
+    use super::*;
+
+    fn st(reference: u32, mask: u32, write_mask: u32) -> Stencil {
+        let f = StencilFace {
+            func: 7,
+            fail: 0,
+            zfail: 0,
+            zpass: 0,
+        };
+        Stencil {
+            front: f,
+            back: f,
+            two_sided: false,
+            reference,
+            mask,
+            write_mask,
+        }
+    }
+
+    #[test]
+    fn the_tests_compare_the_masked_reference_with_the_masked_stored_value() {
+        let s = st(0b1010_0001, 0x0f, 0xff);
+        assert!(s.test(3, 0xf1) && s.test(3, 0x01) && !s.test(3, 0x02));
+        assert!(s.test(1, 0x05) && !s.test(1, 0x01) && s.test(2, 0x01));
+        assert!(s.test(4, 0x01) && s.test(5, 0x00) && !s.test(5, 0x01) && s.test(6, 0x02));
+        assert!(!s.test(0, 0) && s.test(7, 9));
+    }
+
+    #[test]
+    fn the_operations_clamp_wrap_invert_replace_and_respect_the_write_mask() {
+        let s = st(0x2a, 0xff, 0xff);
+        assert_eq!([0, 1, 2].map(|o| s.apply(o, 0x77)), [0x77, 0, 0x2a]);
+        assert_eq!(
+            [s.apply(3, 255), s.apply(3, 4), s.apply(4, 0), s.apply(4, 4)],
+            [255, 5, 0, 3]
+        );
+        assert_eq!(
+            [s.apply(5, 0x0f), s.apply(6, 255), s.apply(7, 0)],
+            [0xf0, 0, 255]
+        );
+        // Only the masked planes change.
+        let s = st(0xff, 0xff, 0x0f);
+        assert_eq!(s.apply(2, 0xa0), 0xaf);
+        assert_eq!(s.apply(1, 0xff), 0xf0);
     }
 }

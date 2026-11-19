@@ -1107,32 +1107,67 @@ fn texture_pitch_kill_projection(b: &mut Bench) {
     textured_draw(b, d, (4, 4), Some(6));
 }
 
+/// One screen-covering quad: the rows and columns it is scissored to, its depth in
+/// window coordinates (0 near, 1 far), whether it winds clockwise, its colour and the
+/// register writes applied last.
+pub struct Quad<'a> {
+    pub rows: (u32, u32),
+    pub cols: (u32, u32),
+    pub z: f32,
+    pub clockwise: bool,
+    pub rgba: [f32; 4],
+    pub extra: &'a [(u32, Vec<u32>)],
+}
+
+impl<'a> Quad<'a> {
+    pub fn new(rows: (u32, u32), rgba: [f32; 4], extra: &'a [(u32, Vec<u32>)]) -> Quad<'a> {
+        Quad {
+            rows,
+            cols: (0, W - 1),
+            z: 0.5,
+            clockwise: false,
+            rgba,
+            extra,
+        }
+    }
+
+    pub fn draw(&self, b: &mut Bench) {
+        let mut sc = Scene::new();
+        sc.vs = vs_transform();
+        sc.vs_consts = identity();
+        sc.extra = self.extra.to_vec();
+        let mut quad = [
+            (-1.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 1.0),
+            (-1.0, -1.0),
+            (1.0, 1.0),
+            (-1.0, 1.0),
+        ];
+        if self.clockwise {
+            quad.reverse();
+        }
+        let z = self.z * 2.0 - 1.0;
+        let pos: Vec<f32> = quad.iter().flat_map(|&(x, y)| [x, y, z]).collect();
+        let col: Vec<f32> = quad.iter().flat_map(|_| self.rgba).collect();
+        b.ram.put(VERTS, &floats(&pos));
+        b.ram.put(COL_AT, &floats(&col));
+        let mut p = Pm4::default();
+        p.0.extend([
+            t3(op::SET_SCISSORS, 2),
+            self.cols.0 | self.rows.0 << 16,
+            self.cols.1 | self.rows.1 << 16,
+        ]);
+        p.0.extend(sc.program().0);
+        p.0.extend(load_two_arrays(VERTS, COL_AT));
+        p.0.extend(draw_list(4, 6));
+        b.submit_ib(&p.0);
+    }
+}
+
 /// The screen-covering quad in one colour over the rows given, with register writes applied last.
 pub fn solid_quad(b: &mut Bench, rows: (u32, u32), rgba: [f32; 4], extra: &[(u32, Vec<u32>)]) {
-    let mut sc = Scene::new();
-    sc.extra = extra.to_vec();
-    let quad = [
-        (-1.0, -1.0),
-        (1.0, -1.0),
-        (1.0, 1.0),
-        (-1.0, -1.0),
-        (1.0, 1.0),
-        (-1.0, 1.0),
-    ];
-    let pos: Vec<f32> = quad.iter().flat_map(|&(x, y)| [x, y, 0.0]).collect();
-    let col: Vec<f32> = quad.iter().flat_map(|_| rgba).collect();
-    b.ram.put(VERTS, &floats(&pos));
-    b.ram.put(COL_AT, &floats(&col));
-    let mut p = Pm4::default();
-    p.0.extend([
-        t3(op::SET_SCISSORS, 2),
-        rows.0 << 16,
-        (W - 1) | (rows.1 << 16),
-    ]);
-    p.0.extend(sc.program().0);
-    p.0.extend(load_two_arrays(VERTS, COL_AT));
-    p.0.extend(draw_list(4, 6));
-    b.submit_ib(&p.0);
+    Quad::new(rows, rgba, extra).draw(b);
 }
 
 /// `RB3D_BLENDCNTL` with a colour function: combine, source and destination factor codes.
@@ -1172,6 +1207,81 @@ fn blended(b: &mut Bench) {
         let y = 4 * i as u32;
         solid_quad(b, (y, y + 3), BLEND_SOURCE, &blend_band(i));
     }
+}
+
+/// Depth buffer state: 24-bit depth with 8-bit stencil at `DEPTH_AT`, `cntl` as `ZB_CNTL`.
+pub fn zbuffer(cntl: u32, zsten: u32, refmask: u32) -> Vec<(u32, Vec<u32>)> {
+    vec![
+        (0x4f00, vec![cntl]),
+        (0x4f04, vec![zsten]),
+        (0x4f08, vec![refmask]),
+        (0x4f10, vec![2]),
+        (0x4f20, vec![DEPTH_AT]),
+        (0x4f24, vec![(W / 4) << 2]),
+    ]
+}
+
+/// `ZB_ZSTENCILCNTL`: z function, then front stencil function and the three operations.
+pub fn zsten(zfunc: u32, func: u32, fail: u32, zpass: u32, zfail: u32) -> u32 {
+    zfunc | func << 3 | fail << 6 | zpass << 9 | zfail << 12
+}
+
+/// `ZB_STENCILREFMASK`.
+pub fn refmask(reference: u32, mask: u32, write: u32) -> u32 {
+    reference | mask << 8 | write << 16
+}
+
+fn stenciled(b: &mut Bench) {
+    for i in 0..W * H {
+        b.poke(DEPTH_AT + 4 * i, &0xffff_ff00u32.to_le_bytes());
+    }
+    let off = |mut v: Vec<(u32, Vec<u32>)>| {
+        v.push((0x4e0c, vec![0]));
+        v
+    };
+    // Rows 0 to 7: a stencil-only draw of 1 over columns 0..39, another that increments over 20..63,
+    // then two colour draws that test for 2 (green) and for 1 (red).
+    let mut q = Quad::new((0, 7), [1.0; 4], &[]);
+    let s = zbuffer(1, zsten(7, 7, 0, 2, 0), refmask(1, 255, 255));
+    let s = off(s);
+    q.cols = (0, 39);
+    q.extra = &s;
+    q.draw(b);
+    let s = off(zbuffer(1, zsten(7, 7, 0, 3, 0), refmask(1, 255, 255)));
+    q.cols = (20, 63);
+    q.extra = &s;
+    q.draw(b);
+    let s = zbuffer(1, zsten(7, 3, 0, 0, 0), refmask(2, 255, 0));
+    Quad::new((0, 7), GREEN, &s).draw(b);
+    let s = zbuffer(1, zsten(7, 3, 0, 0, 0), refmask(1, 255, 0));
+    Quad::new((0, 7), RED, &s).draw(b);
+    // Rows 8 to 15: a near quad writes depth; a farther one fails the depth test, and the
+    // depth-fail operation puts 9 in the stencil there without touching colour or depth.
+    let s = zbuffer(3 | 4, zsten(1, 7, 0, 0, 0), refmask(0, 255, 0));
+    let mut n = Quad::new((8, 15), BLUE, &s);
+    n.z = 0.3;
+    n.cols = (0, 31);
+    n.draw(b);
+    let s = zbuffer(3 | 4, zsten(1, 7, 0, 0, 2), refmask(9, 255, 255));
+    let mut f = Quad::new((8, 15), RED, &s);
+    f.z = 0.6;
+    f.draw(b);
+    // Rows 16 to 23: two-sided stencil. Front faces replace with 7; back faces (clockwise) invert.
+    let both = |cntl: u32| {
+        zbuffer(
+            cntl,
+            zsten(7, 7, 0, 2, 0) | 7 << 15 | 5 << 21,
+            refmask(7, 255, 255),
+        )
+    };
+    let s = both(1 | 1 << 4);
+    let mut l = Quad::new((16, 23), BLUE, &s);
+    l.cols = (0, 31);
+    l.draw(b);
+    let mut r = Quad::new((16, 23), BLUE, &s);
+    r.cols = (32, 63);
+    r.clockwise = true;
+    r.draw(b);
 }
 
 /// A packed-byte colour array next to a float position array, and a D3D-order variant.
@@ -1245,6 +1355,7 @@ scenes!(
     state_between_draws,
     textured,
     blended,
+    stenciled,
     texture_formats,
     texture_pitch_kill_projection,
     cull_scissor,
