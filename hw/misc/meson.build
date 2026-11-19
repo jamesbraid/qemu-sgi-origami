@@ -70,15 +70,9 @@ system_ss.add(when: 'CONFIG_SGI_GALILEO',
               if_true: files('sgi-galileo.c'))
 system_ss.add(when: 'CONFIG_SGI_DIVO', if_true: files('sgi-divo.c'))
 system_ss.add(when: 'CONFIG_SGI_XT_DIGVID', if_true: files('sgi-xt-digvid.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA',
-              if_true: files('sgi-kona.c', 'sgi-kona-flash-image.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA', if_true: files('sgi-kona-texture.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA', if_true: files('sgi-kona-gl-decode.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA', if_true: files('sgi-kona-dma.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA', if_true: files('sgi-kona-gpu.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA', if_true: files('sgi-kona-record.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA',
-              if_true: files('sgi-kona-mesa-provider.c'))
+# The board is the shared KONA engine, which is Rust.
+system_ss.add(when: ['CONFIG_SGI_KONA', sgi_gpu_dep],
+              if_true: [files('sgi-kona.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_SIFIVE_TEST', if_true: files('sifive_test.c'))
 system_ss.add(when: 'CONFIG_SIFIVE_E_PRCI', if_true: files('sifive_e_prci.c'))
 system_ss.add(when: 'CONFIG_SIFIVE_E_AON', if_true: files('sifive_e_aon.c'))
@@ -251,7 +245,6 @@ system_ss.add(when: 'CONFIG_SGI_BEDROCK',
               if_true: files('sgi-bedrock.c', 'sgi-bedrock-pi.c'))
 
 system_ss.add(when: 'CONFIG_SGI_COMMAND_PORT', if_true: files('sgi-command-port.c'))
-system_ss.add(when: 'CONFIG_SGI_KONA_PORTS', if_true: files('sgi-kona-ports.c'))
 system_ss.add(when: 'CONFIG_SGI_DEVICES', if_true: files('sgi-heart.c'))
 
 # Qtest-only SGI devices. Each model they exercise is selected by
@@ -293,9 +286,6 @@ system_ss.add(when: ['CONFIG_SGI_TEST_FIXTURES', 'CONFIG_SGI_SN1'],
 system_ss.add(when: ['CONFIG_SGI_L1', 'CONFIG_SGI_BIC_BOARD_INTERFACE',
                      'CONFIG_SGI_TEST_FIXTURES'],
               if_true: files('../../tests/qtest/l1-bic-startup-fixture.c'))
-
-system_ss.add(when: ['CONFIG_SGI_KONA', 'CONFIG_SGI_TEST_FIXTURES'],
-              if_true: files('../../tests/qtest/kona-read-fixture.c'))
 
 system_ss.add(when: 'CONFIG_TSB12LV22', if_true: files('tsb12lv22.c'))
 

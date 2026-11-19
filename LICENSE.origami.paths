@@ -362,15 +362,6 @@ hw/misc/sgi-heart.c
 hw/misc/sgi-hub.c
 hw/misc/sgi-ioc3.c
 hw/misc/sgi-ioc4.c
-hw/misc/sgi-kona-dma.c
-hw/misc/sgi-kona-gl-decode.c
-hw/misc/sgi-kona-gl-selectors.c.inc
-hw/misc/sgi-kona-gpu.c
-hw/misc/sgi-kona-mesa-provider.c
-hw/misc/sgi-kona-mesa-provider.h
-hw/misc/sgi-kona-ports.c
-hw/misc/sgi-kona-record.c
-hw/misc/sgi-kona-texture.c
 hw/misc/sgi-gpu-test.c
 hw/misc/sgi-kona.c
 hw/misc/sgi-l1-pbay.c
@@ -434,6 +425,7 @@ include/hw/char/sgi-ioc3-parallel.h
 include/hw/display/psitech-rad4-regs.h
 include/hw/display/sgi-gpu-board.h
 include/hw/display/sgi-gpu-engine.h
+include/hw/display/sgi-gpu-kona.h
 include/hw/display/sgi-gpu-scanout.h
 include/hw/display/sgi-gpu-vpro.h
 include/hw/display/sgi-gpu.h
@@ -501,11 +493,6 @@ include/hw/misc/sgi-heart.h
 include/hw/misc/sgi-hub.h
 include/hw/misc/sgi-ioc3.h
 include/hw/misc/sgi-ioc4.h
-include/hw/misc/sgi-kona-dma.h
-include/hw/misc/sgi-kona-gl-decode.h
-include/hw/misc/sgi-kona-ports.h
-include/hw/misc/sgi-kona-record.h
-include/hw/misc/sgi-kona-texture.h
 include/hw/misc/sgi-kona.h
 include/hw/misc/sgi-l1-pbay.h
 include/hw/misc/sgi-l1.h
@@ -965,8 +952,6 @@ tests/qtest/fixtures/sgi-xbow-transport-test.c
 tests/qtest/ia64-cpu-test.c
 tests/qtest/ics1890-test.c
 tests/qtest/ioc3-release-fixture.c
-tests/qtest/kona-read-fixture.c
-tests/qtest/kona-read-fixture.h
 tests/qtest/l1-bic-startup-fixture.c
 tests/qtest/l1-query-routing-fixture.c
 tests/qtest/libqos/libqos-sgi-bridge.c
@@ -1021,7 +1006,6 @@ tests/qtest/sgi-heart-cpu-test.c
 tests/qtest/sgi-heart-test.c
 tests/qtest/sgi-ioc3-eth-test.c
 tests/qtest/sgi-ioc4-test.c
-tests/qtest/sgi-kona-read-defense-test.c
 tests/qtest/sgi-l1-attach-test.c
 tests/qtest/sgi-l1-identity-vectors.h
 tests/qtest/sgi-l1-pbay-test.c
@@ -1189,10 +1173,6 @@ tests/unit/test-sgi-gl-vmstate.c
 tests/unit/test-sgi-gl.c
 tests/unit/test-sgi-initial-flash.c
 tests/unit/test-sgi-l1-settings.c
-tests/unit/test-sgi-kona-gl-decode.c
-tests/unit/test-sgi-kona-mesa-provider.c
-tests/unit/test-sgi-kona-ports.c
-tests/unit/test-sgi-kona-texture.c
 tests/unit/test-sgi-memory.c
 tests/unit/test-sgi-o2000-module-mgmt-real.c
 tests/unit/test-sgi-o2000-module-mgmt-stubs.c
