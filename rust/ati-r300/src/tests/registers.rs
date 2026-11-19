@@ -62,3 +62,47 @@ fn the_status_register_is_an_approximation_and_says_so_once() {
     assert_eq!(r.rd(RBBM_STATUS), 0x40 | 1 << 31);
     assert!(r.notes().is_empty());
 }
+
+#[test]
+fn saved_state_round_trips_and_a_truncated_one_is_refused() {
+    let mut r = Rig::new();
+    r.push(&[t0(0x4310, 2), 5, 6, t0(PALETTE_INDEX, 2), 3, 0x112233]);
+    r.pump();
+    let saved = r.cp.save().unwrap();
+    let mut other = Rig::new();
+    other.cp.load(&saved).unwrap();
+    assert_eq!(other.cp.save().unwrap(), saved);
+    assert_eq!(
+        (other.cp.state().reg(0x4310), other.cp.state().palette()[3]),
+        (5, 0x112233)
+    );
+    assert_eq!(other.rd(CP_RB_RPTR), r.rd(CP_RB_RPTR));
+    assert!(other.cp.load(&saved[..saved.len() - 1]).is_err());
+}
+
+#[test]
+fn a_saved_microcode_address_outside_the_ram_is_refused_not_indexed() {
+    let mut r = Rig::new();
+    r.wr(CP_ME_RAM_ADDR, 0x7b);
+    r.wr(CP_ME_RAM_DATAH, 0x6d);
+    let mut saved = r.cp.save().unwrap();
+    let at = saved
+        .windows(8)
+        .position(|w| w == [0x7b, 0, 0, 0, 0x6d, 0, 0, 0])
+        .expect("the address and high word are in the state");
+    saved[at..at + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+    assert!(Rig::new().cp.load(&saved).is_err());
+    saved[at..at + 4].copy_from_slice(&0x7bu32.to_le_bytes());
+    saved[at + 4..at + 8].copy_from_slice(&0x100u32.to_le_bytes());
+    assert!(Rig::new().cp.load(&saved).is_err());
+}
+
+#[test]
+fn notes_are_bounded_whatever_the_guest_does() {
+    let mut r = Rig::new();
+    for i in 0..5000u32 {
+        r.cp.note_text(format!("cause {i}"));
+    }
+    assert!(r.events().len() <= 256);
+    assert!(r.cp.notes_recorded() <= 1024);
+}

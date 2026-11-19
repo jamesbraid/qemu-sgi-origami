@@ -15,5 +15,9 @@ publish = false
 [lib]
 doctest = false
 
+[dev-dependencies]
+sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", features = ["conformance", "fault-injection"] }
+
 [dependencies]
+sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
 log = "0.4"

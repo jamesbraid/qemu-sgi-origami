@@ -6,12 +6,12 @@
 #![forbid(unsafe_code)]
 
 pub mod cp;
-pub mod iface;
 pub mod mem;
 pub mod packet;
 pub mod regdefs;
 pub mod regs;
 pub mod shader;
+pub mod snap;
 pub mod state;
 
 #[cfg(test)]

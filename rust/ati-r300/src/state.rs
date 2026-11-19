@@ -4,6 +4,7 @@
 //! data ports. A back end reads it; nothing here acts on a value.
 
 use crate::regs::{self, REGS};
+use crate::snap::{Get, Put};
 
 /// BAR 2 is 64 KB.
 pub const WINDOW: u32 = 0x1_0000;
@@ -16,6 +17,8 @@ pub struct State {
     defined: Box<[bool]>,
     pvs: Box<[u32]>,
     pvs_pos: u32,
+    palette: Box<[u32]>,
+    pal_pos: u32,
     gen: u64,
 }
 
@@ -39,6 +42,8 @@ impl State {
             defined,
             pvs: vec![0; PVS_DWORDS as usize].into_boxed_slice(),
             pvs_pos: 0,
+            palette: vec![0; 256].into_boxed_slice(),
+            pal_pos: 0,
             gen: 0,
         }
     }
@@ -65,6 +70,11 @@ impl State {
                 self.pvs[self.pvs_pos as usize] = val;
                 self.pvs_pos = (self.pvs_pos + 1) % PVS_DWORDS;
             }
+            regs::PALETTE_INDEX => self.pal_pos = val & 0xff,
+            regs::PALETTE_DATA => {
+                self.palette[self.pal_pos as usize] = val & 0xff_ffff;
+                self.pal_pos = (self.pal_pos + 1) & 0xff;
+            }
             _ => {}
         }
         self.regs[(off / 4) as usize] = val;
@@ -90,10 +100,38 @@ impl State {
         self.pvs[at..at + 4].try_into().unwrap()
     }
 
+    /// The 8-bit-mode colour table, 0x00RRGGBB, filled through the palette
+    /// index and data ports (Linux `radeon_reg.h`: the index steps on).
+    pub fn palette(&self) -> &[u32] {
+        &self.palette
+    }
+
     /// Counts stores to named registers, so a draw can say which state it
     /// ran under.
     pub fn generation(&self) -> u64 {
         self.gen
+    }
+}
+
+impl State {
+    pub fn save(&self, p: &mut Put) {
+        p.words(&self.regs);
+        p.words(&self.pvs);
+        p.words(&self.palette);
+        p.u32(self.pvs_pos);
+        p.u32(self.pal_pos);
+        p.u64(self.gen);
+    }
+
+    pub fn load(&mut self, g: &mut Get) -> Result<(), String> {
+        g.words(&mut self.regs)?;
+        g.words(&mut self.pvs)?;
+        g.words(&mut self.palette)?;
+        (self.pvs_pos, self.pal_pos, self.gen) = (g.u32()?, g.u32()?, g.u64()?);
+        if self.pvs_pos >= PVS_DWORDS || self.pal_pos > 0xff {
+            return Err("saved register state is out of range".into());
+        }
+        Ok(())
     }
 }
 
