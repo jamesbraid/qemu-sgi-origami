@@ -496,9 +496,7 @@ struct CPUState {
     int nr_threads;
 
     struct QemuThread *thread;
-#ifdef _WIN32
     QemuSemaphore sem;
-#endif
     int thread_id;
     bool running, has_waiter;
     struct QemuCond *halt_cond;
