@@ -452,7 +452,10 @@ fn a_scan_out_the_back_end_fails_faults_the_engine() {
 #[test]
 fn texture_state_the_unit_does_not_model_is_refused_by_name() {
     for (reg, val, what) in [
-        (0x4480, 3 << 26 | 3 | 3 << 11, "mipmaps"),
+        (0x4480, 3 << 26 | 3 | 3 << 11, "more mipmap levels than"),
+        (0x4480, 1 << 26 | 2 | 3 << 11, "not powers of two"),
+        (0x4400, 0x1200 | 3 << 13, "a reserved mipmap filter"),
+        (0x4440, 1 << 15, "TRI_PERF"),
         (0x4400, 4, "coordinate mode 4"),
         (
             0x4400,
@@ -465,8 +468,8 @@ fn texture_state_the_unit_does_not_model_is_refused_by_name() {
         (0x4440, 1, "chroma key"),
         (0x4480, 0x1803 | 1 << 22, "a volume texture"),
         (0x4480, 0x1803 | 1 << 30, "PROJECTED"),
-        (0x4400, 0x1200 | 1 << 13, "a mipmap filter"),
         (0x4400, 0x1200 | 1 << 15, "a volume filter"),
+        (0x4400, 0x1200 | 1 << 21, "a maximum anisotropy"),
         (0x4400, 0, "reserved filter 0"),
         (0x4440, 1 << 2, "MPEG rounding"),
         (0x4440, 1 << 14, "MPEG rounding"),
@@ -945,6 +948,69 @@ fn point_and_line_state_that_is_not_modelled_is_refused_and_culling_leaves_them_
         2,
     );
     assert_eq!(b.eng.stats().fragments, 10);
+}
+
+#[test]
+fn mipmap_state_the_unit_does_not_model_is_refused_by_name_and_a_single_level_ignores_the_mip_filter(
+) {
+    let mip = |extra: Vec<(u32, Vec<u32>)>| {
+        let mut v = mip_state(1, 0, 0);
+        v.extend(extra);
+        v
+    };
+    let cases = [
+        (
+            1,
+            mip(vec![
+                (0x4480, vec![15 | 15 << 11 | 4 << 26 | 1 << 31]),
+                (0x4500, vec![15]),
+            ]),
+            "an explicit pitch",
+        ),
+        (
+            1,
+            mip(vec![
+                (0x4480, vec![15 | 7 << 11 | 3 << 26]),
+                (0x4400, vec![6 | 6 << 3 | 1 << 9 | 1 << 11 | 1 << 13]),
+            ]),
+            "a border clamp on a non-square",
+        ),
+        (4, mip(vec![]), "LODBIAS lookup of a mipmapped texture"),
+        (
+            1,
+            mip(vec![
+                (0x4600, vec![9]),
+                (0x4618, vec![0]),
+                (0x461c, vec![1 << 12]),
+                (0x4624, vec![1 | 2 << 6 | 1 << 15]),
+            ]),
+            "after the first indirection level",
+        ),
+    ];
+    for (inst, over, what) in cases {
+        let mut b = bench();
+        b.poke(0x8_0000, &[0; 64]);
+        let mut d = TexDraw::new(false, 0, (0, 3));
+        d.inst = inst;
+        textured_draw_with(&mut b, d, (16, 16), None, &over);
+        let notes = b.notes();
+        assert!(notes.iter().any(|n| n.contains(what)), "{what}: {notes:?}");
+        assert_eq!(b.eng.stats().fragments, 0, "{what}");
+    }
+    // One level: the filter between levels has nothing to choose between.
+    let mut b = bench();
+    b.poke(0x8_0000, &[0; 256]);
+    let mut d = TexDraw::new(false, 0, (0, 3));
+    d.q = 1.0;
+    textured_draw_with(
+        &mut b,
+        d,
+        (4, 4),
+        None,
+        &[(0x4400, vec![1 << 9 | 1 << 11 | 2 << 13])],
+    );
+    assert_eq!(b.eng.stats().refused, 0);
+    assert_eq!(b.eng.stats().fragments, 4 * 64);
 }
 
 #[test]

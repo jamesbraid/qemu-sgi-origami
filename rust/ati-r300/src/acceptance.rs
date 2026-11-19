@@ -1179,6 +1179,65 @@ fn textured(b: &mut Bench) {
     }
 }
 
+/// Each level of the mipmap scene's 16 by 16 texture is one colour, so the level a lookup read
+/// shows in the pixel: red, green, blue, yellow, white (largest first); bytes are stored blue first.
+pub const MIP_COLORS: [[u8; 3]; 5] = [
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+    [255, 255, 0],
+    [255, 255, 255],
+];
+
+fn mip_bytes() -> Vec<u8> {
+    let mut v = Vec::new();
+    for (l, c) in MIP_COLORS.iter().enumerate() {
+        let side = 16usize >> l;
+        for _ in 0..side {
+            let row: Vec<u8> = (0..side).flat_map(|_| [c[2], c[1], c[0], 255]).collect();
+            v.extend_from_slice(&row);
+            v.resize(v.len().next_multiple_of(32), 0);
+        }
+    }
+    v
+}
+
+/// The mipmap scene's bands: coordinate scale (level of detail is its log2), filter between levels
+/// (0 none, 1 point, 2 linear), bias in 1/32 level, finest level allowed.
+pub const MIP_BANDS: [(f32, u32, i32, u32); 12] = [
+    (1.0, 1, 0, 0),
+    (2.0, 1, 0, 0),
+    (4.0, 1, 0, 0),
+    (8.0, 1, 0, 0),
+    (16.0, 1, 0, 0),
+    (32.0, 1, 0, 0),
+    (6.0, 2, 0, 0),
+    (6.0, 1, 0, 0),
+    (1.0, 1, 32, 0),
+    (4.0, 1, -32, 0),
+    (1.0, 1, 0, 2),
+    (1.0, 0, 0, 3),
+];
+
+/// The register writes that make the 16 by 16 texture's five levels visible to unit 0.
+pub fn mip_state(mip: u32, bias: i32, finest: u32) -> Vec<(u32, Vec<u32>)> {
+    vec![
+        (0x4480, vec![15 | 15 << 11 | 4 << 26]),
+        (0x4400, vec![1 << 9 | 1 << 11 | mip << 13 | finest << 17]),
+        (0x4440, vec![(bias as u32 & 0x3ff) << 3]),
+    ]
+}
+
+fn mipmaps(b: &mut Bench) {
+    b.poke(TEX_AT, &mip_bytes());
+    for (i, &(q, mip, bias, finest)) in MIP_BANDS.iter().enumerate() {
+        let y = 2 * i as u32;
+        let mut d = TexDraw::new(false, 0, (y, y + 1));
+        d.q = q;
+        textured_draw_with(b, d, (16, 16), None, &mip_state(mip, bias, finest));
+    }
+}
+
 fn texture_formats(b: &mut Bench) {
     // One 8x2 texel row per format at its own offset, drawn in its own band with point sampling.
     let words: [(u32, u32, u32, Vec<u8>); 5] = [
@@ -1572,6 +1631,7 @@ scenes!(
     state_between_draws,
     soft_reset,
     textured,
+    mipmaps,
     blended,
     alpha_tested,
     stenciled,

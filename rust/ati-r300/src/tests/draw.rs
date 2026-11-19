@@ -1022,3 +1022,50 @@ fn lines_cover_the_pixels_inside_the_parallelogram_between_their_ends() {
         [green, green, 0, 0]
     );
 }
+
+#[test]
+fn a_mipmapped_lookup_reads_the_level_the_screen_space_step_names() {
+    let o = run("mipmaps", cpu());
+    let level = |l: usize| MIP_COLORS[l].map(|c| c as f64);
+    let rgb = |x: u32, y: u32| {
+        let p = px(&o, x, y);
+        [
+            (p >> 16 & 255) as f64,
+            (p >> 8 & 255) as f64,
+            (p & 255) as f64,
+        ]
+    };
+    // The texture coordinate steps `q` texels of the 16-texel base level a row, so the level of
+    // detail is log2 q before the bias; point selection rounds it, linear blends the two levels.
+    let want: [[f64; 3]; 12] = {
+        let blend = |a: usize, b: usize, f: f64| {
+            [0, 1, 2].map(|k| level(a)[k] * (1.0 - f) + level(b)[k] * f)
+        };
+        [
+            level(0),
+            level(1),
+            level(2),
+            level(3),
+            level(4),
+            level(4),
+            blend(2, 3, 6f64.log2().fract()),
+            level(3),
+            level(1),
+            level(1),
+            level(2),
+            level(3),
+        ]
+    };
+    for (band, w) in want.iter().enumerate() {
+        for y in 2 * band as u32..2 * band as u32 + 2 {
+            for x in 0..W {
+                let g = rgb(x, y);
+                assert!(
+                    (0..3).all(|k| (g[k] - w[k]).abs() <= 2.0),
+                    "band {band} pixel {x},{y}: {g:?} vs {w:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(o.stats.fragments, 24 * 64);
+}
