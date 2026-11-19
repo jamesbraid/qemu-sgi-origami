@@ -18,14 +18,14 @@ inventories name Octane V6, V8, V10 and V12 boards and a Fuel V10,
 Octane2, Fuel, Tezro and Onyx 350 machines, and in the Octane only on
 request (:ref:`sgi-odyssey-placement`). Each board is one :term:`XIO` widget whose
 graphics engine gfxinfo calls BUZZ and whose display back end it calls
-PB&J. QEMU models the board as ``sgi-odyssey`` in
-``hw/misc/sgi-odyssey.c``, with the optional Mesa drawing path in
-``hw/misc/sgi-odyssey-native-mesa.c``. No register specification of any
-VPro board is public. The model is a functional profile built from the
-public OpenBSD console driver, published inventories of real boards and
-the behaviour of the shipped IRIX 6.5.30 kernel, X server and GL library.
-It describes no particular ASIC stepping. The graphics overview keeps a
-short summary (:ref:`sgi-graphics-odyssey`).
+PB&J. QEMU models the board as ``sgi-odyssey``: a shell in
+``hw/misc/sgi-odyssey.c`` over the VPro engine in ``rust/sgi-odyssey``, the
+engine the iris emulator also uses (:ref:`sgi-odyssey-engine`). No register
+specification of any VPro board is public. The model is a functional profile
+built from the public OpenBSD console driver, published inventories of real
+boards and the behaviour of the shipped IRIX 6.5.30 kernel, X server and GL
+library. It describes no particular ASIC stepping. The graphics overview keeps
+a short summary (:ref:`sgi-graphics-odyssey`).
 
 .. seealso::
 
@@ -60,10 +60,11 @@ Sources
 - The IRIX 6.5.30 IP30 kernel, gfxinfo, hinv, X server and GL library,
   read as shipped binaries, as software expectations. This page credits
   them only for the identity and memory-word decode, the back-end
-  version word, the id-plane layout, the shadow-page replay layout, the
-  backing-store transfer forms, the ``0x0a5a`` fence word, one DMA
-  header bit, and the compositor probe's address bytes and acknowledge-bit
-  reading. Every other register role on this
+  version word, the id-plane layout, the display mode word's layout and
+  colormap group field, the surface base and pitch units, the shadow-page
+  replay layout, the backing-store transfer forms, the ``0x0a5a`` fence word,
+  one DMA header bit, and the compositor probe's address bytes and
+  acknowledge-bit reading. Every other register role on this
   page is stated as what the model does.
 - Reference frames rendered by the board vendor's own software model of the
   board, the diagnostics' expected values, which SGI shipped as pass/fail
@@ -78,8 +79,11 @@ Sources
   (:src:`us-patent-6259460`).
 - The iris emulator, :src:`iris 9bc81b050881`, ``src/dev/odyssey``. It is an
   emulator, so it shows what its model does and nothing about the board.
-  This page cites it for the arithmetic of its VPro back end and its
-  timing, never as evidence for a rating.
+  ``rust/sgi-odyssey`` is a port of its VPro back end, and the
+  arithmetic files this page cites are unchanged in the port. The display
+  code (``frame.rs``, ``resolve.rs``) is newer than that commit, so this
+  page describes it from the port. This page cites iris for the arithmetic
+  and timing of the back end, never as evidence for a rating.
 - The smoothed-line readings of a real V10 in an Octane2, recorded in odsy
   ``devices/buzz/measured.md`` (:ref:`sgi-odyssey-v10-lines`). The raw
   readbacks are not saved where this page can cite them, so each reading is
@@ -191,9 +195,8 @@ machines' graphics catalogue offers only ``product=v12``; the other
 products need ``x-uncatalogued-graphics=on`` on the machine
 (:ref:`sgi-sn-graphics-pipes`).
 
-The catalogue's ``gpu`` setting turns on ``x-gpu`` (host GPU drawing,
-off by default) on every fitted board; it is rated *model capability, not
-hardware*.
+The catalogue's ``gpu`` setting names ``x-gpu``, which this board takes
+(:ref:`sgi-odyssey-gpu`).
 
 .. _sgi-odyssey-placement:
 
@@ -243,7 +246,63 @@ On the Octane2 the processor reaches the board through the short
 window at physical ``0x1b000000`` and the long window at
 ``0xb000000000`` (:ref:`sgi-ip30-graphics`). On the :term:`SN1` machines a
 processor store that the processor interface marks as counted returns
-one graphics credit through the ``pi`` link after the board takes it.
+one graphics credit through the ``pi`` link: at once for a register store,
+and for a command FIFO store when the engine has run it.
+
+.. _sgi-odyssey-engine:
+
+Shell and engine
+================
+
+The model is two parts with a fixed boundary, neither of which has a
+counterpart in the hardware (*approximation*). The shell is the device in
+``hw/misc/sgi-odyssey.c`` and the host interface in
+``hw/display/sgi/engine-host.c``. The engine is the crate
+``rust/sgi-odyssey``, a port of iris's VPro back end, which the iris emulator
+also builds. Every register, command, drawing rule and display rule on this
+page is the engine's unless it says the shell does it.
+
+The shell owns:
+
+- The XIO attachment: the ``0x410000``-byte aperture, and inside it the two
+  4 KiB pages of the user and kernel command FIFOs, whose stores are posted by
+  default (``x-posted-fifo``). It passes each access to the engine at its own
+  width and byte order.
+- The crosstalk packets. The engine queues interrupt packets, and the shell
+  composes each one's fabric address from its widget and address and sends it
+  from the main loop. The queue keeps the newest packet for each line, a line
+  being a widget, address and vector, so a set and a clear of one line
+  inside one pump leave only the last (*approximation*).
+- Board memory: the product's 32 or 128 MB, held in a RAM block of the device
+  and lent to the engine. It is not mapped into any guest address space, and
+  QEMU's dirty tracking and migration carry it (:ref:`sgi-odyssey-memory`).
+- Guest memory for the engine's DMA, reached only where it is RAM. An address
+  that is not RAM fails the transfer with a logged guest error, never a bus
+  error (*approximation*). Both ends of the board's DMA use the machine's
+  physical address space directly, not an XIO path.
+- The clock. The shell gives the engine the machine's virtual clock at each
+  pump and arms a timer for the engine's next deadline, which is the retrace.
+  A status read pumps first.
+- The processor interface's credits for counted stores, returned when the
+  engine retires the store.
+- Quiescence at VM stop, reset and migration, and the engine's fault: a device
+  fault, a lost GPU or a panic on an engine thread stops the machine with an
+  internal error.
+- The display: the frame the engine composes is handed to the shared scan-out,
+  which owns the console and the shared-memory display
+  (:ref:`sgi-odyssey-display`).
+
+The engine owns everything else: the register file and the identity, the
+command FIFO and its parser, drawing, texture and DMA decode, the back end's
+register file, the scan-out arithmetic, the retrace timing, the one-wire part
+and the product table. Unless the machine is started with ``x-engine-inline``,
+which runs every store in the call and exists for tests, the engine runs the
+command FIFO and the raster unit on threads of its own. A store then returns
+before its drawing runs, and an access that needs the drawing is answered busy
+until the stores before it have run, which the shell retries. That ordering is
+the model's, an *approximation*: the hardware's is *unknown*. ``x-test-*``
+properties are host-only and give qtests the composed pixel, the last
+interrupt packet and counted stores.
 
 .. _sgi-odyssey-registers:
 
@@ -306,7 +365,8 @@ every other register takes aligned 32-bit accesses only.
      - 32 or 64
      - ``0``
      - read/write
-     - Flag interrupt target (:ref:`sgi-odyssey-interrupts`).
+     - Stored. No interrupt source reads it
+       (:ref:`sgi-odyssey-interrupts`).
    * - ``0x40``
      - Error command
      - 32 or 64
@@ -318,17 +378,18 @@ every other register takes aligned 32-bit accesses only.
      - 32
      - none
      - write-only
-     - The model stores the word and logs ``LOG_UNIMP`` on the first
-       write. It logs ``LOG_GUEST_ERROR`` when the size, bank or latency
-       fields disagree with the memory configuration word at ``0x106c``.
+     - The model stores the word and logs the first write. It logs a write
+       whose size, bank or latency fields disagree with the memory
+       configuration word at ``0x106c``, except a write that sets only the
+       master id bits 22:19.
    * - ``0x100c``
      - Reset control
      - 32
      - none
      - write-only
      - A write of ``0x200`` or ``0x16d`` resets the board, as
-       :ref:`sgi-odyssey-reset` says. A write of 0 does nothing; any other
-       value logs ``LOG_UNIMP``.
+       :ref:`sgi-odyssey-reset` says. Any other value, 0 included, is logged
+       and does nothing.
    * - ``0x1014``
      - Interrupt flags
      - 32
@@ -358,8 +419,11 @@ every other register takes aligned 32-bit accesses only.
      - 32
      - ``0x10030000``
      - read-only
-     - Constant: enabled, empty, below low water. A measured idle V12
-       reads ``0x00034080`` (:ref:`sgi-odyssey-measurements`).
+     - Enabled (bit 28), empty (bit 16) while the command FIFO holds no
+       words, below low water (bit 17) while it holds fewer than 16, and bit
+       15 once it holds the threshold word ``0x6b2`` stored
+       (:ref:`sgi-odyssey-commands`). A measured idle V12 reads
+       ``0x00034080`` (:ref:`sgi-odyssey-measurements`).
    * - ``0x106c``
      - Memory configuration
      - 32
@@ -372,6 +436,12 @@ every other register takes aligned 32-bit accesses only.
      - ``0x0001c000``
      - read/write
      - Stored with no effect.
+   * - ``0x1074``
+     - Flow-control target
+     - 32
+     - ``0``
+     - read/write
+     - Stored with no effect; the model logs the first write.
    * - ``0x1078``, ``0x1088``, ``0x1098``, ``0x10a8``, ``0x10b8``,
        ``0x10c0``
      - BUZZ scratch registers
@@ -403,6 +473,13 @@ every other register takes aligned 32-bit accesses only.
      - ``0``
      - write-only
      - :ref:`sgi-odyssey-context`.
+   * - ``0x401c``, ``0x4024``, ``0x402c``
+     - Statistics region address upper, lower, control
+     - 32
+     - none
+     - write-only
+     - Stored with no effect; the board's writes into the region are not
+       modelled.
    * - ``0x4034``, ``0x403c``
      - Host-write base upper, lower
      - 32
@@ -478,8 +555,13 @@ The IRIX 6.5.30 kernel reads ``0x106c`` bits 31:30 as the memory size
 clear as two, and bit 28 set as CAS latency 2 and clear as 3, a
 *software expectation*. The model composes the word from the
 properties and also sets bit 24, a constant whose meaning is *unknown*
-(*approximation*). The low bits read zero, which OpenBSD reads as an
-idle data engine. The V12 word is ``0xa1000000``. The reference
+(*approximation*). Bits 15:7 are polled until they read 0 by the IRIX 6.5.30
+kernel's drain waits, a *software expectation*. The model reads the doublewords
+waiting in the command FIFO there, rounded up
+(:ref:`sgi-odyssey-commands`), an *approximation*; the field's unit and
+meaning are *unknown*. The low bits read zero, which OpenBSD reads as an idle
+data engine. The V12 word, with the command FIFO
+empty, is ``0xa1000000``. The reference
 Octane2's V12 reads that word, bit 24 included, at its :term:`PROM` menu
 (:ref:`sgi-odyssey-measurements`), *established* for that board; bit
 24's meaning is still *unknown*.
@@ -492,26 +574,35 @@ Interrupts
 XIO interrupts are packets, not wires. The flag source sends one
 interrupt-modify write each time ``flags AND enable`` changes between
 zero and nonzero: set on the rising edge, clear on the falling edge.
-Its target is ``0x30``/``0x38``: widget in bits 19:16 and vector in bits
-31:24 of the upper word, and a 48-bit address from bits 15:0 of the
-upper word and all of the lower. This decode is borrowed from the IMPACT
-board's destination register, an *approximation*.
+Every source, the flag source included, goes to the routed target at
+``0x1044``/``0x104c``: widget in bits 28:25 of the upper word and a
+48-bit address from bits 15:0 of the upper word and all of the lower. One
+vector byte per source sits in ``0x1054``: softsync in bits 31:24, retrace
+in bits 23:16, DMA-done in bits 15:8 and the flag source in bits 7:0. A
+routed source other than the flag source sends a single set packet with no
+matching clear. Bits 18:16 of the upper word gate nothing in the model; the
+IRIX kernel sets all three together, a *software expectation*, so what one
+alone does is *unknown*. The model keeps the flags at ``0x1014``, clears them by writing
+ones to ``0x101c``, and sets and clears the enable mask through ``0x1034``
+and ``0x103c``. All of these roles and layouts are the model's
+(*approximation*). Nothing is sent until all three of the upper word, the
+lower word and the vector word are nonzero, so a routing with one of them
+zero never takes an interrupt (*approximation*): a source raised before then
+sends nothing, and a flag that rose earlier is not sent when the routing is
+completed. What the board does with a flag raised before its
+routing is *unknown*. The interrupt destination at ``0x30``/``0x38``
+is stored and read back and feeds no source; what the board does with it is
+*unknown*.
 
-The model keeps the flags at ``0x1014``, clears them by writing ones
-to ``0x101c``, and sets and clears the enable mask through ``0x1034``
-and ``0x103c``. The routed sources share a second target at
-``0x1044``/``0x104c``, widget in bits 28:25 of the upper word, with one
-vector byte per source in ``0x1054``: softsync in bits 31:24, retrace in
-bits 23:16, DMA-done in bits 15:8 and the flag source in bits 7:0,
-which nothing raises. A routed source sends a single set packet with no
-matching clear. All of these roles and layouts are the model's
-(*approximation*). A source raised with no target programmed logs
-``LOG_GUEST_ERROR`` and sends nothing.
-
-The only flag the model raises is bit 9 (``0x200``), which it treats as
-command FIFO low water. It is set at reset and after every command FIFO
-store, because the model's FIFO drains at once. Raising it per store is
-an *approximation*; the real FIFO's level crossings are *unknown*.
+Two flags are raised by the command FIFO. Bit 9 (``0x200``) is the low-water
+flag: it is set at reset, and again whenever stores run and take the FIFO's
+level from 16 words or more to fewer than 16. Bit 25 (``0x02000000``) is set
+when a store takes the level up to or past the word the guest last stored as
+``0x6b2``, if it stored a nonzero one. The 16-word mark and the use of
+``0x6b2`` as a threshold are the model's choices, each an *approximation*; the FIFO's real depth, its
+level crossings and the meaning of ``0x6b2`` are *unknown*. A flag latches
+whatever the enable mask says and reaches the guest as a packet only while
+enabled.
 
 .. _sgi-odyssey-onewire:
 
@@ -554,32 +645,48 @@ The model decodes these indices:
   Their read-back is at ``0x233a00`` and ``0x233c00``, and status at
   ``0x233a08`` and ``0x233c08``. Status reads bit 22 (ready) always and
   bit 9 (done) when the last command was nonzero. Bit 8 is no
-  acknowledge: the model sets it when the last command word starts a
-  transfer (bit 8) whose address byte (bits 7:0) is ``0xaa`` or
-  ``0xab``, and otherwise leaves it clear. The driver's compositor probe
-  addresses a compositor with those two bytes and reads bit 8 clear as an
-  acknowledge, both a *software expectation*, so with the bit set the
-  probe should fail and gfxinfo should print no compositor line, as in
-  most published listings: of 99 gfxinfo records from real boards, 95
-  print none (*observed*, for example :src:`usenet-au03s8`). No device
-  sits on either bus, so every other transfer acknowledges and returns
-  zero (*approximation*). What a real board with no compositor does on
-  the wire is *unknown*. A guest polling for completion sees it at once;
-  this says nothing about the board's PLL, DDC EEPROM or monitor.
-- ``0x2802`` and ``0x2803``: the display channel's width and height
-  (:ref:`sgi-odyssey-channel`).
+  acknowledge, and the engine never sets it. The driver's compositor probe
+  addresses a compositor with the bytes ``0xaa`` and ``0xab`` and reads
+  bit 8 clear as an acknowledge, both a *software expectation*, so the probe
+  succeeds and gfxinfo prints a compositor line that most published
+  listings lack: of 99 gfxinfo records from real boards, 95 print none
+  (*observed*, for example :src:`usenet-au03s8`). The engine
+  follows the byte writes to two clock parts, at bus addresses ``0x26`` and
+  ``0x58``, and works the pixel clock out from their divider registers
+  (:ref:`sgi-odyssey-retrace`); that the part at ``0x26`` is an ICS1523 is
+  *inferred* (:src:`odsy 4125a7efd4ed devices/display/README.md`). No other
+  device answers, so every other transfer acknowledges and returns zero
+  (*approximation*). What a real board with no compositor does on the wire
+  is *unknown*. A guest polling for completion sees it at once;
+  this says nothing about the board's DDC EEPROM or monitor.
+- ``0x2800``-``0x2809``: the scan-out's surfaces. ``0x2800`` is the base of
+  the window-id and overlay buffer, ``0x2801`` the frame buffer's, ``0x2802``
+  and ``0x2803`` the width and height (:ref:`sgi-odyssey-channel`),
+  ``0x2807`` the pitch in tiles and ``0x2809`` the frame buffer's pixel size
+  code (:ref:`sgi-odyssey-scanout`).
 - ``0x2900``-``0x291f``: display modes for main drawable ids 0 to 31.
 - ``0x2920``-``0x2927``: display modes for overlay ids 0 to 7.
+- ``0x2500``-``0x25ff``: the hardware cursor (:ref:`sgi-odyssey-cursor`).
+- ``0x2000``-``0x247f``: the line and frame tables of the timing
+  generator, and ``0x2481``, whose write ends a timing load
+  (:ref:`sgi-odyssey-retrace`).
 
-The first undecoded index or untagged header word logs ``LOG_UNIMP``;
-all later ones, whatever their index, are silent.
+The model keeps every word written to indices ``0x2000`` to ``0x2fff``.
+A 32-bit load at offset 4 of an entry's 8-byte slot in the read window at
+``0x220000`` returns the last word written there. That the shipped kernel
+reads a few entries back is a *software expectation*; that the board returns
+the last word written is *inferred*. The board's reset values for the
+entries are *unknown* and the model resets them to 0. The first untagged
+header word or undecoded index is logged; all later ones, whatever their
+index, are silent.
 
 ``0x23380c`` returns the ``backend-version`` property in bits 2:0 and
 zero elsewhere. gfxinfo prints those bits as the PB&J version, a
 *software expectation*, and every capture in the identity table reads 1.
 The IRIX 6.5.30 kernel's back-end initialisation also returns early
-when bit 10 is set, a *software expectation* from the shipped kernel. The model answers 0 there; the bit's meaning is *unknown*, and a
-read of the whole word on a real board would settle it.
+when bit 10 is set, a *software expectation* from the shipped kernel. The
+model answers 0 there; the bit's meaning is *unknown*, and a read of the whole
+word on a real board would settle it.
 
 .. _sgi-odyssey-selftest:
 
@@ -602,18 +709,30 @@ Two ports take command words: the kernel FIFO at ``0x110000`` and the
 user FIFO at ``0x100000``. The model gives both the same grammar; only
 the kernel FIFO feeds the self-test match. A 4-byte store is one
 word and an 8-byte store is two, upper half first, an *approximation*
-by analogy with the back-end port. Other widths log ``LOG_UNIMP`` and
-are dropped. The FIFO is sequenced, not addressed: every store is the
-next word of the stream, and nothing reads it back. The model executes
-each word synchronously inside the store, so command status at
-``0x1064`` always reads empty.
+by analogy with the back-end port. Other widths are logged
+and dropped. The FIFO is sequenced, not addressed: every store is the
+next word of the stream, and nothing reads it back.
+
+A store joins a queue that the engine runs behind the processor
+(:ref:`sgi-odyssey-engine`). The command status at ``0x1064`` and bits 15:7
+of ``0x106c`` read that queue's level in 32-bit words, an 8-byte store
+counting two, clamped to a FIFO of 32,768 words. The level is 0 once every
+store has run. The FIFO's depth and unit, the 16-word low-water mark and the
+use of the ``0x6b2`` word as a high-water mark are the model's choices, each
+an *approximation*; no software the model has run shows the real ones, so they
+are *unknown*. The kernel's set-up stores five set-up doublewords, ``0x6b0``,
+``0x6b1``, ``0x6b3``, ``0x6b2`` and ``0x7b5``, and later ``0x7f0``, once each;
+the model stores them, and the order is a *software expectation* from the
+shipped kernel. Their roles and units are *unknown*. The engine holds 64 K
+stores; a store that finds it full is answered busy until there is room, and
+the shell retries. A real FIFO's behaviour when full is *unknown*.
 
 Every command word carries its operand count in bits 13:10, 15 meaning
 16. The model reads that field instead of keeping a per-command table,
 *inferred* from traced X server and kernel streams on the model, where
 it accounts for every word. A word with a nonzero top byte and bit 23
 clear takes no operands whatever its count field says, *inferred* from
-the same traces. A word the model does not decode logs ``LOG_UNIMP``
+the same traces. A word the model does not decode is logged
 once, and its operands are skipped by that count, so the parser stays
 on command positions. A recognised register word whose effect the model
 does not track is consumed silently.
@@ -637,14 +756,15 @@ The model takes an 8-byte store to ``0x118000`` with opcode 7 in bits
 bits 31:16. It saves its open-primitive and current-attribute state
 into the shadow page whose guest physical address is in
 ``0x4004``/``0x400c`` (bits 15:0 of the upper word and all of the
-lower), then writes 1 to the 32-bit word at page offset ``0x8fc``. The
+lower), then writes 1 to the 32-bit word at page offset ``0x8fc``, once
+the drawing before the switch is done. The
 port, the word layout, the address pair and the completion word are the
 model's (*approximation*). The page's ring and descriptor layout is
 the one the IRIX 6.5.30 kernel reads back when it rebuilds an open
 primitive, a *software expectation* from the shipped kernel; that the
 board writes the page is *inferred*. A store with another opcode or bit
-0 clear logs ``LOG_UNIMP``. A switch with no shadow address programmed
-logs ``LOG_GUEST_ERROR`` and writes nothing.
+0 clear is logged and does nothing. A switch with no shadow address
+programmed is logged and writes nothing.
 
 .. _sgi-odyssey-fence:
 
@@ -657,7 +777,9 @@ reads its two operands as a fence slot in bits 14:0 with bit 15
 requesting an interrupt, and a 16-bit token. It writes the token
 big-endian to guest memory at the host-write base
 (``0x4034``/``0x403c``) plus twice the slot, then sends the softsync
-interrupt if asked. The operand layout, the base pair and the
+interrupt if asked. The raster unit does both, behind the drawing the
+command stream queued before the fence, so the token lands after that drawing.
+The operand layout, the base pair and the
 interrupt are the model's (*approximation*). The write uses the
 machine's physical address space directly, not an XIO DMA path
 (*approximation*).
@@ -667,26 +789,24 @@ machine's physical address space directly, not an XIO DMA path
 Raster rules
 ============
 
-Each row gives a stage's rule, the rule the model's scalar rasterizer
-follows, and the rating of the rule against the board. The rule column is the
-arithmetic of iris's VPro back end, :src:`iris 9bc81b050881`
-``src/dev/odyssey/pipe``. Where the scalar rasterizer differs, its value is
-an *approximation* of that rule. The evidence is the vendor simulator's
-frames, which are not a capture from a board, a few readbacks from a V10, and
-published widths. A stage the table omits keeps the model's own arithmetic.
+Each row gives a stage's rule, which the engine follows, and the rating of
+the rule against the board. The rule column is the arithmetic of the engine's
+``rust/sgi-odyssey/src/dev/odyssey/pipe``, which is that of iris's VPro back
+end, :src:`iris 9bc81b050881` ``src/dev/odyssey/pipe``. The evidence is the
+vendor simulator's frames, which are not a capture from a board, a few
+readbacks from a V10, and published widths. A stage the table omits keeps the
+engine's own arithmetic.
 
 .. list-table::
    :header-rows: 1
-   :widths: 12 24 18 14 32
+   :widths: 14 30 16 40
 
    * - Stage
      - Rule
-     - Scalar rasterizer
      - Rating
      - Evidence, and what settles it
    * - Vertex snap
      - Window x and y truncate toward minus infinity to 1/256 pixel.
-     - The same.
      - Direction *inferred*; grid *approximation*.
      - Rounding to nearest 1/256 instead moves 5 pixels of the vendor's
        perspective-textured frame (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`).
@@ -695,7 +815,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
        with the grid, so the board's grid is *unknown*. V12 test 2.
    * - Coverage
      - A pixel is lit when its centre is inside. Edges are 64-bit integers.
-     - The same.
      - *inferred*
      - It reproduces the simulator's triangle and alpha frames. The raster
        unit's patent (:src:`us-patent-6259460`) describes floating-point
@@ -703,7 +822,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
        model's arithmetic. No readback test is listed.
    * - Tie rule
      - Left and top edges own a pixel centre on an edge.
-     - A top-left rule with a bottom origin.
      - *approximation*
      - No stored frame has a centre on an edge. The patent says only that
        one primitive owns a shared subpixel, so unique ownership is
@@ -711,7 +829,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
    * - Colour interpolation
      - Perspective-correct with f32 barycentrics, two weights rounded to 15
        bits and clamped, the third the remainder, and colour held as 12.12.
-     - Double precision.
      - *approximation*
      - The modules' 12-bit width is *established* by the VPro white paper
        (:src:`sgi-vpro-12bit-whitepaper-j13937`) and the patent. The
@@ -727,7 +844,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
        V12 test 1.
    * - Colour store
      - An 8-bit store is min(255, floor(256 c)).
-     - The same.
      - *inferred*
      - It holds for every tested value of the simulator's flat-colour frames,
        where round(255 c) moves 7020 and 60 pixels and floor(255 c) 4644 and
@@ -736,7 +852,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
    * - Depth
      - An f32 depth ratio is stored truncated into a 24-bit word of a 6-bit
        exponent and an 18-bit mantissa.
-     - The same word, in double precision.
      - Word *inferred*; rounding *approximation*.
      - The host's depth conversion produces that word, and that the board
        stores it is a step from there
@@ -746,7 +861,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
    * - Stencil, alpha test, logic operation
      - The register layouts the host programs, a 12-bit alpha comparison,
        and bitwise logic over the whole 32-bit word, alpha included.
-     - A 12-bit alpha comparison; the others are not compared.
      - *inferred*
      - The register layouts are read from the host's side only, so the board's
        use of them is a step from there. The alpha comparisons act as GL in
@@ -758,7 +872,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
    * - Blend
      - Components and constants are 12 bits. iris rounds each product to 12
        bits.
-     - Not compared.
      - Width *established*; rounding *approximation*.
      - The width is published
        (:src:`sgi-vpro-12bit-whitepaper-j13937`). The simulator's antialiased
@@ -768,7 +881,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
      - One pixel per major-axis column, the one whose span holds the line at
        the column centre, replicated along the minor axis for a wide line;
        square points.
-     - The simulator's centre-sampling rule.
      - *inferred*
      - iris records that a V10 draws the same pixels for widths 1 to 10,
        stipples and polygon modes, and the rule text of that reading is not
@@ -778,7 +890,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
    * - Smooth lines and points, fog, user clip planes
      - Smoothed coverage from iris's table (:ref:`sgi-odyssey-aa-lines`).
        Fog evaluates a curve from five coefficients.
-     - Exact-area coverage; fog and clip planes are not compared.
      - *approximation*
      - The host sends the fog block five 12-bit signed coefficients with eight
        fraction bits and a depth-format scale, and the board is *inferred* to
@@ -787,7 +898,6 @@ published widths. A stage the table omits keeps the model's own arithmetic.
        precision is *unknown*. V12 tests 6, 9 and 10.
    * - Texture filtering, LOD, dither
      - Not rated.
-     - Not compared.
      - *unknown*
      - Every stored texture frame is nearest and no frame sets the dither
        enable bit, so the weights, the sub-texel position and dither are
@@ -796,20 +906,18 @@ published widths. A stage the table omits keeps the model's own arithmetic.
 
 Alpha, dithered colour and texture filtering keep the model's own
 rounding, each an *approximation*. The OpenGL stream's primitives, rectangle
-fills and points included, take these rules; the Mesa renderer refuses
-them (:ref:`sgi-odyssey-mesa`).
+fills and points included, take these rules.
 
 .. _sgi-odyssey-aa-lines:
 
 Smoothed lines
 --------------
 
-The scalar rasterizer covers a smoothed line by the exact area of the pixel
-inside a strip as wide as the line (OpenGL's box filter), the rule for a
-head with no measurement, an *approximation*. iris covers it from two 65 by 65
+The engine covers a smoothed line from two 65 by 65
 tables, for widths 1 and 2, indexed by slope and by the distance in sixteenths
 of a pixel from the pixel centre to the line at the column centre
-(:src:`iris 9bc81b050881` ``src/dev/odyssey/pipe/line_aa.rs``). For an
+(:src:`iris 9bc81b050881` ``src/dev/odyssey/pipe/line_aa.rs``, the same file
+as the engine's). For an
 axis-aligned width-1 line the table gives 255 at the centre, 180 a quarter
 pixel off, 139 half a pixel off, 94 (92 on the other side) three quarters off
 and at most 3 a full pixel off. iris says the table comes from a V10 run. A V10
@@ -823,8 +931,8 @@ V12 test 9 settles it.
 
 The vendor simulator's frames fit a different curve of exact area, which
 disagrees with the V10 reading in the low-coverage tail, and its cap shape is
-unfit (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`). Neither the scalar
-rasterizer nor iris uses it.
+unfit (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`). The engine does not
+use it.
 
 .. _sgi-odyssey-v12-tests:
 
@@ -902,65 +1010,98 @@ model unpacks a translation-table physical address from operands 0 and
 1, taking bits 16:0 and 29:23 of each as one 24-bit half. The table is a
 32-byte header of eight big-endian words followed by 8-byte entries,
 each a byte address in bits 63:16 and a length in bits 15:0, at 16 KiB
-page granularity, ended by a zero-length entry. A table with no
-terminator within 256 entries logs ``LOG_GUEST_ERROR`` and fails the
-transfer.
+page granularity, ended by a zero-length entry. The model reads at most 12
+entries for one transfer. The engine reads the table and the data through the
+shell's guest-memory path, so an address that is not RAM fails the transfer
+(:ref:`sgi-odyssey-engine`).
 
 The model reads the header as the board buffer (word 0, in 16-byte units,
-``0x2000`` for the screen), the rectangle origin and size (words 1 and 3), the
-source row skip and row length (words 5 and 6), a pixel size code (word 7 bits
-18:16). It also reads the DMA-done interrupt request (word 7 bit 31) and the
-direction (word 7 bit 24 set for board to host). The descriptor packing, the
-table and header layouts and the direction bit are the model's
-(*approximation*). Word 7 bit 30 set puts the bottom row first; the IRIX 6.5.30
-GL library sets it when source and destination descriptions differ, a
-*software expectation* from the shipped library. A completed transfer that
-asked for it sends the DMA-done interrupt. Command word ``0xe03`` logs
-``LOG_UNIMP`` and does nothing.
+``0x2000`` for the screen), the destination's pitch in tiles (word 2), the
+rectangle origin and size (words 1 and 3), the format
+(word 4), the source row skip and row length (words 5 and 6), a pixel size
+code (word 7 bits 18:16). It also reads the DMA-done interrupt request (word 7
+bit 31) and the direction (word 7 bit 24 set for board to host). The
+descriptor packing, the table and header layouts and the direction bit are the
+model's (*approximation*). Word 7 bit 30 set puts the bottom row first; the
+IRIX 6.5.30 GL library sets it when source and destination descriptions
+differ, a *software expectation* from the shipped library. A completed
+transfer that asked for it sends the DMA-done interrupt, if the routing is
+programmed (:ref:`sgi-odyssey-interrupts`). Command word ``0xe03`` is logged
+and does nothing.
 
-Transfers that name a buffer other than the screen land in the model's
-board-memory object store (:ref:`sgi-odyssey-memory`). The IRIX 6.5.30
-kernel pages objects between board memory and host memory when a small
-board's memory fills, with headers that give 2, 4 or 8 bytes a texel, a
-*software expectation* from the shipped kernel. The model performs the
-2- and 4-byte forms in a texel layout of its own choosing and logs the
-8-byte form as ``LOG_UNIMP`` (*approximation*). Both directions use the machine's physical address
-space directly, not an XIO DMA path (*approximation*).
+A transfer to a board buffer lands in board memory at the address word 0
+names (:ref:`sgi-odyssey-memory`). The IRIX 6.5.30 kernel pages objects
+between board memory and host memory when a small board's memory fills, with
+headers that give 2, 4 or 8 bytes a texel, a *software expectation* from the
+shipped kernel. The model copies the 2-, 4- and 8-byte forms as words,
+unconverted. A transfer from the board reads the screen, a drawable or a
+buffer in the layout word 4 names. A read of the screen by its base address
+or of a drawable reads each pixel through the display mode of the window id
+stored under that pixel, as the scan-out does
+(:ref:`sgi-odyssey-scanout`), when that mode names a field of the size word 4
+gives, and otherwise as the header's own packing says. The X server's
+read of a window by the screen's address is a *software expectation*
+(:src:`odsy 4125a7efd4ed software/xsgi/odyssey-so-reads.md`); that the
+board decodes each pixel by its own window's mode is *inferred* from the
+scan-out. An index read of a pixel whose mode is RGB, or whose value does not fit
+the width of the read, writes nothing and is logged once, and an index read of a buffer that is
+not the screen or a drawable does the same, because that memory records no
+display mode (*approximation*).
 
 .. _sgi-odyssey-memory:
 
-Framebuffer and planes
-======================
+Board memory
+============
 
 Every VPro board keeps commands, framebuffers and textures in one
 SDRAM pool with no separate texture memory. The IRIX 6.5.30 kernel
 manages that pool and pages objects out to host memory when it fills, a
-*software expectation* from the shipped kernel. The board's address map, framebuffer base, stride, tiling and
-pixel packing are *unknown*. The model therefore keeps its own planes,
-each 1920 by 1200, none reachable through the aperture:
+*software expectation* from the shipped kernel. The model holds the pool as
+the product's 32 or 128 MB of 64-bit words, in the RAM block the shell lends
+(:ref:`sgi-odyssey-engine`), and nothing in the aperture reaches it: the guest
+moves data in and out only through DMA, copies and drawing. Memory reads zero
+after a reset and holds whatever was last stored otherwise (*approximation*).
 
-- two RGBA8 colour buffers, 0 and 1, red in the high byte;
-- an 8-bit drawable-id plane, bits 7:3 the main id and bits 2:0 the
-  overlay id;
-- an 8-bit overlay pixel plane;
-- a 24-bit depth plane in 32-bit words, reset to all ones;
-- an 8-bit stencil plane;
-- an object store for off-screen buffers and texture levels.
+A surface is a base address in 16-byte units, a pitch in tiles and a pixel
+size of 2, 4, 8 or 16 bytes. The guest programs all three: the IRIX 6.5.30
+kernel and X server set a 1280 by 1024 frame buffer at base ``0x2000`` with a
+pitch of 80 tiles of 16 by 16 pixels and 8 or 16 bytes a pixel, each a
+*software expectation* from traces of the shipped software
+(:src:`odsy 4125a7efd4ed devices/buzz/measured.md`, section 4). The model
+stores the tiles in row-major order of tiles and the pixels in row-major order
+inside a tile. That layout is the model's choice (*approximation*): the
+board's address map, tiling and the pixel order inside a tile are *unknown*,
+and nothing the host can read shows them. V12 test 11.
 
-The object store holds at most 16384 objects in 128 MiB of 32-bit
-texels, whatever the product. An object counts as used when an upload or
-a grow selects it, not when a draw samples it. When an object needs more
-room than is free, the model forgets the least recently selected other
-objects until it fits, then packs the store in offset order. A new
-object beyond the 16384 slots also forgets the least recently selected
-one. The first object forgotten each way is logged under ``LOG_UNIMP``.
-An ordinary 2D texture level whose object holds some but not all of its
-rows counts as present: the object grows to the level's height and the
-unwritten rows read zero, which GL leaves undefined (*approximation*). A
-level with no object, or whose object has no rows, stays missing. A board keeps a level until something overwrites
-it, so a forgotten texture that a client still samples draws
-untextured here (*approximation*). A destination base beyond the
-product's memory size logs ``LOG_GUEST_ERROR`` once per reset.
+A frame-buffer pixel holds the fields of one or two windows at byte offsets
+the pixel mode and each window's display mode name: a colour field for each
+of buffers A and B, and for a window with depth its depth and stencil
+(:ref:`sgi-odyssey-scanout`). The window-id buffer, a separate surface with
+2-byte pixels, holds the main drawable id in bits 7:3 of the first byte and
+the overlay id in bits 2:0, and the overlay pixel in the second. A field
+narrower than its 8-byte word reads and stores as the bits of that word its
+bytes occupy, the lowest address highest. A field that runs across two 8-byte
+words is a guest error: it reads 0, a store to it is dropped, and the first
+one is logged as a warning, once for the process. The hardware's behaviour
+for such a layout is *unknown*, and the traced software places no field
+there, so no evidence of such a layout exists. The depth word takes the
+top three bytes of a 4-byte depth and stencil field and the stencil byte the
+last, the model's choice (*approximation*); how the board divides that field
+is *unknown* (:src:`odsy 4125a7efd4ed devices/buzz/measured.md`, section 5).
+A texture level sits in the pool at the descriptor address the guest gave.
+
+A surface base arrives as a pixel-mode base word of 29 bits in 16-byte units,
+so bit 28 puts the surface at or past 4 GiB and the word reaches 8 GiB.
+A QEMU recording of a V12 session shows IRIX 6.5.30 software sending such a
+word, ``0xdeadbeef`` in a pixel-mode select for a surface at ``0x1eadbeef0``.
+odsy lists ``0xdeadbeef`` as a marker value
+(:src:`odsy 4125a7efd4ed devices/buzz/words.md`), and the software does not
+rely on what the board does with it. The engine adds the base to a pixel's
+offset with wrapping arithmetic and masks the sum into board memory, so a
+surface past the memory's end aliases into it. Whether a board wraps, ignores
+or faults on such a base is *unknown*, and wrapping is an *approximation*.
+V12 test 10. A pixel-mode origin past the memory the board reports is logged
+once per reset.
 
 In the model, register ``0x0424`` in the command stream selects which
 colour buffers a write reaches: bits 1:0 buffer 0 and bits 3:2 buffer 1
@@ -973,30 +1114,55 @@ same buffer as its left-eye bit. Out of reset the mask draws buffer 0
 Display
 =======
 
+The engine composes the frame from board memory and the shell gives it to the
+shared scan-out, which owns the console and the shared-memory display
+(:ref:`display-shm`). The shell asks for a frame only after the guest has
+stored to the board, and again while the engine is still drawing.
+
 .. _sgi-odyssey-scanout:
 
 Colour resolution
 -----------------
 
-Scanout reads each pixel's main drawable id, picks colour buffer 0 or 1
-by that id's bit in the displayed-buffer register ``0x10d4``, and
-resolves the stored word through the id's display mode. Mode bits 8:4
-name a colormap group. Groups 26 and up are RGB: each 8-bit channel is
-widened to 12 bits, mapped into the 1,536-entry gamma table at
-``0x1a00`` and shown as the top eight bits of that entry. Below 26 the
-word is an index into ``256 * group + (word & 0xff)``, or the 4,096
-entries from 0 for group 0. A pixel whose overlay id's mode has bit 0
-set and whose overlay byte is nonzero shows overlay colormap entry
-``256 * (mode bits 7:3) + byte`` instead.
+The scan-out reads board memory as back-end entries ``0x2800`` to ``0x2809``
+describe it and resolves each pixel by itself (:ref:`sgi-odyssey-backend`).
+While the width, the height or the pitch is 0, or the width is more than
+the pitch's tiles hold, the picture is black. Otherwise it reads each pixel's
+window-id byte, takes the main drawable id from bits 7:3 and picks the
+colour field of buffer 0 or 1 by that id's bit in the displayed-buffer register
+``0x10d4``. Which buffer a clear bit shows is *unknown*; the model shows
+buffer 0. The main id selects one of 32 display modes at back-end index
+``0x2900`` plus the id, so windows of different visuals share one screen. That
+the window id picks the mode word and the displayed bit picks the buffer is
+*inferred* from the live mode words IRIX 6.5.30 writes
+(:src:`odsy 4125a7efd4ed devices/buzz/measured.md`, section 9).
+
+A display mode word places and decodes the colour. Bits 24:13 are four
+3-bit groups: the window's pixel size, the colour field's size in 2-byte
+units, and the byte offsets in 2-byte units of buffer 0's field and buffer
+1's. Bits 12:9 are the display format: ``0xc`` RGB at 4 bits a channel,
+``0xb`` 5, ``0xa`` 8, ``0x9`` 10 and ``0x6`` 12, and any other value a colour
+index. The word layout is a *software expectation* from the words the shipped
+X server and kernel write, and the format codes are *inferred* from the
+visuals bound to each id (both :src:`odsy 4125a7efd4ed devices/buzz/measured.md`,
+section 9). A field the mode places past the end of the pixel reads black.
+
+Bits 8:4 name a colormap group, a *software expectation* from the shipped X
+server (same section). Groups 26 and up are RGB: each 8-bit channel,
+folded to the mode's width by repeating its top bits, is widened to 12 bits,
+mapped into the 1,536-entry gamma table at ``0x1a00`` and shown as the top
+eight bits of that entry. Below 26 the field is an index into
+``256 * group + (value & 0xff)``, or the 4,096 entries from 0 for group 0,
+and group 25 resolves like the others. A pixel whose overlay id's mode has
+bit 0 set and whose overlay byte is nonzero shows overlay colormap entry
+``256 * (mode bits 7:3) + byte`` instead. The overlay mode's enable bit and
+group field are *inferred* from the live words in the same section. The group
+numbering, the 12-bit widening, the gamma ranges and the fold are the model's
+(*approximation*).
 
 The id byte's layout, main id in bits 7:3 and overlay id in bits 2:0,
 is how the IRIX 6.5.30 X server writes it, a *software expectation*
 from the shipped server; it also allocates main id 0 like any other.
-The overlay mode fields come from one value a guest wrote on the model
-and are *inferred*. The rest of this resolution rule, including that it
-happens per pixel at scanout, the group numbering, the 12-bit widening
-and the gamma ranges, is the model's (*approximation*). Group 25
-resolves as an index table and logs ``LOG_UNIMP`` once as unverified.
 
 .. _sgi-odyssey-channel:
 
@@ -1008,168 +1174,112 @@ The guest writes the active width and height to back-end indices
 1280 by 720 after the X server loads a 72 Hz 1280x720 format, *observed*
 on the model with the ``v6`` product. That these indices set the
 displayed size is *inferred* from those writes and the format gfxinfo
-then reports. The model shows the top-left of its planes at the latest
-nonzero size; a zero leaves the picture alone, and a size beyond the
-1920 by 1200 planes is cut to them with a ``LOG_UNIMP`` report. Reset
-returns the size to 1280 by 1024. IRIX on a V12 defaults to 1920x1200,
-which the planes now hold in full. The timing table the
-guest loads at indices ``0x2000``-``0x247f`` is not decoded, so the
-frame rate stays 60 Hz at every size (*approximation*): 1688 by 1066
-total pixels at 107,964,476 Hz.
+then reports. The model shows the top-left of the surface at the latest
+nonzero size. A zero width or height leaves the displayed size alone and blanks
+the picture until a nonzero one is written, and a size beyond 1280 by 1024 is
+cut to it and logged. Reset returns the size to 1280 by 1024. IRIX on a V12
+defaults to 1920x1200, which the model shows cut to 1280 by 1024
+(*approximation*).
 
 Grades: that the guest writes the selected format's active size to these
 indices is *established* for the 1280x1024 and 1280x720 formats and
 *observed* for 1920x1200 on the model. That they set the displayed size
-rather than a pan origin is *inferred*. What the timing table adds, and
-the board's maximum size, are *unknown*; the 1920 by 1200 limit is the
-model's plane size, not a hardware figure.
+rather than a pan origin is *inferred*. The board's maximum size is *unknown*;
+the 1280 by 1024 limit is the model's, not a hardware figure.
 
-.. _sgi-odyssey-swaps:
-
-Retrace and buffer swaps
-------------------------
-
-``0x10d4`` holds one bit per window: which colour buffer it shows.
-Writing ``0x10b4`` arms flips; writes accumulate. At each retrace the
-model XORs the armed mask into ``0x10d4``, clears it and repaints, so a
-frame is never shown half from each buffer. Writes to ``0x10c4`` set
-displayed bits at once and writes to ``0x10cc`` clear them, the
-kernel's immediate path. ``0x10bc`` is stored with no effect. A direct
-write to ``0x10d4`` is stored.
-
-Once the routed target is programmed, every retrace sends the retrace
-interrupt, armed or not. These register roles, the displayed-buffer
-encoding and the latch point are the model's (*approximation*); whether
-the board can mask the retrace source is *unknown*.
-
-OpenBSD's console uses 1280 by 1024 at 32 bits per pixel and draws its
-cursor in software, a *software expectation*. The model has no DDC or EDID
-and no second channel. The display back end's 32 by 32 hardware cursor is
-drawn into the scanned-out picture, and a write to its position entry
-(``0x2580``, x in 31:16 and y in 15:0 as signed values) is reported to the
-shared-memory display as the cursor's position, so an absolute pointer can
-find it (:ref:`display-shm`). The entry holds the glyph's top-left pixel
-and the board has no hot spot, so that is the position reported, an
-*approximation*.
-
-.. _sgi-odyssey-mesa:
-
-Mesa renderer
-=============
-
-``x-mesa-renderer=on`` creates a host Mesa renderer, but the adapter
-rounds the vertex snap and the colour store to nearest, so it refuses every
-Odyssey draw under the board's raster rules
-(:ref:`sgi-odyssey-raster-rules`), counted under the reason ``rules``, or
-``host-driver`` when the host renderer is not the reference llvmpipe build,
-which refuses first. The model's own software rasterizer draws it before the
-command returns.
-``x-mesa-draws`` stays 0. Colour-index drawing is refused too. If the host
-has no usable renderer, realize warns once; any other renderer creation
-failure fails realize. The option changes host drawing only: guest-visible
-registers, planes and interrupts are the same either way. It is off by
-default, the ``x-`` prefix marks it experimental, and both ends of a
-migration must set it the same way.
-
-The read-only properties ``x-mesa-unavailable``, ``x-mesa-draws`` and
-``x-mesa-fallbacks-<reason>`` report whether the host renderer was
-missing, how many draws Mesa took and how many fell back, by reason.
-They are host diagnostics and are not migrated.
-
-.. _sgi-odyssey-gpu:
-
-Host GPU drawing and scan-out
-=============================
-
-``x-gpu=on`` lets the model draw the filled triangles and colour clears it
-can on the host GPU, and compose the scan-out there, when the host has a
-Vulkan, D3D12 or Metal adapter and QEMU was built with the GPU back end
-(``rust/sgi-gpu``, which needs rustc 1.94 or newer). The option changes host
-drawing only: every stored word equals what the model's own rasterizer
-would store, which the ``command-fifo-gl-gpu-parity`` qtest checks on
-random scenes, and the migration stream is the same either way. It is off
-by default, excludes ``x-mesa-renderer``, and the ``x-`` prefix marks it
-experimental.
-
-A draw goes to the GPU only in the simple fragment state: no depth test,
-polygon offset, texture, fog, blend or partial write mask, a flat colour,
-and no fragment depth outside 0 to 1; a draw that fails that for any
-triangle stays on the scalar path whole. Draws smaller than
-``x-gpu-min-pixels`` (default 4096) stay on the CPU, where a round trip
-costs more than the fill. Each colour buffer keeps a GPU plane beside the
-CPU's with an owner per row, and a CPU access to a row the GPU drew
-downloads it first. A lost GPU device stops the machine, since GPU-only rows
-cannot be recovered. Without an adapter the model warns once and draws on
-the CPU. ``SGI_GPU=off`` in the environment disables the back end and
-``SGI_GPU=software`` prefers a software adapter.
-
-When a display-shm viewer accepts GPU images, the scan-out is composed on
-the GPU into a buffer lent to the viewer (a dma-buf on Linux, a D3D12 shared
-buffer on Windows, an IOSurface on macOS) and no pixel crosses host memory;
-setting ``SGI_GPU_SCANOUT_VERIFY`` in the environment compares every composed frame with the CPU
-resolve and reports the differing words when the board is freed. Other
-viewers and the console surface keep the CPU resolve.
-
-The read-only properties ``x-gpu-state`` (``opening``, ``ready`` or
-``unavailable``), ``x-gpu-draws``, ``x-gpu-clears``, ``x-gpu-offered``,
-``x-gpu-taken``, ``x-gpu-switches``, ``x-gpu-readback-bytes`` and
-``x-gpu-upload-bytes`` are host diagnostics and are not migrated.
-
-.. _sgi-odyssey-engine:
-
-Shared engine
-=============
-
-``sgi-odyssey`` draws with the scalar rasterizer and the model planes
-described above. A shared drawing engine for the SGI boards exists as iris's
-VPro back end cut into a crate on a fork of iris; it is not in this tree.
-This section gives what moving the board onto it changes, as statements about
-iris's model at :src:`iris 9bc81b050881`, each rated as the evidence allows.
-Nothing here describes the board in this tree until the engine is in.
-
-Board memory
-------------
-
-iris keeps the board's memory, 128 MB on a V12, as 64-bit words in 16 by 16
-pixel tiles with a field codec for each visual
-(:src:`iris 9bc81b050881` ``src/dev/odyssey/vram.rs``,
-``src/dev/odyssey/view.rs``). The order inside a tile is iris's choice, an
-*approximation*; the board's address map, tiling and pixel packing are
-*unknown*. On the engine the colour, id, overlay, depth and stencil planes and
-the object store are replaced by that memory, and a texture sits there at the
-descriptor address the guest gave, where the model now keeps it in its object
-store (:ref:`sgi-odyssey-memory`). V12 test 11.
-
-A surface base arrives as a pixel-mode base word of 29 bits in 16-byte units,
-so bit 28 puts the surface at or past 4 GiB and the word reaches 8 GiB.
-A QEMU recording of a V12 session shows IRIX 6.5.30 software sending such a
-word, ``0xdeadbeef`` in a pixel-mode select for a surface at ``0x1eadbeef0``.
-odsy lists ``0xdeadbeef`` as a marker value
-(:src:`odsy 4125a7efd4ed devices/buzz/words.md`), and the software does not
-rely on what the board does with it. iris adds the base with
-wrapping arithmetic and folds the sum into board memory, so only the low 32
-bits matter (:src:`iris 9bc81b050881` ``src/dev/odyssey/view.rs``). Whether a
-board wraps, ignores or faults on such a base is *unknown*, and wrapping is an
-*approximation*. V12 test 10.
+.. _sgi-odyssey-retrace:
 
 Retrace
 -------
 
-iris's retrace follows the mode the guest programmed. It sums the line table
-at back-end index ``0x2000`` and the frame table at ``0x2400`` into pixel
-clocks a line, lines a frame, picture lines and fields, and divides by the
-pixel clock that the clock part, programmed through the back end's I2C ports,
-makes (:src:`iris 9bc81b050881` ``src/dev/odyssey/display_fifo.rs``). For a
-table or a clock the guest has not programmed it uses the 1280 by 1024 60 Hz
-timing, 1688 by 1066 total pixels at 107,964,476 Hz. A mode whose period is
-under 1 ms, or whose frame is too long to count, has no retrace. The table
-addresses and the pixel-clock relation match the video format files read in
-the odsy display notes (:src:`odsy 4125a7efd4ed devices/display/README.md`),
-which classify line-table entries by a fit to 34 of 38 tables, so the layout is
-*inferred*. The retrace period derived from it is an *approximation*, and what
-the board's timing generator does with the tables is *unknown*. The model now
-fixes the frame rate at 60 Hz at every size (:ref:`sgi-odyssey-channel`).
-V12 test 11.
+The retrace follows the mode the guest programmed. The engine sums the line
+table at back-end index ``0x2000`` and the frame table at ``0x2400`` into
+pixel clocks a line, lines a frame, picture lines and fields, and divides by
+the pixel clock that the clock part, programmed through the back end's I2C
+ports, makes
+(:src:`iris 9bc81b050881` ``src/dev/odyssey/display_fifo.rs``, the same file as
+the engine's). A write to the timing generator's control entry ``0x2481``
+ends a mode load and makes the engine adopt the tables and the clock; a new
+display channel size does too. For a table or a clock the guest has not
+programmed the engine uses the 1280 by 1024 60 Hz timing, 1688 by 1066 total
+pixels at 107,964,476 Hz. One retrace comes each frame period. A mode whose
+period is under 1 ms, or whose frame is too long to count, has no retrace.
+The table addresses and the pixel-clock relation match the video format
+files read in the odsy display notes
+(:src:`odsy 4125a7efd4ed devices/display/README.md`), which classify
+line-table entries by a fit to 34 of 38 tables, so the layout is *inferred*.
+The retrace period derived from it is an *approximation*, and what the board's
+timing generator does with the tables is *unknown*. V12 test 11.
+
+When the engine adopts a mode whose line, frame, field, blanking or
+pixel-clock timing differs from the current one, and when a new display
+channel size is set or the board is reset, the retrace phase restarts: the
+next retrace comes one period after the engine's next pump, whatever the phase
+was. A mode load that changes none of them restarts nothing, and a pixel clock
+that the guest reprograms takes effect at the next write to ``0x2481``. What phase the board's timing generator
+keeps when its pixel clock is reprogrammed is *unknown*, and restarting is an
+*approximation*.
+
+.. _sgi-odyssey-swaps:
+
+Buffer swaps
+------------
+
+``0x10d4`` holds one bit per window: which colour buffer it shows.
+Writing ``0x10b4`` arms flips; writes accumulate. Writes to ``0x10c4`` set
+displayed bits and writes to ``0x10cc`` clear them, the kernel's path for an
+immediate swap, and both take effect at the next retrace; for one window a
+later write to either replaces the earlier. At each retrace the model
+first latches those sets and clears, then XORs the armed mask into ``0x10d4``,
+clears it and repaints, so a frame is never shown half from each buffer.
+``0x10bc`` is stored with no effect. A direct write to ``0x10d4`` is stored.
+That ``0x10c4`` sets and ``0x10cc`` clears one displayed-buffer bit a window,
+latched at vertical retrace, and that ``0x10d4`` reads the latched state, is
+*inferred* from the shipped IRIX 6.5.30 kernel's use of them
+(:src:`odsy 4125a7efd4ed devices/display/README.md`). The roles of
+``0x10b4`` and ``0x10bc``, the displayed-buffer encoding and the latch point
+are the model's (*approximation*).
+
+Once the routed target is programmed, every retrace sends the retrace
+interrupt, armed or not; whether the board can mask the retrace source is
+*unknown*.
+
+.. _sgi-odyssey-cursor:
+
+Hardware cursor
+---------------
+
+OpenBSD's console uses 1280 by 1024 at 32 bits per pixel and draws its
+cursor in software, a *software expectation*. The model has no DDC or EDID
+and no second channel. The display back end's 32 by 32 hardware cursor,
+entries ``0x2500`` to ``0x25ff``, is drawn into the picture the engine
+composes, over the main and overlay planes after colour resolution; its glyph,
+plane, colour and position layouts are the engine's, each an *approximation*,
+and the position is read as x in bits 31:16 and y in bits 15:0, as signed
+values. The shell does not report the cursor's position to the shared-memory
+display (:ref:`display-shm`), so a viewer cannot find the cursor from it.
+
+.. _sgi-odyssey-gpu:
+
+Host GPU drawing
+================
+
+``x-gpu=on`` gives the shared engine a GPU unit: it draws on a host Vulkan,
+D3D12 or Metal adapter and composes the scan-out there, and every word it
+stores in board memory equals what its CPU back end stores. The option changes
+host drawing only; registers and interrupts are the same either way, and a
+stream saved with the option on loads with it off and the reverse. It is
+off by default and the ``x-`` prefix marks it experimental. ``SGI_GPU=software``
+in the environment prefers a software adapter (lavapipe, WARP) and
+``SGI_GPU=off`` makes ``x-gpu=on`` fail at realize. If no adapter opens,
+realize fails with the engine's message rather than drawing on the CPU.
+
+By the engine's contract a status read never waits for the GPU, only for the
+engine's CPU work, while a pixel read, a copy source or a scan-out waits for
+the GPU batches that touch it. A lost GPU device stops the machine, since
+GPU-only blocks cannot be recovered. At VM stop the shell quiesces the engine
+and brings every GPU-drawn block back into the lent board memory before
+migration's last pass; the stream is then the one the CPU back end writes.
 
 .. _sgi-odyssey-reset:
 
@@ -1178,14 +1288,15 @@ Reset
 
 No VPro reset value is published or measured. Reset is one domain: the
 model returns every register in the map to its listed value, sets
-interrupt flag ``0x200``, clears the enable mask, the lookup RAM, every
-display mode, both colour buffers, the id, overlay, stencil and object
-planes, fills the depth plane with all ones, restarts the command and
-back-end parsers, puts the draw mask back to buffer 0 and the display
-channel back to 1280 by 1024. The widget control register's low nibble
-reloads the board's widget number. Properties, the identity, the memory
-word and the one-wire image are configuration and survive reset. With
-the Mesa renderer on, reset recreates it; a failure stops the machine.
+interrupt flag ``0x200``, clears the enable mask, the lookup RAM, the back-end
+entries, every display mode and the cursor, empties board memory, abandons the
+command stores still queued, restarts the command and back-end parsers, puts
+the draw mask back to buffer 0 and the display channel back to 1280 by 1024,
+and restarts the retrace phase. The widget control register's low nibble
+reloads the board's widget number. Properties, the identity, the memory word
+and the one-wire image are configuration and survive reset. The shell
+stops the engine's threads for a reset, and restarts them if the machine is
+running; a fault the engine had stopped on is cleared by it.
 
 Resets reach the board without a machine reset, which matters after an
 in-guest reboot (``init 6``): that restarts the PROM, and the driver's own
@@ -1207,10 +1318,8 @@ board, and a link reset on the board's port the same way
 (*approximation*). What a real board keeps through any of them, and what
 bit 9 of ``0x200`` or the bits of ``0x16d`` mean, is *unknown*. That
 ``0x16d`` is a reset at all is *inferred* only from the role of the
-routine that writes it. Before this, a pulse was accepted and ignored,
-and the board kept the previous boot's state; an Octane2 V12 running IRIX
-6.5.23 still ran ``gr_osview`` after three reboots in that state, so no
-stale register that breaks a guest is known.
+routine that writes it. The engine runs the pulse after the command
+stores that precede it, inside the store itself.
 
 On the Fuel and Tezro an in-guest reboot ends with the processor's
 network-port reset on the :term:`Bedrock`, which software does not follow with a
@@ -1224,8 +1333,8 @@ next start is the reset software can rely on.
 
 A write to the memory controller
 configuration at ``0x1004`` is stored without a controller behind it
-(*approximation*); the model reports a size, bank or latency field that
-disagrees with the memory configuration word as a guest error, a model
+(*approximation*); the model logs a size, bank or latency field that
+disagrees with the memory configuration word, a model
 choice whose board behaviour is *unknown*. The board's warm reset is
 *unknown*.
 
@@ -1234,15 +1343,18 @@ choice whose board behaviour is *unknown*. The board's warm reset is
 Migration
 =========
 
-The device migrates its registers, lookup RAM, display modes, overlay
-display modes, parser and context state, both colour buffers, the
-depth, stencil, id and overlay pixel planes, the used part of the object store, buffer selection, the
-scanout's mode and retrace phase, and the GL state it keeps in its own
-registers. The presented frame is not migrated; the destination repaints
-from the planes. Derived state, including the object index and the
-shared GL context's viewport, scissor and clip planes, is rebuilt after
-load from the migrated words. The Mesa renderer is not migrated and is
-recreated on load. Product, memory and one-wire properties must match
+The shell migrates the slot, the board memory and the engine's state. Board
+memory, which holds the frame buffers, the window ids, depth, stencil and
+textures, is a RAM block of the device and travels as guest RAM. The engine
+saves everything else as one versioned blob after the shell has stopped its
+threads and waited for its work to finish: the registers,
+the lookup RAM, display modes and cursor, the command parser, context and
+current-attribute state, the scan-out's mode, and the GL state the engine
+keeps in its registers. The stream carries the engine's own state version, and
+a destination whose engine has another one refuses it. The presented frame is
+not migrated; the destination composes it again, and its retrace phase starts
+over (:ref:`sgi-odyssey-retrace`). The engine refuses a state saved
+by a board of another product or memory size, so those properties must match
 on both sides. Migration works only between identical builds.
 
 .. _sgi-odyssey-measurements:
@@ -1338,79 +1450,80 @@ result.
 Model limits
 ============
 
-- One fixed 1920 by 1200 plane set and a 60 Hz retrace at every display
-  size. No DDC, EDID, second channel or video timing.
+- A displayed size of at most 1280 by 1024, cut from the top-left of the
+  surface. No DDC, EDID or second channel. The retrace follows the timing
+  tables and clock the guest loads and is 60 Hz until it loads them.
 - No uploaded program runs. Program uploads are stored; the model
   recognises the known geometry programs and does their work itself.
-- The framebuffer, depth, stencil and object planes are model storage,
-  not board memory at board addresses. Nothing in the aperture maps them.
-- The object store is the same 128 MiB for every product and forgets
-  objects when full, where a board would keep them.
+- Board memory is the model's layout of the pool: tiles of 16 by 16 pixels in
+  row-major order, the pixel order inside a tile and the division of a
+  depth and stencil field are model choices, not the board's. Nothing in the
+  aperture reaches memory.
 - No crosstalk error, timeout or bus error is ever reported. The status
   and error registers read zero.
-- Command status is constant and the low-water flag is raised after
-  every store; FIFO occupancy, back-pressure and execution time are not
-  modelled. The constant differs from the ``0x00034080`` a measured idle
-  V12 returns.
+- The command FIFO's depth (32,768 words), its 16-word low-water mark, its
+  use of ``0x6b2`` as a high-water mark and the 64 K stores the engine queues
+  are model choices. Execution time is not modelled, only the order of
+  stores, drawing and reads. A measured idle V12 returns ``0x00034080`` at
+  ``0x1064``, which the model's idle value differs from.
 - The self-test register answers only one exact store sequence.
-- Smoothed lines take exact-area coverage and aliased lines the simulator's
-  centre rule, not the V10's measured values (:ref:`sgi-odyssey-aa-lines`).
-- Interrupt delivery reuses the IMPACT destination decode, and routed
-  sources send set packets only.
+- Smoothed lines take iris's table, taken from a V10 and applied to every
+  product, and aliased lines the engine's centre rule; neither is measured on
+  a V12 (:ref:`sgi-odyssey-aa-lines`).
+- Routed interrupt sources send set packets only, one packet a line is kept
+  for each pump, and a source raised before its routing is complete is lost.
 - The identity record names the Octane board on every machine.
 - Stereo and the right-eye bits are folded onto the left eye.
-- Back-end indices outside the lookup RAM, display modes, channel size
-  and I2C commands are not decoded, and the back-end read window at
-  ``0x220000`` answers only the I2C words and ``0x23380c``.
-- Accesses to an offset or width the map does not list log
-  ``LOG_UNIMP``, read zero and drop writes without a bus error. Each
-  offset and direction reports once, up to 64 distinct reports;
-  undecoded command words have their own budget of 64. Reads of the
-  write-only address registers, ``0x1004`` and ``0x100c``, and writes to
-  the identity, status, error address, memory configuration, I2C
-  read-back and back-end version registers, log ``LOG_GUEST_ERROR``.
-  Reads of ``0x101c`` and ``0x103c`` and writes to ``0x1064`` and
-  ``0x201594`` log ``LOG_UNIMP``. Every access is traced with ``sgi_odyssey_mmio``,
-  including the ones whose report is suppressed.
+- Back-end indices outside the ones the back end lists are not decoded.
+- The shell does not report the hardware cursor's position to the
+  shared-memory display.
+- Accesses to an offset or width the map does not list are logged, read zero
+  and drop writes without a bus error. Each offset and direction is logged
+  once, up to 64 distinct reports; undecoded command words have their own
+  budget of 64. Reads of the write-only registers and writes to read-only
+  ones are logged each time. The engine's lines reach the QEMU log under
+  ``guest_errors`` and ``unimp`` alike. Every access is traced with
+  ``sgi_odyssey_mmio``, including the ones whose report is suppressed.
 
 .. _sgi-odyssey-tests:
 
 Tests
 =====
 
+The shell's contract is tested with qtests, and the engine's behaviour with
+cargo tests in ``rust/sgi-odyssey``.
+
 ``tests/qtest/sn1-odyssey-test.c`` holds the register contract, run on a
 Fuel with the device's own defaults and split into groups by
 ``tests/qtest/sn1-odyssey-test-groups.txt``. The ``board`` group covers
 identity, the configuration block's two spellings, widget control,
-reset values, the interrupt registers and packet composition, the I2C
-ports, command status, unmodelled offsets, scanout, colour resolution,
-the channel size, swaps and retrace, buffer migration, texture DMA and
-object-store migration. The ``profile`` group covers the four products'
-identity, memory word, board name, back-end version and the one-wire
-part. The ``fifo`` group covers command framing and unknown words, the
-self-test sequence, the low-water interrupt, the console primitives,
-image transfers, the fence and page-table DMA. The ``context`` group
-covers the context switch and shadow page. The ``gl`` group and the
-``texture``, ``texture-1d-clamp``, ``texture-1d-stored``,
-``texture-1d-wide``, ``texture-2d-clamp``, ``texture-2d-stored`` and
-``texture-3d`` groups cover the OpenGL command stream. ``tests/qtest/sn1-odyssey-query-test.c``
-covers the current-attribute query records. The ``gl`` group's
-``command-fifo-gl-raster-rules`` draws a triangle whose left edge and flat
-colour give other words under rounding than under the two raster rules.
-``tests/qtest/octane-vpro-test.c`` covers the board's reset by a
-``0x100c`` pulse and by a link reset in the Octane2's graphics port.
+the interrupt registers, packet composition and the routed flag vector,
+reaching the Bedrock, the I2C ports, command status, reset and the processor
+credit return. The ``profile`` group covers the four products' identity,
+memory word, board name and the one-wire part. The ``fifo`` group covers the
+low-water interrupt, the set-up registers, the self-test sequence and the
+host-write fence. ``tests/qtest/sn1-odyssey-query-test.c`` covers the
+current-attribute query records.
 
 ``tests/qtest/octane-vpro-test.c`` checks each product's identity and
 memory size, and the default board's interrupt path to HEART, at
-Crossbow widget 11 on the ``octane`` and ``octane2`` machines. ``tests/qtest/sn1-fuel-vpro-test.c``
+Crossbow widget 11 on the ``octane`` and ``octane2`` machines, that posted
+command FIFO stores draw the same pixels, and the board's reset by a
+``0x100c`` pulse and by a link reset in the Octane2's graphics port.
+``tests/qtest/sn1-fuel-vpro-test.c``
 does the same at XBridge widget 13 on the Fuel, and that a headless Fuel
 has no board. ``tests/qtest/sgi-graphics-pipes-test.c`` checks the
 catalogue's VPro offers and refusals and the widget 12 board on the
 IP53 profiles. ``tests/qtest/sgi-migration-roundtrip-test.c`` migrates
 the stored registers on a Fuel. ``tests/qtest/sn1-pi-gfx-test.c``
-covers the counted-store credit return.
+covers the counted-store credit return. ``tests/qtest/sgi-replay-test.c``
+replays recorded register streams, an Octane2 V12 session among them, through
+the board and compares what the guest reads.
 
-``tests/unit/test-sgi-odyssey-native-mesa.c`` covers the Mesa adapter's
-binding, refusals and fallback, and
-``tests/unit/test-sgi-odyssey-planes.c`` the plane views it draws
-through.
+The engine's cargo tests (``cargo test`` in ``rust/sgi-odyssey``) cover the
+drawing, DMA, texture, display and register behaviour on this page: the
+raster rules, the per-pixel display-mode decode of the scan-out and of
+reads of the screen, the retrace timing, the swap latch, the
+interrupt flags, and the straddling of fields across words. Their recorded
+cases replay what the earlier qtests did against the board, under
+``rust/sgi-odyssey/testdata/qtest``.
