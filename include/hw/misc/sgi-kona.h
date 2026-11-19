@@ -55,6 +55,8 @@ struct SGIKonaState {
     uint32_t texture_mb;
     uint32_t channels;
     BlockBackend *flash_blk;
+    uint8_t *flash;             /* the image read from the drive, until realize ends */
+    bool flash_sync_failed;
 
     /* The engine. */
     struct IrisEngine *engine;

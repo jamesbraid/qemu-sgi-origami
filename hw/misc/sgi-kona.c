@@ -31,9 +31,6 @@
 
 /* One widget's worth of crosstalk address space; the rest reads unmapped. */
 #define KONA_APERTURE (16 * MiB)
-/* The widget control register: the host widget is bits 25:22. */
-#define KONA_WIDGET_CONTROL 0x24
-#define KONA_HOST_WIDGET_SHIFT 22
 #define KONA_BOOT_WIDTH 1280
 #define KONA_BOOT_HEIGHT 1024
 /* The largest managed area the scan-out can show. */
@@ -44,6 +41,8 @@
 #define KONA_RUN_OPS (1 << 14)
 #define KONA_PUMP_SLICES 16
 /* How long a VM stop, reset or save waits for the engine to finish. */
+/* The flash EEPROM's size, and so its image's. */
+#define KONA_FLASH_SIZE 0x80000
 #define KONA_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
 
 /* The engine has stopped: say why once, and stop the machine. */
@@ -235,19 +234,12 @@ static MemTxResult kona_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     return MEMTX_OK;
 }
 
-/*
- * The host widget the widget control register names is where the engine's
- * DMA goes, and the engine does not say. A store to the register, whole or
- * as the low word of a doubleword, is mirrored here.
- */
-static void kona_track_widget(SGIKonaState *s, hwaddr addr, uint64_t value,
-                              unsigned size)
+/* The engine names the widget its DMA goes to whenever it changes. */
+static void kona_dma_widget(void *user, uint32_t widget)
 {
-    if (size == 4 && addr == KONA_WIDGET_CONTROL) {
-        s->dma_widget = (value >> KONA_HOST_WIDGET_SHIFT) & 0xf;
-    } else if (size == 8 && addr == KONA_WIDGET_CONTROL - 4) {
-        s->dma_widget = ((uint32_t)value >> KONA_HOST_WIDGET_SHIFT) & 0xf;
-    }
+    SGIKonaState *s = user;
+
+    s->dma_widget = widget;
 }
 
 static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
@@ -265,7 +257,6 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
                              value, size, kona_trace_vtime());
     s->frame_dirty = true;
     s->stored = true;
-    kona_track_widget(s, addr, value, size);
     /* The engine returns the credit once the pipe has taken the store. */
     iris_engine_set_source(s->engine, counted ? kona_source_id(s, node) : 0,
                            counted);
@@ -416,14 +407,100 @@ static void kona_vm_state(void *opaque, bool running, RunState state)
     kona_pump(s);
 }
 
-static void kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
+/* The geometry boards' one-wire part numbers, which a catalogue record names a board by. */
+static const struct {
+    const char *part;
+    const char *geometry;
+} kona_geometry_parts[] = {
+    { "030-1129-002", "ge14-4" },
+    { "030-1051-002", "ge14-2" },
+    { "030-1398-001", "ge16-4" },
+};
+
+/* The flash image the engine starts from, and where it writes what the pipe programs. */
+static bool kona_flash_load(SGIKonaState *s, Error **errp)
 {
+    int64_t length;
+
+    if (!s->flash_blk) {
+        return true;
+    }
+    length = blk_getlength(s->flash_blk);
+    if (length < 0) {
+        error_setg_errno(errp, -length, "sgi-kona: cannot read the size of "
+                         "the flash image");
+        return false;
+    }
+    if (length != KONA_FLASH_SIZE) {
+        error_setg(errp, "sgi-kona: the flash image is %" PRId64 " bytes, "
+                   "not the required %u", length, KONA_FLASH_SIZE);
+        return false;
+    }
+    if (blk_set_perm(s->flash_blk, BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE,
+                     BLK_PERM_ALL, errp) < 0) {
+        return false;
+    }
+    s->flash = g_malloc(KONA_FLASH_SIZE);
+    if (blk_pread(s->flash_blk, 0, KONA_FLASH_SIZE, s->flash, 0) < 0) {
+        error_setg(errp, "sgi-kona: cannot read the flash image");
+        return false;
+    }
+    return true;
+}
+
+/* A failed write is the host's: reported once, the image falls behind. */
+static void kona_flash_write(void *user, uint32_t offset, const uint8_t *data,
+                             size_t len)
+{
+    SGIKonaState *s = user;
+
+    if (!s->flash_blk || offset >= KONA_FLASH_SIZE) {
+        return;
+    }
+    len = MIN(len, KONA_FLASH_SIZE - offset);
+    if (blk_pwrite(s->flash_blk, offset, len, data, 0) < 0 &&
+        !s->flash_sync_failed) {
+        s->flash_sync_failed = true;
+        error_report("sgi-kona: write to the flash image failed; later "
+                     "writes may be lost from the image too");
+    }
+}
+
+/* The engine builds the pipe from the product and what the machine names. */
+static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
+{
+    const char *geometry = s->geometry;
+    const char *product = s->product;
+    const char **parts = NULL;
+    unsigned num = 0;
+
+    for (strList *l = s->other_identity_parts; l; l = l->next) {
+        num++;
+    }
+    if (num) {
+        parts = g_new(const char *, num);
+        num = 0;
+        for (strList *l = s->other_identity_parts; l; l = l->next) {
+            parts[num++] = l->value;
+        }
+    }
+    /* A board-part the catalogue's record names stands for its geometry board. */
+    for (unsigned i = 0; !geometry && s->board_part &&
+         i < ARRAY_SIZE(kona_geometry_parts); i++) {
+        if (!strcmp(s->board_part, kona_geometry_parts[i].part)) {
+            geometry = kona_geometry_parts[i].geometry;
+        }
+    }
+    /* No product: the one whose geometry board this is, ir2 by default. */
+    if (!product) {
+        product = geometry && !strcmp(geometry, "ge16-4") ? "ir2e" : "ir2";
+    }
     *cfg = (IrisKonaConfig) {
         .common = {
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(IrisKonaConfig),
         },
-        .product = s->product ?: "ir2",
+        .product = product,
         .rm_count = s->rm_count ?: 1,
         .identity_index = s->identity_index,
         .host_widget = s->fabric_hub_widget,
@@ -431,13 +508,28 @@ static void kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
         .probe = s->probe_value,
         .pool_threads = s->pool_threads,
         .pool_tile = s->pool_tile,
+        .geometry = geometry,
+        .rm_type = s->rm_type,
+        .display = s->display,
+        .pixel_depth = s->pixel_depth,
+        .texture_mb = s->texture_mb,
+        .channels = s->channels,
+        .ktown2 = s->ktown2,
+        .parts = parts,
+        .num_parts = num,
+        .shared_identity = s->shared_identity_index == 0xff ? 0 :
+                           s->shared_identity_index + 1u,
+        .geometry_serial = s->geometry_serial,
+        .user = s,
+        .flash_image = s->flash,
+        .flash_len = s->flash ? KONA_FLASH_SIZE : 0,
+        .flash_write = kona_flash_write,
+        .dma_widget = kona_dma_widget,
     };
+    return parts;
 }
 
-/*
- * What the engine builds is the product's own boards. A feature it does not
- * model is said so at realize, or logged, rather than ignored.
- */
+/* What the engine does not model is refused, not ignored. */
 static bool kona_check_settings(SGIKonaState *s, Error **errp)
 {
     if (s->gpu_enabled) {
@@ -451,19 +543,15 @@ static bool kona_check_settings(SGIKonaState *s, Error **errp)
                    "device; the engine's replay tool takes its place");
         return false;
     }
-    if (s->flash_blk) {
-        qemu_log_mask(LOG_UNIMP, "sgi-kona: the flash EEPROM lives in the "
-                      "engine and is not saved to the drive\n");
+    if (s->board_part) {
+        const char *bad = sgi_bridge_board_part_error(s->board_part);
+
+        if (bad) {
+            error_setg(errp, "%s %s", object_get_typename(OBJECT(s)), bad);
+            return false;
+        }
     }
-    if (s->geometry || s->rm_type || s->texture_mb || s->display ||
-        s->pixel_depth || s->channels || s->board_part ||
-        s->other_identity_parts || s->ktown2) {
-        qemu_log_mask(LOG_UNIMP, "sgi-kona: the engine builds the boards of "
-                      "its product; geometry, rm-type, texture-mb, display, "
-                      "pixel-depth, channels and the one-wire parts are not "
-                      "set from the machine\n");
-    }
-    return true;
+    return kona_flash_load(s, errp);
 }
 
 static bool kona_build_widget(SGIXioBoardState *board, Error **errp)
@@ -486,6 +574,7 @@ static void kona_realize(DeviceState *dev, Error **errp)
     SGIKonaState *s = SGI_KONA(dev);
     IrisKonaConfig cfg;
     IrisEngineHost host;
+    const char **parts;
     Error *local_err = NULL;
 
     if (!kona_check_settings(s, errp)) {
@@ -500,7 +589,7 @@ static void kona_realize(DeviceState *dev, Error **errp)
         return;
     }
     sgi_engine_log_init();
-    kona_configure(s, &cfg);
+    parts = kona_configure(s, &cfg);
     address_space_init(&s->fabric_as, s->fabric, "sgi-kona.fabric");
 
     s->dma_widget = s->fabric_hub_widget;
@@ -515,6 +604,9 @@ static void kona_realize(DeviceState *dev, Error **errp)
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(kona_bh, s, &dev->mem_reentrancy_guard);
     s->engine = sgi_kona_new(&cfg, &host);
+    g_free(parts);
+    g_free(s->flash);
+    s->flash = NULL;
     if (!s->engine) {
         error_setg(errp, "sgi-kona: the engine could not be built (see the "
                    "message above)");
@@ -569,6 +661,8 @@ static void kona_unrealize(DeviceState *dev)
     s->frame = NULL;
     g_free(s->host);
     s->host = NULL;
+    g_free(s->flash);
+    s->flash = NULL;
 }
 
 /*
@@ -605,7 +699,6 @@ static void kona_reset_hold(Object *obj, ResetType type)
     s->fault_reported = false;
     /* The engine dropped the credits it owed, and the sources with them. */
     memset(s->sources, 0, sizeof(s->sources));
-    s->dma_widget = s->fabric_hub_widget;
     if (runstate_is_running()) {
         iris_engine_resume(s->engine);
     }
@@ -788,7 +881,6 @@ static int kona_post_load(void *opaque, int version_id)
 {
     SGIKonaState *s = opaque;
     Error *err = NULL;
-    uint64_t widget_control = 0;
     int ret = 0;
 
     if (s->engine_version != iris_engine_state_version(s->engine)) {
@@ -807,10 +899,6 @@ static int kona_post_load(void *opaque, int version_id)
     s->saved_state = NULL;
     s->saved_len = 0;
     memset(s->sources, 0, sizeof(s->sources));
-    if (!ret && iris_engine_read(s->engine, KONA_WIDGET_CONTROL, 32,
-                                 &widget_control) == IRIS_ENGINE_OK) {
-        s->dma_widget = (widget_control >> KONA_HOST_WIDGET_SHIFT) & 0xf;
-    }
     s->frame_dirty = true;
     kona_pump(s);
     return ret;
