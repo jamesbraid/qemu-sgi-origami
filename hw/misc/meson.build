@@ -58,9 +58,10 @@ system_ss.add(when: 'CONFIG_SGI_XIO_PORT',
               if_true: files('sgi-xio-port.c', 'sgi-xio-widget.c'))
 system_ss.add(when: 'CONFIG_SGI_XIO_LINK', if_true: files('sgi-xio-link.c'))
 system_ss.add(when: 'CONFIG_SGI_ODYSSEY',
-              if_true: files('sgi-odyssey.c', 'sgi-odyssey-planes.c',
-                             'sgi-odyssey-gpu.c', 'sgi-odyssey-native-mesa.c',
-                             'sgi-odyssey-scanout-gpu.c'))
+              if_true: files('sgi-odyssey-publish.c'))
+# The board is the shared VPro engine, which is Rust.
+system_ss.add(when: ['CONFIG_SGI_ODYSSEY', sgi_gpu_dep],
+              if_true: [files('sgi-odyssey.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_SGI_MGRAS',
               if_true: files('sgi-mgras.c', 'sgi-mgras-raster.c',
                              'sgi-mgras-display.c', 'sgi-mgras-gl.c',

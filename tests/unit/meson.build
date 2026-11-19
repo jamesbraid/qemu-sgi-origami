@@ -15,9 +15,7 @@ fork_unit_tests = [
   'test-sgi-board-identity', 'test-sgi-board-mac', 'test-sgi-l1-settings',
   'test-sgi-bedrock-ni', 'test-sgi-pi-gfx', 'test-sgi-head-guard',
   'test-sgi-graphics-host',
-  'test-sgi-rad1-audio-pcm', 'test-sgi-odyssey-planes',
-  'test-sgi-odyssey-clock',
-  'test-sgi-odyssey-native-mesa',
+  'test-sgi-rad1-audio-pcm',
   'test-sgi-kona-ports', 'test-sgi-kona-gl-decode', 'test-sgi-x-gc',
   'test-sgi-memory', 'test-sgi-dma', 'test-sgi-scanout', 'test-sgi-gl',
   'test-sgi-gl-vmstate', 'test-sgi-kona-texture',
@@ -263,21 +261,9 @@ if have_system and opengl.found()
     }
   endif
   tests += {'test-sgi-renderer-gl': renderer_gl_test}
-  tests += {
-    'test-sgi-odyssey-native-mesa': [
-      '../../hw/misc/sgi-odyssey-native-mesa.c',
-      '../../hw/display/sgi/board-memory.c',
-      migration, io,
-    ] + renderer_gl_test,
-  }
 endif
 
 if have_system
-  odyssey_planes_test = ['../../hw/misc/sgi-odyssey-planes.c',
-                         '../../hw/display/sgi/render-resource.c']
-  if opengl.found()
-    odyssey_planes_test = ['../../hw/misc/sgi-odyssey-planes.c'] + renderer_gl_test
-  endif
   tests += {
     'test-sgi-renderer': ['../../ui/sgi-renderer.c'],
     'ptimer-test': ['ptimer-test-stubs.c', meson.project_source_root() / 'hw/core/ptimer.c'],
@@ -288,9 +274,7 @@ if have_system
                       '../../hw/coproc/dsp56300/dsp56300-ops.c',
                       migration, io],
     'test-sgi-head-guard': ['../../hw/display/sgi/head-guard.c'],
-    'test-sgi-odyssey-clock': [],
     'test-sgi-graphics-host': ['../../hw/mips/sgi/sgi-graphics-host.c'],
-    'test-sgi-odyssey-planes': odyssey_planes_test,
     'test-sgi-kona-ports': ['../../hw/misc/sgi-command-port.c',
                             '../../hw/misc/sgi-kona-ports.c'],
     'test-sgi-kona-gl-decode': ['../../hw/misc/sgi-kona-gl-decode.c'],
@@ -441,9 +425,6 @@ endif
 # Longer timeouts that leave a test in its quick suites, unlike slow_tests.
 unit_timeouts = {
   'test-sgi-renderer-gl': 240,
-  # Nine llvmpipe renderer start-ups and no fixed waits: 12-27 s in full
-  # eight-process VPro runs, and one that passed 30 s and was stopped.
-  'test-sgi-odyssey-native-mesa': 90,
   # About 70 tool runs, each writing a 16 MiB flash per node; with
   # --skip-fsync, 17-35 s on a loaded host.
   'test-sgi-machine-init': 120,
@@ -494,9 +475,7 @@ foreach test_name, extra: tests
   # Same flag as hw/display/sgi/meson.build, so the digests match on arm64.
   if test_name in ['test-sgi-gl', 'test-sgi-gl-vmstate',
                    'test-sgi-kona-texture', 'test-sgi-renderer',
-                   'test-sgi-renderer-gl', 'test-sgi-odyssey-planes',
-                   'test-sgi-odyssey-native-mesa',
-                   'test-crime-engine-differential']
+                   'test-sgi-renderer-gl', 'test-crime-engine-differential']
     test_c_args += ['-ffp-contract=off']
   endif
   if test_name in ['test-crime-texture', 'test-crime-texture-differential']
