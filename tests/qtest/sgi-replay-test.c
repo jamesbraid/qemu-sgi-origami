@@ -28,6 +28,10 @@
  * ("-" for the default console) and "prom-size BYTES" (a synthetic firmware
  * image of that size).  A version 2 file means the head table's machine.
  *
+ * "time NS" sets the machine's virtual clock to NS nanoseconds before the
+ * records that follow, so the retrace and interrupt state a capture saw is
+ * the state the replay sees.  The clock only moves forward.
+ *
  * Version 1 is the MGRAS replay format from before fixtures carried a
  * header: the same verbs, no version line and no head.  The harness refuses
  * it rather than guess the head, and scripts/sgi-replay-convert.py rewrites
@@ -733,6 +737,26 @@ static void parse_header(const char *path, char **lines,
     }
 }
 
+/* qtest cannot read the clock back, so the replay keeps the last value set. */
+static uint64_t replay_clock_ns;
+
+static void replay_time(QTestState *qts, const char *path, unsigned int line,
+                        char **words)
+{
+    uint64_t ns;
+
+    if (!words[1] || words[2]) {
+        g_error("%s:%u: time requires NS", path, line);
+    }
+    ns = parse_number(path, line, words[1]);
+    if (ns > INT64_MAX || ns < replay_clock_ns) {
+        g_error("%s:%u: the clock cannot go back to %" PRIu64 " ns", path,
+                line, ns);
+    }
+    qtest_clock_set(qts, ns);
+    replay_clock_ns = ns;
+}
+
 static void replay_line(QTestState *qts, const ReplayHead *head,
                         const char *path, unsigned int line, char *text)
 {
@@ -753,6 +777,8 @@ static void replay_line(QTestState *qts, const ReplayHead *head,
         replay_mmio(qts, head, path, line, words, false);
     } else if (!strcmp(words[0], "dma")) {
         replay_dma(qts, path, line, words);
+    } else if (!strcmp(words[0], "time")) {
+        replay_time(qts, path, line, words);
     } else if (!strcmp(words[0], "pixel")) {
         replay_pixel(qts, head, path, line, words, "x-test-pixel");
     } else if (!strcmp(words[0], "display-pixel")) {
@@ -852,6 +878,7 @@ static void run_replay(const char *path,
                            trace, checkpoint_load && *checkpoint_load ?
                            " -incoming defer" : "");
     qts = qtest_init(args);
+    replay_clock_ns = 0;
     if (checkpoint_load && *checkpoint_load) {
         load_uri = g_strdup_printf("file:%s", checkpoint_load);
         qtest_qmp_assert_success(qts,
@@ -1703,6 +1730,31 @@ static void test_invalid_no_head(void)
                         "'head CODENAME'*");
 }
 
+/* A time record sets the machine's clock, and only forwards. */
+static void test_time_record(void)
+{
+    const ReplayHead *head = find_head("sgi-mgras");
+    g_autofree char *args = g_strdup_printf("%s %s", head->machine,
+                                            head->trace);
+    QTestState *qts = qtest_init(args);
+    char text[] = "time 5000000";
+    char later[] = "time 7000000";
+
+    replay_clock_ns = 0;
+    replay_line(qts, head, "time", 1, text);
+    g_assert_cmpint(qtest_clock_step(qts, 1), ==, 5000001);
+    replay_line(qts, head, "time", 2, later);
+    g_assert_cmpint(qtest_clock_step(qts, 1), ==, 7000001);
+    qtest_quit(qts);
+}
+
+static void test_invalid_time_backwards(void)
+{
+    test_invalid_header("sgi-replay 3\nhead sgi-mgras\ntime 5000000\n"
+                        "time 4000000\n",
+                        "*:4: the clock cannot go back to 4000000 ns*");
+}
+
 /* A version 3 fixture that restates the SI head's own machine runs as is. */
 static void test_machine_record(void)
 {
@@ -1941,6 +1993,9 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-replay/header/unknown-head",
                    test_invalid_unknown_head);
     qtest_add_func("sgi-replay/header/late-head", test_invalid_late_head);
+    qtest_add_func("sgi-replay/header/time-record", test_time_record);
+    qtest_add_func("sgi-replay/header/time-backwards",
+                   test_invalid_time_backwards);
     qtest_add_func("sgi-replay/header/machine-record", test_machine_record);
     qtest_add_func("sgi-replay/header/machine-base",
                    test_invalid_machine_base);
