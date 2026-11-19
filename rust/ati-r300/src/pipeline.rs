@@ -647,6 +647,23 @@ pub fn project(cfg: &Config, cv: &ClipVertex) -> Option<Vertex> {
     })
 }
 
+impl Config {
+    /// The columns and rows of pixels the colour buffer (and the depth buffer, when on) hold
+    /// inside `vram_len` bytes of board memory.
+    pub fn extent(&self, vram_len: u64) -> (u32, u32) {
+        let rows = |offset: u64, pitch_px: u32, bytes: u64| {
+            (vram_len.saturating_sub(offset) / (pitch_px as u64 * bytes)).min(1 << 16) as u32
+        };
+        let mut r = rows(self.color.offset, self.color.pitch_px, 4);
+        let mut c = self.color.pitch_px;
+        if let Some(d) = &self.depth {
+            r = r.min(rows(d.offset, d.pitch_px, if d.bits == 16 { 2 } else { 4 }));
+            c = c.min(d.pitch_px);
+        }
+        (c, r)
+    }
+}
+
 /// Number of colour vectors at the front of the packet.
 pub fn colors(cfg: &Config) -> usize {
     (cfg.fmt0 >> 1 & 15).count_ones() as usize

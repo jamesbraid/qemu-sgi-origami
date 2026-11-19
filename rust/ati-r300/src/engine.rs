@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The R300 board engine: the command processor, the register state and a
-//! draw back end behind `sgi_engine::BoardEngine`.
-//!
-//! Work runs inline: a register write pulls the stream on the caller's
-//! thread and queues at most one draw, and `run`, `wait_idle` and `quiesce`
-//! execute it (the shell calls them when `notify` fires). There is no worker
-//! thread yet; the one-op queue is what lets a draw read the live register
-//! state. Board memory is the shell's, lent as `Lent`; the engine draws into
-//! and scans out of it, and reports what it wrote through `drain_dirty`.
+//! draw back end behind `sgi_engine::BoardEngine`. Inline: writes pull the
+//! stream and queue one draw, and `run`, `wait_idle` and `quiesce` execute it.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use sgi_engine::{
     BoardEngine, Chunk, DirtyRun, Event, Fault, Idle, Lent, Pump, Read, Rect, Refused, StateSink,
@@ -33,7 +28,14 @@ use crate::vram::Vram;
 
 const STATE_VERSION: u32 = 1;
 const BATCH: usize = 8192;
+/// Fragments rasterised per slice: bounds the time one call holds the caller.
+const SLICE: usize = 1 << 15;
 const FULL: (i32, i32, i32, i32) = (0, 0, 8191, 8191);
+
+/// Whether `budget_ns` of host time has passed since `start` (`u64::MAX` is no limit).
+fn out_of_time(start: Instant, budget_ns: u64) -> bool {
+    budget_ns != u64::MAX && start.elapsed().as_nanos() as u64 >= budget_ns
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawStats {
@@ -53,6 +55,24 @@ pub struct R300Engine<M: HostMem> {
     indexed: Option<u32>,
     scissor: (i32, i32, i32, i32),
     stats: DrawStats,
+    /// The draw being rasterised a slice at a time, so no single draw holds the caller.
+    job: Option<Job>,
+}
+
+/// One draw's triangles and where rasterising them has got to.
+struct Job {
+    cfg: Config,
+    tris: Vec<[Vertex; 3]>,
+    next: usize,
+    cur: Option<Triangle>,
+    clip: (i32, i32, i32, i32),
+}
+
+enum Step {
+    /// A draw or other op finished.
+    Completed,
+    Progress,
+    Idle,
 }
 
 impl<M: HostMem> R300Engine<M> {
@@ -74,6 +94,7 @@ impl<M: HostMem> R300Engine<M> {
             indexed: None,
             scissor: FULL,
             stats: DrawStats::default(),
+            job: None,
         }
     }
 
@@ -96,9 +117,13 @@ impl<M: HostMem> R300Engine<M> {
 
     fn wake(&self) {
         if self.cp.pending() > 0 || self.cp.idle() == Idle::Working {
-            if let Some(n) = &self.notify {
-                n();
-            }
+            self.notify_shell();
+        }
+    }
+
+    fn notify_shell(&self) {
+        if let Some(n) = &self.notify {
+            n();
         }
     }
 
@@ -132,10 +157,12 @@ impl<M: HostMem> R300Engine<M> {
         self.cp.note_text(format!("R300: draw refused: {why}"));
     }
 
-    fn exec(&mut self, o: Op) {
+    fn exec(&mut self, o: Op) -> Option<Job> {
         match o.opcode {
             op::LOAD_VBPNTR => self.load_arrays(&o.body),
             op::SET_SCISSORS => {
+                // Biased like the SC_SCISSOR registers (*approximation*: the guide places the packet
+                // with the 2D engine and says nothing of a bias).
                 let (a, b) = (o.body[0], o.body[1]);
                 self.scissor = ((a & 0x3fff) as i32, (a >> 16 & 0x3fff) as i32, (b & 0x3fff) as i32, (b >> 16 & 0x3fff) as i32);
             }
@@ -146,11 +173,11 @@ impl<M: HostMem> R300Engine<M> {
                 if walk == 1 && rest.is_empty() && vf >> 16 > 0 {
                     self.indexed = Some(vf);
                 } else {
-                    self.draw(vf, rest);
+                    return self.draw(vf, rest);
                 }
             }
             op::INDX_BUFFER => match self.indexed.take() {
-                Some(vf) => self.draw(vf, &o.payload),
+                Some(vf) => return self.draw(vf, &o.payload),
                 None => self.cp.note_text("R300: INDX_BUFFER with no indexed draw before it".into()),
             },
             op::CLEAR_ZMASK | op::CLEAR_HIZ | op::CLEAR_CMASK => self.cp.note_text(
@@ -158,6 +185,7 @@ impl<M: HostMem> R300Engine<M> {
             ),
             _ => {}
         }
+        None
     }
 
     fn load_arrays(&mut self, body: &[u32]) {
@@ -180,7 +208,9 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
-    fn draw(&mut self, vf: u32, data: &[u32]) {
+    /// Prepare a draw: fetch and shade its vertices, assemble its triangles. The pixels come from
+    /// `run_job`, a slice at a time.
+    fn draw(&mut self, vf: u32, data: &[u32]) -> Option<Job> {
         self.stats.draws += 1;
         let (prim, walk, n) = (vf & 15, vf >> 4 & 3, (vf >> 16) as usize);
         if ![
@@ -190,7 +220,10 @@ impl<M: HostMem> R300Engine<M> {
         ]
         .contains(&prim)
         {
-            return self.refuse(format!("primitive type {prim}"));
+            {
+                self.refuse(format!("primitive type {prim}"));
+                return None;
+            }
         }
         let ids: Vec<u32> = match walk {
             2 => (0..n as u32).collect(),
@@ -201,10 +234,14 @@ impl<M: HostMem> R300Engine<M> {
                 .take(n)
                 .collect(),
             3 => (0..n as u32).collect(),
-            _ => return self.refuse("state-based vertex data".into()),
+            _ => {
+                self.refuse("state-based vertex data".into());
+                return None;
+            }
         };
         if ids.len() != n {
-            return self.refuse(format!("{} indices for {n} vertices", ids.len()));
+            self.refuse(format!("{} indices for {n} vertices", ids.len()));
+            return None;
         }
         let cfg = match Config::capture(
             self.cp.state(),
@@ -215,10 +252,14 @@ impl<M: HostMem> R300Engine<M> {
             },
         ) {
             Ok(c) => c,
-            Err(why) => return self.refuse(why),
+            Err(why) => {
+                self.refuse(why);
+                return None;
+            }
         };
         if walk == 3 && (cfg.vtx_dwords == 0 || data.len() < n * cfg.vtx_dwords as usize) {
-            return self.refuse("immediate vertices shorter than VAP_VTX_SIZE says".into());
+            self.refuse("immediate vertices shorter than VAP_VTX_SIZE says".into());
+            return None;
         }
         // One vertex program run per distinct vertex.
         let mut slot: HashMap<u32, usize> = HashMap::new();
@@ -243,7 +284,8 @@ impl<M: HostMem> R300Engine<M> {
                 Ok(s) => states.push(s),
                 Err(addr) => {
                     self.cp.post_event(Event::BusFault { addr, write: false });
-                    return self.refuse(format!("a vertex fetch reached no memory at {addr:#x}"));
+                    self.refuse(format!("a vertex fetch reached no memory at {addr:#x}"));
+                    return None;
                 }
             }
         }
@@ -252,7 +294,7 @@ impl<M: HostMem> R300Engine<M> {
                 b.vertices(&cfg.vprog, &cfg.vconsts, chunk)
             }) {
                 self.stats.refused += 1;
-                return;
+                return None;
             }
         }
         let cverts: Vec<ClipVertex> = states
@@ -275,11 +317,14 @@ impl<M: HostMem> R300Engine<M> {
                 })
                 .collect(),
         };
+        // The scissors, cut to the rows and columns the target surfaces hold in board memory, so a
+        // large scissor over a small buffer shades nothing it cannot store.
+        let (cols, rows) = cfg.extent(self.vram.len());
         let clip = (
             self.scissor.0.max(0),
             self.scissor.1.max(0),
-            self.scissor.2.min(FULL.2),
-            self.scissor.3.min(FULL.3),
+            self.scissor.2.min(FULL.2).min(cols as i32 - 1),
+            self.scissor.3.min(FULL.3).min(rows as i32 - 1),
         );
         let mut batch: Vec<crate::raster::Sample> = Vec::new();
         let mut dropped = false;
@@ -321,26 +366,53 @@ impl<M: HostMem> R300Engine<M> {
         if dropped {
             self.cp.note_text("R300: a triangle with a vertex at w <= 0 or far off screen was dropped: clipping is off or the clipped vertex is still out of setup's range".into());
         }
-        for v in assembled {
-            let positive = crate::raster::area(&v) > 0;
-            if positive != cfg.front_cw && cfg.cull_front
-                || positive == cfg.front_cw && cfg.cull_back
-            {
-                continue;
-            }
-            self.stats.triangles += 1;
-            let Some(mut tri) = Triangle::new(v, clip) else {
+        Some(Job {
+            cfg,
+            tris: assembled,
+            next: 0,
+            cur: None,
+            clip,
+        })
+    }
+
+    /// Rasterise, shade and store up to one slice of a draw's fragments; None when it is done.
+    fn run_job(&mut self, mut job: Job) -> Option<Job> {
+        let mut batch: Vec<crate::raster::Sample> = Vec::new();
+        let mut made = 0;
+        while made < SLICE {
+            let Some(tri) = job.cur.as_mut() else {
+                let Some(v) = job.tris.get(job.next).cloned() else {
+                    break;
+                };
+                job.next += 1;
+                let positive = crate::raster::area(&v) > 0;
+                if positive != job.cfg.front_cw && job.cfg.cull_front
+                    || positive == job.cfg.front_cw && job.cfg.cull_back
+                {
+                    continue;
+                }
+                self.stats.triangles += 1;
+                job.cur = Triangle::new(v, job.clip).map(|mut t| {
+                    t.front = positive != job.cfg.front_cw;
+                    t
+                });
                 continue;
             };
-            tri.front = positive != cfg.front_cw;
-            while let Some(s) = tri.next() {
-                batch.push(s);
-                if batch.len() >= BATCH && !self.flush(&cfg, &mut batch) {
-                    return;
+            match tri.next() {
+                Some(s) => {
+                    batch.push(s);
+                    made += 1;
+                    if batch.len() >= BATCH && !self.flush(&job.cfg, &mut batch) {
+                        return None;
+                    }
                 }
+                None => job.cur = None,
             }
         }
-        self.flush(&cfg, &mut batch);
+        if !self.flush(&job.cfg, &mut batch) {
+            return None;
+        }
+        (job.cur.is_some() || job.next < job.tris.len()).then_some(job)
     }
 
     /// Shade and store the fragments in order.
@@ -390,8 +462,10 @@ impl<M: HostMem> R300Engine<M> {
             match rop::store(&self.vram, cfg, (s.x, s.y), s.z, s.front, st) {
                 Ok(true) => self.stats.fragments += 1,
                 Ok(false) => {}
-                Err(rop::Outside(a)) => {
-                    self.cp.note_text(format!("R300: a pixel at board memory offset {a:#x} is outside the lent memory; dropped"));
+                Err(rop::Outside(_)) => {
+                    self.cp.note_text(
+                        "R300: a pixel fell outside the lent memory and was dropped".into(),
+                    );
                 }
             }
         }
@@ -413,7 +487,20 @@ impl<M: HostMem> R300Engine<M> {
                 return Ok(None);
             }
         };
-        let mut src = vec![0u8; mode.source_len()];
+        // Check the extent before allocating it: the geometry is the guest's.
+        let len = mode.source_len() as u64;
+        if mode
+            .offset
+            .checked_add(len)
+            .is_none_or(|e| e > self.vram.len())
+        {
+            self.cp.note_text(format!(
+                "R300: the displayed surface at {:#x} runs past the board memory",
+                mode.offset
+            ));
+            return Ok(None);
+        }
+        let mut src = vec![0u8; len as usize];
         if !self.vram.read(mode.offset, &mut src) {
             self.cp.note_text(format!(
                 "R300: the displayed surface at {:#x} runs past the board memory",
@@ -432,24 +519,68 @@ impl<M: HostMem> R300Engine<M> {
         Ok(Some((mode.width, mode.height)))
     }
 
+    /// One slice of work: a slice of the draw in progress, or the next op from the stream.
+    fn step(&mut self) -> Step {
+        if let Some(job) = self.job.take() {
+            return match self.run_job(job) {
+                Some(j) => {
+                    self.job = Some(j);
+                    Step::Progress
+                }
+                None => {
+                    self.cp.retire(1);
+                    Step::Completed
+                }
+            };
+        }
+        let pulled = self.cp.run(1 << 12);
+        let mut ops = Vec::new();
+        self.cp.drain_ops(&mut ops, 1);
+        match ops.pop() {
+            Some(o) => match self.exec(o) {
+                Some(job) => {
+                    self.job = Some(job);
+                    Step::Progress
+                }
+                None => {
+                    self.cp.retire(1);
+                    Step::Completed
+                }
+            },
+            None if pulled > 0 => Step::Progress,
+            None => Step::Idle,
+        }
+    }
+
+    /// Run until `max_ops` ops have completed or the stream has nothing more.
     fn execute_all(&mut self, max_ops: usize) -> usize {
         let mut ran = 0;
         while ran < max_ops && self.cp.fault().is_none() {
-            let pulled = self.cp.run(1 << 12);
-            let mut ops = Vec::new();
-            self.cp.drain_ops(&mut ops, 1);
-            match ops.pop() {
-                Some(o) => {
-                    self.exec(o);
-                    self.cp.retire(1);
-                    ran += 1;
-                }
-                None if pulled == 0 => break,
-                None => {}
+            match self.step() {
+                Step::Completed => ran += 1,
+                Step::Progress => {}
+                Step::Idle => break,
             }
         }
         self.cp.resume_if_idle();
         ran
+    }
+
+    /// Run slices until the stream is done or `budget_ns` is spent; true if work remains. At
+    /// least one slice runs before the budget is looked at.
+    fn run_within(&mut self, budget_ns: u64) -> bool {
+        let start = Instant::now();
+        while self.cp.fault().is_none() {
+            if matches!(self.step(), Step::Idle) {
+                break;
+            }
+            if out_of_time(start, budget_ns) {
+                self.cp.resume_if_idle();
+                return self.cp.fault().is_none() && self.cp.idle() == Idle::Working;
+            }
+        }
+        self.cp.resume_if_idle();
+        false
     }
 }
 
@@ -457,7 +588,12 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     type Region = Rect;
 
     fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
+        let cp_reset =
+            off == crate::regs::RBBM_SOFT_RESET && val & crate::regs::SOFT_RESET_CP as u64 != 0;
         let r = self.cp.write(off, bits, val);
+        if cp_reset && self.cp.fault().is_none() {
+            self.job = None;
+        }
         self.wake();
         r
     }
@@ -484,16 +620,24 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn advance(&mut self, now_ns: u64) -> Pump {
-        self.cp.advance(now_ns)
+        let p = self.cp.advance(now_ns);
+        if self.cp.fault().is_some() {
+            return Pump {
+                idle: Idle::Faulted,
+                events: true,
+                ..p
+            };
+        }
+        p
     }
 
-    fn wait_idle(&mut self, now_ns: u64, _budget_ns: u64) -> Idle {
-        loop {
-            let ran = self.execute_all(usize::MAX);
-            let idle = self.cp.advance(now_ns).idle;
-            if idle != Idle::Working || (ran == 0 && self.cp.pending() == 0) {
-                return idle;
-            }
+    fn wait_idle(&mut self, now_ns: u64, budget_ns: u64) -> Idle {
+        let more = self.run_within(budget_ns);
+        let idle = self.advance(now_ns).idle;
+        if more && idle == Idle::Yes {
+            Idle::Working
+        } else {
+            idle
         }
     }
 
@@ -522,15 +666,16 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         }
     }
 
-    fn quiesce(&mut self, _budget_ns: u64) -> Result<(), Refused> {
-        loop {
-            let ran = self.execute_all(usize::MAX);
-            self.cp.advance(0);
-            if ran == 0 {
-                break;
-            }
+    fn quiesce(&mut self, budget_ns: u64) -> Result<(), Refused> {
+        let more = self.run_within(budget_ns);
+        self.advance(0);
+        if let Some(f) = self.cp.fault() {
+            return Err(Refused::Faulted(f));
         }
-        self.cp.fault().map_or(Ok(()), |f| Err(Refused::Faulted(f)))
+        if more {
+            return Err(Refused::Midway("draws are still queued".into()));
+        }
+        Ok(())
     }
 
     fn resume(&mut self) {}
@@ -617,11 +762,13 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn reset(&mut self) -> Result<(), Refused> {
-        if self.cp.pending() > 0 {
+        // A fault stops execution, so its queued ops never retire: reset drops them.
+        if self.cp.pending() > 0 && self.cp.fault().is_none() {
             return Err(Refused::NotQuiesced);
         }
         self.cp.reset();
         self.cp.set_ops_cap(1);
+        self.job = None;
         (self.arrays, self.indexed, self.scissor) = (Vec::new(), None, FULL);
         self.cp.post_event(Event::Irq);
         Ok(())
@@ -633,5 +780,6 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
 
     fn fail(&self, why: &str) {
         self.cp.fail(why);
+        self.notify_shell();
     }
 }

@@ -193,14 +193,21 @@ impl Bench {
             wptr: 0,
             notified,
         };
-        // A 256-dword ring, block size 0x3f, write-back and scratch, bus-master mode, as the IRIX driver sets them.
+        b.program_cp();
+        b
+    }
+
+    /// The ring, write-back, scratch and bus-master mode as the IRIX driver sets them: a
+    /// 256-dword ring with block size 0x3f. A device reset needs it again.
+    pub fn program_cp(&mut self) {
+        let b = self;
         b.wr(CP_RB_BASE, RING);
         b.wr(CP_RB_CNTL, 7 | 0x3f << 8);
         b.wr(CP_RB_RPTR_ADDR, RPTR_WB);
         b.wr(SCRATCH_ADDR, SCRATCH_WB);
         b.wr(SCRATCH_UMSK, 0x3f);
         b.wr(CP_CSQ_CNTL, 8 << 28);
-        b
+        b.wptr = 0;
     }
 
     pub fn wr(&mut self, off: u32, val: u32) {
