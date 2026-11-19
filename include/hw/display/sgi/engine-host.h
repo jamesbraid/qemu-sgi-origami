@@ -16,6 +16,14 @@ typedef struct SGIEngineHostCtx {
     AddressSpace *as;
     /* The engine's notify hook: only schedules a bottom half. */
     void (*notify)(void *opaque);
+    /*
+     * Optional: the engine's reads and writes through the bus the board
+     * masters, which may reach MMIO. Called on the calling thread, inside
+     * an engine call, with the big lock held. 0 on success.
+     */
+    int (*bus_read)(void *opaque, uint64_t addr, uint8_t *buf, size_t len);
+    int (*bus_write)(void *opaque, uint64_t addr, const uint8_t *buf,
+                     size_t len);
     /* Optional: a run of guest bytes the engine read, for a trace. */
     void (*dma_read)(void *opaque, uint64_t addr, const uint8_t *buf,
                      size_t len);

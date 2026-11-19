@@ -182,6 +182,30 @@ static int host_ram_write(void *user, uint64_t addr, const uint8_t *buf,
     return engine_ram_write(user, addr, tmp, len);
 }
 
+static int host_bus_read(void *user, uint64_t addr, uint8_t *buf, size_t len,
+                         uint32_t swap)
+{
+    SGIEngineHostCtx *c = user;
+    int r = c->bus_read(c->opaque, addr, buf, len);
+
+    if (!r && swap) {
+        engine_swap(buf, len, swap);
+    }
+    return r;
+}
+
+static int host_bus_write(void *user, uint64_t addr, const uint8_t *buf,
+                          size_t len, uint32_t swap)
+{
+    SGIEngineHostCtx *c = user;
+    g_autofree uint8_t *tmp = g_memdup2(buf, len);
+
+    if (swap) {
+        engine_swap(tmp, len, swap);
+    }
+    return c->bus_write(c->opaque, addr, tmp, len);
+}
+
 static void host_notify(void *user)
 {
     SGIEngineHostCtx *c = user;
@@ -197,6 +221,8 @@ void sgi_engine_host_init(IrisEngineHost *host, SGIEngineHostCtx *ctx)
         .user = ctx,
         .ram_read = host_ram_read,
         .ram_write = host_ram_write,
+        .bus_read = ctx->bus_read ? host_bus_read : NULL,
+        .bus_write = ctx->bus_write ? host_bus_write : NULL,
         .notify = host_notify,
     };
 }
