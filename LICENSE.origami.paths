@@ -1594,6 +1594,7 @@ rust/ati-r300/gpu-parity/src/lib.rs
 rust/ati-r300/gpu-parity/tests/acceptance.rs
 rust/ati-r300/src/gpu.rs
 rust/ati-r300/src/texture.rs
+rust/ati-r300/src/blend.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

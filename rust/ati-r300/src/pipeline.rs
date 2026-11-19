@@ -5,13 +5,14 @@
 //! This is a deliberately bounded subset of the chip: triangle lists, strips
 //! and fans; float and unsigned-byte vertex components; fragment programs
 //! with 2D point or bilinear lookups (`texture`); an ARGB8888 colour buffer and a 16-bit or
-//! 24-bit depth buffer, both linear; no blending, stencil, fog, alpha test,
+//! 24-bit depth buffer, both linear; alpha blending (`blend`); no stencil, fog, alpha test,
 //! clipping or Hyper-Z. `Config::capture` refuses a draw outside it with the
 //! reason, which the engine reports as an `Event::Note`; nothing is guessed.
 //! Register and field meanings are AMD's R3xx 3D Register Reference and
 //! R5xx Acceleration guide (7.4, 7.5); the rating of each choice that no
 //! source decides is *approximation*, named where it is made.
 
+use crate::blend::Blend;
 use crate::convert::{from_i64, to_fixed, unorm_to_float};
 use crate::raster::{Vertex, F, LIMIT};
 use crate::shader::float::FP24;
@@ -54,7 +55,7 @@ const US_ALU_RGB_INST: u32 = 0x48c0;
 const US_ALU_ALPHA_INST: u32 = 0x49c0;
 const US_ALU_CONST: u32 = 0x4c00;
 const RB3D_CCTL: u32 = 0x4e00;
-const RB3D_BLENDCNTL: u32 = 0x4e04;
+const RB3D_DITHER_CTL: u32 = 0x4e50;
 const RB3D_COLOR_CHANNEL_MASK: u32 = 0x4e0c;
 const RB3D_ROPCNTL: u32 = 0x4e18;
 const RB3D_COLOROFFSET: u32 = 0x4e28;
@@ -130,6 +131,7 @@ pub struct Config {
     pub cull_back: bool,
     pub front_cw: bool,
     pub color: Color,
+    pub blend: Option<Blend>,
     pub depth: Option<Depth>,
     pub vtx_dwords: u32,
 }
@@ -156,7 +158,8 @@ impl Config {
             "polygon mode other than filled triangles",
         )?;
         need(r(SU_POLY_OFFSET_ENABLE) == 0, "polygon offset")?;
-        need(r(RB3D_BLENDCNTL) & 1 == 0, "alpha blending")?;
+        need(r(RB3D_DITHER_CTL) & 15 == 0, "dithering")?;
+        let blend = Blend::capture(st)?;
         need(r(RB3D_ROPCNTL) & 4 == 0, "raster operations")?;
         need(
             r(RB3D_CCTL) & (3 << 5 | 1 << 9) == 0,
@@ -350,6 +353,7 @@ impl Config {
             cull_back: cull & 2 != 0,
             front_cw: cull & 4 != 0,
             color,
+            blend,
             depth,
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
         })

@@ -9,6 +9,7 @@
 #[cfg(any(test, feature = "acceptance"))]
 pub mod acceptance;
 pub mod backend;
+pub mod blend;
 pub mod convert;
 pub mod cp;
 pub mod engine;
