@@ -34,6 +34,8 @@ pub struct Sample {
     pub y: i32,
     pub z: u32,
     pub packet: Vec<u32>,
+    /// Whether the triangle faces the viewer.
+    pub front: bool,
 }
 
 fn edge(a: (i64, i64), b: (i64, i64), p: (i64, i64)) -> i64 {
@@ -59,6 +61,8 @@ pub struct Triangle {
     y1: i32,
     x: i32,
     y: i32,
+    /// Set by the caller, which knows the winding convention; copied to each sample.
+    pub front: bool,
 }
 
 impl Triangle {
@@ -101,6 +105,7 @@ impl Triangle {
             y1,
             x: x0,
             y: y0,
+            front: true,
         })
     }
 
@@ -146,6 +151,7 @@ impl Triangle {
             y: self.y,
             z,
             packet,
+            front: self.front,
         })
     }
 }

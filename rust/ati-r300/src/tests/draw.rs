@@ -587,3 +587,57 @@ fn blending_follows_the_factor_and_combine_registers() {
     }
     assert_eq!(o.stats.fragments, 32 * 64 * 2);
 }
+
+/// The depth word (24-bit depth, then 8-bit stencil) the bench's depth buffer holds at a pixel.
+fn zword(o: &Outcome, x: u32, y: u32) -> (u32, u32) {
+    let w = u32::from_le_bytes(
+        o.vram[(0x4_0000 + 4 * (y * W + x)) as usize..][..4]
+            .try_into()
+            .unwrap(),
+    );
+    (w >> 8, w & 255)
+}
+
+#[test]
+fn stencil_tests_operations_two_sided_faces_and_depth_failures() {
+    let o = run("stenciled", cpu());
+    // Rows 0 to 7: 1 over columns 0..39, then an increment over 20..63.
+    for y in 0..8 {
+        for x in 0..W {
+            let want = match x {
+                0..=19 | 40..=63 => 1,
+                _ => 2,
+            };
+            assert_eq!(zword(&o, x, y).1, want, "stencil at {x},{y}");
+            let colour = if want == 2 {
+                argb(0, 255, 0, 255)
+            } else {
+                argb(255, 0, 0, 255)
+            };
+            assert_eq!(px(&o, x, y), colour, "colour at {x},{y}");
+        }
+    }
+    // Rows 8 to 15: columns 0..31 fail the depth test against the near quad and take the depth-fail
+    // operation (9); the others pass, draw red and keep their stencil.
+    for y in 8..16 {
+        for x in 0..W {
+            let (z, s) = zword(&o, x, y);
+            if x < 32 {
+                assert_eq!((s, px(&o, x, y)), (9, argb(0, 0, 255, 255)), "{x},{y}");
+                assert!((z as i64 - (0.3 * 16777215.0) as i64).abs() <= 8, "{z:#x}");
+            } else {
+                assert_eq!((s, px(&o, x, y)), (0, argb(255, 0, 0, 255)), "{x},{y}");
+                assert!((z as i64 - (0.6 * 16777215.0) as i64).abs() <= 8, "{z:#x}");
+            }
+        }
+    }
+    // Rows 16 to 23: this engine takes a positive window-space area as the front face, so the
+    // bench's clockwise quad is the front (replace with 7) and the other the back (invert 0 to 255).
+    for y in 16..24 {
+        for x in 0..W {
+            let want = if x < 32 { 255 } else { 7 };
+            assert_eq!(zword(&o, x, y), (0xff_ffff, want), "{x},{y}");
+            assert_eq!(px(&o, x, y), argb(0, 0, 255, 255));
+        }
+    }
+}

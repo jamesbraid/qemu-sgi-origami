@@ -291,6 +291,7 @@ impl<M: HostMem> R300Engine<M> {
             let Some(mut tri) = Triangle::new(v, clip) else {
                 continue;
             };
+            tri.front = positive != cfg.front_cw;
             while let Some(s) = tri.next() {
                 batch.push(s);
                 if batch.len() >= BATCH && !self.flush(&cfg, &mut batch) {
@@ -345,7 +346,7 @@ impl<M: HostMem> R300Engine<M> {
                     "R300: a shader depth output is ignored; the interpolated depth is used".into(),
                 );
             }
-            match rop::store(&self.vram, cfg, (s.x, s.y), s.z, st) {
+            match rop::store(&self.vram, cfg, (s.x, s.y), s.z, s.front, st) {
                 Ok(true) => self.stats.fragments += 1,
                 Ok(false) => {}
                 Err(rop::Outside(a)) => {

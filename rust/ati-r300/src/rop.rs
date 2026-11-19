@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The end of the pipe for one fragment: depth test and write, then the
-//! colour write (blended when asked, `blend`). Approximations (no public source gives the chip's): a
+//! The end of the pipe for one fragment: stencil and depth tests and writes,
+//! then the colour write (blended when asked, `blend`). Approximations (no public source gives the chip's): a
 //! fragment whose depth falls outside 0..1 is discarded, which stands in for
 //! near and far clipping; depth is the interpolated value rounded to nearest
 //! in the buffer's width; each colour component is clamped to 0..1 and
@@ -23,6 +23,7 @@ pub fn store(
     cfg: &Config,
     (x, y): (i32, i32),
     z: u32,
+    front: bool,
     st: &FragmentState,
 ) -> Result<bool, Outside> {
     if F.is_neg(z) || F.lt(F.one(), z) {
@@ -41,42 +42,67 @@ pub fn store(
         return Ok(false);
     }
     if let Some(d) = &cfg.depth {
-        let max = if d.bits == 16 { 0xffff } else { 0xff_ffff };
-        let new_z = to_unorm(F, z, max);
+        let new_z = to_unorm(F, z, if d.bits == 16 { 0xffff } else { 0xff_ffff });
         let bpp = if d.bits == 16 { 2 } else { 4 };
         let at = d.offset + (y as u64 * d.pitch_px as u64 + px) * bpp;
         let mut b = [0u8; 4];
         if !vram.read(at, &mut b[..bpp as usize]) {
             return Err(Outside(at));
         }
-        let old = if d.bits == 16 {
-            u16::from_le_bytes([b[0], b[1]]) as u32
+        let (old, old_s) = if d.bits == 16 {
+            (u16::from_le_bytes([b[0], b[1]]) as u32, 0)
         } else {
-            u32::from_le_bytes(b) >> 8
+            let w = u32::from_le_bytes(b);
+            (w >> 8, w & 0xff)
         };
-        use ZFunc::*;
-        let pass = match d.func {
-            Never => false,
-            Less => new_z < old,
-            LessEqual => new_z <= old,
-            Equal => new_z == old,
-            GreaterEqual => new_z >= old,
-            Greater => new_z > old,
-            NotEqual => new_z != old,
-            Always => true,
-        };
-        if !pass {
-            return Ok(false);
-        }
-        if d.write {
-            if d.bits == 16 {
-                b[..2].copy_from_slice(&(new_z as u16).to_le_bytes());
+        let mut s_val = old_s;
+        let mut pass = true;
+        let face = d.stencil.map(|s| {
+            if s.two_sided && !front {
+                s.back
             } else {
-                b = (new_z << 8 | (u32::from_le_bytes(b) & 0xff)).to_le_bytes();
+                s.front
+            }
+        });
+        if let (Some(s), Some(f)) = (&d.stencil, face) {
+            if !s.test(f.func, old_s) {
+                s_val = s.apply(f.fail, old_s);
+                pass = false;
+            }
+        }
+        if pass && d.z_test {
+            use ZFunc::*;
+            pass = match d.func {
+                Never => false,
+                Less => new_z < old,
+                LessEqual => new_z <= old,
+                Equal => new_z == old,
+                GreaterEqual => new_z >= old,
+                Greater => new_z > old,
+                NotEqual => new_z != old,
+                Always => true,
+            };
+            if let (Some(s), Some(f)) = (&d.stencil, face) {
+                s_val = s.apply(if pass { f.zpass } else { f.zfail }, old_s);
+            }
+        } else if pass {
+            if let (Some(s), Some(f)) = (&d.stencil, face) {
+                s_val = s.apply(f.zpass, old_s);
+            }
+        }
+        let z_val = if pass && d.write { new_z } else { old };
+        if z_val != old || s_val != old_s {
+            if d.bits == 16 {
+                b[..2].copy_from_slice(&(z_val as u16).to_le_bytes());
+            } else {
+                b = (z_val << 8 | s_val).to_le_bytes();
             }
             if !vram.write(at, &b[..bpp as usize]) {
                 return Err(Outside(at));
             }
+        }
+        if !pass {
+            return Ok(false);
         }
     }
     let at = c.offset + (y as u64 * c.pitch_px as u64 + px) * 4;
