@@ -1571,6 +1571,8 @@ rust/ati-r300/src/tests/registers.rs
 rust/ati-r300/src/tests/stream.rs
 rust/ati-r300/src/shader/float.rs
 rust/ati-r300/src/shader/mod.rs
+rust/ati-r300/src/shader/fragment.rs
+rust/ati-r300/src/shader/vertex.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
