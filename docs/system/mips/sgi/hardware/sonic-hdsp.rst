@@ -2335,6 +2335,27 @@ card is configured for, so the box always reports the card's rate and
 reports itself locked, a model choice that follows from the box having no
 clock of its own to lose.
 
+Smoke 5.0 sends more than the scan. Logging each distinct word the box
+receives gives the following (*software expectation*, observed on this
+model with replies of 0, 1 and 0xff to commands 4 to 6; no source
+documents the commands):
+
+- The low byte of a word is data: the box sees ``0x0c80`` as command 4
+  with data ``0x80``. The words sent are command 4 with ``0x80``, then
+  ``0x83``, and later ``0x84``, ``0x81`` and ``0x83``; command 5 with
+  ``0xb4``, ``0x00`` and ``0xb9`` in groups of eight; command 6 with
+  ``0x0f`` and, in runs of 129 words, ``0x8f``, ``0x00``, ``0x07``,
+  ``0x08`` and ``0x01``, each run followed by command 3 with data zero.
+  What any of them selects, locks to or reports is *unknown*.
+- The library reads one reply to command 4 and none to commands 5 and 6.
+  The words that follow are the same for replies of 0, 1 and 0xff, so
+  nothing in the run depends on the reply (*established* for those
+  three values and this set-up, not for others).
+- After start-up the box sees no command for the rest of a run, including
+  while Smoke logs "Audio sample rate" 22050, 32000 and 44055.9 several
+  times a minute. The reply a box gives cannot be what makes that line
+  cycle.
+
 .. _sgi-sonic-hdsp-audio:
 
 Audio output
