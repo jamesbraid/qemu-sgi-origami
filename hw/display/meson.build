@@ -38,6 +38,9 @@ system_ss.add(when: 'CONFIG_SGI_DISPLAY',
                              'sgi/video-port.c', 'sgi/video-source.c',
                              'sgi/x-gc.c'))
 subdir('sgi')
+# The board engines' shared host interface, which is Rust.
+system_ss.add(when: ['CONFIG_SGI_DISPLAY', sgi_gpu_dep],
+              if_true: [files('sgi/engine-host.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_SGI_DISPLAY', if_true: sgi_fp_dep)
 
 system_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4210_fimd.c'))

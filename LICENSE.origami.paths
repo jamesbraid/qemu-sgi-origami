@@ -124,6 +124,7 @@ hw/display/sgi-gpu-stub.c
 hw/display/sgi/board-memory.c
 hw/display/sgi/command-fetch.c
 hw/display/sgi/1600sw-flat-panel-adapter.c
+hw/display/sgi/engine-host.c
 hw/display/sgi/gbe.c
 hw/display/sgi/gl-context.c
 hw/display/sgi/gpu-board.c
@@ -437,6 +438,7 @@ include/hw/display/sgi/board-memory.h
 include/hw/display/sgi/command-fetch.h
 include/hw/display/sgi/gbe-regs.h
 include/hw/display/sgi/gbe-scan.h
+include/hw/display/sgi/engine-host.h
 include/hw/display/sgi/gl-context.h
 include/hw/display/sgi/head-ops.h
 include/hw/display/sgi/pixel-dma.h
