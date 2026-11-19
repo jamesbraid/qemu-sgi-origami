@@ -641,3 +641,86 @@ fn stencil_tests_operations_two_sided_faces_and_depth_failures() {
         }
     }
 }
+
+/// Solve the 3x3 system `m * b = rhs` (Cramer's rule).
+fn solve3(m: [[f64; 3]; 3], rhs: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |a: [[f64; 3]; 3]| {
+        a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+    };
+    let d = det(m);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let mut out = [0.0; 3];
+    for k in 0..3 {
+        let mut a = m;
+        for r in 0..3 {
+            a[r][k] = rhs[r];
+        }
+        out[k] = det(a) / d;
+    }
+    Some(out)
+}
+
+/// Where a triangle of the clip-space vertices `v` (x, y, z, w) covers the pixel at (x, y), and its
+/// colour, by homogeneous rasterisation: no clipping step, so it checks the clipper independently.
+fn homogeneous(v: [[f64; 4]; 3], x: u32, y: u32) -> Option<[f64; 3]> {
+    let (nx, ny) = (
+        (x as f64 + 0.5 - 32.0) / 32.0,
+        (16.0 - (y as f64 + 0.5)) / 16.0,
+    );
+    let m = [
+        [v[0][0], v[1][0], v[2][0]],
+        [v[0][1], v[1][1], v[2][1]],
+        [v[0][3], v[1][3], v[2][3]],
+    ];
+    let b = solve3(m, [nx, ny, 1.0])?;
+    let sum: f64 = b.iter().sum();
+    let b = b.map(|c| c / sum);
+    let w: f64 = (0..3).map(|i| b[i] * v[i][3]).sum();
+    let z: f64 = (0..3).map(|i| b[i] * v[i][2]).sum();
+    // Behind the eye or outside the near and far planes: clipped away.
+    if w <= 0.0 || z < -w || z > w {
+        return None;
+    }
+    // Skip pixels whose centre is within 1% of a triangle edge: both answers are right there.
+    if b.iter().any(|c| c.abs() < 0.01) {
+        return Some([f64::NAN; 3]);
+    }
+    b.iter().all(|c| *c > 0.0).then_some(b)
+}
+
+#[test]
+fn triangles_across_the_view_volume_are_cut_where_homogeneous_rasterisation_says() {
+    let o = run("clipped", cpu());
+    let clip_of =
+        |p: [[f32; 3]; 3]| p.map(|[x, y, z]| [x as f64, y as f64, z as f64, z as f64 + 2.0]);
+    let cols = [[255.0, 0.0, 0.0], [0.0, 255.0, 0.0], [0.0, 0.0, 255.0]];
+    let mut seen = 0;
+    for (rows, tri) in [(0..16, BEHIND_EYE), (16..32, HUGE)] {
+        let v = clip_of(tri);
+        for y in rows {
+            for x in 0..W {
+                match homogeneous(v, x, y) {
+                    None => assert_eq!(px(&o, x, y), 0, "outside at {x},{y}: {:#x}", px(&o, x, y)),
+                    Some(b) if b[0].is_nan() => {}
+                    Some(b) => {
+                        seen += 1;
+                        let want =
+                            [0, 1, 2].map(|c| (0..3).map(|i| b[i] * cols[i][c]).sum::<f64>());
+                        assert!(
+                            within(px(&o, x, y), [want[0], want[1], want[2], 255.0], 3.0),
+                            "{x},{y}: {:#x} vs {want:?}",
+                            px(&o, x, y)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 400, "the scene shows both triangles ({seen} pixels)");
+    assert_eq!(o.stats.refused, 0);
+    assert!(o.notes.is_empty(), "{:?}", o.notes);
+}

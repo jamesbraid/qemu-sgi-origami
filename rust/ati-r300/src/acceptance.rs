@@ -1284,6 +1284,43 @@ fn stenciled(b: &mut Bench) {
     r.draw(b);
 }
 
+/// A triangle through the bench's matrix pipeline, whose w is z + 2 (so a vertex at z = -3 is behind
+/// the eye), scissored to `rows`.
+pub fn clip_triangle(
+    b: &mut Bench,
+    rows: (u32, u32),
+    pos: [[f32; 3]; 3],
+    extra: &[(u32, Vec<u32>)],
+) {
+    let mut sc = Scene::new();
+    sc.vs = vs_transform();
+    let mut m = identity();
+    m[3] = [0, 0, f(1.0), f(2.0)];
+    sc.vs_consts = m;
+    sc.extra = extra.to_vec();
+    let flat: Vec<f32> = pos.iter().flatten().copied().collect();
+    b.ram.put(VERTS, &floats(&flat));
+    b.ram.put(COL_AT, &floats(&[RED, GREEN, BLUE].concat()));
+    let mut p = Pm4::default();
+    p.0.extend([
+        t3(op::SET_SCISSORS, 2),
+        rows.0 << 16,
+        (W - 1) | (rows.1 << 16),
+    ]);
+    p.0.extend(sc.program().0);
+    p.0.extend(load_two_arrays(VERTS, COL_AT));
+    p.0.extend(draw_list(4, 3));
+    b.submit_ib(&p.0);
+}
+
+pub const BEHIND_EYE: [[f32; 3]; 3] = [[-0.8, -0.8, -3.0], [0.8, -0.8, 1.0], [0.0, 0.8, 0.0]];
+pub const HUGE: [[f32; 3]; 3] = [[-30.0, -30.0, 0.0], [30.0, -30.0, 0.0], [0.0, 30.0, 0.0]];
+
+fn clipped(b: &mut Bench) {
+    clip_triangle(b, (0, 15), BEHIND_EYE, &[]);
+    clip_triangle(b, (16, 31), HUGE, &[]);
+}
+
 /// A packed-byte colour array next to a float position array, and a D3D-order variant.
 fn byte_colors(b: &mut Bench) {
     let mut sc = Scene::new();
@@ -1356,6 +1393,7 @@ scenes!(
     textured,
     blended,
     stenciled,
+    clipped,
     texture_formats,
     texture_pitch_kill_projection,
     cull_scissor,

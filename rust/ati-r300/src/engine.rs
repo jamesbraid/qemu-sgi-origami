@@ -17,6 +17,7 @@ use sgi_engine::{
 };
 
 use crate::backend::{Backend, Failure};
+use crate::clip::{self, ClipVertex, Clipped};
 use crate::cp::{Cp, Op};
 use crate::mem::{read_dwords, BufSwap, HostMem};
 use crate::packet::op;
@@ -249,7 +250,12 @@ impl<M: HostMem> R300Engine<M> {
                 return;
             }
         }
-        let verts: Vec<Option<Vertex>> = states.iter().map(|s| pipeline::setup(&cfg, s)).collect();
+        let cverts: Vec<ClipVertex> = states
+            .iter()
+            .map(|s| pipeline::clip_vertex(&cfg, s))
+            .collect();
+        let verts: Vec<Option<Vertex>> =
+            cverts.iter().map(|c| pipeline::project(&cfg, c)).collect();
 
         let tris: Vec<[usize; 3]> = match prim {
             pipeline::PRIM_TRI_LIST => (0..n / 3).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
@@ -271,16 +277,46 @@ impl<M: HostMem> R300Engine<M> {
             self.scissor.3.min(FULL.3),
         );
         let mut batch: Vec<crate::raster::Sample> = Vec::new();
+        let mut dropped = false;
+        let mut assembled: Vec<[Vertex; 3]> = Vec::new();
         for t in tris {
-            let Some(v) = t
-                .map(|i| verts[slot[&ids[i]]].clone())
+            let ix = t.map(|i| slot[&ids[i]]);
+            if cfg.clip {
+                match clip::clip(&ix.map(|i| &cverts[i]), cfg.dx_clip) {
+                    Clipped::Outside => continue,
+                    Clipped::Inside => {}
+                    Clipped::Polygon(poly) => {
+                        let pv: Option<Vec<Vertex>> =
+                            poly.iter().map(|c| pipeline::project(&cfg, c)).collect();
+                        match pv {
+                            Some(pv) => {
+                                for k in 1..pv.len() - 1 {
+                                    assembled.push([
+                                        pv[0].clone(),
+                                        pv[k].clone(),
+                                        pv[k + 1].clone(),
+                                    ]);
+                                }
+                            }
+                            None => dropped = true,
+                        }
+                        continue;
+                    }
+                }
+            }
+            match ix
+                .map(|i| verts[i].clone())
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
-            else {
-                self.cp.note_text("R300: a triangle with a vertex at w <= 0 or far off screen needs clipping, which is not modelled; dropped".into());
-                continue;
-            };
-            let v: [Vertex; 3] = v.try_into().unwrap();
+            {
+                Some(v) => assembled.push(v.try_into().unwrap()),
+                None => dropped = true,
+            }
+        }
+        if dropped {
+            self.cp.note_text("R300: a triangle with a vertex at w <= 0 or far off screen was dropped: clipping is off or the clipped vertex is still out of setup's range".into());
+        }
+        for v in assembled {
             let positive = crate::raster::area(&v) > 0;
             if positive != cfg.front_cw && cfg.cull_front
                 || positive == cfg.front_cw && cfg.cull_back
