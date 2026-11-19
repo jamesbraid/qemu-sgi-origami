@@ -60,10 +60,15 @@ Sources
   structure, direct-map programming, the 64-bit DMA address fields,
   interrupt destinations and the slot-to-device numbering.
 - Linux/MIPS ``linux-2.4`` branch ``include/asm-ia64/sn/pci/pic.h``,
-  ``include/asm-ia64/sn/pci/pcibr_private.h`` and
+  ``include/asm-ia64/sn/pci/pcibr_private.h``,
+  ``include/asm-ia64/sn/pci/pciio.h`` and
   ``arch/ia64/sn/io/sn2/pcibr/`` at ``8ef7d46c94d5``, as software
-  expectations: the identity codes, the register access rule and the
-  full-width store workaround.
+  expectations: the identity codes, the register access rule, the
+  full-width store workaround and the flags that request a byte stream or
+  word values for DMA.
+- SGI's *Bridge ASIC Specification*, revision 4.0 for revision D
+  silicon, :src:`bridge-asic-spec-4.0 p. 41-43`, Table 36, and Appendix A:
+  the sibling chip's direct-map swap bit and byte-placement tables.
 - *XBridge ASIC Specification*, revision 0.5,
   :src:`xbridge-asic-spec-0.5 p. 71, 132`: bit 0 of the sibling chip's
   identity words.
@@ -444,7 +449,9 @@ follows:
      - Programmed-I/O byte swap. A short-window access with it set is
        refused.
    * - 19
-     - 32-bit direct DMA byte swap for this slot's requests.
+     - 32-bit direct DMA byte stream for this slot's requests: set keeps
+       byte addresses, clear exchanges the bytes of each 32-bit word
+       (:ref:`sgi-pic-direct32`).
    * - 20
      - Stored; no modelled effect.
    * - 22
@@ -742,16 +749,41 @@ The Linux IP35 port programs the master widget shifted left by 20, a
 fields; other bits are logged and cleared, an *approximation*.
 
 The swap control for this window is the requesting slot's Device bit 19,
-a per-device setting, not an address bit. With the bit clear, the model
-moves bytes unchanged. With it set, each byte moves to address XOR 3,
+a per-device setting, not an address bit. With the bit set, the model
+moves bytes unchanged. With it clear, each byte moves to address XOR 3,
 reversing every 32-bit word, one write per word as for 64-bit direct
-DMA below. The XBridge uses the
-bit the other way round: set gives a byte stream and clear reverses
-(:ref:`sgi-xbridge-dma-placement`). The model's sense is an
-*approximation* carried from the original fixture; which sense PIC uses
-is *unknown*. A guest whose 32-bit direct DMA depends on the bit would
-settle it. PCI addresses below ``0x80000000``, including the translated
-window at ``0x40000000``, log ``LOG_UNIMP`` and are refused.
+DMA below. This is the sense of the Bridge's ``SWAP_DIRECT`` bit and
+of the XBridge's bit 19: set gives a byte stream and clear reverses
+(:src:`bridge-asic-spec-4.0 p. 41-43`, Table 36, and Appendix A;
+:ref:`sgi-bridge-dma-byte-order`; :ref:`sgi-xbridge-dma-placement`),
+*established* for the Bridge. The public driver sets bit 19 for a
+byte-stream request and clears it for a word-values request on PIC
+(``pcibr_dvr.c``, with the flags in ``pciio.h``), a *software
+expectation*. IRIX 6.5.30 writes bit 19 clear in all four Device
+registers of both heads, the IOC4's included, a *software expectation*
+read off a model run of the guest, which shows what the guest writes and
+not what silicon does. That PIC silicon follows the Bridge is *inferred*.
+
+The Bridge and XBridge state the sense with control bit 9 set, and the
+Bridge swaps the two meanings with it clear. The model does not read
+control bit 9 for DMA, an *approximation*: whether PIC DMA follows it, as
+the Bridge's does, is *unknown* (:ref:`sgi-pic-little-endian`).
+
+Under ``pic-rev3-shub-compat`` the sense is the other one: a set bit
+exchanges each word and a clear bit keeps the bytes, as the Altix 350's
+qtests encode and its SN2 Linux drivers, which leave the bit clear, rely on
+(*inferred*; no source states the SHub lane rule). A self-ordered function is
+not treated differently there.
+
+A self-ordered function (:ref:`sgi-pic-pio-lanes`) numbers its own
+bytes the other way, so for it a clear bit moves bytes unchanged and a
+set bit reverses each word. The IOC4 is one, *inferred* from SGI's
+Linux IOC4 drivers. No guest exercises its ring DMA, since IRIX
+never advances the transmit produce index, *observed* on the model, so
+only qtests check this. The model reads the property from the slot's
+function 0, because the Device register belongs to the slot. PCI
+addresses below ``0x80000000``, including the
+translated window at ``0x40000000``, log ``LOG_UNIMP`` and are refused.
 
 .. _sgi-pic-direct64:
 
@@ -806,7 +838,12 @@ affect 64-bit direct DMA.
 
 With bit 55 clear the model maps each PCI byte address *a* to memory
 address *a* XOR 3, so 32-bit numeric values keep their meaning between a
-little-endian device and big-endian memory. For a device whose slot
+little-endian device and big-endian memory. A self-ordered function
+(:ref:`sgi-pic-direct32`) gets the opposite: bit 55 clear moves its
+bytes unchanged and bit 55 set reverses them, except under
+``pic-rev3-shub-compat``, which treats it as any other function. This
+is *inferred* from the IOC4's own byte numbering and checked only by a
+qtest. For a device whose slot
 drives ``REQ64#`` and which accepts it at PCI reset, the model uses *a*
 XOR 7 instead, reversing each 64-bit doubleword. The board sets the
 ``REQ64#`` slots through the ``req64-slots-head0`` and
@@ -1098,8 +1135,8 @@ slot bounds, register widths and unsupported registers, the processor word
 view, the widget timeout and destination slots, the runtime reset values, the
 short windows with their attribute refusals and boundaries, processor byte
 lanes against conventional devices. It also covers the IOC4 and the ISP12160,
-32-bit and 64-bit direct DMA with the attribute matrix, requester width and
-refusals, swapped transfers written a data phase at a time, interrupt pins,
+32-bit and 64-bit direct DMA with the 32-bit swap sense, the attribute
+matrix, requester width and refusals, swapped transfers written a data phase at a time, interrupt pins,
 edges, clear and enable effects, the force registers on both views, packets to
 a Bedrock, held-input reassertion with migration, the link-error interrupt, the
 direct-map mask, and migration between matching and mismatched profiles and
