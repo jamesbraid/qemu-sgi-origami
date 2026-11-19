@@ -9,6 +9,7 @@
 #include "hw/display/sgi/scanout.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "system/memory.h"
+#include "qemu/thread.h"
 #include "qom/object.h"
 #include "ui/console.h"
 
@@ -65,6 +66,8 @@ struct SGIKonaState {
     VMChangeStateEntry *vm_state;
     bool in_pump;
     bool fault_reported;
+    unsigned progress;          /* events from the engine, for the stall limit */
+    QemuCond wake;
     /* The widget the engine's DMA goes to, from the widget control register. */
     uint32_t dma_widget;
     /* The nodes that sent stores, by the number the engine echoes. */

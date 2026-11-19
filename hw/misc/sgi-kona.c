@@ -40,10 +40,12 @@
 /* Stores the engine runs between looks at the clock, and slices a pump runs. */
 #define KONA_RUN_OPS (1 << 14)
 #define KONA_PUMP_SLICES 16
-/* How long a VM stop, reset or save waits for the engine to finish. */
 /* The flash EEPROM's size, and so its image's. */
 #define KONA_FLASH_SIZE 0x80000
+/* How long a VM stop, reset or save waits for the engine to finish. */
 #define KONA_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
+/* An access that sees no event from the engine this long stops the machine. */
+#define KONA_STALL_NS (30 * NANOSECONDS_PER_SECOND)
 
 /* The engine has stopped: say why once, and stop the machine. */
 static void kona_fault(SGIKonaState *s, const char *why)
@@ -188,6 +190,8 @@ static void kona_notify(void *opaque)
 {
     SGIKonaState *s = opaque;
 
+    qatomic_inc(&s->progress);
+    qemu_cond_broadcast(&s->wake);
     qemu_bh_schedule(s->bh);
 }
 
@@ -203,10 +207,34 @@ static uint64_t kona_trace_vtime(void)
            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
 }
 
-/* Wait for the engine's CPU work, then try the access again. */
-static void kona_wait(SGIKonaState *s)
+/* One access's wait: when its stall began and the progress it last saw. */
+typedef struct KonaWait {
+    int64_t since;
+    unsigned seen;
+} KonaWait;
+
+/* Wait for the engine, big lock let go; false after KONA_STALL_NS idle. */
+static bool kona_wait(SGIKonaState *s, KonaWait *w)
 {
-    sgi_engine_wait_idle(s->engine, 100 * SCALE_MS);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    unsigned progress = qatomic_read(&s->progress);
+
+    if (!w->since || progress != w->seen) {
+        w->since = now;
+        w->seen = progress;
+    } else if (now - w->since > KONA_STALL_NS) {
+        kona_fault(s, "an access waited too long for the engine");
+        return false;
+    }
+    if (sgi_engine_wait_idle(s->engine, 0)) {
+        return true;
+    }
+    if (bql_locked()) {
+        qemu_cond_timedwait_bql(&s->wake, 2);
+    } else {
+        g_usleep(2000);
+    }
+    return !s->fault_reported;
 }
 
 static MemTxResult kona_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
@@ -217,13 +245,17 @@ static MemTxResult kona_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     uint64_t seq = s->trace_sequence++;
     uint64_t vtime = kona_trace_vtime();
     int cpu = current_cpu ? current_cpu->cpu_index : -1;
+    KonaWait waited = { 0 };
     int r;
 
     /* A status read sees finished work and the retrace that is due. */
     kona_pump(s);
     while ((r = iris_engine_read(s->engine, addr, size * 8, &value)) ==
            IRIS_ENGINE_BUSY) {
-        kona_wait(s);
+        if (!kona_wait(s, &waited)) {
+            r = IRIS_ENGINE_FAULT;
+            break;
+        }
     }
     if (r != IRIS_ENGINE_OK) {
         value = 0;
@@ -250,6 +282,7 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
     bool counted = current_cpu ? sgi_pi_gfx_store_counted() :
                    s->test_counted_stores;
     Object *node = sgi_pi_gfx_store_source() ?: s->pi;
+    KonaWait waited = { 0 };
     int r;
 
     trace_sgi_kona_pio_write(s->trace_sequence++,
@@ -257,12 +290,19 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
                              value, size, kona_trace_vtime());
     s->frame_dirty = true;
     s->stored = true;
-    /* The engine returns the credit once the pipe has taken the store. */
-    iris_engine_set_source(s->engine, counted ? kona_source_id(s, node) : 0,
-                           counted);
-    while ((r = iris_engine_write(s->engine, addr, size * 8, value)) ==
-           IRIS_ENGINE_BUSY) {
-        kona_wait(s);
+    for (;;) {
+        /* Sticky engine state, set on each try: the lock drops between. */
+        iris_engine_set_source(s->engine,
+                               counted ? kona_source_id(s, node) : 0,
+                               counted);
+        r = iris_engine_write(s->engine, addr, size * 8, value);
+        if (r != IRIS_ENGINE_BUSY) {
+            break;
+        }
+        if (!kona_wait(s, &waited)) {
+            r = IRIS_ENGINE_FAULT;
+            break;
+        }
     }
     if (r != IRIS_ENGINE_OK) {
         kona_check_fault(s);
@@ -399,10 +439,9 @@ static void kona_vm_state(void *opaque, bool running, RunState state)
         kona_pump(s);
         return;
     }
-    /* A worker still drawing would write after migration's last RAM pass. */
+    /* A worker still drawing would write after migration's RAM pass. */
     if (!sgi_engine_quiesce(s->engine, KONA_QUIESCE_NS, &err)) {
-        kona_fault(s, error_get_pretty(err));
-        error_free(err);
+        warn_report_err(err);
     }
     kona_pump(s);
 }
@@ -775,14 +814,14 @@ static void kona_instance_init(Object *obj)
     SGIKonaState *s = SGI_KONA(obj);
 
     qdev_init_gpio_in_named(DEVICE(obj), kona_link_reset, "link-reset", 1);
+    qemu_cond_init(&s->wake);
     memory_region_init_io(&s->regs, obj, &kona_ops, s, "sgi-kona.regs",
                           KONA_APERTURE);
+    /* An access that waits for the engine lets go of the big lock. */
+    s->regs.disable_reentrancy_guard = true;
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->regs);
 
-    /*
-     * Treat every store from outside a processor as one the processor
-     * interface counted, so a qtest can watch its credit come back.
-     */
+    /* A store from outside a processor counts as credited, for qtests. */
     object_property_add_uint8_ptr(obj, "x-test-counted-stores",
                                   &s->test_counted_stores,
                                   OBJ_PROP_FLAG_READWRITE);
@@ -809,13 +848,10 @@ static void kona_instance_finalize(Object *obj)
     SGIKonaState *s = SGI_KONA(obj);
 
     qapi_free_strList(s->other_identity_parts);
+    qemu_cond_destroy(&s->wake);
 }
 
-/*
- * "product" selects the engine's board set, ir2, ir2e or ir3. The machine
- * catalogue also names the boards of the set (geometry, rm-type, texture-mb,
- * display), which the engine takes from the product.
- */
+/* "product" selects the engine's board set; the other settings refine it. */
 static const Property kona_properties[] = {
     DEFINE_PROP_LINK("fabric", SGIKonaState, fabric, TYPE_MEMORY_REGION,
                      MemoryRegion *),
