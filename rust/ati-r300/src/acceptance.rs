@@ -374,6 +374,14 @@ pub fn vs_math() -> Vec<[u32; 4]> {
     ]
 }
 
+/// Position, colour and a texture coordinate passed through.
+pub fn vs_tex() -> Vec<[u32; 4]> {
+    let zero = vsrc(2, 0, [4, 4, 4, 4]);
+    (0..3)
+        .map(|i| vinst(V_ADD, false, OUT, i, 15, [vsrc(1, i, XYZW), zero, zero]))
+        .collect()
+}
+
 /// A fragment ALU slot: colour op and operands, alpha op and operands, as the registers hold them.
 #[derive(Clone, Copy)]
 pub struct Slot {
@@ -478,6 +486,19 @@ pub fn fs_levels() -> Vec<Vec<Slot>> {
     ]
 }
 
+/// out = colour (r0) times the texel (r2).
+pub fn fs_tex() -> Vec<Vec<Slot>> {
+    vec![vec![slot(
+        0,
+        [0, 4, ZERO_RGB],
+        0,
+        [9, 10, ZERO_A],
+        [0, 2, 0],
+        0,
+        true,
+    )]]
+}
+
 // ------------------------------------------------------------------ the state
 
 pub struct Scene {
@@ -490,6 +511,8 @@ pub struct Scene {
     pub depth: Option<(u32, bool)>,
     pub cull: u32,
     pub w0_inverse: bool,
+    /// Register writes appended after everything above: (register, values).
+    pub extra: Vec<(u32, Vec<u32>)>,
 }
 
 impl Scene {
@@ -504,6 +527,7 @@ impl Scene {
             depth: None,
             cull: 0,
             w0_inverse: true,
+            extra: vec![],
         }
     }
 
@@ -581,6 +605,9 @@ impl Scene {
         } else {
             p.reg(0x4f00, &[0]);
         }
+        for (r, v) in &self.extra {
+            p.reg(*r, v);
+        }
         p
     }
 }
@@ -594,6 +621,23 @@ impl Default for Scene {
 /// A DRAW_VBUF_2 of `n` vertices: `prim` 4 list, 5 fan, 6 strip.
 pub fn draw_list(prim: u32, n: u32) -> Vec<u32> {
     vec![t3(op::DRAW_VBUF_2, 1), prim | 2 << 4 | n << 16]
+}
+
+/// LOAD_VBPNTR for float arrays: (address, dwords per vertex), tightly packed.
+pub fn load_arrays(arrays: &[(u32, u32)]) -> Vec<u32> {
+    let mut body = vec![arrays.len() as u32];
+    for (i, pair) in arrays.chunks(2).enumerate() {
+        let attr = pair
+            .iter()
+            .enumerate()
+            .fold(0, |a, (k, &(_, n))| a | (n | n << 8) << (16 * k));
+        body.push(attr);
+        body.extend(pair.iter().map(|&(addr, _)| addr));
+        let _ = i;
+    }
+    let mut v = vec![t3(op::LOAD_VBPNTR, body.len() as u32)];
+    v.extend(body);
+    v
 }
 
 /// LOAD_VBPNTR for two arrays: positions (3 dwords) and colours (4 dwords).
@@ -850,6 +894,219 @@ fn programs(b: &mut Bench) {
     draw_with(b, &sc, &LOWER_LEFT, &colors(&[FLAT; 3]), 4);
 }
 
+const TEX_AT: u32 = 0x8_0000;
+const TEX_COORDS_AT: u32 = VERTS + 0x2_0000;
+
+/// A 4x4 8_8_8_8 texture (blue, green, red, alpha from the lowest byte), rows aligned to 32 bytes.
+fn texture_bytes() -> Vec<u8> {
+    (0..4u32)
+        .flat_map(|y| {
+            let row = (0..4u32).flat_map(move |x| {
+                [
+                    (x * 60 + 20) as u8,
+                    (y * 60 + 10) as u8,
+                    ((x ^ y) * 80 + 30) as u8,
+                    255,
+                ]
+            });
+            row.chain([0u8; 16])
+        })
+        .collect()
+}
+
+/// What one textured draw varies.
+#[derive(Clone, Copy)]
+pub struct TexDraw {
+    pub linear: bool,
+    /// Coordinate mode for S and T: 0 repeat, 1 mirror, 2 clamp, 6 border.
+    pub wrap: u32,
+    /// TX_FORMAT1's format and channel selects.
+    pub format1: u32,
+    /// The lookup: 1 LD, 2 TEXKILL, 3 PROJ.
+    pub inst: u32,
+    /// Coordinate scale (and q) for the projective lookup.
+    pub q: f32,
+    /// Rows of the screen the draw covers.
+    pub rows: (u32, u32),
+}
+
+pub const FORMAT_8888: u32 = 12 | 3 << 9 | 2 << 12 | 1 << 15;
+
+impl TexDraw {
+    pub fn new(linear: bool, wrap: u32, rows: (u32, u32)) -> TexDraw {
+        TexDraw {
+            linear,
+            wrap,
+            format1: FORMAT_8888,
+            inst: 1,
+            q: 1.0,
+            rows,
+        }
+    }
+}
+
+/// Draw the screen-covering quad with texture coordinates from -0.5 to 1.5 in the rows given,
+/// under `d`'s texture state. The texture itself is at `TEX_AT`, `size` texels, `bytes` its words.
+pub fn textured_draw(b: &mut Bench, d: TexDraw, size: (u32, u32), pitch: Option<u32>) {
+    textured_draw_with(b, d, size, pitch, &[]);
+}
+
+/// As `textured_draw`, with register writes applied last.
+pub fn textured_draw_with(
+    b: &mut Bench,
+    d: TexDraw,
+    size: (u32, u32),
+    pitch: Option<u32>,
+    over: &[(u32, Vec<u32>)],
+) {
+    let mut sc = Scene::new();
+    sc.vs = vs_tex();
+    sc.fs = if d.inst == 2 { fs_pass() } else { fs_tex() };
+    sc.stream = vec![
+        (2, 0, true, false),
+        (3, 1, true, false),
+        (3, 2, true, false),
+    ];
+    let q = d.q;
+    let corner = |x: f32, y: f32| (x, y);
+    let quad = [
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, 1.0),
+    ];
+    let pos: Vec<f32> = quad.iter().flat_map(|&(x, y)| [x, y, 0.0]).collect();
+    let col: Vec<f32> = quad.iter().flat_map(|_| [1.0; 4]).collect();
+    let tc: Vec<f32> = quad
+        .iter()
+        .flat_map(|&(x, y)| [(x + 0.5) * q, (y + 0.5) * q, 0.0, q])
+        .collect();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram.put(COL_AT, &floats(&col));
+    b.ram.put(TEX_COORDS_AT, &floats(&tc));
+    let proj = if d.inst == 3 { 3 } else { 5 };
+    let ip = 1 << 16 | 4 << 19 | proj << 22;
+    sc.extra = vec![
+        (0x2094, vec![4]),
+        (0x4310, vec![ip]),
+        (0x4330, vec![1 << 3 | 1 << 6 | 1 << 14]),
+        (0x4600, vec![8, 8, 0]),
+        (0x4620, vec![1 | 2 << 6 | d.inst << 15]),
+        (0x4104, vec![1]),
+        (
+            0x4400,
+            vec![d.wrap | d.wrap << 3 | (1 + d.linear as u32) << 9 | (1 + d.linear as u32) << 11],
+        ),
+        (
+            0x4480,
+            vec![(size.0 - 1) | ((size.1 - 1) << 11) | ((pitch.is_some() as u32) << 31)],
+        ),
+        (0x44c0, vec![d.format1]),
+        (0x4500, vec![pitch.map_or(0, |p| p - 1)]),
+        (0x4540, vec![TEX_AT]),
+        (0x45c0, vec![0xff44_2288]),
+    ];
+    sc.extra.extend(over.iter().cloned());
+    let mut p = Pm4::default();
+    p.0.extend([
+        t3(op::SET_SCISSORS, 2),
+        d.rows.0 << 16,
+        (W - 1) | (d.rows.1 << 16),
+    ]);
+    p.0.extend(sc.program().0);
+    p.0.extend(load_arrays(&[(VERTS, 3), (COL_AT, 4), (TEX_COORDS_AT, 4)]));
+    p.0.extend(draw_list(4, 6));
+    b.submit_ib(&p.0);
+}
+
+fn textured(b: &mut Bench) {
+    b.poke(TEX_AT, &texture_bytes());
+    for (i, (linear, wrap)) in [
+        (false, 0),
+        (false, 1),
+        (false, 2),
+        (false, 6),
+        (true, 0),
+        (true, 1),
+        (true, 2),
+        (true, 6),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 4 * i as u32;
+        textured_draw(b, TexDraw::new(linear, wrap, (y, y + 3)), (4, 4), None);
+    }
+}
+
+fn texture_formats(b: &mut Bench) {
+    // One 8x2 texel row per format at its own offset, drawn in its own band with point sampling.
+    let words: [(u32, u32, u32, Vec<u8>); 5] = [
+        (0, 1, 0, (0..8u8).map(|i| i * 36).collect()),
+        (
+            3,
+            2,
+            0,
+            (0..16u8)
+                .map(|i| i.wrapping_mul(17).wrapping_add(3))
+                .collect(),
+        ),
+        (
+            6,
+            2,
+            0,
+            (0..16u8)
+                .map(|i| i.wrapping_mul(59).wrapping_add(7))
+                .collect(),
+        ),
+        (
+            10,
+            2,
+            0,
+            (0..16u8)
+                .map(|i| i.wrapping_mul(83).wrapping_add(1))
+                .collect(),
+        ),
+        (
+            11,
+            2,
+            0,
+            (0..16u8)
+                .map(|i| i.wrapping_mul(97).wrapping_add(5))
+                .collect(),
+        ),
+    ];
+    for (i, (fmt, _, _, data)) in words.iter().enumerate() {
+        b.poke(TEX_AT, data);
+        let y = 6 * i as u32;
+        let mut d = TexDraw::new(false, 0, (y, y + 5));
+        // Red, green, blue and alpha from components 0 to 3 whatever the format.
+        d.format1 = fmt | 1 << 15 | 2 << 18 | 5 << 9;
+        textured_draw(b, d, (8, 1), None);
+    }
+}
+
+fn texture_pitch_kill_projection(b: &mut Bench) {
+    // A 4x4 texture stored with a pitch of 6 texels, drawn plain, then the same lookup projective with
+    // q = 2, then a TEXKILL that removes the pixels whose coordinate is negative.
+    let mut bytes = Vec::new();
+    for row in texture_bytes().chunks(32) {
+        bytes.extend_from_slice(&row[..16]);
+        bytes.extend_from_slice(&[9; 8]);
+    }
+    b.poke(TEX_AT, &bytes);
+    textured_draw(b, TexDraw::new(false, 0, (0, 9)), (4, 4), Some(6));
+    let mut d = TexDraw::new(false, 0, (10, 19));
+    d.inst = 3;
+    d.q = 2.0;
+    textured_draw(b, d, (4, 4), Some(6));
+    let mut d = TexDraw::new(false, 0, (20, 31));
+    d.inst = 2;
+    textured_draw(b, d, (4, 4), Some(6));
+}
+
 /// A packed-byte colour array next to a float position array, and a D3D-order variant.
 fn byte_colors(b: &mut Bench) {
     let mut sc = Scene::new();
@@ -919,6 +1176,9 @@ scenes!(
     gouraud,
     depth,
     state_between_draws,
+    textured,
+    texture_formats,
+    texture_pitch_kill_projection,
     cull_scissor,
     quad_forms,
     indexed_immediate,

@@ -25,7 +25,9 @@ use crate::raster::{Triangle, Vertex};
 use crate::rop;
 use crate::scanout::{self, Head};
 use crate::shader::fragment::FragmentState;
+use crate::shader::fragment::TexOp;
 use crate::snap::{Get, Put};
+use crate::texture::Sampler;
 use crate::vram::Vram;
 
 const STATE_VERSION: u32 = 1;
@@ -308,13 +310,36 @@ impl<M: HostMem> R300Engine<M> {
             .iter()
             .map(|s| pipeline::fragment_regs(cfg, &s.packet))
             .collect();
-        if !self.offload("the fragment program", &mut |b| {
-            b.fragments(&cfg.fprog, &cfg.fconsts, &mut frags)
-        }) {
-            self.stats.refused += 1;
-            return false;
+        for (l, level) in cfg.fprog.levels.iter().enumerate() {
+            if level.tex.iter().any(|t| t.op != TexOp::Nop) {
+                let mut unit = Sampler {
+                    vram: &self.vram,
+                    tex: &cfg.tex,
+                    missed: false,
+                };
+                for st in frags.iter_mut() {
+                    for t in &level.tex {
+                        t.run(st, &mut unit);
+                    }
+                }
+                if unit.missed {
+                    self.cp.note_text(
+                        "R300: a texture read reached past the board memory and returned zero"
+                            .into(),
+                    );
+                }
+            }
+            if !self.offload("the fragment program", &mut |b| {
+                b.fragments(&cfg.fprog, l, &cfg.fconsts, &mut frags)
+            }) {
+                self.stats.refused += 1;
+                return false;
+            }
         }
         for (s, st) in batch.drain(..).zip(&frags) {
+            if st.kill {
+                continue;
+            }
             if st.w_written {
                 self.cp.note_text(
                     "R300: a shader depth output is ignored; the interpolated depth is used".into(),

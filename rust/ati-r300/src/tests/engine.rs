@@ -260,6 +260,7 @@ impl crate::backend::Backend for Failing {
     fn fragments(
         &mut self,
         _: &crate::shader::fragment::FragmentProgram,
+        _: usize,
         _: &[[u32; 4]; crate::shader::fragment::CONSTS],
         _: &mut [crate::shader::fragment::FragmentState],
     ) -> Result<(), crate::backend::Failure> {
@@ -319,6 +320,33 @@ fn a_scan_out_the_back_end_fails_faults_the_engine() {
         .is_some_and(|w| w.contains("failed in scan-out")));
 }
 
+#[test]
+fn texture_state_the_unit_does_not_model_is_refused_by_name() {
+    for (reg, val, what) in [
+        (0x4480, 3 << 26 | 3 | 3 << 11, "mipmaps"),
+        (0x4400, 4, "coordinate mode 4"),
+        (
+            0x4400,
+            1 << 9 | 2 << 11,
+            "different magnification and minification",
+        ),
+        (0x44c0, 29, "format 29"),
+        (0x4540, 1 << 3, "a tiled texture"),
+        (0x44c0, 12 | 1 << 5, "signed components"),
+        (0x4440, 1, "chroma key"),
+    ] {
+        let mut b = bench();
+        // The first draw of `textured`-style state, then the one register that breaks it.
+        b.poke(0x8_0000, &[0; 64]);
+        let mut d = TexDraw::new(false, 0, (0, 3));
+        d.format1 = FORMAT_8888;
+        textured_draw_with(&mut b, d, (4, 4), None, &[(reg, vec![val])]);
+        let notes = b.notes();
+        assert!(notes.iter().any(|n| n.contains(what)), "{what}: {notes:?}");
+        assert_eq!(b.eng.stats().fragments, 0, "{what}");
+    }
+}
+
 struct CallLimited(std::sync::Arc<std::sync::atomic::AtomicU32>);
 
 impl crate::backend::Backend for CallLimited {
@@ -341,10 +369,11 @@ impl crate::backend::Backend for CallLimited {
     fn fragments(
         &mut self,
         p: &crate::shader::fragment::FragmentProgram,
+        l: usize,
         c: &[[u32; 4]; crate::shader::fragment::CONSTS],
         s: &mut [crate::shader::fragment::FragmentState],
     ) -> Result<(), crate::backend::Failure> {
-        crate::backend::Cpu.fragments(p, c, s)
+        crate::backend::Cpu.fragments(p, l, c, s)
     }
 
     fn scanout(
@@ -384,3 +413,4 @@ fn a_call_the_back_end_does_not_support_is_refused_and_logged_not_run_on_the_cpu
         .iter()
         .any(|n| n.contains("limited back end refused the vertex program: too many invocations")));
 }
+

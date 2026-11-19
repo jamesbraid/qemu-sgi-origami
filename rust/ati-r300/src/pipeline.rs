@@ -4,7 +4,7 @@
 //!
 //! This is a deliberately bounded subset of the chip: triangle lists, strips
 //! and fans; float and unsigned-byte vertex components; fragment programs
-//! with no texture fetches; an ARGB8888 colour buffer and a 16-bit or
+//! with 2D point or bilinear lookups (`texture`); an ARGB8888 colour buffer and a 16-bit or
 //! 24-bit depth buffer, both linear; no blending, stencil, fog, alpha test,
 //! clipping or Hyper-Z. `Config::capture` refuses a draw outside it with the
 //! reason, which the engine reports as an `Event::Note`; nothing is guessed.
@@ -18,6 +18,7 @@ use crate::shader::float::FP24;
 use crate::shader::fragment::{self, FragmentProgram, FragmentRegs, FragmentState, TexOp};
 use crate::shader::vertex::{self, VertexProgram, VertexState};
 use crate::state::State;
+use crate::texture::{Texture, UNITS};
 
 pub const PRIM_TRI_LIST: u32 = 4;
 pub const PRIM_TRI_FAN: u32 = 5;
@@ -116,6 +117,7 @@ pub struct Config {
     pub vconsts: Box<[[u32; 4]; vertex::CONSTS]>,
     pub fprog: FragmentProgram,
     pub fconsts: [[u32; 4]; fragment::CONSTS],
+    pub tex: [Option<Texture>; UNITS],
     elems: Vec<Elem>,
     pub swap: u32,
     fmt0: u32,
@@ -199,14 +201,12 @@ impl Config {
         }
         let fprog = FragmentProgram::decode(&fr)
             .map_err(|e| format!("fragment program: {} at {}", e.what, e.index))?;
-        need(
-            fprog
-                .levels
-                .iter()
-                .flat_map(|l| &l.tex)
-                .all(|t| t.op == TexOp::Nop),
-            "texture fetches in the fragment program",
-        )?;
+        let mut tex: [Option<Texture>; UNITS] = Default::default();
+        for t in fprog.levels.iter().flat_map(|l| &l.tex) {
+            if t.op != TexOp::Nop && tex[t.tex_id as usize].is_none() {
+                tex[t.tex_id as usize] = Some(Texture::capture(st, t.tex_id as usize, fb_base)?);
+            }
+        }
         let mut fconsts = [[0u32; 4]; fragment::CONSTS];
         for (i, c) in fconsts.iter_mut().enumerate() {
             *c = [0, 1, 2, 3].map(|k| r(US_ALU_CONST + 16 * i as u32 + 4 * k) & 0xff_ffff);
@@ -337,6 +337,7 @@ impl Config {
             vconsts,
             fprog,
             fconsts,
+            tex,
             elems,
             swap: r(VAP_CNTL_STATUS) & 3,
             fmt0,

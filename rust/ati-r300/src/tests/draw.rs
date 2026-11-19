@@ -361,3 +361,169 @@ fn scan_out_reads_each_pixel_width() {
         }
     }
 }
+
+fn texel(x: i64, y: i64) -> [u32; 4] {
+    // Red, green, blue, alpha of the bench's 4x4 texture.
+    let (x, y) = (x as u32, y as u32);
+    [((x ^ y) * 80 + 30) & 255, y * 60 + 10, x * 60 + 20, 255]
+}
+
+/// A coordinate as the texture unit's wrap mode places it in 0..n, or None for the border.
+fn wrap(mode: u32, i: i64, n: i64) -> Option<i64> {
+    match mode {
+        0 => Some(i.rem_euclid(n)),
+        1 => {
+            let m = i.rem_euclid(2 * n);
+            Some(if m >= n { 2 * n - 1 - m } else { m })
+        }
+        2 => Some(i.clamp(0, n - 1)),
+        _ => (0..n).contains(&i).then_some(i),
+    }
+}
+
+const BORDER: [u32; 4] = [0x44, 0x22, 0x88, 0xff];
+
+fn tex_ref(mode: u32, linear: bool, s: f64, t: f64) -> [f64; 4] {
+    let (u, v) = (s * 4.0, t * 4.0);
+    let at = |x: Option<i64>, y: Option<i64>| match (x, y) {
+        (Some(x), Some(y)) => texel(x, y),
+        _ => BORDER,
+    };
+    if !linear {
+        let (x, y) = (u.floor() as i64, v.floor() as i64);
+        return at(wrap(mode, x, 4), wrap(mode, y, 4)).map(|c| c as f64);
+    }
+    let (pu, pv) = (u - 0.5, v - 0.5);
+    let (x0, y0) = (pu.floor() as i64, pv.floor() as i64);
+    let (fx, fy) = (pu - x0 as f64, pv - y0 as f64);
+    let mut out = [0.0; 4];
+    for (dx, dy, w) in [
+        (0, 0, (1.0 - fx) * (1.0 - fy)),
+        (1, 0, fx * (1.0 - fy)),
+        (0, 1, (1.0 - fx) * fy),
+        (1, 1, fx * fy),
+    ] {
+        let c = at(wrap(mode, x0 + dx, 4), wrap(mode, y0 + dy, 4));
+        for k in 0..4 {
+            out[k] += w * c[k] as f64;
+        }
+    }
+    out
+}
+
+/// The coordinates a pixel's centre interpolates to in the bench's textured quad.
+fn st(x: u32, y: u32) -> (f64, f64) {
+    (
+        (x as f64 + 0.5) / 32.0 - 1.0 + 0.5,
+        (16.0 - (y as f64 + 0.5)) / 16.0 + 0.5,
+    )
+}
+
+fn within(got: u32, want: [f64; 4], tol: f64) -> bool {
+    let g = [got >> 16 & 255, got >> 8 & 255, got & 255, got >> 24];
+    (0..4).all(|k| (g[k] as f64 - want[k]).abs() <= tol)
+}
+
+#[test]
+fn texture_lookups_follow_the_wrap_and_filter_modes() {
+    let o = run("textured", cpu());
+    let modes = [
+        (false, 0),
+        (false, 1),
+        (false, 2),
+        (false, 6),
+        (true, 0),
+        (true, 1),
+        (true, 2),
+        (true, 6),
+    ];
+    for (band, (linear, mode)) in modes.into_iter().enumerate() {
+        for y in 4 * band as u32..4 * band as u32 + 4 {
+            for x in 0..W {
+                let (s, t) = st(x, y);
+                let want = tex_ref(mode, linear, s, t);
+                // Point sampling is exact; bilinear is within the 8-bit weights' rounding.
+                let tol = if linear { 2.0 } else { 0.0 };
+                assert!(
+                    within(px(&o, x, y), want, tol),
+                    "band {band} (linear {linear}, mode {mode}) pixel {x},{y}: {:#x} vs {want:?}",
+                    px(&o, x, y)
+                );
+            }
+        }
+    }
+    assert_eq!(o.stats.fragments, 32 * 64);
+}
+
+fn widen(n: u32, bits: u32) -> f64 {
+    (n as f64 * 255.0 / ((1u32 << bits) - 1) as f64).round()
+}
+
+#[test]
+fn each_texture_format_decodes_to_its_components_in_the_order_the_selects_name() {
+    let o = run("texture_formats", cpu());
+    let data: [Vec<u8>; 5] = [
+        (0..8u8).map(|i| i * 36).collect(),
+        (0..16u8)
+            .map(|i| i.wrapping_mul(17).wrapping_add(3))
+            .collect(),
+        (0..16u8)
+            .map(|i| i.wrapping_mul(59).wrapping_add(7))
+            .collect(),
+        (0..16u8)
+            .map(|i| i.wrapping_mul(83).wrapping_add(1))
+            .collect(),
+        (0..16u8)
+            .map(|i| i.wrapping_mul(97).wrapping_add(5))
+            .collect(),
+    ];
+    for (band, d) in data.iter().enumerate() {
+        for y in 6 * band as u32..6 * band as u32 + 6 {
+            for x in 0..W {
+                let i = (((x as f64 + 0.5) / 4.0 - 4.0).floor() as i64).rem_euclid(8) as usize;
+                let w16 = |i: usize| d[2 * i] as u32 | (d[2 * i + 1] as u32) << 8;
+                let want = match band {
+                    0 => [d[i] as f64, 0.0, 0.0],
+                    1 => [d[2 * i] as f64, d[2 * i + 1] as f64, 0.0],
+                    2 => [
+                        widen(w16(i) & 31, 5),
+                        widen(w16(i) >> 5 & 63, 6),
+                        widen(w16(i) >> 11 & 31, 5),
+                    ],
+                    3 => [0, 4, 8].map(|s| widen(w16(i) >> s & 15, 4)),
+                    _ => [0, 5, 10].map(|s| widen(w16(i) >> s & 31, 5)),
+                };
+                assert!(
+                    within(px(&o, x, y), [want[0], want[1], want[2], 255.0], 0.0),
+                    "format band {band} pixel {x},{y}: {:#x} vs {want:?}",
+                    px(&o, x, y)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pitch_projection_and_texkill_do_what_the_registers_say() {
+    let o = run("texture_pitch_kill_projection", cpu());
+    for y in 0..20 {
+        for x in 0..W {
+            let (s, t) = st(x, y);
+            let want = tex_ref(0, false, s, t);
+            // Rows 0 to 9 use the pitch; rows 10 to 19 the same lookup projective with q = 2.
+            assert!(
+                within(px(&o, x, y), want, 0.0),
+                "pixel {x},{y}: {:#x} vs {want:?}",
+                px(&o, x, y)
+            );
+        }
+    }
+    for y in 20..32 {
+        for x in 0..W {
+            let (s, t) = st(x, y);
+            let want = if s < 0.0 || t < 0.0 { 0 } else { 0xffff_ffff };
+            assert_eq!(px(&o, x, y), want, "kill pixel {x},{y}");
+        }
+    }
+    assert_eq!(o.stats.fragments, 20 * 64 + 48 * 4);
+}

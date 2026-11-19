@@ -298,20 +298,19 @@ impl Backend for WgpuBackend {
     fn fragments(
         &mut self,
         prog: &FragmentProgram,
+        level: usize,
         consts: &[[u32; 4]; fragment::CONSTS],
         states: &mut [FragmentState],
     ) -> Result<(), Failure> {
         let kernel = self.cache.fragment(prog);
         let mut frames: Vec<u32> = states.iter().flat_map(wgsl::fragment_frame).collect();
-        for entry in &kernel.entries {
-            self.ctx.dispatch(
-                &kernel.source,
-                entry,
-                &words(consts),
-                &mut frames,
-                states.len() as u32,
-            )?;
-        }
+        self.ctx.dispatch(
+            &kernel.source,
+            &kernel.entries[level],
+            &words(consts),
+            &mut frames,
+            states.len() as u32,
+        )?;
         for (s, f) in states
             .iter_mut()
             .zip(frames.chunks_exact(wgsl::FRAGMENT_FRAME_WORDS))
