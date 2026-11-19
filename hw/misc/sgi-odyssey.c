@@ -38,6 +38,8 @@
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/display/sgi/engine-host.h"
+#include "hw/display/sgi/gpu-lend.h"
+#include "hw/display/sgi-gpu-engine.h"
 #include "hw/mips/sgi/pi-gfx.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-odyssey.h"
@@ -164,6 +166,8 @@ static void odyssey_drain(SGIOdysseyState *s)
     }
 }
 
+static void odyssey_frame_changed(SGIOdysseyState *s);
+
 /*
  * The pump: hand the engine the machine's time, deliver what it produced
  * and arm the timer for its next deadline. Never waits. Dirty blocks of
@@ -172,13 +176,19 @@ static void odyssey_drain(SGIOdysseyState *s)
 static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
 {
     IrisEnginePump pump;
+    uint64_t gen;
 
     if (!s->engine || s->in_pump) {
         return;
     }
     s->in_pump = true;
+    gen = sgi_gpu_vpro_frame_generation(s->engine);
     iris_engine_advance(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
                         &pump);
+    if (sgi_gpu_vpro_frame_generation(s->engine) != gen) {
+        /* A retrace swap changed the picture with no store to say so. */
+        odyssey_frame_changed(s);
+    }
     odyssey_drain(s);
     if (sync_dirty) {
         sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
@@ -203,9 +213,23 @@ static void odyssey_notify(void *opaque)
     qemu_bh_schedule(s->bh);
 }
 
+static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h);
+
 static void odyssey_bh(void *opaque)
 {
-    odyssey_pump(opaque, true);
+    SGIOdysseyState *s = opaque;
+    uint32_t w, h;
+
+    if (s->lend_resize) {
+        /* A lent compose found a size the display does not have. */
+        s->lend_resize = false;
+        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h)) {
+            s->lend_gen = 0;
+            s->lend_dirty = true;
+            odyssey_show_size(s, w, h);
+        }
+    }
+    odyssey_pump(s, true);
 }
 
 static void odyssey_timer(void *opaque)
@@ -253,11 +277,14 @@ static uint64_t odyssey_trace_vtime(void)
            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
 }
 
-/* The board changed: the first change since a compose marks every line. */
+/* The board changed: the first change since a compose, CPU or lent, marks every line. */
 static void odyssey_frame_changed(SGIOdysseyState *s)
 {
-    if (!s->frame_dirty) {
-        s->frame_dirty = true;
+    bool wake = !s->frame_dirty || (s->lend && !s->lend_dirty);
+
+    s->frame_dirty = true;
+    s->lend_dirty = true;
+    if (wake) {
         sgi_scanout_invalidate_all(&s->scanout);
     }
 }
@@ -375,19 +402,41 @@ static const MemoryRegionOps odyssey_fifo_page_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
+/* Whether the engine still has work, so the next frame shows more of it. */
+static bool odyssey_busy(SGIOdysseyState *s)
+{
+    IrisEngineIdle idle;
+
+    iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0,
+                          &idle);
+    return idle.state != IRIS_ENGINE_IDLE;
+}
+
+static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h)
+{
+    if (w != s->frame_width || h != s->frame_height) {
+        SGIScanoutMode mode = {
+            .width = w, .height = h,
+            .frame_clocks = ODSY_FRAME_CLOCKS, .clock_hz = ODSY_PIXEL_CLOCK_HZ,
+        };
+
+        s->frame_width = w;
+        s->frame_height = h;
+        sgi_scanout_set_mode(&s->scanout, &mode);
+    }
+    sgi_scanout_invalidate_all(&s->scanout);
+}
+
 /*
  * The engine composes the frame from board memory as the registers describe
  * it. A frame is composed only after the guest has stored to the board, and
  * again while the engine still has work, so an idle desktop costs nothing.
+ * This is the CPU frame: it drains the board and, under x-gpu, reads it back.
  */
 static void odyssey_pre_update(void *opaque)
 {
     SGIOdysseyState *s = opaque;
-    SGIScanoutMode mode = {
-        .frame_clocks = ODSY_FRAME_CLOCKS, .clock_hz = ODSY_PIXEL_CLOCK_HZ,
-    };
     uint32_t w = 0, h = 0;
-    IrisEngineIdle idle;
     int r;
 
     if (!s->frame_dirty || !s->engine) {
@@ -404,17 +453,82 @@ static void odyssey_pre_update(void *opaque)
         s->frame_dirty = false;
         return;
     }
-    if (w != s->frame_width || h != s->frame_height) {
-        mode.width = s->frame_width = w;
-        mode.height = s->frame_height = h;
-        sgi_scanout_set_mode(&s->scanout, &mode);
+    s->cpu_frames++;
+    trace_sgi_odyssey_scanout("cpu", w, h);
+    odyssey_show_size(s, w, h);
+    /* Still drawing: the next update composes what it has drawn since. */
+    s->frame_dirty = odyssey_busy(s);
+}
+
+/* Before a GPU sample: make the CPU frame if cpu; mark the lent one if gpu. */
+static void odyssey_pre_sample(void *opaque, bool cpu, bool gpu)
+{
+    SGIOdysseyState *s = opaque;
+    uint32_t w, h;
+
+    if (cpu || s->lend_verify) {
+        odyssey_pre_update(s);
+    }
+    if (!(gpu || s->lend_verify) || !s->lend_dirty || !s->engine) {
+        return;
+    }
+    /* Lent images are made at the engine's size, given without composing. */
+    if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
+        (w != s->frame_width || h != s->frame_height)) {
+        s->lend_gen = 0;
+        odyssey_show_size(s, w, h);
+    }
+    /* No store or swap since the last compose and no work left: it stands. */
+    if (sgi_gpu_engine_lend_generation(s->engine_lend) == s->lend_gen &&
+        !s->lend_busy) {
+        s->lend_dirty = false;
+        return;
     }
     sgi_scanout_invalidate_all(&s->scanout);
-    /* Still drawing: the next update composes what it has drawn since. */
-    iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0,
-                          &idle);
-    s->frame_dirty = idle.state != IRIS_ENGINE_IDLE;
 }
+
+static bool odyssey_lend_usable(void *opaque)
+{
+    SGIOdysseyState *s = opaque;
+
+    return s->engine && sgi_gpu_ready(s->gpu) && !sgi_gpu_lost(s->gpu);
+}
+
+static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
+                                 void (*done)(void *done_opaque, bool ok),
+                                 void *done_opaque)
+{
+    SGIOdysseyState *s = opaque;
+    uint32_t w, h;
+
+    trace_sgi_odyssey_scanout("lend", s->frame_width, s->frame_height);
+    if (!sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
+                                     done_opaque)) {
+        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
+            (w != s->frame_width || h != s->frame_height)) {
+            s->lend_resize = true;
+            qemu_bh_schedule(s->bh);
+        }
+        return false;
+    }
+    s->lend_busy = odyssey_busy(s);
+    s->lend_dirty = s->lend_busy;
+    return true;
+}
+
+static void odyssey_lend_quiesce(void *opaque)
+{
+    SGIOdysseyState *s = opaque;
+
+    sgi_gpu_engine_lend_quiesce(s->engine_lend);
+}
+
+static const SgiGpuLendBoard odyssey_lend_board = {
+    .usable = odyssey_lend_usable,
+    .compose = odyssey_lend_compose,
+    .quiesce = odyssey_lend_quiesce,
+    .pre_sample = odyssey_pre_sample,
+};
 
 static void odyssey_resolve_row(void *opaque, unsigned y, uint32_t *dst)
 {
@@ -597,7 +711,14 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(odyssey_bh, s,
                                 &dev->mem_reentrancy_guard);
-    s->engine = sgi_odyssey_new(&cfg, &host);
+    if (s->gpu_enabled) {
+        /* On the process-wide device, so the frame can be lent from it. */
+        s->gpu = sgi_gpu_open();
+        s->engine = s->gpu ? sgi_gpu_vpro_engine_new(&cfg, &host, s->gpu) :
+                    NULL;
+    } else {
+        s->engine = sgi_odyssey_new(&cfg, &host);
+    }
     if (!s->engine) {
         error_setg(errp, "sgi-odyssey: the engine could not be built (see "
                    "the message above)");
@@ -618,7 +739,15 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     });
     s->frame_width = ODSY_BOOT_WIDTH;
     s->frame_height = ODSY_BOOT_HEIGHT;
-    s->frame_dirty = true;
+    s->frame_dirty = s->lend_dirty = true;
+    if (s->gpu_enabled) {
+        s->lend_verify = getenv("SGI_GPU_SCANOUT_VERIFY");
+        s->engine_lend = sgi_gpu_vpro_lend_new(s->engine, s->gpu);
+        if (s->engine_lend) {
+            s->lend = sgi_gpu_lend_new(&s->scanout, s->gpu, "sgi-odyssey",
+                                       &odyssey_lend_board, s);
+        }
+    }
     s->vm_state = qemu_add_vm_change_state_handler(odyssey_vm_state, s);
     if (s->gpu_enabled) {
         migration_add_notifier(&s->migration, odyssey_migration_notify);
@@ -642,6 +771,11 @@ static void odyssey_unrealize(DeviceState *dev)
         timer_free(s->pump_timer);
         s->pump_timer = NULL;
     }
+    /* Nothing may reach the engine or its host state from here on. */
+    if (s->gpu_enabled) {
+        sgi_gpu_engine_lend_detach(s->engine_lend);
+        sgi_gpu_unwatch_engine(s->gpu, s->engine);
+    }
     /* Stops the engine's threads: its notify hook is not called after. */
     if (s->engine) {
         iris_engine_free(s->engine);
@@ -653,7 +787,12 @@ static void odyssey_unrealize(DeviceState *dev)
     }
     oc->parent_unrealize(dev);
     address_space_destroy(&s->fabric_as);
+    /* The scanout's cleanup waits for any compose still running. */
     sgi_scanout_cleanup(&s->scanout);
+    sgi_gpu_lend_free(s->lend);
+    s->lend = NULL;
+    sgi_gpu_engine_lend_free(s->engine_lend);
+    s->engine_lend = NULL;
     g_free(s->frame);
     s->frame = NULL;
     g_free(s->runs);
@@ -702,7 +841,7 @@ static void odyssey_reset_hold(Object *obj, ResetType type)
         iris_engine_resume(s->engine);
     }
     odyssey_pump(s, true);
-    s->frame_dirty = true;
+    s->frame_dirty = s->lend_dirty = true;
     sgi_scanout_reset(&s->scanout);
 }
 
@@ -724,6 +863,24 @@ static void odyssey_test_get_display_pixel(Object *obj, Visitor *v,
         }
     }
     visit_type_uint32(v, name, &value, errp);
+}
+
+/* Host-only qtest: frames lent to GPU viewers, and the GPU unit's readbacks. */
+static void odyssey_test_get_counter(Object *obj, Visitor *v,
+                                     const char *name, void *opaque,
+                                     Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    IrisVproGpuCounters c = { };
+    uint64_t value = 0;
+
+    if (!strcmp(name, "x-test-lent-frames")) {
+        value = sgi_gpu_engine_lend_frames(s->engine_lend);
+    } else if (s->engine &&
+               sgi_odyssey_gpu_counters(s->engine, &c) == IRIS_ENGINE_OK) {
+        value = c.readbacks;
+    }
+    visit_type_uint64(v, name, &value, errp);
 }
 
 static void odyssey_instance_init(Object *obj)
@@ -759,6 +916,12 @@ static void odyssey_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,
                         odyssey_test_get_display_pixel, NULL, NULL, NULL);
+    object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
+                        odyssey_test_get_counter, NULL, NULL, NULL);
+    object_property_add(obj, "x-test-gpu-readbacks", "uint64", NULL,
+                        odyssey_test_get_counter, NULL, NULL, NULL);
     object_property_add_uint64_ptr(obj, "x-test-last-interrupt-addr",
                                    &s->test_last_interrupt_addr,
                                    OBJ_PROP_FLAG_READ);
@@ -844,7 +1007,7 @@ static int odyssey_post_load(void *opaque, int version_id)
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
-    s->frame_dirty = true;
+    s->frame_dirty = s->lend_dirty = true;
     odyssey_pump(s, false);
     return ret;
 }
