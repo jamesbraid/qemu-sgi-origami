@@ -339,6 +339,21 @@ impl Config {
                 tex[t.tex_id as usize] = Some(Texture::capture(st, t.tex_id as usize, fb_base)?);
             }
         }
+        for (l, level) in fprog.levels.iter().enumerate() {
+            for t in level.tex.iter().filter(|t| t.op != TexOp::Nop) {
+                let mip = tex[t.tex_id as usize]
+                    .as_ref()
+                    .is_some_and(|x| x.mipmapped());
+                need(
+                    !mip || l == 0,
+                    "a mipmapped texture read after the first indirection level (the level of detail needs the interpolated coordinate)",
+                )?;
+                need(
+                    !mip || t.op != TexOp::LodBias,
+                    "a LODBIAS lookup of a mipmapped texture (the bias operand is not documented)",
+                )?;
+            }
+        }
         let mut fconsts = [[0u32; 4]; fragment::CONSTS];
         for (i, c) in fconsts.iter_mut().enumerate() {
             *c = [0, 1, 2, 3].map(|k| r(US_ALU_CONST + 16 * i as u32 + 4 * k) & 0xff_ffff);
@@ -735,6 +750,11 @@ pub fn project(cfg: &Config, cv: &ClipVertex) -> Option<Vertex> {
 }
 
 impl Config {
+    /// Whether any texture the draw reads has mipmap levels.
+    pub fn mipmapped(&self) -> bool {
+        self.tex.iter().flatten().any(|t| t.mipmapped())
+    }
+
     /// Subpixel units as 28.4 fixed point, to the nearest (*approximation*: the rasteriser's
     /// 1/16 grid stands in for the chip's 1/12 or 1/16).
     pub fn subpixels(&self, v: u32) -> i64 {

@@ -471,6 +471,7 @@ impl<M: HostMem> R300Engine<M> {
                 self.stats.triangles += 1;
                 job.cur = Triangle::new(v, job.clip).map(|mut t| {
                     t.front = positive != job.cfg.front_cw;
+                    t.deriv = job.cfg.mipmapped();
                     t
                 });
                 continue;
@@ -520,15 +521,31 @@ impl<M: HostMem> R300Engine<M> {
             .iter()
             .map(|s| pipeline::fragment_regs(cfg, &s.packet))
             .collect();
+        // The first level reads the interpolated coordinates, so the neighbours' registers there
+        // are the coordinates one pixel away; later levels are refused for mipmapped textures.
+        let nbrs = cfg.mipmapped().then(|| {
+            let regs = |at: fn(&crate::raster::Sample) -> &Vec<u32>| -> Vec<FragmentState> {
+                batch
+                    .iter()
+                    .map(|s| pipeline::fragment_regs(cfg, at(s)))
+                    .collect()
+            };
+            (regs(|s| &s.dx), regs(|s| &s.dy))
+        });
         for (l, level) in cfg.fprog.levels.iter().enumerate() {
             if level.tex.iter().any(|t| t.op != TexOp::Nop) {
                 let mut unit = Sampler {
                     vram: &self.vram,
                     tex: &cfg.tex,
                     missed: false,
+                    nbr: None,
                 };
-                for st in frags.iter_mut() {
+                for (i, st) in frags.iter_mut().enumerate() {
                     for t in &level.tex {
+                        unit.nbr = nbrs
+                            .as_ref()
+                            .filter(|_| l == 0)
+                            .map(|(x, y)| (x[i].regs[t.src as usize], y[i].regs[t.src as usize]));
                         t.run(st, &mut unit);
                     }
                 }

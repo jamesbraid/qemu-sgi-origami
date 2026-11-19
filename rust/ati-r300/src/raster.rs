@@ -36,6 +36,10 @@ pub struct Sample {
     pub packet: Vec<u32>,
     /// Whether the triangle faces the viewer.
     pub front: bool,
+    /// The packet one pixel across and one down, extrapolated by the same planes; empty unless
+    /// the triangle was asked for them (mipmapped lookups measure the level of detail with them).
+    pub dx: Vec<u32>,
+    pub dy: Vec<u32>,
 }
 
 fn edge(a: (i64, i64), b: (i64, i64), p: (i64, i64)) -> i64 {
@@ -63,6 +67,8 @@ pub struct Triangle {
     y: i32,
     /// Set by the caller, which knows the winding convention; copied to each sample.
     pub front: bool,
+    /// Set by the caller to have each sample carry its neighbours' packets.
+    pub deriv: bool,
 }
 
 impl Triangle {
@@ -106,6 +112,7 @@ impl Triangle {
             x: x0,
             y: y0,
             front: true,
+            deriv: false,
         })
     }
 
@@ -126,12 +133,15 @@ impl Triangle {
         None
     }
 
-    fn cover(&self, p: (i64, i64)) -> Option<Sample> {
+    /// Depth and rasterizer input packet at `p`, from the plane equations; outside the triangle
+    /// this extrapolates.
+    fn interpolate(&self, p: (i64, i64)) -> (u32, Vec<u32>) {
         let pt = |i: usize| (self.v[i].x, self.v[i].y);
         let e = [0, 1, 2].map(|i| edge(pt((i + 1) % 3), pt((i + 2) % 3), p));
-        if (0..3).any(|i| e[i] < 0 || (e[i] == 0 && !self.inc[i])) {
-            return None;
-        }
+        self.weigh(e)
+    }
+
+    fn weigh(&self, e: [i64; 3]) -> (u32, Vec<u32>) {
         // Barycentric weights, then the same weights over w for the perspective-correct ones.
         let b = e.map(|e| F.mul(from_i64(F, e), self.inv_area));
         let q = [0, 1, 2].map(|i| F.mul(b[i], self.v[i].inv_w));
@@ -146,12 +156,32 @@ impl Triangle {
         let packet = (0..n)
             .map(|k| F.mul(dot(&|v| v.packet[k], &q), inv_q))
             .collect();
+        (z, packet)
+    }
+
+    fn cover(&self, p: (i64, i64)) -> Option<Sample> {
+        let pt = |i: usize| (self.v[i].x, self.v[i].y);
+        let e = [0, 1, 2].map(|i| edge(pt((i + 1) % 3), pt((i + 2) % 3), p));
+        if (0..3).any(|i| e[i] < 0 || (e[i] == 0 && !self.inc[i])) {
+            return None;
+        }
+        let (z, packet) = self.weigh(e);
+        let (dx, dy) = if self.deriv {
+            (
+                self.interpolate((p.0 + SUB, p.1)).1,
+                self.interpolate((p.0, p.1 + SUB)).1,
+            )
+        } else {
+            (vec![], vec![])
+        };
         Some(Sample {
             x: self.x - 1,
             y: self.y,
             z,
             packet,
             front: self.front,
+            dx,
+            dy,
         })
     }
 }
@@ -229,6 +259,28 @@ mod tests {
         let got = f32::from_bits(s.packet[0]);
         let want = (0.46875f64 / 4.0) / (0.53125 + 0.46875 / 4.0);
         assert!((got as f64 - want).abs() < 1e-5, "{got} vs {want}");
+    }
+
+    #[test]
+    fn a_sample_can_carry_the_packet_one_pixel_across_and_down() {
+        // The attribute is x / 16 + y / 8 in pixels, so a step across adds 1/16 and a step down 1/8.
+        let mk = |x: i64, y: i64| Vertex {
+            x: x * SUB,
+            y: y * SUB,
+            z: F.one(),
+            inv_w: F.one(),
+            packet: vec![(x as f32 / 16.0 + y as f32 / 8.0).to_bits()],
+        };
+        let mut t = Triangle::new([mk(0, 0), mk(16, 0), mk(0, 16)], (0, 0, 15, 15)).unwrap();
+        t.deriv = true;
+        let s = std::iter::from_fn(|| t.next())
+            .find(|s| (s.x, s.y) == (3, 2))
+            .unwrap();
+        let f = |v: &[u32]| f32::from_bits(v[0]);
+        assert!((f(&s.dx) - f(&s.packet) - 1.0 / 16.0).abs() < 1e-5);
+        assert!((f(&s.dy) - f(&s.packet) - 1.0 / 8.0).abs() < 1e-5);
+        let mut t = Triangle::new([mk(0, 0), mk(16, 0), mk(0, 16)], (0, 0, 15, 15)).unwrap();
+        assert!(t.next().unwrap().dx.is_empty(), "not asked for, not made");
     }
 
     #[test]
