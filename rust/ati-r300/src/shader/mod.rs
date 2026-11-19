@@ -10,3 +10,5 @@
 pub mod float;
 pub mod fragment;
 pub mod vertex;
+pub mod wgsl;
+pub mod wgsl_lib;

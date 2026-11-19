@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Own package and workspace so wgpu's dependency tree stays out of ati-r300's
+# lock file. Run with `cargo test` from this directory.
+[workspace]
+
+[package]
+name = "ati-r300-gpu-parity"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+description = "Checks the translated R300 shader kernels against the CPU interpreters on Vulkan adapters"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+ati-r300 = { path = ".." }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "parking_lot"] }
+pollster = "0.4"

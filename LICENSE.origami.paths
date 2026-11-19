@@ -1573,6 +1573,11 @@ rust/ati-r300/src/shader/float.rs
 rust/ati-r300/src/shader/mod.rs
 rust/ati-r300/src/shader/fragment.rs
 rust/ati-r300/src/shader/vertex.rs
+rust/ati-r300/gpu-parity/Cargo.toml
+rust/ati-r300/gpu-parity/tests/common/mod.rs
+rust/ati-r300/gpu-parity/tests/gpu_parity.rs
+rust/ati-r300/src/shader/wgsl.rs
+rust/ati-r300/src/shader/wgsl_lib.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
