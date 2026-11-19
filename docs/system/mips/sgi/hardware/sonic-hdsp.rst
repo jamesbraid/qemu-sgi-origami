@@ -2095,6 +2095,15 @@ routine is one two-word instruction (*established*,
 one; without it the core ran on through the vector table.
 ``dsp56300-loop-interrupt-exit.patch`` returns from a compiled DO loop when
 a callback raises an interrupt, rather than after up to 4096 cycles.
+``dsp56300-idle-loop.patch`` charges the rest of a run to a store-free loop
+that came back to its start with no register changed, as the interpreter
+does for a core waiting on its peripherals.
+``dsp56300-loop-end-behind.patch`` stops a DO loop's end from splitting
+code that the loop calls past that end into one-instruction blocks.
+``dsp56300-callback-exit.patch`` ends a compiled block after any
+instruction whose memory callback raised an interrupt, not only after
+MOVEP, and after an inline REP or the last pass of an inline DO loop
+whose body did.
 
 Limits, from the crate's own list (*established* from its documentation, not
 yet checked against the card's firmware): 16-bit arithmetic mode,
@@ -2950,6 +2959,13 @@ with what would settle it:
    * - Flash backing file in migration
      - Not in the stream; the destination names the same image
      - Nothing on the card's side
+   * - JIT idle-loop skip
+     - A loop that comes back to its start with no register changed and no
+       store is charged the rest of the run's cycles without executing them,
+       as the interpreter does (*approximation*)
+     - A core's cycle-exact polling against the sample clock. No qtest
+       discriminates it; the crate's ``test_idle_*`` unit tests cover the
+       skip
    * - JIT Sixteen-bit Compatibility mode
      - SR.SC makes AGU and PCU moves, address calculations and DO counts 16
        bits wide in the JIT (*established*, :src:`nxp-dsp56300fm-5 section

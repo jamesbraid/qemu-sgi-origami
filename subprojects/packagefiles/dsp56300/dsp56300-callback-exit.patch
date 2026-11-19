@@ -1,0 +1,388 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+index 8d31a1e..655165e 100644
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -991,6 +991,83 @@ mod tests {
+         }
+     }
+ 
++    /// Runs `prog` with R0 = $ffff80, whose write callback raises an interrupt
++    /// on write `raise_at`; returns B0 as the handler saw it, run as blocks
++    /// or (`step`) one instruction at a time.
++    fn store_raise_b0(prog: &[u32], raise_at: u32, step: bool) -> u32 {
++        static DSP: std::sync::atomic::AtomicPtr<DspJit> =
++            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
++        static WRITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++        static RAISE_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut c_void, _: u32) -> u32 {
++            0
++        }
++        unsafe extern "C" fn write(_: *mut c_void, _: u32, _: u32) {
++            let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
++            if n == RAISE_AT.load(std::sync::atomic::Ordering::Relaxed) {
++                let dsp = DSP.load(std::sync::atomic::Ordering::Relaxed);
++                unsafe { dsp56300_raise_interrupt(dsp, 0x40, 1, false) };
++            }
++        }
++
++        unsafe {
++            let dsp = make_dsp();
++            DSP.store(dsp, std::sync::atomic::Ordering::Relaxed);
++            WRITES.store(0, std::sync::atomic::Ordering::Relaxed);
++            RAISE_AT.store(raise_at, std::sync::atomic::Ordering::Relaxed);
++            (*dsp).state.map.x_regions.push(MemoryRegion {
++                start: 0xFFFF80,
++                end: 0x1000000,
++                kind: RegionKind::Callback {
++                    opaque: std::ptr::null_mut(),
++                    read_fn: read,
++                    write_fn: write,
++                },
++            });
++            for (a, w) in prog.iter().enumerate() {
++                dsp56300_write_memory(dsp, CMemSpace::P, a as u32, *w);
++            }
++            dsp56300_write_memory(dsp, CMemSpace::P, 0x40, 0x511000); // move b0,x:$10
++            dsp56300_write_memory(dsp, CMemSpace::X, 0x10, 0xFFFFFF);
++            (*dsp).state.registers[dsp56300_emu::core::reg::SR] = 0; // unmasked
++            (*dsp).state.registers[dsp56300_emu::core::reg::R0] = 0xFFFF80;
++            for _ in 0..40 {
++                if step {
++                    dsp56300_step(dsp);
++                } else {
++                    dsp56300_run(dsp, 1);
++                }
++            }
++            let b0 = dsp56300_read_memory(dsp, CMemSpace::X, 0x10);
++            dsp56300_destroy(dsp);
++            b0
++        }
++    }
++
++    #[test]
++    fn test_interrupt_raised_by_store_taken_promptly() {
++        // A plain MOVE into a callback region, a REP of one, and the last
++        // pass of an inline DO of one all end the block when the callback
++        // raises an interrupt, as MOVEP's write already does.
++        const INC_B4: [u32; 6] = [0x000009, 0x000009, 0x000009, 0x000009, 0x0AF080, 0];
++        let cases: [(&str, Vec<u32>, u32); 3] = [
++            ("move", [&[0x447000, 0xFFFF80][..], &INC_B4].concat(), 1),
++            ("rep", [&[0x0603A0, 0x446000][..], &INC_B4].concat(), 1),
++            (
++                "do",
++                [&[0x060280, 0x000002, 0x446000][..], &INC_B4].concat(),
++                2,
++            ),
++        ];
++        for (name, mut prog, raise_at) in cases {
++            let park = prog.len() as u32 - 2;
++            prog[park as usize + 1] = park; // jmp * at the end
++            let stepped = store_raise_b0(&prog, raise_at, true);
++            assert!(stepped < 4, "{name}: stepped run took it at {stepped}");
++            assert_eq!(store_raise_b0(&prog, raise_at, false), stepped, "{name}");
++        }
++    }
++
+     #[test]
+     fn test_c_quickstart() {
+         assert_eq!(unsafe { quickstart_test() }, 0);
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+index ee482ee..f86aa1f 100644
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -70,6 +70,7 @@ impl<'a> Emitter<'a> {
+         read_fn: unsafe extern "C" fn(*mut std::ffi::c_void, u32) -> u32,
+         addr: Value,
+     ) -> Value {
++        self.called_out = true;
+         // Deliberately NOT a `defer_hazard_sites` bump: pending flags
+         // already ride across callback calls unmaterialized (see
+         // emit_call_read_accu24), so "callbacks do not read SR" is a
+@@ -106,6 +107,7 @@ impl<'a> Emitter<'a> {
+         addr: Value,
+         val: Value,
+     ) {
++        self.called_out = true;
+         // No `defer_hazard_sites` bump - see emit_callback_read_dyn.
+         let fn_val = self
+             .builder
+@@ -204,6 +206,7 @@ impl<'a> Emitter<'a> {
+     /// `jit_read_mem(state, space, addr)`: the run-time region walk, for
+     /// addresses outside the space's RAM.
+     fn emit_read_mem_helper(&mut self, space: MemSpace, addr: Value) -> Value {
++        self.called_out = true;
+         let fn_ptr = self.builder.ins().iconst(
+             self.ptr_ty,
+             crate::core::jit_read_mem as *const () as usize as i64,
+@@ -225,6 +228,7 @@ impl<'a> Emitter<'a> {
+     /// `jit_write_mem(state, space, addr, val)` for X/Y addresses outside
+     /// the space's RAM.
+     fn emit_write_mem_helper(&mut self, space: MemSpace, addr: Value, val: Value) {
++        self.called_out = true;
+         let fn_ptr = self
+             .builder
+             .ins()
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index bd2631b..007da7d 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -441,6 +441,8 @@ pub struct Emitter<'a> {
+     sr_written: bool,
+     /// Some instruction in the block stores to memory.
+     stored: bool,
++    /// The instruction being emitted calls out to a callback or region walk.
++    called_out: bool,
+ }
+ 
+ impl<'a> Emitter<'a> {
+@@ -539,6 +541,7 @@ impl<'a> Emitter<'a> {
+             sc: false,
+             sr_written: false,
+             stored: false,
++            called_out: false,
+         }
+     }
+ 
+@@ -1703,6 +1706,49 @@ impl<'a> Emitter<'a> {
+         )
+     }
+ 
++    /// Return to the run loop at `next_pc` if a callback asked for it
++    /// (`exit_requested`), with everything the block holds flushed.
++    fn emit_exit_check(&mut self, next_pc: u32) {
++        // Materialize pending CCR before the branch: the
++        // early-return arm calls flush_all_to_memory but never
++        // flush_pending_flags, so a preceding instruction's
++        // deferred flag computation would be dropped on exit
++        // (the continue-path flush in finalize_and_return never
++        // runs). Flushing pre-brif is safe - the SSA values
++        // dominate both paths.
++        self.flush_pending_flags();
++        // Flush accumulated cycles BEFORE the branch so both
++        // the early-return and continue paths see the correct
++        // total_cycles in Cranelift. (pending_cycles is a Rust
++        // compile-time accumulator; flushing only in early_ret
++        // would reset it to 0 for the continue path too, losing
++        // cycles on the normal path.)
++        self.flush_pending_cycles();
++
++        let off_exit = offset_of!(DspState, exit_requested) as i32;
++        let exit_val = self
++            .builder
++            .ins()
++            .load(types::I8, Self::flags(), self.state_ptr, off_exit);
++
++        let early_ret = self.builder.create_block();
++        let cont = self.builder.create_block();
++        self.builder.ins().brif(exit_val, early_ret, &[], cont, &[]);
++
++        // Early-return block: flush promoted regs, store next PC, return.
++        self.builder.switch_to_block(early_ret);
++        self.builder.seal_block(early_ret);
++        self.flush_all_to_memory();
++        let ret_cycles = self.builder.use_var(self.total_cycles);
++        let next_pc_val = self.builder.ins().iconst(types::I32, next_pc as i64);
++        self.store_pc(next_pc_val);
++        self.builder.ins().return_(&[ret_cycles]);
++
++        // Continue block.
++        self.builder.switch_to_block(cont);
++        self.builder.seal_block(cont);
++    }
++
+     /// The instruction ends its block: it writes P memory, so what follows
+     /// compiles afresh, or SR, whose SC bit compiled code is specialised on.
+     fn ends_block(inst: &Instruction) -> bool {
+@@ -1862,6 +1908,7 @@ impl<'a> Emitter<'a> {
+                     ended_with_terminator = true;
+                     break;
+                 }
++                self.called_out = false;
+                 self.emit_rep_inline(&inst, pc);
+                 // REP consumes itself (1 word) + the repeated instruction
+                 let rep_inst_pc = pc + 1;
+@@ -1876,12 +1923,17 @@ impl<'a> Emitter<'a> {
+                 if pc >= stop_pc {
+                     break;
+                 }
++                // REP is not interruptible: a callback's request waits for it.
++                if self.called_out {
++                    self.emit_exit_check(pc);
++                }
+             } else if Self::is_do_instruction(&inst) {
+                 // DO/DOR: try to inline as Cranelift loop if body is safe.
+                 // DO FOREVER cannot be inlined (would create an infinite native loop).
+                 let is_forever = matches!(inst, Instruction::DoForever | Instruction::DorForever);
+                 let la = Self::compute_do_la(&inst, pc, next_word);
+                 if !is_forever && Self::is_do_body_inlineable(self.map, pc + 2, la, stop_pc) {
++                    self.called_out = false;
+                     self.emit_do_inline(&inst, pc, la);
+                     // Count body instructions for the max_len budget.
+                     let body_count = Self::count_body_instructions(self.map, pc + 2, la);
+@@ -1891,6 +1943,10 @@ impl<'a> Emitter<'a> {
+                     if pc >= stop_pc {
+                         break;
+                     }
++                    // The loop checks between passes; this covers its last.
++                    if self.called_out {
++                        self.emit_exit_check(pc);
++                    }
+                 } else {
+                     // Body not inlineable -- fall back to block terminator.
+                     self.emit_instruction(&inst, pc, next_word);
+@@ -1900,13 +1956,15 @@ impl<'a> Emitter<'a> {
+                 }
+             } else {
+                 let is_terminator = Self::is_block_terminator(&inst);
+-                let check_exit = Self::needs_exit_check(&inst);
+ 
+                 // Emit the instruction IR
+                 let arm_mark = self.fault_arm_sites;
+                 self.sr_written = false;
++                self.called_out = false;
+                 self.emit_instruction(&inst, pc, next_word);
+                 debug_assert!(!self.sr_written || Self::ends_block(&inst));
++                // Any callback may raise an interrupt, not only a MOVEP's.
++                let check_exit = Self::needs_exit_check(&inst) || self.called_out;
+ 
+                 count += 1;
+                 pc += inst_len;
+@@ -1924,44 +1982,7 @@ impl<'a> Emitter<'a> {
+                 // set_halt_requested) when it needs the block to return
+                 // to the run loop.
+                 if check_exit && !is_terminator {
+-                    // Materialize pending CCR before the branch: the
+-                    // early-return arm calls flush_all_to_memory but never
+-                    // flush_pending_flags, so a preceding instruction's
+-                    // deferred flag computation would be dropped on exit
+-                    // (the continue-path flush in finalize_and_return never
+-                    // runs). Flushing pre-brif is safe - the SSA values
+-                    // dominate both paths.
+-                    self.flush_pending_flags();
+-                    // Flush accumulated cycles BEFORE the branch so both
+-                    // the early-return and continue paths see the correct
+-                    // total_cycles in Cranelift. (pending_cycles is a Rust
+-                    // compile-time accumulator; flushing only in early_ret
+-                    // would reset it to 0 for the continue path too, losing
+-                    // cycles on the normal path.)
+-                    self.flush_pending_cycles();
+-
+-                    let off_exit = offset_of!(DspState, exit_requested) as i32;
+-                    let exit_val =
+-                        self.builder
+-                            .ins()
+-                            .load(types::I8, Self::flags(), self.state_ptr, off_exit);
+-
+-                    let early_ret = self.builder.create_block();
+-                    let cont = self.builder.create_block();
+-                    self.builder.ins().brif(exit_val, early_ret, &[], cont, &[]);
+-
+-                    // Early-return block: flush promoted regs, store next PC, return.
+-                    self.builder.switch_to_block(early_ret);
+-                    self.builder.seal_block(early_ret);
+-                    self.flush_all_to_memory();
+-                    let ret_cycles = self.builder.use_var(self.total_cycles);
+-                    let next_pc_val = self.builder.ins().iconst(types::I32, pc as i64);
+-                    self.store_pc(next_pc_val);
+-                    self.builder.ins().return_(&[ret_cycles]);
+-
+-                    // Continue block.
+-                    self.builder.switch_to_block(cont);
+-                    self.builder.seal_block(cont);
++                    self.emit_exit_check(pc);
+                 }
+ 
+                 if is_terminator || pc >= stop_pc || Self::ends_block(&inst) {
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index c74b020..2dee532 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1061,6 +1061,19 @@ impl DspState {
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+         self.cycle_budget += cycles;
+         self.idle = None; // the host may have changed memory since the last run
++        self.exit_requested = false;
++        // A request raised between runs is arbitrated after the next
++        // instruction, as the core does, rather than after a whole block.
++        if self.interrupts.state == InterruptState::None && self.cycle_budget > 0 {
++            let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
++            let takeable = (0..interrupt::COUNT).any(|i| {
++                self.interrupts.pending(i)
++                    && (self.interrupts.ipl[i] == 3 || self.interrupts.ipl[i] >= ipl_sr)
++            });
++            if takeable && self.power_state == PowerState::Normal && !self.loop_rep {
++                self.cycle_budget -= self.step_one(jit);
++            }
++        }
+ 
+         while self.cycle_budget > 0 && !self.halt_requested {
+             // One read at the top of every iteration when profiling: the
+@@ -1885,6 +1898,66 @@ mod tests {
+         assert_eq!(s.registers[reg::A0], 1);
+     }
+ 
++    /// `inc b` x4 then `jmp *`, with an interrupt raised before the run
++    /// whose fast handler stores B0; returns that B0, stepped or as blocks.
++    fn raised_between_runs_b0(step: bool) -> u32 {
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..6].copy_from_slice(&[0x000009, 0x000009, 0x000009, 0x000009, 0x0C0004, 0]);
++        pram[0x40] = 0x511000; // move b0,x:$10
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.registers[reg::SR] = 0; // unmasked
++        s.write_memory(crate::core::MemSpace::X, 0x10, 0xFFFFFF);
++        s.interrupts.raise(0x20, 1, false);
++        for _ in 0..20 {
++            if step {
++                s.execute_one(&mut jit);
++            } else {
++                s.run(&mut jit, 1);
++            }
++        }
++        s.read_memory(crate::core::MemSpace::X, 0x10)
++    }
++
++    #[test]
++    fn test_interrupt_raised_between_runs_taken_promptly() {
++        let stepped = raised_between_runs_b0(true);
++        assert!(stepped < 4, "stepped run took it at {stepped}");
++        assert_eq!(raised_between_runs_b0(false), stepped);
++    }
++
++    #[test]
++    fn test_stale_exit_request_does_not_split_block() {
++        // A request raised between runs is handled at the run loop's top, so
++        // it must not also end the first block at its first callback.
++        use crate::core::{MemoryRegion, RegionKind};
++        unsafe extern "C" fn read(_: *mut std::ffi::c_void, _: u32) -> u32 {
++            0
++        }
++        unsafe extern "C" fn write(_: *mut std::ffi::c_void, _: u32, _: u32) {}
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..4].copy_from_slice(&[0x447000, 0xFFFF80, 0x000000, 0x000087]);
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.x_regions.push(MemoryRegion {
++            start: 0xFFFF80,
++            end: 0x1000000,
++            kind: RegionKind::Callback {
++                opaque: std::ptr::null_mut(),
++                read_fn: read,
++                write_fn: write,
++            },
++        });
++        let mut s = DspState::new(map);
++        s.exit_requested = true;
++        s.run(&mut jit, 100);
++        assert_eq!(jit.stats.block_entries, 1);
++    }
++
+     #[test]
+     fn test_subroutine_past_loop_end_compiles_whole() {
+         // `do #3,L; jsr $10; L: nop; jmp *` with `$10: inc a x3; rts`: the

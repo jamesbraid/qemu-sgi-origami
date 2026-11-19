@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -62,6 +62,10 @@
+     /// that pages overlays invalidates tens of thousands of times a second
+     /// from the run loop.
+     max_span: u32,
++    /// `blocks[lo..hi]` holds every entry ever inserted; a reset clears only
++    /// that, not all of a PRAM that is millions of entries wide.
++    lo: usize,
++    hi: usize,
+ }
+ 
+ impl CodeCache {
+@@ -69,17 +73,25 @@
+         Self {
+             blocks: vec![None; pram_size],
+             max_span: 0,
++            lo: pram_size,
++            hi: 0,
+         }
+     }
+ 
+     fn insert(&mut self, pc: u32, block: CompiledBlock) {
+         self.max_span = self.max_span.max(block.end_pc.saturating_sub(pc));
++        self.lo = self.lo.min(pc as usize);
++        self.hi = self.hi.max(pc as usize + 1);
+         self.blocks[pc as usize] = Some(block);
+     }
+ 
+     /// Invalidate all cached blocks (e.g. when P-memory changes).
+     fn invalidate_all(&mut self) {
+-        self.blocks.fill(None);
++        if self.lo < self.hi {
++            self.blocks[self.lo..self.hi].fill(None);
++        }
++        self.lo = self.blocks.len();
++        self.hi = 0;
+     }
+ 
+     /// Invalidate only blocks whose code range [start_pc, end_pc) overlaps [lo, hi].
+@@ -255,6 +267,9 @@
+     /// The step path's last instruction at each PC, ahead of `instr_cache`:
+     /// interrupt delivery steps and would otherwise decode and hash each one.
+     step_cache: Vec<Option<StepEntry>>,
++    /// `step_cache[step_lo..step_hi]` holds every entry ever set.
++    step_lo: usize,
++    step_hi: usize,
+     /// Perf map file for profiling JIT blocks with `perf record` (Linux only).
+     #[cfg(target_os = "linux")]
+     perf_map: Option<std::fs::File>,
+@@ -365,6 +380,8 @@
+             cache: CodeCache::new(pram_size),
+             instr_cache: HashMap::new(),
+             step_cache: vec![None; pram_size],
++            step_lo: pram_size,
++            step_hi: 0,
+             #[cfg(target_os = "linux")]
+             perf_map: None,
+             pram_size,
+@@ -490,7 +507,11 @@
+     pub fn invalidate_cache(&mut self) {
+         self.cache.invalidate_all();
+         self.instr_cache.clear();
+-        self.step_cache.fill(None);
++        if self.step_lo < self.step_hi {
++            self.step_cache[self.step_lo..self.step_hi].fill(None);
++        }
++        self.step_lo = self.step_cache.len();
++        self.step_hi = 0;
+         // Retained translations point into the module's code memory, which
+         // is about to be freed.
+         self.translations.clear();
+@@ -716,6 +737,8 @@
+         let (func, len) = self.lookup_or_compile_instruction(pc, opcode, next_word, sc, map);
+         if let Some(slot) = self.step_cache.get_mut(pc as usize) {
+             *slot = Some(StepEntry { opcode, next_word, sc, func, len });
++            self.step_lo = self.step_lo.min(pc as usize);
++            self.step_hi = self.step_hi.max(pc as usize + 1);
+         }
+         (func, len)
+     }
+@@ -1502,6 +1525,35 @@
+     }
+ 
+     #[test]
++    fn test_invalidate_cache_clears_blocks_and_steps() {
++        // A reset clears only the span of entries ever set: both caches must
++        // still come back empty, and refill after it.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++
++        for w in pram.iter_mut().take(8) {
++            *w = 0x000008; // INC A
++        }
++        pram[8] = 0x0C0008; // JMP $8
++        s.run(&mut jit, 12);
++        s.pc = 0;
++        run_one(&mut s, &mut jit);
++        assert!(jit.cache.blocks[0].is_some());
++        assert!(jit.step_cache.iter().any(|e| e.is_some()));
++
++        jit.invalidate_cache();
++        assert!(jit.cache.blocks.iter().all(|b| b.is_none()));
++        assert!(jit.step_cache.iter().all(|e| e.is_none()));
++
++        s.pc = 0;
++        s.run(&mut jit, 12);
++        assert!(jit.cache.blocks[0].is_some());
++    }
++
++    #[test]
+     fn test_invalidate_range_block_cache() {
+         // Compile blocks via run(), then invalidate a range and verify
+         // only overlapping blocks are evicted.

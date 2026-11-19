@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index f950863..7ed5957 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -599,8 +599,11 @@ pub struct DspState {
+     /// Last unimplemented-mode bit combination already reported, so the cold
+     /// path is entered once per distinct combination rather than per block.
+     pub(crate) unimpl_reported: u32,
+-    /// The last short backward branch: its target and register hash.
+-    pub(crate) idle: Option<(u32, u64)>,
++    /// The last short backward branch: its target, and the registers and
++    /// stack top as they were there.
++    pub(crate) idle: Option<u32>,
++    pub(crate) idle_regs: [u32; reg::COUNT],
++    pub(crate) idle_top: [u32; 2],
+     /// A block that stores ran since that branch.
+     pub(crate) idle_stored: bool,
+ }
+@@ -641,6 +644,8 @@ impl DspState {
+             warned_bits: 0,
+             unimpl_reported: 0,
+             idle: None,
++            idle_regs: [0; reg::COUNT],
++            idle_top: [0; 2],
+             idle_stored: false,
+         }
+     }
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 75ce20f..6f51615 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1027,27 +1027,10 @@ impl Default for JitEngine {
+ }
+ 
+ impl DspState {
+-    /// FNV-1a over the register file and the top stack slot, in four lanes so
+-    /// the multiplies overlap: it runs on every short backward branch.
+-    fn idle_hash(&self) -> u64 {
+-        const P: u64 = 0x100_0000_01b3;
++    /// The top slot of both stack halves, which a loop's pushes and pops change.
++    fn stack_top(&self) -> [u32; 2] {
+         let top = (self.registers[reg::SP] & 0xF) as usize;
+-        let mut l = [0xcbf2_9ce4_8422_2325u64; 4];
+-        let mut chunks = self.registers.chunks_exact(4);
+-        for c in &mut chunks {
+-            l[0] = (l[0] ^ c[0] as u64).wrapping_mul(P);
+-            l[1] = (l[1] ^ c[1] as u64).wrapping_mul(P);
+-            l[2] = (l[2] ^ c[2] as u64).wrapping_mul(P);
+-            l[3] = (l[3] ^ c[3] as u64).wrapping_mul(P);
+-        }
+-        for &w in chunks
+-            .remainder()
+-            .iter()
+-            .chain([&self.stack[0][top], &self.stack[1][top]])
+-        {
+-            l[0] = (l[0] ^ w as u64).wrapping_mul(P);
+-        }
+-        l.iter().fold(0, |h, &x| (h ^ x).wrapping_mul(P))
++        [self.stack[0][top], self.stack[1][top]]
+     }
+ 
+     /// SR.SC, Sixteen-bit Compatibility mode, which compiled code bakes in.
+@@ -1362,13 +1345,18 @@ impl DspState {
+                     // the register file now would only be thrown away.
+                     self.idle = None;
+                 } else {
+-                    let hash = self.idle_hash();
+-                    if self.idle == Some((self.pc, hash)) {
++                    let top = self.stack_top();
++                    if self.idle == Some(self.pc)
++                        && self.idle_regs == self.registers
++                        && self.idle_top == top
++                    {
+                         self.cycle_count += self.cycle_budget.max(0) as u32;
+                         self.cycle_budget = 0;
+                         break;
+                     }
+-                    self.idle = Some((self.pc, hash));
++                    self.idle = Some(self.pc);
++                    self.idle_regs = self.registers;
++                    self.idle_top = top;
+                 }
+                 self.idle_stored = false;
+             }
+@@ -1980,6 +1968,33 @@ mod tests {
+         assert_eq!(a0, 1);
+     }
+ 
++    /// `cargo test --release -p dsp56300-emu -- --ignored --nocapture
++    /// idle_poll_run_cost`: host time of a run() call that ends in the idle
++    /// skip, as the ESSI slot loop makes them.
++    #[test]
++    #[ignore]
++    fn idle_poll_run_cost() {
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        // `L: jset #0,x:$ffffc5,O; jmp L`: a poll with no store, two blocks.
++        pram[..6].copy_from_slice(&[0x0A85A0, 0x000004, 0x0AF080, 0x000000, 0x000008, 0x0C0005]);
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        let mut best = f64::MAX;
++        for _ in 0..7 {
++            let t = std::time::Instant::now();
++            for _ in 0..1_000_000 {
++                s.run(&mut jit, 100);
++            }
++            best = best.min(t.elapsed().as_secs_f64() * 1e3);
++        }
++        println!(
++            "idle poll: {best:.1} ns per run() call, {:.1} blocks each",
++            jit.stats.block_entries as f64 / 7e6
++        );
++    }
++
+     #[test]
+     fn test_idle_not_taken_after_fast_handler_store() {
+         use crate::core::{MemoryRegion, RegionKind};
