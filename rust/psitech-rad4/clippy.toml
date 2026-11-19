@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# The crate needs rustc 1.94 (Cargo.toml); the tree's clippy.toml says 1.83.
+msrv = "1.94.0"

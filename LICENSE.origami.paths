@@ -1531,6 +1531,17 @@ rust/hw/misc/sgi-bic-board-interface/Cargo.toml
 rust/hw/misc/sgi-bic-board-interface/meson.build
 rust/hw/misc/sgi-bic-board-interface/src/device.rs
 rust/hw/misc/sgi-bic-board-interface/src/lib.rs
+rust/psitech-rad4/Cargo.toml
+rust/psitech-rad4/clippy.toml
+rust/psitech-rad4/include/psitech_rad4.h
+rust/psitech-rad4/src/ffi.rs
+rust/psitech-rad4/src/lib.rs
+rust/psitech-rad4/src/rad1.rs
+rust/psitech-rad4/src/rad4.rs
+rust/psitech-rad4/src/tests/golden.rs
+rust/psitech-rad4/src/tests/mod.rs
+rust/psitech-rad4/src/tests/rad1.rs
+rust/psitech-rad4/src/tests/rad4.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
