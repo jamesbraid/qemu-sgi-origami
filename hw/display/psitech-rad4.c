@@ -50,6 +50,7 @@
 #include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
 #include "hw/input/psitech-rad4-km.h"
+#include "psitech_rad4.h"
 #include "migration/vmstate.h"
 #include "system/block-backend.h"
 #include "qemu/timer.h"
@@ -222,14 +223,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * here also resets to zero on that path.
  */
 #define RAD4_RGB_CURSOR_CONTROL     0x0030
-#define RAD4_RGB_CURSOR_HOTSPOT_X   0x0034
-#define RAD4_RGB_CURSOR_HOTSPOT_Y   0x0035
-#define RAD4_RGB_CURSOR_X_LOW       0x0036
-#define RAD4_RGB_CURSOR_X_HIGH      0x0037
-#define RAD4_RGB_CURSOR_Y_LOW       0x0038
 #define RAD4_RGB_CURSOR_Y_HIGH      0x0039
 #define RAD4_CURSOR_CONTROL_CE      (1u << 0)   /* Cursor Enabling, page 37 */
-#define RAD4_CURSOR_HOTSPOT_MASK    0x3f        /* 6 bits, page 38 */
 
 /*
  * Cursor/cross-hair look-up table, indices 0x0a10-0x0a1f (IBM page 27's
@@ -278,7 +273,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
 /*
  * Cursor pixel map, index 0x2000-0x23ff: a plain 1Kx8 SRAM (IBM page 27), two
  * bits per pixel packed four to a byte,
- * least-significant pair first, sixteen bytes per 64-pixel row (IBM page 3,
+ * most-significant pair first, sixteen bytes per 64-pixel row (IBM page 3,
  * "Cursor Pixel Map", and Tables 3-4).
  * Each two-bit value selects a transparent pixel (0) or one of the three
  * primary-color LUT entries above (1-3);
@@ -342,36 +337,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
 #define RAD4_COLOR_LUT_CYCLES   3
 
 /*
- * FB_WAT entry bit layout, same document page 47's "X'1000-10FF FB_WAT"
- * table: a 10-bit value with START_ADDR in
- * bits 9-6, PIX_FORM in bits 5-4, BS in bit 3, MODE in bits 2-1 and TR in bit
- * 0. Table 1 on page 2 adds START_ADDR
- * to the pixel's index data to form the color LUT address; this model only
- * evidences PIX_FORM 8bpp (00) in Index
- * mode, so RAD4_WAT_PIXFORM_8BPP gates that formula and anything else is
- * traced rather than guessed at. Page 48's OL_WAT entry uses the same field
- * positions with overlay meanings: PIX_FORM 00 is an 8-bit overlay and 11 a
- * double-buffered 4-bit overlay, and MODE 00 is Index.
- */
-#define RAD4_WAT_START_ADDR_SHIFT 6
-#define RAD4_WAT_START_ADDR_MASK  0xf
-#define RAD4_WAT_PIXFORM_SHIFT    4
-#define RAD4_WAT_PIXFORM_MASK     0x3
-#define RAD4_WAT_PIXFORM_8BPP     0x0
-#define RAD4_WAT_PIXFORM_12BPP    0x1
-#define RAD4_WAT_PIXFORM_16BPP    0x2
-#define RAD4_WAT_PIXFORM_24BPP    0x3
-#define RAD4_WAT_BS               (1u << 3)
-#define RAD4_WAT_MODE_SHIFT       1
-#define RAD4_WAT_MODE_MASK        0x3
-#define RAD4_WAT_MODE_INDEX       0x0
-#define RAD4_WAT_MODE_GREY        0x1
-#define RAD4_WAT_MODE_TRUE        0x3
-#define RAD4_WAT_TR               (1u << 0)
-#define RAD4_OL_WAT_PIXFORM_8BIT  0x0
-#define RAD4_OL_WAT_PIXFORM_4BIT  0x3
-
-/*
  * Two cycle transfer of a 10-bit WAT entry, same document page 4's Table 5:
  * the first cycle carries bits 9-2 in bit
  * positions 7-0 of the byte, the second carries bits 1-0 in bit positions
@@ -389,37 +354,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * attribute tables (page 46).
  */
 #define RAD4_RGB_CONF1              0x0001
-#define RAD4_RGB_CONF4              0x0004
-#define RAD4_RGB_FB_WAT_SEGMENT     0x0006
-#define RAD4_RGB_OL_WAT_SEGMENT     0x0007
-#define RAD4_RGB_AUX_FB_WAT_SEGMENT 0x0008
 #define RAD4_RGB_AUX_OL_WAT_SEGMENT 0x0009
 #define RAD4_RGB_CHROMA_KEY0        0x0010
 #define RAD4_RGB_CHROMA_MASK0       0x0012
 #define RAD4_RGB_AUX_FB_WAT         0x0e00
 #define RAD4_RGB_AUX_OL_WAT         0x0f00
 #define RAD4_RGB_AUX_WAT_COUNT      16
-
-#define RAD4_CONF1_MUX_SHIFT        5
-#define RAD4_CONF1_MUX_4TO1_BASIC   0x1
-#define RAD4_CONF1_OVLY_SHIFT       3
-#define RAD4_CONF1_OVLY_MASK        0x3
-#define RAD4_CONF1_OVLY_NONE        0x0
-#define RAD4_CONF1_OVLY_8BIT        0x1
-#define RAD4_CONF1_LWID_MASK        0x7
-#define RAD4_CONF4_FB_WID_SHIFT     3
-#define RAD4_CONF4_FB_WID_MASK      0xf
-#define RAD4_CONF4_SWE              (1u << 2)
-#define RAD4_CONF4_AOW              (1u << 1)
-#define RAD4_CONF4_AFW              (1u << 0)
-
-/* AUX_FB_WAT and AUX_OL_WAT bit 2, page 46: bypass the gamma tables. */
-#define RAD4_AUX_WAT_GAMMA_BYPASS   (1u << 2)
-
-/* AUX_OL_WAT entry, page 46: CK in bit 5, OL enable in bit 3, OT in bit 0. */
-#define RAD4_AUX_OL_WAT_CK          (1u << 5)
-#define RAD4_AUX_OL_WAT_OL          (1u << 3)
-#define RAD4_AUX_OL_WAT_OT          (1u << 0)
 
 /*
  * The top byte of RAD4's 32-bit software pixel word. The RGB561 4:1 basic
@@ -873,375 +813,6 @@ static void rad4_rgb_reserved_advance(PsitechRad4State *s, uint16_t index,
 }
 
 /*
- * How the window-ID input addresses the window attribute tables, decoded once
- * per scanout pass from CONF/1, CONF/4 and the segment registers (IBM RGB561
- * Architecture pages 15-17, 29 and 32-34). CONF/1's LWID gives the number of
- * logical window-ID bits, taken from the least significant end of the
- * window-ID input. In common mode (CONF/4 SWE clear) those bits address both
- * FB_WAT and OL_WAT. In split mode the low FB_WID of them address FB_WAT and
- * the rest address OL_WAT. Address bits a table does not receive come from
- * its segment register, so a table that receives none uses the segment
- * register's entry for every pixel.
- */
-typedef struct Rad4WatLayout {
-    uint8_t lwid_mask;
-    uint8_t fb_bits;
-    uint8_t ol_bits;
-    uint8_t ol_shift;
-    uint8_t fb_segment;
-    uint8_t ol_segment;
-    uint8_t aux_fb_segment;
-    bool aux_fb_msb;
-    uint8_t aux_ol_segment;
-    bool aux_ol_msb;
-    unsigned overlay;
-    bool overlay_reported;
-    bool fb_reported;
-} Rad4WatLayout;
-
-/* The low @bits bits of a window ID; @bits may be 0 to 8. */
-static uint8_t rad4_wid_mask(unsigned bits)
-{
-    return (1u << bits) - 1;
-}
-
-static unsigned rad4_lwid_bits(uint8_t conf1)
-{
-    unsigned lwid = conf1 & RAD4_CONF1_LWID_MASK;
-
-    /* Page 29: 000, 001, 010 and 011 select 0, 2, 4 and 6; 1xx selects 8. */
-    return lwid >= 4 ? 8 : lwid * 2;
-}
-
-static void rad4_wat_layout(PsitechRad4State *s, Rad4WatLayout *l)
-{
-    uint8_t conf1 = s->rgb_store[RAD4_RGB_CONF1];
-    uint8_t conf4 = s->rgb_store[RAD4_RGB_CONF4];
-    unsigned lwid = rad4_lwid_bits(conf1);
-
-    l->lwid_mask = rad4_wid_mask(lwid);
-    if (conf4 & RAD4_CONF4_SWE) {
-        unsigned fb_wid = (conf4 >> RAD4_CONF4_FB_WID_SHIFT) &
-                          RAD4_CONF4_FB_WID_MASK;
-
-        /*
-         * Page 32: 1xxx selects all 8 window-ID bits for the frame buffer.
-         * The document does not say what happens when FB_WID asks for more
-         * bits than CONF/1's LWID provides; this model gives the frame
-         * buffer all of them.
-         */
-        l->fb_bits = MIN(fb_wid >= 8 ? 8 : fb_wid, lwid);
-        l->ol_bits = lwid - l->fb_bits;
-        l->ol_shift = l->fb_bits;
-    } else {
-        l->fb_bits = lwid;
-        l->ol_bits = lwid;
-        l->ol_shift = 0;
-    }
-    l->fb_segment = s->rgb_store[RAD4_RGB_FB_WAT_SEGMENT];
-    l->ol_segment = s->rgb_store[RAD4_RGB_OL_WAT_SEGMENT];
-    l->aux_fb_segment = s->rgb_store[RAD4_RGB_AUX_FB_WAT_SEGMENT] & 0xf;
-    l->aux_fb_msb = conf4 & RAD4_CONF4_AFW;
-    l->aux_ol_segment = s->rgb_store[RAD4_RGB_AUX_OL_WAT_SEGMENT] & 0xf;
-    l->aux_ol_msb = conf4 & RAD4_CONF4_AOW;
-    l->overlay = (conf1 >> RAD4_CONF1_OVLY_SHIFT) & RAD4_CONF1_OVLY_MASK;
-    /*
-     * Only the 4:1 basic serializer's pixel layout (page 9, Table 9) is
-     * modeled; the overlay port of any other mode is reported as an
-     * unimplemented overlay rather than read from the wrong bits.
-     */
-    if (l->overlay != RAD4_CONF1_OVLY_NONE &&
-        (conf1 >> RAD4_CONF1_MUX_SHIFT) != RAD4_CONF1_MUX_4TO1_BASIC) {
-        l->overlay = RAD4_CONF1_OVLY_MASK + 1;
-    }
-    l->overlay_reported = false;
-    l->fb_reported = false;
-}
-
-/*
- * A WAT address: the window-ID bits, padded above by the segment register.
- * Pages 4, 15 and 32 and Figures 2-3 take the missing bits from the segment
- * register. The note on page 29 says they are padded with zeros instead;
- * this model follows the majority, which matches zeros whenever the
- * segment register is zero, as the shipped X server leaves it.
- */
-static uint8_t rad4_wat_address(unsigned bits, uint8_t wid, uint8_t segment)
-{
-    uint8_t mask = rad4_wid_mask(bits);
-
-    return (segment & ~mask) | (wid & mask);
-}
-
-/*
- * A 16-entry auxiliary WAT address, Figures 2 and 3 on pages 16-17: with four
- * or fewer window-ID bits they are padded above by the auxiliary segment
- * register; with more, the alignment bit picks the four least or most
- * significant of them.
- */
-static uint8_t rad4_aux_wat_address(unsigned bits, uint8_t wid,
-                                    uint8_t segment, bool msb)
-{
-    if (bits <= 4) {
-        return rad4_wat_address(bits, wid, segment) & 0xf;
-    }
-    return msb ? (wid >> (bits - 4)) & 0xf : wid & 0xf;
-}
-
-static uint32_t rad4_lut_rgb(PsitechRad4State *s, uint16_t wat, uint8_t index)
-{
-    unsigned start_addr = (wat >> RAD4_WAT_START_ADDR_SHIFT) &
-                          RAD4_WAT_START_ADDR_MASK;
-    uint16_t lut_addr = (start_addr * 64 + index) & (RAD4_COLOR_LUT_COUNT - 1);
-    const uint8_t *rgb = s->color_lut[lut_addr];
-
-    return ((uint32_t)rgb[0] << 16) | ((uint32_t)rgb[1] << 8) | rgb[2];
-}
-
-/*
- * Widen an @bits-wide color component to 8 bits by repeating it from the most
- * significant end, as page 21's Table 18 does for every Direct RGB width:
- * 3 bits R2R1R0 become R2R1R0R2R1R0R2R1, 6 bits G5..G0 become G5..G0G5G4.
- */
-static uint8_t rad4_widen(uint32_t value, unsigned bits)
-{
-    uint32_t out = 0;
-    int shift = 8 - bits;
-
-    value &= (1u << bits) - 1;
-    for (; shift > -(int)bits; shift -= bits) {
-        out |= shift >= 0 ? value << shift : value >> -shift;
-    }
-    return out & 0xff;
-}
-
-static uint32_t rad4_rgb(uint8_t r, uint8_t g, uint8_t b)
-{
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-}
-
-/*
- * Interpret one raw 32-bit framebuffer word's frame-buffer layer, per its
- * FB_WAT entry (IBM RGB561 Architecture pages 9, 19-21 and 47).
- *
- * PIX_FORM selects the pixel width and BS which of the word's two buffers it
- * comes from: under the 4:1 basic serializer (Table 9) an 8-bit pixel is
- * bits 0-7 for buffer A and 8-15 for B, a 12-bit pixel 0-11 or 12-23 and a
- * 16-bit pixel 0-15 or 16-31; a 24-bit pixel is bits 0-23. Index mode looks
- * an 8-bit pixel up in the color LUT through Table 1's start-address
- * formula, LUT[START_ADDR * 64 + index]. Grey Scale mode presents an 8-bit
- * pixel to all three DAC inputs. True color mode bypasses the LUT: a 24-bit
- * pixel is already 0x00RRGGBB, and narrower pixels split into components at
- * Table 16's positions (R3G3B2, R4G4B4 and R5G6B5) and widen through Table
- * 18's bypass conversion.
- *
- * Index and Grey Scale pixels other than 8 bits, Direct RGB mode and buffer
- * B of a 24-bit pixel are not exercised by the qualified guest workload and
- * are reported once per scanout pass rather than guessed at. Components are
- * always in RGB order: the guest sets CONF/3's RGB bit, and this model does
- * not implement the BGR order it could select.
- */
-static uint32_t rad4_fb_to_rgb(PsitechRad4State *s, Rad4WatLayout *l,
-                               uint32_t word, uint8_t fb_addr)
-{
-    uint16_t wat = s->fb_wat[fb_addr];
-    unsigned mode = (wat >> RAD4_WAT_MODE_SHIFT) & RAD4_WAT_MODE_MASK;
-    unsigned pix_form = (wat >> RAD4_WAT_PIXFORM_SHIFT) &
-                        RAD4_WAT_PIXFORM_MASK;
-    bool buffer_b = wat & RAD4_WAT_BS;
-    uint32_t pixel;
-
-    switch (pix_form) {
-    case RAD4_WAT_PIXFORM_8BPP:
-        pixel = (word >> (buffer_b ? 8 : 0)) & 0xff;
-        break;
-    case RAD4_WAT_PIXFORM_12BPP:
-        pixel = (word >> (buffer_b ? 12 : 0)) & 0xfff;
-        break;
-    case RAD4_WAT_PIXFORM_16BPP:
-        pixel = (word >> (buffer_b ? 16 : 0)) & 0xffff;
-        break;
-    default:
-        pixel = word & 0x00ffffffu;
-        break;
-    }
-
-    if ((mode != RAD4_WAT_MODE_TRUE && mode != RAD4_WAT_MODE_INDEX &&
-         mode != RAD4_WAT_MODE_GREY) ||
-        (mode != RAD4_WAT_MODE_TRUE && pix_form != RAD4_WAT_PIXFORM_8BPP) ||
-        (pix_form == RAD4_WAT_PIXFORM_24BPP && buffer_b)) {
-        if (!l->fb_reported) {
-            l->fb_reported = true;
-            qemu_log_mask(LOG_UNIMP,
-                         "psitech-rad4: FB_WAT entry 0x%02x = 0x%03x is "
-                         "unimplemented; showing its low bits as 24-bit or "
-                         "8-bit data\n", fb_addr, wat);
-        }
-    }
-
-    if (mode == RAD4_WAT_MODE_TRUE) {
-        switch (pix_form) {
-        case RAD4_WAT_PIXFORM_8BPP:
-            return rad4_rgb(rad4_widen(pixel >> 5, 3),
-                            rad4_widen(pixel >> 2, 3),
-                            rad4_widen(pixel, 2));
-        case RAD4_WAT_PIXFORM_12BPP:
-            return rad4_rgb(rad4_widen(pixel >> 8, 4),
-                            rad4_widen(pixel >> 4, 4),
-                            rad4_widen(pixel, 4));
-        case RAD4_WAT_PIXFORM_16BPP:
-            return rad4_rgb(rad4_widen(pixel >> 11, 5),
-                            rad4_widen(pixel >> 5, 6),
-                            rad4_widen(pixel, 5));
-        default:
-            return pixel;
-        }
-    }
-
-    if (mode != RAD4_WAT_MODE_INDEX && mode != RAD4_WAT_MODE_GREY) {
-        return word & 0x00ffffffu;
-    }
-    pixel &= 0xff;
-    if (mode == RAD4_WAT_MODE_GREY) {
-        return rad4_rgb(pixel, pixel, pixel);
-    }
-    return rad4_lut_rgb(s, wat, pixel);
-}
-
-/*
- * The overlay layer of one pixel, or false where the frame-buffer layer
- * shows through. IBM RGB561 Architecture pages 19-21, 46 and 48: overlay data
- * is displayed only where its AUX_OL_WAT entry enables the overlay and, when
- * its OL_WAT entry enables transparency, the data does not match the
- * AUX_OL_WAT CK/OT selection: X'00, X'FF, or chroma key 0 or 1 compared under
- * its mask. Index mode looks the data up in the color LUT at the OL_WAT
- * START_ADDR.
- *
- * The 8-bit overlay port is the pixel word's top byte. PIX_FORM 11, the
- * double-buffered 4-bit overlay, takes buffer A from its low four bits and
- * buffer B from its high four (Table 9 and Table 17). Transparency compares
- * the selected buffer's 4-bit value, shifted down, and the X'FF comparison
- * against 4-bit data uses the all-ones 4-bit value; the document says
- * neither. Overlay formats with an underlay, serializer modes other than 4:1
- * basic, the 16-bit and variable overlay ports and modes other than Index are
- * not implemented. They are reported once per scanout pass and leave the
- * frame-buffer layer showing.
- */
-static bool rad4_overlay_to_rgb(PsitechRad4State *s, Rad4WatLayout *l,
-                                uint32_t word, uint8_t ol_addr,
-                                uint8_t aux_addr, uint32_t *rgb)
-{
-    uint8_t aux = s->rgb_store[RAD4_RGB_AUX_OL_WAT + aux_addr];
-    uint16_t wat = s->ol_wat[ol_addr];
-    unsigned pix_form = (wat >> RAD4_WAT_PIXFORM_SHIFT) &
-                        RAD4_WAT_PIXFORM_MASK;
-    unsigned mode = (wat >> RAD4_WAT_MODE_SHIFT) & RAD4_WAT_MODE_MASK;
-    uint8_t byte = word >> RAD4_PIXEL_WID_SHIFT;
-    uint8_t data, ones;
-
-    if (l->overlay == RAD4_CONF1_OVLY_NONE || !(aux & RAD4_AUX_OL_WAT_OL)) {
-        return false;
-    }
-    if (l->overlay != RAD4_CONF1_OVLY_8BIT ||
-        (pix_form != RAD4_OL_WAT_PIXFORM_8BIT &&
-         pix_form != RAD4_OL_WAT_PIXFORM_4BIT) ||
-        (pix_form == RAD4_OL_WAT_PIXFORM_8BIT && (wat & RAD4_WAT_BS)) ||
-        mode != RAD4_WAT_MODE_INDEX) {
-        if (!l->overlay_reported) {
-            l->overlay_reported = true;
-            qemu_log_mask(LOG_UNIMP,
-                         "psitech-rad4: overlay with CONF/1 0x%02x and "
-                         "OL_WAT entry 0x%02x = 0x%03x is unimplemented; "
-                         "showing the frame buffer\n",
-                         s->rgb_store[RAD4_RGB_CONF1], ol_addr, wat);
-        }
-        return false;
-    }
-
-    if (pix_form == RAD4_OL_WAT_PIXFORM_4BIT) {
-        data = (wat & RAD4_WAT_BS) ? byte >> 4 : byte & 0xf;
-        ones = 0xf;
-    } else {
-        data = byte;
-        ones = 0xff;
-    }
-
-    if (wat & RAD4_WAT_TR) {
-        unsigned key = ((aux & RAD4_AUX_OL_WAT_CK) ? 2 : 0) |
-                       ((aux & RAD4_AUX_OL_WAT_OT) ? 1 : 0);
-        bool transparent;
-
-        switch (key) {
-        case 0:
-            transparent = data == 0;
-            break;
-        case 1:
-            transparent = data == ones;
-            break;
-        default: {
-            uint8_t chroma = s->rgb_store[RAD4_RGB_CHROMA_KEY0 + key - 2];
-            uint8_t mask = s->rgb_store[RAD4_RGB_CHROMA_MASK0 + key - 2];
-
-            transparent = ((data ^ chroma) & mask) == 0;
-            break;
-        }
-        }
-        if (transparent) {
-            return false;
-        }
-    }
-
-    *rgb = rad4_lut_rgb(s, wat, data);
-    return true;
-}
-
-/*
- * Pass a pixel's 8-bit components through the gamma tables, page 3: each
- * component addresses its own 256x10 table, whose 10-bit entry drives the
- * DAC. The display surface carries 8 bits per component, so this model
- * shows each entry's upper 8 bits. That matches the bypass path exactly,
- * which widens an 8-bit value to 10 bits by appending its 2 most
- * significant bits.
- */
-static uint32_t rad4_gamma_rgb(PsitechRad4State *s, uint32_t rgb)
-{
-    return ((uint32_t)(s->gamma[0][(rgb >> 16) & 0xff] >> 2) << 16) |
-           ((uint32_t)(s->gamma[1][(rgb >> 8) & 0xff] >> 2) << 8) |
-           (s->gamma[2][rgb & 0xff] >> 2);
-}
-
-/*
- * One displayed pixel: the overlay layer where it shows, the frame-buffer
- * layer otherwise, then the gamma tables unless the layer's auxiliary WAT
- * entry bypasses them (page 46's GMA and GB bits). The hardware cursor is
- * composited afterwards and never passes through gamma, as page 3 requires.
- */
-static uint32_t rad4_pixel_to_rgb(PsitechRad4State *s, Rad4WatLayout *l,
-                                  uint32_t word)
-{
-    uint8_t wid = (word >> RAD4_PIXEL_WID_SHIFT) & l->lwid_mask;
-    uint8_t ol_wid = (wid >> l->ol_shift) & rad4_wid_mask(l->ol_bits);
-    uint8_t fb_addr = rad4_wat_address(l->fb_bits, wid, l->fb_segment);
-    uint8_t ol_addr = rad4_wat_address(l->ol_bits, ol_wid, l->ol_segment);
-    uint8_t aux_addr = rad4_aux_wat_address(l->ol_bits, ol_wid,
-                                            l->aux_ol_segment, l->aux_ol_msb);
-    uint8_t aux;
-    uint32_t rgb;
-
-    if (rad4_overlay_to_rgb(s, l, word, ol_addr, aux_addr, &rgb)) {
-        aux = s->rgb_store[RAD4_RGB_AUX_OL_WAT + aux_addr];
-    } else {
-        aux_addr = rad4_aux_wat_address(l->fb_bits, wid, l->aux_fb_segment,
-                                        l->aux_fb_msb);
-        aux = s->rgb_store[RAD4_RGB_AUX_FB_WAT + aux_addr];
-        rgb = rad4_fb_to_rgb(s, l, word, fb_addr);
-    }
-    if (aux & RAD4_AUX_WAT_GAMMA_BYPASS) {
-        return rgb;
-    }
-    return rad4_gamma_rgb(s, rgb);
-}
-
-/*
  * The PLX part's DMA interrupt goes only to its local interrupt output
  * (PCI 9060 Data Sheet section 3.10.2, Table 45 bits 16 and 18); the data
  * sheet's own route to the host is that output wired to the local interrupt
@@ -1665,46 +1236,38 @@ static void rad4_recognizer_feed(PsitechRad4State *s, uint32_t offset,
     }
 }
 
-/*
- * The cursor location as the guest wrote it. IBM page 38's location registers
- * are a 16-bit two's complement pair
- * with a documented valid range of -256 to +2047; bits 14-11 of the high byte
- * are specified to read back the sign
- * value regardless of what was written there. This model stores and reports
- * the full 16 bits as an ordinary signed
- * value without independently forcing that readback behavior. The qualified
- * guest workload here never reads this
- * register back, so the difference is not guest-visible in that workload, but
- * a guest that did read it back could
- * observe a difference from real hardware. That is this approximation's one
- * disclosed limitation.
- */
-static void rad4_cursor_location(PsitechRad4State *s, int *x, int *y)
+/* The scan-out arithmetic is the psitech-rad4 crate; see psitech_rad4.h. */
+static Rad4Tables rad4_tables(PsitechRad4State *s)
 {
-    *x = (int16_t)(((uint16_t)s->rgb_store[RAD4_RGB_CURSOR_X_HIGH] << 8) |
-                   s->rgb_store[RAD4_RGB_CURSOR_X_LOW]);
-    *y = (int16_t)(((uint16_t)s->rgb_store[RAD4_RGB_CURSOR_Y_HIGH] << 8) |
-                   s->rgb_store[RAD4_RGB_CURSOR_Y_LOW]);
+    return (Rad4Tables){
+        .rgb = s->rgb_store,
+        .fb_wat = s->fb_wat,
+        .ol_wat = s->ol_wat,
+        .gamma = &s->gamma[0][0],
+        .color_lut = &s->color_lut[0][0],
+        .cursor_lut = &s->cursor_lut[0][0],
+    };
 }
 
-/*
- * Where the 64x64 pixel map's top-left corner lands on screen: the location
- * registers position the hot spot (page
- * 38), so the map starts hot_x cells left and hot_y cells above it. Returns
- * whether the cursor is enabled at all
- * (page 37's CE bit).
- */
+static void rad4_cursor_location(PsitechRad4State *s, int *x, int *y)
+{
+    int32_t cx, cy;
+
+    g_assert(psitech_rad4_cursor_location(s->rgb_store, &cx, &cy) == 0);
+    *x = cx;
+    *y = cy;
+}
+
+/* The pixel map's top-left corner; returns whether the cursor is enabled. */
 static bool rad4_cursor_origin(PsitechRad4State *s, int *x0, int *y0)
 {
-    int x, y;
+    bool enabled;
+    int32_t cx, cy;
 
-    rad4_cursor_location(s, &x, &y);
-    *x0 = x - (s->rgb_store[RAD4_RGB_CURSOR_HOTSPOT_X] &
-               RAD4_CURSOR_HOTSPOT_MASK);
-    *y0 = y - (s->rgb_store[RAD4_RGB_CURSOR_HOTSPOT_Y] &
-               RAD4_CURSOR_HOTSPOT_MASK);
-    return (s->rgb_store[RAD4_RGB_CURSOR_CONTROL] &
-            RAD4_CURSOR_CONTROL_CE) != 0;
+    g_assert(psitech_rad4_cursor_origin(s->rgb_store, &enabled, &cx, &cy) == 0);
+    *x0 = cx;
+    *y0 = cy;
+    return enabled;
 }
 
 /*
@@ -1725,110 +1288,42 @@ static void rad4_cursor_invalidate(PsitechRad4State *s)
     }
 }
 
-/*
- * Overlay the cursor sprite onto the freshly converted rows [y_start, y_end]
- * of display_buffer. The RGB561 overlays
- * its cursor onto the pixel stream it sends to the monitor, so the cursor is
- * part of what the display shows and
- * belongs in the scanout, not in a UI-layer cursor handed to the console:
- * QEMU's VNC server has no protocol message
- * to place one (ui/vnc.c's vnc_mouse_set() is a stub), so a VNC client draws
- * that kind at its own pointer rather
- * than where the guest put it, and a screendump never shows it at all.
- *
- * The IBM RGB561 Architecture spec (Preliminary Rev 1.1, page 3, "Cursor
- * Pixel Map" / Table 4) packs the first
- * (leftmost) of each four-pixel group into bits[7:6] and the last (rightmost)
- * into bits[1:0], with the most-significant pair first, not least-significant
- * pair first. Value 0 is transparent; the
- * other three select cursor look-up table
- * entries whose three bytes are (red, green, blue), matching the
- * framebuffer's own palette upload helper in
- * rad4_pixel_to_rgb() above. Cursor and cross-hair blinking (page 37's
- * CB/XB/BT bits, and the blink-rate/
- * duty-cycle registers at 0x0032-0x0033) are not modeled: the sprite always
- * shows the primary-color entries, never
- * the blink entries or a transparent blink phase. Cross-hair display is not
- * modeled at all, matching the driver's
- * own cursor-only observed usage.
- */
+/* Overlay the cursor on the converted rows: it is part of the scan-out. */
 static void rad4_cursor_compose(PsitechRad4State *s, int y_start, int y_end)
 {
-    int x0, y0, row, col;
+    Rad4Tables t = rad4_tables(s);
+    int32_t shown_start, shown_end;
 
-    s->cursor_shown_y_start = rad4_height(s);
-    s->cursor_shown_y_end = -1;
-    if (!rad4_cursor_origin(s, &x0, &y0)) {
-        return;
-    }
-    for (row = 0; row < RAD4_CURSOR_HEIGHT; row++) {
-        int y = y0 + row;
-        uint32_t *dst;
-
-        if (y < y_start || y > y_end || y < 0 || y >= rad4_height(s)) {
-            continue;
-        }
-        dst = s->display_buffer + (size_t)y * rad4_width(s);
-        for (col = 0; col < RAD4_CURSOR_WIDTH; col++) {
-            int x = x0 + col;
-            uint8_t byte = s->rgb_store[RAD4_RGB_CURSOR_PIXMAP_BASE +
-                                        row * RAD4_CURSOR_PIXMAP_STRIDE +
-                                        col / 4];
-            unsigned val = (byte >> (6 - (col % 4) * 2)) & 0x3;
-
-            if (val == 0 || x < 0 || x >= rad4_width(s)) {
-                continue;
-            }
-            dst[x] = ((uint32_t)s->cursor_lut[val][0] << 16) |
-                     ((uint32_t)s->cursor_lut[val][1] << 8) |
-                     s->cursor_lut[val][2];
-        }
-    }
-    /*
-     * Record the sprite's full displayed span from the cursor registers, not
-     * from the rows this pass happened to
-     * repaint. A refresh whose dirty interval misses the cursor, an
-     * unrelated framebuffer write elsewhere,
-     * repaints none of these rows but leaves the sprite standing in
-     * display_buffer, so the span it occupies must be
-     * re-recorded every refresh regardless. Narrowing it to the intersected
-     * rows would drop the record on such a
-     * refresh, and the next cursor change with no new rows of its own (a
-     * disable, or a hot-spot or look-up-table
-     * edit) would then fail to dirty the old rows in rad4_cursor_invalidate()
-     * and strand a ghost.
-     */
-    s->cursor_shown_y_start = MAX(y0, 0);
-    s->cursor_shown_y_end = MIN(y0 + RAD4_CURSOR_HEIGHT - 1,
-                                rad4_height(s) - 1);
+    g_assert(psitech_rad4_compose_cursor(&t, s->display_buffer,
+                                         rad4_max_pixels(), rad4_width(s),
+                                         rad4_height(s), y_start, y_end,
+                                         &shown_start, &shown_end) == 0);
+    s->cursor_shown_y_start = shown_start;
+    s->cursor_shown_y_end = shown_end;
 }
 
-/*
- * Convert rows [y_start, y_end] (inclusive) of the raw guest framebuffer into
- * displayed color, one pixel at a time
- * through rad4_pixel_to_rgb(). This can no longer alias guest memory directly
- * (qemu_create_displaysurface_from()'s
- * previous role): a pixel's displayed color depends on its window ID's FB_WAT
- * entry and, in Index mode, the color
- * LUT, both of which the guest can reprogram after the pixel data underneath
- * is already written.
- */
+/* Convert rows [y_start, y_end] of the framebuffer into displayed colour. */
 static void rad4_convert_scanout(PsitechRad4State *s, int y_start, int y_end)
 {
-    Rad4WatLayout layout;
-    int width = rad4_width(s);
-    int x, y;
+    Rad4Tables t = rad4_tables(s);
+    Rad4Unimplemented un;
 
-    rad4_wat_layout(s, &layout);
-    for (y = y_start; y <= y_end; y++) {
-        uint32_t row = (uint32_t)y * rad4_stride(s);
-        uint32_t *dst = s->display_buffer + (size_t)y * width;
-
-        for (x = 0; x < width; x++) {
-            uint32_t word = ldl_be_p(s->framebuffer + row + x * 4);
-
-            *dst++ = rad4_pixel_to_rgb(s, &layout, word);
-        }
+    g_assert(psitech_rad4_convert_rows(&t, s->framebuffer, RAD4_FB_SIZE,
+                                       s->display_buffer, rad4_max_pixels(),
+                                       rad4_width(s), rad4_height(s),
+                                       y_start, y_end, &un) == 0);
+    if (un.fb_wat_addr >= 0) {
+        qemu_log_mask(LOG_UNIMP,
+                      "psitech-rad4: FB_WAT entry 0x%02x = 0x%03x is "
+                      "unimplemented; showing its low bits as 24-bit or "
+                      "8-bit data\n", un.fb_wat_addr, un.fb_wat);
+    }
+    if (un.overlay_ol_addr >= 0) {
+        qemu_log_mask(LOG_UNIMP,
+                      "psitech-rad4: overlay with CONF/1 0x%02x and "
+                      "OL_WAT entry 0x%02x = 0x%03x is unimplemented; "
+                      "showing the frame buffer\n",
+                      un.overlay_conf1, un.overlay_ol_addr, un.overlay_wat);
     }
 }
 
@@ -2845,7 +2340,7 @@ static void rad4_bar2_write(void *opaque, hwaddr addr, uint64_t val,
             rad4_rgb_reserved_advance(s, index, RAD4_WAT_CYCLES);
             /*
              * A window's FB_WAT or OL_WAT entry selects how
-             * rad4_pixel_to_rgb() interprets every pixel tagged with that
+             * the scan-out crate interprets every pixel tagged with that
              * window ID, and a gamma entry changes every pixel with that
              * component value. That changes what the existing scanout data
              * means without touching s->framebuffer, so the raw-write dirty
@@ -2861,7 +2356,7 @@ static void rad4_bar2_write(void *opaque, hwaddr addr, uint64_t val,
             rad4_rgb_reserved_advance(s, index, RAD4_COLOR_LUT_CYCLES);
             /*
              * Indexed-mode pixels resolve through this LUT in
-             * rad4_pixel_to_rgb(); same reasoning as the FB_WAT
+             * the scan-out crate; same reasoning as the FB_WAT
              * case above.
              */
             if (s->rgb_reserved_phase == 0) {
