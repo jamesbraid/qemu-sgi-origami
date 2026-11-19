@@ -646,7 +646,6 @@ sn0_machine_qtests = \
                                                    'sn0-xframe-test',
                                                    'sn0-tigon-test',
                                                    'sn0-bcm570x-test',
-                                                   'psitech-rad1-test',
                                                    'sn0-hub-test',
                                                    'sn0-pi-error-test',
                                                    'sn0-pi-gfx-test',
@@ -778,6 +777,9 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_PSITECH_RAD4') and
    config_all_devices.has_key('CONFIG_SGI_SN0') ?
     ['psitech-rad4-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_PSITECH_RAD1') and
+   config_all_devices.has_key('CONFIG_SGI_SN0') ?
+    ['psitech-rad1-test'] : []) + \
   sn0_xbow_qtests + \
   sn0_xbow_transport_qtests + \
   sn1_xbridge_qtests + \

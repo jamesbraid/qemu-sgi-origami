@@ -82,6 +82,7 @@
 #include "qapi/error.h"
 #include "ui/console.h"
 #include "qom/object.h"
+#include "psitech_rad4.h"
 
 #define TYPE_PSITECH_RAD1 "psitech-rad1"
 OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
@@ -1972,7 +1973,7 @@ static const MemoryRegionOps rad1_vram_ops = {
  *
  * `framebuffer` stores big-endian words (see the struct field's own comment);
  * `display_buffer` is a
- * host-native-order copy this function maintains for
+ * host-native-order copy the psitech-rad4 crate fills for
  * qemu_create_displaysurface_from(), the same two-buffer split
  * psitech-rad4.c's rad4_convert_scanout()/display_buffer use for the same
  * reason.
@@ -1980,12 +1981,10 @@ static const MemoryRegionOps rad1_vram_ops = {
 static void rad1_convert_scanout(PsitechRad1State *s)
 {
     const Rad1ModeRecord *mode = &rad1_mode_records[RAD1_ACTIVE_MODE];
-    uint32_t count = mode->width * mode->height;
-    uint32_t i;
 
-    for (i = 0; i < count; i++) {
-        s->display_buffer[i] = ldl_be_p(s->framebuffer + i * 4);
-    }
+    g_assert(psitech_rad1_convert(s->framebuffer, RAD1_FB_SIZE,
+                                  s->display_buffer,
+                                  mode->width * mode->height) == 0);
 }
 
 static bool rad1_gfx_update(void *opaque)
