@@ -9,6 +9,7 @@
 #include "hw/display/sgi/pixel-dma.h"
 #include "hw/display/sgi/scanout.h"
 #include "hw/mips/sgi/xio-board.h"
+#include "migration/misc.h"
 #include "system/memory.h"
 #include "qom/object.h"
 #include "ui/console.h"
@@ -42,7 +43,7 @@ struct SGIOdysseyState {
     char *product;
     uint64_t nic_serial;
     char *nic_record;
-    bool gpu_enabled;           /* x-gpu: refused until the engine's GPU path */
+    bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
     bool posted_fifo;           /* the FIFO pages' stores are posted */
     bool engine_inline;         /* x-engine-inline: no engine threads */
 
@@ -55,6 +56,7 @@ struct SGIOdysseyState {
     QEMUBH *bh;
     QEMUTimer *pump_timer;
     VMChangeStateEntry *vm_state;
+    NotifierWithReturn migration;
     bool in_pump;
     bool fault_reported;
     /* The last MMIO access's number, for tagging DMA reads in a trace. */

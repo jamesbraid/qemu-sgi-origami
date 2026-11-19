@@ -24,7 +24,8 @@
  *   the console and display-shm.
  *
  * A device fault, a GPU loss or a panic in the engine stops the machine with
- * an error. Host GPU drawing (x-gpu) is not yet wired to the engine.
+ * an error. With x-gpu the engine draws on a host GPU unit; the shell asks it
+ * to read the lent memory back before a migration's RAM pass.
  */
 
 #include "qemu/osdep.h"
@@ -416,10 +417,28 @@ static void odyssey_dma_read(void *opaque, uint64_t addr, const uint8_t *buf,
     }
 }
 
+/* Blocks the GPU drew are not in the lent RAM until read back and reported. */
+static bool odyssey_read_back(SGIOdysseyState *s)
+{
+    Error *err = NULL;
+
+    if (!sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err)) {
+        odyssey_fault(s, error_get_pretty(err));
+        error_free(err);
+        return false;
+    }
+    if (s->gpu_enabled &&
+        iris_engine_observe_all(s->engine) != IRIS_ENGINE_OK) {
+        odyssey_fault(s, iris_engine_last_error(s->engine) ?:
+                      "the GPU's drawing could not be read back");
+        return false;
+    }
+    return true;
+}
+
 static void odyssey_vm_state(void *opaque, bool running, RunState state)
 {
     SGIOdysseyState *s = opaque;
-    Error *err = NULL;
 
     if (running) {
         iris_engine_resume(s->engine);
@@ -427,11 +446,22 @@ static void odyssey_vm_state(void *opaque, bool running, RunState state)
         return;
     }
     /* A worker still drawing would write after migration's last RAM pass. */
-    if (!sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err)) {
-        odyssey_fault(s, error_get_pretty(err));
-        error_free(err);
-    }
+    odyssey_read_back(s);
     odyssey_pump(s, true);
+}
+
+/* A stopped machine sees no VM stop: read back before RAM is scanned. */
+static int odyssey_migration_notify(NotifierWithReturn *n, MigrationEvent *e,
+                                    Error **errp)
+{
+    SGIOdysseyState *s = container_of(n, SGIOdysseyState, migration);
+
+    if (e->type == MIG_EVENT_SETUP && !runstate_is_running()) {
+        odyssey_read_back(s);
+        odyssey_pump(s, true);
+        iris_engine_resume(s->engine);
+    }
+    return 0;
 }
 
 static bool odyssey_configure(SGIOdysseyState *s, IrisVproConfig *cfg)
@@ -441,6 +471,9 @@ static bool odyssey_configure(SGIOdysseyState *s, IrisVproConfig *cfg)
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(IrisVproConfig),
             .mode = s->engine_inline ? 0 : 1,
+            .gpu = !s->gpu_enabled ? IRIS_ENGINE_GPU_NONE :
+                   g_strcmp0(getenv("SGI_GPU"), "software") ?
+                   IRIS_ENGINE_GPU_AUTO : IRIS_ENGINE_GPU_SOFTWARE,
         },
         .product = s->product,
         .nic_record = s->nic_record,
@@ -488,10 +521,8 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
                   "packets travel");
         return;
     }
-    if (s->gpu_enabled) {
-        error_setg(errp, "x-gpu: host GPU drawing for the VPro moves onto "
-                   "the shared engine in a later change; this build draws "
-                   "on the CPU");
+    if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
+        error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return;
     }
     sgi_engine_log_init();
@@ -547,6 +578,9 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     s->frame_height = ODSY_BOOT_HEIGHT;
     s->frame_dirty = true;
     s->vm_state = qemu_add_vm_change_state_handler(odyssey_vm_state, s);
+    if (s->gpu_enabled) {
+        migration_add_notifier(&s->migration, odyssey_migration_notify);
+    }
     odyssey_pump(s, false);
 }
 
@@ -558,6 +592,9 @@ static void odyssey_unrealize(DeviceState *dev)
     if (s->vm_state) {
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;
+    }
+    if (s->gpu_enabled) {
+        migration_remove_notifier(&s->migration);
     }
     if (s->pump_timer) {
         timer_free(s->pump_timer);
@@ -701,7 +738,7 @@ static const Property odyssey_properties[] = {
     DEFINE_PROP_UINT64("nic-serial", SGIOdysseyState, nic_serial,
                        0x51454d55ULL << 16 | 'G' << 8),
     DEFINE_PROP_STRING("nic-record", SGIOdysseyState, nic_record),
-    /* Refused for now: the GPU path comes to the engine in a later change. */
+    /* The engine draws on a host GPU; SGI_GPU=software prefers lavapipe. */
     DEFINE_PROP_BOOL("x-gpu", SGIOdysseyState, gpu_enabled, false),
     /* Off only to compare against the unposted path in a test. */
     DEFINE_PROP_BOOL("x-posted-fifo", SGIOdysseyState, posted_fifo, true),
