@@ -30,14 +30,6 @@ static void *dummy_cpu_thread_fn(void *arg)
     cpu->thread_id = qemu_get_thread_id();
     current_cpu = cpu;
 
-#ifndef _WIN32
-    sigset_t waitset;
-    int r;
-
-    sigemptyset(&waitset);
-    sigaddset(&waitset, SIG_IPI);
-#endif
-
     /* signal CPU creation */
     cpu_thread_signal_created(cpu);
     qemu_guest_random_seed_thread_part2(cpu->random_seed);
@@ -45,18 +37,7 @@ static void *dummy_cpu_thread_fn(void *arg)
     do {
         qemu_process_cpu_events(cpu);
         bql_unlock();
-#ifndef _WIN32
-        do {
-            int sig;
-            r = sigwait(&waitset, &sig);
-        } while (r == -1 && (errno == EAGAIN || errno == EINTR));
-        if (r == -1) {
-            perror("sigwait");
-            exit(1);
-        }
-#else
         qemu_sem_wait(&cpu->sem);
-#endif
         bql_lock();
     } while (!cpu->unplug);
 
@@ -65,15 +46,26 @@ static void *dummy_cpu_thread_fn(void *arg)
     return NULL;
 }
 
+/*
+ * Wake with a semaphore, not SIG_IPI: Darwin's sigwait() can take a signal
+ * pending on another thread, so a kick could wake the wrong vCPU.
+ */
+void dummy_kick_vcpu_thread(CPUState *cpu)
+{
+    if (qatomic_read(&cpu->thread_kicked)) {
+        return;
+    }
+    qatomic_set(&cpu->thread_kicked, true);
+    qemu_sem_post(&cpu->sem);
+}
+
 void dummy_start_vcpu_thread(CPUState *cpu)
 {
     char thread_name[VCPU_THREAD_NAME_SIZE];
 
     snprintf(thread_name, VCPU_THREAD_NAME_SIZE, "CPU %d/DUMMY",
              cpu->cpu_index);
+    qemu_sem_init(&cpu->sem, 0);
     qemu_thread_create(cpu->thread, thread_name, dummy_cpu_thread_fn, cpu,
                        QEMU_THREAD_JOINABLE);
-#ifdef _WIN32
-    qemu_sem_init(&cpu->sem, 0);
-#endif
 }
