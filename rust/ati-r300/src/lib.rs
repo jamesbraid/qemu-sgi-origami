@@ -20,6 +20,7 @@ pub mod gpu;
 pub mod mem;
 pub mod packet;
 pub mod pipeline;
+pub mod prim;
 pub mod raster;
 pub mod regdefs;
 pub mod regs;

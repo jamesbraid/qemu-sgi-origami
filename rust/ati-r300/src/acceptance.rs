@@ -864,6 +864,50 @@ fn quad_forms(b: &mut Bench) {
     draw_with(b, &sc, &at(&[0, 1, 2, 3], -1.0, 1.0), &flat(4), 5);
 }
 
+/// Window positions (pixels, y down) as vertex positions in the scene's clip space.
+pub fn window(pts: &[(f32, f32)]) -> Vec<f32> {
+    pts.iter()
+        .flat_map(|&(x, y)| [x / 32.0 - 1.0, 1.0 - y / 16.0, 0.0])
+        .collect()
+}
+
+/// The vertices of the native quad forms: two quads in the left half, a quad strip of two quads
+/// below on the right, and a pentagon above it.
+pub const QUAD_PAIR: [(f32, f32); 8] = [
+    (0.0, 31.0),
+    (16.0, 31.0),
+    (16.0, 0.0),
+    (0.0, 0.0),
+    (16.0, 31.0),
+    (32.0, 31.0),
+    (32.0, 0.0),
+    (16.0, 0.0),
+];
+pub const QUAD_RUN: [(f32, f32); 6] = [
+    (32.0, 31.0),
+    (32.0, 16.0),
+    (48.0, 31.0),
+    (48.0, 16.0),
+    (63.0, 31.0),
+    (63.0, 16.0),
+];
+pub const PENTAGON: [(f32, f32); 5] = [
+    (48.0, 15.0),
+    (62.0, 11.0),
+    (56.0, 1.0),
+    (40.0, 1.0),
+    (34.0, 11.0),
+];
+
+fn native_quads(b: &mut Bench) {
+    // A quad list (two quads), a quad strip (two quads sharing an edge) and a polygon, one colour a
+    // primitive so the cut of a quad into triangles does not show.
+    let sc = Scene::new();
+    draw_with(b, &sc, &window(&QUAD_PAIR), &colors(&[FLAT; 8]), 13);
+    draw_with(b, &sc, &window(&QUAD_RUN), &colors(&[BLUE; 6]), 14);
+    draw_with(b, &sc, &window(&PENTAGON), &colors(&[GREEN; 5]), 15);
+}
+
 fn indexed_immediate(b: &mut Bench) {
     let sc = Scene::new();
     // Indices 2, 0, 1 through the second indirect buffer, over the position and colour arrays.
@@ -1478,6 +1522,7 @@ scenes!(
     texture_pitch_kill_projection,
     cull_scissor,
     quad_forms,
+    native_quads,
     indexed_immediate,
     perspective,
     programs,

@@ -17,6 +17,7 @@ use crate::cp::{Cp, Op};
 use crate::mem::{read_dwords, BufSwap, HostMem};
 use crate::packet::op;
 use crate::pipeline::{self, Config, Source};
+use crate::prim;
 use crate::raster::{Triangle, Vertex};
 use crate::rop;
 use crate::scanout::{self, Head};
@@ -250,17 +251,9 @@ impl<M: HostMem> R300Engine<M> {
     fn draw(&mut self, vf: u32, data: &[u32]) -> Option<Job> {
         self.stats.draws += 1;
         let (prim, walk, n) = (vf & 15, vf >> 4 & 3, (vf >> 16) as usize);
-        if ![
-            pipeline::PRIM_TRI_LIST,
-            pipeline::PRIM_TRI_FAN,
-            pipeline::PRIM_TRI_STRIP,
-        ]
-        .contains(&prim)
-        {
-            {
-                self.refuse(format!("primitive type {prim}"));
-                return None;
-            }
+        if !prim::supported(prim) {
+            self.refuse(format!("primitive type {prim}"));
+            return None;
         }
         let ids: Vec<u32> = match walk {
             2 => (0..n as u32).collect(),
@@ -341,19 +334,6 @@ impl<M: HostMem> R300Engine<M> {
         let verts: Vec<Option<Vertex>> =
             cverts.iter().map(|c| pipeline::project(&cfg, c)).collect();
 
-        let tris: Vec<[usize; 3]> = match prim {
-            pipeline::PRIM_TRI_LIST => (0..n / 3).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
-            pipeline::PRIM_TRI_FAN => (1..n.saturating_sub(1)).map(|i| [0, i, i + 1]).collect(),
-            _ => (0..n.saturating_sub(2))
-                .map(|i| {
-                    if i % 2 == 0 {
-                        [i, i + 1, i + 2]
-                    } else {
-                        [i + 1, i, i + 2]
-                    }
-                })
-                .collect(),
-        };
         // The scissor, cut to the rows and columns the target surfaces hold in board memory, so a
         // large scissor over a small buffer shades nothing it cannot store.
         let (cols, rows) = cfg.extent(self.vram.len());
@@ -373,7 +353,7 @@ impl<M: HostMem> R300Engine<M> {
         }
         let mut dropped = false;
         let mut assembled: Vec<[Vertex; 3]> = Vec::new();
-        for t in tris {
+        for t in prim::triangles(prim, n).unwrap_or_default() {
             let ix = t.map(|i| slot[&ids[i]]);
             if cfg.clip {
                 match clip::clip(&ix.map(|i| &cverts[i]), cfg.dx_clip) {

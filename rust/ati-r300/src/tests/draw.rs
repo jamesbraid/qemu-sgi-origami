@@ -879,3 +879,58 @@ fn an_incoming_w_that_is_one_over_w_draws_the_same_as_w() {
     assert!(a.board.bytes() == b.board.bytes());
     assert_eq!(a.eng.stats(), b.eng.stats());
 }
+
+/// Whether a window point is inside a convex polygon (counter-clockwise or clockwise): Some(true)
+/// strictly inside, Some(false) strictly outside, None within rounding of an edge.
+fn in_convex(poly: &[(f32, f32)], p: (f64, f64)) -> Option<bool> {
+    let cross = |a: (f32, f32), b: (f32, f32)| {
+        (b.0 - a.0) as f64 * (p.1 - a.1 as f64) - (b.1 - a.1) as f64 * (p.0 - a.0 as f64)
+    };
+    let e: Vec<f64> = (0..poly.len())
+        .map(|i| cross(poly[i], poly[(i + 1) % poly.len()]))
+        .collect();
+    if e.iter().any(|v| v.abs() < 1e-6) {
+        return None;
+    }
+    Some(e.iter().all(|&v| v > 0.0) || e.iter().all(|&v| v < 0.0))
+}
+
+fn check_polygon(o: &Outcome, poly: &[(f32, f32)], want: u32, region: (u32, u32, u32, u32)) -> u32 {
+    let mut n = 0;
+    for y in region.1..region.3 {
+        for x in region.0..region.2 {
+            match in_convex(poly, (x as f64 + 0.5, y as f64 + 0.5)) {
+                Some(true) => {
+                    n += 1;
+                    assert_eq!(px(o, x, y), want, "inside {x},{y}");
+                }
+                Some(false) => assert_eq!(px(o, x, y), 0, "outside {x},{y}"),
+                None => {}
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn quads_quad_strips_and_polygons_cover_the_shapes_they_name() {
+    let o = run("native_quads", cpu());
+    let flat = argb(51, 102, 204, 255);
+    let quad = |i: usize| -> Vec<(f32, f32)> { QUAD_PAIR[4 * i..4 * i + 4].to_vec() };
+    assert!(check_polygon(&o, &quad(0), flat, (0, 0, 16, 32)) > 400);
+    assert!(check_polygon(&o, &quad(1), flat, (16, 0, 32, 32)) > 400);
+    // Each strip quad is the polygon of its four corners in strip order (0, 1, 3, 2).
+    let blue = argb(0, 0, 255, 255);
+    for (i, r) in [(0, (32, 16, 48, 32)), (2, (48, 16, 64, 32))] {
+        let q = [
+            QUAD_RUN[i],
+            QUAD_RUN[i + 1],
+            QUAD_RUN[i + 3],
+            QUAD_RUN[i + 2],
+        ];
+        assert!(check_polygon(&o, &q, blue, r) > 200);
+    }
+    let green = argb(0, 255, 0, 255);
+    assert!(check_polygon(&o, &PENTAGON, green, (32, 0, 64, 16)) > 200);
+    assert_eq!(o.stats.draws, 3);
+}

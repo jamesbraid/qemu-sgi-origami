@@ -15,10 +15,6 @@ use crate::shader::vertex::{self, VertexProgram, VertexState};
 use crate::state::State;
 use crate::texture::{Texture, UNITS};
 
-pub const PRIM_TRI_LIST: u32 = 4;
-pub const PRIM_TRI_FAN: u32 = 5;
-pub const PRIM_TRI_STRIP: u32 = 6;
-
 const VAP_CNTL_STATUS: u32 = 0x2140;
 const VAP_VTE_CNTL: u32 = 0x20b0;
 const VAP_CNTL: u32 = 0x2080;
