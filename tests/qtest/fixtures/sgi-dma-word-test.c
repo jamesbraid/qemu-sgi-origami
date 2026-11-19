@@ -300,6 +300,9 @@ static void word_test_realize(DeviceState *dev, Error **errp)
         s->odyssey = SYS_BUS_DEVICE(qdev_new("sgi-odyssey"));
         object_property_set_uint(OBJECT(s->odyssey), "module", 0, &error_abort);
         object_property_set_str(OBJECT(s->odyssey), "slot", "15", &error_abort);
+        /* The cases read memory right after a store, so run unthreaded. */
+        object_property_set_bool(OBJECT(s->odyssey), "x-engine-inline", true,
+                                 &error_abort);
         object_property_set_link(OBJECT(s->odyssey), "fabric",
                                  OBJECT(get_system_memory()), &error_abort);
         if (!sysbus_realize(s->odyssey, errp)) {

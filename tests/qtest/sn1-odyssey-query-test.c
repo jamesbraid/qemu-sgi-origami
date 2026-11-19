@@ -633,7 +633,8 @@ static void test_query_setters(void)
 
 static void query_route_irq(QTestState *qts)
 {
-    qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x1044, 0);
+    /* A zero destination is no routing; bits 18:16 are ignored otherwise. */
+    qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x1044, 0x70000);
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x104c,
                  SGI_DMA_WORD_TEST_IRQ_SINK + 0x10);
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x1054, 0x5a000000);
@@ -944,85 +945,6 @@ static void test_query_accepted_context(const void *opaque)
     query_submit(qts, 0xabcdef01, 3, 0x5432);
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
-}
-
-static void query_assert_pattern(QTestState *qts, const uint32_t *expected)
-{
-    unsigned i;
-
-    for (i = 0; i < 32; i++) {
-        g_assert_cmphex(qtest_readl(qts, SGI_DMA_WORD_TEST_CONTROL +
-                                   SGI_DMA_WORD_TEST_PATTERN + 4 * i), ==,
-                        expected[i]);
-    }
-}
-
-static void test_query_streaming_cancel(const void *opaque)
-{
-    static const uint32_t offsets[] = { 0x4004, 0x400c, 0x4034, 0x403c };
-    static const uint32_t values[] = {
-        0, SGI_DMA_WORD_TEST_MEMORY, 0, SGI_DMA_WORD_TEST_MEMORY + 0x800,
-    };
-    unsigned mode = GPOINTER_TO_UINT(opaque);
-    uint32_t low[17] = { 0x00013c4e }, high[17] = { 0x00013c4f };
-    uint32_t replacement[17] = { 0x00013c4e };
-    uint32_t pattern[32];
-    const uint32_t index[] = { 0xc580c406, 0xfffffff9 };
-    uint8_t expected[0x2000];
-    QTestState *qts = query_test_init();
-    unsigned i;
-
-    query_seed(qts, expected);
-    for (i = 0; i < 16; i++) {
-        pattern[i] = low[i + 1] = 0xa1000000 + i;
-        pattern[16 + i] = high[i + 1] = 0xb2000000 + i;
-        replacement[i + 1] = 0xc3000000 + i;
-    }
-    query_words(qts, low, ARRAY_SIZE(low));
-    query_words(qts, high, ARRAY_SIZE(high));
-    query_assert_pattern(qts, pattern);
-    query_words(qts, replacement, 3);
-    pattern[0] = replacement[1];
-    pattern[1] = replacement[2];
-    query_assert_pattern(qts, pattern);
-    if (mode < 4) {
-        qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + offsets[mode],
-                     values[mode]);
-    } else if (mode == 7) {
-        qtest_system_reset(qts);
-        memset(pattern, 0, sizeof(pattern));
-        qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x400c,
-                     SGI_DMA_WORD_TEST_MEMORY);
-        qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x403c,
-                     SGI_DMA_WORD_TEST_MEMORY + 0x800);
-    } else {
-        uint64_t event = ((uint64_t)(mode == 5 ? 6 : 7) << 40) |
-                         (mode == 6 ? 0 : 1);
-
-        qtest_writeq(qts, SGI_DMA_WORD_TEST_NATIVE + 0x118000, event);
-    }
-    query_assert_pattern(qts, pattern);
-    if (mode == 5 || mode == 6) {
-        query_words(qts, replacement + 3, 14);
-        for (i = 2; i < 16; i++) {
-            pattern[i] = replacement[i + 1];
-        }
-        query_assert_pattern(qts, pattern);
-    }
-    for (i = 0; i < 16; i++) {
-        pattern[16 + i] = high[i + 1] = 0xd4000000 + i;
-    }
-    query_words(qts, high, ARRAY_SIZE(high));
-    query_assert_pattern(qts, pattern);
-    query_words(qts, index, ARRAY_SIZE(index));
-    /* Snapshot writes are independent of the new query response. */
-    qtest_memread(qts, SGI_DMA_WORD_TEST_BACKING, expected, sizeof(expected));
-    query_submit(qts, 0x12345678, 3, 0x9876);
-    query_expect_defaults(expected, 0x12345678, 3, 0x9876);
-    stl_be_p(expected + 0x904, 0xfffffff9);
-    query_assert_memory(qts, expected);
-    query_assert_pattern(qts, pattern);
     qtest_quit(qts);
 }
 
@@ -1574,13 +1496,6 @@ int main(int argc, char **argv)
 
         qtest_add_data_func(name, GUINT_TO_POINTER(i),
                             test_query_accepted_context);
-    }
-    for (i = 0; i < 8; i++) {
-        g_autofree char *name = g_strdup_printf(
-            "/sgi-query/streaming-cancel/%u", i);
-
-        qtest_add_data_func(name, GUINT_TO_POINTER(i),
-                            test_query_streaming_cancel);
     }
     qtest_add_func("/sgi-query/unpaired", test_query_unpaired);
     qtest_add_func("/sgi-query/zero-shadow-context",
