@@ -58,6 +58,8 @@ typedef struct ReplayHead {
     const char *display_pixel_property;
     bool auxiliary_planes;
     bool needs_prom;
+    /* Firmware payload size, where the machine takes less than PROM_SIZE. */
+    size_t prom_size;
 } ReplayHead;
 
 static const ReplayHead replay_heads[] = {
@@ -97,9 +99,27 @@ static const ReplayHead replay_heads[] = {
         .display_pixel_property = "x-test-pixel",
     },
     {
+        /*
+         * The same pipe on a machine with the memory of the jello capture
+         * (the IR2 Onyx2's workload run), whose DMA reaches past 256 MiB.
+         */
+        .codename = "sgi-kona-onyx2",
+        .machine = "-M origin2000,x-uncatalogued-graphics=on -smp 8 -m 2G "
+                   "-device sgi-kona,id=kona0,slot=io4",
+        .mmio_base = SPACE_IO + (11ULL << 24),
+        .mmio_size = 16 * MiB,
+        .qom_path = "/machine/module0/kona0",
+        .width = 1280,
+        .height = 1024,
+        .trace = "-trace enable=sgi_kona_pio_read "
+                 "-trace enable=sgi_kona_pio_write",
+        .console = "kona0",
+        .display_pixel_property = "x-test-display-pixel",
+    },
+    {
         /* The Fuel's VPro in its graphics slot, its default pipe. */
         .codename = "sgi-odyssey",
-        .machine = "-M fuel -cpu R14000 -smp 1 -m 512M -S",
+        .machine = "-M fuel -cpu R14000 -smp 1 -m 512M -S -serial null",
         .mmio_base = SPACE_IO + (13ULL << 24),
         .mmio_size = 0x410000,
         .qom_path = "/machine/module0/graphics-slot",
@@ -109,6 +129,22 @@ static const ReplayHead replay_heads[] = {
         .console = "graphics-slot",
         .display_pixel_property = "x-test-display-pixel",
         .needs_prom = true,
+    },
+    {
+        /* The Octane2's V12 in widget 11, which the jello capture ran on. */
+        .codename = "sgi-odyssey-octane2",
+        .machine = "-M octane2 -cpu R12000 -smp 1 -m 256M -S -serial null "
+                   "-device sgi-odyssey,slot=widget-11,product=v12",
+        .mmio_base = 0x1b000000,
+        .mmio_size = 0x410000,
+        .qom_path = "/machine/module0/widget-11",
+        .width = 1280,
+        .height = 1024,
+        .trace = "-trace enable=sgi_odyssey_mmio",
+        .console = "widget-11",
+        .display_pixel_property = "x-test-display-pixel",
+        .needs_prom = true,
+        .prom_size = 879312,
     },
     {
         /*
@@ -722,7 +758,8 @@ static void run_replay(const char *path,
         remove_trace = true;
     }
     if (head->needs_prom) {
-        g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+        size_t prom_size = head->prom_size ? head->prom_size : PROM_SIZE;
+        g_autofree uint8_t *image = g_malloc0(prom_size);
         g_autofree char *quoted = NULL;
 
         /* qtest never executes this synthetic firmware payload. */
@@ -730,7 +767,7 @@ static void run_replay(const char *path,
         g_assert_no_error(error);
         g_assert_cmpint(fd, >=, 0);
         close(fd);
-        g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE,
+        g_assert_true(g_file_set_contents(prom, (char *)image, prom_size,
                                           &error));
         g_assert_no_error(error);
         quoted = g_shell_quote(prom);
