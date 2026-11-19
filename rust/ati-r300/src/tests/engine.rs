@@ -350,6 +350,118 @@ fn texture_state_the_unit_does_not_model_is_refused_by_name() {
     }
 }
 
+fn queue_a_draw(b: &mut Bench) {
+    let mut p = Pm4::default();
+    p.reg(0x4e0c, &[0xf]);
+    p.0.push(t3(crate::packet::op::DRAW_VBUF_2, 1));
+    p.0.push(4 | 2 << 4);
+    for (i, &w) in p.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    b.wr(CP_RB_WPTR, p.0.len() as u32);
+}
+
+#[test]
+fn a_faulted_engine_with_a_queued_draw_parks_and_resets() {
+    let mut b = bench();
+    queue_a_draw(&mut b);
+    let before = b.notifications();
+    b.eng.fail("probe");
+    assert!(b.notifications() > before, "a fault wakes the shell");
+    assert!(matches!(
+        b.eng.quiesce(0),
+        Err(sgi_engine::Refused::Faulted(_))
+    ));
+    b.eng
+        .reset()
+        .expect("a fault's queued draws are dropped by the reset");
+    assert!(b.eng.fault().is_none());
+    assert_eq!(b.eng.wait_idle(0, 0), Idle::Yes);
+    b.wr(0x4e0c, 3);
+}
+
+fn start_large_draw(b: &mut Bench) {
+    let sc = Scene::new();
+    let tris = 120usize;
+    let pos: Vec<f32> = (0..tris).flat_map(|_| LOWER_LEFT).collect();
+    let col: Vec<f32> = (0..tris)
+        .flat_map(|_| [FLAT, FLAT, FLAT].concat())
+        .collect();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram.put(VERTS + 0x1_0000, &floats(&col));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 3 * tris as u32));
+    b.ram.put(IB1, &p.0);
+    let mut s = Pm4::default();
+    s.reg(CP_IB_BASE, &[IB1, p.0.len() as u32]);
+    for (i, &w) in s.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    b.wr(CP_RB_WPTR, s.0.len() as u32);
+}
+
+#[test]
+fn a_cp_soft_reset_drops_the_draw_in_flight_and_the_rest_of_it() {
+    let mut b = bench();
+    start_large_draw(&mut b);
+    assert!(matches!(
+        b.eng.quiesce(0),
+        Err(sgi_engine::Refused::Midway(_))
+    ));
+    let done = b.eng.stats().fragments;
+    b.wr(0xf0, 1);
+    b.wr(0xf0, 0);
+    b.eng.quiesce(u64::MAX).expect("nothing is left to run");
+    assert_eq!(
+        b.eng.stats().fragments,
+        done,
+        "the rest of the draw is gone"
+    );
+    assert_eq!(b.eng.wait_idle(0, 0), Idle::Yes);
+    // The stream starts over: a new draw runs.
+    b.program_cp();
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    assert_eq!(b.pixel(1, 30), 0xff33_66cc);
+}
+
+#[test]
+fn quiesce_with_no_time_runs_one_draw_and_says_midway_until_the_stream_is_done() {
+    let mut b = bench();
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram
+        .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+    let mut p = Scene::new().program();
+    for _ in 0..3 {
+        p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+        p.0.extend(draw_list(4, 3));
+    }
+    for (i, &w) in p.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    b.ram.put(IB1, &p.0);
+    let mut s = Pm4::default();
+    s.reg(CP_IB_BASE, &[IB1, p.0.len() as u32]);
+    for (i, &w) in s.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    b.wr(CP_RB_WPTR, s.0.len() as u32);
+    let mut tries = 0;
+    while let Err(e) = b.eng.quiesce(0) {
+        assert!(matches!(e, sgi_engine::Refused::Midway(_)), "{e}");
+        tries += 1;
+        assert!(tries < 10);
+    }
+    assert!(tries >= 1, "a budget of nothing stops between draws");
+    assert_eq!(b.eng.stats().draws, 3);
+}
+
 struct CallLimited(std::sync::Arc<std::sync::atomic::AtomicU32>);
 
 impl crate::backend::Backend for CallLimited {
@@ -417,3 +529,55 @@ fn a_call_the_back_end_does_not_support_is_refused_and_logged_not_run_on_the_cpu
         .any(|n| n.contains("limited back end refused the vertex program: too many invocations")));
 }
 
+#[test]
+fn a_refused_saved_state_leaves_the_command_processor_as_it_was() {
+    let mut r = crate::tests::Rig::new();
+    r.wr(CP_ME_RAM_ADDR, 0x7b);
+    r.wr(CP_ME_RAM_DATAH, 0x6d);
+    let mut saved = r.cp.save().unwrap();
+    let at = saved
+        .windows(8)
+        .position(|w| w == [0x7b, 0, 0, 0, 0x6d, 0, 0, 0])
+        .unwrap();
+    saved[at..at + 4].copy_from_slice(&0x1000u32.to_le_bytes());
+    let mut other = crate::tests::Rig::new();
+    other.wr(0x4e0c, 7);
+    other.wr(CP_ME_RAM_ADDR, 3);
+    assert!(other.cp.load(&saved).is_err());
+    assert_eq!(other.rd(0x4e0c), 7, "the register state is untouched");
+    // And a write to the microcode data port lands at the address it had, not the refused one.
+    other.wr(CP_ME_RAM_DATAL, 1);
+}
+
+#[test]
+fn a_large_draw_yields_between_slices_and_finishes() {
+    let mut b = bench();
+    let sc = Scene::new();
+    let tris = 120usize;
+    let pos: Vec<f32> = (0..tris).flat_map(|_| LOWER_LEFT).collect();
+    let col: Vec<f32> = (0..tris)
+        .flat_map(|_| [FLAT, FLAT, FLAT].concat())
+        .collect();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram.put(VERTS + 0x1_0000, &floats(&col));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 3 * tris as u32));
+    b.ram.put(IB1, &p.0);
+    let mut s = Pm4::default();
+    s.reg(CP_IB_BASE, &[IB1, p.0.len() as u32]);
+    for (i, &w) in s.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    b.wr(CP_RB_WPTR, s.0.len() as u32);
+    let mut midways = 0;
+    while let Err(e) = b.eng.quiesce(0) {
+        assert!(matches!(e, sgi_engine::Refused::Midway(_)), "{e}");
+        midways += 1;
+        assert!(midways < 1000);
+    }
+    // About 120 half-screen triangles: far more than one slice of fragments.
+    assert!(midways >= 3, "{midways}");
+    assert_eq!(b.eng.stats().draws, 1);
+    assert!(b.eng.stats().fragments > 100_000);
+}
