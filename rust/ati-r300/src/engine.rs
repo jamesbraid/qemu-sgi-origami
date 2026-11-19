@@ -26,7 +26,7 @@ use crate::snap::{Get, Put};
 use crate::texture::Sampler;
 use crate::vram::Vram;
 
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 const BATCH: usize = 8192;
 /// Fragments rasterised per slice: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
@@ -102,6 +102,17 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
+    /// What the engine still holds of a draw: vertex arrays, whether an indexed draw waits for
+    /// its indices, whether a draw is part-way through.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> (usize, bool, bool) {
+        (
+            self.arrays.len(),
+            self.indexed.is_some(),
+            self.job.is_some(),
+        )
+    }
+
     pub fn cp(&self) -> &Cp<M> {
         &self.cp
     }
@@ -117,6 +128,17 @@ impl<M: HostMem> R300Engine<M> {
 
     pub fn backend_name(&self) -> String {
         self.backend.name()
+    }
+
+    /// A GA soft reset empties the 3D pipe: the vertex array pointers and any draw in flight go,
+    /// and the lost draw's op retires so the stream does not wait on it.
+    fn after_3d_reset(&mut self) {
+        if self.cp.take_reset_3d() {
+            (self.arrays, self.indexed) = (Vec::new(), None);
+            if self.job.take().is_some() {
+                self.cp.retire(1);
+            }
+        }
     }
 
     fn wake(&self) {
@@ -577,6 +599,7 @@ impl<M: HostMem> R300Engine<M> {
             };
         }
         let pulled = self.cp.run(1 << 12);
+        self.after_3d_reset();
         let mut ops = Vec::new();
         self.cp.drain_ops(&mut ops, 1);
         match ops.pop() {
@@ -640,6 +663,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         if cp_reset && self.cp.fault().is_none() {
             self.job = None;
         }
+        self.after_3d_reset();
         self.note_stop();
         self.wake();
         r

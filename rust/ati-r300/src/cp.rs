@@ -95,7 +95,6 @@ const N_ENGINE: u8 = 9;
 const UNMODELLED: &[(u32, &str)] = &[
     (0x728, "a CP GUI DMA command"),
     (0x7cc, "a CP video DMA command"),
-    (regs::GA_SOFT_RESET, "a 3D soft reset"),
     (0x4f3c, "the Z-mask RAM data port"),
     (0x4f4c, "the Hi-Z RAM data port"),
     (0x4f5c, "the Z-pass counter write-back"),
@@ -117,6 +116,8 @@ pub struct Cp<M: HostMem> {
     stalled: bool,
     hung: bool,
     hang_why: Option<String>,
+    /// A GA_SOFT_RESET has reset the 3D state; the engine drops what it holds of it.
+    reset_3d: bool,
     // Set while one packet executes.
     exec: Level,
     ib_start: Option<Level>,
@@ -154,6 +155,7 @@ impl<M: HostMem> Cp<M> {
             stalled: false,
             hung: false,
             hang_why: None,
+            reset_3d: false,
             exec: Level::Ring,
             ib_start: None,
             wait: false,
@@ -192,6 +194,7 @@ impl<M: HostMem> Cp<M> {
             stalled,
             hung,
             hang_why,
+            reset_3d,
             exec,
             ib_start,
             wait,
@@ -214,7 +217,7 @@ impl<M: HostMem> Cp<M> {
         me_ram.fill(0);
         (*me_addr, *me_hi, *int_status) = (0, 0, 0);
         (*stalled, *hung, *exec, *ib_start, *wait) = (false, false, Level::Ring, None, false);
-        *hang_why = None;
+        (*hang_why, *reset_3d) = (None, false);
         ops.clear();
         (*queued, *issued, *retired) = (0, 0, 0);
         (*rptr_wb, *scratch_wb, *fire) = (None, [None; 8], 0);
@@ -263,6 +266,11 @@ impl<M: HostMem> Cp<M> {
             .lock()
             .unwrap()
             .get_or_insert_with(|| why.to_string());
+    }
+
+    /// Whether a 3D soft reset happened since the last call.
+    pub fn take_reset_3d(&mut self) -> bool {
+        std::mem::take(&mut self.reset_3d)
     }
 
     fn faulted(&self) -> bool {
@@ -447,7 +455,7 @@ impl<M: HostMem> Cp<M> {
             regs::CP_STAT => self.cp_stat(),
             regs::RBBM_STATUS => self.rbbm_status(),
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
-            _ => self.st.reg(off),
+            _ => self.st.readback(off),
         };
         Read::Value(v as u64)
     }
@@ -578,6 +586,18 @@ impl<M: HostMem> Cp<M> {
                 self.update_levels();
             }
             regs::WAIT_UNTIL if ring => self.wait_until(val),
+            regs::GA_SOFT_RESET => {
+                // The guide's sequences write 0x100 or more (10.2.1, 10.4.1); a shorter pulse is not
+                // documented to clear the pipe, so it is left alone.
+                if val & 0xffff >= 0x100 {
+                    self.st.reset_3d();
+                    self.reset_3d = true;
+                } else {
+                    self.note(N_UNMODELLED, off, || {
+                        format!("R300: GA_SOFT_RESET count {val:#x} is below 0x100; no source says it resets the 3D pipe")
+                    });
+                }
+            }
             regs::RBBM_SOFT_RESET if val & regs::SOFT_RESET_CP != 0 => {
                 // The queue goes with the stream: its ops would otherwise never retire.
                 self.ops.clear();

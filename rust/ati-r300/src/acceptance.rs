@@ -808,6 +808,34 @@ fn state_between_draws(b: &mut Bench) {
     b.submit_ib(&p.0);
 }
 
+fn soft_reset(b: &mut Bench) {
+    // A draw, a 3D soft reset, the state written again and a second draw, then another reset and
+    // a full-screen draw that finds an empty pipe and is refused.
+    let sc = Scene::new();
+    let upper_right = [1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+    let all = [-1.0, -1.0, 0.0, 3.0, -1.0, 0.0, -1.0, 3.0, 0.0];
+    for (i, (pos, c)) in [(LOWER_LEFT, FLAT), (upper_right, RED), (all, GREEN)]
+        .into_iter()
+        .enumerate()
+    {
+        b.ram.put(VERTS + 0x1000 * i as u32, &floats(&pos));
+        b.ram
+            .put(COL_AT + 0x1000 * i as u32, &floats(&colors(&[c; 3])));
+    }
+    let mut p = sc.program();
+    for i in 0..3u32 {
+        if i > 0 {
+            p.reg(0x429c, &[0x100]);
+        }
+        if i == 1 {
+            p.0.extend(sc.program().0);
+        }
+        p.0.extend(load_two_arrays(VERTS + 0x1000 * i, COL_AT + 0x1000 * i));
+        p.0.extend(draw_list(4, 3));
+    }
+    b.submit_ib(&p.0);
+}
+
 fn cull_scissor(b: &mut Bench) {
     // Cull back faces, where a front face has positive screen-space area. A scissor keeps columns 4 to 13
     // and rows 16 to 27. The negative-area triangle must not show; the positive one shows inside the scissor.
@@ -1418,6 +1446,7 @@ scenes!(
     gouraud,
     depth,
     state_between_draws,
+    soft_reset,
     textured,
     blended,
     stenciled,

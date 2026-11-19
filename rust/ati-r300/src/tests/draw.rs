@@ -138,6 +138,24 @@ fn each_draw_runs_under_the_state_its_own_packets_left() {
 }
 
 #[test]
+fn a_3d_soft_reset_loses_the_state_so_a_draw_after_it_needs_the_state_written_again() {
+    let o = run("soft_reset", cpu());
+    assert_eq!(px(&o, 1, 30), argb(51, 102, 204, 255), "before the reset");
+    assert_eq!(
+        px(&o, 62, 1),
+        argb(255, 0, 0, 255),
+        "after the state was written again"
+    );
+    let green = (0..W * H).filter(|&i| px(&o, i % W, i / W) == argb(0, 255, 0, 255));
+    assert_eq!(
+        green.count(),
+        0,
+        "the draw into the empty pipe shows nothing"
+    );
+    assert_eq!((o.stats.draws, o.stats.refused), (3, 1));
+}
+
+#[test]
 fn back_faces_are_culled_and_the_scissor_clips() {
     let o = run("cull_scissor", cpu());
     assert_eq!(px(&o, 5, 27), argb(0, 255, 0, 255));
