@@ -239,7 +239,6 @@ static void posted_run(bool posted, bool icount, bool load,
     g_autofree char *path = g_build_filename(dir, "prom.bin", NULL);
     g_autofree uint8_t *image = g_malloc0(64 * 1024);
     g_autofree char *quoted = NULL;
-    g_autoptr(QDict) row = NULL;
     unsigned pos = 0;
     QTestState *qts;
     int64_t deadline;
@@ -280,18 +279,26 @@ static void posted_run(bool posted, bool icount, bool load,
     qtest_qmp_assert_success(qts, "{ 'execute': 'stop' }");
     run->tbs = tb_count(qts);
     run->intr_flags = qtest_readl(qts, VPRO_SHORT + ODSY_INTR_FLAGS);
-    qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':"
-        "{'path':%s,'property':'x-test-pixel-x','value':%d}}",
-        VPRO_PATH, 0x110);
+    /* The displayed row the program draws, as the engine composes it. */
     qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':"
         "{'path':%s,'property':'x-test-pixel-y','value':%d}}",
         VPRO_PATH, 0x33a);
-    qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':"
-        "{'path':%s,'property':'x-test-pixel-count','value':%d}}",
-        VPRO_PATH, 24);
-    row = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
-                    "{'path':%s,'property':'x-test-pixel-row'}}", VPRO_PATH);
-    run->pixels = g_strdup(qdict_get_str(row, "return"));
+    run->pixels = g_strdup("");
+    for (unsigned x = 0; x < 24; x++) {
+        g_autoptr(QDict) px = NULL;
+        char *row;
+
+        qtest_qmp_assert_success(qts, "{'execute':'qom-set','arguments':"
+            "{'path':%s,'property':'x-test-pixel-x','value':%d}}",
+            VPRO_PATH, 0x110 + x);
+        px = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                       "{'path':%s,'property':'x-test-display-pixel'}}",
+                       VPRO_PATH);
+        row = g_strdup_printf("%s%08x", run->pixels,
+                              (uint32_t)qdict_get_int(px, "return"));
+        g_free(run->pixels);
+        run->pixels = row;
+    }
     qtest_quit(qts);
     g_assert_cmpint(g_unlink(path), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);

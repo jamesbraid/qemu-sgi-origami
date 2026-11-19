@@ -240,24 +240,12 @@ slow_qtests = {
   # thorough runs of all eleven on a 32-thread workstation at load average
   # 155 to 290 and one full run on the builders (actions run 11999),
   # 2026-10-07.
-  'sn1-odyssey-test-board': 480,
-  'sn1-odyssey-test-context': 320,
-  # The hardware cursor cases: 2.3 s alone on a 32-thread workstation,
-  # 2026-10-27, with room for a loaded builder.
-  'sn1-odyssey-test-cursor': 60,
+  'sn1-odyssey-test-board': 230,
   'sn1-odyssey-test-fifo': 510,
-  'sn1-odyssey-test-gl': 500,
   # The profile and identity cases, split from board: three times the
   # longest of two four-process thorough runs of every group, 22 s at load
   # average 90 to 105, 2026-10-24.
   'sn1-odyssey-test-profile': 70,
-  'sn1-odyssey-test-texture': 430,
-  'sn1-odyssey-test-texture-1d-clamp': 640,
-  'sn1-odyssey-test-texture-1d-stored': 570,
-  'sn1-odyssey-test-texture-1d-wide': 710,
-  'sn1-odyssey-test-texture-2d-clamp': 620,
-  'sn1-odyssey-test-texture-2d-stored': 630,
-  'sn1-odyssey-test-texture-3d': 690,
   'sn1-xbridge-chip-test': 190,
   'xframe-test': 160,
   # Not yet re-measured: both run several times slower under meson's
