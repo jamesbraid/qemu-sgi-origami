@@ -21,4 +21,12 @@ void sgi_head_work_leave(void);
 /* Bracket a slice or drain that runs outside any register access. */
 void sgi_head_work_enter_work(void);
 
+/*
+ * Time spent inside the outermost enter and leave, summed over threads, in
+ * ns. It counts only once enabled, so an untimed access pays one load.
+ */
+void sgi_head_busy_enable(bool on);
+bool sgi_head_busy_enabled(void);
+uint64_t sgi_head_busy_ns(void);
+
 #endif

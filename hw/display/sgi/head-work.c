@@ -6,6 +6,8 @@
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
 #include "qemu/rcu.h"
+#include "qapi/visitor.h"
+#include "qom/object.h"
 #include "hw/display/sgi/head-work.h"
 
 SGIHeadWorkBudget sgi_head_work_budget(SGIHeadWork *w, bool timed)
@@ -143,9 +145,32 @@ static void *sgi_head_work_thread(void *opaque)
     return NULL;
 }
 
+static bool busy_timing_get(Object *obj, Error **errp)
+{
+    return sgi_head_busy_enabled();
+}
+
+static void busy_timing_set(Object *obj, bool value, Error **errp)
+{
+    sgi_head_busy_enable(value);
+}
+
+static void busy_ns_get(Object *obj, Visitor *v, const char *name,
+                        void *opaque, Error **errp)
+{
+    uint64_t ns = sgi_head_busy_ns();
+
+    visit_type_uint64(v, name, &ns, errp);
+}
+
 void sgi_head_work_init(SGIHeadWork *w, const char *name,
                         const SGIHeadWorkOps *ops, void *opaque)
 {
+    /* Host-only: a replay reads the time spent inside the heads' accesses. */
+    object_property_add_bool(OBJECT(opaque), "x-test-busy-timing",
+                             busy_timing_get, busy_timing_set);
+    object_property_add(OBJECT(opaque), "x-test-busy-ns", "uint64", NULL,
+                        busy_ns_get, NULL, NULL, NULL);
     w->ops = ops;
     w->opaque = opaque;
     w->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sgi_head_work_timer, w);
