@@ -98,6 +98,18 @@ pub const EXTRA: &[u32] = &[
     0x4bd8,
 ];
 
+/// Whether a 3D pipe soft reset returns this register to its reset value. The R5xx guide (10.2.1)
+/// loses every block but the setup ones (GA, SU), and says the tile configuration survives (10.3).
+pub fn clears_on_3d_reset(r: &Reg) -> bool {
+    const BLOCKS: [&str; 7] = ["vap", "rs", "sc", "tx", "us", "rb3d", "zb"];
+    r.off >= 0x2000 && (BLOCKS.contains(&r.unit) || r.unit == "pipes" && r.name.starts_with("zb_"))
+}
+
+/// The fog unit's registers, which `EXTRA` holds from 0x4bc0.
+pub fn is_fog_extra(off: u32) -> bool {
+    (0x4bc0..=0x4bd8).contains(&off)
+}
+
 /// Number of scratch registers the CP mirrors to host memory.
 pub const SCRATCH_COUNT: u32 = 8;
 

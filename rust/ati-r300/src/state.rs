@@ -14,6 +14,9 @@ const PVS_DWORDS: u32 = 2048 * 4;
 
 pub struct State {
     regs: Box<[u32]>,
+    /// What a read gives for a register a 3D reset cleared: the value it held before.
+    shadow: Box<[u32]>,
+    shadowed: Box<[bool]>,
     defined: Box<[bool]>,
     pvs: Box<[u32]>,
     pvs_pos: u32,
@@ -42,6 +45,8 @@ impl State {
         }
         State {
             regs,
+            shadow: vec![0; DWORDS].into_boxed_slice(),
+            shadowed: vec![false; DWORDS].into_boxed_slice(),
             defined,
             pvs: vec![0; PVS_DWORDS as usize].into_boxed_slice(),
             pvs_pos: 0,
@@ -56,8 +61,19 @@ impl State {
         off.is_multiple_of(4) && off < WINDOW && self.defined[(off / 4) as usize]
     }
 
+    /// The register as the pipeline sees it.
     pub fn reg(&self, off: u32) -> u32 {
         self.regs[(off / 4) as usize]
+    }
+
+    /// The register as a guest read sees it: after a 3D reset, the value it held before.
+    pub fn readback(&self, off: u32) -> u32 {
+        let at = (off / 4) as usize;
+        if self.shadowed[at] {
+            self.shadow[at]
+        } else {
+            self.regs[at]
+        }
     }
 
     /// Store a write; false if `off` is not a named register, which changes
@@ -81,8 +97,36 @@ impl State {
             _ => {}
         }
         self.regs[(off / 4) as usize] = val;
+        self.shadowed[(off / 4) as usize] = false;
         self.gen += 1;
         true
+    }
+
+    /// A 3D pipe soft reset: the blocks behind the setup engine lose their state (back to their
+    /// reset values for the pipeline) and the vertex program memory empties. The setup registers
+    /// and the tile configuration stay. A guest read of a cleared register still gives the value
+    /// it had (the R5xx guide, 10.2.1: "shadow register values are not reset"), *approximation*:
+    /// the guide names no shadowed registers but GB_TILE_CONFIG, so every cleared one is treated
+    /// as shadowed until it is written again.
+    pub fn reset_3d(&mut self) {
+        let mut clear = |at: usize, reset: u32| {
+            if !self.shadowed[at] {
+                self.shadow[at] = self.regs[at];
+                self.shadowed[at] = true;
+            }
+            self.regs[at] = reset;
+        };
+        for r in REGS.iter().filter(|r| regs::clears_on_3d_reset(r)) {
+            for i in 0..r.count {
+                clear(((r.off + i * r.stride) / 4) as usize, r.reset.unwrap_or(0));
+            }
+        }
+        for &o in regs::EXTRA.iter().filter(|&&o| regs::is_fog_extra(o)) {
+            clear((o / 4) as usize, 0);
+        }
+        self.pvs.fill(0);
+        self.pvs_pos = 0;
+        self.gen += 1;
     }
 
     /// Like `write`, but for the engine's own bookkeeping: the value changes
@@ -119,6 +163,8 @@ impl State {
 impl State {
     pub fn save(&self, p: &mut Put) {
         p.words(&self.regs);
+        p.words(&self.shadow);
+        p.words(&self.shadowed.iter().map(|&b| b as u32).collect::<Vec<_>>());
         p.words(&self.pvs);
         p.words(&self.palette);
         p.u32(self.pvs_pos);
@@ -128,6 +174,12 @@ impl State {
 
     pub fn load(&mut self, g: &mut Get) -> Result<(), String> {
         g.words(&mut self.regs)?;
+        g.words(&mut self.shadow)?;
+        let mut flags = vec![0u32; DWORDS];
+        g.words(&mut flags)?;
+        for (b, f) in self.shadowed.iter_mut().zip(flags) {
+            *b = f != 0;
+        }
         g.words(&mut self.pvs)?;
         g.words(&mut self.palette)?;
         (self.pvs_pos, self.pal_pos, self.gen) = (g.u32()?, g.u32()?, g.u64()?);
@@ -167,6 +219,42 @@ mod tests {
         // The definitions name one scratch register; the engine takes all eight.
         assert!(st.write(regs::SCRATCH_REG0 + 28, 1));
         assert_eq!(st.generation(), 1);
+    }
+
+    #[test]
+    fn a_3d_reset_clears_every_block_behind_setup_and_keeps_setup() {
+        let mut st = State::new();
+        // One register of each cleared block: VAP, RS, SC, TX, US, FG (an extra), RB3D, ZB, and
+        // the ZB registers the definitions file under "pipes".
+        let gone = [
+            0x20b0, 0x4310, 0x43d0, 0x4400, 0x4600, 0x4bc4, 0x4e00, 0x4f00, 0x4f1c,
+        ];
+        // GB_TILE_CONFIG, a GA register (GA_FOG_SCALE) and a SU register stay.
+        let kept = [0x4018, 0x4294, regs::SU_REG_DEST];
+        for o in gone.into_iter().chain(kept) {
+            assert!(st.write(o, 0x1234_5678), "{o:#x}");
+        }
+        st.write(regs::VAP_PVS_VECTOR_INDX, 3);
+        st.write(regs::VAP_PVS_VECTOR_DATA, 9);
+        st.reset_3d();
+        for o in gone {
+            assert_ne!(st.reg(o), 0x1234_5678, "{o:#x} is cleared for the pipeline");
+            assert_eq!(st.readback(o), 0x1234_5678, "{o:#x} reads back as it was");
+        }
+        for o in kept {
+            assert_eq!(
+                (st.reg(o), st.readback(o)),
+                (0x1234_5678, 0x1234_5678),
+                "{o:#x}"
+            );
+        }
+        assert_eq!((st.pvs_octword(3), st.pvs_position()), ([0; 4], (0, 0)));
+        // A write after the reset is the value both ways.
+        st.write(0x4e00, 7);
+        assert_eq!((st.reg(0x4e00), st.readback(0x4e00)), (7, 7));
+        // A second reset keeps the first one's shadow for registers not written since.
+        st.reset_3d();
+        assert_eq!(st.readback(0x4310), 0x1234_5678);
     }
 
     #[test]

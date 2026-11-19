@@ -601,36 +601,6 @@ fn a_guest_soft_reset_does_not_clear_a_fault_the_shell_raised() {
 }
 
 #[test]
-fn a_cp_soft_reset_drops_the_draw_in_flight_and_the_rest_of_it() {
-    let mut b = bench();
-    start_large_draw(&mut b);
-    assert!(matches!(
-        b.eng.quiesce(0),
-        Err(sgi_engine::Refused::Midway(_))
-    ));
-    let done = b.eng.stats().fragments;
-    b.wr(0xf0, 1);
-    b.wr(0xf0, 0);
-    b.eng.quiesce(u64::MAX).expect("nothing is left to run");
-    assert_eq!(
-        b.eng.stats().fragments,
-        done,
-        "the rest of the draw is gone"
-    );
-    assert_eq!(b.eng.wait_idle(0, 0), Idle::Yes);
-    // The stream starts over: a new draw runs.
-    b.program_cp();
-    draw_with(
-        &mut b,
-        &Scene::new(),
-        &LOWER_LEFT,
-        &[FLAT, FLAT, FLAT].concat(),
-        4,
-    );
-    assert_eq!(b.pixel(1, 30), 0xff33_66cc);
-}
-
-#[test]
 fn quiesce_with_no_time_runs_one_draw_and_says_midway_until_the_stream_is_done() {
     let mut b = bench();
     b.ram.put(VERTS, &floats(&LOWER_LEFT));
@@ -808,6 +778,118 @@ fn a_large_draw_yields_between_slices_and_finishes() {
     assert!(midways >= 3, "{midways}");
     assert_eq!(b.eng.stats().draws, 1);
     assert!(b.eng.stats().fragments > 100_000);
+}
+
+/// A large draw with its first slice rasterised: the draw is part-way through, its op pending.
+fn draw_in_flight(b: &mut Bench) -> u64 {
+    start_large_draw(b);
+    while b.eng.stats().fragments == 0 {
+        assert!(matches!(
+            b.eng.quiesce(0),
+            Err(sgi_engine::Refused::Midway(_))
+        ));
+    }
+    assert_eq!(
+        b.eng.held(),
+        (2, false, true),
+        "arrays loaded, draw part-way"
+    );
+    assert_eq!(b.eng.cp().pending(), 1);
+    b.eng.stats().fragments
+}
+
+#[test]
+fn a_cp_soft_reset_drops_the_draw_in_flight_and_the_rest_of_it() {
+    let mut b = bench();
+    let done = draw_in_flight(&mut b);
+    b.wr(0xf0, 1);
+    b.wr(0xf0, 0);
+    assert!(!b.eng.held().2, "the job is gone");
+    b.eng.quiesce(u64::MAX).expect("nothing is left to run");
+    assert_eq!(
+        b.eng.stats().fragments,
+        done,
+        "the rest of the draw is gone"
+    );
+    assert_eq!(
+        (b.eng.wait_idle(0, 0), b.eng.cp().pending()),
+        (Idle::Yes, 0)
+    );
+    // The stream starts over: a new draw runs.
+    b.program_cp();
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    assert_eq!(b.pixel(1, 30), 0xff33_66cc);
+}
+
+#[test]
+fn a_ga_soft_reset_drops_the_draw_in_flight_the_arrays_and_the_pipeline_state() {
+    let mut b = bench();
+    let done = draw_in_flight(&mut b);
+    let mask = b.rd(0x4e0c);
+    assert_ne!(mask, 0, "the scene's colour mask is set");
+    b.wr(GA_SOFT_RESET, 0x200);
+    assert_eq!(b.eng.held(), (0, false, false), "job and arrays are gone");
+    // The draw's op retires with it, so the stream is idle and nothing more is rasterised.
+    b.eng.quiesce(u64::MAX).expect("the stream finishes");
+    assert_eq!(
+        (b.eng.wait_idle(0, 0), b.eng.cp().pending()),
+        (Idle::Yes, 0)
+    );
+    assert_eq!(b.eng.stats().fragments, done);
+    // The pipeline lost the register; a guest read still gives the shadow value (approximation).
+    assert_eq!(b.eng.cp().state().reg(0x4e0c), 0);
+    assert_eq!(b.rd(0x4e0c), mask);
+    assert_eq!(
+        b.rd(GA_SOFT_RESET),
+        0x200,
+        "the setup registers are not reset"
+    );
+}
+
+#[test]
+fn a_ga_soft_reset_drops_an_indexed_draw_that_waits_for_its_indices() {
+    let mut b = bench();
+    let sc = Scene::new();
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    // An indexed draw of three vertices, its index buffer packet still to come.
+    p.t3(crate::packet::op::DRAW_INDX_2, &[4 | 1 << 4 | 3 << 16]);
+    b.submit_ib(&p.0);
+    b.eng.quiesce(u64::MAX).unwrap();
+    assert_eq!(b.eng.held(), (2, true, false));
+    b.wr(GA_SOFT_RESET, 0x100);
+    assert_eq!(b.eng.held(), (0, false, false));
+}
+
+#[test]
+fn a_ga_soft_reset_in_the_stream_clears_the_pipeline_state_for_the_draws_after_it() {
+    let mut b = bench();
+    let mut p = Pm4::default();
+    p.reg(0x4e0c, &[0xf]);
+    p.reg(GA_SOFT_RESET, &[0x100]);
+    for (i, &w) in p.0.iter().enumerate() {
+        b.ram.put(RING + 4 * i as u32, &[w]);
+    }
+    b.wr(CP_RB_WPTR, p.0.len() as u32);
+    assert_eq!(b.eng.wait_idle(0, 0), Idle::Yes);
+    assert_eq!(b.eng.cp().state().reg(0x4e0c), 0);
+    assert_eq!(b.rd(0x4e0c), 0xf, "the shadow");
+    assert!(b.eng.fault().is_none());
+}
+
+#[test]
+fn a_ga_soft_reset_shorter_than_the_documented_pulse_changes_nothing_and_says_so() {
+    let mut b = bench();
+    b.wr(0x4e0c, 5);
+    b.wr(GA_SOFT_RESET, 0xff);
+    assert_eq!(b.rd(0x4e0c), 5);
+    assert!(b.notes().iter().any(|n| n.contains("below 0x100")));
 }
 
 /// One submit as the IRIX R300 driver makes it (see the manual page): rule 0xfffe, then per batch
