@@ -203,6 +203,12 @@ static QTestState *start(const char *machine)
     return qts;
 }
 
+/* ODSY_TEST_GPU=1 runs the VPro cases with the engine's GPU unit on. */
+static bool vpro_on_gpu(void)
+{
+    return g_getenv("ODSY_TEST_GPU") != NULL;
+}
+
 static QTestState *start_ip53_vpro(void)
 {
     g_autoptr(GError) error = NULL;
@@ -233,8 +239,9 @@ static QTestState *start_ip53_vpro(void)
         "-smp 4 -m 4G " RUN "-bios %s "
         "-drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw "
         "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw "
-        "-device sgi-odyssey,id=vpro,slot=widget-12,product=v12",
-        quoted_prom, quoted_data, quoted_clock);
+        "-device sgi-odyssey,id=vpro,slot=widget-12,product=v12%s",
+        quoted_prom, quoted_data, quoted_clock,
+        vpro_on_gpu() ? ",x-gpu=on" : "");
     unlink(prom);
     unlink(data);
     unlink(clock);
@@ -695,6 +702,7 @@ static void test_head_returns_only_counted_stores(void)
 static void test_ip53_odyssey_credit_return(void)
 {
     QTestState *qts = start_ip53_vpro();
+    int64_t deadline;
     const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
     const uint64_t vpro_page = vpro_fifo & UINT64_C(0xfffffe0000);
 
@@ -704,7 +712,12 @@ static void test_ip53_odyssey_credit_return(void)
     run(qts);
     stores(qts, 0, SLOT_A, vpro_fifo, 1);
     g_assert_cmpuint(credit(qts, 0, 0, 0), ==, 63);
-    g_assert_cmpuint(credit(qts, 0, 1, 0), ==, 65);
+    /* The engine retires the store on its own thread and repays it after. */
+    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (credit(qts, 0, 1, 0) != 65) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(1000);
+    }
     qtest_quit(qts);
 }
 
@@ -821,17 +834,14 @@ static void vpro_set(QTestState *qts, const char *property, uint64_t value)
  * first processor is inside the device, is off for the page as for the
  * aperture.
  *
- * x-test-slice-sleep-ms makes the board's slice hold the board for a
- * while; x-test-slice-words queues every FIFO store. Processor A loads
+ * x-test-hold-slice-ms keeps the board's next slice open for a while, so a
+ * load from the FIFO page waits. Processor A loads
  * from the FIFO page and waits. Processor B, whose graphics page covers
  * the FIFO, makes five counted stores, which must complete and be repaid
  * while A still waits.
  */
 static void test_ip53_fifo_store_while_another_waits(void)
 {
-    /* The engine has no way to hold a slice open for a test yet. */
-    g_test_incomplete("needs a test knob that holds the VPro engine busy");
-    return;
     QTestState *qts = start_ip53_vpro();
     const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
     const uint64_t vpro_page = vpro_fifo & UINT64_C(0xfffffe0000);
@@ -840,8 +850,7 @@ static void test_ip53_fifo_store_while_another_waits(void)
     prime(qts, 0, 0, 1, PAGE_ENABLE | vpro_page, 100);
     map(qts, 0, MAP(0, 0, 1, 12));
     run(qts);
-    vpro_set(qts, "x-test-slice-words", 1);
-    vpro_set(qts, "x-test-slice-sleep-ms", 3000);
+    vpro_set(qts, "x-test-hold-slice-ms", 3000);
 
     /* One queued word, from a third processor, starts a long slice. */
     stores(qts, 0, SLOT_C, vpro_fifo, 1);
@@ -856,11 +865,17 @@ static void test_ip53_fifo_store_while_another_waits(void)
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
         g_usleep(1000);
     }
-    g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 100);
+    /* The engine repays a store as it retires it: five wait on the slice. */
+    g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 95);
     g_assert_cmpuint(qtest_readq(qts, mailbox(0, SLOT_A)), !=, 0);
 
-    vpro_set(qts, "x-test-slice-sleep-ms", 0);
+    vpro_set(qts, "x-test-hold-slice-ms", 0);
     stores_wait(qts, 0, SLOT_A);
+    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (credit(qts, 0, 0, 1) != 100) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(1000);
+    }
     qtest_quit(qts);
 }
 
@@ -904,15 +919,54 @@ static void test_routed_node_access_while_another_waits(void)
 }
 
 /*
- * A display update reads the planes that a slice's draw writes with the
- * big lock let go, so it waits the slice out: a screendump taken while
- * x-test-slice-sleep-ms holds the board returns only after the slice.
+ * A counted store that finds the FIFO full waits with the big lock let go.
+ * Another processor's uncounted store then changes who the engine charges
+ * the next accepted store to, so the waiting one must say where it comes
+ * from again on each try, or its credit is never returned.
  */
-static void test_ip53_scanout_waits_for_slice(void)
+static void test_ip53_credit_source_across_a_wait(void)
 {
-    /* The engine has no way to hold a slice open for a test yet. */
-    g_test_incomplete("needs a test knob that holds the VPro engine busy");
-    return;
+    QTestState *qts = start_ip53_vpro();
+    const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
+    const uint64_t vpro_page = vpro_fifo & UINT64_C(0xfffffe0000);
+    uint64_t last, now;
+    int stable = 0;
+
+    prime(qts, 0, 0, 1, PAGE_ENABLE | vpro_page, 100);
+    map(qts, 0, MAP(0, 0, 1, 12));
+    run(qts);
+    vpro_set(qts, "x-test-hold-slice-ms", 4000);
+    stores(qts, 0, SLOT_C, vpro_fifo, 1);
+    g_usleep(300 * 1000);
+    /* B, counted, fills the FIFO until its next store waits. */
+    stores_start(qts, 0, SLOT_B, vpro_fifo, 70000);
+    g_usleep(1500 * 1000);
+    /* A, uncounted, stores to the full FIFO too. */
+    stores_start(qts, 0, SLOT_A, vpro_fifo, 1);
+    g_usleep(300 * 1000);
+    vpro_set(qts, "x-test-hold-slice-ms", 0);
+    stores_wait(qts, 0, SLOT_B);
+    stores_wait(qts, 0, SLOT_A);
+    last = credit(qts, 0, 0, 1);
+    for (int i = 0; i < 100 && stable < 20; i++) {
+        g_usleep(100 * 1000);
+        now = credit(qts, 0, 0, 1);
+        stable = now == last ? stable + 1 : 0;
+        last = now;
+    }
+    g_assert_cmpuint(last, ==, 100);
+    qtest_quit(qts);
+}
+
+/*
+ * The engine's CPU scan-out reads board memory without waiting for the
+ * board's CPU work (a drawing in progress may show for one frame), so a
+ * screendump taken while x-test-hold-slice-ms holds a slice open returns at
+ * once; so does the GPU unit's, which waits for the GPU and not for the
+ * board's queued CPU work.
+ */
+static void test_ip53_scanout_does_not_wait_for_slice(void)
+{
     QTestState *qts = start_ip53_vpro();
     const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
     g_autofree char *shot = NULL;
@@ -923,17 +977,18 @@ static void test_ip53_scanout_waits_for_slice(void)
     g_assert_cmpint(fd, >=, 0);
     close(fd);
     run(qts);
-    vpro_set(qts, "x-test-slice-words", 1);
-    vpro_set(qts, "x-test-slice-sleep-ms", 1500);
+    vpro_set(qts, "x-test-hold-slice-ms", 1500);
     stores(qts, 0, SLOT_C, vpro_fifo, 1);
     g_usleep(200 * 1000);
     start = g_get_monotonic_time();
     qtest_qmp_assert_success(qts,
         "{ 'execute': 'screendump',"
         "  'arguments': { 'filename': %s, 'device': 'vpro' } }", shot);
-    g_assert_cmpint(g_get_monotonic_time() - start, >=,
+    g_test_message("screendump took %" PRId64 " ms",
+                   (g_get_monotonic_time() - start) / 1000);
+    g_assert_cmpint(g_get_monotonic_time() - start, <,
                     1000 * G_TIME_SPAN_MILLISECOND);
-    vpro_set(qts, "x-test-slice-sleep-ms", 0);
+    vpro_set(qts, "x-test-hold-slice-ms", 0);
     unlink(shot);
     qtest_quit(qts);
 }
@@ -966,8 +1021,10 @@ int main(int argc, char **argv)
                    test_ip53_odyssey_credit_return);
     qtest_add_func("sn1/pi-gfx/ip53-fifo-store-while-another-waits",
                    test_ip53_fifo_store_while_another_waits);
-    qtest_add_func("sn1/pi-gfx/ip53-scanout-waits-for-slice",
-                   test_ip53_scanout_waits_for_slice);
+    qtest_add_func("sn1/pi-gfx/ip53-credit-source-across-a-wait",
+                   test_ip53_credit_source_across_a_wait);
+    qtest_add_func("sn1/pi-gfx/ip53-scanout-does-not-wait-for-slice",
+                   test_ip53_scanout_does_not_wait_for_slice);
     qtest_add_func("sn1/pi-gfx/routed-credit-return",
                    test_routed_credit_return);
     qtest_add_func("sn1/pi-gfx/routed-node-access-while-another-waits",

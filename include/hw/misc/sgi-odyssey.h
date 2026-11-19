@@ -108,6 +108,8 @@ struct SGIOdysseyState {
     /* Host-only qtest state. */
     uint8_t test_counted_stores;
     uint32_t test_pixel_x, test_pixel_y;
+    /* The cursor position last reported to the shared-memory display. */
+    int32_t cursor_x, cursor_y;
     uint64_t test_last_interrupt_addr;
     uint64_t test_last_interrupt_value;
 };

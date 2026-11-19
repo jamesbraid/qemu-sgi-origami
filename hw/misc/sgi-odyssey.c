@@ -56,6 +56,7 @@
 
 #define ODSY_APERTURE 0x410000
 #define ODSY_FIFO_PAGE 0x1000
+#define ODSY_BACKEND_PORT 0x400000
 #define ODSY_USER_CMD_FIFO 0x100000
 #define ODSY_CMD_FIFO 0x110000
 #define ODSY_BOOT_WIDTH 1280
@@ -112,6 +113,12 @@ static void odyssey_send_packet(SGIOdysseyState *s,
 {
     hwaddr where;
 
+    if (p->widget == s->parent_obj.slot) {
+        /* The board's own aperture: no guard stops it re-entering. */
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-odyssey: interrupt packet aimed "
+                      "at the board's own widget %u dropped\n", p->widget);
+        return;
+    }
     if (!sgi_xio_compose("sgi-odyssey", p->widget, p->addr, &where)) {
         return;
     }
@@ -172,6 +179,21 @@ static void odyssey_drain(SGIOdysseyState *s)
             }
         }
     }
+}
+
+/* The viewer's pointer follows the glyph's top-left pixel (APPROXIMATION). */
+static void odyssey_publish_cursor(SGIOdysseyState *s)
+{
+    int32_t x, y;
+    uint32_t shown;
+
+    if (sgi_odyssey_cursor(s->engine, &x, &y, &shown) != IRIS_ENGINE_OK ||
+        (x == s->cursor_x && y == s->cursor_y)) {
+        return;
+    }
+    s->cursor_x = x;
+    s->cursor_y = y;
+    sgi_scanout_cursor_report(&s->scanout, x, y);
 }
 
 /*
@@ -253,6 +275,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
     if (sync_dirty) {
         sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
     }
+    odyssey_publish_cursor(s);
     if (pump.has_deadline) {
         timer_mod(s->pump_timer, pump.next_deadline);
     } else {
@@ -356,8 +379,7 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
 {
     SGIOdysseyState *s = opaque;
     uint64_t value = 0;
-    uint64_t seq = s->trace_sequence++;
-    uint64_t vtime = odyssey_trace_vtime();
+    uint64_t seq, vtime;
     OdysseyWait waited = { 0 };
     int r;
 
@@ -375,6 +397,9 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
         value = 0;
         odyssey_check_fault(s);
     }
+    /* Numbered and timed when the answer is known, so a trace is in order. */
+    seq = s->trace_sequence++;
+    vtime = odyssey_trace_vtime();
     trace_sgi_odyssey_mmio(seq, addr, size, value, false, vtime);
     *data = value;
     sgi_head_work_leave();
@@ -399,7 +424,9 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     for (;;) {
         /* Sticky engine state, so again on each try: the lock drops between. */
         iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, counted && fifo);
-        r = iris_engine_write(s->engine, addr, size * 8, value);
+        r = iris_engine_write_at(s->engine,
+                                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                 addr, size * 8, value);
         if (r != IRIS_ENGINE_BUSY) {
             break;
         }
@@ -413,6 +440,9 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     }
     if (counted && !fifo) {
         odyssey_return_credits(s, 1);
+    }
+    if (addr == ODSY_BACKEND_PORT) {
+        odyssey_publish_cursor(s);
     }
     /* Inline, the store ran in the call: what it raised goes out now. */
     if (s->engine_inline || (counted && fifo)) {
@@ -1137,6 +1167,24 @@ static void odyssey_test_set_fence(Object *obj, Visitor *v, const char *name,
     sgi_head_work_leave();
 }
 
+/* Host-only qtest: hold the engine's next slice open for ms; 0 lets it go. */
+static void odyssey_test_set_hold(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    uint32_t ms;
+
+    if (!visit_type_uint32(v, name, &ms, errp)) {
+        return;
+    }
+    if (!DEVICE(obj)->realized ||
+        (ms ? sgi_odyssey_hold_next_slice(s->engine, ms) :
+              sgi_odyssey_release_hold(s->engine)) != IRIS_ENGINE_OK) {
+        error_setg(errp, "x-test-hold-slice-ms: the engine cannot hold a slice "
+                   "(inline, or not realized)");
+    }
+}
+
 static void odyssey_instance_init(Object *obj)
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
@@ -1168,9 +1216,11 @@ static void odyssey_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,
                                    OBJ_PROP_FLAG_READWRITE);
-    object_property_add(obj, "x-test-pixel", "uint32", NULL, NULL,
-                        odyssey_test_set_pixel, NULL, NULL);
     if (qtest_driver()) {
+        object_property_add(obj, "x-test-pixel", "uint32", NULL, NULL,
+                            odyssey_test_set_pixel, NULL, NULL);
+        object_property_add(obj, "x-test-hold-slice-ms", "uint32", NULL, NULL,
+                            odyssey_test_set_hold, NULL, NULL);
         object_property_add(obj, "x-test-device-fence", "bool", NULL, NULL,
                             odyssey_test_set_fence, NULL, NULL);
         object_property_add_bool(obj, "x-test-busy-timing",
