@@ -52,6 +52,7 @@ struct SonicAda8824State {
     uint32_t ring_count;        /* atomic: frames between them */
     uint64_t frames_out;        /* frames handed to the ring */
     uint64_t frames_dropped;    /* frames lost to a full ring */
+    uint64_t frames_handed;     /* frames the backend took; not migrated */
 };
 
 /* The card sets the rate it clocks the link at, before the first word. */

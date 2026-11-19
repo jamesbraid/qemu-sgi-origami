@@ -20,6 +20,8 @@
 #include "qemu/main-loop.h"
 #include "qemu/atomic.h"
 #include "qemu/lockable.h"
+#include "qemu/timer.h"
+#include "trace.h"
 
 /* A per-word condition would flood the log: say it once per site. */
 #define LOG_UNIMP_ONCE(...) \
@@ -56,16 +58,23 @@ void sonic_ada8824_set_rate(SonicAda8824State *b, uint32_t hz)
 static void ada_drain(SonicAda8824State *b)
 {
     size_t bytes = b->audio_channels * sizeof(int32_t);
+    uint32_t handed = 0;
 
     while (b->voice && qatomic_load_acquire(&b->ring_count)) {
         size_t n = audio_be_write(b->audio_be, b->voice,
                                   b->ring[b->ring_head], bytes);
 
         if (n < bytes) {
-            return;             /* the backend is full: try at its callback */
+            break;              /* the backend is full: try at its callback */
         }
         b->ring_head = (b->ring_head + 1) % SONIC_ADA_RING_FRAMES;
         qatomic_dec(&b->ring_count);
+        handed++;
+    }
+    if (handed) {
+        /* Host monotonic time, for A/V sync against other devices' events. */
+        b->frames_handed += handed;
+        trace_sonic_ada8824_out(b->frames_handed, handed, get_clock());
     }
 }
 
@@ -259,6 +268,7 @@ static void ada_reset_hold(Object *obj, ResetType type)
     b->net_words = 0;
     b->last_slot = -1;
     b->ring_head = b->ring_tail = b->ring_count = 0;
+    b->frames_handed = 0;
     qemu_mutex_unlock(&b->lock);
 }
 
@@ -269,6 +279,11 @@ static void ada_get_count(Object *obj, Visitor *v, const char *name,
     uint64_t val = qatomic_read((uint64_t *)opaque);
 
     visit_type_uint64(v, name, &val, errp);
+}
+
+static void ada_instance_finalize(Object *obj)
+{
+    qemu_mutex_destroy(&SGI_SONIC_ADA8824(obj)->lock);
 }
 
 static void ada_instance_init(Object *obj)
@@ -335,6 +350,7 @@ static const TypeInfo ada_info = {
     .parent = TYPE_DEVICE,
     .instance_size = sizeof(SonicAda8824State),
     .instance_init = ada_instance_init,
+    .instance_finalize = ada_instance_finalize,
     .class_init = ada_class_init,
 };
 
