@@ -51,7 +51,7 @@ static int engine_ram_read(SGIEngineHostCtx *c, uint64_t addr, uint8_t *buf,
         if (!memory_region_is_ram(mr)) {
             return 1;
         }
-        address_space_read(c->as, addr, MEMTXATTRS_UNSPECIFIED, buf, l);
+        memcpy(buf, (uint8_t *)memory_region_get_ram_ptr(mr) + xlat, l);
         addr += l;
         buf += l;
         len -= l;

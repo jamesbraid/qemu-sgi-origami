@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * What a QEMU shell around a shared board engine (rust/sgi-engine) needs
+ * What a QEMU shell around a shared board engine (sgi-engine) needs
  * besides its own registers: the engine's guest-memory callbacks, its log,
  * the quiesce and wait loops the engine's call contract leaves to the shell,
  * and its state as a migration blob. The contract is in iris_engine.h.

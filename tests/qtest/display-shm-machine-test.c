@@ -209,9 +209,6 @@ static void test_sgi_resolve(void)
 /* The VPro reports its glyph's top-left; steering reads it from the block. */
 static void test_sgi_cursor_block(void)
 {
-    /* The engine does not report the back-end cursor position yet. */
-    g_test_incomplete("VPro cursor position: needs an engine entry for it");
-    return;
     QTestState *qts = start_sgi();
     Viewer *v = open_sgi();
     const uint8_t *blk = v->state + v->steer_block_off + 32 * SGI_HEAD;
