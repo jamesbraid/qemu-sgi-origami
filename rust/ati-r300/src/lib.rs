@@ -25,6 +25,7 @@ pub mod scanout;
 pub mod shader;
 pub mod snap;
 pub mod state;
+pub mod texture;
 pub mod vram;
 
 #[cfg(test)]

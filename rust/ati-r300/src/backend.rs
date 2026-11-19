@@ -23,9 +23,12 @@ pub trait Backend: Send {
         consts: &[[u32; 4]; vertex::CONSTS],
         states: &mut [VertexState],
     ) -> Result<(), Failure>;
+    /// Run the ALU instructions of indirection level `level` (the texture
+    /// phase before it is the engine's).
     fn fragments(
         &mut self,
         prog: &FragmentProgram,
+        level: usize,
         consts: &[[u32; 4]; fragment::CONSTS],
         states: &mut [FragmentState],
     ) -> Result<(), Failure>;
@@ -53,12 +56,15 @@ impl Backend for Cpu {
     fn fragments(
         &mut self,
         prog: &FragmentProgram,
+        level: usize,
         consts: &[[u32; 4]; fragment::CONSTS],
         states: &mut [FragmentState],
     ) -> Result<(), Failure> {
-        states
-            .iter_mut()
-            .for_each(|s| prog.run(s, consts, &mut fragment::NoTextures));
+        for s in states.iter_mut() {
+            for a in &prog.levels[level].alu {
+                a.run(s, consts);
+            }
+        }
         Ok(())
     }
 
