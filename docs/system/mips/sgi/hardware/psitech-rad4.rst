@@ -16,10 +16,14 @@ Origin 200 and the RAD4-KM in the Origin 2000, which has no keyboard or
 mouse port of its own (:src:`psitech-rad4-owners-guide-1.3 Description`).
 QEMU models both as one PCI type, ``psitech-rad4`` in
 ``hw/display/psitech-rad4.c``, selected by ``product=rad4`` or
-``product=rad4-km``. The RAD4-KM keyboard and mouse controller is a child
-device, ``psitech-rad4-km`` in ``hw/input/psitech-rad4-km.c``. QEMU offers
-the card on the Origin 200 topologies and, in a PCI Carrier Assembly fitted
-at ``io2``, on the Origin 2000 (:ref:`sgi-sn-graphics-pipes`).
+``product=rad4-km``. The scan-out arithmetic (window attribute tables, colour
+look-up table, overlay, gamma and cursor) is the Rust crate
+``rust/psitech-rad4``, which the device calls, so a build without the Rust
+library (``HAVE_SGI_GPU``) has no ``psitech-rad4``. The RAD4-KM keyboard and
+mouse controller is a child device, ``psitech-rad4-km`` in
+``hw/input/psitech-rad4-km.c``. QEMU offers the card on the Origin 200
+topologies and, in a PCI Carrier Assembly fitted at ``io2``, on the Origin
+2000 (:ref:`sgi-sn-graphics-pipes`).
 Both products on the Origin 2000 are *established*: the guide names the
 RAD4-KM as its primary display and the RAD4 as an additional head
 (:src:`psitech-rad4-owners-guide-1.3 Description`). That its "PCI chassis"

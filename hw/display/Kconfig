@@ -85,7 +85,7 @@ config ATI_R300
 
 config PSITECH_RAD4
     bool
-    depends on PCI
+    depends on PCI && HAVE_SGI_GPU
     select PSITECH_RAD4_KM
     select SGI_DISPLAY
 

@@ -575,7 +575,10 @@ class RegisterTablesTest(unittest.TestCase):
             body = re.search(r'^config %s\b(.*?)(?=^config |^menuconfig |\Z)'
                              % name, kconfig, re.M | re.S)
             self.assertIsNotNone(body, f'{name} is not a Kconfig symbol')
-            selected = re.search(r'^\s*select %s\b' % name, kconfig, re.M)
+            # imply turns a symbol on wherever its dependencies hold, which is
+            # how a device that needs the Rust library is kept default on.
+            selected = re.search(r'^\s*(select|imply) %s\b' % name, kconfig,
+                                 re.M)
             self.assertTrue(selected or 'default y' in body.group(1),
                             f'{name} is neither selected nor default y')
         self.assertIn('sgi_register_reset_qtests', meson.split(
