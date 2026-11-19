@@ -8,8 +8,8 @@ Shared SGI Mesa renderer
 The shared renderer accepts decoded SGI drawing work and returns pixels to a
 family-owned resource provider. It does not decode device commands, translate
 guest addresses, own native planes, or prove hardware behaviour. The
-MGRAS and Odyssey devices call it behind their opt-in ``x-mesa-renderer``
-property, and KONA calls it too; each owns its resource provider.
+MGRAS and KONA devices call it behind their opt-in ``x-mesa-renderer``
+property; each owns its resource provider.
 
 Current drawing support
 -----------------------
@@ -141,8 +141,7 @@ Smoothing follows the scalar path:
   does this path.
 - Under rules that smooth, the scalar path smooths points, lines and
   polygons, so a point, line or polygon draw with its enable set returns
-  ``SGI_RENDER_UNSUPPORTED`` before the snapshot. Odyssey's rules smooth, so
-  its smoothed lines stay refused.
+  ``SGI_RENDER_UNSUPPORTED`` before the snapshot.
 
 Each enable applies only to its own class of primitive. Polygon modes
 likewise apply only to polygons, so points ignore them.
@@ -158,13 +157,7 @@ does not accept top-down window rows. A family whose window rows run down
 the display must not mirror them into OpenGL rows if it mixes Mesa and
 scalar draws: the scalar path applies its bottom-origin tie rule to the
 rows as they come, so a mirrored Mesa draw gives the pixel centres on a
-shared horizontal edge to the other triangle. Odyssey's adapter therefore
-publishes views whose ``bottom_origin`` is true and whose row *y* is plane
-row *y*, and moves the viewport and scissor by the drawable origin. The
-flag there describes how the view numbers its rows, not which way the
-display runs. Because the scalar path adds the origin after snapping, the
-adapter refuses a draw with an exact half-subpixel coordinate whose sign
-the origin changes, which would round the other way.
+shared horizontal edge to the other triangle.
 
 The decoded viewport is passed to the GL worker, including negative origins
 and dimensions larger than the resource. Mesa clips to the native
