@@ -737,7 +737,12 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
-    ['sgi-graphics-pipes-test', 'sgi-catalogue-launch-test'] : []) + \
+    ['sgi-catalogue-launch-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
+   config_all_devices.has_key('CONFIG_SGI_SN0') and
+   config_all_devices.has_key('CONFIG_SGI_SN1') and
+   config_all_devices.has_key('CONFIG_PSITECH_RAD4') ?
+    ['sgi-graphics-pipes-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_BOARD_CDROM') ?
     ['sgi-cdrom-test'] : []) + \
   sn0_router_qtests + \
