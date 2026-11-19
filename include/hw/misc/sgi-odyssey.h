@@ -19,6 +19,9 @@
 struct IrisEngine;
 struct IrisEngineRun;
 struct SGIEngineHostCtx;
+struct SgiGpu;
+struct SgiGpuEngineLend;
+struct SgiGpuLend;
 
 #define TYPE_SGI_ODYSSEY "sgi-odyssey"
 OBJECT_DECLARE_TYPE(SGIOdysseyState, SGIOdysseyClass, SGI_ODYSSEY)
@@ -68,7 +71,17 @@ struct SGIOdysseyState {
     uint32_t *frame;
     size_t frame_cap;           /* pixels */
     uint32_t frame_width, frame_height;
-    bool frame_dirty;
+    bool frame_dirty;           /* the CPU frame is stale */
+    /* Under x-gpu, the GPU-composed frame lent to viewers that import it. */
+    struct SgiGpu *gpu;
+    struct SgiGpuEngineLend *engine_lend;
+    struct SgiGpuLend *lend;
+    bool lend_dirty;            /* the lent frame is stale */
+    bool lend_busy;             /* the engine had work after the last compose */
+    bool lend_resize;           /* a compose found the engine at another size */
+    uint64_t lend_gen;          /* its frame_generation at that compose */
+    bool lend_verify;           /* SGI_GPU_SCANOUT_VERIFY: CPU frame too */
+    uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
 
     /* The engine's state, held between pre_save and the stream. */
     uint8_t *saved_state;
