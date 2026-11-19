@@ -283,6 +283,7 @@ static void vh_refresh_leases(DShmVH *vh)
         }
         r = qatomic_load_acquire(&fb->released[i]);
         if (r >= vh->lease[i].seq) {
+            vh->h->d->stats.frames_acked++;
             if (r > vh->lease[i].seq && !vh->over_logged[i]) {
                 vh->over_logged[i] = true;
                 warn_report("display-shm: viewer %s released lease %u past "
@@ -762,6 +763,7 @@ static void finish_sample(DShmHead *h)
 
         h->n++;
         h->sample_ns = h->cur_ns;
+        h->input_seq = h->cur_input_seq;
         h->publish_ns = dshm_now_ns();
         h->guest_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         d->stats.publishes++;
@@ -807,6 +809,7 @@ void dshm_head_sample_start(DShmHead *h)
         h->sample_open = true;
         if (!h->in_sample) {
             h->cur_ns = dshm_now_ns();
+            h->cur_input_seq = qatomic_read(&h->d->echo_seq);
             h->d->stats.samples++;
         }
     }
@@ -858,6 +861,7 @@ static void run_sample(DShmHead *h, bool numbered)
     }
     h->in_sample = true;
     h->cur_ns = dshm_now_ns();
+    h->cur_input_seq = qatomic_read(&h->d->echo_seq);
     h->sample_start_ns = h->cur_ns;
     if (h->ops && h->ops->sample && h->ref) {
         h->ops->sample(h->opaque);
@@ -1303,6 +1307,7 @@ static void vh_deliver(DShmVH *vh)
 
     if (old) {
         /* Replace the unsent FRAME: its lease, its damage, its history. */
+        h->d->stats.frames_replaced++;
         lease = old->lease;
         saved_last = old->saved_last_lent;
         saved_req = old->saved_req;
@@ -1339,6 +1344,7 @@ static void vh_deliver(DShmVH *vh)
     f->sample_ns = h->sample_ns;
     f->publish_ns = dshm_now_ns();
     f->guest_ns = h->guest_ns;
+    f->input_seq = h->input_seq;
     f->lease = lease;
     f->frame_flags = h->cursor_embedded ? DSHM_FRAME_CURSOR_EMBEDDED : 0;
     f->lease_seq = vh->next_seq++;
@@ -2165,6 +2171,8 @@ void dshm_stats_fill(DisplayShm *d, DShmViewer *v, DShmStats *s)
     s->publishes = d->stats.publishes;
     s->frames_sent = d->stats.frames_sent;
     s->wakeups = d->stats.wakeups;
+    s->frames_acked = d->stats.frames_acked;
+    s->frames_replaced = d->stats.frames_replaced;
     s->sets = nsets;
     s->max_queued = v->wholly_queued_max;
     s->retained_bytes = d->retained;
@@ -2383,6 +2391,22 @@ static const Property display_shm_props[] = {
     DEFINE_PROP_BOOL("x-test", DisplayShm, x_test, false),
 };
 
+/* Counters a measurement reads over QMP, with no x-test and no viewer. */
+static void display_shm_init(Object *obj)
+{
+    DisplayShm *d = DISPLAY_SHM(obj);
+
+    object_property_add_uint64_ptr(obj, "frames-sent", &d->stats.frames_sent,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "frames-acked",
+                                   &d->stats.frames_acked, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "frames-replaced",
+                                   &d->stats.frames_replaced,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "input-seq", &d->echo_seq,
+                                   OBJ_PROP_FLAG_READ);
+}
+
 static void display_shm_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -2399,6 +2423,7 @@ static const TypeInfo display_shm_info = {
     .name = TYPE_DISPLAY_SHM,
     .parent = TYPE_DEVICE,
     .instance_size = sizeof(DisplayShm),
+    .instance_init = display_shm_init,
     .class_init = display_shm_class_init,
 };
 

@@ -241,6 +241,7 @@ struct DShmHead {
     bool need_first;
     uint64_t n;                 /* the newest serial */
     uint64_t sample_ns, publish_ns, guest_ns;
+    uint32_t input_seq, cur_input_seq;  /* events injected before the sample */
     bool unsampled;
     unsigned long *marks;       /* a core-owned source's marked lines */
     unsigned long *changed;     /* lines that differed in this sample */
@@ -297,6 +298,7 @@ typedef struct DShmSteerQ {
 typedef struct DShmStatsCounters {
     uint64_t samples, fills, lines_produced, lines_stored, lines_copied;
     uint64_t bytes_copied, publishes, frames_sent, wakeups;
+    uint64_t frames_acked, frames_replaced;
 } DShmStatsCounters;
 
 struct DisplayShm {

@@ -34,7 +34,8 @@ static bool is_wheel(unsigned b)
 void dshm_echo(DisplayShm *d, uint32_t head, uint32_t kind, uint32_t code,
                int32_t a, int32_t b)
 {
-    d->echo_seq++;
+    /* Input is injected on the main loop only: one writer. */
+    qatomic_set(&d->echo_seq, d->echo_seq + 1);
     for (unsigned i = 0; i < d->n_viewers; i++) {
         DShmViewer *v = d->viewers[i];
         DShmInputEcho m = {
