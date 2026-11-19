@@ -8,3 +8,5 @@
 //! *approximation* against hardware.
 
 pub mod float;
+pub mod fragment;
+pub mod vertex;
