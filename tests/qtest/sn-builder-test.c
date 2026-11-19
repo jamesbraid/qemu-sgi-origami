@@ -2048,6 +2048,14 @@ static uint64_t ip53_memory_readq_cpu(QTestState *qts, unsigned int cpu,
 #define IP53_BCM_FRAME_SIZE 60
 #define IP53_BCM_DMA_MODE (0x20000 | 0x36)
 
+/* Byte stream for the BCM5701 at slot 4 (Device register 3): bit 19 set. */
+static void ip53_bcm_dma_stream(QTestState *qts)
+{
+    qtest_writeq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x218,
+                 qtest_readq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x218) |
+                 (UINT64_C(1) << 19));
+}
+
 static void ip53_bcm_put32(uint8_t *buffer, uint32_t value)
 {
     stl_be_p(buffer, value);
@@ -4485,6 +4493,7 @@ static void test_ip53_static_bcm5701_network_backend(void)
     qtest_writel(fixture->qts, IP53_BCM_CFG + 4,
                  PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
     qtest_writel(fixture->qts, IP53_BCM_CFG + 0x10, 0x01000000);
+    ip53_bcm_dma_stream(fixture->qts);
     qtest_writel(fixture->qts, IP53_BCM_BAR + 0x6800,
                  IP53_BCM_DMA_MODE);
     g_assert_true(nasid_test_cpu_readl(fixture->qts, 0,
@@ -4845,6 +4854,7 @@ static void ip53_runtime_configure_bcm(QTestState *qts)
     qtest_writel(qts, IP53_BCM_CFG + 4,
                  PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
     qtest_writel(qts, IP53_BCM_CFG + 0x10, 0x02000000);
+    ip53_bcm_dma_stream(qts);
     g_assert_cmphex(qtest_readl(qts, IP53_BCM_CFG + 4) & 0xffff, ==,
                     PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
     g_assert_cmphex(qtest_readl(qts, IP53_BCM_CFG + 0x10), ==, 0x02000000);
@@ -13231,8 +13241,9 @@ static void enc_card_start(QTestState *qts, unsigned int widget,
     enc_writel(qts, ENC_CFG(widget, head, dev) + PCI_BAR0, ENC_BAR(dev));
     enc_writel(qts, ENC_CFG(widget, head, dev) + PCI_COMMAND,
                PCI_COMMAND_MEMORY_MASTER);
+    /* Bit 19 set: a byte stream, so the card's DMA keeps byte addresses. */
     enc_writeq(qts, ENC_DEVICE_REG(widget, head, dev),
-               (1u << 12) | (ENC_BAR(dev) >> 20));
+               (1u << 19) | (1u << 12) | (ENC_BAR(dev) >> 20));
 }
 
 static void enc_card_writel(QTestState *qts, unsigned int widget,

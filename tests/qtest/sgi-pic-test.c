@@ -2369,6 +2369,8 @@ static void pic_bedrock_configure_route(QTestState *qts,
 static void pic_bedrock_configure(QTestState *qts, bool remote_register)
 {
     pic_bedrock_configure_route(qts, remote_register);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
+    qtest_writeq(qts, HEAD(1) + 0x200, 1U << 19);
     qtest_writel(qts, CARD(0), remote_register ? 0x81801000 : 0x80001000);
     qtest_writel(qts, CARD(0) + 4, 8);
     qtest_writel(qts, CARD(1), remote_register ? 0x81801000 : 0x80001000);
@@ -2573,6 +2575,74 @@ static void test_bedrock_ioc4_serial_dma(void)
 
     qtest_quit(qts);
     close(sv[0]);
+}
+
+/* The IOC4 numbers its own bytes, so Device bit 19 set turns its DMA over. */
+static void test_bedrock_ioc4_serial_dma_swap_bit(void)
+{
+    int sv[2];
+    QTestState *qts;
+    const uint8_t tx[8] = { 0, 0, 0, 0x52, 0, 0, 0, 0x40 };
+    const uint8_t tx_expected = 0x52;
+
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    qts = pic_bedrock_ioc4_start(sv[1], false);
+    close(sv[1]);
+    pic_bedrock_configure_route(qts, false);
+    pic_bedrock_ioc4_enable(qts);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
+
+    qtest_writeb(qts, IOC4_UART0 + 3, 3);
+    qtest_writeb(qts, IOC4_UART0 + 2, 1);
+    qtest_writeb(qts, IOC4_UART0 + 4, 0x03);
+    pic_bedrock_ioc4_set_dma_base(qts);
+    qtest_memwrite(qts, TARGET, tx, sizeof(tx));
+    pic_ioc4_write_reg(qts, IOC4_DMA_CONTROL, IOC4_DMA_ENABLE);
+    pic_ioc4_write_reg(qts, IOC4_DMA_TX_PRODUCE, 8);
+    pic_ioc4_expect_bytes(qts, "TX DMA", sv[0], &tx_expected, 1);
+
+    qtest_quit(qts);
+    close(sv[0]);
+}
+
+static void pic_ioc4_direct64_tx(bool stream)
+{
+    const uint8_t plain[8] = { 0x52, 0, 0, 0, 0x40, 0, 0, 0 };
+    const uint8_t turned[8] = { 0, 0, 0, 0x52, 0, 0, 0, 0x40 };
+    const uint8_t expected = 0x52;
+    int sv[2];
+    QTestState *qts;
+
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+    qts = qtest_initf("-M none -cpu R10000 -d unimp,guest_errors "
+        "-device sgi-xio-test-target,id=fabric,size=16777216,pic-peer=on,"
+        "pic-runtime-profile=on,pic-linked=off,pic-bedrock-interrupts=off "
+        "-chardev socket,id=serial,fd=%d "
+        "-device sgi-ioc4,bus=pic-head-0.0,addr=1,clock-hz=33333333,"
+        "serial-dma-experimental=on,chardev1=serial", sv[1]);
+    close(sv[1]);
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 1, BASE);
+    pic_bedrock_ioc4_enable(qts);
+    qtest_writeb(qts, IOC4_UART0 + 3, 3);
+    qtest_writeb(qts, IOC4_UART0 + 2, 1);
+    qtest_writeb(qts, IOC4_UART0 + 4, 0x03);
+    pic_ioc4_write_reg(qts, IOC4_DMA_BASE + 4,
+                       0xa0000000 | (stream ? 1U << 23 : 0));
+    pic_ioc4_write_reg(qts, IOC4_DMA_BASE, 0);
+    qtest_memwrite(qts, TARGET, stream ? turned : plain, sizeof(plain));
+    pic_ioc4_write_reg(qts, IOC4_DMA_CONTROL, IOC4_DMA_ENABLE);
+    pic_ioc4_write_reg(qts, IOC4_DMA_TX_PRODUCE, 8);
+    pic_ioc4_expect_bytes(qts, "TX DMA", sv[0], &expected, 1);
+    qtest_quit(qts);
+    close(sv[0]);
+}
+
+/* The IOC4's own byte numbering reverses address bit 55's sense too. */
+static void test_ioc4_direct64_serial_dma(void)
+{
+    pic_ioc4_direct64_tx(false);
+    pic_ioc4_direct64_tx(true);
 }
 
 static void test_bedrock_ioc4_interrupt(void)
@@ -3661,7 +3731,7 @@ static void test_runtime_profile_reserved_device_and_dma(void)
         qtest_writeq(qts, HEAD(head) + 0x20, 4 + head);
         qtest_writeq(qts, HEAD(head) + 0x80, 0);
         qtest_writeq(qts, HEAD(head) + 0x200,
-                     head ? 1ULL << 19 : 0);
+                     head ? 0 : 1ULL << 19);
         qtest_writel(qts, CARD(head), address);
         qtest_writel(qts, CARD(head) + 4, sizeof(bytes));
         qtest_writel(qts, CARD(head) + 8, pattern);
@@ -4223,6 +4293,7 @@ static void test_direct_dma(void)
         qtest_writel(qts, HEAD(i) + 0x21010, 0x01000000);
         qtest_writel(qts, HEAD(i) + 0x21004, 6);
         qtest_writeq(qts, HEAD(i) + 0x80, 0);
+        qtest_writeq(qts, HEAD(i) + 0x200, 1U << 19);
         qtest_writel(qts, CARD(i), 0x80001000 + i * 0x1000);
         qtest_writel(qts, CARD(i) + 4, 8);
         qtest_writel(qts, CARD(i) + 8, i ? 0x10 : 0x01);
@@ -4236,8 +4307,8 @@ static void test_direct_dma(void)
     for (i = 0; i < sizeof(bytes); i++) {
         g_assert_cmpuint(bytes[i], ==, 0x10 + i);
     }
-    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
-    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x200), ==, 1U << 19);
+    qtest_writeq(qts, HEAD(0) + 0x200, 0);
+    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x200), ==, 0);
     qtest_writel(qts, CARD(0), 0x80001000);
     qtest_writel(qts, CARD(0) + 4, 8);
     qtest_writel(qts, CARD(0) + 8, 0x21);
@@ -4264,7 +4335,7 @@ static void test_direct_dma(void)
     qtest_memread(qts, TARGET + 0x1000, bytes, sizeof(bytes));
     g_assert_cmpmem(bytes, sizeof(bytes), unchanged, sizeof(unchanged));
     qtest_writeq(qts, HEAD(0) + 0x80, 0);
-    qtest_writeq(qts, HEAD(0) + 0x200, 0);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
     qtest_writel(qts, CARD(0), 0x8000fffc);
     qtest_writel(qts, CARD(0) + 8, 0x60);
     qtest_writel(qts, CARD(0) + 0xc, 1);
@@ -4280,6 +4351,42 @@ static void test_direct_dma(void)
                             " from slot 1"));
     unlink(log_path);
     g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/*
+ * Device bit 19 set is a byte stream and clear is word values: the Bridge
+ * specification's swap tables and the public driver's flag mapping.
+ */
+static void test_direct_dma_swap_sense(void)
+{
+    QTestState *qts = pic_start(true, "");
+    uint8_t bytes[8];
+    unsigned i;
+
+    qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
+    qtest_writel(qts, HEAD(0) + 0x21004, PCI_COMMAND_MEMORY |
+                 PCI_COMMAND_MASTER);
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);
+
+    qtest_writeq(qts, HEAD(0) + 0x200, 0);
+    qtest_writel(qts, CARD(0), 0x80001000);
+    qtest_writel(qts, CARD(0) + 4, 8);
+    qtest_writel(qts, CARD(0) + 8, 0x21);
+    qtest_writel(qts, CARD(0) + 0xc, 1);
+    qtest_memread(qts, TARGET + 0x1000, bytes, sizeof(bytes));
+    for (i = 0; i < sizeof(bytes); i++) {
+        g_assert_cmphex(bytes[i], ==, 0x21 + (i ^ 3));
+    }
+
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
+    qtest_writel(qts, CARD(0), 0x80002000);
+    qtest_writel(qts, CARD(0) + 8, 0x31);
+    qtest_writel(qts, CARD(0) + 0xc, 1);
+    qtest_memread(qts, TARGET + 0x2000, bytes, sizeof(bytes));
+    for (i = 0; i < sizeof(bytes); i++) {
+        g_assert_cmphex(bytes[i], ==, 0x31 + i);
+    }
+    qtest_quit(qts);
 }
 
 static void test_linked_dma(void)
@@ -4298,8 +4405,8 @@ static void test_linked_dma(void)
         qtest_writeq(qts, HEAD(i) + 0x20,
                      (i ? 0xfedcba9876543217ULL : 0x123456789abcdef3ULL));
     }
-    qtest_writeq(qts, HEAD(0) + 0x200, 0);
-    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x200), ==, 0);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
+    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x200), ==, 1U << 19);
     qtest_writel(qts, CARD(0), 0x80001000);
     qtest_writel(qts, CARD(0) + 4, 8);
     qtest_writel(qts, CARD(0) + 8, 0x41);
@@ -4317,7 +4424,7 @@ static void test_linked_dma(void)
                      MEMTX_OK);
 
     calls_before = target_metric(qts, "x-test-packet-calls");
-    qtest_writeq(qts, HEAD(1) + 0x200, 1ULL << 19);
+    qtest_writeq(qts, HEAD(1) + 0x200, 0);
     qtest_writel(qts, CARD(1), 0x80002000);
     qtest_writel(qts, CARD(1) + 4, 8);
     qtest_writel(qts, CARD(1) + 8, 0x51);
@@ -4376,6 +4483,7 @@ static void test_linked_partial_callback(void)
     qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
     qtest_writel(qts, HEAD(0) + 0x21004, 6);
     qtest_writeq(qts, HEAD(0) + 0x80, 1ULL << 20);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
     qtest_writeq(qts, HEAD(0) + 0x20, 3);
     qtest_writel(qts, CARD(0), 0x80001000);
     qtest_writel(qts, CARD(0) + 4, 8);
@@ -4426,6 +4534,7 @@ static void test_linked_nested_dma(void)
     qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
     qtest_writel(qts, HEAD(0) + 0x21004, 6);
     qtest_writeq(qts, HEAD(0) + 0x80, 1ULL << 20);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
     qtest_writeq(qts, HEAD(0) + 0x20, 3);
     qtest_writel(qts, CARD(0), 0x80001000);
     qtest_writel(qts, CARD(0) + 4, 8);
@@ -5513,6 +5622,7 @@ static void test_direct_dma_head_targets(void)
         qtest_writel(qts, HEAD(i) + 0x21004, PCI_COMMAND_MEMORY |
                      PCI_COMMAND_MASTER);
         qtest_writel(qts, CARD(i) + 4, 8);
+        qtest_writeq(qts, HEAD(i) + 0x200, 1U << 19);
     }
     qtest_writeq(qts, HEAD(0) + 0x80, 0);
     qtest_writeq(qts, HEAD(1) + 0x80, (1ULL << 20) | 1);
@@ -5589,6 +5699,7 @@ static void test_direct_dma_end(void)
     qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
     qtest_writel(qts, HEAD(0) + 0x21004, 6);
     qtest_writeq(qts, HEAD(0) + 0x80, 0);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
     qtest_writel(qts, CARD(0), 0xffffffff);
     qtest_writel(qts, CARD(0) + 4, 1);
     qtest_writel(qts, CARD(0) + 8, 0x5a);
@@ -5707,6 +5818,8 @@ int main(int argc, char **argv)
                    test_cpu_pio_actual_ioc4);
     qtest_add_func("/sgi-pic/cpu-pio-isp12160",
                    test_cpu_pio_isp12160);
+    qtest_add_func("/sgi-pic/direct-dma-swap-sense",
+                   test_direct_dma_swap_sense);
     qtest_add_func("/sgi-pic/direct64-isp-load", test_direct64_isp_load);
     qtest_add_func("/sgi-pic/direct64-card-write", test_direct64_card_write);
     qtest_add_func("/sgi-pic/direct64-requester-and-dir-map-controls",
@@ -5864,6 +5977,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-pic/pending-migration", test_pending_migration);
     qtest_add_func("/sgi-pic/unwired-pci-interrupt",
                    test_unwired_pci_interrupt);
+    qtest_add_func("/sgi-pic/ioc4-direct64-serial-dma",
+                   test_ioc4_direct64_serial_dma);
+    qtest_add_func("/sgi-pic/bedrock-ioc4-serial-dma-swap-bit",
+                   test_bedrock_ioc4_serial_dma_swap_bit);
     qtest_add_func("/sgi-pic/bedrock-ioc4-serial-dma",
                    test_bedrock_ioc4_serial_dma);
     qtest_add_func("/sgi-pic/bedrock-ioc4-interrupt",

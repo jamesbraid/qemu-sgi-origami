@@ -119,6 +119,8 @@ typedef struct SGIPICDMA {
     unsigned slot;
     bool linked_initialized;
     bool direct64_initialized;
+    bool self_ordered_known;
+    bool self_ordered;
 } SGIPICDMA;
 
 typedef struct SGIPICTarget {
@@ -518,11 +520,8 @@ typedef MemTxResult (*PICSwapRW)(void *opaque, hwaddr addr, void *buffer,
  * byte-enabled memory write per phase and the enabled bytes only at a
  * ragged end are inferred from the sibling XBridge's DMA data path. The
  * swap attribute is direct64 address bit 55, whose clear state selects
- * the exchange, as on the XBridge. In the 32-bit direct window the swap
- * comes from the requester's Device register bit 19, a per-device setting
- * rather than an address bit, but the model exchanges bytes when that bit
- * is set: the opposite sense to bit 55 and to the XBridge's bit 19, kept
- * from the fixture model until a guest settles it.
+ * the exchange, as on the XBridge. In the 32-bit direct window it is the
+ * requester's Device register bit 19, clear selecting the exchange.
  */
 static MemTxResult pic_swapped_rw(PICSwapRW rw, void *opaque, hwaddr addr,
                                   uint8_t *bytes, size_t size, bool write,
@@ -585,6 +584,31 @@ static MemTxResult pic_linked_swap_write(void *opaque, hwaddr addr,
                           size, true, 3, attrs);
 }
 
+static bool pic_function_self_ordered(PCIDevice *dev)
+{
+    return dev &&
+        object_property_find(OBJECT(dev), SGI_PIC_BYTE_LANE_SELF_ORDERED) &&
+        object_property_get_bool(OBJECT(dev),
+                                 SGI_PIC_BYTE_LANE_SELF_ORDERED,
+                                 &error_abort);
+}
+
+/* Function 0's answer is final once found: it cannot change after realize. */
+static bool pic_dma_self_ordered(SGIPICDMA *dma)
+{
+    if (!dma->self_ordered_known) {
+        PCIBus *bus = PCI_HOST_BRIDGE(dma->head)->bus;
+        PCIDevice *dev = bus->devices[PCI_DEVFN(dma->slot, 0)];
+
+        if (!dev) {
+            return false;
+        }
+        dma->self_ordered = pic_function_self_ordered(dev);
+        dma->self_ordered_known = true;
+    }
+    return dma->self_ordered;
+}
+
 static bool pic_direct64_valid(SGIPICDMA *dma, hwaddr address, size_t size)
 {
     const uint64_t unsupported = (UINT64_C(1) << 54) |
@@ -638,6 +662,7 @@ static MemTxResult pic_direct64_rw(SGIPICDMA *dma, hwaddr address,
     hwaddr packet = (hwaddr)(address >> 60) * SGI_XIO_PACKET_SIZE + payload;
     unsigned lane_xor = head->dma_64bit & BIT(dma->slot) ? 7 : 3;
     static bool le_host_dma_logged;
+    bool stream = address & (UINT64_C(1) << 55);
 
     if (!pic_direct64_valid(dma, address, size)) {
         return MEMTX_DECODE_ERROR;
@@ -648,8 +673,8 @@ static MemTxResult pic_direct64_rw(SGIPICDMA *dma, hwaddr address,
         qemu_log_mask(LOG_UNIMP,
                       "sgi-pic: the SHub profile's byte order is inferred\n");
     }
-    if (!!(address & (UINT64_C(1) << 55)) !=
-        pic_uses_shub_profile(head->pic)) {
+    if (stream != (pic_uses_shub_profile(head->pic) ||
+                   pic_dma_self_ordered(dma))) {
         return pic_direct64_send(dma, packet, buffer, size, write,
                                  MEMTXATTRS_UNSPECIFIED);
     }
@@ -790,6 +815,21 @@ static IOMMUTLBEntry pic_ate_translate(SGIPICDMA *dma, hwaddr addr)
     return entry;
 }
 
+/*
+ * Device bit 19 set keeps byte addresses, clear exchanges each 32-bit word;
+ * a self-ordered requester numbers its bytes the other way, so it cancels.
+ */
+static bool pic_dma_exchanges(SGIPICDMA *dma)
+{
+    bool stream = REG(dma->head, 0x200 + (dma->slot - 1) * 8) & BIT(19);
+
+    /* The SHub profile exchanges when the bit is set, whatever the card. */
+    if (pic_uses_shub_profile(dma->head->pic)) {
+        return stream;
+    }
+    return stream == pic_dma_self_ordered(dma);
+}
+
 static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
                                    IOMMUAccessFlags flag, int iommu_idx)
 {
@@ -834,10 +874,10 @@ static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
         return entry;
     }
     if (pic_uses_linked_transport(s->pic)) {
-        entry.target_as = REG(s, 0x200 + (dma->slot - 1) * 8) & (1U << 19) ?
-                          &dma->linked_swap_as : &dma->linked_as;
+        entry.target_as = pic_dma_exchanges(dma) ? &dma->linked_swap_as :
+                                                   &dma->linked_as;
     } else {
-        entry.target_as = REG(s, 0x200 + (dma->slot - 1) * 8) & (1U << 19) ?
+        entry.target_as = pic_dma_exchanges(dma) ?
                           &s->pic->endpoint[widget].swap_as :
                           &s->pic->endpoint[widget].as;
     }
@@ -1088,13 +1128,8 @@ static PCIDevice *pic_pio_mapped_function(SGIPICHead *s, AddressSpace *as,
 static bool pic_cpu_pio_native_order(SGIPICHead *s, AddressSpace *as,
                                      hwaddr addr, unsigned size)
 {
-    PCIDevice *dev = pic_pio_mapped_function(s, as, addr, size);
-
-    return dev &&
-        object_property_find(OBJECT(dev), SGI_PIC_BYTE_LANE_SELF_ORDERED) &&
-        object_property_get_bool(OBJECT(dev),
-                                 SGI_PIC_BYTE_LANE_SELF_ORDERED,
-                                 &error_abort);
+    return pic_function_self_ordered(pic_pio_mapped_function(s, as, addr,
+                                                             size));
 }
 
 static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
