@@ -884,10 +884,39 @@ static const Property kona_properties[] = {
     DEFINE_PROP_UINT32("x-pool-tile", SGIKonaState, pool_tile, 32),
 };
 
-/*
- * The engine's state, which holds the pipe's planes, is quiesced and
- * streamed to a blob when the machine saves.
- */
+/* The saved credits name nodes by source number: save the paths in order. */
+static void kona_save_sources(SGIKonaState *s)
+{
+    g_autoptr(GString) paths = g_string_new(NULL);
+
+    for (unsigned i = 0; i < SGI_KONA_SOURCES && s->sources[i]; i++) {
+        g_autofree char *path = object_get_canonical_path(s->sources[i]);
+
+        g_string_append_printf(paths, "%s\n", path);
+    }
+    s->saved_sources_len = paths->len;
+    s->saved_sources = (uint8_t *)g_string_free(g_steal_pointer(&paths),
+                                                false);
+}
+
+static bool kona_load_sources(SGIKonaState *s)
+{
+    g_autofree char *text = s->saved_sources_len ?
+        g_strndup((const char *)s->saved_sources, s->saved_sources_len) :
+        g_strdup("");
+    g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+
+    memset(s->sources, 0, sizeof(s->sources));
+    for (unsigned i = 0; lines[i] && *lines[i]; i++) {
+        if (i == SGI_KONA_SOURCES ||
+            !(s->sources[i] = object_resolve_path(lines[i], NULL))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The engine's state is quiesced and streamed to a blob at save. */
 static int kona_pre_save(void *opaque)
 {
     SGIKonaState *s = opaque;
@@ -901,6 +930,7 @@ static int kona_pre_save(void *opaque)
     }
     s->saved_len = blob->len;
     s->saved_state = g_byte_array_free(g_steal_pointer(&blob), false);
+    kona_save_sources(s);
     return 0;
 }
 
@@ -911,6 +941,9 @@ static void kona_post_save(void *opaque)
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
+    g_free(s->saved_sources);
+    s->saved_sources = NULL;
+    s->saved_sources_len = 0;
 }
 
 static int kona_post_load(void *opaque, int version_id)
@@ -934,21 +967,24 @@ static int kona_post_load(void *opaque, int version_id)
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
-    memset(s->sources, 0, sizeof(s->sources));
+    if (!ret && !kona_load_sources(s)) {
+        error_report("sgi-kona: the stream names a node this machine "
+                     "does not have");
+        ret = -EINVAL;
+    }
+    g_free(s->saved_sources);
+    s->saved_sources = NULL;
+    s->saved_sources_len = 0;
     s->frame_dirty = true;
     kona_pump(s);
     return ret;
 }
 
-/*
- * Version 7 is the first stream of the engine-backed board. The earlier
- * ones carried the model's own registers, planes and parser state, which
- * the engine does not have, so they are refused.
- */
+/* The stream is the engine-backed board's; identical builds only. */
 static const VMStateDescription vmstate_sgi_kona = {
     .name = TYPE_SGI_KONA,
-    .version_id = 7,
-    .minimum_version_id = 7,
+    .version_id = 6,
+    .minimum_version_id = 6,
     .pre_save = kona_pre_save,
     .post_save = kona_post_save,
     .post_load = kona_post_load,
@@ -960,6 +996,9 @@ static const VMStateDescription vmstate_sgi_kona = {
         VMSTATE_UINT32(saved_len, SGIKonaState),
         VMSTATE_VBUFFER_ALLOC_UINT32(saved_state, SGIKonaState, 0, NULL,
                                      saved_len),
+        VMSTATE_UINT32(saved_sources_len, SGIKonaState),
+        VMSTATE_VBUFFER_ALLOC_UINT32(saved_sources, SGIKonaState, 0, NULL,
+                                     saved_sources_len),
         VMSTATE_END_OF_LIST()
     },
 };

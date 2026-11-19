@@ -88,6 +88,9 @@ struct SGIKonaState {
     uint8_t *saved_state;
     uint32_t saved_len;
     uint32_t engine_version;
+    /* The nodes behind the engine's credit sources, as their object paths. */
+    uint8_t *saved_sources;
+    uint32_t saved_sources_len;
 
     /* Host-only qtest state. */
     uint8_t test_counted_stores;
