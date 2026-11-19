@@ -18,15 +18,23 @@
 /*
  * The fixture format.  Blank lines and lines whose first word starts with
  * '#' are ignored wherever they appear.  The first record is the version
- * line, "sgi-replay 2", and the second names the graphics head the fixture
- * drives, "head CODENAME".  Every later record is a verb.
+ * line, "sgi-replay 2" or "sgi-replay 3", and the second names the graphics
+ * head the fixture drives, "head CODENAME".  Every later record is a verb.
+ *
+ * Version 3 lets the records after "head" describe the machine the capture
+ * ran on, in place of the head table's fixed one.  Each overrides the head's
+ * entry and is optional: "machine ARGS..." (the whole -M/-cpu/-smp/-m and
+ * -device argument string), "mmio-base ADDR", "qom-path PATH", "console NAME"
+ * ("-" for the default console) and "prom-size BYTES" (a synthetic firmware
+ * image of that size).  A version 2 file means the head table's machine.
  *
  * Version 1 is the MGRAS replay format from before fixtures carried a
  * header: the same verbs, no version line and no head.  The harness refuses
  * it rather than guess the head, and scripts/sgi-replay-convert.py rewrites
  * it; a version 1 file can only be an MGRAS one.
  */
-#define REPLAY_FORMAT_VERSION 2
+#define REPLAY_FORMAT_VERSION 3
+#define REPLAY_FORMAT_VERSION_MIN 2
 
 /*
  * What a head's codename selects.  A family joins the harness by adding one
@@ -58,8 +66,7 @@ typedef struct ReplayHead {
     const char *display_pixel_property;
     bool auxiliary_planes;
     bool needs_prom;
-    /* Firmware payload size, where the machine takes less than PROM_SIZE. */
-    size_t prom_size;
+    uint32_t prom_size;         /* 0 means PROM_SIZE */
 } ReplayHead;
 
 static const ReplayHead replay_heads[] = {
@@ -611,21 +618,69 @@ static char **split_words(const char *text)
     return (char **)g_ptr_array_free(words, false);
 }
 
+static bool is_config_word(const char *word)
+{
+    return !strcmp(word, "machine") || !strcmp(word, "mmio-base") ||
+           !strcmp(word, "qom-path") || !strcmp(word, "console") ||
+           !strcmp(word, "prom-size");
+}
+
 /*
- * Read the version line and the head record from @lines.  Returns the head
- * and sets *@header_end to the head record's line number, so the replay
- * proper starts after it.
+ * Apply one version 3 machine record to @head, a copy of the table entry.
+ * The strings it takes are added to @owned.
  */
-static const ReplayHead *parse_header(const char *path, char **lines,
-                                      unsigned int *header_end)
+static void apply_config(const char *path, unsigned int line, char **words,
+                         ReplayHead *head, GPtrArray *owned)
+{
+    size_t nwords = g_strv_length(words);
+    char *text;
+
+    if (!strcmp(words[0], "machine")) {
+        if (nwords < 2) {
+            g_error("%s:%u: machine requires ARGS", path, line);
+        }
+        text = g_strjoinv(" ", words + 1);
+        head->machine = text;
+        g_ptr_array_add(owned, text);
+        return;
+    }
+    if (nwords != 2) {
+        g_error("%s:%u: %s requires one value", path, line, words[0]);
+    }
+    if (!strcmp(words[0], "mmio-base")) {
+        head->mmio_base = parse_number(path, line, words[1]);
+    } else if (!strcmp(words[0], "prom-size")) {
+        head->prom_size = parse_number(path, line, words[1]);
+        head->needs_prom = head->prom_size != 0;
+    } else {
+        text = g_strdup(words[1]);
+        g_ptr_array_add(owned, text);
+        if (!strcmp(words[0], "qom-path")) {
+            head->qom_path = text;
+        } else {
+            head->console = strcmp(text, "-") ? text : NULL;
+        }
+    }
+}
+
+/*
+ * Read the version line, the head record and any machine records from
+ * @lines.  Fills *@head with the head's table entry as the records override
+ * it and sets *@header_end to the last header line, so the replay proper
+ * starts after it.  Strings the records supply are added to @owned.
+ */
+static void parse_header(const char *path, char **lines,
+                         unsigned int *header_end, ReplayHead *head,
+                         GPtrArray *owned)
 {
     unsigned int records = 0;
+    uint64_t version = 0;
+    bool have_head = false;
 
     for (unsigned int i = 0; lines[i]; i++) {
         unsigned int line = i + 1;
         g_auto(GStrv) words = split_words(lines[i]);
-        const ReplayHead *head;
-        uint64_t version;
+        const ReplayHead *entry;
 
         if (!words[0] || words[0][0] == '#') {
             continue;
@@ -635,31 +690,47 @@ static const ReplayHead *parse_header(const char *path, char **lines,
                 g_error("%s:%u: a replay starts with the version line "
                         "'sgi-replay %d'; a version 1 MGRAS fixture converts "
                         "with scripts/sgi-replay-convert.py", path, line,
-                        REPLAY_FORMAT_VERSION);
+                        REPLAY_FORMAT_VERSION_MIN);
             }
             if (!words[1] || words[2]) {
                 g_error("%s:%u: sgi-replay requires VERSION", path, line);
             }
             version = parse_number(path, line, words[1]);
-            if (version != REPLAY_FORMAT_VERSION) {
+            if (version < REPLAY_FORMAT_VERSION_MIN ||
+                version > REPLAY_FORMAT_VERSION) {
                 g_error("%s:%u: replay format version %" PRIu64 " is not "
-                        "supported; this harness reads version %d", path,
-                        line, version, REPLAY_FORMAT_VERSION);
+                        "supported; this harness reads versions %d to %d",
+                        path, line, version, REPLAY_FORMAT_VERSION_MIN,
+                        REPLAY_FORMAT_VERSION);
             }
             continue;
         }
-        if (strcmp(words[0], "head") || !words[1] || words[2]) {
-            g_error("%s:%u: the version line must be followed by "
-                    "'head CODENAME'", path, line);
+        if (!have_head) {
+            if (strcmp(words[0], "head") || !words[1] || words[2]) {
+                g_error("%s:%u: the version line must be followed by "
+                        "'head CODENAME'", path, line);
+            }
+            entry = find_head(words[1]);
+            if (!entry) {
+                g_error("%s:%u: unknown head '%s'", path, line, words[1]);
+            }
+            *head = *entry;
+            *header_end = line;
+            have_head = true;
+            continue;
         }
-        head = find_head(words[1]);
-        if (!head) {
-            g_error("%s:%u: unknown head '%s'", path, line, words[1]);
+        if (!is_config_word(words[0])) {
+            return;
         }
+        if (version < 3) {
+            g_error("%s:%u: %s needs 'sgi-replay 3'", path, line, words[0]);
+        }
+        apply_config(path, line, words, head, owned);
         *header_end = line;
-        return head;
     }
-    g_error("%s: no %s", path, records ? "head record" : "version line");
+    if (!have_head) {
+        g_error("%s: no %s", path, records ? "head record" : "version line");
+    }
 }
 
 static void replay_line(QTestState *qts, const ReplayHead *head,
@@ -670,7 +741,8 @@ static void replay_line(QTestState *qts, const ReplayHead *head,
     if (!words[0] || words[0][0] == '#') {
         return;
     }
-    if (!strcmp(words[0], "sgi-replay") || !strcmp(words[0], "head")) {
+    if (!strcmp(words[0], "sgi-replay") || !strcmp(words[0], "head") ||
+        is_config_word(words[0])) {
         g_error("%s:%u: %s must lead the fixture", path, line, words[0]);
     }
     if (!strcmp(words[0], "reset") && !words[1]) {
@@ -738,7 +810,9 @@ static void run_replay(const char *path,
     g_autoptr(GError) error = NULL;
     bool remove_trace = false;
     unsigned int line_count, start_line, end_line, header_end;
-    const ReplayHead *head;
+    g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
+    ReplayHead head_entry;
+    const ReplayHead *head = &head_entry;
     QTestState *qts;
     int fd;
 
@@ -746,7 +820,7 @@ static void run_replay(const char *path,
         g_error("cannot read replay %s: %s", path, error->message);
     }
     lines = g_strsplit(contents, "\n", -1);
-    head = parse_header(path, lines, &header_end);
+    parse_header(path, lines, &header_end, &head_entry, owned);
     if (!trace || !*trace) {
         fd = g_file_open_tmp("sgi-replay-XXXXXX.trace",
                              &temporary_trace, &error);
@@ -1618,8 +1692,8 @@ static void test_invalid_no_version(void)
 
 static void test_invalid_version(void)
 {
-    test_invalid_header("sgi-replay 3\nhead sgi-mgras\n",
-                        "*:1: replay format version 3 is not supported*");
+    test_invalid_header("sgi-replay 4\nhead sgi-mgras\n",
+                        "*:1: replay format version 4 is not supported*");
 }
 
 static void test_invalid_no_head(void)
@@ -1627,6 +1701,60 @@ static void test_invalid_no_head(void)
     test_invalid_header("sgi-replay 2\nread 4 0x008000 0x0\n",
                         "*:2: the version line must be followed by "
                         "'head CODENAME'*");
+}
+
+/* A version 3 fixture that restates the SI head's own machine runs as is. */
+static void test_machine_record(void)
+{
+    const ReplayHead *head = find_head("sgi-mgras");
+    g_autofree char *fixture = g_strdup_printf(
+        "sgi-replay 3\nhead sgi-mgras\nmachine %s\n"
+        "mmio-base 0x%" PRIx64 "\nqom-path %s\nconsole -\n"
+        "write 1 0x073c08 0xaa\nread 1 0x073c08 0xaa\n",
+        head->machine, head->mmio_base, head->qom_path);
+    g_autofree char *path = NULL;
+    g_autoptr(GError) error = NULL;
+    int fd = g_file_open_tmp("sgi-replay-machine-XXXXXX.replay", &path,
+                             &error);
+
+    g_assert_no_error(error);
+    close(fd);
+    g_assert_true(g_file_set_contents(path, fixture, -1, &error));
+    g_assert_no_error(error);
+    run_replay(path, NULL);
+    unlink(path);
+}
+
+/* The records, not the head table, choose the window and the machine. */
+static void test_invalid_machine_base(void)
+{
+    const ReplayHead *head = find_head("sgi-mgras");
+    g_autofree char *fixture = g_strdup_printf(
+        "sgi-replay 3\nhead sgi-mgras\nmmio-base 0x%" PRIx64 "\n"
+        "write 1 0x073c08 0xaa\nread 1 0x073c08 0xaa\n",
+        head->mmio_base + (UINT64_C(1) << 24));
+
+    test_invalid_header(fixture, "*:5: read 0x73c08 returned 0x0, "
+                                 "expected 0xaa*");
+}
+
+static void test_invalid_machine_args(void)
+{
+    test_invalid_header("sgi-replay 3\nhead sgi-mgras\n"
+                        "machine -M nonesuch\n", "*nonesuch*");
+}
+
+static void test_invalid_machine_version(void)
+{
+    test_invalid_header("sgi-replay 2\nhead sgi-mgras\nmmio-base 0x1000\n",
+                        "*:3: mmio-base needs 'sgi-replay 3'*");
+}
+
+static void test_invalid_machine_late(void)
+{
+    test_invalid_header("sgi-replay 3\nhead sgi-mgras\n"
+                        "read 4 0x008000 0x0\nmmio-base 0x1000\n",
+                        "*:4: mmio-base must lead the fixture*");
 }
 
 static void test_kona_trace_ordering(void)
@@ -1813,5 +1941,14 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-replay/header/unknown-head",
                    test_invalid_unknown_head);
     qtest_add_func("sgi-replay/header/late-head", test_invalid_late_head);
+    qtest_add_func("sgi-replay/header/machine-record", test_machine_record);
+    qtest_add_func("sgi-replay/header/machine-base",
+                   test_invalid_machine_base);
+    qtest_add_func("sgi-replay/header/machine-args",
+                   test_invalid_machine_args);
+    qtest_add_func("sgi-replay/header/machine-version",
+                   test_invalid_machine_version);
+    qtest_add_func("sgi-replay/header/machine-late",
+                   test_invalid_machine_late);
     return g_test_run();
 }
