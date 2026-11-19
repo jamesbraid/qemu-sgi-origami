@@ -226,15 +226,11 @@ static void test_short_device_io_attributes_and_boundaries(void)
         qtest_writel(qts, PIC_SHORT_WIN(head, 2) + 0x24,
                      0x7e3a91c5 + head);
 
-        for (unsigned attr = 13; attr <= 22; attr += 9) {
-            qtest_writel(qts, mem_alias, 0x13579bdf + head);
-            qtest_writeq(qts, PIC_SHORT_DEVICE(head, 2),
-                         0x21 | (1U << 12) | (UINT64_C(1) << attr));
-            qtest_writel(qts, PIC_SHORT_WIN(head, 2) + 0x24,
-                         0xa1b2c3d4);
-            g_assert_cmphex(qtest_readl(qts, mem_alias), ==,
-                            0x13579bdf + head);
-        }
+        qtest_writel(qts, mem_alias, 0x13579bdf + head);
+        qtest_writeq(qts, PIC_SHORT_DEVICE(head, 2),
+                     0x21 | (1U << 12) | (UINT64_C(1) << 22));
+        qtest_writel(qts, PIC_SHORT_WIN(head, 2) + 0x24, 0xa1b2c3d4);
+        g_assert_cmphex(qtest_readl(qts, mem_alias), ==, 0x13579bdf + head);
 
         pic_short_program(qts, head, 2, 0x21, true);
         qtest_writel(qts, mem_alias, 0x13579bdf + head);
@@ -501,9 +497,9 @@ static void test_runtime_short_device_attribute_refusal(void)
     qtest_writel(qts, short_addr, 0x13579bdf);
     g_assert_cmphex(qtest_readl(qts, bar), ==, 0x13579bdf);
 
-    qtest_writeq(qts, PIC_SHORT_DEVICE(0, 2), device | (1U << 13));
+    qtest_writeq(qts, PIC_SHORT_DEVICE(0, 2), device | (1U << 22));
     g_assert_cmphex(qtest_readq(qts, PIC_SHORT_DEVICE(0, 2)), ==,
-                    device | (1U << 13));
+                    device | (1U << 22));
     qtest_writel(qts, short_addr, 0xa1b2c3d4);
     g_assert_cmphex(qtest_readl(qts, bar), ==, 0x13579bdf);
     qtest_quit(qts);
@@ -1055,6 +1051,62 @@ static void test_cpu_pio_conventional_lanes(void)
     qtest_quit(qts);
 }
 
+/* Control bit 22 and Device bit 13 keep byte addresses; bit 23 is stored. */
+static void test_cpu_pio_swap_bits(void)
+{
+    QTestState *qts = pic_runtime_cpu_start(true, NULL);
+    uint64_t raw = BASE + 0x40000000ULL + 0x04000000 + 8;
+    uint64_t short_view = CPU_HEAD(0) + 0x600000 + 8;
+    uint64_t large_view = CPU_HEAD(0) + 0x44000008;
+    uint64_t control = qtest_readq(qts, CPU_HEAD(0) + 0x20);
+
+    pic_short_enable_card(qts, 0, 1, 0x02000000, 0x04000000, 0x3001,
+                          PCI_COMMAND_MEMORY | PCI_COMMAND_IO);
+    qtest_writeq(qts, CPU_HEAD(0) + 0x210, 0x40 | (1U << 12));
+    qtest_writeq(qts, raw, UINT64_C(0x8877665544332211));
+
+    /* Device bit 13 swaps the short window alone. */
+    qtest_writeq(qts, CPU_HEAD(0) + 0x210, 0x40 | (1U << 12) | (1U << 13));
+    g_assert_cmphex(qtest_readq(qts, CPU_HEAD(0) + 0x210), ==,
+                    0x40 | (1U << 12) | (1U << 13));
+    g_assert_cmphex(qtest_readb(qts, short_view), ==, 0x11);
+    g_assert_cmphex(qtest_readw(qts, short_view), ==, 0x1122);
+    g_assert_cmphex(qtest_readl(qts, short_view), ==, 0x11223344);
+    g_assert_cmphex(qtest_readl(qts, large_view), ==, 0x44332211);
+    qtest_writel(qts, short_view, 0x89abcdef);
+    g_assert_cmphex(qtest_readb(qts, raw), ==, 0x89);
+    g_assert_cmphex(qtest_readb(qts, raw + 3), ==, 0xef);
+    qtest_writeq(qts, CPU_HEAD(0) + 0x210, 0x40 | (1U << 12));
+    qtest_writeq(qts, raw, UINT64_C(0x8877665544332211));
+    g_assert_cmphex(qtest_readl(qts, short_view), ==, 0x44332211);
+
+    /* Widget control bit 22 swaps the large memory window alone. */
+    qtest_writeq(qts, CPU_HEAD(0) + 0x20, control | (1U << 22));
+    g_assert_cmphex(qtest_readq(qts, CPU_HEAD(0) + 0x20), ==,
+                    control | (1U << 22));
+    g_assert_cmphex(qtest_readb(qts, large_view), ==, 0x11);
+    g_assert_cmphex(qtest_readw(qts, large_view + 2), ==, 0x3344);
+    g_assert_cmphex(qtest_readl(qts, large_view), ==, 0x11223344);
+    g_assert_cmphex(qtest_readl(qts, short_view), ==, 0x44332211);
+    qtest_writeb(qts, large_view, 0x5a);
+    g_assert_cmphex(qtest_readb(qts, raw), ==, 0x5a);
+    qtest_writel(qts, large_view, 0x01020304);
+    g_assert_cmphex(qtest_readb(qts, raw), ==, 0x01);
+    g_assert_cmphex(qtest_readb(qts, raw + 3), ==, 0x04);
+
+    /* Bit 23 is stored and leaves the memory window as it was. */
+    qtest_writeq(qts, CPU_HEAD(0) + 0x20, control | (1U << 23));
+    g_assert_cmphex(qtest_readq(qts, CPU_HEAD(0) + 0x20), ==,
+                    control | (1U << 23));
+    qtest_writeq(qts, raw, UINT64_C(0x8877665544332211));
+    g_assert_cmphex(qtest_readl(qts, large_view), ==, 0x44332211);
+
+    /* The second head keeps its own bit. */
+    qtest_writeq(qts, CPU_HEAD(0) + 0x20, control | (1U << 22));
+    g_assert_cmphex(qtest_readq(qts, CPU_HEAD(1) + 0x20), ==, control);
+    qtest_quit(qts);
+}
+
 /*
  * An aligned eight-byte CPU access to a 32-bit function is two word cycles,
  * the more significant half at the lower PCI address.  Short window and large
@@ -1322,6 +1374,13 @@ static void test_cpu_pio_actual_ioc4(void)
     g_assert_cmphex(qtest_readb(qts, IOC4_MEMORY + 0x87ff9), ==, 0x42);
     g_assert_cmphex(qtest_readb(qts, IOC4_MEMORY + 0x87ff8), ==,
                     clock_control);
+
+    /* A byte stream undoes the IOC4's own numbering: the lanes turn over. */
+    qtest_writeb(qts, cpu_view + 0x383, 3);
+    qtest_writeq(qts, CPU_HEAD(0) + 0x210, 0x10 | (1U << 12) | (1U << 13));
+    g_assert_cmphex(qtest_readb(qts, cpu_view + 0x380), ==, 3);
+    qtest_writeq(qts, CPU_HEAD(0) + 0x210, 0x10 | (1U << 12));
+    g_assert_cmphex(qtest_readb(qts, cpu_view + 0x383), ==, 3);
 
     qtest_quit(qts);
     close(sockets[0]);
@@ -5885,6 +5944,7 @@ int main(int argc, char **argv)
                    test_short_device_io_migration);
     qtest_add_func("/sgi-pic/cpu-pio-conventional-lanes",
                    test_cpu_pio_conventional_lanes);
+    qtest_add_func("/sgi-pic/cpu-pio-swap-bits", test_cpu_pio_swap_bits);
     qtest_add_func("/sgi-pic/cpu-pio-order-follows-pci-mapping",
                    test_cpu_pio_order_follows_pci_mapping);
     qtest_add_func("/sgi-pic/cpu-pio-overlapping-bars-use-active-function",

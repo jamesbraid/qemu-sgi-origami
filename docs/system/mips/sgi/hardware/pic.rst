@@ -64,11 +64,11 @@ Sources
   ``include/asm-ia64/sn/pci/pciio.h`` and
   ``arch/ia64/sn/io/sn2/pcibr/`` at ``8ef7d46c94d5``, as software
   expectations: the identity codes, the register access rule, the
-  full-width store workaround and the flags that request a byte stream or
-  word values for DMA.
-- SGI's *Bridge ASIC Specification*, revision 4.0 for revision D
-  silicon, :src:`bridge-asic-spec-4.0 p. 41-43`, Table 36, and Appendix A:
-  the sibling chip's direct-map swap bit and byte-placement tables.
+  full-width store workaround and the byte-stream and word-values flags
+  with the swap bits they set.
+- *Bridge ASIC Specification*, revision 4.0, :src:`bridge-asic-spec-4.0`:
+  the control and Device register swap bits and the Appendix A byte
+  placement tables for the sibling chip.
 - *XBridge ASIC Specification*, revision 0.5,
   :src:`xbridge-asic-spec-0.5 p. 71, 132`: bit 0 of the sibling chip's
   identity words.
@@ -227,11 +227,12 @@ processor view's 32-bit word view also reaches the slot.
      - 64, +4
      - ``0x0f00320f``
      - read/write
-     - Write mask ``0x0f00f20f``. Bits 3:0 are the head's widget number.
-       The runtime profiles keep bits 27:24, 15:12, 9 and 3:0 and the fixture
-       profile bits 3:0 only. Under ``pic-rev3-shub-compat`` bit 21 is kept
-       too: it selects 16 KiB translation pages, which the Linux kernel's
-       attach sets (*software expectation*).
+     - Write mask ``0x0fc0f20f``. Bits 3:0 are the head's widget number.
+       The runtime profiles keep bits 27:24, 23:22, 15:12, 9 and 3:0 and the
+       fixture profile bits 3:0 only. Under ``pic-rev3-shub-compat`` bits
+       23:22 are not kept, and bit 21 is kept instead: it selects 16 KiB
+       translation pages, which the Linux kernel's attach sets (*software
+       expectation*); the mask is then ``0x0f20f20f``.
    * - ``0x028``
      - Request timeout
      - 64, +4
@@ -420,11 +421,17 @@ value ``0x0f00320f`` makes that widget 15 on every PIC, including the
 Tezro two/four-processor board's PIC attached at widget 11, until
 software rewrites
 the field. Bit 9 is the system's byte order
-(:ref:`sgi-pic-little-endian`). Other stored bits, in the
-credit and endianness fields Linux ``xwidget.h`` names for the common
-widget, have no modelled effect. Bits outside the mask are logged
-(``LOG_UNIMP``) and dropped. The reset value and mask are chosen from the
-stock PROM's bridge checks, an *approximation*.
+(:ref:`sgi-pic-little-endian`). Bit 22 selects a byte stream for processor
+accesses through the large PCI memory window and is used as described in
+:ref:`sgi-pic-pio-lanes`. Bit 23 is the same control for PCI I/O space
+above the widget's registers. The model stores it, and it has no effect
+because the model has no large I/O window, which the public driver also
+does not use on PIC (``pcibr_dvr.c``), a *software expectation*. Other
+stored bits, in the credit and endianness fields Linux ``xwidget.h`` names
+for the common widget, have no modelled effect. Bits outside the mask,
+``0x0fc0f20f`` (``0x0f20f20f`` under ``pic-rev3-shub-compat``), are logged
+(``LOG_UNIMP``) and dropped. The reset value and
+mask are chosen from the stock PROM's bridge checks, an *approximation*.
 
 .. _sgi-pic-device:
 
@@ -447,8 +454,9 @@ follows:
    * - 12
      - Short window targets PCI memory when set, PCI I/O when clear.
    * - 13
-     - Programmed-I/O byte swap. A short-window access with it set is
-       refused.
+     - Programmed-I/O byte stream for this window: set keeps byte
+       addresses, clear is word values (:ref:`sgi-pic-pio-lanes`). The
+       packet view ignores it.
    * - 19
      - 32-bit direct DMA byte stream for this slot's requests: set keeps
        byte addresses, clear exchanges the bytes of each 32-bit word
@@ -575,8 +583,9 @@ window index selects only the translation; PCI BAR decoding and each
 device's Command register decide who answers.
 
 A request that would cross the end of its window is refused before any
-PCI cycle and logs ``LOG_GUEST_ERROR``. Device bit 13 or 22 set refuses
-the request with ``LOG_UNIMP``; their physical effect is *unknown*. A
+PCI cycle and logs ``LOG_GUEST_ERROR``. Device bit 22 set refuses the
+request with ``LOG_UNIMP``, and so does bit 13 under ``pic-rev3-shub-compat``
+(:ref:`sgi-pic-pio-lanes`); the physical effect of both is *unknown*. A
 failed PCI cycle logs ``LOG_GUEST_ERROR``; a failed read returns zero.
 These are each an *approximation*: PIC's real error response is *unknown*.
 
@@ -584,6 +593,26 @@ These are each an *approximation*: PIC's real error response is *unknown*.
 
 Processor byte lanes
 --------------------
+
+Two swap controls choose the byte placement, as on the sibling Bridge and
+XBridge. Widget control bit 22 governs the large PCI memory windows and
+Device bit 13 governs each short window (:src:`bridge-asic-spec-4.0 p.
+21-23`, Table 11, and :src:`bridge-asic-spec-4.0 p. 41-43`, Table 36),
+*established* for the Bridge. A set bit is a byte stream and a clear bit
+is word values (:src:`bridge-asic-spec-4.0 p. 132, 136`, Appendix A,
+Tables 65 and 73), *established* for the Bridge. The public driver sets
+or clears the same bits on PIC for its byte-stream and word-values
+requests, and keeps one setting for each large space on a head
+(``pcibr_dvr.c``), a *software expectation*. That PIC silicon places
+bytes as the Bridge does is *inferred*. The model reads both bits at each
+access, so a guest can change them while running.
+
+Under ``pic-rev3-shub-compat`` the Altix 350's PIC keeps the placement its
+qtests encode and its SN2 Linux drivers rely on: widget control bit 22 is not
+kept and Device bit 13 is refused, so neither selects a byte stream there,
+and a self-ordered function is placed as any other. The rule in this section
+applies to the other runtime profiles. That the SHub profile differs is
+*inferred*; no source states its lane rule.
 
 OpenBSD's PIC bus accessors place a byte at address XOR 3 and a halfword
 at address XOR 2 for ordinary PCI devices, without swapping the value,
@@ -594,9 +623,10 @@ unless the same correction applies, a *software expectation* observed on
 the model.
 
 In the runtime profiles, with control bit 9 set as at reset, the model
-applies this rule to aligned 1-, 2- and
+applies the rule to aligned 1-, 2- and
 4-byte processor accesses through the short windows and the large PCI
-memory windows, an *inferred* placement at the processor interface:
+memory windows, an *inferred* placement at the processor interface. With
+the swap bit clear:
 
 .. list-table::
    :header-rows: 1
@@ -617,9 +647,14 @@ memory windows, an *inferred* placement at the processor interface:
 For an ordinary device the value is written to PCI as little-endian
 bytes, so a 32-bit write of ``0x12345678`` produces PCI bytes ``78 56 34
 12``. A self-ordered device receives the processor's byte order, ``12 34
-56 78``. A device declares itself self-ordered with the read-only QOM
-property ``byte-lane-self-ordered``; the IOC4 model does. The model
-decides by finding which PCI function's BAR actually answers the address.
+56 78``. With the swap bit set the two columns exchange: an ordinary
+device receives the processor's bytes at their own addresses, ``12 34 56
+78``, and a self-ordered device is treated as the ordinary device is with
+the bit clear. A device declares itself self-ordered with the read-only
+QOM property ``byte-lane-self-ordered``; the IOC4 model does, because the
+chip numbers its bytes big-endian across the PCI lanes, *inferred* from
+SGI's Linux IOC4 drivers. The model decides by finding which PCI
+function's BAR actually answers the address.
 An aligned eight-byte processor access in the runtime profiles, through
 a short window or a large PCI memory window, is two 32-bit cycles with the
 more significant half at the lower PCI address, each word placed by the
@@ -630,8 +665,9 @@ specification is held. One
 little-endian eight-byte transfer would put the less significant half at
 the lower address instead. The model gives a PCI function no 64-bit data
 phase. Unaligned eight-byte accesses, the packet view and the fixture
-profile use plain little-endian transfers with no address change. Which
-chip performs the physical correction is *unknown*.
+profile use plain little-endian transfers with no address change, and
+ignore both swap bits. Which chip performs the physical correction is
+*unknown*.
 
 .. _sgi-pic-little-endian:
 
@@ -656,8 +692,8 @@ access; the packet view, the fixture and the SHub profile do not. The mode exist
 for little-endian guests, such as Windows NT for MIPS (see
 :ref:`sgi-ip30`); none runs on these profiles in this repository. A guest that clears the bit declares its processor
 little-endian; the model does not look at the processor's mode, and that
-the bit alone selects the order is *unknown*. With the bit clear a
-little-endian processor sees:
+the bit alone selects the order is *unknown*. With the bit clear and the
+swap bits clear a little-endian processor sees:
 
 .. list-table::
    :header-rows: 1
@@ -708,7 +744,10 @@ mirrored against IRIX's. The IOC4 halfword is derived from the same
 geometry, not observed; the Altix page records only the 16-bit ATA data
 register at the base of its word.
 
-Device bit 13 and Control bit 22 are refused as before. 32-bit direct DMA
+The swap bits (Device bit 13 and Control bit 22) still exchange the
+columns of the :ref:`sgi-pic-pio-lanes` table, so the rows below are for
+both clear. How a guest sees the two controls together is not stated by any
+source, an *approximation*. 32-bit direct DMA
 follows control bit 9 (:ref:`sgi-pic-direct32`), an *approximation*. The
 64-bit window does not read it, and whether it should is *unknown*: no
 source ties address bit 55 to bit 9 (:ref:`sgi-pic-direct64`). A guest that
@@ -1184,7 +1223,7 @@ word on both widths and its migration, configuration windows, type-1 cycles and
 slot bounds, register widths and unsupported registers, the processor word
 view, the widget timeout and destination slots, the runtime reset values, the
 short windows with their attribute refusals and boundaries, processor byte
-lanes against conventional devices. It also covers the IOC4 and the ISP12160,
+lanes against conventional devices and under the swap bits. It also covers the IOC4 and the ISP12160,
 32-bit and 64-bit direct DMA with the 32-bit swap sense (the case
 ``/sgi-pic/direct-dma-swap-follows-bit9`` runs it at each control bit 9
 setting), the attribute matrix, requester width and refusals, swapped transfers written a data phase at a time, interrupt pins,

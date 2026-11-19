@@ -256,7 +256,7 @@ static bool pic_uses_shub_profile(const SGIPICState *s)
 static uint64_t pic_widget_control_mask(const SGIPICState *s)
 {
     return pic_uses_shub_profile(s) ? UINT64_C(0x0f20f20f) :
-                                      UINT64_C(0x0f00f20f);
+                                      UINT64_C(0x0fc0f20f);
 }
 
 /*
@@ -1126,15 +1126,26 @@ static PCIDevice *pic_pio_mapped_function(SGIPICHead *s, AddressSpace *as,
     return result;
 }
 
-static bool pic_cpu_pio_native_order(SGIPICHead *s, AddressSpace *as,
-                                     hwaddr addr, unsigned size)
+/* Widget control bit 22 (MEM_SWAP): byte stream for processor PCI memory. */
+static bool pic_mem_swap(SGIPICHead *s)
 {
-    return pic_function_self_ordered(pic_pio_mapped_function(s, as, addr,
-                                                             size));
+    return REG(s, 0x20) & BIT(22);
+}
+
+/* Set keeps byte addresses, clear is XOR (4 - size); self-ordered cancels. */
+static bool pic_cpu_pio_native_order(SGIPICHead *s, AddressSpace *as,
+                                     hwaddr addr, unsigned size, bool stream)
+{
+    PCIDevice *dev = pic_pio_mapped_function(s, as, addr, size);
+
+    /* The SHub profile keeps its own byte order: the swap bits do nothing. */
+    return (stream && !pic_uses_shub_profile(s->pic)) !=
+           pic_function_self_ordered(dev);
 }
 
 static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
-                                hwaddr *addr, unsigned size, bool cpu_pio)
+                                hwaddr *addr, unsigned size, bool cpu_pio,
+                                bool stream)
 {
     bool self_ordered;
 
@@ -1143,7 +1154,7 @@ static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
         (*addr & (size - 1))) {
         return false;
     }
-    self_ordered = pic_cpu_pio_native_order(s, as, *addr, size);
+    self_ordered = pic_cpu_pio_native_order(s, as, *addr, size, stream);
     /* Narrow lanes mirror when the system and the device differ in order. */
     if (size < 4 && self_ordered == pic_cpu_little_endian(s)) {
         *addr ^= 4 - size;
@@ -1169,7 +1180,7 @@ static bool pic_cpu_pio_split8(SGIPICHead *s, hwaddr addr, unsigned size,
 
 static MemTxResult pic_cpu_pio_transfer8(SGIPICHead *s, AddressSpace *as,
                                          hwaddr addr, uint64_t *value,
-                                         bool write)
+                                         bool write, bool stream)
 {
     uint64_t read_value = 0;
     bool le = pic_cpu_little_endian(s);
@@ -1177,7 +1188,8 @@ static MemTxResult pic_cpu_pio_transfer8(SGIPICHead *s, AddressSpace *as,
 
     for (i = 0; i < 2; i++) {
         uint8_t bytes[4] = { 0 };
-        bool native_order = pic_cpu_pio_native_order(s, as, addr + 4 * i, 4);
+        bool native_order = pic_cpu_pio_native_order(s, as, addr + 4 * i, 4,
+                                                     stream);
         unsigned shift = i == le ? 32 : 0;
         uint32_t word;
         MemTxResult result;
@@ -1216,7 +1228,7 @@ static MemTxResult pic_short_transfer(SGIPICHead *s, hwaddr addr,
     hwaddr offset, window_size, pci_addr;
     uint8_t bytes[8];
     bool native_order;
-    uint64_t device;
+    uint64_t device, unsupported;
     unsigned window;
     uint32_t base;
     MemTxResult result;
@@ -1233,13 +1245,14 @@ static MemTxResult pic_short_transfer(SGIPICHead *s, hwaddr addr,
     }
 
     device = REG(s, PIC_SHORT_DEVICE_BASE + window * 8);
-    if (device & ((1ULL << 13) | (1ULL << 22))) {
+    unsupported = (1ULL << 22) |
+                  (pic_uses_shub_profile(s->pic) ? 1ULL << 13 : 0);
+    if (device & unsupported) {
         qemu_log_mask(LOG_UNIMP,
                       "sgi-pic: head %u short window 0x%" HWADDR_PRIx
                       " refuses unsupported Device attributes 0x%" PRIx64
                       " for %u-byte %s\n",
-                      s->head, addr,
-                      (uint64_t)(device & ((1ULL << 13) | (1ULL << 22))),
+                      s->head, addr, (uint64_t)(device & unsupported),
                       size, write ? "write" : "read");
         return MEMTX_ACCESS_ERROR;
     }
@@ -1254,9 +1267,11 @@ static MemTxResult pic_short_transfer(SGIPICHead *s, hwaddr addr,
     }
     pci_addr = ((hwaddr)base << 20) + offset;
     if (pic_cpu_pio_split8(s, pci_addr, size, cpu_pio)) {
-        result = pic_cpu_pio_transfer8(s, as, pci_addr, value, write);
+        result = pic_cpu_pio_transfer8(s, as, pci_addr, value, write,
+                                       device & (1ULL << 13));
     } else {
-        native_order = pic_cpu_pio_prepare(s, as, &pci_addr, size, cpu_pio);
+        native_order = pic_cpu_pio_prepare(s, as, &pci_addr, size, cpu_pio,
+                                           device & (1ULL << 13));
         if (write) {
             native_order ? stn_be_p(bytes, size, *value) :
                            stn_le_p(bytes, size, *value);
@@ -2418,14 +2433,15 @@ static uint64_t pic_range_read_common(void *opaque, hwaddr addr,
     if (pic_cpu_pio_split8(s, addr, size, cpu_pio)) {
         uint64_t value = 0;
 
-        if (pic_cpu_pio_transfer8(s, &s->pci_mem_as, addr, &value, false) !=
+        if (pic_cpu_pio_transfer8(s, &s->pci_mem_as, addr, &value, false,
+                                  pic_mem_swap(s)) !=
             MEMTX_OK) {
             pic_unsupported(s, 0x40000000 + addr, size, 0, false);
         }
         return value;
     }
     native_order = pic_cpu_pio_prepare(s, &s->pci_mem_as, &addr, size,
-                                       cpu_pio);
+                                       cpu_pio, pic_mem_swap(s));
     result = address_space_read(&s->pci_mem_as, addr,
                                 MEMTXATTRS_UNSPECIFIED, bytes, size);
     if (result != MEMTX_OK) {
@@ -2455,14 +2471,15 @@ static void pic_range_write_common(void *opaque, hwaddr addr, uint64_t value,
     bool native_order;
 
     if (pic_cpu_pio_split8(s, addr, size, cpu_pio)) {
-        if (pic_cpu_pio_transfer8(s, &s->pci_mem_as, addr, &value, true) !=
+        if (pic_cpu_pio_transfer8(s, &s->pci_mem_as, addr, &value, true,
+                                  pic_mem_swap(s)) !=
             MEMTX_OK) {
             pic_unsupported(s, 0x40000000 + addr, size, value, true);
         }
         return;
     }
     native_order = pic_cpu_pio_prepare(s, &s->pci_mem_as, &addr, size,
-                                       cpu_pio);
+                                       cpu_pio, pic_mem_swap(s));
     native_order ? stn_be_p(bytes, size, value) :
                    stn_le_p(bytes, size, value);
     result = address_space_write(&s->pci_mem_as, addr,
