@@ -1,0 +1,408 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/benches/jit.rs b/crates/emu/benches/jit.rs
+index 03865ec..fd15910 100644
+--- a/crates/emu/benches/jit.rs
++++ b/crates/emu/benches/jit.rs
+@@ -133,6 +133,29 @@ fn main() {
+         });
+     }
+ 
++    // A core polling a peripheral status that does not change within run()
++    {
++        unsafe extern "C" fn status(_: *mut std::ffi::c_void, _: u32) -> u32 {
++            0
++        }
++        let (mut jit, mut xram, mut yram, mut pram) = setup_sixcomb();
++        pram[0x800] = 0x0A8580; // jclr #0,x:$ffffc5,*
++        pram[0x801] = 0x000800;
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.x_regions.push(dsp56300_emu::core::MemoryRegion {
++            start: 0xFFFF80,
++            end: 0x1000000,
++            kind: dsp56300_emu::core::RegionKind::Callback {
++                opaque: std::ptr::null_mut(),
++                read_fn: status,
++                write_fn: periph_write,
++            },
++        });
++        let mut s = DspState::new(map);
++        s.pc = 0x800;
++        bench("poll_loop_100k_cycles", 1000, || s.run(&mut jit, 100_000));
++    }
++
+     // Single instruction cold compile + execute
+     bench("execute_one_cold", 10000, || {
+         let mut jit = JitEngine::new(PRAM_SIZE);
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 9e4b14e..beddc3d 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -578,6 +578,10 @@ pub struct DspState {
+     /// Last unimplemented-mode bit combination already reported, so the cold
+     /// path is entered once per distinct combination rather than per block.
+     pub(crate) unimpl_reported: u32,
++    /// The last short backward branch: its target and register hash.
++    pub(crate) idle: Option<(u32, u64)>,
++    /// A block that stores ran since that branch.
++    pub(crate) idle_stored: bool,
+ }
+ 
+ impl DspState {
+@@ -615,6 +619,8 @@ impl DspState {
+             map,
+             warned_bits: 0,
+             unimpl_reported: 0,
++            idle: None,
++            idle_stored: false,
+         }
+     }
+ 
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+index 1d4589a..ee482ee 100644
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -147,6 +147,7 @@ impl<'a> Emitter<'a> {
+ 
+     /// Write to a memory space at a constant address (compile-time map lookup).
+     pub(super) fn write_mem(&mut self, space: MemSpace, addr: u32, val: Value) {
++        self.stored = true;
+         if space != MemSpace::P && self.map.p_alias(space, addr).is_some() {
+             // The helper marks the code cache.
+             let masked = self.mask24(val);
+@@ -297,6 +298,7 @@ impl<'a> Emitter<'a> {
+     /// word nothing reads and only then takes the cold path. P-space
+     /// writes keep the helper form for their dirty tracking.
+     pub(super) fn write_mem_dyn(&mut self, space: MemSpace, addr: Value, val: Value) {
++        self.stored = true;
+         if space == MemSpace::P {
+             return self.write_mem_dyn_p(addr, val);
+         }
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index ed914e0..bd2631b 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -439,6 +439,8 @@ pub struct Emitter<'a> {
+     sc: bool,
+     /// The instruction being emitted wrote SR (`ends_block` must agree).
+     sr_written: bool,
++    /// Some instruction in the block stores to memory.
++    stored: bool,
+ }
+ 
+ impl<'a> Emitter<'a> {
+@@ -536,9 +538,15 @@ impl<'a> Emitter<'a> {
+             loop_quantum: loops::INLINE_LOOP_QUANTUM,
+             sc: false,
+             sr_written: false,
++            stored: false,
+         }
+     }
+ 
++    /// Whether the code emitted so far stores to memory.
++    pub fn stored(&self) -> bool {
++        self.stored
++    }
++
+     /// Compile for Sixteen-bit Compatibility mode (SR.SC set).
+     pub fn set_sc(&mut self, sc: bool) {
+         self.sc = sc;
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 997f57b..77069c7 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -42,6 +42,9 @@ struct CompiledBlock {
+     /// The block ended on the instruction cap, not on a terminator or a DO
+     /// boundary. Its successor dispatch exists only because of the cap.
+     ends_open: bool,
++    /// The block stores to no memory, so a pass that leaves the registers
++    /// as they were changed nothing.
++    no_stores: bool,
+ }
+ 
+ /// Code cache: flat array indexed by start_pc.
+@@ -312,7 +315,7 @@ pub struct JitStats {
+ /// A retained translation: the words it was compiled from, the function,
+ /// and whether the block ended at the instruction cap rather than at a
+ /// terminator.
+-type Translation = (Box<[u32]>, CompiledFn, bool);
++type Translation = (Box<[u32]>, CompiledFn, bool, bool);
+ 
+ /// Whether PRAM still holds `words` starting at `start_pc`. Two translations
+ /// of a range are interchangeable exactly when its words are unchanged, so
+@@ -831,7 +834,7 @@ impl JitEngine {
+     ) -> CompiledBlock {
+         self.compile_sc = sc;
+         if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+-            for (words, func, ends_open) in candidates {
++            for (words, func, ends_open, no_stores) in candidates {
+                 if pram_matches(map, start_pc, words) {
+                     self.stats.cache_hits += 1;
+                     return CompiledBlock {
+@@ -840,6 +843,7 @@ impl JitEngine {
+                         generation,
+                         sc,
+                         ends_open: *ends_open,
++                        no_stores: *no_stores,
+                     };
+                 }
+             }
+@@ -863,6 +867,7 @@ impl JitEngine {
+                 block_words(map, start_pc, block.end_pc),
+                 block.func,
+                 block.ends_open,
++                block.no_stores,
+             ));
+         self.translation_count += 1;
+         self.stats.retained = self.translation_count as u64;
+@@ -889,6 +894,7 @@ impl JitEngine {
+ 
+         let end_pc;
+         let ends_open;
++        let no_stores;
+         let t_emit = std::time::Instant::now();
+         {
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+@@ -896,6 +902,7 @@ impl JitEngine {
+             emitter.set_loop_quantum(self.loop_quantum);
+             emitter.set_sc(self.compile_sc);
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
++            no_stores = !emitter.stored();
+             let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
+             emitter.finalize_and_return(frontend_config);
+         }
+@@ -909,6 +916,7 @@ impl JitEngine {
+             generation,
+             sc: self.compile_sc,
+             ends_open,
++            no_stores,
+         }
+     }
+ 
+@@ -957,6 +965,18 @@ impl Default for JitEngine {
+ }
+ 
+ impl DspState {
++    /// FNV-1a over the register file and the top stack slot.
++    fn idle_hash(&self) -> u64 {
++        let top = (self.registers[reg::SP] & 0xF) as usize;
++        let words = self
++            .registers
++            .iter()
++            .chain([&self.stack[0][top], &self.stack[1][top]]);
++        words.fold(0xcbf2_9ce4_8422_2325, |h, &w| {
++            (h ^ w as u64).wrapping_mul(0x100_0000_01b3)
++        })
++    }
++
+     /// SR.SC, Sixteen-bit Compatibility mode, which compiled code bakes in.
+     fn sc_mode(&self) -> bool {
+         self.registers[reg::SR] & (1 << sr::SC) != 0
+@@ -1040,6 +1060,7 @@ impl DspState {
+     /// blocks end at LA+1 and the run loop handles loop-back/exit.
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+         self.cycle_budget += cycles;
++        self.idle = None; // the host may have changed memory since the last run
+ 
+         while self.cycle_budget > 0 && !self.halt_requested {
+             // One read at the top of every iteration when profiling: the
+@@ -1086,6 +1107,7 @@ impl DspState {
+             // so pipeline stages advance per-instruction.
+             if self.interrupts.state != InterruptState::None {
+                 let consumed = self.step_one(jit);
++                self.idle = None; // the step path's stores are not tracked
+                 self.cycle_budget -= consumed;
+                 if let Some(ref mut profile) = jit.block_profile {
+                     profile.dispatch.step_count += 1;
+@@ -1103,6 +1125,7 @@ impl DspState {
+             // target; step until the REP context retires.
+             if self.loop_rep {
+                 let consumed = self.step_one(jit);
++                self.idle = None; // the step path's stores are not tracked
+                 self.cycle_budget -= consumed;
+                 if let Some(ref mut profile) = jit.block_profile {
+                     profile.dispatch.step_count += 1;
+@@ -1116,6 +1139,7 @@ impl DspState {
+             // PC outside the configured PRAM: fall back to single-step.
+             if pc as usize >= jit.pram_size {
+                 let consumed = self.step_one(jit);
++                self.idle = None; // the step path's stores are not tracked
+                 self.cycle_budget -= consumed;
+                 if let Some(ref mut profile) = jit.block_profile {
+                     profile.dispatch.step_count += 1;
+@@ -1243,6 +1267,22 @@ impl DspState {
+ 
+             self.process_pending_interrupts();
+ 
++            // A short backward branch that finds the registers as they were
++            // last time, with no store in between, is a loop waiting on the
++            // outside world: let its time pass, as the interpreter does.
++            self.idle_stored |= !block.no_stores;
++            if self.pc <= pc && pc - self.pc <= 16 && self.interrupts.state == InterruptState::None
++            {
++                let hash = self.idle_hash();
++                if self.idle == Some((self.pc, hash)) && !self.idle_stored {
++                    self.cycle_count += self.cycle_budget.max(0) as u32;
++                    self.cycle_budget = 0;
++                    break;
++                }
++                self.idle = Some((self.pc, hash));
++                self.idle_stored = false;
++            }
++
+             if let Some(ref mut profile) = jit.block_profile {
+                 profile.dispatch.post_ticks += read_ticks().wrapping_sub(t1);
+             }
+@@ -1728,6 +1768,122 @@ mod tests {
+         );
+     }
+ 
++    /// Polls x:$ffffc5 bit 0 with `prog` at P:0 for a 1M-cycle run while
++    /// the bit stays clear, then sets it. Returns the reads and A0.
++    fn run_idle_poll(prog: &[u32]) -> (u32, u32) {
++        use crate::core::{MemoryRegion, RegionKind};
++        use std::sync::atomic::{AtomicU32, Ordering};
++        static READS: AtomicU32 = AtomicU32::new(0);
++        static READY: AtomicU32 = AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut std::ffi::c_void, _: u32) -> u32 {
++            READS.fetch_add(1, Ordering::Relaxed);
++            READY.load(Ordering::Relaxed)
++        }
++        unsafe extern "C" fn write(_: *mut std::ffi::c_void, _: u32, _: u32) {}
++        READS.store(0, Ordering::Relaxed);
++        READY.store(0, Ordering::Relaxed);
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..prog.len()].copy_from_slice(prog);
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.x_regions.push(MemoryRegion {
++            start: 0xFFFF80,
++            end: 0x1000000,
++            kind: RegionKind::Callback {
++                opaque: std::ptr::null_mut(),
++                read_fn: read,
++                write_fn: write,
++            },
++        });
++        let mut s = DspState::new(map);
++        s.run(&mut jit, 1_000_000);
++        assert!(s.cycle_count >= 1_000_000);
++        let reads = READS.load(Ordering::Relaxed);
++        READY.store(1, Ordering::Relaxed);
++        s.run(&mut jit, 100);
++        (reads, s.registers[reg::A0])
++    }
++
++    #[test]
++    fn test_idle_poll_loop_lets_time_pass() {
++        // A loop polling a status that cannot change within run() gives up
++        // the rest of the budget after its second pass, and leaves once the
++        // status changes. One block: `jclr #0,x:$ffffc5,*; inc a; jmp *`.
++        let (reads, a0) = run_idle_poll(&[0x0A8580, 0x000000, 0x000008, 0x0C0003]);
++        assert!(reads <= 3, "{reads} reads");
++        assert_eq!(a0, 1);
++        // Two blocks: `L: jset #0,x:$ffffc5,O; jmp L; O: inc a; jmp *`.
++        let two = [0x0A85A0, 0x000004, 0x0AF080, 0x000000, 0x000008, 0x0C0005];
++        let (reads, a0) = run_idle_poll(&two);
++        assert!(reads <= 3, "{reads} reads");
++        assert_eq!(a0, 1);
++    }
++
++    #[test]
++    fn test_idle_not_taken_after_fast_handler_store() {
++        use crate::core::{MemoryRegion, RegionKind};
++        use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
++        static ST: AtomicPtr<DspState> = AtomicPtr::new(std::ptr::null_mut());
++        static READS: AtomicU32 = AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut std::ffi::c_void, _: u32) -> u32 {
++            // The second read raises the interrupt, taken after that MOVEP.
++            if READS.fetch_add(1, Ordering::Relaxed) == 1 {
++                let s = unsafe { &mut *ST.load(Ordering::Relaxed) };
++                s.exit_requested = true;
++                s.interrupts.raise(0x20, 1, false);
++            }
++            0
++        }
++        unsafe extern "C" fn write(_: *mut std::ffi::c_void, _: u32, _: u32) {}
++        READS.store(0, Ordering::Relaxed);
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..16].copy_from_slice(&[
++            0x0A10A0, 0x00000D, 0x084405, 0, 0, 0, 0, 0, 0, 0, 0, 0x0AF080, 0, 0x000008, 0x0AF080,
++            0x00000D,
++        ]);
++        pram[0x40] = 0x0A1020;
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.x_regions.push(MemoryRegion {
++            start: 0xFFFF80,
++            end: 0x1000000,
++            kind: RegionKind::Callback {
++                opaque: std::ptr::null_mut(),
++                read_fn: read,
++                write_fn: write,
++            },
++        });
++        let mut s = DspState::new(map);
++        ST.store(&mut s, Ordering::Relaxed);
++        s.registers[reg::SR] = 0;
++        s.run(&mut jit, 10_000);
++        assert!(s.registers[reg::A0] > 0, "idle skip ate the run");
++    }
++
++    #[test]
++    fn test_idle_poll_rereads_after_run_ends_mid_loop() {
++        // `L: jset #0,x:$10,O; jmp L; O: inc a; jmp *` stopped between its
++        // two blocks: the host sets the flag between runs, and the next run
++        // must read it rather than resume a skip recorded in the last one.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..6].copy_from_slice(&[0x0A10A0, 0x000004, 0x0C0000, 0, 0x000008, 0x0C0005]);
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.run(&mut jit, 1000);
++        while s.pc != 2 {
++            s.run(&mut jit, 1);
++        }
++        s.write_memory(crate::core::MemSpace::X, 0x10, 1);
++        s.run(&mut jit, 1000);
++        assert_eq!(s.registers[reg::A0], 1);
++    }
++
+     #[test]
+     fn test_profiling_enable_and_counters() {
+         let mut jit = JitEngine::new(PRAM_SIZE);
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+index 4f49988..50b9cb6 100644
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -1696,7 +1696,8 @@ fn test_do_inline_cycle_count() {
+     pram[1] = 0x000002; // LA = 2
+     pram[2] = 0x000000; // NOP (body = LA)
+     pram[3] = 0x0C0004; // JMP $4 (spin after loop)
+-    pram[4] = 0x0C0004; // JMP $4
++    pram[4] = 0x000009; // INC B: the spin changes state, so it is not idle
++    pram[5] = 0x0C0004; // JMP $4
+ 
+     // Non-inline path (execute_one): step until past the loop
+     let mut jit1 = JitEngine::new(PRAM_SIZE);
+@@ -1720,12 +1721,12 @@ fn test_do_inline_cycle_count() {
+     // consumed should be N * 3 (JMP cycles) + noninline_cycles + 3 (first JMP in block).
+     // So (consumed - noninline_cycles) should be divisible by 3 (all JMPs).
+     // If DO overhead is wrong by 1, the residual won't be divisible by 3.
+-    let after_loop = consumed - noninline_cycles;
++    let after_loop = consumed - noninline_cycles - 3;
+     assert_eq!(
+-        after_loop % 3,
++        after_loop % 4,
+         0,
+         "Inline DO overhead should match non-inline ({}cy). \
+-         After subtracting, remaining {} should be divisible by 3 (JMP cycles). \
++         After subtracting, remaining {} should be divisible by 4 (INC B + JMP cycles). \
+          consumed={}, noninline={}",
+         noninline_cycles,
+         after_loop,

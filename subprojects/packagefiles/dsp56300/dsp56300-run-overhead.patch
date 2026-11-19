@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index beddc3d..5e75273 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -340,6 +340,27 @@ impl InterruptPipeline {
+         self.pending_bits[0] != 0 || self.pending_bits[1] != 0
+     }
+ 
++    /// Pending sources in index order, visiting only the set bits.
++    pub fn pending_iter(&self) -> impl Iterator<Item = usize> + use<> {
++        let bits = self.pending_bits;
++        (0..bits.len()).flat_map(move |w| {
++            let mut b = bits[w];
++            std::iter::from_fn(move || {
++                (b != 0).then(|| {
++                    let i = w * 64 + b.trailing_zeros() as usize;
++                    b &= b - 1;
++                    i
++                })
++            })
++        })
++    }
++
++    /// Whether some pending source passes the mask `ipl_sr` (IPL 3 never masks).
++    pub fn takeable(&self, ipl_sr: i8) -> bool {
++        self.pending_iter()
++            .any(|i| self.ipl[i] == 3 || self.ipl[i] >= ipl_sr)
++    }
++
+     pub fn pending(&self, i: usize) -> bool {
+         self.pending_bits[i / 64] & (1u64 << (i % 64)) != 0
+     }
+@@ -929,10 +950,7 @@ impl DspState {
+         let mut index: Option<usize> = None;
+         let mut ipl_to_raise: i8 = -1;
+ 
+-        for i in 0..interrupt::COUNT {
+-            if !self.interrupts.pending(i) {
+-                continue;
+-            }
++        for i in self.interrupts.pending_iter() {
+             // Level 3 always wins (non-maskable)
+             if self.interrupts.ipl[i] == 3 {
+                 index = Some(i);
+@@ -1660,6 +1678,26 @@ mod tests {
+     pub const XRAM_SIZE: usize = 4096;
+     pub const YRAM_SIZE: usize = 2048;
+ 
++    #[test]
++    fn test_pending_iter_visits_set_bits_in_order() {
++        let mut p = InterruptPipeline::new();
++        assert_eq!(p.pending_iter().count(), 0);
++        for i in [127, 64, 63, 0, 5] {
++            p.set_pending(i);
++        }
++        assert_eq!(p.pending_iter().collect::<Vec<_>>(), [0, 5, 63, 64, 127]);
++    }
++
++    #[test]
++    fn test_takeable_honours_the_mask() {
++        let mut p = InterruptPipeline::new();
++        assert!(!p.takeable(0));
++        p.raise(0x30, 1, true);
++        assert!(p.takeable(1) && !p.takeable(2));
++        p.raise(0x40, 3, false);
++        assert!(p.takeable(3));
++    }
++
+     #[test]
+     fn test_new_state_is_zeroed() {
+         let state = DspState::new(MemoryMap::default());
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 2dee532..ebd7347 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -12,7 +12,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+ use cranelift_jit::{JITBuilder, JITModule};
+ use cranelift_module::Module;
+ 
+-use crate::core::{DspState, InterruptState, MemoryMap, PowerState, REG_MASKS, interrupt, reg, sr};
++use crate::core::{DspState, InterruptState, MemoryMap, PowerState, REG_MASKS, reg, sr};
+ use crate::emit::Emitter;
+ use dsp56300_core::{Instruction, decode, mask_pc};
+ 
+@@ -965,16 +965,27 @@ impl Default for JitEngine {
+ }
+ 
+ impl DspState {
+-    /// FNV-1a over the register file and the top stack slot.
++    /// FNV-1a over the register file and the top stack slot, in four lanes so
++    /// the multiplies overlap: it runs on every short backward branch.
+     fn idle_hash(&self) -> u64 {
++        const P: u64 = 0x100_0000_01b3;
+         let top = (self.registers[reg::SP] & 0xF) as usize;
+-        let words = self
+-            .registers
++        let mut l = [0xcbf2_9ce4_8422_2325u64; 4];
++        let mut chunks = self.registers.chunks_exact(4);
++        for c in &mut chunks {
++            l[0] = (l[0] ^ c[0] as u64).wrapping_mul(P);
++            l[1] = (l[1] ^ c[1] as u64).wrapping_mul(P);
++            l[2] = (l[2] ^ c[2] as u64).wrapping_mul(P);
++            l[3] = (l[3] ^ c[3] as u64).wrapping_mul(P);
++        }
++        for &w in chunks
++            .remainder()
+             .iter()
+-            .chain([&self.stack[0][top], &self.stack[1][top]]);
+-        words.fold(0xcbf2_9ce4_8422_2325, |h, &w| {
+-            (h ^ w as u64).wrapping_mul(0x100_0000_01b3)
+-        })
++            .chain([&self.stack[0][top], &self.stack[1][top]])
++        {
++            l[0] = (l[0] ^ w as u64).wrapping_mul(P);
++        }
++        l.iter().fold(0, |h, &x| (h ^ x).wrapping_mul(P))
+     }
+ 
+     /// SR.SC, Sixteen-bit Compatibility mode, which compiled code bakes in.
+@@ -1066,10 +1077,7 @@ impl DspState {
+         // instruction, as the core does, rather than after a whole block.
+         if self.interrupts.state == InterruptState::None && self.cycle_budget > 0 {
+             let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
+-            let takeable = (0..interrupt::COUNT).any(|i| {
+-                self.interrupts.pending(i)
+-                    && (self.interrupts.ipl[i] == 3 || self.interrupts.ipl[i] >= ipl_sr)
+-            });
++            let takeable = self.interrupts.takeable(ipl_sr);
+             if takeable && self.power_state == PowerState::Normal && !self.loop_rep {
+                 self.cycle_budget -= self.step_one(jit);
+             }
+@@ -1100,10 +1108,7 @@ impl DspState {
+                     self.power_state = PowerState::Normal;
+                 } else if self.interrupts.has_pending() {
+                     let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
+-                    let can_wake = (0..interrupt::COUNT).any(|i| {
+-                        self.interrupts.pending(i)
+-                            && (self.interrupts.ipl[i] == 3 || self.interrupts.ipl[i] >= ipl_sr)
+-                    });
++                    let can_wake = self.interrupts.takeable(ipl_sr);
+                     if can_wake {
+                         self.power_state = PowerState::Normal;
+                     } else {
+@@ -1287,13 +1292,19 @@ impl DspState {
+             self.idle_stored |= !block.no_stores;
+             if self.pc <= pc && pc - self.pc <= 16 && self.interrupts.state == InterruptState::None
+             {
+-                let hash = self.idle_hash();
+-                if self.idle == Some((self.pc, hash)) && !self.idle_stored {
+-                    self.cycle_count += self.cycle_budget.max(0) as u32;
+-                    self.cycle_budget = 0;
+-                    break;
++                if self.idle_stored {
++                    // A store since the last look rules idling out; hashing
++                    // the register file now would only be thrown away.
++                    self.idle = None;
++                } else {
++                    let hash = self.idle_hash();
++                    if self.idle == Some((self.pc, hash)) {
++                        self.cycle_count += self.cycle_budget.max(0) as u32;
++                        self.cycle_budget = 0;
++                        break;
++                    }
++                    self.idle = Some((self.pc, hash));
+                 }
+-                self.idle = Some((self.pc, hash));
+                 self.idle_stored = false;
+             }
+ 
+@@ -1820,6 +1831,22 @@ mod tests {
+         (reads, s.registers[reg::A0])
+     }
+ 
++    #[test]
++    fn test_store_loop_keeps_no_idle_hash() {
++        // `L: inc a; move a0,x:$10; jmp L` stores every pass, so it can
++        // never idle and the register hash would be wasted work.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..4].copy_from_slice(&[0x000008, 0x501000, 0x0AF080, 0x000000]);
++        let map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        let mut s = DspState::new(map);
++        s.run(&mut jit, 1000);
++        assert!(s.registers[reg::A0] > 100);
++        assert!(s.idle.is_none());
++    }
++
+     #[test]
+     fn test_idle_poll_loop_lets_time_pass() {
+         // A loop polling a status that cannot change within run() gives up

@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 77069c7..c74b020 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1148,10 +1148,11 @@ impl DspState {
+                 continue;
+             }
+ 
+-            let stop_pc = if (self.registers[reg::SR] & (1 << sr::LF)) != 0 {
+-                mask_pc(self.registers[reg::LA] + 1)
+-            } else {
+-                u32::MAX
++            // A boundary at or behind pc (code called from the loop) cannot be
++            // reached sequentially; passing it would end every block at once.
++            let stop_pc = match mask_pc(self.registers[reg::LA] + 1) {
++                la1 if (self.registers[reg::SR] & (1 << sr::LF)) != 0 && la1 > pc => la1,
++                _ => u32::MAX,
+             };
+ 
+             // Evict if dirty or if a DO loop boundary falls within the block.
+@@ -1884,6 +1885,23 @@ mod tests {
+         assert_eq!(s.registers[reg::A0], 1);
+     }
+ 
++    #[test]
++    fn test_subroutine_past_loop_end_compiles_whole() {
++        // `do #3,L; jsr $10; L: nop; jmp *` with `$10: inc a x3; rts`: the
++        // subroutine lies past LA+1, so the loop boundary must not split it.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..6].copy_from_slice(&[0x060380, 0x000004, 0x0BF080, 0x000010, 0x000000, 0x0C0005]);
++        pram[0x10..0x14].copy_from_slice(&[0x000008, 0x000008, 0x000008, 0x00000C]);
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.run(&mut jit, 200);
++        assert_eq!(s.pc, 5);
++        assert_eq!(s.registers[reg::A0], 9);
++        assert_eq!(jit.cache.blocks[0x10].map(|b| b.end_pc), Some(0x14));
++    }
++
+     #[test]
+     fn test_profiling_enable_and_counters() {
+         let mut jit = JitEngine::new(PRAM_SIZE);
+diff --git a/crates/emu/tests/emu/loops.rs b/crates/emu/tests/emu/loops.rs
+index e0fc770..e97322d 100644
+--- a/crates/emu/tests/emu/loops.rs
++++ b/crates/emu/tests/emu/loops.rs
+@@ -2739,7 +2739,7 @@ fn test_nested_do_sharing_an_la_is_not_inlined() {
+         pram[1] = 0x000004;
+         pram[2] = 0x060280; // do #2,$0004   (same LA)
+         pram[3] = 0x000004;
+-        pram[0x16] = 0x0C0016; // jmp $0016 (park)
++        pram[0x16] = 0x000087; // stop: every path halts on its first arrival
+     }
+ 
+     fn state_of(s: &DspState) -> Vec<u32> {
+@@ -2755,11 +2755,8 @@ fn test_nested_do_sharing_an_la_is_not_inlined() {
+         let mut pram = [0u32; PRAM_SIZE];
+         let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
+         program(&mut pram);
+-        let mut given = 0;
+-        while given < 20 {
+-            let step = slice.min(20 - given);
+-            given += step;
+-            s.run(&mut jit, step);
++        while s.power_state == PowerState::Normal {
++            s.run(&mut jit, slice);
+         }
+         state_of(&s)
+     }
+@@ -2770,7 +2767,7 @@ fn test_nested_do_sharing_an_la_is_not_inlined() {
+     let mut pram = [0u32; PRAM_SIZE];
+     let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
+     program(&mut pram);
+-    while s.cycle_count < 20 {
++    while s.power_state == PowerState::Normal {
+         run_one(&mut s, &mut jit);
+     }
+     let stepped = state_of(&s);

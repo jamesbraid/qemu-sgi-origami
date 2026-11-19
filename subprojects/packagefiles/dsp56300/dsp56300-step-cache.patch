@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 5e75273..f950863 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -836,7 +836,17 @@ impl DspState {
+         }
+     }
+ 
++    #[inline(always)]
+     pub fn process_pending_interrupts(&mut self) {
++        // Nothing in flight and nothing raised: the common case per block.
++        if self.interrupts.state == InterruptState::None && !self.interrupts.has_pending() {
++            return;
++        }
++        self.process_pending_interrupts_slow();
++    }
++
++    #[inline(never)]
++    fn process_pending_interrupts_slow(&mut self) {
+         // REP is not interruptible
+         if self.loop_rep {
+             return;
+@@ -1193,18 +1203,20 @@ impl DspState {
+         // else: reserved M register values, do nothing
+     }
+ 
++    /// The smallest power-of-two buffer holding `modulo` words, and its
++    /// address mask: found by shifting, as this runs on every circular access.
++    fn modulo_buffer(modulo: u32) -> (u32, u32) {
++        let bufsize = modulo.next_power_of_two();
++        let r_mask = REG_MASKS[reg::R0];
++        (bufsize, (r_mask << bufsize.trailing_zeros()) & r_mask)
++    }
++
+     /// Modulo address update.
+     fn update_rn_modulo(&mut self, numreg: usize, mut modifier: i32) {
+         let r_mask = REG_MASKS[reg::R0];
+         let modulo = (self.registers[reg::M0 + numreg] & REG_MASKS[reg::M0]).wrapping_add(1);
+         let orig_modifier = modifier;
+-        let mut bufsize: u32 = 1;
+-        let mut bufmask: u32 = r_mask;
+-        while bufsize < modulo {
+-            bufsize <<= 1;
+-            bufmask <<= 1;
+-        }
+-        bufmask &= r_mask;
++        let (bufsize, bufmask) = Self::modulo_buffer(modulo);
+ 
+         let lobound = self.registers[reg::R0 + numreg] & bufmask;
+         let hibound = lobound.wrapping_add(modulo).wrapping_sub(1) & r_mask;
+@@ -1678,6 +1690,25 @@ mod tests {
+     pub const XRAM_SIZE: usize = 4096;
+     pub const YRAM_SIZE: usize = 2048;
+ 
++    #[test]
++    fn test_modulo_buffer_matches_the_doubling_loop() {
++        let r_mask = REG_MASKS[reg::R0];
++        for modulo in (1u32..=0x80_0000).step_by(997).chain((0..=23).flat_map(|b| {
++            let p = 1u32 << b;
++            [p - 1, p, p + 1]
++        })) {
++            if modulo == 0 || modulo > 0x80_0000 {
++                continue;
++            }
++            let (mut size, mut mask) = (1u32, r_mask);
++            while size < modulo {
++                size <<= 1;
++                mask <<= 1;
++            }
++            assert_eq!(DspState::modulo_buffer(modulo), (size, mask & r_mask), "{modulo:#x}");
++        }
++    }
++
+     #[test]
+     fn test_pending_iter_visits_set_bits_in_order() {
+         let mut p = InterruptPipeline::new();
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index ebd7347..cf1684e 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -232,6 +232,16 @@ impl BlockProfile {
+     }
+ }
+ 
++/// A step-cache entry: valid while the words and SR.SC match.
++#[derive(Clone, Copy)]
++struct StepEntry {
++    opcode: u32,
++    next_word: u32,
++    sc: bool,
++    func: CompiledFn,
++    len: u32,
++}
++
+ /// JIT compilation engine.
+ pub struct JitEngine {
+     module: Option<JITModule>,
+@@ -242,6 +252,9 @@ pub struct JitEngine {
+     /// Cache for single-instruction compilation (used by execute_one).
+     /// Key: (pc, opcode, next_word, SR.SC) -> (compiled function, instruction length).
+     instr_cache: HashMap<(u32, u32, u32, bool), (CompiledFn, u32)>,
++    /// The step path's last instruction at each PC, ahead of `instr_cache`:
++    /// interrupt delivery steps and would otherwise decode and hash each one.
++    step_cache: Vec<Option<StepEntry>>,
+     /// Perf map file for profiling JIT blocks with `perf record` (Linux only).
+     #[cfg(target_os = "linux")]
+     perf_map: Option<std::fs::File>,
+@@ -351,6 +364,7 @@ impl JitEngine {
+             ptr_ty,
+             cache: CodeCache::new(pram_size),
+             instr_cache: HashMap::new(),
++            step_cache: vec![None; pram_size],
+             #[cfg(target_os = "linux")]
+             perf_map: None,
+             pram_size,
+@@ -476,6 +490,7 @@ impl JitEngine {
+     pub fn invalidate_cache(&mut self) {
+         self.cache.invalidate_all();
+         self.instr_cache.clear();
++        self.step_cache.fill(None);
+         // Retained translations point into the module's code memory, which
+         // is about to be freed.
+         self.translations.clear();
+@@ -498,6 +513,10 @@ impl JitEngine {
+         self.cache.invalidate_range(lo, hi);
+         self.instr_cache
+             .retain(|&(pc, _, _, _), _| pc < lo || pc > hi);
++        let hi = (hi as usize).min(self.step_cache.len().wrapping_sub(1));
++        if (lo as usize) <= hi {
++            self.step_cache[lo as usize..=hi].fill(None);
++        }
+     }
+ 
+     /// Dump the block execution profile to a file, ordered by host time
+@@ -688,6 +707,26 @@ impl JitEngine {
+         next_word: u32,
+         sc: bool,
+         map: &MemoryMap,
++    ) -> (CompiledFn, u32) {
++        if let Some(Some(e)) = self.step_cache.get(pc as usize) {
++            if e.opcode == opcode && e.next_word == next_word && e.sc == sc {
++                return (e.func, e.len);
++            }
++        }
++        let (func, len) = self.lookup_or_compile_instruction(pc, opcode, next_word, sc, map);
++        if let Some(slot) = self.step_cache.get_mut(pc as usize) {
++            *slot = Some(StepEntry { opcode, next_word, sc, func, len });
++        }
++        (func, len)
++    }
++
++    fn lookup_or_compile_instruction(
++        &mut self,
++        pc: u32,
++        opcode: u32,
++        next_word: u32,
++        sc: bool,
++        map: &MemoryMap,
+     ) -> (CompiledFn, u32) {
+         let inst = decode::decode(opcode);
+         let inst_len = decode::instruction_length(&inst);
+@@ -1176,13 +1215,14 @@ impl DspState {
+             // Evict if dirty or if a DO loop boundary falls within the block.
+             // When stop_pc <= pc, the loop boundary is behind us (e.g. subroutine
+             // called from inside a DO loop) and doesn't affect this block.
+-            if let Some(block) = &mut jit.cache.blocks[pc as usize] {
++            let slot = &mut jit.cache.blocks[pc as usize];
++            if let Some(block) = slot {
+                 let needs_evict = (stop_pc > pc && stop_pc < block.end_pc)
+                     || block.sc != self.sc_mode()
+                     || (block.generation != self.pram_dirty.generation
+                         && self.pram_dirty.is_range_dirty(pc, block.end_pc));
+                 if needs_evict {
+-                    jit.cache.blocks[pc as usize] = None;
++                    *slot = None;
+                 } else {
+                     block.generation = self.pram_dirty.generation;
+                 }
+@@ -1194,7 +1234,8 @@ impl DspState {
+             // and folding that into `pre` would blur the asymmetry this
+             // split exists to weigh.
+             let mut compile_ticks_here = 0u64;
+-            if jit.cache.blocks[pc as usize].is_none() {
++            let mut cached = *slot;
++            if cached.is_none() {
+                 let tc0 = if profiling { read_ticks() } else { 0 };
+                 let block = jit.get_or_compile_block(
+                     pc,
+@@ -1218,6 +1259,7 @@ impl DspState {
+                     self.pram_dirty.clear_dirty_range(pc, block.end_pc);
+                 }
+                 jit.cache.insert(pc, block);
++                cached = Some(block);
+                 if let Some(ref mut profile) = jit.block_profile {
+                     compile_ticks_here = read_ticks().wrapping_sub(tc0);
+                     profile.dispatch.compile_count += 1;
+@@ -1225,7 +1267,7 @@ impl DspState {
+                 }
+             }
+ 
+-            let block = jit.cache.blocks[pc as usize].unwrap();
++            let block = cached.unwrap();
+             jit.stats.block_entries += 1;
+             // Order matters: the REP and inlined-DO paths break at stop_pc
+             // without marking a terminator, so the boundary test has to run
+@@ -1379,6 +1421,30 @@ mod tests {
+         assert!(jit.instr_cache.is_empty());
+     }
+ 
++    #[test]
++    fn test_step_cache_follows_rewritten_words() {
++        // A step at a PC remembers the instruction there; new words at that
++        // PC, and an invalidation, must both reach the next step.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        pram[0] = 0x000008; // inc a
++        run_one(&mut s, &mut jit);
++        pram[0] = 0x000009; // inc b
++        s.pc = 0;
++        run_one(&mut s, &mut jit);
++        assert_eq!((s.registers[reg::A0], s.registers[reg::B0]), (1, 1));
++        jit.invalidate_range(0, 0);
++        s.pc = 0;
++        run_one(&mut s, &mut jit);
++        jit.invalidate_cache();
++        s.pc = 0;
++        run_one(&mut s, &mut jit);
++        assert_eq!((s.registers[reg::A0], s.registers[reg::B0]), (1, 3));
++    }
++
+     #[test]
+     fn test_invalidate_range() {
+         let mut jit = JitEngine::new(PRAM_SIZE);

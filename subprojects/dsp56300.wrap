@@ -5,7 +5,7 @@ directory = dsp56300-1.0.0
 source_url = https://github.com/mborgerson/dsp56300/archive/refs/tags/v1.0.0.tar.gz
 source_filename = dsp56300-1.0.0.tar.gz
 source_hash = cb5ecf6097d1947f35044c8dda55101db7e9c6e288524c87f2da0ea1901485eb
-diff_files = dsp56300/dsp56300-raise-interrupt.patch, dsp56300/dsp56300-ext-alias.patch, dsp56300/dsp56300-sixteen-bit-compat.patch, dsp56300/dsp56300-vector-conditional-call.patch, dsp56300/dsp56300-displacement-modifier.patch, dsp56300/dsp56300-fast-vector-two-word.patch, dsp56300/dsp56300-loop-interrupt-exit.patch
+diff_files = dsp56300/dsp56300-raise-interrupt.patch, dsp56300/dsp56300-ext-alias.patch, dsp56300/dsp56300-sixteen-bit-compat.patch, dsp56300/dsp56300-vector-conditional-call.patch, dsp56300/dsp56300-displacement-modifier.patch, dsp56300/dsp56300-fast-vector-two-word.patch, dsp56300/dsp56300-loop-interrupt-exit.patch, dsp56300/dsp56300-idle-loop.patch, dsp56300/dsp56300-loop-end-behind.patch, dsp56300/dsp56300-callback-exit.patch, dsp56300/dsp56300-run-overhead.patch, dsp56300/dsp56300-step-cache.patch, dsp56300/dsp56300-reset-span.patch, dsp56300/dsp56300-idle-snapshot.patch
 patch_directory = dsp56300
 
 [provide]
