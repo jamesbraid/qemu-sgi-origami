@@ -156,6 +156,29 @@ fn a_3d_soft_reset_loses_the_state_so_a_draw_after_it_needs_the_state_written_ag
 }
 
 #[test]
+fn the_alpha_test_keeps_the_fragments_whose_alpha_passes_the_compare_with_the_reference() {
+    let o = run("alpha_tested", cpu());
+    // Each function's verdict on an alpha below, equal to and above the reference, from the guide's names.
+    let verdicts: [[bool; 3]; 8] = [
+        [false; 3],
+        [true, false, false],
+        [false, true, false],
+        [true, true, false],
+        [false, false, true],
+        [true, false, true],
+        [false, true, true],
+        [true; 3],
+    ];
+    for (func, row) in verdicts.iter().enumerate() {
+        for (j, (&pass, a)) in row.iter().zip([64, 128, 191]).enumerate() {
+            let (x, y) = (21 * j as u32 + 5, 4 * func as u32 + 1);
+            let want = if pass { argb(255, 0, 255, a) } else { 0 };
+            assert_eq!(px(&o, x, y), want, "function {func}, alpha {a}");
+        }
+    }
+}
+
+#[test]
 fn back_faces_are_culled_and_the_scissor_clips() {
     let o = run("cull_scissor", cpu());
     assert_eq!(px(&o, 5, 27), argb(0, 255, 0, 255));

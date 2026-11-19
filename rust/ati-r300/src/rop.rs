@@ -15,6 +15,20 @@ use crate::vram::Vram;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outside(pub u64);
 
+/// The alpha compare: `func` is the guide's code, `a` the fragment's alpha, `r` the reference.
+pub fn alpha_passes(func: u32, a: u32, r: u32) -> bool {
+    match func {
+        0 => false,
+        1 => a < r,
+        2 => a == r,
+        3 => a <= r,
+        4 => a > r,
+        5 => a != r,
+        6 => a >= r,
+        _ => true,
+    }
+}
+
 /// Store one shaded fragment; Ok(false) when depth discarded it.
 pub fn store(
     vram: &Vram,
@@ -35,6 +49,13 @@ pub fn store(
     let mut src = [0u8; 4];
     for (k, s) in src.iter_mut().enumerate() {
         *s = to_unorm(FP24, out[comp[c.sel[k] as usize]], 255) as u8;
+    }
+    // Tested before depth and stencil (*inferred*: the guide gives the function and the 8-bit
+    // reference, not the order), on the shader's alpha rounded to 8 bits.
+    if let Some((func, reference)) = cfg.alpha_test {
+        if !alpha_passes(func, to_unorm(FP24, out[3], 255), reference) {
+            return Ok(false);
+        }
     }
     if cfg.blend.is_some_and(|b| b.discards(src)) {
         return Ok(false);

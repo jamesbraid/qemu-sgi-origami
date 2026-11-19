@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One draw's configuration from the register state, and its vertex side. A bounded subset:
 //! triangle lists, strips and fans; float and byte vertex components; textures, blending, stencil,
-//! clipping, clip rectangles; ARGB8888 colour, 16- or 24-bit linear depth. `Config::capture`
-//! refuses what it reads and does not model (the fog blend, alpha test, Hyper-Z, tiling, dither, ...) with a
+//! clipping, clip rectangles, the alpha test; ARGB8888 colour, 16- or 24-bit linear depth. `Config::capture`
+//! refuses what it reads and does not model (the fog blend, Hyper-Z, tiling, dither, ...) with a
 //! reason the engine reports as a note. Fields are AMD's guides; undecided choices are *approximation*.
 
 use crate::blend::Blend;
@@ -198,6 +198,8 @@ pub struct Config {
     pub front_cw: bool,
     pub color: Color,
     pub blend: Option<Blend>,
+    /// The alpha test: compare function (guide codes 0 to 7) and the 8-bit reference.
+    pub alpha_test: Option<(u32, u32)>,
     pub depth: Option<Depth>,
     pub vtx_dwords: u32,
     /// Whether primitives are clipped to the view volume, and which volume.
@@ -257,10 +259,13 @@ impl Config {
             "polygon mode other than filled triangles",
         )?;
         need(r(SU_POLY_OFFSET_ENABLE) == 0, "polygon offset")?;
+        let af = r(FG_ALPHA_FUNC);
+        need(af >> 16 & 1 == 0, "alpha to mask")?;
         need(
-            r(FG_ALPHA_FUNC) & (1 << 11 | 1 << 16) == 0,
-            "the alpha test or alpha to mask",
+            af & (1 << 24 | 1 << 28) == 0,
+            "the alpha offset or the FP16 alpha compare",
         )?;
+        let alpha_test = (af >> 11 & 1 != 0).then_some((af >> 8 & 7, af & 0xff));
         need(
             r(FG_FOG_BLEND) & 1 == 0,
             "the fixed-function fog blend (no source gives its equations or the blend direction)",
@@ -514,6 +519,7 @@ impl Config {
             front_cw: cull & 4 != 0,
             color,
             blend,
+            alpha_test,
             depth,
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
             clip: clip_cntl >> 16 & 1 == 0,

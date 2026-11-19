@@ -1239,6 +1239,26 @@ fn blended(b: &mut Bench) {
     }
 }
 
+/// The three alphas the alpha test scene draws against a reference of `ALPHA_REF`: below, at and above.
+pub const ALPHA_CELLS: [f32; 3] = [64.0 / 255.0, 128.0 / 255.0, 191.0 / 255.0];
+pub const ALPHA_REF: u32 = 128;
+
+fn alpha_tested(b: &mut Bench) {
+    // One band a compare function (0 to 7), three columns an alpha each: below, at and above the reference.
+    for func in 0..8u32 {
+        for (j, a) in ALPHA_CELLS.into_iter().enumerate() {
+            let y = 4 * func;
+            let extra = [(0x4bd4, vec![1 << 11 | func << 8 | ALPHA_REF])];
+            let mut q = Quad::new((y, y + 3), [1.0, 0.0, 1.0, a], &extra);
+            q.cols = (
+                21 * j as u32,
+                if j == 2 { W - 1 } else { 21 * j as u32 + 20 },
+            );
+            q.draw(b);
+        }
+    }
+}
+
 /// Depth buffer state: 24-bit depth with 8-bit stencil at `DEPTH_AT`, `cntl` as `ZB_CNTL`.
 pub fn zbuffer(cntl: u32, zsten: u32, refmask: u32) -> Vec<(u32, Vec<u32>)> {
     vec![
@@ -1449,6 +1469,7 @@ scenes!(
     soft_reset,
     textured,
     blended,
+    alpha_tested,
     stenciled,
     clip_rects,
     scissor_registers,
