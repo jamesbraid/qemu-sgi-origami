@@ -11,6 +11,7 @@ pub mod mem;
 pub mod packet;
 pub mod regdefs;
 pub mod regs;
+pub mod shader;
 pub mod state;
 
 #[cfg(test)]
