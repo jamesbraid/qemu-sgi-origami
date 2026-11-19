@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Standalone workspace, like rust/sgi-gpu: it links into that static library.
+[workspace]
+
+[package]
+name = "psitech-rad4"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+description = "PsiTech RAD4 and RAD1 scan-out arithmetic: framebuffer words to displayed colour"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
