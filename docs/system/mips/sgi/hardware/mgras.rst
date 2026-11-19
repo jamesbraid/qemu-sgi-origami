@@ -81,7 +81,27 @@ Sources
 - The IP30 PROM, :src:`ip30-prom-4.17 graphics probe`, which names an
   IMPACT board from its serial-number record.
 - The GE11 program IRIX 6.5.30 ships, examined as a file for its record
-  format only.
+  format only. Where gr4's reading of its instructions is cited (the
+  division, the span walk and the depth registers), the rating is *inferred*.
+- The raster tests of the Octane IDE diagnostic in the IRIX 6.4 distribution,
+  :src:`ip30-ide-6.4`, read by disassembly and by running its setup routines
+  in an emulator with the board stubbed. It holds no model of the board, only
+  stored tables to compare with; everything taken from it is a *software
+  expectation*, and the tables themselves are not reproduced here. Every code
+  address and register value on this page is from that build. The IRIX 6.5
+  base build (:src:`ip30-ide-6.5`) and the IRIX 6.5.30 build
+  (:src:`ip30-ide-6.5.30`), the program the other IDE statements on this page
+  name, hold the same stored tables byte for byte at other file offsets, so the
+  stored sums and shapes hold in all three, *software expectation*. Their code
+  is recompiled and was not matched routine by routine, so what those builds
+  write to the registers is *unknown*.
+- gr4, the reverse-engineering notes on IMPACT, branch ``re`` at commit
+  ``8cb8350dfcf4365db2f2e1726b9f7398813cf23a``
+  (https://github.com/jamesbraid/gr4/commit/8cb8350dfcf4365db2f2e1726b9f7398813cf23a),
+  :src:`gr4 8cb8350dfcf4`: the raster arithmetic reference, the readings of
+  the diagnostic's raster tests, the board facts and the register names the
+  raster arithmetic section uses. Its ratings are restated here, and where it
+  says a fact is fitted to stored tables this page says *inferred*.
 
 No IMPACT board has been measured for this model.
 
@@ -1328,6 +1348,381 @@ the second window, swap the first, and read back the first window's back
 buffer. Shared planes show the depth clear there; the model shows the
 deep window's own pixels.
 
+.. _sgi-mgras-raster-arithmetic:
+
+Raster arithmetic
+=================
+
+This section gives the register-level arithmetic of the raster path: what
+reaches the RE4 and the PP1 and what ends up stored. It says what the board
+is expected to do, not what the model does; the model's own rules are under
+:ref:`sgi-mgras-raster-model`. No IMPACT board has been measured, so no rule
+here rests on a hardware measurement. Most of it is a *software expectation*
+from the Octane IDE diagnostic, which draws primitives, reads them back and
+compares them with stored tables, or is *inferred* by fitting those tables.
+The addresses and register values are those of its IRIX 6.4 build; the
+stored tables are the same in later builds (:ref:`sgi-mgras-sources`). The tables are SGI data and are not
+reproduced: this page gives their shapes, image addresses and stored sums.
+
+Positions and edges
+-------------------
+
+The RE4 keeps 8 bits of subpixel precision, *established*
+(:src:`octane-technical-report sections 4.2.3 and 4.4.1, pp. 4-8 and 4-13`). The diagnostic's
+host setup adds 49151.5 to each window x and y in double precision, converts
+the sum to single precision and sends the float's bit pattern
+(:src:`ip30-ide-6.4 0x208673a0-0x208673c8`), *software expectation*. Sums
+from 32768 up to 65536 have single-precision steps of 1/256, so the 23-bit
+mantissa holds the position as 24.8 fixed point: x = 0 goes out as
+``0x473fff80`` and x = 23 as ``0x47401680``. That the board reads the mantissa
+as the position, and that the 0.5 in the bias is a pixel-centre offset, not a
+rounding offset, is *inferred*: no read of the board shows how it takes the
+word
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 1`). How the
+geometry engine's add rounds to the 1/256 grid is *unknown*: the diagnostic's
+add runs on the host.
+
+The diagnostic's triangle setup routine and its register-write helper
+(:src:`ip30-ide-6.4 0x208671f4, 0x2082ae2c`; worked values in
+:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Triangle setup"`)
+write these registers:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Registers
+     - gr4 names
+     - Written by the diagnostic
+     - Rating
+   * - ``0x003``, ``0x004``, ``0x005``
+     - ``tri_y_top``, ``tri_y_mid``, ``tri_y_bottom``
+     - the biased float of the top, middle and bottom vertex's y
+     - *software expectation*
+   * - ``0x000``, ``0x001``, ``0x002``
+     - ``tri_x_major``, ``tri_x_upper``, ``tri_x_lower``
+     - the biased float of x plus the edge's slope times the fraction of y:
+       the long edge and the top-to-middle edge at the top vertex, the
+       bottom-to-middle edge at the middle vertex
+     - *software expectation*
+   * - ``0x006`` to ``0x00b``
+     - ``tri_slope_major_hi`` to ``tri_slope_lower_lo``
+     - each edge's slope, -dx/dy times 2^24 as a signed 64-bit value, high
+       word then low word: the long edge, then top-to-middle, then
+       bottom-to-middle
+     - *software expectation*
+
+The diagnostic's setup routine expects the vertices listed top, middle,
+bottom, with the middle vertex right of the long edge, as every test lists
+them; the other orders take branches nobody decoded, *unknown*
+(:src:`ip30-ide-6.4 0x208671f4`). The slope formula is fitted to logged
+register values, *inferred*, and the low bits of a slope carry
+single-precision error from the host's arithmetic, so the formula does not
+give them, *unknown*
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Triangle setup"`).
+That the geometry engine divides in float from a reciprocal seed is *inferred*
+from gr4's reading of a shipped geometry-engine program, the reading the span
+walk and the depth registers below also rest on; the seed's accuracy is *unknown*
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 1`).
+
+A span walk then covers the triangle. Spans run down in -Y from the top
+vertex, starting at ``x = x0 + slope * (y0 - floor(y0))`` on the top
+scanline, with the first pixel ``ceil(x0)`` for a left-to-right span and
+``floor(x0)`` for a right-to-left one, *inferred* from the same reading
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 2`). The stored red, green and blue triangles of the diagnostic (16 rows
+by 24 columns, 172 covered pixels each) fit one rule on all sixteen rows. A
+pixel is covered when its centre ``col + 0.5`` lies left of the right edge
+evaluated at the integer scanline ``y = row + 1``, the left vertical edge at
+x = 0 covering the centre at 0.5 and the apex row staying empty, *inferred*;
+which table row is screen row 0 is not pinned. A centre exactly on the right
+edge is not lit: the row where that edge sits at x = 11.5 holds 11 pixels, not
+12, *software expectation* from the stored image. Which of a left, top or
+bottom edge owns an exact-centre sample is *unknown*, because no stored row
+puts a centre on one
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "What the stored images show"`;
+the red table at :src:`ip30-ide-6.4 0x20953380`).
+
+Colour, alpha and dither
+------------------------
+
+Colour and alpha are iterated in 12 bits, *established*
+(:src:`octane-technical-report section 4.2.3, p. 4-8`). A colour register holds a
+12.12 value: the start is the colour times ``0xFFF000``, from the constants
+``16773120.0`` and 2^24 in the diagnostic's setup pool
+(:src:`ip30-ide-6.4 0x209321a0-0x209321b0`), *software expectation*. The
+colour is a plane in screen space, with no per-pixel 1/w, *inferred*
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 3`). The
+registers are ``0x05c`` to ``0x05f`` (``color_red`` to ``color_alpha``) for the
+start, then an edge and a span delta for each channel in ``0x060`` to ``0x067``
+(``color_red_edge``, ``color_red_span`` and so on). The deltas are
+``-trunc(dC/dy * 0xFFF000)`` and ``trunc(dC/dx * 0xFFF000)``, fitted to logged
+values, *inferred*
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Triangle setup"`).
+The stored triangles fit the plane evaluated exactly at ``x = col`` and
+``y = row + 1``, with no half-pixel centring, to within 0.05 of a level on
+average and one level at worst, *inferred*
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "What the stored images show"`).
+
+The colour store is an ordered dither, *inferred* by fitting the three stored
+colour triangles
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "What the stored images show"`);
+the dither's enable state is not decoded. From the 24-bit
+register sum at the pixel:
+
+1. round to 12 bits (add ``0x800``, drop 12 bits) to get x;
+2. scale as the diagnostic's own constant-colour routine does
+   (:src:`ip30-ide-6.4 0x20835714`), ``y = x - (x >> 8)``;
+3. keep ``y >> 4`` as the level and ``y & 15`` as the fraction;
+4. store the level plus one when the fraction is greater than the threshold
+   at (row mod 4, column mod 4), rows and columns counted from the table's
+   origin.
+
+The thresholds that fit are the classic 4 by 4 Bayer matrix, unshifted and
+untransposed, *inferred*:
+
+.. code-block:: text
+
+    0  8  2 10
+   12  4 14  6
+    3 11  1  9
+   15  7 13  5
+
+All 516 channel samples of the three triangles reproduce with it. The samples
+bound some cells to a few values, so this is the canonical member of a small
+family, not the only matrix that fits, and an offset of minus half a 12-bit
+step with the compare changed to "not less than" fits as well, so the split
+between bias and compare is not pinned. A constant 0.5 colour alternates
+between its two neighbouring levels by row, as the matrix predicts. Whether
+dither applies to the 12-bit and 4-4-4-4 pixel types is *unknown*: only 8-8-8-8
+tables were fitted
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 13`).
+
+Depth
+-----
+
+Depth is iterated in 24 bits, *established*
+(:src:`octane-technical-report section 4.2.3, p. 4-8`). The depth registers
+(``depth_hi`` and ``depth_lo`` at ``0x068`` and ``0x069``, with span and edge
+steps at ``0x06a`` to ``0x06d``) hold the value times ``0x1000`` as a 64-bit
+pair and step like a colour plane, *inferred* from a microcode reading
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 4`). The
+rounding of the float-derived start and slopes to 24 bits, and of the per-pixel
+accumulation, is *unknown*: the diagnostic's depth-triangle tables are not
+decoded, so no stored image says anything about depth.
+
+Lines and points
+----------------
+
+An integer line takes its two end points in ``0x040`` (``line_xy_start``) and
+``0x041`` (``line_xy_end``), packed with x in the high half and y in the low
+half, *software expectation* from the diagnostic's line routine
+(:src:`ip30-ide-6.4 0x20897638`). The diagnostic starts the line with a
+separate trigger write, not by the register writes themselves, *software
+expectation*; the model's ``0x040`` and ``0x041``
+executes act on the write (:ref:`sgi-mgras-raster`), and how the two relate is
+*unknown*. The line is Bresenham with a rounding option in the master
+configuration (bit 4) and a skip-last-pixel option in fill mode (bit 10) that
+the X server sets for cap style, *software expectation*
+(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 12`). So an
+integer line draws both end pixels unless fill mode bit 10 is set, *inferred*:
+the diagnostic's integer line, from (12, 0) to (12, 10) with that bit clear,
+stores 11 pixels
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+
+A float-endpoint line takes its first vertex as biased floats in ``0x00c`` and
+``0x00d`` and its second in ``0x00e`` and ``0x00f``, *software expectation*
+from the line routine (:src:`ip30-ide-6.4 0x20897638`;
+:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`);
+the public driver's name for ``0x00c`` is the line's x start
+(:src:`openbsd-sgi 2df91d80c104 sys/arch/sgi/dev/impactreg.h`, ``GLINE_XSTARTF``),
+which agrees, *software expectation*. The step registers ``0x010`` and ``0x011`` hold the
+second vertex minus the first, normalised to 1.0 on the major axis, as s.24
+values, *software expectation*. All five diagnostic lines run toward larger
+coordinates, so no negative step was seen: that the values are signed is
+*inferred*, and the convention for a line toward smaller coordinates is
+*unknown*. A float line stops one pixel short of the vertex in ``0x00e`` and
+``0x00f``: the red and green lines leave the last row of their table empty, and
+the blue lines stop one pixel before their second vertex, *inferred* from the
+stored lines
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+
+A smooth line writes a weight table through ``0x15c`` (``device_addr``) and
+``0x15d`` (``device_data``): the address ``0xb0000000``, then 64 weights
+counting down from 255 in steps of 4, the sequence twice, and a second block
+address with 32 further writes, *software expectation* from the diagnostic's
+table loader (:src:`ip30-ide-6.4 0x2083bccc`). Reading the first 64 weights as a cross-section filter indexed by
+distance in 1/64 pixel, ``k = 64 d``, gives the weight ``a = 255 - 4 k``, and
+a pixel then stores the line's colour blended over a zero destination with
+source alpha ``a``. In 12 bits, with ``a' = a + (a >> 7)``, colour is
+``4095 * a' >> 8`` and alpha ``4095 * a' * a' >> 16``, each reduced with
+``y = x - (x >> 8)`` and dithered as above, *inferred*: it reproduces all 27
+pixels of the stored smooth line
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+How the loader's index rounds between whole
+1/64 steps, what the second 64-entry block does, and the slope correction and
+end fade the report describes
+(:src:`octane-technical-report sections 4.4.4.1 and 4.4.4.2, p. 4-14`) are
+*unknown*. The blend is source alpha over one minus destination alpha, from factor register
+``0x165`` (``blend_factor``) written ``0x80000074`` then ``0x7880c8c4`` with
+fill mode ``0x161`` bits 3 and 1:0 set, and it stays on for the stippled lines
+that follow, *inferred* from one stored pixel and the alpha triangle
+(:src:`ip30-ide-6.4 0x20897638`;
+:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "The alpha triangle, resolved"`);
+the encoding of the destination nibble is not defined by any source. Antialiased
+points cover a 2 by 2 block of pixels and antialiased lines two pixels,
+*established* (:src:`octane-technical-report sections 4.4.3 and 4.4.4, pp. 4-13 and 4-14`); the
+diagnostic's point table is not located, so the direction of the point weights
+and the aliased point footprint are *unknown*.
+
+Line stipple keeps its 32-bit pattern in ``0x15a`` (``line_stipple_pattern``)
+and a repeat and control word in ``0x15b`` (``line_stipple_repeat``), written
+only when the line is stippled, *software expectation* from the diagnostic's
+line routine (:src:`ip30-ide-6.4 0x20897638`), which stores ``0x15b`` first.
+Stock IRIX 6.5.30 software writes the same two registers, ``0x15a`` first with
+a solid 32-bit pattern, then ``0x000f0000`` in ``0x15b``, in the recorded
+session ``tests/data/mgras/gl-deep-swap-clock-ssi.replay``, *software
+expectation*. Bits 19:16 of the repeat word are ``0xf`` in both. Reading the
+field as the repeat count less one fits neither: it would give 0 for the
+replay's solid pattern, and the diagnostic's dots change every pixel, so the
+field and the other bits are *unknown*. Counted from each stippled line's first
+vertex, the diagnostic's dots are on, off, on, off, on: the lines from (0, 5)
+to (5, 5) and from (5, 5) to (10, 5) light x = 0, 2, 4 and x = 5, 7, 9, *inferred*
+from the stored lines, and an index by absolute x fails. The stored lines show
+five dots each, since a line stops one pixel short of its second vertex, and the
+diagnostic's pattern holds that run from four starts: bit 31 read down, bit 10
+read down, bit 6 read up and bit 27 read up, of which gr4 lists the first and
+third. None is excluded, so the dot order is *inferred* with these open
+(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+
+The IDE diagnostic as the acceptance standard
+---------------------------------------------
+
+The diagnostic draws a primitive, reads the region back by DMA or PIO and
+compares it with a table stored in the program: ``(read & mask) == (expected &
+mask)`` for each 32-bit pixel word, the mask all ones for the 8-8-8-8 scenes
+(:src:`ip30-ide-6.4 0x2081bd5c, 0x20831254`), *software expectation*. With the signature option it also compares a value read from the
+board with a stored sum (:src:`ip30-ide-6.4 0x2084b994`). That sum is the plain
+wrapping 32-bit sum of the table's words, not a CRC, for every table checked;
+whether the board's signature register accumulates the same sum is *unknown*.
+The stored sums, all *software expectation*
+(:src:`ip30-ide-6.4 0x20953380`, the data base of the tables;
+:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "How a test passes or fails"`):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Scene
+     - Table, rows by columns
+     - Image address
+     - Stored sum
+     - What a model needs that is not specified
+   * - red triangle
+     - 16 by 24
+     - ``0x20953380``
+     - ``0x54005595``
+     - memory starting zeroed and the pixel-processor initialisation run
+       first, both *inferred*
+   * - green triangle
+     - 16 by 24
+     - ``0x20953980``
+     - ``0x5455be00``
+     - the pixel-processor initialisation run first and the clears covering
+       the area, both *inferred*
+   * - blue triangle
+     - 16 by 24
+     - ``0x20953f80``
+     - ``0xa7180000``
+     - the same two conditions as the green triangle
+   * - alpha triangle
+     - 16 by 24
+     - ``0x20954580``
+     - ``0xf1563e81``
+     - the destination blend factor the image implies against the factor
+       written, and the blend enable bit
+   * - five lines
+     - 17 by 14
+     - ``0x20954b80``
+     - ``0xc584ed6b``
+     - the repeat word's fields, the fill mode's pixel type bits and the dot
+       order's two readings
+   * - stipple triangle
+     - 16 by 24
+     - ``0x20954f38``
+     - ``0xaa0055aa``
+     - the primitive, the pattern and the state
+
+The three colour triangles are specified by the register values in
+:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Replay readiness"`,
+on the conditions the table lists.
+The depth, point, block, logic-operation, dither, character and texture scenes
+have stored sums but no decoded draw sequence or no located table, so they
+bound none of the arithmetic above.
+
+A wrapping sum cannot see permuted pixels or errors that cancel, so the sums
+are a smoke check. The standard is a word-for-word comparison of every compared
+word against the table read in place from the image, under the diagnostic's
+mask. The tables are not in this tree. A model meets the standard for a scene
+only when no word differs. The dither's thresholds were fitted to the three
+colour tables together, so matching those three after choosing a matrix is not
+independent evidence; the lines and later scenes are the held-out checks.
+
+Maximum IMPACT and High IMPACT
+------------------------------
+
+The Octane SI, with or without the texture option, carries one RE4 and two
+PP1; the SSI and the MXI carry two RE4 and four PP1, *established*
+(:src:`octane-technical-report Table 4.1`). The family sold the one-RE4 boards
+as High IMPACT and the two-RE4 boards as Maximum IMPACT
+(gr4's note, :src:`gr4 8cb8350dfcf4 devices/mgras/board-facts.md facts 1 and 4`). With two
+RE4 one processes the even lines and the other the odd lines, *established*
+(:src:`octane-technical-report sections 4.2.3 and 4.3, pp. 4-8 and 4-12`), and
+column ``x`` goes to PP1 ``x & 1``, *inferred* from the diagnostic's pixel
+mapping
+(:src:`gr4 8cb8350dfcf4 devices/mgras/two-re.md section "Which engine draws which rows"`),
+which gr4 read from the 6.5.30 build. The facts above describe one RE4 and one
+set of stored tables, and no table or fit separates a one-engine board from a
+two-engine one. Carrying them to Maximum IMPACT is *inferred* from the shared
+RE4 and PP1 parts. Whether the row split changes edge ties, the dither's row
+phase or span ownership is *unknown*; a readback of the diagnostic's scenes
+from a two-RE4 board would settle it.
+
+.. _sgi-mgras-raster-model:
+
+What the model does
+-------------------
+
+The model draws OpenGL from the command words, not from these registers
+(:ref:`sgi-mgras-raster`). It keeps the triangle, slope, colour-plane and
+float-endpoint registers when they are written, and no execute listed under
+the raster engine reads them to draw a triangle, a float-endpoint line or a
+smooth line; any other execute is logged ``LOG_UNIMP``. Each of its rules is an
+*approximation* of the arithmetic above, and the word-for-word comparison
+against the diagnostic's tables would settle it:
+
+- window coordinates snap to 1/256 pixel rounded to nearest, against a
+  truncation or other rounding the geometry engine's add may apply, *unknown*;
+- attributes interpolate in double arithmetic and a pixel is sampled at its
+  centre, against 12.12 colour planes read at ``y = row + 1`` from unrounded
+  register values; how the geometry engine turns window coordinates into those
+  values is *unknown*;
+- a colour channel is stored rounded to the nearest of 256 levels with no
+  dither, against the dithered store above;
+- a shared edge's centres belong to the left and top edges, rows counted up
+  from the bottom, so an exact tie on a right edge is not lit, as the
+  diagnostic's image shows; left, top and bottom ties are *unknown*;
+- an aliased GL line follows the diamond-exit rule and leaves out its last
+  pixel; the integer ``0x040`` and ``0x041`` executes draw Bresenham lines
+  with both end pixels;
+- smoothed points and lines take a tent filter of weight ``1 - |d|`` in each
+  axis, scaled by ``sqrt(1 + slope^2)`` for lines, against the diagnostic's
+  weight ``255 - 4 k``;
+- line stipple reads the pattern from bit 31 down one bit per pixel from the
+  line's start vertex and ignores ``0x15b``, whose fields are *unknown*; that
+  is one of the readings of the diagnostic's dot order above.
+
+``tests/qtest/sgi-mgras-gl-draw-test.c`` checks the OpenGL rules and
+``tests/qtest/sgi-mgras-fifo-test.c`` the ``0x040`` and ``0x041`` executes and
+line stipple.
+
 .. _sgi-mgras-tram:
 
 Texture memory
@@ -1602,6 +1997,9 @@ Model limits
   slowed by queued draws until 4096 words wait: the model's FIFO depth for
   a draw stream.
 - The E-series boards render exactly as the first-generation ones.
+- The raster registers of :ref:`sgi-mgras-raster-arithmetic` are stored but
+  not executed as triangles, float-endpoint lines or smooth lines; the model
+  draws its OpenGL subset by its own rules, with no dither.
 - Both raster engines share one set of planes, and MXI and EMXI share one
   TRAM image. TRAM layout is the model's own.
 - Without ``board-record=on`` the serial-number master reads done with no

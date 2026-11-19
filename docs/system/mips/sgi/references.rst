@@ -23,6 +23,11 @@ Code citations name one of these trees, a commit and a path.
 ``crime``
    Reverse-engineering notes on the O2's CRIME, GBE and related parts. `<https://github.com/jamesbraid/crime>`__
 
+.. _sgi-ref-gr4:
+
+``gr4``
+   gr4, reverse-engineering notes on the IMPACT (MGRAS) graphics boards. Branch ``re``. `<https://github.com/jamesbraid/gr4.git>`__ Browse: `<https://github.com/jamesbraid/gr4>`__
+
 .. _sgi-ref-iris:
 
 ``iris``
@@ -1407,6 +1412,21 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``ip27-prom-6.156``
    *IP27 node-board PROM*. Silicon Graphics. Firmware, cited by address. For Origin 200, Origin 2000 and Onyx2 IP27 node boards. Version 6.156. Banner ``SGI Version 6.156  built 11:27:56 AM Nov 18, 2003``. Found on IRIX 6.5.30 installation media, /usr/cpu/firmware/ip27prom.img. Hashed as the payload image. SHA-256 ``c2c69bf33c375b43ec7ac511fab41ddf595be1b6838ae717e58a9a1273437fdd``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip30-ide-6-4:
+
+``ip30-ide-6.4``
+   *IP30 IDE diagnostic*. Silicon Graphics. Firmware, cited by address. For Octane IP30 standalone diagnostic, including the IMPACT graphics tests. Version 6.4. Banner ``SGI Version 6.4 IP30 IDE field  Feb  5, 1997``. Found on IRIX 6.4 for Origin, Onyx2 and OCTANE distribution, usr/stand/ide; addresses are the low 32 bits of the program's virtual addresses. Hashed as the container image. SHA-256 ``43237354b4ad84ab9a8328d8b2109b1fccd115c9b00d8f6b5e0f8a10e747659e``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip30-ide-6-5:
+
+``ip30-ide-6.5``
+   *IP30 IDE diagnostic, IRIX 6.5 base distribution*. Silicon Graphics. Firmware, cited by address. For Octane IP30 standalone diagnostic, including the IMPACT graphics tests. Version 6.5. Banner ``SGI Version 6.5 IP30 IDE field  Apr 30, 1998``. Found on IRIX 6.5 base distribution, usr/stand/ide.CPUBOARD-IP30, also sbin/stand/ide.IP30; addresses are the low 32 bits of the program's virtual addresses. Hashed as the container image. SHA-256 ``3a70d054431f9b63d838281b24aed65373c93526b19b0208da319352b5330813``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip30-ide-6-5-30:
+
+``ip30-ide-6.5.30``
+   *IP30 IDE diagnostic, IRIX 6.5.30*. Silicon Graphics. Firmware, cited by address. For Octane IP30 standalone diagnostic, including the IMPACT graphics tests. Version 6.5.30. Banner ``SGI Version 6.5 IP30 IDE field  Jul 20, 2006``. Found on IRIX 6.5.30 installation media, sbin/stand/ide.IP30; addresses are the low 32 bits of the program's virtual addresses. Hashed as the container image. SHA-256 ``19d7a194cb417330475df9a187379404d413c72433cfc97fc9e238f0fe170d69``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-ip30-kernel-6-5-13f:
 
