@@ -1578,6 +1578,13 @@ rust/ati-r300/gpu-parity/tests/gpu_parity.rs
 rust/ati-r300/src/shader/wgsl.rs
 rust/ati-r300/src/shader/wgsl_lib.rs
 rust/ati-r300/src/snap.rs
+rust/ati-r300/src/backend.rs
+rust/ati-r300/src/convert.rs
+rust/ati-r300/src/pipeline.rs
+rust/ati-r300/src/raster.rs
+rust/ati-r300/src/rop.rs
+rust/ati-r300/src/scanout.rs
+rust/ati-r300/src/vram.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
