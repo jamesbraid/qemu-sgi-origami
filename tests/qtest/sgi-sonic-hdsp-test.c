@@ -26,8 +26,10 @@
 
 /*
  * SONIC_HDSP_ENGINE=jit or interp runs every card on that DSP engine; unset
- * leaves the property at its default.
+ * leaves the property at its default. SONIC_HDSP_THREADS=1 gives every core
+ * a thread, parked, with x-dsp-sync running the cores from a slice timer.
  */
+static bool live_threads;   /* the threads/live copies: real threads */
 static QTestState *hdsp_initf(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
 static QTestState *hdsp_initf(const char *fmt, ...)
 {
@@ -38,6 +40,20 @@ static QTestState *hdsp_initf(const char *fmt, ...)
     va_start(ap, fmt);
     args = g_strdup_vprintf(fmt, ap);
     va_end(ap);
+    if (live_threads) {
+        char *both = g_strdup_printf("-global sgi-sonic-hdsp.dsp-threads=on "
+                                     "%s", args);
+
+        g_free(args);
+        args = both;
+    } else if (getenv("SONIC_HDSP_THREADS")) {
+        char *both = g_strdup_printf("-global sgi-sonic-hdsp.dsp-threads=on "
+                                     "-global sgi-sonic-hdsp.x-dsp-sync=on %s",
+                                     args);
+
+        g_free(args);
+        args = both;
+    }
     if (engine) {
         char *both = g_strdup_printf("-global sgi-sonic-hdsp.dsp-engine=%s %s",
                                      engine, args);
@@ -63,6 +79,7 @@ typedef struct Card {
     QPCIBar bar;
     uint64_t barsize;
     char *flash;
+    bool async;         /* x-iop-sync=off: the i960 runs on host time too */
 } Card;
 
 static QGuestAllocator alloc;
@@ -650,9 +667,9 @@ static bool engine_is_jit(void)
 }
 
 /* The JIT keeps its registers outside vmstate, so a card on it blocks this. */
-static void test_migration_jit_blocked(void)
+static void test_migration_blocked(const char *extra, const char *why)
 {
-    Card c = card_start(0, "");
+    Card c = card_start(0, extra);
     QDict *rsp = qtest_qmp(c.qts, "{ 'execute': 'migrate', 'arguments': "
                            "{ 'uri': 'unix:/nonexistent/migrate.sock' } }");
     const char *desc;
@@ -661,9 +678,20 @@ static void test_migration_jit_blocked(void)
     desc = qdict_get_try_str(qdict_get_qdict(rsp, "error"), "desc");
 
     g_assert_nonnull(desc);
-    g_assert_nonnull(strstr(desc, "dsp-engine=jit does not support migration"));
+    g_assert_nonnull(strstr(desc, why));
     qobject_unref(rsp);
     card_quit(&c);
+}
+
+static void test_migration_jit_blocked(void)
+{
+    test_migration_blocked("", "dsp-engine=jit does not support migration");
+}
+
+static void test_migration_threads_blocked(void)
+{
+    test_migration_blocked(",dsp-threads=on",
+                           "dsp-threads does not support migration");
 }
 
 static void test_migration(void)
@@ -843,8 +871,12 @@ static void px_run(Card *c, Proxy *p)
     }
     wr(c, PX_LIST_OFF + 12 * p->n, PX_END);
     wr(c, PX_GO_OFF, 1);
-    for (unsigned i = 0; i < 200 && rd(c, PX_GO_OFF); i++) {
+    for (unsigned i = 0; i < (c->async ? 20000 : 200) && rd(c, PX_GO_OFF);
+         i++) {
         qtest_clock_step(c->qts, 100 * 1000);
+        if (c->async) {
+            g_usleep(100);
+        }
     }
     g_assert_cmpuint(rd(c, PX_GO_OFF), ==, 0);
     for (unsigned i = 0; i < p->n; i++) {
@@ -960,25 +992,29 @@ static void dsp_boot(Card *c, unsigned n, uint32_t start,
 }
 
 /*
- * Data words a DSP wrote, in order: a status read then a data read for each
- * of up to @max words, stopping when the receive request clears.
+ * Data words a DSP wrote, in order, up to @max, stopping when the receive
+ * request clears.
  */
 static unsigned dsp_words(Card *c, unsigned n, uint32_t *out, unsigned max)
 {
     Proxy *p = g_new0(Proxy, 1);
-    unsigned st[32], dat[32], got = 0;
+    unsigned st, got = 0;
 
-    g_assert_cmpuint(max, <=, 32);
-    for (unsigned i = 0; i < max; i++) {
-        st[i] = px_hp_read(p, n, HP_HSTR);
-        dat[i] = px_hp_read(p, n, HP_DATA);
-    }
+    st = px_hp_read(p, n, HP_HSTR);
     px_run(c, p);
-    for (unsigned i = 0; i < max; i++) {
-        if (!(p->val[st[i]] & HSTR_HRRQ)) {
-            break;
-        }
-        out[got++] = p->val[dat[i]];
+    /*
+     * Read data only after status shows a word: a core's thread can fill the
+     * FIFO between a status read and a queued data read, dropping that word.
+     */
+    while (got < max && (p->val[st] & HSTR_HRRQ)) {
+        unsigned dat;
+
+        g_free(p);
+        p = g_new0(Proxy, 1);
+        dat = px_hp_read(p, n, HP_DATA);
+        st = px_hp_read(p, n, HP_HSTR);
+        px_run(c, p);
+        out[got++] = p->val[dat];
     }
     g_free(p);
     return got;
@@ -1172,9 +1208,9 @@ static unsigned host_command_program(uint32_t *prog, bool unmask,
  * HCVR: a host command takes the vector in HV (twice its value) once the
  * core's mask and the enables allow it, and the interrupt logic clears HC.
  */
-static void test_dsp_host_command(void)
+static void test_dsp_host_command(const void *extra)
 {
-    Card c = card_start(FW_PROXY, "");
+    Card c = card_start(FW_PROXY, extra);
     uint32_t prog[0xcc], out[4];
     unsigned len = host_command_program(prog, true, 1);
 
@@ -1222,6 +1258,47 @@ static void test_dsp_host_command_masked(void)
     qtest_clock_step(c.qts, 1000 * 1000);
     g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
     g_assert_cmphex(out[0], ==, 0xdead);
+    card_quit(&c);
+}
+
+/*
+ * A level request follows its input both ways: each host word raises the
+ * receive-data interrupt and the handler's read drops it, so every word
+ * is taken exactly once, with none repeated after the FIFO empties.
+ */
+static void test_dsp_level_edges(void)
+{
+    Card c = card_start(FW_PROXY, "");
+    uint32_t prog[0x50], out[4];
+    unsigned i = 0;
+
+    memset(prog, 0, sizeof(prog));
+    prog[i++] = MOVEP_IPP(X_IPRP);
+    prog[i++] = 1;
+    prog[i++] = MOVEP_IPP(X_DCTR);
+    prog[i++] = 0x100004;                       /* HM = PCI, SRIE */
+    prog[i++] = ANDI_MR(0xfc);
+    prog[i++] = JMP(0x78);
+    prog[0x6a - 0x40] = JSR(0x80);
+    prog[0x78 - 0x40] = DSP_WAIT;
+    prog[0x79 - 0x40] = JMP(0x78);
+    prog[0x80 - 0x40] = MOVEP_RD(REG_A1, X_DRXR);
+    prog[0x81 - 0x40] = MOVEP_WR(REG_A1, X_DTXS);
+    prog[0x82 - 0x40] = DSP_RTI;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x40, prog, 0x83 - 0x40);
+    qtest_clock_step(c.qts, 500 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 0);
+    for (unsigned n = 0; n < 12; n++) {
+        hp_write(&c, 0, HP_DATA, 0x1000 + n);
+        qtest_clock_step(c.qts, 500 * 1000);
+        g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
+        g_assert_cmphex(out[0], ==, 0x1000 + n);
+    }
+    qtest_clock_step(c.qts, 500 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 0);
     card_quit(&c);
 }
 
@@ -1539,6 +1616,18 @@ static void test_dsp_timer_dma(void)
     card_quit(&c);
 }
 
+/* The glue's request byte reaches @want: at once, or soon with threads. */
+static void glue_request_wait(Card *c, uint8_t want)
+{
+    for (unsigned i = 0; i < 1000; i++) {
+        if (rdb(c, 0x6000000 + 0x28003) == want) {
+            return;
+        }
+        g_usleep(1000);
+    }
+    g_assert_cmphex(rdb(c, 0x6000000 + 0x28003), ==, want);
+}
+
 /*
  * A DSP's request reads back in the glue's request byte but never raises the
  * card's PCI pin, even with both enables set; clearing it drops the byte.
@@ -1562,14 +1651,14 @@ static void test_glue_request_leaves_pin(void)
     dsp_release(&c, 2);
     dsp_boot(&c, 2, 0x100, prog, i);
     qtest_clock_step(c.qts, 500 * 1000);
-    g_assert_cmphex(rdb(&c, 0x6000000 + 0x28003), ==, 0x04);
+    glue_request_wait(&c, 0x04);
     wrb(&c, GLUE_ENABLE0_BYTE, 1);
     wrb(&c, GLUE_ENABLE1_BYTE, 1);
     g_assert_cmphex(rdb(&c, GLUE_ENABLE0_BYTE), ==, 1);
     g_assert_false(bridge_pin(&c));                 /* polled, not a level */
     hp_write(&c, 2, HP_DATA, 1);                    /* the DSP clears bit 13 */
     qtest_clock_step(c.qts, 500 * 1000);
-    g_assert_cmphex(rdb(&c, 0x6000000 + 0x28003), ==, 0);
+    glue_request_wait(&c, 0);
     card_quit(&c);
 }
 
@@ -1579,9 +1668,9 @@ static void test_glue_request_leaves_pin(void)
  * glue's interrupt-request byte; clearing the bit, or resetting the DSP,
  * clears it again.
  */
-static void test_dsp_interrupt_out(void)
+static void test_dsp_interrupt_out(const void *extra)
 {
-    Card c = card_start(FW_PROXY, "");
+    Card c = card_start(FW_PROXY, extra);
     uint32_t prog[0x20] = { 0 };
     uint32_t pin_on[] = { MOVEP_IQQ(X_TCSR0), 0x002800, DSP_WAIT };
     unsigned i = 0;
@@ -1599,10 +1688,10 @@ static void test_dsp_interrupt_out(void)
     dsp_boot(&c, 2, 0x100, prog, i);
     dsp_boot(&c, 1, 0x100, pin_on, ARRAY_SIZE(pin_on));
     qtest_clock_step(c.qts, 500 * 1000);
-    g_assert_cmphex(rdb(&c, 0x6000000 + 0x28003), ==, 0x06);
+    glue_request_wait(&c, 0x06);
     hp_write(&c, 2, HP_DATA, 1);                    /* DSP 2 drops its pin */
     qtest_clock_step(c.qts, 500 * 1000);
-    g_assert_cmphex(rdb(&c, 0x6000000 + 0x28003), ==, 0x02);
+    glue_request_wait(&c, 0x02);
     /* Holding DSP 1 in reset drops its pin too. */
     wrb(&c, 0x6000000 + GLUE_RESET_BYTE, 0x02);
     g_assert_cmphex(rdb(&c, 0x6000000 + 0x28003), ==, 0x00);
@@ -1708,7 +1797,7 @@ static uint64_t box_prop(Card *c, const char *name)
  * bits of 32-bit samples, one channel per word in transmit order. A wav
  * backend is the capture.
  */
-static void test_audio_samples(void)
+static void test_audio_samples(const void *extra)
 {
     static const uint32_t words[] = {
         0x7fffff, 0x800000, 0x000001, 0xffffff, 0x123456, 0x654321,
@@ -1718,7 +1807,8 @@ static void test_audio_samples(void)
     g_autofree char *pre = g_strdup_printf(
         "-audiodev wav,id=snd0,path=%s,out.frequency=48000,out.channels=2,"
         "out.format=s16 -device sonic-ada8824,id=box,audiodev=snd0 ", wav);
-    Card c = card_start_with(FW_PROXY, pre, ",box=box");
+    g_autofree char *dev = g_strdup_printf(",box=box%s", (const char *)extra);
+    Card c = card_start_with(FW_PROXY, pre, dev);
     uint32_t prog[0x30] = { 0 };
     g_autofree char *data = NULL;
     gsize len;
@@ -1738,6 +1828,10 @@ static void test_audio_samples(void)
     dsp_release(&c, 2);
     dsp_boot(&c, 2, 0x100, prog, DATA_AT - 0x100 + ARRAY_SIZE(words));
     qtest_clock_step(c.qts, 20 * 1000 * 1000);
+    for (unsigned k = 0; k < 1000 && box_prop(&c, "frames-out") < 3; k++) {
+        g_usleep(1000);         /* DSP 2's thread may still be catching up */
+    }
+    qtest_clock_step(c.qts, 20 * 1000 * 1000);     /* the backend's turn */
     g_test_message("frames-out %" PRIu64, box_prop(&c, "frames-out"));
     g_assert_cmpuint(box_prop(&c, "frames-out"), >=, 3);
     g_assert_cmpuint(box_prop(&c, "frames-dropped"), ==, 0);
@@ -1914,6 +2008,8 @@ static void test_migration_dsp_hold(void)
  * how far its receive DMA has advanced. Both are compared with the
  * frame syncs that passed between two reports.
  */
+static uint64_t hdsp_u64(Card *c, const char *prop);
+
 static void test_slot_counts(void)
 {
     static const struct {
@@ -1947,6 +2043,7 @@ static void test_slot_counts(void)
         int64_t t1, t2;
         double ticks, exp_frames, exp_rx;
         uint32_t d1, d2;
+        uint64_t fb1;
 
         g_test_message("slot case %s", cases[k].name);
         PUT_QQ(prog, i, X_CRA0, 0x180000 | (cases[k].dc << 12));
@@ -1981,6 +2078,7 @@ static void test_slot_counts(void)
         qtest_clock_step(c.qts, 300 * 1000);
         g_assert_cmpuint(dsp_words(&c, 2, out, 1), ==, 1);
         d1 = out[0];
+        fb1 = hdsp_u64(&c, "x-dsp-bound-fallbacks");
         f1 = box_prop(&c, "frames-out");
         t1 = qtest_clock_step(c.qts, 1);
         qtest_clock_step(c.qts, 4 * 1000 * 1000);
@@ -2004,6 +2102,10 @@ static void test_slot_counts(void)
             g_assert_cmpfloat(fabs((double)(d2 - d1) - exp_rx), <=,
                               0.15 * exp_rx + 3);
         }
+        /* A slice that gave up on the core moves the i960 ahead of it. */
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-bound-fallbacks"), ==, fb1);
+        /* Flags the DMA toggles every slot, with no interrupt enabled. */
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-level-updates"), <, 64);
         card_quit(&c);
     }
 }
@@ -2034,7 +2136,9 @@ static void test_dsp_essi0_internal_clock_tde(void)
     dsp_release(&c, 0);
     dsp_boot(&c, 0, 0x100, prog, i);
     qtest_clock_step(c.qts, 30 * 1000);
-    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 0);
+    if (!live_threads) {    /* a threaded core may be past 61 us by then */
+        g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 0);
+    }
     qtest_clock_step(c.qts, 200 * 1000);
     g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
     g_assert_cmphex(out[0], ==, 0xd0d0d0);
@@ -2190,14 +2294,31 @@ static void test_dsp_dma_mode101_interrupt(void)
  */
 #define MMR_IPND    0xff008500u
 
+/* IPND's XINT4 bit reaches @want: at once, or soon with core threads. */
+static void xint4_wait(Card *c, uint32_t want)
+{
+    uint32_t v = ~want;
+
+    for (unsigned k = 0; k < 1000 && v != want; k++) {
+        Proxy *p = g_new0(Proxy, 1);
+        unsigned r = px_read(p, MMR_IPND);
+
+        px_run(c, p);
+        v = p->val[r] & 0x10;
+        g_free(p);
+        if (v != want) {
+            g_usleep(1000);
+        }
+    }
+    g_assert_cmphex(v, ==, want);
+}
+
 static void test_dsp_hinta_to_xint4(void)
 {
     Card c = card_start(FW_PROXY, "");
     uint32_t prog[0x20] = { 0 };
     unsigned i = 0, at;
     const uint32_t hm_pci = 0x100000;
-    Proxy *p;
-    unsigned r0;
 
     PUT_PP(prog, i, X_DCTR, hm_pci | 0x40);         /* HINT: assert HINTA */
     at = i;
@@ -2212,29 +2333,17 @@ static void test_dsp_hinta_to_xint4(void)
     dsp_release(&c, 1);
     dsp_boot(&c, 0, 0x100, prog, i);
     qtest_clock_step(c.qts, 500 * 1000);
-    p = g_new0(Proxy, 1);
-    r0 = px_read(p, MMR_IPND);
-    px_run(&c, p);
-    g_assert_cmphex(p->val[r0] & 0x10, ==, 0x10);   /* DSP 0 alone */
-    g_free(p);
+    xint4_wait(&c, 0x10);                           /* DSP 0 alone */
 
     dsp_boot(&c, 1, 0x100, prog, i);                /* and DSP 1 as well */
     qtest_clock_step(c.qts, 500 * 1000);
     hp_write(&c, 0, HP_DATA, 0);                    /* DSP 0 clears its bit */
     qtest_clock_step(c.qts, 500 * 1000);
-    p = g_new0(Proxy, 1);
-    r0 = px_read(p, MMR_IPND);
-    px_run(&c, p);
-    g_assert_cmphex(p->val[r0] & 0x10, ==, 0x10);   /* DSP 1 still has it */
-    g_free(p);
+    xint4_wait(&c, 0x10);                           /* DSP 1 still has it */
 
     hp_write(&c, 1, HP_DATA, 0);
     qtest_clock_step(c.qts, 500 * 1000);
-    p = g_new0(Proxy, 1);
-    r0 = px_read(p, MMR_IPND);
-    px_run(&c, p);
-    g_assert_cmphex(p->val[r0] & 0x10, ==, 0);      /* all clear */
-    g_free(p);
+    xint4_wait(&c, 0);                              /* all clear */
     card_quit(&c);
 }
 
@@ -2242,6 +2351,30 @@ static void test_dsp_hinta_to_xint4(void)
  * Timer 1 (0xff000310): a stopped TRR write and an enable at count zero load
  * the count, so 0xffffffff at bus clock over 8 does not terminate.
  */
+/*
+ * The i960 sees its timer count inside a slice, where qtest's clock stands
+ * still: a busy-wait on it ends.
+ */
+static void test_timer_counts_in_slice(void)
+{
+    Card c = card_start(FW_PROXY, "");
+    Proxy *p = g_new0(Proxy, 1);
+    unsigned first, last;
+
+    card_boot(&c);
+    px_write(p, 0xff000310, 0x7fffffff);    /* stopped: TRR loads TCR */
+    px_write(p, 0xff000318, 0x02);          /* enable, bus clock */
+    first = px_read(p, 0xff000314);
+    for (unsigned i = 0; i < 40; i++) {
+        px_read(p, 0xff000310);
+    }
+    last = px_read(p, 0xff000314);
+    px_run(&c, p);
+    g_assert_cmphex(p->val[last], <, p->val[first]);
+    g_free(p);
+    card_quit(&c);
+}
+
 static void test_timer1_terminal_count(void)
 {
     Card c = card_start(FW_PROXY, "");
@@ -2965,6 +3098,348 @@ static void test_dsp_host_poll_sees_drain(void)
     card_quit(&c);
 }
 
+/* ------------------------------------------------------------------ */
+/* One host thread per core                                           */
+/* ------------------------------------------------------------------ */
+
+#define NUM_DSP         4
+#define THREADS         ",dsp-threads=on"
+
+/* Echo every host word back, waiting for room in the transmit FIFO. */
+static const uint32_t echo_prog[] = {
+    /* 0x100 */ JCLR_PP(2, X_DSR), 0x100,
+    /* 0x102 */ MOVEP_RD(REG_A1, X_DRXR),
+    /* 0x103 */ JCLR_PP(1, X_DSR), 0x103,
+    /* 0x105 */ MOVEP_WR(REG_A1, X_DTXS),
+    /* 0x106 */ JMP(0x100),
+};
+
+/*
+ * Words sent while cores run on threads come back complete and in order,
+ * including bursts past the FIFO's depth.
+ */
+static void threads_echo(unsigned ncores, unsigned rounds, bool stop_cont)
+{
+    Card c = card_start(FW_PROXY, THREADS);
+    uint32_t next_tx[NUM_DSP] = { 0 };
+    uint32_t next_rx[NUM_DSP] = { 0 };
+
+    card_boot(&c);
+    for (unsigned n = 0; n < ncores; n++) {
+        dsp_release(&c, n);
+        dsp_boot(&c, n, 0x100, echo_prog, ARRAY_SIZE(echo_prog));
+    }
+    for (unsigned r = 0; r < rounds; r++) {
+        unsigned burst = 1 + r % 12;
+        Proxy *p = g_new0(Proxy, 1);
+
+        for (unsigned n = 0; n < ncores; n++) {
+            for (unsigned i = 0; i < burst; i++) {
+                px_hp_write(p, n, HP_DATA, (n << 20) | next_tx[n]++);
+            }
+        }
+        px_run(&c, p);
+        g_free(p);
+        if (stop_cont && r % 8 == 7) {
+            qtest_qmp_assert_success(c.qts, "{ 'execute': 'stop' }");
+            qtest_qmp_assert_success(c.qts, "{ 'execute': 'cont' }");
+        }
+        qtest_clock_step(c.qts, 200 * 1000);
+        for (unsigned n = 0; n < ncores; n++) {
+            while (next_rx[n] < next_tx[n]) {
+                uint32_t out[32];
+                unsigned got = dsp_words(&c, n, out, 16);
+
+                g_assert_cmpuint(got, >, 0);
+                for (unsigned i = 0; i < got; i++) {
+                    g_assert_cmphex(out[i], ==, (n << 20) | next_rx[n]++);
+                }
+            }
+        }
+    }
+    card_quit(&c);
+}
+
+static uint64_t hdsp_u64(Card *c, const char *prop)
+{
+    QDict *r = qtest_qmp(c->qts, "{ 'execute': 'qom-get', 'arguments': "
+                         "{ 'path': '/machine/peripheral/hdsp', "
+                         "'property': %s } }", prop);
+    uint64_t v;
+
+    g_assert_true(qdict_haskey(r, "return"));
+    v = qdict_get_int(r, "return");
+    qobject_unref(r);
+    return v;
+}
+
+static uint64_t hdsp_inline_cycles(Card *c)
+{
+    return hdsp_u64(c, "x-dsp-inline-cycles");
+}
+
+/*
+ * Bursts of i960 polls of a busy core: its own thread catches it up, and the
+ * main loop runs next to none of its cycles (91k before, of about 300k).
+ */
+static void test_threads_no_main_loop_catch_up(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off");
+    const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, busy, ARRAY_SIZE(busy));
+    for (unsigned i = 0; i < 20; i++) {
+        Proxy *p = g_new0(Proxy, 1);
+
+        for (unsigned k = 0; k < 60; k++) {
+            px_hp_read(p, 0, HP_HSTR);              /* a burst of polls */
+        }
+        px_run(&c, p);
+        g_free(p);
+    }
+    g_assert_cmpuint(hdsp_inline_cycles(&c), <, 50000);
+    card_quit(&c);
+}
+
+/*
+ * An interpreter core left 50 ms behind (it runs slower than the clock):
+ * one access runs at most the 2 ms catch-up of it on the main loop.
+ */
+static void test_threads_late_core_bounded(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off,dsp-engine=interp");
+    const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    uint64_t before;
+    int64_t t0;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, busy, ARRAY_SIZE(busy));
+    qtest_clock_step(c.qts, 50 * 1000 * 1000);
+    before = hdsp_inline_cycles(&c);
+    t0 = g_get_monotonic_time();
+    hp_read(&c, 0, HP_HSTR);
+    g_test_message("access %" PRId64 " us, inline %" PRIu64 " cycles",
+                   g_get_monotonic_time() - t0,
+                   hdsp_inline_cycles(&c) - before);
+    g_assert_cmpuint(hdsp_inline_cycles(&c) - before, <=, 250 * 1000);
+    card_quit(&c);
+}
+
+/*
+ * DMA channel 2 stalled on a full FIFO leaves cores that lag their threads (a
+ * 1 GHz clock) alone: the main loop ran 27M of their cycles on its retries.
+ */
+static void test_threads_dma2_stall(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off,dsp-engine=interp"
+                        ",dsp-clock=1000000000");
+    const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    Proxy *p = g_new0(Proxy, 1);
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 2; n++) {
+        dsp_release(&c, n);
+        dsp_boot(&c, n, 0x100, busy, ARRAY_SIZE(busy));
+    }
+    px_write(p, DMA2_DESC, 0);              /* to DSP 0, which never reads */
+    px_write(p, DMA2_DESC + 4, DSP_BASE(0) + HP_DATA);
+    px_write(p, DMA2_DESC + 8, 0);
+    px_write(p, DMA2_DESC + 12, DMA2_BUF);
+    px_write(p, DMA2_DESC + 16, 4 * 64);
+    px_write(p, DMA2_DESC + 20, 0x7);
+    px_write(p, DMA2, 1);
+    px_write(p, DMA2 + 0x10, DMA2_DESC);
+    px_run(&c, p);
+    qtest_clock_step(c.qts, 20 * 1000 * 1000);
+    g_assert_cmpuint(hdsp_inline_cycles(&c), <, 50000);
+    g_free(p);
+    card_quit(&c);
+}
+
+/*
+ * DMA channel 2 into a threaded core that reads every word keeps its pace once
+ * the main loop stops running the core: 66 words in 1 ms, 36 without a wait.
+ */
+static void test_threads_dma2_rate(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off");
+    const uint32_t prog[] = {
+        /* 0x100 */ JCLR_PP(2, X_DSR), 0x100,           /* wait for a word */
+        /* 0x102 */ MOVEP_RD(REG_A1, X_DRXR),
+        /* 0x103 */ JMP(0x100),
+    };
+    Proxy *p = g_new0(Proxy, 1);
+    unsigned ladr;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, ARRAY_SIZE(prog));
+    qtest_clock_step(c.qts, 500 * 1000);
+    px_write(p, DMA2_DESC, 0);
+    px_write(p, DMA2_DESC + 4, DSP_BASE(0) + HP_DATA);
+    px_write(p, DMA2_DESC + 8, 0);
+    px_write(p, DMA2_DESC + 12, DMA2_BUF);
+    px_write(p, DMA2_DESC + 16, 4 * 1000);
+    px_write(p, DMA2_DESC + 20, 0x7);
+    px_write(p, DMA2, 1);
+    px_write(p, DMA2 + 0x10, DMA2_DESC);
+    px_run(&c, p);
+    g_free(p);
+    qtest_clock_step(c.qts, 1000 * 1000);
+    p = g_new0(Proxy, 1);
+    ladr = px_read(p, DMA2 + 0x1c);         /* the channel's local address */
+    px_run(&c, p);
+    g_assert_cmpuint((p->val[ladr] - DMA2_BUF) / 4, >=, 50);
+    g_free(p);
+    card_quit(&c);
+}
+
+static void test_threads_fifo_order(void)
+{
+    threads_echo(1, 40, false);
+}
+
+/* All four cores at once, with the VM stopped and resumed between bursts. */
+static void test_threads_stress(void)
+{
+    threads_echo(NUM_DSP, 120, true);
+}
+
+/*
+ * The i960 on its own thread while the main loop hammers the card: window
+ * writes to DRAM read back, messages are echoed, and every core's words
+ * come back in order, with no deadlock between the card lock and the BQL.
+ */
+static void test_threads_iop_async(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off,x-iop-sync=off");
+    uint32_t next_tx[NUM_DSP] = { 0 }, next_rx[NUM_DSP] = { 0 };
+
+    c.async = true;
+    for (unsigned i = 0; i < 20000 && !c.fn0; i++) {
+        qtest_clock_step(c.qts, 100 * 1000);
+        g_usleep(100);
+        c.fn0 = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, 0));
+    }
+    g_assert_nonnull(c.fn0);
+    c.fn1 = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, 1));
+    c.bar = qpci_iomap(c.fn1, 0, &c.barsize);
+    qpci_device_enable(c.fn1);
+    for (unsigned n = 0; n < NUM_DSP; n++) {
+        dsp_release(&c, n);
+        dsp_boot(&c, n, 0x100, echo_prog, ARRAY_SIZE(echo_prog));
+    }
+    for (unsigned r = 0; r < 40; r++) {
+        Proxy *p = g_new0(Proxy, 1);
+        uint32_t msg = 0x100 + r;
+        unsigned k;
+
+        for (unsigned n = 0; n < NUM_DSP; n++) {
+            for (unsigned i = 0; i < 1 + r % 6; i++) {
+                px_hp_write(p, n, HP_DATA, (n << 20) | next_tx[n]++);
+            }
+        }
+        wr(&c, 0x10, msg);
+        for (unsigned i = 0; i < 64; i++) {
+            wr(&c, 0x200000 + 4 * i, (r << 16) | i);
+        }
+        px_run(&c, p);
+        g_free(p);
+        for (k = 0; k < 20000 && rd(&c, 0x18) != msg + 1; k++) {
+            g_assert_cmphex(rd(&c, 0x200000 + 4 * (k % 64)), ==,
+                            (r << 16) | (k % 64));
+            qtest_clock_step(c.qts, 100 * 1000);
+            g_usleep(100);
+        }
+        g_assert_cmphex(rd(&c, 0x18), ==, msg + 1);
+        for (unsigned n = 0; n < NUM_DSP; n++) {
+            for (k = 0; k < 3000 && next_rx[n] < next_tx[n]; k++) {
+                uint32_t out[16];
+                unsigned got = dsp_words(&c, n, out, 16);
+
+                for (unsigned i = 0; i < got; i++) {
+                    g_assert_cmphex(out[i], ==, (n << 20) | next_rx[n]++);
+                }
+            }
+            g_assert_cmpuint(next_rx[n], ==, next_tx[n]);
+        }
+    }
+    g_test_message("card lock waits that let the BQL go: %" PRIu64,
+                   hdsp_u64(&c, "x-card-bql-drops"));
+    card_quit(&c);
+}
+
+/*
+ * Words loaded into a booting core never wait for its thread: it has no work
+ * until the load ends, so an access does not wake it (each one waited before).
+ */
+static void test_threads_load_no_wait(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off");
+    Proxy *p = g_new0(Proxy, 1);
+    uint64_t before;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    px_hp_write(p, 0, HP_HCTR, 0x900);
+    px_hp_write(p, 0, HP_DATA, 400);
+    px_hp_write(p, 0, HP_DATA, 0x100);
+    px_run(&c, p);
+    g_free(p);
+    g_usleep(20 * 1000);                    /* the thread parks */
+    before = hdsp_u64(&c, "x-dsp-access-waits");
+    p = g_new0(Proxy, 1);
+    for (unsigned i = 0; i < 200; i++) {
+        px_hp_write(p, 0, HP_DATA, 0);      /* nop */
+    }
+    px_run(&c, p);
+    g_free(p);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-access-waits") - before, ==, 0);
+    card_quit(&c);
+}
+
+/*
+ * An i960 poll loop against a running core sees its echoed words in order,
+ * and the i960 gets at most dsp-skew-ns (20 us) past the slowest core.
+ */
+static void test_threads_iop_bounded(void)
+{
+    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off");
+    uint32_t sent = 1, next = 1;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, echo_prog, ARRAY_SIZE(echo_prog));
+    for (unsigned round = 0; round < 20; round++) {
+        Proxy *p = g_new0(Proxy, 1);
+        unsigned st[100], dat[100];
+
+        for (unsigned k = 0; k < 8; k++) {
+            px_hp_write(p, 0, HP_DATA, sent++);
+        }
+        for (unsigned k = 0; k < 100; k++) {
+            st[k] = px_hp_read(p, 0, HP_HSTR);
+            dat[k] = px_hp_read(p, 0, HP_DATA);
+        }
+        px_run(&c, p);
+        for (unsigned k = 0; k < 100; k++) {
+            if (p->val[dat[k]]) {
+                g_assert_cmphex(p->val[dat[k]], ==, next++);
+            } else {
+                g_assert_false(p->val[st[k]] & HSTR_HRRQ);
+            }
+        }
+        g_free(p);
+    }
+    g_assert_cmpuint(next, >, 100);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-bound-fallbacks"), ==, 0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-iop-max-lead-ns"), <=, 20 * 1000 + 1000);
+    card_quit(&c);
+}
+
 /*
  * DMA rewrites code in external RAM through X, which shares the array with
  * P: the core runs the new words, not what it ran there before.
@@ -3011,9 +3486,193 @@ static void test_dsp_ext_code_rewritten(void)
     card_quit(&c);
 }
 
+
+/*
+ * DSP 2 counts ESSI0 receive frames in an interrupt while its main loop stays
+ * busy; host command 0xf5 returns the count, read with i960 timer 1.
+ */
+#define CLICK_FRAMES    16
+
+static unsigned click_program(uint32_t *prog)
+{
+    unsigned i = 0;
+
+    memset(prog, 0, 0x10b * sizeof(*prog));
+    PUT_PP(prog, i, X_IPRP, 1 | (1 << 2));      /* host and ESSI0, level 0 */
+    PUT_PP(prog, i, X_DCTR, 0x100001);          /* HCIE */
+    PUT_QQ(prog, i, X_CRA0, 0x180000);          /* 24 bit, one slot */
+    PUT_QQ(prog, i, X_CRB0, 0x0a0000);          /* RE, RIE, normal mode */
+    prog[i++] = ANDI_MR(0xfc);
+    prog[i++] = 0x000009;                       /* inc b: always busy */
+    prog[i] = JMP(i - 1);
+    i++;
+    g_assert_cmpuint(i, <=, 0x30);
+    prog[0x30] = JSR(0x108);                    /* ESSI0 receive data */
+    prog[0xf4] = JSR(0x100);                    /* host command 0xf5 */
+    prog[0x100] = MOVEP_WR(0x08, X_DTXS);       /* A0 */
+    prog[0x101] = DSP_RTI;
+    prog[0x108] = MOVEQQ_RD(0x04, X_RX0);       /* to X0, clearing RDF */
+    prog[0x109] = 0x000008;                     /* inc a: A0 counts */
+    prog[0x10a] = DSP_RTI;
+    return 0x10b;
+}
+
+/* One click read: frames counted, and timer 1's count just after. */
+static void click_read(Card *c, uint64_t *frames, uint32_t *tcr)
+{
+    Proxy *p = g_new0(Proxy, 1);
+    unsigned st[6], dat[6], t;
+
+    px_hp_write(p, 2, HP_HCVR, 0xf5);
+    for (unsigned k = 0; k < ARRAY_SIZE(st); k++) {
+        st[k] = px_hp_read(p, 2, HP_HSTR);
+        dat[k] = px_hp_read(p, 2, HP_DATA);
+    }
+    t = px_read(p, 0xff000314);
+    px_run(c, p);
+    *tcr = p->val[t];
+    *frames = UINT64_MAX;
+    for (unsigned k = 0; k < ARRAY_SIZE(st); k++) {
+        if (p->val[st[k]] & HSTR_HRRQ) {
+            *frames = p->val[dat[k]];
+            break;
+        }
+    }
+    g_assert_cmpuint(*frames, !=, UINT64_MAX);
+    g_free(p);
+}
+
+/*
+ * Clicks between reads @step_ns apart against fs over the i960's time, within
+ * two clicks; a lost frame grows past that. @settle waits for a late core.
+ */
+static void click_steps(Card *c, unsigned steps, int64_t step_ns,
+                        unsigned settle)
+{
+    uint64_t f0, f1, first;
+    uint32_t t0, t1, start;
+
+    click_read(c, &f0, &t0);
+    first = f0;
+    start = t0;
+    for (unsigned k = 0; k < steps; k++) {
+        double want;
+        int64_t got;
+
+        qtest_clock_step(c->qts, step_ns);
+        if (settle) {
+            /* The first read finds the core late; a lost frame stays lost. */
+            click_read(c, &f1, &t1);
+            g_usleep(settle * (step_ns / 1000));
+        }
+        click_read(c, &f1, &t1);
+        want = (double)(t0 - t1) / 66e6 * 48000 / CLICK_FRAMES;
+        got = (int64_t)(f1 / CLICK_FRAMES) - (int64_t)(f0 / CLICK_FRAMES);
+        if (fabs(got - want) > 2) {
+            g_test_message("step %u: %" PRId64 " clicks, want %.2f", k, got,
+                           want);
+        }
+        g_assert_cmpfloat(fabs(got - want), <, 3);
+        f0 = f1;
+        t0 = t1;
+    }
+    g_assert_cmpfloat(fabs((double)(f1 / CLICK_FRAMES) -
+                           (double)(first / CLICK_FRAMES) -
+                           (double)(start - t1) / 66e6 * 48000 / CLICK_FRAMES),
+                      <, 3);
+}
+
+static void test_click_rate(const void *extra)
+{
+    Card c = card_start(FW_PROXY, extra);
+    unsigned settle = strstr(extra, "dsp-clock") ? 20 :
+                      strstr(extra, "x-dsp-sync=off") ? 5 : 0;
+    uint32_t prog[0x10b];
+    unsigned len = click_program(prog);
+    Proxy *p = g_new0(Proxy, 1);
+
+    card_boot(&c);
+    px_write(p, 0xff000310, 0x7fffffff);        /* stopped: TRR loads TCR */
+    px_write(p, 0xff000318, 0x02);              /* enable, bus clock */
+    px_run(&c, p);
+    g_free(p);
+    dsp_release(&c, 2);
+    dsp_boot(&c, 2, 0, prog, len);
+    qtest_clock_step(c.qts, 1000 * 1000);
+    click_steps(&c, 50, 10 * 1000 * 1000, settle);
+    click_steps(&c, 1, 500 * 1000 * 1000, settle);
+    card_quit(&c);
+}
+
+/*
+ * HINTA once every 1024 frames, and the i960 clearing it with host command
+ * 0xfc as the module does: XINT4 is served fs / 1024 times a second, as the
+ * clear reaches the i960 before it looks again.
+ */
+static void test_hinta_rate(const void *extra)
+{
+    Card c = card_start(FW_PROXY | FW_XINT4_CLEAR, extra);
+    uint32_t prog[0xfe] = { 0 };
+    unsigned i = 0, loop;
+    uint32_t n0, n1;
+
+    PUT_PP(prog, i, X_DCTR, 0x100000);
+    PUT_QQ(prog, i, X_CRA0, 0x180000);          /* 24 bit, one slot */
+    PUT_QQ(prog, i, X_CRB0, 0x020000);          /* RE, normal mode */
+    loop = i;
+    prog[i++] = 0x060084;                       /* do #1024 */
+    prog[i++] = loop + 4;
+    prog[i++] = JCLR_QQ(7, X_SSISR0);           /* RDF: a frame came in */
+    prog[i] = i - 1;
+    i++;
+    prog[i++] = MOVEQQ_RD(0x04, X_RX0);         /* to X0, clearing RDF */
+    PUT_PP(prog, i, X_DCTR, 0x100040);          /* HINT */
+    prog[i] = JMP(loop);
+    i++;
+    prog[0xfc] = MOVEP_IPP(X_DCTR);             /* fast: clear HINT */
+    prog[0xfd] = 0x100000;
+
+    card_boot(&c);
+    dsp_release(&c, 2);
+    dsp_boot(&c, 2, 0, prog, ARRAY_SIZE(prog));
+    qtest_clock_step(c.qts, 100 * 1000 * 1000);
+    n0 = rd(&c, SCR(S_XINT4));
+    for (unsigned k = 0; k < 100; k++) {
+        qtest_clock_step(c.qts, 10 * 1000 * 1000);
+    }
+    n1 = rd(&c, SCR(S_XINT4));
+    g_test_message("%u XINT4 clears in 1 s, want %.1f", n1 - n0,
+                   48000.0 / 1024);
+    g_assert_cmpfloat(fabs((n1 - n0) - 48000.0 / 1024), <=, 48000.0 / 10240);
+    card_quit(&c);
+}
+
+/* Register a DSP subtest, and a copy that runs with live core threads. */
+typedef void (*TestFn)(void);
+
+static void run_live(const void *fn)
+{
+    live_threads = true;
+    (*(const TestFn *)fn)();
+    live_threads = false;
+}
+
+static void add_dsp(const char *name, TestFn fn)
+{
+    TestFn *copy = g_new(TestFn, 1);
+    g_autofree char *path = g_strdup_printf("/sgi-sonic-hdsp/%s", name);
+    g_autofree char *live = g_strdup_printf("/sgi-sonic-hdsp/threads/live/%s",
+                                            name);
+
+    *copy = fn;
+    qtest_add_func(path, fn);
+    qtest_add_data_func_full(live, copy, run_live, g_free);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+
 
     qtest_add_func("/sgi-sonic-hdsp/retry-until-cleared",
                    test_retry_until_cleared);
@@ -3036,6 +3695,10 @@ int main(int argc, char **argv)
         qtest_add_func("/sgi-sonic-hdsp/migration-jit-blocked",
                        test_migration_jit_blocked);
     } else {
+        qtest_add_func("/sgi-sonic-hdsp/threads/migration-blocked",
+                       test_migration_threads_blocked);
+    }
+    if (!engine_is_jit() && !getenv("SONIC_HDSP_THREADS")) {
         qtest_add_func("/sgi-sonic-hdsp/migration", test_migration);
         qtest_add_func("/sgi-sonic-hdsp/migration-dirty-dram",
                        test_migration_dirty_dram);
@@ -3043,35 +3706,64 @@ int main(int argc, char **argv)
         qtest_add_func("/sgi-sonic-hdsp/migration-dsp-hold",
                        test_migration_dsp_hold);
     }
-    qtest_add_func("/sgi-sonic-hdsp/dsp/runs-program", test_dsp_runs_program);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/boot-hf0", test_dsp_boot_hf0);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/host-command", test_dsp_host_command);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/host-command-masked",
-                   test_dsp_host_command_masked);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/hi32-flags", test_dsp_hi32_flags);
+    add_dsp("dsp/runs-program", test_dsp_runs_program);
+    add_dsp("dsp/boot-hf0", test_dsp_boot_hf0);
+    qtest_add_data_func("/sgi-sonic-hdsp/dsp/host-command", "",
+                        test_dsp_host_command);
+    add_dsp("dsp/host-command-masked", test_dsp_host_command_masked);
+    add_dsp("dsp/hi32-flags", test_dsp_hi32_flags);
+    add_dsp("dsp/level-edges", test_dsp_level_edges);
+    /* A core up to the skew ahead can overrun the one-word ESSI1 chain. */
     qtest_add_func("/sgi-sonic-hdsp/dsp/essi-link", test_dsp_essi_link);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi1-idle-unlinked",
-                   test_dsp_essi1_idle_unlinked);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi-unlinked", test_dsp_essi_unlinked);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/timer-dma", test_dsp_timer_dma);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/interrupt-out",
-                   test_dsp_interrupt_out);
-    qtest_add_func("/sgi-sonic-hdsp/box/commands", test_box_commands);
-    qtest_add_func("/sgi-sonic-hdsp/box/absent", test_box_absent);
-    qtest_add_func("/sgi-sonic-hdsp/box/audio-samples", test_audio_samples);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/slot-counts", test_slot_counts);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi0-internal-clock-tde",
-                   test_dsp_essi0_internal_clock_tde);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/dma-counter-mode-a",
-                   test_dsp_dma_counter_mode_a);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/dma-counter-mode-b",
-                   test_dsp_dma_counter_mode_b);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/dma-mode101-interrupt",
-                   test_dsp_dma_mode101_interrupt);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/glue-request-leaves-pin",
-                   test_glue_request_leaves_pin);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/hinta-to-xint4",
-                   test_dsp_hinta_to_xint4);
+    add_dsp("dsp/essi1-idle-unlinked", test_dsp_essi1_idle_unlinked);
+    add_dsp("dsp/essi-unlinked", test_dsp_essi_unlinked);
+    add_dsp("dsp/timer-dma", test_dsp_timer_dma);
+    qtest_add_data_func("/sgi-sonic-hdsp/dsp/interrupt-out", "",
+                        test_dsp_interrupt_out);
+    qtest_add_func("/sgi-sonic-hdsp/threads/fifo-order",
+                   test_threads_fifo_order);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/host-command", THREADS,
+                        test_dsp_host_command);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/interrupt-out", THREADS,
+                        test_dsp_interrupt_out);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/audio-samples", THREADS,
+                        test_audio_samples);
+    qtest_add_func("/sgi-sonic-hdsp/threads/stress", test_threads_stress);
+    qtest_add_func("/sgi-sonic-hdsp/threads/iop-async", test_threads_iop_async);
+    qtest_add_func("/sgi-sonic-hdsp/threads/load-no-wait",
+                   test_threads_load_no_wait);
+    qtest_add_func("/sgi-sonic-hdsp/threads/iop-bounded",
+                   test_threads_iop_bounded);
+    qtest_add_func("/sgi-sonic-hdsp/threads/no-main-loop-catch-up",
+                   test_threads_no_main_loop_catch_up);
+    qtest_add_func("/sgi-sonic-hdsp/threads/late-core-bounded",
+                   test_threads_late_core_bounded);
+    qtest_add_func("/sgi-sonic-hdsp/threads/dma2-rate", test_threads_dma2_rate);
+    qtest_add_func("/sgi-sonic-hdsp/threads/dma2-stall",
+                   test_threads_dma2_stall);
+    qtest_add_data_func("/sgi-sonic-hdsp/click-rate", "", test_click_rate);
+    qtest_add_data_func("/sgi-sonic-hdsp/hinta-rate", "", test_hinta_rate);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/hinta-rate",
+                        THREADS ",x-dsp-sync=off", test_hinta_rate);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/click-rate",
+                        THREADS ",x-dsp-sync=off",
+                        test_click_rate);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/click-rate-late-core",
+                        THREADS ",x-dsp-sync=off,dsp-clock=1000000000",
+                        test_click_rate);
+    add_dsp("box/commands", test_box_commands);
+    add_dsp("box/absent", test_box_absent);
+    qtest_add_data_func("/sgi-sonic-hdsp/box/audio-samples", "",
+                        test_audio_samples);
+    add_dsp("dsp/slot-counts", test_slot_counts);
+    add_dsp("dsp/essi0-internal-clock-tde", test_dsp_essi0_internal_clock_tde);
+    add_dsp("dsp/dma-counter-mode-a", test_dsp_dma_counter_mode_a);
+    add_dsp("dsp/dma-counter-mode-b", test_dsp_dma_counter_mode_b);
+    add_dsp("dsp/dma-mode101-interrupt", test_dsp_dma_mode101_interrupt);
+    add_dsp("dsp/glue-request-leaves-pin", test_glue_request_leaves_pin);
+    add_dsp("dsp/hinta-to-xint4", test_dsp_hinta_to_xint4);
+    qtest_add_func("/sgi-sonic-hdsp/timer-counts-in-slice",
+                   test_timer_counts_in_slice);
     qtest_add_func("/sgi-sonic-hdsp/timer1-terminal-count",
                    test_timer1_terminal_count);
     qtest_add_func("/sgi-sonic-hdsp/dma2-chain-to-dsp",
@@ -3079,35 +3771,27 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/dma2-chain-to-dsp-long",
                    test_dma2_chain_to_dsp_long);
     qtest_add_func("/sgi-sonic-hdsp/dma2-from-dsp", test_dma2_from_dsp);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi0-tfs-slot0",
-                   test_dsp_essi0_tfs_slot0);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/ssisr-tue", test_ssisr_tue);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/ssisr-tue-tsr", test_ssisr_tue_tsr);
+    add_dsp("dsp/essi0-tfs-slot0", test_dsp_essi0_tfs_slot0);
+    add_dsp("dsp/ssisr-tue", test_ssisr_tue);
+    add_dsp("dsp/ssisr-tue-tsr", test_ssisr_tue_tsr);
     qtest_add_func("/sgi-sonic-hdsp/dsp/ssisr-roe", test_ssisr_roe);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/timer-overflow", test_timer_overflow);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/timer-dma-period",
-                   test_timer_dma_period);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/host-command-priority-off",
-                   test_dsp_host_command_priority_off);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/boot-zero-count",
-                   test_dsp_boot_zero_count);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/io-ram", test_dsp_io_ram);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/io-ram-alias", test_dsp_io_ram_alias);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/ext-sram-xy", test_dsp_ext_sram_xy);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/tio1-irqc", test_dsp_tio1_irqc);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi0-pc1", test_dsp_essi0_pc1);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi0-on-demand",
-                   test_dsp_essi0_on_demand);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/ext-code-rewritten",
-                   test_dsp_ext_code_rewritten);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/ext-p-shares-xy",
-                   test_dsp_ext_p_shares_xy);
+    add_dsp("dsp/timer-overflow", test_timer_overflow);
+    add_dsp("dsp/timer-dma-period", test_timer_dma_period);
+    add_dsp("dsp/host-command-priority-off",
+            test_dsp_host_command_priority_off);
+    add_dsp("dsp/boot-zero-count", test_dsp_boot_zero_count);
+    add_dsp("dsp/io-ram", test_dsp_io_ram);
+    add_dsp("dsp/io-ram-alias", test_dsp_io_ram_alias);
+    add_dsp("dsp/ext-sram-xy", test_dsp_ext_sram_xy);
+    add_dsp("dsp/tio1-irqc", test_dsp_tio1_irqc);
+    add_dsp("dsp/essi0-pc1", test_dsp_essi0_pc1);
+    add_dsp("dsp/essi0-on-demand", test_dsp_essi0_on_demand);
+    add_dsp("dsp/ext-code-rewritten", test_dsp_ext_code_rewritten);
+    add_dsp("dsp/ext-p-shares-xy", test_dsp_ext_p_shares_xy);
     qtest_add_func("/sgi-sonic-hdsp/dma2-ahead-of-core-write",
                    test_dma2_ahead_of_core_write);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/host-fifo-holds",
-                   test_dsp_host_fifo_holds);
-    qtest_add_func("/sgi-sonic-hdsp/dsp/host-poll-sees-drain",
-                   test_dsp_host_poll_sees_drain);
+    add_dsp("dsp/host-fifo-holds", test_dsp_host_fifo_holds);
+    add_dsp("dsp/host-poll-sees-drain", test_dsp_host_poll_sees_drain);
     qtest_add_func("/sgi-sonic-hdsp/sec-config-subword",
                    test_sec_config_subword);
     qtest_add_func("/sgi-sonic-hdsp/system-reset-dsp", test_system_reset_dsp);

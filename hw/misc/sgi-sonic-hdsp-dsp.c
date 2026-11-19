@@ -28,6 +28,13 @@
 #include "migration/vmstate.h"
 #include "migration/blocker.h"
 #include "qemu/module.h"
+#include "qemu/main-loop.h"
+#include "exec/icount.h"
+#include "system/qtest.h"
+#include "system/replay.h"
+#ifdef CONFIG_LINUX
+#include <sys/prctl.h>
+#endif
 
 #define DSP_VENDOR_ID       0x1057      /* hardwired, DSP56301 CDID/CVID */
 #define DSP_DEVICE_ID       0x1801
@@ -115,6 +122,45 @@ static inline int64_t now_ns(void)
     return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
+/* With dsp-threads a core belongs to its lock's holder; locks nest upwards. */
+static bool dsp_locking(SonicHDSPDSPState *s)
+{
+    return s->hub->dsp_threads && !(bql_locked() && s->hub->main_holds_all);
+}
+
+/* A main-loop caller counts itself so the core's thread yields to it. */
+static void dsp_lock(SonicHDSPDSPState *s)
+{
+    if (dsp_locking(s)) {
+        qatomic_inc(&s->lock_waiters);
+        qemu_mutex_lock(&s->lock);
+        qatomic_dec(&s->lock_waiters);
+    }
+}
+
+static void dsp_unlock(SonicHDSPDSPState *s)
+{
+    if (dsp_locking(s)) {
+        qemu_mutex_unlock(&s->lock);
+    }
+}
+
+/* The i960's view of a DSP changed: its owner updates it now, or later. */
+static void dsp_hub_irq(SonicHDSPState *h)
+{
+    if (sonic_hdsp_card_held(h)) {
+        sonic_hdsp_update_irq(h);
+    } else {
+        sonic_hdsp_xint_changed(h);
+    }
+}
+
+/* A caller other than the core's own thread: the i960 or the host. */
+static bool dsp_off_thread(SonicHDSPDSPState *s)
+{
+    return !s->thread_live || !qemu_thread_is_self(&s->thread);
+}
+
 static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr);
 static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
                           uint32_t val);
@@ -126,6 +172,8 @@ static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
 /* The JIT runs the same X, Y and P arrays; the rest goes via dsp_ext_*. */
 static void dsp_core_reset(SonicHDSPDSPState *s, uint32_t boot_pc)
 {
+    memset(s->irq_level, -1, sizeof(s->irq_level));     /* core state unknown */
+    s->irq_key = 0;
 #ifdef CONFIG_DSP56300_JIT
     if (s->jit) {
         sonic_dsp_jit_reset(s->jit, boot_pc);
@@ -217,8 +265,15 @@ static void dsp_core_p_write(SonicHDSPDSPState *s, uint32_t addr, uint32_t val)
 static void dsp_irq_level(SonicHDSPDSPState *s, uint32_t vector,
                           unsigned field, bool active)
 {
-    if (active && field) {
-        dsp_irq_raise_level(s, vector, field - 1);
+    int8_t want = (active && field) ? field : 0;
+
+    /* The core keeps a level request until it is lowered: tell it changes. */
+    if (s->irq_level[vector >> 1] == want) {
+        return;
+    }
+    s->irq_level[vector >> 1] = want;
+    if (want) {
+        dsp_irq_raise_level(s, vector, want - 1);
     } else {
         dsp_irq_lower(s, vector);
     }
@@ -266,11 +321,39 @@ static void timer_irq(SonicHDSPDSPState *s, unsigned n, unsigned field)
     }
 }
 
-/* Recompute every level-triggered request from the peripheral state. */
-static void dsp_update_irqs(SonicHDSPDSPState *s)
+/*
+ * Every input of the level requests below, so a repeat can be skipped. A
+ * status flag counts only while its interrupt is enabled: a DMA-driven port
+ * toggles them every slot without changing any request.
+ */
+static uint32_t irq_inputs(SonicHDSPDSPState *s)
 {
-    unsigned hpl = s->ipr_p & 3, tpl = (s->ipr_p >> 8) & 3;
+    uint32_t k = (1u << 31) | (s->ipr_p & 0x3f);
 
+    for (unsigned n = 0; n < SONIC_DSP_NESSI; n++) {
+        const SonicDspEssi *e = &s->essi[n];
+        uint32_t b = (((e->crb & CRB_RIE) && (e->ssisr & SSISR_RDF)) ? 1 : 0) |
+                     (((e->crb & CRB_TIE) && (e->ssisr & SSISR_TDE)) ? 2 : 0) |
+                     (((e->crb & CRB_REIE) && (e->ssisr & SSISR_ROE)) ? 4 : 0) |
+                     (((e->crb & CRB_TEIE) && (e->ssisr & SSISR_TUE)) ? 8 : 0);
+
+        k |= b << (6 + 4 * n);
+    }
+    return k | ((s->dctr & DCTR_SRIE) ? 1u << 22 : 0) |
+           ((s->dctr & DCTR_STIE) ? 1u << 23 : 0) |
+           (dsp_srrq(s) ? 1u << 24 : 0) | (dsp_strq(s) ? 1u << 25 : 0);
+}
+
+/* A timer has a request raised, or an enabled flag to raise one for. */
+static bool timer_irq_busy(const SonicDspTimer *t)
+{
+    return t->irq_out || ((t->tcsr & TCSR_TCIE) && (t->tcsr & TCSR_TCF)) ||
+           ((t->tcsr & TCSR_TOIE) && (t->tcsr & TCSR_TOF));
+}
+
+/* Recompute the ESSI and host port requests. */
+static void dsp_update_levels(SonicHDSPDSPState *s, unsigned hpl)
+{
     for (unsigned n = 0; n < SONIC_DSP_NESSI; n++) {
         SonicDspEssi *e = &s->essi[n];
         unsigned pl = (s->ipr_p >> (2 + 2 * n)) & 3;
@@ -289,8 +372,23 @@ static void dsp_update_irqs(SonicHDSPDSPState *s)
     }
     dsp_irq_level(s, 0x6a, hpl, (s->dctr & DCTR_SRIE) && dsp_srrq(s));
     dsp_irq_level(s, 0x6e, hpl, (s->dctr & DCTR_STIE) && dsp_strq(s));
+}
+
+/* Recompute every level-triggered request from the peripheral state. */
+static void dsp_update_irqs(SonicHDSPDSPState *s)
+{
+    unsigned hpl = s->ipr_p & 3, tpl = (s->ipr_p >> 8) & 3;
+    uint32_t key = irq_inputs(s);
+
+    if (key != s->irq_key) {
+        s->irq_key = key;
+        qatomic_inc(&s->hub->dsp_level_updates);
+        dsp_update_levels(s, hpl);
+    }
     for (unsigned n = 0; n < SONIC_DSP_NTIMER; n++) {
-        timer_irq(s, n, tpl);
+        if (timer_irq_busy(&s->timer[n])) {
+            timer_irq(s, n, tpl);
+        }
     }
 }
 
@@ -405,10 +503,12 @@ static void essi_link_tx(SonicHDSPDSPState *s, unsigned essi, uint32_t word,
         sonic_ada8824_tx(h->box, word, wl, slot);
     } else if (essi == 1 && h->essi1_chain &&
                s->index + 1 < SONIC_HDSP_NUM_DSP) {
-        SonicDspEssi *peer = &h->dsp[s->index + 1]->essi[1];
+        SonicHDSPDSPState *next = h->dsp[s->index + 1];
 
-        peer->in_word = word << (24 - wl);
-        peer->in_valid = 1;
+        dsp_lock(next);
+        next->essi[1].in_word = word << (24 - wl);
+        next->essi[1].in_valid = 1;
+        dsp_unlock(next);
     }
 }
 
@@ -561,60 +661,76 @@ static int64_t essi_slot_ns(const SonicHDSPState *h, const SonicDspEssi *e)
     return MAX(ns, 1);
 }
 
-/* The earliest start of a network port's next slot (arming new ones at @t). */
+/* The earliest start of one DSP's next network slot (arming new ones at @t). */
+static int64_t essi_next_slot_one(SonicHDSPDSPState *s, int64_t t)
+{
+    int64_t next = INT64_MAX;
+
+    for (unsigned k = 0; k < SONIC_DSP_NESSI; k++) {
+        SonicDspEssi *e = &s->essi[k];
+
+        if (s->in_reset || s->boot != SONIC_DSP_BOOT_RUN ||
+            !essi_net(e) || essi_idle(s, k, e)) {
+            e->slot_armed = 0;
+            continue;
+        }
+        if (essi_ondemand(e) && !essi_od_pending(e)) {
+            e->slot_armed = 0;          /* no data written, no frame */
+            continue;
+        }
+        if (!e->slot_armed) {
+            e->slot_armed = 1;
+            e->slot_idx = 0;
+            e->slot_next = t + essi_slot_ns(s->hub, e);
+        }
+        next = MIN(next, e->slot_next);
+    }
+    return next;
+}
+
 static int64_t essi_next_slot(SonicHDSPState *h, int64_t t)
 {
     int64_t next = INT64_MAX;
 
     for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
-        SonicHDSPDSPState *s = h->dsp[n];
-
-        for (unsigned k = 0; s && k < SONIC_DSP_NESSI; k++) {
-            SonicDspEssi *e = &s->essi[k];
-
-            if (s->in_reset || s->boot != SONIC_DSP_BOOT_RUN ||
-                !essi_net(e) || essi_idle(s, k, e)) {
-                e->slot_armed = 0;
-                continue;
-            }
-            if (essi_ondemand(e) && !essi_od_pending(e)) {
-                e->slot_armed = 0;          /* no data written, no frame */
-                continue;
-            }
-            if (!e->slot_armed) {
-                e->slot_armed = 1;
-                e->slot_idx = 0;
-                e->slot_next = t + essi_slot_ns(h, e);
-            }
-            next = MIN(next, e->slot_next);
+        if (h->dsp[n]) {
+            next = MIN(next, essi_next_slot_one(h->dsp[n], t));
         }
     }
     return next;
 }
 
-/* Start every network slot due by @t; returns how many. */
+/* Start every network slot of one DSP due by @t; returns how many. */
+static unsigned essi_slots_fire_one(SonicHDSPDSPState *s, int64_t t)
+{
+    unsigned fired = 0;
+
+    for (unsigned k = 0; k < SONIC_DSP_NESSI; k++) {
+        SonicDspEssi *e = &s->essi[k];
+
+        while (e->slot_armed && e->slot_next <= t && essi_net(e)) {
+            unsigned slots = ((e->cra >> CRA_DC_SHIFT) & 0x1f) + 1;
+            unsigned idx = e->slot_idx % slots;
+
+            e->slot_idx = (idx + 1) % slots;
+            e->slot_next += essi_slot_ns(s->hub, e);
+            if (essi_ondemand(e)) {
+                e->slot_armed = 0;      /* the next word starts a frame */
+            }
+            essi_slot(s, k, idx);
+            fired++;
+        }
+    }
+    return fired;
+}
+
 static unsigned essi_slots_fire(SonicHDSPState *h, int64_t t)
 {
     unsigned fired = 0;
 
     for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
-        SonicHDSPDSPState *s = h->dsp[n];
-
-        for (unsigned k = 0; s && k < SONIC_DSP_NESSI; k++) {
-            SonicDspEssi *e = &s->essi[k];
-
-            while (e->slot_armed && e->slot_next <= t && essi_net(e)) {
-                unsigned slots = ((e->cra >> CRA_DC_SHIFT) & 0x1f) + 1;
-                unsigned idx = e->slot_idx % slots;
-
-                e->slot_idx = (idx + 1) % slots;
-                e->slot_next += essi_slot_ns(h, e);
-                if (essi_ondemand(e)) {
-                    e->slot_armed = 0;      /* the next word starts a frame */
-                }
-                essi_slot(s, k, idx);
-                fired++;
-            }
+        if (h->dsp[n]) {
+            fired += essi_slots_fire_one(h->dsp[n], t);
         }
     }
     return fired;
@@ -875,6 +991,8 @@ static void dma_word(SonicHDSPDSPState *s, unsigned ch)
 /* Move words for every channel whose trigger is asserting. */
 static void dma_service(SonicHDSPDSPState *s)
 {
+    bool moved = false;
+
     if (s->dma_busy) {
         return;             /* a write made by DMA: the loop sees it */
     }
@@ -912,13 +1030,16 @@ static void dma_service(SonicHDSPDSPState *s)
             }
             dma_word(s, ch);
             progress = true;
+            moved = true;
         }
         if (!progress) {
             break;
         }
     }
     s->dma_busy = 0;
-    dsp_update_irqs(s);
+    if (moved) {
+        dsp_update_irqs(s);     /* a transfer changed flags and counts */
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -953,6 +1074,7 @@ static void timer_line(SonicDspTimer *t, SonicHDSPDSPState *s, unsigned n)
     SonicHDSPState *h = s->hub;
     bool gpio_out = !((t->tcsr >> 4) & 0xf) && (t->tcsr & TCSR_DIR);
     bool level;
+    uint8_t old;
 
     /* Only timer 0's output reaches the board: the interrupt-out line. */
     if (n != 0 || !gpio_out) {
@@ -960,11 +1082,13 @@ static void timer_line(SonicDspTimer *t, SonicHDSPDSPState *s, unsigned n)
     }
     level = !!(t->tcsr & TCSR_DO) != !!(t->tcsr & TCSR_INV);
     if (level) {
-        h->glue_intreq |= 1u << s->index;
+        old = qatomic_fetch_or(&h->glue_intreq, 1u << s->index);
     } else {
-        h->glue_intreq &= ~(1u << s->index);
+        old = qatomic_fetch_and(&h->glue_intreq, ~(1u << s->index));
     }
-    sonic_hdsp_update_irq(h);
+    if (!!(old & (1u << s->index)) != level) {
+        dsp_hub_irq(h);
+    }
 }
 
 /* Count events: one per two core cycles, as TCSR[PCE] = 0 selects CLK/2. */
@@ -1043,7 +1167,9 @@ static void timer_write(SonicHDSPDSPState *s, unsigned n, unsigned reg,
             timer_tio_level(t->tcsr) && s->hub->dsp[3]) {
             /* TIO1's rising edge is taken as IRQC's edge (inferred, see */
             /* the page). */
+            dsp_lock(s->hub->dsp[3]);
             dsp_irq_pin_edge(s->hub->dsp[3], 2);
+            dsp_unlock(s->hub->dsp[3]);
         }
         break;
     }
@@ -1144,7 +1270,11 @@ static void dsp_boot_finish(SonicHDSPDSPState *s)
 
     s->boot = SONIC_DSP_BOOT_RUN;
     dsp_core_reset(s, s->boot_start);
-    s->dctr = dctr;
+    qatomic_set(&s->dctr, dctr);
+    if (s->hub->dsp_threads) {
+        qatomic_set(&s->parked, false);     /* the i960 waits for it now */
+        qemu_cond_signal(&s->wake);
+    }
 }
 
 /*
@@ -1322,12 +1452,13 @@ static void periph_write(SonicHDSPDSPState *s, uint32_t a, uint32_t val)
         s->dor[0xfffff3 - a] = val;
         return;
     case 0xffffc5:
-        s->dctr = val & 0x7ff0ff;
-        s->pci_mode = ((s->dctr >> DCTR_HM_SHIFT) & 7) == DCTR_HM_PCI;
+        qatomic_set(&s->dctr, val & 0x7ff0ff);  /* the i960 reads HINTA */
+        qatomic_set(&s->pci_mode,
+                    ((s->dctr >> DCTR_HM_SHIFT) & 7) == DCTR_HM_PCI);
         dsp_hc_raise(s);
         dsp_update_irqs(s);
         dma_service(s);
-        sonic_hdsp_update_irq(s->hub);      /* HINTA goes to the i960 */
+        dsp_hub_irq(s->hub);                /* HINTA goes to the i960 */
         return;
     case 0xffffcd:
         dsp_dsp_to_host_push(s, val);
@@ -1396,7 +1527,8 @@ static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr)
     }
     if (addr - SONIC_DSP_IO_BASE < SONIC_DSP_IO_WORDS) {
         /* The card decodes 11 bits: every 0x800 words is the same RAM. */
-        return s->hub->io_ram[(addr - SONIC_DSP_IO_BASE) & 0x7ff];
+        return qatomic_read(&s->hub->io_ram[(addr - SONIC_DSP_IO_BASE) &
+                                            0x7ff]);
     }
     if (space == DSP56300_SPACE_P && addr >= DSP_BOOT_ROM &&
         addr < DSP_BOOT_ROM + 0xc00) {
@@ -1424,7 +1556,8 @@ static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
         return;
     }
     if (addr - SONIC_DSP_IO_BASE < SONIC_DSP_IO_WORDS) {
-        s->hub->io_ram[(addr - SONIC_DSP_IO_BASE) & 0x7ff] = val & 0xffffff;
+        qatomic_set(&s->hub->io_ram[(addr - SONIC_DSP_IO_BASE) & 0x7ff],
+                    val & 0xffffff);
         return;
     }
     /* Log the first few off-the-end accesses only. */
@@ -1457,12 +1590,25 @@ static const DSP56300Ops dsp_ops = {
 /* ------------------------------------------------------------------ */
 
 static void dsp_catch_up_to(SonicHDSPState *h);
+static void dsp_run_all_to(SonicHDSPState *h, int64_t until);
+static void dsp_advance_one(SonicHDSPDSPState *s, int64_t until);
+static int64_t dsp_horizon_raise(SonicHDSPState *h, int64_t t);
 
 /*
  * A host-port access crosses the secondary bus: charge the i960 ~10 PCI
  * clocks.
  */
 #define DSP_HOSTPORT_ACCESS_NS  300
+/* How long DMA channel 2 waits on a core's FIFO before retrying next slice. */
+#define DSP_DMA_WAIT_NS         (50 * 1000)
+/* How long an access waits for a core's thread before running it itself. */
+#define DSP_WAIT_NS             (500 * 1000)
+/* Core time a threaded core runs inline after the i960's host command. */
+#define DSP_HC_TAKE_NS          1000
+/* How long the i960 waits for the cores before ending its slice. */
+#define DSP_BOUND_WAIT_NS       (50 * 1000)
+/* Under x-iop-sync the clock outruns the host: never give up on a core. */
+#define DSP_BOUND_SYNC_WAIT_NS  (2000LL * 1000 * 1000)
 
 /*
  * Run the cores up to now before a host access, so a bounded poll sees the
@@ -1472,13 +1618,86 @@ static void dsp_catch_up(SonicHDSPDSPState *s)
 {
     SonicHDSPState *h = s->hub;
 
-    if (h->iop_in_slice) {
-        sonic_hdsp_dsp_wait_present(h);
+    if (sonic_hdsp_iop_caller(h)) {
+        sonic_hdsp_dsp_wait_present(h, s);
         h->cpu.insn_cycles += MAX(1, muldiv64(DSP_HOSTPORT_ACCESS_NS,
                                               h->iop_clock,
                                               NANOSECONDS_PER_SECOND));
     }
-    dsp_catch_up_to(h);
+    if (h->dsp_threads) {
+        dsp_advance_one(s, sonic_hdsp_local_ns(h));     /* the access cost */
+    } else {
+        dsp_catch_up_to(h);
+    }
+}
+
+/*
+ * Let the cores' own threads reach @t, not the main loop: @only, or all.
+ * False if one is still behind after @wait_ns of host time.
+ */
+static bool dsp_wait_threads(SonicHDSPState *h, SonicHDSPDSPState *only,
+                             int64_t t, int64_t wait_ns)
+{
+    int64_t deadline = 0;
+
+    dsp_horizon_raise(h, t);
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *s = only ? only : h->dsp[n];
+
+        if (only && s && !qatomic_read(&s->parked) &&
+            qatomic_read(&s->t_ns) < t) {
+            qatomic_inc(&h->dsp_access_waits);
+        }
+        for (unsigned k = 1; s && !qatomic_read(&s->parked) &&
+             qatomic_read(&s->t_ns) < t; k++) {
+            if (!(k % 64)) {
+                int64_t now = get_clock();
+
+                /* The clock can be a system call: read it only once waiting. */
+                if (!deadline) {
+                    deadline = now + wait_ns;
+                } else if (now > deadline) {
+                    return false;
+                }
+            }
+            g_thread_yield();
+        }
+        if (only) {
+            break;
+        }
+    }
+    return true;
+}
+
+/* Whether every running core has reached @t, waiting a little if not. */
+bool sonic_hdsp_dsp_bound(SonicHDSPState *h, int64_t t)
+{
+    return dsp_wait_threads(h, NULL, t, h->iop_sync ? DSP_BOUND_SYNC_WAIT_NS :
+                                                      DSP_BOUND_WAIT_NS);
+}
+
+/* How far @t is past the slowest running core. */
+int64_t sonic_hdsp_dsp_lead(SonicHDSPState *h, int64_t t)
+{
+    int64_t lead = 0;
+
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *s = h->dsp[n];
+
+        if (s && !qatomic_read(&s->parked)) {
+            lead = MAX(lead, t - qatomic_read(&s->t_ns));
+        }
+    }
+    return lead;
+}
+
+/* A host-port access from the i960, which dsp_catch_up then times. */
+static void dsp_access_begin(SonicHDSPDSPState *s)
+{
+    if (s->hub->dsp_threads) {
+        dsp_wait_threads(s->hub, s, sonic_hdsp_local_ns(s->hub), DSP_WAIT_NS);
+    }
+    dsp_lock(s);
 }
 
 static uint64_t dsp_bar_read(void *opaque, hwaddr off, unsigned size)
@@ -1486,7 +1705,9 @@ static uint64_t dsp_bar_read(void *opaque, hwaddr off, unsigned size)
     SonicHDSPDSPState *s = opaque;
     uint32_t v = 0;
 
+    dsp_access_begin(s);
     if (s->in_reset) {
+        dsp_unlock(s);
         return UINT32_MAX >> (32 - 8 * size);
     }
     dsp_catch_up(s);
@@ -1517,6 +1738,7 @@ static uint64_t dsp_bar_read(void *opaque, hwaddr off, unsigned size)
         }
         break;
     }
+    dsp_unlock(s);
     return v >> ((off & 3) * 8);
 }
 
@@ -1525,7 +1747,9 @@ static void dsp_bar_write(void *opaque, hwaddr off, uint64_t val,
 {
     SonicHDSPDSPState *s = opaque;
 
+    dsp_access_begin(s);
     if (s->in_reset) {
+        dsp_unlock(s);
         return;
     }
     dsp_catch_up(s);
@@ -1540,6 +1764,10 @@ static void dsp_bar_write(void *opaque, hwaddr off, uint64_t val,
         s->hcvr = (val & 0x80ff);   /* HC, HV and HNMI */
         s->hc_raised = 0;
         dsp_hc_raise(s);
+        if (s->hub->dsp_threads) {
+            /* Take it now, so the i960 sees what its handler changes. */
+            dsp_advance_one(s, s->t_ns + DSP_HC_TAKE_NS);
+        }
         break;
     default:
         if (off >= 0x1c && s->tx_count < SONIC_DSP_FIFO_DEPTH) {
@@ -1560,6 +1788,7 @@ static void dsp_bar_write(void *opaque, hwaddr off, uint64_t val,
     }
     dsp_update_irqs(s);
     dma_service(s);
+    dsp_unlock(s);
 }
 
 static const MemoryRegionOps dsp_bar_ops = {
@@ -1573,7 +1802,7 @@ static const MemoryRegionOps dsp_bar_ops = {
 /* A held-in-reset or hidden chip does not answer a configuration cycle. */
 static bool dsp_answers(SonicHDSPDSPState *s)
 {
-    if (s->in_reset || !s->pci_mode) {
+    if (qatomic_read(&s->in_reset) || !qatomic_read(&s->pci_mode)) {
         return false;       /* in reset, or the HI32 is not yet in PCI mode */
     }
     return s->hub->iop_access ||
@@ -1609,7 +1838,7 @@ static void dsp_clear(SonicHDSPDSPState *s)
     s->hctr = 0;
     s->hcvr = 0;
     s->hc_raised = 0;
-    s->dctr = 0;
+    qatomic_set(&s->dctr, 0);
     s->tx_count = 0;
     s->tx_hold_count = 0;
     s->rx_count = 0;
@@ -1625,6 +1854,8 @@ static void dsp_clear(SonicHDSPDSPState *s)
  * peripherals; leaving it starts the bootstrap, which puts the HI32 in PCI
  * target mode and waits for the host's program.
  */
+static void dsp_thread_restart(SonicHDSPDSPState *s, int64_t now);
+
 void sonic_hdsp_dsp_reset_line(SonicHDSPState *h, unsigned n, bool held)
 {
     SonicHDSPDSPState *s = h->dsp[n];
@@ -1632,18 +1863,26 @@ void sonic_hdsp_dsp_reset_line(SonicHDSPState *h, unsigned n, bool held)
     if (!s) {
         return;
     }
+    dsp_lock(s);
     if (held) {
         dsp_clear(s);
         dsp_core_reset(s, DSP_BOOT_ROM);
-        s->pci_mode = false;
-        h->glue_intreq &= ~(1u << n);       /* its pin is released */
+        qatomic_set(&s->pci_mode, false);
+        qatomic_fetch_and(&h->glue_intreq, ~(1u << n));  /* pin released */
         sonic_hdsp_update_irq(h);
     } else if (s->in_reset) {
-        s->dctr = DCTR_HM_PCI << DCTR_HM_SHIFT;
-        s->pci_mode = true;
+        qatomic_set(&s->dctr, DCTR_HM_PCI << DCTR_HM_SHIFT);
+        qatomic_set(&s->pci_mode, true);
         s->boot = SONIC_DSP_BOOT_COUNT;
     }
-    s->in_reset = held;
+    qatomic_set(&s->in_reset, held);
+    if (h->dsp_threads) {
+        if (!held) {
+            dsp_thread_restart(s, sonic_hdsp_local_ns(h));
+        }
+        dsp_unlock(s);
+        return;
+    }
     if (!held && h->dsp_timer && !timer_pending(h->dsp_timer)) {
         /* The slice timer sleeps while every DSP is in reset: restart it. */
         int64_t now = now_ns();
@@ -1656,6 +1895,9 @@ void sonic_hdsp_dsp_reset_line(SonicHDSPState *h, unsigned n, bool held)
     }
 }
 
+static void dsp_thread_start(SonicHDSPDSPState *s);
+static void dsp_threads_stop(SonicHDSPState *h);
+
 static void dsp_realize(PCIDevice *d, Error **errp)
 {
     SonicHDSPDSPState *s = SGI_SONIC_HDSP_DSP(d);
@@ -1667,6 +1909,10 @@ static void dsp_realize(PCIDevice *d, Error **errp)
     }
     memory_region_init_io(&s->bar0, OBJECT(d), &dsp_bar_ops, s,
                           "sgi-sonic-hdsp.dsp-host-port", DSP_BAR_SIZE);
+    if (s->hub->dsp_threads) {
+        /* The core's lock covers it: the i960's thread needs no BQL here. */
+        memory_region_enable_lockless_io(&s->bar0);
+    }
     pci_register_bar(d, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->bar0);
     pci_config_set_interrupt_pin(d->config, 1);
     /* CSID reads 0 until the DSP's own boot program writes it. */
@@ -1697,12 +1943,17 @@ static void dsp_realize(PCIDevice *d, Error **errp)
                         SONIC_DSP_XMEM_WORDS);
     dsp56300_set_memory(&s->core, DSP56300_SPACE_Y, s->ymem,
                         SONIC_DSP_YMEM_WORDS);
-    s->in_reset = true;
+    qatomic_set(&s->in_reset, true);
+    if (s->hub->dsp_threads) {
+        dsp_thread_start(s);
+    }
 }
 
 static void dsp_exit(PCIDevice *d)
 {
     SonicHDSPDSPState *s = SGI_SONIC_HDSP_DSP(d);
+
+    dsp_threads_stop(s->hub);
 
     if (s->migration_blocker) {
         migrate_del_blocker(&s->migration_blocker);
@@ -1717,13 +1968,18 @@ static void dsp_reset(DeviceState *dev)
 {
     SonicHDSPDSPState *s = SGI_SONIC_HDSP_DSP(dev);
 
+    dsp_lock(s);
     dsp_clear(s);
     dsp_core_reset(s, DSP_BOOT_ROM);
     /* Out of reset in PCI target mode, as after the glue's reset byte. */
-    s->dctr = DCTR_HM_PCI << DCTR_HM_SHIFT;
-    s->pci_mode = true;
+    qatomic_set(&s->dctr, DCTR_HM_PCI << DCTR_HM_SHIFT);
+    qatomic_set(&s->pci_mode, true);
     s->boot = SONIC_DSP_BOOT_COUNT;
-    s->in_reset = false;
+    qatomic_set(&s->in_reset, false);
+    if (s->hub->dsp_threads) {
+        dsp_thread_restart(s, now_ns());
+    }
+    dsp_unlock(s);
 }
 
 static int dsp_post_load(void *opaque, int version_id)
@@ -1743,13 +1999,15 @@ static int dsp_post_load(void *opaque, int version_id)
         }
     }
     s->dma_busy = 0;
+    memset(s->irq_level, -1, sizeof(s->irq_level));
+    s->irq_key = 0;
     /* Network-mode slot timing is runtime state: start the ports over. */
     for (unsigned n = 0; n < SONIC_DSP_NESSI; n++) {
         s->essi[n].slot_armed = 0;
     }
     /* The board's own load ran first and saw this DSP still in reset. */
     if (!s->in_reset && s->hub && s->hub->dsp_timer &&
-        !timer_pending(s->hub->dsp_timer)) {
+        !s->hub->dsp_threads && !timer_pending(s->hub->dsp_timer)) {
         timer_mod(s->hub->dsp_timer, now_ns() + DSP_SLICE_NS);
     }
     return 0;
@@ -1914,24 +2172,24 @@ static void dsp_post_run(SonicHDSPDSPState *s, uint64_t cycles)
     dma_service(s);
 }
 
+/* An idle core is waiting on the world: its time still passes. */
+static void dsp_run_core(SonicHDSPDSPState *s, uint64_t cycles)
+{
+    if (cycles && !s->in_reset && s->boot == SONIC_DSP_BOOT_RUN) {
+        dsp_core_run(s, cycles);
+        dsp_post_run(s, cycles);
+    }
+}
+
 static void dsp_run_cores(SonicHDSPState *h, int64_t ns)
 {
     uint64_t total = (uint64_t)ns * h->dsp_clock + h->dsp_ns_rem;
-    uint64_t cycles = total / NANOSECONDS_PER_SECOND;
 
     h->dsp_ns_rem = total % NANOSECONDS_PER_SECOND;
-    if (!cycles) {
-        return;
-    }
     for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
-        SonicHDSPDSPState *s = h->dsp[n];
-
-        if (!s || s->in_reset || s->boot != SONIC_DSP_BOOT_RUN) {
-            continue;
+        if (h->dsp[n]) {
+            dsp_run_core(h->dsp[n], total / NANOSECONDS_PER_SECOND);
         }
-        /* An idle core is waiting on the world: its time still passes. */
-        dsp_core_run(s, cycles);
-        dsp_post_run(s, cycles);
     }
 }
 
@@ -2023,12 +2281,276 @@ static void dsp_catch_up_to(SonicHDSPState *h)
     }
 }
 
-/* Make the core wait out any lead the DSPs have on it, as a port does. */
-void sonic_hdsp_dsp_wait_present(SonicHDSPState *h)
-{
-    int64_t ahead = h->dsp_last_ns - sonic_hdsp_local_ns(h);
+/* ------------------------------------------------------------------ */
+/* One host thread per core (dsp-threads)                             */
+/* ------------------------------------------------------------------ */
 
-    if (h->iop_in_slice && ahead > 0) {
+/* A thread's chunk between looks at its lock, and its sleep when caught up. */
+#define DSP_THREAD_STEP_NS      (20 * 1000)
+
+static uint64_t frames_at(SonicHDSPState *h, int64_t t)
+{
+    return t > h->frame_epoch_ns ?
+           muldiv64(t - h->frame_epoch_ns, h->sample_rate,
+                    NANOSECONDS_PER_SECOND) : 0;
+}
+
+/* Put a core on the sample clock at @now without waking its thread. */
+static void dsp_thread_place(SonicHDSPDSPState *s, int64_t now)
+{
+    qatomic_set(&s->t_ns, now);
+    s->t_ns_rem = 0;
+    s->frame_count = frames_at(s->hub, now);
+    for (unsigned k = 0; k < SONIC_DSP_NESSI; k++) {
+        s->essi[k].slot_armed = 0;
+    }
+}
+
+/* A core joins the sample clock at @now, from reset or after a stall. */
+static void dsp_thread_restart(SonicHDSPDSPState *s, int64_t now)
+{
+    dsp_thread_place(s, now);
+    qatomic_set(&s->parked, false);     /* the i960 waits for it from here */
+    qemu_cond_signal(&s->wake);
+}
+
+static void dsp_run_one(SonicHDSPDSPState *s, int64_t ns)
+{
+    uint64_t total = (uint64_t)ns * s->hub->dsp_clock + s->t_ns_rem;
+
+    if (dsp_off_thread(s)) {
+        qatomic_add(&s->hub->dsp_inline_cycles, total / NANOSECONDS_PER_SECOND);
+    }
+    s->t_ns_rem = total % NANOSECONDS_PER_SECOND;
+    dsp_run_core(s, total / NANOSECONDS_PER_SECOND);
+}
+
+/* dsp_advance for one core on its own timeline; the caller holds its lock. */
+static void dsp_advance_one(SonicHDSPDSPState *s, int64_t until)
+{
+    SonicHDSPState *h = s->hub;
+    int64_t t = s->t_ns, next_frame;
+    unsigned slots = 0;
+
+    if (t < until && (s->in_reset || s->boot != SONIC_DSP_BOOT_RUN)) {
+        dsp_thread_place(s, until);         /* no work: its thread sleeps on */
+        return;
+    }
+    if (dsp_off_thread(s) && t < until - DSP_MAX_CATCHUP_NS) {
+        /* Other threads run 2 ms of a late core at most; no frame is lost. */
+        qatomic_inc(&h->dsp_catchup_caps);
+        until = t + DSP_MAX_CATCHUP_NS;
+    }
+    next_frame = frame_time(h, s->frame_count + 1);
+    while (t < until) {
+        int64_t slot_t = essi_next_slot_one(s, t);
+        int64_t t1 = MIN(MIN(until, MAX(next_frame, t)), MAX(slot_t, t));
+
+        if (t1 > t) {
+            dsp_run_one(s, t1 - t);
+        }
+        t = t1;
+        qatomic_set(&s->t_ns, t);
+        slots += essi_slots_fire_one(s, t);
+        if (slots >= DSP_MAX_SLOTS_PER_SLICE) {
+            dsp_thread_restart(s, until);
+            break;
+        }
+        if (t >= next_frame) {
+            s->frame_count++;
+            next_frame = frame_time(h, s->frame_count + 1);
+            if (!s->in_reset && s->boot == SONIC_DSP_BOOT_RUN) {
+                essi_frame(s);
+            }
+        }
+    }
+}
+
+/* Where a core may run to: the earliest running peer plus dsp-skew-ns. */
+static int64_t dsp_peer_limit(SonicHDSPDSPState *s)
+{
+    SonicHDSPState *h = s->hub;
+    int64_t limit = INT64_MAX;
+
+    if (!h->dsp_skew_ns) {
+        return limit;
+    }
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *p = h->dsp[n];
+
+        if (p && p != s && !qatomic_read(&p->parked)) {
+            limit = MIN(limit, qatomic_read(&p->t_ns) +
+                               (int64_t)h->dsp_skew_ns);
+        }
+    }
+    return limit;
+}
+
+/* Move the cores' shared horizon up to @t; returns the new horizon. */
+static int64_t dsp_horizon_raise(SonicHDSPState *h, int64_t t)
+{
+    int64_t old = qatomic_read(&h->dsp_horizon);
+
+    while (old < t) {
+        int64_t seen = qatomic_cmpxchg(&h->dsp_horizon, old, t);
+
+        if (seen == old) {
+            return t;
+        }
+        old = seen;
+    }
+    return old;
+}
+
+/* Run to the horizon; read the clock (maybe a system call) only there. */
+static void *dsp_thread(void *opaque)
+{
+    SonicHDSPDSPState *s = opaque;
+    SonicHDSPState *h = s->hub;
+
+#ifdef CONFIG_LINUX
+    prctl(PR_SET_TIMERSLACK, 1000UL);   /* short sleeps stay short */
+#endif
+    qemu_mutex_lock(&s->lock);
+    while (!h->threads_quit) {
+        int64_t horizon, target, t = s->t_ns;
+
+        if (!qatomic_read(&h->threads_run) || s->in_reset || h->dsp_sync ||
+            s->boot != SONIC_DSP_BOOT_RUN) {
+            qatomic_set(&s->parked, true);  /* a loading core has no work */
+            qemu_cond_wait(&s->wake, &s->lock);
+            qatomic_set(&s->parked, false);
+            continue;
+        }
+        horizon = qatomic_read(&h->dsp_horizon);
+        if (t >= horizon) {
+            horizon = dsp_horizon_raise(h, now_ns());
+            if (horizon - t < DSP_THREAD_STEP_NS) {
+                qemu_mutex_unlock(&s->lock);
+                g_usleep(DSP_THREAD_STEP_NS / 1000);
+                qemu_mutex_lock(&s->lock);
+            }
+            continue;
+        }
+        target = MIN(MIN(horizon, dsp_peer_limit(s)), t + DSP_THREAD_STEP_NS);
+        if (target > t) {
+            dsp_advance_one(s, target);
+        }
+        if (qatomic_read(&s->lock_waiters) || target <= t) {
+            qemu_mutex_unlock(&s->lock);
+            if (target > t) {
+                while (qatomic_read(&s->lock_waiters)) {
+                    cpu_relax();        /* a main-loop access goes first */
+                }
+            } else {
+                g_thread_yield();       /* a running peer is behind */
+            }
+            qemu_mutex_lock(&s->lock);
+        }
+    }
+    qemu_mutex_unlock(&s->lock);
+    return NULL;
+}
+
+/* The main loop runs every core to @until, frame by frame in index order. */
+static void dsp_run_all_to(SonicHDSPState *h, int64_t until)
+{
+    int64_t t = until;
+
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        if (h->dsp[n]) {
+            dsp_lock(h->dsp[n]);
+            if (!h->dsp[n]->in_reset) {
+                t = MIN(t, h->dsp[n]->t_ns);
+            }
+        }
+    }
+    h->main_holds_all = true;
+    while (t < until) {
+        t = MIN(until, MAX(t + 1, frame_time(h, frames_at(h, t) + 1)));
+        for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+            if (h->dsp[n] && !h->dsp[n]->in_reset) {
+                dsp_advance_one(h->dsp[n], t);
+            }
+        }
+    }
+    h->main_holds_all = false;
+    for (unsigned n = SONIC_HDSP_NUM_DSP; n-- > 0;) {
+        if (h->dsp[n]) {
+            dsp_unlock(h->dsp[n]);
+        }
+    }
+}
+
+/* x-dsp-sync, for tests: threads parked, this timer runs the cores. */
+static void dsp_sync_slice(void *opaque)
+{
+    SonicHDSPState *h = opaque;
+    int64_t now = now_ns();
+
+    dsp_run_all_to(h, now);
+    timer_mod(h->dsp_timer, now + DSP_SLICE_NS);
+}
+
+/* A stopped VM parks every core, so nothing moves while it is saved. */
+static void dsp_vm_state(void *opaque, bool running, RunState state)
+{
+    SonicHDSPState *h = opaque;
+
+    qatomic_set(&h->threads_run, running);
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        if (h->dsp[n] && h->dsp[n]->thread_live) {
+            dsp_lock(h->dsp[n]);
+            qemu_cond_signal(&h->dsp[n]->wake);
+            dsp_unlock(h->dsp[n]);
+        }
+    }
+}
+
+static void dsp_thread_start(SonicHDSPDSPState *s)
+{
+    g_autofree char *name = g_strdup_printf("hdsp-dsp%u", s->index);
+
+    qemu_mutex_init(&s->lock);
+    qemu_cond_init(&s->wake);
+    qemu_thread_create(&s->thread, name, dsp_thread, s, QEMU_THREAD_JOINABLE);
+    s->thread_live = true;
+}
+
+/* Stop every core's thread: the first DSP to go takes its peers' with it. */
+static void dsp_threads_stop(SonicHDSPState *h)
+{
+    if (!h->dsp_threads || h->threads_quit) {
+        return;
+    }
+    qatomic_set(&h->threads_quit, true);
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *s = h->dsp[n];
+
+        if (s && s->thread_live) {
+            qemu_mutex_lock(&s->lock);
+            qemu_cond_signal(&s->wake);
+            qemu_mutex_unlock(&s->lock);
+            qemu_thread_join(&s->thread);
+            s->thread_live = false;
+        }
+    }
+}
+
+/* Make the core wait out any lead @only (all DSPs if NULL) has on it. */
+void sonic_hdsp_dsp_wait_present(SonicHDSPState *h, SonicHDSPDSPState *only)
+{
+    int64_t lead = h->dsp_last_ns, ahead;
+
+    for (unsigned n = 0; h->dsp_threads && n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *s = h->dsp[n];
+
+        if (s && (!only || s == only) && !qatomic_read(&s->in_reset)) {
+            lead = MAX(lead, qatomic_read(&s->t_ns));
+        }
+    }
+    ahead = lead - sonic_hdsp_local_ns(h);
+    if (sonic_hdsp_iop_caller(h) && ahead > 0) {
         h->cpu.insn_cycles += muldiv64(ahead, h->iop_clock,
                                        NANOSECONDS_PER_SECOND) + 1;
     }
@@ -2037,17 +2559,44 @@ void sonic_hdsp_dsp_wait_present(SonicHDSPState *h)
 /* Bring the DSPs up to the i960's present, for a DMA that waits on them. */
 void sonic_hdsp_dsp_sync(SonicHDSPState *h)
 {
+    if (h->dsp_threads) {
+        /* The threads move on their own; a full FIFO waits in dsp_dma_poll. */
+        dsp_horizon_raise(h, sonic_hdsp_local_ns(h));
+        return;
+    }
     dsp_catch_up_to(h);
 }
 
-bool sonic_hdsp_dsp_tx_room(const SonicHDSPDSPState *s)
+/*
+ * Whether DMA channel 2 can move a word to (@tx) or from a core's FIFO. With
+ * dsp-threads it gives the core's thread a moment to make room first.
+ */
+static bool dsp_dma_poll(SonicHDSPDSPState *s, bool tx)
 {
-    return s->tx_count < SONIC_DSP_FIFO_DEPTH;
+    int64_t deadline = get_clock() + DSP_DMA_WAIT_NS;
+
+    for (;;) {
+        bool ok;
+
+        dsp_lock(s);
+        ok = tx ? s->tx_count < SONIC_DSP_FIFO_DEPTH : s->rx_count > 0;
+        dsp_unlock(s);
+        if (ok || !s->hub->dsp_threads || qatomic_read(&s->parked) ||
+            get_clock() > deadline) {
+            return ok;
+        }
+        g_thread_yield();
+    }
 }
 
-bool sonic_hdsp_dsp_rx_ready(const SonicHDSPDSPState *s)
+bool sonic_hdsp_dsp_tx_room(SonicHDSPDSPState *s)
 {
-    return s->rx_count > 0;
+    return dsp_dma_poll(s, true);
+}
+
+bool sonic_hdsp_dsp_rx_ready(SonicHDSPDSPState *s)
+{
+    return dsp_dma_poll(s, false);
 }
 
 /* The DSP whose host data window holds secondary address @addr, or NULL. */
@@ -2099,12 +2648,49 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
     if (h->box) {
         sonic_ada8824_set_rate(h->box, h->sample_rate);
     }
+    if (h->dsp_skew_ns > NANOSECONDS_PER_SECOND) {
+        error_setg(errp, "sgi-sonic-hdsp: x-dsp-skew-ns must be at most 1 s");
+        return false;
+    }
+    /* Threads would make icount and record/replay nondeterministic. */
+    if (h->dsp_threads_prop == ON_OFF_AUTO_AUTO) {
+        h->dsp_threads = !icount_enabled() && !qtest_enabled() &&
+                         replay_mode == REPLAY_MODE_NONE;
+    } else if (h->dsp_threads_prop == ON_OFF_AUTO_ON) {
+        if (icount_enabled() || replay_mode != REPLAY_MODE_NONE) {
+            error_setg(errp, "sgi-sonic-hdsp: dsp-threads=on cannot run "
+                       "with icount or record/replay");
+            return false;
+        }
+        h->dsp_threads = true;
+    }
+    if (h->dsp_threads) {
+        error_setg(&h->threads_blocker, "sgi-sonic-hdsp: dsp-threads does "
+                   "not support migration");
+        if (migrate_add_blocker(&h->threads_blocker, errp) < 0) {
+            return false;
+        }
+        h->vmse = qemu_add_vm_change_state_handler(dsp_vm_state, h);
+        h->threads_run = runstate_is_running();
+        if (h->dsp_sync) {
+            h->dsp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_sync_slice, h);
+        }
+        return true;
+    }
     h->dsp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_slice, h);
     return true;
 }
 
 void sonic_hdsp_dsp_unrealize(SonicHDSPState *h)
 {
+    dsp_threads_stop(h);
+    if (h->vmse) {
+        qemu_del_vm_change_state_handler(h->vmse);
+        h->vmse = NULL;
+    }
+    if (h->threads_blocker) {
+        migrate_del_blocker(&h->threads_blocker);
+    }
     if (h->dsp_timer) {
         timer_free(h->dsp_timer);
         h->dsp_timer = NULL;
@@ -2115,11 +2701,31 @@ void sonic_hdsp_dsp_board_reset(SonicHDSPState *h)
 {
     int64_t now = now_ns();
 
+    /* The epoch and shared RAM are every core's: hold them all, in order. */
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        if (h->dsp[n]) {
+            dsp_lock(h->dsp[n]);
+        }
+    }
     h->dsp_last_ns = now;
     h->frame_epoch_ns = now;
     h->frame_count = 0;
     h->dsp_ns_rem = 0;
     memset(h->io_ram, 0, sizeof(h->io_ram));
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        if (h->dsp[n]) {
+            if (h->dsp_threads) {
+                dsp_thread_restart(h->dsp[n], now);
+            }
+            dsp_unlock(h->dsp[n]);
+        }
+    }
+    if (h->dsp_threads) {
+        if (h->dsp_timer) {
+            timer_mod(h->dsp_timer, now + DSP_SLICE_NS);
+        }
+        return;
+    }
     timer_del(h->dsp_timer);
     if (dsp_any_out_of_reset(h)) {
         timer_mod(h->dsp_timer, now + DSP_SLICE_NS);
@@ -2139,6 +2745,9 @@ void sonic_hdsp_dsp_post_load(SonicHDSPState *h)
 {
     int64_t now = now_ns();
 
+    if (h->dsp_threads) {
+        return;             /* migration is blocked */
+    }
     h->dsp_last_ns = now - h->mig_dsp_age;
     h->frame_epoch_ns = now - h->mig_frame_epoch_age;
     h->dsp_ns_rem %= NANOSECONDS_PER_SECOND;

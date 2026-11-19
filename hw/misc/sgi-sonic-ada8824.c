@@ -13,9 +13,13 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "hw/misc/sgi-sonic-ada8824.h"
+#include "qemu/main-loop.h"
+#include "qemu/atomic.h"
+#include "qemu/lockable.h"
 
 /* A per-word condition would flood the log: say it once per site. */
 #define LOG_UNIMP_ONCE(...) \
@@ -48,11 +52,12 @@ void sonic_ada8824_set_rate(SonicAda8824State *b, uint32_t hz)
 /* Audio                                                              */
 /* ------------------------------------------------------------------ */
 
+/* The consumer side of the ring: the audio backend, on the main loop. */
 static void ada_drain(SonicAda8824State *b)
 {
     size_t bytes = b->audio_channels * sizeof(int32_t);
 
-    while (b->voice && b->ring_count) {
+    while (b->voice && qatomic_load_acquire(&b->ring_count)) {
         size_t n = audio_be_write(b->audio_be, b->voice,
                                   b->ring[b->ring_head], bytes);
 
@@ -60,7 +65,7 @@ static void ada_drain(SonicAda8824State *b)
             return;             /* the backend is full: try at its callback */
         }
         b->ring_head = (b->ring_head + 1) % SONIC_ADA_RING_FRAMES;
-        b->ring_count--;
+        qatomic_dec(&b->ring_count);
     }
 }
 
@@ -92,6 +97,15 @@ static bool ada_audio_open(SonicAda8824State *b)
     return true;
 }
 
+static void ada_drain_bh(void *opaque)
+{
+    SonicAda8824State *b = opaque;
+
+    if (ada_audio_open(b)) {
+        ada_drain(b);
+    }
+}
+
 /*
  * @slot is the network-mode slot or -1; only the first @audio_channels
  * words are kept (approximation).
@@ -113,16 +127,19 @@ static void ada_audio_word(SonicAda8824State *b, uint32_t word, int slot)
         return;
     }
     b->frame_pos = 0;
-    b->frames_out++;
-    if (b->ring_count == SONIC_ADA_RING_FRAMES) {
-        b->frames_dropped++;
+    qatomic_set(&b->frames_out, b->frames_out + 1);
+    if (qatomic_load_acquire(&b->ring_count) == SONIC_ADA_RING_FRAMES) {
+        qatomic_set(&b->frames_dropped, b->frames_dropped + 1);
         return;
     }
-    memcpy(b->ring[(b->ring_head + b->ring_count) % SONIC_ADA_RING_FRAMES],
-           b->frame, sizeof(b->frame));
-    b->ring_count++;
-    if (ada_audio_open(b)) {
-        ada_drain(b);
+    memcpy(b->ring[b->ring_tail], b->frame, sizeof(b->frame));
+    b->ring_tail = (b->ring_tail + 1) % SONIC_ADA_RING_FRAMES;
+    qatomic_inc(&b->ring_count);        /* a full barrier: the frame first */
+    if (bql_locked()) {
+        ada_drain_bh(b);
+    } else if (!qatomic_read(&b->voice)) {
+        /* A DSP thread: the main loop opens the voice; its callback drains. */
+        qemu_bh_schedule(b->drain_bh);
     }
 }
 
@@ -158,6 +175,7 @@ static void ada_command(SonicAda8824State *b, uint32_t word)
 void sonic_ada8824_tx(SonicAda8824State *b, uint32_t word, unsigned wl,
                       int slot)
 {
+    QEMU_LOCK_GUARD(&b->lock);
     switch (wl) {
     case 16:
         ada_command(b, word & 0xffff);
@@ -173,6 +191,7 @@ void sonic_ada8824_tx(SonicAda8824State *b, uint32_t word, unsigned wl,
 
 bool sonic_ada8824_rx(SonicAda8824State *b, uint32_t *word, unsigned wl)
 {
+    QEMU_LOCK_GUARD(&b->lock);
     if (wl == 24) {
         *word = 0;          /* the box's input side delivers silence */
         return true;
@@ -208,6 +227,8 @@ static void ada_realize(DeviceState *dev, Error **errp)
     if (!b->sample_rate) {
         b->sample_rate = 48000;
     }
+    b->drain_bh = qemu_bh_new_guarded(ada_drain_bh, b,
+                                      &DEVICE(b)->mem_reentrancy_guard);
 }
 
 static void ada_unrealize(DeviceState *dev)
@@ -218,6 +239,8 @@ static void ada_unrealize(DeviceState *dev)
         audio_be_close_out(b->audio_be, b->voice);
         b->voice = NULL;
     }
+    qemu_bh_delete(b->drain_bh);
+    b->drain_bh = NULL;
 }
 
 static ResettablePhases ada_parent_phases;
@@ -229,22 +252,34 @@ static void ada_reset_hold(Object *obj, ResetType type)
     if (ada_parent_phases.hold) {
         ada_parent_phases.hold(obj, type);
     }
+    qemu_mutex_lock(&b->lock);          /* DSP 2's thread may be producing */
     b->reply_valid = false;
     b->reply = 0;
     b->frame_pos = 0;
     b->net_words = 0;
     b->last_slot = -1;
-    b->ring_head = b->ring_count = 0;
+    b->ring_head = b->ring_tail = b->ring_count = 0;
+    qemu_mutex_unlock(&b->lock);
+}
+
+/* The counters move on DSP 2's thread: read them atomically. */
+static void ada_get_count(Object *obj, Visitor *v, const char *name,
+                          void *opaque, Error **errp)
+{
+    uint64_t val = qatomic_read((uint64_t *)opaque);
+
+    visit_type_uint64(v, name, &val, errp);
 }
 
 static void ada_instance_init(Object *obj)
 {
     SonicAda8824State *b = SGI_SONIC_ADA8824(obj);
 
-    object_property_add_uint64_ptr(obj, "frames-out", &b->frames_out,
-                                   OBJ_PROP_FLAG_READ);
-    object_property_add_uint64_ptr(obj, "frames-dropped", &b->frames_dropped,
-                                   OBJ_PROP_FLAG_READ);
+    qemu_mutex_init(&b->lock);
+    object_property_add(obj, "frames-out", "uint64", NULL, ada_get_count,
+                        NULL, NULL, &b->frames_out);
+    object_property_add(obj, "frames-dropped", "uint64", NULL, ada_get_count,
+                        NULL, NULL, &b->frames_dropped);
 }
 
 static int ada_post_load(void *opaque, int version_id)
@@ -255,7 +290,7 @@ static int ada_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     /* Frames queued for the backend are not migrated: the stream restarts. */
-    b->ring_head = b->ring_count = 0;
+    b->ring_head = b->ring_tail = b->ring_count = 0;
     return 0;
 }
 

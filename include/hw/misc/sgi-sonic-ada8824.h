@@ -13,6 +13,7 @@
 
 #include "hw/core/qdev.h"
 #include "qemu/audio.h"
+#include "qemu/thread.h"
 #include "qom/object.h"
 
 #define TYPE_SGI_SONIC_ADA8824 "sonic-ada8824"
@@ -37,14 +38,18 @@ struct SonicAda8824State {
     bool reply_valid;
     uint32_t reply;
 
-    /* Audio: samples gather into frames, frames queue for the backend. */
+    QemuMutex lock;             /* the producer's side, against reset */
+    /* Frames queue for the backend: the card produces, the main loop eats. */
+    QEMUBH *drain_bh;
     SWVoiceOut *voice;
     int32_t frame[SONIC_ADA_MAX_CHANNELS];
     uint32_t frame_pos;
     uint32_t net_words;         /* words taken from this network frame */
     int32_t last_slot;          /* the network slot of the last word */
     int32_t ring[SONIC_ADA_RING_FRAMES][SONIC_ADA_MAX_CHANNELS];
-    uint32_t ring_head, ring_count;
+    uint32_t ring_head;         /* consumer's */
+    uint32_t ring_tail;         /* producer's */
+    uint32_t ring_count;        /* atomic: frames between them */
     uint64_t frames_out;        /* frames handed to the ring */
     uint64_t frames_dropped;    /* frames lost to a full ring */
 };
