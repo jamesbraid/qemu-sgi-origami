@@ -12,13 +12,14 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use crate::iface::{Event, Idle, Pump, Read, Write};
 use crate::mem::{read_dwords, write_dword, BufSwap, HostMem};
 use crate::packet::{self, op, Header};
 use crate::regs::{self, rb_cntl};
+use crate::snap::{Get, Put};
 use crate::state::{State, WINDOW};
+use sgi_engine::{Event, Idle, Pump, Read, Write};
 
 /// Packets and dwords one call pulls before the rest waits for `run` or
 /// `advance`, so a guest's long buffers cannot hold a vCPU.
@@ -28,6 +29,8 @@ const PULL_DWORDS: u64 = 1 << 18;
 const OPS_CAP: usize = 4096;
 const QUEUED_CAP: u64 = 1 << 24;
 const EVENT_CAP: usize = 256;
+/// Distinct causes noted before further ones are dropped, so guest input cannot grow the set.
+const NOTE_CAP: usize = 1024;
 
 /// A draw or clear for the back end, in stream order. `generation` is the
 /// state block's `generation()` when the packet was parsed.
@@ -86,6 +89,7 @@ const N_IB: u8 = 5;
 const N_WAIT: u8 = 6;
 const N_PACKET: u8 = 7;
 const N_STATUS: u8 = 8;
+const N_ENGINE: u8 = 9;
 
 /// Register writes that start something this part does not model.
 const UNMODELLED: &[(u32, &str)] = &[
@@ -99,6 +103,7 @@ const UNMODELLED: &[(u32, &str)] = &[
 
 pub struct Cp<M: HostMem> {
     mem: M,
+    ops_cap: usize,
     st: State,
     rptr: u32,
     wptr: u32,
@@ -111,6 +116,7 @@ pub struct Cp<M: HostMem> {
     int_status: u32,
     stalled: bool,
     hung: bool,
+    hang_why: Option<String>,
     // Set while one packet executes.
     exec: Level,
     ib_start: Option<Level>,
@@ -125,7 +131,8 @@ pub struct Cp<M: HostMem> {
     levels: Arc<AtomicU64>,
     events: VecDeque<Event>,
     noted: HashSet<(u8, u32)>,
-    fault: Option<String>,
+    fault: Mutex<Option<String>>,
+    fault_posted: bool,
     stats: Stats,
 }
 
@@ -133,6 +140,7 @@ impl<M: HostMem> Cp<M> {
     pub fn new(mem: M) -> Cp<M> {
         Cp {
             mem,
+            ops_cap: OPS_CAP,
             st: State::new(),
             rptr: 0,
             wptr: 0,
@@ -145,6 +153,7 @@ impl<M: HostMem> Cp<M> {
             int_status: 0,
             stalled: false,
             hung: false,
+            hang_why: None,
             exec: Level::Ring,
             ib_start: None,
             wait: false,
@@ -158,7 +167,8 @@ impl<M: HostMem> Cp<M> {
             levels: Arc::new(AtomicU64::new(0)),
             events: VecDeque::new(),
             noted: HashSet::new(),
-            fault: None,
+            fault: Mutex::new(None),
+            fault_posted: false,
             stats: Stats::default(),
         }
     }
@@ -168,6 +178,7 @@ impl<M: HostMem> Cp<M> {
         // Every field is named, so a new one cannot be missed here.
         let Cp {
             mem: _,
+            ops_cap: _,
             st,
             rptr,
             wptr,
@@ -180,6 +191,7 @@ impl<M: HostMem> Cp<M> {
             int_status,
             stalled,
             hung,
+            hang_why,
             exec,
             ib_start,
             wait,
@@ -194,6 +206,7 @@ impl<M: HostMem> Cp<M> {
             events,
             noted,
             fault,
+            fault_posted,
             stats,
         } = self;
         *st = State::new();
@@ -201,12 +214,14 @@ impl<M: HostMem> Cp<M> {
         me_ram.fill(0);
         (*me_addr, *me_hi, *int_status) = (0, 0, 0);
         (*stalled, *hung, *exec, *ib_start, *wait) = (false, false, Level::Ring, None, false);
+        *hang_why = None;
         ops.clear();
         (*queued, *issued, *retired) = (0, 0, 0);
         (*rptr_wb, *scratch_wb, *fire) = (None, [None; 8], 0);
         events.clear();
         noted.clear();
-        (*fault, *stats) = (None, Stats::default());
+        *fault.get_mut().unwrap() = None;
+        (*fault_posted, *stats) = (false, Stats::default());
         self.update_levels();
     }
 
@@ -220,6 +235,16 @@ impl<M: HostMem> Cp<M> {
         self.levels.load(Ordering::Acquire)
     }
 
+    pub fn mem(&self) -> &M {
+        &self.mem
+    }
+
+    /// Draws held for the back end before the pull stops. A back end that reads the live
+    /// state when it runs an op sets 1, so a later packet has not changed it by then.
+    pub fn set_ops_cap(&mut self, n: usize) {
+        self.ops_cap = n.clamp(1, OPS_CAP);
+    }
+
     pub fn state(&self) -> &State {
         &self.st
     }
@@ -229,14 +254,34 @@ impl<M: HostMem> Cp<M> {
     }
 
     pub fn fault(&self) -> Option<String> {
-        self.fault.clone()
+        self.fault.lock().unwrap().clone()
     }
 
     /// Stop the engine from outside; the first fault stays.
-    pub fn fail(&mut self, why: &str) {
-        if self.fault.is_none() {
-            self.fault = Some(why.to_string());
-            self.post(Event::DeviceFault(why.to_string()));
+    pub fn fail(&self, why: &str) {
+        self.fault
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| why.to_string());
+    }
+
+    /// Clear a fault the stream's own reset recovers (the engine decides which).
+    pub fn clear_fault(&mut self) {
+        *self.fault.lock().unwrap() = None;
+        self.fault_posted = false;
+    }
+
+    fn faulted(&self) -> bool {
+        self.fault.lock().unwrap().is_some()
+    }
+
+    // `fail` takes `&self`, so its event is posted by the next call that can.
+    fn post_fault(&mut self) {
+        if !self.fault_posted {
+            if let Some(why) = self.fault() {
+                self.fault_posted = true;
+                self.post(Event::DeviceFault(why));
+            }
         }
     }
 
@@ -244,6 +289,111 @@ impl<M: HostMem> Cp<M> {
     pub fn raise_status(&mut self, bits: u32) {
         self.int_status |= bits;
         self.update_levels();
+    }
+
+    /// Report something the engine refused or did not model, once per text.
+    pub fn note_text(&mut self, text: String) {
+        let key = text.bytes().fold(0x811c_9dc5u32, |h, b| {
+            (h ^ b as u32).wrapping_mul(0x0100_0193)
+        });
+        self.note(N_ENGINE, key, || text);
+    }
+
+    #[cfg(test)]
+    pub fn notes_recorded(&self) -> usize {
+        self.noted.len()
+    }
+
+    /// Post an event the back end raised (a vertex fetch that reached no memory).
+    pub fn post_event(&mut self, e: Event) {
+        self.post(e);
+    }
+
+    /// Why the stream stopped for good (a failed fetch or a packet longer than the ring), if it did.
+    pub fn hang_reason(&self) -> Option<String> {
+        self.hung.then(|| {
+            self.hang_why
+                .clone()
+                .unwrap_or_else(|| "the stream was stopped when the state was saved".into())
+        })
+    }
+
+    /// Let a stream that waited for the back end go on once it has retired everything.
+    pub fn resume_if_idle(&mut self) {
+        if self.stalled && self.pending() == 0 {
+            self.stalled = false;
+        }
+    }
+
+    /// The CP's state for a snapshot. Only with no op pending: the back end
+    /// has retired everything, so no packet is half done.
+    pub fn save(&self) -> Result<Vec<u8>, String> {
+        if self.pending() > 0 || !self.ops.is_empty() {
+            return Err("the command processor still holds ops".into());
+        }
+        let mut p = Put::default();
+        self.st.save(&mut p);
+        p.words(&[self.rptr, self.wptr]);
+        p.u64(self.since_wb);
+        p.opt32(self.last_wb);
+        for ib in &self.ib {
+            p.u32(ib.is_some() as u32);
+            let (b, l, o) = ib.as_ref().map_or((0, 0, 0), |i| (i.base, i.len, i.pos));
+            p.u64(b);
+            p.words(&[l, o]);
+        }
+        self.me_ram.iter().for_each(|&w| p.u64(w));
+        p.words(&[self.me_addr, self.me_hi, self.int_status, self.fire]);
+        p.words(&[self.stalled as u32, self.hung as u32]);
+        p.opt32(self.rptr_wb);
+        self.scratch_wb.iter().for_each(|&w| p.opt32(w));
+        Ok(p.0)
+    }
+
+    /// Take a state back; the caller resets on an error.
+    pub fn load(&mut self, bytes: &[u8]) -> Result<(), String> {
+        // Read and check everything into locals first: a refused state leaves this one untouched.
+        let mut g = Get(bytes);
+        let mut st = State::new();
+        st.load(&mut g)?;
+        let (rptr, wptr) = (g.u32()?, g.u32()?);
+        let since_wb = g.u64()?;
+        let last_wb = g.opt32()?;
+        let mut ib = [None, None];
+        for slot in ib.iter_mut() {
+            let some = g.u32()? != 0;
+            let (base, len, pos) = (g.u64()?, g.u32()?, g.u32()?);
+            *slot = (some && pos <= len).then_some(Ib { base, len, pos });
+        }
+        let mut me_ram = vec![0u64; 256].into_boxed_slice();
+        for w in me_ram.iter_mut() {
+            *w = g.u64()?;
+        }
+        let (me_addr, me_hi, int_status, fire) = (g.u32()?, g.u32()?, g.u32()?, g.u32()?);
+        if me_addr > 0xff || me_hi > 0xff {
+            return Err("saved microcode RAM address is out of range".into());
+        }
+        let (stalled, hung) = (g.u32()? != 0, g.u32()? != 0);
+        let rptr_wb = g.opt32()?;
+        let mut scratch_wb = [None; 8];
+        for w in scratch_wb.iter_mut() {
+            *w = g.opt32()?;
+        }
+        g.end()?;
+        let size = 2 << rb_cntl::bufsz(st.reg(regs::CP_RB_CNTL)).clamp(2, 22);
+        if rptr >= size || wptr >= size {
+            return Err("saved ring pointers are outside the ring".into());
+        }
+        self.st = st;
+        (self.rptr, self.wptr, self.since_wb, self.last_wb) = (rptr, wptr, since_wb, last_wb);
+        (self.ib, self.me_ram, self.me_addr, self.me_hi) = (ib, me_ram, me_addr, me_hi);
+        (self.int_status, self.fire, self.stalled, self.hung) = (int_status, fire, stalled, hung);
+        (self.rptr_wb, self.scratch_wb) = (rptr_wb, scratch_wb);
+        (self.exec, self.ib_start, self.wait) = (Level::Ring, None, false);
+        self.ops.clear();
+        (self.queued, self.issued, self.retired) = (0, 0, 0);
+        self.update_levels();
+        Ok(())
     }
 
     // Back-end side.
@@ -275,7 +425,7 @@ impl<M: HostMem> Cp<M> {
     }
 
     pub fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
-        if self.fault.is_some() {
+        if self.faulted() {
             return Write::Fault;
         }
         if !self.access_ok(off, bits) {
@@ -287,7 +437,7 @@ impl<M: HostMem> Cp<M> {
     }
 
     pub fn read(&mut self, off: u32, bits: u32) -> Read {
-        if self.fault.is_some() || !self.access_ok(off, bits) {
+        if self.faulted() || !self.access_ok(off, bits) {
             return Read::Fault;
         }
         if !self.st.defined(off) {
@@ -316,6 +466,7 @@ impl<M: HostMem> Cp<M> {
     /// The pump: resume a wait for idle, pull what the stream still holds, then
     /// the write-backs, then the interrupts that follow from them.
     pub fn advance(&mut self, _now_ns: u64) -> Pump {
+        self.post_fault();
         if self.stalled && self.pending() == 0 {
             self.stalled = false;
         }
@@ -336,13 +487,14 @@ impl<M: HostMem> Cp<M> {
     }
 
     pub fn drain_events(&mut self, out: &mut Vec<Event>, max: usize) {
+        self.post_fault();
         for _ in 0..max.min(self.events.len()) {
             out.push(self.events.pop_front().unwrap());
         }
     }
 
     pub fn idle(&self) -> Idle {
-        if self.fault.is_some() {
+        if self.faulted() {
             Idle::Faulted
         } else if self.cp_active()
             || self.pending() > 0
@@ -430,8 +582,12 @@ impl<M: HostMem> Cp<M> {
             }
             regs::WAIT_UNTIL if ring => self.wait_until(val),
             regs::RBBM_SOFT_RESET if val & regs::SOFT_RESET_CP != 0 => {
+                // The queue goes with the stream: its ops would otherwise never retire.
+                self.ops.clear();
+                (self.queued, self.issued, self.retired) = (0, 0, 0);
                 (self.rptr, self.wptr, self.since_wb, self.last_wb) = (0, 0, 0, None);
                 (self.ib, self.stalled, self.hung) = ([None, None], false, false);
+                self.hang_why = None;
             }
             regs::CP_ME_RAM_ADDR => self.me_addr = val & 0xff,
             regs::CP_ME_RAM_DATAH => self.me_hi = val & 0xff,
@@ -551,6 +707,9 @@ impl<M: HostMem> Cp<M> {
     }
 
     fn note(&mut self, kind: u8, key: u32, what: impl FnOnce() -> String) {
+        if self.events.len() >= EVENT_CAP || self.noted.len() >= NOTE_CAP {
+            return;
+        }
         if self.noted.insert((kind, key)) {
             let text = what();
             log::warn!("{text}");
@@ -563,7 +722,10 @@ impl<M: HostMem> Cp<M> {
         self.post(Event::BusFault { addr, write });
         // No source says what the CP does after a master abort. A fetch cannot
         // go on without its data, so the stream stops until a CP reset.
-        self.hung |= !write;
+        if !write && !self.hung {
+            self.hung = true;
+            self.hang_why = Some(format!("a fetch at {addr:#x} reached no memory"));
+        }
     }
 
     // Host-memory writes: the read pointer, then each scratch register at
@@ -622,8 +784,8 @@ impl<M: HostMem> Cp<M> {
     fn pull(&mut self, max: usize) -> usize {
         let (mut ran, start) = (0, self.stats.dwords);
         while ran < max && self.stats.dwords - start < PULL_DWORDS {
-            let room = self.ops.len() < OPS_CAP && self.queued < QUEUED_CAP;
-            if self.fault.is_some() || self.hung || self.stalled || !self.me_running() || !room {
+            let room = self.ops.len() < self.ops_cap && self.queued < QUEUED_CAP;
+            if self.faulted() || self.hung || self.stalled || !self.me_running() || !room {
                 break;
             }
             match self.step() {
@@ -676,6 +838,7 @@ impl<M: HostMem> Cp<M> {
                 // cannot, so it stops until a CP reset and says why.
                 if 1 + n >= self.ring_dwords() {
                     self.hung = true;
+                    self.hang_why = Some(format!("packet {:#010x} is longer than the ring", h[0]));
                     self.stats.refused += 1;
                     self.note(N_PACKET, h[0], || {
                         format!("R300: packet {:#010x} is longer than the ring; the CP stops until reset", h[0])

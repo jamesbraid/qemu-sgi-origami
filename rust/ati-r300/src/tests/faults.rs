@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
-use crate::iface::{Idle, Read};
 use crate::packet::op;
+use sgi_engine::{Idle, Read};
 
 const A: u32 = 0x4310;
 const BAD: u32 = 0x2_0000;

@@ -1,36 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Host memory as the shell lends it to the engine. `MemFault`, `Swap` and
-//! `HostMem` are ported from crates/sgi-engine/src/mem.rs in
-//! jamesbraid/iris, commit 0661bb9dd.
+//! Host memory as the shell lends it to the engine: `HostMem` comes from
+//! `sgi-engine`; the chip's own byte-swap controls are here.
 
-/// An access that reached no RAM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemFault;
-
-/// Byte order of an access: reverses the bytes within each unit of that
-/// width on the way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Swap {
-    None = 0,
-    U16 = 1,
-    U32 = 2,
-    U64 = 3,
-}
-
-/// `addr` is a bus address. `ram_*` is the lock-free path for worker
-/// threads; `bus_*` may reach MMIO and is used only on the caller's thread,
-/// which is where a pulling command processor fetches.
-pub trait HostMem: Send + Sync + 'static {
-    fn ram_read(&self, addr: u64, out: &mut [u8], swap: Swap) -> Result<(), MemFault>;
-    fn ram_write(&self, addr: u64, data: &[u8], swap: Swap) -> Result<(), MemFault>;
-    fn bus_read(&self, addr: u64, out: &mut [u8], swap: Swap) -> Result<(), MemFault> {
-        self.ram_read(addr, out, swap)
-    }
-    fn bus_write(&self, addr: u64, data: &[u8], swap: Swap) -> Result<(), MemFault> {
-        self.ram_write(addr, data, swap)
-    }
-}
+pub use sgi_engine::{HostMem, MemFault, Swap};
 
 /// `CP_RB_CNTL.BUF_SWAP` and the swap field of `CP_RB_RPTR_ADDR`: the chip's
 /// own endian control, applied to the dword it loads or stores.

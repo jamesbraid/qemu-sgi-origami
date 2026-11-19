@@ -37,6 +37,8 @@ pub use crate::regdefs::REGS;
 pub const GEN_INT_CNTL: u32 = 0x40;
 pub const GEN_INT_STATUS: u32 = 0x44;
 pub const RBBM_SOFT_RESET: u32 = 0xf0;
+pub const PALETTE_INDEX: u32 = 0xb0;
+pub const PALETTE_DATA: u32 = 0xb4;
 pub const CP_RB_BASE: u32 = 0x700;
 pub const CP_RB_CNTL: u32 = 0x704;
 pub const CP_RB_RPTR_ADDR: u32 = 0x70c;
@@ -106,6 +108,8 @@ mod tests {
     #[test]
     fn the_offsets_the_engine_acts_on_are_the_definitions_offsets() {
         let named = [
+            ("crtc", "palette_index", PALETTE_INDEX),
+            ("crtc", "palette_data", PALETTE_DATA),
             ("display", "gen_int_cntl", GEN_INT_CNTL),
             ("display", "gen_int_status", GEN_INT_STATUS),
             ("display", "rbbm_soft_reset", RBBM_SOFT_RESET),

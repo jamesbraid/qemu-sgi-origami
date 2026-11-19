@@ -10,9 +10,9 @@ mod stream;
 use std::sync::{Arc, Mutex};
 
 use crate::cp::{Cp, Op};
-use crate::iface::{Event, Write};
 use crate::mem::{HostMem, MemFault, Swap};
 use crate::regs::*;
+use sgi_engine::{Event, Write};
 
 pub const RING: u32 = 0x1000;
 pub const RING_DWORDS: u32 = 64;
@@ -135,7 +135,7 @@ impl Rig {
 
     pub fn rd(&mut self, off: u32) -> u32 {
         match self.cp.read(off, 32) {
-            crate::iface::Read::Value(v) => v as u32,
+            sgi_engine::Read::Value(v) => v as u32,
             other => panic!("read {off:#x}: {other:?}"),
         }
     }

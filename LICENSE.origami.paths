@@ -1561,7 +1561,6 @@ rust/ati-r300/src/regs.rs
 rust/ati-r300/src/state.rs
 rust/ati-r300/tools/gen-regdefs.py
 rust/ati-r300/src/cp.rs
-rust/ati-r300/src/iface.rs
 rust/ati-r300/src/mem.rs
 rust/ati-r300/src/packet.rs
 rust/ati-r300/src/tests/faults.rs
@@ -1578,6 +1577,7 @@ rust/ati-r300/gpu-parity/tests/common/mod.rs
 rust/ati-r300/gpu-parity/tests/gpu_parity.rs
 rust/ati-r300/src/shader/wgsl.rs
 rust/ati-r300/src/shader/wgsl_lib.rs
+rust/ati-r300/src/snap.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
