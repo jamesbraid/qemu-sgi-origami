@@ -35,6 +35,7 @@
 #include "qemu/units.h"
 #include "qemu/module.h"
 #include "qemu/cutils.h"
+#include "qemu/bswap.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/display/sgi/engine-host.h"
@@ -1075,6 +1076,49 @@ static void odyssey_test_get_engine_busy_ns(Object *obj, Visitor *v,
     visit_type_uint64(v, name, &ns, errp);
 }
 
+/*
+ * Host-only qtest: store a 0xRRGGBBAA word at x-test-pixel-x/y of the colour
+ * field a 1280 by 1024 screen of 16-byte pixels has at base 0x2000, 80 tiles
+ * a row and the colour at byte 12 (the layout the X server programs), and
+ * tell the engine the processor wrote it. For tests of the display path.
+ */
+static void odyssey_test_set_pixel(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    uint32_t value;
+    uint64_t tile, off;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (!DEVICE(obj)->realized || s->test_pixel_x >= ODSY_BOOT_WIDTH ||
+        s->test_pixel_y >= ODSY_BOOT_HEIGHT) {
+        error_setg(errp, "x-test-pixel: no such pixel");
+        return;
+    }
+    tile = (s->test_pixel_y >> 4) * 80 + (s->test_pixel_x >> 4);
+    off = ((uint64_t)0x2000 << 4) +
+          (((tile << 8) | ((s->test_pixel_y & 15) << 4) |
+            (s->test_pixel_x & 15)) << 4) + 12;
+    if (off + 4 > memory_region_size(&s->vram)) {
+        error_setg(errp, "x-test-pixel: outside board memory");
+        return;
+    }
+    /* Board memory is host-order words that hold their bytes big-endian. */
+    {
+        uint8_t *word = memory_region_get_ram_ptr(&s->vram) + (off & ~7ULL);
+        unsigned shift = 64 - 8 * ((off & 7) + 4);
+        uint64_t mask = (uint64_t)0xffffffff << shift;
+        uint64_t old = ldq_he_p(word);
+
+        stq_he_p(word, (old & ~mask) | (((uint64_t)value << shift) & mask));
+    }
+    iris_engine_cpu_wrote(s->engine, off, 4);
+    memory_region_set_dirty(&s->vram, off, 4);
+    s->frame_dirty = true;
+}
+
 /* Host-only qtest: settle the engine and read its GPU drawing back. */
 static void odyssey_test_set_fence(Object *obj, Visitor *v, const char *name,
                                    void *opaque, Error **errp)
@@ -1124,6 +1168,8 @@ static void odyssey_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,
                                    OBJ_PROP_FLAG_READWRITE);
+    object_property_add(obj, "x-test-pixel", "uint32", NULL, NULL,
+                        odyssey_test_set_pixel, NULL, NULL);
     if (qtest_driver()) {
         object_property_add(obj, "x-test-device-fence", "bool", NULL, NULL,
                             odyssey_test_set_fence, NULL, NULL);
