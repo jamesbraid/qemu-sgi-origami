@@ -197,17 +197,21 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
 
 #[test]
 fn a_primitive_the_pipeline_does_not_draw_is_refused_and_a_clip_drop_is_reported() {
-    let mut b = bench();
-    let sc = Scene::new();
-    b.ram.put(VERTS, &floats(&LOWER_LEFT));
-    b.ram
-        .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
-    let mut p = sc.program();
-    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
-    p.0.extend(draw_list(1, 3));
-    b.submit_ib(&p.0);
-    assert!(b.notes().iter().any(|n| n.contains("primitive type 1")));
-    assert_eq!((b.eng.stats().refused, b.eng.stats().fragments), (1, 0));
+    // The wFlags triangle (7, its stream layout is not settled), the unused codes and point sprites.
+    for prim in [7, 8, 9, 10, 11] {
+        let mut b = bench();
+        let sc = Scene::new();
+        b.ram.put(VERTS, &floats(&LOWER_LEFT));
+        b.ram
+            .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+        let mut p = sc.program();
+        p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+        p.0.extend(draw_list(prim, 3));
+        b.submit_ib(&p.0);
+        let want = format!("primitive type {prim}");
+        assert!(b.notes().iter().any(|n| n.contains(&want)), "{want}");
+        assert_eq!((b.eng.stats().refused, b.eng.stats().fragments), (1, 0));
+    }
     // With clipping off a triangle behind the eye cannot be divided and is dropped, with a note.
     let mut b = bench();
     clip_triangle(&mut b, (0, 15), BEHIND_EYE, &[(0x221c, vec![1 << 16])]);

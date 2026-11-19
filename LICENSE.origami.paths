@@ -1601,6 +1601,7 @@ rust/ati-r300/include/ati_r300.h
 rust/ati-r300/src/ffi.rs
 rust/ati-r300/tests/ffi.rs
 rust/ati-r300/tools/check-header
+rust/ati-r300/src/prim.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
