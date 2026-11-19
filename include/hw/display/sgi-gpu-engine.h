@@ -1,0 +1,44 @@
+/*
+ * A board engine on the SGI GPU device and its frame lent to display images.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#ifndef HW_DISPLAY_SGI_GPU_ENGINE_H
+#define HW_DISPLAY_SGI_GPU_ENGINE_H
+
+#include "sgi_odyssey.h"
+#include "hw/display/sgi-gpu.h"
+
+typedef struct SgiGpuEngineLend SgiGpuEngineLend;
+
+/* sgi_odyssey_new() on gpu's device, waiting for it to open; NULL if not. */
+IrisEngine *sgi_gpu_vpro_engine_new(const IrisVproConfig *cfg,
+                                    const IrisEngineHost *host, SgiGpu *gpu);
+
+/* Changes whenever the VPro engine's picture may have; 0 if not a VPro's. */
+uint64_t sgi_gpu_vpro_frame_generation(IrisEngine *engine);
+
+/* Before freeing engine: stop telling it of a device loss. */
+void sgi_gpu_unwatch_engine(SgiGpu *gpu, IrisEngine *engine);
+/* Lend engine's head 0; gpu is the device the engine was built on. */
+SgiGpuEngineLend *sgi_gpu_vpro_lend_new(IrisEngine *engine, SgiGpu *gpu);
+/* Before freeing the engine: later updates find nothing to lend. */
+void sgi_gpu_engine_lend_detach(SgiGpuEngineLend *l);
+/* Waits for every queued compose. */
+void sgi_gpu_engine_lend_free(SgiGpuEngineLend *l);
+/* Returns when every compose queued so far has called its done. */
+void sgi_gpu_engine_lend_quiesce(SgiGpuEngineLend *l);
+/* Changes whenever the engine's picture may have; waits for nothing. */
+uint64_t sgi_gpu_engine_lend_generation(const SgiGpuEngineLend *l);
+/* The engine's picture size without composing; false with no video mode. */
+bool sgi_gpu_engine_lend_size(const SgiGpuEngineLend *l, uint32_t *w,
+                              uint32_t *h);
+/* The engine draws its picture into frame; false: none, or of another size. */
+bool sgi_gpu_engine_lend_compose(SgiGpuEngineLend *l, SgiGpuFrame *frame,
+                                 uint64_t *generation,
+                                 void (*done)(void *opaque, bool ok),
+                                 void *opaque);
+/* Frames composed for display images so far. */
+uint64_t sgi_gpu_engine_lend_frames(const SgiGpuEngineLend *l);
+
+#endif

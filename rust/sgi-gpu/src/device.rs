@@ -3,12 +3,13 @@
 //! open/ready/adapter/lost half of `include/hw/display/sgi-gpu.h`.
 
 use std::collections::VecDeque;
-use std::ffi::{c_char, CString};
+use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 
+use sgi_engine::GpuLoss;
 use sgi_gpu_core::{Gpu, GpuOptions};
 use parking_lot::Mutex;
 
@@ -34,6 +35,8 @@ pub struct SgiGpu {
     failure: OnceLock<CString>,
     fences: Mutex<Fences>,
     completed: Arc<AtomicU64>,
+    /// Engines on this device, told when it is lost, each keyed by its handle (0 until built).
+    losses: Mutex<Vec<(usize, Arc<GpuLoss>)>>,
 }
 
 impl SgiGpu {
@@ -45,6 +48,52 @@ impl SgiGpu {
             failure: OnceLock::new(),
             fences: Mutex::new(Fences::default()),
             completed: Arc::new(AtomicU64::new(0)),
+            losses: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A ready device over `gpu`, for tests that stand in for `sgi_gpu_open`.
+    #[cfg(test)]
+    pub(crate) fn ready_for_test(gpu: Arc<Gpu>) -> &'static SgiGpu {
+        let dev = Box::leak(Box::new(SgiGpu::new()));
+        let _ = dev.gpu.set(gpu);
+        dev.state.store(READY, Ordering::Release);
+        dev
+    }
+
+    /// Tell `loss` when the device is lost, at once if it already is.
+    pub(crate) fn watch(&self, loss: &Arc<GpuLoss>) {
+        self.losses.lock().push((0, Arc::clone(loss)));
+        if let Some(why) = self.lost() {
+            loss.callback()(&why.to_string_lossy());
+        }
+    }
+
+    /// Key `loss` by the engine built with it, for `unwatch_engine`.
+    pub(crate) fn bind(&self, loss: &Arc<GpuLoss>, engine: usize) {
+        if let Some(e) = self.losses.lock().iter_mut().find(|e| Arc::ptr_eq(&e.1, loss)) {
+            e.0 = engine;
+        }
+    }
+
+    /// Stop telling `loss`: its engine was not built.
+    pub(crate) fn unwatch(&self, loss: &Arc<GpuLoss>) {
+        self.losses.lock().retain(|e| !Arc::ptr_eq(&e.1, loss));
+    }
+
+    /// Stop telling the engine `engine`; returns once no loss is being delivered to it.
+    pub(crate) fn unwatch_engine(&self, engine: usize) {
+        self.losses.lock().retain(|e| e.0 != engine);
+    }
+
+    /// The device once it has opened; an engine builds on it, so wait.
+    pub(crate) fn wait_open(&self) -> Result<Arc<Gpu>, String> {
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                READY => return self.gpu.get().cloned().ok_or_else(|| "the GPU is not open".to_string()),
+                UNAVAILABLE => return Err(self.failure.get().map_or_else(|| "the GPU is unavailable".to_string(), |f| f.to_string_lossy().into_owned())),
+                _ => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
         }
     }
 
@@ -54,8 +103,8 @@ impl SgiGpu {
         if cfg!(windows) {
             opts.backend = "dx12".into();
         }
-        // A loss is found by `lost` polling `Gpu::check`, so the callback has nothing to add.
-        let opened = catch_unwind(AssertUnwindSafe(|| Gpu::new(&opts, Box::new(|_| {}))))
+        // `lost` also finds a loss by polling `Gpu::check`; the callback reaches the engines.
+        let opened = catch_unwind(AssertUnwindSafe(|| Gpu::new(&opts, Box::new(|why| GPU.get().map_or((), |g| g.lose(why))))))
             .unwrap_or_else(|_| Err("panic while opening the GPU".into()));
         match opened {
             Ok(gpu) => {
@@ -70,6 +119,14 @@ impl SgiGpu {
                 self.fail(&e);
                 self.state.store(UNAVAILABLE, Ordering::Release);
             }
+        }
+    }
+
+    fn lose(&self, why: &str) {
+        self.fail(why);
+        // Under the lock, so `unwatch_engine` waits for a delivery in progress.
+        for (_, l) in self.losses.lock().iter() {
+            l.callback()(why);
         }
     }
 
@@ -223,4 +280,43 @@ pub extern "C" fn sgi_gpu_fence_done(gpu: *mut SgiGpu, fence: u64) -> bool {
 #[no_mangle]
 pub extern "C" fn sgi_gpu_fence_wait(gpu: *mut SgiGpu, fence: u64) -> bool {
     from_c(gpu).is_some_and(|g| g.fence_wait(fence))
+}
+
+/// Unregister an engine's loss target, as the shell does before it frees the engine's host state.
+#[no_mangle]
+pub extern "C" fn sgi_gpu_unwatch_engine(gpu: *mut SgiGpu, engine: *mut c_void) {
+    if let Some(g) = from_c(gpu) {
+        g.unwatch_engine(engine as usize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loss_reaches_only_the_engines_still_watching() {
+        let dev = SgiGpu::new();
+        let (kept, gone) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (a, b) = (GpuLoss::new(), GpuLoss::new());
+        for (loss, hits) in [(&a, &kept), (&b, &gone)] {
+            let hits = Arc::clone(hits);
+            loss.attach(move |_| {
+                hits.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        dev.watch(&a);
+        dev.watch(&b);
+        dev.bind(&a, 1);
+        dev.bind(&b, 2);
+        dev.lose("first");
+        assert_eq!((kept.load(Ordering::SeqCst), gone.load(Ordering::SeqCst)), (1, 1));
+        // The shell unregisters before it frees what the target's handler calls.
+        dev.unwatch_engine(2);
+        dev.lose("second");
+        assert_eq!((kept.load(Ordering::SeqCst), gone.load(Ordering::SeqCst)), (2, 1));
+        dev.unwatch(&a);
+        dev.lose("third");
+        assert_eq!(kept.load(Ordering::SeqCst), 2);
+    }
 }
