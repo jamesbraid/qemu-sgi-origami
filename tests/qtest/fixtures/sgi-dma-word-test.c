@@ -131,11 +131,6 @@ static uint64_t word_test_control_read(void *opaque, hwaddr addr,
         return ldl_be_p(s->irq_snapshot + addr -
                         SGI_DMA_WORD_TEST_IRQ_SNAPSHOT);
     }
-    if (s->odyssey && addr >= SGI_DMA_WORD_TEST_PATTERN &&
-        addr < SGI_DMA_WORD_TEST_PATTERN + 32 * sizeof(uint32_t)) {
-        return SGI_ODYSSEY(s->odyssey)->pattern_buffer[
-            (addr - SGI_DMA_WORD_TEST_PATTERN) / sizeof(uint32_t)];
-    }
     switch (addr) {
     case SGI_DMA_WORD_TEST_IRQ_WRITES:
         return s->irq_writes;
