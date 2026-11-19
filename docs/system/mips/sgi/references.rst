@@ -23,6 +23,11 @@ Code citations name one of these trees, a commit and a path.
 ``crime``
    Reverse-engineering notes on the O2's CRIME, GBE and related parts. `<https://github.com/jamesbraid/crime>`__
 
+.. _sgi-ref-iris:
+
+``iris``
+   iris, an SGI machine emulator by Dominik Behr. `<https://github.com/techomancer/iris.git>`__ Browse: `<https://github.com/techomancer/iris>`__
+
 .. _sgi-ref-linux:
 
 ``linux``
@@ -47,6 +52,11 @@ Code citations name one of these trees, a commit and a path.
 
 ``netbsd``
    NetBSD source, mainline. `<https://github.com/NetBSD/src.git>`__ Browse: `<https://github.com/NetBSD/src>`__
+
+.. _sgi-ref-odsy:
+
+``odsy``
+   odsy, reverse-engineering notes on the VPro (BUZZ) graphics boards. `<https://github.com/jamesbraid/odsy.git>`__ Browse: `<https://github.com/jamesbraid/odsy>`__
 
 .. _sgi-ref-openbsd-sgi:
 
@@ -1008,6 +1018,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``sgi-sh-fuel-repair-attempt``
    *sgi.sh forums, "Fuel repair attempt"*. sgi.sh forums. Capture, cited by post. `<https://forums.sgi.sh/index.php?threads/fuel-repair-attempt.1430/>`__ SHA-256 ``b7dade27aa8bb64d121b6e8f8dd8c4ec36e3c219969e5d9204a6fe299c431a73``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-sgi-vpro-12bit-whitepaper-j13937:
+
+``sgi-vpro-12bit-whitepaper-j13937``
+   *Benefits of VPro Graphics Architecture with 12-Bit Component Support, SGI white paper J13937, March 2002*. Silicon Graphics. Paper, cited by page. `<https://web.archive.org/web/2003id_/http://sgi.com/newsroom/virt_presskit/nab2002/pdf/vpro_graphics_arch_whitepaper.pdf>`__ SHA-256 ``895bce8154ac111297a63fd4bbd23c8b3befcd3aaef615e19be826cc9b72065d``. Published; may be quoted.
+
 .. _sgi-ref-sgistuff-collection-2200:
 
 ``sgistuff-collection-2200``
@@ -1102,6 +1117,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``us-patent-6085303``
    *US patent 6,085,303, Serialized race-free virtual barrier network (Cray Research)*. United States Patent and Trademark Office. Paper, cited by section. `<https://patents.google.com/patent/US6085303A/en>`__ Published; may be quoted.
+
+.. _sgi-ref-us-patent-6259460:
+
+``us-patent-6259460``
+   *US patent 6,259,460, Method for efficient handling of texture cache misses by recirculation (Silicon Graphics)*. United States Patent and Trademark Office. Paper, cited by section. `<https://patents.google.com/patent/US6259460B1/en>`__ Published; may be quoted.
 
 .. _sgi-ref-us-patent-6751698:
 

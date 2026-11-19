@@ -66,8 +66,24 @@ Sources
   reading. Every other register role on this
   page is stated as what the model does.
 - Reference frames rendered by the board vendor's own software model of the
-  board. This page credits them only for the colour store, a *software
-  expectation*, and the vertex snap, *inferred* (:ref:`sgi-odyssey-raster-rules`).
+  board, the diagnostics' expected values, which SGI shipped as pass/fail
+  checksums for real boards. A board is expected to meet them, and that step
+  makes every fact drawn from them *inferred* for the board and no better.
+  This page credits them for the vertex snap, the colour store and the blend
+  residue (:ref:`sgi-odyssey-raster-rules`).
+- The odsy reverse-engineering notes, :src:`odsy 4125a7efd4ed`: the raster,
+  numeric-format and display-timing notes and the V10 measurements. The
+  published sources they rest on are the 12-bit VPro white paper
+  (:src:`sgi-vpro-12bit-whitepaper-j13937`) and a patent on the raster unit
+  (:src:`us-patent-6259460`).
+- The iris emulator, :src:`iris 9bc81b050881`, ``src/dev/odyssey``. It is an
+  emulator, so it shows what its model does and nothing about the board.
+  This page cites it for the arithmetic of its VPro back end and its
+  timing, never as evidence for a rating.
+- The smoothed-line readings of a real V10 in an Octane2, recorded in odsy
+  ``devices/buzz/measured.md`` (:ref:`sgi-odyssey-v10-lines`). The raw
+  readbacks are not saved where this page can cite them, so each reading is
+  *inferred*.
 - The same software run on the model, recorded with QEMU's
   ``sgi_odyssey_mmio`` trace event: what the guest sent the model, not
   what a board does.
@@ -651,26 +667,229 @@ machine's physical address space directly, not an XIO DMA path
 Raster rules
 ============
 
-The rasterizer follows two rules where the board's rounding is not set by
-OpenGL:
+Each row gives a stage's rule, the rule the model's scalar rasterizer
+follows, and the rating of the rule against the board. The rule column is the
+arithmetic of iris's VPro back end, :src:`iris 9bc81b050881`
+``src/dev/odyssey/pipe``. Where the scalar rasterizer differs, its value is
+an *approximation* of that rule. The evidence is the vendor simulator's
+frames, which are not a capture from a board, a few readbacks from a V10, and
+published widths. A stage the table omits keeps the model's own arithmetic.
 
-- A vertex's window position snaps to the 1/256-pixel grid by truncation
-  toward minus infinity, not by rounding. The rule reproduces the
-  vendor's reference frames exactly, but only one frame separates it from
-  rounding, and that frame also fixes the texel and perspective rules, so
-  the snap is *inferred*. The case that tells it from round-to-nearest is a
-  128 by 64 textured perspective scene, where rounding leaves 5 pixels
-  different.
-- A colour component c in [0, 1] is stored in eight bits as
-  min(255, floor(256 c)), not as round(255 c). The rule matches all six
-  byte values of the reference flat-colour frames, where round(255 c)
-  misses three; whether the board matches is not measured, a *software
-  expectation*.
+.. list-table::
+   :header-rows: 1
+   :widths: 12 24 18 14 32
+
+   * - Stage
+     - Rule
+     - Scalar rasterizer
+     - Rating
+     - Evidence, and what settles it
+   * - Vertex snap
+     - Window x and y truncate toward minus infinity to 1/256 pixel.
+     - The same.
+     - Direction *inferred*; grid *approximation*.
+     - Rounding to nearest 1/256 instead moves 5 pixels of the vendor's
+       perspective-textured frame (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`).
+       A V10's driver reports 3 subpixel bits
+       (:src:`odsy 4125a7efd4ed devices/buzz/measured.md`), which conflicts
+       with the grid, so the board's grid is *unknown*. V12 test 2.
+   * - Coverage
+     - A pixel is lit when its centre is inside. Edges are 64-bit integers.
+     - The same.
+     - *inferred*
+     - It reproduces the simulator's triangle and alpha frames. The raster
+       unit's patent (:src:`us-patent-6259460`) describes floating-point
+       edges with one exponent shared per edge, so exact integers are the
+       model's arithmetic. No readback test is listed.
+   * - Tie rule
+     - Left and top edges own a pixel centre on an edge.
+     - A top-left rule with a bottom origin.
+     - *approximation*
+     - No stored frame has a centre on an edge. The patent says only that
+       one primitive owns a shared subpixel, so unique ownership is
+       *inferred*. V12 test 2.
+   * - Colour interpolation
+     - Perspective-correct with f32 barycentrics, two weights rounded to 15
+       bits and clamped, the third the remainder, and colour held as 12.12.
+     - Double precision.
+     - *approximation*
+     - The modules' 12-bit width is *established* by the VPro white paper
+       (:src:`sgi-vpro-12bit-whitepaper-j13937`) and the patent. The
+       arithmetic is *unknown*: exact perspective-correct colour leaves 1070
+       of 13,934 pixels of the blend frame one step off and no fit tried
+       removes them (:src:`odsy 4125a7efd4ed devices/buzz/blend-residue-fit.md`).
+       iris's own back end draws that frame on its CPU and GPU paths with the
+       same 1073 pixels differing on panel 0 (722, 714, 747 and 253 by
+       channel), three more than exact arithmetic. That is a result about the
+       iris model, not the board
+       (:src:`odsy 3133c7b24719 devices/buzz/raster-reference.md`; the run used
+       a fork of iris whose arithmetic files match iris 9bc81b050881).
+       V12 test 1.
+   * - Colour store
+     - An 8-bit store is min(255, floor(256 c)).
+     - The same.
+     - *inferred*
+     - It holds for every tested value of the simulator's flat-colour frames,
+       where round(255 c) moves 7020 and 60 pixels and floor(255 c) 4644 and
+       36 (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`). Those frames
+       are the simulator's, so this establishes the simulator only.
+   * - Depth
+     - An f32 depth ratio is stored truncated into a 24-bit word of a 6-bit
+       exponent and an 18-bit mantissa.
+     - The same word, in double precision.
+     - Word *inferred*; rounding *approximation*.
+     - The host's depth conversion produces that word, and that the board
+       stores it is a step from there
+       (:src:`odsy 4125a7efd4ed devices/buzz/numeric-formats.md`). No stored
+       frame depth-tests, so the board's rounding and the clear's mapping
+       are *unknown*. V12 test 3.
+   * - Stencil, alpha test, logic operation
+     - The register layouts the host programs, a 12-bit alpha comparison,
+       and bitwise logic over the whole 32-bit word, alpha included.
+     - A 12-bit alpha comparison; the others are not compared.
+     - *inferred*
+     - The register layouts are read from the host's side only, so the board's
+       use of them is a step from there. The alpha comparisons act as GL in
+       the simulator frames. Four of the
+       logic operations reproduce them exactly and XOR and OR differ by 70
+       and 58 pixels, which the colour residue explains
+       (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`). Whether INCR and
+       DECR saturate is *unknown*. V12 tests 4 and 5.
+   * - Blend
+     - Components and constants are 12 bits. iris rounds each product to 12
+       bits.
+     - Not compared.
+     - Width *established*; rounding *approximation*.
+     - The width is published
+       (:src:`sgi-vpro-12bit-whitepaper-j13937`). The simulator's antialiased
+       frames fit source alpha over destination, and rounding is *unknown*.
+       V12 test 5.
+   * - Aliased lines and points, stipple
+     - One pixel per major-axis column, the one whose span holds the line at
+       the column centre, replicated along the minor axis for a wide line;
+       square points.
+     - The simulator's centre-sampling rule.
+     - *inferred*
+     - iris records that a V10 draws the same pixels for widths 1 to 10,
+       stipples and polygon modes, and the rule text of that reading is not
+       held (:ref:`sgi-odyssey-v10-lines`). The simulator's rule samples the
+       centre along the major axis. Whether the two are one rule is
+       *unknown*: an end on a pixel centre separates them. V12 test 2.
+   * - Smooth lines and points, fog, user clip planes
+     - Smoothed coverage from iris's table (:ref:`sgi-odyssey-aa-lines`).
+       Fog evaluates a curve from five coefficients.
+     - Exact-area coverage; fog and clip planes are not compared.
+     - *approximation*
+     - The host sends the fog block five 12-bit signed coefficients with eight
+       fraction bits and a depth-format scale, and the board is *inferred* to
+       evaluate the fog factor from eye depth with them
+       (:src:`odsy 4125a7efd4ed devices/buzz/tokens.md`). The evaluation
+       precision is *unknown*. V12 tests 6, 9 and 10.
+   * - Texture filtering, LOD, dither
+     - Not rated.
+     - Not compared.
+     - *unknown*
+     - Every stored texture frame is nearest and no frame sets the dither
+       enable bit, so the weights, the sub-texel position and dither are
+       unknown, and nearest sampling is *inferred*. iris's widths are its
+       own. V12 tests 7 and 8.
 
 Alpha, dithered colour and texture filtering keep the model's own
 rounding, each an *approximation*. The OpenGL stream's primitives, rectangle
 fills and points included, take these rules; the Mesa renderer refuses
 them (:ref:`sgi-odyssey-mesa`).
+
+.. _sgi-odyssey-aa-lines:
+
+Smoothed lines
+--------------
+
+The scalar rasterizer covers a smoothed line by the exact area of the pixel
+inside a strip as wide as the line (OpenGL's box filter), the rule for a
+head with no measurement, an *approximation*. iris covers it from two 65 by 65
+tables, for widths 1 and 2, indexed by slope and by the distance in sixteenths
+of a pixel from the pixel centre to the line at the column centre
+(:src:`iris 9bc81b050881` ``src/dev/odyssey/pipe/line_aa.rs``). For an
+axis-aligned width-1 line the table gives 255 at the centre, 180 a quarter
+pixel off, 139 half a pixel off, 94 (92 on the other side) three quarters off
+and at most 3 a full pixel off. iris says the table comes from a V10 run. A V10
+reading in odsy puts a width-1 line centred at y = 9.6 at 219 and 42 of 255 in
+rows 9 and 10 where exact area gives 230 and 26, and the table agrees with it
+to within a few units of 255 (:ref:`sgi-odyssey-v10-lines`). The table's
+values are *inferred* for a V10, because the readbacks behind them are not
+saved. No V12 line capture exists, and a V10 and a V12 are both BUZZ type B, so
+transfer is expected but not shown: the table on a V12 is an *approximation*.
+V12 test 9 settles it.
+
+The vendor simulator's frames fit a different curve of exact area, which
+disagrees with the V10 reading in the low-coverage tail, and its cap shape is
+unfit (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`). Neither the scalar
+rasterizer nor iris uses it.
+
+.. _sgi-odyssey-v12-tests:
+
+V12 tests
+---------
+
+Each *approximation* above names the V12 test that would settle it. They
+are GL programs with a pixel, depth or stencil readback, or a diagnostic
+checksum. None has been run. A V10 result does not carry over by default: the
+V10 runs were on a 32 MB board under IRIX 6.5.22, a V12 has 128 MB and four
+banks, V12 boards in the published records are BUZZ revisions B.0, B.1 and
+B.2 whose arithmetic may differ, and only a V12 offers the 12-bit colour
+visuals that tests of colour width need
+(:src:`odsy 4125a7efd4ed devices/buzz/measured.md`).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 6 44 50
+
+   * - Test
+     - Unknown it settles
+     - Read back
+   * - 1
+     - Colour interpolation arithmetic and width, with one triangle in a
+       12:12:12:12 and an 8:8:8:8 window.
+     - RGBA as unsigned short and as unsigned byte.
+   * - 2
+     - Snap quantum and rounding, and edge and shared-edge ties.
+     - Lit or unlit per pixel; XOR fill for holes and doubles.
+   * - 3
+     - Depth rounding, the clear's mapping and the interpolation width.
+     - Depth as float and as unsigned int.
+   * - 4
+     - Stencil INCR and DECR saturation, INVERT under a mask, and the
+       order of the stencil and depth tests.
+     - Stencil index.
+   * - 5
+     - Blend rounding, constant colour and alpha-test rounding.
+     - 8-bit and 12-bit readback; pass or fail per quad.
+   * - 6
+     - Fog evaluation for exp, exp2 and linear, and its precision.
+     - 12-bit readback against the exact formula.
+   * - 7
+     - Texture filter weights, sub-texel width, LOD fraction and the index
+       at exactly 1.0.
+     - 12-bit readback.
+   * - 8
+     - Dither.
+     - Per-pixel difference pattern.
+   * - 9
+     - Smoothed line tail and ends, over a recorded background.
+     - 8-bit readback.
+   * - 10
+     - Smoothed point coverage, user clip planes, and a surface base at or
+       past 4 GiB. GL cannot set that base, so the last is a diagnostic
+       stream that sends a raw pixel-mode select with bit 28 of the base
+       word set.
+     - 8-bit readback; for the base, a draw to the surface and a readback of
+       it.
+   * - 11
+     - Retrace period under a loaded timing table, and the pixel order inside
+       a tile.
+     - A timed vertical-retrace interrupt; for the tiling, a raw
+       board-memory read that bypasses the pixel conversion, since no
+       converted readback shows it.
 
 .. _sgi-odyssey-dma:
 
@@ -896,6 +1115,62 @@ The read-only properties ``x-gpu-state`` (``opening``, ``ready`` or
 ``x-gpu-taken``, ``x-gpu-switches``, ``x-gpu-readback-bytes`` and
 ``x-gpu-upload-bytes`` are host diagnostics and are not migrated.
 
+.. _sgi-odyssey-engine:
+
+Shared engine
+=============
+
+``sgi-odyssey`` draws with the scalar rasterizer and the model planes
+described above. A shared drawing engine for the SGI boards exists as iris's
+VPro back end cut into a crate on a fork of iris; it is not in this tree.
+This section gives what moving the board onto it changes, as statements about
+iris's model at :src:`iris 9bc81b050881`, each rated as the evidence allows.
+Nothing here describes the board in this tree until the engine is in.
+
+Board memory
+------------
+
+iris keeps the board's memory, 128 MB on a V12, as 64-bit words in 16 by 16
+pixel tiles with a field codec for each visual
+(:src:`iris 9bc81b050881` ``src/dev/odyssey/vram.rs``,
+``src/dev/odyssey/view.rs``). The order inside a tile is iris's choice, an
+*approximation*; the board's address map, tiling and pixel packing are
+*unknown*. On the engine the colour, id, overlay, depth and stencil planes and
+the object store are replaced by that memory, and a texture sits there at the
+descriptor address the guest gave, where the model now keeps it in its object
+store (:ref:`sgi-odyssey-memory`). V12 test 11.
+
+A surface base arrives as a pixel-mode base word of 29 bits in 16-byte units,
+so bit 28 puts the surface at or past 4 GiB and the word reaches 8 GiB.
+A QEMU recording of a V12 session shows IRIX 6.5.30 software sending such a
+word, ``0xdeadbeef`` in a pixel-mode select for a surface at ``0x1eadbeef0``.
+odsy lists ``0xdeadbeef`` as a marker value
+(:src:`odsy 4125a7efd4ed devices/buzz/words.md`), and the software does not
+rely on what the board does with it. iris adds the base with
+wrapping arithmetic and folds the sum into board memory, so only the low 32
+bits matter (:src:`iris 9bc81b050881` ``src/dev/odyssey/view.rs``). Whether a
+board wraps, ignores or faults on such a base is *unknown*, and wrapping is an
+*approximation*. V12 test 10.
+
+Retrace
+-------
+
+iris's retrace follows the mode the guest programmed. It sums the line table
+at back-end index ``0x2000`` and the frame table at ``0x2400`` into pixel
+clocks a line, lines a frame, picture lines and fields, and divides by the
+pixel clock that the clock part, programmed through the back end's I2C ports,
+makes (:src:`iris 9bc81b050881` ``src/dev/odyssey/display_fifo.rs``). For a
+table or a clock the guest has not programmed it uses the 1280 by 1024 60 Hz
+timing, 1688 by 1066 total pixels at 107,964,476 Hz. A mode whose period is
+under 1 ms, or whose frame is too long to count, has no retrace. The table
+addresses and the pixel-clock relation match the video format files read in
+the odsy display notes (:src:`odsy 4125a7efd4ed devices/display/README.md`),
+which classify line-table entries by a fit to 34 of 38 tables, so the layout is
+*inferred*. The retrace period derived from it is an *approximation*, and what
+the board's timing generator does with the tables is *unknown*. The model now
+fixes the frame rate at 60 Hz at every size (:ref:`sgi-odyssey-channel`).
+V12 test 11.
+
 .. _sgi-odyssey-reset:
 
 Reset
@@ -1038,6 +1313,26 @@ sets bit 28 once a kernel has started it is not shown. What bits 14 and
 
 None of these is a reset value.
 
+.. _sgi-odyssey-v10-lines:
+
+V10 line coverage
+-----------------
+
+odsy records readings from a real V10, a 32 MB board in an Octane2 under IRIX
+6.5.22, taken by GL programs that draw lines and read the pixels back
+(:src:`odsy 4125a7efd4ed devices/buzz/measured.md`):
+
+- a width-1 smoothed line centred at y = 9.6 stores 219 and 42 of 255 in rows
+  9 and 10, where the area of the pixel inside the line gives 230 and 26;
+- a smoothed line ends at its endpoint pixel at full coverage, with no fade
+  past the end;
+- aliased lines of widths 1 to 10, stipples and polygon modes draw the same
+  pixels as iris's model.
+
+The readbacks are not saved in a store this page can cite, and the rule text
+of the iris model is not held, so each reading is *inferred* and is not a V12
+result.
+
 .. _sgi-odyssey-limits:
 
 Model limits
@@ -1058,6 +1353,8 @@ Model limits
   modelled. The constant differs from the ``0x00034080`` a measured idle
   V12 returns.
 - The self-test register answers only one exact store sequence.
+- Smoothed lines take exact-area coverage and aliased lines the simulator's
+  centre rule, not the V10's measured values (:ref:`sgi-odyssey-aa-lines`).
 - Interrupt delivery reuses the IMPACT destination decode, and routed
   sources send set packets only.
 - The identity record names the Octane board on every machine.

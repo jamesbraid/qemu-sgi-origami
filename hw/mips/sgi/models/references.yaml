@@ -52,6 +52,14 @@ trees:
     title: "psitech, reverse-engineering notes on the PsiTech RAD1 and RAD4 graphics boards"
     url: https://github.com/jamesbraid/psitech.git
     browse: https://github.com/jamesbraid/psitech
+  odsy:
+    title: "odsy, reverse-engineering notes on the VPro (BUZZ) graphics boards"
+    url: https://github.com/jamesbraid/odsy.git
+    browse: https://github.com/jamesbraid/odsy
+  iris:
+    title: "iris, an SGI machine emulator by Dominik Behr"
+    url: https://github.com/techomancer/iris.git
+    browse: https://github.com/techomancer/iris
 
 documents:
   007-2392-003:
@@ -2023,6 +2031,23 @@ web:
     obtain:
       url: https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/7138/2156_TVP4020_PERMEDIA_2_Programmers_Reference_Manual_.pdf
       sha256: 32fb93183ff280f3feea7d0e7d0a3d19c923eefbfc2ecd8eb8d5a6b1a94d2559
+  us-patent-6259460:
+    title: "US patent 6,259,460, Method for efficient handling of texture cache misses by recirculation (Silicon Graphics)"
+    publisher: "United States Patent and Trademark Office"
+    kind: paper
+    locator: section
+    rights: published
+    obtain:
+      url: https://patents.google.com/patent/US6259460B1/en
+  sgi-vpro-12bit-whitepaper-j13937:
+    title: "Benefits of VPro Graphics Architecture with 12-Bit Component Support, SGI white paper J13937, March 2002"
+    publisher: Silicon Graphics
+    kind: paper
+    locator: page
+    rights: published
+    obtain:
+      url: https://web.archive.org/web/2003id_/http://sgi.com/newsroom/virt_presskit/nab2002/pdf/vpro_graphics_arch_whitepaper.pdf
+      sha256: 895bce8154ac111297a63fd4bbd23c8b3befcd3aaef615e19be826cc9b72065d
   us-patent-6751698:
     title: "US patent 6,751,698, Multiprocessor node controller circuit and method (Silicon Graphics)"
     publisher: "United States Patent and Trademark Office"
