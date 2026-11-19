@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Register offsets the command processor acts on, and the table of every
+//! register the R300 definitions name. Offsets are bytes in BAR 2.
+//!
+//! Grades follow the definitions' own: `Established` is from AMD's R3xx or
+//! R5xx guide, `Inferred` from public drivers or the shipped IRIX stack.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grade {
+    Established,
+    Inferred,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    R,
+    W,
+    Rw,
+}
+
+/// One register, or `count` of them `stride` bytes apart.
+#[derive(Clone, Copy, Debug)]
+pub struct Reg {
+    pub unit: &'static str,
+    pub name: &'static str,
+    pub off: u32,
+    pub count: u32,
+    pub stride: u32,
+    pub access: Access,
+    pub grade: Grade,
+    pub reset: Option<u32>,
+}
+
+pub use crate::regdefs::REGS;
+
+pub const GEN_INT_CNTL: u32 = 0x40;
+pub const GEN_INT_STATUS: u32 = 0x44;
+pub const RBBM_SOFT_RESET: u32 = 0xf0;
+pub const CP_RB_BASE: u32 = 0x700;
+pub const CP_RB_CNTL: u32 = 0x704;
+pub const CP_RB_RPTR_ADDR: u32 = 0x70c;
+pub const CP_RB_RPTR: u32 = 0x710;
+pub const CP_RB_WPTR: u32 = 0x714;
+pub const CP_RB_RPTR_WR: u32 = 0x71c;
+pub const CP_IB2_BASE: u32 = 0x730;
+pub const CP_IB2_BUFSZ: u32 = 0x734;
+pub const CP_IB_BASE: u32 = 0x738;
+pub const CP_IB_BUFSZ: u32 = 0x73c;
+pub const CP_CSQ_CNTL: u32 = 0x740;
+pub const CP_CSQ_MODE: u32 = 0x744;
+pub const SCRATCH_UMSK: u32 = 0x770;
+pub const SCRATCH_ADDR: u32 = 0x774;
+pub const CP_STAT: u32 = 0x7c0;
+pub const CP_ME_CNTL: u32 = 0x7d0;
+pub const CP_ME_RAM_ADDR: u32 = 0x7d4;
+pub const CP_ME_RAM_RADDR: u32 = 0x7d8;
+pub const CP_ME_RAM_DATAH: u32 = 0x7dc;
+pub const CP_ME_RAM_DATAL: u32 = 0x7e0;
+pub const RBBM_STATUS: u32 = 0xe40;
+pub const SCRATCH_REG0: u32 = 0x15e0;
+pub const WAIT_UNTIL: u32 = 0x1720;
+pub const GA_SOFT_RESET: u32 = 0x429c;
+pub const SU_REG_DEST: u32 = 0x42c8;
+pub const VAP_PVS_VECTOR_INDX: u32 = 0x2200;
+pub const VAP_PVS_VECTOR_DATA: u32 = 0x2204;
+pub const VAP_PVS_VECTOR_DATA_128: u32 = 0x2208;
+
+/// `CP_RB_CNTL` fields.
+pub mod rb_cntl {
+    pub const RB_RPTR_WR_ENA: u32 = 1 << 31;
+    pub const RB_NO_UPDATE: u32 = 1 << 27;
+    pub fn bufsz(v: u32) -> u32 {
+        v & 0x3f
+    }
+    pub fn blksz(v: u32) -> u32 {
+        v >> 8 & 0x3f
+    }
+    pub fn buf_swap(v: u32) -> u32 {
+        v >> 16 & 3
+    }
+}
+
+/// `GEN_INT_STATUS` bits the engine itself drives. Bit 26 fires the software
+/// interrupt that appears as bit 25.
+pub const INT_SW: u32 = 1 << 25;
+pub const INT_SW_FIRE: u32 = 1 << 26;
+
+/// `RBBM_SOFT_RESET` bit that resets the command processor (Linux `radeon_reg.h`).
+pub const SOFT_RESET_CP: u32 = 1;
+
+/// Number of scratch registers the CP mirrors to host memory.
+pub const SCRATCH_COUNT: u32 = 8;
+
+/// Find a register by unit and name.
+pub fn find(unit: &str, name: &str) -> Option<&'static Reg> {
+    REGS.iter().find(|r| r.unit == unit && r.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn the_offsets_the_engine_acts_on_are_the_definitions_offsets() {
+        let named = [
+            ("display", "gen_int_cntl", GEN_INT_CNTL),
+            ("display", "gen_int_status", GEN_INT_STATUS),
+            ("display", "rbbm_soft_reset", RBBM_SOFT_RESET),
+            ("display", "cp_rb_base", CP_RB_BASE),
+            ("display", "cp_rb_cntl", CP_RB_CNTL),
+            ("display", "cp_rb_rptr_addr", CP_RB_RPTR_ADDR),
+            ("display", "cp_rb_rptr", CP_RB_RPTR),
+            ("display", "cp_rb_wptr", CP_RB_WPTR),
+            ("cp", "rb_rptr_wr", CP_RB_RPTR_WR),
+            ("cp", "ib2_base", CP_IB2_BASE),
+            ("cp", "ib2_bufsz", CP_IB2_BUFSZ),
+            ("cp", "ib_base", CP_IB_BASE),
+            ("cp", "ib_bufsz", CP_IB_BUFSZ),
+            ("display", "cp_csq_cntl", CP_CSQ_CNTL),
+            ("cp", "csq_mode", CP_CSQ_MODE),
+            ("display", "scratch_umsk", SCRATCH_UMSK),
+            ("display", "scratch_addr", SCRATCH_ADDR),
+            ("display", "cp_stat", CP_STAT),
+            ("display", "cp_me_cntl", CP_ME_CNTL),
+            ("display", "cp_me_ram_addr", CP_ME_RAM_ADDR),
+            ("cp", "me_ram_raddr", CP_ME_RAM_RADDR),
+            ("display", "cp_me_ram_datah", CP_ME_RAM_DATAH),
+            ("display", "cp_me_ram_datal", CP_ME_RAM_DATAL),
+            ("display", "rbbm_status", RBBM_STATUS),
+            ("display", "scratch_reg5", SCRATCH_REG0 + 20),
+            ("display", "wait_until", WAIT_UNTIL),
+            ("display", "ga_soft_reset", GA_SOFT_RESET),
+            ("pipes", "su_reg_dest", SU_REG_DEST),
+            ("vap", "pvs_vector_indx_reg", VAP_PVS_VECTOR_INDX),
+            ("vap", "pvs_vector_data_reg", VAP_PVS_VECTOR_DATA),
+            ("vap", "pvs_vector_data_reg_128", VAP_PVS_VECTOR_DATA_128),
+        ];
+        for (unit, name, off) in named {
+            assert_eq!(
+                find(unit, name)
+                    .unwrap_or_else(|| panic!("{unit}.{name}"))
+                    .off,
+                off,
+                "{unit}.{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_registers_share_an_offset_and_all_fit_the_window() {
+        let mut seen = HashSet::new();
+        for r in REGS {
+            for i in 0..r.count {
+                let off = r.off + i * r.stride;
+                assert!(
+                    off % 4 == 0 && off < crate::state::WINDOW,
+                    "{}.{} at {off:#x}",
+                    r.unit,
+                    r.name
+                );
+                assert!(seen.insert(off), "{}.{} repeats {off:#x}", r.unit, r.name);
+            }
+        }
+    }
+}
