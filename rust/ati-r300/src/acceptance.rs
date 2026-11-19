@@ -908,6 +908,66 @@ fn native_quads(b: &mut Bench) {
     draw_with(b, &sc, &window(&PENTAGON), &colors(&[GREEN; 5]), 15);
 }
 
+/// GA_POINT_SIZE for a point `w` by `h` pixels: the half sizes in 1/12 pixel.
+pub fn point_size(w: u32, h: u32) -> u32 {
+    ((6 * w) << 16) | (6 * h)
+}
+
+/// The points: window position, size in pixels and colour.
+pub const POINT_SET: [((f32, f32), Rgba); 6] = [
+    ((4.5, 4.5), RED),
+    ((10.5, 4.5), GREEN),
+    ((20.0, 8.0), BLUE),
+    ((30.5, 10.5), FLAT),
+    // Outside the view volume, so dropped whole; and at the corner, so cut by the screen.
+    ((-2.0, 20.0), RED),
+    ((63.5, 31.5), GREEN),
+];
+type Rgba = [f32; 4];
+
+fn points(b: &mut Bench) {
+    // Four points, each its own size: all four share the register (one size a draw), so draw them
+    // one at a time. The last is wider than tall.
+    for (i, &(at, c)) in POINT_SET.iter().enumerate() {
+        let (w, h) = [(1, 1), (3, 3), (4, 4), (5, 2), (3, 3), (3, 3)][i];
+        let mut sc = Scene::new();
+        sc.extra = vec![(0x421c, vec![point_size(w, h)])];
+        draw_with(b, &sc, &window(&[at]), &colors(&[c]), 1);
+    }
+}
+
+/// GA_LINE_CNTL: half the width in 1/12 pixel, and the end type (2 square, 3 computed).
+pub fn line_cntl(width: u32, end: u32) -> u32 {
+    (6 * width) | (end << 16)
+}
+
+fn lines(b: &mut Bench) {
+    // One pixel wide, square ends: a horizontal, a vertical and a diagonal line from a list; then a
+    // three wide line with ends perpendicular to its slope, a strip and a loop.
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x4234, vec![line_cntl(1, 2)])];
+    let list = [
+        (2.5, 2.5),
+        (12.5, 2.5),
+        (20.5, 2.5),
+        (20.5, 12.5),
+        (30.5, 2.5),
+        (40.5, 12.5),
+    ];
+    draw_with(b, &sc, &window(&list), &colors(&[RED; 6]), 2);
+    sc.extra = vec![(0x4234, vec![line_cntl(3, 3)])];
+    let wide = [(44.5, 20.5), (58.5, 26.5)];
+    draw_with(b, &sc, &window(&wide), &colors(&[GREEN; 2]), 2);
+    sc.extra = vec![(0x4234, vec![line_cntl(1, 2)])];
+    let strip = [(2.5, 20.5), (2.5, 28.5), (12.5, 28.5)];
+    draw_with(b, &sc, &window(&strip), &colors(&[BLUE; 3]), 3);
+    let tri = [(18.5, 20.5), (28.5, 20.5), (23.5, 28.5)];
+    draw_with(b, &sc, &window(&tri), &colors(&[FLAT; 3]), 12);
+    // Cut at the left of the view volume.
+    let cut = [(-30.5, 31.5), (6.5, 31.5)];
+    draw_with(b, &sc, &window(&cut), &colors(&[GREEN; 2]), 2);
+}
+
 fn indexed_immediate(b: &mut Bench) {
     let sc = Scene::new();
     // Indices 2, 0, 1 through the second indirect buffer, over the position and colour arrays.
@@ -1523,6 +1583,8 @@ scenes!(
     cull_scissor,
     quad_forms,
     native_quads,
+    points,
+    lines,
     indexed_immediate,
     perspective,
     programs,

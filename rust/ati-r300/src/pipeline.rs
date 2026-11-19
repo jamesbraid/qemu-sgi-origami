@@ -66,7 +66,10 @@ const ZB_ZSTENCILCNTL: u32 = 0x4f04;
 const ZB_FORMAT: u32 = 0x4f10;
 const ZB_STENCILREFMASK: u32 = 0x4f08;
 const GB_ENABLE: u32 = 0x4008;
+const GB_TILE_CONFIG: u32 = 0x4018;
 const GB_SELECT: u32 = 0x401c;
+const GA_POINT_SIZE: u32 = 0x421c;
+const GA_LINE_CNTL: u32 = 0x4234;
 const ZB_DEPTHOFFSET: u32 = 0x4f20;
 const ZB_DEPTHPITCH: u32 = 0x4f24;
 const MC_FB_LOCATION: u32 = 0x148;
@@ -206,6 +209,13 @@ pub struct Config {
     pub clip_rects: [(i32, i32, i32, i32); 4],
     pub clip_rule: u32,
     pub scissor: Option<(i32, i32, i32, i32)>,
+    /// Half the point size (width, height), half the line width and the line end type, in
+    /// subpixels of 1/`subpixel` pixel, and `GB_ENABLE`'s point and line texture stuffing bits.
+    pub point_half: (u32, u32),
+    pub line_half: u32,
+    pub line_end: u32,
+    pub subpixel: i64,
+    pub stuff: u32,
 }
 
 /// The clip rectangle and 3D scissor bias: top-left is (1440, 1440), edges inclusive
@@ -516,6 +526,15 @@ impl Config {
             color,
             blend,
             alpha_test,
+            point_half: (r(GA_POINT_SIZE) >> 16, r(GA_POINT_SIZE) & 0xffff),
+            line_half: r(GA_LINE_CNTL) & 0xffff,
+            line_end: r(GA_LINE_CNTL) >> 16 & 3,
+            subpixel: if r(GB_TILE_CONFIG) >> 16 & 1 != 0 {
+                16
+            } else {
+                12
+            },
+            stuff: r(GB_ENABLE) & 3,
             depth,
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
             clip: clip_cntl >> 16 & 1 == 0,
@@ -716,6 +735,17 @@ pub fn project(cfg: &Config, cv: &ClipVertex) -> Option<Vertex> {
 }
 
 impl Config {
+    /// Subpixel units as 28.4 fixed point, to the nearest (*approximation*: the rasteriser's
+    /// 1/16 grid stands in for the chip's 1/12 or 1/16).
+    pub fn subpixels(&self, v: u32) -> i64 {
+        (v as i64 * 16 + self.subpixel / 2) / self.subpixel
+    }
+
+    /// Whether the vertices carry a point size of their own (the output format's point size bit).
+    pub fn per_vertex_point_size(&self) -> bool {
+        self.fmt0 >> 16 & 1 != 0
+    }
+
     /// The columns and rows of pixels the colour buffer (and the depth buffer, when on) hold
     /// inside `vram_len` bytes of board memory.
     pub fn extent(&self, vram_len: u64) -> (u32, u32) {

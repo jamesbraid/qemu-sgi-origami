@@ -934,3 +934,91 @@ fn quads_quad_strips_and_polygons_cover_the_shapes_they_name() {
     assert!(check_polygon(&o, &PENTAGON, green, (32, 0, 64, 16)) > 200);
     assert_eq!(o.stats.draws, 3);
 }
+
+#[test]
+fn a_point_covers_the_pixels_whose_centres_are_inside_its_size() {
+    let o = run("points", cpu());
+    // The centre rule with the top and left edges inside: (first pixel, pixels across, pixels down).
+    let want = [
+        ((4, 4), (1, 1), argb(255, 0, 0, 255)),
+        ((9, 3), (3, 3), argb(0, 255, 0, 255)),
+        ((18, 6), (4, 4), argb(0, 0, 255, 255)),
+        ((28, 9), (5, 2), argb(51, 102, 204, 255)),
+        ((62, 30), (2, 2), argb(0, 255, 0, 255)),
+    ];
+    let mut covered = 0;
+    for ((x0, y0), (w, h), c) in want {
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                assert_eq!(px(&o, x, y), c, "pixel {x},{y}");
+                covered += 1;
+            }
+        }
+    }
+    // The corner point's third row falls below the 32 rows the picture shows, in memory all the same.
+    assert_eq!(o.stats.fragments, covered + 2);
+}
+
+#[test]
+fn lines_cover_the_pixels_inside_the_parallelogram_between_their_ends() {
+    let o = run("lines", cpu());
+    let c = |x, y| px(&o, x, y);
+    let red = argb(255, 0, 0, 255);
+    // Horizontal: ten pixels in row 2. Vertical: ten in column 20. Diagonal: ten on x - y = 28.
+    for i in 0..10 {
+        assert_eq!(c(2 + i, 2), red, "horizontal {i}");
+        assert_eq!(c(20, 2 + i), red, "vertical {i}");
+        assert_eq!(c(30 + i, 2 + i), red, "diagonal {i}");
+    }
+    assert_eq!(
+        [c(1, 2), c(12, 2), c(2, 1), c(2, 3), c(21, 5), c(19, 5)],
+        [0; 6]
+    );
+    assert_eq!([c(31, 2), c(30, 3), c(40, 12)], [0; 3]);
+    // The wide line is the rectangle its ends make, three pixels across and perpendicular to the slope.
+    let (a, b) = ((44.5f32, 20.5f32), (58.5f32, 26.5f32));
+    let (dx, dy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let len = (dx * dx + dy * dy).sqrt();
+    let n = (-dy / len * 1.5, dx / len * 1.5);
+    let rect = [
+        (a.0 + n.0 as f32, a.1 + n.1 as f32),
+        (a.0 - n.0 as f32, a.1 - n.1 as f32),
+        (b.0 - n.0 as f32, b.1 - n.1 as f32),
+        (b.0 + n.0 as f32, b.1 + n.1 as f32),
+    ];
+    // Corners are rounded to 1/16 pixel, so only pixels clear of the edges are checked.
+    let mut inside = 0;
+    for y in 16..32 {
+        for x in 40..64 {
+            let p = (x as f64 + 0.5, y as f64 + 0.5);
+            let d = |q: (f32, f32), r: (f32, f32)| {
+                ((r.0 - q.0) as f64 * (p.1 - q.1 as f64) - (r.1 - q.1) as f64 * (p.0 - q.0 as f64))
+                    .abs()
+                    / ((r.0 - q.0) as f64).hypot((r.1 - q.1) as f64)
+            };
+            let near = (0..4).any(|i| d(rect[i], rect[(i + 1) % 4]) < 0.2);
+            match (near, in_convex(&rect, p)) {
+                (false, Some(true)) => {
+                    inside += 1;
+                    assert_eq!(c(x, y), argb(0, 255, 0, 255), "wide {x},{y}");
+                }
+                (false, Some(false)) => assert_eq!(c(x, y), 0, "outside {x},{y}"),
+                _ => {}
+            }
+        }
+    }
+    assert!(inside > 25);
+    // The strip is two lines sharing an end; the loop closes its triangle.
+    let blue = argb(0, 0, 255, 255);
+    assert_eq!([c(2, 21), c(2, 27), c(5, 28), c(11, 28)], [blue; 4]);
+    assert_eq!(c(8, 24), 0);
+    let flat = argb(51, 102, 204, 255);
+    assert_eq!([c(19, 20), c(27, 20), c(22, 27), c(24, 27)], [flat; 4]);
+    assert_eq!([c(19, 22), c(27, 22)], [flat; 2], "the sides");
+    assert_eq!([c(23, 22), c(23, 27)], [0; 2]);
+    let green = argb(0, 255, 0, 255);
+    assert_eq!(
+        [c(0, 31), c(5, 31), c(6, 31), c(0, 30)],
+        [green, green, 0, 0]
+    );
+}

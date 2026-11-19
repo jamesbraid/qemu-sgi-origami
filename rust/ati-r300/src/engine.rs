@@ -273,7 +273,7 @@ impl<M: HostMem> R300Engine<M> {
             self.refuse(format!("{} indices for {n} vertices", ids.len()));
             return None;
         }
-        let cfg = match Config::capture(
+        let mut cfg = match Config::capture(
             self.cp.state(),
             if walk == 3 {
                 0
@@ -290,6 +290,18 @@ impl<M: HostMem> R300Engine<M> {
         if walk == 3 && (cfg.vtx_dwords == 0 || data.len() < n * cfg.vtx_dwords as usize) {
             self.refuse("immediate vertices shorter than VAP_VTX_SIZE says".into());
             return None;
+        }
+        if prim == prim::POINTS && (cfg.stuff & 1 != 0 || cfg.per_vertex_point_size()) {
+            self.refuse("points with texture stuffing or a per-vertex size".into());
+            return None;
+        }
+        if prim::is_line(prim) && (cfg.stuff & 2 != 0 || cfg.line_end < 2) {
+            self.refuse("lines with texture stuffing or horizontal or vertical ends".into());
+            return None;
+        }
+        if prim::triangles(prim, 0).is_none() {
+            // Only polygons are culled.
+            (cfg.cull_front, cfg.cull_back) = (false, false);
         }
         // One vertex program run per distinct vertex.
         let mut slot: HashMap<u32, usize> = HashMap::new();
@@ -353,7 +365,8 @@ impl<M: HostMem> R300Engine<M> {
         }
         let mut dropped = false;
         let mut assembled: Vec<[Vertex; 3]> = Vec::new();
-        for t in prim::triangles(prim, n).unwrap_or_default() {
+        let tris = prim::triangles(prim, n).unwrap_or_default();
+        for t in tris {
             let ix = t.map(|i| slot[&ids[i]]);
             if cfg.clip {
                 match clip::clip(&ix.map(|i| &cverts[i]), cfg.dx_clip) {
@@ -385,6 +398,44 @@ impl<M: HostMem> R300Engine<M> {
             {
                 Some(v) => assembled.push(v.try_into().unwrap()),
                 None => dropped = true,
+            }
+        }
+        if prim == prim::POINTS {
+            let half = (
+                cfg.subpixels(cfg.point_half.0),
+                cfg.subpixels(cfg.point_half.1),
+            );
+            for &id in &ids {
+                let c = &cverts[slot[&id]];
+                if cfg.clip && !clip::point_visible(c, cfg.dx_clip) {
+                    continue;
+                }
+                match pipeline::project(&cfg, c) {
+                    Some(v) => assembled.extend(prim::point(&v, half)),
+                    None => dropped = true,
+                }
+            }
+        }
+        for [a, b] in prim::segments(prim, n).unwrap_or_default() {
+            let (ca, cb) = (&cverts[slot[&ids[a]]], &cverts[slot[&ids[b]]]);
+            let ends = if cfg.clip {
+                match clip::clip_line(ca, cb, cfg.dx_clip) {
+                    Some(e) => e,
+                    None => continue,
+                }
+            } else {
+                [ca.clone(), cb.clone()]
+            };
+            match ends.map(|c| pipeline::project(&cfg, &c)) {
+                [Some(a), Some(b)] => {
+                    let h = cfg.subpixels(cfg.line_half);
+                    assembled.extend(
+                        prim::line(&a, &b, h, cfg.line_end == 2)
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
+                _ => dropped = true,
             }
         }
         if dropped {
