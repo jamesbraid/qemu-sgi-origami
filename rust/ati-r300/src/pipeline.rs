@@ -1,0 +1,630 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! One draw's configuration, read out of the register state, and the vertex
+//! side of the draw: stream decoding, the vertex program and setup.
+//!
+//! This is a deliberately bounded subset of the chip: triangle lists, strips
+//! and fans; float and unsigned-byte vertex components; fragment programs
+//! with no texture fetches; an ARGB8888 colour buffer and a 16-bit or
+//! 24-bit depth buffer, both linear; no blending, stencil, fog, alpha test,
+//! clipping or Hyper-Z. `Config::capture` refuses a draw outside it with the
+//! reason, which the engine reports as an `Event::Note`; nothing is guessed.
+//! Register and field meanings are AMD's R3xx 3D Register Reference and
+//! R5xx Acceleration guide (7.4, 7.5); the rating of each choice that no
+//! source decides is *approximation*, named where it is made.
+
+use crate::convert::{from_i64, to_fixed, unorm_to_float};
+use crate::raster::{Vertex, F, LIMIT};
+use crate::shader::float::FP24;
+use crate::shader::fragment::{self, FragmentProgram, FragmentRegs, FragmentState, TexOp};
+use crate::shader::vertex::{self, VertexProgram, VertexState};
+use crate::state::State;
+
+pub const PRIM_TRI_LIST: u32 = 4;
+pub const PRIM_TRI_FAN: u32 = 5;
+pub const PRIM_TRI_STRIP: u32 = 6;
+
+const VAP_CNTL_STATUS: u32 = 0x2140;
+const VAP_VTE_CNTL: u32 = 0x20b0;
+const VAP_VPORT: u32 = 0x2098;
+const VAP_OUT_VTX_FMT_0: u32 = 0x2090;
+const VAP_OUT_VTX_FMT_1: u32 = 0x2094;
+const VAP_PROG_STREAM_CNTL: u32 = 0x2150;
+const VAP_PROG_STREAM_CNTL_EXT: u32 = 0x21e0;
+const VAP_PVS_CODE_CNTL_0: u32 = 0x22d0;
+const VAP_PVS_CONST_CNTL: u32 = 0x22d4;
+const VAP_VTX_SIZE: u32 = 0x20b4;
+/// Constants share the code memory's index space, 0x200 octwords in.
+const PVS_CONST_AT: u32 = 0x200;
+const RS_INST_COUNT: u32 = 0x4304;
+const RS_IP: u32 = 0x4310;
+const RS_INST: u32 = 0x4330;
+const SU_CULL_MODE: u32 = 0x42b8;
+const SU_POLY_OFFSET_ENABLE: u32 = 0x42b4;
+const GA_COLOR_CONTROL: u32 = 0x4278;
+const GA_POLY_MODE: u32 = 0x4288;
+const US_CONFIG: u32 = 0x4600;
+const US_CODE_OFFSET: u32 = 0x4608;
+const US_CODE_ADDR: u32 = 0x4610;
+const US_TEX_INST: u32 = 0x4620;
+const US_OUT_FMT: u32 = 0x46a4;
+const US_ALU_RGB_ADDR: u32 = 0x46c0;
+const US_ALU_ALPHA_ADDR: u32 = 0x47c0;
+const US_ALU_RGB_INST: u32 = 0x48c0;
+const US_ALU_ALPHA_INST: u32 = 0x49c0;
+const US_ALU_CONST: u32 = 0x4c00;
+const RB3D_CCTL: u32 = 0x4e00;
+const RB3D_BLENDCNTL: u32 = 0x4e04;
+const RB3D_COLOR_CHANNEL_MASK: u32 = 0x4e0c;
+const RB3D_ROPCNTL: u32 = 0x4e18;
+const RB3D_COLOROFFSET: u32 = 0x4e28;
+const RB3D_COLORPITCH: u32 = 0x4e38;
+const ZB_CNTL: u32 = 0x4f00;
+const ZB_ZSTENCILCNTL: u32 = 0x4f04;
+const ZB_FORMAT: u32 = 0x4f10;
+const ZB_DEPTHOFFSET: u32 = 0x4f20;
+const ZB_DEPTHPITCH: u32 = 0x4f24;
+const MC_FB_LOCATION: u32 = 0x148;
+
+/// One vertex-stream element (a field of `VAP_PROG_STREAM_CNTL`).
+#[derive(Clone, Copy, Debug)]
+struct Elem {
+    ty: u32,
+    skip: u32,
+    dst: usize,
+    last: bool,
+    norm: bool,
+    swz: [u32; 4],
+    wena: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZFunc {
+    Never,
+    Less,
+    LessEqual,
+    Equal,
+    GreaterEqual,
+    Greater,
+    NotEqual,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Depth {
+    /// Byte offset of the depth buffer in board memory.
+    pub offset: u64,
+    pub pitch_px: u32,
+    /// 16 or 24 (the 24-bit format keeps stencil in the low byte).
+    pub bits: u32,
+    pub func: ZFunc,
+    pub write: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Color {
+    pub offset: u64,
+    pub pitch_px: u32,
+    /// Bytes of the dword the four shader components go to (C0..C3 select).
+    pub sel: [u32; 4],
+    /// Write enables per colour-buffer byte (blue, green, red, alpha).
+    pub mask: u32,
+}
+
+/// Everything one draw reads from the register state.
+pub struct Config {
+    pub vprog: VertexProgram,
+    pub vconsts: Box<[[u32; 4]; vertex::CONSTS]>,
+    pub fprog: FragmentProgram,
+    pub fconsts: [[u32; 4]; fragment::CONSTS],
+    elems: Vec<Elem>,
+    pub swap: u32,
+    fmt0: u32,
+    fmt1: u32,
+    vte: u32,
+    vport: [u32; 6],
+    rs_ip: [u32; 8],
+    rs_inst: Vec<u32>,
+    pub cull_front: bool,
+    pub cull_back: bool,
+    pub front_cw: bool,
+    pub color: Color,
+    pub depth: Option<Depth>,
+    pub vtx_dwords: u32,
+}
+
+type R<T> = Result<T, String>;
+
+fn need(ok: bool, what: &str) -> R<()> {
+    ok.then_some(()).ok_or_else(|| what.to_string())
+}
+
+impl Config {
+    pub fn capture(st: &State, num_arrays: u32) -> R<Config> {
+        let r = |o| st.reg(o);
+        let fb_base = ((r(MC_FB_LOCATION) & 0xffff) as u64) << 16;
+        let mc = |a: u32| {
+            (a as u64)
+                .checked_sub(fb_base)
+                .ok_or("a buffer below the frame-buffer window")
+        };
+
+        // Fixed-function state the subset does not model.
+        need(
+            r(GA_POLY_MODE) & 3 == 0,
+            "polygon mode other than filled triangles",
+        )?;
+        need(r(SU_POLY_OFFSET_ENABLE) == 0, "polygon offset")?;
+        need(r(RB3D_BLENDCNTL) & 1 == 0, "alpha blending")?;
+        need(r(RB3D_ROPCNTL) & 4 == 0, "raster operations")?;
+        need(
+            r(RB3D_CCTL) & (3 << 5 | 1 << 9) == 0,
+            "multiple colour buffers or AA compression",
+        )?;
+        need(r(ZB_CNTL) & 1 == 0, "stencil")?;
+
+        // Vertex program.
+        let c0 = r(VAP_PVS_CODE_CNTL_0);
+        let (first, last) = (c0 & 0x3ff, c0 >> 20 & 0x3ff);
+        need(
+            first <= last && last - first < vertex::INSTS as u32,
+            "vertex program bounds",
+        )?;
+        let words: Vec<[u32; 4]> = (first..=last).map(|i| st.pvs_octword(i)).collect();
+        let vprog = VertexProgram::decode(&words)
+            .map_err(|e| format!("vertex program: {} at {}", e.what, e.index))?;
+        let base = r(VAP_PVS_CONST_CNTL) & 0xff;
+        let mut vconsts = Box::new([[0u32; 4]; vertex::CONSTS]);
+        for (i, c) in vconsts.iter_mut().enumerate() {
+            *c = st.pvs_octword(PVS_CONST_AT + base + i as u32);
+        }
+
+        // Fragment program: no texture fetches.
+        let mut fr = FragmentRegs {
+            config: r(US_CONFIG),
+            code_offset: r(US_CODE_OFFSET),
+            ..Default::default()
+        };
+        for i in 0..4 {
+            fr.code_addr[i] = r(US_CODE_ADDR + 4 * i as u32);
+        }
+        for i in 0..fragment::TEX_MAX {
+            fr.tex_inst[i] = r(US_TEX_INST + 4 * i as u32);
+        }
+        for i in 0..fragment::ALU_MAX {
+            let o = 4 * i as u32;
+            fr.alu_rgb_addr[i] = r(US_ALU_RGB_ADDR + o);
+            fr.alu_alpha_addr[i] = r(US_ALU_ALPHA_ADDR + o);
+            fr.alu_rgb_inst[i] = r(US_ALU_RGB_INST + o);
+            fr.alu_alpha_inst[i] = r(US_ALU_ALPHA_INST + o);
+        }
+        let fprog = FragmentProgram::decode(&fr)
+            .map_err(|e| format!("fragment program: {} at {}", e.what, e.index))?;
+        need(
+            fprog
+                .levels
+                .iter()
+                .flat_map(|l| &l.tex)
+                .all(|t| t.op == TexOp::Nop),
+            "texture fetches in the fragment program",
+        )?;
+        let mut fconsts = [[0u32; 4]; fragment::CONSTS];
+        for (i, c) in fconsts.iter_mut().enumerate() {
+            *c = [0, 1, 2, 3].map(|k| r(US_ALU_CONST + 16 * i as u32 + 4 * k) & 0xff_ffff);
+        }
+
+        // Render target 0 is ARGB8888 written from four 8-bit components.
+        let of = r(US_OUT_FMT);
+        need(
+            of & 0x1f == 0,
+            "render target 0 output format other than four 8-bit components",
+        )?;
+        let sel = [8, 10, 12, 14].map(|s| of >> s & 3);
+        need(
+            (0..4).all(|c| sel.contains(&c)),
+            "render target component selects that repeat",
+        )?;
+        let pitch = r(RB3D_COLORPITCH);
+        need(
+            pitch >> 21 & 15 == 6,
+            "colour buffer format other than ARGB8888",
+        )?;
+        need(
+            pitch & (1 << 16 | 3 << 17 | 3 << 19) == 0,
+            "a tiled or byte-swapped colour buffer",
+        )?;
+        let color = Color {
+            offset: mc(r(RB3D_COLOROFFSET) & !0x1f)?,
+            pitch_px: (pitch >> 1 & 0x1fff) * 2,
+            sel,
+            mask: r(RB3D_COLOR_CHANNEL_MASK) & 15,
+        };
+        need(color.pitch_px != 0, "a colour buffer pitch of zero")?;
+
+        let zc = r(ZB_CNTL);
+        let depth = if zc & 2 != 0 {
+            let (fmt, dp) = (r(ZB_FORMAT) & 15, r(ZB_DEPTHPITCH));
+            need(
+                fmt == 0 || fmt == 2,
+                "depth format other than 16-bit or 24-bit integer",
+            )?;
+            need(
+                dp & (1 << 16 | 3 << 17 | 3 << 19) == 0,
+                "a tiled or byte-swapped depth buffer",
+            )?;
+            need(zc & 8 == 0, "signed depth compare")?;
+            use ZFunc::*;
+            let func = [
+                Never,
+                Less,
+                LessEqual,
+                Equal,
+                GreaterEqual,
+                Greater,
+                NotEqual,
+                Always,
+            ][(r(ZB_ZSTENCILCNTL) & 7) as usize];
+            Some(Depth {
+                offset: mc(r(ZB_DEPTHOFFSET) & !0x1f)?,
+                pitch_px: (dp >> 2 & 0xfff) * 4,
+                bits: if fmt == 0 { 16 } else { 24 },
+                func,
+                write: zc & 4 != 0,
+            })
+        } else {
+            None
+        };
+
+        // Which stream elements feed which vertex-program inputs.
+        let mut elems = Vec::new();
+        let mut lasts = 0;
+        'streams: for k in 0..8u32 {
+            let (c, e) = (
+                r(VAP_PROG_STREAM_CNTL + 4 * k),
+                r(VAP_PROG_STREAM_CNTL_EXT + 4 * k),
+            );
+            for h in 0..2 {
+                let (c, e) = (c >> (16 * h), e >> (16 * h));
+                let el = Elem {
+                    ty: c & 15,
+                    skip: c >> 4 & 15,
+                    dst: (c >> 8 & 31) as usize,
+                    last: c >> 13 & 1 != 0,
+                    norm: c >> 15 & 1 != 0,
+                    swz: [0, 3, 6, 9].map(|s| e >> s & 7),
+                    wena: e >> 12 & 15,
+                };
+                need(
+                    el.ty <= 5,
+                    "a vertex component type other than float or unsigned byte",
+                )?;
+                need(c >> 14 & 1 == 0, "a signed vertex component")?;
+                need(
+                    el.swz.iter().all(|&s| s <= 5),
+                    "a reserved vertex swizzle select",
+                )?;
+                lasts += el.last as u32;
+                elems.push(el);
+                if lasts == num_arrays.max(1) {
+                    break 'streams;
+                }
+            }
+        }
+        need(
+            lasts == num_arrays.max(1),
+            "a vertex stream program with fewer ends than arrays",
+        )?;
+
+        // Rasterizer routing and shading.
+        let fmt0 = r(VAP_OUT_VTX_FMT_0);
+        let fmt1 = r(VAP_OUT_VTX_FMT_1);
+        need(fmt0 & 1 != 0, "no output position")?;
+        let gc = r(GA_COLOR_CONTROL);
+        for c in 0..4 {
+            if fmt0 >> (1 + c) & 1 != 0 {
+                need(
+                    gc >> (4 * c) & 15 == 0b1010,
+                    "a colour that is not Gouraud shaded",
+                )?;
+            }
+        }
+        let count = (r(RS_INST_COUNT) & 15) + 1;
+        let rs_inst = (0..count).map(|i| r(RS_INST + 4 * i)).collect();
+        let rs_ip = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| r(RS_IP + 4 * i));
+
+        let cull = r(SU_CULL_MODE);
+        Ok(Config {
+            vprog,
+            vconsts,
+            fprog,
+            fconsts,
+            elems,
+            swap: r(VAP_CNTL_STATUS) & 3,
+            fmt0,
+            fmt1,
+            vte: r(VAP_VTE_CNTL),
+            vport: [0, 1, 2, 3, 4, 5].map(|i| r(VAP_VPORT + 4 * i)),
+            rs_ip,
+            rs_inst,
+            cull_front: cull & 1 != 0,
+            cull_back: cull & 2 != 0,
+            front_cw: cull & 4 != 0,
+            color,
+            depth,
+            vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
+        })
+    }
+
+    /// Dwords a vertex takes from one array: the elements up to the next end of vertex.
+    fn elems_of(&self, array: usize) -> &[Elem] {
+        let mut n = 0;
+        let mut start = 0;
+        for (i, e) in self.elems.iter().enumerate() {
+            if e.last {
+                if n == array {
+                    return &self.elems[start..=i];
+                }
+                n += 1;
+                start = i + 1;
+            }
+        }
+        &[]
+    }
+}
+
+fn dwords_of(ty: u32) -> usize {
+    [1, 2, 3, 4, 1, 1][ty as usize]
+}
+
+/// Unpack one element to four fp32 words; missing components are 0, 0, 0, 1
+/// (*inferred* from the SHORT_2 row, which is the only one that says).
+fn unpack(e: &Elem, w: &[u32]) -> [u32; 4] {
+    let one = F.one();
+    let mut v = [0, 0, 0, one];
+    match e.ty {
+        0..=3 => w
+            .iter()
+            .take(e.ty as usize + 1)
+            .enumerate()
+            .for_each(|(i, &x)| v[i] = F.from_f32_bits(x)),
+        _ => {
+            let byte = |i: u32| w[0] >> (8 * i) & 0xff;
+            let order = if e.ty == 4 {
+                [0, 1, 2, 3]
+            } else {
+                [2, 1, 0, 3]
+            };
+            for (i, c) in v.iter_mut().enumerate() {
+                *c = if e.norm {
+                    unorm_to_float(F, byte(order[i]), 255)
+                } else {
+                    from_i64(F, byte(order[i]) as i64)
+                };
+            }
+        }
+    }
+    let src = [v[0], v[1], v[2], v[3], 0, one];
+    let mut out = [0; 4];
+    for c in 0..4 {
+        out[c] = src[e.swz[c] as usize];
+    }
+    out
+}
+
+/// Where a draw's vertices come from.
+pub enum Source<'a> {
+    /// Arrays in memory: (address, dwords per record, stride in dwords).
+    Arrays(&'a [(u64, u32, u32)]),
+    Immediate(&'a [u32]),
+}
+
+/// Build the vertex program's inputs for vertex `id`. `read` fetches dwords
+/// from memory; Err is the address that faulted.
+pub fn inputs(
+    cfg: &Config,
+    src: &Source,
+    id: u32,
+    mut read: impl FnMut(u64, &mut [u32]) -> Result<(), u64>,
+) -> Result<VertexState, u64> {
+    let mut st = VertexState::default();
+    for i in 0..vertex::INPUTS {
+        st.input[i] = [0, 0, 0, F.one()];
+    }
+    let put = |st: &mut VertexState, e: &Elem, w: &[u32]| {
+        let v = unpack(e, w);
+        for (c, &x) in v.iter().enumerate() {
+            if e.wena >> c & 1 != 0 && e.dst < vertex::INPUTS {
+                st.input[e.dst][c] = x;
+            }
+        }
+    };
+    match src {
+        Source::Arrays(arrays) => {
+            for (a, &(addr, count, stride)) in arrays.iter().enumerate() {
+                let mut buf = [0u32; 128];
+                let n = (count as usize).min(128);
+                read(addr + 4 * (id as u64 * stride as u64), &mut buf[..n])?;
+                let mut at = 0;
+                for e in cfg.elems_of(a) {
+                    let d = dwords_of(e.ty);
+                    if at + d <= n {
+                        put(&mut st, e, &buf[at..at + d]);
+                    }
+                    at += d + e.skip as usize;
+                }
+            }
+        }
+        Source::Immediate(data) => {
+            let rec = &data[id as usize * cfg.vtx_dwords as usize..][..cfg.vtx_dwords as usize];
+            let mut at = 0;
+            for e in &cfg.elems {
+                let d = dwords_of(e.ty);
+                if at + d <= rec.len() {
+                    put(&mut st, e, &rec[at..at + d]);
+                }
+                at += d + e.skip as usize;
+            }
+        }
+    }
+    Ok(st)
+}
+
+/// Setup for one shaded vertex: perspective divide, viewport, and the
+/// rasterizer input packet. None when the vertex needs clipping, which is not modelled.
+pub fn setup(cfg: &Config, out: &VertexState) -> Option<Vertex> {
+    let pos = out.out[0];
+    let w = pos[3];
+    if F.is_zero(w) || F.is_neg(w) {
+        return None;
+    }
+    // VTX_W0_FMT: the incoming w is w, not 1/w; setup takes the reciprocal.
+    let inv_w = if cfg.vte >> 10 & 1 != 0 { F.rcp(w) } else { w };
+    let xy = if cfg.vte >> 8 & 1 != 0 {
+        [pos[0], pos[1]]
+    } else {
+        [F.mul(pos[0], inv_w), F.mul(pos[1], inv_w)]
+    };
+    let z = if cfg.vte >> 9 & 1 != 0 {
+        pos[2]
+    } else {
+        F.mul(pos[2], inv_w)
+    };
+    let vp = |v: u32, i: usize| {
+        let (scale, offset) = (cfg.vport[2 * i], cfg.vport[2 * i + 1]);
+        let v = if cfg.vte >> (2 * i) & 1 != 0 {
+            F.mul(v, scale)
+        } else {
+            v
+        };
+        if cfg.vte >> (2 * i + 1) & 1 != 0 {
+            F.add(v, offset)
+        } else {
+            v
+        }
+    };
+    let (x, y, z) = (
+        to_fixed(F, vp(xy[0], 0), 4),
+        to_fixed(F, vp(xy[1], 1), 4),
+        vp(z, 2),
+    );
+    if x.abs() > LIMIT || y.abs() > LIMIT {
+        return None;
+    }
+    // The output registers are packed: position, point size, colours, textures.
+    let mut at = 1 + (cfg.fmt0 >> 16 & 1) as usize;
+    let mut packet = Vec::new();
+    for c in 0..4 {
+        if cfg.fmt0 >> (1 + c) & 1 != 0 {
+            packet.extend_from_slice(&out.out[at]);
+            at += 1;
+        }
+    }
+    for t in 0..8 {
+        let n = (cfg.fmt1 >> (3 * t) & 7) as usize;
+        if n > 0 {
+            packet.extend_from_slice(&out.out[at][..n.min(4)]);
+            at += 1;
+        }
+    }
+    Some(Vertex {
+        x,
+        y,
+        z,
+        inv_w,
+        packet,
+    })
+}
+
+/// Number of colour vectors at the front of the packet.
+pub fn colors(cfg: &Config) -> usize {
+    (cfg.fmt0 >> 1 & 15).count_ones() as usize
+}
+
+/// A fragment's pixel-stack registers, loaded as the rasterizer instructions say.
+pub fn fragment_regs(cfg: &Config, packet: &[u32]) -> FragmentState {
+    let ncol = colors(cfg);
+    let tex = &packet[(4 * ncol).min(packet.len())..];
+    let mut st = FragmentState::default();
+    let h = |w: u32| FP24.from_f32_bits(w);
+    let one = FP24.one();
+    for &inst in &cfg.rs_inst {
+        let (tex_id, tex_cn, tex_addr) = (
+            (inst & 7) as usize,
+            inst >> 3 & 7,
+            (inst >> 6 & 31) as usize,
+        );
+        let (col_id, col_cn, col_addr) = (
+            (inst >> 11 & 7) as usize,
+            inst >> 14 & 7,
+            (inst >> 17 & 31) as usize,
+        );
+        if col_cn != 0 {
+            let ip = cfg.rs_ip[col_id];
+            let (ptr, fmt) = ((ip >> 6 & 7) as usize, ip >> 9 & 15);
+            let src = packet
+                .get(4 * ptr..4 * ptr + 4)
+                .map_or([0; 4], |s| [h(s[0]), h(s[1]), h(s[2]), h(s[3])]);
+            let rgb = |i: usize| match fmt >> 2 {
+                0 => src[i],
+                1 => 0,
+                _ => one,
+            };
+            let a = match fmt & 3 {
+                0 => src[3],
+                1 => 0,
+                _ => one,
+            };
+            st.regs[col_addr] = [rgb(0), rgb(1), rgb(2), a];
+        }
+        if tex_cn != 0 {
+            let ip = cfg.rs_ip[tex_id];
+            let ptr = (ip & 63) as usize;
+            let comp = |sel: u32| match sel {
+                0..=3 => tex.get(ptr + sel as usize).map_or(0, |&w| h(w)),
+                4 => 0,
+                _ => one,
+            };
+            st.regs[tex_addr] = [13, 16, 19, 22].map(|s| comp(ip >> s & 7));
+        }
+    }
+    st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsigned_bytes_unpack_in_either_colour_order() {
+        let mk = |ty, norm| Elem {
+            ty,
+            skip: 0,
+            dst: 0,
+            last: true,
+            norm,
+            swz: [0, 1, 2, 3],
+            wena: 15,
+        };
+        let w = [0x80_40_20_ffu32];
+        let n = unpack(&mk(4, true), &w);
+        assert_eq!(n[0], F.one());
+        let a = f32::from_bits(n[3]);
+        assert!(a <= 128.0 / 255.0 && a > 0.5019, "{a}");
+        let d = unpack(&mk(5, false), &w);
+        assert_eq!(d.map(f32::from_bits), [64.0, 32.0, 255.0, 128.0]);
+    }
+
+    #[test]
+    fn missing_components_are_zero_zero_zero_one_and_swizzle_selects_constants() {
+        let e = Elem {
+            ty: 1,
+            skip: 0,
+            dst: 0,
+            last: true,
+            norm: false,
+            swz: [1, 0, 4, 5],
+            wena: 15,
+        };
+        let v = unpack(&e, &[2.0f32.to_bits(), 3.0f32.to_bits()]);
+        assert_eq!(v.map(f32::from_bits), [3.0, 2.0, 0.0, 1.0]);
+    }
+}

@@ -5,14 +5,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod backend;
+pub mod convert;
 pub mod cp;
 pub mod mem;
 pub mod packet;
+pub mod pipeline;
+pub mod raster;
 pub mod regdefs;
 pub mod regs;
+pub mod rop;
+pub mod scanout;
 pub mod shader;
 pub mod snap;
 pub mod state;
+pub mod vram;
 
 #[cfg(test)]
 mod tests;
