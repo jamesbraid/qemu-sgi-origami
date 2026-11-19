@@ -15,6 +15,10 @@ publish = false
 [lib]
 doctest = false
 
+[features]
+# The scene bench (`acceptance`), for the GPU parity package.
+acceptance = []
+
 [dev-dependencies]
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", features = ["conformance", "fault-injection"] }
 

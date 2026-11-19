@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! R300 board engine. This part is the command processor and the register
-//! state; the shader units come next. Names are placeholders until the crate
-//! is named.
+//! R300 board engine: the pulling command processor, the register state, the
+//! shader units and a bounded draw and scan-out path, behind the shared
+//! `sgi_engine::BoardEngine` interface. `pipeline` says which part of the
+//! chip a draw may use; the rest is refused, with a note.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+#[cfg(any(test, feature = "acceptance"))]
+pub mod acceptance;
 pub mod backend;
 pub mod convert;
 pub mod cp;
+pub mod engine;
 pub mod mem;
 pub mod packet;
 pub mod pipeline;
