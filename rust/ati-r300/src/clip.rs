@@ -93,6 +93,34 @@ pub fn clip(tri: &[&ClipVertex; 3], dx: bool) -> Clipped {
     Clipped::Polygon(poly)
 }
 
+/// Whether a point lies inside the clipping volume.
+pub fn point_visible(v: &ClipVertex, dx: bool) -> bool {
+    outcode(&v.pos, dx) == 0
+}
+
+/// A line cut to the clipping volume, ends and attributes cut by the same rule as polygons; None
+/// when none of it shows.
+pub fn clip_line(a: &ClipVertex, b: &ClipVertex, dx: bool) -> Option<[ClipVertex; 2]> {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    for plane in 0..PLANES {
+        let (da, db) = (distance(plane, &a.pos, dx), distance(plane, &b.pos, dx));
+        match (inside(plane, da), inside(plane, db)) {
+            (true, true) => {}
+            (false, false) => return None,
+            (ia, _) => {
+                let t = F.mul(da, F.rcp(F.sub(da, db)));
+                let cut = lerp(&a, &b, t);
+                if ia {
+                    b = cut;
+                } else {
+                    a = cut;
+                }
+            }
+        }
+    }
+    Some([a, b])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +220,22 @@ mod tests {
             panic!("expected a polygon");
         };
         assert!(p.iter().all(|q| f(q.pos[3]) > 0.0));
+    }
+
+    #[test]
+    fn a_line_is_cut_where_it_leaves_the_volume_with_its_attribute_interpolated() {
+        let a = v(0.0, 0.0, 0.0, 1.0, 0.0);
+        let b = v(3.0, 0.0, 0.0, 1.0, 3.0);
+        let [p, q] = clip_line(&a, &b, false).unwrap();
+        assert_eq!(f(p.pos[0]), 0.0);
+        assert!((f(q.pos[0]) - 1.0).abs() < 1e-5);
+        assert!((f(q.packet[0]) - 1.0).abs() < 1e-5);
+        let out = v(2.0, 0.0, 0.0, 1.0, 0.0);
+        assert!(clip_line(&out, &v(3.0, 1.0, 0.0, 1.0, 0.0), false).is_none());
+        // Crossing the eye plane: the end behind it is cut at w = 2^-16.
+        let behind = v(0.0, 0.0, 0.0, -1.0, 0.0);
+        let [_, q] = clip_line(&a, &behind, false).unwrap();
+        assert!(f(q.pos[3]) > 0.0);
+        assert!(point_visible(&a, false) && !point_visible(&out, false));
     }
 }

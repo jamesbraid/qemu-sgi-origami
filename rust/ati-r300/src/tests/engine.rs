@@ -897,6 +897,84 @@ fn a_ga_soft_reset_shorter_than_the_documented_pulse_changes_nothing_and_says_so
     assert!(b.notes().iter().any(|n| n.contains("below 0x100")));
 }
 
+#[test]
+fn point_and_line_state_that_is_not_modelled_is_refused_and_culling_leaves_them_alone() {
+    // GB_ENABLE bit 0 stuffs point textures, bit 1 line textures; the output format's bit 16 is a
+    // per-vertex point size; line ends 0 and 1 (horizontal, vertical) are not settled.
+    let cases = [
+        (1, vec![(0x4008, 1)], "texture stuffing"),
+        (1, vec![(0x2090, 0b11 | 1 << 16)], "per-vertex size"),
+        // Square ends, so only the stuffing bit can refuse it.
+        (
+            2,
+            vec![(0x4234, 6 | 2 << 16), (0x4008, 2)],
+            "texture stuffing",
+        ),
+        (2, vec![(0x4234, 6)], "horizontal or vertical ends"),
+        (
+            2,
+            vec![(0x4234, 6 | 1 << 16)],
+            "horizontal or vertical ends",
+        ),
+    ];
+    for (prim, over, what) in cases {
+        let mut b = bench();
+        let mut p = Scene::new().program();
+        for (r, v) in &over {
+            p.reg(*r, &[*v]);
+        }
+        b.ram.put(VERTS, &floats(&LOWER_LEFT));
+        b.ram
+            .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+        p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+        p.0.extend(draw_list(prim, 2));
+        b.submit_ib(&p.0);
+        assert!(b.notes().iter().any(|n| n.contains(what)), "{over:x?}");
+        assert_eq!((b.eng.stats().refused, b.eng.stats().fragments), (1, 0));
+    }
+    // Culling every polygon does not touch a line.
+    let mut b = bench();
+    let mut sc = Scene::new();
+    sc.cull = 3;
+    sc.extra = vec![(0x4234, vec![6 | 2 << 16])];
+    draw_with(
+        &mut b,
+        &sc,
+        &window(&[(2.5, 2.5), (12.5, 2.5)]),
+        &[FLAT; 2].concat(),
+        2,
+    );
+    assert_eq!(b.eng.stats().fragments, 10);
+}
+
+#[test]
+fn the_subpixel_bit_of_the_tile_configuration_changes_the_size_a_point_covers() {
+    // Half a size of 16 subpixels: 1/12 pixel each is 1.33 pixels, 1/16 each is exactly 1.
+    let count = |tile: u32| {
+        let mut b = bench();
+        let mut sc = Scene::new();
+        sc.extra = vec![(0x421c, vec![16 << 16 | 16]), (0x4018, vec![tile])];
+        draw_with(
+            &mut b,
+            &sc,
+            &window(&[(10.5, 10.5)]),
+            &[FLAT; 1].concat(),
+            1,
+        );
+        b.eng.stats().fragments
+    };
+    assert_eq!(
+        count(0x11),
+        9,
+        "1/12: a 3 by 3 square around the pixel centre"
+    );
+    assert_eq!(
+        count(0x11 | 1 << 16),
+        4,
+        "1/16: 2 by 2, top and left edges inside"
+    );
+}
+
 /// One submit as the IRIX R300 driver makes it (see the manual page): rule 0xfffe, then per batch
 /// of four rectangles their corners and the draw, then rule 0xffff. `None` is a negative count.
 fn irix_submit(rects: Option<&[(u32, u32, u32, u32)]>) -> u64 {
