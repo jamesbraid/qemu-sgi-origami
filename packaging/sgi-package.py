@@ -32,8 +32,8 @@ vcpkg-commit. Each platform builds natively:
              Rust devices
     windows  in an MSYS2 MINGW64 shell with the mingw-w64-x86_64 toolchain,
              pkgconf, ninja, python, git, rust, rust-bindgen and clang
-             installed. QEMU cannot build with MSVC, so vcpkg uses its MinGW
-             triplet there.
+             installed; the GPU back end needs rustc 1.94 or newer. QEMU cannot
+             build with MSVC, so vcpkg uses its MinGW triplet there.
 
 Everything is written under --work-dir, which a rerun reuses. The configure
 arguments are in configure-flags.json, which scripts/ci/sgi-check shares.
@@ -766,6 +766,9 @@ def package(args):
     build_qemu(name, arch, build, env, f'sgi-origami {label}', args.jobs)
 
     gpu = gpu_linked(build)
+    if name == 'windows' and not gpu:
+        raise PackageError('the build did not link the GPU back end, which '
+                           'needs rustc 1.94 or newer')
     stage_dir = work / 'stage'
     dxc = fetch_dxc(work) if name == 'windows' and gpu else None
     stage(name, build, prefix, stage_dir, not args.no_strip, dxc)
