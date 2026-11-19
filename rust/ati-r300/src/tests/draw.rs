@@ -527,3 +527,63 @@ fn pitch_projection_and_texkill_do_what_the_registers_say() {
     }
     assert_eq!(o.stats.fragments, 20 * 64 + 48 * 4);
 }
+
+/// The blended byte of one channel by the guide's definitions in floating point.
+fn blend_ref(band: usize, s: [f64; 4], d: [f64; 4]) -> [f64; 4] {
+    let k = [0x80 as f64, 0x40 as f64, 0x20 as f64, 255.0];
+    let mut out = [0.0; 4];
+    for ch in 0..4 {
+        let (sa, da) = (s[3] / 255.0, d[3] / 255.0);
+        let (sf, df, comb) = match band {
+            0 => (sa, 1.0 - sa, 0),
+            1 => (1.0, 1.0, 0),
+            2 => (d[ch] / 255.0, 0.0, 0),
+            3 => (1.0, 1.0, 2),
+            4 => (1.0, 1.0, 6),
+            5 => (1.0, 1.0, 4),
+            6 => (k[ch] / 255.0, 1.0 - k[ch] / 255.0, 0),
+            _ => {
+                if ch == 3 {
+                    (1.0, 0.0, 0)
+                } else {
+                    (sa, 1.0 - sa, 0)
+                }
+            }
+        };
+        let _ = da;
+        let (sv, dv) = (s[ch] * sf, d[ch] * df);
+        out[ch] = match comb {
+            0 => (sv + dv).min(255.0),
+            2 => (sv - dv).max(0.0),
+            6 => (dv - sv).max(0.0),
+            _ => s[ch].min(d[ch]),
+        };
+    }
+    out
+}
+
+#[test]
+fn blending_follows_the_factor_and_combine_registers() {
+    let o = run("blended", cpu());
+    // Destination: the flat colour; source: 0.9, 0.3, 0.6, 0.5 as bytes.
+    let d = [51.0, 102.0, 204.0, 255.0];
+    let s = [
+        (0.9f64 * 255.0).round(),
+        (0.3f64 * 255.0).round(),
+        (0.6f64 * 255.0).round(),
+        (0.5f64 * 255.0).round(),
+    ];
+    for band in 0..8 {
+        let want = blend_ref(band, s, d);
+        for y in 4 * band as u32..4 * band as u32 + 4 {
+            for x in 0..W {
+                assert!(
+                    within(px(&o, x, y), want, 1.0),
+                    "band {band} pixel {x},{y}: {:#x} vs {want:?}",
+                    px(&o, x, y)
+                );
+            }
+        }
+    }
+    assert_eq!(o.stats.fragments, 32 * 64 * 2);
+}

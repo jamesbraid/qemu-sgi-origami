@@ -99,7 +99,9 @@ fn a_vertex_fetch_that_reaches_no_memory_is_a_bus_fault_and_a_refused_draw_not_a
 #[test]
 fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing() {
     for (reg, val, what) in [
-        (0x4e04, 1, "alpha blending"),
+        (0x4e04, 1 | 1 << 12, "blend combine function 1"),
+        (0x4e04, 1, "blend factors 0 and 0"),
+        (0x4e50, 1, "dithering"),
         (0x4f00, 1, "stencil"),
         (0x42b4, 1, "polygon offset"),
         (0x4e18, 4, "raster operations"),

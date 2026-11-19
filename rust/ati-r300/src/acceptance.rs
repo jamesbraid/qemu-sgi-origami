@@ -1107,6 +1107,73 @@ fn texture_pitch_kill_projection(b: &mut Bench) {
     textured_draw(b, d, (4, 4), Some(6));
 }
 
+/// The screen-covering quad in one colour over the rows given, with register writes applied last.
+pub fn solid_quad(b: &mut Bench, rows: (u32, u32), rgba: [f32; 4], extra: &[(u32, Vec<u32>)]) {
+    let mut sc = Scene::new();
+    sc.extra = extra.to_vec();
+    let quad = [
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+    ];
+    let pos: Vec<f32> = quad.iter().flat_map(|&(x, y)| [x, y, 0.0]).collect();
+    let col: Vec<f32> = quad.iter().flat_map(|_| rgba).collect();
+    b.ram.put(VERTS, &floats(&pos));
+    b.ram.put(COL_AT, &floats(&col));
+    let mut p = Pm4::default();
+    p.0.extend([
+        t3(op::SET_SCISSORS, 2),
+        rows.0 << 16,
+        (W - 1) | (rows.1 << 16),
+    ]);
+    p.0.extend(sc.program().0);
+    p.0.extend(load_two_arrays(VERTS, COL_AT));
+    p.0.extend(draw_list(4, 6));
+    b.submit_ib(&p.0);
+}
+
+/// `RB3D_BLENDCNTL` with a colour function: combine, source and destination factor codes.
+pub fn blendcntl(comb: u32, src: u32, dst: u32) -> u32 {
+    1 | comb << 12 | src << 16 | dst << 24
+}
+
+pub const BLEND_SOURCE: [f32; 4] = [0.9, 0.3, 0.6, 0.5];
+pub const BLEND_CONSTANT: u32 = 0xff80_4020;
+
+/// The register writes of blend band `i`; see `blended`.
+pub fn blend_band(i: usize) -> Vec<(u32, Vec<u32>)> {
+    let c = |comb, s, d| {
+        vec![
+            (0x4e04, vec![blendcntl(comb, s, d)]),
+            (0x4e10, vec![BLEND_CONSTANT]),
+        ]
+    };
+    match i {
+        0 => c(0, 5, 6),
+        1 => c(0, 2, 2),
+        2 => c(0, 9, 1),
+        3 => c(2, 2, 2),
+        4 => c(6, 2, 2),
+        5 => c(4, 2, 2),
+        6 => c(0, 43, 44),
+        _ => vec![
+            (0x4e04, vec![blendcntl(0, 5, 6) | 2]),
+            (0x4e08, vec![blendcntl(0, 2, 1) & !1]),
+        ],
+    }
+}
+
+fn blended(b: &mut Bench) {
+    solid_quad(b, (0, 31), FLAT, &[]);
+    for i in 0..8 {
+        let y = 4 * i as u32;
+        solid_quad(b, (y, y + 3), BLEND_SOURCE, &blend_band(i));
+    }
+}
+
 /// A packed-byte colour array next to a float position array, and a D3D-order variant.
 fn byte_colors(b: &mut Bench) {
     let mut sc = Scene::new();
@@ -1177,6 +1244,7 @@ scenes!(
     depth,
     state_between_draws,
     textured,
+    blended,
     texture_formats,
     texture_pitch_kill_projection,
     cull_scissor,

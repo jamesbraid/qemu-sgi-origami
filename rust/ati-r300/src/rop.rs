@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The end of the pipe for one fragment: depth test and write, then the
-//! colour write. Approximations (no public source gives the chip's): a
+//! colour write (blended when asked, `blend`). Approximations (no public source gives the chip's): a
 //! fragment whose depth falls outside 0..1 is discarded, which stands in for
 //! near and far clipping; depth is the interpolated value rounded to nearest
 //! in the buffer's width; each colour component is clamped to 0..1 and
@@ -29,6 +29,17 @@ pub fn store(
         return Ok(false);
     }
     let px = x as u64;
+    // Output component order is r, g, b, a; US_OUT_FMT selects 0 alpha, 1 red, 2 green, 3 blue for each byte.
+    let comp = [3usize, 0, 1, 2];
+    let out = st.out[0];
+    let c = &cfg.color;
+    let mut src = [0u8; 4];
+    for (k, s) in src.iter_mut().enumerate() {
+        *s = to_unorm(FP24, out[comp[c.sel[k] as usize]], 255) as u8;
+    }
+    if cfg.blend.is_some_and(|b| b.discards(src)) {
+        return Ok(false);
+    }
     if let Some(d) = &cfg.depth {
         let max = if d.bits == 16 { 0xffff } else { 0xff_ffff };
         let new_z = to_unorm(F, z, max);
@@ -68,18 +79,17 @@ pub fn store(
             }
         }
     }
-    let c = &cfg.color;
     let at = c.offset + (y as u64 * c.pitch_px as u64 + px) * 4;
-    // Output component order is r, g, b, a; US_OUT_FMT selects 0 alpha, 1 red, 2 green, 3 blue for each byte.
-    let comp = [3usize, 0, 1, 2];
-    let out = st.out[0];
     let mut b = [0u8; 4];
-    if c.mask != 15 && !vram.read(at, &mut b) {
+    if (c.mask != 15 || cfg.blend.is_some()) && !vram.read(at, &mut b) {
         return Err(Outside(at));
+    }
+    if let Some(bl) = &cfg.blend {
+        src = bl.apply(src, b);
     }
     for k in 0..4 {
         if c.mask >> k & 1 != 0 {
-            b[k] = to_unorm(FP24, out[comp[c.sel[k] as usize]], 255) as u8;
+            b[k] = src[k];
         }
     }
     if !vram.write(at, &b) {
