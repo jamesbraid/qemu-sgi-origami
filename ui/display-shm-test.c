@@ -126,6 +126,10 @@ static bool test_gpu_slot_new(void *opaque, uint32_t id, uint32_t w,
 {
     TestHead *t = opaque;
     TestImage *im = NULL;
+
+    if (t->gpu_wait) {
+        return false;
+    }
 #ifdef CONFIG_DARWIN
     for (unsigned i = 0; i < TEST_IMAGES && !im; i++) {
         im = t->image[i].id ? NULL : &t->image[i];
@@ -145,9 +149,6 @@ static bool test_gpu_slot_new(void *opaque, uint32_t id, uint32_t w,
     int fd;
 #endif
 
-    if (t->gpu_wait) {
-        return false;
-    }
     for (unsigned i = 0; i < TEST_IMAGES && !im; i++) {
         im = t->image[i].id ? NULL : &t->image[i];
     }
