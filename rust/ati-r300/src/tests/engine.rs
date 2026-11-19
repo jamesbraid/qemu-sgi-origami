@@ -102,6 +102,7 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
         (0x4e04, 1 | 1 << 12, "blend combine function 1"),
         (0x4e04, 1, "blend factors 0 and 0"),
         (0x4e50, 1, "dithering"),
+        (0x221c, 1, "user clip planes"),
         (0x4f00, 1, "stencil without the 24-bit"),
         (0x42b4, 1, "polygon offset"),
         (0x4e18, 4, "raster operations"),

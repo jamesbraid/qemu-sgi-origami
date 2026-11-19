@@ -10,6 +10,7 @@
 pub mod acceptance;
 pub mod backend;
 pub mod blend;
+pub mod clip;
 pub mod convert;
 pub mod cp;
 pub mod engine;

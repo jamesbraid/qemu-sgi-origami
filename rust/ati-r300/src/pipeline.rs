@@ -7,13 +7,14 @@
 //! with 2D point or bilinear lookups (`texture`); an ARGB8888 colour buffer and a 16-bit or
 //! 24-bit depth buffer with an optional 8-bit stencil, both linear; alpha blending
 //! (`blend`); no fog, alpha test,
-//! clipping or Hyper-Z. `Config::capture` refuses a draw outside it with the
+//! user clip planes or Hyper-Z. `Config::capture` refuses a draw outside it with the
 //! reason, which the engine reports as an `Event::Note`; nothing is guessed.
 //! Register and field meanings are AMD's R3xx 3D Register Reference and
 //! R5xx Acceleration guide (7.4, 7.5); the rating of each choice that no
 //! source decides is *approximation*, named where it is made.
 
 use crate::blend::Blend;
+use crate::clip::ClipVertex;
 use crate::convert::{from_i64, to_fixed, unorm_to_float};
 use crate::raster::{Vertex, F, LIMIT};
 use crate::shader::float::FP24;
@@ -28,6 +29,8 @@ pub const PRIM_TRI_STRIP: u32 = 6;
 
 const VAP_CNTL_STATUS: u32 = 0x2140;
 const VAP_VTE_CNTL: u32 = 0x20b0;
+const VAP_CNTL: u32 = 0x2080;
+const VAP_CLIP_CNTL: u32 = 0x221c;
 const VAP_VPORT: u32 = 0x2098;
 const VAP_OUT_VTX_FMT_0: u32 = 0x2090;
 const VAP_OUT_VTX_FMT_1: u32 = 0x2094;
@@ -194,6 +197,9 @@ pub struct Config {
     pub blend: Option<Blend>,
     pub depth: Option<Depth>,
     pub vtx_dwords: u32,
+    /// Whether primitives are clipped to the view volume, and which volume.
+    pub clip: bool,
+    pub dx_clip: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -423,6 +429,9 @@ impl Config {
         let rs_inst = (0..count).map(|i| r(RS_INST + 4 * i)).collect();
         let rs_ip = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| r(RS_IP + 4 * i));
 
+        let clip_cntl = r(VAP_CLIP_CNTL);
+        need(clip_cntl & 0x3f == 0, "user clip planes")?;
+        need(clip_cntl >> 17 & 1 == 0, "culling against user clip planes")?;
         let cull = r(SU_CULL_MODE);
         Ok(Config {
             vprog,
@@ -445,6 +454,8 @@ impl Config {
             blend,
             depth,
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
+            clip: clip_cntl >> 16 & 1 == 0,
+            dx_clip: r(VAP_CNTL) >> 22 & 1 != 0,
         })
     }
 
@@ -562,10 +573,34 @@ pub fn inputs(
     Ok(st)
 }
 
-/// Setup for one shaded vertex: perspective divide, viewport, and the
-/// rasterizer input packet. None when the vertex needs clipping, which is not modelled.
-pub fn setup(cfg: &Config, out: &VertexState) -> Option<Vertex> {
-    let pos = out.out[0];
+/// The vertex as the clipper takes it: the clip-space position and the rasterizer input packet.
+pub fn clip_vertex(cfg: &Config, out: &VertexState) -> ClipVertex {
+    // The output registers are packed: position, point size, colours, textures.
+    let mut at = 1 + (cfg.fmt0 >> 16 & 1) as usize;
+    let mut packet = Vec::new();
+    for c in 0..4 {
+        if cfg.fmt0 >> (1 + c) & 1 != 0 {
+            packet.extend_from_slice(&out.out[at]);
+            at += 1;
+        }
+    }
+    for t in 0..8 {
+        let n = (cfg.fmt1 >> (3 * t) & 7) as usize;
+        if n > 0 {
+            packet.extend_from_slice(&out.out[at][..n.min(4)]);
+            at += 1;
+        }
+    }
+    ClipVertex {
+        pos: out.out[0],
+        packet,
+    }
+}
+
+/// Perspective divide and viewport. None when the vertex is at or behind the eye or off
+/// screen by more than setup's range, which clipping (when on) keeps from happening.
+pub fn project(cfg: &Config, cv: &ClipVertex) -> Option<Vertex> {
+    let pos = cv.pos;
     let w = pos[3];
     if F.is_zero(w) || F.is_neg(w) {
         return None;
@@ -603,28 +638,12 @@ pub fn setup(cfg: &Config, out: &VertexState) -> Option<Vertex> {
     if x.abs() > LIMIT || y.abs() > LIMIT {
         return None;
     }
-    // The output registers are packed: position, point size, colours, textures.
-    let mut at = 1 + (cfg.fmt0 >> 16 & 1) as usize;
-    let mut packet = Vec::new();
-    for c in 0..4 {
-        if cfg.fmt0 >> (1 + c) & 1 != 0 {
-            packet.extend_from_slice(&out.out[at]);
-            at += 1;
-        }
-    }
-    for t in 0..8 {
-        let n = (cfg.fmt1 >> (3 * t) & 7) as usize;
-        if n > 0 {
-            packet.extend_from_slice(&out.out[at][..n.min(4)]);
-            at += 1;
-        }
-    }
     Some(Vertex {
         x,
         y,
         z,
         inv_w,
-        packet,
+        packet: cv.packet.clone(),
     })
 }
 
