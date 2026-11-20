@@ -33,6 +33,11 @@ Code citations name one of these trees, a commit and a path.
 ``iris``
    iris, an SGI machine emulator by Dominik Behr. `<https://github.com/techomancer/iris.git>`__ Browse: `<https://github.com/techomancer/iris>`__
 
+.. _sgi-ref-kona:
+
+``kona``
+   kona, reverse-engineering notes on the InfiniteReality (KONA) graphics pipes. `<https://github.com/jamesbraid/kona.git>`__ Browse: `<https://github.com/jamesbraid/kona>`__
+
 .. _sgi-ref-linux:
 
 ``linux``
@@ -883,6 +888,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``octane-technical-report``
    *OCTANE Technical Report*. Silicon Graphics. Paper, cited by page. `<http://www.sgidepot.co.uk/octane/octane-technical-report.pdf>`__ SHA-256 ``248e73ee94f53c7e49e548503180b4f361d3ed19c4183cfcaa42edddc812aff0``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-onyx2-ir2-technical-report-1998:
+
+``onyx2-ir2-technical-report-1998``
+   *Onyx2 Reality, Onyx2 InfiniteReality and Onyx2 InfiniteReality2 Technical Report, August 1998*. Silicon Graphics. Paper, cited by section. `<http://www.sgidepot.co.uk/onyx2/tech_report.pdf>`__ SHA-256 ``0b2be85d655ae996d7e39bf3f22248060e3c7c493a852a2358e2e0afdc2d6305``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-openhci-1-0a:
 
 ``openhci-1.0a``
@@ -1487,6 +1497,31 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``irix-wacom-6.5.30``
    *IRIX wacom tablet STREAMS module*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 optional input devices (eoe.sw.optinput) on IP27. Version 6.5.30. Found on IRIX 6.5.30 installation media, eoe.sw.optinput, installed as /usr/cpu/sysgen/IP27boot/wacom.o; addresses are file offsets into the object. Hashed as the container image. SHA-256 ``e7a46650d1ebcce32cab381c64308144ceddff53df20d170e5b2a6e5bd849dfb``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-kona-arm1-6-5-30:
+
+``kona-arm1-6.5.30``
+   *InfiniteReality pipe controller firmware of IRIX 6.5.30m*. Silicon Graphics. Firmware, cited by address. For Onyx2 InfiniteReality2 geometry board ARM controller. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/gfx/ucode/KONA/arm1.u, an ARM image in AIF layout; addresses are the ARM addresses of the image, which loads at 0x0c000000. Hashed as the container image. SHA-256 ``8431a8e3184c858f9426355dadf3368950e7858d425fee0b4c9d3450ab54e857``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-kona-ge-ucode-6-5-30:
+
+``kona-ge-ucode-6.5.30``
+   *InfiniteReality geometry engine microcode of IRIX 6.5.30m*. Silicon Graphics. Firmware, cited by address. For Onyx2 InfiniteReality2 geometry engines. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/gfx/ucode/KONA/ge.u; addresses are word addresses in the engine's program memory. Hashed as the container image. SHA-256 ``89066cc1dc88d87fbc5a5d2a12eca36e8901107c83b29fe76f02796b8261cbce``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-kona-ir-diagnostic-6-5-30:
+
+``kona-ir-diagnostic-6.5.30``
+   *InfiniteReality board diagnostic of IRIX 6.5.30m*. Silicon Graphics. Firmware, cited by address. For Onyx2 InfiniteReality2 diagnostic program. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/diags/IR/bin/irsaudit, an n32 executable; addresses are its link addresses. Hashed as the container image. SHA-256 ``57830d1caab0efacc2c809c9ded20e37befbe4f3de5282274193c266a9366943``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-kona-pipe-driver-6-5-30:
+
+``kona-pipe-driver-6.5.30``
+   *InfiniteReality pipe driver of IRIX 6.5.30m on IP27*. Silicon Graphics. Firmware, cited by address. For Onyx2 IP27 kernel pipe driver archive. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/cpu/sysgen/IP27boot/kona.a; addresses are offsets into the text of the archive's video member. Hashed as the container image. SHA-256 ``0b4e51c8cb8e5fcfedbe942c334aa5260fff8e9cbe4587da4976f9958c29c3c2``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-kona-textport-6-5-30:
+
+``kona-textport-6.5.30``
+   *InfiniteReality textport library of IRIX 6.5.30m on IP27*. Silicon Graphics. Firmware, cited by address. For Onyx2 IP27 kernel textport archive. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/cpu/sysgen/IP27boot/tport.a; addresses are offsets into the text of the archive's rectangle-drawing member. Hashed as the container image. SHA-256 ``742a58622adfb9f528a000141249a8a7a5d4cb174a76d38cf277e0459af5dc11``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-l1-firmware-1-44-0:
 

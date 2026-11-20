@@ -41,6 +41,10 @@ trees:
       The url is a git bundle of the whole repository kept by the Internet
       Archive in the Linux/MIPS bundle set of 2024-02-09. Clone it with
       git clone, then check out the cited commit.
+  kona:
+    title: "kona, reverse-engineering notes on the InfiniteReality (KONA) graphics pipes"
+    url: https://github.com/jamesbraid/kona.git
+    browse: https://github.com/jamesbraid/kona
   netbsd:
     title: "NetBSD source, mainline"
     url: https://github.com/NetBSD/src.git
@@ -1878,6 +1882,15 @@ web:
     obtain:
       url: https://people.csail.mit.edu/ericchan/bib/pdf/p293-montrym.pdf
       sha256: 877a4c9e19ff82107b496c10a91339c41635e05d0e2dfa4a9d849e2e2d8647bb
+  onyx2-ir2-technical-report-1998:
+    title: "Onyx2 Reality, Onyx2 InfiniteReality and Onyx2 InfiniteReality2 Technical Report, August 1998"
+    publisher: Silicon Graphics
+    kind: paper
+    locator: section
+    rights: obtain-only
+    obtain:
+      url: http://www.sgidepot.co.uk/onyx2/tech_report.pdf
+      sha256: 0b2be85d655ae996d7e39bf3f22248060e3c7c493a852a2358e2e0afdc2d6305
   nekonomicon-12262:
     title: "Nekochan forum archive thread 12262, Octane inventory with an EMXI (MOT20 030-1240-003)"
     publisher: "Nekochan forum archive"
@@ -2729,6 +2742,66 @@ firmware:
       distribution: "the Discreet Sonic Solutions library set installed with Smoke 5.0, a Macintosh resource fork; addresses are DSP memory addresses within the named image. The facts cited from it were read from the Macintosh product's copy of the resource file (sha256 fb20b7c78239c2ff9f1901830b7f701f4b50694e16a09ba12fa2363c81174866), which was not compared with this one"
       image: container
       sha256: 2d3a7cf12493e29e8ba896fd0b6c6d8e038cdb07515ae7a30680f8467fd4d552
+  kona-arm1-6.5.30:
+    title: "InfiniteReality pipe controller firmware of IRIX 6.5.30m"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Onyx2 InfiniteReality2 geometry board ARM controller"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/gfx/ucode/KONA/arm1.u, an ARM image in AIF layout; addresses are the ARM addresses of the image, which loads at 0x0c000000"
+      image: container
+      sha256: 8431a8e3184c858f9426355dadf3368950e7858d425fee0b4c9d3450ab54e857
+  kona-ge-ucode-6.5.30:
+    title: "InfiniteReality geometry engine microcode of IRIX 6.5.30m"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Onyx2 InfiniteReality2 geometry engines"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/gfx/ucode/KONA/ge.u; addresses are word addresses in the engine's program memory"
+      image: container
+      sha256: 89066cc1dc88d87fbc5a5d2a12eca36e8901107c83b29fe76f02796b8261cbce
+  kona-ir-diagnostic-6.5.30:
+    title: "InfiniteReality board diagnostic of IRIX 6.5.30m"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Onyx2 InfiniteReality2 diagnostic program"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/diags/IR/bin/irsaudit, an n32 executable; addresses are its link addresses"
+      image: container
+      sha256: 57830d1caab0efacc2c809c9ded20e37befbe4f3de5282274193c266a9366943
+  kona-pipe-driver-6.5.30:
+    title: "InfiniteReality pipe driver of IRIX 6.5.30m on IP27"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Onyx2 IP27 kernel pipe driver archive"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/cpu/sysgen/IP27boot/kona.a; addresses are offsets into the text of the archive's video member"
+      image: container
+      sha256: 0b4e51c8cb8e5fcfedbe942c334aa5260fff8e9cbe4587da4976f9958c29c3c2
+  kona-textport-6.5.30:
+    title: "InfiniteReality textport library of IRIX 6.5.30m on IP27"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Onyx2 IP27 kernel textport archive"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/cpu/sysgen/IP27boot/tport.a; addresses are offsets into the text of the archive's rectangle-drawing member"
+      image: container
+      sha256: 742a58622adfb9f528a000141249a8a7a5d4cb174a76d38cf277e0459af5dc11
   irix-pcibr-6.5.30:
     title: "IRIX Bridge driver object for IP30"
     publisher: Silicon Graphics
