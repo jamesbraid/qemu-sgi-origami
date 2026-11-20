@@ -1451,13 +1451,64 @@ Only the build is checked, and no guest has run on it.
 Launching it under malloc perturbation needs far more memory than the 16 or
 24 GiB of a CI runner has.
 
+``topology=origin3800-448p`` adds rack 017 to the 416-processor layout: 112
+C-bricks on 28 rack R-bricks and ten unit-38 routers, 38 routers and 200
+cables, Table 2-29 (printed pp. 2-123 to 2-131). Rack 017, like 007, has no
+neighbour. Its routers uplink to the unit-38 routers of racks 016 (port 3) and
+006 (port 7), and the unit-38 routers of racks 004 and 014 now also join those
+of racks 002 and 006, and 012 and 016, on port 6. The roles are *inferred* as
+at 416 processors: repeat routers in racks 004 and 014. The counts equal the
+shipped drawing's (:src:`108-0266-001 p. 82`), whose port numbers are printed
+only beside the MetaRouters, so port-level agreement is *unknown*.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick: the rack
+and the cable are *inferred*, and no source places I/O racks at this size, so
+no more I/O wiring is invented. Memory is the 1024 MB fit, 112 GiB in all.
+Only the build is checked, and no guest has run on it.
+Launching it under malloc perturbation needs far more memory than the 16 or
+24 GiB of a CI runner has.
+
+``topology=origin3800-480p`` adds rack 008 to rack 007's neighbour pairing:
+120 C-bricks on 30 rack R-bricks and twelve unit-38 routers, 42 routers and
+222 cables, Table 2-30 (printed pp. 2-133 to 2-142). The rack routers' uplinks
+move: racks 005 to 008 and 015 to 017 reach the unit-38 routers of racks 006,
+007, 016 and 017, and the unit-38 routers of racks 005 and 015 now repeat as
+well. The repeat routers are in racks 004, 005, 014 and 015 and the other
+eight are MetaRouters, *inferred* from the replay's one accepted assignment;
+the 512-processor figure agrees. The counts equal the shipped drawing's
+(:src:`108-0266-001 p. 83`); port-level agreement is *unknown*.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick: the rack
+and the cable are *inferred*, and no source places I/O racks at this size, so
+no more I/O wiring is invented. Memory is the 1024 MB fit, 120 GiB in all.
+Only the build is checked, and no guest has run on it.
+Launching it under malloc perturbation needs far more memory than the 16 or
+24 GiB of a CI runner has.
+
+``topology=origin3800-512p`` is the largest the manuals describe: 16 compute
+racks, 001 to 008 and 011 to 018, 128 C-bricks on 32 rack R-bricks and twelve
+unit-38 routers, 44 routers and 240 cables, Table 2-31 (printed pp. 2-145 to
+2-155). It adds rack 018, which joins rack 017 on port 7, and port 6 between
+the unit-38 routers of racks 003 and 005 and of racks 013 and 015. The roles
+are *established* by the architecture manual's 512-processor figure
+(:src:`108-0240-002 p. 2-25`): MetaRouters in racks 002, 003, 006, 007, 012,
+013, 016 and 017, repeat routers in racks 004, 005, 014 and 015. The counts
+equal the shipped drawing's (:src:`108-0266-001 p. 84`); port-level agreement
+is *unknown*.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick: the rack
+and the cable are *inferred*, and no source places I/O racks at this size, so
+no more I/O wiring is invented. Memory is the 1024 MB fit, 128 GiB in all.
+Only the build is checked, and no guest has run on it.
+Launching it under malloc perturbation needs far more memory than the 16 or
+24 GiB of a CI runner has.
+
 Sizes not built, and why. 48 processors is rejected by the stock PROM, and so
 is the 128-processor table with MetaRouters (``origin3800-128p`` is the other
 128-processor table). 80, 96 and 112 processors have no shipped drawing, and
 112 has two draft layouts with no rule for choosing. 160 to 224 processors
-differ between the draft and the drawing in router or cable counts. 448 to 512
-processors are not built yet. The Origin 3900 above four Cx-bricks has no
-port-level cabling source at all.
+differ between the draft and the drawing in router or cable counts. The Origin
+3900 above four Cx-bricks has no port-level cabling source at all.
 
 .. _sgi-sn-rack-numbers:
 

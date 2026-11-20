@@ -81,7 +81,7 @@ controller in the selected topology, the same numbering as
   topologies), on by default. The two-router Origin 3400 and the Origin
   3800 topologies (``origin3400-two-routers``, ``origin3800``,
   ``origin3800-high-bandwidth`` and the multi-rack topologies from
-  ``origin3800-64p`` up to ``origin3800-416p``) name it too, off
+  ``origin3800-64p`` up to ``origin3800-512p``) name it too, off
   by default. ``--set l2-controller=on`` is accepted on them and untested;
   it was refused as an unknown setting before, and they were never booted
   with the L2.
