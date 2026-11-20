@@ -106,3 +106,77 @@ fn notes_are_bounded_whatever_the_guest_does() {
     assert!(r.events().len() <= 256);
     assert!(r.cp.notes_recorded() <= 1024);
 }
+
+#[test]
+fn the_clock_pll_and_memory_controller_files_sit_behind_their_index_and_data_ports() {
+    use crate::regs::{CLOCK_CNTL_DATA, CLOCK_CNTL_INDEX, MC_IND_DATA, MC_IND_INDEX};
+    let mut r = Rig::new();
+    // The write-enable bit is bit 7 of the PLL index and bit 8 of the memory-controller one.
+    r.wr(CLOCK_CNTL_INDEX, 0x80 | 0x2d);
+    r.wr(CLOCK_CNTL_DATA, 0x0204_0000);
+    r.wr(CLOCK_CNTL_INDEX, 0x01);
+    r.wr(CLOCK_CNTL_DATA, 0x8004);
+    r.wr(CLOCK_CNTL_INDEX, 0x2d);
+    assert_eq!(r.rd(CLOCK_CNTL_DATA), 0x0204_0000);
+    r.wr(CLOCK_CNTL_DATA, 0xffff); // no write enable: reaches no register
+    assert_eq!(r.rd(CLOCK_CNTL_DATA), 0x0204_0000);
+    // A byte store to a lane of the data port changes that lane of the selected register.
+    r.wr(CLOCK_CNTL_INDEX, 0x80 | 0x2d);
+    assert_eq!(r.cp.write(CLOCK_CNTL_DATA + 2, 8, 0x04), Write::Done);
+    r.wr(CLOCK_CNTL_INDEX, 0x2d);
+    assert_eq!(r.rd(CLOCK_CNTL_DATA), 0x0204_0000);
+    r.wr(CLOCK_CNTL_INDEX, 0x80 | 0x2d);
+    assert_eq!(r.cp.write(CLOCK_CNTL_DATA + 2, 8, 0x07), Write::Done);
+    assert_eq!(r.rd(CLOCK_CNTL_DATA), 0x0207_0000);
+
+    r.wr(MC_IND_INDEX, 0x100 | 0x24);
+    r.wr(MC_IND_DATA, 0x0cb3_0cb3);
+    r.wr(MC_IND_INDEX, 0x100 | 0x18);
+    r.wr(MC_IND_DATA, 0x04f4_60d6);
+    r.wr(MC_IND_INDEX, 0);
+    assert_eq!(
+        r.rd(MC_IND_DATA),
+        0,
+        "the file's first register, never written"
+    );
+    r.wr(MC_IND_INDEX, 0x24);
+    assert_eq!(r.rd(MC_IND_DATA), 0x0cb3_0cb3);
+    r.wr(MC_IND_DATA, 1); // no write enable
+    assert_eq!(r.rd(MC_IND_DATA), 0x0cb3_0cb3);
+    assert!(r.notes().is_empty());
+
+    let saved = r.cp.save().unwrap();
+    let mut other = Rig::new();
+    other.cp.load(&saved).unwrap();
+    other.wr(CLOCK_CNTL_INDEX, 0x2d);
+    assert_eq!(other.rd(CLOCK_CNTL_DATA), 0x0207_0000);
+    other.wr(MC_IND_INDEX, 0x18);
+    assert_eq!(other.rd(MC_IND_DATA), 0x04f4_60d6);
+}
+
+#[test]
+fn registers_the_option_rom_writes_are_stored_and_the_unnamed_ones_noted_once() {
+    let mut r = Rig::new();
+    r.wr(0x30, 0x5133_a2a0); // BUS_CNTL
+    assert_eq!(r.rd(0x30), 0x5133_a2a0);
+    assert!(r.notes().is_empty());
+    r.wr(0xec, 0x444f);
+    r.wr(0xec, 0x1);
+    assert_eq!(r.rd(0xec), 1);
+    let n = r.notes();
+    assert_eq!(n.len(), 1);
+    assert!(
+        n[0].contains("0xec") && n[0].contains("no source names"),
+        "{n:?}"
+    );
+    // A halfword store merges into the stored word.
+    assert_eq!(r.cp.write(0x14, 16, 0xc000), Write::Done);
+    assert_eq!(r.cp.write(0x16, 16, 0x0800), Write::Done);
+    assert_eq!(r.rd(0x14), 0x0800_c000);
+}
+
+#[test]
+fn the_saved_state_version_is_pinned() {
+    // A change to the saved registers moves this; a load path or a decision comes with it.
+    assert_eq!(crate::engine::STATE_VERSION, 3);
+}

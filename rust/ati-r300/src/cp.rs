@@ -601,6 +601,13 @@ impl<M: HostMem> Cp<M> {
             });
             return;
         }
+        if regs::is_unnamed_rom_reg(off) {
+            self.note(N_UNMODELLED, off, || {
+                format!(
+                    "R300: write to {off:#x}, which no source names, is stored and has no effect"
+                )
+            });
+        }
         if let Some((_, what)) = UNMODELLED.iter().find(|(o, _)| *o == off) {
             self.note(N_UNMODELLED, off, || {
                 format!("R300: write to {off:#x} starts {what}, which is not modelled")

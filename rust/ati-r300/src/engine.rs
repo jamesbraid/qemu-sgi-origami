@@ -27,7 +27,7 @@ use crate::snap::{Get, Put};
 use crate::texture::Sampler;
 use crate::vram::Vram;
 
-const STATE_VERSION: u32 = 2;
+pub(crate) const STATE_VERSION: u32 = 3;
 const BATCH: usize = 8192;
 /// Fragments rasterised per slice: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
