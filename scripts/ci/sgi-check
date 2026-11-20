@@ -111,6 +111,7 @@ MODEL_SUITES = [
     'scripts/tests/test_sgi_synthetic_serial.py',
     'scripts/tests/test_sgi_topology_plan.py',
     'scripts/tests/test_sgi_origin3800_racks.py',
+    'scripts/tests/test_sgi_origin3800_metarouter_racks.py',
     'scripts/tests/test_sgi_model_rack_numbers.py',
 ]
 

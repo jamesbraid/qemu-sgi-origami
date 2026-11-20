@@ -1327,16 +1327,109 @@ optimised build with the qtest accelerator, on a host with a load average
 near 60; the 128-processor topology took about 2.9 s and 3.0 GiB under the
 same load.
 
-Sizes not built, and why. 48 processors is rejected by the stock PROM, and
-so is the 128-processor table with MetaRouters (``origin3800-128p`` is the
-other 128-processor table). 80, 96 and 112 processors have no shipped
-drawing, and 112 has two draft layouts with no rule for choosing. 160 to
-224 processors differ between the draft and the drawing in router or
-cable counts. From 288 processors MetaRouters are cabled to each other,
-the PROM switches to a coarse region size, and from 416 repeat routers
-appear; the tables label no router's role, so the repeat routers are
-*inferred* and the draft is the only source. The Origin 3900 above four
-Cx-bricks has no port-level cabling source at all.
+``topology=origin3800-288p`` adds a ninth compute rack, 005, to the
+256-processor layout: 72 C-bricks on 18 rack R-bricks and six MetaRouters at
+unit 38 of racks 002, 003, 004, 012, 013 and 014, 24 routers and 118 cables.
+The wiring is the cabling draft's Table 2-24 (printed pp. 2-85 to 2-89), port
+by port, and the router and cable counts equal the shipped drawing's
+(:src:`108-0266-001 p. 77`), as established for the draft's content. The
+drawing prints port numbers only beside the MetaRouters, so whether the
+shipped wiring matches the draft at port level is *unknown*. Rack 005 has no
+neighbouring rack, so its routers leave port 7 empty. The MetaRouters of racks
+002 and 004 and of racks 012 and 014 join port 1 to port 1. The tables label
+no router's role, and the roles at 288 to 384 processors are *unknown*. Naming
+every unit-38 router a MetaRouter is derived from the draft's rule that
+MetaRouters join each other on ports 1 and 2 (printed p. 2-28), *inferred*
+from the wiring, as is that the L1's role nibble reaches the router's role
+bits (:ref:`sgi-sn1-router-role`). From this size a hub number reaches 64 or
+more (87 at 288 processors, as the stock PROM numbers the graph: *software
+expectation*, a replay), so the PROM would set the coarse region size. The
+model has no state to set for it: the region size is bits 47:46 of the Bedrock
+revision word, which the guest writes and the model latches
+(:ref:`sgi-bedrock-lb-node`), and nothing else reads it. Whether the PROM or
+IRIX works in coarse mode is *unknown*; no run has tried it.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick, as at 64
+processors: the rack and the cable are *inferred*, and no source places I/O
+racks at this size. Memory is the 1024 MB fit, 72 GiB in all. Only the build
+is checked, and no guest has run on it.
+
+``topology=origin3800-320p`` adds a tenth compute rack, 015, to the
+288-processor layout: 80 C-bricks on 20 rack R-bricks and six MetaRouters at
+unit 38 of racks 002, 003, 004, 012, 013 and 014, 26 routers and 132 cables.
+The wiring is the cabling draft's Table 2-25 (printed pp. 2-91 to 2-96), port
+by port, and the router and cable counts equal the shipped drawing's
+(:src:`108-0266-001 p. 78`), as established for the draft's content. The
+drawing prints port numbers only beside the MetaRouters, so whether the
+shipped wiring matches the draft at port level is *unknown*. Racks 005 and 015
+have no neighbouring rack, so their routers leave port 7 empty. Racks 002 and
+004 and racks 012 and 014 now join their MetaRouters by port 2 to port 2 as
+well as port 1. The tables label no router's role, and the roles at 288 to 384
+processors are *unknown*. Naming every unit-38 router a MetaRouter is derived
+from the draft's rule that MetaRouters join each other on ports 1 and 2
+(printed p. 2-28), *inferred* from the wiring, as is that the L1's role nibble
+reaches the router's role bits (:ref:`sgi-sn1-router-role`). The coarse region
+size needs nothing from the model, as at 288 processors.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick, as at 64
+processors: the rack and the cable are *inferred*, and no source places I/O
+racks at this size. Memory is the 1024 MB fit, 80 GiB in all. Only the build
+is checked, and no guest has run on it.
+
+``topology=origin3800-352p`` adds an eleventh compute rack, 006, to the
+320-processor layout: 88 C-bricks on 22 rack R-bricks and eight MetaRouters at
+unit 38 of racks 002, 003, 004, 005, 012, 013, 014 and 015, 30 routers and 148
+cables. The wiring is the cabling draft's Table 2-26 (printed pp. 2-98 to
+2-104), port by port, and the router and cable counts equal the shipped
+drawing's (:src:`108-0266-001 p. 79`), as established for the draft's content.
+The drawing prints port numbers only beside the MetaRouters, so whether the
+shipped wiring matches the draft at port level is *unknown*. Rack 015 has no
+neighbouring rack, so its routers leave port 7 empty. The MetaRouters of racks
+003 and 005 and of racks 013 and 015 are joined by port 1 only, as the table
+prints, while the other two pairs use ports 1 and 2. The tables label no
+router's role, and the roles at 288 to 384 processors are *unknown*. Naming
+every unit-38 router a MetaRouter is derived from the draft's rule that
+MetaRouters join each other on ports 1 and 2 (printed p. 2-28), *inferred*
+from the wiring, as is that the L1's role nibble reaches the router's role
+bits (:ref:`sgi-sn1-router-role`). The coarse region size needs nothing from
+the model, as at 288 processors.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick, as at 64
+processors: the rack and the cable are *inferred*, and no source places I/O
+racks at this size. Memory is the 1024 MB fit, 88 GiB in all. Only the build
+is checked, and no guest has run on it.
+
+``topology=origin3800-384p`` adds a twelfth compute rack, 016, to the
+352-processor layout: 96 C-bricks on 24 rack R-bricks and eight MetaRouters at
+unit 38 of racks 002, 003, 004, 005, 012, 013, 014 and 015, 32 routers and 164
+cables. The wiring is the cabling draft's Table 2-27 (printed pp. 2-106 to
+2-112), port by port, and the router and cable counts equal the shipped
+drawing's (:src:`108-0266-001 p. 80`), as established for the draft's content.
+The drawing prints port numbers only beside the MetaRouters, so whether the
+shipped wiring matches the draft at port level is *unknown*. Rack 016 joins
+rack 015 on port 7, so every rack has a neighbour. All four MetaRouter pairs,
+002 and 004, 003 and 005, 012 and 014, 013 and 015, join on ports 1 and 2. The
+tables label no router's role, and the roles at 288 to 384 processors are
+*unknown*. Naming every unit-38 router a MetaRouter is derived from the
+draft's rule that MetaRouters join each other on ports 1 and 2 (printed p.
+2-28), *inferred* from the wiring, as is that the L1's role nibble reaches the
+router's role bits (:ref:`sgi-sn1-router-role`). The coarse region size needs
+nothing from the model, as at 288 processors.
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick, as at 64
+processors: the rack and the cable are *inferred*, and no source places I/O
+racks at this size. Memory is the 1024 MB fit, 96 GiB in all. Only the build
+is checked, and no guest has run on it.
+
+Sizes not built, and why. 48 processors is rejected by the stock PROM, and so
+is the 128-processor table with MetaRouters (``origin3800-128p`` is the other
+128-processor table). 80, 96 and 112 processors have no shipped drawing, and
+112 has two draft layouts with no rule for choosing. 160 to 224 processors
+differ between the draft and the drawing in router or cable counts. 416
+processors does too: the table counts 184 cables and the drawing 204. From 448
+processors repeat routers appear, and the tables label no router's role, so
+which routers they are is *inferred* and the draft is the only source, so
+448 to 512 processors are not built. The Origin 3900 above four Cx-bricks has no port-level cabling source at all.
 
 .. _sgi-sn-rack-numbers:
 

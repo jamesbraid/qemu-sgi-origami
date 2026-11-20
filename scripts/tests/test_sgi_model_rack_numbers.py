@@ -442,7 +442,11 @@ class RackFieldIsInTheQapiRecord(unittest.TestCase):
 
 # The topologies that number their racks; every other keeps rack 1.
 RACKED_TOPOLOGIES = frozenset({"origin3800-64p", "origin3800-128p",
-                           "origin3800-256p"})
+                           "origin3800-256p",
+                           "origin3800-288p",
+                           "origin3800-320p",
+                           "origin3800-352p",
+                           "origin3800-384p"})
 
 
 class ShippedTopologiesAreUnracked(unittest.TestCase):
