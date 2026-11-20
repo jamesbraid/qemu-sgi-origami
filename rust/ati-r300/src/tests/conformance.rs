@@ -36,7 +36,7 @@ impl Subject for R300 {
     }
 
     fn missing_width(&self) -> Option<(u32, u32)> {
-        Some((16, crate::regs::SCRATCH_UMSK))
+        Some((64, crate::regs::SCRATCH_UMSK))
     }
 
     fn holds_stores(&self) -> bool {

@@ -68,16 +68,64 @@ fn a_bad_write_back_address_is_reported_and_the_stream_goes_on() {
 }
 
 #[test]
-fn only_aligned_32_bit_accesses_in_the_window_are_taken() {
+fn only_aligned_accesses_in_the_window_are_taken() {
     let mut r = Rig::new();
-    for (off, bits) in [(A, 16), (A, 8), (A, 64), (A + 2, 32), (0x1_0000, 32)] {
+    for (off, bits) in [
+        (A, 64),
+        (A + 2, 32),
+        (A + 1, 16),
+        (A + 2, 64),
+        (0x1_0000, 32),
+        (0x1_0000, 8),
+    ] {
         assert_eq!(r.cp.write(off, bits, 1), Write::Fault);
         assert_eq!(r.cp.read(off, bits), Read::Fault);
     }
     assert_eq!(r.cp.state().reg(A), 0);
-    assert_eq!(r.notes().len(), 5);
-    assert_eq!(r.cp.write(A, 16, 1), Write::Fault);
+    assert_eq!(r.notes().len(), 6);
+    assert_eq!(r.cp.write(A, 64, 1), Write::Fault);
     assert!(r.notes().is_empty(), "each cause once");
+}
+
+#[test]
+fn a_byte_or_halfword_store_changes_its_part_of_a_stored_register() {
+    // The IRIX X module byte-stores CLOCK_CNTL_INDEX and PALETTE_INDEX (software expectation).
+    let mut r = Rig::new();
+    r.wr(0x8, 0x1122_3344);
+    assert_eq!(r.cp.write(0x8 + 1, 8, 0xaa), Write::Done);
+    assert_eq!(r.rd(0x8), 0x1122_aa44);
+    assert_eq!(r.cp.write(0x8 + 2, 16, 0xbbcc), Write::Done);
+    assert_eq!(r.rd(0x8), 0xbbcc_aa44);
+    assert_eq!(r.cp.read(0x8 + 1, 8), Read::Value(0xaa));
+    assert_eq!(r.cp.read(0x8 + 2, 16), Read::Value(0xbbcc));
+    r.wr(PALETTE_INDEX, 0);
+    assert_eq!(r.cp.write(PALETTE_INDEX, 8, 7), Write::Done);
+    r.wr(PALETTE_DATA, 0x00ff_00ff);
+    assert_eq!(r.cp.state().palette()[7], 0x00ff_00ff);
+}
+
+#[test]
+fn a_partial_store_to_a_register_with_an_effect_is_refused_and_has_none() {
+    let mut r = Rig::new();
+    r.wr(PALETTE_INDEX, 3);
+    assert_eq!(r.cp.write(PALETTE_DATA, 8, 1), Write::Fault);
+    assert_eq!(r.cp.write(GEN_INT_STATUS, 16, 0xffff), Write::Fault);
+    for reg in [
+        GEN_INT_CNTL,
+        CP_RB_WPTR,
+        CP_RB_RPTR_WR,
+        CP_CSQ_CNTL,
+        CP_ME_RAM_ADDR,
+    ] {
+        assert_eq!(r.cp.write(reg, 8, 1), Write::Fault, "{reg:#x}");
+    }
+    r.wr(PALETTE_DATA, 0x00ff_00ff);
+    assert_eq!(
+        r.cp.state().palette()[3],
+        0x00ff_00ff,
+        "the index did not step"
+    );
+    assert_eq!(r.notes().len(), 7);
 }
 
 #[test]
