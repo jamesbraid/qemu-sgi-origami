@@ -37,6 +37,10 @@ pub use crate::regdefs::REGS;
 pub const GEN_INT_CNTL: u32 = 0x40;
 pub const GEN_INT_STATUS: u32 = 0x44;
 pub const RBBM_SOFT_RESET: u32 = 0xf0;
+pub const CLOCK_CNTL_INDEX: u32 = 0x8;
+pub const CLOCK_CNTL_DATA: u32 = 0xc;
+pub const MC_IND_INDEX: u32 = 0x1f8;
+pub const MC_IND_DATA: u32 = 0x1fc;
 pub const PALETTE_INDEX: u32 = 0xb0;
 pub const PALETTE_DATA: u32 = 0xb4;
 pub const CP_RB_BASE: u32 = 0x700;
@@ -97,6 +101,58 @@ pub const EXTRA: &[u32] = &[
     0x4008, 0x4010, 0x4014, 0x401c, 0x4020, 0x4024, 0x4bc0, 0x4bc4, 0x4bc8, 0x4bcc, 0x4bd0, 0x4bd4,
     0x4bd8,
 ];
+
+/// Registers the FireGL option ROM touches that the definitions lack (*software expectation*, see
+/// the manual page), named from `radeon_reg.h` or "" where no source names them. Stored, no effect.
+pub const ROM_REGS: &[(u32, &str)] = &[
+    (0x10, "BIOS_0_SCRATCH"),
+    (0x14, "BIOS_1_SCRATCH"),
+    (0x18, "BIOS_2_SCRATCH"),
+    (0x1c, "BIOS_3_SCRATCH"),
+    (0x30, "BUS_CNTL"),
+    (0x38, "window A position"),
+    (0x3c, "window B position"),
+    (0x60, "GPIO_VGA_DDC"),
+    (0x64, "GPIO_DVI_DDC"),
+    (0x90, "I2C_CNTL_0"),
+    (0x94, "I2C_CNTL_1"),
+    (0x98, "I2C_DATA"),
+    (0xec, ""),
+    (0x118, ""),
+    (0x144, "MEM_TIMING_CNTL"),
+    (0x154, "MEM_INIT_LAT_TIMER"),
+    (0x158, "SDRAM_MODE_REG"),
+    (0x168, ""),
+    (0x180, ""),
+    (0x184, ""),
+    (0x188, ""),
+    (0x18c, ""),
+    (0x1c0, "SEPROM_CNTL1"),
+    (0x230, "OVR_CLR"),
+    (0x234, "OVR_WID_LEFT_RIGHT"),
+    (0x238, "OVR_WID_TOP_BOTTOM"),
+    (0x250, "FP_CRTC_H_TOTAL_DISP"),
+    (0x254, "FP_CRTC_V_TOTAL_DISP"),
+    (0x2a4, "TMDS_TRANSMITTER_CNTL"),
+    (0x2a8, "TMDS_PLL_CNTL"),
+    (0x2f0, "GRPH_BUFFER_CNTL"),
+    (0x2f4, ""),
+    (0x3e8, ""),
+    (0x3f0, "GRPH2_BUFFER_CNTL"),
+    (0x4dc, "OV0_FLAG_CNTL"),
+    (0x888, "TV_PRE_DAC_MUX_CNTL"),
+    (0x88c, "TV_DAC_CNTL"),
+    (0x910, "FCP_CNTL"),
+    (0xaa0, ""),
+    (0xd10, ""),
+    (0x1710, "FLUSH_4"),
+    (0x3428, "RB2D_DSTCACHE_MODE"),
+];
+
+/// The registers of `ROM_REGS` that no source names.
+pub fn is_unnamed_rom_reg(off: u32) -> bool {
+    ROM_REGS.iter().any(|&(o, n)| o == off && n.is_empty())
+}
 
 /// Whether a 3D pipe soft reset returns this register to its reset value. The R5xx guide (10.2.1)
 /// loses every block but the setup ones (GA, SU), and says the tile configuration survives (10.3).
@@ -169,6 +225,24 @@ mod tests {
                 off,
                 "{unit}.{name}"
             );
+        }
+    }
+
+    #[test]
+    fn the_option_rom_registers_are_outside_the_definitions_and_the_extras() {
+        let mut seen = HashSet::new();
+        for &(off, _) in ROM_REGS {
+            assert!(
+                REGS.iter()
+                    .all(|r| (0..r.count).all(|i| r.off + i * r.stride != off)),
+                "{off:#x} is in the definitions"
+            );
+            assert!(!EXTRA.contains(&off), "{off:#x} is an extra");
+            assert!(
+                ![CLOCK_CNTL_INDEX, CLOCK_CNTL_DATA, MC_IND_INDEX, MC_IND_DATA].contains(&off),
+                "{off:#x} is a port"
+            );
+            assert!(seen.insert(off), "{off:#x} repeats");
         }
     }
 

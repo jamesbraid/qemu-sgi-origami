@@ -11,6 +11,11 @@ pub const WINDOW: u32 = 0x1_0000;
 const DWORDS: usize = (WINDOW / 4) as usize;
 /// `VAP_PVS_VECTOR_INDX` is an 11-bit octword (four-dword) index.
 const PVS_DWORDS: u32 = 2048 * 4;
+/// The clock PLL and memory controller: 64 registers each behind an index and data port
+/// (`radeon_reg.h`); what they mean is *unknown*, so they only store.
+const PORT_REGS: usize = 64;
+const PLL_WR_EN: u32 = 1 << 7;
+const MC_IND_WR_EN: u32 = 1 << 8;
 
 pub struct State {
     regs: Box<[u32]>,
@@ -22,6 +27,8 @@ pub struct State {
     pvs_pos: u32,
     palette: Box<[u32]>,
     pal_pos: u32,
+    pll: Box<[u32]>,
+    mc: Box<[u32]>,
     gen: u64,
 }
 
@@ -39,6 +46,17 @@ impl State {
         for &o in regs::EXTRA {
             defined[(o / 4) as usize] = true;
         }
+        for &(o, _) in regs::ROM_REGS {
+            defined[(o / 4) as usize] = true;
+        }
+        for o in [
+            regs::CLOCK_CNTL_INDEX,
+            regs::CLOCK_CNTL_DATA,
+            regs::MC_IND_INDEX,
+            regs::MC_IND_DATA,
+        ] {
+            defined[(o / 4) as usize] = true;
+        }
         // The eight scratch registers: the definitions name only the sixth.
         for i in 0..regs::SCRATCH_COUNT {
             defined[((regs::SCRATCH_REG0 + 4 * i) / 4) as usize] = true;
@@ -52,6 +70,8 @@ impl State {
             pvs_pos: 0,
             palette: vec![0; 256].into_boxed_slice(),
             pal_pos: 0,
+            pll: vec![0; PORT_REGS].into_boxed_slice(),
+            mc: vec![0; PORT_REGS].into_boxed_slice(),
             gen: 0,
         }
     }
@@ -69,6 +89,12 @@ impl State {
     /// The register as a guest read sees it: after a 3D reset, the value it held before.
     pub fn readback(&self, off: u32) -> u32 {
         let at = (off / 4) as usize;
+        if off == regs::CLOCK_CNTL_DATA {
+            return self.pll[(self.regs[(regs::CLOCK_CNTL_INDEX / 4) as usize] & 0x3f) as usize];
+        }
+        if off == regs::MC_IND_DATA {
+            return self.mc[(self.regs[(regs::MC_IND_INDEX / 4) as usize] & 0x3f) as usize];
+        }
         if self.shadowed[at] {
             self.shadow[at]
         } else {
@@ -88,6 +114,19 @@ impl State {
             regs::VAP_PVS_VECTOR_DATA | regs::VAP_PVS_VECTOR_DATA_128 => {
                 self.pvs[self.pvs_pos as usize] = val;
                 self.pvs_pos = (self.pvs_pos + 1) % PVS_DWORDS;
+            }
+            // A data write without the write-enable bit in its index reaches no register.
+            regs::CLOCK_CNTL_DATA => {
+                let index = self.regs[(regs::CLOCK_CNTL_INDEX / 4) as usize];
+                if index & PLL_WR_EN != 0 {
+                    self.pll[(index & 0x3f) as usize] = val;
+                }
+            }
+            regs::MC_IND_DATA => {
+                let index = self.regs[(regs::MC_IND_INDEX / 4) as usize];
+                if index & MC_IND_WR_EN != 0 {
+                    self.mc[(index & 0x3f) as usize] = val;
+                }
             }
             regs::PALETTE_INDEX => self.pal_pos = val & 0xff,
             regs::PALETTE_DATA => {
@@ -167,6 +206,8 @@ impl State {
         p.words(&self.shadowed.iter().map(|&b| b as u32).collect::<Vec<_>>());
         p.words(&self.pvs);
         p.words(&self.palette);
+        p.words(&self.pll);
+        p.words(&self.mc);
         p.u32(self.pvs_pos);
         p.u32(self.pal_pos);
         p.u64(self.gen);
@@ -182,6 +223,8 @@ impl State {
         }
         g.words(&mut self.pvs)?;
         g.words(&mut self.palette)?;
+        g.words(&mut self.pll)?;
+        g.words(&mut self.mc)?;
         (self.pvs_pos, self.pal_pos, self.gen) = (g.u32()?, g.u32()?, g.u64()?);
         if self.pvs_pos >= PVS_DWORDS || self.pal_pos > 0xff {
             return Err("saved register state is out of range".into());
