@@ -57,8 +57,12 @@
 #define ODSY_CMD_FIFO 0x110000
 #define ODSY_BOOT_WIDTH 1280
 #define ODSY_BOOT_HEIGHT 1024
-/* The viewer's retrace, fixed (APPROXIMATION): 1688 by 1066 clocks, 60 Hz. */
+/*
+ * The retrace until the engine reports its mode, the timing it falls back to
+ * itself (APPROXIMATION): 1688 by 1066 clocks, 60 Hz.
+ */
 #define ODSY_FRAME_CLOCKS (1688u * 1066u)
+#define ODSY_LINES 1066u
 #define ODSY_PIXEL_CLOCK_HZ 107964476u
 /* The largest plane the scan-out can show. */
 #define ODSY_FRAME_PIXELS (1920 * 1200)
@@ -166,6 +170,56 @@ static void odyssey_drain(SGIOdysseyState *s)
     }
 }
 
+/*
+ * Present a w by h picture on the timing the engine last reported, from the
+ * phase it restarted at, else on its default.
+ */
+static void odyssey_set_mode(SGIOdysseyState *s, uint32_t w, uint32_t h)
+{
+    SGIScanoutMode mode = {
+        .width = w, .height = h,
+        .frame_clocks = ODSY_FRAME_CLOCKS, .clock_hz = ODSY_PIXEL_CLOCK_HZ,
+        .fields = 1, .lines = ODSY_LINES,
+    };
+
+    if (s->head_timed) {
+        mode.frame_clocks = s->head_timing.frame_clocks;
+        mode.clock_hz = s->head_timing.clock_hz;
+        mode.fields = s->head_timing.fields;
+        mode.lines = s->head_timing.lines;
+    }
+    sgi_scanout_set_mode_if_changed(&s->scanout, &mode);
+    if (s->head_timed && s->head_epoch >= 0) {
+        sgi_scanout_set_epoch(&s->scanout, s->head_epoch);
+    }
+}
+
+/* A new mode or phase of the engine's is a new scan-out mode. */
+static void odyssey_follow_timing(SGIOdysseyState *s)
+{
+    IrisEngineHeadTiming t;
+
+    if (iris_engine_head_timing(s->engine, 0, &t) != 1) {
+        /* No retrace in the engine's mode: back to the default. */
+        if (s->head_timed) {
+            s->head_timed = false;
+            odyssey_set_mode(s, s->frame_width, s->frame_height);
+        }
+        return;
+    }
+    if (s->head_timed && t.generation == s->head_generation) {
+        return;
+    }
+    s->head_timing = (SGIVideoTiming) {
+        .frame_clocks = t.frame_clocks, .clock_hz = t.clock_hz,
+        .fields = t.fields, .lines = t.lines,
+    };
+    s->head_epoch = t.epoch_ns;
+    s->head_generation = t.generation;
+    s->head_timed = true;
+    odyssey_set_mode(s, s->frame_width, s->frame_height);
+}
+
 static void odyssey_frame_changed(SGIOdysseyState *s);
 
 /*
@@ -190,6 +244,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
         odyssey_frame_changed(s);
     }
     odyssey_drain(s);
+    odyssey_follow_timing(s);
     if (sync_dirty) {
         sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
     }
@@ -415,14 +470,9 @@ static bool odyssey_busy(SGIOdysseyState *s)
 static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h)
 {
     if (w != s->frame_width || h != s->frame_height) {
-        SGIScanoutMode mode = {
-            .width = w, .height = h,
-            .frame_clocks = ODSY_FRAME_CLOCKS, .clock_hz = ODSY_PIXEL_CLOCK_HZ,
-        };
-
         s->frame_width = w;
         s->frame_height = h;
-        sgi_scanout_set_mode(&s->scanout, &mode);
+        odyssey_set_mode(s, w, h);
     }
     sgi_scanout_invalidate_all(&s->scanout);
 }
@@ -454,6 +504,7 @@ static void odyssey_pre_update(void *opaque)
         return;
     }
     s->cpu_frames++;
+    s->wide_stale = true;
     trace_sgi_odyssey_scanout("cpu", w, h);
     odyssey_show_size(s, w, h);
     /* Still drawing: the next update composes what it has drawn since. */
@@ -547,10 +598,41 @@ static void odyssey_publish(void *opaque, const SGICompletion *c)
     /* The engine completes its own work; the shared scan-out only swaps. */
 }
 
+/*
+ * Display line y at 10 bits. The engine composes the whole frame, so line 0
+ * (which a wide pass resolves first) takes it. Until the engine composes
+ * 10 bits this is the 8-bit frame with its top bits repeated.
+ */
+static void odyssey_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
+{
+    SGIOdysseyState *s = opaque;
+    uint32_t w = 0, h = 0;
+
+    /* Only a frame that changed since the last one is composed again. */
+    if (y == 0 && s->engine && (s->wide_stale || !s->wide_frame)) {
+        if (s->wide_cap < s->frame_cap) {
+            g_free(s->wide_frame);
+            s->wide_cap = s->frame_cap;
+            s->wide_frame = g_new0(uint32_t, s->wide_cap);
+        }
+        iris_engine_scanout10(s->engine, 0, s->wide_frame, s->frame_cap, &w,
+                              &h);
+        s->wide_stale = false;
+        s->wide_frames++;
+    }
+    if (y < s->frame_height && s->wide_frame) {
+        memcpy(dst, &s->wide_frame[(size_t)y * s->frame_width],
+               s->frame_width * sizeof(uint32_t));
+    } else {
+        memset(dst, 0, s->frame_width * sizeof(uint32_t));
+    }
+}
+
 static const SGIHeadOps odyssey_head_ops = {
     .publish = odyssey_publish,
     .pre_update = odyssey_pre_update,
     .resolve_row = odyssey_resolve_row,
+    .resolve_row10 = odyssey_resolve_row10,
 };
 
 /* A run of guest bytes the engine read, for a trace. */
@@ -733,12 +815,9 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     s->frame_cap = ODSY_FRAME_PIXELS;
     s->frame = g_new0(uint32_t, s->frame_cap);
     sgi_scanout_init(&s->scanout, dev, &odyssey_head_ops, s);
-    sgi_scanout_set_mode(&s->scanout, &(SGIScanoutMode) {
-        .width = ODSY_BOOT_WIDTH, .height = ODSY_BOOT_HEIGHT,
-        .frame_clocks = ODSY_FRAME_CLOCKS, .clock_hz = ODSY_PIXEL_CLOCK_HZ,
-    });
     s->frame_width = ODSY_BOOT_WIDTH;
     s->frame_height = ODSY_BOOT_HEIGHT;
+    odyssey_set_mode(s, ODSY_BOOT_WIDTH, ODSY_BOOT_HEIGHT);
     s->frame_dirty = s->lend_dirty = true;
     if (s->gpu_enabled) {
         s->lend_verify = getenv("SGI_GPU_SCANOUT_VERIFY");
@@ -794,6 +873,8 @@ static void odyssey_unrealize(DeviceState *dev)
     sgi_gpu_engine_lend_free(s->engine_lend);
     s->engine_lend = NULL;
     g_free(s->frame);
+    g_free(s->wide_frame);
+    s->wide_frame = NULL;
     s->frame = NULL;
     g_free(s->runs);
     s->runs = NULL;
@@ -916,6 +997,8 @@ static void odyssey_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,
                         odyssey_test_get_display_pixel, NULL, NULL, NULL);
+    object_property_add_uint64_ptr(obj, "x-test-wide-frames", &s->wide_frames,
+                                   OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,

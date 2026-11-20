@@ -72,6 +72,15 @@ struct SGIOdysseyState {
     size_t frame_cap;           /* pixels */
     uint32_t frame_width, frame_height;
     bool frame_dirty;           /* the CPU frame is stale */
+    /* The timing the engine last gave head 0, if it holds one. */
+    SGIVideoTiming head_timing;
+    int64_t head_epoch;
+    uint64_t head_generation;
+    bool head_timed;
+    uint32_t *wide_frame;       /* the 10-bit frame a tap asked for */
+    size_t wide_cap;            /* pixels */
+    bool wide_stale;            /* the CPU frame changed since the wide one */
+    uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
     /* Under x-gpu, the GPU-composed frame lent to viewers that import it. */
     struct SgiGpu *gpu;
     struct SgiGpuEngineLend *engine_lend;
