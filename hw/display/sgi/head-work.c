@@ -164,7 +164,7 @@ static void busy_ns_get(Object *obj, Visitor *v, const char *name,
 }
 
 /* Host-only: a replay reads the time spent inside the heads' accesses. */
-void sgi_head_busy_props_add(Object *obj)
+static void sgi_head_busy_props_add(Object *obj)
 {
     object_property_add_bool(obj, "x-test-busy-timing", busy_timing_get,
                              busy_timing_set);
