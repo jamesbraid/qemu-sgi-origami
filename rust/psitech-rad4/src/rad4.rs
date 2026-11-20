@@ -331,10 +331,9 @@ fn gamma_rgb(t: &Tables, rgb: u32) -> u32 {
     (c(0, 16) << 16) | (c(1, 8) << 8) | c(2, 0)
 }
 
-/// One displayed pixel: the overlay layer where it shows, else the
-/// frame-buffer layer, then gamma unless that layer's AUX WAT entry bypasses
-/// it (page 46). The cursor is composited later and never passes through gamma.
-fn pixel_to_rgb(t: &Tables, l: &mut Layout, word: u32) -> u32 {
+/// The layer a pixel shows, 8 bits a component, and whether its AUX WAT entry
+/// bypasses gamma (page 46).
+fn pixel_layer(t: &Tables, l: &mut Layout, word: u32) -> (u32, bool) {
     let wid = ((word >> PIXEL_WID_SHIFT) as u8) & l.lwid_mask;
     let ol_wid = (u32::from(wid) >> l.ol_shift) as u8 & wid_mask(l.ol_bits);
     let fb_addr = wat_address(l.fb_bits, wid, l.fb_segment);
@@ -348,11 +347,45 @@ fn pixel_to_rgb(t: &Tables, l: &mut Layout, word: u32) -> u32 {
             (fb_to_rgb(t, l, word, fb_addr), aux)
         }
     };
-    if aux & AUX_WAT_GAMMA_BYPASS != 0 {
+    (rgb, aux & AUX_WAT_GAMMA_BYPASS != 0)
+}
+
+/// One displayed pixel: the overlay layer where it shows, else the
+/// frame-buffer layer, then gamma unless that layer's AUX WAT entry bypasses
+/// it (page 46). The cursor is composited later and never passes through gamma.
+fn pixel_to_rgb(t: &Tables, l: &mut Layout, word: u32) -> u32 {
+    let (rgb, bypass) = pixel_layer(t, l, word);
+    if bypass {
         rgb
     } else {
         gamma_rgb(t, rgb)
     }
+}
+
+/// An 8-bit component as a 10-bit one, its top bits repeated below: the
+/// linear ramp the gamma tables hold after reset.
+fn widen10(c: u32) -> u32 {
+    ((c & 0xff) << 2) | ((c & 0xff) >> 6)
+}
+
+/// Three 10-bit components as x2r10g10b10.
+fn pack10(r: u32, g: u32, b: u32) -> u32 {
+    (r << 20) | (g << 10) | b
+}
+
+/// `pixel_to_rgb` keeping the ten bits the gamma tables hold (the display
+/// carries them to the DAC, page 3); a bypassed layer has eight, widened.
+/// The top 8 bits of each component are `pixel_to_rgb`'s.
+fn pixel_to_rgb10(t: &Tables, l: &mut Layout, word: u32) -> u32 {
+    let (rgb, bypass) = pixel_layer(t, l, word);
+    let c = |table: usize, shift: u32| {
+        if bypass {
+            widen10(rgb >> shift)
+        } else {
+            u32::from(t.gamma[table][((rgb >> shift) & 0xff) as usize]) & 0x3ff
+        }
+    };
+    pack10(c(0, 16), c(1, 8), c(2, 0))
 }
 
 /// Why a conversion was refused: the shell passed a buffer or row range that
@@ -386,6 +419,33 @@ pub fn convert_rows(
     y_start: usize,
     y_end: usize,
 ) -> Result<Unimplemented, BadFrame> {
+    convert_rows_with(t, framebuffer, out, width, height, y_start, y_end, pixel_to_rgb)
+}
+
+/// `convert_rows` to x2r10g10b10 pixels.
+pub fn convert_rows10(
+    t: &Tables,
+    framebuffer: &[u8],
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    y_start: usize,
+    y_end: usize,
+) -> Result<Unimplemented, BadFrame> {
+    convert_rows_with(t, framebuffer, out, width, height, y_start, y_end, pixel_to_rgb10)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_rows_with(
+    t: &Tables,
+    framebuffer: &[u8],
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    y_start: usize,
+    y_end: usize,
+    pixel: fn(&Tables, &mut Layout, u32) -> u32,
+) -> Result<Unimplemented, BadFrame> {
     check(
         width,
         height,
@@ -398,7 +458,7 @@ pub fn convert_rows(
         let (src, _) = framebuffer[y * width * 4..(y + 1) * width * 4].as_chunks::<4>();
         let dst = &mut out[y * width..(y + 1) * width];
         for (d, s) in dst.iter_mut().zip(src) {
-            *d = pixel_to_rgb(t, &mut layout, u32::from_be_bytes(*s));
+            *d = pixel(t, &mut layout, u32::from_be_bytes(*s));
         }
     }
     Ok(layout.unimplemented)
@@ -442,6 +502,31 @@ pub fn compose_cursor(
     y_start: i32,
     y_end: i32,
 ) -> Result<Option<(i32, i32)>, BadFrame> {
+    compose_cursor_with(t, out, width, height, y_start, y_end, pack)
+}
+
+/// `compose_cursor` onto x2r10g10b10 rows, the sprite's 8-bit colours widened.
+pub fn compose_cursor10(
+    t: &Tables,
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    y_start: i32,
+    y_end: i32,
+) -> Result<Option<(i32, i32)>, BadFrame> {
+    let wide = |r: u8, g: u8, b: u8| pack10(widen10(r.into()), widen10(g.into()), widen10(b.into()));
+    compose_cursor_with(t, out, width, height, y_start, y_end, wide)
+}
+
+fn compose_cursor_with(
+    t: &Tables,
+    out: &mut [u32],
+    width: usize,
+    height: usize,
+    y_start: i32,
+    y_end: i32,
+    colour: fn(u8, u8, u8) -> u32,
+) -> Result<Option<(i32, i32)>, BadFrame> {
     if out.len() < width.checked_mul(height).ok_or(BadFrame)? {
         return Err(BadFrame);
     }
@@ -462,7 +547,7 @@ pub fn compose_cursor(
                 continue;
             }
             let [r, g, b] = t.cursor_lut[val];
-            dst[x as usize] = pack(r, g, b);
+            dst[x as usize] = colour(r, g, b);
         }
     }
     Ok(Some((

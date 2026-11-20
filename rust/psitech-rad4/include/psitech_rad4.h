@@ -46,12 +46,28 @@ int psitech_rad4_convert_rows(const Rad4Tables *t,
                               uint32_t y_start, uint32_t y_end,
                               Rad4Unimplemented *report);
 
+/* The same to x2r10g10b10 pixels: the gamma tables' ten bits; the top 8 of each are the 8-bit result. */
+int psitech_rad4_convert_rows10(const Rad4Tables *t,
+                                const uint8_t *framebuffer,
+                                size_t framebuffer_len,
+                                uint32_t *out, size_t out_len,
+                                uint32_t width, uint32_t height,
+                                uint32_t y_start, uint32_t y_end,
+                                Rad4Unimplemented *report);
+
 /* Overlay the cursor; shown_start/end are its rows, height and -1 if off. */
 int psitech_rad4_compose_cursor(const Rad4Tables *t,
                                 uint32_t *out, size_t out_len,
                                 uint32_t width, uint32_t height,
                                 int32_t y_start, int32_t y_end,
                                 int32_t *shown_start, int32_t *shown_end);
+
+/* The same onto x2r10g10b10 rows, the sprite's colours widened. */
+int psitech_rad4_compose_cursor10(const Rad4Tables *t,
+                                  uint32_t *out, size_t out_len,
+                                  uint32_t width, uint32_t height,
+                                  int32_t y_start, int32_t y_end,
+                                  int32_t *shown_start, int32_t *shown_end);
 
 /* The cursor location registers as a signed pair. */
 int psitech_rad4_cursor_location(const uint8_t *rgb, int32_t *x, int32_t *y);
