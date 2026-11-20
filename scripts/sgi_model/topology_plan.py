@@ -112,12 +112,16 @@ def _link_ports(plan, block):
 
 def _empty_ports(block):
     out = []
-    pairs = [(r, p) for g in block["groups"] for p in g["ports"] for r in block["routers"]]
+
+    def named(g, r):
+        return r in g.get("routers", block["routers"])
+
+    pairs = [(r, p, g) for g in block["groups"] for p in g["ports"]
+             for r in block["routers"] if named(g, r)]
     if block.get("order") != "port":
-        pairs = [(r, p) for r in block["routers"] for g in block["groups"]
-                 for p in g["ports"]]
-    for router, port in pairs:
-        group = next(g for g in block["groups"] if port in g["ports"])
+        pairs = [(r, p, g) for r in block["routers"] for g in block["groups"]
+                 for p in g["ports"] if named(g, r)]
+    for router, port, group in pairs:
         out += _entry(f"{router}-port-{port}", "empty",
                       group["reason"].format(port=port), group)
     return out

@@ -108,6 +108,12 @@ def _small_plan(**router_b):
             "instances": {"kind": "instances", "model": "m.yaml",
                           "prefixes": ["ra", "rb"], "parent": "rack",
                           "omit_buses": ["p1", "p6"]},
+            "empties": {"kind": "empty-ports", "routers": ["ra", "rb"],
+                        "groups": [
+                            {"ports": [7], "reason": "p{port} of any.",
+                             "sources": ["s"]},
+                            {"ports": [5], "routers": ["rb"],
+                             "reason": "p{port} of B.", "sources": ["s"]}]},
             "units": {"kind": "chassis-numbers", "of": "routers",
                       "suffix": "-brick", "reason": "unit {unit}"},
         },
@@ -145,6 +151,12 @@ class UnequalPortsAndRoles(unittest.TestCase):
         lines = tp.render_block(tp.Plan(data), "instances")
         self.assertEqual([l for l in lines if "omit_buses" in l],
                          ["  omit_buses: [p1, p6]", "  omit_buses: [p3, p8]"])
+
+    def test_an_empty_port_group_may_name_its_routers(self):
+        lines = tp.render_block(tp.Plan(_small_plan()), "empties")
+        self.assertEqual([l for l in lines if l.startswith("- component")],
+                         ["- component: ra-port-7", "- component: rb-port-7",
+                          "- component: rb-port-5"])
 
     def test_a_port_on_two_cables_is_refused(self):
         data = _small_plan()
