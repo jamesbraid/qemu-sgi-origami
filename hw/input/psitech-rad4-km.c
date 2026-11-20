@@ -2,9 +2,7 @@
 /* PsiTech RAD4-KM keyboard and mouse controller. */
 /*
  * See include/hw/input/psitech-rad4-km.h for the register contract this file
- * implements and the disclosed
- * approximations (chip identity, and the undriven board-level interrupt gate
- * at driver offset 0x78).
+ * implements and its disclosed approximations (the chip identity).
  */
 
 #include "qemu/osdep.h"
@@ -136,14 +134,7 @@ static uint8_t rad4_km_read_isr(PsitechRad4KMState *s)
     return val;
 }
 
-/*
- * IMR gating which ISR bits reach the chip's own interrupt output is the
- * ordinary SCN2681/SCC68681 DUART family
- * contract (see the file header): a public, chip-family fact, unlike the
- * board-level gate at driver offset 0x78
- * this model does not invent. ISR's own read behavior above stays the raw,
- * unmasked value. Only this aggregate output is masked.
- */
+/* IMR gates which ISR bits reach the chip's interrupt output; ISR reads raw. */
 static void rad4_km_update_irq(PsitechRad4KMState *s)
 {
     qemu_set_irq(s->irq, !!(rad4_km_read_isr(s) & s->imr));
@@ -347,14 +338,7 @@ static void rad4_km_realize(DeviceState *dev, Error **errp)
         return;
     }
 
-    /*
-     * Each ps2 core device's own IRQ output feeds this chip's aggregate ISR/
-     * IMR condition (rad4_km_ps2_irq()); see
-     * the file header and include/hw/input/psitech-rad4-km.h for why this
-     * model wires that much and no further,
-     * leaving the board-level interrupt gate at driver offset 0x78 unwired
-     * rather than guessing its destination.
-     */
+    /* Each ps2 device's IRQ feeds the chip's ISR/IMR condition. */
     qdev_connect_gpio_out(DEVICE(&s->kbd), PS2_DEVICE_IRQ,
                           qdev_get_gpio_in(dev, 0));
     qdev_connect_gpio_out(DEVICE(&s->mouse), PS2_DEVICE_IRQ,
@@ -415,7 +399,7 @@ static void rad4_km_class_init(ObjectClass *oc, const void *data)
     dc->desc = "PsiTech RAD4-KM keyboard/mouse controller";
     dc->realize = rad4_km_realize;
     dc->vmsd = &vmstate_psitech_rad4_km;
-    /* Instantiated only by psitech-rad4, which wires it onto its BAR 3. */
+    /* Instantiated only by psitech-rad4, which maps it into its BAR2. */
     dc->user_creatable = false;
     rc->phases.hold = rad4_km_reset_hold;
     set_bit(DEVICE_CATEGORY_INPUT, dc->categories);

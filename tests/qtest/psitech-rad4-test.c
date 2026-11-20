@@ -81,14 +81,11 @@
 /*
  * PCI addresses this test assigns the card's apertures; 1 MiB aligned so BAR0
  * and the ROM route never need the window to slide, and BAR2's base is 1 MiB
- * aligned so the offsets below compose with it directly. RAD4_KM_BAR3_PCI is
- * the RAD4-KM identity's own keyboard/mouse register file (BAR 3), unused by
- * plain RAD4.
+ * aligned so the offsets below compose with it directly.
  */
 #define RAD4_BAR0_PCI   0x20000000u
 #define RAD4_BAR2_PCI   0x30000000u
 #define RAD4_ROM_PCI    0x40000000u
-#define RAD4_KM_BAR3_PCI 0x50000000u
 
 #define RAD4_VENDOR_ID  0x12d1
 #define RAD4_DEVICE_ID  0x0104
@@ -143,6 +140,7 @@
 #define B_VERT          0xb00000
 #define B_MASK          0xd00000
 #define B_CTRL          0xf00000
+#define B_KM            0xe00000
 
 /*
  * RGB561 multi-cycle index ranges reached through B_RGB_RESERVED, from IBM
@@ -193,6 +191,7 @@
 #define CTRL_MODE_CMD   0x20u
 #define CTRL_STORED_BIT 0x02u
 #define STATUS_FRAME    0x20u
+#define CTRL_KM_GATE    0x80u
 
 /*
  * RGB561 indexed cursor registers (IBM Microelectronics "RGB561
@@ -378,9 +377,9 @@ static QTestState *rad4_init(void)
  * BAR0/BAR2 stay plain RAD4's own graphics/DMA register layout, reused as a
  * disclosed approximation (hw/display/psitech-rad4.c's file header). These
  * two helpers exist to prove that reuse round-trips as stated, not to assert
- * any independently confirmed RAD4-KM graphics register fact. BAR3 is
- * different: it only exists under this identity, and is the keyboard/mouse
- * controller's own cleared register contract (hw/input/psitech-rad4-km.c).
+ * any independently confirmed RAD4-KM graphics register fact. The
+ * keyboard/mouse controller at BAR2 +0xe00000 only exists under this
+ * identity (hw/input/psitech-rad4-km.c).
  */
 static void rad4km_window_to(QTestState *qts, uint32_t pci_addr)
 {
@@ -423,10 +422,10 @@ static void bar2_km_write(QTestState *qts, uint32_t off, uint32_t val)
 }
 
 /*
- * RAD4-KM keyboard/mouse register file (BAR 3): sixteen registers, each on
- * its own 64 KiB stride, restated from include/hw/input/psitech-rad4-km.h the
- * way this file restates every other register layout it tests rather than
- * including the production header.
+ * RAD4-KM keyboard/mouse register file (BAR2 +0xe00000): sixteen registers,
+ * each on its own 64 KiB stride, restated from
+ * include/hw/input/psitech-rad4-km.h the way this file restates every other
+ * register layout it tests rather than including the production header.
  */
 #define KM_REG_STRIDE     0x10000u
 #define KM_REG(index)     ((index) * KM_REG_STRIDE)
@@ -461,22 +460,20 @@ static void bar2_km_write(QTestState *qts, uint32_t off, uint32_t val)
 #define KM_CR_TX_ENABLE   0x04u
 #define KM_CR_TX_DISABLE  0x08u
 
-static uint32_t bar3_km_read(QTestState *qts, uint32_t off)
+static uint32_t km_read(QTestState *qts, uint32_t off)
 {
-    return rad4km_readl(qts, RAD4_KM_BAR3_PCI + off);
+    return bar2_km_read(qts, B_KM + off);
 }
 
-static void bar3_km_write(QTestState *qts, uint32_t off, uint32_t val)
+static void km_write(QTestState *qts, uint32_t off, uint32_t val)
 {
-    rad4km_writel(qts, RAD4_KM_BAR3_PCI + off, val);
+    bar2_km_write(qts, B_KM + off, val);
 }
 
 static void rad4km_configure_bars(QTestState *qts)
 {
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR0_OFF, RAD4_BAR0_PCI);
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR2_CFG_OFF, RAD4_BAR2_PCI);
-    qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR3_CFG_OFF,
-                RAD4_KM_BAR3_PCI);
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_ROM_ADDRESS_OFF,
                 RAD4_ROM_PCI | PCI_ROM_ENABLE);
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_COMMAND_OFF,
@@ -509,17 +506,10 @@ static void test_km_pci_identity(void)
                     (uint32_t)-128 & 0xfffffff0u);
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR0_OFF, RAD4_BAR0_PCI);
 
-    /*
-     * BAR3 exists only under this identity and sizes to the km device's own 1
-     * MiB register file (sixteen registers x 64 KiB stride,
-     * include/hw/input/psitech-rad4-km.h). WINDOW_SIZE is the same 1 MiB.
-     */
+    /* The controller is in BAR2, so there is no BAR3. */
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR3_CFG_OFF, 0xffffffffu);
-    uint32_t bar3_size_mask =
-        qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR3_CFG_OFF);
-    g_assert_cmphex(bar3_size_mask & 0xfffffff0u, ==,
-                    (uint32_t)-WINDOW_SIZE & 0xfffffff0u);
-    qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR3_CFG_OFF, RAD4_KM_BAR3_PCI);
+    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR3_CFG_OFF),
+                    ==, 0);
 
     qtest_quit(qts);
 }
@@ -556,18 +546,18 @@ static void test_km_channel_enable_reflects_in_status(void)
 {
     QTestState *qts = rad4km_init();
 
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==, 0);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==, 0);
 
-    bar3_km_write(qts, KM_REG_CRA, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
-    bar3_km_write(qts, KM_REG_CRB, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==, KM_SR_TXRDY);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==, KM_SR_TXRDY);
+    km_write(qts, KM_REG_CRA, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
+    km_write(qts, KM_REG_CRB, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==, KM_SR_TXRDY);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==, KM_SR_TXRDY);
 
-    bar3_km_write(qts, KM_REG_CRA, KM_CR_RX_DISABLE | KM_CR_TX_DISABLE);
-    bar3_km_write(qts, KM_REG_CRB, KM_CR_RX_DISABLE | KM_CR_TX_DISABLE);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==, 0);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==, 0);
+    km_write(qts, KM_REG_CRA, KM_CR_RX_DISABLE | KM_CR_TX_DISABLE);
+    km_write(qts, KM_REG_CRB, KM_CR_RX_DISABLE | KM_CR_TX_DISABLE);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==, 0);
 
     qtest_quit(qts);
 }
@@ -578,63 +568,68 @@ static void test_km_channel_enable_reflects_in_status(void)
  * recomputes ISR purely from the channels' own enable/queue state on every
  * read. The same index's write side (IMR) is stored but never consulted for
  * this read (rad4_km_read_isr() ignores s->imr), matching the established
- * behavior. IMR does gate a separate thing this file tests next,
- * test_km_interrupt_reaches_pci_status(): the aggregate qemu_irq output this
- * chip now drives from the same ISR condition, masked.
+ * behavior. IMR does gate a separate thing this file tests next, the
+ * aggregate interrupt output (test_km_interrupt_gated_by_board_control()).
  */
 static void test_km_isr_aggregates_both_channels(void)
 {
     QTestState *qts = rad4km_init();
 
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_ISR_IMR), ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_ISR_IMR), ==, 0);
 
-    bar3_km_write(qts, KM_REG_CRA, KM_CR_TX_ENABLE);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_ISR_IMR), ==, KM_ISR_TXRDY_A);
+    km_write(qts, KM_REG_CRA, KM_CR_TX_ENABLE);
+    g_assert_cmphex(km_read(qts, KM_REG_ISR_IMR), ==, KM_ISR_TXRDY_A);
 
-    bar3_km_write(qts, KM_REG_CRB, KM_CR_TX_ENABLE);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_ISR_IMR), ==,
+    km_write(qts, KM_REG_CRB, KM_CR_TX_ENABLE);
+    g_assert_cmphex(km_read(qts, KM_REG_ISR_IMR), ==,
                     KM_ISR_TXRDY_A | KM_ISR_TXRDY_B);
 
     /* A write to the same index (the IMR shadow) does not gate the read. */
-    bar3_km_write(qts, KM_REG_ISR_IMR, 0x00);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_ISR_IMR), ==,
+    km_write(qts, KM_REG_ISR_IMR, 0x00);
+    g_assert_cmphex(km_read(qts, KM_REG_ISR_IMR), ==,
                     KM_ISR_TXRDY_A | KM_ISR_TXRDY_B);
 
     qtest_quit(qts);
 }
 
 /*
- * The km child's aggregate ISR/IMR condition (hw/input/psitech-rad4-km.c's
- * rad4_km_update_irq()) drives its own qemu_irq output, which
- * hw/display/psitech-rad4.c's rad4_km_irq_handler() ORs into this device's
- * single shared PCI interrupt line (rad4_update_irq()); see
- * include/hw/input/psitech-rad4-km.h for what that wiring does and does not
- * claim about the board-level gate at driver offset 0x78. This test observes
- * that line through config space's own PCI_STATUS_INTERRUPT bit (defined
- * above), independent of the ISR read path test_km_isr_
- * aggregates_both_channels() already covers.
+ * The controller's ISR/IMR condition reaches the host as the bus interface's
+ * local interrupt input (INTCSR bit 15), through the PCI line, only while
+ * board control bit 7 is set and INTCSR's local input enable is on. Seen
+ * through config space's PCI_STATUS_INTERRUPT bit and INTCSR.
  */
-static void test_km_interrupt_reaches_pci_status(void)
+static void test_km_interrupt_gated_by_board_control(void)
 {
     QTestState *qts = rad4km_init();
+    uint64_t cmd = CFG0(RAD4_KM_SLOT) + PCI_COMMAND_OFF;
 
-    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_COMMAND_OFF) &
-                    PCI_STATUS_INTERRUPT, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==, 0);
 
-    /* ISR's TXRDY_A condition alone, masked by a zero IMR, is not enough. */
-    bar3_km_write(qts, KM_REG_CRA, KM_CR_TX_ENABLE);
-    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_COMMAND_OFF) &
-                    PCI_STATUS_INTERRUPT, ==, 0);
+    /* ISR's TXRDY_A alone, masked by a zero IMR, is not an interrupt. */
+    km_write(qts, KM_REG_CRA, KM_CR_TX_ENABLE);
+    km_write(qts, KM_REG_ISR_IMR, KM_ISR_TXRDY_A);
+    bar0_km_write(qts, R_INTCSR, bar0_km_read(qts, R_INTCSR) |
+                  INTCSR_LOCAL_IN_ENABLE);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==, 0);
+    g_assert_cmphex(bar0_km_read(qts, R_INTCSR) & INTCSR_PENDING, ==, 0);
 
-    /* Unmasking the already-set ISR bit raises the shared PCI line. */
-    bar3_km_write(qts, KM_REG_ISR_IMR, KM_ISR_TXRDY_A);
-    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_COMMAND_OFF) &
-                    PCI_STATUS_INTERRUPT, ==, PCI_STATUS_INTERRUPT);
+    /* The gate lets it through to INTCSR bit 15 and the line. */
+    bar2_km_write(qts, B_CTRL, CTRL_KM_GATE);
+    g_assert_cmphex(bar2_km_read(qts, B_CTRL), ==, CTRL_KM_GATE);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==,
+                    PCI_STATUS_INTERRUPT);
+    g_assert_cmphex(bar0_km_read(qts, R_INTCSR) & INTCSR_PENDING, ==,
+                    INTCSR_PENDING);
 
-    /* Clearing the ISR condition it was masking lowers the line again. */
-    bar3_km_write(qts, KM_REG_CRA, KM_CR_TX_DISABLE);
-    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_COMMAND_OFF) &
-                    PCI_STATUS_INTERRUPT, ==, 0);
+    /* Closing the gate drops both; the chip's own condition is unchanged. */
+    bar2_km_write(qts, B_CTRL, 0);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_ISR_IMR), ==, KM_ISR_TXRDY_A);
+
+    /* With the gate open again, the controller clearing its source drops it. */
+    bar2_km_write(qts, B_CTRL, CTRL_KM_GATE);
+    km_write(qts, KM_REG_CRA, KM_CR_TX_DISABLE);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==, 0);
 
     qtest_quit(qts);
 }
@@ -649,20 +644,20 @@ static void test_km_register_file_write_smoke(void)
 {
     QTestState *qts = rad4km_init();
 
-    bar3_km_write(qts, KM_REG_MRA, 0x13);
-    bar3_km_write(qts, KM_REG_MRA, 0x07);
-    bar3_km_write(qts, KM_REG_MRB, 0x13);
-    bar3_km_write(qts, KM_REG_MRB, 0x07);
-    bar3_km_write(qts, KM_REG_ACR, 0x00);
-    bar3_km_write(qts, KM_REG_OPCR, 0x00);
-    bar3_km_write(qts, KM_REG_CTUR, 0xff);
-    bar3_km_write(qts, KM_REG_CTLR, 0xff);
-    bar3_km_write(qts, KM_REG_IVR, 0x40);
-    bar3_km_write(qts, KM_REG_OPR_SET, 0x01);
-    bar3_km_write(qts, KM_REG_OPR_RESET, 0x01);
+    km_write(qts, KM_REG_MRA, 0x13);
+    km_write(qts, KM_REG_MRA, 0x07);
+    km_write(qts, KM_REG_MRB, 0x13);
+    km_write(qts, KM_REG_MRB, 0x07);
+    km_write(qts, KM_REG_ACR, 0x00);
+    km_write(qts, KM_REG_OPCR, 0x00);
+    km_write(qts, KM_REG_CTUR, 0xff);
+    km_write(qts, KM_REG_CTLR, 0xff);
+    km_write(qts, KM_REG_IVR, 0x40);
+    km_write(qts, KM_REG_OPR_SET, 0x01);
+    km_write(qts, KM_REG_OPR_RESET, 0x01);
 
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==, 0);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==, 0);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==, 0);
 
     qtest_quit(qts);
 }
@@ -677,16 +672,16 @@ static void test_km_kbd_ps2_reset_round_trip(void)
 {
     QTestState *qts = rad4km_init();
 
-    bar3_km_write(qts, KM_REG_CRA, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==, KM_SR_TXRDY);
+    km_write(qts, KM_REG_CRA, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==, KM_SR_TXRDY);
 
-    bar3_km_write(qts, KM_REG_RHRA_THRA, 0xff);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==,
+    km_write(qts, KM_REG_RHRA_THRA, 0xff);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==,
                     KM_SR_TXRDY | KM_SR_RXRDY);
 
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_RHRA_THRA), ==, 0xfa);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_RHRA_THRA), ==, 0xaa);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRA_CSRA), ==, KM_SR_TXRDY);
+    g_assert_cmphex(km_read(qts, KM_REG_RHRA_THRA), ==, 0xfa);
+    g_assert_cmphex(km_read(qts, KM_REG_RHRA_THRA), ==, 0xaa);
+    g_assert_cmphex(km_read(qts, KM_REG_SRA_CSRA), ==, KM_SR_TXRDY);
 
     qtest_quit(qts);
 }
@@ -700,17 +695,17 @@ static void test_km_mouse_ps2_reset_round_trip(void)
 {
     QTestState *qts = rad4km_init();
 
-    bar3_km_write(qts, KM_REG_CRB, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==, KM_SR_TXRDY);
+    km_write(qts, KM_REG_CRB, KM_CR_RX_ENABLE | KM_CR_TX_ENABLE);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==, KM_SR_TXRDY);
 
-    bar3_km_write(qts, KM_REG_RHRB_THRB, 0xff);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==,
+    km_write(qts, KM_REG_RHRB_THRB, 0xff);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==,
                     KM_SR_TXRDY | KM_SR_RXRDY);
 
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_RHRB_THRB), ==, 0xfa);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_RHRB_THRB), ==, 0xaa);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_RHRB_THRB), ==, 0x00);
-    g_assert_cmphex(bar3_km_read(qts, KM_REG_SRB_CSRB), ==, KM_SR_TXRDY);
+    g_assert_cmphex(km_read(qts, KM_REG_RHRB_THRB), ==, 0xfa);
+    g_assert_cmphex(km_read(qts, KM_REG_RHRB_THRB), ==, 0xaa);
+    g_assert_cmphex(km_read(qts, KM_REG_RHRB_THRB), ==, 0x00);
+    g_assert_cmphex(km_read(qts, KM_REG_SRB_CSRB), ==, KM_SR_TXRDY);
 
     qtest_quit(qts);
 }
@@ -828,18 +823,20 @@ static void test_pci_identity(void)
 }
 
 /*
- * Plain RAD4 never realizes the km child (hw/display/psitech-rad4.c's
- * rad4_realize() only registers BAR 3 under the RAD4-KM identity), so its BAR
- * 3 config-space register was never given a decode: an unregistered BAR's
- * bytes stay hardwired at 0, not a size mask, and a write to them is dropped.
+ * Neither identity has a BAR3 (the controller is in BAR2), so its config-space
+ * register has no decode: an unregistered BAR's bytes stay hardwired at 0 and
+ * a write to them is dropped. Plain RAD4 has no controller at BAR2 +0xe00000
+ * either: it reads zero there.
  */
-static void test_plain_rad4_has_no_km_bar3(void)
+static void test_plain_rad4_has_no_km_controller(void)
 {
     QTestState *qts = rad4_init();
 
     qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_BAR3_CFG_OFF, 0xffffffffu);
     g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_SLOT) + PCI_BAR3_CFG_OFF),
                     ==, 0);
+    bar2_write(qts, B_KM + 0x10000, 0xff);
+    g_assert_cmphex(bar2_read(qts, B_KM + 0x10000), ==, 0);
 
     qtest_quit(qts);
 }
@@ -1005,7 +1002,7 @@ static void test_flash_sector_and_rom_window(void)
     qtest_quit(qts);
 }
 
-/* A half-loaded flash sector and the mailboxes cross migration. */
+/* A half-loaded flash sector, the mailboxes and the KM gate cross migration. */
 static void test_flash_mailbox_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("psitech-rad4-flash-XXXXXX", NULL);
@@ -1017,6 +1014,7 @@ static void test_flash_mailbox_migration(void)
     for (int i = 0; i < 4; i++) {
         bar0_write(from, R_MAILBOX + 4 * i, 0xb0000000u + i);
     }
+    bar2_write(from, B_CTRL, CTRL_KM_GATE);
     flash_writeb(from, 0x5555, 0xaa);
     flash_writeb(from, 0x2aaa, 0x55);
     flash_writeb(from, 0x5555, 0xa0);
@@ -1033,6 +1031,7 @@ static void test_flash_mailbox_migration(void)
         g_assert_cmphex(bar0_read(to, R_MAILBOX + 4 * i), ==,
                         0xb0000000u + i);
     }
+    g_assert_cmphex(bar2_read(to, B_CTRL), ==, CTRL_KM_GATE);
     g_assert_cmphex(flash_readb(to, 0x100 + 3), ==, 4);
     g_assert_cmphex(flash_readb(to, 0x100 + FLASH_SECTOR / 2), ==, 0xff);
     /* The sector is still open: the other half completes it. */
@@ -4476,7 +4475,8 @@ int main(int argc, char **argv)
     qtest_add_func("/psitech-rad4/pci-identity", test_pci_identity);
     qtest_add_func("/psitech-rad4/vsync-pin-pulses-each-frame",
                    test_vsync_pin_pulses_each_frame);
-    qtest_add_func("/psitech-rad4/no-km-bar3", test_plain_rad4_has_no_km_bar3);
+    qtest_add_func("/psitech-rad4/no-km-controller",
+                   test_plain_rad4_has_no_km_controller);
     qtest_add_func("/psitech-rad4/bar0-registers", test_bar0_registers);
     qtest_add_func("/psitech-rad4/driver-attach-sequence",
                    test_driver_attach_sequence);
@@ -4633,8 +4633,8 @@ int main(int argc, char **argv)
                    test_km_channel_enable_reflects_in_status);
     qtest_add_func("/psitech-rad4-km/isr-aggregates-both-channels",
                    test_km_isr_aggregates_both_channels);
-    qtest_add_func("/psitech-rad4-km/interrupt-reaches-pci-status",
-                   test_km_interrupt_reaches_pci_status);
+    qtest_add_func("/psitech-rad4-km/interrupt-gated-by-board-control",
+                   test_km_interrupt_gated_by_board_control);
     qtest_add_func("/psitech-rad4-km/register-file-write-smoke",
                    test_km_register_file_write_smoke);
     qtest_add_func("/psitech-rad4-km/kbd-ps2-reset-round-trip",
