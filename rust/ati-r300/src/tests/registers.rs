@@ -53,6 +53,14 @@ fn state_generation_counts_stores_to_named_registers() {
 }
 
 #[test]
+fn the_memory_controller_reads_idle_for_the_polls_that_wait_on_it() {
+    let mut r = Rig::new();
+    assert_eq!(r.rd(MC_STATUS) & 0xf, 0xf, "the option ROM's power-up wait");
+    assert_ne!(r.rd(MC_STATUS) & 1 << 4, 0, "R300_MC_IDLE");
+    assert!(r.notes().is_empty());
+}
+
+#[test]
 fn the_status_register_is_an_approximation_and_says_so_once() {
     let mut r = Rig::new();
     assert_eq!(r.rd(RBBM_STATUS), 0x40);

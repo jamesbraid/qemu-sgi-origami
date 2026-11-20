@@ -470,6 +470,7 @@ impl<M: HostMem> Cp<M> {
             regs::GEN_INT_STATUS => self.int_status,
             regs::CP_STAT => self.cp_stat(),
             regs::RBBM_STATUS => self.rbbm_status(),
+            regs::MC_STATUS => regs::MC_STATUS_IDLE,
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
             _ => self.st.readback(off),
         }

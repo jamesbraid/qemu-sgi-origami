@@ -177,6 +177,8 @@ static void test_register_window(void)
     g_assert_cmphex(reg_read(qts, R_RB3D_CMASK), ==, 0xf);
     /* An offset the definitions do not name reads zero. */
     g_assert_cmphex(reg_read(qts, 0xfffc), ==, 0);
+    /* MC_STATUS reads idle, the bits the option ROM and drivers poll for. */
+    g_assert_cmphex(reg_read(qts, 0x150), ==, 0x1f);
     qtest_quit(qts);
 }
 

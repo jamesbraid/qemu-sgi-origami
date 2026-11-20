@@ -64,6 +64,10 @@ pub const CP_ME_RAM_RADDR: u32 = 0x7d8;
 pub const CP_ME_RAM_DATAH: u32 = 0x7dc;
 pub const CP_ME_RAM_DATAL: u32 = 0x7e0;
 pub const RBBM_STATUS: u32 = 0xe40;
+pub const MC_STATUS: u32 = 0x150;
+/// Offset 0x150 with no latency: `MEM_STR_CNTL` power-up complete (bits 3:0) and `MC_STATUS`
+/// `MC_IDLE` (bit 2) and `R300_MC_IDLE` (bit 4), Linux `radeon_reg.h`.
+pub const MC_STATUS_IDLE: u32 = 0x1f;
 pub const SCRATCH_REG0: u32 = 0x15e0;
 pub const WAIT_UNTIL: u32 = 0x1720;
 pub const GA_SOFT_RESET: u32 = 0x429c;
