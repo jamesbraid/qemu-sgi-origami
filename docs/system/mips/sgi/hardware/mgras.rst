@@ -1850,6 +1850,12 @@ plays at the right rate with one per pass, *software expectation*. It says
 nothing about a stereo format's retrace rate. For one-field tables one per
 frame is *inferred*.
 
+The frame's line count, the sum of the entries' repeat counts, goes to the
+scan-out beside the period (1065 for the stock table), for the beam's line
+counter, *inferred* as the period is. The scan-out pulses the device's
+``sgi-vsync`` output at every retrace. Fields stay at one (*approximation*):
+nothing read says a VC3 table describes an interlaced frame.
+
 Deriving the period only at the enable write, restarting the phase only
 when the period changes, and running the stock period before any table is
 loaded or for a table that gives no frame or one under 1 ms are

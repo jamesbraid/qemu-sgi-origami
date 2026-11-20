@@ -406,9 +406,16 @@ the next frame, its interrupt handler tests bit 5 and clears bit 1, and it
 clears bit 1 around every DMA transfer.
 
 The model raises a frame event once per frame period of the recognised
-mode, at the mode's nominal refresh rate in virtual time. It latches the
-event, and reports it in bit 5 and in INTCSR bit 15, only while bit 1 is
-set. A write with bit 1 clear while an event is pending acknowledges it.
+mode in virtual time. The period is the mode's own tables over the clock
+its PLL bytes make: four pixels a horizontal word and a line a vertical
+word, at the pixel clock of the formula below, so 16.646 ms for mode 0
+(60.08 Hz). The 33 MHz reference and the word sizes are *inferred*, and the
+refresh label is not used. Frames are counted from an epoch at recognition,
+so the phase does not drift by a rounded period a frame. The board pulses
+an ``sgi-vsync`` output at each frame whether or not bit 1 asked for the
+event. It latches the event, and reports it in bit 5 and in INTCSR bit 15,
+only while bit 1 is set. A write with bit 1 clear while an event is pending
+acknowledges it.
 That the board gates the event on bit 1 is *inferred* from the driver,
 which could never clear an unrequested event during a transfer. Whether
 the board also gates the readable status, or latches it and gates only the
@@ -532,7 +539,7 @@ can produce, held in the generated table
 - Each following write must match at least one remaining sequence. The
   closing board-control write with bit 5 set at a sequence's last position
   selects that mode: the display takes its geometry and stride and frame
-  events start at its refresh label. An interrupt handler's acknowledging
+  events start at its tables' rate. An interrupt handler's acknowledging
   control write in mid-sequence is ignored.
 - If the first write after arming is not the write of index ``0x21``,
   the model disarms without logging.
@@ -1065,7 +1072,8 @@ Model limits
   capacity and the host bridge's byte swap on the ROM window are
   *unknown* or *inferred* as stated above.
 - Only the driver's 13 mode sequences produce a display. Timing words are
-  matched, not interpreted. Frame events run at the label rate.
+  matched, not interpreted. Frame events run at the rate the tables and
+  the PLL bytes give.
 - Only one card per machine is supported. With two or more, the driver
   arms recognition on every card when a device is opened and each display
   freezes.

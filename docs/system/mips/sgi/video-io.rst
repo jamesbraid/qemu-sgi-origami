@@ -173,6 +173,36 @@ it fails. The conversion and scale are an *approximation*; the real board's
 input converter follows the settings the guest gives it, which the model does
 not read.
 
+Scan-out timing, taps and wide pixels
+=====================================
+
+The boards that draw through the shared scanout (the VPro, the IMPACT, the
+InfiniteReality, the O2's GBE, the PsiTech RAD4) run each head's retrace on QEMU's virtual
+clock, from the video timing the board holds: a frame is ``frame_clocks`` of
+a ``clock_hz`` clock, split into ``fields`` retraces for interlaced and
+field-sequential formats, with ``lines`` lines for a line counter. Retrace
+n falls at epoch + n frames / fields, computed from the epoch so that the
+phase does not drift. The retrace runs with no viewer attached. The device
+pulses its ``sgi-vsync`` output, a named GPIO, at each one, which is the
+edge a genlock or ImageSync model will take. What the beam is doing at any
+virtual time (the last retrace, its time, its field, the lines since) is a
+function of the mode, so it is exact between a retrace and its timer.
+
+Pixels are resolved only for something that reads them: a console update,
+a display-shm sample, or a tap. A tap is a consumer a model adds to a head
+and is handed the whole picture, cursor drawn, at each frame start or each
+field. A head with none resolves no line at its retrace. A model whose
+colour maps carry 10 bits can give a tap x2r10g10b10 pixels as well, whose
+top 8 bits are the 8-bit picture; consoles and display-shm viewers keep the
+8-bit picture. Only the RAD4 gives wide pixels so far, from its gamma
+tables' ten bits. The VPro and KONA engines compose 8 bits and the MGRAS
+model's maps are 8-bit.
+
+Under qtest a device's first head also takes ``x-test-tap`` (set true to add
+a tap), and ``x-test-tap-frames`` and ``x-test-tap-hash`` (the count of
+pictures and an FNV-1a 64 hash of the last one's 0x00RRGGBB words, and
+``x-test-tap-hash10`` for its 10-bit words, 0 where the head gave none).
+
 Video overlay windows
 =====================
 
