@@ -20,6 +20,7 @@
 #include "sgi-test.h"
 #include "sn0-user-image.h"
 #include "sgi-mgras-test.h"
+#include "sgi-wait.h"
 
 
 #define REG_IDENTIFICATION     MGRAS_REG(0x000004)
@@ -1533,6 +1534,83 @@ static void test_threaded_engine_store_and_poll(void)
     qtest_quit(t);
 }
 
+#define READBACK_MAILBOX 0x50000u
+#define READBACK_ENTRY   0x800
+#define READBACK_REG     (UINT64_C(0x9200000000000000) | \
+                          (uint64_t)SI_WIDGET << 24 | 0x02c454)
+#define READBACK_PAIRS   2000
+
+/*
+ * Given a count in the mailbox, make that many raster store-and-read pairs
+ * back to back, as the PROM's diagnostics do, then clear the count.
+ */
+static void readback_build(SN0Image *p)
+{
+    unsigned int at, loop, pair;
+
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+    sn0_patch_branch(p, at, READBACK_ENTRY);
+    for (unsigned int vec = SN0_VEC_TLB_REFILL; vec <= SN0_VEC_GENERAL;
+         vec += 0x80) {
+        p->pos = vec;
+        sn0_emit_park(p);
+    }
+    p->pos = READBACK_ENTRY;
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    /* Only processor 0 runs: a second would be refused while one waits. */
+    sn0_emit_cpu_number(p, SN0_R_T2);
+    at = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO);
+    sn0_patch_branch(p, at, SN0_VEC_GENERAL);
+    sn0_emit_li(p, SN0_R_S0, SN0_KSEG1(READBACK_MAILBOX));
+    sn0_emit_li64(p, SN0_R_S1, READBACK_REG);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T1, 0);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO);
+    sn0_patch_branch(p, at, loop);
+    pair = p->pos;
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_S1, SN0_R_T1, 0);
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_S1, SN0_R_T2, 0);
+    sn0_emit_i(p, 25, SN0_R_T1, SN0_R_T1, 0xffff);           /* daddiu -1 */
+    at = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T1, SN0_R_ZERO);
+    sn0_patch_branch(p, at, pair);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_ZERO, 0);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_ZERO, SN0_R_ZERO);
+    sn0_patch_branch(p, at, loop);
+}
+
+/*
+ * A read behind a store waits for that store, not for the shell's 2 ms
+ * poll: 2000 pairs on the threaded engine take far less than 2000 polls.
+ */
+static void test_threaded_engine_read_waits_for_work_only(void)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    QTestState *s;
+    int64_t start;
+    SgiWait w;
+
+    readback_build(image);
+    path = sn0_image_write(image, "sn0-mgras-readback");
+    s = qtest_initf("-M origin2000 -device sgi-mgras,slot=io3 "
+                    "-accel tcg,thread=multi -no-reboot -no-shutdown "
+                    "-bios %s", path);
+    unlink(path);
+    /* One pair first: the bound times the pairs, not the guest's start-up. */
+    for (int round = 0; round < 2; round++) {
+        start = g_get_monotonic_time();
+        qtest_writeq(s, READBACK_MAILBOX, round ? READBACK_PAIRS : 1);
+        sgi_wait_start(&w, "guest store-and-read pairs");
+        while (qtest_readq(s, READBACK_MAILBOX)) {
+            sgi_wait_pause(&w, 1000);
+        }
+    }
+    g_assert_cmpint(g_get_monotonic_time() - start, <,
+                    READBACK_PAIRS * 500);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1567,6 +1645,9 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/threaded-engine-store-and-poll",
         test_threaded_engine_store_and_poll, false);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/threaded-engine-read-waits-for-work-only",
+        test_threaded_engine_read_waits_for_work_only, false);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/widget-reserved-halves-raz-wi",
         test_widget_reserved_halves_raz_wi, true);
