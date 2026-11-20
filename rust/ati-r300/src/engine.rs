@@ -127,6 +127,17 @@ impl<M: HostMem> R300Engine<M> {
         }
     }
 
+    /// A stream that stopped for good (a fetch reached no memory) is `Idle::Stopped`, not a fault:
+    /// no source says the chip recovers by itself from a master abort, and the guest's CP soft
+    /// reset (or the shell's `reset`) restarts it. Say why, once.
+    fn note_stop(&mut self) {
+        if let Some(why) = self.cp.hang_reason() {
+            self.cp.note_text(format!(
+                "R300: the command processor stopped: {why}; a CP soft reset or a device reset restarts it"
+            ));
+        }
+    }
+
     /// Run `f` on the back end. A call it does not support is refused and logged; a back end that
     /// failed faults the engine, which stops the machine. Nothing re-runs on the CPU. True if `f` ran.
     fn offload(
@@ -563,6 +574,7 @@ impl<M: HostMem> R300Engine<M> {
             }
         }
         self.cp.resume_if_idle();
+        self.note_stop();
         ran
     }
 
@@ -576,10 +588,12 @@ impl<M: HostMem> R300Engine<M> {
             }
             if out_of_time(start, budget_ns) {
                 self.cp.resume_if_idle();
+                self.note_stop();
                 return self.cp.fault().is_none() && self.cp.idle() == Idle::Working;
             }
         }
         self.cp.resume_if_idle();
+        self.note_stop();
         false
     }
 }
@@ -594,6 +608,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         if cp_reset && self.cp.fault().is_none() {
             self.job = None;
         }
+        self.note_stop();
         self.wake();
         r
     }
@@ -621,6 +636,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
 
     fn advance(&mut self, now_ns: u64) -> Pump {
         let p = self.cp.advance(now_ns);
+        self.note_stop();
         if self.cp.fault().is_some() {
             return Pump {
                 idle: Idle::Faulted,
@@ -762,8 +778,8 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn reset(&mut self) -> Result<(), Refused> {
-        // A fault stops execution, so its queued ops never retire: reset drops them.
-        if self.cp.pending() > 0 && self.cp.fault().is_none() {
+        // A fault or a stopped stream never retires its queued ops: reset drops them.
+        if self.cp.pending() > 0 && self.cp.fault().is_none() && self.cp.hang_reason().is_none() {
             return Err(Refused::NotQuiesced);
         }
         self.cp.reset();
