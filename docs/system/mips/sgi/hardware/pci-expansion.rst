@@ -850,7 +850,8 @@ second entry for the same controller (and component) are refused.
   sgi-l1.brick-serial``, and only for its controller. Without an entry or
   a global value the serial is absent, except in a topology with
   routers, where each controller left without one gets the synthetic
-  text serial ``EMUM<nn>``, *nn* being the index in two digits. Two
+  text serial ``EMUM<nn>``, *nn* being the index in two digits, or in
+  three from 100. Two
   controllers of a routed topology with equal serials are refused, so
   such a launch gives each its own. Outside that case equal serials on
   different controllers are allowed. A serial given for a router's

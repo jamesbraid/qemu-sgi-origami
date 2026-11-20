@@ -23,9 +23,13 @@ L2_DEFAULT_ON = {"origin3400", "origin3400-two-partitions", "onyx3400-ir"}
 # The router topologies never booted with it: off, authored in the model.
 L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
-                  "origin3800-128p", "origin3800-256p"}
+                  "origin3800-128p", "origin3800-256p",
+                  "origin3800-288p",
+                  "origin3800-320p",
+                  "origin3800-352p",
+                  "origin3800-384p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "ba38f91b136a1e1434c7aa94ac3037ddbd45ea4e768fd7ef7f9989751dae23a3"
+    "5a102bf9827dfed69a1ec1f8e766b72f66fb45dcebcf585a4f41fa8390a79e26"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -234,9 +238,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 185)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 52)
-        self.assertEqual(len(layers), 121)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 197)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 56)
+        self.assertEqual(len(layers), 125)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -1460,7 +1464,11 @@ class FuelTests(unittest.TestCase):
                                     "origin3800-high-bandwidth",
                                     "origin3800-64p",
                                     "origin3800-128p",
-                                    "origin3800-256p"):
+                                    "origin3800-256p",
+                                    "origin3800-288p",
+                                    "origin3800-320p",
+                                    "origin3800-352p",
+                                    "origin3800-384p"):
                 # The C-brick's machine-type byte and reset-mode word come
                 # from the PROM's CPU-configuration table row.
                 self.assertEqual(topology["ip35-firmware"], {

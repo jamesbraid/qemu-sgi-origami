@@ -786,10 +786,11 @@ static void sgi_machine_set_module_serial(SGIMachineState *s,
          * stays short and alphanumeric. That is how the stock PROM behaved in
          * a run on the model; no published source states it.
          */
-        char serial[SGI_SYNTHETIC_TEXT_MIN_WIDTH + 1];
+        char serial[SGI_SYNTHETIC_TEXT_MIN_WIDTH + 2];
+        /* Two digits end at 99; a third keeps a larger machine's unique. */
+        size_t width = SGI_SYNTHETIC_TEXT_MIN_WIDTH + (owner > 99);
 
-        sgi_synthetic_text_serial(serial, SGI_SYNTHETIC_TEXT_MIN_WIDTH, 'M',
-                                  owner);
+        sgi_synthetic_text_serial(serial, width, 'M', owner);
         qdev_prop_set_string(l1, "brick-serial", serial);
     }
 }
