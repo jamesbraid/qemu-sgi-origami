@@ -31,6 +31,7 @@
 #include "hw/nvram/eeprom_at24c.h"
 #include "hw/nvram/sgi-l1-settings-image.h"
 #include "net/util.h"
+#include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/core/loader.h"
 #include "migration/blocker.h"
 #include "system/address-spaces.h"
@@ -71,6 +72,8 @@ struct L1BoardMachine {
     char *node_board_name;
     char *node_board_part;
     char *node_board_revision;
+    /* The shared identity inputs: emu-id, and mac as an override. */
+    SGIBoardIdentityInputs identity;
     char *mac;
     /* The chardev id of the signal link to the machine, and its epoch. */
     char *signals;
@@ -204,7 +207,6 @@ L1_BOARD_STRING_PROPERTY(brick_type)
 L1_BOARD_STRING_PROPERTY(node_board_name)
 L1_BOARD_STRING_PROPERTY(node_board_part)
 L1_BOARD_STRING_PROPERTY(node_board_revision)
-L1_BOARD_STRING_PROPERTY(mac)
 L1_BOARD_STRING_PROPERTY(signals)
 L1_BOARD_STRING_PROPERTY(settings)
 
@@ -252,14 +254,15 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
 
     if (!m->brick_type) {
         if (m->node_board_name || m->node_board_part ||
-            m->node_board_revision || m->mac) {
+            m->node_board_revision || m->mac || m->identity.emu_id) {
             error_setg(errp, "identity properties need a brick-type");
         }
         return;
     }
     if (!strcmp(m->brick_type, "cbrick")) {
-        if (m->mac) {
-            error_setg(errp, "mac is for the I-brick only");
+        if (m->mac || m->identity.emu_id) {
+            error_setg(errp, "emu-id and mac are for a brick with a station "
+                       "address: the I-brick");
             return;
         }
         /* A name alone is a record with an empty part and revision. */
@@ -288,24 +291,29 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
                     (m->node_board_name ? "" : "00"),
                 NULL, 'N', 0, NULL, NULL));
     } else if (!strcmp(m->brick_type, "ibrick")) {
+        g_autofree char *text = NULL;
+
         if (m->node_board_name || m->node_board_part ||
             m->node_board_revision) {
             error_setg(errp, "a node board identity is for the C-brick only");
             return;
         }
-        if (!m->mac || net_parse_macaddr(mac, m->mac) < 0 ||
-            !memcmp(mac, "\0\0\0\0\0\0", 6) || (mac[0] & 1)) {
-            error_setg(errp, "an I-brick needs a nonzero unicast mac");
+        /* The machine's address for this brick's NIC: same function, inputs. */
+        text = sgi_board_mac(m->mac, &m->identity.id, 0, errp);
+        if (!text) {
             return;
         }
+        net_parse_macaddr(mac, text);
         l1_board_add_identity_eeprom(bus, IDENTITY_NODE_ADDR7,
             sgi_l1_identity_chassis_area(),
             sgi_l1_identity_board_area("POWER", "NOTOBSERVED0", "00", NULL,
                                        'S', 0, NULL, NULL));
         l1_board_add_identity_eeprom(bus, IDENTITY_LOGIC_ADDR7,
             sgi_l1_identity_chassis_area(),
-            sgi_l1_identity_board_area("LOGIC", "NOTOBSERVED0", "00", mac,
-                                       'I', 0, NULL, NULL));
+            /* The firmware types the brick from the name IBRICK. */
+            sgi_l1_identity_board_area(m->board_peers ? "IBRICK" : "LOGIC",
+                                       "NOTOBSERVED0", "00",
+                                       mac, 'I', 0, NULL, NULL));
     } else {
         error_setg(errp, "brick-type is cbrick or ibrick");
         return;
@@ -427,10 +435,19 @@ static void l1_board_init(MachineState *machine)
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(sim_dev), &error_fatal);
     b->sim = MCF5206E_SIM(sim_dev);
+    sgi_board_identity_resolve(&lm->identity, SGI_BOARD_FAMILY_TEXT, lm->mac,
+                               &error_fatal);
     l1_board_identity(lm, mcf5206e_sim_mbus(b->sim), &error_fatal);
-    if (lm->board_peers) {
+    if (lm->board_peers && lm->brick_type &&
+        !strcmp(lm->brick_type, "ibrick")) {
+        if (lm->signals) {
+            error_setg(&error_fatal, "signals is for the C-brick only");
+        }
+        sgi_l1_ibrick_peers_fit(mcf5206e_sim_mbus(b->sim));
+    } else if (lm->board_peers) {
         if (!lm->brick_type || strcmp(lm->brick_type, "cbrick")) {
-            error_setg(&error_fatal, "board-peers needs brick-type=cbrick");
+            error_setg(&error_fatal,
+                       "board-peers needs brick-type=cbrick or ibrick");
         }
         sgi_l1_cbrick_peers_fit(mcf5206e_sim_mbus(b->sim),
                                 l1_board_signal_link(lm), sim_dev);
@@ -483,7 +500,7 @@ static void l1_board_init(MachineState *machine)
     }
 
     /* CS3 and CS5: management USB controller slots. CS6 and CS7 are unused. */
-    if (lm->board_peers) {
+    if (lm->board_peers && strcmp(lm->brick_type, "ibrick")) {
         DeviceState *usb = qdev_new(TYPE_SGI_L1_USB_WINDOW);
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
@@ -574,9 +591,9 @@ static void l1_board_class_init(ObjectClass *oc, const void *data)
                                    l1_board_get_board_peers,
                                    l1_board_set_board_peers);
     object_class_property_set_description(oc, "board-peers",
-        "Fit the C-brick's bus select, expanders and monitors on the "
-        "two-wire bus and the management USB controller's registers; "
-        "needs brick-type=cbrick");
+        "Fit the brick's expanders and monitors on the two-wire bus; for the "
+        "C-brick also its bus select and the management USB controller's "
+        "registers; needs brick-type=cbrick or ibrick");
     object_class_property_add_str(oc, "settings", l1_board_get_settings,
                                   l1_board_set_settings);
     object_class_property_set_description(oc, "settings",
@@ -593,10 +610,13 @@ static void l1_board_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "signals",
         "Id of a socket chardev that carries the node's power, reset hold, "
         "soft reset and NMI lines to the machine; needs board-peers");
-    object_class_property_add_str(oc, "mac", l1_board_get_mac,
-                                  l1_board_set_mac);
-    object_class_property_set_description(oc, "mac",
-        "I-brick logic board station address");
+    sgi_board_identity_class_add_properties(
+        oc, offsetof(L1BoardMachine, identity), NULL);
+    sgi_board_mac_class_add_property(
+        oc, offsetof(L1BoardMachine, mac),
+        "Station address, as the machines take it; an I-brick board's logic "
+        "board carries the address the machine's NIC for it has, derived "
+        "from the emu-id unless this gives it");
 }
 
 static const TypeInfo l1_board_machine_info = {

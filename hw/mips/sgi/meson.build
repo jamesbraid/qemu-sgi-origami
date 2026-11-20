@@ -2,6 +2,8 @@
 # SN machine ASIC models and machines
 # Consolidated builds for hw/mips/sgi
 
+system_ss.add(when: 'CONFIG_SGI_BOARD_MAC', if_true: files('board-mac.c'))
+
 # sgi-machines.json is a tracked source embedded here as a C string constant,
 # the same way ui/shader/meson.build turns a GLSL source file into one, so
 # sgi-machines.c parses the embedded bytes rather than reading the file at run
@@ -25,7 +27,6 @@ mips_ss.add(when: 'CONFIG_SGI_CATALOGUE',
             if_true: [files('sgi-machines.c', 'sgi-graphics.c',
                             'sgi-graphics-host.c',
                             'machine-storage.c',
-                            'board-mac.c',
                             'sgi-cpu.c'),
                       sgi_machines_embed_c],
             if_false: files('sgi-machines-qmp-stub.c'))

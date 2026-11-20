@@ -11,6 +11,7 @@ config SGI_SHUB
 config ALTIX350
     bool
     imply TEST_DEVICES
+    select SGI_BOARD_MAC
     select SGI_SHUB
     select SGI_IOC4
     select BCM570X

@@ -45,6 +45,11 @@ config SGI_DEVICES
 
 config SGI_CATALOGUE
     bool
+    select SGI_BOARD_MAC
+
+# The identity properties every SGI machine shares, built once for all targets.
+config SGI_BOARD_MAC
+    bool
 
 # The SCSI CD-ROM behaviour every SGI machine with a CD gives scsi-cd.
 config SGI_BOARD_CDROM
