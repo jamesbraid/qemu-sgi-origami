@@ -1,18 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The bounded acceptance suite: a few command streams, written the way a
-//! driver writes them (ring, indirect buffers, PVS and US uploads), run
-//! through the engine on a back end, with the whole outcome returned so a
-//! caller can compare back ends word for word. Unit tests check the CPU
-//! outcome against independent expectations; `tests/gpu.rs` runs the same
-//! scenes on a GPU and requires identical words.
-//!
-//! Covered: ring wrap, type-0, 1, 2 and 3 packets, IB1, IB2 with INDX_BUFFER,
-//! SET_SCISSORS, wait-for-idle and scratch write-back; vertex-list, indexed
-//! and immediate draws, lists, strips and fans; interleaved and separate
-//! float and byte arrays; passthrough, transform and math vertex programs;
-//! passthrough, constant, multi-slot and two-level fragment programs; depth
-//! test and write, culling, scissor, perspective; scan-out at 8, 15, 16, 24
-//! and 32 bits per pixel. Not covered: what `pipeline` refuses.
+//! The bounded acceptance bench: driver-style command streams run through the
+//! engine on any back end, returning the whole outcome so back ends compare word
+//! for word (`gpu-parity/tests/acceptance.rs` does). Scene names say what each covers.
 
 use std::sync::{Arc, Mutex};
 
@@ -1185,7 +1174,7 @@ pub fn solid_quad(b: &mut Bench, rows: (u32, u32), rgba: [f32; 4], extra: &[(u32
 
 /// `RB3D_BLENDCNTL` with a colour function: combine, source and destination factor codes.
 pub fn blendcntl(comb: u32, src: u32, dst: u32) -> u32 {
-    1 | comb << 12 | src << 16 | dst << 24
+    1 | 1 << 2 | comb << 12 | src << 16 | dst << 24
 }
 
 pub const BLEND_SOURCE: [f32; 4] = [0.9, 0.3, 0.6, 0.5];

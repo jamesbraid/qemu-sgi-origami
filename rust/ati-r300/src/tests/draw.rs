@@ -724,6 +724,55 @@ fn triangles_across_the_view_volume_are_cut_where_homogeneous_rasterisation_says
     assert_eq!(o.stats.refused, 0);
     assert!(o.notes.is_empty(), "{:?}", o.notes);
 }
+
+#[test]
+fn fragments_whose_depth_is_outside_zero_to_one_are_discarded_when_clipping_is_off() {
+    // With the clipper off, the per-fragment depth range check is what removes what a z plane would.
+    let off = [(0x221c, vec![1 << 16])];
+    for (z, drawn) in [
+        (1.25, false),
+        (-0.1, false),
+        (1.0, true),
+        (0.0, true),
+        (0.5, true),
+    ] {
+        let mut b = Bench::new(cpu());
+        let mut q = Quad::new((0, 7), [1.0; 4], &off);
+        q.z = z;
+        q.draw(&mut b);
+        assert_eq!(
+            b.eng.stats().fragments,
+            if drawn { 64 * 8 } else { 0 },
+            "z = {z}"
+        );
+    }
+}
+
+#[test]
+fn buffer_addresses_are_relative_to_the_frame_buffer_window_in_mc_fb_location() {
+    let mut b = Bench::new(cpu());
+    // The window starts at 0x100000; the colour buffer at 0x104000 is board offset 0x4000.
+    b.wr(0x148, 0x10);
+    let over = [(0x4e28, 0x10_4000)];
+    b.b_program_then(&Scene::new(), &over);
+    assert_eq!(b.eng.stats().refused, 0);
+    assert_eq!(b.board.dword(0x4000 + 4 * (30 * W + 1)), 0xff33_66cc);
+    assert_eq!(
+        b.board.dword(4 * (30 * W + 1)),
+        0,
+        "nothing at board offset 0"
+    );
+    // Scan-out reads the same window-relative offset.
+    b.wr(0x50, 1 << 25 | 6 << 8);
+    b.wr(0x200, (W / 8 - 1) << 16);
+    b.wr(0x208, (H - 1) << 16);
+    b.wr(0x224, 0x10_4000);
+    b.wr(0x22c, W / 8);
+    let mut v = Vec::new();
+    b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap();
+    assert_eq!(v[(30 * W + 1) as usize], 0xff33_66cc);
+}
+
 fn in_rect(r: (u32, u32, u32, u32), x: u32, y: u32) -> bool {
     x >= r.0 && x <= r.2 && y >= r.1 && y <= r.3
 }
@@ -770,4 +819,22 @@ fn the_clip_rule_resets_to_hide_everything_and_the_scissor_registers_cut_a_draw(
             assert_eq!(px(&o, x, y), want, "pixel {x},{y}");
         }
     }
+}
+
+#[test]
+fn an_incoming_w_that_is_one_over_w_draws_the_same_as_w() {
+    let mut a = Bench::new(cpu());
+    draw_with(
+        &mut a,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    let mut b = Bench::new(cpu());
+    let mut sc = Scene::new();
+    sc.w0_inverse = false;
+    draw_with(&mut b, &sc, &LOWER_LEFT, &[FLAT, FLAT, FLAT].concat(), 4);
+    assert!(a.board.bytes() == b.board.bytes());
+    assert_eq!(a.eng.stats(), b.eng.stats());
 }

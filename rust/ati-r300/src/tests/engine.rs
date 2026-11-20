@@ -98,23 +98,144 @@ fn a_vertex_fetch_that_reaches_no_memory_is_a_bus_fault_and_a_refused_draw_not_a
 
 #[test]
 fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing() {
-    for (reg, val, what) in [
-        (0x4e04, 1 | 1 << 12, "blend combine function 1"),
-        (0x4e04, 1, "blend factors 0 and 0"),
-        (0x4e50, 1, "dithering"),
-        (0x221c, 1, "user clip planes"),
-        (0x4f00, 1, "stencil without the 24-bit"),
-        (0x42b4, 1, "polygon offset"),
-        (0x4e18, 4, "raster operations"),
-        (0x4288, 1, "polygon mode"),
-        (0x4e38, (W / 2) << 1 | 3 << 21, "ARGB8888"),
+    let pitch = (W / 2) << 1 | 6 << 21;
+    let zb = |extra: &[(u32, u32)]| {
+        let mut v = vec![
+            (0x4f00, 2),
+            (0x4f10, 2),
+            (0x4f20, 0x4_0000),
+            (0x4f24, (W / 4) << 2),
+        ];
+        v.extend_from_slice(extra);
+        v
+    };
+    let cases: Vec<(Vec<(u32, u32)>, &str)> = vec![
+        (vec![(0x4e04, 1 | 4 | 1 << 12)], "blend combine function 1"),
+        (vec![(0x4e04, 1 | 4)], "blend factors 0 and 0"),
+        (vec![(0x4e04, 1)], "READ_ENABLE clear"),
+        (vec![(0x4e50, 1)], "dithering"),
+        (vec![(0x221c, 1)], "user clip planes"),
+        (vec![(0x221c, 1 << 17)], "culling against user clip planes"),
+        (vec![(0x4f00, 1)], "stencil without the 24-bit"),
+        (vec![(0x42b4, 1)], "polygon offset"),
+        (vec![(0x4e18, 4)], "raster operations"),
+        (vec![(0x4288, 1)], "polygon mode"),
+        (
+            vec![(0x4e38, (W / 2) << 1 | 3 << 21)],
+            "colour buffer format other than ARGB8888",
+        ),
+        (
+            vec![(0x4e38, pitch | 1 << 16)],
+            "tiled or byte-swapped colour buffer",
+        ),
+        (
+            vec![(0x4e38, pitch | 1 << 17)],
+            "tiled or byte-swapped colour buffer",
+        ),
+        (
+            vec![(0x4e38, pitch | 1 << 19)],
+            "tiled or byte-swapped colour buffer",
+        ),
+        (vec![(0x4e00, 1 << 7)], "colour compare"),
+        (vec![(0x4e00, 1 << 5)], "multiple colour buffers"),
+        (
+            vec![(0x20b0, 0x3f | 1 << 10 | 1 << 8)],
+            "already divided by w",
+        ),
+        (
+            vec![(0x20b0, 0x3f | 1 << 10 | 1 << 9)],
+            "already divided by w",
+        ),
+        (vec![(0x4e00, 1 << 9)], "colour compression"),
+        (vec![(0x4e00, 1 << 10)], "colour compression"),
+        (vec![(0x4bd4, 1 << 20)], "RGB dithering"),
+        (vec![(0x4278, 0x5)], "not Gouraud shaded"),
+        (zb(&[(0x4f10, 5)]), "depth format other than"),
+        (
+            zb(&[(0x4f24, (W / 4) << 2 | 1 << 16)]),
+            "tiled or byte-swapped depth buffer",
+        ),
+        (
+            zb(&[(0x4f24, (W / 4) << 2 | 2 << 19)]),
+            "tiled or byte-swapped depth buffer",
+        ),
+        (zb(&[(0x4f00, 2 | 8)]), "signed depth compare"),
+        (zb(&[(0x4f24, 0)]), "depth buffer pitch of zero"),
+        (vec![(0x4008, 1 << 4)], "automatic stencil"),
+        (vec![(0x401c, 1 << 3)], "GB_SELECT"),
+        (vec![(0x401c, 1 << 4)], "GB_SELECT"),
+        (vec![(0x4bd4, 1 << 11)], "alpha test"),
+        (vec![(0x4bd4, 1 << 16)], "alpha test or alpha to mask"),
+        (vec![(0x4bc0, 1)], "fixed-function fog blend"),
+        (vec![(0x4bc0, 1 | 3 << 1)], "fixed-function fog blend"),
+        (vec![(0x43a4, 1)], "Hyper-Z"),
+        (vec![(0x4f1c, 1)], "Hyper-Z"),
+        (vec![(0x148, 1)], "below the frame-buffer window"),
+        (
+            vec![(0x2150, 3 | 1 << 13 | 1 << 14)],
+            "signed vertex component",
+        ),
+        (
+            vec![(0x2150, 6 | 1 << 13)],
+            "vertex component type other than",
+        ),
+        (vec![(0x4600, 4)], "indirection level count"),
+    ];
+    for (over, what) in cases {
+        let mut b = bench();
+        b.b_program_then(&Scene::new(), &over);
+        let notes = b.notes();
+        assert!(
+            notes.iter().any(|n| n.contains(what)),
+            "{over:x?}: want {what:?}, got {notes:?}"
+        );
+        assert_eq!(b.eng.stats().fragments, 0, "{what}");
+        assert_eq!(b.eng.stats().refused, 1, "{what}");
+    }
+}
+
+#[test]
+fn a_primitive_the_pipeline_does_not_draw_is_refused_and_a_clip_drop_is_reported() {
+    let mut b = bench();
+    let sc = Scene::new();
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram
+        .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+    let mut p = sc.program();
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(1, 3));
+    b.submit_ib(&p.0);
+    assert!(b.notes().iter().any(|n| n.contains("primitive type 1")));
+    assert_eq!((b.eng.stats().refused, b.eng.stats().fragments), (1, 0));
+    // With clipping off a triangle behind the eye cannot be divided and is dropped, with a note.
+    let mut b = bench();
+    clip_triangle(&mut b, (0, 15), BEHIND_EYE, &[(0x221c, vec![1 << 16])]);
+    assert!(b.notes().iter().any(|n| n.contains("was dropped")));
+    assert_eq!(b.eng.stats().fragments, 0);
+}
+
+#[test]
+fn display_tiling_flip_and_stereo_bits_are_refused_not_scanned_out_as_linear() {
+    for (bits, what) in [
+        (1 << 15, "tiled display surface"),
+        (1 << 13, "tiled display surface"),
+        (1 << 16, "flip-controlled"),
+        (1 << 17, "flip-controlled"),
+        (1 << 6, "X/Y mode"),
+        (1 << 9, "X/Y mode"),
     ] {
         let mut b = bench();
-        let sc = Scene::new();
-        b.b_program_then(&sc, &[(reg, val)]);
-        let notes = b.notes();
-        assert!(notes.iter().any(|n| n.contains(what)), "{what}: {notes:?}");
-        assert_eq!(b.eng.stats().fragments, 0, "{what}");
+        let mut v = Vec::new();
+        b.wr(0x50, 1 << 25 | 6 << 8);
+        b.wr(0x200, 7 << 16);
+        b.wr(0x208, 7 << 16);
+        b.wr(0x22c, 8);
+        b.wr(0x228, bits);
+        assert_eq!(
+            b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+            None
+        );
+        assert!(b.notes().iter().any(|n| n.contains(what)), "{bits:#x}");
     }
 }
 
@@ -337,6 +458,19 @@ fn texture_state_the_unit_does_not_model_is_refused_by_name() {
         (0x4540, 1 << 3, "a tiled texture"),
         (0x44c0, 12 | 1 << 5, "signed components"),
         (0x4440, 1, "chroma key"),
+        (0x4480, 0x1803 | 1 << 22, "a volume texture"),
+        (0x4480, 0x1803 | 1 << 30, "PROJECTED"),
+        (0x4400, 0x1200 | 1 << 13, "a mipmap filter"),
+        (0x4400, 0x1200 | 1 << 15, "a volume filter"),
+        (0x4400, 0, "reserved filter 0"),
+        (0x4440, 1 << 2, "MPEG rounding"),
+        (0x4440, 1 << 14, "MPEG rounding"),
+        (0x44c0, FORMAT_8888 | 1 << 21, "gamma removal"),
+        (0x44c0, FORMAT_8888 | 1 << 22, "YUV conversion"),
+        (0x44c0, FORMAT_8888 | 1 << 25, "3D or cube map"),
+        (0x44c0, FORMAT_8888 | 2 << 25, "3D or cube map"),
+        (0x4540, 0x8_0000 | 1, "a byte-swapped texture"),
+        (0x4540, 0x8_0000 | 1 << 2, "a tiled texture"),
     ] {
         let mut b = bench();
         // The first draw of `textured`-style state, then the one register that breaks it.
@@ -525,6 +659,35 @@ fn quiesce_with_no_time_runs_one_draw_and_says_midway_until_the_stream_is_done()
     }
     assert!(tries >= 1, "a budget of nothing stops between draws");
     assert_eq!(b.eng.stats().draws, 3);
+}
+
+#[test]
+fn a_scan_out_geometry_larger_than_board_memory_allocates_nothing_and_says_so() {
+    let mut b = bench();
+    let mut v = Vec::new();
+    b.wr(0x50, 1 << 25 | 6 << 8);
+    b.wr(0x200, 0x1ff << 16);
+    b.wr(0x208, 0x7ff << 16);
+    b.wr(0x22c, 0x7ff);
+    assert_eq!(
+        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        None
+    );
+    assert!(v.capacity() < 1 << 20);
+    assert!(b.notes().iter().any(|n| n.contains("runs past")));
+}
+
+#[test]
+fn a_scissor_over_a_buffer_that_does_not_fit_shades_only_what_fits() {
+    let mut b = bench();
+    // A colour buffer starting 16 bytes before the end of memory holds no whole 64-pixel row.
+    let sc = Scene::new();
+    b.b_program_then(&sc, &[(0x4e28, VRAM_BYTES as u32 - 16)]);
+    assert_eq!(b.eng.stats().fragments, 0);
+    assert!(
+        b.notes().iter().all(|n| !n.contains("fell outside")),
+        "nothing was shaded to fall outside"
+    );
 }
 
 struct CallLimited(std::sync::Arc<std::sync::atomic::AtomicU32>);

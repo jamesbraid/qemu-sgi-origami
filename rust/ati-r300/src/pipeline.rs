@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! One draw's configuration, read out of the register state, and the vertex
-//! side of the draw: stream decoding, the vertex program and setup.
-//!
-//! This is a deliberately bounded subset of the chip: triangle lists, strips
-//! and fans; float and unsigned-byte vertex components; fragment programs
-//! with 2D point or bilinear lookups (`texture`); an ARGB8888 colour buffer and a 16-bit or
-//! 24-bit depth buffer with an optional 8-bit stencil, both linear; alpha blending
-//! (`blend`); no fog, alpha test,
-//! user clip planes or Hyper-Z. `Config::capture` refuses a draw outside it with the
-//! reason, which the engine reports as an `Event::Note`; nothing is guessed.
-//! Register and field meanings are AMD's R3xx 3D Register Reference and
-//! R5xx Acceleration guide (7.4, 7.5); the rating of each choice that no
-//! source decides is *approximation*, named where it is made.
+//! One draw's configuration from the register state, and its vertex side. A bounded subset:
+//! triangle lists, strips and fans; float and byte vertex components; textures, blending, stencil,
+//! clipping, clip rectangles; ARGB8888 colour, 16- or 24-bit linear depth. `Config::capture`
+//! refuses what it reads and does not model (the fog blend, alpha test, Hyper-Z, tiling, dither, ...) with a
+//! reason the engine reports as a note. Fields are AMD's guides; undecided choices are *approximation*.
 
 use crate::blend::Blend;
 use crate::clip::ClipVertex;
@@ -78,6 +70,7 @@ const ZB_ZSTENCILCNTL: u32 = 0x4f04;
 const ZB_FORMAT: u32 = 0x4f10;
 const ZB_STENCILREFMASK: u32 = 0x4f08;
 const GB_ENABLE: u32 = 0x4008;
+const GB_SELECT: u32 = 0x401c;
 const ZB_DEPTHOFFSET: u32 = 0x4f20;
 const ZB_DEPTHPITCH: u32 = 0x4f24;
 const MC_FB_LOCATION: u32 = 0x148;
@@ -111,7 +104,8 @@ pub struct Depth {
     /// Byte offset of the depth buffer in board memory.
     pub offset: u64,
     pub pitch_px: u32,
-    /// 16 or 24 (the 24-bit format keeps stencil in the low byte).
+    /// 16 or 24: format 2 is "24-bit Integer Z, 8 bit Stencil (LSBs)" (R3xx guide, `ZB_FORMAT`), so the
+    /// stencil is the low byte and the depth bits 31:8 (the depth position is *inferred*).
     pub bits: u32,
     /// Whether the depth test (and so the depth write) is on.
     pub z_test: bool,
@@ -267,7 +261,10 @@ impl Config {
             r(FG_ALPHA_FUNC) & (1 << 11 | 1 << 16) == 0,
             "the alpha test or alpha to mask",
         )?;
-        need(r(FG_FOG_BLEND) & 1 == 0, "fog")?;
+        need(
+            r(FG_FOG_BLEND) & 1 == 0,
+            "the fixed-function fog blend (no source gives its equations or the blend direction)",
+        )?;
         need(
             r(SC_HYPERZ_EN) & 1 == 0 && r(ZB_BW_CNTL) & 1 == 0,
             "Hyper-Z (Hi-Z)",
@@ -284,8 +281,8 @@ impl Config {
         let blend = Blend::capture(st)?;
         need(r(RB3D_ROPCNTL) & 4 == 0, "raster operations")?;
         need(
-            r(RB3D_CCTL) & (3 << 5 | 1 << 9) == 0,
-            "multiple colour buffers or AA compression",
+            r(RB3D_CCTL) & (3 << 5 | 1 << 7 | 1 << 9 | 1 << 10) == 0,
+            "multiple colour buffers, colour compare or colour compression",
         )?;
 
         // Vertex program.
@@ -369,6 +366,10 @@ impl Config {
             r(GB_ENABLE) >> 4 & 3 == 0,
             "automatic stencil increment and decrement",
         )?;
+        need(
+            r(GB_SELECT) >> 3 & 3 == 0,
+            "a depth or 1/w select other than Z and 1/w (GB_SELECT)",
+        )?;
         let (z_on, s_on) = (zc & 2 != 0, zc & 1 != 0);
         let depth = if z_on || s_on {
             let (fmt, dp) = (r(ZB_FORMAT) & 15, r(ZB_DEPTHPITCH));
@@ -385,6 +386,7 @@ impl Config {
                 "a tiled or byte-swapped depth buffer",
             )?;
             need(zc & 8 == 0, "signed depth compare")?;
+            need(dp >> 2 & 0xfff != 0, "a depth buffer pitch of zero")?;
             use ZFunc::*;
             let sc = r(ZB_ZSTENCILCNTL);
             let func = [
@@ -486,6 +488,10 @@ impl Config {
         let rs_ip = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| r(RS_IP + 4 * i));
 
         let clip_cntl = r(VAP_CLIP_CNTL);
+        need(
+            clip_cntl >> 16 & 1 == 1 || r(VAP_VTE_CNTL) >> 8 & 3 == 0,
+            "clipping with x, y or z already divided by w (VTX_XY_FMT, VTX_Z_FMT); set CLIP_DISABLE",
+        )?;
         need(clip_cntl & 0x3f == 0, "user clip planes")?;
         need(clip_cntl >> 17 & 1 == 0, "culling against user clip planes")?;
         let cull = r(SU_CULL_MODE);
@@ -650,10 +656,12 @@ pub fn clip_vertex(cfg: &Config, out: &VertexState) -> ClipVertex {
             at += 1;
         }
     }
-    ClipVertex {
-        pos: out.out[0],
-        packet,
+    // VTX_W0_FMT clear means the incoming w is 1/w: the clipper works in w.
+    let mut pos = out.out[0];
+    if cfg.vte >> 10 & 1 == 0 {
+        pos[3] = F.rcp(pos[3]);
     }
+    ClipVertex { pos, packet }
 }
 
 /// Perspective divide and viewport. None when the vertex is at or behind the eye or off
@@ -664,8 +672,7 @@ pub fn project(cfg: &Config, cv: &ClipVertex) -> Option<Vertex> {
     if F.is_zero(w) || F.is_neg(w) {
         return None;
     }
-    // VTX_W0_FMT: the incoming w is w, not 1/w; setup takes the reciprocal.
-    let inv_w = if cfg.vte >> 10 & 1 != 0 { F.rcp(w) } else { w };
+    let inv_w = F.rcp(w);
     let xy = if cfg.vte >> 8 & 1 != 0 {
         [pos[0], pos[1]]
     } else {

@@ -47,6 +47,11 @@ impl Blend {
             src: v >> 16 & 63,
             dst: v >> 24 & 63,
         };
+        if c >> 2 & 1 == 0 {
+            return Err(
+                "blending with READ_ENABLE clear (the destination would not be read)".into(),
+            );
+        }
         let color = fns(c);
         let alpha = if c >> 1 & 1 != 0 {
             fns(st.reg(RB3D_ABLENDCNTL))
