@@ -895,6 +895,49 @@ static const struct {
     { 0x5c, 4 }, { 0x5e, 4 },               /* processor module 0 A and B */
 };
 
+/* The I-brick's table: every part is on segment 0. */
+static const struct {
+    uint8_t wire;
+    uint8_t input_mask;
+    uint8_t pins;       /* the input pins' level with nothing attached */
+} ibrick_expanders[] = {
+    { 0x70, 0x00, 0xff },  /* power enable */
+    { 0x72, 0x20, 0xff },  /* fan speed */
+    /* A set bit is a regulator fault, so none reads set. */
+    { 0x74, 0xff, 0x00 },  /* power status 1 */
+    { 0x76, 0xff, 0x00 },  /* power status 2 */
+    { 0x46, 0x55, 0xff },  /* port control */
+    { 0x48, 0x00, 0xff },  /* bridge control */
+    { 0x4a, 0x0b, 0xff },  /* PCI bus 1 slot 1 */
+    { 0x4c, 0x0b, 0xff },  /* PCI bus 1 slot 2 */
+    { 0x4e, 0x0b, 0xff },  /* PCI bus 1 slot 3 */
+    { 0x42, 0x7f, 0xff },  /* PCI bus 1 slot 4 */
+    { 0x7c, 0x0b, 0xff },  /* PCI bus 2 slot 1 */
+    { 0x7e, 0x0b, 0xff },  /* PCI bus 2 slot 2 */
+    { 0x40, 0x0f, 0xff },  /* display control */
+};
+
+void sgi_l1_ibrick_peers_fit(I2CBus *bus)
+{
+    static const uint8_t monitor_wires[] = { 0x58, 0x5a, 0x5c };
+
+    for (int i = 0; i < ARRAY_SIZE(ibrick_expanders); i++) {
+        I2CSlave *e = i2c_slave_new(TYPE_SGI_L1_EXPANDER,
+                                    ibrick_expanders[i].wire >> 1);
+
+        qdev_prop_set_uint8(DEVICE(e), "input-mask",
+                            ibrick_expanders[i].input_mask);
+        object_property_set_uint(OBJECT(e), "input-pins",
+                                 ibrick_expanders[i].pins, &error_abort);
+        i2c_slave_realize_and_unref(e, bus, &error_abort);
+    }
+    for (int i = 0; i < ARRAY_SIZE(monitor_wires); i++) {
+        i2c_slave_realize_and_unref(
+            i2c_slave_new(TYPE_SGI_L1_MONITOR, monitor_wires[i] >> 1), bus,
+            &error_abort);
+    }
+}
+
 void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
                              DeviceState *parallel_port)
 {

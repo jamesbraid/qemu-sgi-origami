@@ -1861,6 +1861,44 @@ static const struct {
     { "fan control", 0x4c, 0xb8, 0x40, 0xff },
 };
 
+/* With board-peers the logic board is named IBRICK, which types the brick. */
+static void test_ibrick_peers(void)
+{
+    static const uint8_t wires[] = {
+        0x70, 0x72, 0x74, 0x76, 0x46, 0x48, 0x4a, 0x4c, 0x4e, 0x42, 0x7c,
+        0x7e, 0x40,
+    };
+    uint8_t img[EEPROM_READ_MAX], v;
+    g_autofree char *tree = NULL;
+    const uint8_t *board;
+    size_t board_len;
+    Flash f;
+    QTestState *qts = board_start(&f, "sgi-l1-board,brick-type=ibrick,"
+                                  "mac=00:00:5e:00:53:01,board-peers=on", "");
+
+    g_assert_true(eeprom_read(qts, 0xa4, img, sizeof(img)));
+    board = check_image(img, &board_len);
+    g_assert_true(has_text_field(board, board_len, "POWER"));
+    g_assert_true(eeprom_read(qts, 0xa8, img, sizeof(img)));
+    board = check_image(img, &board_len);
+    g_assert_true(has_text_field(board, board_len, "IBRICK"));
+    g_assert_false(has_text_field(board, board_len, "LOGIC"));
+    /* Every expander answers from 0xff; the power status pair reads clear. */
+    for (size_t i = 0; i < ARRAY_SIZE(wires); i++) {
+        g_assert_true(byte_read(qts, wires[i] | 1, &v));
+        g_assert_cmphex(v, ==, wires[i] == 0x74 || wires[i] == 0x76 ?
+                               0x00 : 0xff);
+    }
+    /* Power enable has no input bits: a write reads back. */
+    g_assert_true(byte_write(qts, 0x70, 0x5a));
+    g_assert_true(byte_read(qts, 0x71, &v));
+    g_assert_cmphex(v, ==, 0x5a);
+    /* The brick has no management USB controller. */
+    tree = qtest_hmp(qts, "info qom-tree");
+    g_assert_null(strstr(tree, "sgi-l1-usb-window"));
+    quit_all(qts, &f);
+}
+
 /* Without board-peers a C-brick's bus carries only the identity part. */
 static void test_peers_default_unfitted(void)
 {
@@ -2169,6 +2207,64 @@ static bool mon_write(QTestState *qts, uint8_t call, uint8_t reg, uint8_t val)
 static bool mon_read(QTestState *qts, uint8_t call, uint8_t reg, uint8_t *val)
 {
     return bus_txn(qts, call, &reg, 1, val, 1);
+}
+
+/* The station address comes from the shared function: emu-id, or mac. */
+static void test_ibrick_station_address(void)
+{
+    static const struct {
+        const char *props;
+        const char *text;
+    } cases[] = {
+        { "emu-id=0", "080069E10000" },
+        { "emu-id=3000", "080069E1BB80" },
+        { "emu-id=3000,mac=00:00:5e:00:53:07", "00005E005307" },
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *machine = g_strdup_printf(
+            "sgi-l1-board,brick-type=ibrick,board-peers=on,%s", cases[i].props);
+        uint8_t img[EEPROM_READ_MAX];
+        const uint8_t *board;
+        size_t board_len;
+        Flash f;
+        QTestState *qts = board_start(&f, machine, "");
+
+        g_assert_true(eeprom_read(qts, 0xa8, img, sizeof(img)));
+        board = check_image(img, &board_len);
+        g_assert_true(has_text_field(board, board_len, cases[i].text));
+        quit_all(qts, &f);
+    }
+    /* A C-brick board has no address field, and refuses both. */
+    expect_refused("sgi-l1-board,brick-type=cbrick,emu-id=3000", NULL,
+                   "for a brick with a station address");
+    expect_refused("sgi-l1-board,brick-type=cbrick,mac=00:00:5e:00:53:07",
+                   NULL, "for a brick with a station address");
+}
+
+/* The I-brick's three monitors are separate parts that keep a write. */
+static void test_ibrick_monitors(void)
+{
+    static const uint8_t wires[] = { 0x58, 0x5a, 0x5c };
+    Flash f;
+    QTestState *qts = board_start(&f, "sgi-l1-board,brick-type=ibrick,"
+                                  "mac=00:00:5e:00:53:01,board-peers=on", "");
+    uint8_t v;
+
+    for (size_t i = 0; i < ARRAY_SIZE(wires); i++) {
+        g_assert_true(mon_read(qts, wires[i], 0x43, &v));
+        g_assert_cmphex(v, ==, 0x00);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(wires); i++) {
+        g_assert_true(mon_write(qts, wires[i], 0x43, 0x10 + i));
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(wires); i++) {
+        g_assert_true(mon_read(qts, wires[i], 0x43, &v));
+        g_assert_cmphex(v, ==, 0x10 + i);
+    }
+    /* Nothing is fitted where the C-brick has its processor module monitor. */
+    g_assert_false(answers(qts, 0x5e));
+    quit_all(qts, &f);
 }
 
 /* The node monitors start at zero, keep writes, and the pointer never steps. */
@@ -2812,6 +2908,9 @@ static void test_signals_machine_lines(void)
 
 static void test_signals_refused(void)
 {
+    expect_refused("sgi-l1-board,brick-type=ibrick,mac=00:00:5e:00:53:01,"
+                   "board-peers=on,signals=sig", "null,id=sig",
+                   "signals is for the C-brick only");
     expect_refused("sgi-l1-board,brick-type=cbrick,signals=sig", "null,id=sig",
                    "signals needs board-peers");
     expect_refused(PEERS_CBRICK ",signals=nosuch", NULL,
@@ -3494,6 +3593,10 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-l1-board/identity-ibrick", test_identity_ibrick);
     qtest_add_func("sgi-l1-board/identity-none", test_identity_none);
     qtest_add_func("sgi-l1-board/identity-write", test_identity_write);
+    qtest_add_func("sgi-l1-board/ibrick-peers", test_ibrick_peers);
+    qtest_add_func("sgi-l1-board/ibrick-monitors", test_ibrick_monitors);
+    qtest_add_func("sgi-l1-board/ibrick-station-address",
+                   test_ibrick_station_address);
     qtest_add_func("sgi-l1-board/peers-default-unfitted",
                    test_peers_default_unfitted);
     qtest_add_func("sgi-l1-board/peers-need-cbrick", test_peers_need_cbrick);

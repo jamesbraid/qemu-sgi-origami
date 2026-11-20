@@ -725,16 +725,15 @@ The identity parts exist only when the machine option ``brick-type`` is
 ``cbrick`` or ``ibrick``; with it unset the bus is empty, as the sections
 above describe. The model builds each part's record with the behavioural L1's
 own builder (``hw/misc/sgi-l1-identity.c``), from the properties that L1
-takes: ``node-board-name``, ``node-board-part`` and ``node-board-revision``
-for a C-brick, and ``mac`` for an I-brick's logic board. With none of the
-three the behavioural defaults apply (name ``NODE``, part ``NOTOBSERVED0``,
+takes: ``node-board-name``, ``node-board-part`` and ``node-board-revision`` for
+a C-brick, and the station address for an I-brick's logic board. With none of
+the three the behavioural defaults apply (name ``NODE``, part ``NOTOBSERVED0``,
 revision ``00``; an I-brick's boards ``POWER`` and ``LOGIC``). A name alone
 gives an empty part and revision, which is enough for the firmware's
-classification (below); a part or revision without the other two is
-refused. The record is an eight-byte common header, a
-chassis area and a board area, each summing to zero, as the L1 page's whole
-image records are; the contents are placeholders and a marked synthetic
-serial, an *approximation*.
+classification (below); a part or revision without the other two is refused.
+The record is an eight-byte common header, a chassis area and a board area,
+each summing to zero, as the L1 page's whole image records are; the contents
+are placeholders and a marked synthetic serial, an *approximation*.
 
 What the firmware reads from them is a *software expectation*: it calls the
 part with one word-address byte, then a repeated START and reads bytes.
@@ -758,10 +757,10 @@ EEPROM holds, any suffix after the prefix, and the part and revision are
 empty. The model's C-brick controller entry carries that prefix, ``IP35``,
 and the catalogue's firmware board takes it from there. The behavioural L1
 of a C-brick still gets an empty node-board identity, so the two
-providers differ on the board name. The I-brick's ``POWER`` and ``LOGIC`` names
-leave the firmware's type unknown, because the type it knows an I-brick by is
-named in the logic board's record and the behavioural L1 does not use that
-name.
+providers differ on the board name. Without ``board-peers`` the I-brick's
+``POWER`` and ``LOGIC`` names leave the firmware's type unknown, because the
+type it knows an I-brick by is named in the logic board's record and the
+behavioural L1 does not use that name.
 
 Not fitted unless ``board-peers`` is set (:ref:`sgi-l1-board-cbrick-peers`),
 and so not acknowledged: the processor and memory module records
@@ -790,7 +789,8 @@ processor module 0 monitors on segment 4, a front-panel display on segment 0
 and the management USB controller at ``CS3``, so that its calls are acknowledged
 instead of reported as unreadable. Without ``board-peers`` (the default)
 none of this exists and the bus is as described above. ``board-peers``
-needs ``brick-type=cbrick``; there is no I-brick table to fit.
+needs ``brick-type=cbrick`` or ``ibrick``; the I-brick's is described
+:ref:`below <sgi-l1-board-ibrick-peers>`.
 
 The wire addresses, segments and masks are the firmware's tables, a
 *software expectation*. The parts are not named by any image or by a
@@ -987,6 +987,41 @@ that the model does not act on. The firmware's reset sequence also writes about
 forty-six other bytes to endpoint, status and interrupt registers; the model
 logs them as unimplemented accesses and ignores them, and what they enable is
 *unknown*. Every other offset is a logged unimplemented access that reads zero.
+
+.. _sgi-l1-board-ibrick-peers:
+
+I-brick peers
+-------------
+
+With ``brick-type=ibrick,board-peers=on`` the board names its logic board
+``IBRICK`` instead of ``LOGIC``, because the firmware types the brick from that
+name on the record at ``0xa8`` and a power board at ``0xa4`` matches nothing
+(*software expectation*). It fits the 13 expanders of the firmware's I-brick
+table, all on the controller's own bus with no bus select, and the three node
+monitors at ``0x58``, ``0x5a`` and ``0x5c`` (*software expectation*). The
+expanders are power enable ``0x70``, fan speed ``0x72``, power status ``0x74``
+and ``0x76``, port control ``0x46``, bridge control ``0x48``, six PCI slot
+expanders and display control ``0x40``. Each is the byte-wide latch of the
+C-brick's expanders, reading all ones until written and with every input pin
+high except the two power status expanders, whose inputs read clear because a
+set bit is a regulator fault (*inferred*; without it the firmware printed "VRM
+not present" and "VRM not OK" for every regulator at power up). The part is
+*inferred* and the pin levels are an *approximation*: what the pins mean is
+*unknown* beyond the table's masks. The monitors read zero as the C-brick's do,
+so ``env`` shows every supply "Wait Pwr" and one voltage with a meaningless
+negative value, an *approximation*. There is no display part, no management USB
+controller and no signal link: ``signals`` is refused. The record names the
+brick type, which the stock firmware then reports as ``I``; the firmware's
+power-up of the I-brick, its cable to a C-brick and what a C-brick's firmware
+asks of it are not modelled or checked here. The logic board's station address
+is the one the machine's own NIC for that brick has: the board takes the shared
+``emu-id`` and ``mac`` properties the machines take (only a brick with a
+station address takes them: a C-brick board refuses both) and derives the
+address with the machines' own function, the ``mac`` if given, else the default for the
+``emu-id``, which is 0 when none is given, as it is for a machine. A launch
+passes its resolved ``emu-id``, so both compute the same address for the first
+onboard Ethernet; the sub-index for a second I-brick's NIC is not passed and is
+*unknown* here. Without ``board-peers`` the names stay ``POWER`` and ``LOGIC``.
 
 .. _sgi-l1-board-signals:
 
