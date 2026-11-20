@@ -119,6 +119,9 @@ static const TopologyExtra topology_extras[] = {
     { "origin3900-ip53", "", .unmarked = true },
     { "origin3900-ip59", "", .unmarked = true },
     { "origin3900-memory-node", "", .unmarked = true },
+    { "origin3900-4cx", "", .unmarked = true },
+    { "origin3900-6cx", "", .unmarked = true },
+    { "origin3900-8cx", "", .unmarked = true },
     /* The Origin 3200's bricks again, with a V12 beside them. */
     { "onyx3000", "", .unmarked = true },
     /* Its only one-wire parts were the KONA pipe's, which the engine now owns. */

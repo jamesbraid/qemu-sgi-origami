@@ -1,0 +1,22 @@
+{
+ "cx_bricks": [
+  {"index": 0, "partner": 1, "rack": null, "unit": 1},
+  {"index": 1, "partner": 0, "rack": null, "unit": 2},
+  {"index": 2, "partner": 3, "rack": null, "unit": 3},
+  {"index": 3, "partner": 2, "rack": null, "unit": 4}
+ ],
+ "r_bricks": [
+
+ ],
+ "links": [
+  {"brick": "cx0", "port": 1, "connector": "A", "peer": "cx1", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx0", "port": 6, "connector": "F", "peer": "cx1", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx2", "port": 1, "connector": "A", "peer": "cx3", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx2", "port": 6, "connector": "F", "peer": "cx3", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx0", "port": 7, "connector": "G", "peer": "cx2", "peer_port": 7, "peer_connector": "G"},
+  {"brick": "cx1", "port": 7, "connector": "G", "peer": "cx3", "peer_port": 7, "peer_connector": "G"},
+  {"brick": "cx0", "port": 8, "connector": "H", "peer": "cx3", "peer_port": 8, "peer_connector": "H"},
+  {"brick": "cx1", "port": 8, "connector": "H", "peer": "cx2", "peer_port": 8, "peer_connector": "H"}
+ ],
+ "model_choice": "R-brick port numbers, the units of R-bricks and the A-to-A, F-to-F pairing of Cx-bricks are not given by the manuals; the PROM accepts them"
+}

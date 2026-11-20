@@ -1,0 +1,43 @@
+{
+ "cx_bricks": [
+  {"index": 0, "partner": 1, "rack": null, "unit": 1},
+  {"index": 1, "partner": 0, "rack": null, "unit": 2},
+  {"index": 2, "partner": 3, "rack": null, "unit": 3},
+  {"index": 3, "partner": 2, "rack": null, "unit": 4},
+  {"index": 4, "partner": 5, "rack": null, "unit": 9},
+  {"index": 5, "partner": 4, "rack": null, "unit": 10},
+  {"index": 6, "partner": 7, "rack": null, "unit": 11},
+  {"index": 7, "partner": 6, "rack": null, "unit": 12}
+ ],
+ "r_bricks": [
+  {"id": 0, "plane": null, "level": null, "role": 14, "rack": null, "unit": 30},
+  {"id": 1, "plane": null, "level": null, "role": 14, "rack": null, "unit": 31}
+ ],
+ "links": [
+  {"brick": "cx0", "port": 1, "connector": "A", "peer": "cx1", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx0", "port": 6, "connector": "F", "peer": "cx1", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx2", "port": 1, "connector": "A", "peer": "cx3", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx2", "port": 6, "connector": "F", "peer": "cx3", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx4", "port": 1, "connector": "A", "peer": "cx5", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx4", "port": 6, "connector": "F", "peer": "cx5", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx6", "port": 1, "connector": "A", "peer": "cx7", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx6", "port": 6, "connector": "F", "peer": "cx7", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx0", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx0", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx1", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 2, "peer_connector": "B"},
+  {"brick": "cx1", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 2, "peer_connector": "B"},
+  {"brick": "cx2", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 3, "peer_connector": "C"},
+  {"brick": "cx2", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 3, "peer_connector": "C"},
+  {"brick": "cx3", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 4, "peer_connector": "D"},
+  {"brick": "cx3", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 4, "peer_connector": "D"},
+  {"brick": "cx4", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 5, "peer_connector": "E"},
+  {"brick": "cx4", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 5, "peer_connector": "E"},
+  {"brick": "cx5", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx5", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx6", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 7, "peer_connector": "G"},
+  {"brick": "cx6", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 7, "peer_connector": "G"},
+  {"brick": "cx7", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 8, "peer_connector": "H"},
+  {"brick": "cx7", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 8, "peer_connector": "H"}
+ ],
+ "model_choice": "R-brick port numbers, the units of R-bricks and the A-to-A, F-to-F pairing of Cx-bricks are not given by the manuals; the PROM accepts them"
+}
