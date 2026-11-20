@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for the 288 to 384 processor Origin 3800 topologies.
+"""Tests for the Origin 3800 topologies of 288 processors and more.
 
-The rows are the cabling draft's Tables 2-24 to 2-27, written out here in
-their printed order, not read from the topology plans. Each table repeats the
-rows of the one before and adds some, as the comments say.
+The rows are the cabling draft's tables, written out here in their printed
+order, not read from the topology plans. Each table up to 384 processors
+repeats the rows of the one before and adds some, as the comments say.
 """
 
 import functools
@@ -79,6 +79,59 @@ TABLES[384] = dict(
          "012 38 1 014 38 1\n012 38 2 014 38 2\n"
          "013 38 1 015 38 1\n013 38 2 015 38 2\n",
     counts=(164, 32), metas=8)
+# Tables 2-28 to 2-31 print every cable again, and rack 005 on joins the others
+# differently, so their uplink rows are complete.
+UPLINKS_416 = """
+001 19 8 002 38 3
+001 27 8 012 38 7
+002 19 8 003 38 3
+002 27 8 013 38 7
+003 19 8 002 38 4
+003 27 8 012 38 8
+004 19 8 003 38 4
+004 27 8 013 38 8
+005 19 8 006 38 3
+005 27 8 016 38 7
+006 19 8 005 38 3
+006 27 8 015 38 7
+007 19 8 006 38 4
+007 27 8 016 38 8
+011 19 8 012 38 4
+011 27 8 002 38 8
+012 19 8 013 38 4
+012 27 8 003 38 8
+013 19 8 012 38 3
+013 27 8 002 38 7
+014 19 8 013 38 3
+014 27 8 003 38 7
+015 19 8 016 38 4
+015 27 8 006 38 8
+016 19 8 015 38 4
+016 27 8 005 38 8
+"""
+META_416 = """
+002 38 1 004 38 8
+002 38 2 004 38 1
+002 38 5 004 38 2
+006 38 1 004 38 4
+006 38 2 004 38 5
+006 38 5 004 38 6
+003 38 1 005 38 1
+003 38 2 005 38 2
+012 38 1 014 38 4
+012 38 2 014 38 5
+012 38 5 014 38 6
+016 38 1 014 38 8
+016 38 2 014 38 1
+016 38 5 014 38 2
+013 38 1 015 38 1
+013 38 2 015 38 2
+"""
+TABLES[416] = dict(
+    racks="001 002 003 004 011 012 013 014 005 006 007 015 016",
+    neighbours="001 002 003 004 011 012 013 014 005 006 015 016",
+    full=True, uplinks=UPLINKS_416, meta=META_416, repeat=(4, 14),
+    counts=(184, 36), metas=10)
 
 
 def _rows(text):
@@ -97,7 +150,8 @@ def printed_router_cables(size):
     nb = [int(r) for r in table["neighbours"].split()]
     for a, b in zip(nb[::2], nb[1::2]):
         cables |= {frozenset({(a, u, 7), (b, u, 7)}) for u in (19, 27)}
-    cables |= set(_rows(UPLINKS_288 + table["uplinks"]))
+    cables |= set(_rows(table["uplinks"] if table.get("full")
+                        else UPLINKS_288 + table["uplinks"]))
     cables |= set(_rows(table["meta"]))
     return cables
 
@@ -149,6 +203,20 @@ class MetaRouterRacks(unittest.TestCase):
             n: (self.racks[n // 8], 19 if n % 8 < 4 else 27, 2 + n % 4)
             for n in range(self.nodes)})
 
+    def test_repeat_routers_pair_port_p_with_p_plus_4(self):
+        far = {}
+        for cable in self.topology["cables"]:
+            if cable["ends"][0]["kind"] != "router":
+                continue
+            a, b = (self.end(e) for e in cable["ends"])
+            far[a], far[b] = b, a
+        for rack in TABLES[self.SIZE].get("repeat", ()):
+            for port in (1, 2, 3, 4):
+                near, other = (rack, 38, port), (rack, 38, port + 4)
+                if near in far and other in far:
+                    self.assertEqual(far[near][2], far[other][2],
+                                     (rack, port))
+
     def test_counts_are_the_printed_ones(self):
         cables, routers = TABLES[self.SIZE]["counts"]
         self.assertEqual(len(self.topology["cables"]), cables)
@@ -157,8 +225,10 @@ class MetaRouterRacks(unittest.TestCase):
     def test_every_unit_38_router_has_the_metarouter_role(self):
         roles = {self.where[i]: r.get("role")
                  for i, r in enumerate(self.topology["routers"])}
+        repeat = TABLES[self.SIZE].get("repeat", ())
         for (rack, unit), role in roles.items():
-            self.assertEqual(role, 14 if unit == 38 else None, (rack, unit))
+            want = (12 if rack in repeat else 14) if unit == 38 else None
+            self.assertEqual(role, want, (rack, unit))
         self.assertEqual(sum(u == 38 for _, u in roles),
                          TABLES[self.SIZE]["metas"])
 
@@ -225,6 +295,14 @@ class At384(MetaRouterRacks):
         for a, b in ((2, 4), (3, 5), (12, 14), (13, 15)):
             for port in (1, 2):
                 self.assertIn(frozenset({(a, 38, port), (b, 38, port)}), found)
+
+
+class At416(MetaRouterRacks):
+    SIZE = 416
+
+    def test_the_table_has_184_cables_not_the_drawings_204(self):
+        # The drawing says 204; no source lists the other 20, so none is built.
+        self.assertEqual(len(self.topology["cables"]), 184)
 
 
 if __name__ == "__main__":

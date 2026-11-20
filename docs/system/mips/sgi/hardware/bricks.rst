@@ -1421,15 +1421,43 @@ processors: the rack and the cable are *inferred*, and no source places I/O
 racks at this size. Memory is the 1024 MB fit, 96 GiB in all. Only the build
 is checked, and no guest has run on it.
 
+``topology=origin3800-416p`` is an *approximation* of the 416-processor
+system: 13 compute racks, 001 to 007 and 011 to 016, 104 C-bricks on 26 rack
+R-bricks and ten unit-38 routers, 36 routers in all, and 184 cables. The
+unit-38 routers in racks 002, 003, 005, 006, 012, 013, 015 and 016 are
+MetaRouters (role 0xe) and those in racks 004 and 014 are repeat routers (role
+0xc, both flags). The wiring is the cabling draft's Table 2-28 (printed pp.
+2-114 to 2-121), port by port. The shipped drawing (:src:`108-0266-001 p. 81`)
+says 204 cables with the same racks and bricks. The 184-cable graph passes the
+stock PROM's number walk, route calculation, deadlock check and pair check in
+a replay (*software expectation*, not a boot). The 20 cables the drawing
+counts and the table lacks are named by no source, so none is added. That 204
+is a misprint is *inferred*: the table leaves 24 router ports free, so at most
+12 cables could be added, and 204 would exceed the 448-processor drawing's 200
+with fewer C-bricks. This is the draft's wiring, not confirmed shipped wiring.
+Rack 007 has no neighbouring rack, so its routers leave port 7 empty. Each
+rack router's port 8 goes to a unit-38 router, and the unit-38 routers join
+each other on ports 1, 2 and 5, the repeat routers pairing port *p* with port
+*p* + 4 to the same far port. The roles are *inferred*: the tables label none,
+and this is the one assignment a replay accepts. That a repeat router's
+register ``0x50`` bits 21:20 read ``00`` (L1 role ``0xc``) is *inferred*, and
+a repeat-only role is not offered, since route calculation fails with it
+(*software expectation*).
+
+One base I-brick sits in I/O rack 101, cabled to the first C-brick: the rack
+and the cable are *inferred*, and no source places I/O racks at this size, so
+no more I/O wiring is invented. Memory is the 1024 MB fit, 104 GiB in all.
+Only the build is checked, and no guest has run on it.
+Launching it under malloc perturbation needs far more memory than the 16 or
+24 GiB of a CI runner has.
+
 Sizes not built, and why. 48 processors is rejected by the stock PROM, and so
 is the 128-processor table with MetaRouters (``origin3800-128p`` is the other
 128-processor table). 80, 96 and 112 processors have no shipped drawing, and
 112 has two draft layouts with no rule for choosing. 160 to 224 processors
-differ between the draft and the drawing in router or cable counts. 416
-processors does too: the table counts 184 cables and the drawing 204. From 448
-processors repeat routers appear, and the tables label no router's role, so
-which routers they are is *inferred* and the draft is the only source, so
-448 to 512 processors are not built. The Origin 3900 above four Cx-bricks has no port-level cabling source at all.
+differ between the draft and the drawing in router or cable counts. 448 to 512
+processors are not built yet. The Origin 3900 above four Cx-bricks has no
+port-level cabling source at all.
 
 .. _sgi-sn-rack-numbers:
 
