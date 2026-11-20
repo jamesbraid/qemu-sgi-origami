@@ -10,7 +10,6 @@ sgi_heart_request_dropped(int64_t vtime, bool write, unsigned widget, uint64_t o
 
 # sgi-mgras.c
 sgi_mgras_mmio(uint64_t sequence, uint64_t offset, uint64_t value, unsigned size, bool write) "seq %" PRIu64 " offset 0x%" PRIx64 " value 0x%" PRIx64 " size %u write=%d"
-sgi_mgras_work(const char *what, uint64_t offset, uint64_t value) "%s offset 0x%" PRIx64 " value %" PRIu64
 # Control accesses omit the high-volume context and scratch command ports.
 sgi_mgras_control_mmio(uint64_t sequence, uint64_t offset, uint64_t value, unsigned size, bool write) "seq %" PRIu64 " offset 0x%" PRIx64 " value 0x%" PRIx64 " size %u write=%d"
 
@@ -25,40 +24,14 @@ sgi_kona_pio_write(uint64_t sequence, int cpu, uint64_t offset, uint64_t value, 
 sgi_kona_dma(uint64_t addr, size_t len, bool write, int result) "addr 0x%" PRIx64 " len %zu write=%d result %d"
 sgi_kona_link_reset(void) "link reset"
 
-# sgi-mgras-raster.c
-# One event per contiguous run of guest-memory bytes a host-to-screen DMA
-# image transfer reads (the page-list fetch and the pixel source itself):
-# the plain node address dma_memory_read()'s source resolves from before
-# sgi_mgras_xio_compose() shifts a widget number into it, a length and the
-# bytes themselves as hex, capped so one run never spans more than a page.
-# The node address is what a replay's own preload must target: qtest's
-# memwrite reaches ordinary guest RAM at this address, never at the
-# widget-shifted fabric address the model composes only to route the read
-# through s->fabric_as. A replayed session with no guest RAM behind it
-# preloads these bytes at the recorded address before the kick that
-# consumes them.
+# One event per run of guest bytes the engine read, at the plain node address.
 sgi_mgras_dma_chunk(uint64_t sequence, uint64_t addr, unsigned len, const char *hex) "seq %" PRIu64 " addr 0x%" PRIx64 " len %u hex %s"
-sgi_mgras_swap(uint64_t ns, uint64_t retraces, uint64_t host_ns) "swap word consumed at virtual %" PRIu64 " ns, retrace %" PRIu64 ", host %" PRIu64 " ns"
 
 # sgi-odyssey.c
 sgi_odyssey_mmio(uint64_t sequence, uint64_t offset, unsigned size, uint64_t value, bool write, uint64_t vtime) "seq %" PRIu64 " offset 0x%" PRIx64 " size %u value 0x%" PRIx64 " write=%d vtime %" PRIu64
 sgi_odyssey_board_reset(const char *source, uint64_t value) "%s reset, value 0x%" PRIx64
 sgi_odyssey_scanout(const char *path, uint32_t width, uint32_t height) "%s frame %ux%u"
 sgi_odyssey_dma_chunk(uint64_t seq, uint64_t addr, uint32_t len, const char *hex) "seq %" PRIu64 " addr 0x%" PRIx64 " len %u hex %s"
-
-# sgi-mgras-gl.c
-# The window a completed context image binds: image words 0, 2 and 3,
-# rectangles 0 and 1 (words 11-12 and 9-10), and whether anything draws.
-sgi_mgras_gl_bind(uint32_t slot, uint32_t origin, uint32_t clip_mode, uint32_t r0x, uint32_t r0y, uint32_t r1x, uint32_t r1y, bool bound) "slot 0x%x origin 0x%08x clip 0x%x rect0 0x%08x 0x%08x rect1 0x%08x 0x%08x bound %d"
-sgi_mgras_gl_mesa_fallback(const char *reason, uint32_t op, uint32_t mode, uint32_t count) "reason %s command %u mode %u count %u"
-
-# sgi-mgras-texture.c
-# A texture level stored from its load: the base block, TL_SPEC's level,
-# the size and TL_MODE.
-sgi_mgras_texture_level(uint32_t base, uint32_t block, uint32_t level, uint32_t width, uint32_t height, uint32_t mode) "base %u block 0x%x level %u %ux%u mode 0x%x"
-# A TRAM save or restore: its first block, its rows and the bytes it moved
-# from each word.
-sgi_mgras_tram_transfer(const char *kind, uint32_t block, uint32_t rows, uint32_t bytes, uint32_t select, uint32_t tl_mode) "TRAM %s at block %u, %u rows of 64 words at %u bytes a word, select %u (TL_MODE 0x%x)"
 
 # allwinner-cpucfg.c
 allwinner_cpucfg_cpu_reset(uint8_t cpu_id, uint32_t reset_addr) "id %u, reset_addr 0x%" PRIx32

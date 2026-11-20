@@ -397,6 +397,7 @@ config SGI_XBRIDGE_XBOW
 
 config SGI_MGRAS
     bool
+    depends on HAVE_SGI_GPU
     select SGI_BOARD_RECORD
     select SGI_XIO_BOARD
     select SGI_DISPLAY

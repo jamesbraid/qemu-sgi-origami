@@ -62,10 +62,10 @@ system_ss.add(when: 'CONFIG_SGI_ODYSSEY',
 # The board is the shared VPro engine, which is Rust.
 system_ss.add(when: ['CONFIG_SGI_ODYSSEY', sgi_gpu_dep],
               if_true: [files('sgi-odyssey.c'), sgi_gpu_dep])
+# The board is the shared MGRAS engine, which is Rust: CONFIG_SGI_MGRAS
+# needs the library.
 system_ss.add(when: 'CONFIG_SGI_MGRAS',
-              if_true: files('sgi-mgras.c', 'sgi-mgras-raster.c',
-                             'sgi-mgras-display.c', 'sgi-mgras-gl.c',
-                             'sgi-mgras-texture.c', 'sgi-mgras-gpu.c'))
+              if_true: [files('sgi-mgras.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_SGI_GALILEO',
               if_true: files('sgi-galileo.c'))
 system_ss.add(when: 'CONFIG_SGI_DIVO', if_true: files('sgi-divo.c'))

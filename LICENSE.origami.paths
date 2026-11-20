@@ -370,16 +370,6 @@ hw/misc/sgi-l1-signal-link.c
 hw/misc/sgi-l1.c
 hw/misc/sgi-l1-frame.c
 hw/misc/sgi-l1-sn2.c
-hw/misc/sgi-mgras-display.c
-hw/misc/sgi-mgras-display.h
-hw/misc/sgi-mgras-gl.c
-hw/misc/sgi-mgras-gl.h
-hw/misc/sgi-mgras-gpu.c
-hw/misc/sgi-mgras-gpu.h
-hw/misc/sgi-mgras-raster.c
-hw/misc/sgi-mgras-raster.h
-hw/misc/sgi-mgras-texture.c
-hw/misc/sgi-mgras-texture.h
 hw/misc/sgi-mgras.c
 hw/misc/sgi-galileo.c
 hw/misc/sgi-odyssey.c
