@@ -616,6 +616,47 @@ static void test_vsync_pin_names(void)
     head_free(h);
 }
 
+/* A phase set from a family's own start: no retrace before now replays. */
+static void test_set_epoch(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+
+    virtual_ns = 1000;
+    sgi_scanout_set_mode(s, &hd_1080i);
+    virtual_ns = 40000000;
+    sgi_scanout_set_epoch(s, 10000);
+    g_assert_cmpint(s->epoch, ==, 10000);
+    g_assert_cmpuint(s->frames, ==, 2);
+    g_assert_cmpint(timer_expire_time_ns(s->retrace_timer), ==,
+                    sgi_scanout_retrace_time(s, 3));
+    g_assert_cmpuint(h->events->len, ==, 0);
+
+    /* Restating the mode leaves the phase; a new one restarts it. */
+    g_assert_false(sgi_scanout_set_mode_if_changed(s, &hd_1080i));
+    g_assert_cmpint(s->epoch, ==, 10000);
+    g_assert_true(sgi_scanout_set_mode_if_changed(s, &mgras_1280x1024_60));
+    g_assert_cmpint(s->epoch, ==, virtual_ns);
+    /* A mode the checks alter (too many fields) compares as it was kept. */
+    {
+        const SGIScanoutMode bad = {
+            .width = 8, .height = 8, .frame_clocks = 1000,
+            .clock_hz = 1000000, .fields = SGI_SCANOUT_MAX_FIELDS + 1,
+        };
+
+        g_assert_true(sgi_scanout_set_mode_if_changed(s, &bad));
+        g_assert_false(sgi_scanout_set_mode_if_changed(s, &bad));
+    }
+    sgi_scanout_set_mode(s, &hd_1080i);
+
+    /* A start still to come: no retrace has fallen, the first is a field on. */
+    sgi_scanout_set_epoch(s, virtual_ns + 5000);
+    g_assert_cmpuint(s->frames, ==, 0);
+    g_assert_cmpint(timer_expire_time_ns(s->retrace_timer), ==,
+                    virtual_ns + 5000 + 16666666);
+    head_free(h);
+}
+
 /*
  * One swap takes effect per retrace, in order, published before the
  * family's retrace hook; a seventeenth waiting swap fails at once.
@@ -1145,6 +1186,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-scanout/retrace-period", test_retrace_period);
     g_test_add_func("/sgi-scanout/field-retrace", test_field_retrace);
     g_test_add_func("/sgi-scanout/beam", test_beam);
+    g_test_add_func("/sgi-scanout/set-epoch", test_set_epoch);
     g_test_add_func("/sgi-scanout/vsync-pin-names", test_vsync_pin_names);
     g_test_add_func("/sgi-scanout/taps", test_taps);
     g_test_add_func("/sgi-scanout/wide-taps", test_wide_taps);

@@ -659,6 +659,35 @@ void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode)
     sgi_scanout_restart(s);
 }
 
+bool sgi_scanout_set_mode_if_changed(SGIScanout *s,
+                                     const SGIScanoutMode *mode)
+{
+    const SGIScanoutMode *cur = &s->mode;
+    SGIScanoutMode want = *mode;
+
+    /* What set_mode() would keep, so a mode the checks alter compares equal. */
+    sgi_scanout_sanitize(&want);
+    if (s->frame && want.width == cur->width && want.height == cur->height &&
+        want.frame_clocks == cur->frame_clocks &&
+        want.clock_hz == cur->clock_hz && want.fields == cur->fields &&
+        want.lines == cur->lines) {
+        return false;
+    }
+    sgi_scanout_set_mode(s, mode);
+    return true;
+}
+
+void sgi_scanout_set_epoch(SGIScanout *s, int64_t epoch)
+{
+    SGIScanoutBeam beam;
+
+    s->epoch = epoch;
+    /* The retraces before now have fallen elsewhere: none to catch up. */
+    s->frames = sgi_scanout_beam(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                 &beam) ? beam.retrace : 0;
+    sgi_scanout_arm(s);
+}
+
 void sgi_scanout_set_lines(SGIScanout *s, uint32_t lines)
 {
     s->mode.lines = lines;

@@ -205,6 +205,18 @@ void sgi_scanout_cleanup(SGIScanout *s);
 
 /* A new mode: new frame, everything dirty, retrace phase restarted now. */
 void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode);
+/*
+ * sgi_scanout_set_mode() unless the mode is the one already set: a family
+ * that restates its mode each pump leaves what a viewer was shown alone.
+ */
+bool sgi_scanout_set_mode_if_changed(SGIScanout *s,
+                                     const SGIScanoutMode *mode);
+/*
+ * Put the retrace phase at epoch, virtual time of retrace 0: for a family
+ * whose own timing generator started it earlier than the scan-out learned the
+ * mode. Retraces already past are not replayed.
+ */
+void sgi_scanout_set_epoch(SGIScanout *s, int64_t epoch);
 /* The frame's line count, without restarting the retrace phase. */
 void sgi_scanout_set_lines(SGIScanout *s, uint32_t lines);
 /* Forget swaps and the cursor, repaint, restart the retrace phase. */
