@@ -210,6 +210,13 @@ void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode);
 bool sgi_scanout_set_mode_if_changed(SGIScanout *s,
                                      const SGIScanoutMode *mode);
 /*
+ * Whether a viewer may steer the pointer by this head: true by default. A
+ * model that reports no cursor position (it draws its cursor into its pixels
+ * and calls neither sgi_scanout_cursor_move() nor sgi_scanout_cursor_report())
+ * gives a steered viewer nothing to close its loop on, so it says false.
+ */
+void sgi_scanout_set_steerable(SGIScanout *s, bool steerable);
+/*
  * Put the retrace phase at epoch, virtual time of retrace 0: for a family
  * whose own timing generator started it earlier than the scan-out learned the
  * mode. Retraces already past are not replayed.

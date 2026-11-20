@@ -475,6 +475,32 @@ static void test_sgi_tap_with_viewer(void)
     qtest_quit(qts);
 }
 
+/*
+ * The RAD4 draws its cursor into its pixels and reports no position, so its
+ * head does not offer pointer steering, which closes a loop on one.
+ */
+static void test_rad4_head_is_not_steerable(void)
+{
+    QTestState *qts = qtest_initf("-M origin200,x-uncatalogued-graphics=on "
+                                  "-device psitech-rad4,addr=3 -S "
+                                  "-display none -serial none -monitor none "
+                                  "-device display-shm,path=%s,x-test=on",
+                                  sock_path);
+    Viewer *v = open_sgi();
+    unsigned seen = 0;
+
+    for (unsigned h = 0; h < 8; h++) {
+        if (v->head[h].present && v->head[h].width == 1280) {
+            seen++;
+            g_assert_cmpuint(v->head[h].pointer_mode, !=,
+                             DSHM_POINTER_STEERED);
+        }
+    }
+    g_assert_cmpuint(seen, ==, 1);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* ---- A 2D PCI device --------------------------------------------------- */
 
 static QTestState *start_malta(void)
@@ -539,6 +565,8 @@ int main(int argc, char **argv)
                    test_sgi_tap_without_viewer);
     qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
                    test_sgi_tap_with_viewer);
+    qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
+                   test_rad4_head_is_not_steerable);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
     ret = g_test_run();
 
