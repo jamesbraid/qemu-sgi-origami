@@ -54,10 +54,14 @@ static QDict *topology_record(const char *name)
     g_assert_not_reached();
 }
 
-/* A zeroed file for storage item @name of @size bytes, named per test. */
-static char *make_store(const char *tag, const char *name, uint64_t size)
+/*
+ * A zeroed file for storage item @name of @size bytes, numbered so that the
+ * name stays short: an offering id grows with its node count, past 255 bytes.
+ */
+static char *make_store(const char *name, uint64_t size)
 {
-    char *path = g_strdup_printf("%s/%s-%s.raw", directory, tag, name);
+    static unsigned int stores;
+    char *path = g_strdup_printf("%s/%u-%s.raw", directory, stores++, name);
     g_autofree char *zeroes = g_malloc0(size);
 
     g_assert_true(g_file_set_contents(path, zeroes, size, NULL));
@@ -419,8 +423,6 @@ static void test_launch(const void *opaque)
      */
     bool mediaio = l->pipe &&
                    g_str_equal(qdict_get_str(o, "product"), "origin2000");
-    g_autofree char *tag = g_strdup_printf(
-        "%s-%s", qdict_get_str(o, "id"), l->pipe ? "pipe" : "bare");
     g_autoptr(GString) machine = g_string_new(
         qdict_get_str(o, "machine-options"));
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
@@ -438,7 +440,7 @@ static void test_launch(const void *opaque)
     QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "storage"), e) {
         QDict *item = qobject_to(QDict, qlist_entry_obj(e));
         const char *name = qdict_get_str(item, "name");
-        char *path = make_store(tag, name, qdict_get_int(item, "size"));
+        char *path = make_store(name, qdict_get_int(item, "size"));
 
         g_string_append_printf(machine, ",%s=%s", name, name);
         g_ptr_array_add(args, g_strdup("-blockdev"));
@@ -537,8 +539,7 @@ static void test_l2_links(const void *opaque)
     g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
     g_autofree char *command = NULL;
     /* Any image will do: the L1s connect before the PROM runs. */
-    g_autofree char *prom = make_store(qdict_get_str(o, "id"), "prom",
-                                       1476264);
+    g_autofree char *prom = make_store("prom", 1476264);
     const QListEntry *e;
     QTestState *qts;
 
@@ -621,8 +622,7 @@ static void test_l1_links(const void *opaque)
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
     g_autofree char *command = NULL;
-    g_autofree char *prom = make_store(qdict_get_str(o, "id"), "prom",
-                                       1476264);
+    g_autofree char *prom = make_store("prom", 1476264);
     const QListEntry *e;
     QTestState *qts;
 
@@ -689,8 +689,7 @@ static void test_l1_behavioural_identity(const void *opaque)
     QDict *o = l->offering;
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autofree char *command = NULL;
-    g_autofree char *prom = make_store(qdict_get_str(o, "id"), "prom",
-                                       1476264);
+    g_autofree char *prom = make_store("prom", 1476264);
     QTestState *qts;
 
     g_ptr_array_add(args, g_strdup("-M"));
