@@ -87,7 +87,7 @@ config SGI_OCTANE
     depends on MIPS64 && TARGET_BIG_ENDIAN
     select QLOGIC_ISP_SCSI_PCI
     select SGI_RAD1_AUDIO
-    select SGI_MGRAS
+    imply SGI_MGRAS
     select SGI_ODYSSEY
     select SGI_XT_DIGVID
     select SGI_GALILEO
@@ -128,7 +128,7 @@ config SGI_SN0
     select SGI_IOC3
     select SGI_IOC3_ETH
     select SGI_NET_CABLE
-    select SGI_MGRAS
+    imply SGI_MGRAS
     select SGI_PCI_EXPANSION
     select SGI_PCI_SHOEHORN
     select SGI_ROUTER
