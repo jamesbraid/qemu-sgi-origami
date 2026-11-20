@@ -1160,6 +1160,12 @@ group field are *inferred* from the live words in the same section. The group
 numbering, the 12-bit widening, the gamma ranges and the fold are the model's
 (*approximation*).
 
+A tap that asks for wide pixels (:ref:`sgi-video-io`) gets each gamma entry's
+ten bits rather than its top eight, the entry layout being the colour-map
+words' (*software expectation*, the same section); its top eight bits are the
+frame's. Whether the board's output carries all ten bits to the DAC is
+*unknown*.
+
 The id byte's layout, main id in bits 7:3 and overlay id in bits 2:0,
 is how the IRIX 6.5.30 X server writes it, a *software expectation*
 from the shipped server; it also allocates main id 0 like any other.

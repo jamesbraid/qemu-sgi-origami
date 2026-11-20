@@ -194,9 +194,12 @@ and is handed the whole picture, cursor drawn, at each frame start or each
 field. A head with none resolves no line at its retrace. A model whose
 colour maps carry 10 bits can give a tap x2r10g10b10 pixels as well, whose
 top 8 bits are the 8-bit picture; consoles and display-shm viewers keep the
-8-bit picture. Only the RAD4 gives wide pixels so far, from its gamma
-tables' ten bits. The VPro and KONA engines compose 8 bits and the MGRAS
-model's maps are 8-bit.
+8-bit picture. The RAD4 gives wide pixels from its gamma tables' ten bits,
+and the VPro from its colour maps' ten bits (see the VPro page for what is
+known of the board's output). The KONA and MGRAS give 8-bit precision in a
+wide word, the 8-bit picture with its top bits repeated: the KONA's display
+chain cuts to 8 bits before its DAC, except its DAC cursor's colours, which
+keep ten, and the MGRAS model's maps are 8-bit.
 
 Under qtest a device's first head also takes ``x-test-tap`` (set true to add
 a tap), and ``x-test-tap-frames`` and ``x-test-tap-hash`` (the count of

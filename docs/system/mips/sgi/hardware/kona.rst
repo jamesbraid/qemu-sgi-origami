@@ -1045,6 +1045,12 @@ the engine. The engine composes the frame; the shell converts it to the
 console's pixels and gives it to the scan-out, composing only after a store
 or while the engine has work.
 
+A tap that asks for wide pixels gets the 8-bit frame with its top bits
+repeated, except for the DAC cursor's colours, which keep ten bits: the
+display chain cuts every other colour to 8 bits before the DAC (*software
+expectation*, :src:`kona 9f9c6ab2860d devices/dg/README.md`, "The far side
+of the video-controller port"; the shipped diagnostics' netlists).
+
 .. _sgi-kona-gvo:
 
 The GVO option
