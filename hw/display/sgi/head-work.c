@@ -163,14 +163,19 @@ static void busy_ns_get(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &ns, errp);
 }
 
+/* Host-only: a replay reads the time spent inside the heads' accesses. */
+void sgi_head_busy_props_add(Object *obj)
+{
+    object_property_add_bool(obj, "x-test-busy-timing", busy_timing_get,
+                             busy_timing_set);
+    object_property_add(obj, "x-test-busy-ns", "uint64", NULL, busy_ns_get,
+                        NULL, NULL, NULL);
+}
+
 void sgi_head_work_init(SGIHeadWork *w, const char *name,
                         const SGIHeadWorkOps *ops, void *opaque)
 {
-    /* Host-only: a replay reads the time spent inside the heads' accesses. */
-    object_property_add_bool(OBJECT(opaque), "x-test-busy-timing",
-                             busy_timing_get, busy_timing_set);
-    object_property_add(OBJECT(opaque), "x-test-busy-ns", "uint64", NULL,
-                        busy_ns_get, NULL, NULL, NULL);
+    sgi_head_busy_props_add(OBJECT(opaque));
     w->ops = ops;
     w->opaque = opaque;
     w->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sgi_head_work_timer, w);

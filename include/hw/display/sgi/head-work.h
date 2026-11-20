@@ -37,6 +37,13 @@ typedef struct SGIHeadWorkBudget {
  */
 #define SGI_HEAD_WORK_SLICE_NS  (1 * SCALE_MS)
 
+/*
+ * x-test-busy-timing (read-write bool) and x-test-busy-ns (read-only uint64):
+ * the process-wide host time spent inside the heads' accesses and work
+ * (head-guard.h), counted only while timing is on.
+ */
+void sgi_head_busy_props_add(Object *obj);
+
 typedef struct SGIHeadWorkOps {
     /* Go on with the work until the budget is spent or nothing is left. */
     void (*step)(void *opaque, SGIHeadWorkBudget *b);

@@ -40,6 +40,7 @@
 #include "hw/display/sgi/engine-host.h"
 #include "hw/display/sgi/gpu-lend.h"
 #include "hw/display/sgi-gpu-engine.h"
+#include "hw/display/sgi/head-work.h"
 #include "hw/mips/sgi/pi-gfx.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-odyssey.h"
@@ -49,6 +50,7 @@
 #include "qapi/visitor.h"
 #include "system/address-spaces.h"
 #include "system/runstate.h"
+#include "system/qtest.h"
 #include "trace.h"
 
 #define ODSY_APERTURE 0x410000
@@ -236,6 +238,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
         return;
     }
     s->in_pump = true;
+    sgi_head_work_enter_work();
     gen = sgi_gpu_vpro_frame_generation(s->engine);
     iris_engine_advance(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
                         &pump);
@@ -256,6 +259,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
     if (pump.idle.state == IRIS_ENGINE_FAULTED) {
         odyssey_check_fault(s);
     }
+    sgi_head_work_leave();
     s->in_pump = false;
 }
 
@@ -355,6 +359,7 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     OdysseyWait waited = { 0 };
     int r;
 
+    sgi_head_work_enter_work();
     /* A status read sees finished work and the retrace that is due. */
     odyssey_pump(s, false);
     while ((r = iris_engine_read(s->engine, addr, size * 8, &value)) ==
@@ -370,6 +375,7 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     }
     trace_sgi_odyssey_mmio(seq, addr, size, value, false, vtime);
     *data = value;
+    sgi_head_work_leave();
     return MEMTX_OK;
 }
 
@@ -384,6 +390,7 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     OdysseyWait waited = { 0 };
     int r;
 
+    sgi_head_work_enter_work();
     trace_sgi_odyssey_mmio(s->trace_sequence++, addr, size, value, true,
                            odyssey_trace_vtime());
     odyssey_frame_changed(s);
@@ -409,6 +416,7 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     if (s->engine_inline || (counted && fifo)) {
         odyssey_pump(s, false);
     }
+    sgi_head_work_leave();
     return MEMTX_OK;
 }
 
@@ -492,6 +500,7 @@ static void odyssey_pre_update(void *opaque)
     if (!s->frame_dirty || !s->engine) {
         return;
     }
+    sgi_head_work_enter_work();
     r = sgi_odyssey_scanout(s->engine, s->frame, s->frame_cap, &w, &h);
     if (r == IRIS_ENGINE_ERROR && w && h && (uint64_t)w * h > s->frame_cap) {
         g_free(s->frame);
@@ -501,6 +510,7 @@ static void odyssey_pre_update(void *opaque)
     }
     if (r != IRIS_ENGINE_OK || !w || !h) {
         s->frame_dirty = false;
+        sgi_head_work_leave();
         return;
     }
     s->cpu_frames++;
@@ -509,6 +519,7 @@ static void odyssey_pre_update(void *opaque)
     odyssey_show_size(s, w, h);
     /* Still drawing: the next update composes what it has drawn since. */
     s->frame_dirty = odyssey_busy(s);
+    sgi_head_work_leave();
 }
 
 /* Before a GPU sample: make the CPU frame if cpu; mark the lent one if gpu. */
@@ -552,6 +563,7 @@ static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
     SGIOdysseyState *s = opaque;
     uint32_t w, h;
 
+    sgi_head_work_enter_work();
     trace_sgi_odyssey_scanout("lend", s->frame_width, s->frame_height);
     if (!sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
                                      done_opaque)) {
@@ -560,10 +572,12 @@ static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
             s->lend_resize = true;
             qemu_bh_schedule(s->bh);
         }
+        sgi_head_work_leave();
         return false;
     }
     s->lend_busy = odyssey_busy(s);
     s->lend_dirty = s->lend_busy;
+    sgi_head_work_leave();
     return true;
 }
 
@@ -995,6 +1009,9 @@ static void odyssey_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,
                                    OBJ_PROP_FLAG_READWRITE);
+    if (qtest_driver()) {
+        sgi_head_busy_props_add(obj);
+    }
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,
                         odyssey_test_get_display_pixel, NULL, NULL, NULL);
     object_property_add_uint64_ptr(obj, "x-test-wide-frames", &s->wide_frames,
