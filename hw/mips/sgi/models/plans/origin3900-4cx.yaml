@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Plan for the repeated per-brick text of origin3900-4cx.yaml and its layer.
+routers:
+  - {id: cx0, kind: cx, label: Cx-brick 0, parent: rack, unit: 1}
+  - {id: cx1, kind: cx, label: Cx-brick 1, parent: rack, unit: 5}
+  - {id: cx2, kind: cx, label: Cx-brick 2, parent: rack, unit: 9}
+  - {id: cx3, kind: cx, label: Cx-brick 3, parent: rack, unit: 13}
+cbricks: []
+links:
+  - {id: cx-link-0-1-1, a: cx0, b: cx1, port: 1}
+  - {id: cx-link-0-1-6, a: cx0, b: cx1, port: 6}
+  - {id: cx-link-2-3-1, a: cx2, b: cx3, port: 1}
+  - {id: cx-link-2-3-6, a: cx2, b: cx3, port: 6}
+  - {id: cx-link-0-2-7, a: cx0, b: cx2, port: 7}
+  - {id: cx-link-1-3-7, a: cx1, b: cx3, port: 7}
+  - {id: cx-link-0-3-8, a: cx0, b: cx3, port: 8}
+  - {id: cx-link-1-2-8, a: cx1, b: cx2, port: 8}
+blocks:
+  model-link-ports:
+    kind: link-ports
+    reason: "{own} port {port} cabled to {other} port {other_port}; the brick pairs are drawn in the partitioning guide, the R-brick port numbers are a model choice."
+    sources: ["007-4572-001 printed pages 4, 11 and 14: ports A and F both join one other Cx-brick", "007-4653-001 printed page 100: the R-brick's rear ports are lettered A to H against 1 to 8", "007-4653-001 printed pages 46 and 60: R-brick counts, and with four Cx-bricks all four ports go to Cx-bricks", "firmware:ip35-prom-6.210 router numbering: a replay of the stock PROM's number walk, run outside this tree, numbers every router of this graph (software expectation)"]
+  model-cx-xio-empty:
+    kind: cx-xio-empty
+    keep: [cx0-xio-0-connector]
+    reason: This composition fits one I/O brick, on node board 0 of the first Cx-brick.
+    sources: ["007-4572-001 printed pages 2 and 14: a Cx-brick attaches up to four I/O bricks"]
+  model-cx-instances:
+    kind: instances
+    model: layers/modules/cx-brick.yaml
+    prefixes: [cx1, cx2, cx3]
+    parent: rack
+    comment: The Cx-brick router-to-router cables are product buses.
+    omit_buses: [numalink-a-link, numalink-f-link, numalink-g-link, numalink-h-link]
+    alias: cx-basis
+  layer-bedrock-aliases:
+    kind: aliases
+    of: cx-nodes
+    suffix: -bedrock
+    anchor: cx-bedrock
+    cx_from: 1
+  layer-l1-aliases:
+    kind: aliases
+    of: cx
+    suffix: -l1
+    anchor: cx-l1
+    cx_from: 1
+  layer-cx-numbers:
+    kind: chassis-numbers
+    of: routers
+    only: cx
+    suffix: -chassis
+    reason: "Model choice: module number {unit}. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."
+  layer-node-identities:
+    kind: identities
+    of: cx-nodes
+    suffix: -bedrock
+    serial_base: 0x51454d554e00
+    reason: Synthetic node identity N{i}; not hardware evidence.
+  layer-cx-router-identities:
+    kind: identities
+    of: routers
+    only: cx
+    suffix: -router
+    serial_base: 0x51454d555200
+    reason: Synthetic router descriptor identity; no physical barcode is claimed.
+  layer-link-buses:
+    kind: link-buses
+    sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+    notes: The brick pairs are drawn in the partitioning guide; the R-brick port numbers are a model choice.
+  layer-link-connections:
+    kind: link-connections
+    sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]

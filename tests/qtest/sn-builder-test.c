@@ -12312,6 +12312,248 @@ static void test_origin3800_512p_racks(void)
 }
 
 /*
+ * The catalogue's Origin 3900 of 4 to 32 Cx-bricks. The table below is
+ * written from the partitioning guide's figures; the R-brick ports are the
+ * model's choice. Modules 0 to n - 1 are the Cx-bricks, then the R-bricks,
+ * each in the order of their ids as text (cx10 before cx2), then the I-brick.
+ */
+typedef struct CxCable {
+    unsigned int cx_or_r, port, peer_cx_or_r, peer_port;
+} CxCable;
+
+/* R-brick id j is 0 to 23; the others are Cx-bricks, by number. */
+#define CX_R(j) (0x100 + (j))
+
+static unsigned int cx_rbrick_count(unsigned int n)
+{
+    return n == 4 ? 0 : n <= 8 ? 2 : 4;
+}
+
+static gint cx_id_text_order(gconstpointer a, gconstpointer b)
+{
+    return strcmp(*(const char * const *)a, *(const char * const *)b);
+}
+
+/* The ids of the R-bricks the topology has, in module order. */
+static void cx_rbrick_ids(unsigned int n, unsigned int *ids, unsigned int *nr)
+{
+    g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+    unsigned int cols = (n + 3) / 4, count = 0;
+
+    if (n <= 16) {
+        for (unsigned int j = 0; j < cx_rbrick_count(n); j++) {
+            g_ptr_array_add(names, g_strdup_printf("rbrick%u", j));
+        }
+    } else {
+        for (unsigned int j = 0; j < cols; j++) {
+            g_ptr_array_add(names, g_strdup_printf("rbrick%u", j));
+            g_ptr_array_add(names, g_strdup_printf("rbrick%u", 8 + j));
+        }
+        for (unsigned int j = 16; j < 24; j++) {
+            g_ptr_array_add(names, g_strdup_printf("rbrick%u", j));
+        }
+    }
+    g_ptr_array_sort(names, cx_id_text_order);
+    for (; count < names->len; count++) {
+        ids[count] = atoi((const char *)names->pdata[count] + 6);
+    }
+    *nr = count;
+}
+
+static unsigned int cx_module(unsigned int n, unsigned int who)
+{
+    unsigned int ids[24], nr;
+
+    if (who < 0x100) {
+        g_autofree char *mine = g_strdup_printf("cx%u", who);
+        unsigned int before = 0;
+
+        for (unsigned int j = 0; j < n; j++) {
+            g_autofree char *other = g_strdup_printf("cx%u", j);
+
+            before += strcmp(other, mine) < 0;
+        }
+        return before;
+    }
+    cx_rbrick_ids(n, ids, &nr);
+    for (unsigned int i = 0; i < nr; i++) {
+        if (ids[i] == who - 0x100) {
+            return n + i;
+        }
+    }
+    g_assert_not_reached();
+}
+
+/* The external cables of n Cx-bricks, as the guide draws their sizes. */
+static unsigned int cx_cables(unsigned int n, CxCable *c)
+{
+    unsigned int k = 0, cols = (n + 3) / 4;
+
+    for (unsigned int i = 0; i < n; i += 2) {
+        c[k++] = (CxCable){ i, 1, i + 1, 1 };
+        c[k++] = (CxCable){ i, 6, i + 1, 6 };
+    }
+    if (n == 4) {
+        c[k++] = (CxCable){ 0, 7, 2, 7 };
+        c[k++] = (CxCable){ 1, 7, 3, 7 };
+        c[k++] = (CxCable){ 0, 8, 3, 8 };
+        c[k++] = (CxCable){ 1, 8, 2, 8 };
+    } else if (n <= 8) {
+        for (unsigned int i = 0; i < n; i++) {
+            c[k++] = (CxCable){ i, 7, CX_R(0), i + 1 };
+            c[k++] = (CxCable){ i, 8, CX_R(1), i + 1 };
+        }
+    } else if (n <= 16) {
+        /* Even-numbered Cx-bricks on R-bricks 2 and 3, odd ones on 0 and 1. */
+        for (unsigned int i = 0; i < n; i++) {
+            c[k++] = (CxCable){ i, 7, CX_R(i % 2 ? 0 : 2), i / 2 + 1 };
+            c[k++] = (CxCable){ i, 8, CX_R(i % 2 ? 1 : 3), i / 2 + 1 };
+        }
+    } else {
+        /* Two planes; four Cx-bricks share a level-2 R-brick in each. */
+        for (unsigned int i = 0; i < n; i++) {
+            c[k++] = (CxCable){ i, 7, CX_R(i / 4), i % 4 + 1 };
+            c[k++] = (CxCable){ i, 8, CX_R(8 + i / 4), i % 4 + 1 };
+        }
+        for (unsigned int plane = 0; plane < 2; plane++) {
+            for (unsigned int j = 0; j < cols; j++) {
+                for (unsigned int t = 0; t < 4; t++) {
+                    c[k++] = (CxCable){ CX_R(8 * plane + j), 5 + t,
+                                        CX_R(16 + 4 * plane + t), j + 1 };
+                }
+            }
+        }
+    }
+    return k;
+}
+
+static char *cx_router_path(unsigned int n, unsigned int who)
+{
+    return g_strdup_printf("/machine/module%u/router", cx_module(n, who));
+}
+
+/*
+ * Every Cx router has its four node links on ports 2 to 5, and each cable
+ * is one object at both ends; an R-brick is a MetaRouter (role 0xe), a Cx
+ * router ordinary, and an R-brick port no cable names is empty. Built and
+ * not run, so the unreserved RAM is never touched.
+ */
+static void origin3900_cx(unsigned int n)
+{
+    g_autofree char *topology = g_strdup_printf("origin3900-%ucx", n);
+    g_autofree char *ram = g_strdup_printf(SGI_UNRESERVED_RAM("%uM"),
+                                           2048 * 4 * n);
+    g_autofree char *prom = zero_prom_file("sn-builder-o3900-cx-XXXXXX");
+    g_autofree unsigned int *per_node = g_new0(unsigned int, 4 * n);
+    unsigned int ids[24], nr, count, routers, total = 0;
+    CxCable cables[192];
+    QTestState *qts;
+
+    cx_rbrick_ids(n, ids, &nr);
+    count = cx_cables(n, cables);
+    g_assert_cmpuint(count, <=, G_N_ELEMENTS(cables));
+    routers = n + nr;
+    g_assert_cmpuint(nr, ==, n <= 16 ? cx_rbrick_count(n) :
+                     2 * ((n + 3) / 4) + 8);
+    qts = qtest_initf("-M origin3000,topology=%s -cpu R16000 -smp %u "
+                      "%s -bios %s -nodefaults -display none",
+                      topology, 16 * n, ram, prom);
+    for (unsigned int router = 0; router < routers; router++) {
+        g_autofree char *chip = g_strdup_printf("/machine/module%u/router",
+                                                router);
+        unsigned int expected_ports = 0, cabled = 0;
+
+        for (unsigned int i = 0; i < count; i++) {
+            expected_ports += (cx_module(n, cables[i].cx_or_r) == router) +
+                              (cx_module(n, cables[i].peer_cx_or_r) == router);
+        }
+        g_assert_cmpuint(qom_get_uint(qts, chip, "role"), ==,
+                         router < n ? 0xf : 0xe);
+        for (unsigned int port = 1; port <= 8; port++) {
+            g_autofree char *name = g_strdup_printf("port%u-cable", port);
+            g_autofree char *cable = qom_get_str(qts, chip, name);
+
+            cabled += cable[0] != '\0';
+            if (router < n && port >= 2 && port <= 5) {
+                /* A node link, not a cable to another router. */
+                g_assert_cmpstr(cable, !=, "");
+            }
+        }
+        /* Cx: four node links on top of its external cables. */
+        g_assert_cmpuint(cabled, ==, expected_ports + (router < n ? 4 : 0));
+    }
+    for (unsigned int i = 0; i < count; i++) {
+        g_autofree char *a = cx_router_path(n, cables[i].cx_or_r);
+        g_autofree char *b = cx_router_path(n, cables[i].peer_cx_or_r);
+        g_autofree char *an = g_strdup_printf("port%u-cable", cables[i].port);
+        g_autofree char *bn = g_strdup_printf("port%u-cable",
+                                              cables[i].peer_port);
+        g_autofree char *cable = qom_get_str(qts, a, an);
+        g_autofree char *far = qom_get_str(qts, b, bn);
+
+        g_assert_cmpstr(cable, !=, "");
+        g_assert_cmpstr(cable, ==, far);
+    }
+    /* The PROM keys hubs and routers by serial: one shared index merges. */
+    for (unsigned int i = 0; i < n; i++) {
+        g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
+                                              cx_module(n, i));
+        g_autofree char *rl1 = g_strdup_printf("/machine/module%u/router-l1",
+                                               cx_module(n, i));
+        uint64_t index = qom_get_uint(qts, l1, "identity-index");
+
+        g_assert_cmpuint(qom_get_uint(qts, rl1, "identity-index"), ==, index);
+        for (unsigned int j = 0; j < i; j++) {
+            g_autofree char *other = g_strdup_printf("/machine/module%u/l1",
+                                                     cx_module(n, j));
+
+            g_assert_cmpuint(qom_get_uint(qts, other, "identity-index"), !=,
+                             index);
+        }
+    }
+    /*
+     * The PROM's module for node board p of a letter-6 brick: its rack and
+     * bay from 0x0003 plus p from 0x000e. No two boards may share one; the
+     * router window names its brick's slot and letter.
+     */
+    for (unsigned int i = 0; i < n; i++) {
+        g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
+                                              cx_module(n, i));
+        g_autofree char *rl1 = g_strdup_printf("/machine/module%u/router-l1",
+                                               cx_module(n, i));
+        uint64_t rack = qom_get_uint(qts, l1, "rack");
+        uint64_t bay = qom_get_uint(qts, l1, "bay");
+
+        g_assert_cmphex(qom_get_uint(qts, l1, "brick-type-code"), ==, 0x36);
+        g_assert_cmphex(qom_get_uint(qts, rl1, "brick-type-code"), ==, 0x36);
+        expect_l1_location(qts, rl1, rack, bay);
+        g_assert_cmpuint(bay + 3, <=, 63);
+        for (unsigned int j = 0; j < i; j++) {
+            g_autofree char *other = g_strdup_printf("/machine/module%u/l1",
+                                                     cx_module(n, j));
+            uint64_t other_bay = qom_get_uint(qts, other, "bay");
+
+            if (qom_get_uint(qts, other, "rack") == rack) {
+                g_assert_true(other_bay + 3 < bay || bay + 3 < other_bay);
+            }
+        }
+    }
+    count_cpus_per_node(qts, per_node, 4 * n);
+    for (unsigned int node = 0; node < 4 * n; node++) {
+        g_assert_cmpuint(per_node[node], ==, 4);
+        total += per_node[node];
+    }
+    g_assert_cmpuint(total, ==, 16 * n);
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+static void test_origin3900_cx(gconstpointer data)
+{
+    origin3900_cx(GPOINTER_TO_UINT(data));
+}
+
+/*
  * The catalogue's Onyx 3400 with InfiniteReality3: four C-bricks, an I-brick
  * on c0 and an N-brick on c1 to c3. Each I/O brick has a controller that
  * every C-brick cabled to it reaches, and each C-brick whose chip has a
@@ -15994,6 +16236,15 @@ int main(int argc, char **argv)
                        test_origin3800_480p_racks);
         qtest_add_func("sn/builder/origin3800-512p/racks",
                        test_origin3800_512p_racks);
+    }
+    for (unsigned int n = 4; n <= 8; n += 2) {
+        g_autofree char *path = g_strdup_printf(
+            "sn/builder/origin3900-%ucx/cables", n);
+
+        /* From 256 processors a build peaks above what a CI shard has. */
+        if (!sgi_launch_is_thorough_only(16 * n)) {
+            qtest_add_data_func(path, GUINT_TO_POINTER(n), test_origin3900_cx);
+        }
     }
     qtest_add_func("sn/builder/onyx3000/vbrick-l1-and-heads",
                    test_onyx3000_vbrick_l1_and_heads);

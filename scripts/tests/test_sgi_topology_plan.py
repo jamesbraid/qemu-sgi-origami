@@ -5,6 +5,7 @@
 import contextlib
 import copy
 import io
+import json
 import pathlib
 import re
 import shutil
@@ -16,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODELS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from sgi_model import topology_plan as tp
+from sgi_model import cx3900_plan, topology_plan as tp
 
 # Origin 3000 compositions whose text has no per-brick or per-cable run.
 # The Origin 3900 of 4, 6 and 8 Cx-bricks is planned. Larger sizes are not
@@ -236,6 +237,47 @@ class CxBricks(unittest.TestCase):
         del data["routers"][2]["role"]
         with self.assertRaisesRegex(ValueError, "MetaRouter"):
             tp.Plan(data).check()
+
+
+class Origin3900Records(unittest.TestCase):
+    def test_every_even_size_has_a_record_and_its_plan_matches_it(self):
+        records = {p.stem: p for p in cx3900_plan.records(MODELS)}
+        self.assertEqual(set(records),
+                         {f"origin3900-{n}cx" for n in (4, 6, 8)})
+        for stem, path in records.items():
+            with self.subTest(stem=stem):
+                text = cx3900_plan.plan_text(json.loads(path.read_text()))
+                self.assertEqual(
+                    path.with_suffix(".yaml").read_text(), text)
+
+    def test_the_records_name_each_cable_once_and_no_port_twice(self):
+        for path in cx3900_plan.records(MODELS):
+            record = json.loads(path.read_text())
+            ends = [(l["brick"], l["port"]) for l in record["links"]]
+            ends += [(l["peer"], l["peer_port"]) for l in record["links"]]
+            with self.subTest(path=path.name):
+                self.assertEqual(len(ends), len(set(ends)))
+
+    def test_a_cable_between_unequal_cx_ports_keeps_both_ports(self):
+        record = json.loads((MODELS / "plans/origin3900-4cx.json").read_text())
+        link = record["links"][0]
+        self.assertEqual((link["brick"], link["port"], link["peer_port"]),
+                         ("cx0", 1, 1))
+        link["peer_port"] = 6
+        text = cx3900_plan.plan_text(record)
+        self.assertIn("{id: cx-link-0-1-1, a: cx0, b: cx1, a_port: 1, "
+                      "b_port: 6}", text)
+
+    def test_a_changed_record_is_reported_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            models = pathlib.Path(tmp) / "models"
+            shutil.copytree(MODELS, models)
+            self.assertEqual(_main(models), 0)
+            path = models / "plans/origin3900-6cx.json"
+            record = json.loads(path.read_text())
+            record["links"][-1]["peer_port"] = 8
+            path.write_text(json.dumps(record))
+            self.assertEqual(_main(models), 1)
 
 
 if __name__ == "__main__":

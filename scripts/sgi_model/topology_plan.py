@@ -13,6 +13,8 @@ import re
 
 import yaml
 
+from . import cx3900_plan
+
 MARK = re.compile(r"^(?P<indent> *)# @generated (?P<name>[a-z0-9-]+)$")
 END = re.compile(r"^ *# @end$")
 PROVENANCE = "vendor-document"
@@ -372,7 +374,7 @@ def unplanned_markers(models: pathlib.Path) -> list[pathlib.Path]:
 
 
 def main(models: pathlib.Path, write: bool) -> int:
-    bad = 0
+    bad = cx3900_plan.main(models, write)
     for path in unplanned_markers(models):
         bad += 1
         print(f"{path}: generated run with no plan")
