@@ -91,6 +91,13 @@ pub const INT_SW_FIRE: u32 = 1 << 26;
 /// `RBBM_SOFT_RESET` bit that resets the command processor (Linux `radeon_reg.h`).
 pub const SOFT_RESET_CP: u32 = 1;
 
+/// Registers AMD's R3xx guide names that the generated table lacks (the GB enable and sample
+/// registers and the fog unit), so the state block stores them and a draw can read and refuse them.
+pub const EXTRA: &[u32] = &[
+    0x4008, 0x4010, 0x4014, 0x401c, 0x4020, 0x4024, 0x4bc0, 0x4bc4, 0x4bc8, 0x4bcc, 0x4bd0, 0x4bd4,
+    0x4bd8,
+];
+
 /// Number of scratch registers the CP mirrors to host memory.
 pub const SCRATCH_COUNT: u32 = 8;
 
@@ -159,6 +166,12 @@ mod tests {
         for r in REGS {
             for i in 0..r.count {
                 let off = r.off + i * r.stride;
+                assert!(
+                    !EXTRA.contains(&off),
+                    "{}.{} is also an extra",
+                    r.unit,
+                    r.name
+                );
                 assert!(
                     off % 4 == 0 && off < crate::state::WINDOW,
                     "{}.{} at {off:#x}",

@@ -33,6 +33,9 @@ impl State {
                 regs[at] = r.reset.unwrap_or(0);
             }
         }
+        for &o in regs::EXTRA {
+            defined[(o / 4) as usize] = true;
+        }
         // The eight scratch registers: the definitions name only the sixth.
         for i in 0..regs::SCRATCH_COUNT {
             defined[((regs::SCRATCH_REG0 + 4 * i) / 4) as usize] = true;
