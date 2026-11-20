@@ -31,6 +31,8 @@ const STATE_VERSION: u32 = 2;
 const BATCH: usize = 8192;
 /// Fragments rasterised per slice: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
+/// Host time a refresh or an observe spends on queued draws; the pump runs the rest.
+const REFRESH_BUDGET_NS: u64 = 2_000_000;
 const FULL: (i32, i32, i32, i32) = (0, 0, 8191, 8191);
 
 /// Whether `budget_ns` of host time has passed since `start` (`u64::MAX` is no limit).
@@ -59,6 +61,8 @@ pub struct R300Engine<M: HostMem> {
     stats: DrawStats,
     /// The draw being rasterised a slice at a time, so no single draw holds the caller.
     job: Option<Job>,
+    /// Bumped by a load, a reset or a CPU write of lent memory: the picture may have changed.
+    epoch: u64,
 }
 
 /// One draw's triangles and where rasterising them has got to.
@@ -100,6 +104,7 @@ impl<M: HostMem> R300Engine<M> {
             clip_2d: [0, 0x1fff_1fff],
             stats: DrawStats::default(),
             job: None,
+            epoch: 0,
         }
     }
 
@@ -588,7 +593,7 @@ impl<M: HostMem> R300Engine<M> {
     /// Compose a head's picture: Ok(None) when its CRTC is off. `out` is
     /// resized to `width * height` words of 0xFFRRGGBB. Shows what has run:
     /// the caller runs the queue first if it wants queued draws in the frame.
-    pub fn scanout(&mut self, head: Head, out: &mut Vec<u32>) -> Result<Option<(u32, u32)>, Fault> {
+    pub fn picture(&mut self, head: Head, out: &mut Vec<u32>) -> Result<Option<(u32, u32)>, Fault> {
         if let Some(f) = self.cp.fault() {
             return Err(Fault(f));
         }
@@ -774,7 +779,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn observe(&mut self, _region: &Rect) -> Result<(), Fault> {
-        self.execute_all(usize::MAX);
+        self.run_within(REFRESH_BUDGET_NS);
         self.cp.fault().map_or(Ok(()), |f| Err(Fault(f)))
     }
 
@@ -868,6 +873,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         let (arrays, indexed, clip_2d) = parse(&mut g).map_err(mismatch)?;
         self.cp.load(cp).map_err(mismatch)?;
         (self.arrays, self.indexed, self.clip_2d) = (arrays, indexed, clip_2d);
+        self.epoch += 1;
         self.cp.post_event(Event::Irq);
         Ok(())
     }
@@ -885,12 +891,54 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         self.cp.set_ops_cap(1);
         self.job = None;
         (self.arrays, self.indexed, self.clip_2d) = (Vec::new(), None, [0, 0x1fff_1fff]);
+        self.epoch += 1;
         self.cp.post_event(Event::Irq);
         Ok(())
     }
 
     fn fault(&self) -> Option<String> {
         self.cp.fault()
+    }
+
+    fn heads(&self) -> u32 {
+        2
+    }
+
+    fn scanout(&mut self, head: u32, out: &mut Vec<u32>) -> Result<Option<(u32, u32)>, Fault> {
+        let h = match head {
+            0 => Head::One,
+            1 => Head::Two,
+            _ => return Ok(None),
+        };
+        // The queued draws are part of the picture, as for `observe`, within the budget.
+        self.run_within(REFRESH_BUDGET_NS);
+        let size = self.picture(h, out)?;
+        for p in out.iter_mut() {
+            *p &= 0x00ff_ffff;
+        }
+        Ok(size)
+    }
+
+    fn frame_size(&self, head: u32) -> Option<(u32, u32)> {
+        let h = match head {
+            0 => Head::One,
+            1 => Head::Two,
+            _ => return None,
+        };
+        let m = scanout::mode(self.cp.state(), h).ok()??;
+        Some((m.width, m.height))
+    }
+
+    fn frame_generation(&self, _head: u32) -> u64 {
+        // Any register store, any draw store, and a load, reset or CPU write: a hit on one head
+        // also moves the other, which only costs a compose.
+        self.cp.state().generation()
+            + self.vram.writes.load(std::sync::atomic::Ordering::Relaxed)
+            + self.epoch
+    }
+
+    fn cpu_wrote(&mut self, _off: u64, _len: u64) {
+        self.epoch += 1;
     }
 
     fn fail(&self, why: &str) {

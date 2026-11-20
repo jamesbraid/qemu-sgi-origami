@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Board memory as byte ranges over the lent 64-bit words, with dirty marking.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use sgi_engine::{DirtyBlocks, Lent};
 
 pub struct Vram {
     lent: Lent,
     pub dirty: DirtyBlocks,
+    /// Stores the engine has made, for the frame generation.
+    pub writes: AtomicU64,
 }
 
 impl Vram {
     pub fn new(lent: Lent) -> Vram {
         Vram {
             dirty: DirtyBlocks::new(lent.len()),
+            writes: AtomicU64::new(0),
             lent,
         }
     }
@@ -62,6 +67,7 @@ impl Vram {
             at += n;
         }
         self.dirty.mark(off, data.len() as u64);
+        self.writes.fetch_add(1, Ordering::Relaxed);
         true
     }
 }

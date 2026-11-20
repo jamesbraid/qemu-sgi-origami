@@ -47,6 +47,27 @@ fn backend(c: &IrisEngineConfig) -> Result<Box<dyn Backend>, String> {
     }
 }
 
+/// As `ati_r300_new` for a Rust shell that already owns the process's GPU device: the engine runs
+/// its kernels on `gpu`, and `loss` is the target of that device's loss callback; the
+/// configuration's GPU request is not read.
+///
+/// # Safety
+/// As `ati_r300_new`.
+#[cfg(feature = "wgpu")]
+pub unsafe fn new_on(
+    cfg: *const AtiR300Config,
+    host: *const IrisEngineHost,
+    gpu: std::sync::Arc<sgi_gpu_core::Gpu>,
+    loss: std::sync::Arc<sgi_engine::GpuLoss>,
+) -> *mut IrisEngine {
+    unsafe {
+        new_with(cfg, host, |_| {
+            let ctx = crate::gpu::GpuContext::on(gpu, &loss);
+            Ok(Box::new(crate::gpu::WgpuBackend::new(ctx)))
+        })
+    }
+}
+
 /// Start an engine over the board memory the shell lends (`common.lent_ptr`, required). A GPU
 /// that was asked for and cannot be opened is an error, not the CPU. NULL, with the reason
 /// logged, if the arguments are wrong or the GPU is not had.
@@ -59,6 +80,14 @@ pub unsafe extern "C" fn ati_r300_new(
     cfg: *const AtiR300Config,
     host: *const IrisEngineHost,
 ) -> *mut IrisEngine {
+    unsafe { new_with(cfg, host, |c| backend(&c.common)) }
+}
+
+unsafe fn new_with(
+    cfg: *const AtiR300Config,
+    host: *const IrisEngineHost,
+    pick: impl FnOnce(&AtiR300Config) -> Result<Box<dyn Backend>, String>,
+) -> *mut IrisEngine {
     build(|| {
         let c = unsafe { read_config(cfg) }?;
         let (mem, notify) = unsafe { host_parts(host) }?;
@@ -66,7 +95,7 @@ pub unsafe extern "C" fn ati_r300_new(
             log::error!("ati_r300_new: the board memory must be lent, 8-aligned whole words");
             return None;
         };
-        let be = match backend(&c.common) {
+        let be = match pick(&c) {
             Ok(be) => be,
             Err(why) => {
                 log::error!("ati_r300_new: {why}");
@@ -120,7 +149,7 @@ pub unsafe extern "C" fn ati_r300_scanout(
             }
             let head = if head == 0 { Head::One } else { Head::Two };
             let mut pixels = Vec::new();
-            match e.scanout(head, &mut pixels) {
+            match e.picture(head, &mut pixels) {
                 Err(_) => IRIS_ENGINE_FAULT,
                 Ok(size) => {
                     let (fw, fh) = size.unwrap_or((0, 0));

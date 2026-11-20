@@ -237,7 +237,7 @@ fn display_tiling_flip_and_stereo_bits_are_refused_not_scanned_out_as_linear() {
         b.wr(0x22c, 8);
         b.wr(0x228, bits);
         assert_eq!(
-            b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+            b.eng.picture(crate::scanout::Head::One, &mut v).unwrap(),
             None
         );
         assert!(b.notes().iter().any(|n| n.contains(what)), "{bits:#x}");
@@ -321,7 +321,7 @@ fn reset_returns_the_registers_and_the_pending_draw_state_to_power_on() {
     assert_eq!(b.rd(CP_RB_WPTR), 0);
     let mut v = Vec::new();
     assert_eq!(
-        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        b.eng.picture(crate::scanout::Head::One, &mut v).unwrap(),
         None,
         "the display is off after reset"
     );
@@ -332,7 +332,7 @@ fn scan_out_of_a_head_that_is_off_or_programmed_outside_the_memory_is_none_and_s
     let mut b = bench();
     let mut v = Vec::new();
     assert_eq!(
-        b.eng.scanout(crate::scanout::Head::Two, &mut v).unwrap(),
+        b.eng.picture(crate::scanout::Head::Two, &mut v).unwrap(),
         None
     );
     b.wr(0x50, 1 << 25 | 6 << 8);
@@ -341,13 +341,13 @@ fn scan_out_of_a_head_that_is_off_or_programmed_outside_the_memory_is_none_and_s
     b.wr(0x224, 0xf_fff0);
     b.wr(0x22c, 1);
     assert_eq!(
-        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        b.eng.picture(crate::scanout::Head::One, &mut v).unwrap(),
         None
     );
     assert!(b.notes().iter().any(|n| n.contains("runs past")));
     b.wr(0x50, 1 << 25 | 7 << 8);
     assert_eq!(
-        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        b.eng.picture(crate::scanout::Head::One, &mut v).unwrap(),
         None
     );
     assert!(b.notes().iter().any(|n| n.contains("pixel width")));
@@ -364,7 +364,7 @@ fn the_second_head_scans_out_its_own_registers() {
     b.wr(0x32c, 1);
     let mut v = Vec::new();
     assert_eq!(
-        b.eng.scanout(crate::scanout::Head::Two, &mut v).unwrap(),
+        b.eng.picture(crate::scanout::Head::Two, &mut v).unwrap(),
         Some((8, 1))
     );
     assert_eq!(v[..2], [0xff33_2211, 0xff77_6655]);
@@ -427,7 +427,7 @@ fn a_back_end_that_fails_faults_the_engine_and_the_cpu_draws_nothing() {
     assert!(b.board.bytes() == untouched, "nothing was drawn");
     assert!(b
         .eng
-        .scanout(crate::scanout::Head::One, &mut Vec::new())
+        .picture(crate::scanout::Head::One, &mut Vec::new())
         .is_err());
 }
 
@@ -441,7 +441,7 @@ fn a_scan_out_the_back_end_fails_faults_the_engine() {
     b.wr(0x32c, 1);
     assert!(b
         .eng
-        .scanout(crate::scanout::Head::Two, &mut Vec::new())
+        .picture(crate::scanout::Head::Two, &mut Vec::new())
         .is_err());
     assert!(b
         .eng
@@ -648,7 +648,7 @@ fn a_scan_out_geometry_larger_than_board_memory_allocates_nothing_and_says_so() 
     b.wr(0x208, 0x7ff << 16);
     b.wr(0x22c, 0x7ff);
     assert_eq!(
-        b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap(),
+        b.eng.picture(crate::scanout::Head::One, &mut v).unwrap(),
         None
     );
     assert!(v.capacity() < 1 << 20);
@@ -786,6 +786,16 @@ fn a_large_draw_yields_between_slices_and_finishes() {
     assert!(midways >= 3, "{midways}");
     assert_eq!(b.eng.stats().draws, 1);
     assert!(b.eng.stats().fragments > 100_000);
+}
+
+#[test]
+fn a_refresh_runs_a_bounded_part_of_a_large_draw() {
+    let mut b = bench();
+    start_large_draw(&mut b);
+    let mut v = Vec::new();
+    b.eng.scanout(0, &mut v).unwrap();
+    assert!(b.eng.held().2, "the draw is still part-way");
+    assert!(b.eng.stats().fragments < 100_000, "{:?}", b.eng.stats());
 }
 
 /// A large draw with its first slice rasterised: the draw is part-way through, its op pending.
@@ -1011,6 +1021,33 @@ fn mipmap_state_the_unit_does_not_model_is_refused_by_name_and_a_single_level_ig
     );
     assert_eq!(b.eng.stats().refused, 0);
     assert_eq!(b.eng.stats().fragments, 4 * 64);
+}
+
+#[test]
+fn the_trait_gives_both_heads_their_pictures_sizes_and_a_generation_that_moves_with_a_store() {
+    let mut b = bench();
+    b.poke(0x2000, &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+    assert_eq!(b.eng.heads(), 2);
+    assert_eq!((b.eng.frame_size(1), b.eng.frame_size(2)), (None, None));
+    b.wr(0x3f8, 1 << 25 | 6 << 8);
+    b.wr(0x300, 0);
+    b.wr(0x308, 0);
+    b.wr(0x324, 0x2000);
+    b.wr(0x32c, 1);
+    assert_eq!(
+        (b.eng.frame_size(0), b.eng.frame_size(1)),
+        (None, Some((8, 1)))
+    );
+    let g = b.eng.frame_generation(1);
+    let mut v = Vec::new();
+    // Words are 0x00RRGGBB, as the trait says.
+    assert_eq!(b.eng.scanout(1, &mut v), Ok(Some((8, 1))));
+    assert_eq!(v[..2], [0x0033_2211, 0x0077_6655]);
+    assert_eq!(b.eng.frame_generation(1), g, "composing changes nothing");
+    b.wr(0x324, 0x2004);
+    assert!(b.eng.frame_generation(1) > g, "a register store moves it");
+    assert_eq!(b.eng.scanout(0, &mut v), Ok(None), "head 0 is off");
+    assert_eq!(b.eng.scanout(2, &mut v), Ok(None), "there is no head 2");
 }
 
 #[test]
