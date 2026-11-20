@@ -43,7 +43,7 @@ struct SGIKonaState {
     uint8_t shared_identity_index;
     uint64_t geometry_serial;
     bool ktown2;
-    bool gpu_enabled;           /* x-gpu: refused until the engine's GPU path */
+    bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
     char *product;
     char *geometry;
     char *rm_type;
@@ -82,7 +82,7 @@ struct SGIKonaState {
     uint32_t *frame;
     size_t frame_cap;           /* pixels */
     uint32_t frame_width, frame_height;
-    bool frame_dirty;
+    bool frame_dirty;           /* the CPU frame is stale */
     bool stored;                /* a store since the last retrace */
     /* The timing the engine last gave head 0, if it holds one. */
     SGIVideoTiming head_timing;
@@ -93,6 +93,16 @@ struct SGIKonaState {
     size_t wide_cap;            /* pixels */
     bool wide_stale;            /* the CPU frame changed since the wide one */
     uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
+    /* Under x-gpu, the GPU-composed frame lent to viewers that import it. */
+    struct SgiGpu *gpu;
+    struct SgiGpuEngineLend *engine_lend;
+    struct SgiGpuLend *lend;
+    bool lend_dirty;            /* the lent frame is stale */
+    bool lend_busy;             /* the engine had work after the last compose */
+    bool lend_resize;           /* a compose found the engine at another size */
+    bool lend_verify;           /* SGI_GPU_SCANOUT_VERIFY: CPU frame too */
+    uint64_t lend_gen;          /* its frame_generation at that compose */
+    uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
 
     /* The engine's state, held between pre_save and the stream. */
     uint8_t *saved_state;

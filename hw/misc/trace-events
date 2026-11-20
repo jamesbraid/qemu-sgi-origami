@@ -23,6 +23,7 @@ sgi_kona_pio_read(uint64_t sequence, int cpu, uint64_t offset, uint64_t value, u
 sgi_kona_pio_write(uint64_t sequence, int cpu, uint64_t offset, uint64_t value, unsigned int size, uint64_t vtime) "seq %" PRIu64 " cpu %d offset 0x%" PRIx64 " value 0x%" PRIx64 " size %u vtime %" PRIu64
 sgi_kona_dma(uint64_t addr, size_t len, bool write, int result) "addr 0x%" PRIx64 " len %zu write=%d result %d"
 sgi_kona_link_reset(void) "link reset"
+sgi_kona_scanout(const char *path, uint32_t width, uint32_t height) "%s frame %ux%u"
 
 # One event per run of guest bytes the engine read, at the plain node address.
 sgi_mgras_dma_chunk(uint64_t sequence, uint64_t addr, unsigned len, const char *hex) "seq %" PRIu64 " addr 0x%" PRIx64 " len %u hex %s"

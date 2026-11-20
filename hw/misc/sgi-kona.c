@@ -13,7 +13,9 @@
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
+#include "hw/display/sgi-gpu-engine.h"
 #include "hw/display/sgi-gpu-kona.h"
+#include "hw/display/sgi/gpu-lend.h"
 #include "hw/display/sgi/engine-host.h"
 #include "hw/mips/sgi/pi-gfx.h"
 #include "hw/misc/sgi-xio-widget.h"
@@ -246,9 +248,35 @@ static void kona_notify(void *opaque)
     qemu_bh_schedule(s->bh);
 }
 
+static void kona_show_size(SGIKonaState *s, uint32_t w, uint32_t h);
+
 static void kona_bh(void *opaque)
 {
-    kona_pump(opaque);
+    SGIKonaState *s = opaque;
+    uint32_t w, h;
+
+    if (s->lend_resize) {
+        /* A lent compose found a size the display does not have. */
+        s->lend_resize = false;
+        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h)) {
+            s->lend_gen = 0;
+            s->lend_dirty = true;
+            kona_show_size(s, w, h);
+        }
+    }
+    kona_pump(s);
+}
+
+/* The board changed: the first change since a compose marks every line. */
+static void kona_frame_changed(SGIKonaState *s)
+{
+    bool wake = !s->frame_dirty || (s->lend && !s->lend_dirty);
+
+    s->frame_dirty = true;
+    s->lend_dirty = true;
+    if (wake) {
+        sgi_scanout_invalidate_all(&s->scanout);
+    }
 }
 
 /* The virtual time of a traced access, so a replay can reproduce it. */
@@ -339,7 +367,7 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
     trace_sgi_kona_pio_write(s->trace_sequence++,
                              current_cpu ? current_cpu->cpu_index : -1, addr,
                              value, size, kona_trace_vtime());
-    s->frame_dirty = true;
+    kona_frame_changed(s);
     s->stored = true;
     for (;;) {
         /*
@@ -416,8 +444,35 @@ static void kona_retrace(void *opaque)
     iris_engine_frame(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     /* A swap the guest stored since the last retrace shows at this one. */
     s->frame_dirty |= s->stored;
+    s->lend_dirty |= s->stored;
     s->stored = false;
+    /* A lent frame still to compose is shown at this retrace. */
+    if (s->lend && s->lend_dirty) {
+        sgi_scanout_invalidate_all(&s->scanout);
+    }
     kona_pump(s);
+}
+
+/* Whether the engine still has work, so the next frame shows more of it. */
+static bool kona_busy(SGIKonaState *s)
+{
+    IrisEngineIdle idle;
+
+    iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0,
+                          &idle);
+    return idle.state != IRIS_ENGINE_IDLE;
+}
+
+static void kona_show_size(SGIKonaState *s, uint32_t w, uint32_t h)
+{
+    if (w != s->frame_width || h != s->frame_height) {
+        SGIScanoutMode mode = kona_mode(s, w, h);
+
+        s->frame_width = w;
+        s->frame_height = h;
+        sgi_scanout_set_mode(&s->scanout, &mode);
+    }
+    sgi_scanout_invalidate_all(&s->scanout);
 }
 
 /* Compose only after a store or while the engine has work: idle is free. */
@@ -425,7 +480,6 @@ static void kona_pre_update(void *opaque)
 {
     SGIKonaState *s = opaque;
     uint32_t w = 0, h = 0;
-    IrisEngineIdle idle;
     int r;
 
     if (!s->frame_dirty || !s->engine) {
@@ -443,19 +497,88 @@ static void kona_pre_update(void *opaque)
         return;
     }
     s->wide_stale = true;
-    if (w != s->frame_width || h != s->frame_height) {
-        SGIScanoutMode mode = kona_mode(s, w, h);
+    s->cpu_frames++;
+    trace_sgi_kona_scanout("cpu", w, h);
+    kona_show_size(s, w, h);
+    /* Still drawing: the next update composes what it has drawn since. */
+    s->frame_dirty = kona_busy(s);
+}
 
-        s->frame_width = w;
-        s->frame_height = h;
-        sgi_scanout_set_mode(&s->scanout, &mode);
+/* Before a GPU sample: make the CPU frame if cpu; mark the lent one if gpu. */
+static void kona_pre_sample(void *opaque, bool cpu, bool gpu)
+{
+    SGIKonaState *s = opaque;
+    uint32_t w, h;
+
+    if (cpu || s->lend_verify) {
+        kona_pre_update(s);
+    }
+    if (!(gpu || s->lend_verify)) {
+        /* No lent viewer: don't re-mark each retrace; a joiner recomposes. */
+        s->lend_dirty = false;
+        s->lend_gen = 0;
+        return;
+    }
+    if (!s->lend_dirty || !s->engine) {
+        return;
+    }
+    /* Lent images are made at the engine's size, given without composing. */
+    if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
+        (w != s->frame_width || h != s->frame_height)) {
+        s->lend_gen = 0;
+        kona_show_size(s, w, h);
+    }
+    /* No store since the last compose and no work left: it stands. */
+    if (sgi_gpu_engine_lend_generation(s->engine_lend) == s->lend_gen &&
+        !s->lend_busy) {
+        s->lend_dirty = false;
+        return;
     }
     sgi_scanout_invalidate_all(&s->scanout);
-    /* Still drawing: the next update composes what it has drawn since. */
-    iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0,
-                          &idle);
-    s->frame_dirty = idle.state != IRIS_ENGINE_IDLE;
 }
+
+static bool kona_lend_usable(void *opaque)
+{
+    SGIKonaState *s = opaque;
+
+    return s->engine && sgi_gpu_ready(s->gpu) && !sgi_gpu_lost(s->gpu);
+}
+
+static bool kona_lend_compose(void *opaque, SgiGpuFrame *frame,
+                              void (*done)(void *done_opaque, bool ok),
+                              void *done_opaque)
+{
+    SGIKonaState *s = opaque;
+    uint32_t w, h;
+
+    trace_sgi_kona_scanout("lend", s->frame_width, s->frame_height);
+    if (!sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
+                                     done_opaque)) {
+        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
+            (w != s->frame_width || h != s->frame_height)) {
+            s->lend_resize = true;
+            qemu_bh_schedule(s->bh);
+        }
+        return false;
+    }
+    s->lend_busy = kona_busy(s);
+    s->lend_dirty = s->lend_busy;
+    return true;
+}
+
+static void kona_lend_quiesce(void *opaque)
+{
+    SGIKonaState *s = opaque;
+
+    sgi_gpu_engine_lend_quiesce(s->engine_lend);
+}
+
+static const SgiGpuLendBoard kona_lend_board = {
+    .usable = kona_lend_usable,
+    .compose = kona_lend_compose,
+    .quiesce = kona_lend_quiesce,
+    .pre_sample = kona_pre_sample,
+};
 
 static void kona_resolve_row(void *opaque, unsigned y, uint32_t *dst)
 {
@@ -654,10 +777,8 @@ static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
 /* What the engine does not model is refused, not ignored. */
 static bool kona_check_settings(SGIKonaState *s, Error **errp)
 {
-    if (s->gpu_enabled) {
-        error_setg(errp, "x-gpu: host GPU drawing for KONA moves onto the "
-                   "shared engine in a later change; this build draws on "
-                   "the CPU");
+    if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
+        error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return false;
     }
     if (s->record) {
@@ -725,7 +846,14 @@ static void kona_realize(DeviceState *dev, Error **errp)
     };
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(kona_bh, s, &dev->mem_reentrancy_guard);
-    s->engine = sgi_kona_new(&cfg, &host);
+    if (s->gpu_enabled) {
+        /* On the process-wide device, so the frame can be lent from it. */
+        s->gpu = sgi_gpu_open();
+        s->engine = s->gpu ? sgi_gpu_kona_engine_new(&cfg, &host, s->gpu) :
+                    NULL;
+    } else {
+        s->engine = sgi_kona_new(&cfg, &host);
+    }
     g_free(parts);
     g_free(s->flash);
     s->flash = NULL;
@@ -752,7 +880,15 @@ static void kona_realize(DeviceState *dev, Error **errp)
     }
     s->frame_width = KONA_BOOT_WIDTH;
     s->frame_height = KONA_BOOT_HEIGHT;
-    s->frame_dirty = true;
+    s->frame_dirty = s->lend_dirty = true;
+    if (s->gpu_enabled) {
+        s->lend_verify = getenv("SGI_GPU_SCANOUT_VERIFY");
+        s->engine_lend = sgi_gpu_kona_lend_new(s->engine, s->gpu);
+        if (s->engine_lend) {
+            s->lend = sgi_gpu_lend_new(&s->scanout, s->gpu, "sgi-kona",
+                                       &kona_lend_board, s);
+        }
+    }
     s->vm_state = qemu_add_vm_change_state_handler(kona_vm_state, s);
     kona_pump(s);
 }
@@ -765,6 +901,11 @@ static void kona_unrealize(DeviceState *dev)
     if (s->vm_state) {
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;
+    }
+    /* Nothing may reach the engine or its host state from here on. */
+    if (s->gpu_enabled) {
+        sgi_gpu_engine_lend_detach(s->engine_lend);
+        sgi_gpu_unwatch_engine(s->gpu, s->engine);
     }
     /* Stops the engine's threads: its notify hook is not called after. */
     if (s->engine) {
@@ -779,7 +920,12 @@ static void kona_unrealize(DeviceState *dev)
     if (s->fabric) {
         address_space_destroy(&s->fabric_as);
     }
+    /* The scanout's cleanup waits for any compose still running. */
     sgi_scanout_cleanup(&s->scanout);
+    sgi_gpu_lend_free(s->lend);
+    s->lend = NULL;
+    sgi_gpu_engine_lend_free(s->engine_lend);
+    s->engine_lend = NULL;
     g_free(s->frame);
     g_free(s->wide_frame);
     s->wide_frame = NULL;
@@ -828,8 +974,18 @@ static void kona_reset_hold(Object *obj, ResetType type)
         iris_engine_resume(s->engine);
     }
     kona_pump(s);
-    s->frame_dirty = true;
+    s->frame_dirty = s->lend_dirty = true;
     sgi_scanout_reset(&s->scanout);
+}
+
+/* Host-only qtest: frames lent to GPU viewers. */
+static void kona_test_get_lent(Object *obj, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    SGIKonaState *s = SGI_KONA(obj);
+    uint64_t value = sgi_gpu_engine_lend_frames(s->engine_lend);
+
+    visit_type_uint64(v, name, &value, errp);
 }
 
 /* Host-only qtest: the composed display pixel at x-test-pixel-x/y. */
@@ -917,6 +1073,10 @@ static void kona_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,
                                    OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
+                        kona_test_get_lent, NULL, NULL, NULL);
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,
                         kona_test_get_display_pixel, NULL, NULL, NULL);
     if (qtest_driver()) {
@@ -1063,7 +1223,7 @@ static int kona_post_load(void *opaque, int version_id)
     g_free(s->saved_sources);
     s->saved_sources = NULL;
     s->saved_sources_len = 0;
-    s->frame_dirty = true;
+    s->frame_dirty = s->lend_dirty = true;
     kona_pump(s);
     return ret;
 }
