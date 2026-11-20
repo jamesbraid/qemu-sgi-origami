@@ -92,6 +92,21 @@ impl GpuContext {
         }))
     }
 
+    /// Use a device the shell already owns, so a buffer the engine lends is on the device the
+    /// shell's own display uses. `loss` is that device's loss target.
+    pub fn on(gpu: Arc<Gpu>, loss: &sgi_engine::GpuLoss) -> Arc<GpuContext> {
+        let lost = Arc::new(Mutex::new(None));
+        let sink = lost.clone();
+        loss.attach(move |why| {
+            sink.lock().get_or_insert_with(|| why.to_string());
+        });
+        Arc::new(GpuContext {
+            gpu,
+            lost,
+            pipes: Mutex::default(),
+        })
+    }
+
     pub fn adapter(&self) -> String {
         self.gpu.caps.adapter.clone()
     }

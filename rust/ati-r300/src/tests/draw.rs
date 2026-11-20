@@ -810,7 +810,7 @@ fn buffer_addresses_are_relative_to_the_frame_buffer_window_in_mc_fb_location() 
     b.wr(0x224, 0x10_4000);
     b.wr(0x22c, W / 8);
     let mut v = Vec::new();
-    b.eng.scanout(crate::scanout::Head::One, &mut v).unwrap();
+    b.eng.picture(crate::scanout::Head::One, &mut v).unwrap();
     assert_eq!(v[(30 * W + 1) as usize], 0xff33_66cc);
 }
 

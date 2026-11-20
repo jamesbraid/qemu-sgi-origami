@@ -742,7 +742,7 @@ fn finish(mut b: Bench) -> Outcome {
 pub fn scan(b: &mut Bench) -> Vec<u32> {
     let mut v = Vec::new();
     if b.rd(0x50) >> 25 & 1 != 0 {
-        b.eng.scanout(Head::One, &mut v).unwrap();
+        b.eng.picture(Head::One, &mut v).unwrap();
     }
     v
 }
