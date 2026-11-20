@@ -1281,8 +1281,22 @@ controller on the Origin 3000. Its ``nmi`` lines reach the node's NMI split.
 C-brick controller, an ``l1-node-link`` line (transport 0) and an
 ``l1-signals`` line, which bind the two options above, and for each pair of
 such controllers the topology cables together an ``l1-cable`` line, channel 0
-at both ends (*inferred*). The ``l1-signals`` line names the firmware package
-and the board's ``-machine`` properties. The board's node-board name,
+at both ends (*inferred*). Each firmware controller, a C-brick's or an
+I-brick's, also has an ``l1-board`` line, which binds nothing: it names the
+firmware package and the board's ``-machine`` properties, including the rack
+and slot the behavioural L1 reports and an ``identity-index``, so that each
+brick's synthetic board serial differs (the PROM takes two hubs with one serial
+for one). The line also says, as fields of its own, whether the board's brick
+has a station address (only the I-brick does, and only such a board takes the
+identity options ``emu-id`` and ``mac``) and which system serials its firmware
+keeps (``system-serial-pattern``; a C-brick keeps only the letter ``L``, a
+*software expectation* from runs of the stock firmware on the model). An
+I-brick with exactly one C-brick
+cabled to its crossbar has an ``l1-board`` line, a console line and an
+``l1-cable`` line from that C-brick's channel 1 to its own channel 0
+(*inferred*, from the firmware's slot labels), and no node or signal link. The
+machine still builds that I-brick's behavioural L1, which nothing wires to
+and which does no harm. The board's node-board name,
 the prefix ``IP35`` the firmware classifies a C-brick by (*software
 expectation*), comes from the topology's C-brick controller entry; the model
 states no part or revision for it (*unknown*), so the properties carry none.

@@ -611,7 +611,8 @@ static unsigned offering_l2_links(QDict *o)
 /*
  * The l1-node-link and l1-signals lines of an offering, applied as a
  * launcher does with the firmware setting on: every C-brick controller
- * the lines name is built as a link to a board, and no other.
+ * the lines name is built as a link to a board, and no other. The
+ * l1-board and l1-cable lines bind nothing and are not applied.
  */
 static void test_l1_links(const void *opaque)
 {

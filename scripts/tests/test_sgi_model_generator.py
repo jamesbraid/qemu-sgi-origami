@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "0e0b68dc2fc1d40d92f78d1e279dce923ca0b7a2c537cc02bfed5e4e92cee28a"
+    "1386dad2ebc8f57706266dfa63465d9d1466fdadd6b4cf145c6bb7fefa26be63"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -932,14 +932,16 @@ class StorageTests(unittest.TestCase):
     def test_firmware_l1_lines_and_setting(self):
         """A topology the machine lets run its C-brick L1s as firmware
         (no routers, partitions, I/O assemblies or module-owned L1) lists,
-        per C-brick, a node link and a signal link, a cable per pair,
-        and names the l1-controller setting, behavioural by default,
-        on those lines and on each console line; no other offering lists
-        a line of these kinds or the setting."""
+        per C-brick, a board line, a node link and a signal link, a cable
+        per pair, and per I-brick with one host a board line, a cable
+        from its host's channel 1 and a console, and names the
+        l1-controller setting, behavioural by default, on those lines and
+        on each console line; no other offering lists a line of these
+        kinds or the setting."""
         catalogue = json.loads(_rendered()[
             "hw/mips/sgi/sgi-machines.json"])
         topologies = {item["name"]: item for item in catalogue["topologies"]}
-        kinds = {"l1-node-link", "l1-signals", "l1-cable"}
+        kinds = {"l1-node-link", "l1-signals", "l1-board", "l1-cable"}
         seen = set()
         for row in catalogue["offerings"]:
             lines = row["serial-lines"]
@@ -975,29 +977,93 @@ class StorageTests(unittest.TestCase):
                      for line in nodes],
                     [(f"controller-l1-node-chardev.{i}", 0, i)
                      for i in range(2)])
-                for line in signals:
+                boards = [line for line in links if line["kind"] == "l1-board"]
+                cbricks = [line for line in boards
+                           if line["board"]["brick-type"] == "cbrick"]
+                ibricks = [line for line in boards
+                           if line["board"]["brick-type"] == "ibrick"]
+                self.assertEqual([line["controller"] for line in cbricks],
+                                 [0, 1])
+                for line in signals + nodes:
+                    # A link names its controller and wire, nothing else.
+                    self.assertFalse({"board", "firmware-package"}
+                                     & set(line))
+                for line in boards:
+                    self.assertEqual(line["firmware-package"], 0)
+                    # Only the I-brick, whose logic board carries a station
+                    # address, takes emu-id and mac; each board says which
+                    # serials its firmware keeps.
+                    self.assertEqual(
+                        line.get("station-address", False),
+                        line["board"]["brick-type"] == "ibrick")
+                    pattern = re.compile(line["system-serial-pattern"])
+                    self.assertTrue(pattern.fullmatch("L2100887"))
+                    for bad in ("L0000000", "L3999999", "L4123456",
+                                "L123456"):
+                        self.assertFalse(pattern.fullmatch(bad), bad)
+                    # The review's finding: a C-brick keeps no other letter.
+                    self.assertEqual(
+                        bool(pattern.fullmatch("M2100887")),
+                        line["board"]["brick-type"] == "ibrick")
+                    self.assertEqual(line["chardev"], "")
+                    self.assertNotIn("property", line)
+                    self.assertEqual(line["board"]["board-peers"], "on")
+                for line in cbricks:
                     entry = topologies[row["topology"]]["controllers"][
                         line["controller"]]["l1"]["node-board"]
-                    self.assertEqual(line["firmware-package"], 0)
                     # One source: the model's node-board entry, whose part
                     # and revision are unknown and so not listed.
                     self.assertEqual(entry["name"], "IP35")
-                    self.assertEqual(line["board"], {
+                    self.assertEqual(
+                        {key: value for key, value in line["board"].items()
+                         if key not in ("rack", "slot",
+                                        "identity-index")}, {
                         "brick-type": "cbrick", "board-peers": "on",
                         "node-board-name": entry["name"]})
+                # The behavioural L1's rack 1 and the module's number.
+                self.assertEqual(
+                    [(line["board"]["rack"], line["board"]["slot"])
+                     for line in cbricks], [(1, 4), (1, 7)])
+                # Distinct node board serials, or the PROM merges the hubs.
+                self.assertEqual(
+                    [line["board"]["identity-index"] for line in cbricks],
+                    [line["node"] for line in cbricks])
+                self.assertTrue(ibricks)
+                for line in ibricks:
+                    # A single I-brick keeps index 0 as the behavioural L1
+                    # does; several take their module index, each distinct.
+                    self.assertEqual(
+                        set(line["board"]) - {"identity-index"},
+                        {"brick-type", "board-peers", "rack", "slot"})
+                if len(ibricks) > 1:
+                    numbers = [line["board"]["identity-index"]
+                               for line in ibricks]
+                    self.assertEqual(len(set(numbers)), len(numbers))
+                else:
+                    self.assertNotIn("identity-index", ibricks[0]["board"])
+                # C to C on channel 0 at both ends, then each I-brick's
+                # one host's channel 1 to the I-brick's channel 0.
                 self.assertEqual(
                     [(line["controller"], line["channel"], line["peer"],
                       line["peer-channel"]) for line in cables],
-                    [(0, 0, 1, 0)])
+                    [(0, 0, 1, 0)] + [
+                        (line["controller"], 1, line["peer"], 0)
+                        for line in cables[1:]])
+                self.assertEqual({line["peer"] for line in cables[1:]},
+                                 {line["controller"] for line in ibricks})
                 self.assertEqual({line["setting"] for line in links},
                                  {"l1-controller"})
-                self.assertEqual(len({line["chardev"] for line in lines}),
-                                 len(lines))
+                # Every line but a board line, which names none, has its own.
+                named = [line["chardev"] for line in lines
+                         if line["kind"] != "l1-board"]
+                self.assertEqual(len(set(named)), len(named))
                 self.assertEqual(
                     [(line["name"], line["controller"]) for line in lines
                      if line.get("setting") == "l1-controller"
                      and line["kind"] not in kinds],
-                    [("l1", 0), ("l1-node1", 1)])
+                    [("l1", 0), ("l1-node1", 1)] + [
+                        (f"l1-ibrick{line['name'][len('l1-board-ibrick'):]}",
+                         line["controller"]) for line in ibricks])
         self.assertEqual(len(seen), 3)
         definition = next(item for item in catalogue["setting-definitions"]
                           if item["name"] == "l1-controller")
@@ -1014,7 +1080,8 @@ class StorageTests(unittest.TestCase):
 
         def topology(boards):
             return {"name": "t", "routers": [], "modules": [
-                        {"nodes": [0]}, {"nodes": [1]}],
+                        {"nodes": [0], "initial_module_number": 4},
+                        {"nodes": [1], "initial_module_number": 7}],
                     "controllers": [
                         {"kind": "L1", "module_index": i, "l1": {
                             "profile": "cbrick", **(
@@ -1035,7 +1102,7 @@ class StorageTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError, "only some C-brick L1s"):
             _l1_firmware_lines(topology([entry, None]), (0, 1), line, lines)
         self.assertEqual(len(_l1_firmware_lines(
-            topology([entry, entry]), (0, 1), line, lines)), 4)
+            topology([entry, entry]), (0, 1), line, lines)), 6)
 
     def test_l2_controller_defaults(self):
         """The L2 starts by default exactly where the model authors it: on,

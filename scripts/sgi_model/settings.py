@@ -134,12 +134,13 @@ SETTING_DEFINITIONS: list[dict] = [
                 "3200. A launch backs each of the offering's l2-link serial "
                 "lines that names this setting."),
     _definition("l1-controller", "enum", "serial-lines", None, None,
-                "Which controller answers a C-brick's L1 link: the model "
-                "(behavioural) or the L1 firmware on its own board "
-                "(firmware), which a companion process runs. A launch backs "
-                "each of the offering's l1-node-link, l1-signals and l1-cable "
-                "serial lines and the console lines that name this setting "
-                "only when it asks for firmware.",
+                "Which controller answers a C-brick's or an I-brick's L1 "
+                "link: the model (behavioural) or the L1 firmware on its own "
+                "board (firmware), which a companion process runs. A launch "
+                "backs each of the offering's l1-node-link, l1-signals and "
+                "l1-cable serial lines, describes each board from its "
+                "l1-board line and backs the console lines that name this "
+                "setting only when it asks for firmware.",
                 values=["behavioural", "firmware"]),
     _definition("idle-detect", "boolean", "machine", "idle-detect", "plain",
                 "Not hardware: halt a processor that waits in a loop for "
