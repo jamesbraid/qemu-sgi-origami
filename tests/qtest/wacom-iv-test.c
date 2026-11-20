@@ -593,6 +593,42 @@ static void test_remote_request(void)
     qtest_quit(qts);
 }
 
+/*
+ * The parser reads everything up to the terminator as one command: junk
+ * before a command loses it, and a bare "@" in the middle of a line does
+ * nothing, but a "@" at the head of the unread input acts (an approximation).
+ * This pins what the model does, not what a real tablet does.
+ */
+static void test_parser_junk_and_at(void)
+{
+    QTestState *qts = start();
+    const uint8_t origin[PACKET_LEN] = { 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                         0x44 };
+    const uint8_t moved[PACKET_LEN] = { 0xe0, 0x3b, 0x44, 0x00, 0x00, 0x00,
+                                        0x44 };
+
+    open_tablet(qts);
+    tx(qts, "\rRQ1\r");
+    expect_packet(qts, origin);
+    move(qts, 16384, 0);
+    expect_silence(qts);
+
+    /* A bare @ after junk on the line does nothing, even at the terminator. */
+    tx(qts, "x@");
+    expect_silence(qts);
+    tx(qts, "\r");
+    expect_silence(qts);
+    /* At the head of the unread input it acts. */
+    tx(qts, "@");
+    expect_packet(qts, moved);
+    /* Junk in front of a command loses that command. */
+    tx(qts, "xRQ1\r");
+    expect_silence(qts);
+    tx(qts, "RQ1\r");
+    expect_packet(qts, moved);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -615,6 +651,7 @@ int main(int argc, char **argv)
     qtest_add_func("/wacom-iv/interval", test_interval);
     qtest_add_func("/wacom-iv/stop-and-start", test_stop_and_start);
     qtest_add_func("/wacom-iv/remote-request", test_remote_request);
+    qtest_add_func("/wacom-iv/parser-junk-and-at", test_parser_junk_and_at);
     qtest_add_func("/wacom-iv/discreet-driver-sequence",
                    test_discreet_driver_sequence);
     qtest_add_func("/wacom-iv/irix-module-sequence",
