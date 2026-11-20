@@ -41,6 +41,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "origin3800-320p",
     "origin3800-352p",
     "origin3800-384p",
+    "origin3800-416p",
     "origin3900-ip53",
     "origin3900-ip59",
     "origin3900-memory-node",

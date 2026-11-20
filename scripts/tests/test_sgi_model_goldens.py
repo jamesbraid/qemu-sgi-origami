@@ -55,6 +55,7 @@ CONFIGURATIONS = {
     "origin3800-320p": "origin3800-320p.yaml",
     "origin3800-352p": "origin3800-352p.yaml",
     "origin3800-384p": "origin3800-384p.yaml",
+    "origin3800-416p": "origin3800-416p.yaml",
     "origin3400-two-partitions": "origin3400-two-partitions.yaml",
     "onyx2-rack": "onyx2-rack.yaml",
     "onyx2-deskside": "onyx2-deskside.yaml",

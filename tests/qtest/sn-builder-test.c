@@ -11882,14 +11882,16 @@ static void expect_router_links(QTestState *qts, unsigned int nodes,
 
 /*
  * Built and not run: no guest code, so the unreserved RAM is never touched.
- * Routers are the racks' two each, then the MetaRouters, whose racks are
- * given; a rack router has ports 1 to 6 cabled and every router the ports
- * the table's links name.
+ * Routers are the racks' two each, then the unit-38 routers, whose racks are
+ * given; those in a repeat rack have role 0xc, the others 0xe. A rack router
+ * has ports 1 to 6 cabled and every router the ports the table's links name.
  */
 static void origin3800_racks(const char *topology, const unsigned int *racks,
                              unsigned int rack_count,
                              const unsigned int *meta_racks,
-                             unsigned int meta_count, const char *ram,
+                             unsigned int meta_count,
+                             const unsigned int *repeat_racks,
+                             unsigned int repeat_count, const char *ram,
                              const RouterLink *links, unsigned int link_count)
 {
     static const unsigned int bays[] = { 10, 13, 16, 21, 24, 29, 32, 35 };
@@ -11931,7 +11933,7 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
         g_autofree char *l1 = g_strdup_printf("%s/l1", module);
         g_autofree char *chip = g_strdup_printf("%s/router", module);
         g_autofree char *serial = NULL, *expected = NULL;
-        unsigned int rack, bay, width;
+        unsigned int rack, bay, width, role;
 
         if (router < 2 * rack_count) {
             rack = racks[router / 2];
@@ -11948,9 +11950,17 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
         width = nodes + router + 1 > 99 ? 3 : 2;
         expected = g_strdup_printf("EMUM%0*u", width, nodes + router + 1);
         g_assert_cmpstr(serial, ==, expected);
-        /* Only the MetaRouters carry a role: 0xe, and the rest are 0xf. */
-        g_assert_cmpuint(qom_get_uint(qts, chip, "role"), ==,
-                         router < 2 * rack_count ? 0xf : 0xe);
+        /* Rack routers are 0xf, unit-38 ones 0xe, or 0xc in a repeat rack. */
+        role = 0xf;
+        if (router >= 2 * rack_count) {
+            role = 0xe;
+            for (unsigned int i = 0; i < repeat_count; i++) {
+                if (repeat_racks[i] == rack) {
+                    role = 0xc;
+                }
+            }
+        }
+        g_assert_cmpuint(qom_get_uint(qts, chip, "role"), ==, role);
         for (unsigned int port = 1; port <= 8; port++) {
             g_autofree char *name = g_strdup_printf("port%u-cable", port);
             g_autofree char *cable = qom_get_str(qts, chip, name);
@@ -11988,6 +11998,7 @@ static void test_origin3800_128p_racks(void)
     };
 
     origin3800_racks("origin3800-128p", racks, 4, NULL, 0,
+                     NULL, 0,
                      SGI_UNRESERVED_RAM("32768M"), links, ARRAY_SIZE(links));
 }
 
@@ -12007,6 +12018,7 @@ static void test_origin3800_256p_racks(void)
     };
 
     origin3800_racks("origin3800-256p", racks, 8, metas, 4,
+                     NULL, 0,
                      SGI_UNRESERVED_RAM("65536M"), links, ARRAY_SIZE(links));
 }
 
@@ -12033,6 +12045,7 @@ static void test_origin3800_288p_racks(void)
     };
 
     origin3800_racks("origin3800-288p", racks, 9, metas, 6,
+                     NULL, 0,
                      SGI_UNRESERVED_RAM("73728M"), links, ARRAY_SIZE(links));
 }
 
@@ -12060,6 +12073,7 @@ static void test_origin3800_320p_racks(void)
     };
 
     origin3800_racks("origin3800-320p", racks, 10, metas, 6,
+                     NULL, 0,
                      SGI_UNRESERVED_RAM("81920M"), links, ARRAY_SIZE(links));
 }
 
@@ -12089,6 +12103,7 @@ static void test_origin3800_352p_racks(void)
     };
 
     origin3800_racks("origin3800-352p", racks, 11, metas, 8,
+                     NULL, 0,
                      SGI_UNRESERVED_RAM("90112M"), links, ARRAY_SIZE(links));
 }
 
@@ -12120,7 +12135,46 @@ static void test_origin3800_384p_racks(void)
     };
 
     origin3800_racks("origin3800-384p", racks, 12, metas, 8,
+                     NULL, 0,
                      SGI_UNRESERVED_RAM("98304M"), links, ARRAY_SIZE(links));
+}
+
+/* Table 2-28: 13 racks, 36 routers, MetaRouters where a rack holds one. */
+static void test_origin3800_416p_racks(void)
+{
+    static const unsigned int racks[] = {
+        1, 2, 3, 4, 11, 12, 13, 14, 5, 6, 7, 15, 16,
+    };
+    static const unsigned int metas[] = {
+        2, 3, 4, 12, 13, 14, 5, 6, 15, 16,
+    };
+    static const unsigned int repeats[] = {
+        4, 14,
+    };
+    /* Port 7 joins neighbouring racks; port 8 goes up to a MetaRouter. */
+    static const RouterLink links[] = {
+        { 0, 7, 2, 7 }, { 1, 7, 3, 7 }, { 4, 7, 6, 7 }, { 5, 7, 7, 7 },
+        { 8, 7, 10, 7 }, { 9, 7, 11, 7 }, { 12, 7, 14, 7 },
+        { 13, 7, 15, 7 }, { 16, 7, 18, 7 }, { 17, 7, 19, 7 },
+        { 22, 7, 24, 7 }, { 23, 7, 25, 7 }, { 26, 7, 13, 8 },
+        { 27, 7, 15, 8 }, { 0, 8, 26, 3 }, { 1, 8, 29, 7 }, { 2, 8, 27, 3 },
+        { 3, 8, 30, 7 }, { 5, 8, 29, 8 }, { 7, 8, 30, 8 }, { 8, 8, 29, 4 },
+        { 10, 8, 30, 4 }, { 16, 8, 33, 3 }, { 17, 8, 35, 7 },
+        { 19, 8, 34, 7 }, { 21, 8, 35, 8 }, { 22, 8, 35, 4 },
+        { 26, 1, 28, 8 }, { 26, 2, 28, 1 }, { 26, 4, 4, 8 },
+        { 26, 5, 28, 2 }, { 26, 8, 9, 8 }, { 27, 1, 32, 1 },
+        { 27, 2, 32, 2 }, { 27, 4, 6, 8 }, { 27, 8, 11, 8 },
+        { 28, 4, 33, 1 }, { 28, 5, 33, 2 }, { 28, 6, 33, 5 },
+        { 29, 1, 31, 4 }, { 29, 2, 31, 5 }, { 29, 3, 12, 8 },
+        { 29, 5, 31, 6 }, { 30, 1, 34, 1 }, { 30, 2, 34, 2 },
+        { 30, 3, 14, 8 }, { 31, 1, 35, 2 }, { 31, 2, 35, 5 },
+        { 31, 8, 35, 1 }, { 32, 3, 18, 8 }, { 32, 8, 25, 8 },
+        { 33, 4, 20, 8 }, { 33, 8, 23, 8 }, { 34, 4, 24, 8 },
+    };
+
+    origin3800_racks("origin3800-416p", racks, 13, metas, 10,
+                     repeats, 2,
+                     SGI_UNRESERVED_RAM("106496M"), links, ARRAY_SIZE(links));
 }
 
 /*
@@ -15777,6 +15831,8 @@ int main(int argc, char **argv)
                        test_origin3800_352p_racks);
         qtest_add_func("sn/builder/origin3800-384p/racks",
                        test_origin3800_384p_racks);
+        qtest_add_func("sn/builder/origin3800-416p/racks",
+                       test_origin3800_416p_racks);
     }
     qtest_add_func("sn/builder/onyx3000/vbrick-l1-and-heads",
                    test_onyx3000_vbrick_l1_and_heads);
