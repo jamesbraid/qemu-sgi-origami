@@ -449,6 +449,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_REG_FB_READ_MODE       0x8a80  /* manual page 211 */
 #define RAD1_REG_FB_WRITE_MODE      0x8ab8
 #define RAD1_REG_FB_HW_WRITE_MASK   0x8ac0  /* manual page 209 */
+#define RAD1_REG_FB_SOURCE_DELTA    0x8d88
 #define RAD1_REG_FILTER_MODE        0x8c00  /* manual page 219 */
 #define RAD1_REG_SYNC               0x8c40
 
@@ -545,11 +546,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_TEXBASE_ADDR_MASK      0xbfffffffu
 
 /*
- * FBReadMode bit 10 (manual page 211) is read destination enable. The model
- * takes it as a host read-back, its own mapping of the driver's output DMA
- * set-up.
+ * FBReadMode bits 9 and 10 (manual page 211): read source, read destination.
+ * Source selects a screen copy; destination alone is taken as a host
+ * read-back, the model's own mapping of the driver's output DMA set-up.
  */
 #define RAD1_FBREADMODE_READBACK_BIT   (1u << 10)
+#define RAD1_FBREADMODE_SOURCE_BIT     (1u << 9)
 
 /*
  * Flat-copy pixel size: 32-bit words, matching the RAD4 sibling product's
@@ -735,6 +737,7 @@ struct PsitechRad1State {
     uint32_t fb_write_data;
     uint32_t fb_block_color;
     uint32_t gp_unnamed_8d80;
+    uint32_t fb_source_delta;
     uint32_t statistics_mode;
     uint32_t yuv_mode;
     uint32_t delta_mode;
@@ -1004,6 +1007,46 @@ static void rad1_do_readback(PsitechRad1State *s)
         s->rb_width = width;
         s->rb_words = width * height;
         s->rb_pos = 0;
+    }
+}
+
+/* Screen copy: each pixel takes the one FBSourceDelta away (inferred sign). */
+static void rad1_do_screen_copy(PsitechRad1State *s)
+{
+    const Rad1ModeRecord *mode = &rad1_mode_records[RAD1_ACTIVE_MODE];
+    uint32_t stride = mode->width * RAD1_BYTES_PER_PIXEL;
+    int32_t dx, dy, x, y;
+    uint32_t width, height, row, col;
+
+    if (!rad1_render_rect(s, &x, &y, &width, &height)) {
+        return;
+    }
+    dx = sextract32(s->fb_source_delta, 0, 12);
+    dy = sextract32(s->fb_source_delta, RAD1_RECT_HIGH_SHIFT, 12);
+    if (x + dx < 0 || x + dx + (int64_t)width > mode->width || y + dy < 0 ||
+        (uint64_t)(y + dy + height) * stride > RAD1_FB_SIZE) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                     "psitech-rad1: copy source outside the framebuffer\n");
+        return;
+    }
+    for (row = 0; row < height; row++) {
+        uint32_t r = dy < 0 ? height - 1 - row : row;
+        uint8_t *src = s->framebuffer + (y + dy + r) * stride +
+                       (x + dx) * RAD1_BYTES_PER_PIXEL;
+        uint8_t *dst = s->framebuffer + (y + r) * stride +
+                       x * RAD1_BYTES_PER_PIXEL;
+
+        if (s->fb_hw_write_mask == 0xffffffffu) {
+            memmove(dst, src, width * RAD1_BYTES_PER_PIXEL);
+            continue;
+        }
+        for (col = 0; col < width; col++) {
+            uint32_t c = dx < 0 ? width - 1 - col : col;
+            uint32_t old = ldl_be_p(dst + c * 4);
+
+            stl_be_p(dst + c * 4, (old & ~s->fb_hw_write_mask) |
+                     (ldl_be_p(src + c * 4) & s->fb_hw_write_mask));
+        }
     }
 }
 
@@ -1445,6 +1488,7 @@ static uint64_t rad1_regzero_read(void *opaque, hwaddr addr, unsigned size)
         case RAD1_REG_FB_WRITE_DATA: return s->fb_write_data;
         case RAD1_REG_FB_BLOCK_COLOR: return s->fb_block_color;
         case RAD1_REG_GP_UNNAMED_8D80: return s->gp_unnamed_8d80;
+        case RAD1_REG_FB_SOURCE_DELTA: return s->fb_source_delta;
         case RAD1_REG_STATISTICS_MODE: return s->statistics_mode;
         case RAD1_REG_YUV_MODE: return s->yuv_mode;
         case RAD1_REG_DELTA_MODE: return s->delta_mode;
@@ -1642,9 +1686,9 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
             /*
              * Primitive-selector bits 6-7 (manual page 242). A rectangle
              * with TextureEnable is the driver's texture-read copy
-             * (0x6020c0); otherwise FBReadMode picks a read-back, else it is
-             * a constant fill (the textports' 0x6000c0 boxes and 0x6000c8
-             * FastFill clears).
+             * (0x6020c0); otherwise FBReadMode picks a screen copy or a
+             * read-back, else it is a constant fill (the textports' 0x6000c0
+             * boxes and 0x6000c8 FastFill clears).
              */
             s->render_cmd = val;
             switch (val & RAD1_RENDER_PRIMITIVE_MASK) {
@@ -1657,6 +1701,8 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
             case RAD1_RENDER_RECTANGLE:
                 if (val & RAD1_RENDER_TEXTURE_ENABLE) {
                     rad1_do_render(s);
+                } else if (s->fb_read_mode & RAD1_FBREADMODE_SOURCE_BIT) {
+                    rad1_do_screen_copy(s);
                 } else if (s->fb_read_mode & RAD1_FBREADMODE_READBACK_BIT) {
                     rad1_do_readback(s);
                 } else {
@@ -1733,6 +1779,9 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
         case RAD1_REG_SYNC:
             s->sync_reg = val;
             rad1_sync_tag(s, val);
+            break;
+        case RAD1_REG_FB_SOURCE_DELTA:
+            s->fb_source_delta = val;
             break;
         case RAD1_REG_START_X_DOM:
             s->start_x_dom = val;
@@ -1972,6 +2021,7 @@ static void rad1_reset_hold(Object *obj, ResetType type)
     s->sync_fifo_len = 0;
     s->rb_words = 0;
     s->rb_pos = 0;
+    s->fb_source_delta = 0;
     s->int_enable = 0;
     memset(s->ramdac, 0, sizeof(s->ramdac));
 
@@ -2154,6 +2204,7 @@ static const VMStateDescription vmstate_psitech_rad1 = {
         VMSTATE_UINT32(rb_width, PsitechRad1State),
         VMSTATE_UINT32(rb_words, PsitechRad1State),
         VMSTATE_UINT32(rb_pos, PsitechRad1State),
+        VMSTATE_UINT32(fb_source_delta, PsitechRad1State),
         VMSTATE_UINT32_ARRAY(ramdac, PsitechRad1State, 7),
         VMSTATE_UINT8_2DARRAY(palette, PsitechRad1State, 256, 3),
         VMSTATE_UINT8(palette_write_index, PsitechRad1State),
