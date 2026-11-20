@@ -7,10 +7,12 @@ PsiTech RAD1: PCI graphics card
 ===============================
 
 Used in :ref:`sgi-ip27` (Origin 200). The PsiTech RAD1 is a third-party
-PCI graphics card for the Origin 200, built on the TI/3Dlabs TVP4020
-(Permedia 2) with 8 MB of SGRAM (:src:`psitech-rad1-ds-1099 p. 1`) and the
-chip's own integrated RAMDAC (:src:`ti-tvp4020-programmers-reference p.
-304`). It has no separate bus bridge or RAMDAC, unlike the
+PCI graphics card for the Origin 200, built on a TI TVP4020 or 3Dlabs
+Permedia 2V, both Permedia 2 family chips, with 8 MB of SGRAM
+(:src:`psitech-rad1-ds-1099 p. 1`) and the chip's own integrated RAMDAC
+(:src:`ti-tvp4020-programmers-reference p. 304`). The product sheet does
+not name the chip, so the family is *inferred* from the identities the
+shipped software accepts. It has no separate bus bridge or RAMDAC, unlike the
 :doc:`psitech-rad4`. It is unrelated to SGI's RAD1 audio controller
 (:doc:`rad1-audio`). QEMU models it as ``psitech-rad1`` in
 ``hw/display/psitech-rad1.c``. Its scan-out conversion is in the Rust crate
@@ -66,10 +68,10 @@ Identity and placement
      - Rating
    * - Vendor, device
      - ``3d3d:0009``
-     - *approximation*
+     - *established* (the PROM accepts only this pair)
    * - Subsystem vendor, device
      - ``12d1:0101``
-     - *approximation*
+     - *established* (the PROM requires it)
    * - Revision
      - ``0x00``
      - *approximation*
@@ -90,26 +92,30 @@ Identity and placement
      - *approximation*
 
 The IRIX 6.5.30 RAD1 kernel driver registers for two PCI identities,
-``104c:3d07`` and ``3d3d:0009``, and never for a PsiTech vendor ID, so
-IRIX attaches it only to a card presenting one of those, *software
-expectation*. The IO6 PROM's graphics console code recognises device
-``0x0009`` and device ``0x3d07`` and checks no vendor ID, *software
-expectation*. Linux names ``104c:3d07`` the TVP4020 and ``3d3d:0009`` the
-Permedia 2V (``include/linux/pci_ids.h``), a different part. The product
-sheet names the TVP4020, so it favours ``104c:3d07``. Which identity a
-real RAD1 presents is *unknown*; the model presents ``3d3d:0009`` only
-because both the driver and the PROM accept it. A configuration-space
-dump of a real card would settle it.
-
-The subsystem pair ``12d1:0101`` is a model choice, an *approximation*.
-No retained source prints the board's subsystem identity, and no driver
-path is known to read it. A configuration-space dump of a real card would
-settle it.
+``104c:3d07`` and ``3d3d:0009``, with no subsystem match, so IRIX attaches
+it to a card presenting either, *established*
+(:src:`psitech 2893275dfd54 software/rad1/kernel-driver.md`). The IO6 PROM
+6.156's table of devices it builds a graphics console on has one RAD1 row,
+``3d3d:0009``, so a card presenting ``104c:3d07`` gets no PROM console,
+*established*. The PROM's install routine then reads the PCI subsystem
+pair at configuration offsets ``0x2c`` and ``0x2e`` and refuses the card
+unless it is vendor ``12d1`` with device ``0101``, in either halfword
+order, *established*
+(:src:`psitech 2893275dfd54 software/rad1/textport.md`). The model presents
+``3d3d:0009`` with that subsystem pair, so both the driver and the PROM
+accept it. Linux names ``104c:3d07`` the TVP4020 and ``3d3d:0009`` the
+Permedia 2V (``include/linux/pci_ids.h``), different parts. Which chip a
+shipped RAD1 carried is *unknown*: the PROM's rule means a console-capable
+card carried the Permedia 2V identity, *inferred*, and nothing says a
+``104c:3d07`` board was sold. The revision, class code and BAR sizes of a
+real card are *unknown*; a configuration-space dump would settle them.
 
 The driver requests a 128 KiB resource for the register region, which
 matches the manual's Region Zero map, *software expectation*. Which PCI
-resources it uses for the framebuffer and the flash is *unknown*; BAR1 and
-BAR2 are the model's choice.
+resources it uses for the framebuffer is *unknown*, and the PROM reaches
+the 64 KiB flash through the expansion ROM base register where the driver's
+third window may be a different base register, so BAR1 and BAR2 are the
+model's choice, each an *approximation*.
 
 The card is placed as an ordinary PCI device on an Origin 200 :term:`Bridge`,
 ``-device psitech-rad1,bus=pci,addr=N``. It is not part of the graphics
@@ -158,10 +164,10 @@ not implemented.
      - RO
      - Always reports ample space. Writes log ``LOG_GUEST_ERROR``.
    * - ``0x0040``
-     - Attach check
-     - ``0x00000001``
-     - RO
-     - See below.
+     - VClkCtl
+     - ``0``
+     - RW
+     - Stored. See below.
    * - ``0x00a0``-``0x00d8``
      - Bypass DMA
      - ``0``
@@ -225,9 +231,13 @@ to 100 before each batch of GP writes, *software expectation*; the model
 runs every operation inside the triggering write, so it always reports
 more space than that.
 
-The kernel driver reads ``0x0040`` at attach and continues only if it is
-nonzero, *software expectation*. Which register lives there is *unknown*;
-the model returns 1, an *approximation*.
+``0x0040`` is the video clock control. The kernel driver reads it at attach
+and takes a nonzero value to mean the PROM console already initialised the
+chip, so it skips the clock, memory and screen-clear steps; zero means a
+full initialisation, and attach goes on either way, *software expectation*.
+The model's register is plain storage that resets to zero, so a guest
+with no PROM console takes the full path. What a real chip reads after reset
+is *unknown*, so that reset value is an *approximation*.
 
 The video timing registers are stored but not applied: the display does
 not change geometry, base or stride when they are written, and the video
@@ -456,8 +466,10 @@ state. Migration works only between identical builds.
 Model limits
 ============
 
-- The PCI identity, subsystem, revision, class and the framebuffer and
-  flash BAR numbers and sizes are model choices.
+- The revision, class and the framebuffer and flash BAR numbers and sizes
+  are model choices. The IO6 PROM reads the flash, and its mode record, through
+  the expansion ROM base register; the model has none, so the PROM's start-up
+  mode cannot come from the flash.
 - Only mode 0 is displayed. The video timing registers, the palette and
   the video enable bit do not affect the image. The pixel format is
   assumed to be 32-bit true colour.

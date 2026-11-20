@@ -58,20 +58,11 @@
 #define RAD1_BAR1_PCI   0x30000000u  /* Framebuffer, 8 MiB. */
 #define RAD1_BAR2_PCI   0x40000000u  /* Flash aperture, 64 KiB. */
 
-/*
- * Primary identity is the 3Dlabs-badged Permedia 2 die's own PCI
- * Vendor/Device ID, one of the two the IRIX kernel driver's own registration
- * call accepts (attach fails on a PCI identity mismatch) and one of two the
- * IO6 PROM's RAD1 console installer also recognizes by Device ID alone
- * (hw/display/psitech-rad1.c's own comment), not PsiTech's board identity.
- */
+/* The chip's own identity, the only one the IO6 PROM accepts. */
 #define RAD1_VENDOR_ID  0x3d3d
 #define RAD1_DEVICE_ID  0x0009
 
-/*
- * PsiTech's board/subsystem identity, exposed as the separate PCI Subsystem
- * Vendor/Device ID rather than the primary Vendor/Device ID.
- */
+/* PsiTech's board identity, read by the PROM from the subsystem pair. */
 #define RAD1_SUBSYSTEM_VENDOR_ID 0x12d1
 #define RAD1_SUBSYSTEM_DEVICE_ID 0x0101
 
@@ -83,7 +74,7 @@
 #define R_CTRL_ACK      0x08
 #define R_INT_STATUS    0x10
 #define R_FIFO_SPACE    0x18
-#define R_ATTACH_GATE   0x40
+#define R_VCLK_CTL      0x40
 
 #define INT_BIT0        (1u << 0)
 #define INT_BIT1        (1u << 1)
@@ -395,12 +386,12 @@ static void test_control_status_registers(void)
     g_assert_cmpuint(regzero_read(qts, R_FIFO_SPACE), >, 0x64);
 
     /*
-     * The driver's attach path checks this register before it will
-     * finish attach: any nonzero word unblocks it, so this only pins
-     * "nonzero", not a specific bit pattern; see
-     * hw/display/psitech-rad1.c's own disclosure at RAD1_REG_ATTACH_GATE.
+     * VClkCtl reads zero on a chip no console has set up, which sends the
+     * driver down its full initialisation; it is a plain register after that.
      */
-    g_assert_cmpuint(regzero_read(qts, R_ATTACH_GATE), !=, 0);
+    g_assert_cmphex(regzero_read(qts, R_VCLK_CTL), ==, 0);
+    regzero_write(qts, R_VCLK_CTL, 0x2);
+    g_assert_cmphex(regzero_read(qts, R_VCLK_CTL), ==, 0x2);
 
     qtest_quit(qts);
 }
