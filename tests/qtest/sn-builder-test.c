@@ -3042,7 +3042,7 @@ static void test_ip53_runtime_permission_refusals(void)
 static void test_sgi_catalogue_references(void)
 {
     static const char *const names[] = {
-        "onyx350-base", "onyx350-observed-module", "onyx4-g2",
+        "onyx350-base", "onyx350-observed-module",
         "onyx4-g2n", "origin350-reference",
         "tezro-rack-two-enclosure", "tezro-reference",
     };
@@ -3360,6 +3360,10 @@ static void test_onyx4_ip53_compatibility_construction(void)
                     ==, 0x2001);
     g_assert_cmpstr(pic, ==, "sgi-pic");
     g_assert_cmpstr(ioc4, ==, "sgi-ioc4");
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/pic-pic",
+                                  "pxbow-host-widget"), ==, 10);
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/node0/bedrock",
+                                  "host-widget"), ==, 0xa);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/node0/l1",
                                   "port-speed-first"), ==, 1);
     g_assert_cmpstr(scsi, ==, "qlogic-isp12160");
@@ -3367,6 +3371,7 @@ static void test_onyx4_ip53_compatibility_construction(void)
     g_assert_cmpstr(rtc, ==, "ds1744");
     g_assert_null(qom_child_type(qts, "/machine", "node1"));
     g_assert_null(qom_child_type(qts, "/machine", "router0"));
+    g_assert_null(qom_child_type(qts, "/machine", "pic-g2"));
     tree = qtest_hmp(qts, "info qtree");
     g_assert_null(strstr(tree, "sgi-mgras"));
     g_assert_null(strstr(tree, "sgi-odyssey"));
@@ -3387,6 +3392,39 @@ static void test_onyx4_ip53_compatibility_construction(void)
         cpu_count++;
     }
     g_assert_cmpuint(cpu_count, ==, 4);
+    ip53_runtime_test_stop(fixture);
+}
+
+/* The G2 PIC is at widget 10, so the host's own port is 11. */
+static void test_onyx4_g2_pipes(void)
+{
+    IP53RuntimeTestFixture *fixture =
+        ip53_runtime_test_start_with_binary_profile(
+        NULL, "onyx4,topology=onyx4-g2",
+        "-device ati-r300,bus=pic-g2-head-0.0,addr=1,product=x1 "
+        "-device ati-r300,bus=pic-g2-head-1.0,addr=1,product=x2",
+        "4", "8G", "0x00edb385");
+    QTestState *qts = fixture->qts;
+    g_autofree char *g2 = qom_child_type(qts, "/machine", "pic-g2");
+    g_autofree char *io9 = qom_child_type(qts, "/machine", "pic-pic");
+    g_autofree char *tree = qtest_hmp(qts, "info qtree");
+    const char *pipe;
+
+    g_assert_cmpstr(g2, ==, "sgi-pic");
+    g_assert_cmpstr(io9, ==, "sgi-pic");
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/pic-g2", "pxbow-pic-widget"),
+                     ==, 10);
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/pic-g2",
+                                  "pxbow-host-widget"), ==, 11);
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/pic-pic",
+                                  "pxbow-host-widget"), ==, 11);
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/node0/bedrock",
+                                  "host-widget"), ==, 0xb);
+    pipe = strstr(tree, "bus: pic-g2-head-0.0");
+    g_assert_nonnull(pipe);
+    g_assert_nonnull(strstr(pipe, "dev: ati-r300, id \"\""));
+    g_assert_nonnull(strstr(tree, "bus: pic-g2-head-1.0"));
+    g_assert_nonnull(strstr(tree, "dev: ati-r300"));
     ip53_runtime_test_stop(fixture);
 }
 
@@ -15248,6 +15286,7 @@ int main(int argc, char **argv)
                    test_ip53_runtime_construction);
     qtest_add_func("sn/builder/onyx4-ip53-compatibility-construction",
                    test_onyx4_ip53_compatibility_construction);
+    qtest_add_func("sn/builder/onyx4-g2-pipes", test_onyx4_g2_pipes);
     qtest_add_func("sn/builder/tezro-two-four-processor-board",
                    test_tezro_two_four_processor_board_builds_two_pic_hosts);
     qtest_add_func("sn/builder/tezro-board-follows-topology",

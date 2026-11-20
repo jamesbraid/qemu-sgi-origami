@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "211dfe6f51063b3f591500838c92d6554167b30b74d79b8205bb73d77b599dc8"
+    "b6222c5b7008dfe701b7330527024cdf3b97d2663c25236d0ebb23af1a99e7bb"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -235,8 +235,8 @@ class GeneratorTests(unittest.TestCase):
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
         self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 185)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 53)
-        self.assertEqual(len(layers), 120)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 52)
+        self.assertEqual(len(layers), 121)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -442,6 +442,7 @@ class GraphicsPipeTests(unittest.TestCase):
                   if topology.get("graphics")}
         self.assertEqual(limits.pop("onyx3400-ir"), 4)
         self.assertEqual(limits.pop("onyx2-rack"), 2)
+        self.assertEqual(limits.pop("onyx4-g2"), 2)
         self.assertEqual(set(limits.values()), {1})
 
     def test_max_pipes_above_the_slots_is_refused(self):
@@ -1407,6 +1408,7 @@ class FuelTests(unittest.TestCase):
             "origin350-ip59": 0x4aedb385,
             "onyx350-ip59": 0x4aedb385,
             "onyx4": 0x4aedb385,
+            "onyx4-g2": 0x4aedb385,
             "tezro-ip59": 0x4aedb385,
             "tezro-rack-ip59": 0x4aedb385,
         }
@@ -1650,11 +1652,11 @@ class FuelTests(unittest.TestCase):
                     properties[family["device"]] = family.get("gpu-property")
         self.assertEqual(properties, {
             "sgi-odyssey": "x-gpu", "sgi-kona": "x-gpu",
-            "sgi-mgras": None, "psitech-rad4": None})
+            "sgi-mgras": None, "psitech-rad4": None, "ati-r300": "x-gpu"})
         offered = {row["product"] for row in catalogue["offerings"]
                    if any(item["name"] == "gpu" for item in row["settings"])}
         self.assertEqual(offered, {"fuel", "octane2", "onyx2", "onyx350",
-                                   "origin3000", "tezro"})
+                                   "onyx4", "origin3000", "tezro"})
         for row in catalogue["offerings"]:
             for item in row["settings"]:
                 if item["name"] == "gpu":

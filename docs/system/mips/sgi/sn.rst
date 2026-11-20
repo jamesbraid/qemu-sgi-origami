@@ -268,11 +268,12 @@ Graphics pipes
 A graphics pipe is one ``-device`` of its family's device type, on the
 Scalable Node machines and on ``octane`` and ``octane2``:
 ``sgi-mgras`` (IMPACT), ``sgi-odyssey`` (VPro), ``sgi-kona``
-(InfiniteReality) and ``psitech-rad4`` (PsiTech RAD4). It is placed with
+(InfiniteReality), ``psitech-rad4`` (PsiTech RAD4) and ``ati-r300`` (the
+Onyx4 G2's ATI pipes). It is placed with
 the properties QEMU already has for it. ``slot=`` names an XIO slot by
 its label (``io6``) or a crossbar port (``widget-11`` on an Octane,
 ``widget-13`` on a Fuel, ``widget-12`` on an IP53 machine), and a
-PsiTech card is a PCI card placed with ``bus=`` and ``addr=``.
+PsiTech or ATI card is a PCI card placed with ``bus=`` and ``addr=``.
 ``product=`` names the product, and an InfiniteReality pipe takes its
 further settings, ``geometry``, ``rm-type``, ``rm-count``,
 ``texture-mb`` and ``display``, as properties of the same names::
@@ -280,6 +281,7 @@ further settings, ``geometry``, ``rm-type``, ``rm-count``,
     -M origin200,topology=origin200-gigachannel -device sgi-mgras,slot=io6,product=si-t
     -M onyx2,topology=onyx2-deskside -device sgi-kona,slot=io4,product=ir2,geometry=ge14-2,display=dg5-2
     -M origin200 -device psitech-rad4,bus=pci,addr=5,product=rad4
+    -M onyx4,topology=onyx4-g2 -device ati-r300,bus=pic-g2-head-0.0,addr=1,product=x1
 
 ``query-sgi-machines`` lists, under each topology's ``graphics`` record,
 every slot QEMU can put a pipe in, with a plain description, the
@@ -418,7 +420,8 @@ as the InfiniteReality pipe the KONA qtests fit to an Origin 2000.
 
 Each topology's ``max-pipes`` says how many pipes it builds at once: four
 on ``onyx3400-ir``, two on ``onyx2-rack`` (``io3`` and, from two node
-boards, ``io7``, the graphics module's second pipe), one everywhere else.
+boards, ``io7``, the graphics module's second pipe) and two on
+``onyx4-g2`` (one on each head of the G2's PIC), one everywhere else.
 A second pipe takes another slot with a second ``-device``. A node board
 controls at most one pipe
 (:src:`origin-onyx2-quick-reference-booklet p. 131`), *established*. ``io7``

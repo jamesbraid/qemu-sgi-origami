@@ -101,7 +101,8 @@ carries two PICs is *inferred* from two buses per PIC.
 
 The model places the PIC wherever the machine profile says. The
 ``origin350``, ``onyx350`` and ``onyx4`` machines fit one PIC at
-widget 15. The ``tezro`` machine fits one PIC at widget 15 on its
+widget 15, and the ``onyx4-g2`` topology a second at widget 10 for its G2
+graphics brick, with no IO9 behind it. The ``tezro`` machine fits one PIC at widget 15 on its
 ``tezro-rack-ip53`` and ``tezro-rack-ip59`` topologies and on the
 one-processor board of ``tezro-one-processor``, and PICs at widgets 11
 and 15 on the two/four-processor board of ``tezro-ip53`` and

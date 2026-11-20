@@ -132,7 +132,7 @@ Products
        revision C with an 800 MHz part; the L1's generic record on one
        processor
    * - ``onyx4``
-     - ``onyx4`` (default)
+     - ``onyx4`` (default), ``onyx4-g2``
      - four R16000, 1 GHz, 16 MiB
      - 8 GiB
      - IP59 ``030-1989-003`` revision C on the IP53 board path, the only
@@ -693,9 +693,11 @@ The model maps this IP59 board onto the IP53 board path, its PIC and its
 IO9 wiring, an *approximation*: no source describes the IP59 PIC, its
 revision or its routes. ``onyx4`` builds only this board: no source
 gives the Onyx 4 host an IP53 processor tuple, so no IP53 topology is
-offered there. It builds no G2, G2N or NUMAlink peer. The
-``onyx4-g2`` and ``onyx4-g2n`` compositions are reference
-models that no machine builds.
+offered there. The ``onyx4`` topology is the host alone. The
+``onyx4-g2`` topology adds one G2 graphics brick, a second PIC with two
+optional pipes (:ref:`sgi-ip53-graphics`). Neither builds a G2N or a
+NUMAlink peer. The ``onyx4-g2n`` composition is a reference model that no
+machine builds.
 
 .. _sgi-ip35-ip53-io9:
 
@@ -1022,9 +1024,36 @@ Tezro guide gives that board one XIO connector for a VPro board
 V12 fitted to the four-processor Tezro, the stock PROM finds the Odyssey
 board on nasid 0 and passes its diagnostics.
 
-The other IP53 topologies have no graphics slot. :ref:`sgi-sn-graphics-pipes`
-describes how slots, defaults and refusals work, and
-:doc:`hardware/odyssey` describes the board.
+The ``onyx4-g2`` topology builds a G2 graphics brick as a second PIC
+beside the IO9's. The Onyx 4 guide says a G2 is a graphics-only I/O brick
+cabled to the host's XIO connector and holds two pipes
+(:src:`007-4634-002 p. 1-2, 14, 20`), *established*. The IP35 PROM numbers a
+node's embedded crossbar ports 8 to 15 and takes a PIC's widget number to be
+the port it sits behind, a *software expectation* from the widget scan at
+``0x1fc4afbc`` of :src:`ip35-prom-6.210`, which
+:src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md` agrees with. The one G2 inventory
+that numbers its bridge prints widget 10 (:src:`irixnet-thread-2263`),
+*observed*, and the PROM sends the type request for widget 10 to the
+attached brick, so the model joins the G2's PIC at widget 10 and moves the host's own port, the
+crossbar master of both PICs and the port the Bedrock reports for itself,
+to 11, an *approximation*: a free port, which no PROM scan or G2 capture
+gives, with the Onyx 350 PROM trace the one 11 in evidence. The G2's 10 stays
+the *software expectation*. The ``ip53-runtime`` ``host-widget`` field
+of the topology carries that port; the other IP53 products leave it
+unset, which means 10, and keep it there in this model: the published
+Onyx 350 PROM trace prints its Bedrock as widget 0xb, so moving the family
+is a separate change. Whether that 10 is numbered inside the brick, as
+the capture's bridge line reads, or at the host's port is *unknown*. That
+a G2 carries a PIC, and one pipe at PCI device 1 of each of its two heads,
+are *inferred* from the PIC's two heads, the two pipes of a brick and the
+pipe's ``pci id 1`` in the owner's inventory (:src:`irixnet-thread-2263`).
+
+An ``ati-r300`` pipe
+is optional, placed with ``-device ati-r300,bus=pic-g2-head-0.0,addr=1``
+or ``bus=pic-g2-head-1.0``, and a head left empty has no card
+(:doc:`hardware/ati-r300`). The other IP53 topologies have no ATI slot.
+:ref:`sgi-sn-graphics-pipes` describes how slots, defaults and refusals
+work, and :doc:`hardware/odyssey` describes the VPro board.
 
 .. _sgi-ip53-unknowns:
 

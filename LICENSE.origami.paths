@@ -194,6 +194,7 @@ hw/mips/sgi/models/layers/modules/ip53-onyx350-module.yaml
 hw/mips/sgi/models/layers/modules/ip53-origin350-module.yaml
 hw/mips/sgi/models/layers/modules/ip59-cx-brick.yaml
 hw/mips/sgi/models/layers/modules/ip59-onyx350-module.yaml
+hw/mips/sgi/models/layers/modules/ip59-onyx4-g2-module.yaml
 hw/mips/sgi/models/layers/modules/ip59-onyx4-module.yaml
 hw/mips/sgi/models/layers/modules/ip59-origin350-module.yaml
 hw/mips/sgi/models/layers/modules/ip59-tezro-module.yaml
@@ -268,7 +269,6 @@ hw/mips/sgi/models/onyx2-rack.yaml
 hw/mips/sgi/models/onyx350-base.yaml
 hw/mips/sgi/models/onyx350.yaml
 hw/mips/sgi/models/onyx350-observed-module.yaml
-hw/mips/sgi/models/onyx4-g2.yaml
 hw/mips/sgi/models/onyx4-g2n.yaml
 hw/mips/sgi/models/onyx4.yaml
 hw/mips/sgi/models/origin200-dual.yaml

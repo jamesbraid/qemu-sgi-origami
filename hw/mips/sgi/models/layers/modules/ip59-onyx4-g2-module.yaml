@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Onyx 4 host with an IP59 node board and a G2 graphics brick on its XIO
+# port: the host module plus a second PIC with an optional pipe at device 1
+# of each head.
+layer_version: 1
+sources:
+  g2-guide: "007-4634-002 printed pages 1-2, 14 and 20: G2 is a graphics-only I/O brick with two pipes, cabled to the host's XIO port"
+  g2-hinv: "web:irixnet-thread-2263  owner Onyx 4 inventory: per pipe a Bridge entry, then a PCI VGA function and an adapter of vendor 1002, device 4e47, at PCI id 1"
+  g2-host-mapping: "qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-pic  the PIC joins the host PIC's crossbar at a free link"
+  g2-prom-type-request: "firmware:ip35-prom-6.210 the brick-type request at 0x1fc4ecf8 sends a PIC at widget 10 to destination 0x4ffff006, and bridge discovery at 0x1fc4b384 builds the graphics board only for reply 'V' (0x56)"
+layer:
+  kind: module
+  id: ip59-onyx4-g2-module
+  extends: ip59-onyx4-module.yaml
+  data:
+    components:
+      - id: g2-brick
+        name: G2 graphics brick
+        kind: chassis
+        provenance: vendor-document
+        sources: [g2-guide]
+        notes: >-
+          Two pipes per brick, two displays per pipe. The brick has no node
+          board and no boot I/O, unlike the G2N.
+      - id: g2-board
+        name: G2 PIC board
+        kind: board
+        parent: g2-brick
+        identity: {notes: "The G2 board part and revision are unknown."}
+        provenance: derived
+        sources: [g2-hinv]
+        notes: >-
+          The kernel's pipe walker accepts a PIC or an XBridge as a pipe's
+          parent. That a G2 carries a PIC is inferred from the PIC's two
+          heads and the two pipes of a brick; no inventory prints the part.
+      - id: g2
+        name: PIC of the G2 brick
+        kind: pci-host-bridge
+        hardware_kind: pic
+        datasheet_contracts:
+          - qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-pic
+        pci_host_bridge: {heads: 2}
+        parent: g2-board
+        provenance: derived
+        sources: [g2-hinv, g2-host-mapping]
+        notes: >-
+          One pipe on each head is inferred from two pipes per brick and the
+          two heads of a PIC.
+    buses:
+      - {id: g2-pipe0-bus, name: "G2 pipe 0, PCI bus of PIC head 0", kind: pci, master: g2, provenance: derived, sources: [g2-hinv]}
+      - {id: g2-pipe1-bus, name: "G2 pipe 1, PCI bus of PIC head 1", kind: pci, master: g2, provenance: derived, sources: [g2-hinv]}
+    connections:
+      - component: g2
+        bus: xio
+        role: bridge-upstream
+        widget: 10
+        controlled_by: bedrock
+        provenance: derived
+        sources: [g2-host-mapping, g2-prom-type-request]
+        xio:
+          physical_attachment: direct-link
+          enumerated_widget: 10
+          discovery_widget: 10
+          decoded_widgets: [10]
+          identity_aliases:
+            - {widget: 10, roles: [enumerated, discovery, decoded, legacy]}
+        notes: >-
+          The IP35 PROM sends a type request for a PIC at widget 10 to the
+          G2's own controller, and the one G2 inventory that numbers its
+          bridge says 10. The host's own crossbar port is 11 here, so the
+          G2 takes the port the host keeps in the other products; whether
+          10 is numbered inside the brick is unknown.
+      - {component: g2, bus: g2-pipe0-bus, role: bridge-downstream, pci_head: 0, provenance: derived, sources: [g2-hinv]}
+      - {component: g2, bus: g2-pipe1-bus, role: bridge-downstream, pci_head: 1, provenance: derived, sources: [g2-hinv]}

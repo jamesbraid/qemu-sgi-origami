@@ -24,7 +24,15 @@ static const char *const sgi_graphics_devices[] = {
     [SGI_MODEL_GRAPHICS_FAMILY_KIND_ODYSSEY] = "sgi-odyssey",
     [SGI_MODEL_GRAPHICS_FAMILY_KIND_KONA] = "sgi-kona",
     [SGI_MODEL_GRAPHICS_FAMILY_KIND_PSITECH] = "psitech-rad4",
+    [SGI_MODEL_GRAPHICS_FAMILY_KIND_VOYAGER] = "ati-r300",
 };
+
+/* A PCI card, placed by bus= and addr= where the others take slot=. */
+static bool sgi_graphics_pci_family(SGIModelGraphicsFamilyKind family)
+{
+    return family == SGI_MODEL_GRAPHICS_FAMILY_KIND_PSITECH ||
+           family == SGI_MODEL_GRAPHICS_FAMILY_KIND_VOYAGER;
+}
 
 bool sgi_graphics_pipe_family(DeviceState *dev,
                               SGIModelGraphicsFamilyKind *family)
@@ -121,7 +129,7 @@ const SGIModelGraphicsSlot *sgi_graphics_pipe_slot(
 {
     SGIModelGraphicsSlotList *s;
 
-    if (family == SGI_MODEL_GRAPHICS_FAMILY_KIND_PSITECH) {
+    if (sgi_graphics_pci_family(family)) {
         PCIDevice *pci = PCI_DEVICE(dev);
         const char *bus = dev->parent_bus ? dev->parent_bus->name : NULL;
 
@@ -365,7 +373,7 @@ bool sgi_graphics_check_pipe(SGIGraphicsPipes *pipes, DeviceState *dev,
     slots = sgi_graphics_slot_placements(g);
     slot = sgi_graphics_pipe_slot(g, dev, family);
     if (!slot) {
-        if (family == SGI_MODEL_GRAPHICS_FAMILY_KIND_PSITECH) {
+        if (sgi_graphics_pci_family(family)) {
             PCIDevice *pci = PCI_DEVICE(dev);
 
             if (pci->devfn < 0) {
