@@ -17,6 +17,7 @@
 #include "hw/display/sgi-gpu-kona.h"
 #include "hw/display/sgi/gpu-lend.h"
 #include "hw/display/sgi/engine-host.h"
+#include "hw/display/sgi/head-guard.h"
 #include "hw/mips/sgi/pi-gfx.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-kona.h"
@@ -218,6 +219,7 @@ static void kona_pump(SGIKonaState *s)
         return;
     }
     s->in_pump = true;
+    sgi_head_work_enter_work();
     for (unsigned i = 0; i < KONA_PUMP_SLICES; i++) {
         size_t ran = iris_engine_run(s->engine, KONA_RUN_OPS);
 
@@ -236,6 +238,7 @@ static void kona_pump(SGIKonaState *s)
         kona_check_fault(s);
     }
     kona_follow_timing(s);
+    sgi_head_work_leave();
     s->in_pump = false;
 }
 
@@ -327,6 +330,7 @@ static MemTxResult kona_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     KonaWait waited = { 0 };
     int r;
 
+    sgi_head_work_enter_work();
     /* A status read sees finished work and the retrace that is due. */
     kona_pump(s);
     while ((r = iris_engine_read(s->engine, addr, size * 8, &value)) ==
@@ -342,6 +346,7 @@ static MemTxResult kona_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     }
     trace_sgi_kona_pio_read(seq, cpu, addr, value, size, vtime);
     *data = value;
+    sgi_head_work_leave();
     return MEMTX_OK;
 }
 
@@ -364,6 +369,7 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
     KonaWait waited = { 0 };
     int r;
 
+    sgi_head_work_enter_work();
     trace_sgi_kona_pio_write(s->trace_sequence++,
                              current_cpu ? current_cpu->cpu_index : -1, addr,
                              value, size, kona_trace_vtime());
@@ -391,6 +397,7 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
     }
     /* What the store raised, and the credit it earned, go out now. */
     kona_pump(s);
+    sgi_head_work_leave();
     return MEMTX_OK;
 }
 
@@ -978,6 +985,25 @@ static void kona_reset_hold(Object *obj, ResetType type)
     sgi_scanout_reset(&s->scanout);
 }
 
+/* Host-only qtest: the time spent inside accesses and the pump, in ns. */
+static bool kona_test_get_busy_timing(Object *obj, Error **errp)
+{
+    return sgi_head_busy_enabled();
+}
+
+static void kona_test_set_busy_timing(Object *obj, bool value, Error **errp)
+{
+    sgi_head_busy_enable(value);
+}
+
+static void kona_test_get_busy_ns(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    uint64_t ns = sgi_head_busy_ns();
+
+    visit_type_uint64(v, name, &ns, errp);
+}
+
 /* Host-only qtest: frames lent to GPU viewers. */
 static void kona_test_get_lent(Object *obj, Visitor *v, const char *name,
                                void *opaque, Error **errp)
@@ -1080,6 +1106,11 @@ static void kona_instance_init(Object *obj)
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,
                         kona_test_get_display_pixel, NULL, NULL, NULL);
     if (qtest_driver()) {
+        object_property_add_bool(obj, "x-test-busy-timing",
+                                 kona_test_get_busy_timing,
+                                 kona_test_set_busy_timing);
+        object_property_add(obj, "x-test-busy-ns", "uint64", NULL,
+                            kona_test_get_busy_ns, NULL, NULL, NULL);
         object_property_add(obj, "x-test-engine-fault", "uint32", NULL, NULL,
                             kona_test_set_fault, NULL, NULL);
     }
