@@ -508,7 +508,7 @@ static const RtStep mgras[] = {
     RT_DONE
 };
 
-/* A one-RE board's single PP1 XMAP, mode entry 3. */
+/* The XMAP, mode entry 3: the engine has one register file for every PP1. */
 static const RtStep mgras_xmap[] = {
     W8(MGRAS(0x071c88), 3 << 2),
     W32(MGRAS(0x071e00), 15 << 5),
@@ -521,99 +521,12 @@ static const RtDevice dev_mgras = { "sgi-mgras", mgras, XIO_WIDGET(15) };
 static const RtDevice dev_mgras_xmap = { "sgi-mgras XMAP", mgras_xmap,
                                        XIO_WIDGET(15) };
 
-/*
- * A two-RE board has four PP1s, each with its own XMAP register file
- * behind PP1SELECT. Give each one different contents and read each back
- * through the selector, leaving PP1 1 selected.
- */
-#define MGRAS_PP1_SELECT        MGRAS(0x071c08)
-#define MGRAS_XMAP_INDEX        MGRAS(0x071c88)
-#define PP1(n)                  ((n) << 1)
-
-static const RtStep mgras_pp1s[] = {
-    W8(MGRAS_PP1_SELECT, PP1(0)),
-    W8(MGRAS_XMAP_INDEX, 0),
-    W32(MGRAS(0x071e00), 0x100),                 /* main mode */
-    W32(MGRAS(0x071d80), 0x10),                  /* buffer select */
-    W32(MGRAS(0x071e80), 0x20),                  /* overlay mode */
-    W32(MGRAS(0x071d00), 0x1000),                /* configuration */
-    W32(MGRAS(0x071d08), 0x2000),
-    W8(MGRAS_XMAP_INDEX, 4),
-    W8(MGRAS_PP1_SELECT, PP1(1)),
-    W8(MGRAS_XMAP_INDEX, 0),
-    W32(MGRAS(0x071e00), 0x101),
-    W32(MGRAS(0x071d80), 0x11),
-    W32(MGRAS(0x071e80), 0x21),
-    W32(MGRAS(0x071d00), 0x1001),
-    W32(MGRAS(0x071d08), 0x2001),
-    W8(MGRAS_XMAP_INDEX, 8),
-    W8(MGRAS_PP1_SELECT, PP1(2)),
-    W8(MGRAS_XMAP_INDEX, 0),
-    W32(MGRAS(0x071e00), 0x102),
-    W32(MGRAS(0x071d80), 0x12),
-    W32(MGRAS(0x071e80), 0x22),
-    W32(MGRAS(0x071d00), 0x1002),
-    W32(MGRAS(0x071d08), 0x2002),
-    W8(MGRAS_XMAP_INDEX, 12),
-    W8(MGRAS_PP1_SELECT, PP1(3)),
-    W8(MGRAS_XMAP_INDEX, 0),
-    W32(MGRAS(0x071e00), 0x103),
-    W32(MGRAS(0x071d80), 0x13),
-    W32(MGRAS(0x071e80), 0x23),
-    W32(MGRAS(0x071d00), 0x1003),
-    W32(MGRAS(0x071d08), 0x2003),
-    W8(MGRAS_XMAP_INDEX, 16),
-    W8(MGRAS_PP1_SELECT, PP1(1)),
-    M32(MGRAS_PP1_SELECT),
-    S8(MGRAS_PP1_SELECT, PP1(0)),
-    M8(MGRAS_XMAP_INDEX),
-    S8(MGRAS_XMAP_INDEX, 0),
-    M32(MGRAS(0x071e00)),
-    M32(MGRAS(0x071d80)),
-    M32(MGRAS(0x071e80)),
-    M32(MGRAS(0x071d00)),
-    M32(MGRAS(0x071d08)),
-    S8(MGRAS_XMAP_INDEX, 4),
-    S8(MGRAS_PP1_SELECT, PP1(1)),
-    M8(MGRAS_XMAP_INDEX),
-    S8(MGRAS_XMAP_INDEX, 0),
-    M32(MGRAS(0x071e00)),
-    M32(MGRAS(0x071d80)),
-    M32(MGRAS(0x071e80)),
-    M32(MGRAS(0x071d00)),
-    M32(MGRAS(0x071d08)),
-    S8(MGRAS_XMAP_INDEX, 8),
-    S8(MGRAS_PP1_SELECT, PP1(2)),
-    M8(MGRAS_XMAP_INDEX),
-    S8(MGRAS_XMAP_INDEX, 0),
-    M32(MGRAS(0x071e00)),
-    M32(MGRAS(0x071d80)),
-    M32(MGRAS(0x071e80)),
-    M32(MGRAS(0x071d00)),
-    M32(MGRAS(0x071d08)),
-    S8(MGRAS_XMAP_INDEX, 12),
-    S8(MGRAS_PP1_SELECT, PP1(3)),
-    M8(MGRAS_XMAP_INDEX),
-    S8(MGRAS_XMAP_INDEX, 0),
-    M32(MGRAS(0x071e00)),
-    M32(MGRAS(0x071d80)),
-    M32(MGRAS(0x071e80)),
-    M32(MGRAS(0x071d00)),
-    M32(MGRAS(0x071d08)),
-    S8(MGRAS_XMAP_INDEX, 16),
-    S8(MGRAS_PP1_SELECT, PP1(1)),
-    RT_DONE
-};
-
-static const RtDevice dev_mgras_pp1s = { "sgi-mgras PP1 XMAPs", mgras_pp1s,
-                                       XIO_WIDGET(15) };
-
 static const RtDevice *const origin2000_mgras_devices[] = {
     &dev_sn0_far_hubs, &dev_sn0_xbow, &dev_mgras, &dev_mgras_xmap, NULL
 };
 
 static const RtDevice *const origin2000_mgras_two_re_devices[] = {
-    &dev_sn0_far_hubs, &dev_sn0_xbow, &dev_mgras, &dev_mgras_pp1s, NULL
+    &dev_sn0_far_hubs, &dev_sn0_xbow, &dev_mgras, &dev_mgras_xmap, NULL
 };
 
 /* ---- Octane (IP30): IMPACT SI at crosstalk widget 0xb, main memory ---- */

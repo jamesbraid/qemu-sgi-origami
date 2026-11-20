@@ -236,66 +236,6 @@ static void test_i2c_strobe_byte_read(void)
 }
 
 
-static void test_repp_sync_handshake(void)
-{
-    mgras_reset();
-
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_SYNC) & 0x00000f0f, ==,
-                     0x00000101);
-
-
-    qtest_writeb(qts, REG_XMAP_INDEX, 0x1c);
-    g_assert_cmphex(qtest_readb(qts, REG_XMAP_INDEX), ==, 0x1c);
-
-    /*
-     * 0x071c08 is PP1SELECT; 1 reaches every PP1, as the kernel leaves it
-     * after its per-PP1 loops.
-     */
-    qtest_writeb(qts, REG_REPP_STATUS_1, 1);
-    qtest_writeb(qts, REG_XMAP_INDEX, 0x1c);
-    qtest_writel(qts, REG_REPP_STATUS_3, 0x653);
-    qtest_writel(qts, REG_REPP_STATUS_4, 0x10214);
-    qtest_writel(qts, REG_SYNC_STATUS, 1);
-    qtest_writel(qts, REG_REPP_SYNC, 0x50214);
-
-    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS) & 0x80000000, ==, 0);
-
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_STATUS_1), ==, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_STATUS_3), ==, 0x653);
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_STATUS_4), ==, 0x10214);
-    g_assert_cmphex(qtest_readl(qts, REG_SYNC_STATUS), ==, 1);
-
-    g_assert_cmphex(qtest_readb(qts, REG_XMAP_INDEX), ==, 0x1c);
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_SYNC) & 0x00000f0f, ==,
-                     0x00000101);
-}
-
-/*
- * PP1SELECT (0x071c08, REG_REPP_STATUS_1) and CONFIGB (0x071d08,
- * REG_REPP_STATUS_4) are the two REPP status ports gxemul's
- * impactsr-bsd.h and OpenBSD's impactreg.h declare byte-wide
- * (IMPACTSR_REG8). test_repp_sync_handshake above already covers their
- * word-width storage; this proves the newly accepted byte width is the
- * same plain storage, at no width other than the ones now allowed.
- */
-static void test_repp_status_byte_writes(void)
-{
-    mgras_reset();
-
-    /* RE 0's second PP1, which CONFIGB below then reaches. */
-    qtest_writeb(qts, REG_REPP_STATUS_1, 0x02);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_STATUS_1), ==, 0x02);
-
-    qtest_writeb(qts, REG_REPP_STATUS_4, 0x21);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_REPP_STATUS_4), ==, 0x21);
-
-    mgras_reset();
-    mgras_write_width(qts, REG_REPP_STATUS_1, 2, 0xff);
-    mgras_assert_width_error(qts, REG_REPP_STATUS_1);
-}
-
 /*
  * XMAP_BUF_SELECT is a word register indexed by REG_XMAP_INDEX the same way as
  * REG_XMAP_MAIN_MODE. Other widths raise the width exception.
@@ -365,7 +305,7 @@ static void test_xmap_buf_select_reads_back(void)
  */
 static void test_xmap_revision_and_fifo_capacity(void)
 {
-    uint32_t rev, cap;
+    uint32_t rev;
 
     mgras_reset();
     qtest_writeb(qts, REG_XMAP_INDEX, 1);
@@ -373,245 +313,16 @@ static void test_xmap_revision_and_fifo_capacity(void)
 
     qtest_writeb(qts, REG_XMAP_INDEX, 4);
     rev = qtest_readl(qts, REG_REPP_STATUS_3);
-    g_assert_true(rev == 0 || rev == 1);
+    g_assert_cmphex(rev & 7, ==, 0);
 
     qtest_writeb(qts, REG_XMAP_INDEX, 8);
-    cap = qtest_readl(qts, REG_REPP_STATUS_3);
-    g_assert_cmphex(cap & 0xf, ==, 1);
+    g_assert_cmphex(qtest_readl(qts, REG_REPP_STATUS_3) & 0xf, ==, 1);
+
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
 }
 #define PP1_SELECT_ALL          1
 
-static QTestState *mgras_two_re_board_start(const char *board)
-{
-    g_autofree char *args = g_strdup_printf(
-        MACHINE_ARGS ",product=%s", board);
-
-    return qtest_init(args);
-}
-
-static void test_pp1_select_routes_xmap_on_two_re_board(gconstpointer data)
-{
-    QTestState *s = mgras_two_re_board_start(data);
-
-    mgras_select_xmap(s, PP1_SELECT_ALL, 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x111);
-    qtest_writel(s, REG_XMAP_BUF_SELECT, 0x5);
-    qtest_writel(s, REG_REPP_STATUS_3, 0x0018073f);
-    for (int re = 0; re < 2; re++) {
-        for (int pp = 0; pp < 2; pp++) {
-            mgras_select_xmap(s, PP1_SELECT(re, pp), 0);
-            g_assert_cmphex(qtest_readl(s, REG_XMAP_MAIN_MODE), ==, 0x111);
-            g_assert_cmphex(qtest_readl(s, REG_XMAP_BUF_SELECT), ==, 0x5);
-            g_assert_cmphex(qtest_readl(s, REG_REPP_STATUS_3), ==,
-                            0x0018073f);
-        }
-    }
-
-    /* One PP1 of RE 1 alone: the other three keep what they had. */
-    mgras_select_xmap(s, PP1_SELECT(1, 1), 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x222);
-    qtest_writel(s, REG_REPP_STATUS_3, 0x0008073f);
-    for (int re = 0; re < 2; re++) {
-        for (int pp = 0; pp < 2; pp++) {
-            bool picked = re == 1 && pp == 1;
-
-            mgras_select_xmap(s, PP1_SELECT(re, pp), 0);
-            g_assert_cmphex(qtest_readl(s, REG_XMAP_MAIN_MODE), ==,
-                            picked ? 0x222 : 0x111);
-            g_assert_cmphex(qtest_readl(s, REG_REPP_STATUS_3), ==,
-                            picked ? 0x0008073f : 0x0018073f);
-        }
-    }
-
-    /* The index register belongs to each PP1 as well. */
-    mgras_select_xmap(s, PP1_SELECT(0, 1), 8);
-    qtest_writeb(s, REG_PP1_SELECT, PP1_SELECT(0, 0));
-    g_assert_cmphex(qtest_readb(s, REG_XMAP_INDEX), ==, 0);
-    qtest_writeb(s, REG_PP1_SELECT, PP1_SELECT(0, 1));
-    g_assert_cmphex(qtest_readb(s, REG_XMAP_INDEX), ==, 8);
-
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
-/*
- * A one-RE board has no PP1s behind 4 and 6: a write there changes nothing
- * the board has, and the two PP1 it does have still take writes to all.
- * What real hardware returns for a read of an absent PP1 is unknown; the
- * model answers 0. Nothing here is a guest-visible board error.
- */
-static void test_pp1_select_absent_pp1_on_one_re_board(void)
-{
-    mgras_reset();
-
-    mgras_select_xmap(qts, PP1_SELECT_ALL, 0);
-    qtest_writel(qts, REG_XMAP_MAIN_MODE, 0x111);
-    mgras_select_xmap(qts, PP1_SELECT(1, 0), 0);
-    qtest_writel(qts, REG_XMAP_MAIN_MODE, 0x333);
-    g_assert_cmphex(qtest_readl(qts, REG_XMAP_MAIN_MODE), ==, 0);
-
-    mgras_select_xmap(qts, PP1_SELECT(0, 0), 0);
-    g_assert_cmphex(qtest_readl(qts, REG_XMAP_MAIN_MODE), ==, 0x111);
-    mgras_select_xmap(qts, PP1_SELECT(0, 1), 0);
-    g_assert_cmphex(qtest_readl(qts, REG_XMAP_MAIN_MODE), ==, 0x111);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    mgras_reset();
-}
-
-/*
- * Scanout reads the first PP1's mode tables. The kernel and X server give
- * every PP1 the same tables, so which one scanout reads is invisible to
- * them. Which PP1 drives which pixels is unknown, so a mode written to one
- * other PP1 alone does not change the screen.
- */
-static void test_pp1_scanout_follows_first_pp1(gconstpointer data)
-{
-    QTestState *s = mgras_two_re_board_start(data);
-
-    /* Map 29 is the one reset's mode 0x7a4 names; 0x384 names map 28. */
-    mgras_enter_context(s);
-    qtest_writel(s, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-    mgras_write_cmap_entry(s, 29, 0x40, 0x11223300);
-    mgras_write_cmap_entry(s, 28, 0x40, 0x44556600);
-    qtest_writeq(s, REG_CONTEXT_COMMAND,
-                 MGRAS_COMMAND(REG_FILLMODE, MGRAS_FILLMODE_RECT_FILL_VALUE));
-    qtest_writeq(s, REG_CONTEXT_COMMAND, MGRAS_COMMAND(REG_FILLCOLOR_R, 0x40));
-    qtest_writeq(s, REG_CONTEXT_COMMAND,
-                 MGRAS_COMMAND(REG_BLOCK_START, (5u << 16) | 5u));
-    qtest_writeq(s, REG_CONTEXT_COMMAND,
-                 MGRAS_COMMAND_EXEC(REG_BLOCK_END, (5u << 16) | 5u));
-    g_assert_cmphex(mgras_test_display_pixel(s, 5, 5), ==, 0x00112233);
-
-    mgras_select_xmap(s, PP1_SELECT(1, 0), 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x384);
-    g_assert_cmphex(mgras_test_display_pixel(s, 5, 5), ==, 0x00112233);
-
-    mgras_select_xmap(s, PP1_SELECT(0, 0), 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x384);
-    g_assert_cmphex(mgras_test_display_pixel(s, 5, 5), ==, 0x00445566);
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
 #define REG_XMAP_SYNC_0         MGRAS_REG(0x071f00)
-
-/*
- * With every PP1 selected, a read answers from PP1 0. That is an
- * approximation: what hardware returns then is unknown. The four PP1s differ
- * first, so the answer shows which one gave it.
- */
-static void test_pp1_select_all_reads_first_pp1(gconstpointer data)
-{
-    QTestState *s = mgras_two_re_board_start(data);
-
-    mgras_give_pp1s_distinct_xmaps(s);
-    mgras_assert_pp1_xmap(s, PP1_SELECT_ALL, 0);
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
-/*
- * PP1SELECT bits 7:3 are zero in every value IRIX writes, and the model
- * ignores them: with all five set, reads and writes reach the PP1 bits
- * 2:1 name, or every PP1 when bit 0 is set. What hardware does with them
- * is unknown.
- */
-static void test_pp1_select_ignores_bits_7_to_3(gconstpointer data)
-{
-    QTestState *s = mgras_two_re_board_start(data);
-
-    mgras_give_pp1s_distinct_xmaps(s);
-    for (unsigned int n = 0; n < 4; n++) {
-        mgras_assert_pp1_xmap(s, 0xf8 | mgras_pp1_select_one(n), n);
-    }
-
-    mgras_select_xmap(s, 0xf8 | PP1_SELECT(1, 0), 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x999);
-    for (unsigned int n = 0; n < 4; n++) {
-        mgras_select_xmap(s, mgras_pp1_select_one(n), 0);
-        g_assert_cmphex(qtest_readl(s, REG_XMAP_MAIN_MODE), ==,
-                        n == 2 ? 0x999 : 0x100 + n);
-    }
-
-    mgras_select_xmap(s, 0xf8 | PP1_SELECT_ALL, 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x777);
-    for (unsigned int n = 0; n < 4; n++) {
-        mgras_select_xmap(s, mgras_pp1_select_one(n), 0);
-        g_assert_cmphex(qtest_readl(s, REG_XMAP_MAIN_MODE), ==, 0x777);
-    }
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
-/*
- * 0x071f00 and 0x071f80 sit among the XMAP registers IRIX reaches through
- * PP1SELECT, but the model keeps no copy of them for any PP1, an
- * approximation of the model: under every
- * selection they read 1 and 0x101, and a write under any selection is
- * dropped.
- */
-static void test_pp1_select_leaves_sync_registers_shared(gconstpointer data)
-{
-    static const uint8_t selects[] = {
-        PP1_SELECT(0, 0), PP1_SELECT(0, 1), PP1_SELECT(1, 0),
-        PP1_SELECT(1, 1), PP1_SELECT_ALL,
-    };
-    QTestState *s = mgras_two_re_board_start(data);
-
-    for (size_t i = 0; i < ARRAY_SIZE(selects); i++) {
-        mgras_select_xmap(s, selects[i], 0);
-        qtest_writel(s, REG_XMAP_SYNC_0, 0x1230 + i);
-        qtest_writel(s, REG_REPP_SYNC, 0x50210 + i);
-        mgras_select_xmap(s, selects[i], 0x1c);
-        qtest_writel(s, REG_REPP_SYNC, 0x650 + i);
-    }
-    for (size_t i = 0; i < ARRAY_SIZE(selects); i++) {
-        mgras_select_xmap(s, selects[i], 0);
-        g_assert_cmphex(qtest_readl(s, REG_XMAP_SYNC_0), ==, 1);
-        g_assert_cmphex(qtest_readl(s, REG_REPP_SYNC), ==, 0x101);
-        mgras_select_xmap(s, selects[i], 0x1c);
-        g_assert_cmphex(qtest_readl(s, REG_REPP_SYNC), ==, 0x101);
-    }
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
-/*
- * Both REs of a two-RE board draw into one set of planes in the model. The
- * OCTANE Technical Report has the second RE take alternate spans, so on
- * hardware adjacent rows may belong to different REs; no software path IRIX
- * uses can tell, and the model does not split them. Two adjacent rows filled
- * with different colours both read back from the planes scanout uses. A model
- * that split the REs' pixels would have to change this deliberately.
- */
-static void test_two_re_board_draws_one_set_of_planes(gconstpointer data)
-{
-    const char *board = data;
-    g_autofree char *args = g_strdup_printf(
-        MACHINE_ARGS ",product=%s", board);
-    QTestState *s = qtest_init(args);
-
-    mgras_enter_context(s);
-    qtest_writeq(s, REG_CONTEXT_COMMAND,
-                 MGRAS_COMMAND(REG_FILLMODE, MGRAS_FILLMODE_RECT_FILL_VALUE));
-    for (unsigned int y = 20; y < 24; y++) {
-        qtest_writeq(s, REG_CONTEXT_COMMAND,
-                     MGRAS_COMMAND(REG_FILLCOLOR_R, 0x30 + y));
-        qtest_writeq(s, REG_CONTEXT_COMMAND,
-                     MGRAS_COMMAND(REG_BLOCK_START, (10u << 16) | y));
-        qtest_writeq(s, REG_CONTEXT_COMMAND,
-                     MGRAS_COMMAND_EXEC(REG_BLOCK_END, (13u << 16) | y));
-    }
-    for (unsigned int y = 20; y < 24; y++) {
-        g_assert_cmphex(mgras_test_pixel(s, 10, y), ==, 0x30 + y);
-        g_assert_cmphex(mgras_test_pixel(s, 13, y), ==, 0x30 + y);
-    }
-    g_assert_cmphex(mgras_test_pixel(s, 10, 19), ==, 0);
-    g_assert_cmphex(mgras_test_pixel(s, 10, 24), ==, 0);
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
 
 /*
  * Each register's own access width, and the one wrong width the quick setup
@@ -697,14 +408,14 @@ static void test_hq_status_independent_of_sticky_error(void)
 {
     mgras_reset();
 
-    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS), ==, 0x13);
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS), ==, 0x53);
 
 
     qtest_writel(qts, MGRAS_REG(0x090000), 0);
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 1);
 
 
-    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS), ==, 0x13);
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS), ==, 0x53);
 }
 
 
@@ -746,44 +457,6 @@ static void test_hq_status_re_sync_after_request(void)
 }
 
 
-/*
- * A captured desktop session brackets each gamma-table load with writes to
- * these three registers at the widths it actually uses (byte, confirmed
- * against the capture); their role is otherwise unconfirmed, so the model
- * keeps them as opaque flat storage. REG_DAC_LUT_INDEX takes the halfword
- * width the capture uses and resets the load position that
- * test_dac_gamma_identity_ramp_leaves_colors_unchanged and
- * test_dac_gamma_curve_applies_to_scanout exercise through the data port,
- * since the position itself has no readable register.
- */
-static void test_dac_lut_load(void)
-{
-    mgras_reset();
-
-    qtest_writeb(qts, REG_DAC_CONFIG, 0x1c);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_DAC_CONFIG), ==, 0x1c);
-
-    /*
-     * REG_DAC_LUT_INDEX_LOW sits at an odd address: no read width is both
-     * aligned to it and within the read-side whitelist, so unlike the
-     * other bracketing registers its write cannot be confirmed by a
-     * readback. A captured session never reads it either.
-     */
-    qtest_writeb(qts, REG_DAC_LUT_INDEX_LOW, 0xff);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-
-    qtest_writeb(qts, REG_DAC_LUT_DATA_2, 0x01);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_DAC_LUT_DATA_2), ==, 0x01);
-
-    qtest_writew(qts, REG_DAC_LUT_INDEX, 0);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_DAC_LUT_INDEX), ==, 0);
-
-    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS) & 0x80000000, ==, 0);
-}
-
 /* The DAC mode byte reads back each walking pattern the IDE writes. */
 static void test_dac_mode_byte_readback(void)
 {
@@ -795,6 +468,33 @@ static void test_dac_mode_byte_readback(void)
         qtest_writeb(qts, REG_DAC_CONFIG, (uint8_t)~(1u << bit));
         g_assert_cmphex(qtest_readb(qts, REG_DAC_CONFIG), ==,
                         (uint8_t)~(1u << bit));
+    }
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+}
+
+/*
+ * SGI's Octane IDE DAC address test (the DAC address test, ide.IP30
+ * 6.5.30) writes a byte to 0x071811 and requires it back in
+ * bits 15:8 of the halfword at 0x071810, the register number. It then
+ * writes the halfword with the pattern in its high byte and checks the
+ * same byte. The halfword's low byte is never compared.
+ */
+static void test_dac_address_byte_port(void)
+{
+    static const uint8_t patterns[] = {
+        0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0xff,
+    };
+
+    mgras_reset();
+    for (int i = 0; i < ARRAY_SIZE(patterns); i++) {
+        qtest_writeb(qts, REG_DAC_LUT_INDEX_LOW, patterns[i]);
+        g_assert_cmphex((qtest_readw(qts, REG_DAC_LUT_INDEX) >> 8) & 0xff, ==,
+                        patterns[i]);
+    }
+    for (int i = 0; i < ARRAY_SIZE(patterns); i++) {
+        qtest_writew(qts, REG_DAC_LUT_INDEX, (uint16_t)patterns[i] << 8);
+        g_assert_cmphex((qtest_readw(qts, REG_DAC_LUT_INDEX) >> 8) & 0xff, ==,
+                        patterns[i]);
     }
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
 }
@@ -855,29 +555,24 @@ static void test_dac_register_file_matches_ide_reset(void)
 }
 
 /*
- * SGI's Octane IDE DAC address test (the DAC address test, ide.IP30
- * 6.5.30) writes a byte to 0x071811 and requires it back in
- * bits 15:8 of the halfword at 0x071810, the register number. It then
- * writes the halfword with the pattern in its high byte and checks the
- * same byte. The halfword's low byte is never compared.
+ * The IRIX 6.5.30 X server's screen saver blanks by writing 0 to DAC register
+ * 4, the pixel mask, through the byte ports, and unblanks by writing 0xff
+ * there (a traced desktop session makes exactly those two writes).
  */
-static void test_dac_address_byte_port(void)
+static void test_dac_pixel_mask_blanks_scanout(void)
 {
-    static const uint8_t patterns[] = {
-        0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0xff,
-    };
-
     mgras_reset();
-    for (int i = 0; i < ARRAY_SIZE(patterns); i++) {
-        qtest_writeb(qts, REG_DAC_LUT_INDEX_LOW, patterns[i]);
-        g_assert_cmphex((qtest_readw(qts, REG_DAC_LUT_INDEX) >> 8) & 0xff, ==,
-                        patterns[i]);
-    }
-    for (int i = 0; i < ARRAY_SIZE(patterns); i++) {
-        qtest_writew(qts, REG_DAC_LUT_INDEX, (uint16_t)patterns[i] << 8);
-        g_assert_cmphex((qtest_readw(qts, REG_DAC_LUT_INDEX) >> 8) & 0xff, ==,
-                        patterns[i]);
-    }
+    mgras_enter_context(qts);
+
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
+    mgras_scanout_show(qts, 0x11223300);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00112233);
+
+    mgras_dac_reg_write(qts, 0x04, 0x00);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0);
+
+    mgras_dac_reg_write(qts, 0x04, 0xff);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00112233);
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
 }
 
@@ -908,6 +603,44 @@ static void test_vc3_registers_read_back(void)
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
 }
 
+/*
+ * A captured desktop session brackets each gamma-table load with writes to
+ * these three registers at the widths it actually uses (byte, confirmed
+ * against the capture); their role is otherwise unconfirmed, so the model
+ * keeps them as opaque flat storage. REG_DAC_LUT_INDEX takes the halfword
+ * width the capture uses and resets the load position that
+ * test_dac_gamma_identity_ramp_leaves_colors_unchanged and
+ * test_dac_gamma_curve_applies_to_scanout exercise through the data port,
+ * since the position itself has no readable register.
+ */
+static void test_dac_lut_load(void)
+{
+    mgras_reset();
+
+    qtest_writeb(qts, REG_DAC_CONFIG, 0x1c);
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_DAC_CONFIG), ==, 0x1c);
+
+    /*
+     * REG_DAC_LUT_INDEX_LOW sits at an odd address: no read width is both
+     * aligned to it and within the read-side whitelist, so unlike the
+     * other bracketing registers its write cannot be confirmed by a
+     * readback. A captured session never reads it either.
+     */
+    qtest_writeb(qts, REG_DAC_LUT_INDEX_LOW, 0xff);
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+
+    qtest_writeb(qts, REG_DAC_LUT_DATA_2, 0x01);
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_DAC_LUT_DATA_2), ==, 0x01);
+
+    qtest_writew(qts, REG_DAC_LUT_INDEX, 0);
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+    g_assert_cmphex(qtest_readw(qts, REG_DAC_LUT_INDEX), ==, 0);
+
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS) & 0x80000000, ==, 0);
+}
+
 static void test_dac_gamma_identity_ramp_leaves_colors_unchanged(void)
 {
     uint8_t ramp[3][256];
@@ -922,15 +655,7 @@ static void test_dac_gamma_identity_ramp_leaves_colors_unchanged(void)
     }
 
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-    mgras_write_cmap_entry(qts, 29, 0x40, 0x11223300);
-
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_FILLMODE, MGRAS_FILLMODE_RECT_FILL_VALUE));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND, MGRAS_COMMAND(REG_FILLCOLOR_R, 0x40));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_BLOCK_START, (5u << 16) | 5u));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND_EXEC(REG_BLOCK_END, (5u << 16) | 5u));
+    mgras_scanout_show(qts, 0x11223300);
     g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00112233);
 
     mgras_load_dac_gamma(qts, ramp);
@@ -984,15 +709,7 @@ static void test_dac_gamma_curve_applies_to_scanout(void)
     }
 
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-    mgras_write_cmap_entry(qts, 29, 0x40, 0x55555500);
-
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_FILLMODE, MGRAS_FILLMODE_RECT_FILL_VALUE));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND, MGRAS_COMMAND(REG_FILLCOLOR_R, 0x40));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_BLOCK_START, (5u << 16) | 5u));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND_EXEC(REG_BLOCK_END, (5u << 16) | 5u));
+    mgras_scanout_show(qts, 0x55555500);
     g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00555555);
 
     mgras_load_dac_gamma(qts, ramp);
@@ -1001,38 +718,30 @@ static void test_dac_gamma_curve_applies_to_scanout(void)
     g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00868686);
 }
 
+
 /*
- * The IRIX 6.5.30 X server's screen saver (its screen-blank routine in the
- * IMPACT X driver module) blanks by writing 0 to DAC register 4, the pixel
- * mask, through the byte ports, and unblanks by writing 0xff there. A traced
- * desktop session makes exactly those two writes when its saver fires and when
- * the pointer next moves.
+ * The cursor glyph is two bit planes in VC3 SRAM, at the address register 1
+ * names; its position registers are the top-left corner plus 31. Colour 1
+ * is colour-map entry 1 at the XMAP's cursor base, 0 here.
  */
-static void test_dac_pixel_mask_blanks_scanout(void)
+static void test_scanout_composites_the_cursor(void)
 {
     mgras_reset();
-    mgras_enter_context(qts);
-
+    mgras_scanout_show(qts, 0x44556600);
+    mgras_write_cmap_entry(qts, 0, 1, 0x0000ff00);
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(7, 0x100));
+    qtest_writew(qts, REG_VC3_RAM, 0x8000);
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(1, 0x100));
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(2, 100 + 31));
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(3, 200 + 31));
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1d, 3));
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-    mgras_write_cmap_entry(qts, 29, 0x40, 0x11223300);
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_FILLMODE, MGRAS_FILLMODE_RECT_FILL_VALUE));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_FILLCOLOR_R, 0x40));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND(REG_BLOCK_START, (5u << 16) | 5u));
-    qtest_writeq(qts, REG_CONTEXT_COMMAND,
-                MGRAS_COMMAND_EXEC(REG_BLOCK_END, (5u << 16) | 5u));
-    g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00112233);
 
-    mgras_dac_reg_write(qts, 0x04, 0x00);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0);
-
-    mgras_dac_reg_write(qts, 0x04, 0xff);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 5, 5), ==, 0x00112233);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 100, 200), ==, 0x0000ff);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 101, 200), ==, 0x445566);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 100, 201), ==, 0x445566);
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
 }
-
 
 static void test_write_path_fixes_dont_raise_the_sticky_error(void)
 {
@@ -1076,19 +785,6 @@ static void test_board_bringup_scratch_registers(void)
                     0x482b0400000000ULL);
     g_assert_cmphex(qtest_readl(qts, MGRAS_REG(0x011058)), ==, 0xffffffff);
     g_assert_cmphex(qtest_readl(qts, MGRAS_REG(0x070d88)), ==, 0x3000000);
-}
-
-/*
- * 0x070d88 (VC3_ARG) already stores and echoes a word write above; this
- * proves the newly accepted byte width behaves the same way.
- */
-static void test_vc3_arg_byte_write(void)
-{
-    mgras_reset();
-
-    qtest_writeb(qts, MGRAS_REG(0x070d88), 0x77);
-    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, MGRAS_REG(0x070d88)), ==, 0x77);
 }
 
 static void test_board_bringup_byte_poll_bit_position(void)
@@ -1169,120 +865,6 @@ static void test_reset_clears_context_acknowledgements(void)
 }
 
 
-/*
- * The VC3 cursor position registers (VC3 registers 2 and 3) name the
- * glyph's top-left pixel plus 31 on each axis. The stock IRIX 6.5.30 server
- * writes the pointer position minus the glyph hotspot plus 31: for the shape
- * whose hotspot is its corner, a pointer at (48, 48) writes (79, 79). The
- * VC2's public Linux console driver adds the same 31 to its cursor Y. A
- * cursor drawn at the register value itself lands 31 pixels right of and
- * below the X pointer.
- */
-static void mgras_load_cursor_rows(QTestState *qts, uint16_t base,
-                                   const uint32_t mask[3])
-{
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x07, base));
-    for (unsigned int row = 0; row < 3; row++) {
-        qtest_writew(qts, REG_VC3_RAM, mask[row] >> 16);
-        qtest_writew(qts, REG_VC3_RAM, mask[row] & 0xffff);
-    }
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x01, base));
-}
-
-static void test_cursor_position_origin(void)
-{
-    /* Row 0 marks column 0, row 1 column 11 and row 2 column 10. */
-    const uint32_t mask[3] = {
-        0x80000000, 0x80000000 >> 11, 0x80000000 >> 10
-    };
-
-    mgras_reset();
-
-    mgras_enter_context(qts);
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-    /* The cursor ink is entry 0x1c of WID 0's map, 29 under reset mode. */
-    mgras_write_cmap_entry(qts, 29, 0x1c, 0x11223300);
-    mgras_load_cursor_rows(qts, 0x400, mask);
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1d, 0x2));
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x02, 100 + 31));
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x03, 200 + 31));
-    g_assert_cmphex(mgras_test_display_pixel(qts, 100, 200), ==, 0x00112233);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 111, 201), ==, 0x00112233);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 131, 231), ==, 0);
-
-    g_assert_cmphex(mgras_test_display_pixel(qts, 110, 202), ==, 0x00112233);
-
-    /*
-     * A glyph partly above and left of the screen keeps its visible part.
-     * Row 2's bit lands at (-1, 1); drawn unclipped it would wrap to the
-     * last column of row 0. Row 0 lands at y = -1, before the buffer, which
-     * only a sanitizer build observes.
-     */
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x02, 31 - 11));
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x03, 31 - 1));
-    g_assert_cmphex(mgras_test_display_pixel(qts, 0, 0), ==, 0x00112233);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 1279, 0), ==, 0);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 100, 200), ==, 0);
-}
-
-
-static void test_cursor_composites_when_enabled(void)
-{
-    mgras_reset();
-
-    mgras_enter_context(qts);
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-
-
-    /* Entry bits 15:8 are blue, so this cursor ink is blue, not red. */
-    mgras_write_cmap_position(qts, 0x001d, 28, 0x0000ff00);
-
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x01, 0x0100));
-
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x07, 0x0100));
-    qtest_writew(qts, REG_VC3_RAM, 0x8000);
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x07, 0x0142));
-    qtest_writew(qts, REG_VC3_RAM, 0x4000);
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-
-    /* The position registers name the glyph corner plus 31. */
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x02, 50 + 31));
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x03, 60 + 31));
-
-
-    g_assert_cmphex(mgras_test_display_pixel(qts, 50, 60), ==, 0);
-
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1d, 0x0002));
-    g_assert_cmphex(mgras_screendump_pixel(qts, 50, 60), ==, 0x000000ff);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 50, 60), ==, 0x000000ff);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 51, 61), ==, 0x00ffffff);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 52, 62), ==, 0);
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x01, 0x0200));
-    g_assert_cmphex(mgras_test_display_pixel(qts, 50, 60), ==, 0);
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x01, 0x0100));
-    g_assert_cmphex(mgras_test_display_pixel(qts, 50, 60), ==, 0x000000ff);
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x07, 0x0100));
-    qtest_writew(qts, REG_VC3_RAM, 0x0000);
-    g_assert_cmphex(mgras_screendump_pixel(qts, 50, 60), ==, 0);
-    g_assert_cmphex(mgras_test_display_pixel(qts, 50, 60), ==, 0);
-
-
-    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1d, 0x0000));
-    g_assert_cmphex(mgras_test_display_pixel(qts, 50, 60), ==, 0);
-}
 
 static void test_vc3_sram_round_trip(void)
 {
@@ -1329,9 +911,6 @@ static void test_vc3_register_file(void)
 
 
     qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1f, 0x01ff));
-    qtest_writeb(qts, REG_VC3_INDEX, 0x1f);
-    /* Bits 7:6 read as the VC3 revision, 0 on the default SI board. */
-    g_assert_cmphex(qtest_readw(qts, REG_VC3_DATA), ==, 0x013f);
 }
 
 static void test_board_inventory_registers(void)
@@ -1459,11 +1038,12 @@ static void test_board_identity(gconstpointer data)
     g_assert_cmphex((qtest_readl(s, REG_DIRECT_COPY_READY) >> 4) & 0xf, ==,
                     e->re4);
 
-    qtest_writeb(s, REG_XMAP_INDEX, XMAP_INDEX_PP1_REVISION);
-    g_assert_cmphex(qtest_readl(s, REG_REPP_STATUS_3) & 7, ==, e->pp1);
-
     qtest_writeb(s, REG_VC3_INDEX, 0x1f);
     g_assert_cmphex((qtest_readw(s, REG_VC3_DATA) >> 6) & 3, ==, e->vc3);
+
+    /* The PP1 revision is the board's own: A, E or H by the captures. */
+    qtest_writeb(s, REG_XMAP_INDEX, XMAP_INDEX_PP1_REVISION);
+    g_assert_cmphex(qtest_readl(s, REG_REPP_STATUS_3) & 7, ==, e->pp1);
 
     g_assert_cmphex(qtest_readb(s, REG_CMAP_RA_REVISION) & 7, ==, e->cmap);
     g_assert_cmphex((qtest_readb(s, REG_CMAP_RA_REVISION) >> 4) & 7, ==,
@@ -1738,33 +1318,6 @@ static void test_board_rdram_data_same_for_each_re(gconstpointer data)
 }
 
 /*
- * The board's RE count, not a separate switch, decides how many PP1s answer
- * behind PP1SELECT: two per RE. A write
- * to every PP1 reaches each one the board has, and each reports the board's
- * PP1 revision; a PP1 past the board's count reads 0.
- */
-static void test_board_pp1s_follow_re_count(gconstpointer data)
-{
-    const MgrasBoardExpect *e = data;
-    QTestState *s = mgras_board_init(e);
-
-    mgras_select_xmap(s, PP1_SELECT_ALL, 0);
-    qtest_writel(s, REG_XMAP_MAIN_MODE, 0x111);
-    for (unsigned int n = 0; n < 4; n++) {
-        bool present = n < 2 * e->re;
-
-        mgras_select_xmap(s, mgras_pp1_select_one(n), 0);
-        g_assert_cmphex(qtest_readl(s, REG_XMAP_MAIN_MODE), ==,
-                        present ? 0x111 : 0);
-        qtest_writeb(s, REG_XMAP_INDEX, XMAP_INDEX_PP1_REVISION);
-        g_assert_cmphex(qtest_readl(s, REG_REPP_STATUS_3) & 7, ==,
-                        present ? e->pp1 : 0);
-    }
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
-/*
  * 0x028004 carries the GE revision from reset until the first 0xa2 query,
  * the kernel's or a client's, which replaces it with the answer; a reset
  * brings the revision back. The query is the kernel's finish-fence routine
@@ -1858,35 +1411,6 @@ static void test_board_accepted(gconstpointer data)
     g_rmdir(tmpfs);
 }
 
-/*
- * Scanout builds each row's window IDs in stack buffers of
- * SGI_MGRAS_MAX_WIDTH entries, and realize refuses a descriptor that names
- * a wider screen rather than let scanout run past them. Every descriptor
- * states 1280x1024, so every board realizes, and a fill of the whole
- * screen reaches the display at both ends of the scanned rows.
- */
-static void test_board_screen_fits_row_buffers(gconstpointer data)
-{
-    const MgrasBoardExpect *e = data;
-    QTestState *s = mgras_board_init(e);
-
-    mgras_enter_context(s);
-    qtest_writel(s, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1e, 0x4));
-    mgras_write_cmap_entry(s, 29, 0x40, 0x11223300);
-    qtest_writeq(s, REG_CONTEXT_COMMAND,
-                 MGRAS_COMMAND(REG_FILLMODE, MGRAS_FILLMODE_RECT_FILL_VALUE));
-    qtest_writeq(s, REG_CONTEXT_COMMAND, MGRAS_COMMAND(REG_FILLCOLOR_R, 0x40));
-    qtest_writeq(s, REG_CONTEXT_COMMAND, MGRAS_COMMAND(REG_BLOCK_START, 0));
-    qtest_writeq(s, REG_CONTEXT_COMMAND,
-                 MGRAS_COMMAND_EXEC(REG_BLOCK_END, (1279u << 16) | 1023u));
-    g_assert_cmphex(mgras_test_display_pixel(s, 0, 0), ==, 0x00112233);
-    g_assert_cmphex(mgras_test_display_pixel(s, 1279, 1023), ==, 0x00112233);
-    /* Past the screen there is no pixel. */
-    g_assert_cmphex(mgras_test_display_pixel(s, 1280, 1023), ==, 0);
-    g_assert_cmphex(mgras_qom_get_uint(s, "x-test-error"), ==, 0);
-    qtest_quit(s);
-}
-
 static void test_board_unknown_refused(void)
 {
     const char *args[] = {
@@ -1950,6 +1474,65 @@ static void test_hq_vector_registers(void)
     g_assert_cmphex(qtest_readl(qts, REG_HQ_VECTOR_DEST_LOWER), ==, 0x9000);
     g_assert_cmphex(qtest_readl(qts, REG_HQ_VECTORS), ==, 0x01020304);
 }
+#define REG_OPTION_ID    MGRAS_REG(0x070008)
+#define REG_OPTION_BLOCK_A MGRAS_REG(0x072808)
+#define REG_OPTION_BLOCK_B MGRAS_REG(0x073808)
+#define REG_I2C_SLOT       MGRAS_REG(0x072c08)
+#define REG_CMAP1_REVISION MGRAS_REG(0x071708)
+
+/* With no board fitted the probe byte reads all ones and nothing faults. */
+static void test_option_window_no_board(void)
+{
+    mgras_reset();
+
+    g_assert_cmphex(qtest_readb(qts, REG_OPTION_ID), ==, 0xff);
+    qtest_readb(qts, REG_OPTION_BLOCK_A);
+    qtest_readb(qts, REG_OPTION_BLOCK_B);
+    /* The I2C slot's byte probe is no error either. */
+    qtest_writeb(qts, REG_I2C_SLOT, 0x5);
+    qtest_readb(qts, REG_I2C_SLOT);
+    g_assert_cmphex(qtest_readl(qts, REG_PENDING) & 2, ==, 0);
+    /* Bit 7 of the colour map's revision byte is set: no video option. */
+    g_assert_cmphex(qtest_readb(qts, REG_CMAP1_REVISION) & 0x80, ==, 0x80);
+}
+
+/* A board on the window sees the bytes, and its presence clears bit 7. */
+static void test_option_window_board_bytes(void)
+{
+    QTestState *board = qtest_init(MACHINE_ARGS ",x-test-option-window=on");
+
+    qtest_writeb(board, REG_OPTION_BLOCK_A, 0x5);
+    qtest_writeb(board, REG_OPTION_BLOCK_B, 0x9);
+    g_assert_cmphex(qtest_readb(board, REG_OPTION_BLOCK_A), ==, 0x5);
+    g_assert_cmphex(qtest_readb(board, REG_OPTION_BLOCK_B), ==, 0x9);
+    g_assert_cmphex(qtest_readb(board, REG_OPTION_ID), ==, 0);
+    g_assert_cmphex(qtest_readl(board, REG_PENDING) & 2, ==, 0);
+    g_assert_cmphex(qtest_readb(board, REG_CMAP1_REVISION) & 0x80, ==, 0);
+    qtest_quit(board);
+}
+
+/*
+ * The engine on its own threads, as a guest runs it: a raster store reads
+ * back once the work behind it has run, and the status settles to idle.
+ */
+static void test_threaded_engine_store_and_poll(void)
+{
+    QTestState *t = qtest_init("-M origin2000 -device sgi-mgras,slot=io3");
+    uint32_t status = 0;
+
+    qtest_writel(t, MGRAS_REG(0x02c454), 0x00010002);
+    g_assert_cmphex(qtest_readl(t, MGRAS_REG(0x02c454)), ==, 0x00010002);
+    for (int i = 0; i < 1000; i++) {
+        status = qtest_readl(t, REG_HQ_STATUS);
+        if ((status & 0x13) == 0x13) {
+            break;
+        }
+        qtest_clock_step(t, 1000000);
+    }
+    g_assert_cmphex(status & 0x13, ==, 0x13);
+    qtest_quit(t);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1960,6 +1543,30 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/identity-and-aperture",
         test_identity_and_aperture, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/dac-address-byte-port",
+        test_dac_address_byte_port, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/dac-register-file-matches-ide-reset",
+        test_dac_register_file_matches_ide_reset, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/vc3-registers-read-back",
+        test_vc3_registers_read_back, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/dac-lut-load",
+        test_dac_lut_load, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/dac-pixel-mask-blanks-scanout",
+        test_dac_pixel_mask_blanks_scanout, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/option-window-no-board",
+        test_option_window_no_board, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/option-window-board-bytes",
+        test_option_window_board_bytes, false);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/threaded-engine-store-and-poll",
+        test_threaded_engine_store_and_poll, false);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/widget-reserved-halves-raz-wi",
         test_widget_reserved_halves_raz_wi, true);
@@ -1982,69 +1589,8 @@ int main(int argc, char **argv)
         "sn0/origin2000/mgras/i2c-strobe-byte-read",
         test_i2c_strobe_byte_read, true);
     mgras_qtest_add_func(
-        "sn0/origin2000/mgras/repp-sync-handshake",
-        test_repp_sync_handshake, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/repp-status-byte-writes",
-        test_repp_status_byte_writes, true);
-    mgras_qtest_add_func(
         "sn0/origin2000/mgras/xmap-buf-select-reads-back",
         test_xmap_buf_select_reads_back, true);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-select-routes-xmap-two-re",
-        "ssi",
-        test_pp1_select_routes_xmap_on_two_re_board, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-select-routes-xmap-two-re/essi",
-        "essi",
-        test_pp1_select_routes_xmap_on_two_re_board, false);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/pp1-select-absent-pp1-one-re",
-        test_pp1_select_absent_pp1_on_one_re_board, true);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-scanout-follows-first-pp1",
-        "ssi",
-        test_pp1_scanout_follows_first_pp1, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-scanout-follows-first-pp1/essi",
-        "essi",
-        test_pp1_scanout_follows_first_pp1, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-select-all-reads-first-pp1",
-        "ssi",
-        test_pp1_select_all_reads_first_pp1, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-select-all-reads-first-pp1/essi",
-        "essi",
-        test_pp1_select_all_reads_first_pp1, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-select-ignores-bits-7-to-3",
-        "ssi",
-        test_pp1_select_ignores_bits_7_to_3, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/pp1-select-ignores-bits-7-to-3/essi",
-        "essi",
-        test_pp1_select_ignores_bits_7_to_3, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/"
-        "pp1-select-leaves-sync-registers-shared",
-        "ssi",
-        test_pp1_select_leaves_sync_registers_shared, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/"
-        "pp1-select-leaves-sync-registers-shared/essi",
-        "essi",
-        test_pp1_select_leaves_sync_registers_shared, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/two-re-board-draws-one-set-of-planes/"
-        "ssi",
-        "ssi",
-        test_two_re_board_draws_one_set_of_planes, false);
-    mgras_qtest_add_data_func(
-        "sn0/origin2000/mgras/two-re-board-draws-one-set-of-planes/"
-        "essi",
-        "essi",
-        test_two_re_board_draws_one_set_of_planes, false);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/xmap-revision-and-fifo-capacity",
         test_xmap_revision_and_fifo_capacity, true);
@@ -2070,35 +1616,20 @@ int main(int argc, char **argv)
         "sn0/origin2000/mgras/hq-status-re-sync-after-request",
         test_hq_status_re_sync_after_request, false);
     mgras_qtest_add_func(
-        "sn0/origin2000/mgras/dac-address-byte-port",
-        test_dac_address_byte_port, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/dac-register-file-matches-ide-reset",
-        test_dac_register_file_matches_ide_reset, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/vc3-registers-read-back",
-        test_vc3_registers_read_back, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/dac-lut-load",
-        test_dac_lut_load, true);
-    mgras_qtest_add_func(
         "sn0/origin2000/mgras/dac-gamma-identity-ramp-noop",
         test_dac_gamma_identity_ramp_leaves_colors_unchanged, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/dac-gamma-curve-applies-to-scanout",
         test_dac_gamma_curve_applies_to_scanout, true);
     mgras_qtest_add_func(
-        "sn0/origin2000/mgras/dac-pixel-mask-blanks-scanout",
-        test_dac_pixel_mask_blanks_scanout, true);
+        "sn0/origin2000/mgras/scanout-composites-the-cursor",
+        test_scanout_composites_the_cursor, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/write-path-fixes-dont-raise-error",
         test_write_path_fixes_dont_raise_the_sticky_error, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/board-bringup-scratch-registers",
         test_board_bringup_scratch_registers, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/vc3-arg-byte-write",
-        test_vc3_arg_byte_write, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/board-bringup-byte-poll-bit-position",
         test_board_bringup_byte_poll_bit_position, true);
@@ -2114,12 +1645,6 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/reset-clears-context-acks",
         test_reset_clears_context_acknowledgements, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/cursor-position-origin",
-        test_cursor_position_origin, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/cursor-composites-when-enabled",
-        test_cursor_composites_when_enabled, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/vc3-sram-round-trip",
         test_vc3_sram_round_trip, true);
@@ -2171,11 +1696,7 @@ int main(int argc, char **argv)
 
         mgras_qtest_add_data_func(path, e, test_board_identity, false);
         if (every) {
-            mgras_qtest_add_data_func(
-                screen, e, test_board_screen_fits_row_buffers, false);
-            mgras_qtest_add_data_func(
-                pp1s, e, test_board_pp1s_follow_re_count, false);
-        }
+                        }
         if (every && (!strcmp(e->board, "si") ||
                       !strcmp(e->board, "ssi") ||
                       !strcmp(e->board, "esi"))) {

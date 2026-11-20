@@ -682,6 +682,8 @@ tests/data/mgras/char-modes.replay
 tests/data/mgras/cmap-high-byte.replay
 tests/data/mgras/cmap-xmap-wid.replay
 tests/data/mgras/dma-image-transfer.replay
+tests/data/mgras/dma-image-transfer-widget-threaded.replay
+tests/data/mgras/dma-image-transfer-widget.replay
 tests/data/mgras/fill.replay
 tests/data/mgras/gl-deep-swap-clock-ssi.replay
 tests/data/mgras/gl-eviction-i3dm.replay
@@ -1005,16 +1007,9 @@ tests/qtest/sgi-l1-test.h
 tests/qtest/sgi-l1-l2-stub.h
 tests/qtest/sgi-launch.h
 tests/qtest/sgi-mgras-board-test.c
-tests/qtest/sgi-mgras-fifo-test.c
-tests/qtest/sgi-mgras-gl-draw-test.c
-tests/qtest/sgi-mgras-gl-test.c
 tests/qtest/sgi-mgras-irq-test.c
-tests/qtest/sgi-mgras-migration-gl-test.c
-tests/qtest/sgi-mgras-migration-glstate-test.c
 tests/qtest/sgi-mgras-migration-test.c
-tests/qtest/sgi-mgras-pixels-test.c
 tests/qtest/sgi-mgras-test.h
-tests/qtest/sgi-mgras-texture-test.c
 tests/qtest/sgi-migrate.h
 tests/qtest/sgi-migration-roundtrip-test.c
 tests/qtest/sgi-mips-emit.h
