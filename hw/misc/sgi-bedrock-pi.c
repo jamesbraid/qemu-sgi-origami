@@ -127,7 +127,11 @@ static void pi_arm_rt(SGIBedrockPIState *s, unsigned cpu)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t elapsed = MAX(now - s->rt_base_ns, 0);
     uint64_t phase = elapsed % s->rt_tick_ns;
-    uint64_t ticks = ((s->rt_compare[cpu] - pi_rt_count(s) - 1) &
+    /*
+     * Count from the deadline's sample: a second read can step onto the
+     * target and arm a whole revolution.
+     */
+    uint64_t ticks = ((s->rt_compare[cpu] - pi_rt_count_at(s, now) - 1) &
                       PI_RT_MASK) + 1;
     uint64_t max_ticks = ((uint64_t)(INT64_MAX - now) + phase) /
                          s->rt_tick_ns;
@@ -159,7 +163,7 @@ static void pi_arm_profile(SGIBedrockPIState *s)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t elapsed = MAX(now - s->rt_base_ns, 0);
     uint64_t phase = elapsed % s->rt_tick_ns;
-    uint32_t count = pi_rt_count(s);
+    uint32_t count = pi_rt_count_at(s, now);
     uint64_t ticks = (uint32_t)(s->profile_compare - count);
     uint64_t max_ticks = ((uint64_t)(INT64_MAX - now) + phase) /
                          s->rt_tick_ns;

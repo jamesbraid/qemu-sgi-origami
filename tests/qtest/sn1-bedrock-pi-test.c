@@ -1133,6 +1133,23 @@ static void test_reset_returns_held_counters_to_running(void)
     qtest_quit(s);
 }
 
+/* The deadline is the next count boundary even when written just before it. */
+static void test_real_time_compare_at_tick_edge(void)
+{
+    QTestState *s = start_clock("");
+
+    qtest_clock_set(s, 0);
+    qtest_writeq(s, PI(0, RT_COUNTER), 0);
+    qtest_clock_step(s, RT_TICK_NS - 1);
+    qtest_writeq(s, PI(0, RT_COMPARE_A), 1);
+    qtest_writeq(s, PI(0, RT_ENABLE_A), 1);
+    g_assert_cmphex(qtest_readq(s, PI(0, RT_PENDING_A)), ==, 0);
+    qtest_clock_step(s, 1);
+    g_assert_cmphex(qtest_readq(s, PI(0, RT_COUNTER)), ==, 1);
+    g_assert_cmphex(qtest_readq(s, PI(0, RT_PENDING_A)), ==, 1);
+    qtest_quit(s);
+}
+
 static void test_profile_and_counter_wrap(void)
 {
     QTestState *s = start_clock("");
@@ -1626,6 +1643,8 @@ int main(int argc, char **argv)
                    test_local_block_reset_restarts_held_counters);
     qtest_add_func("sn1/bedrock-pi/reset-returns-counters-to-running",
                    test_reset_returns_held_counters_to_running);
+    qtest_add_func("sn1/bedrock-pi/real-time-compare-tick-edge",
+                   test_real_time_compare_at_tick_edge);
     qtest_add_func("sn1/bedrock-pi/rt-counter-access-width",
                    test_rt_counter_access_width);
     qtest_add_func("sn1/bedrock-pi/profile-counter-wrap",
