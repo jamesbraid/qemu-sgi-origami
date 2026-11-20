@@ -8,6 +8,9 @@
  */
 
 #include "qemu/osdep.h"
+#ifdef CONFIG_LINUX
+#include <sys/resource.h>
+#endif
 #include "qemu/units.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
@@ -27,6 +30,9 @@
  * -device argument string), "mmio-base ADDR", "qom-path PATH", "console NAME"
  * ("-" for the default console) and "prom-size BYTES" (a synthetic firmware
  * image of that size).  A version 2 file means the head table's machine.
+ *
+ * SGI_REPLAY_TIMING names a file for the timing line report_replay_time()
+ * writes: the device's own time, apart from the qtest round trips.
  *
  * "time NS" sets the machine's virtual clock to NS nanoseconds before the
  * records that follow, so the retrace and interrupt state a capture saw is
@@ -800,6 +806,199 @@ static void replay_line(QTestState *qts, const ReplayHead *head,
     }
 }
 
+#ifdef CONFIG_LINUX
+/* Run time of thread @tid of @pid in ns, or -1 if /proc will not say. */
+static int64_t task_cpu_ns(pid_t pid, const char *tid)
+{
+    g_autofree char *file = g_strdup_printf("/proc/%d/task/%s/schedstat",
+                                            pid, tid);
+    g_autofree char *text = NULL;
+    uint64_t ns;
+
+    if (g_file_get_contents(file, &text, NULL, NULL) &&
+        sscanf(text, "%" SCNu64, &ns) == 1) {
+        return ns;
+    }
+    return -1;
+}
+
+/* CPU time of @pid's threads named "sgi-..." and of the rest, in ns. */
+static bool thread_cpu(pid_t pid, int64_t *device_ns, int64_t *other_ns,
+                       GString *detail)
+{
+    g_autofree char *dir = g_strdup_printf("/proc/%d/task", pid);
+    GDir *tasks = g_dir_open(dir, 0, NULL);
+    const char *tid;
+
+    *device_ns = *other_ns = 0;
+    if (!tasks) {
+        return false;
+    }
+    while ((tid = g_dir_read_name(tasks))) {
+        g_autofree char *file = g_strdup_printf("%s/%s/comm", dir, tid);
+        g_autofree char *comm = NULL;
+        int64_t ns = task_cpu_ns(pid, tid);
+
+        if (ns < 0 || !g_file_get_contents(file, &comm, NULL, NULL)) {
+            continue;
+        }
+        g_strchomp(comm);
+        if (g_str_has_prefix(comm, "sgi-")) {
+            *device_ns += ns;
+            if (detail) {
+                g_string_append_printf(detail, " %s=%.3f", comm, ns / 1e9);
+            }
+        } else {
+            *other_ns += ns;
+        }
+    }
+    g_dir_close(tasks);
+    return true;
+}
+#endif
+
+/* Turn on the head's access timing (head-guard.c) for this replay. */
+static void busy_timing_start(QTestState *qts, const ReplayHead *head)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-busy-timing', 'value': true}}", head->qom_path);
+}
+
+/* Time inside the head's accesses, once a late draw has finished. */
+static uint64_t busy_ns(QTestState *qts, const ReplayHead *head)
+{
+    uint64_t now = qom_get_uint(qts, head, "x-test-busy-ns"), last;
+    unsigned int steady = 0;
+
+    for (unsigned int i = 0; i < 250 && steady < 3; i++) {
+        g_usleep(20000);
+        last = now;
+        now = qom_get_uint(qts, head, "x-test-busy-ns");
+        steady = now == last ? steady + 1 : 0;
+    }
+    return now;
+}
+
+/* A host-only counter the head may not have; false if it has not. */
+static bool optional_uint(QTestState *qts, const ReplayHead *head,
+                          const char *property, uint64_t *value)
+{
+    QDict *response = qtest_qmp(qts,
+        "{'execute': 'qom-get', 'arguments': {'path': %s, "
+        "'property': %s}}", head->qom_path, property);
+    bool found = qdict_haskey(response, "return");
+
+    if (found) {
+        *value = qdict_get_int(response, "return");
+    }
+    qobject_unref(response);
+    return found;
+}
+
+/* The fence's QMP round trip in microseconds (an upper bound), -1 if none. */
+static int64_t device_fence(QTestState *qts, const ReplayHead *head)
+{
+    int64_t began = g_get_monotonic_time();
+    QDict *response = qtest_qmp(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-device-fence', 'value': true}}", head->qom_path);
+    bool found = qdict_haskey(response, "return");
+
+    if (!found) {
+        const char *desc = qdict_get_try_str(qdict_get_qdict(response,
+                                                             "error"),
+                                             "desc");
+
+        /* A head without the property says so; any other error is real. */
+        g_assert_true(desc && strstr(desc, "not found"));
+    }
+    qobject_unref(response);
+    return found ? g_get_monotonic_time() - began : -1;
+}
+
+typedef struct ReplayTally {
+    uint64_t count[4];
+    int64_t wall_us[4];
+} ReplayTally;
+
+static const char *const tally_name[] = { "write", "read", "dma", "other" };
+
+/* Which tally a record counts in, or -1 for a blank line or comment. */
+static int tally_kind(const char *text)
+{
+    text += strspn(text, " \t");
+    if (!*text || *text == '#' || *text == '\r') {
+        return -1;
+    }
+    return g_str_has_prefix(text, "write ") ? 0 :
+           g_str_has_prefix(text, "read ") ? 1 :
+           g_str_has_prefix(text, "dma ") ? 2 : 3;
+}
+
+/* One "sgi-replay-time" line, written to the file SGI_REPLAY_TIMING names. */
+static void report_replay_time(QTestState *qts, const ReplayHead *head,
+                               const ReplayTally *t, int64_t loop_us)
+{
+    static const char *const counters[] = {
+        "x-test-lent-frames", "x-test-cpu-frames", "x-test-gpu-records",
+        "x-test-gpu-batches", "x-test-gpu-copies", "x-test-gpu-readbacks",
+        "x-test-gpu-rejections", "x-test-gpu-faults",
+    };
+    g_autoptr(GString) line = g_string_new("sgi-replay-time:");
+    const char *file = g_getenv("SGI_REPLAY_TIMING");
+    int64_t fence_us = device_fence(qts, head);
+    FILE *out;
+
+    g_string_append_printf(line, " device_busy_s=%.6f loop_wall_s=%.6f",
+                           busy_ns(qts, head) / 1e9, loop_us / 1e6);
+    if (fence_us >= 0) {
+        g_string_append_printf(line, " fence_rt_s=%.6f", fence_us / 1e6);
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(counters); i++) {
+        uint64_t value = 0;
+
+        if (optional_uint(qts, head, counters[i], &value)) {
+            g_autofree char *key = g_strdelimit(
+                g_strdup(counters[i] + strlen("x-test-")), "-", '_');
+
+            g_string_append_printf(line, " %s=%" PRIu64, key, value);
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        g_string_append_printf(line, " %s_n=%" PRIu64 " %s_wall_s=%.3f",
+                               tally_name[i], t->count[i], tally_name[i],
+                               t->wall_us[i] / 1e6);
+    }
+#ifdef CONFIG_LINUX
+    {
+        g_autoptr(GString) detail = g_string_new(NULL);
+        struct rusage self;
+        int64_t device_ns, other_ns;
+
+        getrusage(RUSAGE_SELF, &self);
+        if (thread_cpu(qtest_pid(qts), &device_ns, &other_ns, detail)) {
+            g_string_append_printf(line, " device_cpu_s=%.3f "
+                                   "qemu_other_cpu_s=%.3f",
+                                   device_ns / 1e9, other_ns / 1e9);
+        }
+        g_string_append_printf(line, " test_cpu_s=%.3f",
+                               self.ru_utime.tv_sec + self.ru_stime.tv_sec +
+                               (self.ru_utime.tv_usec +
+                                self.ru_stime.tv_usec) / 1e6);
+        g_string_append(line, detail->len ? " threads:" : "");
+        g_string_append(line, detail->str);
+    }
+#endif
+    out = fopen(file, "w");
+    g_assert_nonnull(out);
+    fprintf(out, "%s\n", line->str);
+    fclose(out);
+}
+
+/* A case's look at the head once its records have run, before it quits. */
+static void (*replay_after)(QTestState *qts, const ReplayHead *head);
+
 /*
  * Replay @path against a fresh machine, or, with SGI_REPLAY_CHECKPOINT_LOAD
  * set, against one restored from an earlier run's SGI_REPLAY_CHECKPOINT_SAVE.
@@ -839,6 +1038,9 @@ static void run_replay(const char *path,
     g_autoptr(GPtrArray) owned = g_ptr_array_new_with_free_func(g_free);
     ReplayHead head_entry;
     const ReplayHead *head = &head_entry;
+    ReplayTally tally = { };
+    const char *timing_file = g_getenv("SGI_REPLAY_TIMING");
+    int64_t loop_start;
     QTestState *qts;
     int fd;
 
@@ -879,6 +1081,9 @@ static void run_replay(const char *path,
                            " -incoming defer" : "");
     qts = qtest_init(args);
     replay_clock_ns = 0;
+    if (timing_file && *timing_file) {
+        busy_timing_start(qts, head);
+    }
     if (checkpoint_load && *checkpoint_load) {
         load_uri = g_strdup_printf("file:%s", checkpoint_load);
         qtest_qmp_assert_success(qts,
@@ -897,9 +1102,21 @@ static void run_replay(const char *path,
                 start_line, end_line, line_count);
     }
     /* The header was read before the machine started. */
+    loop_start = g_get_monotonic_time();
     for (unsigned int i = MAX(start_line, header_end + 1); i <= end_line;
          i++) {
+        int kind = tally_kind(lines[i - 1]);
+        int64_t began = g_get_monotonic_time();
+
         replay_line(qts, head, path, i, lines[i - 1]);
+        if (kind >= 0) {
+            tally.count[kind]++;
+            tally.wall_us[kind] += g_get_monotonic_time() - began;
+        }
+    }
+    if (timing_file && *timing_file) {
+        report_replay_time(qts, head, &tally,
+                           g_get_monotonic_time() - loop_start);
     }
     if (checkpoint_save && *checkpoint_save) {
         save_uri = g_strdup_printf("file:%s", checkpoint_save);
@@ -907,6 +1124,9 @@ static void run_replay(const char *path,
     }
     if (screendump_path && *screendump_path) {
         screendump(qts, head, screendump_path);
+    }
+    if (replay_after) {
+        replay_after(qts, head);
     }
     qtest_quit(qts);
     if (prom) {
@@ -1730,6 +1950,196 @@ static void test_invalid_no_head(void)
                         "'head CODENAME'*");
 }
 
+#ifdef CONFIG_LINUX
+static gpointer spin_thread(gpointer data)
+{
+    int *state = data;
+    struct timespec now;
+    int64_t start;
+
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    start = now.tv_sec * 1000000000LL + now.tv_nsec;
+    do {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    } while (now.tv_sec * 1000000000LL + now.tv_nsec - start < 100000000);
+    qatomic_set(state, 1);
+    while (qatomic_read(state) != 2) {
+        g_usleep(1000);
+    }
+    return NULL;
+}
+
+/* The test's main thread is named "sgi-...", so count only growth. */
+static void test_thread_cpu(void)
+{
+    int state = 0;
+    g_autoptr(GString) detail = g_string_new(NULL);
+    int64_t before, device_ns, other_ns;
+    GThread *spin;
+
+    g_assert_true(thread_cpu(getpid(), &before, &other_ns, NULL));
+    spin = g_thread_new("sgi-spin", spin_thread, &state);
+    while (qatomic_read(&state) != 1) {
+        g_usleep(1000);
+    }
+    g_assert_true(thread_cpu(getpid(), &device_ns, &other_ns, detail));
+    g_assert_cmpint(device_ns - before, >=, 90000000);
+    g_assert_cmpint(device_ns - before, <, 1000000000);
+    g_assert_nonnull(strstr(detail->str, " sgi-spin=0.1"));
+    qatomic_set(&state, 2);
+    g_thread_join(spin);
+}
+#endif
+
+/* The report counts each kind of record and names the device's threads. */
+static void test_timing_report(void)
+{
+    g_autofree char *fixture = NULL;
+    g_autofree char *report = NULL;
+    g_autofree char *contents = NULL;
+    g_autoptr(GError) error = NULL;
+    int fd = g_file_open_tmp("sgi-replay-timing-XXXXXX", &report, &error);
+
+    g_assert_no_error(error);
+    close(fd);
+    fd = g_file_open_tmp("sgi-replay-timed-XXXXXX.replay", &fixture, &error);
+    g_assert_no_error(error);
+    close(fd);
+    g_assert_true(g_file_set_contents(fixture,
+        "sgi-replay 2\nhead sgi-mgras\n# a comment\n"
+        "write 1 0x073c08 0xaa\nwrite 1 0x073c08 0xbb\n"
+        "read 1 0x073c08 0xbb\ntime 1000\n", -1, &error));
+    g_assert_no_error(error);
+    g_setenv("SGI_REPLAY_TIMING", report, true);
+    run_replay(fixture, NULL);
+    g_unsetenv("SGI_REPLAY_TIMING");
+    g_assert_true(g_file_get_contents(report, &contents, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_true(g_str_has_prefix(contents,
+                                   "sgi-replay-time: device_busy_s="));
+    g_assert_nonnull(strstr(contents, " write_n=2 "));
+    g_assert_nonnull(strstr(contents, " read_n=1 "));
+    g_assert_nonnull(strstr(contents, " dma_n=0 "));
+    g_assert_nonnull(strstr(contents, " other_n=1 "));
+    unlink(fixture);
+    unlink(report);
+}
+
+/* KONA's head offers the device-time properties, and its accesses count. */
+static void test_timing_report_kona(void)
+{
+    g_autofree char *report = NULL;
+    g_autofree char *contents = NULL;
+    g_autoptr(GError) error = NULL;
+    const char *key = "device_busy_s=";
+    int fd = g_file_open_tmp("sgi-replay-kona-XXXXXX.timing", &report,
+                             &error);
+    char *at;
+
+    g_assert_no_error(error);
+    close(fd);
+    g_setenv("SGI_REPLAY_TIMING", report, true);
+    run_family_fixture("kona-ordering.replay");
+    g_unsetenv("SGI_REPLAY_TIMING");
+    g_assert_true(g_file_get_contents(report, &contents, NULL, &error));
+    g_assert_no_error(error);
+    at = strstr(contents, key);
+    g_assert_nonnull(at);
+    g_assert_cmpfloat(g_ascii_strtod(at + strlen(key), NULL), >, 0);
+    unlink(report);
+}
+
+/* Every GPU counter reads, and reads 0 where the board has drawn nothing. */
+static void check_gpu_counters(QTestState *qts, const ReplayHead *head)
+{
+    static const char *const names[] = {
+        "x-test-gpu-records", "x-test-gpu-batches", "x-test-gpu-copies",
+        "x-test-gpu-readbacks", "x-test-gpu-rejections", "x-test-gpu-faults",
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        g_assert_cmpuint(qom_get_uint(qts, head, names[i]), ==, 0);
+    }
+}
+
+static void test_gpu_counters_read(void)
+{
+    g_autofree char *fixture = NULL;
+    g_autoptr(GError) error = NULL;
+    int fd = g_file_open_tmp("sgi-replay-gpu-XXXXXX.replay", &fixture, &error);
+
+    g_assert_no_error(error);
+    close(fd);
+    g_assert_true(g_file_set_contents(fixture,
+        "sgi-replay 2\nhead sgi-odyssey-octane2\nread 4 0x4 0xac013047\n",
+        -1, &error));
+    g_assert_no_error(error);
+    replay_after = check_gpu_counters;
+    run_replay(fixture, NULL);
+    replay_after = NULL;
+    unlink(fixture);
+}
+
+/* Both heads settle on a fence after their records, and the machine goes on. */
+static void check_device_fence(QTestState *qts, const ReplayHead *head)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-device-fence', 'value': true}}", head->qom_path);
+}
+
+static void test_device_fence(void)
+{
+    g_autofree char *fixture = NULL;
+    g_autoptr(GError) error = NULL;
+    int fd = g_file_open_tmp("sgi-replay-fence-XXXXXX.replay", &fixture,
+                             &error);
+
+    g_assert_no_error(error);
+    close(fd);
+    g_assert_true(g_file_set_contents(fixture,
+        "sgi-replay 2\nhead sgi-odyssey-octane2\nread 4 0x4 0xac013047\n",
+        -1, &error));
+    g_assert_no_error(error);
+    replay_after = check_device_fence;
+    run_replay(fixture, NULL);
+    run_family_fixture("kona-ordering.replay");
+    replay_after = NULL;
+    unlink(fixture);
+}
+
+/* A head with a completion fence and counters reports them with the time. */
+static void test_timing_report_fence(void)
+{
+    g_autofree char *report = NULL;
+    g_autofree char *fixture = NULL;
+    g_autofree char *contents = NULL;
+    g_autoptr(GError) error = NULL;
+    int fd = g_file_open_tmp("sgi-replay-fence-XXXXXX.timing", &report,
+                             &error);
+
+    g_assert_no_error(error);
+    close(fd);
+    fd = g_file_open_tmp("sgi-replay-fence-XXXXXX.replay", &fixture, &error);
+    g_assert_no_error(error);
+    close(fd);
+    g_assert_true(g_file_set_contents(fixture,
+        "sgi-replay 2\nhead sgi-odyssey-octane2\nread 4 0x4 0xac013047\n",
+        -1, &error));
+    g_assert_no_error(error);
+    g_setenv("SGI_REPLAY_TIMING", report, true);
+    run_replay(fixture, NULL);
+    g_unsetenv("SGI_REPLAY_TIMING");
+    g_assert_true(g_file_get_contents(report, &contents, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_nonnull(strstr(contents, " fence_rt_s="));
+    g_assert_nonnull(strstr(contents, " lent_frames=0 cpu_frames="));
+    g_assert_nonnull(strstr(contents, " gpu_records=0 "));
+    g_assert_nonnull(strstr(contents, " gpu_faults=0 "));
+    unlink(fixture);
+    unlink(report);
+}
+
 /* A time record sets the machine's clock, and only forwards. */
 static void test_time_record(void)
 {
@@ -1993,6 +2403,15 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-replay/header/unknown-head",
                    test_invalid_unknown_head);
     qtest_add_func("sgi-replay/header/late-head", test_invalid_late_head);
+#ifdef CONFIG_LINUX
+    qtest_add_func("sgi-replay/timing/thread-cpu", test_thread_cpu);
+#endif
+    qtest_add_func("sgi-replay/timing/report", test_timing_report);
+    qtest_add_func("sgi-replay/timing/report-kona", test_timing_report_kona);
+    qtest_add_func("sgi-replay/timing/gpu-counters", test_gpu_counters_read);
+    qtest_add_func("sgi-replay/timing/device-fence", test_device_fence);
+    qtest_add_func("sgi-replay/timing/report-fence",
+                   test_timing_report_fence);
     qtest_add_func("sgi-replay/header/time-record", test_time_record);
     qtest_add_func("sgi-replay/header/time-backwards",
                    test_invalid_time_backwards);
