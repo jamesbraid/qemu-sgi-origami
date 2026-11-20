@@ -88,6 +88,8 @@ struct L1BoardMachine {
     struct L1Board *board;
     /* Fit the C-brick's polled devices; needs brick-type=cbrick. */
     bool board_peers;
+    /* Numbers the brick's synthetic board serials. */
+    uint8_t identity_index;
 };
 
 typedef struct L1Board {
@@ -252,9 +254,14 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
 {
     uint8_t mac[6];
 
+    if (m->identity_index > 99) {
+        error_setg(errp, "identity-index is 0 to 99");
+        return;
+    }
     if (!m->brick_type) {
         if (m->node_board_name || m->node_board_part ||
-            m->node_board_revision || m->mac || m->identity.emu_id) {
+            m->node_board_revision || m->mac || m->identity.emu_id ||
+            m->identity_index) {
             error_setg(errp, "identity properties need a brick-type");
         }
         return;
@@ -289,7 +296,7 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
                     (m->node_board_name ? "" : "NOTOBSERVED0"),
                 m->node_board_revision ? m->node_board_revision :
                     (m->node_board_name ? "" : "00"),
-                NULL, 'N', 0, NULL, NULL));
+                NULL, 'N', m->identity_index, NULL, NULL));
     } else if (!strcmp(m->brick_type, "ibrick")) {
         g_autofree char *text = NULL;
 
@@ -307,13 +314,14 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
         l1_board_add_identity_eeprom(bus, IDENTITY_NODE_ADDR7,
             sgi_l1_identity_chassis_area(),
             sgi_l1_identity_board_area("POWER", "NOTOBSERVED0", "00", NULL,
-                                       'S', 0, NULL, NULL));
+                                       'S', m->identity_index, NULL, NULL));
         l1_board_add_identity_eeprom(bus, IDENTITY_LOGIC_ADDR7,
             sgi_l1_identity_chassis_area(),
             /* The firmware types the brick from the name IBRICK. */
             sgi_l1_identity_board_area(m->board_peers ? "IBRICK" : "LOGIC",
                                        "NOTOBSERVED0", "00",
-                                       mac, 'I', 0, NULL, NULL));
+                                       mac, 'I', m->identity_index, NULL,
+                                       NULL));
     } else {
         error_setg(errp, "brick-type is cbrick or ibrick");
         return;
@@ -387,6 +395,11 @@ static void l1_board_instance_init(Object *obj)
 {
     L1BoardMachine *m = L1_BOARD_MACHINE(obj);
 
+    object_property_add_uint8_ptr(obj, "identity-index", &m->identity_index,
+                                  OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "identity-index",
+        "Number, 0 to 99, in the brick's board serials; each brick of a "
+        "machine needs its own, as the PROM names a hub by the serial");
     m->signal_epoch = 1;
     object_property_add_uint32_ptr(obj, "signal-epoch", &m->signal_epoch,
                                    OBJ_PROP_FLAG_READWRITE);
