@@ -46,6 +46,7 @@ slow_qtests = {
   # CI container, 2026-11-10; three times that, rounded up.
   'sgi-graphics-pipes-test': 420,
   'sgi-odyssey-lend-test': 180,
+  'sgi-kona-lend-test': 400,
   # sgi-catalogue-launch-test builds every catalogue offering by id, 127
   # machines, and each topology that takes a pipe once more with one. It ran
   # 196 cases in 300 s at a loaded host, 2026-11-08.
@@ -670,8 +671,12 @@ sgi_qtests = \
     ['octane-vpro-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
-   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ?
-    ['sgi-odyssey-lend-test'] : []) + \
+   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') and
+   host_os != 'windows' ? ['sgi-odyssey-lend-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_SN0') and
+   config_all_devices.has_key('CONFIG_SGI_KONA') and
+   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') and
+   host_os != 'windows' ? ['sgi-kona-lend-test'] : []) + \
   ['display-shm-test'] + \
   (config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ? ['sgi-gpu-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
@@ -1129,7 +1134,8 @@ if host_os == 'darwin'
                            modules: ['IOSurface', 'CoreFoundation'])
   foreach t : ['display-shm-test', 'display-shm-machine-test',
                'sn0-origin2000-kona-scanout-test',
-               'sn1-odyssey-test', 'sgi-odyssey-lend-test']
+               'sn1-odyssey-test', 'sgi-odyssey-lend-test',
+               'sgi-kona-lend-test']
     qtests += {t: [mach_viewer]}
   endforeach
 endif

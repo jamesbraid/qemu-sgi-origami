@@ -1,0 +1,439 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* x-gpu on KONA: a GPU viewer is lent the engine's frame, no CPU scan-out. */
+#include "qemu/osdep.h"
+#include <sys/types.h>
+#include <sys/wait.h>
+#include "libqtest.h"
+#include "prereq.h"
+#include "qobject/qdict.h"
+#include "display-shm-viewer.h"
+#include "sgi-migrate.h"
+#include "sgi-test.h"
+
+#define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
+#define KONA_BASE (SPACE_IO + (uint64_t)11 * SMALL_WINDOW_SIZE)
+#define REG_TEXTPORT (KONA_BASE + 0xc10000)
+#define KONA_PATH "/machine/module0/kona0"
+#define WIDTH 1280
+#define HEIGHT 1024
+
+#define MACHINE_ARGS \
+    "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M " \
+    "-device sgi-kona,id=kona0,slot=io4,fabric-hub-widget=9,x-gpu=on"
+
+static QTestState *qts;
+
+/* Whether an x-gpu KONA realizes here: it does not where no adapter opens. */
+static bool gpu_available(void)
+{
+    g_autofree char *cmd = g_strdup_printf(
+        "%s -display none -serial none -monitor stdio -chardev null,id=q "
+        "-qtest chardev:q -accel qtest " MACHINE_ARGS,
+        qtest_qemu_binary(NULL));
+    g_auto(GStrv) argv = NULL;
+    GPid pid;
+    int in, status;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL,
+        G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL |
+        G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &pid, &in, NULL, NULL, NULL));
+    /* A machine that realized answers quit; one that did not has exited. */
+    if (write(in, "quit\n", 5) < 0) {
+        /* already gone */
+    }
+    close(in);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_spawn_close_pid(pid);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool need_gpu(void)
+{
+    if (!gpu_available()) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return false;
+    }
+    return true;
+}
+
+static uint64_t qom_get(const char *property)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': %s}}", KONA_PATH,
+                           property);
+    uint64_t value;
+
+    g_assert_true(qdict_haskey(rsp, "return"));
+    value = qdict_get_int(rsp, "return");
+    qobject_unref(rsp);
+    return value;
+}
+
+static void textport(uint32_t selector, const uint32_t *args, unsigned argc)
+{
+    qtest_writel(qts, REG_TEXTPORT, 1);
+    qtest_writel(qts, REG_TEXTPORT, selector);
+    for (unsigned i = 0; i < argc; i++) {
+        qtest_writel(qts, REG_TEXTPORT, args[i]);
+    }
+}
+
+/* Colour map entry 1 is c (0x00RRGGBB) and a point of it at wire (x, y). */
+static void point(uint32_t x, uint32_t y, uint32_t c)
+{
+    textport(0x3, (uint32_t[]){ 1, (c >> 16 & 0xff) << 2,
+                                (c >> 8 & 0xff) << 2, (c & 0xff) << 2 }, 4);
+    textport(0x2, (uint32_t[]){ 1 }, 1);
+    textport(0x6, (uint32_t[]){ x, y }, 2);
+}
+
+/* The display line of a wire y, which counts upward. */
+static unsigned line_of(unsigned y)
+{
+    return HEIGHT - 1 - y;
+}
+
+/* The console's picture as 0x00RRGGBB, which makes the CPU scan-out. */
+static uint32_t *screendump(const char *dir)
+{
+    g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+    g_autofree char *data = NULL;
+    uint32_t *px, w, h;
+    unsigned maxval;
+    int hdr_len = 0;
+    gsize len;
+
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'screendump', 'arguments': {'filename': %s, "
+        "'device': 'kona0'}}", path);
+    g_assert(g_file_get_contents(path, &data, &len, NULL));
+    unlink(path);
+    g_assert_cmpint(sscanf(data, "P6\n%u %u\n%u\n%n", &w, &h, &maxval,
+                           &hdr_len), >=, 3);
+    g_assert_cmpuint(w, ==, WIDTH);
+    g_assert_cmpuint(h, ==, HEIGHT);
+    px = g_new(uint32_t, (size_t)w * h);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        const uint8_t *p = (uint8_t *)data + hdr_len + i * 3;
+
+        px[i] = p[0] << 16 | p[1] << 8 | p[2];
+    }
+    return px;
+}
+
+/* The next frame, as a running machine's viewer gets it, at a retrace. */
+static uint64_t seen;
+
+static bool next_frame(Viewer *v, VFrame *f)
+{
+    v_request(v, 0, DSHM_REQ_FRAME, seen, 0, seen ? 0 : DSHM_REQ_SAMPLE_NOW);
+    for (unsigned i = 0; i < 5000; i++) {
+        qtest_clock_step(qts, 20 * 1000 * 1000);
+        if (v_frame(v, f, 1)) {
+            seen = f->serial;
+            return true;
+        }
+    }
+    return false;
+}
+
+static char *start(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("kona-lend-XXXXXX", NULL);
+    g_autofree char *args = NULL;
+    char *sock = g_build_filename(dir, "dshm.sock", NULL);
+
+    args = g_strdup_printf(MACHINE_ARGS " -device display-shm,path=%s", sock);
+    qts = qtest_init(args);
+    seen = 0;
+    point(100, 50, 0xff0000);
+    return sock;
+}
+
+static void finish(char *sock)
+{
+    g_autofree char *dir = g_path_get_dirname(sock);
+
+    qtest_quit(qts);
+    qts = NULL;
+    g_unlink(sock);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_free(sock);
+}
+
+static void test_lent_frame(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree uint32_t *cpu = NULL;
+    char *sock;
+    uint64_t lent;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    g_assert_cmphex(v_gpu_px(v, &f, 100, line_of(50)), ==, 0xff0000);
+    v_release(v, &f);
+
+    /* Frames after that: lent from the GPU, none read to the CPU. */
+    lent = qom_get("x-test-lent-frames");
+    g_assert_cmpuint(lent, >=, 1);
+    for (unsigned i = 0; i < 8; i++) {
+        point(200 + i, 300, 0x40a0e0 + i);
+        g_assert_true(next_frame(v, &f));
+        if (i < 7) {
+            v_release(v, &f);
+        }
+    }
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, lent + 4);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), ==, 0);
+
+    /* The engine draws behind its stores; the frame catches up with no more. */
+    for (unsigned tries = 0;; tries++) {
+        bool same = true;
+
+        g_assert_cmpuint(tries, <, 100);
+        g_free(cpu);
+        cpu = screendump(dir);
+        for (unsigned y = 0; same && y < HEIGHT; y++) {
+            for (unsigned x = 0; same && x < WIDTH; x++) {
+                same = v_gpu_px(v, &f, x, y) == cpu[y * WIDTH + x];
+            }
+        }
+        if (same) {
+            break;
+        }
+        v_release(v, &f);
+        g_assert_true(next_frame(v, &f));
+    }
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
+/* A shared-memory viewer is lent nothing; a lent one joining later is. */
+static void test_shared_memory_viewer(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree uint32_t *cpu = NULL;
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    g_assert_true(next_frame(v, &f));
+    cpu = screendump(dir);
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), ==, 0);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        for (unsigned x = 0; x < WIDTH; x++) {
+            g_assert_cmphex(v_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
+        }
+    }
+    v_release(v, &f);
+    v_close(v);
+
+    /* A lent viewer that joins later gets the picture with no new store. */
+    seen = 0;
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage == V_GPU_CLASS) {
+        g_assert_cmphex(v_gpu_px(v, &f, 100, line_of(50)), ==, 0xff0000);
+        g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, 1);
+    }
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
+/* SGI_KONA_LEND_CHECKPOINT=FILE: a replay's state, lent frame vs screendump. */
+static void test_checkpoint_frame(void)
+{
+    const char *file = g_getenv("SGI_KONA_LEND_CHECKPOINT");
+    g_autofree char *dir = g_dir_make_tmp("kona-lend-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "dshm.sock", NULL);
+    g_autofree char *uri = NULL, *args = NULL, *ppm = NULL;
+    g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+    g_autofree char *want = NULL, *got = NULL;
+    g_autoptr(GString) lent = g_string_new(NULL);
+    gsize len;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    args = g_strdup_printf(
+        "-M origin2000,x-uncatalogued-graphics=on -smp 8 -m 2G "
+        "-device sgi-kona,id=kona0,slot=io4,x-gpu=on "
+        "-device display-shm,path=%s -incoming defer", sock);
+    qts = qtest_init(args);
+    uri = g_strdup_printf("file:%s", file);
+    qtest_qmp_assert_success(qts, "{'execute': 'migrate-incoming', "
+                             "'arguments': {'uri': %s}}", uri);
+    sgi_wait_migration(qts, "completed");
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    g_assert_cmpuint(v_region(v, f.region)->storage, ==, V_GPU_CLASS);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), ==, 0);
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, 1);
+    /* The lent frame as a PPM, byte for byte what a screendump writes. */
+    g_string_append_printf(lent, "P6\n%u %u\n255\n", WIDTH, HEIGHT);
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        for (unsigned x = 0; x < WIDTH; x++) {
+            uint32_t px = v_gpu_px(v, &f, x, y);
+
+            g_string_append_c(lent, px >> 16);
+            g_string_append_c(lent, px >> 8);
+            g_string_append_c(lent, px);
+        }
+    }
+    got = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (guchar *)lent->str,
+                                      lent->len);
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'screendump', 'arguments': {'filename': %s, "
+        "'device': 'kona0'}}", path);
+    g_assert(g_file_get_contents(path, &ppm, &len, NULL));
+    want = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (guchar *)ppm, len);
+    printf("sgi-kona-lend-checkpoint: screendump sha256 %s lent sha256 %s\n",
+           want, got);
+    g_assert_cmpstr(got, ==, want);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+    qts = NULL;
+    unlink(path);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/* On-CPU nanoseconds of every thread of QEMU process pid. */
+static uint64_t process_cpu_ns(pid_t pid)
+{
+    g_autofree char *dir = g_strdup_printf("/proc/%d/task", pid);
+    GDir *tasks = g_dir_open(dir, 0, NULL);
+    const char *tid;
+    uint64_t total = 0;
+
+    while (tasks && (tid = g_dir_read_name(tasks))) {
+        g_autofree char *file = g_strdup_printf("%s/%s/schedstat", dir, tid);
+        g_autofree char *text = NULL;
+
+        if (g_file_get_contents(file, &text, NULL, NULL)) {
+            total += g_ascii_strtoull(text, NULL, 10);
+        }
+    }
+    if (tasks) {
+        g_dir_close(tasks);
+    }
+    return total;
+}
+
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+
+    return x < y ? -1 : x > y;
+}
+
+/* SGI_KONA_LEND_BENCH=gpu|shm: frame time and QEMU CPU, lent or copied. */
+static void test_bench(void)
+{
+    const char *mode = g_getenv("SGI_KONA_LEND_BENCH");
+    const char *out = g_getenv("SGI_KONA_LEND_BENCH_OUT");
+    const char *count = g_getenv("SGI_KONA_LEND_BENCH_FRAMES");
+    unsigned frames = count ? atoi(count) : 500, got = 0, stale = 0;
+    double sum = 0;
+    bool gpu = mode && !strcmp(mode, "gpu");
+    g_autofree double *lat = g_new(double, frames);
+    char *sock;
+    uint64_t cpu0, cpu1;
+    int64_t t0, t1;
+    Viewer *v;
+    VFrame f;
+    FILE *fp;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    v = v_open(sock, gpu ? (VOpts) { .credit = 2, .dmabuf = true,
+                                     .storage1 = V_GPU_CLASS } :
+                           (VOpts) { .credit = 2 });
+    g_assert_true(next_frame(v, &f));
+    g_assert_cmpuint(v_region(v, f.region)->storage == V_GPU_CLASS, ==, gpu);
+    v_release(v, &f);
+    cpu0 = process_cpu_ns(qtest_pid(qts));
+    t0 = g_get_monotonic_time();
+    for (unsigned i = 0; i < frames; i++) {
+        unsigned x = i % WIDTH, y = 200 + i % 500;
+        int64_t asked;
+
+        point(x, y, 0x2a55aa + i * 0x111);
+        asked = g_get_monotonic_time();
+        g_assert_true(next_frame(v, &f));
+        lat[got] = g_get_monotonic_time() - asked;
+        sum += lat[got++];
+        /* The engine draws the point behind the store: a frame may lag it. */
+        if ((gpu ? v_gpu_px(v, &f, x, line_of(y)) :
+             v_px(v, &f, x, line_of(y))) == 0) {
+            stale++;
+        }
+        v_release(v, &f);
+    }
+    t1 = g_get_monotonic_time();
+    cpu1 = process_cpu_ns(qtest_pid(qts));
+    qsort(lat, got, sizeof(double), cmp_double);
+    fp = out ? fopen(out, "w") : stdout;
+    g_assert_nonnull(fp);
+    fprintf(fp, "sgi-kona-lend-bench: mode=%s frames=%u wall_s=%.3f "
+            "qemu_cpu_s=%.3f qemu_cpu_per_frame_us=%.1f lat_p50_us=%.0f "
+            "lat_mean_us=%.0f lent=%" PRIu64 " cpu_frames=%" PRIu64
+            " stale=%u\n",
+            mode, got, (t1 - t0) / 1e6, (cpu1 - cpu0) / 1e9,
+            (cpu1 - cpu0) / 1e3 / got, lat[got / 2],
+            sum / got, qom_get("x-test-lent-frames"),
+            qom_get("x-test-cpu-frames"), stale);
+    if (out) {
+        fclose(fp);
+    }
+    v_close(v);
+    finish(sock);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    qtest_add_func("sgi-kona-lend/lent-frame", test_lent_frame);
+    qtest_add_func("sgi-kona-lend/shared-memory-viewer",
+                   test_shared_memory_viewer);
+    if (g_getenv("SGI_KONA_LEND_BENCH")) {
+        qtest_add_func("sgi-kona-lend/bench", test_bench);
+    }
+    if (g_getenv("SGI_KONA_LEND_CHECKPOINT")) {
+        qtest_add_func("sgi-kona-lend/checkpoint-frame", test_checkpoint_frame);
+    }
+    return g_test_run();
+}
