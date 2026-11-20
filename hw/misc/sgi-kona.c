@@ -87,6 +87,10 @@ static void kona_send_packet(SGIKonaState *s, const IrisEnginePacket *p)
 }
 
 /* The number the engine echoes with the credits of node's stores; 0: none. */
+/*
+ * Credits go to the store's own Hub (software expectation); the routing of
+ * held and parked ones is inferred.
+ */
 static uint32_t kona_source_id(SGIKonaState *s, Object *node)
 {
     for (unsigned i = 0; node && i < SGI_KONA_SOURCES; i++) {
@@ -1143,6 +1147,20 @@ static void kona_test_set_fault(Object *obj, Visitor *v, const char *name,
     kona_pump(s);
 }
 
+/* Host-only qtest: the Hubs behind the credit sources, in number order. */
+static char *kona_test_get_sources(Object *obj, Error **errp)
+{
+    SGIKonaState *s = SGI_KONA(obj);
+    g_autoptr(GString) out = g_string_new(NULL);
+
+    for (unsigned i = 0; i < SGI_KONA_SOURCES && s->sources[i]; i++) {
+        g_autofree char *path = object_get_canonical_path(s->sources[i]);
+
+        g_string_append_printf(out, "%s%s", i ? "," : "", path);
+    }
+    return g_string_free(g_steal_pointer(&out), false);
+}
+
 static void kona_instance_init(Object *obj)
 {
     SGIKonaState *s = SGI_KONA(obj);
@@ -1181,6 +1199,8 @@ static void kona_instance_init(Object *obj)
                             kona_test_set_fence, NULL, NULL);
         object_property_add(obj, "x-test-engine-fault", "uint32", NULL, NULL,
                             kona_test_set_fault, NULL, NULL);
+        object_property_add_str(obj, "x-test-sources",
+                                kona_test_get_sources, NULL);
     }
     object_property_add_uint64_ptr(obj, "x-test-last-interrupt-addr",
                                    &s->test_last_interrupt_addr,

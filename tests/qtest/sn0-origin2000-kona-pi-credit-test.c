@@ -69,8 +69,10 @@
     "-device sgi-kona,id=kona0,slot=io4,product=ir2,geometry=ge14-4," \
     "rm-type=rm7,rm-count=2,texture-mb=64,display=dg5-8 "
 #define DESKSIDE_WIDGET     8
+#define DESKSIDE_QOM_PATH   "/machine/module0/kona0"
 /* The command page through node 1's uncached I/O space, and its page. */
 #define DESKSIDE_COMMAND_IO UINT64_C(0x9200000108c10000)
+#define DESKSIDE_COMMAND_IO_NODE0 UINT64_C(0x9200000008c10000)
 #define DESKSIDE_PAGE       UINT64_C(0x108c00000)
 #define NODE1_HUB           (HUB + NODE_STRIDE)
 
@@ -422,6 +424,84 @@ static void test_credits_return_through_the_storing_hub(void)
 }
 
 /*
+ * Credits go back to the Hub whose store earned them, held ones included,
+ * and the engine names the Hub by a number the shell saves with it. On
+ * the deskside of test_credits_return_through_the_storing_hub(), node 1's
+ * map routes the pipe's credits and node 0's is empty. A charged store
+ * through node 1's window leaves its credit held in an open packet; a
+ * migration, then the packet's last word through node 0's window, which
+ * is uncharged. The held credit must still return through node 1, so
+ * the destination names node 1's Hub first and the counter comes back to
+ * the total.
+ */
+static QTestState *deskside(const char *uri)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    QTestState *qts;
+
+    build_store_server(image, true);
+    path = sn0_image_write(image, "sn0-kona-pi-credit-deskside");
+    qts = qtest_initf("%s-bios %s %s %s", DESKSIDE_ARGS, path,
+                      uri ? "-incoming" : "", uri ? uri : "");
+    unlink(path);
+    return qts;
+}
+
+static char *kona_sources(QTestState *qts)
+{
+    QDict *r = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                         "{ 'path': %s, 'property': 'x-test-sources' } }",
+                         DESKSIDE_QOM_PATH);
+    char *sources = g_strdup(qdict_get_str(r, "return"));
+
+    qobject_unref(r);
+    return sources;
+}
+
+static void test_hub_sources_migrate(void)
+{
+    g_autofree char *dir = NULL, *uri = NULL, *before = NULL, *after = NULL;
+    g_autofree char *names = NULL;
+    GError *err = NULL;
+    QTestState *from = deskside(NULL), *to;
+
+    dir = g_dir_make_tmp("sn0-kona-sources-XXXXXX", &err);
+    g_assert_no_error(err);
+    uri = g_strdup_printf("unix:%s/migrate.sock", dir);
+    to = deskside(uri);
+    sn0_program_nasid(from, 1);
+    qtest_writeq(from, MAILBOX + 32,
+                 qtest_readq(from, HUB_SLOT_ID) & SLOT_ID_MASK);
+    qtest_writeq(from, HUB + PI_GFX_PAGE(0),
+                 PI_GFX_PAGE_ENABLE | DESKSIDE_PAGE);
+    qtest_writeq(from, HUB + PI_GFX_CREDIT(0), TOTAL);
+    qtest_writeq(from, NODE1_HUB + IO_GFX_INIT(0),
+                 MAP(0, 0, DESKSIDE_WIDGET));
+    qtest_qmp_assert_success(from, "{ 'execute': 'cont' }");
+
+    store(from, DESKSIDE_COMMAND_IO, 1, 4);
+    store(from, DESKSIDE_COMMAND_IO, 9, 4);
+    g_assert_cmpuint(credit(from), ==, TOTAL - 1);
+    before = kona_sources(from);
+    qtest_qmp_assert_success(from, "{ 'execute': 'stop' }");
+    qtest_qmp_eventwait(from, "STOP");
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    after = kona_sources(to);
+    g_assert_cmpstr(after, ==, before);
+    g_assert_cmpuint(credit(to), ==, TOTAL - 1);
+    sgi_migrate_resume(to);
+    store(to, DESKSIDE_COMMAND_IO_NODE0, 0, 4);
+    g_assert_cmpuint(credit(to), ==, TOTAL);
+    names = kona_sources(to);
+    g_assert_true(g_str_has_suffix(names, "/node0/hub"));
+    qtest_quit(to);
+    qtest_quit(from);
+    g_rmdir(dir);
+}
+
+/*
  * Credits a framer still held when a display list began go back once the
  * list has run on the board's thread, where no store is arriving: to the
  * Hub of the last store, as they would have with that store. On the
@@ -435,7 +515,6 @@ static void test_credits_return_through_the_storing_hub(void)
  * the framers back to idle.
  */
 #define DESKSIDE_KONA_IO(offset)  (UINT64_C(0x9200000108000000) + (offset))
-#define DESKSIDE_QOM_PATH         "/machine/module0/kona0"
 
 /*
  * A store that waits behind display-list work keeps its credit until the
@@ -474,5 +553,7 @@ int main(int argc, char **argv)
                    test_owed_credits_migrate);
     qtest_add_func("sn0/origin2000/kona-pi-credit/storing-hub",
                    test_credits_return_through_the_storing_hub);
+    qtest_add_func("sn0/origin2000/kona-pi-credit/hub-sources-migrate",
+                   test_hub_sources_migrate);
     return g_test_run();
 }
