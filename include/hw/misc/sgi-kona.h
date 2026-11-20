@@ -27,6 +27,8 @@ OBJECT_DECLARE_TYPE(SGIKonaState, SGIKonaClass, SGI_KONA)
 /* One head for each running channel: the display board's eight, at most. */
 #define SGI_KONA_HEADS 8
 
+struct SGIKonaGvoState;
+
 /* One scan-out head: the engine's picture of one running channel. */
 typedef struct SGIKonaHead {
     SGIKonaState *kona;
@@ -116,6 +118,14 @@ struct SGIKonaState {
     uint64_t lend_gen;          /* its frame_generation at that compose */
     uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
     uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
+
+    /* The GVO board of a display=dg5-2-gvo pipe, and the tap on its head. */
+    struct SGIKonaGvoState *gvo;
+    char *video_sink;
+    Notifier ready;             /* machine ready: the sink is looked up */
+    bool ready_armed;
+    SGIScanoutTap gvo_tap;
+    int gvo_tap_head;           /* the head the tap is on, or -1 */
 
     /* The engine's state, held between pre_save and the stream. */
     uint8_t *saved_state;

@@ -633,6 +633,7 @@ sn0_machine_qtests = \
     'sn0-origin2000-kona-eeprom-test',
     'sn0-origin2000-kona-video-test',
     'sn0-origin2000-kona-heads-test',
+    'sn0-origin2000-kona-gvo-test',
     'sn0-origin2000-kona-scanout-test',
     'sgi-scanout-overlay-test',
     'sn0-origin2000-kona-pixel-test',

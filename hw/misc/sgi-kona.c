@@ -21,6 +21,7 @@
 #include "hw/mips/sgi/pi-gfx.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-kona.h"
+#include "hw/misc/sgi-kona-gvo.h"
 #include "sgi_kona.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -30,6 +31,7 @@
 #include "system/dma.h"
 #include "system/qtest.h"
 #include "system/runstate.h"
+#include "system/system.h"
 #include "trace.h"
 
 /* One widget's worth of crosstalk address space; the rest reads unmapped. */
@@ -49,6 +51,8 @@
 #define KONA_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
 /* An access that sees no event from the engine this long stops the machine. */
 #define KONA_STALL_NS (30 * NANOSECONDS_PER_SECOND)
+/* The GVO channel's video output chip id, which names it in a request. */
+#define KONA_GVO_VOC_ID 0xc6
 
 /* The engine has stopped: say why once, and stop the machine. */
 static void kona_fault(SGIKonaState *s, const char *why)
@@ -313,6 +317,50 @@ static void kona_follow_timing(SGIKonaHead *head)
     }
 }
 
+/* The GVO channel's head, or -1: the engine puts the option channel last. */
+static int kona_gvo_head(SGIKonaState *s, unsigned heads)
+{
+    uint32_t x, y, w, h;
+
+    if (!s->gvo || !heads ||
+        sgi_kona_channel_window(s->engine, KONA_GVO_VOC_ID, &x, &y, &w, &h) !=
+        IRIS_ENGINE_OK) {
+        return -1;
+    }
+    return heads - 1;
+}
+
+static void kona_gvo_tap_frame(void *opaque, const SGIScanoutFrame *f)
+{
+    SGIKonaState *s = opaque;
+    SGIKonaHead *head = &s->heads[s->gvo_tap_head];
+
+    if (head->timed) {
+        sgi_kona_gvo_frame(s->gvo, f, &head->timing);
+    }
+}
+
+/* The tap sits on the head the GVO channel runs on, if the board has a sink. */
+static void kona_follow_gvo_tap(SGIKonaState *s, unsigned heads)
+{
+    int want = sgi_kona_gvo_wants_frames(s->gvo) ?
+               kona_gvo_head(s, heads) : -1;
+
+    if (want == s->gvo_tap_head) {
+        return;
+    }
+    if (s->gvo_tap_head >= 0) {
+        sgi_scanout_tap_remove(&s->heads[s->gvo_tap_head].scanout,
+                               &s->gvo_tap);
+    }
+    s->gvo_tap_head = want;
+    if (want >= 0) {
+        /* The head's size is the channel's window before its first frame. */
+        kona_head_fetch(&s->heads[want]);
+        sgi_scanout_tap_add(&s->heads[want].scanout, &s->gvo_tap);
+    }
+}
+
 /*
  * Each head follows its own channel's size and timing; one the engine does
  * not run is blank.
@@ -332,6 +380,9 @@ static void kona_follow_heads(SGIKonaState *s)
         if (!head->frame_width && head->frame_dirty) {
             kona_head_fetch(head);
         }
+    }
+    if (s->gvo) {
+        kona_follow_gvo_tap(s, n);
     }
 }
 
@@ -844,10 +895,52 @@ static void kona_flash_write(void *user, uint32_t offset, const uint8_t *data,
     }
 }
 
-/* A head for each channel the display generator has. */
+/*
+ * A head for each channel the display generator has, and one more for the
+ * GVO board's, which the engine counts once the firmware has probed it.
+ */
 static unsigned kona_head_count(SGIKonaState *s)
 {
-    return MIN(sgi_kona_display_channels(s->engine), SGI_KONA_HEADS);
+    return MIN(sgi_kona_display_channels(s->engine) + (s->gvo ? 1 : 0),
+               SGI_KONA_HEADS);
+}
+
+/* The sink is looked up once, when every -device exists. */
+static void kona_machine_ready(Notifier *n, void *data)
+{
+    SGIKonaState *s = container_of(n, SGIKonaState, ready);
+
+    s->ready_armed = false;
+    sgi_kona_gvo_resolve_sink(s->gvo);
+}
+
+/* The DG5-2's GVO option board is a device of the pipe, made with it. */
+static bool kona_gvo_new(SGIKonaState *s, Error **errp)
+{
+    DeviceState *gvo;
+
+    s->gvo_tap_head = -1;
+    s->gvo_tap = (SGIScanoutTap) {
+        .frame = kona_gvo_tap_frame, .opaque = s, .wide = true,
+    };
+    if (g_strcmp0(s->display, "dg5-2-gvo")) {
+        return true;
+    }
+    gvo = qdev_new(TYPE_SGI_KONA_GVO);
+    object_property_add_child(OBJECT(s), "gvo", OBJECT(gvo));
+    qdev_prop_set_string(gvo, "out-sink", s->video_sink ?: "");
+    if (!qdev_realize_and_unref(gvo, NULL, errp)) {
+        return false;
+    }
+    s->gvo = SGI_KONA_GVO(gvo);
+    if (phase_check(PHASE_MACHINE_READY)) {
+        sgi_kona_gvo_resolve_sink(s->gvo);
+    } else {
+        s->ready.notify = kona_machine_ready;
+        qemu_add_machine_init_done_notifier(&s->ready);
+        s->ready_armed = true;
+    }
+    return true;
 }
 
 /* The engine builds the pipe from the product and what the machine names. */
@@ -909,6 +1002,8 @@ static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
         .flash_len = s->flash ? KONA_FLASH_SIZE : 0,
         .flash_write = kona_flash_write,
         .dma_widget = kona_dma_widget,
+        /* Bit 0: the shell has the option board's device. */
+        .flags = s->gvo ? 1 : 0,
     };
     return parts;
 }
@@ -918,6 +1013,10 @@ static bool kona_check_settings(SGIKonaState *s, Error **errp)
 {
     if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
         error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
+        return false;
+    }
+    if (s->video_sink && *s->video_sink && g_strcmp0(s->display, "dg5-2-gvo")) {
+        error_setg(errp, "video-sink: only display=dg5-2-gvo has a video out");
         return false;
     }
     if (s->record) {
@@ -996,6 +1095,12 @@ static void kona_realize(DeviceState *dev, Error **errp)
         return;
     }
     sgi_engine_log_init();
+    if (!kona_gvo_new(s, errp)) {
+        g_free(s->flash);
+        s->flash = NULL;
+        kc->parent_unrealize(dev);
+        return;
+    }
     parts = kona_configure(s, &cfg);
     address_space_init(&s->fabric_as, s->fabric, "sgi-kona.fabric");
 
@@ -1029,10 +1134,22 @@ static void kona_realize(DeviceState *dev, Error **errp)
         g_free(s->host);
         s->host = NULL;
         address_space_destroy(&s->fabric_as);
+        if (s->ready_armed) {
+            notifier_remove(&s->ready);
+            s->ready_armed = false;
+        }
+        if (s->gvo) {
+            object_unparent(OBJECT(s->gvo));
+            s->gvo = NULL;
+        }
         kc->parent_unrealize(dev);
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
+    if (s->gvo) {
+        sgi_kona_set_display_bus(s->engine, s->gvo, sgi_kona_gvo_bus_read,
+                                 sgi_kona_gvo_bus_write);
+    }
 
     for (unsigned i = 0; i < kona_head_count(s); i++) {
         kona_head_create(s, i);
@@ -1073,6 +1190,16 @@ static void kona_unrealize(DeviceState *dev)
     }
     sgi_gpu_remove_release(&s->release);
     /* Nothing may reach the engine or its host state from here on. */
+    if (s->ready_armed) {
+        notifier_remove(&s->ready);
+        s->ready_armed = false;
+    }
+    /* A tap must not outlive its head. */
+    if (s->gvo_tap_head >= 0) {
+        sgi_scanout_tap_remove(&s->heads[s->gvo_tap_head].scanout,
+                               &s->gvo_tap);
+        s->gvo_tap_head = -1;
+    }
     kona_gpu_release(s);
     if (s->bh) {
         qemu_bh_delete(s->bh);
@@ -1093,6 +1220,10 @@ static void kona_unrealize(DeviceState *dev)
         head->live = false;
     }
     s->live_heads = 0;
+    if (s->gvo) {
+        object_unparent(OBJECT(s->gvo));
+        s->gvo = NULL;
+    }
     g_free(s->host);
     s->host = NULL;
     g_free(s->flash);
@@ -1141,6 +1272,9 @@ static void kona_reset_hold(Object *obj, ResetType type)
     memset(s->sources, 0, sizeof(s->sources));
     if (runstate_is_running()) {
         iris_engine_resume(s->engine);
+    }
+    if (s->gvo) {
+        device_cold_reset(DEVICE(s->gvo));
     }
     kona_pump(s);
     kona_dirty(s);
@@ -1366,6 +1500,8 @@ static const Property kona_properties[] = {
     DEFINE_PROP_STRING("board-part", SGIKonaState, board_part),
     DEFINE_PROP_DRIVE("drive", SGIKonaState, flash_blk),
     DEFINE_PROP_STRING("record", SGIKonaState, record),
+    /* The id of a sink device for the GVO's video out. */
+    DEFINE_PROP_STRING("video-sink", SGIKonaState, video_sink),
     /* Refused for now: the GPU path comes to the engine in a later change. */
     DEFINE_PROP_BOOL("x-gpu", SGIKonaState, gpu_enabled, false),
     /* The tile workers the pipe draws on; 0 draws on the caller's thread. */
