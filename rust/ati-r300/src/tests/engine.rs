@@ -380,6 +380,60 @@ fn a_faulted_engine_with_a_queued_draw_parks_and_resets() {
     b.wr(0x4e0c, 3);
 }
 
+#[test]
+fn a_stopped_command_processor_is_idle_stopped_not_a_fault_and_a_reset_restarts_it() {
+    let mut b = bench();
+    // The ring points outside memory: the first fetch fails and the stream cannot go on.
+    b.wr(CP_RB_BASE, 0xff0_0000);
+    b.wr(CP_RB_WPTR, 4);
+    assert!(
+        b.eng.fault().is_none(),
+        "a stopped stream is not a device fault"
+    );
+    assert_eq!(b.eng.wait_idle(0, 0), Idle::Stopped);
+    assert_eq!(b.eng.quiesce(u64::MAX), Ok(()), "quiesce still parks it");
+    let mut now = 0;
+    assert_eq!(
+        sgi_engine::shell::drain_stalls(&mut b.eng, &mut now, 1000, 10),
+        Idle::Stopped
+    );
+    let notes = b.notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("stopped") && n.contains("0xff00000")),
+        "{notes:?}"
+    );
+    // Every call still works: a register reads back.
+    assert!(matches!(b.eng.read(CP_STAT, 32), Read::Value(_)));
+    // The guest's own CP soft reset restarts it; so does a device reset.
+    b.wr(0xf0, 1);
+    b.wr(0xf0, 0);
+    assert_eq!(b.eng.wait_idle(0, 0), Idle::Yes);
+    b.program_cp();
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    assert_eq!(b.pixel(1, 30), 0xff33_66cc);
+    b.wr(CP_RB_BASE, 0xff0_0000);
+    b.wr(CP_RB_WPTR, 4);
+    assert_eq!(b.eng.wait_idle(0, 0), Idle::Stopped);
+    b.eng.reset().unwrap();
+    b.program_cp();
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    assert_eq!(b.pixel(1, 30), 0xff33_66cc);
+}
+
 fn start_large_draw(b: &mut Bench) {
     let sc = Scene::new();
     let tris = 120usize;
@@ -399,6 +453,17 @@ fn start_large_draw(b: &mut Bench) {
         b.ram.put(RING + 4 * i as u32, &[w]);
     }
     b.wr(CP_RB_WPTR, s.0.len() as u32);
+}
+
+#[test]
+fn a_guest_soft_reset_does_not_clear_a_fault_the_shell_raised() {
+    let mut b = bench();
+    b.eng.fail("probe");
+    b.eng.write(0xf0, 32, 1);
+    b.eng.write(0xf0, 32, 0);
+    assert!(b.eng.fault().is_some_and(|f| f.contains("probe")));
+    b.eng.reset().expect("a device reset clears it");
+    assert!(b.eng.fault().is_none());
 }
 
 #[test]

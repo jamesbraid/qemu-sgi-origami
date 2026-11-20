@@ -265,12 +265,6 @@ impl<M: HostMem> Cp<M> {
             .get_or_insert_with(|| why.to_string());
     }
 
-    /// Clear a fault the stream's own reset recovers (the engine decides which).
-    pub fn clear_fault(&mut self) {
-        *self.fault.lock().unwrap() = None;
-        self.fault_posted = false;
-    }
-
     fn faulted(&self) -> bool {
         self.fault.lock().unwrap().is_some()
     }
@@ -496,13 +490,16 @@ impl<M: HostMem> Cp<M> {
     pub fn idle(&self) -> Idle {
         if self.faulted() {
             Idle::Faulted
-        } else if self.cp_active()
-            || self.pending() > 0
+        } else if self.pending() > 0
             || !self.ops.is_empty()
             || self.rptr_wb.is_some()
             || self.scratch_wb.iter().any(Option::is_some)
             || self.fire != 0
         {
+            Idle::Working
+        } else if self.hung {
+            Idle::Stopped
+        } else if self.cp_active() {
             Idle::Working
         } else {
             Idle::Yes
