@@ -51,6 +51,11 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_QUIESCE_NS         (10 * NANOSECONDS_PER_SECOND)
 /* An access that waits this long for the engine stops the machine. */
 #define R300_RETRIES            5000
+#define R300_DAC_CNTL           0x58
+#define R300_DAC_8BIT_EN        (1u << 8)
+#define R300_DAC_VGA_ADR_EN     (1u << 13)
+#define R300_PALETTE_INDEX      0xb0
+#define R300_PALETTE_DATA       0xb4
 
 typedef struct R300Head {
     ATIR300State *owner;
@@ -87,6 +92,8 @@ struct ATIR300State {
     R300Head head[R300_HEADS];
     VGACommonState vga;     /* the legacy VGA ports and aperture, no console */
     MemoryRegion vga_legacy, vga_mem, vga_io, vga_io_lo, vga_io_hi;
+    uint32_t dac_shadow[256];   /* the VGA palette as last given to the chip */
+    bool dac_shadow_valid;
 
     uint32_t engine_version;
     uint32_t saved_len;
@@ -318,6 +325,52 @@ static void r300_head_size(R300Head *h, size_t words)
     }
 }
 
+/* The VGA palette as the chip holds it when DAC_VGA_ADR_EN is set. */
+static bool r300_vga_palette(ATIR300State *s, uint32_t pal[256])
+{
+    uint64_t cntl = 0;
+    bool wide;
+
+    if (!r300_access(s, false, R300_DAC_CNTL, 32, &cntl) ||
+        !(cntl & R300_DAC_VGA_ADR_EN)) {
+        return false;
+    }
+    wide = cntl & R300_DAC_8BIT_EN;
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t rgb = 0;
+
+        for (unsigned c = 0; c < 3; c++) {
+            uint8_t v = s->vga.palette[i * 3 + c];
+
+            rgb = rgb << 8 | (wide ? v : (v & 0x3f) << 2);
+        }
+        pal[i] = rgb;
+    }
+    return true;
+}
+
+/* Give the chip the VGA palette if it changed, leaving the guest's index. */
+static void r300_sync_dac(ATIR300State *s)
+{
+    uint32_t pal[256];
+    uint64_t index = 0;
+
+    if (!r300_vga_palette(s, pal) ||
+        (s->dac_shadow_valid && !memcmp(pal, s->dac_shadow, sizeof(pal)))) {
+        return;
+    }
+    memcpy(s->dac_shadow, pal, sizeof(pal));
+    s->dac_shadow_valid = true;
+    r300_access(s, false, R300_PALETTE_INDEX, 32, &index);
+    r300_access(s, true, R300_PALETTE_INDEX, 32, &(uint64_t){ 0 });
+    for (unsigned i = 0; i < 256; i++) {
+        uint64_t v = pal[i];
+
+        r300_access(s, true, R300_PALETTE_DATA, 32, &v);
+    }
+    r300_access(s, true, R300_PALETTE_INDEX, 32, &index);
+}
+
 /*
  * Before an update resolves lines: compose the head's picture, and mark the
  * lines that differ from what it shows. A new size is a new mode. A head
@@ -333,6 +386,7 @@ static void r300_pre_update(void *opaque)
     if (!s->engine || s->fault_reported) {
         return;
     }
+    r300_sync_dac(s);
     r = iris_engine_scanout(s->engine, h->index, h->next, h->cap, &w, &hgt);
     if (r == IRIS_ENGINE_ERROR && w && hgt && (uint64_t)w * hgt <= 1u << 26) {
         r300_head_size(h, (size_t)w * hgt);
@@ -597,6 +651,7 @@ static void r300_reset_hold(Object *obj, ResetType type)
 
     s->io_index = 0;
     vga_common_reset(&s->vga);
+    s->dac_shadow_valid = false;
     if (!s->engine) {
         return;
     }
@@ -658,6 +713,8 @@ static int r300_post_load(void *opaque, int version_id)
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
+    /* The loaded chip palette stands: shadow the VGA one without writing. */
+    s->dac_shadow_valid = r300_vga_palette(s, s->dac_shadow);
     for (unsigned i = 0; i < R300_HEADS; i++) {
         sgi_scanout_invalidate_all(&s->head[i].sc);
     }

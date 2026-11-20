@@ -36,6 +36,9 @@
 #define R_GEN_INT_CNTL   0x40
 #define R_GEN_INT_STATUS 0x44
 #define R_CP_ME_CNTL     0x7d0
+#define R_DAC_CNTL       0x58
+#define R_PALETTE_INDEX  0xb0
+#define R_PALETTE_DATA   0xb4
 #define R_SCRATCH_REG0   0x15e0
 #define R_RB3D_CMASK     0x4e0c      /* RB3D_COLOR_CHANNEL_MASK */
 
@@ -498,6 +501,64 @@ static void test_migration(void)
 }
 
 
+/* DAC_8BIT_EN: 8-bit VGA palette entries, else 6-bit shifted left by 2. */
+static void test_vga_palette_width(void)
+{
+    QTestState *qts = start("id=gpu", NULL);
+    uint64_t io = SHORT_WINDOW(0);
+
+    enable(qts);
+    set_mode(qts, 0);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    cfg_write(qts, PCI_COMMAND,
+              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | PCI_COMMAND_IO);
+    qtest_writeb(qts, io + 0x3c8, 255);
+    qtest_writeb(qts, io + 0x3c9, 0x12);
+    qtest_writeb(qts, io + 0x3c9, 0x34);
+    qtest_writeb(qts, io + 0x3c9, 0x56);
+    reg_write(qts, R_DAC_CNTL, 1u << 13);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    head_pixel(qts, "gpu", 0);
+    g_assert_cmphex(reg_read(qts, R_PALETTE_DATA), ==, 0x48d058);
+    reg_write(qts, R_DAC_CNTL, 1u << 13 | 1u << 8);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    head_pixel(qts, "gpu", 0);
+    g_assert_cmphex(reg_read(qts, R_PALETTE_DATA), ==, 0x123456);
+    qtest_quit(qts);
+}
+
+/* A chip palette the guest loaded survives migration and the next refresh. */
+static void test_migration_keeps_the_chip_palette(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-palette-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *from = start("id=gpu", NULL);
+    QTestState *to = start_with("-incoming defer", "id=gpu", NULL);
+
+    enable(from);
+    set_mode(from, 0);
+    reg_write(from, R_DAC_CNTL, 1u << 13);
+    /* The first refresh copies the VGA palette in; the index stays put. */
+    reg_write(from, R_PALETTE_INDEX, 7);
+    qtest_clock_step(from, 100 * 1000 * 1000);
+    head_pixel(from, "gpu", 0);
+    g_assert_cmphex(reg_read(from, R_PALETTE_INDEX), ==, 7);
+    reg_write(from, R_PALETTE_INDEX, 0);
+    reg_write(from, R_PALETTE_DATA, 0x123456);
+    qtest_qmp_assert_success(to,
+        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_clock_step(to, 100 * 1000 * 1000);
+    head_pixel(to, "gpu", 0);
+    g_assert_cmphex(reg_read(to, R_PALETTE_DATA), ==, 0x123456);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
 /* The ROM's init and mode 0x107, replayed from the notes (6.5.22 tables). */
 #define ROM_P           0x400u          /* where the IP35 PROM puts BAR 1 */
 
@@ -843,29 +904,36 @@ static void text_mode_3(QTestState *qts, uint64_t io)
     vga_out(qts, io, 0x3c0, 0x20);
 }
 
-/* The 256-entry DAC palette through the VGA ports, then the chip's own. */
+/* The VGA-port DAC palette, then the chip's own (entry 4: 0x2a, 0xa8). */
+static void palette_entry(unsigned i, unsigned rgb[3])
+{
+    rgb[0] = i & 4 ? 0x2a : 0;
+    rgb[1] = i & 2 ? 0x2a : 0;
+    rgb[2] = i & 1 ? 0x2a : 0;
+    if (i >= 16) {
+        rgb[0] = rgb[1] = rgb[2] = i & 0x3f;
+    }
+}
+
 static void load_palettes(QTestState *qts, uint64_t io)
 {
     vga_out(qts, io, 0x3c6, 0xff);
     for (unsigned i = 0; i < 256; i++) {
+        unsigned rgb[3];
+
+        palette_entry(i, rgb);
         vga_out(qts, io, 0x3c8, i);
         for (unsigned c = 0; c < 3; c++) {
-            vga_out(qts, io, 0x3c9, (i + c) & 0x3f);
+            vga_out(qts, io, 0x3c9, rgb[c]);
         }
     }
-    /*
-     * 256 dwords of 6-bit components shifted left by 2. The values are the
-     * 16 EGA colours then greys, not the ROM's table: entry 4 is red, 0xa8.
-     */
     qtest_writel(qts, io + ROM_P + 0xb0, 0);
     for (unsigned i = 0; i < 256; i++) {
-        unsigned r = i & 4 ? 0x2a : 0, g = i & 2 ? 0x2a : 0;
-        unsigned b = i & 1 ? 0x2a : 0;
+        unsigned rgb[3];
 
-        if (i >= 16) {
-            r = g = b = i & 0x3f;
-        }
-        qtest_writel(qts, io + ROM_P + 0xb4, (r << 16 | g << 8 | b) << 2);
+        palette_entry(i, rgb);
+        qtest_writel(qts, io + ROM_P + 0xb4,
+                     (rgb[0] << 16 | rgb[1] << 8 | rgb[2]) << 2);
     }
 }
 
@@ -1031,11 +1099,18 @@ static void test_rom_init_replay(void)
     /* The DAC palette the mode set loaded reads back through the VGA ports. */
     vga_out(qts, io, 0x3c7, 4);
     for (unsigned c = 0; c < 3; c++) {
-        g_assert_cmphex(qtest_readb(qts, io + 0x3c9), ==, 4 + c);
+        g_assert_cmphex(qtest_readb(qts, io + 0x3c9), ==, c ? 0 : 0x2a);
     }
     qtest_writeb(qts, PCI_MEMORY(BAR0_PCI), 4);
     qtest_clock_step(qts, 100 * 1000 * 1000);
     g_assert_cmphex(mode_pixel(qts, "gpu", 0, 1280, 1024), ==, 0xa80000);
+    /* With DAC_VGA_ADR_EN set, a colour loaded through the VGA ports shows. */
+    vga_out(qts, io, 0x3c8, 4);
+    vga_out(qts, io, 0x3c9, 0x3f);
+    vga_out(qts, io, 0x3c9, 0x3f);
+    vga_out(qts, io, 0x3c9, 0);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(mode_pixel(qts, "gpu", 0, 1280, 1024), ==, 0xfcfc00);
     v = reg_read(qts, 0x22c);
     g_assert_cmphex(v, ==, 0xa0);
     qtest_clock_step(qts, 100 * 1000 * 1000);
@@ -1066,6 +1141,9 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/vga-decode", test_vga_decode);
     qtest_add_func("ati-r300/migration", test_migration);
     qtest_add_func("ati-r300/migration-version", test_migration_version);
+    qtest_add_func("ati-r300/vga-palette-width", test_vga_palette_width);
+    qtest_add_func("ati-r300/migration-palette",
+                   test_migration_keeps_the_chip_palette);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     return g_test_run();
 }
