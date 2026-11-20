@@ -41,6 +41,7 @@
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
+#include "qemu/bitops.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
 #include "hw/pci/pci_device.h"
@@ -480,6 +481,19 @@ typedef enum Rad4SerialState {
 #define RAD4_EEPROM_EXT_EWDS    0x0
 #define RAD4_EEPROM_EXT_EWEN    0x3
 
+/* The 64 KiB flash at BAR2 +0x800000; only the driver's sector write. */
+#define RAD4_FLASH_SIZE         RAD4_BOARD_FLASH_COUNT
+#define RAD4_FLASH_SECTOR       128
+#define RAD4_FLASH_UNLOCK_A     0x5555
+#define RAD4_FLASH_UNLOCK_B     0x2aaa
+
+typedef enum Rad4FlashState {
+    RAD4_FLASH_IDLE,
+    RAD4_FLASH_SAW_AA,
+    RAD4_FLASH_SAW_55,
+    RAD4_FLASH_LOADING,
+} Rad4FlashState;
+
 typedef enum Rad4RecState {
     RAD4_REC_UNARMED,
     RAD4_REC_PREFIX_SEEN,
@@ -558,6 +572,14 @@ struct PsitechRad4State {
     uint16_t eeprom_data;
     bool eeprom_write_enabled;
     BlockBackend *eeprom_blk;
+
+    /* The flash, also shown by the ROM window; survives reset. */
+    MemoryRegion flash_mr;
+    uint8_t flash[RAD4_FLASH_SIZE];
+    uint8_t flash_state;
+    uint8_t flash_loaded;
+    uint32_t flash_sector;
+    BlockBackend *flash_blk;
 
     /* Expansion-ROM route state. */
     uint32_t rom_desc;
@@ -2117,10 +2139,111 @@ static void rad4_dma_command_write(PsitechRad4State *s, uint32_t val)
     rad4_dma_schedule(s);
 }
 
+/* Write one programmed sector through to the backing drive, if any. */
+static void rad4_flash_flush_sector(PsitechRad4State *s)
+{
+    if (!s->flash_blk || !blk_is_writable(s->flash_blk)) {
+        return;
+    }
+    if (blk_pwrite(s->flash_blk, s->flash_sector, RAD4_FLASH_SECTOR,
+                   s->flash + s->flash_sector, 0) < 0) {
+        error_report("psitech-rad4: failed to write flash sector 0x%04x to "
+                     "its drive", s->flash_sector);
+    }
+}
+
+static uint64_t rad4_flash_read(void *opaque, hwaddr addr, unsigned size)
+{
+    PsitechRad4State *s = opaque;
+
+    return s->flash[addr];
+}
+
+static void rad4_flash_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    PsitechRad4State *s = opaque;
+    uint8_t byte = val;
+
+    switch (s->flash_state) {
+    case RAD4_FLASH_IDLE:
+        if (addr == RAD4_FLASH_UNLOCK_A && byte == 0xaa) {
+            s->flash_state = RAD4_FLASH_SAW_AA;
+            return;
+        }
+        break;
+    case RAD4_FLASH_SAW_AA:
+        if (addr == RAD4_FLASH_UNLOCK_B && byte == 0x55) {
+            s->flash_state = RAD4_FLASH_SAW_55;
+            return;
+        }
+        break;
+    case RAD4_FLASH_SAW_55:
+        if (addr == RAD4_FLASH_UNLOCK_A && byte == 0xa0) {
+            s->flash_state = RAD4_FLASH_LOADING;
+            s->flash_loaded = 0;
+            return;
+        }
+        break;
+    case RAD4_FLASH_LOADING:
+        if (s->flash_loaded == 0) {
+            s->flash_sector = addr & ~(RAD4_FLASH_SECTOR - 1);
+        }
+        if ((addr & ~(RAD4_FLASH_SECTOR - 1)) != s->flash_sector) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "psitech-rad4: flash byte at 0x%04x leaves the "
+                          "sector being loaded; ignored\n", (unsigned)addr);
+            return;
+        }
+        s->flash[addr] = byte;
+        if (++s->flash_loaded == RAD4_FLASH_SECTOR) {
+            s->flash_state = RAD4_FLASH_IDLE;
+            rad4_flash_flush_sector(s);
+        }
+        return;
+    }
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "psitech-rad4: flash write 0x%02x at 0x%04x outside the "
+                  "unlock sequence; ignored\n", byte, (unsigned)addr);
+    s->flash_state = RAD4_FLASH_IDLE;
+}
+
+static const MemoryRegionOps rad4_flash_ops = {
+    .read = rad4_flash_read,
+    .write = rad4_flash_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 1,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+};
+
+/* A 32-bit ROM-space bus makes the window the DMA registers (9060 Table 29). */
+static bool rad4_romroute_is_registers(PsitechRad4State *s)
+{
+    return extract32(s->reg18, 16, 2) >= 2;
+}
+
+static uint64_t rad4_romroute_flash_read(PsitechRad4State *s, hwaddr addr,
+                                         unsigned size)
+{
+    uint64_t val = 0;
+
+    for (unsigned i = 0; i < size; i++) {
+        uint8_t byte = addr + i < RAD4_FLASH_SIZE ? s->flash[addr + i] : 0xff;
+
+        val |= (uint64_t)byte << (8 * i);
+    }
+    return val;
+}
+
 static uint64_t rad4_romroute_read(void *opaque, hwaddr addr, unsigned size)
 {
     PsitechRad4State *s = opaque;
 
+    if (!rad4_romroute_is_registers(s)) {
+        return rad4_romroute_flash_read(s, addr, size);
+    }
     switch (addr) {
     case RAD4_ROM_DESC:
         return s->rom_desc;
@@ -2141,6 +2264,12 @@ static void rad4_romroute_write(void *opaque, hwaddr addr, uint64_t val,
 {
     PsitechRad4State *s = opaque;
 
+    if (!rad4_romroute_is_registers(s)) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "psitech-rad4: write to the expansion ROM at 0x%x "
+                      "ignored\n", (unsigned)addr);
+        return;
+    }
     switch (addr) {
     case RAD4_ROM_DESC:
         s->rom_desc = val;
@@ -2509,6 +2638,7 @@ static void rad4_reset_hold(Object *obj, ResetType type)
     /* The part powers up write-disabled; its contents are not reset. */
     s->eeprom_address = 0;
     s->eeprom_data = 0;
+    s->flash_state = RAD4_FLASH_IDLE;
     s->eeprom_write_enabled = false;
 
     s->rom_desc = 0;
@@ -2618,6 +2748,33 @@ static bool rad4_eeprom_realize(PsitechRad4State *s, Error **errp)
     return true;
 }
 
+/* Load the flash from its drive from offset zero; the rest stays erased. */
+static bool rad4_flash_realize(PsitechRad4State *s, Error **errp)
+{
+    int64_t len;
+
+    memset(s->flash, 0xff, sizeof(s->flash));
+    if (!s->flash_blk) {
+        return true;
+    }
+    len = blk_getlength(s->flash_blk);
+    if (len < 0 || len > RAD4_FLASH_SIZE) {
+        error_setg(errp, "psitech-rad4: flash image must be at most %d bytes",
+                   RAD4_FLASH_SIZE);
+        return false;
+    }
+    if (blk_set_perm(s->flash_blk, BLK_PERM_CONSISTENT_READ |
+                     (blk_supports_write_perm(s->flash_blk) ?
+                      BLK_PERM_WRITE : 0), BLK_PERM_ALL, errp) < 0) {
+        return false;
+    }
+    if (blk_pread(s->flash_blk, 0, len, s->flash, 0) < 0) {
+        error_setg(errp, "psitech-rad4: failed to read the flash image");
+        return false;
+    }
+    return true;
+}
+
 static void rad4_realize(PCIDevice *dev, Error **errp)
 {
     PsitechRad4State *s = PSITECH_RAD4(dev);
@@ -2632,7 +2789,7 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
                    "are rad4 and rad4-km", s->product);
         return;
     }
-    if (!rad4_eeprom_realize(s, errp)) {
+    if (!rad4_eeprom_realize(s, errp) || !rad4_flash_realize(s, errp)) {
         return;
     }
     s->framebuffer = g_malloc0(RAD4_FB_SIZE);
@@ -2649,6 +2806,10 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
                           "psitech-rad4-bar2", RAD4_BAR2_SIZE);
     memory_region_init_io(&s->romroute, obj, &rad4_romroute_ops, s,
                           "psitech-rad4-romroute", RAD4_ROMROUTE_SIZE);
+    memory_region_init_io(&s->flash_mr, obj, &rad4_flash_ops, s,
+                          "psitech-rad4-flash", RAD4_FLASH_SIZE);
+    memory_region_add_subregion_overlap(&s->bar2, A_RAD4_BOARD_FLASH,
+                                        &s->flash_mr, 1);
 
     pci_set_byte(&s->pci.config[PCI_REVISION_ID], 0x03);
     pci_config_set_class(s->pci.config, PCI_CLASS_DISPLAY_OTHER);
@@ -2779,8 +2940,8 @@ static int rad4_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_psitech_rad4 = {
     .name = TYPE_PSITECH_RAD4,
-    .version_id = 11,
-    .minimum_version_id = 11,
+    .version_id = 12,
+    .minimum_version_id = 12,
     .post_load = rad4_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(pci, PsitechRad4State),
@@ -2799,6 +2960,10 @@ static const VMStateDescription vmstate_psitech_rad4 = {
         VMSTATE_UINT8(eeprom_address, PsitechRad4State),
         VMSTATE_UINT16(eeprom_data, PsitechRad4State),
         VMSTATE_BOOL(eeprom_write_enabled, PsitechRad4State),
+        VMSTATE_BUFFER(flash, PsitechRad4State),
+        VMSTATE_UINT8(flash_state, PsitechRad4State),
+        VMSTATE_UINT8(flash_loaded, PsitechRad4State),
+        VMSTATE_UINT32(flash_sector, PsitechRad4State),
         VMSTATE_UINT32(rom_desc, PsitechRad4State),
         VMSTATE_UINT32(rom_mode, PsitechRad4State),
         VMSTATE_UINT32(rom_command, PsitechRad4State),
@@ -2849,11 +3014,13 @@ static const VMStateDescription vmstate_psitech_rad4 = {
  *
  * eeprom optionally names a raw drive holding the serial EEPROM image
  * (rad4_eeprom_realize()), so a mode the guest stores there survives a
- * restart of QEMU, not only a guest reboot.
+ * restart of QEMU, not only a guest reboot. flash does the same for the
+ * flash, which is also where the expansion ROM image comes from.
  */
 static const Property psitech_rad4_properties[] = {
     DEFINE_PROP_STRING("product", PsitechRad4State, product),
     DEFINE_PROP_DRIVE("eeprom", PsitechRad4State, eeprom_blk),
+    DEFINE_PROP_DRIVE("flash", PsitechRad4State, flash_blk),
     DEFINE_PROP_BOOL("overlay-index-compat", PsitechRad4State,
                      overlay_index_compat, true),
 };
