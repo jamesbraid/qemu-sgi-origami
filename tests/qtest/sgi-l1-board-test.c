@@ -1961,6 +1961,49 @@ static void test_identity_cbrick_partial(void)
                    "node-board-revision=1", NULL, "needs a name, part and");
 }
 
+/* identity-index numbers the board serials, so two bricks differ. */
+static void test_identity_cbrick_index(void)
+{
+    uint8_t img[EEPROM_READ_MAX];
+    const uint8_t *board;
+    size_t board_len;
+    Flash f;
+    QTestState *qts = board_start(&f, "sgi-l1-board,brick-type=cbrick", "");
+
+    g_assert_true(eeprom_read(qts, 0xa4, img, sizeof(img)));
+    board = check_image(img, &board_len);
+    g_assert_true(has_text_field(board, board_len, "EMUN00"));
+    quit_all(qts, &f);
+
+    qts = board_start(&f, "sgi-l1-board,brick-type=cbrick,identity-index=7",
+                      "");
+    g_assert_true(eeprom_read(qts, 0xa4, img, sizeof(img)));
+    board = check_image(img, &board_len);
+    g_assert_true(has_text_field(board, board_len, "EMUN07"));
+    g_assert_false(has_text_field(board, board_len, "EMUN00"));
+    quit_all(qts, &f);
+
+    qts = board_start(&f, "sgi-l1-board,brick-type=ibrick,"
+                      "mac=00:00:5e:00:53:01,identity-index=7", "");
+    g_assert_true(eeprom_read(qts, 0xa4, img, sizeof(img)));
+    board = check_image(img, &board_len);
+    g_assert_true(has_text_field(board, board_len, "EMUS07"));
+    g_assert_true(eeprom_read(qts, 0xa8, img, sizeof(img)));
+    board = check_image(img, &board_len);
+    g_assert_true(has_text_field(board, board_len, "EMUI07"));
+    quit_all(qts, &f);
+
+    expect_refused("sgi-l1-board,brick-type=cbrick,identity-index=100", NULL,
+                   "identity-index is 0 to 99");
+    expect_refused("sgi-l1-board,brick-type=ibrick,mac=00:00:5e:00:53:01,"
+                   "identity-index=100", NULL, "identity-index is 0 to 99");
+    expect_refused("sgi-l1-board,identity-index=100", NULL,
+                   "identity-index is 0 to 99");
+    /* With no brick type there is no record for the index to number. */
+    expect_refused("sgi-l1-board,identity-index=5", NULL,
+                   "identity properties need a brick-type");
+}
+
 /* board-peers is for the C-brick: the machine refuses to start without. */
 static void test_peers_need_cbrick(void)
 {
@@ -3586,6 +3629,8 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-l1-board/mbus-divider", test_mbus_divider);
     qtest_add_func("sgi-l1-board/mbus-wide-access", test_mbus_wide_access);
     qtest_add_func("sgi-l1-board/identity-cbrick", test_identity_cbrick);
+    qtest_add_func("sgi-l1-board/identity-cbrick-index",
+                   test_identity_cbrick_index);
     qtest_add_func("sgi-l1-board/identity-cbrick-name-only",
                    test_identity_cbrick_name_only);
     qtest_add_func("sgi-l1-board/identity-cbrick-partial",

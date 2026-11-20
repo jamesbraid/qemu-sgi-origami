@@ -735,6 +735,14 @@ The record is an eight-byte common header, a chassis area and a board area,
 each summing to zero, as the L1 page's whole image records are; the contents
 are placeholders and a marked synthetic serial, an *approximation*.
 
+``identity-index``, 0 to 99 and 0 by default, numbers the synthetic serials of
+the brick's board records, as the behavioural L1's property of that name does;
+with no ``brick-type`` a nonzero value is refused. Each brick of one machine
+needs its own. That the stock :term:`PROM` derives its hub's identity word
+from the node board's serial, and counts two hubs that publish one word as one
+object in :term:`NUMAlink` discovery, so that neither node finds the other, is
+*inferred*. What a real board's serial holds is *unknown*.
+
 What the firmware reads from them is a *software expectation*: it calls the
 part with one word-address byte, then a repeated START and reads bytes.
 The part is *inferred* to be a 24C04-compatible EEPROM: the firmware adds
