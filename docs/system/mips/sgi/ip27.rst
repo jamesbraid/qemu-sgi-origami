@@ -1971,13 +1971,9 @@ without one. Each Onyx2 topology fits its default unless a graphics
 ``-device`` replaces it; ``-vga none`` leaves it out, though SGI sold no
 Onyx2 without a pipe. The deskside default is the captured deskside's
 (:src:`irixnet-post-32192`). The rack default is the captured rack's
-configuration (:src:`nekonomicon-16285`) with a plain DG5-2 in place of
-its DG5-2 with GVO, so the default has no GVO console. The
-Onyx2 and Onyx 3400 InfiniteReality pipes also offer that board as
-``dg5-2-gvo``: its identity with a GVO record, and the option channel
-the X server's GVO set-up configures (option mask, channel and logic
-download; see :ref:`sgi-kona-commands`), shown on a console of its own
-(*approximation*); the plain
+configuration (:src:`nekonomicon-16285`), whose pipe has the GVO option; the
+default is the pipe with a plain DG5-2, and ``display=dg5-2-gvo`` gives it
+the option (:ref:`the GVO option <sgi-kona-gvo>`). The plain
 DG5-2 presents 030-1055-001, the part :src:`sgi-pca-numbers` gives for
 a DG5-2, since no capture shows a plain DG5-2 in an
 Onyx2 rack (*approximation*). A pipe in either slot takes that slot's board
