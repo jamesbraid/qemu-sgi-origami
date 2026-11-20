@@ -104,7 +104,7 @@ blocks:
     reason: "The cabling draft's 128-processor table, Table 2-18: this R-brick at unit {unit} of rack {rack}."
   layer-chassis-numbers:
     kind: chassis-numbers
-    reason: "The cabling draft's 64-processor table, Table 2-14: this C-brick at unit {unit} of rack {rack}."
+    reason: "The cabling draft's 128-processor table, Table 2-18: this C-brick at unit {unit} of rack {rack}."
   layer-node-identities:
     kind: identities
     of: cbricks
