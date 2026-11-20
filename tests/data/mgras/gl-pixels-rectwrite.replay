@@ -411,3 +411,15 @@ pixel 194 195 0x00000168
 pixel 195 195 0x00000168
 pixel 196 195 0x00000000
 pixel 96 194 0x00000008
+
+# What the scan-out makes of the engine's pixels at row 195 (the engine's
+# row 828): window ID 0 in a 12-bit colour-index mode on map 0, colour-map
+# entry 0x170 (which pixel 146 195 holds) set, the display enabled. Pixel
+# 196 195 holds 0, which shows entry 0, black.
+write 1 0x071c88 0x00
+write 4 0x071e00 0x00000003
+write 2 0x070c30 0x7001
+write 4 0x070d18 0x11223300
+write 4 0x072038 0x1e000400
+scanout-pixel 146 195 0x00112233
+scanout-pixel 196 195 0x0

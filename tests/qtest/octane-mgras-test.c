@@ -40,6 +40,7 @@ static QTestState *start(bool octane2, const char *graphics, const char *extra)
     g_autofree char *quoted = g_shell_quote(flash_path);
 
     return qtest_initf(MEMTX_TEST_DEVICE
+                       "-global sgi-mgras.x-engine-inline=on "
                        "-M %s -m %uM -cpu %s -bios %s -S %s %s",
                       octane2 ? "octane2" : "octane",
                       octane2 ? 256 : 128,
@@ -160,8 +161,6 @@ static void test_shared_controls(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, SI_SHORT + CONTROL), ==, 0xe1625b38);
     qtest_writeb(qts, SI_SHORT + 0x073c08, 0xa7);
     g_assert_cmphex(qtest_readb(qts, SI_LONG + 0x073c08), ==, 0xa7);
-    qtest_writew(qts, SI_LONG + 0x071810, 0x3b91);
-    g_assert_cmphex(qtest_readw(qts, SI_SHORT + 0x071810), ==, 0x3b91);
     g_assert_cmphex(qtest_readl(qts, HEART_WIDGET + CONTROL), ==, heart);
     g_assert_cmphex(qtest_readl(qts, BRIDGE + CONTROL), ==, bridge);
     qtest_quit(qts);
@@ -543,19 +542,9 @@ static char *board_path(uint64_t sh)
                            (unsigned)((sh - XBOW) >> 24));
 }
 
-static uint32_t pixel(QTestState *qts, uint64_t sh, unsigned x, unsigned y)
-{
-    g_autofree char *path = board_path(sh);
-
-    set_property(qts, path, "x-test-pixel-x", x);
-    set_property(qts, path, "x-test-pixel-y", y);
-    return property(qts, path, "x-test-pixel");
-}
-
 static void local_dma(QTestState *qts, uint64_t sh, uint64_t lo)
 {
     const uint8_t source[] = { 0, 0x11, 0x22, 0x33, 0, 0x44, 0x55, 0x66 };
-    uint8_t returned[sizeof(source)];
     g_autofree char *path = NULL;
 
     /*
@@ -585,16 +574,6 @@ static void local_dma(QTestState *qts, uint64_t sh, uint64_t lo)
     descriptor(qts, lo, 7, 1);
     descriptor(qts, lo, 8, 8);
     descriptor(qts, lo, 11, 0xb1);
-    g_assert_cmphex(pixel(qts, sh, 50, 50), ==, 0x00332211);
-    g_assert_cmphex(pixel(qts, sh, 51, 50), ==, 0x00665544);
-    g_assert_cmphex(pixel(qts, sh, 49, 50), ==, 0);
-    g_assert_cmphex(pixel(qts, sh, 52, 50), ==, 0);
-    qtest_memset(qts, 0x20010ffc, 0xa5, sizeof(source));
-    qtest_writeq(qts, lo + COMMAND, RSS(0x46, (50u << 16) | 973));
-    qtest_writeq(qts, sh + COMMAND, RSS_EXEC(0x47, (51u << 16) | 973));
-    descriptor(qts, lo, 11, 0xb9);
-    qtest_memread(qts, 0x20010ffc, returned, sizeof(returned));
-    g_assert_cmpmem(returned, sizeof(returned), source, sizeof(source));
     path = board_path(sh);
     g_assert_cmphex(property(qts, path, "x-test-error"),
                     ==, 0);

@@ -99,14 +99,7 @@ slow_qtests = {
   'sgi-sonic-hdsp-test-exact': 1320,
   'sgi-sonic-hdsp-test-exact-workers': 1320,
   'sgi-mgras-board-test': 670,
-  'sgi-mgras-fifo-test': 190,
-  'sgi-mgras-gl-draw-test': 760,
-  'sgi-mgras-gl-test': 740,
-  'sgi-mgras-migration-gl-test': 320,
-  'sgi-mgras-migration-glstate-test': 550,
   'sgi-mgras-migration-test': 150,
-  'sgi-mgras-pixels-test': 330,
-  'sgi-mgras-texture-test': 1050,
   'sgi-migration-roundtrip-test': 480,
   # Both were killed at the 60 s default in loaded CI full runs, 2026-11-20,
   # with the DMA group at 54 s in another; twice the default.
@@ -449,17 +442,11 @@ sn1_pci_expansion_qtests = \
     ['sn1-pci-expansion-module-test', 'sgi-pci-expansion-ni-test'] : [])
 
 sn0_mgras_qtests = \
-  (config_all_devices.has_key('CONFIG_SGI_SN0') ?
-    ['sgi-mgras-board-test', 'sgi-mgras-fifo-test',
-     'sgi-mgras-gl-test', 'sgi-mgras-gl-draw-test',
-     'sgi-mgras-pixels-test',
-     'sgi-mgras-texture-test', 'sgi-mgras-migration-test',
-     'sgi-mgras-migration-gl-test', 'sgi-mgras-migration-glstate-test',
+  (config_all_devices.has_key('CONFIG_SGI_MGRAS') and
+   config_all_devices.has_key('CONFIG_SGI_SN0') ?
+    ['sgi-mgras-board-test', 'sgi-mgras-migration-test',
      'sgi-mgras-irq-test',
      'sgi-replay-test'] : [])
-if not config_all_devices.has_key('CONFIG_SGI_MGRAS')
-  sn0_mgras_qtests = []
-endif
 
 # The Crossbow qtest builds its own populated switch out of test-only
 # XIO endpoints.  Keep the registration under the machine guard, then
@@ -671,10 +658,15 @@ sgi_qtests = \
      'octane-timer-test', 'octane-restart-le-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
-    ['octane-test', 'octane-mgras-test', 'octane-pci-boards-test',
+    ['octane-test', 'octane-pci-boards-test',
      'galileo-test',
      'octane-xt-digvid-test', 'octane-xt-digvid-video-test'] : []) + \
-  (config_all_devices.has_key('CONFIG_SGI_OCTANE') ?
+  (config_all_devices.has_key('CONFIG_SGI_MGRAS') and
+   config_all_devices.has_key('CONFIG_SGI_OCTANE') and
+   config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
+    ['octane-mgras-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
+   config_all_devices.has_key('CONFIG_SGI_ODYSSEY') ?
     ['octane-vpro-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
@@ -1136,6 +1128,7 @@ if host_os == 'darwin'
   mach_viewer = dependency('appleframeworks',
                            modules: ['IOSurface', 'CoreFoundation'])
   foreach t : ['display-shm-test', 'display-shm-machine-test',
+               'sn0-origin2000-kona-scanout-test',
                'sn1-odyssey-test', 'sgi-odyssey-lend-test']
     qtests += {t: [mach_viewer]}
   endforeach

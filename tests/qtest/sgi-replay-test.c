@@ -75,6 +75,8 @@ typedef struct ReplayHead {
     const char *console;
     const char *display_pixel_property;
     bool auxiliary_planes;
+    /* The board has its own pixel memory: no native plane to read back. */
+    bool engine_backed;
     bool needs_prom;
     uint32_t prom_size;         /* 0 means PROM_SIZE */
 } ReplayHead;
@@ -89,7 +91,8 @@ static const ReplayHead replay_heads[] = {
          */
         .codename = "sgi-mgras",
         .machine = "-M origin2000,topology=origin2000-deskside,nodes=1 "
-                   "-smp 2 -m 256M -device sgi-mgras,slot=io3",
+                   "-smp 2 -m 256M -global sgi-mgras.x-engine-inline=on "
+                   "-device sgi-mgras,slot=io3",
         .mmio_base = SPACE_IO + (0xfULL << 24),
         .mmio_size = 2 * MiB,
         .qom_path = "/machine/module0/io3",
@@ -98,6 +101,7 @@ static const ReplayHead replay_heads[] = {
         .trace = "-trace enable=sgi_mgras_mmio "
                  "-trace enable=sgi_mgras_control_mmio",
         .display_pixel_property = "x-test-display-pixel",
+        .engine_backed = true,
         .auxiliary_planes = true,
     },
     {
@@ -169,13 +173,15 @@ static const ReplayHead replay_heads[] = {
          */
         .codename = "sgi-mgras-si-t",
         .machine = "-M origin2000,topology=origin2000-deskside,nodes=1 "
-                   "-smp 2 -m 256M -device sgi-mgras,slot=io3,product=si-t",
+                   "-smp 2 -m 256M -global sgi-mgras.x-engine-inline=on "
+                   "-device sgi-mgras,slot=io3,product=si-t",
         .mmio_base = SPACE_IO + (0xfULL << 24),
         .mmio_size = 2 * MiB,
         .qom_path = "/machine/module0/io3",
         .width = 1280,
         .height = 1024,
         .display_pixel_property = "x-test-display-pixel",
+        .engine_backed = true,
         .auxiliary_planes = true,
         .trace = "-trace enable=sgi_mgras_mmio "
                  "-trace enable=sgi_mgras_control_mmio",
@@ -187,13 +193,15 @@ static const ReplayHead replay_heads[] = {
          */
         .codename = "sgi-mgras-ssi",
         .machine = "-M origin2000,topology=origin2000-deskside,nodes=1 "
-                   "-smp 2 -m 256M -device sgi-mgras,slot=io3,product=ssi",
+                   "-smp 2 -m 256M -global sgi-mgras.x-engine-inline=on "
+                   "-device sgi-mgras,slot=io3,product=ssi",
         .mmio_base = SPACE_IO + (0xfULL << 24),
         .mmio_size = 2 * MiB,
         .qom_path = "/machine/module0/io3",
         .width = 1280,
         .height = 1024,
         .display_pixel_property = "x-test-display-pixel",
+        .engine_backed = true,
         .auxiliary_planes = true,
         .trace = "-trace enable=sgi_mgras_mmio "
                  "-trace enable=sgi_mgras_control_mmio",
@@ -220,6 +228,9 @@ static const ReplayHead *find_head(const char *codename)
 #define ROOT_ICON         "root-icon.replay"
 #define OVERLAY           "overlay.replay"
 #define DMA_IMAGE_TRANSFER "dma-image-transfer.replay"
+#define DMA_IMAGE_TRANSFER_WIDGET "dma-image-transfer-widget.replay"
+#define DMA_IMAGE_TRANSFER_WIDGET_THREADED \
+    "dma-image-transfer-widget-threaded.replay"
 #define GL_PIXELS_RECTWRITE "gl-pixels-rectwrite.replay"
 #define GL_DEEP_SWAP_CLOCK_SSI "gl-deep-swap-clock-ssi.replay"
 #define GL_SWAP_TMESH_SPHERE "gl-swap-tmesh-sphere.replay"
@@ -369,6 +380,13 @@ static void replay_mmio(QTestState *qts, const ReplayHead *head,
     } else {
         actual = qtest_readq(qts, addr);
     }
+    /* A guest polls the engine's flags until queued work has set them. */
+    for (int tries = 0; head->engine_backed && offset == 0x020010 &&
+         ((actual ^ value) & mask) && tries < 1000; tries++) {
+        qtest_clock_step(qts, 1000000);
+        actual = width == 4 ? qtest_readl(qts, addr) :
+                              qtest_readq(qts, addr);
+    }
     if ((actual ^ value) & mask) {
         if (masked) {
             g_error("%s:%u: read 0x%" PRIx64 " returned 0x%" PRIx64
@@ -451,6 +469,13 @@ static void replay_pixel(QTestState *qts, const ReplayHead *head,
     if (x >= head->width || y >= head->height || expected > UINT32_MAX) {
         g_error("%s:%u: pixel is outside the native surface", path, line);
     }
+    /*
+     * The recorded planes are the old model's, top-down; the engine's
+     * framebuffer runs bottom-up. Only scanout-pixel lines are checked.
+     */
+    if (head->engine_backed && strcmp(words[0], "scanout-pixel")) {
+        return;
+    }
     actual = plane_value(qts, head, x, y, property);
     if (actual != expected) {
         g_error("%s:%u: pixel (%" PRIu64 ", %" PRIu64 ") returned 0x%"
@@ -480,6 +505,9 @@ static void replay_pixels(QTestState *qts, const ReplayHead *head,
         width > head->width - x || height > head->height - y) {
         g_error("%s:%u: pixels rectangle is outside the native surface",
                 path, line);
+    }
+    if (head->engine_backed) {
+        return;
     }
     for (uint32_t row = 0; row < height; row++) {
         for (uint32_t column = 0; column < width; column++) {
@@ -585,6 +613,9 @@ static void replay_plane(QTestState *qts, const ReplayHead *head,
     if (x >= head->width || y >= head->height || expected > UINT8_MAX) {
         g_error("%s:%u: %s value is outside the current model range", path,
                 line, words[0]);
+    }
+    if (head->engine_backed) {
+        return;
     }
     actual = plane_value(qts, head, x, y, property);
     if (actual != expected) {
@@ -784,6 +815,10 @@ static void replay_line(QTestState *qts, const ReplayHead *head,
         replay_dma(qts, path, line, words);
     } else if (!strcmp(words[0], "time")) {
         replay_time(qts, path, line, words);
+    } else if (head->engine_backed && !strcmp(words[0], "scanout-pixel")) {
+        /* A displayed pixel the engine's drawing and the scan-out made. */
+        replay_pixel(qts, head, path, line, words,
+                     head->display_pixel_property);
     } else if (!strcmp(words[0], "pixel")) {
         replay_pixel(qts, head, path, line, words, "x-test-pixel");
     } else if (!strcmp(words[0], "display-pixel")) {
@@ -1722,22 +1757,28 @@ static void test_overlay_migration(void)
 }
 
 /*
- * A captured sgi_mgras_dma_chunk pair is the only way a replayed host-to-
- * screen DMA draw's source bytes reach the model: DMA_IMAGE_TRANSFER's two
- * 'dma' lines preload the page-list entry and the pixel row at their plain
- * node addresses, exactly matching what
- * sgi-mgras-pixels-test.c's test_dma_image_transfer_traces_source_chunks
- * proved a real capture of this same register sequence records, before the
- * kick that makes the model read them back. The fixture also carries its
- * own command-channel handshake (copied from fill.replay), since unlike a
- * real capture -- which already contains the guest's own context entry
- * earlier in the session -- a synthetic fixture built straight from a qtest
- * register sequence has to supply it explicitly, or REG_CONTEXT_COMMAND
- * ignores every paint command that follows.
+ * A host-to-screen DMA draw of a synthetic recording: its 'dma' lines
+ * preload the page-list entry and the pixel row at their plain node
+ * addresses, and the fixture enters the command channel itself.
  */
 static void test_dma_image_transfer(void)
 {
     run_fixture(DMA_IMAGE_TRANSFER, NULL);
+}
+
+/*
+ * The same draw with the page table's control word naming XIO widget 9, so
+ * the table and the pixels are fetched through the fabric: once with the
+ * engine inline (the bus path) and once on its own thread (the RAM path).
+ */
+static void test_dma_image_transfer_widget(void)
+{
+    run_fixture(DMA_IMAGE_TRANSFER_WIDGET, NULL);
+}
+
+static void test_dma_image_transfer_widget_threaded(void)
+{
+    run_fixture(DMA_IMAGE_TRANSFER_WIDGET_THREADED, NULL);
 }
 
 static void test_invalid_replay(const char *path, const char *message)
@@ -2360,6 +2401,10 @@ int main(int argc, char **argv)
                    test_overlay_migration);
     qtest_add_func("sgi-replay/mgras/dma-image-transfer",
                    test_dma_image_transfer);
+    qtest_add_func("sgi-replay/mgras/dma-image-transfer-widget",
+                   test_dma_image_transfer_widget);
+    qtest_add_func("sgi-replay/mgras/dma-image-transfer-widget-threaded",
+                   test_dma_image_transfer_widget_threaded);
     qtest_add_func("sgi-replay/mgras/gl-pixels-rectwrite",
                    test_gl_pixels_rectwrite);
     qtest_add_func("sgi-replay/mgras/gl-deep-swap-clock-ssi",

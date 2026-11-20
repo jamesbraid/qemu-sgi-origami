@@ -56,15 +56,8 @@ qtest-mips64/sgi-mace-test 4
 qtest-mips64/sgi-machine-init-test 7
 qtest-mips64/sgi-machine-storage-test 13
 qtest-mips64/sgi-mgras-board-test 32
-qtest-mips64/sgi-mgras-fifo-test 10
-qtest-mips64/sgi-mgras-gl-draw-test 33
-qtest-mips64/sgi-mgras-gl-test 62
 qtest-mips64/sgi-mgras-irq-test 3
-qtest-mips64/sgi-mgras-migration-gl-test 38
-qtest-mips64/sgi-mgras-migration-glstate-test 30
 qtest-mips64/sgi-mgras-migration-test 18
-qtest-mips64/sgi-mgras-pixels-test 46
-qtest-mips64/sgi-mgras-texture-test 85
 qtest-mips64/sgi-migration-roundtrip-test 32
 qtest-mips64/sgi-o2-rom-test 2
 qtest-mips64/sgi-o2-test 3

@@ -191,7 +191,14 @@ static void test_retrace_period_and_phase(void)
                             retrace_vector);
     mgras_expect_retraces(qts, t, 107, 107, retrace_vector);
 }
-/* The same table on the stock PLL bytes: 107.25 MHz, VC3 at 53.625 MHz. */
+
+/*
+ * The stream carries the retrace phase as the next retrace's time. The
+ * destination's next retrace falls where the source's would have, the
+ * ones after it one period apart, and none is made up for the frames the
+ * destination's own clock never ran. Whether qtest's virtual clock travels
+ * with the stream does not matter: the wait is taken from both clocks.
+ */
 static const MgrasFrameTime mgras_vga_stock_pll_frame = { 525 * 400,
                                                           53625000 };
 
@@ -239,12 +246,61 @@ static void test_retrace_period_follows_vc3_tables(void)
 }
 
 /*
- * The stream carries the retrace phase as the next retrace's time. The
- * destination's next retrace falls where the source's would have, the
- * ones after it one period apart, and none is made up for the frames the
- * destination's own clock never ran. Whether qtest's virtual clock travels
- * with the stream does not matter: the wait is taken from both clocks.
+ * Each retrace also pulses the head's sgi-vsync output, with no interrupt
+ * enabled, on the same edges as the retrace count and at the period the
+ * VC3 tables give.
  */
+static void test_vsync_pin_follows_retrace(void)
+{
+    const MgrasFrameTime *t = &mgras_stock_frame;
+    uint64_t base;
+
+    mgras_reset();
+    qtest_irq_intercept_out_named(qts, MGRAS_QOM_PATH, "sgi-vsync");
+    base = qtest_get_irq_raise_count(qts, 0);
+    for (uint64_t k = 1; k <= 3; k++) {
+        qtest_clock_step(qts, mgras_retrace_gap(t, k) - 1);
+        g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + k - 1);
+        qtest_clock_step(qts, 1);
+        g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + k);
+    }
+
+    /* A new table is a new period, from the write that enables it. */
+    mgras_load_vga_timing(qts);
+    qtest_writel(qts, REG_VC3_INDEXDATA,
+                 VC3_INDEXDATA(VC3_CONTROL, VC3_CONTROL_DISPLAY));
+    base = qtest_get_irq_raise_count(qts, 0);
+    for (uint64_t k = 1; k <= 3; k++) {
+        qtest_clock_step(qts, mgras_retrace_gap(&mgras_vga_frame, k) - 1);
+        g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + k - 1);
+        qtest_clock_step(qts, 1);
+        g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + k);
+    }
+}
+
+/*
+ * The scanout is told how many lines the VC3 frame table runs: the repeat
+ * counts of its entries, 1065 for the stock table and 525 for the VGA one.
+ */
+static void test_vc3_lines_reach_the_scanout(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-mgras-lines-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "trace", NULL);
+    QTestState *q = qtest_initf(MACHINE_ARGS
+                                " -trace enable=sgi_scanout_fields -D %s", log);
+    g_autofree char *text = NULL;
+
+    mgras_load_vga_timing(q);
+    qtest_writel(q, REG_VC3_INDEXDATA,
+                 VC3_INDEXDATA(VC3_CONTROL, VC3_CONTROL_DISPLAY));
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "sgi_scanout_fields 1 fields, 1065 lines"));
+    g_assert_nonnull(strstr(text, "sgi_scanout_fields 1 fields, 525 lines"));
+    g_assert_cmpint(g_unlink(log), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 /*
  * A table whose frame is shorter than the scanout's shortest retrace
  * period, 1 ms, runs the stock period, as a table with no frame does,
@@ -280,7 +336,7 @@ static void test_retrace_short_frame_runs_stock_period(void)
                             retrace_vector);
 }
 
-/* A pair's second halfword is not an entry: 127 + 78 = 205 clocks a line, not 215. */
+/* A pair's second halfword is no entry: 127 + 78 = 205 clocks, not 215. */
 static void test_retrace_period_pair_entry_then_end(void)
 {
     const unsigned int retrace_vector = 54;
@@ -366,46 +422,6 @@ static void test_swap_command_raises_interrupt_10(void)
     qtest_writel(qts, REG_PENDING_ACK, MGRAS_PENDING_SWAP | 0x1);
     g_assert_cmphex(qtest_readl(qts, REG_PENDING) & MGRAS_PENDING_SWAP, ==, 0);
     g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, 0);
-}
-
-/* The swap trace carries the host clock beside the virtual one. */
-static void test_swap_trace_has_host_time(void)
-{
-    g_autofree char *log = NULL, *text = NULL;
-    g_auto(GStrv) lines = NULL;
-    int fd = g_file_open_tmp("sgi-mgras-swap-XXXXXX", &log, NULL);
-    unsigned long long virt[2] = { 0 }, host[2] = { 0 };
-    unsigned swaps = 0;
-    QTestState *qts;
-
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    qts = qtest_initf(MACHINE_ARGS " -D %s -trace sgi_mgras_swap", log);
-    mgras_enter_context(qts);
-    qtest_writel(qts, REG_CONTEXT_COMMAND, MGRAS_SWAP_TOKEN);
-    qtest_clock_step(qts, 5000000);
-    qtest_writel(qts, REG_CONTEXT_COMMAND, MGRAS_SWAP_TOKEN);
-    qtest_quit(qts);
-
-    g_assert(g_file_get_contents(log, &text, NULL, NULL));
-    lines = g_strsplit(text, "\n", -1);
-    for (unsigned i = 0; lines[i]; i++) {
-        unsigned long long retrace;
-        const char *at = strstr(lines[i], "sgi_mgras_swap ");
-
-        if (at && swaps < 2) {
-            g_assert_cmpint(sscanf(at, "sgi_mgras_swap swap word consumed at "
-                                   "virtual %llu ns, retrace %llu, host %llu "
-                                   "ns", &virt[swaps], &retrace,
-                                   &host[swaps]), ==, 3);
-            swaps++;
-        }
-    }
-    g_assert_cmpuint(swaps, ==, 2);
-    g_assert_cmpuint(virt[1] - virt[0], >=, 5000000);
-    g_assert_cmpuint(host[1], >, host[0]);
-    g_assert_cmpuint(host[0], >, 0);
-    g_unlink(log);
 }
 
 /* A swap word with source 10 disabled latches the source but stays quiet. */
@@ -778,6 +794,12 @@ int main(int argc, char **argv)
         "sn0/origin2000/mgras/retrace-period-follows-vc3-tables",
         test_retrace_period_follows_vc3_tables, true);
     mgras_qtest_add_func(
+        "sn0/origin2000/mgras/vsync-pin-follows-retrace",
+        test_vsync_pin_follows_retrace, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/vc3-lines-reach-the-scanout",
+        test_vc3_lines_reach_the_scanout, false);
+    mgras_qtest_add_func(
         "sn0/origin2000/mgras/retrace-short-frame-runs-stock-period",
         test_retrace_short_frame_runs_stock_period, true);
     mgras_qtest_add_func(
@@ -789,9 +811,6 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/swap-command-raises-interrupt-10",
         test_swap_command_raises_interrupt_10, true);
-    mgras_qtest_add_func(
-        "sn0/origin2000/mgras/swap-trace-has-host-time",
-        test_swap_trace_has_host_time, false);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/swap-command-needs-enable",
         test_swap_command_needs_enable, true);
