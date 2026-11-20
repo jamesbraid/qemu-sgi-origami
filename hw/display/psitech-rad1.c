@@ -1,33 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* PsiTech RAD1 PCI graphics head on an Origin 200 Bridge slot. */
 /*
- * Primary PCI Vendor/Device ID is 3d3d:0009, the 3Dlabs-badged TI/3Dlabs
- * TVP4020 (Permedia 2) die's own identity,
- * not PsiTech's 12d1:0101 board identity. IRIX's kernel driver registers
- * against 3d3d:0009 and, separately,
- * 104c:3d07 (the same chip under TI's own vendor ID), never against
- * 12d1:0101. IRIX's PCI bus-probe path matches
- * a live card's primary Vendor/Device ID against exactly that registered
- * table, so a card presenting 12d1:0101 as
- * its primary identity is never claimed by any driver. The IO6 PROM's RAD1
- * graphics-console installer dispatch
- * matches on the raw 16-bit PCI Device ID alone, with no Vendor ID check
- * anywhere in that dispatch: it recognizes
- * both device 0009 and device 3d07 (see the RAD1_VENDOR_ID/RAD1_DEVICE_ID
- * comment below), so either identity
- * reaches that installer equally. 3d3d:0009 is an approximation. 3d3d is
- * 3Dlabs' own PCI-SIG-registered vendor ID
- * and 0009 a device ID both the PROM and the IRIX kernel driver accept, but
- * which physical chip revision this
- * project's modeled RAD1 should present is not established. 12d1:0101 remains
- * real and is exposed separately as the
- * PCI Subsystem Vendor/Device ID (a different, standard PCI config-space
- * field from the primary Vendor/Device ID)
- * because it is PsiTech's own disclosed board identity, not because any
- * driver path is known to check it. The
- * standalone PROM textport library's base-address lookup has four entries; no
- * subsystem-ID check is established
- * anywhere in that driver.
+ * A Permedia 2 family chip (TVP4020 or Permedia 2V, unknown which) with 8 MB
+ * of SGRAM and a built-in RAMDAC. It presents 3d3d:0009 with 12d1:0101 as the
+ * subsystem pair; the IO6 PROM needs both, the kernel driver takes 3d3d:0009
+ * or 104c:3d07.
  *
  * Unlike psitech-rad4.c, RAD1 is built directly on the TI/3Dlabs TVP4020
  * (Permedia2/Permedia2V) with 8 MB of
@@ -88,43 +65,11 @@
 OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 
 /*
- * Primary identity: the 3Dlabs-badged Permedia 2 die, 3d3d:0009, one of two
- * identities the IRIX kernel driver's
- * boot-time registration accepts. The IO6 PROM's RAD1 graphics-console
- * installer dispatch matches on the raw 16-bit
- * PCI Device ID alone, with no Vendor ID check anywhere in that dispatch:
- * device 0009 is recognized, and device
- * 3d07 is recognized too, at several sites, each running the same substantive
- * RAMDAC/video-timing register setup as
- * the 0009 path before reaching the graphics-console installer routine.
- * Neither 3d3d nor 104c is checked as a PCI
- * Vendor ID anywhere in that dispatch. Contrast the same PROM's QLogic ISP
- * probe, which does check a
- * Vendor+Device pair, so the missing vendor check here is this dispatch's own
- * design. Presenting either 3d3d:0009
- * or 104c:3d07 therefore reaches the PROM's RAD1 console installer equally;
- * picking 3d3d:0009 is an approximation.
- * 3d3d is 3Dlabs' own PCI-SIG-registered vendor ID and 0009 a device ID
- * both the PROM and the IRIX kernel driver
- * accept, but which physical chip revision this project's modeled RAD1 should
- * present is not established; see the
- * public TI/3Dlabs TVP4020 (Permedia 2) Programmer's Reference Manual cited
- * in the file comment above. The kernel
- * driver's own attach is unaffected either way, since it registers against
- * both identities.
+ * Primary identity 3d3d:0009 (the only one the PROM accepts) and PsiTech's
+ * subsystem pair, which the PROM reads at config 0x2c and 0x2e.
  */
 #define RAD1_VENDOR_ID          0x3d3d
 #define RAD1_DEVICE_ID          0x0009
-
-/*
- * PsiTech's own board/subsystem identity (public 1999 product sheet), exposed
- * as the PCI Subsystem Vendor/Device ID
- * rather than the primary Vendor/Device ID because it is PsiTech's real,
- * disclosed board identity, not because
- * any driver path, including the standalone PROM textport library, is
- * established to check it. See the file comment
- * above.
- */
 #define RAD1_SUBSYSTEM_VENDOR_ID 0x12d1
 #define RAD1_SUBSYSTEM_DEVICE_ID 0x0101
 
@@ -200,32 +145,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_FIFO_SPACE_READY   0x00010000u
 
 /*
- * Offset 0x40: the driver's attach routine reads this word through the
- * mapped Region Zero
- * aperture itself, not a validity
- * check on the softc pointer for PCI selector 9 (the framebuffer BAR).
- * The attach routine converts the raw word to a
- * boolean and both (a) passes it as its board initialiser's second argument
- * and (b)
- * branches on it directly to decide
- * whether attach continues toward
- * interrupt allocation and device-node creation at all. Before this offset was
- * modeled, an unhandled read here fell through to the Control & Status
- * block's default handler and returned 0,
- * which the attach routine reads as false and aborts attach on. This directly
- * caused the missing `/hw` graphics vertex.
- *
- * Which Permedia2 Control & Status register (if any named one) actually lives
- * at this offset is not established,
- * and the board initialiser's own use of the flag (skipping one extra block of
- * GP-register zeroing when false) does not by
- * itself name the bit. This model returns a fixed nonzero word here,
- * sufficient for every known use (a plain
- * zero/nonzero gate, not a specific bit pattern) but not a confirmed hardware
- * value.
+ * VClkCtl, offset 0x40. The driver reads it at attach: nonzero means the PROM
+ * console already initialised the chip and the clock, memory and clear steps
+ * are skipped, zero means a full initialisation. Attach goes on either way.
  */
-#define RAD1_REG_ATTACH_GATE    0x40
-#define RAD1_ATTACH_GATE_VALUE  0x00000001u
+#define RAD1_REG_VCLK_CTL       0x40
 
 /*
  * Interrupt status bits the driver's interrupt handler decodes: bit 0, bit 1
@@ -781,6 +705,7 @@ struct PsitechRad1State {
     /* Control & Status block. */
     uint32_t int_status;
     uint32_t ctrl_ack;
+    uint32_t vclk_ctl;
 
     /* RAMDAC block: seven established offsets, stored only. */
     uint32_t ramdac[7];
@@ -1384,8 +1309,8 @@ static uint64_t rad1_regzero_read(void *opaque, hwaddr addr, unsigned size)
             return s->int_status;
         case RAD1_REG_FIFO_SPACE:
             return RAD1_FIFO_SPACE_READY;
-        case RAD1_REG_ATTACH_GATE:
-            return RAD1_ATTACH_GATE_VALUE;
+        case RAD1_REG_VCLK_CTL:
+            return s->vclk_ctl;
         case RAD1_REG_BYDMA_ADDRESS: return s->bydma_addr;
         case RAD1_REG_BYDMA_STRIDE: return s->bydma_stride;
         case RAD1_REG_BYDMA_MEM_ADDR: return s->bydma_mem_addr;
@@ -1550,6 +1475,9 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
             qemu_log_mask(LOG_GUEST_ERROR,
                          "psitech-rad1: unexpected write to read-only FIFO "
                          "space register at 0x%04x\n", (unsigned)addr);
+            break;
+        case RAD1_REG_VCLK_CTL:
+            s->vclk_ctl = val;
             break;
         case RAD1_REG_BYDMA_ADDRESS:
             s->bydma_addr = val;
@@ -2020,6 +1948,7 @@ static void rad1_reset_hold(Object *obj, ResetType type)
     PsitechRad1State *s = PSITECH_RAD1(obj);
 
     s->int_status = 0;
+    s->vclk_ctl = 0;
     s->ctrl_ack = 0;
     memset(s->ramdac, 0, sizeof(s->ramdac));
 
@@ -2171,8 +2100,8 @@ static const VMStateDescription vmstate_psitech_rad1 = {
      * compatibility across versions; each bump only tracks the changed field
      * list.
      */
-    .version_id = 4,
-    .minimum_version_id = 4,
+    .version_id = 5,
+    .minimum_version_id = 5,
     .post_load = rad1_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(pci, PsitechRad1State),
@@ -2180,6 +2109,7 @@ static const VMStateDescription vmstate_psitech_rad1 = {
                                       RAD1_FB_SIZE),
         VMSTATE_UINT32(int_status, PsitechRad1State),
         VMSTATE_UINT32(ctrl_ack, PsitechRad1State),
+        VMSTATE_UINT32(vclk_ctl, PsitechRad1State),
         VMSTATE_UINT32_ARRAY(ramdac, PsitechRad1State, 7),
         VMSTATE_UINT8_2DARRAY(palette, PsitechRad1State, 256, 3),
         VMSTATE_UINT8(palette_write_index, PsitechRad1State),

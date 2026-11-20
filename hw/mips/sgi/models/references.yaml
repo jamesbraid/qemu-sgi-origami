@@ -48,6 +48,10 @@ trees:
   crime:
     title: "Reverse-engineering notes on the O2's CRIME, GBE and related parts"
     url: https://github.com/jamesbraid/crime
+  psitech:
+    title: "psitech, reverse-engineering notes on the PsiTech RAD1 and RAD4 graphics boards"
+    url: https://github.com/jamesbraid/psitech.git
+    browse: https://github.com/jamesbraid/psitech
 
 documents:
   007-2392-003:

@@ -53,6 +53,11 @@ Code citations name one of these trees, a commit and a path.
 ``openbsd-sgi``
    OpenBSD with the sgi port kept alive, branch sgi-is-alive-at-7.9. Branch ``sgi-is-alive-at-7.9``. `<https://github.com/the-machine-hall/openbsd-sgi>`__
 
+.. _sgi-ref-psitech:
+
+``psitech``
+   psitech, reverse-engineering notes on the PsiTech RAD1 and RAD4 graphics boards. `<https://github.com/jamesbraid/psitech.git>`__ Browse: `<https://github.com/jamesbraid/psitech>`__
+
 Documents
 ---------
 
