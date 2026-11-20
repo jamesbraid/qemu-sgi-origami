@@ -17,6 +17,9 @@ MARK = re.compile(r"^(?P<indent> *)# @generated (?P<name>[a-z0-9-]+)$")
 END = re.compile(r"^ *# @end$")
 PROVENANCE = "vendor-document"
 ROLES = (12, 14)
+# A Cx-brick's external router ports and the connector letters beside them.
+CX_LETTER = {1: "a", 6: "f", 7: "g", 8: "h"}
+CX_NODES = 4
 
 
 def _flow(items) -> str:
@@ -40,6 +43,17 @@ class Plan:
     def label(self, router: str) -> str:
         return self.routers[router]["label"]
 
+    def cx(self, block: dict | None = None) -> list:
+        """The Cx-bricks, without the first block.get("cx_from", 0)."""
+        found = [r for r in self.routers.values() if r.get("kind") == "cx"]
+        return found[(block or {}).get("cx_from", 0):]
+
+    def connector(self, router: str, port: int) -> str:
+        """The connector component a cable on @router's @port plugs into."""
+        if self.routers[router].get("kind") == "cx":
+            return f"{router}-numalink-{CX_LETTER[port]}"
+        return f"{router}-port-{port}"
+
     def check(self, name: str = "plan") -> None:
         """Refuse a plan the PROM or the router could not take."""
         used = set()
@@ -53,10 +67,28 @@ class Plan:
                     raise ValueError(
                         f"{name}: {router} port {port} is on two cables")
                 used.add((router, port))
+                if (self.routers[router].get("kind") == "cx"
+                        and port not in CX_LETTER):
+                    raise ValueError(
+                        f"{name}: {router} port {port} is not a Cx-brick "
+                        "external port (1, 6, 7 or 8)")
+        for link in self.links:
+            ends = [self.routers[link["a"]], self.routers[link["b"]]]
+            cx = [r for r in ends if r.get("kind") == "cx"]
+            for r in ends:
+                if cx and r not in cx and "role" not in r:
+                    raise ValueError(
+                        f"{name}: {r['id']} cables a Cx-brick and takes no "
+                        "role; the stock PROM accepts that only as a "
+                        "MetaRouter")
         for router in self.routers.values():
             role = router.get("role")
             if role is None:
                 continue
+            if router.get("kind") == "cx":
+                raise ValueError(
+                    f"{name}: {router['id']} is a Cx-brick; its router "
+                    "takes no role")
             if role not in ROLES:
                 raise ValueError(
                     f"{name}: {router['id']} role {role} is not 12 or 14")
@@ -105,8 +137,8 @@ def _link_ports(plan, block):
             reason = block["reason"].format(
                 a=plan.label(a), b=plan.label(b), own=plan.label(own),
                 other=plan.label(other), port=mine, other_port=theirs)
-            out += _entry(f"{own}-port-{mine}", "cabled", reason, block,
-                          f"{other}-port-{theirs}")
+            out += _entry(plan.connector(own, mine), "cabled", reason, block,
+                          plan.connector(other, theirs))
     return out
 
 
@@ -134,6 +166,23 @@ def _empty_components(plan, block):
     return out
 
 
+def _routers(plan, block):
+    """The routers a block covers: all, or only the Cx-bricks or the R-bricks."""
+    only = block.get("only")
+    return [r for r in plan.routers.values()
+            if only is None or (r.get("kind") == "cx") == (only == "cx")]
+
+
+def _cx_xio_empty(plan, block):
+    out = []
+    for r in plan.cx():
+        for n in range(CX_NODES):
+            name = f"{r['id']}-xio-{n}-connector"
+            if name not in block["keep"]:
+                out += _entry(name, "empty", block["reason"], block)
+    return out
+
+
 def _entity(plan, prefix):
     return plan.routers.get(prefix) or next(
         c for c in plan.cbricks if c["id"] == prefix)
@@ -156,12 +205,18 @@ def _instances(plan, block):
 
 
 def _aliases(plan, block):
+    if block.get("of") == "cx-nodes":
+        return [f"{r['id']}-node{n}{block['suffix']}: *{block['anchor']}"
+                for r in plan.cx(block) for n in range(CX_NODES)]
+    if block.get("of") == "cx":
+        return [f"{r['id']}{block['suffix']}: *{block['anchor']}"
+                for r in plan.cx(block)]
     return [f"{c['id']}{block['suffix']}: *{block['anchor']}"
             for c in plan.cbricks_from(block)]
 
 
 def _chassis_numbers(plan, block):
-    items = (list(plan.routers.values()) if block.get("of") == "routers"
+    items = (_routers(plan, block) if block.get("of") == "routers"
              else plan.cbricks)
     suffix = block.get("suffix", "-chassis")
     return [f"- {{component: {c['id']}{suffix}, number: {c['unit']}, reason: "
@@ -180,7 +235,13 @@ def _router_roles(plan, block):
 
 def _identities(plan, block):
     out = []
-    items = plan.cbricks if block["of"] == "cbricks" else list(plan.routers.values())
+    if block["of"] == "cx-nodes":
+        items = [{"id": f"{r['id']}-node{n}"}
+                 for r in plan.cx() for n in range(CX_NODES)]
+    elif block["of"] == "cbricks":
+        items = plan.cbricks
+    else:
+        items = _routers(plan, block)
     for i, item in enumerate(items):
         out += [f"- component: {item['id']}{block['suffix']}",
                 f"  serial: \"0x{block['serial_base'] + i:012x}\"",
@@ -225,8 +286,8 @@ def _link_connections(plan, block):
         pa, pb = link_ports(link)
         out += [_row(f"{a}-router", bus, "master", block, pa),
                 _row(f"{b}-router", bus, "endpoint", block, pb),
-                _row(f"{a}-port-{pa}", bus, "endpoint", block, pa),
-                _row(f"{b}-port-{pb}", bus, "endpoint", block, pb)]
+                _row(plan.connector(a, pa), bus, "endpoint", block, pa),
+                _row(plan.connector(b, pb), bus, "endpoint", block, pb)]
     return out
 
 
@@ -237,7 +298,7 @@ KINDS = {
     "chassis-numbers": _chassis_numbers, "router-roles": _router_roles,
     "identities": _identities,
     "link-buses": _link_buses, "cbrick-cables": _cbrick_cables,
-    "link-connections": _link_connections,
+    "link-connections": _link_connections, "cx-xio-empty": _cx_xio_empty,
 }
 
 

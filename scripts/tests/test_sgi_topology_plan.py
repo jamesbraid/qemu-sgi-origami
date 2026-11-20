@@ -19,8 +19,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from sgi_model import topology_plan as tp
 
 # Origin 3000 compositions whose text has no per-brick or per-cable run.
-# An Origin 3900 of more than four Cx-bricks stays unplanned, not just
-# unlisted: no source gives its port-level cabling.
+# The Origin 3900 of 4, 6 and 8 Cx-bricks is planned. Larger sizes are not
+# built: no source gives their port-level cabling.
 UNPLANNED = {"origin3200", "origin3200-two-ibricks", "origin3200-dbrick",
              "origin3200-pbrick", "origin3200-xbrick", "onyx3000",
              "origin3900", "origin3900-memory-node"}
@@ -171,6 +171,71 @@ class UnequalPortsAndRoles(unittest.TestCase):
             found["role"] = role
             with self.assertRaises(ValueError):
                 tp.Plan(data).check()
+
+
+def _cx_plan(**r):
+    return {
+        "routers": [{"id": "cx0", "kind": "cx", "label": "Cx-brick 0",
+                     "unit": 7},
+                    {"id": "cx1", "kind": "cx", "label": "Cx-brick 1",
+                     "unit": 15},
+                    {"id": "rb", "label": "R-brick", "unit": 90, "role": 14,
+                     **r}],
+        "cbricks": [],
+        "links": [{"id": "pair", "a": "cx0", "b": "cx1", "port": 1},
+                  {"id": "up", "a": "cx0", "b": "rb", "a_port": 7,
+                   "b_port": 1}],
+        "blocks": {
+            "ports": {"kind": "link-ports", "sources": ["s"],
+                      "reason": "{own} {port} to {other} {other_port}."},
+            "rows": {"kind": "link-connections", "sources": ["s"]},
+            "xio": {"kind": "cx-xio-empty", "keep": ["cx0-xio-0-connector"],
+                    "reason": "r", "sources": ["s"]},
+            "nodes": {"kind": "aliases", "of": "cx-nodes", "suffix": "-bedrock",
+                      "anchor": "a", "cx_from": 1},
+        },
+    }
+
+
+class CxBricks(unittest.TestCase):
+    def test_a_cx_cable_plugs_into_the_lettered_connector(self):
+        plan = tp.Plan(_cx_plan())
+        plan.check()
+        self.assertEqual(
+            [l for l in tp.render_block(plan, "ports") if "component" in l],
+            ["- component: cx0-numalink-a", "- component: cx1-numalink-a",
+             "- component: cx0-numalink-g", "- component: rb-port-1"])
+        rows = "\n".join(tp.render_block(plan, "rows"))
+        self.assertIn("cx0-numalink-g, bus: up, role: endpoint, "
+                      "fabric_port: 7", rows)
+        self.assertIn("cx0-router, bus: up, role: master, fabric_port: 7", rows)
+
+    def test_the_first_cx_brick_keeps_the_xio_and_the_node_anchor(self):
+        plan = tp.Plan(_cx_plan())
+        empty = [l for l in tp.render_block(plan, "xio") if "component" in l]
+        self.assertEqual(len(empty), 7)
+        self.assertNotIn("- component: cx0-xio-0-connector", empty)
+        self.assertEqual(tp.render_block(plan, "nodes")[0],
+                         "cx1-node0-bedrock: *a")
+        self.assertEqual(len(tp.render_block(plan, "nodes")), 4)
+
+    def test_a_cx_brick_has_only_ports_1_6_7_and_8(self):
+        data = _cx_plan()
+        data["links"][0]["port"] = 2
+        with self.assertRaisesRegex(ValueError, "not a Cx-brick external"):
+            tp.Plan(data).check()
+
+    def test_a_cx_brick_takes_no_role(self):
+        data = _cx_plan()
+        data["routers"][0]["role"] = 14
+        with self.assertRaisesRegex(ValueError, "takes no role"):
+            tp.Plan(data).check()
+
+    def test_an_r_brick_on_a_cx_brick_must_be_a_metarouter(self):
+        data = _cx_plan()
+        del data["routers"][2]["role"]
+        with self.assertRaisesRegex(ValueError, "MetaRouter"):
+            tp.Plan(data).check()
 
 
 if __name__ == "__main__":
