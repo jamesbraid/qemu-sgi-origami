@@ -81,6 +81,7 @@ config ATI_R300
     depends on PCI && HAVE_SGI_GPU
     # The head scan-out and engine host in hw/display/sgi/, shared with the SGI heads.
     select SGI_DISPLAY
+    select VGA
 
 config PSITECH_RAD4
     bool

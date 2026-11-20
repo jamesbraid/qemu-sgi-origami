@@ -362,12 +362,13 @@ static void test_run_loop(void)
     g_free(ring);
 }
 
-/* Head 0 shows what the CRTC registers point at in the frame buffer. */
-static uint32_t head_pixel(QTestState *qts, const char *id, unsigned head)
+/* A head shows what its CRTC registers point at in the frame buffer. */
+static uint32_t mode_pixel(QTestState *qts, const char *id, unsigned head,
+                           unsigned w, unsigned h)
 {
     g_autofree char *dir = g_dir_make_tmp("ati-r300-screen-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "screen.ppm", NULL);
-    g_autofree char *header = g_strdup_printf("P6\n64 32\n255\n");
+    g_autofree char *header = g_strdup_printf("P6\n%u %u\n255\n", w, h);
     g_autofree char *data = NULL;
     gsize size;
     const uint8_t *p;
@@ -382,6 +383,11 @@ static uint32_t head_pixel(QTestState *qts, const char *id, unsigned head)
     g_unlink(path);
     g_rmdir(dir);
     return rgb;
+}
+
+static uint32_t head_pixel(QTestState *qts, const char *id, unsigned head)
+{
+    return mode_pixel(qts, id, head, 64, 32);
 }
 
 static void set_mode(QTestState *qts, unsigned head)
@@ -415,6 +421,54 @@ static void test_consoles(void)
     qtest_quit(qts);
 }
 
+/* The legacy VGA ports answer only while I/O is enabled; no VBE ports. */
+static void test_vga_decode(void)
+{
+    QTestState *qts = start("id=gpu", NULL);
+    uint64_t io = SHORT_WINDOW(0);
+    uint8_t reset;
+
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_IO);
+    reset = qtest_readb(qts, io + 0x3c4);
+    g_assert_cmphex(reset, !=, 0x03);
+    cfg_write(qts, PCI_COMMAND, 0);
+    qtest_writeb(qts, io + 0x3c4, 0x03);
+    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_IO);
+    g_assert_cmphex(qtest_readb(qts, io + 0x3c4), ==, reset);
+    qtest_writeb(qts, io + 0x3c4, 0x03);
+    g_assert_cmphex(qtest_readb(qts, io + 0x3c4), ==, 0x03);
+    qtest_writew(qts, io + 0x1ce, 0);
+    g_assert_cmphex(qtest_readw(qts, io + 0x1d0), !=, 0xb0c5);
+    cfg_write(qts, PCI_COMMAND, 0);
+    g_assert_cmphex(qtest_readb(qts, io + 0x3c4), !=, 0x03);
+    qtest_quit(qts);
+}
+
+/* Pin the device's vmstate version; cargo pins the engine blob's. */
+static void test_migration_version(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-vmsd-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "vmstate.json", NULL);
+    g_autofree char *bin = g_strdup(qtest_qemu_binary(NULL));
+    g_autofree char *json = NULL;
+    char *argv[] = { bin, (char *)"-machine", (char *)"none",
+                     (char *)"-dump-vmstate", path, NULL };
+    const char *at;
+
+    g_assert_true(g_spawn_sync(NULL, argv, NULL, 0, NULL, NULL, NULL, NULL,
+                               NULL, NULL));
+    g_assert_true(g_file_get_contents(path, &json, NULL, NULL));
+    at = strstr(json, "\"ati-r300\": {");
+    g_assert_nonnull(at);
+    at = strstr(at, "\"version_id\": ");
+    g_assert_nonnull(at);
+    g_assert_cmpint(g_ascii_strtoll(at + strlen("\"version_id\": "), NULL, 10),
+                    ==, 2);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
 /* A migrated card keeps its registers, its frame buffer and its decode. */
 static void test_migration(void)
 {
@@ -443,6 +497,557 @@ static void test_migration(void)
     g_rmdir(dir);
 }
 
+
+/* The ROM's init and mode 0x107, replayed from the notes (6.5.22 tables). */
+#define ROM_P           0x400u          /* where the IP35 PROM puts BAR 1 */
+
+typedef struct RegOp {
+    uint16_t reg;
+    uint8_t kind;               /* OP_* */
+    uint32_t v0, v1;            /* the value, or the AND and the OR */
+} RegOp;
+
+typedef struct PllOp {
+    uint8_t index;
+    uint8_t kind;
+    uint8_t lane;
+    uint32_t v0, v1;            /* the value, or the AND and the OR */
+} PllOp;
+
+enum { OP_W, OP_WD, OP_RM, OP_RMD, OP_WAIT, OP_PLL_W, OP_PLL_L };
+#define WR(r, v)        { r, OP_W, v, 0 }
+#define WRD(r, v)       { r, OP_WD, v, 0 }
+#define RM(r, a, o)     { r, OP_RM, a, o }
+#define RMD(r, a, o)    { r, OP_RMD, a, o }
+#define WAIT            { 0, OP_WAIT }
+#define PW(i, v)        { i, OP_PLL_W, 0, v, 0 }
+#define PL(i, l, a, o)  { i, OP_PLL_L, l, a, o }
+
+static const RegOp asic_init_1[] = {
+    WRD(0x30, 0x5133a2a0),
+    RMD(0x30, 0xffffffef, 0x0),
+    WR(0xec, 0x444f),
+    WRD(0x50, 0x4000000),
+    RMD(0x50, 0xffffffff, 0x0),
+    WRD(0x58, 0xff000002),
+    WR(0x280, 0x0),
+    WRD(0x7c, 0x0),
+    WR(0x888, 0x0),
+    RMD(0x58, 0xffffffff, 0x0),
+    RM(0x168, 0x7fffffff, 0x0),
+    RM(0x188, 0xffffffff, 0x923def),
+    WR(0x178, 0x7020),
+    WR(0x17c, 0xcb30cb3),
+    WR(0x1f8, 0x124),
+    WR(0x1fc, 0xcb30cb3),
+    WR(0x1f8, 0x118),
+    WR(0x1fc, 0x4f460d6),
+    WR(0x1f8, 0x119),
+    WR(0x1fc, 0x9999aaaa),
+    WR(0x1f8, 0x11b),
+    WR(0x1fc, 0x9999aaaa),
+    WR(0x1f8, 0x11d),
+    WR(0x1fc, 0x9999aaaa),
+    WR(0x1f8, 0x11f),
+    WR(0x1fc, 0x9999aaaa),
+    WR(0x1f8, 0x121),
+    WR(0x1fc, 0x9249),
+    WR(0x1f8, 0x11a),
+    WR(0x1fc, 0x141557ff),
+    WR(0x1f8, 0x11c),
+    WR(0x1fc, 0x141557ff),
+    WR(0x1f8, 0x11e),
+    WR(0x1fc, 0x141557ff),
+    WR(0x1f8, 0x120),
+    WR(0x1fc, 0x141557ff),
+    WR(0x1f8, 0x126),
+    WR(0x1fc, 0x40001303),
+    WR(0x1f8, 0x12f),
+    WR(0x1fc, 0x6db6db),
+    WR(0x1f8, 0x0),
+    RM(0xd00, 0xffffff, 0x5b000000),
+    RM(0x1c0, 0xffffff, 0x6000000),
+    WR(0xaa0, 0x60012375),
+    WR(0x118, 0x8bbbb),
+    RM(0x1c0, 0xffffff, 0x6000000),
+};
+
+static const RegOp asic_init_2[] = {
+    WR(0x140, 0x2a),
+    WR(0x184, 0x1e3c78f),
+    WR(0x1f8, 0x122),
+    WR(0x1fc, 0x554f),
+    WR(0x14c, 0x27ff2000),
+    WR(0x148, 0x1fff0000),
+    WR(0x180, 0x3000000),
+    WR(0x154, 0x20000000),
+    WR(0x18c, 0x2f302f30),
+    WR(0x1f8, 0x123),
+    WR(0x1fc, 0x2f302f30),
+    WR(0x144, 0x1a292b13),
+    WR(0x188, 0x923def),
+    RM(0x188, 0xfffeffff, 0x0),
+    WR(0x158, 0x31420042),
+    WR(0x910, 0x4),
+    WR(0x3e8, 0xf4474),
+    RM(0x10, 0xfffffffb, 0x4),
+    RM(0xd64, 0xfffffbff, 0x0),
+    WR(0x2a4, 0x10000040),
+    WR(0x2a8, 0xb01d7),
+    RM(0xd64, 0xffffffff, 0xa),
+    RM(0x800, 0xffffffff, 0x40000000),
+    RM(0xd10, 0xefffffff, 0x10000000),
+    RM(0x4dc, 0xfffffeff, 0x100),
+    RM(0x88c, 0xff00ffff, 0x780000),
+    RM(0xd04, 0xfffff0f0, 0x808),
+    WR(0x2f0, 0x20204f4f),
+    WR(0x3f0, 0x20204f4f),
+    RM(0x1a0, 0xffffffff, 0x1),
+    RM(0x198, 0xffffffff, 0x1),
+    RM(0x19c, 0xffffffff, 0x1),
+};
+
+static const RegOp mem_trim[] = {
+    WR(0x1f8, 0x11a),
+    WR(0x1fc, 0x151557ff),
+    WR(0x1f8, 0x11c),
+    WR(0x1fc, 0x151557ff),
+    WR(0x1f8, 0x11e),
+    WR(0x1fc, 0x151557ff),
+    WR(0x1f8, 0x120),
+    WR(0x1fc, 0x151557ff),
+    WAIT,
+    WR(0x1f8, 0x11a),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x11c),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x11e),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x120),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x11a),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x11c),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x11e),
+    RM(0x1fc, 0xfcffffff, 0x0),
+    WR(0x1f8, 0x120),
+    RM(0x1fc, 0xfcffffff, 0x0),
+};
+
+static const PllOp pll_init[] = {
+    PW(0x1, 0x8004),
+    PW(0xd, 0x0),
+    PW(0x35, 0x707),
+    PW(0x12, 0xaa3f0000),
+    PW(0x8, 0x0),
+    PW(0x2d, 0x2040000),
+    PW(0x1f, 0x3000),
+    WAIT,
+    PW(0x3, 0xc),
+    PW(0xa, 0x1302904),
+    PW(0x24, 0x1),
+    PW(0x25, 0x0),
+    PW(0xe, 0x4007c03),
+    PW(0xc, 0x400bc33),
+    PW(0x2, 0xa403),
+    PW(0x10, 0xff),
+    WAIT,
+    PL(0xe, 0, 0xfd, 0x0),
+    WAIT,
+    WAIT,
+    PL(0xe, 0, 0xfe, 0x0),
+    WAIT,
+    PW(0x12, 0xaa3f1212),
+    WAIT,
+    PL(0x10, 0, 0xfe, 0x0),
+    WAIT,
+    PL(0x10, 0, 0xfd, 0x0),
+    WAIT,
+    PL(0x10, 0, 0xfb, 0x0),
+    WAIT,
+    PL(0x10, 0, 0xf7, 0x0),
+    WAIT,
+    PL(0x10, 0, 0xef, 0x0),
+    WAIT,
+    PL(0x10, 0, 0xdf, 0x0),
+    WAIT,
+    PL(0x10, 0, 0xbf, 0x0),
+    WAIT,
+    PL(0x10, 0, 0x7f, 0x0),
+    WAIT,
+    WAIT,
+    PL(0xc, 0, 0xfe, 0x0),
+    WAIT,
+    WAIT,
+    PL(0xc, 0, 0xfd, 0x0),
+    WAIT,
+    PW(0x15, 0xe1000007),
+    PW(0xd, 0x2),
+    WAIT,
+    PL(0x8, 0, 0x3c, 0x0),
+    PL(0x2, 0, 0xff, 0x3),
+    PW(0x4, 0x3005a),
+    PW(0x5, 0x30065),
+    PW(0x6, 0x30065),
+    PW(0x7, 0x30065),
+    PL(0x2, 0, 0xfd, 0x0),
+    WAIT,
+    WAIT,
+    PL(0x2, 0, 0xfe, 0x0),
+    WAIT,
+    PL(0x8, 0, 0x3c, 0x3),
+    WAIT,
+    PL(0x2d, 2, 0xff, 0x4),
+    PL(0x1, 0, 0xcf, 0x10),
+};
+
+static const PllOp pll_dynamic[] = {
+    PW(0x14, 0xa0001100),
+    PL(0x1, 1, 0xff, 0x80),
+    PL(0x35, 1, 0xfc, 0x2),
+    PL(0x35, 1, 0xff, 0x4),
+    WAIT,
+    PW(0x2d, 0xefc80),
+    PW(0x8, 0x3),
+    PL(0x1f, 0, 0xff, 0x1),
+    WAIT,
+};
+
+
+/* Reach a register through the I/O BAR: directly below 0x100, else indexed. */
+static uint32_t io_get(QTestState *qts, uint64_t io, unsigned reg, bool direct)
+{
+    if (direct && reg < 0x100) {
+        return qtest_readl(qts, io + ROM_P + reg);
+    }
+    qtest_writel(qts, io + ROM_P, reg);
+    return qtest_readl(qts, io + ROM_P + 4);
+}
+
+static void io_put(QTestState *qts, uint64_t io, unsigned reg, bool direct,
+                   uint32_t v)
+{
+    if (direct && reg < 0x100) {
+        qtest_writel(qts, io + ROM_P + reg, v);
+        return;
+    }
+    qtest_writel(qts, io + ROM_P, reg);
+    qtest_writel(qts, io + ROM_P + 4, v);
+}
+
+static void run_script(QTestState *qts, uint64_t io, const RegOp *ops,
+                       size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        const RegOp *op = &ops[i];
+        bool direct = op->kind == OP_WD || op->kind == OP_RMD;
+
+        switch (op->kind) {
+        case OP_W:
+        case OP_WD:
+            io_put(qts, io, op->reg, direct, op->v0);
+            break;
+        case OP_RM:
+        case OP_RMD:
+            io_put(qts, io, op->reg, direct,
+                   (io_get(qts, io, op->reg, direct) & op->v0) | op->v1);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+/* The PLL goes through the index at P+8 (bit 7 enables a write) and P+0xc. */
+static void run_pll(QTestState *qts, uint64_t io, const PllOp *ops, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        const PllOp *op = &ops[i];
+        uint8_t b;
+
+        switch (op->kind) {
+        case OP_PLL_W:
+            qtest_writeb(qts, io + ROM_P + 8, op->index | 0x80);
+            qtest_writel(qts, io + ROM_P + 0xc, op->v0);
+            break;
+        case OP_PLL_L:
+            qtest_writeb(qts, io + ROM_P + 8, op->index);
+            b = qtest_readb(qts, io + ROM_P + 0xc + op->lane);
+            qtest_writeb(qts, io + ROM_P + 8, op->index | 0x80);
+            qtest_writeb(qts, io + ROM_P + 0xc + op->lane,
+                         (b & op->v0) | op->v1);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static uint32_t pll_get(QTestState *qts, uint64_t io, unsigned index)
+{
+    qtest_writeb(qts, io + ROM_P + 8, index);
+    return qtest_readl(qts, io + ROM_P + 0xc);
+}
+
+/* A byte lane of a register below 0x100, in the direct window. */
+static void lane_put(QTestState *qts, uint64_t io, unsigned reg, unsigned lane,
+                     uint8_t v)
+{
+    qtest_writeb(qts, io + ROM_P + reg + lane, v);
+}
+
+static void vga_out(QTestState *qts, uint64_t io, unsigned port, uint8_t v)
+{
+    qtest_writeb(qts, io + port, v);
+}
+
+/* A VGA register behind an index port: sequencer, CRTC, graphics controller. */
+static void vga_idx(QTestState *qts, uint64_t io, unsigned port, unsigned i,
+                    uint8_t v)
+{
+    vga_out(qts, io, port, i);
+    vga_out(qts, io, port + 1, v);
+}
+
+/* Text mode 3 (init step 7); the two controllers take the standard values. */
+static void text_mode_3(QTestState *qts, uint64_t io)
+{
+    static const uint8_t crtc[] = {
+        0x5f, 0x4f, 0x50, 0x82, 0x55, 0x81, 0xbf, 0x1f, 0x00, 0x4f, 0x0d,
+        0x0e, 0x00, 0x00, 0x00, 0x00, 0x9c, 0x8e, 0x8f, 0x28, 0x1f, 0x96,
+        0xb9, 0xa3, 0xff,
+    };
+    static const uint8_t gc[] = { 0, 0, 0, 0, 0, 0x10, 0x0e, 0, 0xff };
+
+    vga_idx(qts, io, 0x3c4, 0, 1);
+    vga_idx(qts, io, 0x3c4, 1, 0);
+    vga_idx(qts, io, 0x3c4, 2, 3);
+    vga_idx(qts, io, 0x3c4, 3, 0);
+    vga_idx(qts, io, 0x3c4, 4, 2);
+    vga_out(qts, io, 0x3c2, 0x67);
+    vga_idx(qts, io, 0x3c4, 0, 3);
+    vga_idx(qts, io, 0x3d4, 0x11, 0x30);
+    for (unsigned i = 0; i < ARRAY_SIZE(crtc); i++) {
+        vga_idx(qts, io, 0x3d4, i, crtc[i]);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(gc); i++) {
+        vga_idx(qts, io, 0x3ce, i, gc[i]);
+    }
+    for (unsigned i = 0; i < 0x15; i++) {
+        qtest_readb(qts, io + 0x3da);
+        vga_out(qts, io, 0x3c0, i);
+        vga_out(qts, io, 0x3c0, i < 16 ? i : 0);
+    }
+    qtest_readb(qts, io + 0x3da);
+    vga_out(qts, io, 0x3c0, 0x20);
+}
+
+/* The 256-entry DAC palette through the VGA ports, then the chip's own. */
+static void load_palettes(QTestState *qts, uint64_t io)
+{
+    vga_out(qts, io, 0x3c6, 0xff);
+    for (unsigned i = 0; i < 256; i++) {
+        vga_out(qts, io, 0x3c8, i);
+        for (unsigned c = 0; c < 3; c++) {
+            vga_out(qts, io, 0x3c9, (i + c) & 0x3f);
+        }
+    }
+    /*
+     * 256 dwords of 6-bit components shifted left by 2. The values are the
+     * 16 EGA colours then greys, not the ROM's table: entry 4 is red, 0xa8.
+     */
+    qtest_writel(qts, io + ROM_P + 0xb0, 0);
+    for (unsigned i = 0; i < 256; i++) {
+        unsigned r = i & 4 ? 0x2a : 0, g = i & 2 ? 0x2a : 0;
+        unsigned b = i & 1 ? 0x2a : 0;
+
+        if (i >= 16) {
+            r = g = b = i & 0x3f;
+        }
+        qtest_writel(qts, io + ROM_P + 0xb4, (r << 16 | g << 8 | b) << 2);
+    }
+}
+
+static const PllOp pll_vga_mode[] = {
+    PL(0x8, 0, 0x00, 0x00), PL(0x2, 0, 0x00, 0x01),
+    PL(0x2, 1, 0x00, 0xbc), PW(0x7, 0x7078086),
+    PL(0x4, 2, 0x00, 0x43), PW(0x3, 0x30800c),
+    PL(0x2, 0, 0x00, 0x00), PL(0x8, 0, 0x00, 0x03),
+};
+
+static const PllOp pll_chip_mode[] = {
+    PL(0x8, 0, 0x00, 0x00), PL(0x2, 0, 0x00, 0x01),
+    PL(0x2, 1, 0x00, 0xbc), PW(0x7, 0x7048018),
+    PL(0x4, 2, 0x00, 0x43), PW(0x3, 0x88002),
+    PL(0x2, 0, 0x00, 0x00), PL(0x8, 0, 0x00, 0x03),
+    PL(0x8, 1, 0x00, 0x00),
+};
+
+/* VBE 4f02, mode 0x107, as the notes list it (init step 6 of the service). */
+static void vbe_set_mode_107(QTestState *qts, uint64_t io)
+{
+    static const struct { uint16_t reg; uint32_t v; } timing[] = {
+        { 0x200, 0x9f00d2 }, { 0x250, 0x9f00d2 }, { 0x204, 0xe0528 },
+        { 0x2c4, 0xe0528 }, { 0x208, 0x3ff042a }, { 0x254, 0x3ff042a },
+        { 0x20c, 0x30400 }, { 0x2c8, 0x30400 }, { 0x234, 0 }, { 0x238, 0 },
+        { 0x230, 0 }, { 0x224, 0 }, { 0x22c, 0xa0 }, { 0x280, 0 },
+    };
+
+    lane_put(qts, io, 0x58, 3, 0xff);
+    lane_put(qts, io, 0x58, 1, 0);
+    lane_put(qts, io, 0x54, 3, 0);
+    io_put(qts, io, 0x228, false, 0);
+    io_put(qts, io, 0xb00, false, 0x100);
+    run_pll(qts, io, pll_vga_mode, ARRAY_SIZE(pll_vga_mode));
+    io_put(qts, io, 0x2a8, false, 0xb01d7);
+    io_put(qts, io, 0x2a8, false, 0xb01d7);
+    io_put(qts, io, 0x2f4, false, 0x3434);
+    text_mode_3(qts, io);
+    /* The display memory is cleared through the two position registers. */
+    for (unsigned w = 0; w <= 0x50; w += 2) {
+        qtest_writew(qts, io + ROM_P + 0x38, w);
+        qtest_writew(qts, io + ROM_P + 0x3c, w);
+    }
+    qtest_writew(qts, io + ROM_P + 0x38, 0);
+    qtest_writew(qts, io + ROM_P + 0x3c, 0);
+    lane_put(qts, io, 0x50, 3, 1);
+    run_pll(qts, io, pll_chip_mode, ARRAY_SIZE(pll_chip_mode));
+    io_put(qts, io, 0x2a8, false, 0xb01d7);
+    io_put(qts, io, 0x2a8, false, 0xb01d7);
+    for (unsigned i = 0; i < ARRAY_SIZE(timing); i++) {
+        io_put(qts, io, timing[i].reg, false, timing[i].v);
+    }
+    qtest_writew(qts, io + ROM_P + 0x50, 0x0200);
+    lane_put(qts, io, 0x54, 3, 0);
+    lane_put(qts, io, 0x54, 1, 0x80);
+    lane_put(qts, io, 0x50, 3, 3);
+    lane_put(qts, io, 0x58, 3, 0xff);
+    lane_put(qts, io, 0x58, 1, 0x20);
+    load_palettes(qts, io);
+    lane_put(qts, io, 0x10, 0, 0x80);
+}
+
+static unsigned count_lines(const char *log, const char *what)
+{
+    unsigned n = 0;
+
+    for (const char *p = log; (p = strstr(p, what)); p += strlen(what)) {
+        n++;
+    }
+    return n;
+}
+
+static void test_rom_init_replay(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-rom-XXXXXX", NULL);
+    g_autofree char *logfile = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *args = g_strdup_printf("-D %s", logfile);
+    g_autofree char *log = NULL;
+    g_autofree char *shot = NULL;
+    uint64_t io = SHORT_WINDOW(0);
+    QTestState *qts = start_with(args, "id=gpu", NULL);
+    uint32_t v;
+
+    enable(qts);
+    cfg_write(qts, PCI_BASE_ADDRESS_1, ROM_P | 1);
+    cfg_write(qts, PCI_COMMAND,
+              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | PCI_COMMAND_IO);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+
+    /* Entry: the code segment, the device's address and its device ID. */
+    qtest_writew(qts, io + ROM_P + 0x14, 0xc000);
+    qtest_writew(qts, io + ROM_P + 0x16, 0x0800);
+    qtest_writew(qts, io + ROM_P + 0x2e, 0x4e47);
+    g_assert_cmphex(qtest_readl(qts, io + ROM_P + 0x14), ==, 0x0800c000);
+    /* The scratch registers, ASIC init 1 and the VGA set-up. */
+    for (unsigned r = 0x20; r <= 0x2c; r += 4) {
+        io_put(qts, io, r, false, 0);
+    }
+    io_put(qts, io, 0x10, false, (io_get(qts, io, 0x10, false) & ~4u) | 4);
+    run_script(qts, io, asic_init_1, ARRAY_SIZE(asic_init_1));
+    vga_out(qts, io, 0x3c2, 5);
+    qtest_readb(qts, io + 0x3da);
+    qtest_readb(qts, io + 0x3ba);
+    vga_out(qts, io, 0x3c0, 0);
+    qtest_writew(qts, io + 0x3c4, 0x2001);
+    /* Main set-up: the PLL, ASIC init 2 and the cache flush copy. */
+    run_pll(qts, io, pll_init, ARRAY_SIZE(pll_init));
+    run_script(qts, io, asic_init_2, ARRAY_SIZE(asic_init_2));
+    io_put(qts, io, 0x1710, false, io_get(qts, io, 0x3428, false) | 1u << 17);
+    /* The memory-mode sequence: init 4, then the mode registers by lane. */
+    run_script(qts, io, mem_trim, ARRAY_SIZE(mem_trim));
+    for (unsigned i = 0; i < 5; i++) {
+        qtest_writel(qts, io + ROM_P, 0x158);
+        qtest_writeb(qts, io + ROM_P + 4, 0x42);
+        qtest_writeb(qts, io + ROM_P + 5, 0x10);
+        qtest_readb(qts, io + ROM_P + 7);
+        qtest_writeb(qts, io + ROM_P + 7, 0x80);
+        qtest_readl(qts, io + ROM_P + 4);
+        io_get(qts, io, 0x150, false);
+    }
+    /* Memory size, the second DAC test and the display-combination bytes. */
+    lane_put(qts, io, 0x50, 3, 4);
+    qtest_writel(qts, io + ROM_P, 0x140);
+    qtest_writeb(qts, io + ROM_P + 4, 0x2a);
+    qtest_writew(qts, io + ROM_P + 0xfa, 0x1000);
+    lane_put(qts, io, 0x50, 3, 2);
+    lane_put(qts, io, 0x54, 1, 0x80);
+    io_put(qts, io, 0x280, false, 0x1b630 | 0xc0);
+    io_put(qts, io, 0x280, false, 0);
+    for (unsigned r = 0x198; r <= 0x1a0; r += 4) {
+        io_put(qts, io, r, false, io_get(qts, io, r, false) | 1);
+    }
+    io_put(qts, io, 0x3f8, false, 0xc0);
+    io_put(qts, io, 0x88c, false, 0x680200);
+    io_put(qts, io, 0x88c, false, 0x680213);
+    pll_get(qts, io, 0x14);
+    run_pll(qts, io, pll_dynamic, ARRAY_SIZE(pll_dynamic));
+    for (unsigned i = 0; i < 5; i++) {
+        static const uint8_t flags[] = { 0, 4, 4, 0x10, 0 };
+
+        lane_put(qts, io, 0x18, i, flags[i]);
+    }
+    io_put(qts, io, 0x1c0, false, 0x06000000);
+    text_mode_3(qts, io);
+
+    /* What the init left: values the scripts wrote, read back. */
+    g_assert_cmphex(io_get(qts, io, 0x30, true), ==, 0x5133a2a0);
+    g_assert_cmphex(io_get(qts, io, 0xaa0, false), ==, 0x60012375);
+    g_assert_cmphex(io_get(qts, io, 0xd00, false) >> 24, ==, 0x5b);
+    /* Index 0x124 wrote memory-controller register 0x24; a read finds it. */
+    for (unsigned index = 0x24; index <= 0x124; index += 0x100) {
+        io_put(qts, io, 0x1f8, false, index);
+        g_assert_cmphex(io_get(qts, io, 0x1fc, false), ==, 0xcb30cb3);
+    }
+    g_assert_cmphex(pll_get(qts, io, 0x2d), ==, 0xefc80);
+    g_assert_cmphex(pll_get(qts, io, 0x12), ==, 0xaa3f1212);
+    /* The legacy aperture: text mode 3 puts the character cells at 0xb8000. */
+    qtest_writew(qts, PCI_MEMORY(0xb8000), 0x0741);
+    g_assert_cmphex(qtest_readw(qts, PCI_MEMORY(0xb8000)), ==, 0x0741);
+
+    /* VBE 4f02 for mode 0x107, then the PROM draws through BAR 0. */
+    vbe_set_mode_107(qts, io);
+    /* The DAC palette the mode set loaded reads back through the VGA ports. */
+    vga_out(qts, io, 0x3c7, 4);
+    for (unsigned c = 0; c < 3; c++) {
+        g_assert_cmphex(qtest_readb(qts, io + 0x3c9), ==, 4 + c);
+    }
+    qtest_writeb(qts, PCI_MEMORY(BAR0_PCI), 4);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(mode_pixel(qts, "gpu", 0, 1280, 1024), ==, 0xa80000);
+    v = reg_read(qts, 0x22c);
+    g_assert_cmphex(v, ==, 0xa0);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    qtest_quit(qts);
+
+    /* Every access was handled: the log holds only the unnamed registers. */
+    g_assert_true(g_file_get_contents(logfile, &log, NULL, NULL));
+    g_assert_cmpuint(count_lines(log, "no source names"), ==, 11);
+    g_unlink(logfile);
+    g_rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -458,6 +1063,9 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/secondary-function", test_secondary);
     qtest_add_func("ati-r300/run-loop", test_run_loop);
     qtest_add_func("ati-r300/consoles", test_consoles);
+    qtest_add_func("ati-r300/vga-decode", test_vga_decode);
     qtest_add_func("ati-r300/migration", test_migration);
+    qtest_add_func("ati-r300/migration-version", test_migration_version);
+    qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     return g_test_run();
 }
