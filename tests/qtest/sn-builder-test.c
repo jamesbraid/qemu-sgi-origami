@@ -11880,14 +11880,21 @@ static void expect_router_links(QTestState *qts, unsigned int nodes,
     }
 }
 
-/* Built and not run: no guest code, so the unreserved RAM is never touched. */
+/*
+ * Built and not run: no guest code, so the unreserved RAM is never touched.
+ * Routers are the racks' two each, then the MetaRouters, whose racks are
+ * given; a rack router has ports 1 to 6 cabled and every router the ports
+ * the table's links name.
+ */
 static void origin3800_racks(const char *topology, const unsigned int *racks,
                              unsigned int rack_count,
-                             const uint16_t *router_ports,
-                             unsigned int router_count, const char *ram,
+                             const unsigned int *meta_racks,
+                             unsigned int meta_count, const char *ram,
                              const RouterLink *links, unsigned int link_count)
 {
     static const unsigned int bays[] = { 10, 13, 16, 21, 24, 29, 32, 35 };
+    unsigned int router_count = 2 * rack_count + meta_count;
+    g_autofree uint16_t *router_ports = g_new0(uint16_t, router_count);
     unsigned int nodes = 8 * rack_count;
     g_autofree char *prom = zero_prom_file("sn-builder-o3800-racks-XXXXXX");
     g_autoptr(GHashTable) seen = g_hash_table_new(g_direct_hash,
@@ -11897,6 +11904,13 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
     unsigned int total = 0;
     QTestState *qts;
 
+    for (unsigned int router = 0; router < 2 * rack_count; router++) {
+        router_ports[router] = 0x7e;
+    }
+    for (unsigned int i = 0; i < link_count; i++) {
+        router_ports[links[i].a] |= 1u << links[i].a_port;
+        router_ports[links[i].b] |= 1u << links[i].b_port;
+    }
     qts = qtest_initf("-M origin3000,topology=%s -cpu R12000 -smp %u "
                       "%s -bios %s -nodefaults -display none",
                       topology, 4 * nodes, ram, prom);
@@ -11922,10 +11936,7 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
             rack = racks[router / 2];
             bay = router % 2 ? 27 : 19;
         } else {
-            /* MetaRouters sit at unit 38 of racks 002, 003, 012 and 013. */
-            static const unsigned int meta_rack[] = { 1, 2, 5, 6 };
-
-            rack = racks[meta_rack[(router - 2 * rack_count) % 4]];
+            rack = meta_racks[router - 2 * rack_count];
             bay = 38;
         }
         expect_l1_location(qts, l1, rack, bay);
@@ -11963,9 +11974,6 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
 static void test_origin3800_128p_racks(void)
 {
     static const unsigned int racks[] = { 1, 2, 3, 4 };
-    static const uint16_t ports[8] = {
-        0x1fe, 0x1fe, 0x1fe, 0x1fe, 0x1fe, 0x1fe, 0x1fe, 0x1fe,
-    };
 
     /* Neighbouring racks on port 7, racks two apart on port 8. */
     static const RouterLink links[] = {
@@ -11973,7 +11981,7 @@ static void test_origin3800_128p_racks(void)
         { 0, 8, 4, 8 }, { 1, 8, 5, 8 }, { 2, 8, 6, 8 }, { 3, 8, 7, 8 },
     };
 
-    origin3800_racks("origin3800-128p", racks, 4, ports, 8,
+    origin3800_racks("origin3800-128p", racks, 4, NULL, 0,
                      SGI_UNRESERVED_RAM("32768M"), links, ARRAY_SIZE(links));
 }
 
@@ -11981,6 +11989,7 @@ static void test_origin3800_128p_racks(void)
 static void test_origin3800_256p_racks(void)
 {
     static const unsigned int racks[] = { 1, 2, 3, 4, 11, 12, 13, 14 };
+    static const unsigned int metas[] = { 2, 3, 12, 13 };
     /* Port 7 joins neighbouring racks; port 8 goes up to a MetaRouter. */
     static const RouterLink links[] = {
         { 0, 7, 2, 7 }, { 1, 7, 3, 7 }, { 4, 7, 6, 7 }, { 5, 7, 7, 7 },
@@ -11990,15 +11999,8 @@ static void test_origin3800_256p_racks(void)
         { 12, 8, 18, 3 }, { 8, 8, 18, 4 }, { 1, 8, 18, 7 }, { 5, 8, 18, 8 },
         { 14, 8, 19, 3 }, { 10, 8, 19, 4 }, { 3, 8, 19, 7 }, { 7, 8, 19, 8 },
     };
-    uint16_t ports[20];
 
-    for (unsigned int i = 0; i < 16; i++) {
-        ports[i] = 0x1fe;
-    }
-    for (unsigned int i = 16; i < 20; i++) {
-        ports[i] = (1 << 3) | (1 << 4) | (1 << 7) | (1 << 8);
-    }
-    origin3800_racks("origin3800-256p", racks, 8, ports, 20,
+    origin3800_racks("origin3800-256p", racks, 8, metas, 4,
                      SGI_UNRESERVED_RAM("65536M"), links, ARRAY_SIZE(links));
 }
 
