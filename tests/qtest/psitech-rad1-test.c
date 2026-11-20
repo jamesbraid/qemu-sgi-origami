@@ -138,10 +138,12 @@
 #define R_FB_WRITE_DATA     0x8830
 #define R_FB_READ_MODE      0x8a80
 #define R_SYNC              0x8c40
+#define R_FB_SOURCE_DELTA   0x8d88
 #define R_FB_HW_WRITE_MASK  0x8ac0
 #define R_FB_BLOCK_COLOR    0x8ac8
 
 #define TEXBASE_SYSTEM_MEMORY   (1u << 30)
+#define FBREADMODE_SOURCE_BIT   (1u << 9)
 #define FBREADMODE_READBACK_BIT (1u << 10)
 
 /*
@@ -616,6 +618,49 @@ static void test_sync_tag(void)
 }
 
 /*
+ * Screen-to-screen copy: with source reads on, each destination pixel takes
+ * the one FBSourceDelta away (Y high, X low, 12-bit two's complement).
+ * Overlapping copies in both directions must not read overwritten pixels.
+ */
+static void test_screen_copy(void)
+{
+    QTestState *qts = rad1_init();
+    uint32_t y;
+
+    for (y = 0; y < 4; y++) {
+        vram_write(qts, PIXEL_OFF(0, y), 0x00100000u + y);
+        vram_write(qts, PIXEL_OFF(1, y), 0x00200000u + y);
+    }
+    regzero_write(qts, R_FB_READ_MODE,
+                  FBREADMODE_SOURCE_BIT | FBREADMODE_READBACK_BIT);
+    regzero_write(qts, R_FB_HW_WRITE_MASK, 0xffffffffu);
+
+    /* Down by one row: source is one row above the destination. */
+    regzero_write(qts, R_FB_SOURCE_DELTA, SIZE(0, 0xfff));
+    regzero_write(qts, R_RECT_ORIGIN, RECT(0, 1));
+    regzero_write(qts, R_RECT_SIZE, SIZE(2, 3));
+    regzero_write(qts, R_RENDER, RENDER_BOX_FILL);
+    for (y = 1; y < 4; y++) {
+        g_assert_cmphex(vram_read(qts, PIXEL_OFF(0, y)), ==,
+                        0x00100000u + y - 1);
+        g_assert_cmphex(vram_read(qts, PIXEL_OFF(1, y)), ==,
+                        0x00200000u + y - 1);
+    }
+    g_assert_cmphex(vram_read(qts, PIXEL_OFF(0, 0)), ==, 0x00100000u);
+    g_assert_cmpuint(regzero_read(qts, R_OUT_FIFO_WORDS), ==, 0);
+
+    /* Right by one column: source is one column to the left. */
+    regzero_write(qts, R_FB_SOURCE_DELTA, SIZE(0xfff, 0));
+    regzero_write(qts, R_RECT_ORIGIN, RECT(1, 0));
+    regzero_write(qts, R_RECT_SIZE, SIZE(1, 1));
+    regzero_write(qts, R_RENDER, RENDER_BOX_FILL);
+    g_assert_cmphex(vram_read(qts, PIXEL_OFF(1, 0)), ==, 0x00100000u);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
+
+    qtest_quit(qts);
+}
+
+/*
  * Round-trip six Bypass DMA registers. Zero ByDMASize makes the
  * always-triggering ByDMAControl write return without touching VRAM or
  * interrupt state (hw/display/psitech-rad1.c:rad1_regzero_write()).
@@ -1072,6 +1117,7 @@ int main(int argc, char **argv)
                    test_int_enable_gates_inta);
     qtest_add_func("/psitech-rad1/output-fifo-migration",
                    test_output_fifo_migration);
+    qtest_add_func("/psitech-rad1/screen-copy", test_screen_copy);
     qtest_add_func("/psitech-rad1/render-point-writes-one-pixel",
                    test_render_point_writes_one_pixel);
     qtest_add_func("/psitech-rad1/render-rectangle-constant-fill",

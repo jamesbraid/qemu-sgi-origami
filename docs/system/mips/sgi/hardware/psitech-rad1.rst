@@ -308,7 +308,10 @@ dispatches on its primitive field, bits 7-6 (Linux
      - Fill colour.
    * - ``0x8a80``
      - FBReadMode
-     - Bit 10 selects a read-back.
+     - Bit 9 selects a screen copy, bit 10 alone a read-back.
+   * - ``0x8d88``
+     - FBSourceDelta
+     - Source offset of a screen copy: Y bits 27-16, X bits 11-0, signed.
    * - ``0x8ac0``
      - FBHardwareWriteMask
      - Plane mask on every framebuffer write.
@@ -338,9 +341,16 @@ narrower:
   written once in the whole driver, *software expectation*. The model also
   reads host memory over PCI when bit 30 is set, as the manual defines it;
   no shipped software sets it. The texture steps are ignored.
-- **Rectangle with FBReadMode bit 10.** A read-back: the rectangle's
+- **Rectangle with FBReadMode bit 9 (source read) and no TextureEnable.** A
+  screen-to-screen copy: each destination pixel takes the one FBSourceDelta
+  away, under the write mask, rows and columns walked away from an
+  overlapping source. The driver sets the delta to the negated offset and
+  enables source and destination reads, *software expectation*; that the
+  chip reads the source this way is *inferred* from the register's name and
+  Linux ``pm2fb`` use.
+- **Rectangle with FBReadMode bit 10 only.** A read-back: the rectangle's
   pixels are queued for the output FIFO (see
-  :ref:`sgi-psitech-rad1-output`). That bit 10 means read-back is the
+  :ref:`sgi-psitech-rad1-output`). That bit 10 alone means read-back is the
   model's reading, an *approximation*; the manual calls it read destination
   enable.
 - **Rectangle without TextureEnable, and point.** A constant fill: from
@@ -546,7 +556,7 @@ Tests
 ``tests/qtest/psitech-rad1-test.c`` covers the PCI identity, subsystem and BAR
 sizes; the control and status registers and a safe unsupported offset; the
 palette round trip; framebuffer copies from local and host memory, under the
-write mask; a read-back through the
+write mask; a screen copy in both overlap directions; a read-back through the
 output FIFO by CPU and by output DMA; a negative origin in the copy and fill
 paths.
 It also covers a point, a rectangle fill, FastFill colour and a fill with no
