@@ -35,7 +35,7 @@
 #define KONA_BOOT_HEIGHT 1024
 /* The largest managed area the scan-out can show. */
 #define KONA_FRAME_PIXELS (1920 * 1200)
-/* The retrace rate: the model's own choice, no timing table is held. */
+/* The retrace rate until a format load gives the pipe's own (approximation). */
 #define KONA_FIELD_HZ 60
 /* Stores the engine runs between looks at the clock, and slices a pump runs. */
 #define KONA_RUN_OPS (1 << 14)
@@ -162,6 +162,50 @@ static void kona_drain(SGIKonaState *s)
     }
 }
 
+/*
+ * The scan-out's mode: the timing a format load gave the engine, else a
+ * 60 Hz field of no known totals.
+ */
+static SGIScanoutMode kona_mode(SGIKonaState *s, uint32_t w, uint32_t h)
+{
+    SGIScanoutMode mode = {
+        .width = w, .height = h, .frame_clocks = 1, .clock_hz = KONA_FIELD_HZ,
+    };
+
+    if (s->head_timed) {
+        mode.frame_clocks = s->head_timing.frame_clocks;
+        mode.clock_hz = s->head_timing.clock_hz;
+        mode.fields = s->head_timing.fields;
+        mode.lines = s->head_timing.lines;
+    }
+    return mode;
+}
+
+/* A new format timing, or none after a reset, is a new scan-out mode. */
+static void kona_follow_timing(SGIKonaState *s)
+{
+    IrisEngineHeadTiming t;
+    bool timed = iris_engine_head_timing(s->engine, 0, &t) == 1;
+    SGIScanoutMode mode;
+
+    if (timed && s->head_timed && t.generation == s->head_generation) {
+        return;
+    }
+    if (!timed && !s->head_timed) {
+        return;
+    }
+    s->head_timed = timed;
+    if (timed) {
+        s->head_timing = (SGIVideoTiming) {
+            .frame_clocks = t.frame_clocks, .clock_hz = t.clock_hz,
+            .fields = t.fields, .lines = t.lines,
+        };
+        s->head_generation = t.generation;
+    }
+    mode = kona_mode(s, s->frame_width, s->frame_height);
+    sgi_scanout_set_mode_if_changed(&s->scanout, &mode);
+}
+
 /* Run the queued stores, give the engine the machine's time, deliver its output. */
 static void kona_pump(SGIKonaState *s)
 {
@@ -189,6 +233,7 @@ static void kona_pump(SGIKonaState *s)
     if (pump.idle.state == IRIS_ENGINE_FAULTED) {
         kona_check_fault(s);
     }
+    kona_follow_timing(s);
     s->in_pump = false;
 }
 
@@ -397,11 +442,9 @@ static void kona_pre_update(void *opaque)
         s->frame_dirty = false;
         return;
     }
+    s->wide_stale = true;
     if (w != s->frame_width || h != s->frame_height) {
-        SGIScanoutMode mode = {
-            .width = w, .height = h,
-            .frame_clocks = 1, .clock_hz = KONA_FIELD_HZ,
-        };
+        SGIScanoutMode mode = kona_mode(s, w, h);
 
         s->frame_width = w;
         s->frame_height = h;
@@ -426,6 +469,36 @@ static void kona_resolve_row(void *opaque, unsigned y, uint32_t *dst)
     }
 }
 
+/*
+ * Display line y at 10 bits. The engine composes the whole frame, so line 0
+ * (which a wide pass resolves first) takes it. Until the engine composes
+ * 10 bits this is the 8-bit frame with its top bits repeated.
+ */
+static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
+{
+    SGIKonaState *s = opaque;
+    uint32_t w = 0, h = 0;
+
+    /* Only a frame that changed since the last one is composed again. */
+    if (y == 0 && s->engine && (s->wide_stale || !s->wide_frame)) {
+        if (s->wide_cap < s->frame_cap) {
+            g_free(s->wide_frame);
+            s->wide_cap = s->frame_cap;
+            s->wide_frame = g_new0(uint32_t, s->wide_cap);
+        }
+        iris_engine_scanout10(s->engine, 0, s->wide_frame, s->frame_cap, &w,
+                              &h);
+        s->wide_stale = false;
+        s->wide_frames++;
+    }
+    if (y < s->frame_height && s->wide_frame) {
+        memcpy(dst, &s->wide_frame[(size_t)y * s->frame_width],
+               s->frame_width * sizeof(uint32_t));
+    } else {
+        memset(dst, 0, s->frame_width * sizeof(uint32_t));
+    }
+}
+
 static void kona_publish(void *opaque, const SGICompletion *c)
 {
     /* The engine completes its own work; the scan-out only times retraces. */
@@ -435,6 +508,7 @@ static const SGIHeadOps kona_head_ops = {
     .publish = kona_publish,
     .pre_update = kona_pre_update,
     .resolve_row = kona_resolve_row,
+    .resolve_row10 = kona_resolve_row10,
     .retrace = kona_retrace,
 };
 
@@ -671,10 +745,11 @@ static void kona_realize(DeviceState *dev, Error **errp)
     s->frame_cap = KONA_FRAME_PIXELS;
     s->frame = g_new0(uint32_t, s->frame_cap);
     sgi_scanout_init(&s->scanout, dev, &kona_head_ops, s);
-    sgi_scanout_set_mode(&s->scanout, &(SGIScanoutMode) {
-        .width = KONA_BOOT_WIDTH, .height = KONA_BOOT_HEIGHT,
-        .frame_clocks = 1, .clock_hz = KONA_FIELD_HZ,
-    });
+    {
+        SGIScanoutMode mode = kona_mode(s, KONA_BOOT_WIDTH, KONA_BOOT_HEIGHT);
+
+        sgi_scanout_set_mode(&s->scanout, &mode);
+    }
     s->frame_width = KONA_BOOT_WIDTH;
     s->frame_height = KONA_BOOT_HEIGHT;
     s->frame_dirty = true;
@@ -706,6 +781,8 @@ static void kona_unrealize(DeviceState *dev)
     }
     sgi_scanout_cleanup(&s->scanout);
     g_free(s->frame);
+    g_free(s->wide_frame);
+    s->wide_frame = NULL;
     s->frame = NULL;
     g_free(s->host);
     s->host = NULL;
@@ -834,6 +911,8 @@ static void kona_instance_init(Object *obj)
     object_property_add_uint8_ptr(obj, "x-test-counted-stores",
                                   &s->test_counted_stores,
                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(obj, "x-test-wide-frames", &s->wide_frames,
+                                   OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(obj, "x-test-pixel-x", &s->test_pixel_x,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,

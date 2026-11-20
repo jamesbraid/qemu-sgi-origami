@@ -84,6 +84,15 @@ struct SGIKonaState {
     uint32_t frame_width, frame_height;
     bool frame_dirty;
     bool stored;                /* a store since the last retrace */
+    /* The timing the engine last gave head 0, if it holds one. */
+    SGIVideoTiming head_timing;
+    int64_t head_epoch;
+    uint64_t head_generation;
+    bool head_timed;
+    uint32_t *wide_frame;       /* the 10-bit frame a tap asked for */
+    size_t wide_cap;            /* pixels */
+    bool wide_stale;            /* the CPU frame changed since the wide one */
+    uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
 
     /* The engine's state, held between pre_save and the stream. */
     uint8_t *saved_state;
