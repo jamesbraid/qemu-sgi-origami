@@ -92,6 +92,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
 #define RAD4_BAR0_REG14         0x14
 #define RAD4_BAR0_REG18         0x18
 #define RAD4_BAR0_MAILBOX       0x40
+#define RAD4_MAILBOX_COUNT      4
+#define RAD4_BAR0_MAILBOX_LAST  \
+    (RAD4_BAR0_MAILBOX + 4 * (RAD4_MAILBOX_COUNT - 1))
 #define RAD4_BAR0_INTCSR        0x68
 #define RAD4_BAR0_SERIAL        0x6c
 
@@ -521,7 +524,7 @@ struct PsitechRad4State {
     /* BAR0 state. */
     uint32_t reg14;
     uint32_t reg18;
-    uint32_t mailbox;
+    uint32_t mailbox[RAD4_MAILBOX_COUNT];
     uint32_t intcsr;
     uint32_t serial;
     /* DMA channel 0's interrupt, active until DMACSR0 clears it. */
@@ -1445,8 +1448,8 @@ static uint64_t rad4_bar0_read(void *opaque, hwaddr addr, unsigned size)
         return s->reg14;
     case RAD4_BAR0_REG18:
         return s->reg18;
-    case RAD4_BAR0_MAILBOX:
-        return s->mailbox;
+    case RAD4_BAR0_MAILBOX ... RAD4_BAR0_MAILBOX_LAST:
+        return s->mailbox[(addr - RAD4_BAR0_MAILBOX) / 4];
     case RAD4_BAR0_INTCSR:
         return s->intcsr;
     case RAD4_BAR0_SERIAL:
@@ -1605,8 +1608,8 @@ static void rad4_bar0_write(void *opaque, hwaddr addr, uint64_t val,
     case RAD4_BAR0_REG18:
         s->reg18 = val;
         break;
-    case RAD4_BAR0_MAILBOX:
-        s->mailbox = val;
+    case RAD4_BAR0_MAILBOX ... RAD4_BAR0_MAILBOX_LAST:
+        s->mailbox[(addr - RAD4_BAR0_MAILBOX) / 4] = val;
         break;
     case RAD4_BAR0_INTCSR:
         /* Table 45: SERR# fires on writing 1 while the bit is 0. */
@@ -2485,7 +2488,7 @@ static void rad4_reset_hold(Object *obj, ResetType type)
 
     s->reg14 = 0;
     s->reg18 = 0;
-    s->mailbox = 0;
+    memset(s->mailbox, 0, sizeof(s->mailbox));
     s->intcsr = RAD4_INTCSR_RESET;
     s->dma0_irq = false;
     s->serial = 0;
@@ -2641,6 +2644,8 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
     pci_set_word(&s->pci.config[PCI_SUBSYSTEM_VENDOR_ID], 0);
     pci_set_word(&s->pci.config[PCI_SUBSYSTEM_ID], 0);
     s->pci.config[PCI_INTERRUPT_PIN] = 0x01;
+    /* A bus master with bursts has a latency timer; the driver sets it. */
+    pci_set_byte(&s->pci.wmask[PCI_LATENCY_TIMER], 0xff);
 
     /*
      * The identity a guest's hinv/PCI probe actually reads, over the
@@ -2763,14 +2768,14 @@ static int rad4_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_psitech_rad4 = {
     .name = TYPE_PSITECH_RAD4,
-    .version_id = 10,
-    .minimum_version_id = 10,
+    .version_id = 11,
+    .minimum_version_id = 11,
     .post_load = rad4_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(pci, PsitechRad4State),
         VMSTATE_UINT32(reg14, PsitechRad4State),
         VMSTATE_UINT32(reg18, PsitechRad4State),
-        VMSTATE_UINT32(mailbox, PsitechRad4State),
+        VMSTATE_UINT32_ARRAY(mailbox, PsitechRad4State, RAD4_MAILBOX_COUNT),
         VMSTATE_UINT32(intcsr, PsitechRad4State),
         VMSTATE_UINT32(serial, PsitechRad4State),
         VMSTATE_INT32(serial_state, PsitechRad4State),
