@@ -461,8 +461,7 @@ static void test_catalogue_records(void)
 
     /*
      * The rack's default is the real Onyx2 rack capture's pipe with a
-     * plain DG5-2 in place of its DG5-2 with GVO, so the default has no GVO
-     * console.
+     * plain DG5-2 in place of its DG5-2 with GVO.
      */
     slot = slot_record("onyx2-rack", "io3");
     g_assert_cmpstr(qdict_get_str(qdict_get_qdict(slot, "default"),
@@ -481,8 +480,7 @@ static void test_catalogue_records(void)
                         "030-1055-001");
         g_assert_nonnull(find(values, "value", "dg5-8"));
         g_assert_cmpstr(qdict_get_str(find(values, "value", "dg5-2-gvo"),
-                                      "evidence"), ==,
-                        "030-1242-001");
+                                      "evidence"), ==, "030-1242-001");
         g_assert_cmpint(qlist_size(values), ==, 3);
     }
 
@@ -816,11 +814,6 @@ static void test_offered(const void *data)
 
                         if (g_str_equal(qdict_get_str(one, "value"),
                                         qdict_get_str(setting, "default"))) {
-                            continue;
-                        }
-                        /* The engine does not model the GVO option's channel. */
-                        if (g_str_equal(qdict_get_str(one, "value"),
-                                        "dg5-2-gvo")) {
                             continue;
                         }
                         line = g_strdup_printf("%s,%s=%s", base,
