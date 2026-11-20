@@ -179,6 +179,31 @@ static void test_truncated(void)
     reject(data, file_size - 1, sizeof(plain), "stored length");
 }
 
+/* A version 5 stored image may carry up to 7 zero bytes after its payload. */
+static void test_version5_tail(void)
+{
+    uint8_t data[BUFFER_SIZE];
+    g_autoptr(SGIPromImage) image = NULL;
+    size_t file_size = make_image(data, false, 5);
+
+    reject(data, file_size, sizeof(plain), "stored length");
+    stq_be_p(data + 0x48, 5);
+    image = decode(data, file_size, sizeof(plain), &error_abort);
+    assert_payload(image);
+
+    data[file_size - 1] = 1;
+    reject(data, file_size, sizeof(plain), "trailing");
+
+    file_size = make_image(data, false, 8);
+    stq_be_p(data + 0x48, 5);
+    reject(data, file_size, sizeof(plain), "stored length");
+
+    /* Only the stored form of version 5 has been seen. */
+    file_size = make_image(data, true, 0);
+    stq_be_p(data + 0x48, 5);
+    reject(data, file_size, sizeof(plain), "flags for version 5");
+}
+
 static void test_gzip(void)
 {
     uint8_t data[BUFFER_SIZE];
@@ -306,6 +331,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-prom-image/wrapped", test_wrapped);
     g_test_add_func("/sgi-prom-image/malformed", test_malformed);
     g_test_add_func("/sgi-prom-image/truncated", test_truncated);
+    g_test_add_func("/sgi-prom-image/version5-tail", test_version5_tail);
     g_test_add_func("/sgi-prom-image/gzip", test_gzip);
     g_test_add_func("/sgi-prom-image/raw", test_raw);
     g_test_add_func("/sgi-prom-image/files", test_files);

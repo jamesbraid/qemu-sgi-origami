@@ -16,6 +16,7 @@
 
 #define SGI_PROM_SIGNATURE      0x4a464b535743534dULL
 #define SGI_PROM_VERSION        6
+#define SGI_PROM_VERSION_5      5
 #define SGI_PROM_HEADER_SIZE    4096
 
 /* Big-endian header fields, by byte offset. */
@@ -102,7 +103,7 @@ static GBytes *sgi_prom_decode_container(GBytes *file, size_t payload_limit,
 {
     const uint8_t *data;
     size_t size, stored_size, i;
-    uint64_t decoded_length, flags;
+    uint64_t decoded_length, flags, version;
     g_autoptr(GBytes) payload = NULL;
     const uint8_t *decoded;
     size_t decoded_size;
@@ -112,7 +113,8 @@ static GBytes *sgi_prom_decode_container(GBytes *file, size_t payload_limit,
         error_setg(errp, "truncated SGI PROM container header");
         return NULL;
     }
-    if (ldq_be_p(data + SGI_PROM_VERSION_OFFSET) != SGI_PROM_VERSION) {
+    version = ldq_be_p(data + SGI_PROM_VERSION_OFFSET);
+    if (version != SGI_PROM_VERSION && version != SGI_PROM_VERSION_5) {
         error_setg(errp, "unsupported SGI PROM container version");
         return NULL;
     }
@@ -134,6 +136,10 @@ static GBytes *sgi_prom_decode_container(GBytes *file, size_t payload_limit,
         error_setg(errp, "unsupported SGI PROM container flags");
         return NULL;
     }
+    if (version == SGI_PROM_VERSION_5 && flags != SGI_PROM_FLAGS_STORED) {
+        error_setg(errp, "unsupported SGI PROM container flags for version 5");
+        return NULL;
+    }
     decoded_length = ldq_be_p(data + SGI_PROM_DECODED_LENGTH_OFFSET);
     if (!decoded_length) {
         error_setg(errp, "invalid SGI PROM container decoded length");
@@ -152,9 +158,19 @@ static GBytes *sgi_prom_decode_container(GBytes *file, size_t payload_limit,
             error_setg(errp, "unsupported SGI PROM uncompressed metadata");
             return NULL;
         }
-        if (decoded_length != size - SGI_PROM_HEADER_SIZE) {
+        /* The one version 5 image seen has 5 zero bytes after its payload. */
+        stored_size = size - SGI_PROM_HEADER_SIZE;
+        if (decoded_length > stored_size ||
+            stored_size - decoded_length >
+            (version == SGI_PROM_VERSION_5 ? SGI_PROM_MAX_TAIL : 0)) {
             error_setg(errp, "invalid SGI PROM container stored length");
             return NULL;
+        }
+        for (i = SGI_PROM_HEADER_SIZE + decoded_length; i < size; i++) {
+            if (data[i]) {
+                error_setg(errp, "nonzero SGI PROM container trailing bytes");
+                return NULL;
+            }
         }
         payload = g_bytes_new_from_bytes(file, SGI_PROM_HEADER_SIZE,
                                          decoded_length);
