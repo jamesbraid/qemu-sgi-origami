@@ -61,7 +61,7 @@ def _topology(name):
 
 
 class MultiRackOrigin3800(unittest.TestCase):
-    NAME = RACKS = LINKS = None
+    NAME = RACKS = LINKS = TABLE = None
 
     @classmethod
     def setUpClass(cls):
@@ -78,6 +78,12 @@ class MultiRackOrigin3800(unittest.TestCase):
         want = {f"rack-{r:03d}": r for r in self.RACKS}
         want["rack-101"] = 101
         self.assertEqual(racks, want)
+
+    def test_every_unit_cites_this_size_s_table(self):
+        for entry in self.model["machine"]["emulation"][
+                "initial_module_numbers"]:
+            if entry["component"].startswith(("c", "rbrick")):
+                self.assertIn(self.TABLE, entry["reason"], entry["component"])
 
     def test_c_bricks_are_nodes_in_rack_order_at_the_drawn_bays(self):
         placed = {m["nodes"][0]: (m["rack"], m["initial-module-number"])
@@ -120,6 +126,7 @@ class Origin3800At128(MultiRackOrigin3800):
     NAME = "origin3800-128p"
     RACKS = (1, 2, 3, 4)
     LINKS = LINKS_128
+    TABLE = "128-processor table, Table 2-18"
 
     def test_eight_routers_and_48_cables_and_no_role(self):
         self.assertEqual(len(self.topology["routers"]), 8)
@@ -132,6 +139,7 @@ class Origin3800At256(MultiRackOrigin3800):
     NAME = "origin3800-256p"
     RACKS = RACKS_256
     LINKS = LINKS_256
+    TABLE = "256-processor table, Table 2-23"
 
     def test_twenty_routers_and_104_cables(self):
         self.assertEqual(len(self.topology["routers"]), 20)
