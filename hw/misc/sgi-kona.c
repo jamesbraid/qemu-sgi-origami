@@ -177,48 +177,162 @@ static void kona_drain(SGIKonaState *s)
     }
 }
 
+/* Mark every head's picture stale, and head 0's lent frame. */
+static void kona_dirty(SGIKonaState *s)
+{
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        s->heads[i].frame_dirty = true;
+    }
+    s->lend_dirty = true;
+}
+
 /*
- * The scan-out's mode: the timing a format load gave the engine, else a
+ * A head's scan-out mode: the timing a format load gave its channel, else a
  * 60 Hz field of no known totals.
  */
-static SGIScanoutMode kona_mode(SGIKonaState *s, uint32_t w, uint32_t h)
+static SGIScanoutMode kona_mode(SGIKonaHead *head, uint32_t w, uint32_t h)
 {
     SGIScanoutMode mode = {
         .width = w, .height = h, .frame_clocks = 1, .clock_hz = KONA_FIELD_HZ,
     };
 
-    if (s->head_timed) {
-        mode.frame_clocks = s->head_timing.frame_clocks;
-        mode.clock_hz = s->head_timing.clock_hz;
-        mode.fields = s->head_timing.fields;
-        mode.lines = s->head_timing.lines;
+    if (head->timed) {
+        mode.frame_clocks = head->timing.frame_clocks;
+        mode.clock_hz = head->timing.clock_hz;
+        mode.fields = head->timing.fields;
+        mode.lines = head->timing.lines;
     }
     return mode;
 }
 
-/* A new format timing, or none after a reset, is a new scan-out mode. */
-static void kona_follow_timing(SGIKonaState *s)
+static const SGIHeadOps kona_head_ops;
+
+/* The head for the engine's head i. */
+static void kona_head_create(SGIKonaState *s, unsigned i)
 {
+    SGIKonaHead *head = &s->heads[i];
+
+    head->kona = s;
+    head->index = i;
+    /* Head 0 shows the boot frame; the rest grow to their window's size. */
+    head->frame_cap = i ? 0 : KONA_FRAME_PIXELS;
+    head->frame = g_new0(uint32_t, head->frame_cap);
+    sgi_scanout_init_head(&head->scanout, DEVICE(s), i, &kona_head_ops, head);
+    head->frame_dirty = true;
+    head->live = true;
+    s->live_heads = i + 1;
+}
+
+static void kona_set_size(SGIKonaHead *head, uint32_t w, uint32_t h)
+{
+    if (w != head->frame_width || h != head->frame_height) {
+        SGIScanoutMode mode = kona_mode(head, w, h);
+
+        head->frame_width = w;
+        head->frame_height = h;
+        sgi_scanout_set_mode(&head->scanout, &mode);
+    }
+}
+
+/* A new size, and every line of the head marked for the viewers. */
+static void kona_show_size(SGIKonaHead *head, uint32_t w, uint32_t h)
+{
+    kona_set_size(head, w, h);
+    sgi_scanout_invalidate_all(&head->scanout);
+}
+
+/*
+ * Fetch the head's picture from the engine and follow its size and timing.
+ * False when the engine has no picture for it.
+ */
+static bool kona_head_fetch(SGIKonaHead *head)
+{
+    SGIKonaState *s = head->kona;
+    uint32_t w = 0, h = 0;
+    int r;
+
+    r = iris_engine_scanout(s->engine, head->index, head->frame,
+                            head->frame_cap, &w, &h);
+    if (r == IRIS_ENGINE_ERROR && w && h &&
+        (uint64_t)w * h > head->frame_cap) {
+        g_free(head->frame);
+        head->frame_cap = (size_t)w * h;
+        head->frame = g_new0(uint32_t, head->frame_cap);
+        r = iris_engine_scanout(s->engine, head->index, head->frame,
+                                head->frame_cap, &w, &h);
+    }
+    if (r != IRIS_ENGINE_OK || !w || !h) {
+        return false;
+    }
+    head->wide_stale = true;
+    kona_set_size(head, w, h);
+    return true;
+}
+
+/*
+ * A head whose channel stopped has nothing to show; the console stays for
+ * the channel that may run again.
+ */
+static void kona_head_blank(SGIKonaHead *head)
+{
+    SGIScanoutMode none = { 0 };
+
+    if (head->frame_width || head->frame_height || head->timed) {
+        head->frame_width = head->frame_height = 0;
+        head->timed = false;
+        sgi_scanout_set_mode(&head->scanout, &none);
+    }
+}
+
+/* A new format timing, or none after a reset, is a new scan-out mode. */
+static void kona_follow_timing(SGIKonaHead *head)
+{
+    SGIKonaState *s = head->kona;
     IrisEngineHeadTiming t;
-    bool timed = iris_engine_head_timing(s->engine, 0, &t) == 1;
+    bool timed = iris_engine_head_timing(s->engine, head->index, &t) == 1;
     SGIScanoutMode mode;
 
-    if (timed && s->head_timed && t.generation == s->head_generation) {
+    if (timed && head->timed && t.generation == head->generation) {
         return;
     }
-    if (!timed && !s->head_timed) {
+    if (!timed && !head->timed) {
         return;
     }
-    s->head_timed = timed;
+    head->timed = timed;
     if (timed) {
-        s->head_timing = (SGIVideoTiming) {
+        head->timing = (SGIVideoTiming) {
             .frame_clocks = t.frame_clocks, .clock_hz = t.clock_hz,
             .fields = t.fields, .lines = t.lines,
         };
-        s->head_generation = t.generation;
+        head->generation = t.generation;
     }
-    mode = kona_mode(s, s->frame_width, s->frame_height);
-    sgi_scanout_set_mode_if_changed(&s->scanout, &mode);
+    head->frame_dirty = true;
+    if (head->frame_width && head->frame_height) {
+        mode = kona_mode(head, head->frame_width, head->frame_height);
+        sgi_scanout_set_mode_if_changed(&head->scanout, &mode);
+    }
+}
+
+/*
+ * Each head follows its own channel's size and timing; one the engine does
+ * not run is blank.
+ */
+static void kona_follow_heads(SGIKonaState *s)
+{
+    unsigned n = MIN(iris_engine_heads(s->engine), s->live_heads);
+
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        SGIKonaHead *head = &s->heads[i];
+
+        if (i >= n) {
+            kona_head_blank(head);
+            continue;
+        }
+        kona_follow_timing(head);
+        if (!head->frame_width && head->frame_dirty) {
+            kona_head_fetch(head);
+        }
+    }
 }
 
 /* Run the queued stores, give the engine the machine's time, deliver its output. */
@@ -249,7 +363,7 @@ static void kona_pump(SGIKonaState *s)
     if (pump.idle.state == IRIS_ENGINE_FAULTED) {
         kona_check_fault(s);
     }
-    kona_follow_timing(s);
+    kona_follow_heads(s);
     sgi_head_work_leave();
     s->in_pump = false;
 }
@@ -263,8 +377,6 @@ static void kona_notify(void *opaque)
     qemu_bh_schedule(s->bh);
 }
 
-static void kona_show_size(SGIKonaState *s, uint32_t w, uint32_t h);
-
 static void kona_bh(void *opaque)
 {
     SGIKonaState *s = opaque;
@@ -276,22 +388,26 @@ static void kona_bh(void *opaque)
         if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h)) {
             s->lend_gen = 0;
             s->lend_dirty = true;
-            kona_show_size(s, w, h);
+            kona_show_size(&s->heads[0], w, h);
         }
     }
     kona_pump(s);
 }
 
-/* The board changed: the first change since a compose marks every line. */
+/* A store: the first change since a compose marks every line, to wake viewers. */
 static void kona_frame_changed(SGIKonaState *s)
 {
-    bool wake = !s->frame_dirty || (s->lend && !s->lend_dirty);
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        SGIKonaHead *head = &s->heads[i];
+        bool wake = !head->frame_dirty ||
+                    (i == 0 && s->lend && !s->lend_dirty);
 
-    s->frame_dirty = true;
-    s->lend_dirty = true;
-    if (wake) {
-        sgi_scanout_invalidate_all(&s->scanout);
+        head->frame_dirty = true;
+        if (wake) {
+            sgi_scanout_invalidate_all(&head->scanout);
+        }
     }
+    s->lend_dirty = true;
 }
 
 /* The virtual time of a traced access, so a replay can reproduce it. */
@@ -456,22 +572,29 @@ static int kona_bus_write(void *opaque, uint64_t addr, const uint8_t *buf,
     return kona_bus_access(opaque, addr, (uint8_t *)buf, len, true);
 }
 
-/* The retrace: a frame boundary for the engine's swaps and requests. */
+/*
+ * The retrace: a frame boundary for the engine's swaps and requests. Head 0's
+ * is the pipe's (the lowest running channel's); the others only show.
+ */
 static void kona_retrace(void *opaque)
 {
-    SGIKonaState *s = opaque;
+    SGIKonaHead *head = opaque;
+    SGIKonaState *s = head->kona;
 
     if (!s->engine) {
         return;
     }
-    iris_engine_frame(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    /* A swap the guest stored since the last retrace shows at this one. */
-    s->frame_dirty |= s->stored;
-    s->lend_dirty |= s->stored;
-    s->stored = false;
-    /* A lent frame still to compose is shown at this retrace. */
-    if (s->lend && s->lend_dirty) {
-        sgi_scanout_invalidate_all(&s->scanout);
+    if (head->index == 0) {
+        iris_engine_frame(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        /* A swap the guest stored since the last retrace shows at this one. */
+        if (s->stored) {
+            kona_dirty(s);
+        }
+        s->stored = false;
+        /* A lent frame still to compose is shown at this retrace. */
+        if (s->lend && s->lend_dirty) {
+            sgi_scanout_invalidate_all(&head->scanout);
+        }
     }
     kona_pump(s);
 }
@@ -486,55 +609,35 @@ static bool kona_busy(SGIKonaState *s)
     return idle.state != IRIS_ENGINE_IDLE;
 }
 
-static void kona_show_size(SGIKonaState *s, uint32_t w, uint32_t h)
-{
-    if (w != s->frame_width || h != s->frame_height) {
-        SGIScanoutMode mode = kona_mode(s, w, h);
-
-        s->frame_width = w;
-        s->frame_height = h;
-        sgi_scanout_set_mode(&s->scanout, &mode);
-    }
-    sgi_scanout_invalidate_all(&s->scanout);
-}
-
 /* Compose only after a store or while the engine has work: idle is free. */
 static void kona_pre_update(void *opaque)
 {
-    SGIKonaState *s = opaque;
-    uint32_t w = 0, h = 0;
-    int r;
+    SGIKonaHead *head = opaque;
+    SGIKonaState *s = head->kona;
 
-    if (!s->frame_dirty || !s->engine) {
+    if (!head->frame_dirty || !s->engine) {
         return;
     }
-    r = sgi_kona_scanout(s->engine, s->frame, s->frame_cap, &w, &h);
-    if (r == IRIS_ENGINE_ERROR && w && h && (uint64_t)w * h > s->frame_cap) {
-        g_free(s->frame);
-        s->frame_cap = (size_t)w * h;
-        s->frame = g_new0(uint32_t, s->frame_cap);
-        r = sgi_kona_scanout(s->engine, s->frame, s->frame_cap, &w, &h);
-    }
-    if (r != IRIS_ENGINE_OK || !w || !h) {
-        s->frame_dirty = false;
+    if (!kona_head_fetch(head)) {
+        head->frame_dirty = false;
         return;
     }
-    s->wide_stale = true;
     s->cpu_frames++;
-    trace_sgi_kona_scanout("cpu", w, h);
-    kona_show_size(s, w, h);
+    trace_sgi_kona_scanout("cpu", head->frame_width, head->frame_height);
+    sgi_scanout_invalidate_all(&head->scanout);
     /* Still drawing: the next update composes what it has drawn since. */
-    s->frame_dirty = kona_busy(s);
+    head->frame_dirty = kona_busy(s);
 }
 
-/* Before a GPU sample: make the CPU frame if cpu; mark the lent one if gpu. */
+/* Before a GPU sample of head 0: make the CPU frame if cpu; mark the lent one if gpu. */
 static void kona_pre_sample(void *opaque, bool cpu, bool gpu)
 {
     SGIKonaState *s = opaque;
+    SGIKonaHead *head = &s->heads[0];
     uint32_t w, h;
 
     if (cpu || s->lend_verify) {
-        kona_pre_update(s);
+        kona_pre_update(head);
     }
     if (!(gpu || s->lend_verify)) {
         /* No lent viewer: don't re-mark each retrace; a joiner recomposes. */
@@ -547,9 +650,9 @@ static void kona_pre_sample(void *opaque, bool cpu, bool gpu)
     }
     /* Lent images are made at the engine's size, given without composing. */
     if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
-        (w != s->frame_width || h != s->frame_height)) {
+        (w != head->frame_width || h != head->frame_height)) {
         s->lend_gen = 0;
-        kona_show_size(s, w, h);
+        kona_show_size(head, w, h);
     }
     /* No store since the last compose and no work left: it stands. */
     if (sgi_gpu_engine_lend_generation(s->engine_lend) == s->lend_gen &&
@@ -557,7 +660,7 @@ static void kona_pre_sample(void *opaque, bool cpu, bool gpu)
         s->lend_dirty = false;
         return;
     }
-    sgi_scanout_invalidate_all(&s->scanout);
+    sgi_scanout_invalidate_all(&head->scanout);
 }
 
 static bool kona_lend_usable(void *opaque)
@@ -574,11 +677,12 @@ static bool kona_lend_compose(void *opaque, SgiGpuFrame *frame,
     SGIKonaState *s = opaque;
     uint32_t w, h;
 
-    trace_sgi_kona_scanout("lend", s->frame_width, s->frame_height);
+    trace_sgi_kona_scanout("lend", s->heads[0].frame_width,
+                           s->heads[0].frame_height);
     if (!sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
                                      done_opaque)) {
         if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
-            (w != s->frame_width || h != s->frame_height)) {
+            (w != s->heads[0].frame_width || h != s->heads[0].frame_height)) {
             s->lend_resize = true;
             qemu_bh_schedule(s->bh);
         }
@@ -605,13 +709,13 @@ static const SgiGpuLendBoard kona_lend_board = {
 
 static void kona_resolve_row(void *opaque, unsigned y, uint32_t *dst)
 {
-    SGIKonaState *s = opaque;
+    SGIKonaHead *head = opaque;
 
-    if (y < s->frame_height) {
-        memcpy(dst, &s->frame[(size_t)y * s->frame_width],
-               s->frame_width * sizeof(uint32_t));
+    if (y < head->frame_height) {
+        memcpy(dst, &head->frame[(size_t)y * head->frame_width],
+               head->frame_width * sizeof(uint32_t));
     } else {
-        memset(dst, 0, s->frame_width * sizeof(uint32_t));
+        memset(dst, 0, head->frame_width * sizeof(uint32_t));
     }
 }
 
@@ -622,26 +726,27 @@ static void kona_resolve_row(void *opaque, unsigned y, uint32_t *dst)
  */
 static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
 {
-    SGIKonaState *s = opaque;
+    SGIKonaHead *head = opaque;
+    SGIKonaState *s = head->kona;
     uint32_t w = 0, h = 0;
 
     /* Only a frame that changed since the last one is composed again. */
-    if (y == 0 && s->engine && (s->wide_stale || !s->wide_frame)) {
-        if (s->wide_cap < s->frame_cap) {
-            g_free(s->wide_frame);
-            s->wide_cap = s->frame_cap;
-            s->wide_frame = g_new0(uint32_t, s->wide_cap);
+    if (y == 0 && s->engine && (head->wide_stale || !head->wide_frame)) {
+        if (head->wide_cap < head->frame_cap) {
+            g_free(head->wide_frame);
+            head->wide_cap = head->frame_cap;
+            head->wide_frame = g_new0(uint32_t, head->wide_cap);
         }
-        iris_engine_scanout10(s->engine, 0, s->wide_frame, s->frame_cap, &w,
-                              &h);
-        s->wide_stale = false;
+        iris_engine_scanout10(s->engine, head->index, head->wide_frame,
+                              head->frame_cap, &w, &h);
+        head->wide_stale = false;
         s->wide_frames++;
     }
-    if (y < s->frame_height && s->wide_frame) {
-        memcpy(dst, &s->wide_frame[(size_t)y * s->frame_width],
-               s->frame_width * sizeof(uint32_t));
+    if (y < head->frame_height && head->wide_frame) {
+        memcpy(dst, &head->wide_frame[(size_t)y * head->frame_width],
+               head->frame_width * sizeof(uint32_t));
     } else {
-        memset(dst, 0, s->frame_width * sizeof(uint32_t));
+        memset(dst, 0, head->frame_width * sizeof(uint32_t));
     }
 }
 
@@ -737,6 +842,12 @@ static void kona_flash_write(void *user, uint32_t offset, const uint8_t *data,
         error_report("sgi-kona: write to the flash image failed; later "
                      "writes may be lost from the image too");
     }
+}
+
+/* A head for each channel the display generator has. */
+static unsigned kona_head_count(SGIKonaState *s)
+{
+    return MIN(sgi_kona_display_channels(s->engine), SGI_KONA_HEADS);
 }
 
 /* The engine builds the pipe from the product and what the machine names. */
@@ -845,7 +956,7 @@ static void kona_gpu_release(void *opaque)
     SGIKonaState *s = opaque;
 
     /* No compose runs or calls done from here on. */
-    sgi_scanout_gpu_detach(&s->scanout);
+    sgi_scanout_gpu_detach(&s->heads[0].scanout);
     sgi_gpu_engine_lend_detach(s->engine_lend);
     if (s->gpu && s->engine) {
         sgi_gpu_unwatch_engine(s->gpu, s->engine);
@@ -923,23 +1034,25 @@ static void kona_realize(DeviceState *dev, Error **errp)
     }
     s->engine_version = iris_engine_state_version(s->engine);
 
-    s->frame_cap = KONA_FRAME_PIXELS;
-    s->frame = g_new0(uint32_t, s->frame_cap);
-    sgi_scanout_init(&s->scanout, dev, &kona_head_ops, s);
-    {
-        SGIScanoutMode mode = kona_mode(s, KONA_BOOT_WIDTH, KONA_BOOT_HEIGHT);
-
-        sgi_scanout_set_mode(&s->scanout, &mode);
+    for (unsigned i = 0; i < kona_head_count(s); i++) {
+        kona_head_create(s, i);
     }
-    s->frame_width = KONA_BOOT_WIDTH;
-    s->frame_height = KONA_BOOT_HEIGHT;
-    s->frame_dirty = s->lend_dirty = true;
+    {
+        SGIKonaHead *head = &s->heads[0];
+        SGIScanoutMode mode = kona_mode(head, KONA_BOOT_WIDTH,
+                                        KONA_BOOT_HEIGHT);
+
+        sgi_scanout_set_mode(&head->scanout, &mode);
+        head->frame_width = KONA_BOOT_WIDTH;
+        head->frame_height = KONA_BOOT_HEIGHT;
+    }
+    s->lend_dirty = true;
     if (s->gpu_enabled) {
         s->lend_verify = getenv("SGI_GPU_SCANOUT_VERIFY");
         s->engine_lend = sgi_gpu_kona_lend_new(s->engine, s->gpu);
         if (s->engine_lend) {
-            s->lend = sgi_gpu_lend_new(&s->scanout, s->gpu, "sgi-kona",
-                                       &kona_lend_board, s);
+            s->lend = sgi_gpu_lend_new(&s->heads[0].scanout, s->gpu,
+                                       "sgi-kona", &kona_lend_board, s);
         }
     }
     s->vm_state = qemu_add_vm_change_state_handler(kona_vm_state, s);
@@ -969,12 +1082,17 @@ static void kona_unrealize(DeviceState *dev)
     if (s->fabric) {
         address_space_destroy(&s->fabric_as);
     }
-    /* The scanout's cleanup waits for any compose still running. */
-    sgi_scanout_cleanup(&s->scanout);
-    g_free(s->frame);
-    g_free(s->wide_frame);
-    s->wide_frame = NULL;
-    s->frame = NULL;
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        SGIKonaHead *head = &s->heads[i];
+
+        /* The scanout's cleanup waits for any compose still running. */
+        sgi_scanout_cleanup(&head->scanout);
+        g_free(head->frame);
+        g_free(head->wide_frame);
+        head->frame = head->wide_frame = NULL;
+        head->live = false;
+    }
+    s->live_heads = 0;
     g_free(s->host);
     s->host = NULL;
     g_free(s->flash);
@@ -1025,8 +1143,10 @@ static void kona_reset_hold(Object *obj, ResetType type)
         iris_engine_resume(s->engine);
     }
     kona_pump(s);
-    s->frame_dirty = s->lend_dirty = true;
-    sgi_scanout_reset(&s->scanout);
+    kona_dirty(s);
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        sgi_scanout_reset(&s->heads[i].scanout);
+    }
 }
 
 /* Host-only qtest: the time spent inside accesses and the pump, in ns. */
@@ -1093,12 +1213,14 @@ static void kona_test_get_display_pixel(Object *obj, Visitor *v,
     uint32_t value = 0;
 
     if (DEVICE(obj)->realized) {
-        s->frame_dirty = true;
-        qemu_console_hw_update(s->scanout.con);
-        if (s->scanout.frame && s->test_pixel_x < s->scanout.mode.width &&
-            s->test_pixel_y < s->scanout.mode.height) {
-            value = s->scanout.frame[s->test_pixel_y * s->scanout.mode.width +
-                                     s->test_pixel_x];
+        SGIScanout *scanout = &s->heads[0].scanout;
+
+        s->heads[0].frame_dirty = true;
+        qemu_console_hw_update(scanout->con);
+        if (scanout->frame && s->test_pixel_x < scanout->mode.width &&
+            s->test_pixel_y < scanout->mode.height) {
+            value = scanout->frame[s->test_pixel_y * scanout->mode.width +
+                                   s->test_pixel_x];
         }
     }
     visit_type_uint32(v, name, &value, errp);
@@ -1342,7 +1464,7 @@ static int kona_post_load(void *opaque, int version_id)
     g_free(s->saved_sources);
     s->saved_sources = NULL;
     s->saved_sources_len = 0;
-    s->frame_dirty = s->lend_dirty = true;
+    kona_dirty(s);
     kona_pump(s);
     return ret;
 }

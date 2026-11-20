@@ -1073,7 +1073,6 @@ tests/qtest/sn0-origin2000-kona-3d-test.c
 tests/qtest/sn0-origin2000-kona-bringup-test.c
 tests/qtest/sn0-origin2000-kona-context-test.c
 tests/qtest/sn0-origin2000-kona-eeprom-test.c
-tests/qtest/sn0-origin2000-kona-gvo-test.c
 tests/qtest/sn0-origin2000-kona-heads-test.c
 tests/qtest/sn0-origin2000-kona-pi-credit-test.c
 tests/qtest/sn0-origin2000-kona-pixel-test.c
