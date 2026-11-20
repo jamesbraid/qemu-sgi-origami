@@ -481,10 +481,10 @@ static inline bool v_take(Viewer *v, uint16_t type, VMsg *out, int ms)
             }
         }
         left = (end - g_get_monotonic_time()) / 1000;
-        if (left <= 0 || v->closed) {
+        /* Read what has arrived, even with no whole millisecond left. */
+        if (v->closed || (!v_pump(v, MAX(left, 0)) && left <= 0)) {
             return false;
         }
-        v_pump(v, left);
     }
 }
 
