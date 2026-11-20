@@ -29,6 +29,7 @@
 #include "hw/display/sgi/scanout.h"
 #include "hw/display/sgi-gpu-engine.h"
 #include "ati_r300.h"
+#include "vga_int.h"
 
 #define TYPE_ATI_R300 "ati-r300"
 #define TYPE_ATI_R300_SECONDARY "ati-r300-secondary"
@@ -84,6 +85,8 @@ struct ATIR300State {
     uint32_t io_index;
     uint32_t device_id;
     R300Head head[R300_HEADS];
+    VGACommonState vga;     /* the legacy VGA ports and aperture, no console */
+    MemoryRegion vga_legacy, vga_mem, vga_io, vga_io_lo, vga_io_hi;
 
     uint32_t engine_version;
     uint32_t saved_len;
@@ -264,23 +267,21 @@ static const MemoryRegionOps r300_regs_ops = {
 };
 
 /*
- * The I/O BAR: an index at 0 and a data port at 4 into the register window,
- * the way Linux's radeon driver reaches registers through its I/O resource
- * (MM_INDEX, MM_DATA). Anything else in it reads zero.
+ * The I/O BAR as the option ROM and radeon reach it: index port 0, data port 4,
+ * and registers 8..0xff direct (software expectation; see the manual page).
  */
 static uint64_t r300_io_read(void *opaque, hwaddr addr, unsigned size)
 {
     ATIR300State *s = opaque;
 
-    if (addr == 0) {
-        return s->io_index;
+    if (addr < 4) {
+        return extract64(s->io_index, addr * 8, size * 8);
     }
-    if (addr == 4 && size == 4) {
-        return r300_regs_read(s, s->io_index & (R300_REG_SIZE - 1), 4);
+    if (addr < 8) {
+        return r300_regs_read(s, (s->io_index & (R300_REG_SIZE - 1)) +
+                              addr - 4, size);
     }
-    qemu_log_mask(LOG_UNIMP, "ati-r300: I/O read at 0x%" HWADDR_PRIx
-                  " is not modelled\n", addr);
-    return 0;
+    return r300_regs_read(s, addr, size);
 }
 
 static void r300_io_write(void *opaque, hwaddr addr, uint64_t val,
@@ -288,13 +289,13 @@ static void r300_io_write(void *opaque, hwaddr addr, uint64_t val,
 {
     ATIR300State *s = opaque;
 
-    if (addr == 0 && size == 4) {
-        s->io_index = val;
-    } else if (addr == 4 && size == 4) {
-        r300_regs_write(s, s->io_index & (R300_REG_SIZE - 1), val, 4);
+    if (addr < 4) {
+        s->io_index = deposit64(s->io_index, addr * 8, size * 8, val);
+    } else if (addr < 8) {
+        r300_regs_write(s, (s->io_index & (R300_REG_SIZE - 1)) + addr - 4,
+                        val, size);
     } else {
-        qemu_log_mask(LOG_UNIMP, "ati-r300: I/O write at 0x%" HWADDR_PRIx
-                      " is not modelled\n", addr);
+        r300_regs_write(s, addr, val, size);
     }
 }
 
@@ -397,6 +398,38 @@ static void r300_vm_state(void *opaque, bool running, RunState state)
     r300_pump(s);
 }
 
+/* Legacy VGA, decoded only while the command register enables it; no VBE. */
+static void r300_realize_vga(PCIDevice *dev)
+{
+    ATIR300State *s = ATI_R300(dev);
+    VGACommonState *vs = &s->vga;
+    const MemoryRegionPortio *vga_ports, *vbe_ports;
+    MemoryRegion *lowmem = vga_init_io(vs, OBJECT(dev), &vga_ports,
+                                       &vbe_ports);
+
+    /* The VGA core maps its chain-4 alias at absolute legacy addresses. */
+    memory_region_init(&s->vga_legacy, OBJECT(dev), "ati-r300.vga-legacy",
+                       0x100000);
+    memory_region_add_subregion_overlap(&s->vga_legacy, 0xa0000, lowmem, 1);
+    memory_region_set_coalescing(lowmem);
+    memory_region_init_alias(&s->vga_mem, OBJECT(dev), "ati-r300.vga-mem",
+                             &s->vga_legacy, 0xa0000, QEMU_PCI_VGA_MEM_SIZE);
+    vs->legacy_address_space = &s->vga_legacy;
+    vs->bank_offset = 0;
+
+    memory_region_init(&s->vga_io, OBJECT(dev), "ati-r300.vga-io", 0x400);
+    portio_list_init(&vs->vga_port_list, OBJECT(dev), vga_ports, vs, "vga");
+    portio_list_set_flush_coalesced(&vs->vga_port_list);
+    portio_list_add(&vs->vga_port_list, &s->vga_io, 0x3b0);
+    memory_region_init_alias(&s->vga_io_lo, OBJECT(dev), "ati-r300.vga-io-lo",
+                             &s->vga_io, QEMU_PCI_VGA_IO_LO_BASE,
+                             QEMU_PCI_VGA_IO_LO_SIZE);
+    memory_region_init_alias(&s->vga_io_hi, OBJECT(dev), "ati-r300.vga-io-hi",
+                             &s->vga_io, QEMU_PCI_VGA_IO_HI_BASE,
+                             QEMU_PCI_VGA_IO_HI_SIZE);
+    pci_register_vga(dev, &s->vga_mem, &s->vga_io_lo, &s->vga_io_hi);
+}
+
 /* Before the GPU closes, and from exit: free the engine, which holds it. */
 static void r300_gpu_release(void *opaque)
 {
@@ -453,6 +486,11 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     bytes = (uint64_t)mib * MiB;
     sgi_engine_log_init();
 
+    /* The ROM's VGA set-up needs only the register file and the aperture. */
+    s->vga.vram_size_mb = 1;
+    if (!vga_common_init(&s->vga, OBJECT(dev), errp)) {
+        return;
+    }
     pci_set_word(&dev->config[PCI_DEVICE_ID], s->device_id);
     pci_config_set_class(dev->config, PCI_CLASS_DISPLAY_VGA);
     dev->config[PCI_INTERRUPT_PIN] = 1;
@@ -525,6 +563,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
             .width = R300_BLANK_W, .height = R300_BLANK_H,
         });
     }
+    r300_realize_vga(dev);
     s->vm_state = qemu_add_vm_change_state_handler(r300_vm_state, s);
     if (s->gpu_enabled) {
         sgi_gpu_add_release(&s->release, r300_gpu_release, s);
@@ -536,6 +575,7 @@ static void r300_exit(PCIDevice *dev)
 {
     ATIR300State *s = ATI_R300(dev);
 
+    pci_unregister_vga(dev);
     sgi_gpu_remove_release(&s->release);
     qemu_del_vm_change_state_handler(s->vm_state);
     for (unsigned i = 0; i < R300_HEADS; i++) {
@@ -556,6 +596,7 @@ static void r300_reset_hold(Object *obj, ResetType type)
     Error *err = NULL;
 
     s->io_index = 0;
+    vga_common_reset(&s->vga);
     if (!s->engine) {
         return;
     }
@@ -626,14 +667,16 @@ static int r300_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_ati_r300 = {
     .name = TYPE_ATI_R300,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .pre_save = r300_pre_save,
     .post_save = r300_post_save,
     .post_load = r300_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, ATIR300State),
         VMSTATE_UINT32(io_index, ATIR300State),
+        VMSTATE_STRUCT(vga, ATIR300State, 0, vmstate_vga_common,
+                       VGACommonState),
         VMSTATE_UINT32(engine_version, ATIR300State),
         VMSTATE_UINT32(saved_len, ATIR300State),
         VMSTATE_VBUFFER_ALLOC_UINT32(saved_state, ATIR300State, 0, NULL,
