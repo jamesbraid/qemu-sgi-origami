@@ -39,6 +39,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ati-r300"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "parking_lot",
+ "pollster",
+ "sgi-engine",
+ "sgi-gpu-core",
+ "wgpu",
+]
+
+[[package]]
 name = "atomic-polyfill"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -774,6 +786,7 @@ name = "sgi-gpu"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "ati-r300",
  "bytemuck",
  "libc",
  "log",

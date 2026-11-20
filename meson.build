@@ -3884,6 +3884,7 @@ if have_sgi_gpu
                                    link_args: sgi_gpu_link,
                                    include_directories: [sgi_engines,
                                      include_directories(
+                                       'rust/ati-r300/include',
                                        'rust/psitech-rad4/include')])
 
   # The SGI crates are standalone cargo workspaces, so rust.test() does not

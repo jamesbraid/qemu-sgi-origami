@@ -14,6 +14,7 @@ use sgi_kona::dev::kona::engine::KonaEngine;
 use sgi_kona::ffi::IrisKonaConfig;
 use sgi_mgras::dev::mgras::engine::MgrasEngine;
 use sgi_mgras::ffi::IrisMgrasConfig;
+use ati_r300::ffi::AtiR300Config;
 use sgi_odyssey::dev::odyssey::engine::VproEngine;
 use sgi_odyssey::ffi::IrisVproConfig;
 
@@ -51,6 +52,15 @@ fn build_on(gpu: *mut SgiGpu, make: impl FnOnce(Arc<Gpu>, Arc<GpuLoss>) -> *mut 
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_vpro_engine_new(cfg: *const IrisVproConfig, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
     build_on(gpu, |g, loss| unsafe { sgi_odyssey::ffi::new_on(cfg, host, g, loss) })
+}
+
+/// As `sgi_gpu_vpro_engine_new` for `ati_r300_new`, so two pipes share one GPU.
+///
+/// # Safety
+/// As `ati_r300_new`; `gpu` is from `sgi_gpu_open`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_ati_r300_engine_new(cfg: *const AtiR300Config, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
+    build_on(gpu, |g, loss| unsafe { ati_r300::ffi::new_on(cfg, host, g, loss) })
 }
 
 /// As `sgi_gpu_vpro_engine_new` for `sgi_kona_new`.
