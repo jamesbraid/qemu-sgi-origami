@@ -7,10 +7,12 @@ Video outputs as displays and files
 ====================================
 
 A board's video output is its own QEMU console, and can also be recorded to
-a file. Today the DMediaPro DM2 (:ref:`sgi-xt-digvid`) is the only board
-with the console; its input can be fed from a file (below). The Octane
-Digital Video option (:ref:`sgi-galileo`) takes the file sink and a source
-for capture, and has no console. The Galileo's capture source is a test
+a file. Two boards have one: the DMediaPro DM2 (:ref:`sgi-xt-digvid`), whose
+input can be fed from a file (below), and the DG5-2's GVO option board
+(:ref:`sgi-kona-gvo`), whose console is its channel's head of the pipe and
+whose frames reach a sink through a scan-out tap (below). The Octane Digital
+Video option (:ref:`sgi-galileo`) takes the file sink and a source for
+capture, and has no console. The Galileo's capture source is a test
 pattern or a Y4M file.
 
 The console
@@ -139,6 +141,16 @@ A machine reset rewinds a regular file to its first frame, as a deck would:
 again. A named pipe has nothing to rewind, so a reset keeps the frames read
 ahead and only clears the ended state (a pipe whose writer has closed ends
 again at once). ``repeated`` is not reset.
+
+The GVO needs no sink: with none its output is discarded. To record it,
+make a sink and name it on the pipe, ``-device
+sgi-video-file-sink,id=rec,path=gvo.y4m`` and ``-device
+sgi-kona,...,display=dg5-2-gvo,video-sink=rec``. The pipe looks the id up
+once, when the machine is ready, so a pipe the machine makes before the
+``-device`` exists still finds it; a name with no device behind it is
+reported once on the host's error output and the GVO's frames are not made.
+Its file is 10-bit 4:2:2 at the GVO channel's own frame rate, interlaced
+when the format is; the kona page rates the conversion.
 
 The DM2 reads and writes its frames in the packing named by ``x-packing``
 (``8``, ``10``, ``10in16l``, ``10in16r`` or the RGB packings ``444_8`` and
