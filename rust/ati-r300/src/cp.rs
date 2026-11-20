@@ -430,25 +430,41 @@ impl<M: HostMem> Cp<M> {
         if self.faulted() {
             return Write::Fault;
         }
-        if !self.access_ok(off, bits) {
-            return Write::Fault;
-        }
+        let (off, val) = match self.merge_part(off, bits, val) {
+            Some(whole) => whole,
+            None if bits < 32 => return Write::Fault,
+            None if !self.access_ok(off, bits) => return Write::Fault,
+            None => (off, val),
+        };
         self.write_reg(off, val as u32, false, false);
         self.pull(PULL_PACKETS);
         Write::Done
     }
 
     pub fn read(&mut self, off: u32, bits: u32) -> Read {
-        if self.faulted() || !self.access_ok(off, bits) {
+        if self.faulted() {
             return Read::Fault;
         }
-        if !self.st.defined(off) {
-            self.note(N_UNDEFINED, off, || {
-                format!("R300: read of undefined register {off:#x}")
+        let Some((whole, shift)) = self.part(off, bits) else {
+            return Read::Fault;
+        };
+        if !self.st.defined(whole) {
+            self.note(N_UNDEFINED, whole, || {
+                format!("R300: read of undefined register {whole:#x}")
             });
             return Read::Value(0);
         }
-        let v = match off {
+        let v = self.reg_value(whole) >> shift;
+        Read::Value(if bits < 32 {
+            v as u64 & ((1 << bits) - 1)
+        } else {
+            v as u64
+        })
+    }
+
+    /// A register as a read gives it.
+    fn reg_value(&mut self, off: u32) -> u32 {
+        match off {
             regs::CP_RB_RPTR => self.rptr,
             regs::CP_RB_WPTR => self.wptr,
             regs::GEN_INT_STATUS => self.int_status,
@@ -456,8 +472,58 @@ impl<M: HostMem> Cp<M> {
             regs::RBBM_STATUS => self.rbbm_status(),
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
             _ => self.st.readback(off),
-        };
-        Read::Value(v as u64)
+        }
+    }
+
+    /// The aligned register an 8-, 16- or 32-bit access at `off` lies in and its first bit.
+    fn part(&mut self, off: u32, bits: u32) -> Option<(u32, u32)> {
+        if matches!(bits, 8 | 16) && off.is_multiple_of(bits / 8) && off < WINDOW {
+            return Some((off & !3, (off & 3) * 8));
+        }
+        self.access_ok(off, bits).then_some((off, 0))
+    }
+
+    /// A byte or halfword store as the whole register it changes. A register with a write effect
+    /// or a computed value takes whole words only, as merging would repeat or lose the effect.
+    fn merge_part(&mut self, off: u32, bits: u32, val: u64) -> Option<(u32, u64)> {
+        if bits >= 32 {
+            return None;
+        }
+        let (whole, shift) = self.part(off, bits)?;
+        let aperture = (0x1000..0x1400).contains(&whole);
+        let scratch =
+            (regs::SCRATCH_REG0..regs::SCRATCH_REG0 + 4 * regs::SCRATCH_COUNT).contains(&whole);
+        let effect = matches!(
+            whole,
+            regs::GEN_INT_STATUS
+                | regs::GEN_INT_CNTL
+                | regs::CP_RB_WPTR
+                | regs::CP_RB_RPTR_WR
+                | regs::CP_CSQ_CNTL
+                | regs::CP_ME_RAM_ADDR
+                | regs::RBBM_SOFT_RESET
+                | regs::GA_SOFT_RESET
+                | regs::WAIT_UNTIL
+                | regs::PALETTE_DATA
+                | regs::CP_ME_RAM_DATAH
+                | regs::CP_ME_RAM_DATAL
+                | regs::CP_IB_BUFSZ
+                | regs::CP_IB2_BUFSZ
+                | regs::VAP_PVS_VECTOR_DATA
+                | regs::VAP_PVS_VECTOR_DATA_128
+        ) || UNMODELLED.iter().any(|(o, _)| *o == whole);
+        if !self.st.defined(whole) || aperture || scratch || effect {
+            self.note(N_WIDTH, off ^ bits << 24, || {
+                format!("R300: {bits}-bit write at {off:#x}; this register takes whole words only")
+            });
+            return None;
+        }
+        let mask = ((1u32 << bits) - 1) << shift;
+        let old = self.reg_value(whole);
+        Some((
+            whole,
+            ((old & !mask) | ((val as u32) << shift & mask)) as u64,
+        ))
     }
 
     /// Pull up to `max_ops` packets; the number run.
