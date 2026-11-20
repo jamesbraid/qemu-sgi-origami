@@ -60,9 +60,10 @@
 #include "trace.h"
 
 #include "psitech-rad4-modes-fixture.h"
+#include "hw/display/psitech-rad4-regs.h"
 
 /* The RGB561 PLL's reference, INFERRED from the drivers' clock fields. */
-#define RAD4_REFERENCE_HZ 33000000ull
+#define RAD4_REFERENCE_HZ ((uint64_t)RAD4_BOARD_REFERENCE_CLOCK_HZ)
 
 #define TYPE_PSITECH_RAD4 "psitech-rad4"
 OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
@@ -86,17 +87,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
 #define RAD4_BAR2_SIZE          (16 * MiB)
 #define RAD4_ROMROUTE_SIZE      (8 * MiB)
 
-#define RAD4_FB_SIZE            (8 * MiB)
+#define RAD4_FB_SIZE            RAD4_BOARD_FB_SIZE
 
 /* BAR0 offsets, PLX9060-compatible. */
-#define RAD4_BAR0_REG14         0x14
-#define RAD4_BAR0_REG18         0x18
-#define RAD4_BAR0_MAILBOX       0x40
+#define RAD4_BAR0_REG14         A_RAD4_BOARD_ROM_REMAP
+#define RAD4_BAR0_REG18         A_RAD4_BOARD_BUS_REGION_DESCRIPTOR
+#define RAD4_BAR0_MAILBOX       A_RAD4_BOARD_MAILBOX
 #define RAD4_MAILBOX_COUNT      4
 #define RAD4_BAR0_MAILBOX_LAST  \
     (RAD4_BAR0_MAILBOX + 4 * (RAD4_MAILBOX_COUNT - 1))
-#define RAD4_BAR0_INTCSR        0x68
-#define RAD4_BAR0_SERIAL        0x6c
+#define RAD4_BAR0_INTCSR        A_RAD4_BOARD_INTCSR
+#define RAD4_BAR0_SERIAL        A_RAD4_BOARD_EEPROM_CTL
 
 /*
  * INTCSR bits, PLX PCI 9060 Data Sheet (Version 1.2, December 1995) Table
@@ -112,21 +113,26 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * back without effect.
  */
 #define RAD4_INTCSR_SERR                (1u << 2)
-#define RAD4_INTCSR_ENABLE              (1u << 8)
-#define RAD4_INTCSR_LOCAL_IN_ENABLE     (1u << 11)
-#define RAD4_INTCSR_PENDING             (1u << 15)
-#define RAD4_INTCSR_LOCAL_OUT_ENABLE    (1u << 16)
-#define RAD4_INTCSR_LOCAL_DMA0_ENABLE   (1u << 18)
-#define RAD4_INTCSR_DMA0_ACTIVE         (1u << 21)
+#define RAD4_INTCSR_ENABLE              R_RAD4_BOARD_INTCSR_PCI_INT_ENABLE_MASK
+#define RAD4_INTCSR_LOCAL_IN_ENABLE \
+    R_RAD4_BOARD_INTCSR_PCI_LOCAL_INT_ENABLE_MASK
+#define RAD4_INTCSR_PENDING \
+    R_RAD4_BOARD_INTCSR_LOCAL_INT_INPUT_ACTIVE_MASK
+#define RAD4_INTCSR_LOCAL_OUT_ENABLE \
+    R_RAD4_BOARD_INTCSR_LOCAL_INT_OUTPUT_ENABLE_MASK
+#define RAD4_INTCSR_LOCAL_DMA0_ENABLE \
+    R_RAD4_BOARD_INTCSR_DMA0_INT_ENABLE_MASK
+#define RAD4_INTCSR_DMA0_ACTIVE R_RAD4_BOARD_INTCSR_DMA0_INT_ACTIVE_MASK
 #define RAD4_INTCSR_STATUS      (RAD4_INTCSR_PENDING | RAD4_INTCSR_DMA0_ACTIVE)
 #define RAD4_INTCSR_WRITABLE    0x080f1f07u
 #define RAD4_INTCSR_RESET \
     (RAD4_INTCSR_ENABLE | RAD4_INTCSR_LOCAL_OUT_ENABLE)
 
-#define RAD4_SERIAL_CLOCK       (1u << 24)
-#define RAD4_SERIAL_CS          (1u << 25)
-#define RAD4_SERIAL_MOSI        (1u << 26)
-#define RAD4_SERIAL_MISO        (1u << 27)
+#define RAD4_SERIAL_CLOCK       R_RAD4_BOARD_EEPROM_CTL_CLOCK_MASK
+#define RAD4_SERIAL_CS          R_RAD4_BOARD_EEPROM_CTL_CHIP_SELECT_MASK
+#define RAD4_SERIAL_MOSI        R_RAD4_BOARD_EEPROM_CTL_DATA_TO_EEPROM_MASK
+#define RAD4_SERIAL_MISO \
+    R_RAD4_BOARD_EEPROM_CTL_DATA_FROM_EEPROM_MASK
 #define RAD4_SERIAL_WRITABLE    0x0700000fu
 
 /*
@@ -142,9 +148,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * values, which had the two registers
  * swapped.
  */
-#define RAD4_ROM_MODE           0x100
-#define RAD4_ROM_DESC           0x110
-#define RAD4_ROM_COMMAND        0x128
+#define RAD4_ROM_MODE           A_RAD4_BOARD_DMAMODE0
+#define RAD4_ROM_DESC           A_RAD4_BOARD_DMADPR0
+#define RAD4_ROM_COMMAND        A_RAD4_BOARD_DMACSR0
 
 /*
  * DMAMODE0 bits this model acts on (PLX PCI9054 Data Book, Table 11-76).
@@ -152,8 +158,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * burst/TA# enables, and so on) only matters to real bus timing this model
  * does not simulate.
  */
-#define RAD4_DMA_MODE_SCATTER_GATHER   (1u << 9)
-#define RAD4_DMA_MODE_DONE_IRQ_ENABLE  (1u << 10)
+#define RAD4_DMA_MODE_SCATTER_GATHER   R_RAD4_BOARD_DMAMODE0_CHAINING_MASK
+#define RAD4_DMA_MODE_DONE_IRQ_ENABLE \
+    R_RAD4_BOARD_DMAMODE0_DONE_INT_ENABLE_MASK
 
 /*
  * DMACSR0 bits (PLX PCI9054 Data Book, Table 11-86). The driver writes
@@ -161,11 +168,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * ABORT (0x4) once its `ddi_sv_wait` timeout expires; it polls DONE (0x10)
  * for completion.
  */
-#define RAD4_DMA_CMD_ENABLE     (1u << 0)
-#define RAD4_DMA_CMD_START      (1u << 1)
-#define RAD4_DMA_CMD_ABORT      (1u << 2)
-#define RAD4_DMA_CMD_CLEAR_INT  (1u << 3)
-#define RAD4_DMA_STATUS_DONE    (1u << 4)
+#define RAD4_DMA_CMD_ENABLE     R_RAD4_BOARD_DMACSR0_ENABLE_MASK
+#define RAD4_DMA_CMD_START      R_RAD4_BOARD_DMACSR0_START_MASK
+#define RAD4_DMA_CMD_ABORT      R_RAD4_BOARD_DMACSR0_ABORT_MASK
+#define RAD4_DMA_CMD_CLEAR_INT  R_RAD4_BOARD_DMACSR0_CLEAR_INT_MASK
+#define RAD4_DMA_STATUS_DONE    R_RAD4_BOARD_DMACSR0_DONE_MASK
 
 /*
  * DMADPR0 bits (PCI 9060 Data Sheet Table 51): the low 4 bits of both
@@ -175,13 +182,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * 9060; the PCI 9054 later used it to place descriptors in host memory.
  */
 #define RAD4_DMA_DESC_RESERVED      (1u << 0)
-#define RAD4_DMA_DESC_END_OF_CHAIN  (1u << 1)
-#define RAD4_DMA_DESC_INTR_ON_TC    (1u << 2)
-#define RAD4_DMA_DESC_LOCAL_TO_PCI  (1u << 3) /* 1: framebuffer -> host */
-#define RAD4_DMA_DESC_ADDR_MASK     0xfffffff0u
+#define RAD4_DMA_DESC_END_OF_CHAIN  R_RAD4_BOARD_DMA_DESC_NEXT_END_OF_CHAIN_MASK
+#define RAD4_DMA_DESC_INTR_ON_TC \
+    R_RAD4_BOARD_DMA_DESC_NEXT_INT_ON_COMPLETE_MASK
+/* 1: framebuffer -> host */
+#define RAD4_DMA_DESC_LOCAL_TO_PCI \
+    R_RAD4_BOARD_DMA_DESC_NEXT_LOCAL_TO_PCI_MASK
+#define RAD4_DMA_DESC_ADDR_MASK     R_RAD4_BOARD_DMA_DESC_NEXT_NEXT_MASK
 
 /* DMASIZ0 is a 23-bit byte count (Table 11-79). */
-#define RAD4_DMA_SIZE_MASK      0x7fffffu
+#define RAD4_DMA_SIZE_MASK      MAKE_64BIT_MASK(0, RAD4_BOARD_DMA_COUNT_BITS)
 /*
  * The chip walks a chain until a descriptor ends it; the bound only stops
  * the model spinning on a chain that loops. Local memory holds this many
@@ -193,31 +203,32 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
 
 /* BAR2 apertures. */
 #define RAD4_BAR2_FB_BASE       0x000000
-#define RAD4_BAR2_RGB_LO        0x900000
-#define RAD4_BAR2_RGB_HI        0x910000
-#define RAD4_BAR2_RGB_DATA      0x920000
-#define RAD4_BAR2_RGB_RESERVED  0x930000
-#define RAD4_BAR2_HORIZ0        0xa00000
-#define RAD4_BAR2_HORIZ1        0xa01000
-#define RAD4_BAR2_HORIZ3        0xa03000
-#define RAD4_BAR2_VERT          0xb00000
-#define RAD4_BAR2_MASK          0xd00000
-#define RAD4_BAR2_CTRL          0xf00000
+#define RAD4_BAR2_RGB_LO        A_RAD4_BOARD_RGB561_INDEX_LO
+#define RAD4_BAR2_RGB_HI        A_RAD4_BOARD_RGB561_INDEX_HI
+#define RAD4_BAR2_RGB_DATA      A_RAD4_BOARD_RGB561_DATA
+#define RAD4_BAR2_RGB_RESERVED  A_RAD4_BOARD_RGB561_DATA_MULTI
+#define RAD4_BAR2_HORIZ0        A_RAD4_BOARD_TIMING_H0
+#define RAD4_BAR2_HORIZ1        A_RAD4_BOARD_TIMING_H1
+#define RAD4_BAR2_HORIZ3        A_RAD4_BOARD_TIMING_H3
+#define RAD4_BAR2_VERT          A_RAD4_BOARD_TIMING_V
+#define RAD4_BAR2_MASK          A_RAD4_BOARD_PLANE_MASK
+#define RAD4_BAR2_CTRL          A_RAD4_BOARD_BOARD_CONTROL
 
 /*
  * Timing memory depths. The physical depths are unknown; these hold the
  * largest bank of any driver mode (781 horizontal words, 1656 vertical),
  * and a horizontal bank cannot exceed the 4 KiB stride between banks.
  */
-#define RAD4_HORIZ_WORDS        1024
-#define RAD4_VERT_WORDS         2048
+#define RAD4_HORIZ_WORDS        RAD4_BOARD_TIMING_H0_COUNT
+#define RAD4_VERT_WORDS         RAD4_BOARD_TIMING_V_COUNT
 
 #define RAD4_CTRL_MODE_CMD      0x20u
 
 /* One bit per entry of rad4_sequences[]. */
 #define RAD4_CANDIDATE_WORDS    DIV_ROUND_UP(RAD4_SEQUENCE_COUNT, 64)
-#define RAD4_CTRL_STORED_BIT    0x02u
-#define RAD4_STATUS_FRAME       0x20u
+#define RAD4_CTRL_STORED_BIT    R_RAD4_BOARD_BOARD_CONTROL_FRAME_REQUEST_MASK
+#define RAD4_STATUS_FRAME \
+    R_RAD4_BOARD_BOARD_CONTROL_MODE_GATE_FRAME_STATUS_MASK
 
 /*
  * RGB561 indexed cursor registers. IBM Microelectronics, "RGB561
@@ -229,9 +240,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
  * data-port writes that are all zero, confirming every other cursor register
  * here also resets to zero on that path.
  */
-#define RAD4_RGB_CURSOR_CONTROL     0x0030
+#define RAD4_RGB_CURSOR_CONTROL     A_RAD4_BOARD_RGB561_CURSOR_CTL
 #define RAD4_RGB_CURSOR_Y_HIGH      0x0039
-#define RAD4_CURSOR_CONTROL_CE      (1u << 0)   /* Cursor Enabling, page 37 */
+#define RAD4_CURSOR_CONTROL_CE      R_RAD4_BOARD_RGB561_CURSOR_CTL_ENABLE_MASK
 
 /*
  * Cursor/cross-hair look-up table, indices 0x0a10-0x0a1f (IBM page 27's

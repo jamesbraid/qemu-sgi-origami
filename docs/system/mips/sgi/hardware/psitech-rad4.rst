@@ -70,6 +70,11 @@ Sources
   read as binaries, as software expectations: the mode records, the
   register access sequences, the EEPROM record layout, the DMA descriptor
   chains and the keyboard and mouse controller sequence.
+- The psitech reverse-engineering notes
+  (:src:`psitech 2893275dfd54 devices/rad4/README.md`). The device takes
+  its register offsets, field positions and sizes from the notes' generated
+  definitions, ``include/hw/display/psitech-rad4-regs.h``, which carry
+  the ratings used below.
 
 No Linux or OpenBSD driver exists for the RAD4.
 
