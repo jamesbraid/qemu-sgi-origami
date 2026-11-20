@@ -94,6 +94,12 @@ static uint32_t kona_source_id(SGIKonaState *s, Object *node)
             return i + 1;
         }
     }
+    if (node && !s->sources_full_logged) {
+        s->sources_full_logged = true;
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-kona: more than %d Hubs send "
+                      "stores; the rest's credits go to \"pi\"\n",
+                      SGI_KONA_SOURCES);
+    }
     return 0;
 }
 
@@ -291,9 +297,12 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
     s->frame_dirty = true;
     s->stored = true;
     for (;;) {
-        /* Sticky engine state, set on each try: the lock drops between. */
+        /*
+         * Sticky, so set on each try. An uncharged store still names its
+         * Hub, which the credits held for earlier stores go back to.
+         */
         iris_engine_set_source(s->engine,
-                               counted ? kona_source_id(s, node) : 0,
+                               current_cpu ? kona_source_id(s, node) : 0,
                                counted);
         r = iris_engine_write(s->engine, addr, size * 8, value);
         if (r != IRIS_ENGINE_BUSY) {
