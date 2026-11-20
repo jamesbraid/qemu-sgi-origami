@@ -978,6 +978,58 @@ static void odyssey_test_get_counter(Object *obj, Visitor *v,
     visit_type_uint64(v, name, &value, errp);
 }
 
+/*
+ * Host time spent in the device while timing is on: the shell's own (shared
+ * with the other heads) and what the engine's threads ran, from the engine's
+ * counter, which never stops, so it is taken from the moment timing went on.
+ */
+static bool odyssey_test_get_busy_timing(Object *obj, Error **errp)
+{
+    return SGI_ODYSSEY(obj)->busy_on;
+}
+
+static void odyssey_test_set_busy_timing(Object *obj, bool value, Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    uint64_t now = s->engine ? iris_engine_busy_ns(s->engine) : 0;
+
+    if (value && !s->busy_on) {
+        s->busy_base = now;
+    } else if (!value && s->busy_on) {
+        s->busy_acc += now - s->busy_base;
+    }
+    s->busy_on = value;
+    sgi_head_busy_enable(value);
+}
+
+static uint64_t odyssey_engine_busy_ns(SGIOdysseyState *s)
+{
+    uint64_t ns = s->busy_acc;
+
+    if (s->busy_on && s->engine) {
+        ns += iris_engine_busy_ns(s->engine) - s->busy_base;
+    }
+    return ns;
+}
+
+static void odyssey_test_get_busy_ns(Object *obj, Visitor *v, const char *name,
+                                     void *opaque, Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    uint64_t ns = sgi_head_busy_ns() + odyssey_engine_busy_ns(s);
+
+    visit_type_uint64(v, name, &ns, errp);
+}
+
+static void odyssey_test_get_engine_busy_ns(Object *obj, Visitor *v,
+                                            const char *name, void *opaque,
+                                            Error **errp)
+{
+    uint64_t ns = odyssey_engine_busy_ns(SGI_ODYSSEY(obj));
+
+    visit_type_uint64(v, name, &ns, errp);
+}
+
 static void odyssey_instance_init(Object *obj)
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
@@ -1010,7 +1062,13 @@ static void odyssey_instance_init(Object *obj)
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,
                                    OBJ_PROP_FLAG_READWRITE);
     if (qtest_driver()) {
-        sgi_head_busy_props_add(obj);
+        object_property_add_bool(obj, "x-test-busy-timing",
+                                 odyssey_test_get_busy_timing,
+                                 odyssey_test_set_busy_timing);
+        object_property_add(obj, "x-test-busy-ns", "uint64", NULL,
+                            odyssey_test_get_busy_ns, NULL, NULL, NULL);
+        object_property_add(obj, "x-test-engine-busy-ns", "uint64", NULL,
+                            odyssey_test_get_engine_busy_ns, NULL, NULL, NULL);
     }
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,
                         odyssey_test_get_display_pixel, NULL, NULL, NULL);
