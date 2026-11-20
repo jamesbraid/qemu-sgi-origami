@@ -105,6 +105,7 @@ struct SGIKonaState {
     /* The scan-out: a head for each channel of the display board. */
     SGIKonaHead heads[SGI_KONA_HEADS];
     unsigned live_heads;
+    int32_t cursor_x, cursor_y; /* the DAC cursor last published */
     bool stored;                /* a store since the last retrace */
     /* Under x-gpu, head 0's GPU-composed frame lent to viewers that import it. */
     struct SgiGpu *gpu;

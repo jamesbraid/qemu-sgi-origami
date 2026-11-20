@@ -222,6 +222,8 @@ static void kona_head_create(SGIKonaState *s, unsigned i)
     head->frame_cap = i ? 0 : KONA_FRAME_PIXELS;
     head->frame = g_new0(uint32_t, head->frame_cap);
     sgi_scanout_init_head(&head->scanout, DEVICE(s), i, &kona_head_ops, head);
+    /* Only the head that shows channel 0, which has the DAC cursor, steers. */
+    sgi_scanout_set_steerable(&head->scanout, i == 0);
     head->frame_dirty = true;
     head->live = true;
     s->live_heads = i + 1;
@@ -361,6 +363,26 @@ static void kona_follow_gvo_tap(SGIKonaState *s, unsigned heads)
     }
 }
 
+/* Head 0's guest cursor: the DAC origin less its window (hot spot unknown). */
+static void kona_publish_cursor(SGIKonaState *s)
+{
+    uint32_t wx = 0, wy = 0, ww, wh, on;
+    int32_t x, y;
+
+    if (sgi_kona_dac_cursor(s->engine, &x, &y, &on) != IRIS_ENGINE_OK ||
+        !on) {
+        return;
+    }
+    sgi_kona_channel_window(s->engine, 0, &wx, &wy, &ww, &wh);
+    x -= wx;
+    y -= wy;
+    if (x != s->cursor_x || y != s->cursor_y) {
+        s->cursor_x = x;
+        s->cursor_y = y;
+        sgi_scanout_cursor_report(&s->heads[0].scanout, x, y);
+    }
+}
+
 /*
  * Each head follows its own channel's size and timing; one the engine does
  * not run is blank.
@@ -384,6 +406,7 @@ static void kona_follow_heads(SGIKonaState *s)
     if (s->gvo) {
         kona_follow_gvo_tap(s, n);
     }
+    kona_publish_cursor(s);
 }
 
 /* Run the queued stores, give the engine the machine's time, deliver its output. */
@@ -1172,6 +1195,7 @@ static void kona_realize(DeviceState *dev, Error **errp)
                                        "sgi-kona", &kona_lend_board, s);
         }
     }
+    s->cursor_x = s->cursor_y = INT32_MIN;
     s->vm_state = qemu_add_vm_change_state_handler(kona_vm_state, s);
     if (s->gpu_enabled) {
         sgi_gpu_add_release(&s->release, kona_gpu_release, s);
@@ -1276,6 +1300,7 @@ static void kona_reset_hold(Object *obj, ResetType type)
     if (s->gvo) {
         device_cold_reset(DEVICE(s->gvo));
     }
+    s->cursor_x = s->cursor_y = INT32_MIN;
     kona_pump(s);
     kona_dirty(s);
     for (unsigned i = 0; i < s->live_heads; i++) {
