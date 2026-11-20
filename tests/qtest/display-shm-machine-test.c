@@ -519,6 +519,61 @@ static void test_rad4_head_is_not_steerable(void)
     qtest_quit(qts);
 }
 
+/*
+ * Head 0 (channel 0) is the one steerable head and reports the DAC cursor's
+ * image origin while the cursor is enabled; the other heads have no cursor.
+ */
+#define KONA_INDIRECT_SELECT (0x20000000000ULL + 11 * 0x1000000 + 0x8003c0)
+#define KONA_INDIRECT_DATA   (0x20000000000ULL + 11 * 0x1000000 + 0x8003d0)
+
+static void kona_dac_bytes(QTestState *qts, uint32_t index,
+                           const uint8_t *bytes, unsigned count)
+{
+    qtest_writel(qts, KONA_INDIRECT_SELECT, 0xb00);
+    qtest_writel(qts, KONA_INDIRECT_DATA, index & 0xff);
+    qtest_writel(qts, KONA_INDIRECT_SELECT, 0xb00);
+    qtest_writel(qts, KONA_INDIRECT_DATA, index >> 8);
+    for (unsigned i = 0; i < count; i++) {
+        qtest_writel(qts, KONA_INDIRECT_SELECT, 0xb02);
+        qtest_writel(qts, KONA_INDIRECT_DATA, bytes[i]);
+    }
+}
+
+static void test_kona_head_0_is_steerable_with_its_cursor(void)
+{
+    QTestState *qts = qtest_initf(
+        "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M -S "
+        "-display none -serial none -monitor none "
+        "-device sgi-kona,slot=io4,fabric-hub-widget=9,product=ir2,"
+        "display=dg5-2 -device display-shm,path=%s,x-test=on", sock_path);
+    Viewer *v = open_sgi();
+    const uint8_t *blk = v->state + v->steer_block_off;
+
+    /* Heads 0 and 1 are the pipe's two channels; the viewer has its own too. */
+    g_assert_true(v->head[0].present);
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[0].pointer_mode, ==, DSHM_POINTER_STEERED);
+    g_assert_cmpuint(v->head[1].pointer_mode, !=, DSHM_POINTER_STEERED);
+
+    /* Position 16,32 with the cursor off: nothing is reported. */
+    kona_dac_bytes(qts, 0x200, (const uint8_t[]){ 0x10, 0, 0x20, 0 }, 4);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    /* Enabled in X11 mode (control 5): the position follows, as a glyph. */
+    kona_dac_bytes(qts, 0x204, (const uint8_t[]){ 5 }, 1);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 16);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 32);
+    /* A signed origin, as the engine draws it. */
+    kona_dac_bytes(qts, 0x200, (const uint8_t[]){ 0xfe, 0xff, 0xf0, 0xff }, 4);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, -2);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, -16);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* ---- A 2D PCI device --------------------------------------------------- */
 
 static QTestState *start_malta(void)
@@ -600,6 +655,8 @@ int main(int argc, char **argv)
                    test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
                    test_rad4_head_is_not_steerable);
+    qtest_add_func("display-shm-machine/kona-head-0-steerable-with-cursor",
+                   test_kona_head_0_is_steerable_with_its_cursor);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
     qtest_add_func("display-shm-machine/frame-in-socket-with-no-wait",
                    test_frame_in_socket_with_no_wait);
