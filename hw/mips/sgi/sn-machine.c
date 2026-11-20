@@ -8538,6 +8538,47 @@ static bool sgi_machine_build_io_assemblies(SGIMachineState *s,
         qemu_register_resettable(OBJECT(l1));
         s->controller_reset_registered[owner] = true;
     }
+    index = 0;
+    for (const SGIModelControllerList *controller_entry = t->controllers;
+         controller_entry; controller_entry = controller_entry->next,
+         index++) {
+        const SGIModelController *c = controller_entry->value;
+        g_autofree char *name = NULL;
+        DeviceState *l1;
+
+        if (!s->l1_config[index].has_profile ||
+            s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_G2BRICK) {
+            continue;
+        }
+        if (c->module_index >= module_count ||
+            index >= s->controller_count || s->controllers[index] ||
+            !modules[c->module_index]->initial_module_number) {
+            error_setg(errp, "G2 brick needs a distinct module-owned L1 "
+                       "location");
+            return false;
+        }
+        name = g_strdup_printf("module%u", c->module_index);
+        l1 = qdev_new(TYPE_SGI_L1);
+        object_property_add_child(object_resolve_path_component(OBJECT(s),
+                                                                name),
+                                  "l1", OBJECT(l1));
+        s->controllers[index] = l1;
+        qdev_prop_set_string(l1, "brick-type", "g2brick");
+        sgi_machine_set_l1_system_serial(MACHINE(s), l1);
+        sgi_machine_set_l1_location(s, l1, modules[c->module_index],
+            modules[c->module_index]->initial_module_number);
+        qdev_prop_set_int32(l1, "revision-major",
+                            s->l1_config[index].revision[0]);
+        qdev_prop_set_int32(l1, "revision-minor",
+                            s->l1_config[index].revision[1]);
+        qdev_prop_set_int32(l1, "revision-patch",
+                            s->l1_config[index].revision[2]);
+        if (!qdev_realize(l1, NULL, errp)) {
+            return false;
+        }
+        qemu_register_resettable(OBJECT(l1));
+        s->controller_reset_registered[index] = true;
+    }
     for (entry = t->io_assemblies; entry; entry = entry->next) {
         const SGIModelIoAssembly *a = entry->value;
         g_autofree char *module_name =

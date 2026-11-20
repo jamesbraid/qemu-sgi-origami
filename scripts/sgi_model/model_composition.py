@@ -1763,7 +1763,7 @@ def validate_initialization_policy(model: dict[str, Any]) -> None:
                 if "profile" in entry:
                     # An Origin 3000 brick profile owns its type letter.
                     if entry["profile"] not in {"cbrick", "ibrick", "nbrick",
-                                                "vbrick"}:
+                                                "vbrick", "g2brick"}:
                         raise ResolutionError(
                             f"'{cid}' names unsupported L1 profile "
                             f"'{entry['profile']}'")

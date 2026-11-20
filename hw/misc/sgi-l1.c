@@ -110,6 +110,8 @@ static const SGIL1ProductProfile l1_profiles[] = {
      * (docs/system/mips/sgi/hardware/l1-brick-profiles.rst).
      */
     { "vbrick", 0x58, 0, 0, false, L1_O3K_VBRICK },
+    /* The Onyx 4 G2 brick's L1: the PROM reads its type 'V' and module word. */
+    { "g2brick", 0x56, 0, 0, false },
 };
 
 /*
@@ -7006,8 +7008,8 @@ fuel_mac_done:
     if (!s->profile) {
         error_setg(errp, "L1 brick-type must be ip34, ip45, ip35, ip37, "
                    "unknown, pci-expansion, router, "
-                   "vbrick-discovery-reference, cbrick, ibrick, cxbrick "
-                   "or vbrick");
+                   "vbrick-discovery-reference, cbrick, ibrick, cxbrick, "
+                   "vbrick or g2brick");
         return;
     }
     if (s->bic_startup && strcmp(s->profile->name, "pci-expansion")) {

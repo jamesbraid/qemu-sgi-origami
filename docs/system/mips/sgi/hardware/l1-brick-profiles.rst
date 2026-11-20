@@ -25,10 +25,10 @@ C-, I-, N-, V-, R- and CX-bricks (:ref:`sgi-bricks`), which the
    - :doc:`bricks`: the bricks the controllers sit in.
 
 This page is the L1 of the Origin 3000 and Onyx 3000 bricks: the C-brick,
-I-brick, N-brick and V-brick profiles and the Origin 3900 Cx-brick profile.
-Each brick has its own controller with its own rack, slot, type and records,
-and the profiles reuse the request encoding, framing and task-6 request
-codes of :doc:`the L1 page <l1>`.
+I-brick, N-brick and V-brick profiles, the Origin 3900 Cx-brick profile and
+the Onyx 4 G2 brick profile. Each brick has its own controller with its own
+rack, slot, type and records, and the profiles reuse the request encoding,
+framing and task-6 request codes of :doc:`the L1 page <l1>`.
 
 .. _sgi-l1-origin3000:
 
@@ -421,6 +421,54 @@ next brick's name line, and on task 3 they arrive as separate fields.
        the layout and words differ from the printed form.
      - ``003c01 ERROR: no response from ---i--`` answers the restart
        command itself (:src:`007-3938-001 p. 24`).
+
+.. _sgi-l1-g2brick:
+
+Onyx 4 G2 brick profile
+=======================
+
+``brick-type=g2brick`` models the controller of an Onyx 4 G2 graphics
+brick, which the ``onyx4-g2`` topology builds beside the host's. The IP35
+PROM asks it nothing but the brick's type: request ``0x0003`` sent to
+destination ``0x4ffff006``, which the host's controller forwards to the
+brick cabled to it (:doc:`../ip53`, :ref:`sgi-ip53-graphics`). The host
+reaches it through the L1 query registry the Origin 300 PCI expansion uses,
+not an ``io-peer`` link, and the registry's one association and attachment
+are catalogue data (``l1_management``).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Basis
+   * - The reply is a status word, then the module word (rack in bits
+       15:6, bay in bits 5:0), then the type character.
+     - *software expectation*
+     - The brick-type request at ``0x1fc4ecf8`` of :src:`ip35-prom-6.210`
+       parses it so; :src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md`
+       agrees.
+   * - The G2's type character is ``V`` (``0x56``), and the PROM folds the
+       G2N's ``0`` to it.
+     - *software expectation*
+     - The PROM's type map at ``0x1fc4ec80`` and bridge discovery at
+       ``0x1fc4b384`` of :src:`ip35-prom-6.210`.
+   * - A G2 has a controller of its own.
+     - *software expectation*
+     - The brick-type request at ``0x1fc4ecf8`` of :src:`ip35-prom-6.210`
+       needs one to answer ``V``. No part,
+       address or other reply of it is known. The registry passes only
+       requests ``0x0003``, ``0x0006``, ``0x0007`` and ``0x000c`` to it, and
+       only ``0x0003`` is reviewed for a G2.
+   * - Its rack is the host's and its bay the next, here bay 2 beside the
+       host's bay 1.
+     - *approximation*
+     - No source gives a G2's slot. A real Onyx 4 inventory or a PROM trace
+       that prints the G2's module word would settle it.
+   * - It runs the host's firmware revision.
+     - *approximation*
+     - No G2 controller reply has been captured.
 
 .. _sgi-l1-cxbrick:
 

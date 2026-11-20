@@ -5570,6 +5570,60 @@ static void assert_cpu_context_record(QTestState *s, uint32_t word,
     }
 }
 
+/* Request 0x0003: the host's type locally, the G2's 'V' for 0x4ffff006. */
+static void test_onyx4_g2_type_request(void)
+{
+    g_autofree char *flash = NULL, *data = NULL, *clock = NULL;
+    static const struct {
+        const char *topology;
+        bool g2;
+    } runs[] = { { "onyx4-g2", true }, { "onyx4", false } };
+    uint8_t request[] = { 0x10, 0x0f, 0xff, 0xf0, 6, 0, 3, 0 };
+    uint8_t reply[160];
+    int fd;
+
+    fd = g_file_open_tmp("sn1-l1-g2-flash-XXXXXX", &flash, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 16 * MiB), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+    fd = g_file_open_tmp("sn1-l1-g2-data-XXXXXX", &data, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 0x8000), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+    fd = g_file_open_tmp("sn1-l1-g2-clock-XXXXXX", &clock, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 16), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(runs); i++) {
+        QTestState *s = qtest_initf(
+            "-M onyx4,topology=%s,nvram0=sgi-ds1742-data-io9,"
+            "nvram0-clock=sgi-ds1742-clock-io9 -m 8G -smp 4 "
+            "-cpu R16000,reset-mode=0x00edb385 "
+            "-drive if=pflash,index=0,file=%s,format=raw "
+            "-drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw "
+            "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw "
+            "-display none -S", runs[i].topology, flash, data, clock);
+
+        qtest_sysbus_mmio_map(s, "/machine/node0/l1-uart", 0, BASE);
+        set_destination(request, 0x0ffff006);
+        send_frame(s, request, sizeof(request), false);
+        g_assert_cmpuint(receive(s, reply), ==, 16);
+        g_assert_cmphex(reply[15], ==, '7');
+        g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | 1);
+        set_destination(request, 0x4ffff006);
+        send_frame(s, request, sizeof(request), false);
+        if (runs[i].g2) {
+            g_assert_cmpuint(receive(s, reply), ==, 16);
+            g_assert_cmphex(reply[15], ==, 'V');
+            g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | 2);
+        } else {
+            expect_router_error(s, 16);
+        }
+        qtest_quit(s);
+    }
+}
+
 static void test_machine_node_board_profiles(void)
 {
     g_autoptr(GError) error = NULL;
@@ -8636,6 +8690,8 @@ int main(int argc, char **argv)
                    test_machine_port_speed_profiles);
     qtest_add_func("sn1/l1/node-board/machine-profiles",
                    test_machine_node_board_profiles);
+    qtest_add_func("sn1/l1/onyx4-g2-type-request",
+                   test_onyx4_g2_type_request);
     qtest_add_func("sn1/l1/node-board/cpu-context-global-overrides",
                    test_machine_cpu_context_global_overrides);
     qtest_add_func("sn1/l1/node-board/cpu-context-migration",

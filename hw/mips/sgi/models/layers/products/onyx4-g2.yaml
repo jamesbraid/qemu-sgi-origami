@@ -2,6 +2,8 @@
 # One-node Onyx 4 UltimateVision boot host (IP59) with one G2 graphics brick:
 # the host product plus the brick's pipes.
 layer_version: 1
+sources:
+  g2-l1-lead: "firmware:ip35-prom-6.210 the brick-type request at 0x1fc4ecf8: destination 0x4ffff006 reaches the attached brick, whose reply is a module word then the type 'V' (0x56) for a G2"
 layer:
   kind: product
   id: onyx4-g2
@@ -69,3 +71,27 @@ layer:
         # to 11, the port a published Onyx 350 PROM trace shows for it.
         ip53_runtime:
           host_widget: 11
+        l1_controllers:
+          g2-l1:
+            profile: g2brick
+            revision: {major: 1, minor: 18, patch: 5}
+            provenance: derived
+            sources: [g2-l1-lead]
+            notes: Answers the PROM's type request as 'V'; the host's firmware revision is an approximation.
+        # The host's L1 forwards the PROM's attached-brick request
+        # (destination 0x4ffff006) to the G2's.
+        l1_management:
+          owners:
+            - {controller: l1, identity: 101}
+            - {controller: g2-l1, identity: 102}
+          associations:
+            - {from: 0, to: 1, reachable: true}
+          attachments:
+            - {issuer: 0, owner: 1}
+        initial_module_numbers:
+          - component: g2-brick
+            number: 2
+            reason: >-
+              The host's rack and the next bay, an approximation: no source
+              gives a G2's slot, and a real Onyx 4 inventory or a PROM trace
+              printing the G2's module word would settle it.
