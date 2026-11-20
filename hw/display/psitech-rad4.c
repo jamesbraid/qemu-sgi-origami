@@ -29,7 +29,7 @@
  *
  * RAD4-KM's keyboard/mouse controller is modeled separately, as the child
  * device hw/input/psitech-rad4-km.c,
- * realized onto PCI BAR 3 only under the RAD4-KM identity. That file
+ * mapped at BAR2 +0xe00000 only under the RAD4-KM identity. That file
  * implements a bounded, disclosed approximation
  * of the keyboard and mouse register contract; its own header names,
  * separately, the chip identity and
@@ -227,7 +227,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
 
 /* One bit per entry of rad4_sequences[]. */
 #define RAD4_CANDIDATE_WORDS    DIV_ROUND_UP(RAD4_SEQUENCE_COUNT, 64)
-#define RAD4_CTRL_STORED_BIT    R_RAD4_BOARD_BOARD_CONTROL_FRAME_REQUEST_MASK
+#define RAD4_CTRL_FRAME_REQUEST R_RAD4_BOARD_BOARD_CONTROL_FRAME_REQUEST_MASK
+#define RAD4_CTRL_KM_GATE \
+    R_RAD4_BOARD_BOARD_CONTROL_KM_INTERRUPT_GATE_MASK
+#define RAD4_CTRL_STORED        (RAD4_CTRL_FRAME_REQUEST | RAD4_CTRL_KM_GATE)
 #define RAD4_STATUS_FRAME \
     R_RAD4_BOARD_BOARD_CONTROL_MODE_GATE_FRAME_STATUS_MASK
 
@@ -522,7 +525,7 @@ struct PsitechRad4State {
     MemoryRegion romroute;
 
     /*
-     * The keyboard/mouse controller child, realized onto BAR 3 only under the
+     * The keyboard/mouse controller child, mapped into BAR2 only under the
      * RAD4-KM identity (device_id ==
      * RAD4_KM_DEVICE_ID); unparented otherwise. See
      * hw/input/psitech-rad4-km.c.
@@ -891,16 +894,19 @@ static void rad4_rgb_reserved_advance(PsitechRad4State *s, uint16_t index,
  * Bit 21 follows the channel's interrupt whether or not bit 18 enables it
  * towards the local output; Table 45 calls it the interrupt's status
  * without naming an enable, so that much is inferred.
+ *
+ * The RAD4-KM controller's interrupt joins it while board control bit 7 is set.
  */
 static void rad4_update_irq(PsitechRad4State *s)
 {
+    bool km = s->km_irq_level && (s->bar2_ctrl_bit & RAD4_CTRL_KM_GATE);
     bool local_out = s->dma0_irq &&
                      (s->intcsr & RAD4_INTCSR_LOCAL_OUT_ENABLE) &&
                      (s->intcsr & RAD4_INTCSR_LOCAL_DMA0_ENABLE);
     bool level;
 
     s->intcsr &= ~RAD4_INTCSR_STATUS;
-    if (s->frame_pending || local_out) {
+    if (s->frame_pending || local_out || km) {
         s->intcsr |= RAD4_INTCSR_PENDING;
     }
     if (s->dma0_irq) {
@@ -909,18 +915,10 @@ static void rad4_update_irq(PsitechRad4State *s)
     level = (s->intcsr & RAD4_INTCSR_PENDING) &&
             (s->intcsr & RAD4_INTCSR_ENABLE) &&
             (s->intcsr & RAD4_INTCSR_LOCAL_IN_ENABLE);
-    pci_set_irq(&s->pci, level || s->km_irq_level);
+    pci_set_irq(&s->pci, level);
 }
 
-/*
- * The km child is a single-function PCI device's own sub-block, not a second
- * INTx# source: its aggregate ISR/IMR
- * condition shares this device's one PCI interrupt line alongside INTCSR's
- * own frame interrupt (see
- * include/hw/input/psitech-rad4-km.h for what that aggregate does and does
- * not claim about the board-level gate at
- * driver offset 0x78).
- */
+/* The km child's aggregate ISR/IMR condition; see rad4_update_irq(). */
 static void rad4_km_irq_handler(void *opaque, int n, int level)
 {
     PsitechRad4State *s = opaque;
@@ -1048,7 +1046,7 @@ static void rad4_head_retrace(void *opaque)
     if (s->rec_state != RAD4_REC_RECOGNIZED) {
         return;
     }
-    if (s->bar2_ctrl_bit & RAD4_CTRL_STORED_BIT) {
+    if (s->bar2_ctrl_bit & RAD4_CTRL_FRAME_REQUEST) {
         s->frame_pending = true;
         rad4_update_irq(s);
     }
@@ -2585,13 +2583,14 @@ static void rad4_bar2_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case RAD4_BAR2_CTRL: {
         bool acknowledged = s->frame_pending &&
-                            (v & RAD4_CTRL_STORED_BIT) == 0;
+                            (v & RAD4_CTRL_FRAME_REQUEST) == 0;
 
         if (acknowledged) {
             s->frame_pending = false;
             rad4_update_irq(s);
         }
-        s->bar2_ctrl_bit = v & RAD4_CTRL_STORED_BIT;
+        s->bar2_ctrl_bit = v & RAD4_CTRL_STORED;
+        rad4_update_irq(s);
         rad4_recognizer_control(s, v, acknowledged);
         break;
     }
@@ -2836,14 +2835,15 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
      * The keyboard/mouse controller only exists under the RAD4-KM identity
      * (hw/input/psitech-rad4-km.c's own header
      * names what is and is not modeled for it); plain RAD4 never had this
-     * hardware.
+     * hardware. It sits in BAR2, not a BAR of its own.
      */
     if (s->device_id == RAD4_KM_DEVICE_ID) {
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->km), errp)) {
             return;
         }
-        pci_register_bar(&s->pci, 3, PCI_BASE_ADDRESS_SPACE_MEMORY,
-                         sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->km), 0));
+        memory_region_add_subregion_overlap(
+            &s->bar2, A_RAD4_BOARD_KM_MR,
+            sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->km), 0), 1);
         sysbus_connect_irq(SYS_BUS_DEVICE(&s->km), 0,
                            qdev_get_gpio_in_named(DEVICE(dev), "km-irq", 0));
     } else {
@@ -2940,8 +2940,8 @@ static int rad4_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_psitech_rad4 = {
     .name = TYPE_PSITECH_RAD4,
-    .version_id = 12,
-    .minimum_version_id = 12,
+    .version_id = 13,
+    .minimum_version_id = 13,
     .post_load = rad4_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(pci, PsitechRad4State),
@@ -3031,7 +3031,7 @@ static void rad4_instance_init(Object *obj)
 
     /*
      * Created unconditionally; rad4_realize() only realizes it (and only
-     * registers BAR 3) under the RAD4-KM
+     * maps it into BAR2) under the RAD4-KM
      * identity, and unparents it otherwise. See hw/input/psitech-rad4-km.c.
      */
     object_initialize_child(obj, "km", &s->km, TYPE_PSITECH_RAD4_KM);

@@ -135,10 +135,10 @@ The model presents:
      - *approximation* (size)
    * - BAR3
      - none
-     - 1 MiB, memory, keyboard and mouse controller
-     - *approximation*
+     - none
+     - *software expectation*; the controller is in BAR2
    * - Expansion ROM
-     - 8 MiB, DMA register aliases
+     - 8 MiB, the flash or the DMA registers
      - same
      - *software expectation* (size)
 
@@ -280,15 +280,16 @@ BAR2: framebuffer and board registers
      - Board control and status
      - ``0``
      - RW
-     - Bit 1 stored. Bit 5 reads the frame event.
+     - Bits 1 and 7 stored. Bit 5 reads the frame event.
 
 The four RGB561 ports in address order match the chip's index-low,
 index-high, data and multi-cycle ports
 (:src:`ibm-rgb561-architecture-1.1 p. 1, 27`), *inferred* from the
 driver's use of them. The ports take their payload from the low eight bits
 of the store. The driver's mode loader does not use bank ``0xa02000``,
-and no observed driver path touches ``0xc00000`` or ``0xe00000``; the
-model leaves all three unsupported.
+and no observed driver path touches ``0xc00000``; the model leaves both
+unsupported. ``0xe00000``-``0xefffff`` is the RAD4-KM controller
+(:ref:`sgi-psitech-rad4-km`) and unsupported on a plain RAD4.
 
 Expansion ROM: DMA channel 0
 ----------------------------
@@ -404,7 +405,9 @@ which could never clear an unrequested event during a transfer. Whether
 the board also gates the readable status, or latches it and gates only the
 interrupt, is *unknown*; no shipped program appears to poll the register,
 and a capture with bit 1 clear on a real card would settle it. The model
-stores bit 1 only; other written bits read back as zero.
+Bit 7 gates the RAD4-KM controller's interrupt
+(:ref:`sgi-psitech-rad4-km`). The model stores bits 1 and 7; other written
+bits read back as zero.
 
 .. _sgi-psitech-rad4-modes:
 
@@ -946,10 +949,14 @@ keyboard and mouse devices
 (:src:`psitech-rad4-owners-guide-1.3 Origin 2000 installation, Appendix E`),
 *established*. The connector type and electrical interface are *unknown*.
 
-Under ``product=rad4-km`` the model adds BAR3, 1 MiB, holding sixteen
-controller registers 64 KiB apart, each reached with aligned 32-bit
-accesses. The driver only creates its keyboard and mouse devices for
-device ``0x105`` and uses the registers below, *software expectation*.
+Under ``product=rad4-km`` the model maps the controller into BAR2 at
+``+0xe00000``, 1 MiB holding sixteen registers 64 KiB apart, each reached
+with aligned 32-bit accesses. It is not a BAR of its own: the driver
+builds its pointer from the BAR2 base, *software expectation*, which
+corrects an earlier reading that placed it in BAR3 (:src:`psitech
+2893275dfd54 devices/rad4/km-controller.md`). Plain RAD4 has nothing there.
+The driver only creates its keyboard and mouse devices for device
+``0x105`` and uses the registers below, *software expectation*.
 Their layout matches the SCN2681/SCC68681 dual UART index for index
 (:src:`philips-scc68681-duart`); that the card carries that family or a
 compatible part is *inferred*. The 64 KiB stride is the card's address
@@ -1015,9 +1022,14 @@ is always ready once enabled. A data read with nothing queued returns zero
 and logs ``LOG_GUEST_ERROR``.
 
 The controller's interrupt is asserted while any status bit under the
-mask is set, and shares the card's INTA. The driver also writes a separate
-board-level interrupt-enable register whose address is *unknown*; the
-model has no such register.
+mask is set. The driver keeps bit 7 of the board control register set
+while any controller interrupt is enabled, and its interrupt handler tests
+INTCSR bit 15 before it services the controller, *software expectation*.
+The model therefore treats bit 7 as a gate: the controller's interrupt
+raises INTCSR bit 15, and through it the card's INTA, only while bit 7 is
+set, *inferred*. Whether the bit gates the interrupt or only reports the
+driver's enable, and where the controller's interrupt joins the bus
+interface, are *unknown*.
 
 RAD4C-KM
 --------
@@ -1080,7 +1092,7 @@ Tests
 =====
 
 ``tests/qtest/psitech-rad4-test.c`` covers the PCI identity of both products
-and the RAD4's missing BAR3; the BAR0 registers and the INTCSR table; EEPROM
+and the RAD4's missing keyboard and mouse controller; the BAR0 registers and the INTCSR table; EEPROM
 reads, writes before and after EWEN, EWDS, the sequential wrap and a backing
 drive read back by a second QEMU instance; the flash sector write, the
 expansion ROM window and an image drive; the plane mask and the overlay-index
@@ -1096,7 +1108,7 @@ the mask, descriptor and done interrupts, pointer bit 0, the driver's chain
 layout, a 1,024-descriptor chain, unaligned spans, out-of-range descriptors,
 abort, pause and resume, reset and migration mid-transfer and a looping chain.
 Its ``/psitech-rad4-km/`` cases cover the RAD4-KM identity, the shared BAR0 and
-BAR2 layout, channel status, the aggregate interrupt reaching PCI and a PS/2
+BAR2 layout, channel status, the interrupt gated by board control bit 7 and a PS/2
 reset round trip on each channel.
 
 ``tests/qtest/sn0-pio-forward-test.c`` reaches BAR2 on the Origin 200,

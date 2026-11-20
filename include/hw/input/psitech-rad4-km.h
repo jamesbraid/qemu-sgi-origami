@@ -20,20 +20,11 @@
  * the exact silicon behind it is not established. Every register this file
  * does not implement stays LOG_UNIMP rather than guessing a behavior for it.
  *
- * Register offset 0x78 in the driver's own object is established only as a
- * pointer to a distinct, board-level interrupt gate above this chip's own
- * ISR/IMR; no evidence names which physical chip or address it reaches, and
- * this model does not invent that register or claim to model it. What is a
- * plain PCI-structural fact, not a guess: this is a single-function PCI
- * device, so it has exactly one INTx# pin, and IMR gating which ISR bits
- * reach that pin is the ordinary Signetics/Philips SCN2681/SCC68681 DUART
- * family contract the register map's own header comment already cites. This
- * is a public chip-family fact, not a board-specific one. This model wires
- * that much: the channels' ISR condition, masked by IMR, drives this device's
- * own aggregate qemu_irq output, which hw/display/psitech-rad4.c ORs into its
- * single shared PCI interrupt line alongside INTCSR's own frame interrupt. It
- * does not assert where a real board's offset-0x78 gate would additionally
- * report this condition upstream of that pin.
+ * The controller sits in BAR2 of the card at +0xe00000, not in a BAR of its
+ * own (psitech 2893275 devices/rad4/km-controller.md). Its interrupt output
+ * is the chip's own ISR masked by IMR; hw/display/psitech-rad4.c passes it to
+ * the bus interface's local interrupt input while board control bit 7 is set,
+ * which is inferred from the driver rather than a schematic.
  */
 
 #ifndef HW_INPUT_PSITECH_RAD4_KM_H
