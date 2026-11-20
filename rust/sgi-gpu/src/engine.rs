@@ -6,15 +6,40 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use sgi_engine::ffi::{call, IrisEngine, IrisEngineHost};
+use sgi_engine::ffi::{call, CMem, IrisEngine, IrisEngineHost};
 use sgi_engine::inject::Point;
-use sgi_engine::{BoardEngine, GpuLoss};
+use sgi_engine::{BoardEngine, Fault, GpuLoss};
+use sgi_gpu_core::Gpu;
+use sgi_kona::dev::kona::engine::KonaEngine;
+use sgi_kona::ffi::IrisKonaConfig;
 use sgi_odyssey::dev::odyssey::engine::VproEngine;
-use sgi_odyssey::ffi::{new_on, IrisVproConfig};
+use sgi_odyssey::ffi::IrisVproConfig;
 
 use crate::device::{from_c, SgiGpu};
 use crate::frame::SgiGpuFrame;
 use crate::scanout_common::{compose_job, DoneFn, Raw, Worker};
+
+/// Build an engine on the process-wide device with `make`, which gets the device and the loss target.
+/// NULL, with the reason logged, if the device does not open or `make` fails.
+fn build_on(gpu: *mut SgiGpu, make: impl FnOnce(Arc<Gpu>, Arc<GpuLoss>) -> *mut IrisEngine) -> *mut IrisEngine {
+    let Some(dev) = from_c(gpu) else { return std::ptr::null_mut() };
+    let shared = match dev.wait_open() {
+        Ok(g) => g,
+        Err(e) => {
+            log::error!("engine on the shared GPU: {e}");
+            return std::ptr::null_mut();
+        }
+    };
+    let loss = GpuLoss::new();
+    dev.watch(&loss);
+    let engine = make(shared, Arc::clone(&loss));
+    if engine.is_null() {
+        dev.unwatch(&loss);
+    } else {
+        dev.bind(&loss, engine as usize);
+    }
+    engine
+}
 
 /// `sgi_odyssey_new` over the process-wide device, so its frames can be lent; `common.gpu` is
 /// not read (`SGI_GPU` picks the adapter). NULL, with the reason logged, on failure.
@@ -23,23 +48,16 @@ use crate::scanout_common::{compose_job, DoneFn, Raw, Worker};
 /// As `sgi_odyssey_new`; `gpu` is from `sgi_gpu_open`.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_vpro_engine_new(cfg: *const IrisVproConfig, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
-    let Some(dev) = from_c(gpu) else { return std::ptr::null_mut() };
-    let shared = match dev.wait_open() {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("sgi_gpu_vpro_engine_new: GPU: {e}");
-            return std::ptr::null_mut();
-        }
-    };
-    let loss = GpuLoss::new();
-    dev.watch(&loss);
-    let engine = unsafe { new_on(cfg, host, shared, Arc::clone(&loss)) };
-    if engine.is_null() {
-        dev.unwatch(&loss);
-    } else {
-        dev.bind(&loss, engine as usize);
-    }
-    engine
+    build_on(gpu, |g, loss| unsafe { sgi_odyssey::ffi::new_on(cfg, host, g, loss) })
+}
+
+/// As `sgi_gpu_vpro_engine_new` for `sgi_kona_new`.
+///
+/// # Safety
+/// As `sgi_kona_new`; `gpu` is from `sgi_gpu_open`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_kona_engine_new(cfg: *const IrisKonaConfig, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
+    build_on(gpu, |g, loss| unsafe { sgi_kona::ffi::new_on(cfg, host, g, loss) })
 }
 
 /// A number that changes whenever the VPro engine's picture may have, as `frame_generation`; 0 if
@@ -52,9 +70,38 @@ pub unsafe extern "C" fn sgi_gpu_vpro_frame_generation(engine: *mut IrisEngine) 
     unsafe { call::<VproEngine, _>(engine, Point::Pixel, 0, |e| BoardEngine::frame_generation(e, 0)) }
 }
 
+/// Which board's engine a handle holds.
+#[derive(Clone, Copy)]
+enum Kind {
+    Vpro,
+    Kona,
+}
+
+/// What the lend asks of an engine's head 0, object-safe where `BoardEngine` is not.
+trait LendEngine {
+    fn size(&self) -> Option<(u32, u32)>;
+    fn generation(&self) -> u64;
+    fn compose_into(&mut self, dst: &dyn std::any::Any, stride_words: u32) -> Result<Option<(u32, u32)>, Fault>;
+}
+
+impl<E: BoardEngine> LendEngine for E {
+    fn size(&self) -> Option<(u32, u32)> {
+        BoardEngine::frame_size(self, 0)
+    }
+
+    fn generation(&self) -> u64 {
+        BoardEngine::frame_generation(self, 0)
+    }
+
+    fn compose_into(&mut self, dst: &dyn std::any::Any, stride_words: u32) -> Result<Option<(u32, u32)>, Fault> {
+        BoardEngine::compose_into(self, 0, dst, stride_words)
+    }
+}
+
 pub struct SgiGpuEngineLend {
     gpu: &'static SgiGpu,
     engine: Raw<IrisEngine>,
+    kind: Kind,
     worker: Worker,
     frames: AtomicU64,
     /// A compose failed and none has worked since: one message per run of failures.
@@ -62,29 +109,33 @@ pub struct SgiGpuEngineLend {
 }
 
 /// What the engine says of head 0 through `f`, or None once the engine is detached.
-fn with_engine<R>(l: &SgiGpuEngineLend, f: impl FnOnce(&mut VproEngine) -> R) -> Option<R> {
-    if l.engine.get().is_null() {
+fn with_engine<R>(l: &SgiGpuEngineLend, f: impl FnOnce(&mut dyn LendEngine) -> R) -> Option<R> {
+    let h = l.engine.get();
+    if h.is_null() {
         return None;
     }
     let mut out = None;
-    unsafe { call::<VproEngine, _>(l.engine.get(), Point::Pixel, (), |e| out = Some(f(e))) };
+    match l.kind {
+        Kind::Vpro => unsafe { call::<VproEngine, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
+        Kind::Kona => unsafe { call::<KonaEngine<CMem>, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
+    }
     out
 }
 
 impl SgiGpuEngineLend {
     fn size(&self) -> Option<(u32, u32)> {
-        with_engine(self, |e| BoardEngine::frame_size(e, 0)).flatten()
+        with_engine(self, |e| e.size()).flatten()
     }
 
     fn generation(&self) -> u64 {
-        with_engine(self, |e| BoardEngine::frame_generation(e, 0)).unwrap_or(0)
+        with_engine(self, |e| e.generation()).unwrap_or(0)
     }
 
     /// Compose the engine's picture straight into `frame`. None if there is none, or if the
     /// engine's size is not the frame's (`size` has it, for the shell to take).
     fn compose(&mut self, frame: &SgiGpuFrame, done: DoneFn, opaque: Raw<c_void>) -> Option<u64> {
         let generation = self.generation();
-        let composed = with_engine(self, |e| BoardEngine::compose_into(e, 0, frame.buffer(), frame.stride_words()))?;
+        let composed = with_engine(self, |e| e.compose_into(frame.buffer(), frame.stride_words()))?;
         let size = match composed {
             Ok(Some(size)) => size,
             Ok(None) => return None,
@@ -108,21 +159,34 @@ impl SgiGpuEngineLend {
     }
 }
 
-/// Lend the VPro engine `engine`'s head 0 to display images on `gpu`, which the engine was built on
-/// (`sgi_gpu_vpro_engine_new`). NULL if the pass cannot be built.
-///
-/// # Safety
-/// Both are live; `engine` stays until `sgi_gpu_engine_lend_free`.
-#[no_mangle]
-pub unsafe extern "C" fn sgi_gpu_vpro_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
+fn lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu, kind: Kind) -> *mut SgiGpuEngineLend {
     let Some(dev) = from_c(gpu) else { return std::ptr::null_mut() };
     match Worker::new("sgi-gpu lend") {
-        Ok(worker) => Box::into_raw(Box::new(SgiGpuEngineLend { gpu: dev, engine: Raw(engine), worker, frames: AtomicU64::new(0), failing: false })),
+        Ok(worker) => Box::into_raw(Box::new(SgiGpuEngineLend { gpu: dev, engine: Raw(engine), kind, worker, frames: AtomicU64::new(0), failing: false })),
         Err(e) => {
             eprintln!("sgi-gpu: engine lend: {e}");
             std::ptr::null_mut()
         }
     }
+}
+
+/// Lend the VPro engine `engine`'s head 0 to display images on `gpu`, which the engine was built on
+/// (`sgi_gpu_vpro_engine_new`). NULL if the glue cannot be built.
+///
+/// # Safety
+/// Both are live; `engine` stays until `sgi_gpu_engine_lend_detach`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_vpro_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
+    lend_new(engine, gpu, Kind::Vpro)
+}
+
+/// As `sgi_gpu_vpro_lend_new` for a KONA engine (`sgi_gpu_kona_engine_new`).
+///
+/// # Safety
+/// As `sgi_gpu_vpro_lend_new`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_kona_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
+    lend_new(engine, gpu, Kind::Kona)
 }
 
 /// Stop using the engine, before the shell frees it; later calls find nothing to compose.
@@ -233,6 +297,59 @@ mod tests {
         unsafe { (*opaque.cast::<std::sync::atomic::AtomicU8>()).store(1 + ok as u8, Ordering::SeqCst) };
     }
 
+    /// What the glue owes every kind: an image of another size is refused or dropped with no fault, `size`
+    /// has the size to remake it at, and an image of that size is composed and `done(ok)` runs.
+    fn refuses_wrong_sizes_and_takes_its_own(lend: &mut SgiGpuEngineLend, gpu: &Arc<Gpu>, (w, h): (u32, u32)) {
+        let handle = lend.engine.get();
+        let done = std::sync::atomic::AtomicU8::new(0);
+        let opaque = || Raw((&raw const done).cast_mut().cast::<c_void>());
+        let small = SgiGpuFrame::new(gpu, 640, 480).unwrap();
+        assert!(lend.compose(&small, finished, opaque()).is_none(), "too small for {w} by {h}");
+        assert_eq!(lend.size(), Some((w, h)), "the size to make the image at");
+        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault");
+        let big = SgiGpuFrame::new(gpu, 1920, 1200).unwrap();
+        assert!(lend.compose(&big, finished, opaque()).is_none(), "larger than the picture is not published");
+        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault");
+        let fits = SgiGpuFrame::new(gpu, w, h).unwrap();
+        assert!(lend.compose(&fits, finished, opaque()).is_some(), "an image of the engine's size takes it");
+        lend.worker.quiesce();
+        assert_eq!(done.load(Ordering::SeqCst), 2, "done(ok) ran");
+        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null());
+    }
+
+    unsafe extern "C" fn no_ram_read(_: *mut c_void, _: u64, buf: *mut u8, len: usize, _: u32) -> std::ffi::c_int {
+        unsafe { std::ptr::write_bytes(buf, 0, len) };
+        0
+    }
+
+    unsafe extern "C" fn no_ram_write(_: *mut c_void, _: u64, _: *const u8, _: usize, _: u32) -> std::ffi::c_int {
+        0
+    }
+
+    /// The same for a KONA engine built the way the shell builds it. The managed area is the default until
+    /// the board's firmware starts, so a size change is out of reach here.
+    #[test]
+    fn a_kona_engine_refuses_wrong_sizes_and_takes_its_own() {
+        use sgi_engine::ffi::{iris_engine_free, iris_engine_write, IrisEngineConfig, IrisEngineHost, IRIS_ENGINE_ABI_VERSION, IRIS_ENGINE_OK};
+        let host = IrisEngineHost { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisEngineHost>() as u32, user: std::ptr::null_mut(), ram_read: Some(no_ram_read), ram_write: Some(no_ram_write), bus_read: None, bus_write: None, notify: None };
+        let loss = GpuLoss::new();
+        let Ok(gpu) = Gpu::new(&GpuOptions::default(), loss.callback()) else { return };
+        let ir2 = std::ffi::CString::new("ir2").unwrap();
+        let common = IrisEngineConfig { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisKonaConfig>() as u32, mode: 0, queue_ops: 0, gpu: 0, gpu_backend: std::ptr::null(), lent_ptr: std::ptr::null_mut(), lent_len: 0, reserved: [0; 4] };
+        let cfg = IrisKonaConfig {
+            common, product: ir2.as_ptr(), rm_count: 1, identity_index: 0, host_widget: 0, widget: 0, probe: 0, managed_width: 0, managed_height: 0, pool_threads: 0, pool_tile: 32,
+            geometry: std::ptr::null(), rm_type: std::ptr::null(), display: std::ptr::null(), pixel_depth: std::ptr::null(), texture_mb: 0, channels: 0, ktown2: 0, parts: std::ptr::null(), num_parts: 0,
+            shared_identity: 0, geometry_serial: 0, flags: 0, user: std::ptr::null_mut(), flash_image: std::ptr::null(), flash_len: 0, flash_write: None, dma_widget: None,
+        };
+        let handle = unsafe { sgi_kona::ffi::new_on(&cfg, &host, Arc::clone(&gpu), loss) };
+        assert!(!handle.is_null());
+        assert_eq!(unsafe { iris_engine_write(handle, 0, 32, 1) }, IRIS_ENGINE_OK);
+        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Kona, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
+        refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
+        lend.engine = Raw(std::ptr::null_mut());
+        unsafe { iris_engine_free(handle) };
+    }
+
     /// An image too small for the engine's picture is refused, not composed into: the engine goes on
     /// (it stopped the machine before), the size is there to resize by, and an image of that size works.
     #[test]
@@ -250,18 +367,8 @@ mod tests {
             word(&mut engine, v);
         }
         let handle = build(|| Some(engine));
-        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
-        let done = std::sync::atomic::AtomicU8::new(0);
-        let opaque = || Raw((&raw const done).cast_mut().cast::<c_void>());
-        let small = SgiGpuFrame::new(&gpu, 640, 480).unwrap();
-        assert!(lend.compose(&small, finished, opaque()).is_none(), "too small for 1280 by 1024");
-        assert_eq!(lend.size(), Some((1280, 1024)), "the size to make the image at");
-        assert_eq!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), true, "no fault");
-        let fits = SgiGpuFrame::new(&gpu, 1280, 1024).unwrap();
-        assert!(lend.compose(&fits, finished, opaque()).is_some(), "an image of the engine's size takes it");
-        lend.worker.quiesce();
-        assert_eq!(done.load(Ordering::SeqCst), 2, "done(ok) ran");
-        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null());
+        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Vpro, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
+        refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
         lend.engine = Raw(std::ptr::null_mut());
         unsafe { sgi_engine::ffi::iris_engine_free(handle) };
     }
