@@ -4113,7 +4113,7 @@ def compile_model(model: dict) -> dict:
     ip53_runtime = machine.get("emulation", {}).get("ip53_runtime")
     if ip53_runtime is not None:
         topology["ip53_runtime"] = _compile_ip53_runtime(
-            ip53_runtime, ip53_graph_nodes, pci_host_bridges)
+            ip53_runtime, ip53_graph_nodes, pci_host_bridges, xio_attachments)
     # One board per record: every R16000 of an IP53-family record is the
     # one processor its board fits, so a composition cannot mix an IP53
     # node with an IP59 one, nor a Cx-brick's four nodes across boards.
@@ -4133,11 +4133,12 @@ def compile_model(model: dict) -> dict:
 
 
 def _compile_ip53_runtime(raw: dict, ip53_nodes: list,
-                          pci_host_bridges: list) -> dict:
+                          pci_host_bridges: list,
+                          xio_attachments: list) -> dict:
     """The authored IP53 runtime profile, checked against the topology it
-    describes: it needs IP53 node boards, and every PIC host must select
+    describes: it needs IP53 node boards, every PIC host must select
     the profile's own PIC compatibility profile, which the emulator
-    otherwise refuses at launch.
+    otherwise refuses at launch, and no PIC may sit on the host's own port.
     """
     if not ip53_nodes:
         raise CompileError("an IP53 runtime profile requires IP53 node boards")
@@ -4146,6 +4147,11 @@ def _compile_ip53_runtime(raw: dict, ip53_nodes: list,
             raise CompileError(
                 f"PIC host '{host['id']}' does not select the IP53 runtime "
                 f"profile's {raw['pic_profile']}")
+        if (xio_attachments[host["xio_attachment_index"]]["widget"]
+                == raw.get("host_widget", 10)):
+            raise CompileError(
+                f"PIC host '{host['id']}' sits on the IP53 runtime "
+                "profile's host widget")
     counts = [board["processors"] for board in raw.get("node_boards", [])]
     if len(set(counts)) != len(counts):
         raise CompileError(

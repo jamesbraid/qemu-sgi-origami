@@ -1,11 +1,22 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Onyx 4 host with an IP59 node board. The default and only record is the
-# IP59: no source gives the Onyx 4 host an IP53 processor tuple, so the
-# topology offers no IP53 board.
+# Onyx 4 host with an IP59 node board, alone or with a G2 graphics brick.
+# The default and only node-board record is the IP59: no source gives the
+# Onyx 4 host an IP53 processor tuple, so no topology offers an IP53 board.
 configuration_version: 1
-board: ip59
 layers:
   - layers/architectures/sn1.yaml
   - layers/assemblies/ip53.yaml
-  - layers/modules/ip59-onyx4-module.yaml
-  - layers/products/onyx4.yaml
+variants:
+  - id: host
+    name: onyx4
+    board: ip59
+    default: true
+    layers:
+      - layers/modules/ip59-onyx4-module.yaml
+      - layers/products/onyx4.yaml
+  - id: g2
+    name: onyx4-g2
+    board: ip59
+    layers:
+      - layers/modules/ip59-onyx4-g2-module.yaml
+      - layers/products/onyx4-g2.yaml

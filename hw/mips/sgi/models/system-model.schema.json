@@ -112,7 +112,7 @@
         "required": ["composition", "machine"],
         "properties": {
           "composition": { "required": ["product"], "properties": {
-            "product": { "enum": ["origin350-ip53", "origin350-ip59", "onyx4", "onyx350-ip53", "onyx350-ip59", "tezro-one-processor", "tezro-ip53", "tezro-ip59", "tezro-rack-ip53", "tezro-rack-ip59"] }
+            "product": { "enum": ["origin350-ip53", "origin350-ip59", "onyx4", "onyx4-g2", "onyx350-ip53", "onyx350-ip59", "tezro-one-processor", "tezro-ip53", "tezro-ip59", "tezro-rack-ip53", "tezro-rack-ip59"] }
           } },
           "machine": {
             "required": ["generation", "harness", "emulation"],
@@ -363,6 +363,12 @@
                   "description": "The compatibility profile every PIC host selects once the IP53 runtime is authorized."
                 },
                 "l1_irouter_compat": { "type": "boolean" },
+                "host_widget": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 15,
+                  "description": "The crossbar port the node's Bedrock holds, which no PIC of the topology may take. Absent means 10."
+                },
                 "node_boards": {
                   "type": "array",
                   "minItems": 1,

@@ -3476,6 +3476,10 @@ static bool sn1_node_create_bedrock(SN1NodeState *node, MachineState *machine,
         !g_strcmp0(SGI_MACHINE_GET_CLASS(machine)->product, "onyx350")) {
         qdev_prop_set_uint8(node->bedrock, "host-widget", 0xb);
     }
+    if (node->ip53_assembly_validated && node->ip53_host_widget) {
+        qdev_prop_set_uint8(node->bedrock, "host-widget",
+                            node->ip53_host_widget);
+    }
     qdev_prop_set_uint8(node->bedrock, "local-region", node->local_region);
     qdev_prop_set_uint8(node->bedrock, "initiator-region",
                         node->initiator_region);
@@ -4204,6 +4208,7 @@ static const Property sn1_node_properties[] = {
      */
     DEFINE_PROP_BOOL("l1-irouter-compat", SN1NodeState, l1_irouter_compat,
                      false),
+    DEFINE_PROP_UINT8("ip53-host-widget", SN1NodeState, ip53_host_widget, 0),
     DEFINE_PROP_UINT32("l1-type-code", SN1NodeState, l1_type_code, 0),
     DEFINE_PROP_INT32("l1-revision-major", SN1NodeState, l1_revision[0], -1),
     DEFINE_PROP_INT32("l1-revision-minor", SN1NodeState, l1_revision[1], -1),

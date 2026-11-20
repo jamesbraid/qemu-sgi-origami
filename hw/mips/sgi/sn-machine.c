@@ -1598,7 +1598,7 @@ static const SGIModelTopology *sgi_machine_chassis(MachineState *machine)
 
 static bool sgi_machine_preflight_io_descriptors(
     const SGIModelTopology *t, bool allow_ip53_fixture,
-    bool allow_ip53_runtime, bool tezro, Error **errp);
+    bool allow_ip53_runtime, bool second_pic, Error **errp);
 
 /*
  * The profile a PIC host must select: the IP53 runtime profile's own when
@@ -1612,6 +1612,13 @@ static SGIModelPicCompatibilityProfile sgi_machine_ip53_pic_profile(
         return t->ip53_runtime->pic_profile;
     }
     return SGI_MODEL_PIC_COMPATIBILITY_PROFILE_PIC_REV3_BEDROCK;
+}
+
+/* The crossbar port the node's Bedrock holds; no PIC may take it. */
+static uint8_t sgi_machine_ip53_host_widget(const SGIModelTopology *t)
+{
+    return t->ip53_runtime && t->ip53_runtime->has_host_widget ?
+           t->ip53_runtime->host_widget : 10;
 }
 
 /*
@@ -2773,7 +2780,8 @@ static const SGIModelTopology *sgi_machine_resolve(MachineState *machine,
     }
     if (!s->view || !sgi_machine_preflight_io_descriptors(
             s->view, allow_ip53_fixture, allow_ip53_runtime,
-            g_strcmp0(smc->product, "tezro") == 0, errp)) {
+            !g_strcmp0(smc->product, "tezro") ||
+            !g_strcmp0(smc->product, "onyx4"), errp)) {
         s->view = NULL;
         return NULL;
     }
@@ -5400,7 +5408,8 @@ static bool sgi_machine_create_pic_hosts(SGIMachineState *s,
             qdev_prop_set_enum(DEVICE(pic), "compatibility-profile",
                                host->compatibility_profile);
             qdev_prop_set_bit(DEVICE(pic), "test-fixture", false);
-            qdev_prop_set_uint8(DEVICE(pic), "pxbow-host-widget", 10);
+            qdev_prop_set_uint8(DEVICE(pic), "pxbow-host-widget",
+                                sgi_machine_ip53_host_widget(t));
             qdev_prop_set_uint8(DEVICE(pic), "pxbow-pic-widget",
                                 attachment->widget);
             for (board_entry = t->io_boards; board_entry;
@@ -7784,7 +7793,8 @@ static bool sgi_machine_ip53_fingerprint(
     sgi_machine_fingerprint_u32(checksum, runtime_permission ? 14 : 7);
     sgi_machine_fingerprint_u8(checksum, runtime_permission);
     sgi_machine_fingerprint_u32(checksum, runtime_permission ? 1 : 0);
-    sgi_machine_fingerprint_u32(checksum, runtime_permission ? 10 : 0);
+    sgi_machine_fingerprint_u32(checksum, runtime_permission ?
+                                sgi_machine_ip53_host_widget(t) : 0);
     sgi_machine_fingerprint_u32(checksum,
                                 runtime_permission ? pxbow_revision : 0);
     sgi_machine_fingerprint_string(checksum, t->product ? t->product : "");
@@ -9107,7 +9117,7 @@ static bool sgi_machine_validate_board_kinds(const SGIModelTopology *t,
 /* Validate optional XIO and PCI board references before config resolution. */
 static bool sgi_machine_preflight_io_descriptors(
     const SGIModelTopology *t, bool allow_ip53_fixture,
-    bool allow_ip53_runtime, bool tezro, Error **errp)
+    bool allow_ip53_runtime, bool second_pic, Error **errp)
 {
     g_autofree const SGIModelIoBoard **boards = NULL;
     g_autofree const SGIModelPciHostBridge **hosts = NULL;
@@ -9124,7 +9134,7 @@ static bool sgi_machine_preflight_io_descriptors(
     bool has_io9 = false;
     bool has_ip53 = false;
     bool all_ip53 = true;
-    size_t expected_host_count = tezro ? 0 : 1;
+    size_t expected_host_count = second_pic ? 0 : 1;
     const SGIModelNodeList *node_entry;
 
     for (node_entry = t->nodes; node_entry; node_entry = node_entry->next) {
@@ -9138,9 +9148,11 @@ static bool sgi_machine_preflight_io_descriptors(
 
     boards = sgi_model_io_board_array(t->io_boards, &board_count);
     hosts = sgi_model_pci_host_bridge_array(t->pci_host_bridges, &host_count);
-    if (tezro && allow_ip53_runtime) {
+    /* The Tezro's second PIC and the Onyx4's G2 brick make two. */
+    if (second_pic && allow_ip53_runtime) {
         if (host_count == 0 || host_count > 2) {
-            error_setg(errp, "Tezro runtime profile requires one or two PIC hosts");
+            error_setg(errp, "IP53 runtime profile requires one or two "
+                       "PIC hosts");
             return false;
         }
         expected_host_count = host_count;
@@ -10480,6 +10492,9 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                 if (t->ip53_runtime) {
                     qdev_prop_set_bit(DEVICE(node), "l1-irouter-compat",
                                       t->ip53_runtime->l1_irouter_compat);
+                    qdev_prop_set_uint8(DEVICE(node), "ip53-host-widget",
+                                        t->ip53_runtime->has_host_widget ?
+                                        t->ip53_runtime->host_widget : 0);
                 }
                 qdev_prop_set_uint8(DEVICE(node), "bedrock-revision",
                                     config->revision);

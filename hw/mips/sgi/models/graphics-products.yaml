@@ -107,3 +107,15 @@ families:
       - {product: rad4-km, name: RAD4-KM,
          description: "PCI 12d1:0105, keyboard and mouse"}
     settings: []
+
+  # ATI R300 and R350 (Onyx4 graphics brick pipes), PCI functions.
+  - family: voyager
+    device: ati-r300
+    gpu-property: x-gpu
+    name: ATI R300
+    products:
+      - {product: x1, name: FireGL X1,
+         description: "R300, PCI 1002:4e47"}
+      - {product: x2, name: FireGL X2,
+         description: "R350, PCI 1002:4e4b, 256 MB frame buffer"}
+    settings: []

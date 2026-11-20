@@ -1688,10 +1688,13 @@
 #
 # @psitech: PsiTech RAD boards (psitech-rad4)
 #
+# @voyager: ATI R300 and R350 pipes of the Onyx4 graphics brick
+#     (ati-r300), PCI functions placed like the PsiTech card
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGraphicsFamilyKind',
-  'data': ['mgras', 'odyssey', 'kona', 'psitech'] }
+  'data': ['mgras', 'odyssey', 'kona', 'psitech', 'voyager'] }
 
 ##
 # @SGIModelGraphicsFidelity:
@@ -1830,7 +1833,8 @@
 #
 # @device: the ``-device`` type that builds it
 #
-# @name: the family's name (IMPACT, VPro, InfiniteReality, PsiTech)
+# @name: the family's name (IMPACT, VPro, InfiniteReality, PsiTech,
+#     ATI R300)
 #
 # @gpu-property: the bool property of @device that draws on the host's
 #     GPU; absent when the device has none.  A @board-property setting
@@ -2058,6 +2062,9 @@
 # @l1-irouter-compat: whether the node's L1 answers the
 #     router-compatible command set and reports a first port speed
 #
+# @host-widget: the crossbar port the node's Bedrock holds, which no
+#     PIC of the topology may take; absent means 10
+#
 # @node-boards: the node-board identities the L1 reports, one per
 #     processor count a node may fit; absent where the node keeps the
 #     L1's generic record
@@ -2067,6 +2074,7 @@
 { 'struct': 'SGIModelIp53Runtime',
   'data': { 'pic-profile': 'SGIModelPicCompatibilityProfile',
             'l1-irouter-compat': 'bool',
+            '*host-widget': 'uint8',
             '*node-boards': ['SGIModelIp53NodeBoard'] } }
 
 ##

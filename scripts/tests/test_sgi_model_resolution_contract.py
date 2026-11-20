@@ -2566,6 +2566,112 @@ class SystemModelResolutionTests(unittest.TestCase):
             layer = self.resolver._layer(path)
         self.assertEqual(layer["data"]["components"][0]["sources"], ["a bare citation"])
 
+    def write_extending_pair(self, directory, extension):
+        base = pathlib.Path(directory) / "base.yaml"
+        base.write_text(yaml.safe_dump({
+            "layer_version": 1,
+            "layer": {
+                "kind": "module", "id": "base-module",
+                "requires": {"assembly": "ip29"},
+                "data": {"components": [{
+                    "id": "chassis", "name": "Chassis", "kind": "chassis",
+                    "provenance": "vendor-document", "sources": ["a citation"],
+                }], "buses": []},
+            },
+        }, sort_keys=False))
+        path = pathlib.Path(directory) / "extended.yaml"
+        path.write_text(yaml.safe_dump({
+            "layer_version": 1,
+            "layer": {"kind": "module", "id": "extended-module",
+                      "extends": "base.yaml", **extension},
+        }, sort_keys=False))
+        return path
+
+    def test_extending_layer_adds_to_its_base_and_keeps_its_own_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_extending_pair(directory, {
+                "data": {"components": [{
+                    "id": "brick", "name": "Brick", "kind": "chassis",
+                    "provenance": "derived", "sources": ["another"],
+                }]},
+            })
+            layer = self.resolver._layer(path)
+        self.assertEqual(layer["id"], "extended-module")
+        self.assertEqual(layer["requires"], {"assembly": "ip29"})
+        self.assertEqual(
+            [item["id"] for item in layer["data"]["components"]],
+            ["chassis", "brick"])
+        self.assertNotIn("extends", layer)
+
+    def test_extending_layer_can_omit_a_base_field_and_only_a_present_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_extending_pair(
+                directory, {"omit": ["data.buses"]})
+            self.assertNotIn("buses", self.resolver._layer(path)["data"])
+            path = self.write_extending_pair(
+                directory, {"omit": ["data.missing"]})
+            with self.assertRaisesRegex(
+                    self.resolver.ResolutionError, r"omits 'data.missing'"):
+                self.resolver._layer(path)
+
+    def test_omit_without_extends_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_extending_pair(directory, {})
+            document = yaml.safe_load(path.read_text())
+            document["layer"].pop("extends")
+            document["layer"]["omit"] = ["data.buses"]
+            path.write_text(yaml.safe_dump(document))
+            with self.assertRaisesRegex(
+                    self.resolver.ResolutionError, r"omit without extends"):
+                self.resolver._layer(path)
+
+    def test_extending_layer_refuses_another_kind_a_path_and_a_cycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_extending_pair(directory, {})
+            document = yaml.safe_load(path.read_text())
+            document["layer"]["kind"] = "product"
+            path.write_text(yaml.safe_dump(document))
+            with self.assertRaisesRegex(
+                    self.resolver.ResolutionError, r"another kind"):
+                self.resolver._layer(path)
+            document["layer"]["kind"] = "module"
+            document["layer"]["extends"] = "../base.yaml"
+            path.write_text(yaml.safe_dump(document))
+            with self.assertRaisesRegex(
+                    self.resolver.ResolutionError, r"own directory"):
+                self.resolver._layer(path)
+            document["layer"]["extends"] = "extended.yaml"
+            path.write_text(yaml.safe_dump(document))
+            with self.assertRaisesRegex(
+                    self.resolver.ResolutionError, r"extends itself"):
+                self.resolver._layer(path)
+
+    def test_g2_layers_are_their_host_layers_plus_the_brick(self):
+        layers = INPUTS / "layers"
+        for kind, host, g2 in (
+                ("modules", "ip59-onyx4-module", "ip59-onyx4-g2-module"),
+                ("products", "onyx4", "onyx4-g2")):
+            with self.subTest(layer=g2):
+                base = self.resolver._layer(layers / kind / f"{host}.yaml")
+                extended = self.resolver._layer(layers / kind / f"{g2}.yaml")
+                if kind == "modules":
+                    for field in ("components", "buses", "connections"):
+                        self.assertEqual(
+                            extended["data"][field][
+                                :len(base["data"][field])],
+                            base["data"][field])
+                    self.assertEqual(
+                        [item["id"] for item in
+                         extended["data"]["components"][
+                             len(base["data"]["components"]):]],
+                        ["g2-brick", "g2-board", "g2"])
+                else:
+                    self.assertEqual(
+                        extended["topology"], base["topology"])
+                    self.assertEqual(
+                        extended["population"], base["population"])
+                    self.assertIn("graphics", extended)
+
     def test_module_instance_rejects_invalid_containment_or_missing_capture_basis(self):
         for components, message in (
                 ([{"id": "board-a", "parent": "board-b"},
@@ -4035,7 +4141,7 @@ class CompositionVariantTests(unittest.TestCase):
         self.assertNotEqual(check_schema(default, checked), [])
 
     def test_a_composition_without_variants_is_its_own_default(self):
-        model = _resolver.load_system_model(INPUTS / "onyx4.yaml")
+        model = _resolver.load_system_model(INPUTS / "origin300.yaml")
         self.assertNotIn("variant", model["composition"])
         self.assertIsNone(_resolver.model_variant(model))
         self.assertTrue(_resolver.is_default_variant(model))

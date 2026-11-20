@@ -14494,6 +14494,294 @@
         ],
         "vm-needs-icount": false
       },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:ioc4_serial_0",
+          "kind": "second-port",
+          "launcher-name": "ioc4-serial-0",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:ioc4_serial_1",
+          "kind": "second-port",
+          "launcher-name": "ioc4-serial-1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:ioc4_serial_2",
+          "kind": "second-port",
+          "launcher-name": "ioc4-serial-2",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:ioc4_serial_3",
+          "kind": "second-port",
+          "launcher-name": "ioc4-serial-3",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        4
+      ],
+      "default-cpu-model": "R16000",
+      "default-topology": "onyx4",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        8
+      ],
+      "display-name": "Onyx 4 UltimateVision host with a G2 brick (IP59)",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/6.5.30/ip35prom.payload.bin",
+        "kind": "ip35-prom",
+        "per-node-flash": false,
+        "sha256": "554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b",
+        "size": 1476264
+      },
+      "hostid-source": "text",
+      "id": "onyx4-g2.4",
+      "init-inputs": [
+        {
+          "kind": "ip35-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [],
+      "launch-recipe": "ip53-discovery",
+      "machine-options": "onyx4,topology=onyx4-g2,nodes=1",
+      "memory-per-node-mib": {
+        "accepted": [
+          8192
+        ],
+        "default": 8192
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "unsupported",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "tg0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0,
+            "required-prefix": "08:00:69"
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 16,
+        "clock-hz": 1000000000,
+        "id": "r16000-1000mhz-16mb",
+        "part": "R16000"
+      },
+      "product": "onyx4",
+      "prom-dialogue": "none",
+      "resources": [
+        {
+          "argument": "-drive if=pflash,unit=N",
+          "count": 1,
+          "kind": "boot-flash",
+          "scope": "board",
+          "size": 16777216
+        }
+      ],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "ioc4_serial_0",
+          "kind": "second-port",
+          "name": "ioc4-serial-0",
+          "node": 0,
+          "serial": 1
+        },
+        {
+          "chardev": "ioc4_serial_1",
+          "kind": "second-port",
+          "name": "ioc4-serial-1",
+          "node": 0,
+          "serial": 2
+        },
+        {
+          "chardev": "ioc4_serial_2",
+          "kind": "second-port",
+          "name": "ioc4-serial-2",
+          "node": 0,
+          "serial": 3
+        },
+        {
+          "chardev": "ioc4_serial_3",
+          "kind": "second-port",
+          "name": "ioc4-serial-3",
+          "node": 0,
+          "serial": 4
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "default": "8193",
+          "default-provenance": "approximated",
+          "name": "board-id-word",
+          "required": false
+        },
+        {
+          "name": "bedrock-revision",
+          "required": false
+        },
+        {
+          "name": "l1-type-code",
+          "required": false
+        },
+        {
+          "name": "l1-revision",
+          "required": false
+        },
+        {
+          "name": "prid",
+          "required": false
+        },
+        {
+          "name": "chassis-eeprom",
+          "required": false,
+          "slots": {
+            "keys": [
+              "0"
+            ],
+            "labels": [
+              "node 0 node-board"
+            ],
+            "scope": "board"
+          }
+        },
+        {
+          "name": "board-eeprom",
+          "required": false,
+          "slots": {
+            "keys": [
+              "0"
+            ],
+            "labels": [
+              "node 0 node-board"
+            ],
+            "scope": "board"
+          }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "gpu",
+          "required": false
+        }
+      ],
+      "smdk": {
+        "diagnostic-mac-bootarg": false,
+        "discovery-prerequisites": [],
+        "package-path": "assets/boot/smdk",
+        "requires-boot-flash": false,
+        "requires-network-identity": false,
+        "tftp-mode": "fixed"
+      },
+      "smp": 4,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 16777216
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 32768
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0-clock",
+          "read-only": false,
+          "size": 16
+        }
+      ],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
+      "target": "mips64",
+      "topology": "onyx4-g2"
+    },
+    {
+      "clock": {
+        "default-rtc": "vm",
+        "icount-off": true,
+        "icount-shifts": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "rtc": [
+          "host",
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
       "console": "ioc3-serial-a",
       "consoles": [
         {
@@ -53540,12 +53828,6 @@
       "product": "onyx350"
     },
     {
-      "description": "The selected Onyx 350 base compute module supplies boot IO9, CPUs and memory. A G2 attaches as an I/O brick through the host's XIO connector. It adds no compute node. The separate G2N product instead adds a node board, processors and memory over NUMAlink. Graphics internals, G2 widget identity, host ASIC revisions, PCI device numbers and installed DIMMs are unknown or outside this reference.",
-      "display-name": "Onyx4 host with G2",
-      "name": "onyx4-g2",
-      "product": "onyx4"
-    },
-    {
       "description": "This selected host is an Onyx 350 base compute module with boot IO9. A G2N contributes another node board, two selected processors and memory over NUMAlink. G2N has no boot I/O and cannot run alone. Graphics internals are outside this reference. The guide's G2 brick is an I/O device attached over XIO and is not a compute node. G2N board revision, fabric port numbers, ASIC widgets, PCI device numbers and installed DIMMs are unknown.",
       "display-name": "Onyx4 host with G2N",
       "name": "onyx4-g2n",
@@ -62261,6 +62543,7 @@
         "machine-type": 0
       },
       "ip53-runtime": {
+        "host-widget": 10,
         "l1-irouter-compat": true,
         "node-boards": [
           {
@@ -62406,6 +62689,342 @@
       "product": "onyx4",
       "routers": [],
       "xio-attachments": [
+        {
+          "crossbar-index": -1,
+          "node-index": 0,
+          "widget": 15
+        }
+      ],
+      "xio-slots": []
+    },
+    {
+      "board": "ip59",
+      "cables": [],
+      "console": 0,
+      "controllers": [
+        {
+          "id": "l1",
+          "kind": "l1",
+          "l1": {
+            "cpu-context": {
+              "cpu-clock-hz": 1000000000,
+              "cpu-mode-word": 1257091973,
+              "hub-clock-hz": 200000000
+            },
+            "reported-type": 55,
+            "revision": {
+              "major": 1,
+              "minor": 18,
+              "patch": 5
+            }
+          },
+          "module-index": 0
+        }
+      ],
+      "crossbars": [],
+      "description": "Onyx 4 host, IP59 node board, G2 graphics brick",
+      "generation": "sn1",
+      "graphics": {
+        "headless": true,
+        "max-pipes": 2,
+        "slots": [
+          {
+            "changeable": false,
+            "description": "G2 pipe 0, PCI device 1 on head 0 of the G2's PIC",
+            "families": [
+              {
+                "device": "ati-r300",
+                "family": "voyager",
+                "gpu-property": "x-gpu",
+                "name": "ATI R300",
+                "products": [
+                  {
+                    "description": "R300, PCI 1002:4e47",
+                    "fidelity": "implemented",
+                    "name": "FireGL X1",
+                    "pairing": "established",
+                    "product": "x1",
+                    "settings": []
+                  },
+                  {
+                    "description": "R350, PCI 1002:4e4b, 256 MB frame buffer",
+                    "fidelity": "implemented",
+                    "limitations": [
+                      "the X2's PCI device ID is inferred from the chip family; no inventory shows one"
+                    ],
+                    "name": "FireGL X2",
+                    "pairing": "inferred",
+                    "product": "x2",
+                    "settings": []
+                  }
+                ]
+              }
+            ],
+            "name": "g2-pipe-0",
+            "placement": [
+              {
+                "name": "bus",
+                "value": "pic-g2-head-0.0"
+              },
+              {
+                "name": "addr",
+                "value": "1"
+              }
+            ]
+          },
+          {
+            "changeable": false,
+            "description": "G2 pipe 1, PCI device 1 on head 1 of the G2's PIC",
+            "families": [
+              {
+                "device": "ati-r300",
+                "family": "voyager",
+                "gpu-property": "x-gpu",
+                "name": "ATI R300",
+                "products": [
+                  {
+                    "description": "R300, PCI 1002:4e47",
+                    "fidelity": "implemented",
+                    "name": "FireGL X1",
+                    "pairing": "established",
+                    "product": "x1",
+                    "settings": []
+                  },
+                  {
+                    "description": "R350, PCI 1002:4e4b, 256 MB frame buffer",
+                    "fidelity": "implemented",
+                    "limitations": [
+                      "the X2's PCI device ID is inferred from the chip family; no inventory shows one"
+                    ],
+                    "name": "FireGL X2",
+                    "pairing": "inferred",
+                    "product": "x2",
+                    "settings": []
+                  }
+                ]
+              }
+            ],
+            "name": "g2-pipe-1",
+            "placement": [
+              {
+                "name": "bus",
+                "value": "pic-g2-head-1.0"
+              },
+              {
+                "name": "addr",
+                "value": "1"
+              }
+            ]
+          }
+        ]
+      },
+      "io-boards": [
+        {
+          "carrier": "machine-placed",
+          "id": "io9",
+          "module-index": 0,
+          "other-identity-parts": [],
+          "part": "030-1771-006",
+          "pci-functions": [
+            {
+              "clock-hz": 33333333,
+              "intx-pin": "inta",
+              "kind": "ioc4",
+              "pci-device": 1,
+              "pci-function": 0,
+              "pic-input": 0,
+              "revision": 83,
+              "serial-dma-experimental": true
+            },
+            {
+              "intx-pin": "inta",
+              "kind": "isp12160",
+              "pci-device": 3,
+              "pci-function": 0,
+              "pic-input": 2,
+              "revision": 6
+            },
+            {
+              "intx-pin": "inta",
+              "kind": "bcm5701",
+              "pci-device": 4,
+              "pci-function": 0,
+              "pic-input": 3,
+              "revision": 0
+            }
+          ],
+          "pci-head": 0,
+          "pci-host-index": 1,
+          "populated": true,
+          "preset": "io9",
+          "system-timekeeper": {
+            "initial-ip27-fixture": false,
+            "kind": "ds1744",
+            "year-base": 1968
+          }
+        }
+      ],
+      "ip35-firmware": {
+        "cpu-mode-word": 1257091973,
+        "machine-type": 0
+      },
+      "ip53-runtime": {
+        "host-widget": 11,
+        "l1-irouter-compat": true,
+        "node-boards": [
+          {
+            "name": "IP59_4CPU",
+            "part": "030-1989-003",
+            "processors": 4,
+            "revision": "-C"
+          }
+        ],
+        "pic-profile": "pic-rev3-bedrock-compat"
+      },
+      "junk-uart": -1,
+      "modules": [
+        {
+          "controller-index": 0,
+          "id": "implicit-module",
+          "initial-module-number": 0,
+          "nodes": [
+            0
+          ],
+          "serial": ""
+        }
+      ],
+      "name": "onyx4-g2",
+      "node-populations": [
+        {
+          "cables": [],
+          "grade": "established",
+          "nodes": [
+            0
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                4
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            8192
+          ],
+          "asic-kind": "bedrock",
+          "bank-mib": [
+            1024,
+            1024,
+            1024,
+            1024,
+            1024,
+            1024,
+            1024,
+            1024
+          ],
+          "bedrock": {
+            "board-id-word": 8193,
+            "initiator-region": 0,
+            "installed-bank-mask": 255,
+            "local-region": 0
+          },
+          "board-kind": "ip53",
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-clock-hz": 333000000,
+                "cache-mib": 16,
+                "clock-hz": 1000000000,
+                "id": "r16000-1000mhz-16mb",
+                "kind": "R16000",
+                "mode-bits": 15577989
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-clock-hz": 333000000,
+                "cache-mib": 16,
+                "clock-hz": 1000000000,
+                "id": "r16000-1000mhz-16mb",
+                "kind": "R16000",
+                "mode-bits": 15577989
+              },
+              "interface": 0,
+              "slot": 1
+            },
+            {
+              "assembly": {
+                "cache-clock-hz": 333000000,
+                "cache-mib": 16,
+                "clock-hz": 1000000000,
+                "id": "r16000-1000mhz-16mb",
+                "kind": "R16000",
+                "mode-bits": 15577989
+              },
+              "interface": 1,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-clock-hz": 333000000,
+                "cache-mib": 16,
+                "clock-hz": 1000000000,
+                "id": "r16000-1000mhz-16mb",
+                "kind": "R16000",
+                "mode-bits": 15577989
+              },
+              "interface": 1,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "am29f080",
+            "size": 1476264
+          },
+          "id": "bedrock",
+          "identity": {
+            "clock-hz": 200000000,
+            "i2c-controller": false,
+            "ni-revision": 2,
+            "serial": 89358092029440,
+            "system-controller": false,
+            "widget-revision": 2
+          },
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 0
+        }
+      ],
+      "pci-host-bridges": [
+        {
+          "compatibility-profile": "pic-rev3-bedrock-compat",
+          "id": "g2",
+          "kind": "pic",
+          "xio-attachment-index": 0
+        },
+        {
+          "compatibility-profile": "pic-rev3-bedrock-compat",
+          "id": "pic",
+          "kind": "pic",
+          "xio-attachment-index": 1
+        }
+      ],
+      "product": "onyx4",
+      "routers": [],
+      "xio-attachments": [
+        {
+          "crossbar-index": -1,
+          "node-index": 0,
+          "widget": 10
+        },
         {
           "crossbar-index": -1,
           "node-index": 0,

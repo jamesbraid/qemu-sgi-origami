@@ -80,6 +80,8 @@ typedef struct SN1NodeState {
     uint32_t firmware_mode_word;
     uint32_t l1_type_code;
     bool l1_irouter_compat;
+    /* The catalogue's runtime host widget; 0 leaves the Bedrock's own. */
+    uint8_t ip53_host_widget;
     int32_t l1_revision[3];
     char *l1_mac_eeprom;
     /* An Origin 3000 brick's L1 profile; NULL for the Origin 300 family's. */

@@ -79,6 +79,8 @@ static const TopologyExtra topology_extras[] = {
       "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
     { "onyx4", ",nvram0=sgi-ds1742-data-io9,"
       "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
+    { "onyx4-g2", ",nvram0=sgi-ds1742-data-io9,"
+      "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
     { "tezro-rack-ip53", ",nvram0=sgi-ds1742-data-io9,"
       "nvram0-clock=sgi-ds1742-clock-io9", .io9 = true },
     { "tezro-rack-ip59", ",nvram0=sgi-ds1742-data-io9,"

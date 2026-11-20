@@ -48,6 +48,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "origin350-ip53",
     "origin350-ip59",
     "onyx4",
+    "onyx4-g2",
     "onyx350-ip53",
     "onyx350-ip59",
     "tezro-one-processor",
@@ -63,6 +64,7 @@ IMPLEMENTED_TOPOLOGIES = (
 # several topologies; every other composition compiles to the topology of
 # its own name.
 VARIANT_COMPOSITIONS = {
+    "onyx4": ("onyx4", "onyx4-g2"),
     "origin350": ("origin350-ip53", "origin350-ip59"),
     "onyx350": ("onyx350-ip53", "onyx350-ip59"),
     "origin3900": ("origin3900-ip53", "origin3900-ip59"),
@@ -86,7 +88,6 @@ REFERENCE_TOPOLOGIES = (
     "onyx350-observed-module",
     "tezro-reference",
     "tezro-rack-two-enclosure",
-    "onyx4-g2",
     "onyx4-g2n",
 )
 
@@ -97,6 +98,7 @@ IP53_RUNTIME_PROFILES = {
     "origin350-ip53": ("origin350", "ip53-origin350"),
     "origin350-ip59": ("origin350", "ip59-origin350"),
     "onyx4": ("onyx4", "ip59-onyx4"),
+    "onyx4-g2": ("onyx4", "ip59-onyx4"),
     "onyx350-ip53": ("onyx350", "ip53-onyx350"),
     "onyx350-ip59": ("onyx350", "ip59-onyx350"),
     "tezro-one-processor": ("tezro", "tezro-serial-compat"),

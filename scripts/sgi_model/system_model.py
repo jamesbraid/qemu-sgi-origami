@@ -335,9 +335,74 @@ def _overlay(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
+def _extend_value(base: Any, extension: Any) -> Any:
+    """Merge an extending layer's value onto its base: mappings merge by
+    key, lists append, anything else is replaced."""
+    if isinstance(base, dict) and isinstance(extension, dict):
+        merged = copy.deepcopy(base)
+        for key, value in extension.items():
+            merged[key] = (_extend_value(base[key], value)
+                           if key in base else copy.deepcopy(value))
+        return merged
+    if isinstance(base, list) and isinstance(extension, list):
+        return copy.deepcopy(base) + copy.deepcopy(extension)
+    return copy.deepcopy(extension)
+
+
+def _apply_extends(
+        path: pathlib.Path, document: dict[str, Any],
+        chain: tuple[pathlib.Path, ...] = ()) -> dict[str, Any]:
+    """Resolve `layer.extends`: a layer that names a base layer file in
+    its own directory is that layer plus what it adds, so a variant of a
+    module or product states only its difference. `omit` drops dotted key
+    paths from the base first, for a field the variant must not carry."""
+    layer = document.get("layer")
+    reference = layer.get("extends") if isinstance(layer, dict) else None
+    # "extends: <id>" is a preset, which _layer overlays; this takes a file name.
+    if reference and isinstance(reference, str) and not reference.endswith(".yaml"):
+        return document
+    if reference is None:
+        if isinstance(layer, dict) and "omit" in layer:
+            raise ResolutionError(f"layer '{path}' has omit without extends")
+        return document
+    if (not isinstance(reference, str) or not reference or
+            pathlib.PurePath(reference).name != reference):
+        raise ResolutionError(
+            f"layer '{path}' extends must name a file in its own directory")
+    base_path = path.parent / reference
+    if base_path in chain or base_path == path:
+        raise ResolutionError(f"layer '{path}' extends itself")
+    base = _apply_extends(
+        base_path, _read_yaml(base_path, "layer"), (*chain, path))
+    base_layer = base.get("layer")
+    if (not isinstance(base_layer, dict) or
+            base_layer.get("kind") != layer.get("kind")):
+        raise ResolutionError(
+            f"layer '{path}' extends a layer of another kind")
+    omit = layer.get("omit", [])
+    if (not isinstance(omit, list) or
+            not all(isinstance(item, str) and item for item in omit)):
+        raise ResolutionError(
+            f"layer '{path}' omit must list dotted key paths")
+    base_layer = copy.deepcopy(base_layer)
+    for dotted in omit:
+        *parents, leaf = dotted.split(".")
+        node = base_layer
+        for key in parents:
+            node = node.get(key) if isinstance(node, dict) else None
+        if not isinstance(node, dict) or leaf not in node:
+            raise ResolutionError(
+                f"layer '{path}' omits '{dotted}', which its base lacks")
+        del node[leaf]
+    extension = {key: value for key, value in layer.items()
+                 if key not in ("extends", "omit")}
+    return {**document, "layer": _extend_value(base_layer, extension)}
+
+
 def _layer(path: pathlib.Path, document: dict[str, Any] | None = None) -> dict[str, Any]:
     if document is None:
         document = _read_yaml(path, "layer")
+    document = _apply_extends(path, document)
     if document.get("layer_version") != 1:
         raise ResolutionError(f"layer '{path}' has no supported layer_version")
     layer = document.get("layer")
