@@ -556,6 +556,21 @@ static void test_vga_head(void)
     qtest_quit(qts);
 }
 
+/* A FRAME already in the socket is taken with no time left to wait. */
+static void test_frame_in_socket_with_no_wait(void)
+{
+    QTestState *qts = start_malta();
+    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true });
+    VFrame f;
+
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_readable(v, V_WAIT_MS));
+    g_usleep(V_QUIET_MS * 1000);
+    g_assert_true(v_frame(v, &f, 0));
+    v_close(v);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     const uint8_t erased[] = { 0xff, 0xff, 0xff, 0xff };
@@ -586,6 +601,8 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
                    test_rad4_head_is_not_steerable);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
+    qtest_add_func("display-shm-machine/frame-in-socket-with-no-wait",
+                   test_frame_in_socket_with_no_wait);
     ret = g_test_run();
 
     unlink(prom_path);
