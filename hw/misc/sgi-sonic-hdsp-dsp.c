@@ -627,11 +627,14 @@ static bool essi_net(const SonicDspEssi *e)
     return (e->crb & CRB_MOD) && (essi_te(e) || (e->crb & CRB_RE));
 }
 
-/* On-demand mode (DC = 0): a frame starts on a transmit write (UM 7.4.1). */
+/*
+ * On-demand mode (DC = 0), synchronous or not: a frame starts on a transmit
+ * write and an empty transmitter never underruns (UM 7.4.1).
+ */
 static bool essi_ondemand(const SonicDspEssi *e)
 {
     return (e->crb & CRB_MOD) && !((e->cra >> CRA_DC_SHIFT) & 0x1f) &&
-           (e->crb & CRB_SYN) && essi_te(e);
+           essi_te(e);
 }
 
 static bool essi_od_pending(const SonicDspEssi *e)
