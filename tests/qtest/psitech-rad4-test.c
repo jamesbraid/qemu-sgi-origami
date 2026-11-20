@@ -3559,15 +3559,25 @@ static void frame_acknowledge(QTestState *qts)
 }
 
 /*
- * Right after recognition, frames arrive exactly every 1/@hz s of virtual
- * time: none a microsecond before each one, one a microsecond after. The
- * closest labels, 75 and 76 Hz, are 175 us apart in period, so this tells
- * every pair of modes with different labels apart.
+ * A frame's length in ns for each mode, as 4 * horizontal words * vertical
+ * words clocks of the pixel clock the PLL bytes give at the 33 MHz
+ * reference: mode 0 is 4 * 422 * 1065 clocks at 108 MHz. These are the
+ * test's own figures, not the model's; the refresh labels differ from them
+ * by up to 0.6 Hz.
  */
-static void check_frame_cadence(QTestState *qts, unsigned hz)
-{
-    int64_t period = 1000000000 / hz;
+static const int64_t rad4_frame_ns[] = {
+    16645555, 13780983, 16659932, 13883277, 16577695, 13105548, 12641032,
+    13873047, 17777777, 16519330, 14271573, 13301412, 16628325,
+};
 
+/*
+ * Right after recognition, frames arrive exactly every @period ns of virtual
+ * time: none a microsecond before each one, one a microsecond after. The
+ * closest periods, modes 3 and 7, are 10 us apart, so this tells every pair
+ * of modes apart.
+ */
+static void check_frame_cadence(QTestState *qts, int64_t period)
+{
     g_assert_false(frame_pending(qts));
     frame_request(qts);
     qtest_clock_step(qts, period - 1000);
@@ -3581,6 +3591,134 @@ static void check_frame_cadence(QTestState *qts, unsigned hz)
     qtest_clock_step(qts, 2000);
     g_assert_true(frame_pending(qts));
     frame_acknowledge(qts);
+}
+
+/*
+ * The sgi-vsync output pulses at each frame of the recognised mode whether
+ * or not the driver asked for the frame event, and a hundred frames on it is
+ * still where the exact period puts it, not a rounded period per frame.
+ */
+static void test_vsync_pin_pulses_each_frame(void)
+{
+    QTestState *qts = qtest_initf(MACHINE_WITH_BRIDGE ",id=rad4");
+    /* 100 frames of mode 0: 100 * 1797720 clocks at 108 MHz, truncated. */
+    const int64_t hundred = 1664555555;
+    uint64_t base;
+
+    rad4_configure_bars(qts);
+    qtest_irq_intercept_out_named(qts, "/machine/peripheral/rad4",
+                                  "sgi-vsync");
+    play_mode(qts, 0);
+    base = qtest_get_irq_raise_count(qts, 0);
+    g_assert_false(frame_pending(qts));
+    qtest_clock_step(qts, rad4_frame_ns[0] - 1);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base);
+    qtest_clock_step(qts, 1);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + 1);
+    g_assert_false(frame_pending(qts));
+
+    qtest_clock_step(qts, hundred - rad4_frame_ns[0] - 1);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + 99);
+    qtest_clock_step(qts, 1);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, base + 100);
+    qtest_quit(qts);
+}
+
+static uint64_t rad4_qom_u64(QTestState *qts, const char *property)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': '/machine/peripheral/rad4', "
+                           "'property': %s}}", property);
+    uint64_t value = qdict_get_uint(rsp, "return");
+
+    qobject_unref(rsp);
+    return value;
+}
+
+static void rad4_tap_on(QTestState *qts)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': "
+        "'/machine/peripheral/rad4', 'property': 'x-test-tap', "
+        "'value': true}}");
+}
+
+/*
+ * A tap on the card is handed a picture at each frame, with the gamma
+ * tables' ten bits beside the eight the console shows. Gamma entries of
+ * (v << 2) + 1 make black 0x001 a component and the pixel at (0, 0)
+ * 0x112233 show as 0x045 0x089 0x0cd; the top 8 bits of each are the
+ * console's.
+ */
+static void test_tap_takes_each_frame_with_ten_bits(void)
+{
+    QTestState *qts = qtest_initf(MACHINE_WITH_BRIDGE ",id=rad4");
+    const uint8_t v[3] = { 0x11, 0x22, 0x33 };
+    const uint16_t tables[3] = { GAMMA_RED, GAMMA_GREEN, GAMMA_BLUE };
+    uint64_t h8 = 0xcbf29ce484222325ull, h10 = h8;
+    unsigned pixels = rad4_modes[0].width * rad4_modes[0].height;
+    uint32_t px8 = 0, px10 = 0, black10 = 0x100401;
+
+    rad4_configure_bars(qts);
+    rad4_play_mode0(qts);
+    rgb_write_wat(qts, WAT_BASE, 0, FB_WAT_TRUE_24);
+    for (int i = 0; i < 3; i++) {
+        rgb_write_wat(qts, tables[i], 0, 1);
+        rgb_write_wat(qts, tables[i], v[i], (v[i] << 2) + 1);
+        px8 |= v[i] << (16 - 8 * i);
+        px10 |= ((v[i] << 2) + 1) << (20 - 10 * i);
+    }
+    bar2_write(qts, 0, 0x00112233u);
+
+    g_assert_cmpuint(rad4_qom_u64(qts, "x-test-tap-frames"), ==, 0);
+    rad4_tap_on(qts);
+    qtest_clock_step(qts, 2 * rad4_frame_ns[0] + 1000);
+    g_assert_cmpuint(rad4_qom_u64(qts, "x-test-tap-frames"), ==, 2);
+    for (unsigned i = 0; i < pixels; i++) {
+        h8 = (h8 ^ (i ? 0 : px8)) * 0x100000001b3ull;
+        h10 = (h10 ^ (i ? black10 : px10)) * 0x100000001b3ull;
+    }
+    g_assert_cmphex(rad4_qom_u64(qts, "x-test-tap-hash"), ==, h8);
+    g_assert_cmphex(rad4_qom_u64(qts, "x-test-tap-hash10"), ==, h10);
+    g_assert_cmphex(rad4_screendump_pixel(qts, 0, 0), ==, px8);
+    qtest_quit(qts);
+}
+
+/*
+ * With nothing attached the frames run and no line is resolved; a tap makes
+ * the next frame resolve the whole screen, once.
+ */
+static void test_frames_resolve_nothing_without_a_consumer(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("rad4-tap-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "trace", NULL);
+    g_autofree char *text = NULL;
+    unsigned runs = 0;
+    QTestState *qts = qtest_initf(MACHINE_WITH_BRIDGE ",id=rad4 "
+                                  "-trace enable=sgi_scanout_update "
+                                  "-trace enable=sgi_scanout_retrace -D %s",
+                                  log);
+
+    rad4_configure_bars(qts);
+    rad4_play_mode0(qts);
+    qtest_clock_step(qts, 3 * rad4_frame_ns[0] + 1000);
+    rad4_tap_on(qts);
+    qtest_clock_step(qts, rad4_frame_ns[0]);
+    qtest_clock_step(qts, rad4_frame_ns[0]);
+    g_assert_cmpuint(rad4_qom_u64(qts, "x-test-tap-frames"), ==, 2);
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "sgi_scanout_retrace frame 3 "));
+    /* One run of lines, the whole screen, after the third frame. */
+    for (char *p = text; (p = strstr(p, "sgi_scanout_update lines ")); p++) {
+        runs++;
+        g_assert_true(strstr(text, "sgi_scanout_retrace frame 3 ") < p);
+    }
+    g_assert_cmpuint(runs, ==, 1);
+    g_assert_nonnull(strstr(text, "sgi_scanout_update lines 0-1023"));
+    g_assert_cmpint(g_unlink(log), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 /*
@@ -3613,7 +3751,7 @@ static void check_mode_scanout(QTestState *qts, int mode)
 
 static void check_mode_active(QTestState *qts, int mode)
 {
-    check_frame_cadence(qts, rad4_modes[mode].refresh_hz);
+    check_frame_cadence(qts, rad4_frame_ns[mode]);
     check_mode_scanout(qts, mode);
 }
 
@@ -4097,6 +4235,8 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/psitech-rad4/pci-identity", test_pci_identity);
+    qtest_add_func("/psitech-rad4/vsync-pin-pulses-each-frame",
+                   test_vsync_pin_pulses_each_frame);
     qtest_add_func("/psitech-rad4/no-km-bar3", test_plain_rad4_has_no_km_bar3);
     qtest_add_func("/psitech-rad4/bar0-registers", test_bar0_registers);
     qtest_add_func("/psitech-rad4/serial-eeprom-valid",
@@ -4200,6 +4340,10 @@ int main(int argc, char **argv)
                    test_overlay_wat_addressing_shapes);
     qtest_add_func("/psitech-rad4/fb-pixel-formats", test_fb_pixel_formats);
     qtest_add_func("/psitech-rad4/gamma-tables", test_gamma_tables);
+    qtest_add_func("/psitech-rad4/tap-takes-each-frame-with-ten-bits",
+                   test_tap_takes_each_frame_with_ten_bits);
+    qtest_add_func("/psitech-rad4/frames-resolve-nothing-without-a-consumer",
+                   test_frames_resolve_nothing_without_a_consumer);
     qtest_add_func("/psitech-rad4/gamma-overlay-bypass",
                    test_gamma_overlay_bypass);
     qtest_add_func("/psitech-rad4/overlay-index-compat",

@@ -50,6 +50,7 @@
 #include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
 #include "hw/input/psitech-rad4-km.h"
+#include "hw/display/sgi/scanout.h"
 #include "psitech_rad4.h"
 #include "migration/vmstate.h"
 #include "system/block-backend.h"
@@ -59,6 +60,9 @@
 #include "trace.h"
 
 #include "psitech-rad4-modes-fixture.h"
+
+/* The RGB561 PLL's reference, INFERRED from the drivers' clock fields. */
+#define RAD4_REFERENCE_HZ 33000000ull
 
 #define TYPE_PSITECH_RAD4 "psitech-rad4"
 OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad4State, PSITECH_RAD4)
@@ -507,8 +511,12 @@ struct PsitechRad4State {
      */
     bool km_irq_level;
 
-    QemuConsole *con;
-    QEMUTimer *frame_timer;
+    /*
+     * The shared scan-out: the console, the retrace that is the frame event,
+     * the sgi-vsync pulse, display-shm and taps. It resolves the lines the
+     * framebuffer writes invalidate, through rad4_resolve_row().
+     */
+    SGIScanout scanout;
 
     /* BAR0 state. */
     uint32_t reg14;
@@ -564,16 +572,15 @@ struct PsitechRad4State {
     bool overlay_index_compat;
 
     /*
-     * Scanlines of the framebuffer written since the last rad4_gfx_update(),
-     * inclusive and empty when dirty_y_start
-     * > dirty_y_end. framebuffer is a plain buffer behind a masked-write MMIO
+     * Scanlines of the framebuffer written since the last update, inclusive
+     * and empty when dirty_y_start > dirty_y_end: the span a trace reports,
+     * while the scan-out holds the lines themselves. framebuffer is a plain
+     * buffer behind a masked-write MMIO
      * trap, not a RAM MemoryRegion, so it
      * cannot use the region dirty-bitmap helpers in hw/display/framebuffer.c;
      * rad4_bar2_write() and
      * rad4_dma_merge() mark rows by hand as they write (the DMA merge only
-     * the rows whose bytes it changes), and
-     * rad4_gfx_update() converts and pushes
-     * only this range instead of the whole frame every refresh. Not migrated:
+     * the rows whose bytes it changes). Not migrated:
      * rad4_post_load() marks the whole
      * frame dirty instead, since display_buffer below is not itself part of
      * VMState.
@@ -590,6 +597,10 @@ struct PsitechRad4State {
      * external consumer.
      */
     uint32_t *display_buffer;
+    /* The same for 10-bit rows, made when a tap first asks for them. */
+    uint32_t *wide_buffer;
+    /* The conversion's fallbacks are logged once an update, not a row. */
+    bool unimp_logged;
 
     /*
      * Rows of display_buffer the hardware cursor sprite is composited over,
@@ -683,10 +694,28 @@ static uint32_t rad4_stride(PsitechRad4State *s)
     return rad4_width(s) * 4;
 }
 
-/* One frame at the mode's refresh label, the table's nominal rate. */
-static int64_t rad4_frame_period(PsitechRad4State *s)
+/*
+ * The mode's frame timing, INFERRED (see the manual page): the PLL bytes at
+ * a 33 MHz reference give the clock; a frame is 4 pixels a horizontal word.
+ */
+static SGIVideoTiming rad4_video_timing(unsigned mode)
 {
-    return NANOSECONDS_PER_SECOND / rad4_mode(s)->refresh_hz;
+    const uint8_t *pll = rad4_modes[mode].pll;
+    uint64_t m = (pll[0] & 0x3f) + 65, n = pll[1] & 0x1f;
+    unsigned range = pll[0] >> 6;
+    uint64_t post = range == 3 ? 1 : range == 2 ? 2 : range == 1 ? 4 : 8;
+    SGIVideoTiming t = { .fields = 1 };
+
+    for (int i = 0; i < RAD4_SEQUENCE_COUNT; i++) {
+        if (rad4_sequences[i].mode == mode) {
+            t.lines = rad4_sequences[i].banks[0]->words;
+            t.frame_clocks = 4ull * rad4_sequences[i].banks[1]->words *
+                             t.lines;
+            break;
+        }
+    }
+    t.clock_hz = n ? m * RAD4_REFERENCE_HZ / (n * post) : 0;
+    return t;
 }
 
 static uint16_t rad4_rgb_index(PsitechRad4State *s)
@@ -883,6 +912,7 @@ static void rad4_mark_dirty_rows(PsitechRad4State *s, int y_start, int y_end)
     if (y_start > y_end) {
         return;
     }
+    sgi_scanout_invalidate(&s->scanout, y_start, y_end - y_start + 1);
     if (s->dirty_y_start > s->dirty_y_end) {
         s->dirty_y_start = y_start;
         s->dirty_y_end = y_end;
@@ -905,6 +935,7 @@ static void rad4_mark_all_dirty(PsitechRad4State *s)
      */
     s->dirty_y_start = 0;
     s->dirty_y_end = rad4_height(s) - 1;
+    sgi_scanout_invalidate_all(&s->scanout);
 }
 
 /*
@@ -928,10 +959,28 @@ static void rad4_mark_dirty_range(PsitechRad4State *s, uint32_t offset,
     rad4_mark_dirty_rows(s, offset / stride, (offset + len - 1) / stride);
 }
 
+/*
+ * Show the current mode's geometry, running its frame schedule when asked:
+ * the scan-out's retrace is the frame event. A new mode, and stopping the
+ * schedule, are each a new scan-out mode, which restarts its phase.
+ */
+static void rad4_present(PsitechRad4State *s, bool frames)
+{
+    SGIVideoTiming t = rad4_video_timing(s->mode);
+    SGIScanoutMode mode = {
+        .width = rad4_width(s), .height = rad4_height(s),
+        .frame_clocks = frames ? t.frame_clocks : 0,
+        .clock_hz = frames ? t.clock_hz : 0,
+        .fields = 1, .lines = t.lines,
+    };
+
+    sgi_scanout_set_mode(&s->scanout, &mode);
+}
+
 static void rad4_disable_scanout(PsitechRad4State *s)
 {
     if (s->rec_state == RAD4_REC_RECOGNIZED) {
-        timer_del(s->frame_timer);
+        rad4_present(s, false);
     }
 }
 
@@ -956,52 +1005,17 @@ static void rad4_disable_scanout(PsitechRad4State *s)
  * the status latched regardless and only the interrupt gated, setting bit
  * 1 to wait for a frame would raise a stale interrupt at once.
  */
-static void rad4_frame_timer_cb(void *opaque)
+static void rad4_head_retrace(void *opaque)
 {
     PsitechRad4State *s = opaque;
 
     if (s->rec_state != RAD4_REC_RECOGNIZED) {
         return;
     }
-
     if (s->bar2_ctrl_bit & RAD4_CTRL_STORED_BIT) {
         s->frame_pending = true;
         rad4_update_irq(s);
     }
-
-    timer_mod(s->frame_timer,
-             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-             rad4_frame_period(s));
-}
-
-static void rad4_ensure_surface(PsitechRad4State *s)
-{
-    DisplaySurface *ds = qemu_console_surface(s->con);
-
-    /*
-     * qemu_graphic_console_create() starts the console on a small placeholder
-     * surface of its own; checking for any
-     * non-NULL surface here (rather than specifically this device's own one)
-     * would leave that placeholder in place
-     * forever, since it is never NULL once set. Recognize our own surface by
-     * its backing buffer, exactly as this
-     * device recognized its old direct-alias surface before this conversion
-     * pass existed.
-     */
-    if (ds && surface_data(ds) == (uint8_t *)s->display_buffer &&
-        surface_width(ds) == rad4_width(s) &&
-        surface_height(ds) == rad4_height(s)) {
-        return;
-    }
-    /*
-     * A new mode reuses the same buffer, sized for the largest mode, at the
-     * new geometry; display_buffer rows are packed at the mode's width.
-     */
-    ds = qemu_create_displaysurface_from(rad4_width(s), rad4_height(s),
-                                         PIXMAN_x8r8g8b8,
-                                         rad4_width(s) * 4,
-                                         (uint8_t *)s->display_buffer);
-    qemu_console_set_surface(s->con, ds);
 }
 
 /*
@@ -1088,10 +1102,8 @@ static void rad4_mode_recognized(PsitechRad4State *s, uint32_t mode)
     s->rec_state = RAD4_REC_RECOGNIZED;
     s->cursor_shown_y_start = rad4_height(s);
     s->cursor_shown_y_end = -1;
-    rad4_ensure_surface(s);
+    rad4_present(s, true);
     rad4_mark_all_dirty(s);
-    timer_mod(s->frame_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + rad4_frame_period(s));
 }
 
 /*
@@ -1289,36 +1301,52 @@ static void rad4_cursor_invalidate(PsitechRad4State *s)
 }
 
 /* Overlay the cursor on the converted rows: it is part of the scan-out. */
-static void rad4_cursor_compose(PsitechRad4State *s, int y_start, int y_end)
+static void rad4_cursor_compose(PsitechRad4State *s, int y_start, int y_end,
+                                bool wide)
 {
     Rad4Tables t = rad4_tables(s);
     int32_t shown_start, shown_end;
+    int (*compose)(const Rad4Tables *, uint32_t *, size_t, uint32_t, uint32_t,
+                   int32_t, int32_t, int32_t *, int32_t *) =
+        wide ? psitech_rad4_compose_cursor10 : psitech_rad4_compose_cursor;
 
-    g_assert(psitech_rad4_compose_cursor(&t, s->display_buffer,
-                                         rad4_max_pixels(), rad4_width(s),
-                                         rad4_height(s), y_start, y_end,
-                                         &shown_start, &shown_end) == 0);
+    g_assert(compose(&t, wide ? s->wide_buffer : s->display_buffer,
+                     rad4_max_pixels(), rad4_width(s), rad4_height(s),
+                     y_start, y_end, &shown_start, &shown_end) == 0);
     s->cursor_shown_y_start = shown_start;
     s->cursor_shown_y_end = shown_end;
 }
 
-/* Convert rows [y_start, y_end] of the framebuffer into displayed colour. */
-static void rad4_convert_scanout(PsitechRad4State *s, int y_start, int y_end)
+/*
+ * Convert rows [y_start, y_end] of the framebuffer into displayed colour,
+ * 10 bits a component when wide.
+ */
+static void rad4_convert_scanout(PsitechRad4State *s, int y_start, int y_end,
+                                 bool wide)
 {
     Rad4Tables t = rad4_tables(s);
     Rad4Unimplemented un;
+    int (*convert)(const Rad4Tables *, const uint8_t *, size_t, uint32_t *,
+                   size_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                   Rad4Unimplemented *) =
+        wide ? psitech_rad4_convert_rows10 : psitech_rad4_convert_rows;
 
-    g_assert(psitech_rad4_convert_rows(&t, s->framebuffer, RAD4_FB_SIZE,
-                                       s->display_buffer, rad4_max_pixels(),
-                                       rad4_width(s), rad4_height(s),
-                                       y_start, y_end, &un) == 0);
+    g_assert(convert(&t, s->framebuffer, RAD4_FB_SIZE,
+                     wide ? s->wide_buffer : s->display_buffer,
+                     rad4_max_pixels(), rad4_width(s), rad4_height(s),
+                     y_start, y_end, &un) == 0);
+    if (s->unimp_logged) {
+        return;
+    }
     if (un.fb_wat_addr >= 0) {
+        s->unimp_logged = true;
         qemu_log_mask(LOG_UNIMP,
                       "psitech-rad4: FB_WAT entry 0x%02x = 0x%03x is "
                       "unimplemented; showing its low bits as 24-bit or "
                       "8-bit data\n", un.fb_wat_addr, un.fb_wat);
     }
     if (un.overlay_ol_addr >= 0) {
+        s->unimp_logged = true;
         qemu_log_mask(LOG_UNIMP,
                       "psitech-rad4: overlay with CONF/1 0x%02x and "
                       "OL_WAT entry 0x%02x = 0x%03x is unimplemented; "
@@ -1328,38 +1356,78 @@ static void rad4_convert_scanout(PsitechRad4State *s, int y_start, int y_end)
 }
 
 /*
- * Convert and push only the scanlines the guest actually touched since the
- * last refresh, instead of the whole
- * frame every ~30 Hz tick regardless of change. The old
- * unconditional full-frame path made VNC re-encode
- * and send a full frame continuously even for a static screen, which
- * saturates the VNC path into flicker, blackout
- * and laggy input; an idle screen with no writes since the last tick now does
- * no conversion work and sends nothing.
+ * An update is about to resolve the lines the guest touched since the last
+ * one: only those, so an idle screen with no writes does no conversion work
+ * and sends nothing (the VNC path used to re-encode and send a full frame
+ * every tick). The dirty span is only what the trace reports.
  */
-static bool rad4_gfx_update(void *opaque)
+static void rad4_pre_update(void *opaque)
 {
     PsitechRad4State *s = opaque;
 
     if (s->rec_state != RAD4_REC_RECOGNIZED) {
-        return true;
+        return;
     }
+    s->unimp_logged = false;
     if (s->dirty_y_start > s->dirty_y_end) {
         trace_rad4_gfx_update_idle();
-        return true;
+        return;
     }
     trace_rad4_gfx_update_push(s->dirty_y_start, s->dirty_y_end);
-    rad4_convert_scanout(s, s->dirty_y_start, s->dirty_y_end);
-    rad4_cursor_compose(s, s->dirty_y_start, s->dirty_y_end);
-    qemu_console_update(s->con, 0, s->dirty_y_start, rad4_width(s),
-                        s->dirty_y_end - s->dirty_y_start + 1);
     s->dirty_y_start = rad4_height(s);
     s->dirty_y_end = -1;
-    return true;
 }
 
-static const GraphicHwOps rad4_gfx_ops = {
-    .gfx_update = rad4_gfx_update,
+/*
+ * Display line y: converted and with the cursor over it while a mode is
+ * recognised. Otherwise the last converted rows stay, as the console kept
+ * them while a new mode's sequence was written.
+ */
+static void rad4_resolve_row(void *opaque, unsigned y, uint32_t *dst)
+{
+    PsitechRad4State *s = opaque;
+
+    if (s->rec_state == RAD4_REC_RECOGNIZED) {
+        rad4_convert_scanout(s, y, y, false);
+        rad4_cursor_compose(s, y, y, false);
+    }
+    memcpy(dst, &s->display_buffer[(size_t)y * rad4_width(s)],
+           rad4_width(s) * sizeof(uint32_t));
+}
+
+/* The same line with 10-bit components: what the gamma tables hold. */
+static void rad4_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
+{
+    PsitechRad4State *s = opaque;
+
+    if (!s->wide_buffer) {
+        s->wide_buffer = g_new0(uint32_t, rad4_max_pixels());
+    }
+    if (s->rec_state == RAD4_REC_RECOGNIZED) {
+        rad4_convert_scanout(s, y, y, true);
+        rad4_cursor_compose(s, y, y, true);
+        memcpy(dst, &s->wide_buffer[(size_t)y * rad4_width(s)],
+               rad4_width(s) * sizeof(uint32_t));
+        return;
+    }
+    /* Nothing converted: the held 8-bit rows widen the way a bypass does. */
+    for (unsigned x = 0; x < rad4_width(s); x++) {
+        uint32_t p = s->display_buffer[(size_t)y * rad4_width(s) + x];
+        uint32_t c[3];
+
+        for (int i = 0; i < 3; i++) {
+            c[i] = (p >> (8 * i)) & 0xff;
+            c[i] = (c[i] << 2) | (c[i] >> 6);
+        }
+        dst[x] = (c[2] << 20) | (c[1] << 10) | c[0];
+    }
+}
+
+static const SGIHeadOps rad4_head_ops = {
+    .pre_update = rad4_pre_update,
+    .resolve_row = rad4_resolve_row,
+    .resolve_row10 = rad4_resolve_row10,
+    .retrace = rad4_head_retrace,
 };
 
 static bool rad4_index_is_cursor_lut(uint16_t index)
@@ -2406,7 +2474,6 @@ static void rad4_reset_hold(Object *obj, ResetType type)
 {
     PsitechRad4State *s = PSITECH_RAD4(obj);
 
-    timer_del(s->frame_timer);
     /*
      * No mode is recognized yet; show mode 0's geometry until one is, and
      * blank it: display_buffer still holds the previous mode's rows packed
@@ -2483,8 +2550,8 @@ static void rad4_reset_hold(Object *obj, ResetType type)
     s->frame_pending = false;
 
     rad4_recognizer_reset(s);
-    rad4_ensure_surface(s);
-    qemu_console_update(s->con, 0, 0, rad4_width(s), rad4_height(s));
+    /* Mode 0's geometry, blank, with no frames until a mode is recognised. */
+    rad4_present(s, false);
 
     /*
      * The km child sits on the default sysbus, not a dedicated internal qbus,
@@ -2558,7 +2625,9 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
     s->rgb_store = g_malloc0(0x10000);
     s->display_buffer = g_new0(uint32_t, rad4_max_pixels());
 
-    s->con = qemu_graphic_console_create(DEVICE(dev), 0, &rad4_gfx_ops, s);
+    sgi_scanout_init(&s->scanout, DEVICE(dev), &rad4_head_ops, s);
+    /* The cursor is in the pixels and its position is never reported. */
+    sgi_scanout_set_steerable(&s->scanout, false);
 
     memory_region_init_io(&s->bar0, obj, &rad4_bar0_ops, s,
                           "psitech-rad4-bar0", RAD4_BAR0_SIZE);
@@ -2604,22 +2673,21 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
         object_unparent(OBJECT(&s->km));
     }
 
-    s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rad4_frame_timer_cb, s);
     s->dma_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rad4_dma_timer_cb, s);
 
-    rad4_ensure_surface(s);
+    rad4_present(s, false);
 }
 
 static void rad4_exit(PCIDevice *dev)
 {
     PsitechRad4State *s = PSITECH_RAD4(dev);
 
-    timer_free(s->frame_timer);
     timer_free(s->dma_timer);
-    qemu_graphic_console_close(s->con);
+    sgi_scanout_cleanup(&s->scanout);
     g_free(s->framebuffer);
     g_free(s->rgb_store);
     g_free(s->display_buffer);
+    g_free(s->wide_buffer);
 }
 
 /*
@@ -2682,20 +2750,14 @@ static int rad4_post_load(void *opaque, int version_id)
      * refresh finds nothing newly dirty
      * would show a stale or blank display_buffer until the guest next writes.
      */
+    rad4_present(s, s->rec_state == RAD4_REC_RECOGNIZED);
     rad4_mark_all_dirty(s);
     s->cursor_shown_y_start = rad4_height(s);
     s->cursor_shown_y_end = -1;
-    rad4_ensure_surface(s);
     rad4_update_irq(s);
     /* A transfer in flight resumes with the next expiry. */
     timer_del(s->dma_timer);
     rad4_dma_schedule(s);
-    if (s->rec_state == RAD4_REC_RECOGNIZED && s->frame_timer &&
-        !timer_pending(s->frame_timer)) {
-        timer_mod(s->frame_timer,
-                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                 rad4_frame_period(s));
-    }
     return 0;
 }
 

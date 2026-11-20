@@ -896,6 +896,11 @@ bool sgi_scanout_set_mode_if_changed(SGIScanout *s,
     return true;
 }
 
+void sgi_scanout_set_steerable(SGIScanout *s, bool steerable)
+{
+    dshm_head_set_steerable(s->dshm, steerable);
+}
+
 void sgi_scanout_set_epoch(SGIScanout *s, int64_t epoch)
 {
     SGIScanoutBeam beam;

@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * A tap for qtests, under qtest only: x-test-tap on the device attaches one
- * to its first head, and x-test-tap-frames and x-test-tap-hash read how many
- * pictures it was handed and an FNV-1a 64 hash of the last one's 0x00RRGGBB
- * words. It stands in for a real consumer, which no machine has yet.
+ * A tap for qtests, under qtest only: x-test-tap attaches one to a device's
+ * first head; x-test-tap-frames and the -hash and -hash10 (0 if no wide
+ * rows) properties read what it was handed. No machine has a real consumer.
  * x-test-overlay registers an overlay provider with one window; the
  * x-test-overlay-* properties set its rectangle, enable, scale and colour.
  */
@@ -20,7 +19,7 @@ typedef struct SGIScanoutTestTap {
     SGIScanoutTap tap;
     SGIScanout *scanout;
     bool on;
-    uint64_t frames, hash;
+    uint64_t frames, hash, hash10;
     SGIOverlayProvider overlay;
     bool overlay_on;
     uint32_t ovl_enable, ovl_left, ovl_right, ovl_top, ovl_bottom;
@@ -39,6 +38,11 @@ static void sgi_scanout_test_tap_frame(void *opaque, const SGIScanoutFrame *f)
     }
     t->frames++;
     t->hash = h;
+    h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; f->rgb10 && i < (size_t)f->width * f->height; i++) {
+        h = (h ^ f->rgb10[i]) * 0x100000001b3ull;
+    }
+    t->hash10 = f->rgb10 ? h : 0;
 }
 
 static void sgi_scanout_test_tap_set_on(Object *obj, Visitor *v,
@@ -146,6 +150,7 @@ void sgi_scanout_test_tap_init(SGIScanout *s, uint32_t head)
     t = g_new0(SGIScanoutTestTap, 1);
     t->tap = (SGIScanoutTap) {
         .frame = sgi_scanout_test_tap_frame, .opaque = t, .every_field = true,
+        .wide = true,
     };
     t->scanout = s;
     t->overlay = (SGIOverlayProvider) {
@@ -159,6 +164,8 @@ void sgi_scanout_test_tap_init(SGIScanout *s, uint32_t head)
     object_property_add_uint64_ptr(obj, "x-test-tap-frames", &t->frames,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-tap-hash", &t->hash,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-tap-hash10", &t->hash10,
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-overlay", "bool", NULL,
                         sgi_scanout_test_overlay_get_on,
@@ -180,6 +187,7 @@ void sgi_scanout_test_tap_cleanup(SGIScanout *s)
     object_property_del(OBJECT(s->dev), "x-test-tap");
     object_property_del(OBJECT(s->dev), "x-test-tap-frames");
     object_property_del(OBJECT(s->dev), "x-test-tap-hash");
+    object_property_del(OBJECT(s->dev), "x-test-tap-hash10");
     object_property_del(OBJECT(s->dev), "x-test-overlay");
     for (unsigned i = 0; i < ARRAY_SIZE(overlay_props); i++) {
         object_property_del(OBJECT(s->dev), overlay_props[i].name);

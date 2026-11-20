@@ -458,8 +458,14 @@ can produce, held in the generated table
   sequence fails the same way.
 
 Until a mode is recognised, and after reset, the display shows mode 0's
-geometry, blank. Frame events at the label rate differ from the rate the
-inferred clock gives, ``clock / (4 x htotal x vtotal)``, by up to 0.6 Hz.
+geometry, blank. The label differs from the rate the inferred clock gives,
+``clock / (4 x htotal x vtotal)``, by up to 0.6 Hz; frame events use the
+latter. The card presents through the shared scan-out (:ref:`sgi-video-io`):
+the frame event is its retrace, a tap is handed each frame's picture, and
+the tap can take it with the gamma tables' ten bits a component (an
+8-bit component widened where a layer bypasses gamma, the cursor's colours
+widened likewise) beside the console's eight. The line counter is the
+scan-out's, from the vertical bank's length, *inferred* as the period is.
 
 .. _sgi-psitech-rad4-framebuffer:
 
