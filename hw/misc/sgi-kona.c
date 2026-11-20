@@ -1004,6 +1004,32 @@ static void kona_test_get_busy_ns(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &ns, errp);
 }
 
+/*
+ * Host-only qtest: settle the engine's CPU workers. KONA's observe_all drains
+ * its tile workers only; it does not yet wait for the GPU's last batch.
+ */
+static void kona_test_set_fence(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    SGIKonaState *s = SGI_KONA(obj);
+    Error *err = NULL;
+    bool on;
+
+    if (!visit_type_bool(v, name, &on, errp)) {
+        return;
+    }
+    sgi_head_work_enter_work();
+    if (on && !sgi_engine_quiesce(s->engine, KONA_QUIESCE_NS, &err)) {
+        error_propagate_prepend(errp, err, "x-test-device-fence: ");
+    } else if (on && s->gpu_enabled &&
+               iris_engine_observe_all(s->engine) != IRIS_ENGINE_OK) {
+        error_setg(errp, "x-test-device-fence: the GPU's drawing could not "
+                   "be read back");
+    }
+    iris_engine_resume(s->engine);
+    sgi_head_work_leave();
+}
+
 /* Host-only qtest: frames lent to GPU viewers. */
 static void kona_test_get_lent(Object *obj, Visitor *v, const char *name,
                                void *opaque, Error **errp)
@@ -1111,6 +1137,8 @@ static void kona_instance_init(Object *obj)
                                  kona_test_set_busy_timing);
         object_property_add(obj, "x-test-busy-ns", "uint64", NULL,
                             kona_test_get_busy_ns, NULL, NULL, NULL);
+        object_property_add(obj, "x-test-device-fence", "bool", NULL, NULL,
+                            kona_test_set_fence, NULL, NULL);
         object_property_add(obj, "x-test-engine-fault", "uint32", NULL, NULL,
                             kona_test_set_fault, NULL, NULL);
     }

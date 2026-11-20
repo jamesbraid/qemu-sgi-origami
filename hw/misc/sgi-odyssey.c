@@ -1054,6 +1054,24 @@ static void odyssey_test_get_engine_busy_ns(Object *obj, Visitor *v,
     visit_type_uint64(v, name, &ns, errp);
 }
 
+/* Host-only qtest: settle the engine and read its GPU drawing back. */
+static void odyssey_test_set_fence(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    bool on;
+
+    if (!visit_type_bool(v, name, &on, errp)) {
+        return;
+    }
+    sgi_head_work_enter_work();
+    if (on && !odyssey_read_back(s)) {
+        error_setg(errp, "x-test-device-fence: the engine did not settle");
+    }
+    iris_engine_resume(s->engine);
+    sgi_head_work_leave();
+}
+
 static void odyssey_instance_init(Object *obj)
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
@@ -1086,6 +1104,8 @@ static void odyssey_instance_init(Object *obj)
     object_property_add_uint32_ptr(obj, "x-test-pixel-y", &s->test_pixel_y,
                                    OBJ_PROP_FLAG_READWRITE);
     if (qtest_driver()) {
+        object_property_add(obj, "x-test-device-fence", "bool", NULL, NULL,
+                            odyssey_test_set_fence, NULL, NULL);
         object_property_add_bool(obj, "x-test-busy-timing",
                                  odyssey_test_get_busy_timing,
                                  odyssey_test_set_busy_timing);
