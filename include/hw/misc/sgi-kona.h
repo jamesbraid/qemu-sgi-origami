@@ -24,6 +24,28 @@ OBJECT_DECLARE_TYPE(SGIKonaState, SGIKonaClass, SGI_KONA)
 /* The Hubs that can send a store: the engine returns credits by number. */
 #define SGI_KONA_SOURCES 64
 
+/* One head for each running channel: the display board's eight, at most. */
+#define SGI_KONA_HEADS 8
+
+/* One scan-out head: the engine's picture of one running channel. */
+typedef struct SGIKonaHead {
+    SGIKonaState *kona;
+    unsigned index;             /* the engine's head number */
+    bool live;
+    SGIScanout scanout;
+    uint32_t *frame;
+    size_t frame_cap;           /* pixels */
+    uint32_t frame_width, frame_height;
+    bool frame_dirty;           /* the CPU frame is stale */
+    /* The timing the engine last gave the head, if it holds one. */
+    SGIVideoTiming timing;
+    uint64_t generation;
+    bool timed;
+    uint32_t *wide_frame;       /* the 10-bit frame a tap asked for */
+    size_t wide_cap;            /* pixels */
+    bool wide_stale;            /* the CPU frame changed since the wide one */
+} SGIKonaHead;
+
 struct SGIKonaState {
     SGIXioBoardState parent_obj;
 
@@ -78,23 +100,11 @@ struct SGIKonaState {
     /* The last MMIO access's number, for tagging DMA reads in a trace. */
     uint64_t trace_sequence;
 
-    /* The scan-out: the engine's composed frame, handed to SGIScanout. */
-    SGIScanout scanout;
-    uint32_t *frame;
-    size_t frame_cap;           /* pixels */
-    uint32_t frame_width, frame_height;
-    bool frame_dirty;           /* the CPU frame is stale */
+    /* The scan-out: a head for each channel of the display board. */
+    SGIKonaHead heads[SGI_KONA_HEADS];
+    unsigned live_heads;
     bool stored;                /* a store since the last retrace */
-    /* The timing the engine last gave head 0, if it holds one. */
-    SGIVideoTiming head_timing;
-    int64_t head_epoch;
-    uint64_t head_generation;
-    bool head_timed;
-    uint32_t *wide_frame;       /* the 10-bit frame a tap asked for */
-    size_t wide_cap;            /* pixels */
-    bool wide_stale;            /* the CPU frame changed since the wide one */
-    uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
-    /* Under x-gpu, the GPU-composed frame lent to viewers that import it. */
+    /* Under x-gpu, head 0's GPU-composed frame lent to viewers that import it. */
     struct SgiGpu *gpu;
     struct SgiGpuEngineLend *engine_lend;
     struct SgiGpuLend *lend;
@@ -105,6 +115,7 @@ struct SGIKonaState {
     bool lend_verify;           /* SGI_GPU_SCANOUT_VERIFY: CPU frame too */
     uint64_t lend_gen;          /* its frame_generation at that compose */
     uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
+    uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
 
     /* The engine's state, held between pre_save and the stream. */
     uint8_t *saved_state;

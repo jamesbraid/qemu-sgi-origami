@@ -623,19 +623,23 @@ sn0_machine_qtests = \
                                                    'sn0-menet-test',
                                                    'sn0-mscsi-test',
                                                    'sn0-gigachannel-test',
-                                                   'sn0-origin2000-kona-test',
-                                                   'sn0-origin2000-kona-3d-test',
-                                                   'sn0-origin2000-kona-bringup-test',
-                                                   'sn0-origin2000-kona-config-test',
-                                                   'sn0-origin2000-kona-eeprom-test',
-                                                   'sn0-origin2000-kona-video-test',
-                                                   'sn0-origin2000-kona-scanout-test',
-                                                   'sgi-scanout-overlay-test',
-                                                   'sn0-origin2000-kona-pixel-test',
-                                                   'sn0-origin2000-kona-context-test',
-                                                   'sn0-origin2000-kona-pi-credit-test',
-                                                   'sn0-onyx2-test',
-                                                   'sn0-display-heads-test'] : [])
+                                                   ] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_KONA') and
+   config_all_devices.has_key('CONFIG_SGI_SN0') ?
+   ['sn0-origin2000-kona-test',
+    'sn0-origin2000-kona-3d-test',
+    'sn0-origin2000-kona-bringup-test',
+    'sn0-origin2000-kona-config-test',
+    'sn0-origin2000-kona-eeprom-test',
+    'sn0-origin2000-kona-video-test',
+    'sn0-origin2000-kona-heads-test',
+    'sn0-origin2000-kona-scanout-test',
+    'sgi-scanout-overlay-test',
+    'sn0-origin2000-kona-pixel-test',
+    'sn0-origin2000-kona-context-test',
+    'sn0-origin2000-kona-pi-credit-test',
+    'sn0-onyx2-test',
+    'sn0-display-heads-test'] : [])
 
 sgi_qtests = \
   ['ds1742-test', 'r5000-cpu-test', 'rm7000a-cpu-test'] + \
