@@ -21,7 +21,7 @@ struct SGIEngineHostCtx;
 OBJECT_DECLARE_TYPE(SGIKonaState, SGIKonaClass, SGI_KONA)
 
 /* The Hubs that can send a store: the engine returns credits by number. */
-#define SGI_KONA_SOURCES 8
+#define SGI_KONA_SOURCES 64
 
 struct SGIKonaState {
     SGIXioBoardState parent_obj;
@@ -73,6 +73,7 @@ struct SGIKonaState {
     /* The nodes that sent stores, by the number the engine echoes. */
     Object *sources[SGI_KONA_SOURCES];
     bool unlinked_logged;
+    bool sources_full_logged;
     /* The last MMIO access's number, for tagging DMA reads in a trace. */
     uint64_t trace_sequence;
 
