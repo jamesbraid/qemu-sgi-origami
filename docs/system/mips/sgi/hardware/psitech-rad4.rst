@@ -116,6 +116,10 @@ The model presents:
      - INTA
      - INTA
      - *approximation*
+   * - Latency timer
+     - writable
+     - same
+     - *software expectation*; the driver writes it at attach
    * - BAR0
      - 128 bytes, memory, bus interface registers
      - same
@@ -186,12 +190,12 @@ layout (:src:`plx-pci9060-data-sheet-1.2 Tables 45, 47, 51, 57`).
      - ``0``
      - RW
      - Stored only. The driver's value selects a 32-bit local bus.
-   * - ``0x40``
-     - Mailbox
+   * - ``0x40``-``0x4c``
+     - Mailboxes 0 to 3
      - 32
      - ``0``
      - RW
-     - See :ref:`sgi-psitech-rad4-eeprom`.
+     - Plain storage. See :ref:`sgi-psitech-rad4-eeprom`.
    * - ``0x68``
      - INTCSR
      - 32
@@ -598,10 +602,43 @@ QEMU.
 
 A nonzero mailbox at BAR0 ``0x40`` tells the driver that a firmware
 initializer has already set the mode and RAMDAC, and the driver skips its
-own
-setup, *software expectation*. The model's mailbox resets to zero, so the
-driver always programs the card. What a real card holds there after power
-on is *unknown*.
+own setup, *software expectation*. On a RAD4-KM it then takes the keyboard
+and mouse device codes from words 1 and 2, at ``0x44`` and ``0x48``, in
+place of probing the controller. It clears word 0 at the end of every
+attach, so the marker only matters for the first attach after the firmware
+ran (:src:`psitech 2893275dfd54 software/rad4/kernel-driver.md`).
+The model has the first four of the bus interface's eight 32-bit mailboxes
+(:src:`plx-pci9060-data-sheet-1.2 Tables 35-38`), plain storage that resets
+to zero, *established* for the part; the driver reads only the first three,
+and the other four are not modelled. The board's own ROM code writes word 0 last
+when its console is up (the value is ``0x424f4f21``, ASCII "BOO!"),
+*established* for the code, and nothing here writes it. What a real card holds there
+before any firmware has run is *unknown*; zero is the part's reset value,
+an *approximation*.
+
+.. _sgi-psitech-rad4-attach:
+
+The driver's attach
+-------------------
+
+The register-visible steps of the driver's attach, in order, are
+*software expectation* (:src:`psitech 2893275dfd54
+software/rad4/kernel-driver.md`; the attach reads the card only through
+these):
+
+#. Read the expansion ROM base register and write it back with bit 0 set.
+#. BAR0 ``0x14`` gets ``0xe1000000``.
+#. The PCI latency timer is written with a nonzero value.
+#. BAR0 ``0x18`` gets ``0xf84303c3``, a 32-bit local bus.
+#. BAR0 ``0x6c``: the low four bits become the DMA read command, ``0xc``
+   by default (``6`` and ``0xe`` are the other values the driver takes).
+#. BAR0 ``0x40`` is read. Zero: the driver programs the card. Nonzero: it
+   takes the firmware's result.
+#. BAR0 ``0x68`` is ORed with ``0x50900``.
+#. BAR0 ``0x40`` is cleared.
+
+``test_driver_attach_sequence`` in ``tests/qtest/psitech-rad4-test.c``
+plays them in that order against the register contract.
 
 .. _sgi-psitech-rad4-dma:
 

@@ -848,15 +848,75 @@ static void test_bar0_registers(void)
     bar0_write(qts, R_REG14, 0xe1000000u);
     g_assert_cmphex(bar0_read(qts, R_REG14), ==, 0xe1000000u);
 
-    g_assert_cmphex(bar0_read(qts, R_MAILBOX), ==, 0);
-    bar0_write(qts, R_MAILBOX, 0x12345678u);
-    g_assert_cmphex(bar0_read(qts, R_MAILBOX), ==, 0x12345678u);
+    /* Four mailboxes, reset zero (PLX 9060 Tables 35-38), plain storage. */
+    for (int i = 0; i < 4; i++) {
+        g_assert_cmphex(bar0_read(qts, R_MAILBOX + 4 * i), ==, 0);
+        bar0_write(qts, R_MAILBOX + 4 * i, 0x12345678u + i);
+    }
+    for (int i = 0; i < 4; i++) {
+        g_assert_cmphex(bar0_read(qts, R_MAILBOX + 4 * i), ==,
+                        0x12345678u + i);
+    }
 
     /* Bit 15 (pending) is device-owned: a guest write cannot set it. */
     bar0_write(qts, R_INTCSR, 0xffffffffu);
     g_assert_cmphex(bar0_read(qts, R_INTCSR) & INTCSR_PENDING, ==, 0);
     g_assert_cmphex(bar0_read(qts, R_INTCSR) & INTCSR_ENABLE, ==,
                     INTCSR_ENABLE);
+
+    qtest_quit(qts);
+}
+
+/*
+ * The kernel driver's attach, in its order, against the register contract
+ * (PsiTech 1.3k driver, attach steps 6, 7, 10, 11, 12, 15, 18 and 21): ROM
+ * decode on, the expansion ROM remap, latency, the local bus descriptor, the
+ * DMA read command in the control register's low nibble, a firmware mailbox
+ * read, the interrupt enables, then the mailbox cleared.
+ */
+static void test_driver_attach_sequence(void)
+{
+    QTestState *qts = rad4_init();
+    uint32_t rom = qtest_readl(qts, CFG0(RAD4_SLOT) + PCI_ROM_ADDRESS_OFF);
+    uint32_t ctl;
+
+    /* Firmware had run: mailbox 0 nonzero, 1 and 2 hold the device codes. */
+    bar0_write(qts, R_MAILBOX, 0x424f4f21u);
+    bar0_write(qts, R_MAILBOX + 4, 1);
+    bar0_write(qts, R_MAILBOX + 8, 2);
+
+    /* Step 6: the ROM base register, written back with bit 0 set. */
+    qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_ROM_ADDRESS_OFF,
+                 rom | PCI_ROM_ENABLE);
+    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_SLOT) + PCI_ROM_ADDRESS_OFF) &
+                    PCI_ROM_ENABLE, ==, PCI_ROM_ENABLE);
+    /* Step 7: expansion ROM remap. */
+    bar0_write(qts, R_REG14, 0xe1000000u);
+    g_assert_cmphex(bar0_read(qts, R_REG14), ==, 0xe1000000u);
+    /* Step 10: the latency timer, one byte of configuration space. */
+    qtest_writel(qts, CFG0(RAD4_SLOT) + 0x0c, 0x4000);
+    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_SLOT) + 0x0c) & 0xff00, ==,
+                    0x4000);
+    /* Step 11: local bus region descriptor, 32-bit local bus. */
+    bar0_write(qts, R_REG18, 0xf84303c3u);
+    g_assert_cmphex(bar0_read(qts, R_REG18), ==, 0xf84303c3u);
+    /* Step 12: the DMA read command replaces the low nibble only. */
+    ctl = bar0_read(qts, R_SERIAL);
+    bar0_write(qts, R_SERIAL, (ctl & ~0xfu) | 0xc);
+    g_assert_cmphex(bar0_read(qts, R_SERIAL) & 0x0700000fu, ==,
+                    (ctl & 0x0700000cu) | 0xc);
+    /* Step 15: firmware ran, so the driver reads codes from words 1 and 2. */
+    g_assert_cmphex(bar0_read(qts, R_MAILBOX), ==, 0x424f4f21u);
+    g_assert_cmphex(bar0_read(qts, R_MAILBOX + 4), ==, 1);
+    g_assert_cmphex(bar0_read(qts, R_MAILBOX + 8), ==, 2);
+    /* Step 18: interrupt control gets 0x50900 ORed in. */
+    bar0_write(qts, R_INTCSR, bar0_read(qts, R_INTCSR) | 0x50900u);
+    g_assert_cmphex(bar0_read(qts, R_INTCSR) & 0x50900u, ==, 0x50900u);
+    g_assert_false(rad4_pci_irq(qts));
+    /* Step 21: the mailbox is cleared; the codes are left where they were. */
+    bar0_write(qts, R_MAILBOX, 0);
+    g_assert_cmphex(bar0_read(qts, R_MAILBOX), ==, 0);
+    g_assert_cmphex(bar0_read(qts, R_MAILBOX + 4), ==, 1);
 
     qtest_quit(qts);
 }
@@ -4239,6 +4299,8 @@ int main(int argc, char **argv)
                    test_vsync_pin_pulses_each_frame);
     qtest_add_func("/psitech-rad4/no-km-bar3", test_plain_rad4_has_no_km_bar3);
     qtest_add_func("/psitech-rad4/bar0-registers", test_bar0_registers);
+    qtest_add_func("/psitech-rad4/driver-attach-sequence",
+                   test_driver_attach_sequence);
     qtest_add_func("/psitech-rad4/serial-eeprom-valid",
                    test_serial_eeprom_valid_command);
     qtest_add_func("/psitech-rad4/serial-eeprom-bad",
