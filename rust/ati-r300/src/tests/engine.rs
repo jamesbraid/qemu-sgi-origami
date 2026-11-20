@@ -646,3 +646,94 @@ fn a_large_draw_yields_between_slices_and_finishes() {
     assert_eq!(b.eng.stats().draws, 1);
     assert!(b.eng.stats().fragments > 100_000);
 }
+
+/// One submit as the IRIX R300 driver makes it (see the manual page): rule 0xfffe, then per batch
+/// of four rectangles their corners and the draw, then rule 0xffff. `None` is a negative count.
+fn irix_submit(rects: Option<&[(u32, u32, u32, u32)]>) -> u64 {
+    const BIAS_WORD: u32 = 0x00b4_05a0;
+    let mut b = bench();
+    let all = [-1.0, -1.0, 0.0, 3.0, -1.0, 0.0, -1.0, 3.0, 0.0];
+    b.ram.put(VERTS, &floats(&all));
+    b.ram
+        .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+    let mut p = Scene::new().program();
+    let draw = |p: &mut Pm4| {
+        p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+        p.0.extend(draw_list(4, 3));
+    };
+    match rects {
+        None => {
+            p.reg(0x43d0, &[0xffff]);
+            draw(&mut p);
+        }
+        Some(rects) => {
+            p.reg(0x43d0, &[0xfffe]);
+            let list: &[(u32, u32, u32, u32)] = if rects.is_empty() {
+                &[(0, 0, 0, 0)]
+            } else {
+                rects
+            };
+            for batch in list.chunks(4) {
+                let mut words = Vec::new();
+                for i in 0..4 {
+                    let (x0, y0, x1, y1) = batch[i.min(batch.len() - 1)];
+                    words.push((x0 | y0 << 13) + BIAS_WORD);
+                    words.push(((x1.max(1) - 1) | (y1.max(1) - 1) << 13) + BIAS_WORD);
+                }
+                p.reg(0x43b0, &words);
+                draw(&mut p);
+            }
+        }
+    }
+    p.reg(0x43d0, &[0xffff]);
+    b.submit_ib(&p.0);
+    b.eng.quiesce(u64::MAX).unwrap();
+    b.eng.stats().fragments
+}
+
+#[test]
+fn the_irix_drivers_clip_submit_draws_the_union_replays_per_batch_and_ends_unclipped() {
+    // One rectangle fills the other three slots: its area, once.
+    assert_eq!(irix_submit(Some(&[(8, 4, 24, 20)])), 16 * 16);
+    // Three rectangles, the last repeated: their union.
+    let three = [(0, 0, 8, 8), (16, 0, 24, 8), (0, 16, 8, 24)];
+    assert_eq!(irix_submit(Some(&three)), 3 * 64);
+    // An empty list draws the one pixel at the origin.
+    assert_eq!(irix_submit(Some(&[])), 1);
+    // A negative count writes rule 0xffff and no rectangle: everything shows.
+    assert_eq!(irix_submit(None), (W * H) as u64);
+    // Five rectangles are two batches and the draw runs for each: overlap is stored twice.
+    let five = [
+        (0, 0, 8, 8),
+        (16, 0, 24, 8),
+        (32, 0, 40, 8),
+        (48, 0, 56, 8),
+        (4, 4, 12, 12),
+    ];
+    assert_eq!(irix_submit(Some(&five)), 4 * 64 + 64);
+}
+
+#[test]
+fn the_scissor_registers_carry_the_1440_bias_of_the_clip_rectangles() {
+    let draw = |bias: u32| {
+        let mut b = bench();
+        let sc = Scene::new();
+        // A 4 by 4 scissor at (8, 6), written with `bias`.
+        let tl = (8 + bias) | (6 + bias) << 13;
+        let br = (11 + bias) | (9 + bias) << 13;
+        let all = [-1.0, -1.0, 0.0, 3.0, -1.0, 0.0, -1.0, 3.0, 0.0];
+        b.ram.put(VERTS, &floats(&all));
+        b.ram
+            .put(VERTS + 0x1_0000, &floats(&[FLAT, FLAT, FLAT].concat()));
+        let mut p = sc.program();
+        p.reg(0x43e0, &[tl, br]);
+        p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+        p.0.extend(draw_list(4, 3));
+        b.submit_ib(&p.0);
+        b.eng.quiesce(u64::MAX).unwrap();
+        (b.eng.stats().fragments, b.pixel(8, 6), b.pixel(7, 6))
+    };
+    assert_eq!(draw(1440), (16, 0xff33_66cc, 0));
+    // The same words with 1088 name a box 352 pixels up and to the left, off the target.
+    assert_eq!(draw(1088).0, 0);
+}

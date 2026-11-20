@@ -724,3 +724,50 @@ fn triangles_across_the_view_volume_are_cut_where_homogeneous_rasterisation_says
     assert_eq!(o.stats.refused, 0);
     assert!(o.notes.is_empty(), "{:?}", o.notes);
 }
+fn in_rect(r: (u32, u32, u32, u32), x: u32, y: u32) -> bool {
+    x >= r.0 && x <= r.2 && y >= r.1 && y <= r.3
+}
+
+#[test]
+fn clip_rectangles_and_their_rule_choose_the_visible_pixels_from_the_biased_registers() {
+    let o = run("clip_rects", cpu());
+    for y in 0..H {
+        for x in 0..W {
+            let (a, c) = (in_rect(RECT0, x, y), in_rect(RECT1, x, y));
+            let want = match (a, c) {
+                (true, true) => argb(255, 0, 0, 255),
+                (false, false) => 0,
+                _ => argb(0, 255, 0, 255),
+            };
+            assert_eq!(px(&o, x, y), want, "pixel {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn the_clip_rule_resets_to_hide_everything_and_the_scissor_registers_cut_a_draw() {
+    let mut b = Bench::new(cpu());
+    solid_quad(&mut b, (0, 31), RED, &[(0x43d0, vec![0])]);
+    assert_eq!(
+        (b.eng.stats().draws, b.eng.stats().fragments),
+        (1, 0),
+        "rule 0 shows no pixel"
+    );
+    let hid = |n: &String| n.contains("hid every fragment");
+    assert_eq!(b.notes().iter().filter(|n| hid(n)).count(), 1);
+    // A draw the rule does not hide is not reported.
+    let mut b = Bench::new(cpu());
+    solid_quad(&mut b, (0, 31), RED, &[]);
+    assert!(!b.notes().iter().any(hid));
+    let o = run("scissor_registers", cpu());
+    for y in 0..H {
+        for x in 0..W {
+            let want = if in_rect((8, 6, 40, 25), x, y) {
+                argb(0, 0, 255, 255)
+            } else {
+                0
+            };
+            assert_eq!(px(&o, x, y), want, "pixel {x},{y}");
+        }
+    }
+}

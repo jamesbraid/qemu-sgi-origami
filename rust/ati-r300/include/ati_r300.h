@@ -21,7 +21,7 @@ extern "C" {
 /* The R300 configuration: the shared part, then the board's. */
 typedef struct AtiR300Config {
     IrisEngineConfig common;
-    uint64_t reserved[2];
+    uint64_t reserved[1];
 } AtiR300Config;
 
 /*

@@ -60,6 +60,15 @@ const US_ALU_ALPHA_INST: u32 = 0x49c0;
 const US_ALU_CONST: u32 = 0x4c00;
 const RB3D_CCTL: u32 = 0x4e00;
 const RB3D_DITHER_CTL: u32 = 0x4e50;
+const FG_ALPHA_FUNC: u32 = 0x4bd4;
+const FG_FOG_BLEND: u32 = 0x4bc0;
+const SC_HYPERZ_EN: u32 = 0x43a4;
+const ZB_BW_CNTL: u32 = 0x4f1c;
+const SC_CLIP_RULE: u32 = 0x43d0;
+const SC_CLIP_0_A: u32 = 0x43b0;
+const SC_CLIP_0_B: u32 = 0x43b4;
+const SC_SCISSOR0: u32 = 0x43e0;
+const SC_SCISSOR1: u32 = 0x43e4;
 const RB3D_COLOR_CHANNEL_MASK: u32 = 0x4e0c;
 const RB3D_ROPCNTL: u32 = 0x4e18;
 const RB3D_COLOROFFSET: u32 = 0x4e28;
@@ -200,6 +209,36 @@ pub struct Config {
     /// Whether primitives are clipped to the view volume, and which volume.
     pub clip: bool,
     pub dx_clip: bool,
+    /// The four user clip rectangles, the 16-bit rule that picks visibility from which of them
+    /// hold a pixel, and the scissor when its registers were programmed.
+    pub clip_rects: [(i32, i32, i32, i32); 4],
+    pub clip_rule: u32,
+    pub scissor: Option<(i32, i32, i32, i32)>,
+}
+
+/// The clip rectangle and 3D scissor bias: top-left is (1440, 1440), edges inclusive
+/// (*software expectation*: the IRIX R300 driver, see the manual page; Linux `R300_CLIPRECT_OFFSET`).
+pub const CLIP_BIAS: i32 = 1440;
+
+/// A rectangle from the `A` (left, top) and `B` (right, bottom) register words, bias removed.
+fn rect(a: u32, b: u32, bias: i32) -> (i32, i32, i32, i32) {
+    let f = |v: u32, s: u32| (v >> s & 0x1fff) as i32 - bias;
+    (f(a, 0), f(a, 13), f(b, 0), f(b, 13))
+}
+
+impl Config {
+    /// Whether the user clip rectangles and their rule leave the pixel visible. The rule's reset
+    /// value is 0, which hides every pixel (R3xx guide), so a draw needs a driver's 0xffff.
+    pub fn clip_rule_passes(&self, x: i32, y: i32) -> bool {
+        let flags = self
+            .clip_rects
+            .iter()
+            .enumerate()
+            .fold(0, |m, (i, &(x0, y0, x1, y1))| {
+                m | ((x >= x0 && x <= x1 && y >= y0 && y <= y1) as u32) << i
+            });
+        self.clip_rule >> flags & 1 != 0
+    }
 }
 
 type R<T> = Result<T, String>;
@@ -224,6 +263,23 @@ impl Config {
             "polygon mode other than filled triangles",
         )?;
         need(r(SU_POLY_OFFSET_ENABLE) == 0, "polygon offset")?;
+        need(
+            r(FG_ALPHA_FUNC) & (1 << 11 | 1 << 16) == 0,
+            "the alpha test or alpha to mask",
+        )?;
+        need(r(FG_FOG_BLEND) & 1 == 0, "fog")?;
+        need(
+            r(SC_HYPERZ_EN) & 1 == 0 && r(ZB_BW_CNTL) & 1 == 0,
+            "Hyper-Z (Hi-Z)",
+        )?;
+        need(
+            r(FG_ALPHA_FUNC) >> 20 & 1 == 0,
+            "RGB dithering (FG_ALPHA_FUNC.DITH_EN)",
+        )?;
+        let clip_rects =
+            [0, 1, 2, 3].map(|i| rect(r(SC_CLIP_0_A + 8 * i), r(SC_CLIP_0_B + 8 * i), CLIP_BIAS));
+        let scissor = (r(SC_SCISSOR0) != 0 || r(SC_SCISSOR1) != 0)
+            .then(|| rect(r(SC_SCISSOR0), r(SC_SCISSOR1), CLIP_BIAS));
         need(r(RB3D_DITHER_CTL) & 15 == 0, "dithering")?;
         let blend = Blend::capture(st)?;
         need(r(RB3D_ROPCNTL) & 4 == 0, "raster operations")?;
@@ -456,6 +512,9 @@ impl Config {
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
             clip: clip_cntl >> 16 & 1 == 0,
             dx_clip: r(VAP_CNTL) >> 22 & 1 != 0,
+            clip_rects,
+            clip_rule: r(SC_CLIP_RULE) & 0xffff,
+            scissor,
         })
     }
 
