@@ -22,24 +22,34 @@ InfiniteReality is the graphics pipe of the Onyx2 deskside and rack. A pipe
 is a set of boards: a geometry board whose XIO-to-graphics ASIC (XG) ends
 the host path (:src:`007-3454-005 p. 28`, *established*), one, two or four
 raster managers each with its texture memory, and a display generator.
-Linux and
-OpenBSD call the widget KONA. QEMU models the pipe as ``sgi-kona`` in
-``hw/misc/sgi-kona.c``, with its DMA engine in ``sgi-kona-dma.c``, its
-command tables in ``sgi-kona-ports.c``, and its OpenGL decoder and texture
-store in ``sgi-kona-gl-decode.c`` and ``sgi-kona-texture.c``. The
-``onyx2`` machine fits one at its catalogue slot. On the Origin and
-Onyx2 machines ``-device sgi-kona`` fits one where the topology's
-catalogue allows a pipe; ``x-uncatalogued-graphics=on`` lifts the check,
-which the register-contract qtests use. No chip revision is modelled: the widget
-answers revision 0.
+Linux and OpenBSD call the widget KONA.
+
+QEMU models the pipe in two parts. The engine, ``rust/sgi-kona`` with its
+call contract in ``rust/sgi-engine/include/iris_engine.h``, is a copy of the
+Iris engine of the same name, and is the pipe: the register file, the
+command framers and token layer, the one-wire chain, the flash, the pipe's
+DMA, the raster, texture and pixel operations, and the display tables. The
+shell, ``sgi-kona`` in ``hw/misc/sgi-kona.c``, is what the engine does not
+have: the :term:`XIO` attach (the aperture, the interrupt packets and the DMA
+the engine asks for, all through the fabric), the :term:`Hub` credits, the 60 Hz retrace
+the engine's swaps wait on, quiescence at stop, reset and migration, and the
+composed frame it hands to the console. An engine fault, a panic or a lost
+GPU stops the machine with an error that names the cause. The ``onyx2``
+machine fits one at its catalogue slot. On the Origin and Onyx2 machines
+``-device sgi-kona`` fits one where the topology's catalogue allows a pipe;
+``x-uncatalogued-graphics=on`` lifts the check, which the register-contract
+qtests use. No chip revision is modelled: the widget answers revision 0.
 
 No register specification, schematic or capture of the pipe's host
-interface is public. The model is built from what the IP27 :term:`PROM`, the IO6
-PROM, the IRIX 6.5.30 kernel, its X server and OpenGL library, and the
+interface is public. The engine is built from what the IP27 :term:`PROM`, the
+IO6 PROM, the IRIX 6.5.30 kernel, its X server and OpenGL library, and the
 firmware IRIX loads into the pipe send and expect, read as binaries. Most
 behaviour below is therefore a *software expectation* or an
 *approximation*, and the board identities are *observed* in published
-inventories. Facts are rated as described in :ref:`sgi-ratings`.
+inventories. Facts are rated as described in :ref:`sgi-ratings`. The
+engine's drawing is not restated here: its stages are covered by the
+engine's own tests, and the evidence they follow is in the reverse-engineering
+notes cited under :ref:`sgi-kona-sources`.
 
 .. _sgi-kona-sources:
 
@@ -60,6 +70,20 @@ Sources
 - Montrym, Baum, Dignam and Migdal's InfiniteReality paper,
   :src:`montrym-infinitereality-1997`, for the board architecture and the
   colour-index map size.
+- The Onyx2 Reality, InfiniteReality and InfiniteReality2 technical report,
+  :src:`onyx2-ir2-technical-report-1998`, for the colour and depth widths,
+  the depth formats and the 8x8 sub-pixel accuracy (:ref:`sgi-kona-drawing`).
+- The kona reverse-engineering notes, :src:`kona 1b52fca6a49f`, for the raster
+  stages, the host-interface reset, the register masks and the command table
+  (:src:`kona 1b52fca6a49f formats/token/command-table.md`). They read the pipe's controller firmware
+  (:src:`kona-arm1-6.5.30 address 0x0c01872c`), its geometry microcode
+  (:src:`kona-ge-ucode-6.5.30 address 0x28ac`), the shipped diagnostic
+  (:src:`kona-ir-diagnostic-6.5.30 address 0x1013c214`), the pipe driver
+  (:src:`kona-pipe-driver-6.5.30 address +0x17b8`) and the textport
+  (:src:`kona-textport-6.5.30 address +0x438`) of IRIX 6.5.30m as binaries.
+  What a program sends or expects is a *software expectation*, never a
+  statement of what the raster chips do. No raster chip has a program, and no
+  pixel from a pipe is held.
 - SGI's *InfiniteReality Graphics Upgrade for Onyx*,
   :src:`108-0132-002 p. A-4`, for the flash part's identification codes.
 - The IP27 PROM, :src:`ip27-prom-6.156 graphics classifier`, and the IO6
@@ -73,6 +97,7 @@ Sources
 - Linux ``arch/mips/include/asm/xtalk/xwidget.h`` and OpenBSD
   ``sys/arch/sgi/xbow/xbowdevs``, as software expectations: the widget
   manufacturer and part numbers.
+
 
 .. _sgi-kona-identity:
 
@@ -95,7 +120,8 @@ are on :ref:`sgi-onyx2` (:ref:`sgi-onyx2-pipe-identity`,
 
 The one-wire chain carries the geometry board's record and, on a rack,
 the Ktown host board's record. Serials and barcodes are marked synthetic
-values (``EMUG00``, ``EMUG01``), an *approximation*; part numbers, names and
+values (``EMUG00``, ``EMUG01``), an *approximation*, unless the machine
+gives the geometry board a serial of its own; part numbers, names and
 revisions follow the configured product. The chain answers at ``0x98`` and
 at ``0x9c`` with one shared state: the PROM reads the first offset and the
 kernel the second, a *software expectation*, and that both reach one chain
@@ -108,17 +134,20 @@ low bits 1 make it an InfiniteReality3 and 2 an InfiniteReality4; after
 board's one-wire name makes it an InfiniteReality2E, and its absence an
 InfiniteReality2. That is a *software expectation*. The model answers
 selector ``0x8800`` with 1 for ``ir3`` and 0 otherwise, and ``0xb00`` with
-0, and only when a product is configured.
+0.
+
 
 .. _sgi-kona-products:
 
 Products and settings
 =====================
 
-The ``product`` property selects one configuration whole: the board set,
-the identity records and the answer to the configuration request
-(:ref:`sgi-kona-config`). Each value is built from a published inventory;
-a setting no source gives is refused at realize with the reason.
+The shell hands the engine one configuration: the ``product``, the boards
+the machine names, the one-wire parts and serials, the flash and the widget
+numbers. The engine builds the pipe whole and refuses what it cannot build
+at construction; the shell reports the engine's reason at realize. Each
+product is built from a published inventory, and a setting no source gives
+is refused.
 
 .. list-table::
    :header-rows: 1
@@ -159,8 +188,10 @@ pipe's, an *approximation*: no cited capture shows an RM9-64's boards.
 Three names are refused:
 ``ir``, since IRIX names no Onyx2 pipe InfiniteReality; ``reality``,
 since no capture gives its boards; and ``ir4``, since the only captured
-InfiniteReality4 is an Onyx 350's, whose host board this model does not
-attach.
+InfiniteReality4 is an Onyx 350's, whose host board the model does not
+attach. With no ``product`` the shell takes ``ir2``, or ``ir2e`` when the
+geometry board is the GE16-4, so a pipe is never unconfigured; the machine
+catalogue sets the product itself.
 
 .. list-table::
    :header-rows: 1
@@ -178,9 +209,13 @@ attach.
        the GE14-4's chip words, also an *approximation*. The -002
        variant keeps the rack's trailing board word, where the Onyx 3000
        capture prints a different one on each pipe (*approximation*).
+       ``board-part`` names the geometry board by its part number and stands
+       for this setting.
    * - ``rm-type``
      - ``rm7`` 030-1054-001 rev G; ``rm9`` 030-1402-001 rev E
-     - Fixed by the product; another value is refused.
+     - Fixed by the product; another value is refused. ``ir2e`` presents the
+       RM9 and TM7 parts with blank revisions and the InfiniteReality2's chip
+       words, an *approximation*.
    * - ``rm-count``
      - 1 (default), 2, 4
      - Four needs a Ktown record: a deskside pipe holds at most two. The
@@ -193,13 +228,15 @@ attach.
    * - ``texture-mb``
      - 64 (TM7 030-1053-001 rev F), 256 (030-1588-001)
      - Fixed by the product (64 for ``ir2`` and ``ir2e``, 256 for
-       ``ir3``); another value is refused. The 256 MB board's name and
-       revision are unknown and left blank.
+       ``ir3``); another value is refused. The 256 MB board's name, TM8,
+       is *inferred* from the board report's pairing and its revision is
+       unknown and left blank.
    * - ``display``
      - ``dg5-8`` 030-1087-001, eight channels; ``dg5-2`` 030-1055-001,
-       two channels; ``dg5-2-gvo`` 030-1242-001 rev D with a GVO record
-     - Default ``dg5-2`` with a Ktown, ``dg5-8`` without. The GVO is an
-       identity and an option channel, shown on a console of its own.
+       two channels
+     - Default ``dg5-2`` with a Ktown, ``dg5-8`` without. The DG5-2 with
+       GVO option (``dg5-2-gvo``) is refused: see
+       :ref:`the GVO option <sgi-kona-gvo>`.
    * - ``channels``
      - 0 or the display board's count
      - Any other count is refused.
@@ -214,27 +251,31 @@ at least 8 for Small and 16 for Medium, a *software expectation*. Large
 and Extra-Large are refused, an *approximation*: their visuals are
 untested.
 
-Without ``product`` the pipe is unconfigured: setting any other
-configuration property is refused, the class reads stay logged zeros and
-the configuration answer carries seven fields and the pool
-descriptors only. That answer matches no
-real pipe. The machine catalogue always sets a product.
+The one-wire chain is configured by three more inputs. ``other-identity-parts``
+lists the parts fitted besides the geometry board's by part number. The chain
+holds the Ktown of a rack, 030-1067-001 rev F, and no other part: a list of
+more than one part, a part the engine does not know, and a repeated part are
+each refused. ``ktown2`` marks the Onyx 3400's Ktown2, which allows four raster
+managers, and ``geometry-serial`` gives the geometry board's ROM serial in
+place of the synthetic one. ``identity-index`` and ``shared-identity-index``
+number the pipe's slot and the slot whose Ktown serial a second pipe shares.
 
 Other properties: ``fabric`` and ``fabric-hub-widget`` name the address
-space and the one :term:`Hub` widget the pipe's DMA and host writes go to; ``pi``
-names the node whose processor interface counts the pipe's credits
-(:ref:`sgi-kona-credits`); ``manufacturer``, ``part`` and ``revision``
-build the identification register; ``probe-value`` is register ``0x64``;
-``list-memory-size`` sizes resident display-list memory (default 15 MiB,
-a nonzero multiple of 4,096 up to 64 MiB, a model choice); ``host-gpu``
-lets GL draws use the host's GPU through Mesa instead of the CPU
-rasterizer, with the same board memory as the result; ``record`` names a
-file that receives the stream the guest sends the pipe
-(:ref:`sgi-kona-record`).
+space and the one :term:`Hub` widget the pipe's DMA and host writes go to;
+the engine follows the widget control register afterwards and tells the
+shell each change. ``pi`` names the node whose processor interface counts the
+pipe's credits when a store carries no sender (:ref:`sgi-kona-credits`).
+``probe-value`` is register ``0x64``. ``drive`` is the 512 KiB flash image
+(:ref:`sgi-kona-flash`). ``x-pool-threads`` (default 2, at most 256) is the
+tile workers the engine draws on, 0 drawing on the thread of the access, and
+``x-pool-tile`` the tile size in pixels (default 32), each a model choice
+with no hardware counterpart. The engine's managed area is 1280 by 1024.
 
-The catalogue's ``gpu`` setting turns on ``x-gpu`` (host GPU drawing, off
-by default) on every fitted pipe; it is rated *model capability, not
-hardware*.
+The catalogue's ``gpu`` setting turns on ``x-gpu`` on every fitted pipe, rated
+*model capability, not hardware*, but the shell refuses ``x-gpu`` at realize:
+the engine has a GPU path that the shell does not wire, so a pipe always
+draws on the CPU, and a ``record`` file is refused too. Both properties
+exist so that the refusal can name them.
 
 .. _sgi-kona-register-map:
 
@@ -245,10 +286,11 @@ Offsets are from the widget's 16 MiB XIO window. Registers are 32 bits,
 big-endian. Accesses must be 4 or 8 bytes. All offsets come from the IO6
 PROM and the IRIX 6.5.30 kernel, X server and firmware loader, each a *software
 expectation*; reset values are model choices unless stated, since no
-pipe has been read.
+pipe has been read. The interrupt-enable mask and the effect of the reset
+strobe are described after the table.
 
 .. sgi-registers: base=0x2000b000000 width=32
-   skip=0x64:probe-value,0x800230:write-only,0x8003c0:write-only,0xc00108:write-only
+   skip=0x24:host-widget,0x64:probe-value,0x8003c0:write-only,0xc00108:write-only
    skiprow="XG map RAM:bulk"
    qemu="-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M -device sgi-kona,id=kona0,slot=io4"
 
@@ -259,17 +301,19 @@ pipe has been read.
      - Name
      - Reset
      - Access
-     - Model behaviour
+     - Engine behaviour
    * - ``0x000004``
      - Widget identification
      - ``0x0c102555``
      - R
-     - Revision 31:28, part 27:12, manufacturer 11:1, bit 0 one.
+     - Revision 31:28, part 27:12, manufacturer 11:1; bit 0 reads one, a
+       model choice.
    * - ``0x000024``
      - Widget control
-     - 0
+     - Host widget
      - R/W
-     - Stored, no effect.
+     - Stored. Bits 25:22 name the widget the pipe's DMA and interrupt
+       packets go to; the reset value is the host widget the machine names.
    * - ``0x000034``, ``0x00003c``
      - Interrupt destination, upper and lower
      - 0
@@ -307,25 +351,27 @@ pipe has been read.
      - W
      - Words for the kernel command framer. Placement is a model choice.
    * - ``0x800208``
-     - Credit
+     - Command FIFO fill level
      - 0
      - R
-     - Held words shifted left one, mask ``0x7fe``.
+     - Words the framers hold and queued packets not yet consumed, shifted
+       left one, mask ``0x7fe``.
    * - ``0x800210``
-     - Credit configuration
+     - Command FIFO high-water mark
      - 0
      - R/W
      - Stored; the kernel writes ``0x700``. No effect.
    * - ``0x800220``
-     - Reset argument
+     - Interrupt information
      - 0
      - R/W
-     - Stored.
+     - Stored; the kernel sets bit 15, the global interrupt enable.
    * - ``0x800230``
      - Interrupt enable
      - 0
-     - W
-     - Stored, reads zero. Enables the video and low-water causes.
+     - R/W
+     - Stored under mask ``0xfff`` and read back. Enables the video and
+       low-water causes.
    * - ``0x800238``
      - Interrupt cause
      - 0
@@ -345,7 +391,7 @@ pipe has been read.
      - Reset strobe
      - 0
      - R/W
-     - Stored.
+     - Stored. Bit 0 set resets four registers; see :ref:`sgi-kona-reset`.
    * - ``0x800308``
      - Internal port enable
      - 0
@@ -400,9 +446,23 @@ pipe has been read.
      - W
      - Every command word. See :ref:`sgi-kona-commands`.
 
-Any other offset reads zero and drops writes, logging ``LOG_UNIMP``. The
-interrupt-cause register drains queued completion reasons when it is read
-or written.
+Any other offset reads zero and drops writes; the engine's dropped and
+refused accesses reach the QEMU log under ``-d unimp,guest_errors``.
+Accessing the interrupt-cause register drains queued completion reasons.
+
+The widget control register's bits 25:22 give the widget a pipe's DMA and
+interrupt packets go to (*software expectation*, from the pipe-manager
+tool's field table, :src:`kona 1b52fca6a49f devices/xg/README.md`); its
+reset value is a model choice.
+
+The host-interface register table of the IRIX 6.5.30 pipe-manager tool
+gives the interrupt-enable register the mask ``0xfff`` and the tool reads it
+into its dump, so a shipped program reads a 12-bit enable field (*software
+expectation*, :src:`kona 1b52fca6a49f software/diags/kpm/hip_registers.tsv`
+and ``devices/hip/HIP.h``). The kernel only writes it, and nothing shows that
+the value read is the value written, so that it reads back what was written
+is *inferred*. The model stores the masked value and reads it back, an
+*approximation*.
 
 8-byte accesses
 ---------------
@@ -410,8 +470,9 @@ or written.
 An 8-byte store at the command page's offset 0 carries two data words,
 high word first, which is how the X server's bulk data helpers store
 pairs, a *software expectation*; that the pipe takes them as two words is
-*inferred*. Any other 8-byte access is split into two 4-byte accesses,
-high word at the lower address, and logged ``LOG_UNIMP``, an
+*inferred*. The shell passes the access width through to the engine, which
+takes a doubleword at the command page whole and splits one to any other
+register into two words at the offset and four above it, high word first, an
 *approximation*.
 
 Internal address space
@@ -420,7 +481,7 @@ Internal address space
 The selector, data and advancing-write registers reach a 32-bit address
 space inside the pipe. The PROM and the kernel read the flash header
 through it, and the IRIX firmware loader writes the pipe's controller
-firmware through it, a *software expectation*. The model backs three
+firmware through it, a *software expectation*. The engine backs three
 ranges, an *approximation* for each:
 
 - ``0x800000``-``0x87ffff``: the 512 KiB flash (:ref:`sgi-kona-flash`),
@@ -429,10 +490,9 @@ ranges, an *approximation* for each:
   code, image and geometry microcode as the loader writes them. Stored,
   never executed.
 - ``0x200050``: the load control word. The loader writes 1 before its
-  first data word and 0 after its last. On the 1-to-0 edge the model
-  traces the load record: each section's start, word count and SHA-256.
+  first data word and 0 after its last.
 
-Other internal addresses read zero and drop writes, which are traced.
+Other internal addresses read zero and drop writes.
 Whether the data register advances on hardware is *unknown*: every reader
 selects a new address first. The advancing write is what the loader relies on, a
 *software expectation*.
@@ -448,8 +508,8 @@ selects the full 262,144. An entry the kernel's page mapper writes has
 bits 31:28 = 2 and a 4 KiB frame number in 27:0; the model translates
 device addresses only through entries of that form. Entry width and reset
 contents are *unknown*; storing 32 bits and clearing to zero are
-each an *approximation*. An access past the selected count is traced and logged
-``LOG_UNIMP``.
+each an *approximation*. An access past the selected count is dropped.
+
 
 .. _sgi-kona-commands:
 
@@ -472,33 +532,24 @@ a *software expectation* read from the senders:
 A store at page offset 0 or ``0xc`` is a plain word: the next argument of
 an open command, or else a new token. A store at ``0xc + 0x20 * t`` opens
 token ``t`` with the stored value as its first argument, the form an
-alternative X server module uses. The model accepts slot stores only at
-``0xc`` within a slot; a store anywhere else on the page, a slot naming an
-unknown token, or a slot store while a command is still open is logged
-``LOG_GUEST_ERROR`` and the partial command dropped. These decode rules
-are *inferred* from the stores the senders make; what the low address
-bits do on hardware is *unknown*.
+alternative X server module uses. These decode rules are *inferred* from
+the stores the senders make; what the low address bits do on hardware is
+*unknown*. The engine frames a command by its word count, and a command left
+part-way is carried through a migration (:ref:`sgi-kona-migration`).
 
 The kernel writes ``0x30000`` to the bracket register before a packet's
 token, ``0x10000`` before its arguments and 0 after, a *software
-expectation*. The model reads bit 17 as force: an open kernel command is
-abandoned and logged, and an open user command is set aside until the
-kernel packet ends. Bit 16 marks the following words as a kernel command's.
-Both readings are *inferred* from the register table in the IRIX 6.5.30
-pipe-manager tool, read as a binary.
-Other bits are logged ``LOG_GUEST_ERROR``.
+expectation*. The engine reads bit 17 as force: an open kernel command is
+abandoned, and an open user command is set aside until the kernel packet
+ends. Bit 16 marks the following words as a kernel command's. Both readings
+are *inferred* from the register table in the IRIX 6.5.30 pipe-manager
+tool, read as a binary.
 
 How the pipe tells the textport and GL grammars apart is *unknown*: GL
-selectors 1 to ``0xa`` and ``0xc`` share the textport's numbers. Before the
-first context activation the model reads the page as textport and kernel
-commands only. After it, a word whose low 16 bits are a GL selector opens
-that command, and a bare 1 is held until the next word decides between the
-textport sync word and a GL buffer configuration. That rule is an
-*approximation* and misreads a buffer configuration whose first word is a
-textport command number.
-
-Tokens the model has no word count for, and words that fit no grammar,
-are logged ``LOG_GUEST_ERROR`` and dropped.
+selectors 1 to ``0xa`` and ``0xc`` share the textport's numbers. The
+engine decides by whether a GL context is active, an *approximation* that
+misreads a buffer configuration whose first word is a textport command
+number. Words that fit no grammar are dropped.
 
 .. _sgi-kona-textport:
 
@@ -515,76 +566,67 @@ noted.
    * - Command
      - Words
      - Meaning
-     - Model
    * - 1
      - 1
      - Mode value
-     - Framed, no effect.
    * - 2
      - 1
      - Select colour-map entry
-     - Sets the draw colour index.
    * - 3
      - 4
      - Load colour-map entry: index, then red, green and blue times 4
-     - Stores the entry; drawn pixels change colour.
    * - 4
      - 2
      - Raster position
-     - Sets the origin for command ``0xa``.
    * - 5
      - 4
      - Filled rectangle, inclusive
-     - Fills in the draw colour.
    * - 6
      - 2
      - Point
-     - Plots in the draw colour.
    * - 7
      - 2
      - Pointer position
-     - Framed, no effect.
    * - 8
      - 2
      - Screen size
-     - Traced; the framebuffer stays 1280x1024.
    * - 9
      - 1
-     - Sync probe
-     - Queues mailbox reply ``0x1234abcd``.
+     - Sync probe: the pipe answers on the mailbox with ``0x1234abcd``
    * - ``0xa``
      - 6 halfwords, then bits
      - Bitmap: width, height, x and y origin, x and y advance, then
        1 bit per pixel
-     - Draws set bits at the raster position less the origin, then
-       advances it.
    * - ``0xc``
      - 1
-     - Graphics information
-     - Queues five mailbox words: 0, 0, 0, 1280, 1024.
+     - Graphics information: the pipe answers on the mailbox with five
+       words, 0, 0, 0, 1280, 1024
 
 That commands 2 and 3 carry an index and pre-scaled components, and the
-bitmap header's field order, are the model's reading of the IO6 PROM's
+bitmap header's field order, are the engine's reading of the IO6 PROM's
 command sends, an *approximation*: no specification states them. The PROM
 reads graphics-information words 3 and 4 as width and height, and falls
 back to 1280x1024 when they are negative, a *software expectation*; the
 other three words are zero, an *approximation*. The PROM waits for the
 credit register to read zero before each command, up to 5,000 reads, a
-*software expectation*.
+*software expectation*. The engine draws commands 2 to 6 and ``0xa`` into
+the colour plane. The PROM menu replay checks the frame pixel for pixel
+against a recording of the old model's menu, so it pins the engine and is no
+evidence of the hardware.
 
 Kernel commands
 ---------------
 
 The tokens the IRIX 6.5.30 kernel and its graphics initialiser send, with
-the words after the token, are each a *software expectation*. What the pipe does
-with each is *unknown*; the model's action is listed.
+the words after the token, are each a *software expectation*. What the pipe
+does with each is *unknown*; the engine's reading is listed.
 
 .. list-table::
    :header-rows: 1
 
    * - Token
      - Words
-     - Model action
+     - Engine reading
    * - ``0x1f1``
      - 3
      - Registers the reason page (:ref:`sgi-kona-interrupts`).
@@ -605,19 +647,17 @@ with each is *unknown*; the model's action is listed.
      - Make a context current, fresh or restored.
    * - ``0x1fc``
      - 1
-     - Switch the current context out; posts reason ``0x101``.
+     - Switch the current context out: write its save area, then post
+       reason ``0x101``.
    * - ``0x1f3``, ``0x1ee``
      - 11, 3
      - Place the current context's GL window.
-   * - ``0x1f4``
-     - 2
-     - Consumed, no effect.
    * - ``0x1e7``
      - 1
      - Retrace request; completes its tag at a retrace.
    * - ``0x1e6``
      - 3
-     - Display mode. Consumed, no effect.
+     - Buffer swap; with window 0, load a display ID's mode byte.
    * - ``0x1eb``, ``0x1c8``, ``0x1ed``
      - 6, 2, 3
      - DMA packet, list-write record, DMA pool (:ref:`sgi-kona-dma`).
@@ -626,8 +666,7 @@ with each is *unknown*; the model's action is listed.
      - Read-DMA bracket for pixel and select-mode returns.
    * - ``0x1e4``, ``0x1e1``, ``0x172``
      - 4, 4, 1
-     - Pipe-memory pool packets. A display-list region relocates list
-       addresses; the rest are consumed.
+     - Pipe-memory pool packets.
    * - ``0x1e3``, ``0x1e2``
      - 8, 6 and data
      - Pool swap-out and swap-in. Swap-out posts reason ``0x102``.
@@ -635,10 +674,14 @@ with each is *unknown*; the model's action is listed.
      - 1, 0
      - Suspend, posting reason ``0x104`` with no reply words; resume.
 
-The model keeps at most 64 logical contexts, its own bound. A context
-beyond that, or a context whose state cannot be allocated, stops the
-virtual machine with an internal error naming the command, rather than
-evicting a context.
+The save area a deactivate writes is in guest memory, at the page the
+``0x1fd`` that made the context current named, either a host physical page
+(bit 28 of the page word) or a device address translated through the map
+RAM. The engine writes it through the shell's bus before it posts reason
+``0x101``, and a deactivate with no context current writes nothing but
+still posts the reason, since the kernel's context switch sleeps until it
+arrives, an *approximation*: the words' layout is the engine's own, and no
+capture shows the pipe's.
 
 X server and GL commands
 ------------------------
@@ -646,253 +689,42 @@ X server and GL commands
 The X server's tokens cover graphics-context and clip loads, colour-map,
 gamma and cursor loads, display-ID maps, pixel setup, write, read, copy
 and finish, stipples, points, lines, segments, spans, boxes and
-rectangles. Word counts come from the X server's send sites, each a *software
-expectation*. The model draws them into the colour planes with its own
-rules, each an *approximation*: boxes count y down from the top display line, a
-colour-index pixel resolves through X colour-map entry ``0x2d00`` plus the
-index read as 10:10:10, and clip lists hold up to 64 rectangles.
+rectangles. The OpenGL library's selectors cover state, vertices,
+textures, images, bitmaps, display lists and queries. Word counts come from
+the senders' send sites, each a *software expectation*. The engine draws
+both with its own rules, each an *approximation*: how a real pipe renders is
+out of scope of this page and *unknown*, and the evidence the rules follow
+is in the reverse-engineering notes cited under :ref:`sgi-kona-sources`.
 
-The GL client's selectors are framed by a table built from the OpenGL
-library's senders and executed by the model's own fixed-function renderer,
-with display lists run from list memory and textures held per context.
-How a real pipe renders is out of scope of this page and *unknown*;
-selectors whose word count is unsettled are not framed.
+.. _sgi-kona-reads:
 
-Texel readback
-~~~~~~~~~~~~~~
+Pixel and texel reads
+~~~~~~~~~~~~~~~~~~~~~
 
-``0x52`` reads a texture level back. The answer is 18 words: the target, the
-width and height, the format, type and storage code of the answer, the region's
-first and last texel, and five words copied from the level's load: the size
-exponents (word 14, load header word 16), the format and layout byte (word 15),
-the first-level bank in bit 28 of word 13 and the two bank addresses (words 16
-and 17, load header words 18 and 19). The client library sends it bare when the
-answer fits 16368 bytes and brackets it with ``0x1f5`` and ``0x1f6`` when it
-does not (*software expectation*, from a Quake GL trace). A bracketed read
-completes by output DMA. A bare read is answered on the return page: the data
-at offset 8, then a nonzero word 0, which the client polls with no timeout; an
-unanswered read hangs the client. The order is *inferred*, as for the other
-return-page answers.
+The OpenGL library's ReadPixels is a seven-word command: the window
+position, the width and height, the format, the type and the low bits that
+give the destination's byte offset in a word. The answer goes to the return
+page: the pixels from offset 8, then a nonzero word 0, which the client
+polls with no timeout, so an unanswered read hangs the client (*software
+expectation*, :src:`kona 1b52fca6a49f formats/token/command-table.md`). A
+texel read, ``0x52``, answers the same way, bare when the answer fits 16368
+bytes and bracketed by ``0x1f5`` and ``0x1f6`` when it does not (*software
+expectation*, same table); a bracketed read completes by output DMA.
 
-The model answers every bare read. It finds the level by target, size
-exponents, bank (bit 28 of word 13, against bit 3 of the load's word 17)
-and address (word 16, against the load's word 19 in bank one and word 18
-in bank zero). The model does not use the storage code to pick the level,
-an *approximation* and not the pipe's rule: payload word 5 describes the
-source texels to the pipe (*established*), so a read in storage ``0xd``
-with format 6 and type 3 reads memory as 16-bit components. That
-the address is word 16 in both banks is *inferred* from six reads in one
-Quake GL trace, five of them in bank one. Two textures at one address
-leave the read unanswerable. The reply is that level in the
-requested format and type: red, green, blue, alpha, RGB, RGBA, luminance
-and luminance-alpha, as unsigned bytes or unsigned shorts (each byte
-times 257), tightly packed. Luminance and luminance-alpha put an RGB sum
-in front of the destination unless the level holds a single channel: the
-sum of the three colour channels clamped at 1.0, with alpha kept (the
-stage selection is *established* from the firmware, the clamped sum is
-*inferred*, and the read of an RGBA texel as luminance has not been seen
-in a recording). A single-channel level, held in the red channel, is
-returned as it is; a texel upload to a luminance texture takes red alone.
-The reading of format 6, type 3 and storage ``0xd`` as luminance in
-unsigned shorts is *inferred* from the model's own format table and the
-2-byte texel the firmware reads; the code meanings beyond the texel size
-are *unknown*. The conversion is an *approximation*: the model holds
-levels as 8-bit RGBA and the pipe's own conversions are *unknown*.
-
-The sum does not touch a 16-bit single-component level. One resolver
-decides it for the texel read and the pixel read alike, and a source of
-one component expands to (L, 0, 0, fill), so the sum is L and a 16-bit
-word comes back unchanged (*inferred*, from the firmware's expansion; no
-recording shows it and there is no hardware measurement). A read as
-format 6, type 3, storage ``0xd`` of a level that holds 16-bit words
-therefore returns those words as they sit in texture memory, not a decoded
-colour, and the library loads them back unchanged under storage ``0xd``
-(*established* for the sequence, from the Quake GL trace; *inferred* for
-the raw words). The model applies this to a level loaded under ``0xd``
-(16-bit luminance), ``0x10`` (four bits a component) or ``0x14`` (five
-bits and a one-bit alpha). A ``0xd`` load of format 6, type 3 keeps its
-word whole, the high byte in red, which a luminance sample reads, and the
-low byte in green. A ``0x10`` or ``0x14`` level is held as 8-bit
-components, so the word returned is the model's packing. The lane layout
-of storage ``0x14`` (red in bits 15:11, green 10:6, blue 5:1, alpha in
-bit 0) and of the four-component 4-4-4-4 form of ``0x10`` (the first texel
-in the top 16 bits of a word) is *established*, from the firmware's
-formatter and a second source. The model's reduction of
-8-bit components to 4 or 5 bits (it truncates when packing and replicates
-the top bits when unpacking), its alpha lane for the formats without alpha
-(it writes 1 or ``0xf``), and its handling of the other formats that share
-storage ``0x10`` (3-3-2, RGB2, RGBA2 and the quad-group formats, whose
-layouts differ and which it packs as 4-4-4-4) are each an *approximation*. The raw return is keyed in the model on the
-read's code ``0xd`` together with the held level's storage; the pipe keys
-it on the read's code alone, as the description of the source texels
-(*established*, the raw return *inferred*). A level held as ``0x30`` and
-read with code ``0xd`` is a layout mismatch the pipe's behaviour for
-which is *unknown*; the model returns the colour sum, an *approximation*. A
-level of any other storage, such as ``0x30``, still gets the sum. The
-bracketed copy form (format 7, type 3, storage ``0x28``) is unchanged. A
-read the model cannot produce, for want of a matching level or of the
-format, type or size, is answered with zeros, so the client draws a black
-texture rather than hanging, and logged ``LOG_UNIMP``. A bare read with
-no current return page is logged ``LOG_GUEST_ERROR`` and posts nothing.
-A bracketed read that is not the copy form is answered by output DMA
-with the same packed image the bare form returns. It is written from the
-first byte of the range the ``0x1f5`` describes: the high address word is
-the map page, the low word the page offset plus ``0x9000``, the length the
-padded image size, the line length equal to the length and the stride zero,
-on output-DMA channel 0. There is no return-page header and no completion
-word. The ``0x1f6`` then posts engine event ``0x100`` with the context's
-slot, the bytes left over (the length less those delivered) and a status
-word whose bit 11 (``0x800``) is overflow (*established* for the framing,
-from the firmware; *inferred* that the image is the bare form's, and the
-padding is *unknown*, zero in the model). The model delivers the image only
-when the range is one line with no stride and holds the whole image; any
-other bracketed read is answered with zeros, as before, and logged
-``LOG_UNIMP``.
-
-Levels are found by place, not storage code
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A bind carries no storage code for its level and the pipe keeps none per
-level. It finds the image by the cache entry number (or, for entry
-``0xffffffff``, by the level table and the first-level bank) and samples
-the words found there in the format of bind word 2, bits 20:14, whatever
-storage loaded them (*established* from the firmware, which has no
-comparison or store of a storage code; the client sequence is from a Quake
-GL trace). So a 16-bit level that the library loads, reads back, frees,
-retakes and loads again under storage ``0xd`` is bound as ``0x10`` or
-``0x14`` and samples the original texels.
-
-The model keys a level by target, size exponents, bank, address and a
-volume's layout mode, and a later load at the same place overwrites the
-level whatever storage and layout family it names. A load of another
-format that rewrites the whole level replaces it. One that rewrites only
-a part of it is refused, as the model cannot merge two formats' texels.
-The bind's storage code selects no level. A level that holds 16-bit
-words (a ``0xd`` load of format 6, type 3, see above) is decoded as the
-bind's colour format when the bind names ``0x10`` or ``0x14``, with the
-layouts above, and sampled as luminance when it names ``0xd``. Any
-other pairing samples the model's texels as they are, an *approximation*:
-the pipe would reinterpret the words the level holds. A border read of such
-a decoded level is refused.
-
-Texture loads across a context switch
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A ``0x174`` streams its rows straight into texture memory as they arrive;
-the pipe stages no copy of the texels, and rows already written stay
-there across a switch (*established*). What a switch saves and restores
-for each context is the load's control state: the load registers, the
-count of words still owed, the pass-through counter, the continuation and
-the contents of the engine FIFO. It saves no texels, and a half-done
-load carries on from the restored state (*established*; that the raster
-boards have no path to pull texels back from memory is *inferred*).
-``0x176`` reads one word, adds one to a 20-bit counter and stores the
-result in the entry; it checks nothing about whether the level's rows have
-all arrived (*established*).
-
-Texture memory is one pool for the whole pipe. The kernel gives each owner
-disjoint blocks and tells the pipe each block's offset through two
-registers the context switch saves, one for loads and one for drawing
-(``0x5001`` and ``0x101a``), as the block's page number masked with
-``0x3fff`` shifted left 12 bits (*software expectation*). Level addresses in
-loads and binds are relative to the block (*software expectation*), so
-the hardware adds the offset; that it adds it is *inferred*. The tables
-from entries to addresses belong to each context (*software expectation*).
-The 513-entry id table belongs to the firmware, not to a context, and is
-flushed at every activation, so no load or bind id outlives a switch
-(*software expectation*, from the pipe firmware). Processes in a
-kernel share group can share one block (*software expectation*).
-
-The model keeps each context's load as the context's own. A load that is
-finished and waiting for its ``0x176``, or whose rows are due by DMA, is
-set aside with its context at a switch and returns with it, whatever the
-context that ran meanwhile had in flight, including a load with rows still
-owed. A load still taking FIFO rows travels with the open command and
-comes back with it. No switch refuses a restore, drops a level or lets
-one context's load finish another's. Staging the rows instead of writing
-them through is an *approximation* with the same visible result, since
-the model publishes the level at ``0x176``. The model completes the level
-from the current context's own load and does not depend on which context
-loaded last.
-
-Texture objects are keyed by context and entry, so the pool is not
-shared: two contexts that load the same entry number hold two textures,
-as the kernel's disjoint blocks and per-context tables make them, but the
-global-offset registers are not modelled, a block shared within a share
-group is not shared, and the flush of the id table at activation is not
-modelled. These are limits of the model, not hardware behaviour.
-
-The model also discards the current context's own finished load in three
-places where the hardware keeps the rows already written. This is an
-*approximation*: a finished load waiting for its ``0x176`` is dropped when
-the context sends a data-run command other than ``0x174`` (a polygon
-stipple row run, the pop-lights words or a bitmap), when it sends
-DrawPixels, or when it sends a ``0x174`` for a different entry. The
-hardware has no record to lose in these cases, so a ``0x176`` after any of
-them would still find its rows.
-
-Detail textures
-~~~~~~~~~~~~~~~
-
-The GL client defines a detail texture as the object with target
-``0x8095`` (``GL_DETAIL_TEXTURE_2D_SGIS``), one level, and sends nothing
-until a level is defined and resident (*software expectation*, from the
-client library). The level loads as an ordinary ``0x174`` whose header
-word 0 is ``0x8095`` and whose word 10 is the cache entry, then ``0x176``
-finishes it. It is sent once per bank with bit 3 of word 17 flipped, and
-the same image goes to both banks. A Quake GL trace carries a 128x128
-image in storage code ``0x14`` (RGB5) at address zero in both banks
-(*software expectation*). The model stores it as a one-level 2D image
-under its own target, keyed by entry and bank.
-
-``0x17d`` binds the detail: six words, the entry (or ``0xffffffff``), the
-s and t exponents, the format row and the two-word address pair. The pipe
-never resolves the entry to an image. It keeps the row and the pair and
-writes the pair word the base texture's bank selects, word 4 in bank one
-and word 5 in bank zero, to the detail-location register, so the hardware
-reads texture memory at that address (*software expectation*, from the
-pipe firmware). ``0xffffffff`` skips releasing the entry's load id and the
-bind goes ahead. The detail level, the add or modulate mode, the channel
-select and the filter-table slot come from the base texture's bind, not
-from this command (*software expectation*). The model finds the image by
-that address, the base's bank and the size; the entry word only narrows
-the search to one texture first, and
-``0xffffffff`` searches all of them. An ordinary 2D load at the address
-also qualifies, as the hardware cannot tell them apart in memory. Only the
-firmware's choice of pair word is *established*. That the word it picks
-equals a load's address word 19 in bank one and word 18 in bank zero is
-*inferred*, and no recording tells the two words apart, since the Quake GL
-trace has address zero in both banks.
-
-When no detail applies, the pipe magnifies linearly and the base texture
-shows: with no ``0x17d`` since reset, or when the detail's format row
-differs from the base's, the base bind forces magnification code 1 (the
-mode-1 ``0x1d5`` bind does the comparison; the ``0x106`` form does
-neither). The pipe has no flat-colour state, so a flat white or black
-surface is not a hardware behaviour (*software expectation*, from the
-pipe firmware). The model does the same for every case where no detail
-applies. It logs ``LOG_UNIMP`` once per binding when it cannot find the
-image, or finds two at one address, and it compares internal formats
-where the pipe compares rows. A row is a public internal format with a
-storage code, and several rows can share a code, so two rows with one
-internal format and different codes differ on the pipe and not in the
-model; the tests agree while each row names one internal format
-(*inferred*).
-
-The combine is add, base plus K(lambda) times the detail minus one half,
-or modulate, that product times the base texel, with K read from the
-stored doubled detail curve at 64 times 2 to the power lambda
-(*inferred*). The curve's 64 samples sit at log2(i/64), detail samples
-doubled and sharpen samples negated, quantised by truncating v times 512
-plus 2, shifted right two and clamped to plus or minus ``0x3ff``, with
-default points (-4, 1) and (0, 0) (*software expectation*, from the
-client library). The model computes in double precision with the public
-weight, half the stored sample, times twice the detail minus one, which
-is the same product (*approximation*). The pipe's widths and rounding, and
-how it derives the detail's s and t from the base's s and t and the level,
-are *unknown*. The model scales the base coordinates by the ratio of the
-two sizes and by two to the power of minus the detail level, *inferred*
-from the detail extension's specification only.
+The engine answers a pixel read it will not build with the return page zeroed
+from offset 8 to its end, a texel read with 16368 bytes zeroed, and then the
+ready word, word 1 keeping what it held, so the client draws black rather than hanging, an *approximation*: what the
+pipe does with such a read is *unknown*. The refused reads are a format or
+type outside the tables, a reply longer than the page, an empty, negative or
+oversized rectangle, a colour-index read in a window of colours, which has
+no indices to read, and low bits above 3. A read with no return page registered posts nothing.
+A read that crosses the window's edge is answered, not refused: it returns
+the pixels inside the window and zeros outside it, an *approximation* that
+follows the engine's documented capture; no recording shows what the pipe
+does past the edge. A DrawPixels or bitmap header whose size cannot be held is
+refused before the engine reserves anything from it, so no header the guest
+sends makes the emulator allocate from its size (a qtest sends a height of
+``0xffffffff``).
 
 .. _sgi-kona-config:
 
@@ -902,7 +734,7 @@ Configuration answer
 The graphics initialiser sends ``0x1e9`` and reads ``0x778`` bytes from
 return page offset 8, which the kernel keeps as the pipe's board
 information; every later process reads it from there, a *software
-expectation*. The model writes the block, then a nonzero word 0, which is
+expectation*. The engine writes the block, then a nonzero word 0, which is
 the only thing the waiting process polls. Every field is a 32-bit
 big-endian word, an *approximation*: the readers' widths do not settle it.
 
@@ -924,6 +756,7 @@ co-processor, display lists (15 MiB), geometry engines and texture. Their
 words are model choices within the kernel's checks, an *approximation*;
 the texture class follows ``texture-mb`` and the geometry class's copy
 count the engine count.
+
 
 .. _sgi-kona-flash:
 
@@ -977,9 +810,9 @@ pipe's firmware answers. The operations are read from that firmware, a
 
 A reply writes the word count at reply-buffer word 1 and the words after
 it, then 1 in word 0. A write longer than ``0x7ffb`` words fails before its
-data, and an unknown type takes its data and stores nothing; both are
-logged ``LOG_GUEST_ERROR`` and answer 0. A read whose length is not whole
-words or does not fit the 16 KiB buffer is logged and answers nothing.
+data, and an unknown type takes its data and stores nothing; both
+answer 0. A read whose length is not whole
+words or does not fit the 16 KiB buffer answers nothing.
 Bytes past 512 KiB are dropped on write and read as zero.
 
 The identification word's first two bytes are the manufacturer and device
@@ -989,11 +822,12 @@ always passes and every reply is posted at once, each an *approximation*. No
 factory image has been captured, so the flash starts zero with header
 word 7 set to 2, an *approximation*. The flash keeps its contents across
 reset and migration. With a ``drive`` property, or the machine's
-``<slot>-kona-flash`` store (:ref:`sgi-sn-firmware-supply`), the flash
-loads from a 512 KiB image and writes every programmed byte through to
-it, so a stored video combination is kept for a later run; at the next
+``<slot>-kona-flash`` store (:ref:`sgi-sn-firmware-supply`), the shell
+reads a 512 KiB image at realize, hands it to the engine as the flash and
+writes every range the pipe programs through to it, so a stored video combination is kept for a later run; at the next
 graphics initialization the pipe runs the combination stored at
 ``0x20000``.
+
 
 .. _sgi-kona-credits:
 
@@ -1003,35 +837,55 @@ Credits and flow control
 The IRIX kernel charges one graphics credit in the storing processor's
 interface for each uncached store into the pipe's graphics page, and waits
 for the count to return to its total before it attaches the next process,
-a *software expectation*. The model returns one credit per charged store
-to the Hub that sent it, once the words the store carried are taken: at
-once for a word a framer consumed, and with the packet's last word for one
-still held, so a packet's credits return together. An 8-byte store earns
-one credit. Words a display list fetches from memory earn none. That the
-pipe returns credits as its front end takes words is *inferred*.
+a *software expectation*. The pipe returns the credits as responses to the
+stores, *inferred*: the XG holds a response transaction number that every
+attach writes, and the credits return through the crosstalk link
+(:src:`kona 1b52fca6a49f devices/xg/README.md`). Each credit goes to the
+Hub whose store earned it, a *software expectation*: a processor's count
+returns to its total only if the credits of its stores reach the Hub that
+sent them, whose map names that processor's slot (:ref:`sgi-hub-graphics`).
+The shell names the Hub of each store to the engine by a number it assigns
+in order of first use, and the engine returns the credits tagged with that
+number, which the shell turns back into the Hub; a store with no sender, a
+qtest's, is not charged and settles to the ``pi`` link.
+
+The engine keeps the credits it holds per Hub and returns one per charged
+store once the words the store carried are taken: at once for a word a framer
+consumed, and with the packet's last word for one a framer still holds, each
+to the Hub of the store that earned it even when a store of another Hub
+completes the packet. An 8-byte store earns one credit. Words a display list
+fetches from memory earn none. The driver's count is satisfied by returning
+a credit per word or per packet, so the timing is the model's choice, an
+*approximation*.
 
 While bit 0 of the low window word is set, returned credits are held and
-go back when the kernel clears it. The kernel parks the target this way
-when it switches a graphics thread out, a *software expectation*; how the
-pipe holds them is *unknown*.
+go back when the kernel clears it, to the Hub that earned each, not to the
+Hub of the store that clears it. The kernel parks the target this way
+when it switches a graphics thread out, a *software expectation*. Which
+Hub the pipe gives a parked credit is *unknown*; the model's rule, the Hub
+that earned it, is *inferred* from the driver's count.
 
-The credit register at ``0x800208`` counts the words the framers hold and
-the words of framed packets not yet consumed, shifted left one and masked
-with ``0x7fe``. The PROM waits for zero and the kernel waits while the
-value is above zero, a *software expectation*; the two readings agree only
-on zero, and that the field counts held words is the model's reading,
-*inferred*. While display-list work is pending the register reads
-``0x7fe``, full, an *approximation*: the kernel's flow-control handler then
-enables the low-water cause and sleeps.
+The register at ``0x800208`` is the command FIFO's fill level in the
+pipe-manager tool's table, in bits 10:1 (:src:`kona 1b52fca6a49f
+software/diags/kpm/hip_registers.tsv`, *software expectation*). The engine
+reads it as the words the framers hold and the words of framed packets not
+yet consumed, shifted left one and saturating at ``0x7fe``. The PROM waits for
+it to read zero before each textport command, and the kernel's flow control
+acts when it finds the level above ``0x300`` entries (*software
+expectation*); that the field counts held words is *inferred*. While
+display-list work is pending the register reads ``0x7fe``, full, an
+*approximation*: the kernel's flow-control handler then enables the
+low-water cause and sleeps.
 
-A display list a processor invokes runs in slices on a worker, so the
-store returns while the pipe works. Command-stream stores queue behind the
-work; the interrupt cause, interrupt enable, mailbox, retrace tag,
+A display list a processor invokes runs in slices as the shell pumps the
+engine, so the store returns while the pipe still has work. Command-stream
+stores queue behind the work, up to 65,536 stores, after which the next
+waits; the interrupt cause, interrupt enable, mailbox, retrace tag,
 identification, low window word, activity and credit reads act at once;
 every other access waits for the work to finish. Which registers a busy
-pipe serves is *inferred* from the kernel's use. Past a million waiting
-words a store waits for the work, logged ``LOG_GUEST_ERROR``; stores
-outside a processor are not credit-bounded and can reach that.
+pipe serves is *inferred* from the kernel's use. An access that waits does
+so with the big lock released, and if the engine raises no event for 30
+seconds the shell stops the machine with an error that names the cause.
 
 .. _sgi-kona-interrupts:
 
@@ -1040,10 +894,10 @@ Interrupts and completions
 
 The kernel programs one destination and three vectors, writing the vector
 register as ``0x20000 | xg << 18 | ge << 9 | general``, a *software
-expectation*. The model sends a vector as an assert-only XIO interrupt
-write to the programmed destination, in the generic widget layout taken
-from the IMPACT model, *inferred*. With no destination programmed it logs
-``LOG_GUEST_ERROR`` and sends nothing. The XG vector is stored and never
+expectation*. The engine builds a vector's packet and the shell sends it
+as an assert-only XIO interrupt write to the programmed destination, in the
+generic widget layout taken from the IMPACT model, *inferred*. With no
+destination programmed nothing is sent. The XG vector is stored and never
 sent.
 
 The general vector carries the cause bits:
@@ -1054,39 +908,41 @@ The general vector carries the cause bits:
   since the kernel's DMA wait reads the mailbox once and writes nothing
   back, a *software expectation*.
 - Video, bit 3: the model sets it at every retrace, whether or not a
-  retrace request completes there, and sends it only while the enable
-  register has bit 3 set.
+  retrace request completes there (the retrace tag moves at one that does),
+  and sends it only while the enable register has bit 3 set.
   That a real pipe raises it at every field is *inferred*: the video-sync
   counter in the OpenGL manual increments on each vertical retrace, and
   at the field rate on an interlaced monitor (:src:`007-2392-003 p. 288`).
 - Fatal, bit 8: set when a DMA whose sender waits fails. No vector is
   sent, an *approximation*.
 - Low water, bit 1: raised, with the vector, when display-list work and
-  every word behind it are done, if the enable register has bit 1 set.
-  The kernel enables it only while a thread waits for the pipe to drain, a
-  *software expectation*; when a real pipe raises it is *unknown*, and the
-  model's rule is an *approximation*.
+  every word behind it are done, if the enable register has bit 1 set, and
+  at once when bit 1 is enabled on an idle pipe, so that a thread waiting
+  for a drain that already happened wakes. The kernel enables it only while
+  a thread waits for the pipe to drain, a *software expectation*; when a
+  real pipe raises it is *unknown*, and the model's rule is an
+  *approximation*.
 
 The mailbox at ``0x800240`` holds at most five words. Any write advances
 it without touching the cause register, as the PROM's reply protocol
 expects, a *software expectation*. A completion that finds the queue full
-is logged ``LOG_GUEST_ERROR`` and lost.
+is lost.
 
-The geometry-engine vector carries completion reasons. The model writes a
+The geometry-engine vector carries completion reasons. The engine writes a
 reason, big-endian, from word 0 of the page ``0x1f1`` registered, sets
 cause bit 5 and sends the vector. The kernel's handler reads word 0 once
 per interrupt and writes it back ORed with ``0xbad00000``, a *software
-expectation*. So the model posts one reason at a time: a later reason
-waits until the page shows that rewrite, checked on cause-register access
-and every millisecond of virtual time, up to 16 waiting. A reason with no
-page registered is logged and dropped. Posting at once rather than after
-queued work is an *approximation*.
+expectation*. So the engine posts one reason at a time: a later reason
+waits until the page shows that rewrite, in a queue of 16 whose 17th is
+lost. A reason with no page registered is dropped. Posting at once rather than after queued work is an
+*approximation*.
 
 The return page ``0x1f2`` registers takes configuration, flash, video and
 read answers: data first, then a nonzero word 0. Page words with bit 28
 set are host physical pages; otherwise the address is a device address
 translated through the map RAM. Both readings are *inferred* from the
 kernel's two uses.
+
 
 .. _sgi-kona-dma:
 
@@ -1109,16 +965,15 @@ What the packet's bytes feed depends on what precedes it, an
 - After an X pixel write opened with its DMA mode bit, or a GL image,
   bitmap, texture or filter load waiting for its rows, the bytes feed that
   command, read through the map RAM.
-- Otherwise the packet is logged ``LOG_UNIMP`` and moves nothing.
+- Otherwise the packet moves nothing.
 
 A packet whose tag is wrong, whose lines are not whole words dividing the
-total, or whose span exceeds 64 MiB completes as failed, logged
-``LOG_GUEST_ERROR``. A word 6 other than 0 or ``0x100`` is logged and
-posts nothing.
+total, or whose span exceeds 64 MiB completes as failed. A word 6 other
+than 0 or ``0x100`` posts nothing.
 
 ``0x1ed`` registers the DMA pool the GL client's list calls read: a page
 word, a tagged offset and a length, both multiples of 16 KiB and at most
-256 MiB, the bound being the model's. ``0x16d``, ``0x16e``, ``0x170`` and
+256 MiB, the bound being the engine's. ``0x16d``, ``0x16e``, ``0x170`` and
 ``0x171`` run lists from list memory or the pool, ``0x167`` pulls a block
 from the pool and ``0x16f`` moves one in list memory. Pool pages are
 translated through the map RAM at each read.
@@ -1126,27 +981,29 @@ translated through the map RAM at each read.
 The packet names no destination widget. Every DMA and host write goes to
 the one widget ``fabric-hub-widget`` names, an *approximation* that cannot
 express a pipe mastering several Hubs. Guest words are big-endian and
-stored whole. An access aimed at these registers from inside a graphics
-head's own work is refused, logged ``LOG_GUEST_ERROR``, and returns an
-access error.
+stored whole. A DMA the fabric cannot complete reaches no RAM and is
+reported to the guest-error log, and the engine withholds the completion.
 
-.. _sgi-kona-raster:
 
-Raster memory
-=============
+.. _sgi-kona-drawing:
 
-No capture gives the pipe's framebuffer organisation, so board memory is the
-model's own layout, an *approximation*. It has front and back colour banks of
-1280x1024 32-bit pixels, a tag byte per pixel for each bank saying whether the
-pixel holds a textport index, an X index or direct RGB, list memory, a 24-bit
-depth buffer and a stencil byte per pixel. Rows count up from the bottom
-display line. A tagged index resolves through its colour map at scanout. The X
-colour map holds 32,768 entries, the colour-index map size the published paper
-gives (:src:`montrym-infinitereality-1997`).
+Drawing
+=======
 
-Texture memory is held as 32-bit texels plus coverage, per context. The
-model allows host memory of nine times the reported texture memory, its
-own bound.
+The engine draws the textport, X and GL commands into the pipe's pixel
+memory with its own arithmetic, rated *approximation* wherever it differs
+from the evidence. No capture gives the pipe's framebuffer organisation, no
+raster chip has a program and no pixel from a pipe is held, so the layout of
+board memory, the raster rules and the texture and detail-texture
+arithmetic are the engine's own and *unknown* for the hardware. What the
+senders send, the formats and the firmware's readings of texture binds and
+loads are, each, a *software expectation* recorded in the reverse-engineering
+notes (:src:`kona 1b52fca6a49f`); they are not restated here. What QEMU checks of
+the drawing is the shell's own contract and the engine's cargo tests: the PROM
+menu's recorded register stream through the engine, the textport commands,
+pixel reads (:ref:`sgi-kona-reads`) and pixel writes by DMA, and a recorded
+IRIX workload's register stream and final frame, which pin the engine and are
+no evidence of the hardware.
 
 .. _sgi-kona-display:
 
@@ -1162,247 +1019,132 @@ The X server drives the display generator with token ``0x1a6``: a
 command number from 0 to ``0x5c``, its data words and a checksum equal to
 the number plus the data words modulo 2^32, a *software expectation*.
 Lengths come from the X server's send sites; where none is known, the
-model searches for the checksum for up to 1,024 words, *inferred*, and
-otherwise gives up and logs. The model answers the board and channel
+engine searches for the checksum for up to 1,024 words, *inferred*, and
+otherwise gives up. The engine answers the board and channel
 configuration queries the X server waits for on the return page, and acts
 on format loads, channel enable and disable, resize, blanking, gamma map
 selection, cursor priority and channel source. Other commands are framed
 and consumed.
-
-The board configuration answer carries a bit for each display channel
-(``0x3`` for the DG5-2, ``0xff`` for the 030-1087-001) and, in its fourth
-word, an option mask: ``0x10`` for the GVO, 0 with no option board, as
-the shipped display firmware builds it (*software expectation*; that a
-pipe with the option answers it so is *inferred* from the identity words
-it gives ``gfxinfo``).
-The X server adds one channel per option bit to its channel list, the
-GVO's with physical id ``0xc6`` (*software expectation*, read from the
-shipped X module), and sends a combination's GVO slot to that id. A pipe
-with the GVO therefore answers the channel commands for id ``0xc6`` as
-for a display channel, keeping the format, rectangle and enable state.
-The channel is shown on the console after the display channels' (head 2 of
-a DG5-2), present only with the option: it scans out the channel's input
-rectangle of the managed area at the format's active size, nearest-pixel
-sampled as for a display channel, black while the channel is blanked and
-the "No display mode" placeholder while it is disabled or has no format.
-It is a *software expectation* that the X server sets the option channel's
-format, rectangle and blanking with the commands it uses for a display
-channel; that the GVO's own picture is this rectangle is *inferred* from
-those commands, and no capture shows the serial digital output. The
-head goes through the gamma table with the option channel's own gamma
-map, *inferred* from the display channels' handling. The hardware cursor
-is not drawn on it, an *approximation*: the model places the cursor on a
-display channel only. The
-console updates at the display refresh, not at the channel's video timing:
-no timing table is held, an *approximation*. The GVO's conversion of RGB
-to a serial digital signal, its filtering and its genlock are not modelled.
-The channel configuration reply for ``0xc6``
-mirrors the display channels' pattern (present, enabled and active bits)
-without the bit the firmware sets for the option's id group, which is
-*unknown*: an *approximation*. ``LoadXilinx``, which ``setmon`` sends the
-option board before it loads the channel, answers a status word of 1 for
-a type 0 request of at most 16 bytes on a pipe with an option board
-(*software expectation* for the status word, an *approximation* in that
-the logic image is dropped), and for a count of -1 on any pipe, which the
-firmware handles with no poll of the board. A request of 1 to 16 bytes
-to a pipe without the option fails, which is *inferred*: the firmware
-polls a done bit that nothing answers. A command for ``0xc6`` on a pipe
-without the option is logged as for any channel it does not have. The
-option's channel ids past ``0xc6`` and the other option boards' (TVO,
-HDGVO, DVP, DPLEX, Sirius) are not modelled.
-
-Model observation, not a hardware fact: against a pipe whose option mask
-is 0, a ``setmon`` of a GVO combination sent the GVO format to channel 0
-and cropped that head to 720x486.
 
 The gamma load ``0x12f`` fills three components of 4,096 entries;
 channels select a linear ramp or the loaded table. The cursor is 64x64 at
 two bits per pixel with three colours, up to 64 images loaded with
 ``0x130``; the kernel selects channel, image, position and mode through
 the indirect pair with selectors ``0x100``-``0x103``, a *software
-expectation*. Only mode 0 (off) and 2 (on) are modelled.
+expectation*.
 
-The retrace runs at 60 Hz on channel 0, an *approximation*: ``0x1e6``
-names a timing-table index the model does not decode, and no timing
-table is held. A ``0x1e7`` request completes at the next retrace, one per
-retrace in order, up to 16 queued; past that it is logged
-``LOG_GUEST_ERROR`` and left for the kernel's timeout. Completing a
-request sets the retrace tag and, for a double-buffered GL context,
-exchanges its banks.
+The shell's 60 Hz timer is the retrace, on channel 0, an *approximation*:
+no timing table is held. A ``0x1e6`` with a nonzero window word is the
+buffer swap and with window 0 loads a display ID's mode byte, which picks the
+window kind the scan-out uses; ``0x132`` loads the display-ID table entry
+(*software expectation*, from the senders). A ``0x1e7`` request completes at the next retrace, one
+per retrace in order. Completing a request sets the retrace tag and, for a
+double-buffered GL context, exchanges its banks. A buffer swap waits for
+the retrace, and a swap still waiting when the machine stops is saved with
+the engine. The engine composes the frame; the shell converts it to the
+console's pixels and gives it to the scan-out, composing only after a store
+or while the engine has work.
+
+.. _sgi-kona-gvo:
+
+The GVO option
+--------------
+
+The DG5-2 with the GVO option exists on the real product (*observed*: the
+rack capture lists a DG5-2 base, 030-1242-001 rev D, and a GVO option board,
+030-1184-002 rev B, :src:`nekonomicon-16285`). The model does not offer it: ``display=dg5-2-gvo`` is absent from
+the catalogue, and a hand-written ``-device`` that names it fails at
+realize, because the option channel, the option mask and the logic
+download below are not modelled. The refusal is the engine's own check;
+the catalogue's ``unmodelled`` mark and that check are kept in step by the
+``kona-config`` qtest, which refuses every value the catalogue marks and
+accepts every other. What the shipped software expects of the option is
+recorded for when it is modelled
+(:src:`kona 1b52fca6a49f devices/dg/README.md`):
+
+- The board configuration answer carries a bit for each display channel
+  and, in its fourth word, an option mask: ``0x10`` for the GVO, 0 with no
+  option board, as the shipped display firmware builds it (*software
+  expectation*; that a pipe with the option answers it so is *inferred*
+  from the identity words it gives ``gfxinfo``).
+- The X server adds one channel per option bit to its channel list, the
+  GVO's with physical id ``0xc6``, and sends a combination's GVO slot to
+  that id (*software expectation*, read from the shipped X module).
+- ``setmon`` sends the option board a logic download before it loads the
+  channel, and the firmware polls a done bit that a pipe without the option
+  does not answer (*inferred* from the firmware).
+- That the GVO's own picture is the channel's input rectangle is *inferred*
+  from the commands the X server sends it; no capture shows the serial
+  digital output.
+
+The other option boards (TVO, HDGVO, DVP, DPLEX, Sirius) are not modelled.
+
+.. _sgi-kona-reset:
 
 Reset
 =====
 
-Reset abandons display-list work and every word queued behind it, clears
-every register above to zero, the map RAM, the mailbox, the reason queue,
-the framers and their open commands, all contexts and textures, the colour
-maps, gamma, cursor images and board memory, and returns the channels to
-their start-up state. The firmware load record and stored load words are
-cleared. The flash keeps its contents; only an operation in progress ends.
-After reset the textport expects a sync word. How the pipe's reset domains
-behave is *unknown*; these are model choices.
+A machine reset abandons the queued stores, clears every register above to
+zero, the map RAM, the mailbox, the reason queue, the framers and their open
+commands, all contexts and textures, the colour maps, gamma, cursor images,
+board memory and the credits the engine owed, and returns the channels to
+their start-up state. The shell quiesces the engine first. The flash keeps
+its contents. After reset the textport expects a sync word. How the pipe's
+reset domains behave is *unknown*; these are model choices.
 
-Two pulses reach the pipe without a machine reset. A write of the reset
-strobe with bit 0 set, the host-interface reset the driver pulses at attach
-and when it recovers credit, clears only the interrupt enable, the reset
-argument, the credit configuration, the low-window group word and the map
-RAM; that it clears these is *inferred* from the driver rewriting them
-afterwards, and what it does to the rest is *unknown*.
+Two pulses reach the pipe without a machine reset. The first is a write of
+the reset strobe with bit 0 set, the host-interface reset the driver pulses in
+its graphics initialisation and when it recovers credit. Every kernel pulse
+is 1, a read, 0 and a read, so it never sets the start bit (*software
+expectation*). The graphics initialisation then rewrites the interrupt enable
+(``0x100``), the global interrupt enable, the map RAM, the flow-control state
+and the low window register, and the recovery path rewrites the flow-control
+state and the same window register; neither rewrites the DMA registers, the
+command FIFO's low mark or any register of the controller (*software
+expectation*, from the kernel's reset paths,
+:src:`kona 1b52fca6a49f devices/xg/README.md`). The model's pulse resets the
+interrupt enable, the interrupt information word, the command FIFO high-water
+mark and the low window word to zero; that it resets these is *inferred* from
+the driver rewriting them afterwards, and what it does to the rest is
+*unknown*.
 
-A pulse on the :term:`Crossbow` link the pipe sits on is a full reset of the
-pipe. An in-guest reboot (``init 6``) restarts the PROM without a machine
-reset, and the Onyx2 kernel's InfiniteReality reset path link-resets the
-pipe's port and rewrites the widget's registers afterwards. The strobe
-above is a separate path, and the order of the two is not established. The
-PROM sends the pipe no link reset. Both are *inferred* from analysis of
-the shipped IRIX kernels and PROMs. Without the input, nothing the board
-held from the earlier boot was cleared; an Onyx2 with one InfiniteReality2
-pipe (IRIX 6.5.21f) still ran OpenGL (Performer and ``gr_osview``) after two
-reboots, so no stale register that breaks a guest is known. That a link
-pulse resets the pipe's internals at all is *unknown*; the driver's rewrite
-of the widget control, interrupt destination, vector, time-out, error and
-water-mark registers after it only shows that the :term:`Crosstalk` interface
-registers are lost (*inferred*), and the driver does not re-run its map RAM
-initialisation (*inferred*, so a real pipe's map RAM probably survives).
-The model's full cold reset is therefore an *approximation*: it clears the
-map RAM and the firmware load as well, which the boot and reboot above
-tolerated.
+The pulse leaves the map RAM alone. The credit-stall recovery pulses the
+strobe and runs its own reset path without running the map RAM
+initialisation again, so it expects the map RAM and the I/O-space mappings
+already handed out to survive both the pulse and the link reset below
+(*software expectation*, from the kernel); the graphics initialisation does
+run the initialisation, so no shipped program reads the map RAM across a pulse
+there. That the pulse empties the map RAM's valid state is *inferred* from
+that rewrite alone, and the recovery path's expectation outweighs it, so the
+model keeps the entries, an *approximation*.
+
+The second is a pulse on the :term:`Crossbow` link the pipe sits on. An
+in-guest reboot (``init 6``) restarts the PROM without a machine reset, and
+the Onyx2 kernel's InfiniteReality reset path link-resets the pipe's port and
+rewrites the widget's registers afterwards. The strobe above is a separate
+path, and the order of the two is not established. The PROM sends the pipe no
+link reset. Both are *inferred* from analysis of the shipped IRIX kernels and
+PROMs. That a link pulse resets the pipe's internals at all is *unknown*; the
+driver's rewrite of the widget control, interrupt destination, vector,
+time-out, error and water-mark registers after it only shows that the
+:term:`Crosstalk` interface registers are lost (*inferred*). The shell takes
+a link pulse as a full cold reset of the pipe, an *approximation* that departs
+from the recovery path's expectation above: it clears the map RAM and the
+firmware load too, because the engine has no entry that resets the interface
+registers alone.
+
+.. _sgi-kona-migration:
 
 Migration
 =========
 
-The device state is version 6, with subsections for board memory,
-scanout, contexts, textures, DMA, credits, flash and the rest. Display-list
-work is finished before the machine stops and again before saving, so no
-work in progress is migrated. Loading refuses a stream whose map RAM or
-firmware-load sizes differ, and the ``list-memory-size`` must match. A
-host-GPU renderer's state is not migrated: it is stopped before loading.
-Migration works only between identical builds.
-
-.. _sgi-kona-record:
-
-Recording the stream
-====================
-
-With ``-device sgi-kona,record=FILE``, or ``record`` set on the machine's
-pipe, the pipe saves what the guest sends it and what it answers, so the
-stream can be replayed into another model of the same board and the
-answers compared in order. It is off by default. A pipe without ``record``
-pays one pointer test at each recording point, no more than a disabled
-trace point costs. The file is created when the pipe is realized and
-closed when QEMU exits. A reset during the run puts a marker in the file
-and does not restart it. A recording is for a straight run from reset: an
-incoming migration or snapshot load changes the guest state without a
-marker.
-
-The format is binary and versioned. All integers are little-endian. The
-file is not compressed. It begins with the 8 bytes ``KONAREC`` and a NUL,
-then a ``u32`` format version, 1 here, then records. A record is a tag
-byte and its fields, with no padding:
-
-.. list-table::
-   :header-rows: 1
-
-   * - Tag
-     - Fields
-     - Meaning
-   * - ``C``
-     - part ``u32``, revision ``u32``, rm_count ``u32``, texture_mb
-       ``u32``, n ``u8``, n bytes of ``product``
-     - The board, once, first. The product name is not NUL-terminated and
-       is empty when the pipe has none.
-   * - ``W``
-     - size ``u8``, off ``u32``, val ``u64``
-     - A guest store of 4 or 8 bytes at byte offset ``off`` in the pipe's
-       register aperture, in the order the pipe received it. ``val`` is
-       the numeric value, not byte-swapped. A store whose words the pipe
-       holds behind its work is recorded when it arrives.
-   * - ``R``
-     - size ``u8``, off ``u32``, val ``u64``
-     - A guest load and the numeric value the pipe answered. A load
-       identical to the one before it, with no other record between, is
-       not kept.
-   * - ``D``
-     - src ``u8``, addr ``u64``, n ``u32``, n bytes
-     - Guest memory the pipe read, as read, at the point of the read.
-       The bytes are in memory order, as the guest stored them.
-   * - ``O``
-     - src ``u8``, addr ``u64``, n ``u32``, n bytes
-     - Guest memory the pipe wrote: replies, the reason and return pages,
-       image-DMA results and rows read back from the framebuffer. The
-       bytes are in memory order.
-   * - ``I``
-     - kind ``u8``, vector ``u8``, delivered ``u8``
-     - An interrupt the pipe raised, kind 0 general or 1 geometry engine,
-       and whether the fabric accepted it.
-   * - ``M``
-     - kind ``u32``, arg ``u32``
-     - A marker. Kind 1 is a reset, 2 a buffer swap taking effect (``arg``
-       is the context), 3 a retrace completion (``arg`` is its tag) and
-       ``0x100`` a mark made by writing a value to the pipe's
-       ``x-record-mark`` property (``arg`` is the value).
-   * - ``E``
-     - count ``u64``
-     - The end, written when the file is closed: the number of records
-       before it. A file with no ``E`` was cut off, and its last record
-       may be partial.
-
-``src`` of a ``D`` or ``O`` record is 1 for a direct access to host memory:
-the reason page and its read-back, the return page, and every image-DMA
-write (the pipe's reply to a pixel or texture read). It is 2 for an
-image-DMA read through the map RAM, 3 for a display-list fetch and 4 for
-the rows of a pixel rectangle. For 1 to 3, ``addr`` is the guest physical
-address of the first byte as the pipe issues it, before the fabric adds
-the Hub widget. Image-DMA reads and writes are recorded one chunk at a
-time, each of at most 4,096 bytes and never across a 16 KiB map-RAM page,
-each at its own address; a reader that wants the run joins contiguous
-chunks. A list is one record per range, under the address of the range's
-first byte, and a range that crosses pages is one run of bytes. For 4,
-``addr`` is the byte offset of the row in the buffer the transfer's page
-list describes, from the start of that buffer: the transfer's offset plus
-the row number times its pitch, not a plane coordinate. A fetch or access
-that fails is not recorded.
-
-The file leaves out:
-
-- accesses the model refuses because they arrive from inside a graphics
-  head's own work, and stores after a context has failed;
-- an interrupt the pipe cannot send, for want of a destination or a fabric
-  address;
-- the board's configuration beyond the ``C`` record (geometry, raster
-  manager type, channels, probe value, list memory size, serial and flash
-  contents), which a replay model must be given out of band; one-wire and
-  flash reads appear as ordinary ``R`` records;
-- changes the pipe makes on its own timers, such as cause bits set at a
-  retrace, which a replay sees only through the ``R`` answers.
-
-Identical consecutive loads are dropped because polling loops would
-otherwise dominate the file. That is safe for a replay that checks the
-answers in order, because the interrupt cause register is the only
-register whose read does anything, and when it does it writes ``O`` and
-``I`` records, which end the run of identical loads. A reader must not
-count loads. A load the model refuses is not recorded either.
-
-The file is buffered. It is flushed every 4,096 records, after the ``C``
-record and after every marker, so a script that writes to ``x-record-mark``
-and then reads the file sees everything before its marker. A process
-killed without a chance to exit loses the records since the last flush,
-and the last record may be partial. The first failed write is reported and
-stops the recording without an ``E`` record.
-
-``W`` and ``R`` have the layout of the same-named records in the VPro
-model's recording in the Iris emulator, and the header has the same shape:
-a magic, a ``u32`` version, little-endian integers. Only those are shared.
-Iris's reader knows ``W``, ``R``, ``B``, ``b`` and ``H``, and rejects any
-other tag, so it rejects this file at its first record, ``C``. The six
-tags ``C``, ``D``, ``O``, ``I``, ``M`` and ``E`` are new here, and ``B``,
-``b`` and ``H`` do not occur. The magic differs (``KONAREC`` for
-``ODSYREC``). ``D`` and ``O`` carry a byte count where
-Iris has quadword blocks and single bytes, and ``M`` carries a kind and
-an argument where Iris's ``H`` carries a plane hash. Iris drops identical
-consecutive loads only until the next store or mark; here any other record
-ends the run. The file is not gzip: compress it with ``gzip`` for Iris's
-container.
+The shell saves the engine's state as one blob, quiescing the engine first
+so no work in progress is saved, together with the engine's state version
+and the Hubs behind the credit numbers, as their object paths in number
+order. Loading refuses a stream whose engine state version differs or that
+names a Hub the machine does not have, and checks the flash size. A
+command left part-way and a buffer swap still waiting for its retrace are
+saved with the rest. Migration works only between identical builds.
 
 Measurements
 ============
@@ -1419,88 +1161,75 @@ Model limits
 ============
 
 - No geometry engine, raster manager or display generator is emulated.
-  The model decodes the host command grammars and draws with its own
+  The engine decodes the host command grammars and draws with its own
   rules; the controller firmware and geometry microcode the loader writes
   are stored and never run.
+- The engine keeps at most 64 logical contexts; a 65th stops the pipe and
+  the shell stops the machine with an error that names the command. X clip
+  lists hold 64 rectangles. The cursor is drawn on channel 0 only.
 - One managed area of 1280x1024 is drawn whatever mode or combination the
-  guest loads. Display-mode commands ``0x1e6``, display-ID configuration
-  ``0x133`` and ``0x1ff`` are consumed without effect.
-- The low-water and activity rules are the model's readings; the
-  interrupt enable reads zero.
-- The interrupt acknowledge at ``0x800228`` is write-only and its data
-  is ignored by every shipped caller (*software expectation*); whether
-  the hardware needs the write, or it clears a cause, is *unknown*. The
-  model drops it. Reads of it, and any other unlisted register access,
-  log ``LOG_UNIMP``.
+  guest loads. Display-ID configuration ``0x133`` and ``0x1ff`` are framed
+  and consumed without effect.
+- The low-water and activity rules are the model's readings. The interrupt
+  acknowledge at ``0x800228`` is write-only and its data is ignored by every
+  shipped caller (*software expectation*); whether the hardware needs the
+  write, or it clears a cause, is *unknown*, and the model drops it.
 - The pipe status at ``0x8003a8`` is read with mask ``0xf``, and the
   driver's watchdog tests bit 2 (active) and writes 4 back (*software
   expectation*). The names draw 0, load 1, active 2 and stall 3 are
   *inferred*, as is write-1-to-clear and so the bits being sticky. What
   sets each bit and the reset value are *unknown*. The model sets active
-  while display-list work waits or runs and when it consumes a command-port,
-  DMA FIFO or load word, and never sets draw, load or stall; all of this
-  is an *approximation*. Its limit: a driver that polls while the pipe is
-  idle with a timeout pending sees active clear and logs "pipe hung",
-  which a real pipe may not show; no guest run has checked this. A write
-  above bit 3 logs ``LOG_UNIMP``.
+  when it consumes a command-port, DMA FIFO or load word and clears it by
+  a write with bit 2, an *approximation*.
 - The DMA FIFO push register's placement at ``0x80007c`` is a model
   choice; the kernel's own offset is ambiguous.
-- A list-write DMA packet's address is used as given, not translated
-  through the map RAM.
-- Unsupported cursor channels, offsets, positions and modes, and
-  unsupported X and GL forms, log ``LOG_UNIMP``. Malformed commands, full
-  queues and unregistered pages log ``LOG_GUEST_ERROR``.
-- The GVO option's console shows the channel's rectangle as RGB at the
-  display refresh; the serial digital signal and its timing are not
-  modelled. Genlock, stereo, swap groups and
-  multiple pipes are not modelled. ``reality``, ``ir`` and ``ir4`` are refused.
-- More than 64 logical contexts stops the virtual machine.
-- The detail combine is the model's reading: its arithmetic widths,
-  rounding and coordinate derivation are *unknown*, and only the channel
-  select Quake GL uses (colour) has been exercised against a guest.
+- The pipe's DMA goes to one widget, and its interrupt packets are sent to
+  the widget the destination register names.
+- The DG5-2 with GVO is refused (:ref:`the GVO option <sgi-kona-gvo>`).
+  Genlock, stereo, swap groups and multiple pipes are not modelled.
+  ``reality``, ``ir`` and ``ir4`` are refused.
+- ``x-gpu`` and ``record`` are refused: the pipe draws on the CPU and its
+  command stream is not recorded.
+- The Hub credit table holds 64 Hubs; a Hub past it is reported once and
+  its credits go to the ``pi`` link.
+- The engine's raster, texture and pixel arithmetic is its own
+  (:ref:`sgi-kona-drawing`); each stage where it differs from the
+  evidence is an *approximation*.
 
 Tests
 =====
 
 The qtests fit the pipe with ``-device sgi-kona`` on
-``-M origin2000,nodes=1,x-uncatalogued-graphics=on`` unless noted.
+``-M origin2000,nodes=1,x-uncatalogued-graphics=on`` unless noted. They
+cover the shell's contract through the registers and guest memory; the
+engine's drawing is covered by its cargo tests in ``rust/sgi-kona/tests``.
 
 - ``tests/qtest/sn0-origin2000-kona-test.c``: identity and aperture,
   one-wire records, plain-storage registers, reset, the pipe's reset by a
-  link reset, credit register,
-  textport commands and mailbox protocol, map RAM and migration.
-- ``tests/qtest/sn0-origin2000-kona-textport-test.c``: bitmap placement
-  against a recorded PROM label.
+  link reset, credit register, textport commands and mailbox protocol, map
+  RAM, engine faults and migration. It lists what the qtests no longer
+  cover.
 - ``tests/qtest/sn0-origin2000-kona-config-test.c``: each product's
   ``0x1e9`` answer byte for byte against the captures, the class reads and
-  every refusal.
+  every refusal, including every display value the catalogue marks
+  unmodelled.
 - ``tests/qtest/sn0-origin2000-kona-bringup-test.c``: the internal port,
-  firmware load record and activity latch.
+  firmware load record, the reset strobe and its effect on the map RAM and
+  the interrupt enable, reason posting and its interrupt, the X initialise
+  echo, address decode and the activity latch.
 - ``tests/qtest/sn0-origin2000-kona-eeprom-test.c``: the flash operation
   and header reads.
-- ``tests/qtest/sn0-origin2000-kona-dma-test.c`` and
-  ``sn0-origin2000-kona-xdma-test.c``: the DMA packet, list records,
-  refusals, completions and X image DMA.
-- ``tests/qtest/sn0-origin2000-kona-record-test.c``: a scripted image DMA
-  with ``record`` set; the file's header, stores, loads, DMA bytes,
-  interrupt, markers and end count.
 - ``tests/qtest/sn0-origin2000-kona-pi-credit-test.c``: credits returned
-  to the Hub from processor stores.
-- ``tests/qtest/sn0-origin2000-kona-scanout-test.c``: board memory,
-  scanout, retrace period and their migration.
-- ``tests/qtest/sn0-origin2000-kona-video-test.c``: the video command,
-  its replies and the gamma load.
-- ``tests/qtest/sn0-origin2000-kona-fill-test.c``,
-  ``sn0-origin2000-kona-glyph-test.c`` and
-  ``sn0-origin2000-kona-pixel-test.c``: X fills, one-bit drawing,
-  stipples, spans and pixel writes.
-- ``tests/qtest/sn0-origin2000-kona-context-test.c``,
-  ``sn0-origin2000-kona-gl-test.c`` and
-  ``sn0-origin2000-kona-3d-test.c``: context swap, GL windows and swap,
-  the GL command grammar, texel readback (bare and bracketed) and the
-  detail texture load, binding and fallback.
-- ``tests/qtest/sgi-kona-read-defense-test.c``: malformed command-page
-  input through MMIO and migration.
+  to the Hub from processor stores, held across a migration and by the Hub
+  that earned them.
+- ``tests/qtest/sn0-origin2000-kona-scanout-test.c`` and
+  ``sn0-origin2000-kona-video-test.c``: board memory, scanout, retrace
+  period, the video command, its replies and the gamma load.
+- ``tests/qtest/sn0-origin2000-kona-context-test.c``: context swap, the
+  save area, buffer swaps and migration with a swap latched.
+- ``tests/qtest/sn0-origin2000-kona-pixel-test.c`` and
+  ``sn0-origin2000-kona-3d-test.c``: X pixel writes and reads, pixel reads
+  refused and clipped, and a DrawPixels header of any size.
 - ``tests/qtest/sn0-onyx2-test.c``, ``sgi-graphics-pipes-test.c``,
   ``sn0-display-heads-test.c``, ``sgi-replay-test.c``,
   ``sgi-migration-roundtrip-test.c`` and
