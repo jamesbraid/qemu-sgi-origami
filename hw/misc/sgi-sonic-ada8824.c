@@ -158,6 +158,7 @@ static void ada_audio_word(SonicAda8824State *b, uint32_t word, int slot)
 
 static void ada_command(SonicAda8824State *b, uint32_t word)
 {
+    qatomic_set(&b->commands, b->commands + 1);
     b->reply_valid = false;
     if (CMD_ADDRESS(word) != b->address) {
         return;             /* not ours: the box drives no reply */
@@ -293,6 +294,8 @@ static void ada_instance_init(Object *obj)
     qemu_mutex_init(&b->lock);
     object_property_add(obj, "frames-out", "uint64", NULL, ada_get_count,
                         NULL, NULL, &b->frames_out);
+    object_property_add(obj, "commands", "uint64", NULL, ada_get_count,
+                        NULL, NULL, &b->commands);
     object_property_add(obj, "frames-dropped", "uint64", NULL, ada_get_count,
                         NULL, NULL, &b->frames_dropped);
 }

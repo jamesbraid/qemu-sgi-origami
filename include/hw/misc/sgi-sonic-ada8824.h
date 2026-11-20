@@ -52,6 +52,7 @@ struct SonicAda8824State {
     uint32_t ring_count;        /* atomic: frames between them */
     uint64_t frames_out;        /* frames handed to the ring */
     uint64_t frames_dropped;    /* frames lost to a full ring */
+    uint64_t commands;          /* 16-bit command words decoded; not migrated */
     uint64_t frames_handed;     /* frames the backend took; not migrated */
 };
 

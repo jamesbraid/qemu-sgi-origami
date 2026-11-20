@@ -1792,6 +1792,24 @@ static uint64_t box_prop(Card *c, const char *name)
 }
 
 /*
+ * An asynchronous on-demand port (CRB 0x032130) sends a word only when one
+ * was written: one command word, one command at the box (UM 7.4.1).
+ */
+static void test_box_command_once(void)
+{
+    Card c = card_start_with(FW_PROXY,
+                             "-device sonic-ada8824,id=box,audio-channels=2 ",
+                             ",box=box");
+    uint32_t reply[4] = { 0 };
+
+    g_assert_cmpuint(box_exchange(&c, BOX_CMD(1, 1), reply), ==, 1);
+    g_assert_cmphex(reply[0], ==, 288u << 8);
+    qtest_clock_step(c.qts, 1000 * 1000);
+    g_assert_cmpuint(box_prop(&c, "commands"), ==, 1);
+    card_quit(&c);
+}
+
+/*
  * "Audio output": the 24-bit words DSP 2's ESSI0 transmits (DMA channel 0 from
  * program memory, two time slots a frame) reach the audiodev as 24 significant
  * bits of 32-bit samples, one channel per word in transmit order. A wav
@@ -2784,6 +2802,35 @@ static void test_timer_dma_period(void)
     card_quit(&c);
 }
 
+/*
+ * The default core clock is 80 MHz: the host library converts the monitors'
+ * timer-windowed sample count to a rate with that clock.
+ */
+static void test_dsp_default_clock(void)
+{
+    Card c = card_start(FW_PROXY, "");
+    uint32_t prog[0x30] = { 0 }, out[8];
+    unsigned i = 0;
+
+    PUT_QQ(prog, i, X_TLR0, 0);
+    PUT_QQ(prog, i, X_TCPR0, 399999);               /* 10 ms at 80 MHz */
+    PUT_PP(prog, i, X_DSR_CH(0), DATA_AT);
+    PUT_PP(prog, i, X_DDR_CH(0), X_DTXS);
+    PUT_PP(prog, i, X_DCO_CH(0), 5);
+    PUT_PP(prog, i, X_DCR_CH(0),
+           DCR(DRS_TIMER0, DAM_NONE_INC, SP_X, SP_P));
+    PUT_QQ(prog, i, X_TCSR0, 0x201);
+    prog[i++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, DATA_AT - 0x100 + 6);
+    qtest_clock_step(c.qts, 35 * 1000 * 1000);
+    /* Compares at 10, 20 and 30 ms; 100 MHz would give a fourth at 32 ms. */
+    g_assert_cmpuint(dsp_words(&c, 0, out, 8), ==, 3);
+    card_quit(&c);
+}
+
 /* IPRP's host port field of zero disables the host command interrupt. */
 static void test_dsp_host_command_priority_off(void)
 {
@@ -3753,6 +3800,7 @@ int main(int argc, char **argv)
                         test_click_rate);
     add_dsp("box/commands", test_box_commands);
     add_dsp("box/absent", test_box_absent);
+    add_dsp("box/command-once", test_box_command_once);
     qtest_add_data_func("/sgi-sonic-hdsp/box/audio-samples", "",
                         test_audio_samples);
     add_dsp("dsp/slot-counts", test_slot_counts);
@@ -3777,6 +3825,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/dsp/ssisr-roe", test_ssisr_roe);
     add_dsp("dsp/timer-overflow", test_timer_overflow);
     add_dsp("dsp/timer-dma-period", test_timer_dma_period);
+    qtest_add_func("/sgi-sonic-hdsp/dsp/default-clock", test_dsp_default_clock);
     add_dsp("dsp/host-command-priority-off",
             test_dsp_host_command_priority_off);
     add_dsp("dsp/boot-zero-count", test_dsp_boot_zero_count);

@@ -1904,9 +1904,12 @@ starts when a word is written to the transmit register (or TSR), and in
 synchronous mode (SYN set) the receiver takes one word for each word sent
 and nothing otherwise (*established*, :src:`nxp-dsp56301um-4 section 7.4.1`).
 On-demand mode is defined for synchronous and asynchronous ports alike
-(:src:`nxp-dsp56301um-4 pp. 7-9 and 7-15`); the model implements the
-synchronous case only, and an asynchronous DC = 0 port keeps periodic
-frames, an *approximation* no image uses.
+(:src:`nxp-dsp56301um-4 pp. 7-9 and 7-15`): a frame sync is generated only
+when data is available, and a transmit underrun cannot happen
+(*established*, :src:`nxp-dsp56301um-4 section 7.4.1`). The model treats
+both the same. An asynchronous port takes its receive frame sync from outside,
+which the model does not have, so it takes the receive word in the frame the
+transmit write started (*approximation*; the box's reply timing is *unknown*).
 The monitors set ESSI0 this way on a first board (CRB ``0x033110``, *software expectation*), which
 is why their six-word DMA blocks end exactly and nothing overruns the
 receive buffers. An on-demand word on the board's clock takes ``WL`` bit
@@ -1922,7 +1925,8 @@ first board's ESSI1 on DSP 0 and DSP 1 is set up (CRB ``0x031100``,
 converter box clocks both of DSP 2's ports. In each slot a transmitter takes
 the word in TX0 (its top ``WL`` bits, 8, 12, 16 or 24 bits; 32-bit words
 log ``LOG_UNIMP``) if the DSP wrote it since the last slot, sets TDE, and
-otherwise sets TUE and sends the old word again; a receiver takes the
+otherwise sets TUE and sends the old word again (an on-demand port has
+no slot without a write); a receiver takes the
 word the link delivers into RX, left aligned, and sets RDF, or sets ROE
 if RDF was still set. TFS and RFS mark slot 0. The status register clears
 ROE and TUE by the read-then-access sequence the manual gives. Interrupts
@@ -1989,15 +1993,26 @@ code`), so the DSP clock is whatever the board's external clock input and
 the PLL's reset state give. The PLL
 control register's reset state follows the PINIT pin
 (:src:`nxp-dsp56301um-4 p. 4-20`, *established* for the chip), and the
-board's PINIT strap and input clock are *unknown*. The model clocks each DSP
-at ``dsp-clock`` (100 MHz by default), an *approximation* chosen high
-enough that code paced by the sample clock never starves: a static count
-puts DSP 0's frame loop at 550 to 650 cycles per 48 kHz frame, about 26 to
-31 million cycles a second, and the images for DSPs 1 to 3 are within a
-factor of 1.4 of that (*inferred*, :src:`sonic-dsp-programs-5.0 monitor
-images, cycle count by instruction words`; not measured). A board
-photograph of the crystal, or the PLL control register of a running board,
-would settle the clock.
+board's PINIT strap and input clock are *unknown*. The host library expects
+80 MHz: the HDSP's board object stores a DSP clock of 80 (MHz), and the
+library's sample-rate measurement divides DSP 0's sample count over 256
+periods of timer 2 (the monitor's timer interrupt keeps that difference)
+by a window it computes from that clock (*software expectation*,
+:src:`sonic-hdsp-library-5.0 0x5ecd2bf4 0x5ed454f0`, and
+:src:`sonic-dsp-programs-5.0 DSP 0's timer interrupt at P:0x922`). The
+DSP56301 is made in 80 and 100 MHz grades
+(:src:`nxp-dsp56301um-4 p. 1-4`). The model clocks each DSP at
+``dsp-clock``, 80 MHz by default. Another clock scales the rate the
+library measures by 80 MHz over that clock: at 100 MHz it reads 38.4 kHz
+for 48 kHz and rounds that to the nearest standard rate, 32 or 44.056 kHz,
+and Smoke 5.0 then keeps switching to its internal clock (*observed* on
+this model). A static count puts DSP 0's frame loop at 550 to 650
+cycles per 48 kHz frame, about 26 to 31 million cycles a second, and the
+images for DSPs 1 to 3 are within a factor of 1.4 of that (*inferred*,
+:src:`sonic-dsp-programs-5.0 monitor images, cycle count by instruction
+words`; not measured), so 80 MHz leaves room. A board photograph of the
+crystal, or the PLL control register of a running board, would settle the
+clock.
 
 The interrupt-out line. The monitors set a bit in an interrupt word when a
 timer compare expires (bit 10) and every 32 click counts (bit 14), and a
@@ -2282,8 +2297,10 @@ the ``box`` link property and ``sonic-ada8824``'s own properties.
        frame sync, sends one 16-bit word most significant bit first and
        receives one 16-bit word, then returns to the audio configuration.
        The clock rate is the core clock over the prescaler's slowest fixed
-       divide, and the core clock is *unknown*. The wire is one 16-bit
-       word out and one in per command, the 24-bit register carrying
+       divide, and the core clock is *unknown*. The port is asynchronous
+       on-demand (DC = 0, SYN clear), so one written word is one frame and
+       the box sees one command, not one every 256 clocks. The wire is one
+       16-bit word out and one in per command, the 24-bit register carrying
        the value left-aligned, which matches the library's shift by 8.
      - *inferred* (field decodes of the manual's tables)
      - :src:`nxp-dsp56301um-4 pp. 7-13 to 7-17`, same routine, and the
@@ -2662,7 +2679,7 @@ two held.
        operating system loads SISR from. Default ``0x987603df``. Valid only
        with ``0x9876`` in the upper half.
    * - ``iop-clock``, ``dsp-clock``
-     - Core clocks in Hz, defaults 66 MHz and 100 MHz.
+     - Core clocks in Hz, defaults 66 MHz and 80 MHz.
    * - ``dsp-engine``
      - ``interp`` (default) runs the DSPs on the in-tree interpreter.
        ``jit`` runs them on the dsp56300 crate's JIT
@@ -2853,7 +2870,7 @@ with what would settle it:
      - AT29C040A programming model
      - A board photograph
    * - Clocks
-     - 66 MHz i960, 100 MHz DSPs
+     - 66 MHz i960, 80 MHz DSPs (the library's expectation)
      - A board photograph, or PLL control read from a running board
    * - Secondary bus
      - A real QEMU PCI bus behind the bridge unit, not visible to the host;
@@ -2892,6 +2909,11 @@ with what would settle it:
        input were silent; an unlinked port with an external clock and frame
        sync is idle
      - A capture of the ports' pins against a running monitor
+   * - Receive word of an asynchronous on-demand port
+     - Taken in the frame the transmit write started, as there is no
+       external receive frame sync; no test discriminates it
+       (``box/command-once`` pins the model only)
+     - A capture of the box's reply timing against its frame sync
    * - DSP 0's TIO1 to DSP 3's IRQC
      - A rising edge of timer 1's data bit on DSP 0, with the timer a GPIO
        output, delivers an IRQC edge to DSP 3 if its IPRC enables it
