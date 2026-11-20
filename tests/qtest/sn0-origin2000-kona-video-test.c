@@ -539,6 +539,38 @@ static void test_start_rebuild_keeps_record(void)
 }
 
 /*
+ * A format load that carries a frame rate, fields and lines sets the scan-out's
+ * timing: 25 frames a second in two fields is a 50 Hz retrace, five of them
+ * in 100 ms, where the 60 Hz default gives six. A load with no line count
+ * (every other case here) leaves the default.
+ */
+static void test_format_load_sets_the_retrace(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-kona-timing-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "trace", NULL);
+    g_autofree char *text = NULL;
+    QTestState *s = qtest_initf("%s -trace enable=sgi_scanout_fields -D %s",
+                                MACHINE_ARGS, log);
+    uint32_t format[383] = { 0, 1 };
+
+    qtest_irq_intercept_out_named(s, KONA_QOM_PATH, "sgi-vsync");
+    format[19] = 25 << 16;
+    format[20] = 2;
+    format[21] = 625;
+    format[22] = 864;
+    format[23] = 576;
+    format[24] = 720;
+    video_send(s, 0x16, format, ARRAY_SIZE(format));
+    qtest_clock_step(s, 100 * 1000 * 1000);
+    g_assert_cmpuint(qtest_get_irq_raise_count(s, 0), ==, 5);
+    qtest_quit(s);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "sgi_scanout_fields 2 fields, 625 lines"));
+    g_assert_cmpint(g_unlink(log), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/*
  * A flash image that is not the flash's 512 KiB is refused at realize. The
  * parent makes a 4 KiB image and names it to the child in the environment.
  */
@@ -824,6 +856,8 @@ int main(int argc, char **argv)
                    test_x_tokens_consumed);
     qtest_add_func("sn0/origin2000/kona-video/reset-clears-cursor-load",
                    test_reset_clears_cursor_load);
+    qtest_add_func("sn0/origin2000/kona-video/format-load-sets-the-retrace",
+                   test_format_load_sets_the_retrace);
     qtest_add_func("sn0/origin2000/kona-video/migration-mid-cursor-load",
                    test_migration_mid_cursor_load);
     qtest_add_func("sn0/origin2000/kona-video/dg-interrupt-state-reply",
