@@ -43,7 +43,7 @@ fn config(lent: &mut [u64], gpu: u32) -> AtiR300Config {
             lent_len: (lent.len() * 8) as u64,
             reserved: [0; 4],
         },
-        reserved: [0; 2],
+        reserved: [0; 1],
     }
 }
 

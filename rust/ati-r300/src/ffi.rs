@@ -17,12 +17,12 @@ use crate::backend::{Backend, Cpu};
 use crate::engine::R300Engine;
 use crate::scanout::Head;
 
-/// The R300 configuration: the shared part, then the board's (nothing yet).
+/// The R300 configuration: the shared part, then the board's.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AtiR300Config {
     pub common: IrisEngineConfig,
-    pub reserved: [u64; 2],
+    pub reserved: [u64; 1],
 }
 
 type Engine = R300Engine<CMem>;

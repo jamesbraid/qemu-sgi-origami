@@ -137,6 +137,18 @@ pub fn f(v: f32) -> u32 {
     v.to_bits()
 }
 
+/// The clip rectangles' and scissors' coordinate bias (see `pipeline::CLIP_BIAS`).
+pub const BIAS: u32 = 1440;
+
+/// A write of the 3D scissor registers for the inclusive pixel box (the bias is added).
+pub fn scissor(x0: u32, y0: u32, x1: u32, y1: u32) -> [u32; 3] {
+    [
+        t0(0x43e0, 2),
+        (x0 + BIAS) | (y0 + BIAS) << 13,
+        (x1 + BIAS) | (y1 + BIAS) << 13,
+    ]
+}
+
 pub fn t0(reg: u32, n: u32) -> u32 {
     (n - 1) << 16 | reg >> 2
 }
@@ -579,6 +591,8 @@ impl Scene {
             .reg(0x4310, &[0])
             .reg(0x4330, &[1 << 14]);
         p.reg(0x4278, &[0xa]).reg(0x42b8, &[self.cull]);
+        // The rule resets to 0, which hides every pixel: drivers write all-visible.
+        p.reg(0x43d0, &[0xffff]);
         // Fragment program: levels, code, constants.
         let nlevel = self.fs.len() as u32 - 1;
         let (mut addr, mut at) = ([0u32; 4], 0u32);
@@ -812,7 +826,7 @@ fn cull_scissor(b: &mut Bench) {
     sc.cull = 2;
     let back = [-1.0, -1.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0];
     let front = [-1.0, -1.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0];
-    b.submit(&[t3(op::SET_SCISSORS, 2), 4 | 16 << 16, 13 | 27 << 16]);
+    b.submit(&scissor(4, 16, 13, 27));
     draw_with(b, &sc, &back, &colors(&[RED; 3]), 4);
     draw_with(b, &sc, &front, &colors(&[GREEN; 3]), 4);
 }
@@ -884,7 +898,7 @@ fn programs(b: &mut Bench) {
         [h(0.1), h(0.2), h(0.05), h(0.0)],
     ];
     // Each program draws a band of the screen: a scissor per draw.
-    let band = |y: u32| [t3(op::SET_SCISSORS, 2), y << 16, (W - 1) | (y + 7) << 16];
+    let band = |y: u32| scissor(0, y, W - 1, y + 7);
     b.submit(&band(0));
     draw_with(b, &sc, &LOWER_LEFT, &colors(&[FLAT; 3]), 4);
     sc.vs = vs_pass();
@@ -1017,11 +1031,7 @@ pub fn textured_draw_with(
     ];
     sc.extra.extend(over.iter().cloned());
     let mut p = Pm4::default();
-    p.0.extend([
-        t3(op::SET_SCISSORS, 2),
-        d.rows.0 << 16,
-        (W - 1) | (d.rows.1 << 16),
-    ]);
+    p.0.extend(scissor(0, d.rows.0, W - 1, d.rows.1));
     p.0.extend(sc.program().0);
     p.0.extend(load_arrays(&[(VERTS, 3), (COL_AT, 4), (TEX_COORDS_AT, 4)]));
     p.0.extend(draw_list(4, 6));
@@ -1160,11 +1170,7 @@ impl<'a> Quad<'a> {
         b.ram.put(VERTS, &floats(&pos));
         b.ram.put(COL_AT, &floats(&col));
         let mut p = Pm4::default();
-        p.0.extend([
-            t3(op::SET_SCISSORS, 2),
-            self.cols.0 | self.rows.0 << 16,
-            self.cols.1 | self.rows.1 << 16,
-        ]);
+        p.0.extend(scissor(self.cols.0, self.rows.0, self.cols.1, self.rows.1));
         p.0.extend(sc.program().0);
         p.0.extend(load_two_arrays(VERTS, COL_AT));
         p.0.extend(draw_list(4, 6));
@@ -1309,11 +1315,7 @@ pub fn clip_triangle(
     b.ram.put(VERTS, &floats(&flat));
     b.ram.put(COL_AT, &floats(&[RED, GREEN, BLUE].concat()));
     let mut p = Pm4::default();
-    p.0.extend([
-        t3(op::SET_SCISSORS, 2),
-        rows.0 << 16,
-        (W - 1) | (rows.1 << 16),
-    ]);
+    p.0.extend(scissor(0, rows.0, W - 1, rows.1));
     p.0.extend(sc.program().0);
     p.0.extend(load_two_arrays(VERTS, COL_AT));
     p.0.extend(draw_list(4, 3));
@@ -1326,6 +1328,36 @@ pub const HUGE: [[f32; 3]; 3] = [[-30.0, -30.0, 0.0], [30.0, -30.0, 0.0], [0.0, 
 fn clipped(b: &mut Bench) {
     clip_triangle(b, (0, 15), BEHIND_EYE, &[]);
     clip_triangle(b, (16, 31), HUGE, &[]);
+}
+
+/// The `SC_CLIP_n_A` and `_B` words for an inclusive pixel box (the bias is added).
+pub fn clip_rect(x0: u32, y0: u32, x1: u32, y1: u32) -> [u32; 2] {
+    [
+        (x0 + BIAS) | (y0 + BIAS) << 13,
+        (x1 + BIAS) | (y1 + BIAS) << 13,
+    ]
+}
+
+pub const RECT0: (u32, u32, u32, u32) = (10, 4, 30, 20);
+pub const RECT1: (u32, u32, u32, u32) = (20, 12, 50, 28);
+
+fn clip_rects(b: &mut Bench) {
+    let rects = |rule: u32| {
+        let a = clip_rect(RECT0.0, RECT0.1, RECT0.2, RECT0.3);
+        let c = clip_rect(RECT1.0, RECT1.1, RECT1.2, RECT1.3);
+        vec![(0x43b0, vec![a[0], a[1], c[0], c[1]]), (0x43d0, vec![rule])]
+    };
+    // Visible inside either rectangle (the IRIX rule), then, over it, only where exactly one holds the pixel.
+    solid_quad(b, (0, 31), RED, &rects(0xfffe));
+    solid_quad(b, (0, 31), GREEN, &rects(0x6));
+}
+
+fn scissor_registers(b: &mut Bench) {
+    // The scissor registers limit the draw; a SET_SCISSORS packet, which programs the 2D clip,
+    // does not.
+    let s = clip_rect(8, 6, 40, 25);
+    b.submit(&[t3(op::SET_SCISSORS, 2), 0x0005_0005, 0x0006_0006]);
+    solid_quad(b, (0, 31), BLUE, &[(0x43e0, vec![s[0], s[1]])]);
 }
 
 /// A packed-byte colour array next to a float position array, and a D3D-order variant.
@@ -1400,6 +1432,8 @@ scenes!(
     textured,
     blended,
     stenciled,
+    clip_rects,
+    scissor_registers,
     clipped,
     texture_formats,
     texture_pitch_kill_projection,

@@ -53,7 +53,8 @@ pub struct R300Engine<M: HostMem> {
     arrays: Vec<(u64, u32, u32)>,
     /// The VF_CNTL of an indexed draw whose indices come in INDX_BUFFER.
     indexed: Option<u32>,
-    scissor: (i32, i32, i32, i32),
+    /// The two words of the last SET_SCISSORS, which program the 2D engine's clip.
+    clip_2d: [u32; 2],
     stats: DrawStats,
     /// The draw being rasterised a slice at a time, so no single draw holds the caller.
     job: Option<Job>,
@@ -66,6 +67,9 @@ struct Job {
     next: usize,
     cur: Option<Triangle>,
     clip: (i32, i32, i32, i32),
+    /// Fragments rasterised, and how many of them the clip rectangles and rule hid.
+    seen: u64,
+    hidden: u64,
 }
 
 enum Step {
@@ -92,7 +96,7 @@ impl<M: HostMem> R300Engine<M> {
             notify,
             arrays: Vec::new(),
             indexed: None,
-            scissor: FULL,
+            clip_2d: [0, 0x1fff_1fff],
             stats: DrawStats::default(),
             job: None,
         }
@@ -172,10 +176,10 @@ impl<M: HostMem> R300Engine<M> {
         match o.opcode {
             op::LOAD_VBPNTR => self.load_arrays(&o.body),
             op::SET_SCISSORS => {
-                // Biased like the SC_SCISSOR registers (*approximation*: the guide places the packet
-                // with the 2D engine and says nothing of a bias).
-                let (a, b) = (o.body[0], o.body[1]);
-                self.scissor = ((a & 0x3fff) as i32, (a >> 16 & 0x3fff) as i32, (b & 0x3fff) as i32, (b >> 16 & 0x3fff) as i32);
+                // The packet's fields (x in 13:0, y in 29:16) are the 2D engine's clip words, not the
+                // 3D scissor's (*inferred*: IRIX only ever sends 0 and 0x1fff1fff, which open the 2D
+                // clip), so it takes no part in a 3D draw.
+                self.clip_2d = [o.body[0], o.body[1]];
             }
             op::DRAW_VBUF | op::DRAW_VBUF_2 | op::DRAW_IMMD | op::DRAW_IMMD_2 | op::DRAW_INDX | op::DRAW_INDX_2 => {
                 let two = o.opcode >= op::DRAW_VBUF_2;
@@ -328,16 +332,23 @@ impl<M: HostMem> R300Engine<M> {
                 })
                 .collect(),
         };
-        // The scissors, cut to the rows and columns the target surfaces hold in board memory, so a
+        // The scissor, cut to the rows and columns the target surfaces hold in board memory, so a
         // large scissor over a small buffer shades nothing it cannot store.
         let (cols, rows) = cfg.extent(self.vram.len());
-        let clip = (
-            self.scissor.0.max(0),
-            self.scissor.1.max(0),
-            self.scissor.2.min(FULL.2).min(cols as i32 - 1),
-            self.scissor.3.min(FULL.3).min(rows as i32 - 1),
+        let mut clip = (
+            0,
+            0,
+            FULL.2.min(cols as i32 - 1),
+            FULL.3.min(rows as i32 - 1),
         );
-        let mut batch: Vec<crate::raster::Sample> = Vec::new();
+        if let Some(s) = cfg.scissor {
+            clip = (
+                clip.0.max(s.0),
+                clip.1.max(s.1),
+                clip.2.min(s.2),
+                clip.3.min(s.3),
+            );
+        }
         let mut dropped = false;
         let mut assembled: Vec<[Vertex; 3]> = Vec::new();
         for t in tris {
@@ -383,6 +394,8 @@ impl<M: HostMem> R300Engine<M> {
             next: 0,
             cur: None,
             clip,
+            seen: 0,
+            hidden: 0,
         })
     }
 
@@ -413,21 +426,40 @@ impl<M: HostMem> R300Engine<M> {
                 Some(s) => {
                     batch.push(s);
                     made += 1;
-                    if batch.len() >= BATCH && !self.flush(&job.cfg, &mut batch) {
+                    if batch.len() >= BATCH
+                        && !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden))
+                    {
                         return None;
                     }
                 }
                 None => job.cur = None,
             }
         }
-        if !self.flush(&job.cfg, &mut batch) {
+        if !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden)) {
             return None;
         }
-        (job.cur.is_some() || job.next < job.tris.len()).then_some(job)
+        if job.cur.is_some() || job.next < job.tris.len() {
+            return Some(job);
+        }
+        if job.seen > 0 && job.hidden == job.seen {
+            self.cp.note_text(
+                "R300: the clip rectangles and rule hid every fragment of a draw; SC_CLIP_RULE resets to 0, which shows nothing"
+                    .into(),
+            );
+        }
+        None
     }
 
     /// Shade and store the fragments in order.
-    fn flush(&mut self, cfg: &Config, batch: &mut Vec<crate::raster::Sample>) -> bool {
+    fn flush(
+        &mut self,
+        cfg: &Config,
+        batch: &mut Vec<crate::raster::Sample>,
+        (seen, hidden): (&mut u64, &mut u64),
+    ) -> bool {
+        let n = batch.len();
+        batch.retain(|s| cfg.clip_rule_passes(s.x, s.y));
+        (*seen, *hidden) = (*seen + n as u64, *hidden + (n - batch.len()) as u64);
         if batch.is_empty() {
             return true;
         }
@@ -708,12 +740,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
             eng.words(&[c, s]);
         }
         eng.opt32(self.indexed);
-        eng.words(&[
-            self.scissor.0 as u32,
-            self.scissor.1 as u32,
-            self.scissor.2 as u32,
-            self.scissor.3 as u32,
-        ]);
+        eng.words(&self.clip_2d);
         let cp = self.cp.save().map_err(Refused::Midway)?;
         for (name, bytes) in [("meta", meta.0), ("engine", eng.0), ("cp", cp)] {
             sink.put(Chunk {
@@ -762,13 +789,13 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
                 arrays.push((a, g.u32()?, g.u32()?));
             }
             let indexed = g.opt32()?;
-            let s = [g.u32()?, g.u32()?, g.u32()?, g.u32()?].map(|x| x as i32);
+            let clip = [g.u32()?, g.u32()?];
             g.end()?;
-            Ok((arrays, indexed, (s[0], s[1], s[2], s[3])))
+            Ok((arrays, indexed, clip))
         };
-        let (arrays, indexed, scissor) = parse(&mut g).map_err(mismatch)?;
+        let (arrays, indexed, clip_2d) = parse(&mut g).map_err(mismatch)?;
         self.cp.load(cp).map_err(mismatch)?;
-        (self.arrays, self.indexed, self.scissor) = (arrays, indexed, scissor);
+        (self.arrays, self.indexed, self.clip_2d) = (arrays, indexed, clip_2d);
         self.cp.post_event(Event::Irq);
         Ok(())
     }
@@ -785,7 +812,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         self.cp.reset();
         self.cp.set_ops_cap(1);
         self.job = None;
-        (self.arrays, self.indexed, self.scissor) = (Vec::new(), None, FULL);
+        (self.arrays, self.indexed, self.clip_2d) = (Vec::new(), None, [0, 0x1fff_1fff]);
         self.cp.post_event(Event::Irq);
         Ok(())
     }

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The end of the pipe for one fragment: stencil and depth tests and writes,
-//! then the colour write (blended when asked, `blend`). Approximations (no public source gives the chip's): a
-//! fragment whose depth falls outside 0..1 is discarded, which stands in for
-//! near and far clipping; depth is the interpolated value rounded to nearest
-//! in the buffer's width; each colour component is clamped to 0..1 and
-//! rounded to nearest 8 bits.
+//! The end of the pipe for one fragment: stencil and depth tests and writes, then the
+//! colour write (blended when asked). *Approximation*: a depth outside 0..1 is discarded (stands
+//! in for z clipping when the clipper is off), depth rounds to nearest in the buffer's width, and
+//! colour clamps to 0..1 and rounds to nearest 8 bits.
 
 use crate::convert::to_unorm;
 use crate::pipeline::{Config, ZFunc};
