@@ -23,6 +23,7 @@ sgi-odyssey = { path = "../../subprojects/sgi-engines/crates/sgi-odyssey", featu
 psitech-rad4 = { path = "../psitech-rad4" }
 sgi-kona = { path = "../../subprojects/sgi-engines/crates/sgi-kona" }
 sgi-mgras = { path = "../../subprojects/sgi-engines/crates/sgi-mgras" }
+ati-r300 = { path = "../ati-r300", features = ["wgpu"] }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"] }
 bytemuck = { version = "1", features = ["derive"] }
 parking_lot = "0.12"

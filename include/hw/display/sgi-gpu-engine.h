@@ -9,6 +9,7 @@
 #include "sgi_kona.h"
 #include "sgi_mgras.h"
 #include "sgi_odyssey.h"
+#include "ati_r300.h"
 #include "hw/display/sgi-gpu.h"
 
 typedef struct SgiGpuEngineLend SgiGpuEngineLend;
@@ -16,6 +17,11 @@ typedef struct SgiGpuEngineLend SgiGpuEngineLend;
 /* sgi_odyssey_new() on gpu's device, waiting for it to open; NULL if not. */
 IrisEngine *sgi_gpu_vpro_engine_new(const IrisVproConfig *cfg,
                                     const IrisEngineHost *host, SgiGpu *gpu);
+
+/* As sgi_odyssey_new() for ati_r300_new(), so two pipes share one GPU. */
+IrisEngine *sgi_gpu_ati_r300_engine_new(const AtiR300Config *cfg,
+                                        const IrisEngineHost *host,
+                                        SgiGpu *gpu);
 
 /* As sgi_odyssey_new() for sgi_kona_new(). */
 IrisEngine *sgi_gpu_kona_engine_new(const IrisKonaConfig *cfg,
