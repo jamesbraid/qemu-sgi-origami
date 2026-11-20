@@ -94,6 +94,8 @@ typedef struct SGIScanoutGpuOps {
      * Any thread, and not a mark of what the next compose reads.
      */
     void (*damaged)(void *opaque, int first, int count);
+    /* Optional, instead of pre_update before a GPU sample: cpu, a viewer reads resolve_row(); gpu, one gets the GPU picture. */
+    void (*pre_sample)(void *opaque, bool cpu, bool gpu);
 } SGIScanoutGpuOps;
 
 typedef struct SGIScanoutGpu SGIScanoutGpu;

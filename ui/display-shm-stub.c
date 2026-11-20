@@ -122,3 +122,13 @@ void dshm_head_gpu_abort(DShmHead *h, uint32_t id)
 void dshm_head_set_lend(DShmHead *h, bool lend)
 {
 }
+
+bool dshm_head_cpu_wanted(DShmHead *h)
+{
+    return false;
+}
+
+bool dshm_head_gpu_wanted(DShmHead *h)
+{
+    return false;
+}
