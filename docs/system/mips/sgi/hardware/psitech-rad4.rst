@@ -160,8 +160,10 @@ Register map
 ============
 
 Every BAR0, BAR2 and expansion-ROM access the driver makes is an aligned
-32-bit load or store, *software expectation*. The model accepts only that
-width; any other access fails in QEMU's memory core as a decode error.
+32-bit load or store, *software expectation*, except the flash, which it
+reads and writes a byte at a time. The model accepts only that width, and
+bytes on the flash; any other access fails in QEMU's memory core as a decode
+error.
 Unlisted offsets read as zero, ignore writes and log ``LOG_UNIMP``.
 
 BAR0: bus interface
@@ -194,7 +196,10 @@ layout (:src:`plx-pci9060-data-sheet-1.2 Tables 45, 47, 51, 57`).
      - 32
      - ``0``
      - RW
-     - Stored only. The driver's value selects a 32-bit local bus.
+     - Stored. The driver's value selects a 32-bit local bus. Bits 17-16,
+       the expansion ROM space's bus width, choose what the ROM window
+       shows: 2 or 3 the DMA registers, 0 or 1 the flash. See
+       :ref:`sgi-psitech-rad4-flash`.
    * - ``0x40``-``0x4c``
      - Mailboxes 0 to 3
      - 32
@@ -231,6 +236,11 @@ BAR2: framebuffer and board registers
      - ``0``
      - RW
      - 8 MiB of 32-bit pixels, written under the plane mask.
+   * - ``0x800000``-``0x80ffff``
+     - Flash
+     - ``0xff``
+     - RW
+     - 64 KiB, bytes only. See :ref:`sgi-psitech-rad4-flash`.
    * - ``0x900000``
      - RGB561 index, low byte
      - ``0``
@@ -284,7 +294,7 @@ Expansion ROM: DMA channel 0
 ----------------------------
 
 .. sgi-registers: base=0x20008700000 width=32
-   setup=0x20008023030:0x40000001,0x20008023004:2,0x2000800021c:0x1400
+   setup=0x20008023010:0x20000000,0x20008023004:2,0x2000800021c:0x1200,0x20008700018:0x20000,0x20008023030:0x40000001,0x2000800021c:0x1400
    qemu="-M origin200,x-uncatalogued-graphics=on -device psitech-rad4,addr=3"
 
 .. list-table::
@@ -317,8 +327,61 @@ The offsets are the 9060's own
 (:src:`plx-pci9054-data-book-1.0 Tables 11-76, 11-80, 11-86`),
 *established*. That the board exposes them through its expansion-ROM
 resource is a *software expectation*: the driver
-starts DMA there. The PCI address, local address and byte count registers
+starts DMA there, with the bus region descriptor at its 32-bit value (see
+:ref:`sgi-psitech-rad4-flash`). The PCI address, local address and byte count registers
 of the 9060 (``0x104``, ``0x108``, ``0x10c``) are not implemented.
+
+.. _sgi-psitech-rad4-flash:
+
+Flash and the expansion ROM image
+---------------------------------
+
+BAR2 ``+0x800000`` is a 64 KiB parallel flash in 128-byte sectors, which
+the driver reaches by byte through its sector read and write requests,
+*software expectation*. To program a sector it switches the bus region
+descriptor to ``0xf84003c0``, writes ``0xaa`` at ``0x5555``, ``0x55`` at
+``0x2aaa`` and ``0xa0`` at ``0x5555``, writes the 128 bytes, polls the last
+until it reads back and restores the descriptor. It inverts the two low
+address bits of every byte access, which undoes the host bridge's byte-lane
+swap (*inferred*), so the model stores byte ``i`` of the part at region
+offset ``i``. The part is not identified; the geometry fits a 5 V 512 Kbit
+page-write flash such as the AT29C512, *inferred*.
+
+The model implements that sequence and nothing else: a write outside an
+unlock is ignored and logged ``LOG_GUEST_ERROR``; the 128 bytes after the
+third unlock byte replace their sector and end the write; a byte outside
+that sector is ignored. Programming completes at once, so the driver's
+poll ends on its first read: an *approximation*. The sector ends on the
+128th write, counted by writes, not by distinct addresses, and a sector
+with fewer than 128 bytes loaded stays open: an *approximation*. The
+sequence is accepted whatever the bus region descriptor says for space 0's
+width, where the driver switches it to ``0xf84003c0`` first: an
+*approximation*. The contents
+survive reset, like the part. Without a backing drive the part reads all
+ones. The region takes byte accesses only; a wider one fails as a decode
+error.
+
+The expansion ROM window shows the same bytes, *inferred*: the package
+programs the board's ROM image through the sector requests, and PsiTech's
+boot firmware reads the image through the ROM base register. The window
+returns four flash bytes, lowest address in the lowest lane, and all ones
+past the 64 KiB. When bits 17-16 of the bus region descriptor give the ROM
+space a 32-bit local bus, the window is instead the DMA registers
+above, the 9060's own route to them
+(:src:`plx-pci9060-data-sheet-1.2 Table 29, p. 32 note 1, "Method II"`),
+*established* for the data sheet and a *software expectation* for the
+driver's use. The data sheet's reset value of that field is a 32-bit bus
+and the part's configuration EEPROM may set it differently; the model
+resets it to zero, an *approximation*, because the ROM's own code leaves
+``0xf84003c0`` when it returns
+(:src:`psitech 2893275dfd54 software/firmware/rad4-option-rom.md`).
+
+The optional ``flash`` property names a drive holding the image from offset
+zero: the board's expansion ROM image, two PCI ROM images for ``12d1:0104``
+and ``12d1:0105`` back to back, 41,476 bytes in the package's file. The
+model reads up to 64 KiB at realize and writes each programmed sector
+through. A drive larger than 64 KiB is refused. The image is not part of the
+repository; it comes from the PsiTech package.
 
 .. _sgi-psitech-rad4-board-control:
 
@@ -645,6 +708,51 @@ these):
 ``test_driver_attach_sequence`` in ``tests/qtest/psitech-rad4-test.c``
 plays them in that order against the register contract.
 
+.. _sgi-psitech-rad4-console:
+
+Console from the board's own ROM
+================================
+
+PsiTech's IP27 :term:`PROM` 5.30 draws no text itself. With ``console`` set to
+``g`` it finds the card, assigns its base registers, reads the first word
+of the expansion ROM, copies the ROM image whose identity matches to node
+memory and calls it: command 0 with the ROM, BAR2 and BAR0 addresses, then
+command 1 for each character
+(:src:`psitech 2893275dfd54 software/firmware/psitech-ip27-prom.md`),
+*established* for the PROM. The package's ROM image holds two PCI images
+back to back, for ``12d1:0104`` and ``12d1:0105``, class ``0x038000``, each
+starting ``55 aa`` with the entry at offset ``0x74``. Command 0 programs
+the bus region descriptor, the mode, the RAMDAC, the gamma tables and the
+write mask, clears the framebuffer, draws "RAD4 Console Ready  Copyright
+1998 PsiTech, Inc." into it as 8 by 15 glyphs, and last stores ``0x424f4f21``
+in mailbox 0 (:src:`psitech 2893275dfd54
+software/firmware/rad4-option-rom.md`), *established* for the code.
+
+The model draws no glyphs. It presents what the PROM and the ROM code find:
+
+- the PCI identity, a BAR0 of at least 0x70 bytes, a BAR2 of at least
+  16 MiB with the board registers above 8 MiB, and an enabled expansion ROM
+  base register whose first 32-bit word reads ``0xaa55``, *established* for
+  the need, *approximation* for the sizes;
+- the ROM image through the expansion ROM window (see
+  :ref:`sgi-psitech-rad4-flash`), loaded from the ``flash`` drive. Its bytes
+  are ``55 aa 00 00``, and the bridge presents the word to the big-endian
+  host as ``0xaa55``; the copy loop's reordering of each word back to image
+  order is *inferred* from the PROM's reading;
+- a 93C46 EEPROM of zeros, which the ROM reads as mode 0, 1280 by 1024 at
+  60 Hz, and a chip select that ends low, *established* for the need. The
+  ROM's own test for "no EEPROM" (data out high after the address) is not
+  met because the model's part answers, with the same result;
+- writes the mode routine makes to the timing banks and RAMDAC, which the
+  existing display path recognises as for the driver, *inferred*: the
+  routine was not read, so that the ROM's mode sequence matches one of the
+  13 the model recognises is *unknown*;
+- a mailbox that holds stores.
+
+Nothing here has been observed end to end: the model has not been shown to
+carry the PROM to its "RAD4 Console Ready" banner. The image comes from
+the PsiTech package; it is not part of the repository.
+
 .. _sgi-psitech-rad4-dma:
 
 DMA
@@ -800,6 +908,7 @@ INTCSR to ``0x00010100`` and DMACSR0 to ``0x00001010`` (both channels'
 Done set, :src:`plx-pci9060-data-sheet-1.2 Table 57`), and returns the
 display to mode 0's geometry, blank, with no mode recognised. The EEPROM
 keeps its contents, as a nonvolatile part does, and loses write enable.
+The flash keeps its contents and abandons a sector load.
 The RAD4-KM controller resets with the card.
 
 The RGB561 specification exempts its tables from reset and expects
@@ -815,7 +924,8 @@ Migration
 =========
 
 ``psitech-rad4`` migrates its PCI state, the BAR0 registers, the EEPROM
-contents and serial state, the framebuffer, the plane mask, the RGB561
+contents and serial state, the flash contents and any sector load, the
+framebuffer, the plane mask, the RGB561
 register file and tables, the timing banks, board control and any pending
 frame, the recogniser's state and mode, and a DMA transfer in flight: the
 descriptor being moved, its progress, the next pointer and the chain's
@@ -925,7 +1035,12 @@ Model limits
 ============
 
 - Revision, class, subsystem and BAR sizes are model choices; no
-  configuration-space dump of a real card exists.
+  configuration-space dump of a real card exists. PsiTech's PROM also
+  lists ``12d1:0100``, a board no document, driver or firmware names; it
+  is not modelled.
+- The bus region descriptor's reset value, the flash part, the ROM chip's
+  capacity and the host bridge's byte swap on the ROM window are
+  *unknown* or *inferred* as stated above.
 - Only the driver's 13 mode sequences produce a display. Timing words are
   matched, not interpreted. Frame events run at the label rate.
 - Only one card per machine is supported. With two or more, the driver
@@ -946,8 +1061,8 @@ Model limits
   value the specification gives.
 - DMA channel 1, block mode, demand mode and 64-bit addressing are not
   implemented. Transfers run at host speed.
-- The EEPROM programs instantly. ERASE, ERAL and WRAL are not
-  implemented.
+- The EEPROM and the flash program instantly. ERASE, ERAL and WRAL are not
+  implemented, and the flash takes only the driver's sector write.
 - The board-control register's physical effects, the mailbox's power-on
   value and cold, warm and PCI reset of a real card are unknown.
 - The RAD4-KM register layout is the plain RAD4's. Its controller part,
@@ -967,7 +1082,8 @@ Tests
 ``tests/qtest/psitech-rad4-test.c`` covers the PCI identity of both products
 and the RAD4's missing BAR3; the BAR0 registers and the INTCSR table; EEPROM
 reads, writes before and after EWEN, EWDS, the sequential wrap and a backing
-drive read back by a second QEMU instance; the plane mask and the overlay-index
+drive read back by a second QEMU instance; the flash sector write, the
+expansion ROM window and an image drive; the plane mask and the overlay-index
 rule on and off; the RGB561 data-port auto-increment and the round trips of
 every multi-cycle table; recognition of every mode for two option words,
 rejection of altered sequences, modes that share PLL bytes or banks, all 16

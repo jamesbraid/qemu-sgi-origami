@@ -112,6 +112,8 @@
 /* BAR0 offsets. */
 #define R_REG14         0x14
 #define R_REG18         0x18
+#define LBRD_DRIVER     0xf84303c3u
+#define LBRD_FLASH      0xf84003c0u
 #define R_MAILBOX       0x40
 #define R_INTCSR        0x68
 #define R_SERIAL        0x6c
@@ -358,6 +360,8 @@ static void rad4_configure_bars(QTestState *qts)
     qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_COMMAND_OFF, PCI_COMMAND_MEMORY);
     qtest_writel(qts, BRIDGE_DEVICE(RAD4_SLOT),
                 DEV_MEMORY_SPACE | (RAD4_BAR0_PCI >> 20));
+    /* The driver's value: a 32-bit local bus, so the ROM window is DMA. */
+    bar0_write(qts, R_REG18, LBRD_DRIVER);
 }
 
 static QTestState *rad4_init(void)
@@ -919,6 +923,181 @@ static void test_driver_attach_sequence(void)
     g_assert_cmphex(bar0_read(qts, R_MAILBOX + 4), ==, 1);
 
     qtest_quit(qts);
+}
+
+#define B_FLASH         0x800000
+#define FLASH_SIZE      0x10000
+#define FLASH_SECTOR    128
+
+/*
+ * The driver inverts the two low address bits of every flash byte access, a
+ * big-endian host on a lane-swapped bus; so does this helper.
+ */
+static uint8_t flash_readb(QTestState *qts, uint32_t off)
+{
+    uint32_t pci = RAD4_BAR2_PCI + B_FLASH + (off ^ 3);
+
+    rad4_window_to(qts, pci);
+    return qtest_readb(qts, WINDOW_RAD4 + (pci & (WINDOW_SIZE - 1)));
+}
+
+static void flash_writeb(QTestState *qts, uint32_t off, uint8_t val)
+{
+    uint32_t pci = RAD4_BAR2_PCI + B_FLASH + (off ^ 3);
+
+    rad4_window_to(qts, pci);
+    qtest_writeb(qts, WINDOW_RAD4 + (pci & (WINDOW_SIZE - 1)), val);
+}
+
+/* The driver's sector write: unlock, then 128 bytes, at its descriptor. */
+static void flash_program_sector(QTestState *qts, uint32_t off,
+                                 const uint8_t *data)
+{
+    bar0_write(qts, R_REG18, LBRD_FLASH);
+    flash_writeb(qts, 0x5555, 0xaa);
+    flash_writeb(qts, 0x2aaa, 0x55);
+    flash_writeb(qts, 0x5555, 0xa0);
+    for (int i = 0; i < FLASH_SECTOR; i++) {
+        flash_writeb(qts, off + i, data[i]);
+    }
+    bar0_write(qts, R_REG18, LBRD_DRIVER);
+}
+
+/*
+ * The flash starts erased, shows through the expansion ROM window unless the
+ * bus region descriptor gives that space a 32-bit local bus (then the window
+ * is the DMA registers), and takes a sector only after the unlock.
+ */
+static void test_flash_sector_and_rom_window(void)
+{
+    QTestState *qts = rad4_init();
+    uint8_t sector[FLASH_SECTOR];
+
+    for (int i = 0; i < FLASH_SECTOR; i++) {
+        sector[i] = i + 1;
+    }
+    g_assert_cmphex(flash_readb(qts, 0x100), ==, 0xff);
+
+    /* A write that is not part of an unlock is ignored. */
+    flash_writeb(qts, 0x100, 0x12);
+    g_assert_cmphex(flash_readb(qts, 0x100), ==, 0xff);
+
+    flash_program_sector(qts, 0x100, sector);
+    for (int i = 0; i < FLASH_SECTOR; i++) {
+        g_assert_cmphex(flash_readb(qts, 0x100 + i), ==, sector[i]);
+    }
+    g_assert_cmphex(flash_readb(qts, 0x180), ==, 0xff);
+
+    /* With the driver's descriptor the ROM window is the DMA registers. */
+    g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI + ROM_COMMAND), ==, 0x1010);
+    /* With the part's own 8-bit bus it is the flash, a word of four bytes. */
+    bar0_write(qts, R_REG18, LBRD_FLASH);
+    g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI + 0x100), ==, 0x04030201u);
+    g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI + 0x180), ==, 0xffffffffu);
+    g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI + FLASH_SIZE), ==,
+                    0xffffffffu);
+
+    /* The contents survive a reset. */
+    qtest_system_reset(qts);
+    rad4_configure_bars(qts);
+    g_assert_cmphex(flash_readb(qts, 0x100), ==, 1);
+
+    qtest_quit(qts);
+}
+
+/* A half-loaded flash sector and the mailboxes cross migration. */
+static void test_flash_mailbox_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("psitech-rad4-flash-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = rad4_init();
+    QTestState *to = qtest_init(MACHINE_WITH_BRIDGE " -incoming defer");
+
+    for (int i = 0; i < 4; i++) {
+        bar0_write(from, R_MAILBOX + 4 * i, 0xb0000000u + i);
+    }
+    flash_writeb(from, 0x5555, 0xaa);
+    flash_writeb(from, 0x2aaa, 0x55);
+    flash_writeb(from, 0x5555, 0xa0);
+    for (int i = 0; i < FLASH_SECTOR / 2; i++) {
+        flash_writeb(from, 0x100 + i, i + 1);
+    }
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration_status(to, "completed", 30);
+
+    for (int i = 0; i < 4; i++) {
+        g_assert_cmphex(bar0_read(to, R_MAILBOX + 4 * i), ==,
+                        0xb0000000u + i);
+    }
+    g_assert_cmphex(flash_readb(to, 0x100 + 3), ==, 4);
+    g_assert_cmphex(flash_readb(to, 0x100 + FLASH_SECTOR / 2), ==, 0xff);
+    /* The sector is still open: the other half completes it. */
+    for (int i = FLASH_SECTOR / 2; i < FLASH_SECTOR; i++) {
+        flash_writeb(to, 0x100 + i, i + 1);
+    }
+    flash_writeb(to, 0x100, 0x77);
+    g_assert_cmphex(flash_readb(to, 0x100), ==, 1);
+    g_assert_cmphex(flash_readb(to, 0x100 + FLASH_SECTOR - 1), ==,
+                    FLASH_SECTOR);
+
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(socket);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/*
+ * A drive holding an expansion ROM image gives the PROM what it looks for:
+ * 0xaa55 as the first word, read before any register setup. A sector the
+ * driver programs is written through to the file.
+ */
+static void test_flash_drive_image(void)
+{
+    g_autofree char *path = NULL;
+    g_autofree char *contents = NULL;
+    g_autoptr(GError) error = NULL;
+    uint8_t image[0x200] = { 0x55, 0xaa, 0, 0, 0x12, 0x34, 0x56, 0x78 };
+    uint8_t sector[FLASH_SECTOR];
+    QTestState *qts;
+    gsize length;
+    int fd;
+
+    fd = g_file_open_tmp("psitech-rad4-flash-XXXXXX.img", &path, &error);
+    g_assert_no_error(error);
+    close(fd);
+    g_assert_true(g_file_set_contents(path, (const char *)image,
+                                      sizeof(image), &error));
+
+    qts = qtest_initf(MACHINE " -drive if=none,id=rad4flash,format=raw,"
+                      "file=%s -device psitech-rad4,addr="
+                      G_STRINGIFY(RAD4_SLOT) ",flash=rad4flash", path);
+    qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_BAR0_OFF, RAD4_BAR0_PCI);
+    qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_BAR2_CFG_OFF, RAD4_BAR2_PCI);
+    qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_ROM_ADDRESS_OFF,
+                 RAD4_ROM_PCI | PCI_ROM_ENABLE);
+    qtest_writel(qts, CFG0(RAD4_SLOT) + PCI_COMMAND_OFF, PCI_COMMAND_MEMORY);
+    qtest_writel(qts, BRIDGE_DEVICE(RAD4_SLOT),
+                 DEV_MEMORY_SPACE | (RAD4_BAR0_PCI >> 20));
+
+    g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI), ==, 0xaa55);
+    g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI + 4), ==, 0x78563412u);
+    g_assert_cmphex(flash_readb(qts, 1), ==, 0xaa);
+
+    memset(sector, 0x5a, sizeof(sector));
+    flash_program_sector(qts, 0x80, sector);
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(path, &contents, &length, &error));
+    g_assert_cmpuint(length, ==, sizeof(image));
+    g_assert_cmphex((uint8_t)contents[0], ==, 0x55);
+    g_assert_cmphex((uint8_t)contents[0x80], ==, 0x5a);
+    g_assert_cmphex((uint8_t)contents[0xff], ==, 0x5a);
+    g_assert_cmphex((uint8_t)contents[0x100], ==, 0);
+    unlink(path);
 }
 
 /*
@@ -4301,6 +4480,11 @@ int main(int argc, char **argv)
     qtest_add_func("/psitech-rad4/bar0-registers", test_bar0_registers);
     qtest_add_func("/psitech-rad4/driver-attach-sequence",
                    test_driver_attach_sequence);
+    qtest_add_func("/psitech-rad4/flash-sector-and-rom-window",
+                   test_flash_sector_and_rom_window);
+    qtest_add_func("/psitech-rad4/flash-drive-image", test_flash_drive_image);
+    qtest_add_func("/psitech-rad4/flash-mailbox-migration",
+                   test_flash_mailbox_migration);
     qtest_add_func("/psitech-rad4/serial-eeprom-valid",
                    test_serial_eeprom_valid_command);
     qtest_add_func("/psitech-rad4/serial-eeprom-bad",
