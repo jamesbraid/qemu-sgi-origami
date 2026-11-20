@@ -91,7 +91,8 @@ while no lease names it.
   lines.
 * ``REQUEST`` with ``SAMPLE_NOW`` is answered by a sample that began after
   it, or one that began within a quarter of the head's refresh period before
-  it. A request is not due while its sample is incomplete.
+  it, if no change was recorded after that sample began. A request is not due
+  while its sample is incomplete.
 * A plain ``REQUEST`` on a head with unsampled changes schedules a sample;
   with none recorded, a source samples nothing. ``N`` rises only if a line
   differs from the reference frame, and on a head's or a mode's first sample.
