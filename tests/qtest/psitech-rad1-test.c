@@ -16,6 +16,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "sgi-test.h"
+#include "sgi-migrate.h"
 
 /* PCI type 0 configuration space offsets, restated per file convention. */
 #define PCI_VENDOR_ID_OFF   0x00
@@ -25,6 +26,9 @@
 #define PCI_BAR2_OFF        0x18
 #define PCI_COMMAND_OFF     0x04
 #define PCI_SUBSYS_ID_OFF   0x2c
+
+/* PCI_STATUS_INTERRUPT: bit 3 of the status half of the command dword. */
+#define PCI_STATUS_INTERRUPT (1u << 19)
 
 /* I/O space, and the Bridge's widget window inside it. */
 #define BRIDGE_WIDGET   8
@@ -71,15 +75,19 @@
 #define RAD1_FLASH_SIZE     0x10000u
 
 /* Region Zero: Control & Status. */
-#define R_CTRL_ACK      0x08
+#define R_INT_ENABLE    0x08
 #define R_INT_STATUS    0x10
 #define R_FIFO_SPACE    0x18
+#define R_OUT_FIFO_WORDS 0x20
+#define R_ERROR_FLAGS   0x38
 #define R_VCLK_CTL      0x40
+#define R_OUT_DMA_ADDRESS 0x80
+#define R_OUT_DMA_COUNT 0x88
+#define R_OUT_FIFO      0x2000
 
-#define INT_BIT0        (1u << 0)
-#define INT_BIT1        (1u << 1)
-#define INT_BIT7        (1u << 7)
-#define INT_KNOWN_MASK  (INT_BIT0 | INT_BIT1 | INT_BIT7)
+#define INT_OUT_DMA     (1u << 0)
+#define INT_SYNC        (1u << 1)
+#define INT_BYPASS_DMA  (1u << 7)
 
 /*
  * Bypass DMA offsets and fields follow TVP4020 Hardware Reference Manual
@@ -129,6 +137,7 @@
 #define R_LOGICAL_OP_MODE   0x8828
 #define R_FB_WRITE_DATA     0x8830
 #define R_FB_READ_MODE      0x8a80
+#define R_SYNC              0x8c40
 #define R_FB_HW_WRITE_MASK  0x8ac0
 #define R_FB_BLOCK_COLOR    0x8ac8
 
@@ -376,9 +385,9 @@ static void test_control_status_registers(void)
 {
     QTestState *qts = rad1_init();
 
-    g_assert_cmphex(regzero_read(qts, R_CTRL_ACK), ==, 0);
-    regzero_write(qts, R_CTRL_ACK, 0xdeadbeefu);
-    g_assert_cmphex(regzero_read(qts, R_CTRL_ACK), ==, 0xdeadbeefu);
+    g_assert_cmphex(regzero_read(qts, R_INT_ENABLE), ==, 0);
+    regzero_write(qts, R_INT_ENABLE, 0xdeadbeefu);
+    g_assert_cmphex(regzero_read(qts, R_INT_ENABLE), ==, 0xdeadbeefu);
 
     g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
 
@@ -392,6 +401,9 @@ static void test_control_status_registers(void)
     g_assert_cmphex(regzero_read(qts, R_VCLK_CTL), ==, 0);
     regzero_write(qts, R_VCLK_CTL, 0x2);
     g_assert_cmphex(regzero_read(qts, R_VCLK_CTL), ==, 0x2);
+
+    regzero_write(qts, R_ERROR_FLAGS, 0);
+    g_assert_cmphex(regzero_read(qts, R_ERROR_FLAGS), ==, 0);
 
     qtest_quit(qts);
 }
@@ -538,24 +550,67 @@ static void test_render_honors_write_mask(void)
 }
 
 /*
- * FBReadMode Read Destination Enable (manual p. 211) copies a VRAM
- * rectangle to host TextureBaseAddress, as the driver's patch move does.
- * Using this bit to select readback is a model approximation documented
- * in hw/display/psitech-rad1.c.
+ * A read-back Render (FBReadMode read-destination only) queues the rectangle
+ * in the output FIFO; the driver then writes the host address and a word
+ * count, and the transfer ends with IntFlags bit 0.
  */
-static void test_render_readback(void)
+static void test_output_dma_readback(void)
 {
     QTestState *qts = rad1_init();
 
     vram_write(qts, 0, 0x00c0ffeeu);
+    vram_write(qts, 4, 0x00badf00u);
 
     regzero_write(qts, R_FB_READ_MODE, FBREADMODE_READBACK_BIT);
-    regzero_write(qts, R_TEX_BASE_ADDR, PCI_DMA_DIRECT | HOST_DST_PHYS);
     regzero_write(qts, R_RECT_ORIGIN, RECT(0, 0));
-    regzero_write(qts, R_RECT_SIZE, SIZE(1, 1));
-    rad1_trigger_dma(qts, R_RENDER, RENDER_BOX_FILL);
+    regzero_write(qts, R_RECT_SIZE, SIZE(2, 1));
+    regzero_write(qts, R_RENDER, RENDER_BOX_FILL);
+    g_assert_cmpuint(regzero_read(qts, R_OUT_FIFO_WORDS), ==, 2);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
+
+    regzero_write(qts, R_OUT_DMA_ADDRESS, PCI_DMA_DIRECT | HOST_DST_PHYS);
+    rad1_trigger_dma(qts, R_OUT_DMA_COUNT, 2);
 
     g_assert_cmphex(read_host_word(qts, HOST_DST_PHYS), ==, 0x00c0ffeeu);
+    g_assert_cmphex(read_host_word(qts, HOST_DST_PHYS + 4), ==, 0x00badf00u);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, INT_OUT_DMA);
+    g_assert_cmpuint(regzero_read(qts, R_OUT_FIFO_WORDS), ==, 0);
+
+    qtest_quit(qts);
+}
+
+/* The CPU can drain the output FIFO a word at a time as well. */
+static void test_output_fifo_pio(void)
+{
+    QTestState *qts = rad1_init();
+
+    vram_write(qts, 0, 0x00112233u);
+    regzero_write(qts, R_FB_READ_MODE, FBREADMODE_READBACK_BIT);
+    regzero_write(qts, R_RECT_ORIGIN, RECT(0, 0));
+    regzero_write(qts, R_RECT_SIZE, SIZE(1, 1));
+    regzero_write(qts, R_RENDER, RENDER_BOX_FILL);
+
+    g_assert_cmphex(regzero_read(qts, R_OUT_FIFO), ==, 0x00112233u);
+    g_assert_cmpuint(regzero_read(qts, R_OUT_FIFO_WORDS), ==, 0);
+
+    qtest_quit(qts);
+}
+
+/*
+ * A Sync tag with bit 31 raises IntFlags bit 1 and queues the tag; a tag
+ * without it queues the word only.
+ */
+static void test_sync_tag(void)
+{
+    QTestState *qts = rad1_init();
+
+    regzero_write(qts, R_SYNC, 0x00000012u);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
+    regzero_write(qts, R_SYNC, 0x80000034u);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, INT_SYNC);
+    g_assert_cmpuint(regzero_read(qts, R_OUT_FIFO_WORDS), ==, 2);
+    g_assert_cmphex(regzero_read(qts, R_OUT_FIFO), ==, 0x00000012u);
+    g_assert_cmphex(regzero_read(qts, R_OUT_FIFO), ==, 0x80000034u);
 
     qtest_quit(qts);
 }
@@ -594,8 +649,8 @@ static void test_bydma_registers_round_trip(void)
 /*
  * Start host-memory DMA via ByDMAAddress/ByDMAStride/ByDMAMemAddr/
  * ByDMASize/ByDMAByteMask and ByDMAControl. Check VRAM and completion
- * IntFlags bit 7 alone, distinct from Render RAD1_INT_KNOWN_MASK; this
- * is the path the driver's posted write waits for.
+ * IntFlags bit 7 alone; this is the path the driver's posted write waits
+ * for.
  */
 static void test_bydma_write_transfer(void)
 {
@@ -615,7 +670,7 @@ static void test_bydma_write_transfer(void)
     g_assert_cmphex(vram_read(qts, 4), ==, payload[1]);
 
     uint32_t status = regzero_read(qts, R_INT_STATUS);
-    g_assert_cmphex(status, ==, INT_BIT7);
+    g_assert_cmphex(status, ==, INT_BYPASS_DMA);
 
     regzero_write(qts, R_INT_STATUS, status);
     g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
@@ -661,10 +716,9 @@ static void test_bydma_byte_mask_edges(void)
 }
 
 /*
- * Completed Render sets all three known interrupt bits together; source
- * mapping is unresolved (hw/display/psitech-rad1.c:RAD1_INT_KNOWN_MASK).
- * Guest writes clear exactly the bits read, as the driver's interrupt
- * handler does.
+ * A Render completes without raising any IntFlags bit: each bit has its own
+ * source (Sync, output DMA, Bypass DMA). Guest writes clear exactly the bits
+ * written, as the driver's interrupt handler does.
  */
 static void test_interrupt_status_write_clear(void)
 {
@@ -676,14 +730,81 @@ static void test_interrupt_status_write_clear(void)
     regzero_write(qts, R_RECT_ORIGIN, RECT(0, 0));
     regzero_write(qts, R_RECT_SIZE, SIZE(1, 1));
     regzero_write(qts, R_RENDER, RENDER_TEXTURE_COPY);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
 
-    uint32_t status = regzero_read(qts, R_INT_STATUS);
-    g_assert_cmphex(status, ==, INT_KNOWN_MASK);
-
-    regzero_write(qts, R_INT_STATUS, status);
+    regzero_write(qts, R_SYNC, 0x80000001u);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, INT_SYNC);
+    regzero_write(qts, R_INT_STATUS, INT_SYNC);
     g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, 0);
 
     qtest_quit(qts);
+}
+
+/* IntEnable gates INTA: a Sync raises IntFlags, the line needs the enable. */
+static void test_int_enable_gates_inta(void)
+{
+    QTestState *qts = rad1_init();
+    uint64_t cmd = CFG0(RAD1_SLOT) + PCI_COMMAND_OFF;
+
+    regzero_write(qts, R_INT_ENABLE, 0);
+    regzero_write(qts, R_SYNC, 0x80000001u);
+    g_assert_cmphex(regzero_read(qts, R_INT_STATUS), ==, INT_SYNC);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==, 0);
+
+    regzero_write(qts, R_INT_ENABLE, INT_OUT_DMA | INT_SYNC | INT_BYPASS_DMA);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==,
+                    PCI_STATUS_INTERRUPT);
+
+    regzero_write(qts, R_INT_STATUS, INT_SYNC);
+    g_assert_cmphex(qtest_readl(qts, cmd) & PCI_STATUS_INTERRUPT, ==, 0);
+
+    qtest_quit(qts);
+}
+
+/*
+ * The output FIFO's tags and part-drained read-back, IntEnable, IntFlags and
+ * the registers added with them cross migration.
+ */
+static void test_output_fifo_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("psitech-rad1-fifo-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = rad1_init();
+    QTestState *to = qtest_init(MACHINE_WITH_BRIDGE " -incoming defer");
+
+    for (int i = 0; i < 4; i++) {
+        vram_write(from, 4 * i, 0x00100000u + i);
+    }
+    regzero_write(from, R_INT_ENABLE, INT_OUT_DMA | INT_SYNC | INT_BYPASS_DMA);
+    regzero_write(from, R_VCLK_CTL, 0x1234);
+    regzero_write(from, R_SYNC, 0x80000034u);
+    regzero_write(from, R_FB_READ_MODE, FBREADMODE_READBACK_BIT);
+    regzero_write(from, R_RECT_ORIGIN, RECT(0, 0));
+    regzero_write(from, R_RECT_SIZE, SIZE(4, 1));
+    regzero_write(from, R_RENDER, RENDER_BOX_FILL);
+    g_assert_cmphex(regzero_read(from, R_OUT_FIFO), ==, 0x80000034u);
+    g_assert_cmphex(regzero_read(from, R_OUT_FIFO), ==, 0x00100000u);
+    g_assert_cmpuint(regzero_read(from, R_OUT_FIFO_WORDS), ==, 3);
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration_status(to, "completed", 30);
+
+    g_assert_cmphex(regzero_read(to, R_INT_ENABLE), ==,
+                    INT_OUT_DMA | INT_SYNC | INT_BYPASS_DMA);
+    g_assert_cmphex(regzero_read(to, R_INT_STATUS), ==, INT_SYNC);
+    g_assert_cmphex(regzero_read(to, R_VCLK_CTL), ==, 0x1234);
+    g_assert_cmpuint(regzero_read(to, R_OUT_FIFO_WORDS), ==, 3);
+    g_assert_cmphex(regzero_read(to, R_OUT_FIFO), ==, 0x00100001u);
+    g_assert_cmphex(regzero_read(to, R_OUT_FIFO), ==, 0x00100002u);
+    g_assert_cmphex(regzero_read(to, R_OUT_FIFO), ==, 0x00100003u);
+
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(socket);
+    g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
 /*
@@ -943,7 +1064,14 @@ int main(int argc, char **argv)
     qtest_add_func("/psitech-rad1/render-host-copy", test_render_host_copy);
     qtest_add_func("/psitech-rad1/render-honors-write-mask",
                    test_render_honors_write_mask);
-    qtest_add_func("/psitech-rad1/render-readback", test_render_readback);
+    qtest_add_func("/psitech-rad1/output-dma-readback",
+                   test_output_dma_readback);
+    qtest_add_func("/psitech-rad1/output-fifo-pio", test_output_fifo_pio);
+    qtest_add_func("/psitech-rad1/sync-tag", test_sync_tag);
+    qtest_add_func("/psitech-rad1/int-enable-gates-inta",
+                   test_int_enable_gates_inta);
+    qtest_add_func("/psitech-rad1/output-fifo-migration",
+                   test_output_fifo_migration);
     qtest_add_func("/psitech-rad1/render-point-writes-one-pixel",
                    test_render_point_writes_one_pixel);
     qtest_add_func("/psitech-rad1/render-rectangle-constant-fill",

@@ -6,19 +6,8 @@
  * subsystem pair; the IO6 PROM needs both, the kernel driver takes 3d3d:0009
  * or 104c:3d07.
  *
- * Unlike psitech-rad4.c, RAD1 is built directly on the TI/3Dlabs TVP4020
- * (Permedia2/Permedia2V) with 8 MB of
- * onboard SGRAM, an integrated RAMDAC, and no PLX bridge or external
- * RGB561-style RAMDAC. It has no PLX-style
- * scatter/gather DMA engine: every rectangle-move path the shipped driver
- * uses (its programmed-I/O and DMA rectangle moves, its patch move and its
- * large-rectangle update) drives the same Permedia2
- * rasterizer/texture-read GP register set through
- * the FIFO-tagged block at Region Zero 0x8000-0xFFFF; what the driver calls
- * "DMA" is Permedia2's own texture-mapped
- * rectangle copy, using an ordinary kernel DMA mapping only to get a
- * device-visible host physical address for
- * TextureBaseAddress, not a separate descriptor-chain format.
+ * Bypass DMA (IntFlags bit 7) and output DMA through the output FIFO (bit 0)
+ * are the driver's transfers; Sync tags raise bit 1.
  *
  * This models a bounded compatibility profile: the flat, non-interpolated
  * texture-read rectangle copy the shipped
@@ -112,34 +101,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_RANGE_GPREGS_LAST         0xffff
 
 /*
- * Control & Status block. Offset 0x10 is the interrupt status word
- * the driver's interrupt handler reads and write-clears; offset
- * 0x08 is a second register the same handler unconditionally clears
- * afterward. The public TI/3Dlabs TVP4020
- * Hardware Reference Manual, Issue 6 (see the Bypass DMA block comment below
- * for its full citation) names these two
- * offsets IntEnable (0x08, "3.2.2 Interrupt Enable Register", PDF page 34)
- * and IntFlags (0x10, "3.2.3 Interrupt
- * Flags", PDF page 35), each with a documented Bypass DMA Interrupt
- * Enable/Flag pair at bit 7; see RAD1_INT_BIT7
- * below. This model still treats offset 0x08 as a plain read/write register
- * with no independent side effect on IRQ
- * delivery (rad1_update_irq() does not gate on it). This is a known
- * simplification: gating delivery on an enable bit the
- * driver is not confirmed to set risks turning a working (if imprecise)
- * interrupt path into a silent one, so this
- * is left as a disclosed gap rather than "fixed" without evidence the driver
- * arms it first. Offset 0x18 is an
- * inferred "InFIFOSpace" location (the driver polls some counter here against
- * thresholds before GP-register writes;
- * the exact offset is not a named manual entry, only inferred from the
- * driver's own polling pattern): since this
- * model executes every GP-register batch synchronously with no real FIFO
- * depth limit, this register always reports
- * far more space than any threshold the driver checks, so the driver's
- * polling loop never stalls.
+ * Control & Status block. 0x08 is IntEnable and 0x10 IntFlags, cleared by
+ * writing the bits back. 0x18 (InFIFOSpace) always reports plenty: GP
+ * writes run synchronously, so the driver's space polls never stall.
  */
-#define RAD1_REG_CTRL_ACK       0x08
+#define RAD1_REG_INT_ENABLE     0x08
 #define RAD1_REG_INT_STATUS     0x10
 #define RAD1_REG_FIFO_SPACE     0x18
 #define RAD1_FIFO_SPACE_READY   0x00010000u
@@ -152,38 +118,20 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_REG_VCLK_CTL       0x40
 
 /*
- * Interrupt status bits the driver's interrupt handler decodes: bit 0, bit 1
- * and bit 7
- * each signal a distinct softc wait-queue
- * slot. Which bit corresponds to which of the driver's patch move's four
- * completion paths for bit 0 and bit 1 is not
- * established. Bit 7 is established: the public TI/3Dlabs TVP4020 Hardware
- * Reference Manual, Issue 6 (see the
- * Bypass DMA block comment below for its full citation) names IntFlags bit 7
- * the "Bypass DMA Interrupt Flag"
- * (IntEnable bit 7, offset 0x08, its enable counterpart), matching this
- * bit's existing name and
- * rad1_do_bypass_dma()'s own use of it below. This model still has every
- * completed Render set all three known bits
- * together rather than discriminating between them (bit 7 is therefore
- * overloaded between Render and Bypass DMA
- * completion here, where real hardware would raise it only for the latter),
- * and interrupt delivery is unconditional
- * (no enable gate); see the note at RAD1_REG_CTRL_ACK above. Any other
- * status bit is unimplemented and left
- * visible in the status word rather than silently swallowed.
+ * IntFlags bits the driver's handler wakes a waiter for, one source each:
+ * bit 0 output DMA done, bit 1 Sync tag, bit 7 Bypass DMA done. The line
+ * follows IntFlags under IntEnable (the driver writes 0x83 at attach).
  */
-#define RAD1_INT_BIT0           (1u << 0)
-#define RAD1_INT_BIT1           (1u << 1)
-#define RAD1_INT_BIT7           (1u << 7)
-#define RAD1_INT_KNOWN_MASK     (RAD1_INT_BIT0 | RAD1_INT_BIT1 | RAD1_INT_BIT7)
+#define RAD1_INT_OUT_DMA        (1u << 0)
+#define RAD1_INT_SYNC           (1u << 1)
+#define RAD1_INT_BYPASS_DMA     (1u << 7)
 
 /*
  * Bypass DMA block, Region Zero 0x00a0-0x00d8: a separate host<->local-memory
  * transfer engine from the FIFO-tagged
  * GP registers below. This is the register range behind a "write dma int
  * timed out" driver failure when its
- * completion interrupt (RAD1_INT_BIT7 above) is not delivered: the driver
+ * completion interrupt (RAD1_INT_BYPASS_DMA above) is not delivered: the driver
  * posts a transfer through these six
  * registers, in offset order, then sleeps on that interrupt.
  *
@@ -251,6 +199,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_REG_BYDMA_SIZE         0x00c8
 #define RAD1_REG_BYDMA_BYTE_MASK    0x00d0
 #define RAD1_REG_BYDMA_CONTROL      0x00d8
+
+/* Output FIFO: read-back pixels and Sync tags, a tag whatever FilterMode. */
+#define RAD1_REG_OUT_FIFO_WORDS     0x0020
+#define RAD1_REG_ERROR_FLAGS        0x0038
+#define RAD1_REG_OUT_DMA_ADDRESS    0x0080
+#define RAD1_REG_OUT_DMA_COUNT      0x0088
+#define RAD1_REG_OUT_FIFO           0x2000
+#define RAD1_SYNC_FIFO_DEPTH        16
 
 #define RAD1_BYDMA_DIM_MASK              0x0fffu
 #define RAD1_BYDMA_HEIGHT_SHIFT          16
@@ -589,16 +545,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(PsitechRad1State, PSITECH_RAD1)
 #define RAD1_TEXBASE_ADDR_MASK      0xbfffffffu
 
 /*
- * FBReadMode bits 9/10 (manual page 211): Read Source Enable and Read
- * Destination Enable. This model treats Read
- * Destination Enable (bit 10) as the signal that a Render targets a
- * host-directed framebuffer read-back (the "Host
- * Out" path FilterMode/Sync also describe) rather than an ordinary forward
- * copy into the framebuffer; this
- * conflates the manual's general read-enable bit with the specific
- * host-readback use the driver makes of it, and is
- * the model's own simplification rather than an independently confirmed
- * bit-to-behavior mapping.
+ * FBReadMode bit 10 (manual page 211) is read destination enable. The model
+ * takes it as a host read-back, its own mapping of the driver's output DMA
+ * set-up.
  */
 #define RAD1_FBREADMODE_READBACK_BIT   (1u << 10)
 
@@ -704,7 +653,8 @@ struct PsitechRad1State {
 
     /* Control & Status block. */
     uint32_t int_status;
-    uint32_t ctrl_ack;
+    uint32_t int_enable;
+    uint32_t error_flags;
     uint32_t vclk_ctl;
 
     /* RAMDAC block: seven established offsets, stored only. */
@@ -797,6 +747,17 @@ struct PsitechRad1State {
     uint32_t bydma_byte_mask;
     uint32_t bydma_control;
 
+    /* Output FIFO: queued Sync tags, then the read-back rectangle left. */
+    uint32_t out_dma_addr;
+    uint32_t out_dma_count;
+    uint32_t sync_fifo[RAD1_SYNC_FIFO_DEPTH];
+    uint32_t sync_fifo_len;
+    uint32_t rb_x;
+    uint32_t rb_y;
+    uint32_t rb_width;
+    uint32_t rb_words;
+    uint32_t rb_pos;
+
     /* Flash/EEPROM programming state machine. */
     int flash_state; /* Rad1FlashState, as plain int for VMState */
 };
@@ -817,40 +778,83 @@ static int rad1_ramdac_index(hwaddr addr)
 
 static void rad1_update_irq(PsitechRad1State *s)
 {
-    /*
-     * No mask/enable register is known, so this model asserts INTA# whenever
-     * any status bit is pending and
-     * deasserts once the guest write-clears them all.
-     */
-    pci_set_irq(&s->pci, s->int_status != 0);
+    pci_set_irq(&s->pci, (s->int_status & s->int_enable) != 0);
+}
+
+static uint32_t rad1_out_fifo_words(PsitechRad1State *s)
+{
+    return s->sync_fifo_len + (s->rb_words - s->rb_pos);
+}
+
+/* Pop the next output FIFO word as the four bytes memory holds. */
+static bool rad1_out_fifo_pop(PsitechRad1State *s, uint8_t word[4])
+{
+    if (s->sync_fifo_len) {
+        stl_be_p(word, s->sync_fifo[0]);
+        s->sync_fifo_len--;
+        memmove(s->sync_fifo, s->sync_fifo + 1,
+                s->sync_fifo_len * sizeof(s->sync_fifo[0]));
+        return true;
+    }
+    if (s->rb_pos < s->rb_words) {
+        uint32_t x = s->rb_pos % s->rb_width;
+        uint32_t y = s->rb_pos / s->rb_width;
+        const Rad1ModeRecord *mode = &rad1_mode_records[RAD1_ACTIVE_MODE];
+
+        memcpy(word, s->framebuffer +
+               ((s->rb_y + y) * mode->width + s->rb_x + x) *
+               RAD1_BYTES_PER_PIXEL, RAD1_BYTES_PER_PIXEL);
+        s->rb_pos++;
+        return true;
+    }
+    return false;
+}
+
+static void rad1_sync_tag(PsitechRad1State *s, uint32_t tag)
+{
+    if (s->sync_fifo_len < RAD1_SYNC_FIFO_DEPTH) {
+        s->sync_fifo[s->sync_fifo_len++] = tag;
+    }
+    if (tag & (1u << 31)) {
+        s->int_status |= RAD1_INT_SYNC;
+        rad1_update_irq(s);
+    }
+}
+
+/* OutDMACount: move that many FIFO words to the host address. */
+static void rad1_do_out_dma(PsitechRad1State *s)
+{
+    uint32_t avail = rad1_out_fifo_words(s);
+    uint32_t words = MIN(s->out_dma_count, avail);
+    g_autofree uint8_t *buf = g_malloc(words * 4ull + 1);
+    uint32_t i;
+
+    if (words < s->out_dma_count) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                     "psitech-rad1: output DMA of %u words with %u in the "
+                     "FIFO\n", s->out_dma_count, avail);
+    }
+    for (i = 0; i < words; i++) {
+        rad1_out_fifo_pop(s, buf + 4 * i);
+    }
+    if (pci_dma_write(&s->pci, s->out_dma_addr, buf, words * 4ull) !=
+        MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                     "psitech-rad1: output DMA write failed at 0x%x\n",
+                     s->out_dma_addr);
+    }
+    s->int_status |= RAD1_INT_OUT_DMA;
+    rad1_update_irq(s);
 }
 
 /*
- * Perform one flat, non-interpolated rectangle copy per the Render
- * command. This model runs the whole operation synchronously inside the
- * register write that triggers it. There is no real FIFO depth or
- * rasterizer latency to model for the one operation kind this driver
- * uses.
+ * Perform one flat, non-interpolated texture-read rectangle copy per the
+ * Render command, run synchronously inside the register write that triggers
+ * it: copy from the texture named by TextureBaseAddress into the
+ * RectangleOrigin/RectangleSize rectangle, honouring FBHardwareWriteMask.
  *
- * Two directions are modeled, selected by RAD1_FBREADMODE_READBACK_BIT
- * (see its definition above, itself a simplification):
- *   - forward (default): copy from the texture-read source named by
- *     TextureBaseAddress into the framebuffer rectangle named by
- *     RectangleOrigin/RectangleSize, honoring FBHardwareWriteMask.
- *   - read-back: copy the framebuffer rectangle named by
- *     RectangleOrigin/RectangleSize out to the host/PCI address named by
- *     TextureBaseAddress. FBHardwareWriteMask does not apply to a
- *     host-memory destination.
- *
- * Source and destination are both treated as one contiguous run of
- * RAD1_BYTES_PER_PIXEL-sized words per scanline, width RectangleSize.width.
- * This model assumes the source rectangle's own stride equals its
- * width, matching a flat copy with no scaling (dSdx/dSdyDom/dTdx are
- * stored but not applied, since Permedia2's fixed-point texture-stepping
- * format is out of scope for a copy the driver itself never uses for
- * actual texture mapping). SStart/TStart offset into the source as a
- * texel-granularity (x, y) origin, matching their documented role as the
- * source rectangle's origin.
+ * The driver only writes local addresses to TextureBaseAddress, so bit 30
+ * (fetch across PCI) is never used. No scaling: the steps are stored only.
  */
 static void rad1_do_render(PsitechRad1State *s)
 {
@@ -872,7 +876,6 @@ static void rad1_do_render(PsitechRad1State *s)
     int32_t dst_y = sextract32(s->rect_origin, RAD1_RECT_HIGH_SHIFT, 12);
     const Rad1ModeRecord *mode = &rad1_mode_records[RAD1_ACTIVE_MODE];
     uint32_t fb_stride = mode->width * RAD1_BYTES_PER_PIXEL;
-    bool readback = (s->fb_read_mode & RAD1_FBREADMODE_READBACK_BIT) != 0;
     uint32_t row_bytes;
     uint8_t *linebuf;
     uint32_t row;
@@ -914,70 +917,51 @@ static void rad1_do_render(PsitechRad1State *s)
             row_bytes = width * RAD1_BYTES_PER_PIXEL;
             linebuf = g_malloc(row_bytes);
 
-            if (readback) {
-                hwaddr host_addr = s->tex_base_addr & RAD1_TEXBASE_ADDR_MASK;
+            bool system_memory = (s->tex_base_addr &
+                                  RAD1_TEXBASE_SYSTEM_MEMORY) != 0;
+            hwaddr src_base = s->tex_base_addr & RAD1_TEXBASE_ADDR_MASK;
+            uint32_t src_x = s->s_start & RAD1_RECT_LOW_MASK;
+            uint32_t src_y = s->t_start & RAD1_RECT_LOW_MASK;
+            hwaddr src_origin = src_base + (hwaddr)src_y * row_bytes +
+                                (hwaddr)src_x * RAD1_BYTES_PER_PIXEL;
 
-                for (row = 0; row < height; row++) {
-                    uint8_t *src = s->framebuffer +
-                                  (udst_y + row) * fb_stride +
-                                  udst_x * RAD1_BYTES_PER_PIXEL;
+            for (row = 0; row < height; row++) {
+                uint8_t *dst = s->framebuffer +
+                               (udst_y + row) * fb_stride +
+                               udst_x * RAD1_BYTES_PER_PIXEL;
+                hwaddr src_addr = src_origin + (hwaddr)row * row_bytes;
 
-                    if (pci_dma_write(&s->pci,
-                                      host_addr + (hwaddr)row * row_bytes,
-                                      src, row_bytes) != MEMTX_OK) {
+                if (system_memory) {
+                    if (pci_dma_read(&s->pci, src_addr, linebuf,
+                                     row_bytes) != MEMTX_OK) {
                         qemu_log_mask(LOG_GUEST_ERROR,
-                                     "psitech-rad1: read-back write failed "
-                                     "at 0x%"HWADDR_PRIx"\n", host_addr);
+                                     "psitech-rad1: texture-read failed "
+                                     "at 0x%"HWADDR_PRIx"\n", src_addr);
                         break;
                     }
-                }
-            } else {
-                bool system_memory = (s->tex_base_addr &
-                                      RAD1_TEXBASE_SYSTEM_MEMORY) != 0;
-                hwaddr src_base = s->tex_base_addr & RAD1_TEXBASE_ADDR_MASK;
-                uint32_t src_x = s->s_start & RAD1_RECT_LOW_MASK;
-                uint32_t src_y = s->t_start & RAD1_RECT_LOW_MASK;
-                hwaddr src_origin = src_base + (hwaddr)src_y * row_bytes +
-                                    (hwaddr)src_x * RAD1_BYTES_PER_PIXEL;
-
-                for (row = 0; row < height; row++) {
-                    uint8_t *dst = s->framebuffer +
-                                   (udst_y + row) * fb_stride +
-                                   udst_x * RAD1_BYTES_PER_PIXEL;
-                    hwaddr src_addr = src_origin + (hwaddr)row * row_bytes;
-
-                    if (system_memory) {
-                        if (pci_dma_read(&s->pci, src_addr, linebuf,
-                                         row_bytes) != MEMTX_OK) {
-                            qemu_log_mask(LOG_GUEST_ERROR,
-                                         "psitech-rad1: texture-read failed "
-                                         "at 0x%"HWADDR_PRIx"\n", src_addr);
-                            break;
-                        }
-                    } else {
-                        if (src_addr + row_bytes > RAD1_FB_SIZE) {
-                            qemu_log_mask(LOG_GUEST_ERROR,
-                                         "psitech-rad1: local texture read "
-                                         "at 0x%"HWADDR_PRIx" falls outside "
-                                         "the framebuffer\n", src_addr);
-                            break;
-                        }
-                        memcpy(linebuf, s->framebuffer + src_addr, row_bytes);
+                } else {
+                    if (src_addr + row_bytes > RAD1_FB_SIZE) {
+                        qemu_log_mask(LOG_GUEST_ERROR,
+                                     "psitech-rad1: local texture read "
+                                     "at 0x%"HWADDR_PRIx" falls outside "
+                                     "the framebuffer\n", src_addr);
+                        break;
                     }
+                    memcpy(linebuf, s->framebuffer + src_addr, row_bytes);
+                }
 
-                    if (s->fb_hw_write_mask == 0xffffffffu) {
-                        memcpy(dst, linebuf, row_bytes);
-                    } else {
-                        uint32_t col;
+                if (s->fb_hw_write_mask == 0xffffffffu) {
+                    memcpy(dst, linebuf, row_bytes);
+                } else {
+                    uint32_t col;
 
-                        for (col = 0; col < width; col++) {
-                            uint32_t old = ldl_be_p(dst + col * 4);
-                            uint32_t incoming = ldl_be_p(linebuf + col * 4);
-                            uint32_t mask = s->fb_hw_write_mask;
+                    for (col = 0; col < width; col++) {
+                        uint32_t old = ldl_be_p(dst + col * 4);
+                        uint32_t incoming = ldl_be_p(linebuf + col * 4);
+                        uint32_t mask = s->fb_hw_write_mask;
 
-                            stl_be_p(dst + col * 4,
-                                    (old & ~mask) | (incoming & mask));
-                        }
+                        stl_be_p(dst + col * 4,
+                                (old & ~mask) | (incoming & mask));
                     }
                 }
             }
@@ -985,18 +969,42 @@ static void rad1_do_render(PsitechRad1State *s)
             g_free(linebuf);
         }
     }
+}
 
-    /*
-     * Completion signaling, simplified; see RAD1_INT_KNOWN_MASK above. This
-     * fires even when the rectangle above was
-     * empty or fell outside the active mode: the driver's interrupt wait queue
-     * has no separate "command rejected"
-     * path, so a caller that issues an out-of-bounds Render and then waits on
-     * completion needs this wake
-     * regardless.
-     */
-    s->int_status |= RAD1_INT_KNOWN_MASK;
-    rad1_update_irq(s);
+/* The RectangleOrigin/RectangleSize rectangle, if the framebuffer holds it. */
+static bool rad1_render_rect(PsitechRad1State *s, int32_t *x, int32_t *y,
+                             uint32_t *width, uint32_t *height)
+{
+    const Rad1ModeRecord *mode = &rad1_mode_records[RAD1_ACTIVE_MODE];
+
+    *width = s->rect_size & RAD1_RECT_LOW_MASK;
+    *height = (s->rect_size >> RAD1_RECT_HIGH_SHIFT) & RAD1_RECT_LOW_MASK;
+    *x = sextract32(s->rect_origin, 0, 12);
+    *y = sextract32(s->rect_origin, RAD1_RECT_HIGH_SHIFT, 12);
+    if (*x < 0 || *y < 0 || (int64_t)*width > (int64_t)mode->width - *x ||
+        (uint64_t)(*y + *height) * mode->width * RAD1_BYTES_PER_PIXEL >
+        RAD1_FB_SIZE) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                     "psitech-rad1: Render rectangle (%d,%d)+(%ux%u) falls "
+                     "outside the framebuffer\n", *x, *y, *width, *height);
+        return false;
+    }
+    return *width && *height;
+}
+
+/* A read-back Render (read-destination only) queues the rectangle's pixels. */
+static void rad1_do_readback(PsitechRad1State *s)
+{
+    int32_t x, y;
+    uint32_t width, height;
+
+    if (rad1_render_rect(s, &x, &y, &width, &height)) {
+        s->rb_x = x;
+        s->rb_y = y;
+        s->rb_width = width;
+        s->rb_words = width * height;
+        s->rb_pos = 0;
+    }
 }
 
 /*
@@ -1065,9 +1073,7 @@ static void rad1_put_pixel(PsitechRad1State *s, int32_t x, int32_t y,
  * format of every rasterizer coordinate). This is how both textports draw
  * text: one point per set glyph bit, colour
  * from FBWriteData, as both the PROM textport and the kernel driver's
- * textport bitmap routine do. Completion
- * signaling is simplified exactly as rad1_do_render()'s, see
- * RAD1_INT_KNOWN_MASK.
+ * textport bitmap routine do.
  */
 static void rad1_do_point_render(PsitechRad1State *s)
 {
@@ -1077,9 +1083,6 @@ static void rad1_do_point_render(PsitechRad1State *s)
         rad1_put_pixel(s, (int32_t)s->start_x_dom >> 16,
                        (int32_t)s->start_y >> 16, color);
     }
-
-    s->int_status |= RAD1_INT_KNOWN_MASK;
-    rad1_update_irq(s);
 }
 
 /*
@@ -1093,9 +1096,7 @@ static void rad1_do_point_render(PsitechRad1State *s)
  * kernel textport's box fill both write increasing
  * X/Y; the initialisers' clears do the same). A decreasing direction would
  * move the covered range to the other side
- * of the origin; unmodeled and logged rather than guessed. Completion
- * signaling is simplified as in
- * rad1_do_render().
+ * of the origin; unmodeled and logged rather than guessed.
  */
 static void rad1_do_rectangle_fill(PsitechRad1State *s)
 {
@@ -1120,9 +1121,6 @@ static void rad1_do_rectangle_fill(PsitechRad1State *s)
             }
         }
     }
-
-    s->int_status |= RAD1_INT_KNOWN_MASK;
-    rad1_update_irq(s);
 }
 
 /*
@@ -1138,8 +1136,7 @@ static void rad1_do_rectangle_fill(PsitechRad1State *s)
  * FBWriteData otherwise. Which pixels a real
  * Permedia2 includes at a fractional edge is approximated by that truncating
  * half-open rule; no known writer draws
- * a non-integer edge. Completion signaling is simplified as in
- * rad1_do_render().
+ * a non-integer edge.
  *
  * Destination stride/base: the fixed active mode's own stride and a zero
  * base, the same as rad1_do_render(); see
@@ -1174,10 +1171,6 @@ static void rad1_do_trapezoid_render(PsitechRad1State *s)
             y += dy;
         }
     }
-
-    /* Completion signaling, simplified; see RAD1_INT_KNOWN_MASK above. */
-    s->int_status |= RAD1_INT_KNOWN_MASK;
-    rad1_update_irq(s);
 }
 
 /*
@@ -1216,7 +1209,7 @@ static uint32_t rad1_bydma_edge_mask(uint32_t nibble)
  * ByDMAByteMask at the first and last column of
  * each row. This is the write-DMA completion path the driver's posted write
  * times out waiting for; see
- * RAD1_REG_BYDMA_* above and RAD1_INT_BIT7.
+ * RAD1_REG_BYDMA_* above and RAD1_INT_BYPASS_DMA.
  */
 static void rad1_do_bypass_dma(PsitechRad1State *s)
 {
@@ -1290,8 +1283,7 @@ static void rad1_do_bypass_dma(PsitechRad1State *s)
 
     g_free(linebuf);
 
-    /* IntFlags bit 7: Bypass DMA Interrupt Flag, see RAD1_INT_BIT7 above. */
-    s->int_status |= RAD1_INT_BIT7;
+    s->int_status |= RAD1_INT_BYPASS_DMA;
     rad1_update_irq(s);
 }
 
@@ -1303,14 +1295,22 @@ static uint64_t rad1_regzero_read(void *opaque, hwaddr addr, unsigned size)
 
     if (addr <= RAD1_RANGE_CTRL_STATUS_LAST) {
         switch (addr) {
-        case RAD1_REG_CTRL_ACK:
-            return s->ctrl_ack;
+        case RAD1_REG_INT_ENABLE:
+            return s->int_enable;
         case RAD1_REG_INT_STATUS:
             return s->int_status;
         case RAD1_REG_FIFO_SPACE:
             return RAD1_FIFO_SPACE_READY;
+        case RAD1_REG_OUT_FIFO_WORDS:
+            return rad1_out_fifo_words(s);
+        case RAD1_REG_ERROR_FLAGS:
+            return s->error_flags;
         case RAD1_REG_VCLK_CTL:
             return s->vclk_ctl;
+        case RAD1_REG_OUT_DMA_ADDRESS:
+            return s->out_dma_addr;
+        case RAD1_REG_OUT_DMA_COUNT:
+            return s->out_dma_count;
         case RAD1_REG_BYDMA_ADDRESS: return s->bydma_addr;
         case RAD1_REG_BYDMA_STRIDE: return s->bydma_stride;
         case RAD1_REG_BYDMA_MEM_ADDR: return s->bydma_mem_addr;
@@ -1335,6 +1335,13 @@ static uint64_t rad1_regzero_read(void *opaque, hwaddr addr, unsigned size)
                          "0x%04x\n", (unsigned)addr);
             return 0;
         }
+    }
+
+    if (addr == RAD1_REG_OUT_FIFO) {
+        uint8_t word[4] = { 0 };
+
+        rad1_out_fifo_pop(s, word);
+        return ldl_be_p(word);
     }
 
     if (addr > RAD1_RANGE_GPFIFO_LAST && addr <= RAD1_RANGE_VIDEOCTRL_LAST) {
@@ -1463,8 +1470,9 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
 
     if (addr <= RAD1_RANGE_CTRL_STATUS_LAST) {
         switch (addr) {
-        case RAD1_REG_CTRL_ACK:
-            s->ctrl_ack = val;
+        case RAD1_REG_INT_ENABLE:
+            s->int_enable = val;
+            rad1_update_irq(s);
             break;
         case RAD1_REG_INT_STATUS:
             /* Write-to-clear: the guest writes back the value it read. */
@@ -1476,8 +1484,18 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
                          "psitech-rad1: unexpected write to read-only FIFO "
                          "space register at 0x%04x\n", (unsigned)addr);
             break;
+        case RAD1_REG_ERROR_FLAGS:
+            s->error_flags = val;
+            break;
         case RAD1_REG_VCLK_CTL:
             s->vclk_ctl = val;
+            break;
+        case RAD1_REG_OUT_DMA_ADDRESS:
+            s->out_dma_addr = val;
+            break;
+        case RAD1_REG_OUT_DMA_COUNT:
+            s->out_dma_count = val;
+            rad1_do_out_dma(s);
             break;
         case RAD1_REG_BYDMA_ADDRESS:
             s->bydma_addr = val;
@@ -1622,14 +1640,11 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
         switch (addr) {
         case RAD1_REG_RENDER:
             /*
-             * Dispatch on the primitive-selector bits (manual page 242, bits
-             * 6-7). A rectangle is the kernel
-             * driver's texture-read copy only when it carries TextureEnable
-             * (the programmed-I/O and DMA rectangle moves write
-             * 0x6020c0) or when FBReadMode selects this model's read-back
-             * (see rad1_do_render()); the textports'
-             * 0x6000c0 boxes and the initialisers' 0x6000c8 FastFill clears
-             * are constant fills.
+             * Primitive-selector bits 6-7 (manual page 242). A rectangle
+             * with TextureEnable is the driver's texture-read copy
+             * (0x6020c0); otherwise FBReadMode picks a read-back, else it is
+             * a constant fill (the textports' 0x6000c0 boxes and 0x6000c8
+             * FastFill clears).
              */
             s->render_cmd = val;
             switch (val & RAD1_RENDER_PRIMITIVE_MASK) {
@@ -1640,9 +1655,10 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
                 rad1_do_point_render(s);
                 break;
             case RAD1_RENDER_RECTANGLE:
-                if ((val & RAD1_RENDER_TEXTURE_ENABLE) ||
-                    (s->fb_read_mode & RAD1_FBREADMODE_READBACK_BIT)) {
+                if (val & RAD1_RENDER_TEXTURE_ENABLE) {
                     rad1_do_render(s);
+                } else if (s->fb_read_mode & RAD1_FBREADMODE_READBACK_BIT) {
+                    rad1_do_readback(s);
                 } else {
                     rad1_do_rectangle_fill(s);
                 }
@@ -1716,6 +1732,7 @@ static void rad1_regzero_write(void *opaque, hwaddr addr, uint64_t val,
             break;
         case RAD1_REG_SYNC:
             s->sync_reg = val;
+            rad1_sync_tag(s, val);
             break;
         case RAD1_REG_START_X_DOM:
             s->start_x_dom = val;
@@ -1948,8 +1965,14 @@ static void rad1_reset_hold(Object *obj, ResetType type)
     PsitechRad1State *s = PSITECH_RAD1(obj);
 
     s->int_status = 0;
+    s->error_flags = 0;
     s->vclk_ctl = 0;
-    s->ctrl_ack = 0;
+    s->out_dma_addr = 0;
+    s->out_dma_count = 0;
+    s->sync_fifo_len = 0;
+    s->rb_words = 0;
+    s->rb_pos = 0;
+    s->int_enable = 0;
     memset(s->ramdac, 0, sizeof(s->ramdac));
 
     memset(s->palette, 0, sizeof(s->palette));
@@ -2083,6 +2106,16 @@ static void rad1_exit(PCIDevice *dev)
 static int rad1_post_load(void *opaque, int version_id)
 {
     PsitechRad1State *s = opaque;
+    const Rad1ModeRecord *mode = &rad1_mode_records[RAD1_ACTIVE_MODE];
+
+    if (s->sync_fifo_len > RAD1_SYNC_FIFO_DEPTH || s->rb_pos > s->rb_words ||
+        (s->rb_words &&
+         (!s->rb_width || (uint64_t)s->rb_x + s->rb_width > mode->width ||
+          ((uint64_t)s->rb_y + DIV_ROUND_UP((uint64_t)s->rb_words,
+                                            s->rb_width)) *
+          mode->width * RAD1_BYTES_PER_PIXEL > RAD1_FB_SIZE))) {
+        return -EINVAL;
+    }
 
     rad1_convert_scanout(s);
     rad1_ensure_surface(s);
@@ -2108,8 +2141,19 @@ static const VMStateDescription vmstate_psitech_rad1 = {
         VMSTATE_BUFFER_POINTER_UNSAFE(framebuffer, PsitechRad1State, 1,
                                       RAD1_FB_SIZE),
         VMSTATE_UINT32(int_status, PsitechRad1State),
-        VMSTATE_UINT32(ctrl_ack, PsitechRad1State),
+        VMSTATE_UINT32(int_enable, PsitechRad1State),
+        VMSTATE_UINT32(error_flags, PsitechRad1State),
         VMSTATE_UINT32(vclk_ctl, PsitechRad1State),
+        VMSTATE_UINT32(out_dma_addr, PsitechRad1State),
+        VMSTATE_UINT32(out_dma_count, PsitechRad1State),
+        VMSTATE_UINT32_ARRAY(sync_fifo, PsitechRad1State,
+                             RAD1_SYNC_FIFO_DEPTH),
+        VMSTATE_UINT32(sync_fifo_len, PsitechRad1State),
+        VMSTATE_UINT32(rb_x, PsitechRad1State),
+        VMSTATE_UINT32(rb_y, PsitechRad1State),
+        VMSTATE_UINT32(rb_width, PsitechRad1State),
+        VMSTATE_UINT32(rb_words, PsitechRad1State),
+        VMSTATE_UINT32(rb_pos, PsitechRad1State),
         VMSTATE_UINT32_ARRAY(ramdac, PsitechRad1State, 7),
         VMSTATE_UINT8_2DARRAY(palette, PsitechRad1State, 256, 3),
         VMSTATE_UINT8(palette_write_index, PsitechRad1State),

@@ -132,9 +132,9 @@ BAR0 is the Permedia 2's Region Zero
 *established*. Every driver access is an aligned 32-bit load or store,
 *software expectation*, and the model accepts only that width; another
 width fails as a decode error. Unlisted offsets in a block read as zero,
-ignore writes and log ``LOG_UNIMP``. The GP FIFO, video streams, SVGA and
-reserved blocks, ``0x2000``-``0x2fff`` and ``0x5000``-``0x7fff``, are
-not implemented.
+ignore writes and log ``LOG_UNIMP``. The rest of the GP FIFO block and the
+video streams, SVGA and reserved blocks, ``0x5000``-``0x7fff``, are not
+implemented.
 
 .. sgi-registers: base=0x20008700000 width=32
    setup=0x20008023010:0x20000000,0x20008023004:2,0x2000800021c:0x1200
@@ -152,7 +152,7 @@ not implemented.
      - IntEnable
      - ``0``
      - RW
-     - Stored. Does not gate the interrupt.
+     - Stored. Gates INTA with IntFlags. The driver writes ``0x83``.
    * - ``0x0010``
      - IntFlags
      - ``0``
@@ -163,11 +163,27 @@ not implemented.
      - ``0x00010000``
      - RO
      - Always reports ample space. Writes log ``LOG_GUEST_ERROR``.
+   * - ``0x0020``
+     - OutFIFOWords
+     - ``0``
+     - RO
+     - Words in the output FIFO. See :ref:`sgi-psitech-rad1-output`.
+   * - ``0x0038``
+     - ErrorFlags
+     - ``0``
+     - RW
+     - Stored only.
    * - ``0x0040``
      - VClkCtl
      - ``0``
      - RW
      - Stored. See below.
+   * - ``0x0080``, ``0x0088``
+     - OutDMAAddress, OutDMACount
+     - ``0``
+     - RW
+     - Writing the count starts the transfer. See
+       :ref:`sgi-psitech-rad1-output`.
    * - ``0x00a0``-``0x00d8``
      - Bypass DMA
      - ``0``
@@ -178,6 +194,11 @@ not implemented.
      - ``0``
      - RW
      - Stored only.
+   * - ``0x2000``
+     - OutFIFO
+     - ``0``
+     - RO
+     - Pops one word. See :ref:`sgi-psitech-rad1-output`.
    * - ``0x3000``-``0x3078``
      - Video timing
      - ``0``
@@ -278,7 +299,7 @@ dispatches on its primitive field, bits 7-6 (Linux
      - Source origin of a copy, in pixels.
    * - ``0x8580``
      - TextureBaseAddress
-     - Source address of a copy; bit 30 selects host memory.
+     - Source address of a copy, in local memory; bit 30 selects host memory.
    * - ``0x8828``
      - LogicalOpMode
      - Bit 5 selects FBWriteData as the fill colour.
@@ -287,7 +308,7 @@ dispatches on its primitive field, bits 7-6 (Linux
      - Fill colour.
    * - ``0x8a80``
      - FBReadMode
-     - Bit 10 selects read-back to host memory.
+     - Bit 10 selects a read-back.
    * - ``0x8ac0``
      - FBHardwareWriteMask
      - Plane mask on every framebuffer write.
@@ -297,9 +318,10 @@ dispatches on its primitive field, bits 7-6 (Linux
 
 The other GP registers the driver writes (texture address mode, the
 texture steps, data format, read mode, texel LUT and colour modes, alpha
-blend, framebuffer write mode, filter mode, sync, rasterizer mode and
+blend, framebuffer write mode, filter mode, rasterizer mode and
 four initialisation-only registers at ``0x8c08``, ``0x8d80``, ``0x8f00``
-and ``0x9300``) are stored but have no effect.
+and ``0x9300``) are stored but have no effect. Sync (``0x8c40``) is stored
+and queues a tag, below.
 
 The register offsets, the rectangle field packing and signedness, the
 write mask, bit 30 of TextureBaseAddress and the 16.16 coordinate format
@@ -307,16 +329,20 @@ come from the manual (:src:`ti-tvp4020-programmers-reference p. 41, 70,
 73, 209, 211, 241, 260, 275`), *established*. The model's use of them is
 narrower:
 
-- **Rectangle with TextureEnable (bit 13), or with FBReadMode bit 10
-  set.** A flat copy of ``RectangleSize`` pixels. Forward, it reads from
-  host memory over PCI when TextureBaseAddress bit 30 is set, or from the
-  framebuffer otherwise, at ``SStart, TStart`` with a source stride equal to
-  the width, and writes the rectangle at ``RectangleOrigin`` under the write
-  mask. With FBReadMode bit 10 set it copies the framebuffer rectangle to
-  the host address in TextureBaseAddress instead. The kernel driver's
-  rectangle moves use this path, *software expectation*. That bit 10 means
-  "read back to the host" is the model's reading, an *approximation*; the
-  manual calls it read destination enable. The texture steps are ignored.
+- **Rectangle with TextureEnable (bit 13).** A flat copy of
+  ``RectangleSize`` pixels from the framebuffer at ``SStart, TStart``, with a
+  source stride equal to the width, to ``RectangleOrigin`` under the write
+  mask. The driver writes only local-memory addresses into
+  TextureBaseAddress: its texture copy stages a narrow-format image in memory
+  past the visible frame and expands it to the screen, and the register is
+  written once in the whole driver, *software expectation*. The model also
+  reads host memory over PCI when bit 30 is set, as the manual defines it;
+  no shipped software sets it. The texture steps are ignored.
+- **Rectangle with FBReadMode bit 10.** A read-back: the rectangle's
+  pixels are queued for the output FIFO (see
+  :ref:`sgi-psitech-rad1-output`). That bit 10 means read-back is the
+  model's reading, an *approximation*; the manual calls it read destination
+  enable.
 - **Rectangle without TextureEnable, and point.** A constant fill: from
   FBBlockColor when FastFill (bit 3) is set, from FBWriteData when
   LogicalOpMode bit 5 is set, otherwise nothing is drawn and
@@ -336,9 +362,8 @@ lookup, an *approximation*: the card's pixel format is not established.
 Rows are addressed with mode 0's stride. A fill pixel outside mode 0's
 width or the 8 MiB memory is dropped. A copy whose rectangle has a
 negative origin or does not fit is refused with ``LOG_GUEST_ERROR``, and a
-failed host access ends it with ``LOG_GUEST_ERROR``. Every ``Render``
-except a line then sets IntFlags bits 0, 1 and 7, even when nothing was
-drawn.
+failed host access ends it with ``LOG_GUEST_ERROR``. A ``Render`` raises
+no IntFlags bit.
 
 .. _sgi-psitech-rad1-palette:
 
@@ -397,6 +422,32 @@ byte mask is applied only at the edge columns. The driver uses only the
 fully open mask ``0x000f000f``, so other values are an *approximation*.
 ByDMAComplete at ``0x00e8`` is not implemented.
 
+.. _sgi-psitech-rad1-output:
+
+Output FIFO and output DMA
+==========================
+
+The driver reads the framebuffer back through the chip's output FIFO and
+output DMA engine, *software expectation*: it sets read-destination in
+FBReadMode, issues a rectangle Render, then for each chunk of up to
+``0xffff`` words writes the host address to ``0x0080`` and the word count
+to ``0x0088`` and waits for IntFlags bit 0. It polls OutFIFOWords
+(``0x0020``) for nonzero after a Sync or a read-back and drains the FIFO to
+empty after a timeout.
+
+The model keeps the read-back rectangle as a stream read from the
+framebuffer and a queue of up to 16 Sync tags. OutFIFOWords counts both,
+and reading ``0x2000`` pops one word, tags first. A write to ``0x0088``
+moves that many words to ``0x0080`` over PCI as the framebuffer's bytes and
+sets IntFlags bit 0, even when fewer words were queued, which logs
+``LOG_GUEST_ERROR``. A write to
+Sync queues the tag whatever FilterMode says and, with bit 31 set, sets
+IntFlags bit 1. That the tag reaches the FIFO and its word format are an
+*approximation*: the page the driver is read from says only that the tag
+appears in the output FIFO
+(:src:`psitech 2893275dfd54 devices/rad1/registers.md`). The FIFO's depth
+and the engine's rate are not modelled.
+
 .. _sgi-psitech-rad1-flash:
 
 Flash
@@ -436,15 +487,15 @@ Interrupts
 
 The kernel driver's interrupt handler reads IntFlags, writes the value
 back to clear it, clears IntEnable, and wakes a different waiter for each
-of bits 0, 1 and 7, *software expectation*. The manual names bit 7 the
-bypass DMA interrupt flag
-(TVP4020 manual p. 35), *established*. Which
-completions set bits 0 and 1 is *unknown*.
-The model asserts INTA while any IntFlags bit is set. A write to IntFlags
-clears the bits written as one. IntEnable does not gate the interrupt, an
-*approximation*: no driver path is known to depend on it. Every
-``Render`` other than a line sets bits 0, 1 and 7 together and bypass DMA
-sets bit 7, so bit 7 does not tell the two apart as it would on the chip.
+of bits 0, 1 and 7, then restores IntEnable to ``0x83``, *software
+expectation*. The sources follow the driver's use: a Sync tag with bit 31
+set raises bit 1, a started output DMA raises bit 0 when it completes and a
+bypass DMA raises bit 7, *inferred*; the manual names bit 7 the bypass DMA
+interrupt flag (TVP4020 manual p. 35), *established*. The model raises each
+bit from its source only, and a write to IntFlags clears the bits written
+as one. INTA is asserted while IntFlags and IntEnable share a set bit.
+The vertical-retrace and other flag bits are neither enabled nor tested
+by the shipped software and the model does not raise them.
 
 .. _sgi-psitech-rad1-reset:
 
@@ -458,8 +509,8 @@ reset are *unknown*. The driver's initialisation writes zero to most GP
 registers, which is software setup, not evidence of a reset value.
 
 ``psitech-rad1`` migrates its PCI state, the framebuffer, every register,
-the palette and its indices, the flash contents and the flash sequence
-state. Migration works only between identical builds.
+the palette and its indices, the output FIFO state, the flash contents and
+the flash sequence state. Migration works only between identical builds.
 
 .. _sgi-psitech-rad1-limits:
 
@@ -477,8 +528,10 @@ Model limits
   scaling, stipple, Color DDA colours, lines or decreasing-direction
   fills.
 - Every operation completes inside the write that starts it.
-- IntFlags bits are not attributed to their real sources and IntEnable
-  does not gate the interrupt.
+- The output FIFO is a stream and a short tag queue, not a FIFO of the
+  chip's depth. The driver's requests 101 to 141 are served by the guest
+  driver, not the card; its request table has 41 slots, 21 distinct
+  handlers and 20 that do nothing, *software expectation*.
 - The flash does not keep its contents across reset and has no erase.
 - Unlisted register offsets log ``LOG_UNIMP``; refused copies and bypass
   DMA transfers and failed host accesses log ``LOG_GUEST_ERROR``; accesses
@@ -493,8 +546,10 @@ Tests
 ``tests/qtest/psitech-rad1-test.c`` covers the PCI identity, subsystem and BAR
 sizes; the control and status registers and a safe unsupported offset; the
 palette round trip; framebuffer copies from local and host memory, under the
-write mask, and back to the host; a negative origin in the copy and fill paths.
+write mask; a read-back through the
+output FIFO by CPU and by output DMA; a negative origin in the copy and fill
+paths.
 It also covers a point, a rectangle fill, FastFill colour and a fill with no
 colour source; a trapezoid; the bypass DMA registers, a transfer and its edge
-byte masks; IntFlags write-to-clear; flash programming with and without the
+byte masks; a Sync tag; IntFlags write-to-clear; flash programming with and without the
 unlock; and reset.
