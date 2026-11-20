@@ -62703,6 +62703,19 @@
       "console": 0,
       "controllers": [
         {
+          "id": "g2-l1",
+          "kind": "l1",
+          "l1": {
+            "profile": "g2brick",
+            "revision": {
+              "major": 1,
+              "minor": 18,
+              "patch": 5
+            }
+          },
+          "module-index": 1
+        },
+        {
           "id": "l1",
           "kind": "l1",
           "l1": {
@@ -62882,14 +62895,46 @@
         "pic-profile": "pic-rev3-bedrock-compat"
       },
       "junk-uart": -1,
+      "l1-management": {
+        "associations": [
+          {
+            "from": 0,
+            "reachable": true,
+            "to": 1
+          }
+        ],
+        "attachments": [
+          {
+            "issuer": 0,
+            "owner": 1
+          }
+        ],
+        "owners": [
+          {
+            "controller-index": 1,
+            "identity": 101
+          },
+          {
+            "controller-index": 0,
+            "identity": 102
+          }
+        ]
+      },
       "modules": [
         {
-          "controller-index": 0,
+          "controller-index": 1,
           "id": "implicit-module",
           "initial-module-number": 0,
           "nodes": [
             0
           ],
+          "serial": ""
+        },
+        {
+          "controller-index": 0,
+          "id": "g2-brick",
+          "initial-module-number": 2,
+          "nodes": [],
           "serial": ""
         }
       ],

@@ -326,11 +326,13 @@
 #     C-brick whose XIO cable joins one of its crossbars
 # @vbrick: the V-brick's L1, owned by its module and reached from the
 #     C-brick its XIO cable joins
+# @g2brick: the G2 graphics brick's L1, owned by its module, reached
+#     through the L1 query registry as the host's attached brick
 #
 # Since: 11.2
 ##
 { 'enum': 'SGIModelL1Profile',
-  'data': ['cbrick', 'ibrick', 'nbrick', 'vbrick'] }
+  'data': ['cbrick', 'ibrick', 'nbrick', 'vbrick', 'g2brick'] }
 
 ##
 # @SGIModelL1Config:

@@ -16,12 +16,22 @@ layer:
     components:
       - id: g2-brick
         name: G2 graphics brick
-        kind: chassis
+        kind: module
         provenance: vendor-document
         sources: [g2-guide]
         notes: >-
           Two pipes per brick, two displays per pipe. The brick has no node
           board and no boot I/O, unlike the G2N.
+      - id: g2-l1
+        name: L1 system controller of the G2 brick
+        kind: system-controller
+        hardware_kind: l1
+        system_controller: {kind: l1}
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/l1.rst]
+        parent: g2-brick
+        provenance: derived
+        sources: [g2-prom-type-request]
+        notes: "A software expectation: the PROM asks a type 'V' controller for the G2's module word."
       - id: g2-board
         name: G2 PIC board
         kind: board

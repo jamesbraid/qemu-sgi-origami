@@ -34,7 +34,7 @@ bool sgi_model_check_runtime_endpoints(const SGIModelTopology *t, Error **errp)
     size_t controllers = QAPI_LIST_LENGTH(t->controllers);
     size_t routers = QAPI_LIST_LENGTH(t->routers);
     const SGIModelRouterList *router;
-    bool vbrick = false;
+    bool vbrick = false, g2brick = false;
     g_autofree bool *router_ports = g_new0(bool, MAX(routers * 8, 1));
     g_autofree bool *assigned = g_new0(bool, MAX(peers, 1));
     g_autofree bool *connected = g_new0(bool, MAX(peers, 1));
@@ -47,6 +47,10 @@ bool sgi_model_check_runtime_endpoints(const SGIModelTopology *t, Error **errp)
          board = board->next) {
         vbrick |= board->value->populated &&
                   board->value->preset == SGI_MODEL_IO_BOARD_PRESET_VBRICK;
+    }
+    for (const SGIModelControllerList *c = t->controllers; c; c = c->next) {
+        g2brick |= c->value->l1 && c->value->l1->has_profile &&
+                   c->value->l1->profile == SGI_MODEL_L1_PROFILE_G2BRICK;
     }
     for (const SGIModelNodeList *n = t->nodes; n; n = n->next) {
         const SGIModelNode *node = n->value;
@@ -113,16 +117,16 @@ bool sgi_model_check_runtime_endpoints(const SGIModelTopology *t, Error **errp)
         return true;
     }
     /*
-     * An I/O peer or the V-brick needs the L1 management registry; SN1
-     * routers alone are built without one.
+     * An I/O peer, the V-brick or a G2 brick needs the L1 management
+     * registry; SN1 routers alone are built without one.
      */
     if (t->generation != SGI_MODEL_GENERATION_SN1 ||
         (routers && nodes < 2) ||
         QAPI_LIST_LENGTH(t->io_assemblies) != peers ||
         (t->l1_management ?
-         (!peers && !vbrick) ||
+         (!peers && !vbrick && !g2brick) ||
          QAPI_LIST_LENGTH(t->l1_management->owners) != controllers :
-         peers || vbrick)) {
+         peers || vbrick || g2brick)) {
         goto unsupported;
     }
     for (router = t->routers; router; router = router->next) {

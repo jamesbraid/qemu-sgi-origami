@@ -1048,8 +1048,30 @@ a G2 carries a PIC, and one pipe at PCI device 1 of each of its two heads,
 are *inferred* from the PIC's two heads, the two pipes of a brick and the
 pipe's ``pci id 1`` in the owner's inventory (:src:`irixnet-thread-2263`).
 
-An ``ati-r300`` pipe
-is optional, placed with ``-device ati-r300,bus=pic-g2-head-0.0,addr=1``
+The PROM's type request (L1 code ``0x0003``, no widget in the body) goes to
+destination ``0x0ffff006``, the local controller, or ``0x4ffff006``, the
+brick cabled to it, chosen from the node's class and the widget; for a PIC
+at widget 10 it always goes to ``0x4ffff006``. That is a *software
+expectation* from the brick-type request at ``0x1fc4ecf8`` of
+:src:`ip35-prom-6.210`, which
+:src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md`
+agrees with. A G2's own controller answers ``V`` (``0x56``) with its module
+word, the rack in bits 15:6 and the bay in bits 5:0, and the PROM builds the
+graphics board only for that reply: also a *software expectation* of the
+PROM's bridge discovery at ``0x1fc4b384`` and PCI scan at ``0x1fc47fe8``, so a host that answers ``7`` for the
+attached brick makes the G2 an I/O brick with no graphics component. That
+the G2 has a controller to answer is a *software expectation* too; no part
+or reply of it has been captured. The model gives the G2 a controller of its
+own, ``brick-type=g2brick`` (:doc:`hardware/l1-brick-profiles`), that the
+host's controller reaches through the L1 query registry, the path the
+Origin 300 PCI expansion uses, so ``0x0ffff006`` still answers the host's
+``7``. The G2's rack is the host's and its bay the next one, an
+*approximation*: no source gives a G2's slot, and a real Onyx 4 inventory or
+a PROM trace that prints the G2's module word would settle it. How the
+stock PROM routes a type-4 request in a system with several bricks, and in
+the 2 MB L1 packages the Onyx 350 and Tezro node boards use, is *unknown*.
+
+An ``ati-r300`` pipe is optional, placed with ``-device ati-r300,bus=pic-g2-head-0.0,addr=1``
 or ``bus=pic-g2-head-1.0``, and a head left empty has no card
 (:doc:`hardware/ati-r300`). The other IP53 topologies have no ATI slot.
 :ref:`sgi-sn-graphics-pipes` describes how slots, defaults and refusals

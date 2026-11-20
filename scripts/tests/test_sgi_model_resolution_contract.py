@@ -2664,7 +2664,7 @@ class SystemModelResolutionTests(unittest.TestCase):
                         [item["id"] for item in
                          extended["data"]["components"][
                              len(base["data"]["components"]):]],
-                        ["g2-brick", "g2-board", "g2"])
+                        ["g2-brick", "g2-l1", "g2-board", "g2"])
                 else:
                     self.assertEqual(
                         extended["topology"], base["topology"])
