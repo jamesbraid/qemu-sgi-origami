@@ -960,20 +960,44 @@ static void odyssey_test_get_display_pixel(Object *obj, Visitor *v,
     visit_type_uint32(v, name, &value, errp);
 }
 
-/* Host-only qtest: frames lent to GPU viewers, and the GPU unit's readbacks. */
-static void odyssey_test_get_counter(Object *obj, Visitor *v,
-                                     const char *name, void *opaque,
-                                     Error **errp)
+/* Host-only qtest: frames lent to GPU viewers. */
+static void odyssey_test_get_lent(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
 {
+    uint64_t value = sgi_gpu_engine_lend_frames(SGI_ODYSSEY(obj)->engine_lend);
+
+    visit_type_uint64(v, name, &value, errp);
+}
+
+/* One GPU-unit counter by field, so no name picks another's value. */
+typedef struct OdysseyGpuCounter {
+    const char *name;
+    size_t offset;
+} OdysseyGpuCounter;
+
+#define GPU_COUNTER(n, f) { "x-test-gpu-" n, offsetof(IrisVproGpuCounters, f) }
+static const OdysseyGpuCounter odyssey_gpu_counters[] = {
+    GPU_COUNTER("records", records),
+    GPU_COUNTER("batches", batches),
+    GPU_COUNTER("copies", copies),
+    GPU_COUNTER("readbacks", readbacks),
+    GPU_COUNTER("rejections", rejections),
+    GPU_COUNTER("faults", faults),
+};
+
+/* Host-only qtest: the GPU unit's counters; 0 with no unit or when faulted. */
+static void odyssey_test_get_gpu_counter(Object *obj, Visitor *v,
+                                         const char *name, void *opaque,
+                                         Error **errp)
+{
+    const OdysseyGpuCounter *counter = opaque;
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
     IrisVproGpuCounters c = { };
     uint64_t value = 0;
 
-    if (!strcmp(name, "x-test-lent-frames")) {
-        value = sgi_gpu_engine_lend_frames(s->engine_lend);
-    } else if (s->engine &&
-               sgi_odyssey_gpu_counters(s->engine, &c) == IRIS_ENGINE_OK) {
-        value = c.readbacks;
+    if (s->engine &&
+        sgi_odyssey_gpu_counters(s->engine, &c) == IRIS_ENGINE_OK) {
+        value = *(uint64_t *)((char *)&c + counter->offset);
     }
     visit_type_uint64(v, name, &value, errp);
 }
@@ -1077,9 +1101,12 @@ static void odyssey_instance_init(Object *obj)
     object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
-                        odyssey_test_get_counter, NULL, NULL, NULL);
-    object_property_add(obj, "x-test-gpu-readbacks", "uint64", NULL,
-                        odyssey_test_get_counter, NULL, NULL, NULL);
+                        odyssey_test_get_lent, NULL, NULL, NULL);
+    for (size_t i = 0; i < ARRAY_SIZE(odyssey_gpu_counters); i++) {
+        object_property_add(obj, odyssey_gpu_counters[i].name, "uint64", NULL,
+                            odyssey_test_get_gpu_counter, NULL, NULL,
+                            (void *)&odyssey_gpu_counters[i]);
+    }
     object_property_add_uint64_ptr(obj, "x-test-last-interrupt-addr",
                                    &s->test_last_interrupt_addr,
                                    OBJ_PROP_FLAG_READ);
