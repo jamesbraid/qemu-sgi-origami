@@ -2803,8 +2803,13 @@
 #     ``controller-l1-node-chardev`` list property
 #
 # @l1-signals: the link that carries that L1's power, reset and NMI
-#     lines to the machine, bound by ``controller-l1-signal-chardev``;
-#     it also names the firmware package and the board's properties
+#     lines to the machine, bound by ``controller-l1-signal-chardev``
+#
+# @l1-board: one L1 controller that runs as firmware on its own board,
+#     a C-brick's or an I-brick's: the firmware package and the
+#     board's properties.  It names no chardev and binds no property;
+#     it describes the board, and the lines that reach it name the
+#     controller
 #
 # @l1-cable: the cable between two such L1s.  The machine takes no
 #     chardev for it: a launcher joins the two boards' peer-link
@@ -2815,18 +2820,20 @@
 { 'enum': 'SGIModelSerialKind',
   'data': ['console', 'system-controller', 'second-port', 'tablet',
            'record', 'unconnected', 'bring-up', 'media-io', 'l2-link',
-           'l1-node-link', 'l1-signals', 'l1-cable'] }
+           'l1-node-link', 'l1-signals', 'l1-board', 'l1-cable'] }
 
 ##
 # @SGIModelL1Board:
 #
 # The properties of the ``sgi-l1-board`` machine that runs a C-brick's
-# L1 firmware, each as the board's ``-machine`` option spells it.
+# or an I-brick's L1 firmware, each as the board's ``-machine`` option
+# spells it, other than the serial and an I-brick's station address,
+# which a launch supplies.
 #
-# @brick-type: ``cbrick``
+# @brick-type: ``cbrick`` or ``ibrick``
 #
-# @node-board-name: the node board's name, which the firmware reads
-#     to learn the brick type
+# @node-board-name: a C-brick's node board name, which the firmware
+#     reads to learn the brick type; absent for an I-brick
 #
 # @node-board-part: the node board's part number; absent when unknown
 #
@@ -2834,14 +2841,27 @@
 #
 # @board-peers: ``on``, which the signal link needs
 #
+# @rack: the rack the behavioural L1 reports for the brick
+#
+# @slot: the slot (bay) it reports, the module's initial module number
+#
+# @identity-index: the number in the brick's synthetic board serials,
+#     so each brick carries its own and the PROM does not take two
+#     hubs for one: a C-brick's node index, an I-brick's module index
+#     where the machine has several I-bricks, as the behavioural L1
+#     numbers them; absent when the machine's L1 uses 0
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelL1Board',
   'data': { 'brick-type': 'str',
-            'node-board-name': 'str',
+            '*node-board-name': 'str',
             '*node-board-part': 'str',
             '*node-board-revision': 'str',
-            'board-peers': 'str' } }
+            'board-peers': 'str',
+            'rack': 'uint32',
+            'slot': 'uint32',
+            '*identity-index': 'uint8' } }
 
 ##
 # @SGIModelSerialLine:
@@ -2889,9 +2909,17 @@
 # @peer-channel: the channel the controller at the other end uses
 #
 # @firmware-package: the package of the L1 firmware image an
-#     @l1-signals line runs
+#     @l1-board line runs
 #
-# @board: the properties of the board an @l1-signals line runs
+# @board: the properties of the board an @l1-board line runs
+#
+# @station-address: true when the board's brick has a station address
+#     and so takes the identity options @emu-id and @mac; a board
+#     without it refuses them
+#
+# @system-serial-pattern: a regular expression the whole system serial
+#     must match for this board's firmware to keep it, with lookahead
+#     as Python and Perl write it
 #
 # Since: 11.2
 ##
@@ -2909,7 +2937,9 @@
             '*peer': 'uint32',
             '*peer-channel': 'uint32',
             '*firmware-package': 'uint32',
-            '*board': 'SGIModelL1Board' } }
+            '*board': 'SGIModelL1Board',
+            '*station-address': 'bool',
+            '*system-serial-pattern': 'str' } }
 
 ##
 # @SGIModelBoardFit:
@@ -3007,7 +3037,8 @@
 # @serial-lines: no property of its own: a setting that turns on the
 #     offering's @serial-lines whose @setting names it, each of which
 #     carries the property that binds it, except a console line a
-#     companion backs and an @l1-cable line, which bind none
+#     companion backs, an @l1-board line and an @l1-cable line, which
+#     bind none
 #
 # @board-property: a property of each fitted graphics board that
 #     declares one: the target's @field names the family member that

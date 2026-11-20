@@ -1349,16 +1349,48 @@ def _l2_link_lines(topology: dict, nodes: tuple[int, ...],
     return lines
 
 
-# The C-brick base image of the L1 firmware, and the board properties that
-# are not the model's node-board entry (hardware/l1-board.rst).
+# The C-brick firmware image, which also runs the I-brick, and the board
+# properties that are not identity entries (hardware/l1-board.rst).
 _L1_FIRMWARE_PACKAGE = 0
-_L1_CBRICK_BOARD = {"brick-type": "cbrick", "board-peers": "on"}
+_L1_BOARD = {"cbrick": {"brick-type": "cbrick", "board-peers": "on"},
+             "ibrick": {"brick-type": "ibrick", "board-peers": "on"}}
+
+
+# The system serial each firmware keeps (hardware/l1-board.rst): the brick's
+# letter, a digit 0 to 3 and six digits (not all zeros or the disabled marker).
+_L1_SERIAL_PATTERN = {
+    "cbrick": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}",
+    "ibrick": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}",
+}
+
+
+def _l1_location(topology: dict, controller: dict) -> dict:
+    """The rack and slot the behavioural L1 reports: the module's rack,
+    else rack 1, and its initial module number as the slot."""
+    module = topology["modules"][controller["module_index"]]
+    return {"rack": module.get("rack", 1),
+            "slot": module["initial_module_number"]}
+
+
+def _l1_ibrick_host(topology: dict, controller: dict, owner: dict):
+    """The one C-brick controller whose node the I-brick's crossbar is
+    cabled to, or None when the XIO cables give it none or several."""
+    crossbars = {index for index, crossbar in enumerate(topology["crossbars"])
+                 if crossbar["module_index"] == controller["module_index"]}
+    hosts = set()
+    for cable in topology.get("xio_cables", []):
+        kinds = {_enum(end["kind"]): end["index"] for end in cable["ends"]}
+        if "node" in kinds and kinds.get("crossbar") in crossbars:
+            hosts.add(owner.get(kinds["node"]))
+    return hosts.pop() if len(hosts) == 1 and None not in hosts else None
 
 
 def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
                        lines: list[dict]) -> list[dict]:
-    """A node link, a signal link and a cable per pair for each C-brick L1
-    whose model entry names a node board, where the machine takes one."""
+    """A board line, a node link and a signal link for each C-brick L1
+    whose model entry names a node board, where the machine takes one;
+    a board line and a cable to its host for each I-brick L1 with one host;
+    and a cable per pair of C-bricks."""
     if (topology["routers"] or topology.get("l1_management")
             or topology.get("io_assemblies") or topology.get("ip53_runtime")
             or any(c["kind"] == "L1" and (
@@ -1384,10 +1416,31 @@ def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
             "C-brick L1s, which a firmware L1 needs for all")
     if not stated:
         return []
+
+    def board_line(name, index, node, brick, extra):
+        found_line = line(name, "", "l1-board", node=node)
+        found_line.update({
+            "controller": index, "setting": "l1-controller",
+            "firmware-package": _L1_FIRMWARE_PACKAGE,
+            "board": {**_L1_BOARD[brick],
+                      **_l1_location(topology, topology["controllers"][index]),
+                      **extra},
+            "system-serial-pattern": _L1_SERIAL_PATTERN[brick]})
+        if brick == "ibrick":
+            found_line["station-address"] = True
+        return found_line
+
     links = []
     for count, (index, node) in enumerate(found.items()):
         suffix = "" if node == 0 else f"-node{node}"
         under = suffix.replace("-", "_")
+        board = topology["controllers"][index]["l1"]["node_board"]
+        # Each C-brick's own serial: the PROM names a hub by it.
+        links.append(board_line(
+            f"l1-board{suffix}", index, node, "cbrick",
+            {**{f"node-board-{key}": board[key]
+                for key in ("name", "part", "revision") if board[key]},
+             "identity-index": node}))
         for kind, key in (("l1-node-link", "node"), ("l1-signals", "signal")):
             link = line(f"{kind}{suffix}", f"{kind.replace('-', '_')}{under}",
                         kind, node=node,
@@ -1396,20 +1449,13 @@ def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
             link["setting"] = "l1-controller"
             if kind == "l1-node-link":
                 link["transport"] = 0
-            else:
-                link["firmware-package"] = _L1_FIRMWARE_PACKAGE
-                board = topology["controllers"][index]["l1"]["node_board"]
-                link["board"] = {
-                    **_L1_CBRICK_BOARD,
-                    **{f"node-board-{key}": board[key]
-                       for key in ("name", "part", "revision")
-                       if board[key]}}
             links.append(link)
         console = next(item for item in lines
                        if item["node"] == node and item["name"] in
                        ("l1", f"l1-node{node}"))
         console["controller"] = index
         console["setting"] = "l1-controller"
+    owner = {node: index for index, node in found.items()}
     for peer in topology.get("l1_peer_links", []):
         first, second = (peer["source_controller_index"],
                          peer["target_controller_index"])
@@ -1421,6 +1467,32 @@ def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
                           "peer": second, "peer-channel": 0,
                           "setting": "l1-controller"})
             links.append(cable)
+    ibricks = sum(1 for c in topology["controllers"]
+                  if c["kind"] == "L1"
+                  and c.get("l1", {}).get("profile") == "ibrick")
+    for index, controller in enumerate(topology["controllers"]):
+        if (controller["kind"] != "L1"
+                or controller.get("l1", {}).get("profile") != "ibrick"):
+            continue
+        host = _l1_ibrick_host(topology, controller, owner)
+        if host is None:
+            continue
+        number = controller["module_index"]
+        # The machine's behavioural I-brick L1s take their module index once
+        # there are several, and 0 for a single one.
+        links.append(board_line(
+            f"l1-board-ibrick{number}", index, found[host], "ibrick",
+            {"identity-index": number} if ibricks > 1 else {}))
+        cable = line(f"l1-cable-{host}-{index}",
+                     f"l1_cable_{host}_{index}", "l1-cable",
+                     node=found[host])
+        cable.update({"controller": host, "channel": 1, "peer": index,
+                      "peer-channel": 0, "setting": "l1-controller"})
+        links.append(cable)
+        console = line(f"l1-ibrick{number}", f"l1_ibrick{number}", "console",
+                       node=found[host])
+        console.update({"controller": index, "setting": "l1-controller"})
+        links.append(console)
     return links
 
 

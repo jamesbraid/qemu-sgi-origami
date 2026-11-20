@@ -303,6 +303,24 @@
           "setting": "l2-controller"
         },
         {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 0,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 4
+          },
+          "chardev": "",
+          "controller": 0,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board",
+          "node": 0,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
           "chardev": "l1_node_link",
           "controller": 0,
           "kind": "l1-node-link",
@@ -313,19 +331,31 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals",
           "controller": 0,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals",
           "node": 0,
           "property": "controller-l1-signal-chardev.0",
           "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 1,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 7
+          },
+          "chardev": "",
+          "controller": 1,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-node1",
+          "node": 1,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
         },
         {
           "chardev": "l1_node_link_node1",
@@ -338,14 +368,8 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals_node1",
           "controller": 1,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals-node1",
           "node": 1,
@@ -361,6 +385,42 @@
           "node": 0,
           "peer": 1,
           "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "ibrick",
+            "rack": 1,
+            "slot": 14
+          },
+          "chardev": "",
+          "controller": 2,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-ibrick2",
+          "node": 0,
+          "setting": "l1-controller",
+          "station-address": true,
+          "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
+          "channel": 1,
+          "chardev": "l1_cable_0_2",
+          "controller": 0,
+          "kind": "l1-cable",
+          "name": "l1-cable-0-2",
+          "node": 0,
+          "peer": 2,
+          "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "chardev": "l1_ibrick2",
+          "controller": 2,
+          "kind": "console",
+          "name": "l1-ibrick2",
+          "node": 0,
           "setting": "l1-controller"
         }
       ],
@@ -751,6 +811,24 @@
           "setting": "l2-controller"
         },
         {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 0,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 4
+          },
+          "chardev": "",
+          "controller": 0,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board",
+          "node": 0,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
           "chardev": "l1_node_link",
           "controller": 0,
           "kind": "l1-node-link",
@@ -761,19 +839,31 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals",
           "controller": 0,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals",
           "node": 0,
           "property": "controller-l1-signal-chardev.0",
           "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 1,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 7
+          },
+          "chardev": "",
+          "controller": 1,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-node1",
+          "node": 1,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
         },
         {
           "chardev": "l1_node_link_node1",
@@ -786,14 +876,8 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals_node1",
           "controller": 1,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals-node1",
           "node": 1,
@@ -809,6 +893,42 @@
           "node": 0,
           "peer": 1,
           "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "ibrick",
+            "rack": 1,
+            "slot": 14
+          },
+          "chardev": "",
+          "controller": 2,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-ibrick2",
+          "node": 0,
+          "setting": "l1-controller",
+          "station-address": true,
+          "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
+          "channel": 1,
+          "chardev": "l1_cable_0_2",
+          "controller": 0,
+          "kind": "l1-cable",
+          "name": "l1-cable-0-2",
+          "node": 0,
+          "peer": 2,
+          "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "chardev": "l1_ibrick2",
+          "controller": 2,
+          "kind": "console",
+          "name": "l1-ibrick2",
+          "node": 0,
           "setting": "l1-controller"
         }
       ],
@@ -1193,6 +1313,24 @@
           "setting": "l2-controller"
         },
         {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 0,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 4
+          },
+          "chardev": "",
+          "controller": 0,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board",
+          "node": 0,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
           "chardev": "l1_node_link",
           "controller": 0,
           "kind": "l1-node-link",
@@ -1203,19 +1341,31 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals",
           "controller": 0,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals",
           "node": 0,
           "property": "controller-l1-signal-chardev.0",
           "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 1,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 7
+          },
+          "chardev": "",
+          "controller": 1,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-node1",
+          "node": 1,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
         },
         {
           "chardev": "l1_node_link_node1",
@@ -1228,14 +1378,8 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals_node1",
           "controller": 1,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals-node1",
           "node": 1,
@@ -1251,6 +1395,42 @@
           "node": 0,
           "peer": 1,
           "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "ibrick",
+            "rack": 1,
+            "slot": 14
+          },
+          "chardev": "",
+          "controller": 2,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-ibrick2",
+          "node": 0,
+          "setting": "l1-controller",
+          "station-address": true,
+          "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
+          "channel": 1,
+          "chardev": "l1_cable_0_2",
+          "controller": 0,
+          "kind": "l1-cable",
+          "name": "l1-cable-0-2",
+          "node": 0,
+          "peer": 2,
+          "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "chardev": "l1_ibrick2",
+          "controller": 2,
+          "kind": "console",
+          "name": "l1-ibrick2",
+          "node": 0,
           "setting": "l1-controller"
         }
       ],
@@ -1635,6 +1815,24 @@
           "setting": "l2-controller"
         },
         {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 0,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 4
+          },
+          "chardev": "",
+          "controller": 0,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board",
+          "node": 0,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
           "chardev": "l1_node_link",
           "controller": 0,
           "kind": "l1-node-link",
@@ -1645,19 +1843,31 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals",
           "controller": 0,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals",
           "node": 0,
           "property": "controller-l1-signal-chardev.0",
           "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "cbrick",
+            "identity-index": 1,
+            "node-board-name": "IP35",
+            "rack": 1,
+            "slot": 7
+          },
+          "chardev": "",
+          "controller": 1,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-node1",
+          "node": 1,
+          "setting": "l1-controller",
+          "system-serial-pattern": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
         },
         {
           "chardev": "l1_node_link_node1",
@@ -1670,14 +1880,8 @@
           "transport": 0
         },
         {
-          "board": {
-            "board-peers": "on",
-            "brick-type": "cbrick",
-            "node-board-name": "IP35"
-          },
           "chardev": "l1_signals_node1",
           "controller": 1,
-          "firmware-package": 0,
           "kind": "l1-signals",
           "name": "l1-signals-node1",
           "node": 1,
@@ -1693,6 +1897,42 @@
           "node": 0,
           "peer": 1,
           "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "board": {
+            "board-peers": "on",
+            "brick-type": "ibrick",
+            "rack": 1,
+            "slot": 14
+          },
+          "chardev": "",
+          "controller": 2,
+          "firmware-package": 0,
+          "kind": "l1-board",
+          "name": "l1-board-ibrick2",
+          "node": 0,
+          "setting": "l1-controller",
+          "station-address": true,
+          "system-serial-pattern": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}"
+        },
+        {
+          "channel": 1,
+          "chardev": "l1_cable_0_2",
+          "controller": 0,
+          "kind": "l1-cable",
+          "name": "l1-cable-0-2",
+          "node": 0,
+          "peer": 2,
+          "peer-channel": 0,
+          "setting": "l1-controller"
+        },
+        {
+          "chardev": "l1_ibrick2",
+          "controller": 2,
+          "kind": "console",
+          "name": "l1-ibrick2",
+          "node": 0,
           "setting": "l1-controller"
         }
       ],
@@ -2134,7 +2374,7 @@
     },
     {
       "allow-empty": false,
-      "description": "Which controller answers a C-brick's L1 link: the model (behavioural) or the L1 firmware on its own board (firmware), which a companion process runs. A launch backs each of the offering's l1-node-link, l1-signals and l1-cable serial lines and the console lines that name this setting only when it asks for firmware.",
+      "description": "Which controller answers a C-brick's or an I-brick's L1 link: the model (behavioural) or the L1 firmware on its own board (firmware), which a companion process runs. A launch backs each of the offering's l1-node-link, l1-signals and l1-cable serial lines, describes each board from its l1-board line and backs the console lines that name this setting only when it asks for firmware.",
       "identity": false,
       "kind": "enum",
       "name": "l1-controller",
