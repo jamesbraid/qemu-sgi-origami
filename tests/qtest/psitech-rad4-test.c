@@ -1002,6 +1002,30 @@ static void test_flash_sector_and_rom_window(void)
     qtest_quit(qts);
 }
 
+/*
+ * With the driver's 32-bit ROM-space descriptor the window is the DMA
+ * registers, which take word accesses only: a byte write changes nothing and
+ * a byte read does not return the register's low byte.
+ */
+static void test_rom_window_registers_are_word_only(void)
+{
+    QTestState *qts = rad4_init();
+    uint32_t pci = RAD4_ROM_PCI + ROM_MODE;
+
+    rad4_writel(qts, pci, 0x12345678u);
+    rad4_window_to(qts, pci);
+    qtest_writeb(qts, WINDOW_RAD4 + ((pci ^ 3) & (WINDOW_SIZE - 1)), 0xaa);
+    g_assert_cmphex(rad4_readl(qts, pci), ==, 0x12345678u);
+
+    pci = RAD4_ROM_PCI + ROM_COMMAND;
+    g_assert_cmphex(rad4_readl(qts, pci), ==, 0x1010);
+    rad4_window_to(qts, pci);
+    g_assert_cmphex(qtest_readb(qts, WINDOW_RAD4 +
+                                ((pci ^ 3) & (WINDOW_SIZE - 1))), !=, 0x10);
+
+    qtest_quit(qts);
+}
+
 /* A half-loaded flash sector, the mailboxes and the KM gate cross migration. */
 static void test_flash_mailbox_migration(void)
 {
@@ -1085,6 +1109,19 @@ static void test_flash_drive_image(void)
     g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI), ==, 0xaa55);
     g_assert_cmphex(rad4_readl(qts, RAD4_ROM_PCI + 4), ==, 0x78563412u);
     g_assert_cmphex(flash_readb(qts, 1), ==, 0xaa);
+
+    /* The PROM reads the image by byte and halfword too. */
+    for (int i = 0; i < 8; i++) {
+        uint32_t pci = RAD4_ROM_PCI + (i ^ 3);
+
+        rad4_window_to(qts, pci);
+        g_assert_cmphex(qtest_readb(qts, WINDOW_RAD4 +
+                                    (pci & (WINDOW_SIZE - 1))), ==, image[i]);
+    }
+    rad4_window_to(qts, RAD4_ROM_PCI);
+    g_assert_cmphex(qtest_readw(qts, WINDOW_RAD4 +
+                                ((RAD4_ROM_PCI + (4 ^ 2)) & (WINDOW_SIZE - 1))),
+                    ==, 0x3412);
 
     memset(sector, 0x5a, sizeof(sector));
     flash_program_sector(qts, 0x80, sector);
@@ -4483,6 +4520,8 @@ int main(int argc, char **argv)
     qtest_add_func("/psitech-rad4/flash-sector-and-rom-window",
                    test_flash_sector_and_rom_window);
     qtest_add_func("/psitech-rad4/flash-drive-image", test_flash_drive_image);
+    qtest_add_func("/psitech-rad4/rom-window-registers-are-word-only",
+                   test_rom_window_registers_are_word_only);
     qtest_add_func("/psitech-rad4/flash-mailbox-migration",
                    test_flash_mailbox_migration);
     qtest_add_func("/psitech-rad4/serial-eeprom-valid",

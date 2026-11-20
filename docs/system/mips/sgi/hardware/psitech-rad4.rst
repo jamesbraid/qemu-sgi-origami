@@ -161,8 +161,9 @@ Register map
 
 Every BAR0, BAR2 and expansion-ROM access the driver makes is an aligned
 32-bit load or store, *software expectation*, except the flash, which it
-reads and writes a byte at a time. The model accepts only that width, and
-bytes on the flash; any other access fails in QEMU's memory core as a decode
+reads and writes a byte at a time. The model accepts only that width, bytes
+on the flash, and byte, halfword and word reads of the expansion ROM image
+(next paragraph); any other access fails in QEMU's memory core as a decode
 error.
 Unlisted offsets read as zero, ignore writes and log ``LOG_UNIMP``.
 
@@ -366,8 +367,14 @@ The expansion ROM window shows the same bytes, *inferred*: the package
 programs the board's ROM image through the sector requests, and PsiTech's
 boot firmware reads the image through the ROM base register. The window
 returns four flash bytes, lowest address in the lowest lane, and all ones
-past the 64 KiB. When bits 17-16 of the bus region descriptor give the ROM
-space a 32-bit local bus, the window is instead the DMA registers
+past the 64 KiB. It also answers byte and halfword reads of the image: the
+:term:`PROM` reads the image length as a halfword and the code type as a byte
+(:src:`psitech 2893275dfd54 software/rad4/proms-and-kernel.md`),
+*established* for the PROM. Writes and the DMA registers stay 32-bit, an
+*approximation*: the data sheet gives byte enables at every bus width
+(:src:`plx-pci9060-data-sheet-1.2 p. 18`), so a real part takes narrower
+accesses, and a narrow one here is refused. When bits 17-16 of the bus
+region descriptor give the ROM space a 32-bit local bus, the window is instead the DMA registers
 above, the 9060's own route to them
 (:src:`plx-pci9060-data-sheet-1.2 Table 29, p. 32 note 1, "Method II"`),
 *established* for the data sheet and a *software expectation* for the

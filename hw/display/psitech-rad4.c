@@ -1632,6 +1632,8 @@ static void rad4_bar0_write(void *opaque, hwaddr addr, uint64_t val,
 {
     PsitechRad4State *s = opaque;
 
+    trace_rad4_bar0_write(addr, (uint32_t)val);
+
     switch (addr) {
     case RAD4_BAR0_REG14:
         s->reg14 = val;
@@ -2286,12 +2288,21 @@ static void rad4_romroute_write(void *opaque, hwaddr addr, uint64_t val,
     }
 }
 
+/* The PROM reads the ROM image by byte and halfword; registers stay 32-bit. */
+static bool rad4_romroute_accepts(void *opaque, hwaddr addr, unsigned size,
+                                  bool is_write, MemTxAttrs attrs)
+{
+    return size == 4 ||
+           (!is_write && !rad4_romroute_is_registers(opaque));
+}
+
 static const MemoryRegionOps rad4_romroute_ops = {
     .read = rad4_romroute_read,
     .write = rad4_romroute_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid.min_access_size = 4,
+    .valid.min_access_size = 1,
     .valid.max_access_size = 4,
+    .valid.accepts = rad4_romroute_accepts,
     .impl.min_access_size = 4,
     .impl.max_access_size = 4,
 };
