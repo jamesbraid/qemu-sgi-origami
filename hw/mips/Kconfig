@@ -88,7 +88,7 @@ config SGI_OCTANE
     select QLOGIC_ISP_SCSI_PCI
     select SGI_RAD1_AUDIO
     imply SGI_MGRAS
-    select SGI_ODYSSEY
+    imply SGI_ODYSSEY
     select SGI_XT_DIGVID
     select SGI_GALILEO
     select SGI_BRIDGE
@@ -124,7 +124,7 @@ config SGI_SN0
     select SGI_GIGACHANNEL
     select SGI_HUB
     select SGI_O2000_MODULE_MGMT
-    select SGI_KONA
+    imply SGI_KONA
     select SGI_IOC3
     select SGI_IOC3_ETH
     select SGI_NET_CABLE
@@ -153,7 +153,7 @@ config SGI_SN1
     select SGI_IOC3
     select SGI_IOC4
     select SGI_L1
-    select SGI_ODYSSEY
+    imply SGI_ODYSSEY
     select SGI_XBRIDGE
     select SGI_XIO_LINK
     select SPLIT_IRQ

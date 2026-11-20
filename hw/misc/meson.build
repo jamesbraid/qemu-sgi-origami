@@ -57,11 +57,11 @@ system_ss.add(when: 'CONFIG_SGI_XBRIDGE_XBOW', if_true: files('sgi-xbridge-xbow.
 system_ss.add(when: 'CONFIG_SGI_XIO_PORT',
               if_true: files('sgi-xio-port.c', 'sgi-xio-widget.c'))
 system_ss.add(when: 'CONFIG_SGI_XIO_LINK', if_true: files('sgi-xio-link.c'))
+# The board is the shared VPro engine, which is Rust: CONFIG_SGI_ODYSSEY
+# needs the library.
 system_ss.add(when: 'CONFIG_SGI_ODYSSEY',
-              if_true: files('sgi-odyssey-publish.c'))
-# The board is the shared VPro engine, which is Rust.
-system_ss.add(when: ['CONFIG_SGI_ODYSSEY', sgi_gpu_dep],
-              if_true: [files('sgi-odyssey.c'), sgi_gpu_dep])
+              if_true: [files('sgi-odyssey-publish.c', 'sgi-odyssey.c'),
+                        sgi_gpu_dep])
 # The board is the shared MGRAS engine, which is Rust: CONFIG_SGI_MGRAS
 # needs the library.
 system_ss.add(when: 'CONFIG_SGI_MGRAS',
@@ -71,7 +71,7 @@ system_ss.add(when: 'CONFIG_SGI_GALILEO',
 system_ss.add(when: 'CONFIG_SGI_DIVO', if_true: files('sgi-divo.c'))
 system_ss.add(when: 'CONFIG_SGI_XT_DIGVID', if_true: files('sgi-xt-digvid.c'))
 # The board is the shared KONA engine, which is Rust.
-system_ss.add(when: ['CONFIG_SGI_KONA', sgi_gpu_dep],
+system_ss.add(when: 'CONFIG_SGI_KONA',
               if_true: [files('sgi-kona.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_SIFIVE_TEST', if_true: files('sifive_test.c'))
 system_ss.add(when: 'CONFIG_SIFIVE_E_PRCI', if_true: files('sifive_e_prci.c'))
