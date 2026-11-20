@@ -129,7 +129,8 @@ All numeric fields are big-endian. The eight-byte signature at offset
    * - ``0x48``
      - 8
      - version
-     - 6
+     - 6; 5 only for a stored payload, which may be followed by up to 7 zero
+       bytes
    * - ``0x50``
      - 8
      - complete file size
@@ -177,6 +178,15 @@ Payload validation
 ------------------
 
 A stored payload follows the header and ends at the declared file size.
+The one version 5 image measured is PsiTech's IP27 PROM 5.30 (:src:`psitech
+2893275dfd54 software/rad4/proms-and-kernel.md`, "Format and version"). Its
+header reads version 5, flags ``0x10`` (stored) and file size ``0xd81c0``
+(885,184 bytes), and declares a payload length of ``0xd71bb``, 5 bytes short
+of the 881,088 after the header; those 5 bytes are zero. The decoder takes
+that for version 5, stored only, with up to 7 zero tail bytes, the gzip
+form's bound reused. It is not a rule measured across images, and version 6
+takes no tail. Whether other version 5 images follow this layout is
+*unknown*.
 
 A gzip payload's declared compressed range holds exactly one gzip member
 (RFC 1952). zlib checks its CRC32 and ISIZE. The decoder requires the
