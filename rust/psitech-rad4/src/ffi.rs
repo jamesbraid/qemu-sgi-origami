@@ -66,14 +66,14 @@ fn guard(f: impl FnOnce() -> Option<()>) -> i32 {
     }
 }
 
-/// Convert rows `y_start..=y_end` of a RAD4 frame; see `rad4::convert_rows`.
+/// The body of the conversion entries, over `convert`.
 ///
 /// # Safety
 /// `t` is valid as for `Rad4Tables`; `framebuffer` and `out` are valid for
 /// `framebuffer_len` bytes and `out_len` pixels, the latter exclusively;
 /// `report` is null or valid for writing.
-#[no_mangle]
-pub unsafe extern "C" fn psitech_rad4_convert_rows(
+unsafe fn convert_rows_with(
+    convert: fn(&rad4::Tables, &[u8], &mut [u32], usize, usize, usize, usize) -> Result<rad4::Unimplemented, rad4::BadFrame>,
     t: *const Rad4Tables,
     framebuffer: *const u8,
     framebuffer_len: usize,
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn psitech_rad4_convert_rows(
                 slice::from_raw_parts_mut(out, out_len),
             )
         };
-        let u = rad4::convert_rows(
+        let u = convert(
             &t,
             fb,
             out,
@@ -125,14 +125,66 @@ pub unsafe extern "C" fn psitech_rad4_convert_rows(
     })
 }
 
-/// Overlay the cursor on rows `y_start..=y_end`, and set `shown_start` and
-/// `shown_end` to the rows the sprite covers: `height` and -1 when it is off.
+/// Convert rows `y_start..=y_end` of a RAD4 frame; see `rad4::convert_rows`.
+///
+/// # Safety
+/// As `convert_rows_with`.
+#[no_mangle]
+pub unsafe extern "C" fn psitech_rad4_convert_rows(
+    t: *const Rad4Tables,
+    framebuffer: *const u8,
+    framebuffer_len: usize,
+    out: *mut u32,
+    out_len: usize,
+    width: u32,
+    height: u32,
+    y_start: u32,
+    y_end: u32,
+    report: *mut Rad4Unimplemented,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        convert_rows_with(
+            rad4::convert_rows, t, framebuffer, framebuffer_len, out, out_len, width, height,
+            y_start, y_end, report,
+        )
+    }
+}
+
+/// As `psitech_rad4_convert_rows`, to x2r10g10b10 pixels
+/// (`rad4::convert_rows10`).
+///
+/// # Safety
+/// As `psitech_rad4_convert_rows`.
+#[no_mangle]
+pub unsafe extern "C" fn psitech_rad4_convert_rows10(
+    t: *const Rad4Tables,
+    framebuffer: *const u8,
+    framebuffer_len: usize,
+    out: *mut u32,
+    out_len: usize,
+    width: u32,
+    height: u32,
+    y_start: u32,
+    y_end: u32,
+    report: *mut Rad4Unimplemented,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        convert_rows_with(
+            rad4::convert_rows10, t, framebuffer, framebuffer_len, out, out_len, width, height,
+            y_start, y_end, report,
+        )
+    }
+}
+
+/// The body of the cursor entries, over `compose`.
 ///
 /// # Safety
 /// `t` is valid as for `Rad4Tables`; `out` is valid and exclusive for
 /// `out_len` pixels; the two outputs are valid for writing.
-#[no_mangle]
-pub unsafe extern "C" fn psitech_rad4_compose_cursor(
+unsafe fn compose_cursor_with(
+    compose: fn(&rad4::Tables, &mut [u32], usize, usize, i32, i32) -> Result<Option<(i32, i32)>, rad4::BadFrame>,
     t: *const Rad4Tables,
     out: *mut u32,
     out_len: usize,
@@ -149,8 +201,7 @@ pub unsafe extern "C" fn psitech_rad4_compose_cursor(
         }
         // SAFETY: the caller's contract above.
         let (t, out) = unsafe { (tables(t)?, slice::from_raw_parts_mut(out, out_len)) };
-        let shown =
-            rad4::compose_cursor(&t, out, width as usize, height as usize, y_start, y_end).ok()?;
+        let shown = compose(&t, out, width as usize, height as usize, y_start, y_end).ok()?;
         let (start, end) = shown.unwrap_or((height as i32, -1));
         // SAFETY: as above.
         unsafe {
@@ -159,6 +210,58 @@ pub unsafe extern "C" fn psitech_rad4_compose_cursor(
         }
         Some(())
     })
+}
+
+/// Overlay the cursor on rows `y_start..=y_end`, and set `shown_start` and
+/// `shown_end` to the rows the sprite covers: `height` and -1 when it is off.
+///
+/// # Safety
+/// As `compose_cursor_with`.
+#[no_mangle]
+pub unsafe extern "C" fn psitech_rad4_compose_cursor(
+    t: *const Rad4Tables,
+    out: *mut u32,
+    out_len: usize,
+    width: u32,
+    height: u32,
+    y_start: i32,
+    y_end: i32,
+    shown_start: *mut i32,
+    shown_end: *mut i32,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        compose_cursor_with(
+            rad4::compose_cursor, t, out, out_len, width, height, y_start, y_end, shown_start,
+            shown_end,
+        )
+    }
+}
+
+/// As `psitech_rad4_compose_cursor`, onto x2r10g10b10 pixels
+/// (`rad4::compose_cursor10`).
+///
+/// # Safety
+/// As `psitech_rad4_compose_cursor`.
+#[no_mangle]
+pub unsafe extern "C" fn psitech_rad4_compose_cursor10(
+    t: *const Rad4Tables,
+    out: *mut u32,
+    out_len: usize,
+    width: u32,
+    height: u32,
+    y_start: i32,
+    y_end: i32,
+    shown_start: *mut i32,
+    shown_end: *mut i32,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe {
+        compose_cursor_with(
+            rad4::compose_cursor10, t, out, out_len, width, height, y_start, y_end, shown_start,
+            shown_end,
+        )
+    }
 }
 
 /// The cursor location registers as a signed pair.

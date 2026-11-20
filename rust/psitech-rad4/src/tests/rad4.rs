@@ -120,6 +120,42 @@ fn gamma_applies_unless_the_aux_entry_bypasses_it() {
     assert_eq!(r.show(0x80).0, 0x0080_8080);
 }
 
+impl Regs {
+    /// `show` to x2r10g10b10.
+    fn show10(&self, word: u32) -> u32 {
+        let mut out = [0u32];
+        rad4::convert_rows10(&self.tables(), &word.to_be_bytes(), &mut out, 1, 1, 0, 0).unwrap();
+        out[0]
+    }
+}
+
+#[test]
+fn the_wide_pixel_keeps_the_gammas_ten_bits_and_its_top_eight_are_the_narrow_pixel() {
+    let mut r = Regs::new();
+    r.fb_wat[0] = 0x2;
+    r.gamma[0][0x80] = 0x3ff;
+    r.gamma[1][0x80] = 0x103;
+    r.gamma[2][0x80] = 0x007;
+    assert_eq!(r.show10(0x80), 0x3ff4_0c07);
+    for word in [0x80, 0x00, 0xff, 0x41] {
+        let (narrow, wide) = (r.show(word).0, r.show10(word));
+        for shift in [0, 1, 2] {
+            assert_eq!((wide >> (10 * shift + 2)) & 0xff, (narrow >> (8 * shift)) & 0xff);
+        }
+    }
+    // A bypassed layer has eight bits: widened by repeating the top two.
+    r.rgb[0x0e00] = 1 << 2;
+    assert_eq!(r.show10(0x80), (0x202 << 20) | (0x202 << 10) | 0x202);
+}
+
+#[test]
+fn the_wide_cursor_widens_the_sprites_colours() {
+    let r = sprite_regs();
+    let mut out = vec![0u32; 8 * 8];
+    assert_eq!(rad4::compose_cursor10(&r.tables(), &mut out, 8, 8, 0, 7), Ok(Some((0, 7))));
+    assert_eq!(&out[..3], &[(0x2aa << 20) | (0x2ee << 10) | 0x333, (4 << 20) | (8 << 10) | 12, 0]);
+}
+
 #[test]
 fn an_unimplemented_entry_is_reported_once_and_shows_the_low_bits() {
     let mut r = Regs::new();
