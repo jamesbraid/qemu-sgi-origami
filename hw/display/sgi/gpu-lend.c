@@ -253,6 +253,17 @@ static void sgl_quiesce(void *opaque)
     g->board->quiesce(g->opaque);
 }
 
+static void sgl_pre_sample(void *opaque, bool cpu, bool gpu)
+{
+    SgiGpuLend *g = opaque;
+
+    if (g->board->pre_sample) {
+        g->board->pre_sample(g->opaque, cpu, gpu);
+    } else if (g->so->ops->pre_update) {
+        g->so->ops->pre_update(g->so->opaque);
+    }
+}
+
 static const SGIScanoutGpuOps sgl_ops = {
     .slot_new = sgl_slot_new,
     .slot_free = sgl_slot_free,
@@ -260,6 +271,7 @@ static const SGIScanoutGpuOps sgl_ops = {
     .usable = sgl_usable,
     .compose = sgl_compose,
     .quiesce = sgl_quiesce,
+    .pre_sample = sgl_pre_sample,
 };
 
 SgiGpuLend *sgi_gpu_lend_new(SGIScanout *so, SgiGpu *gpu, const char *who,

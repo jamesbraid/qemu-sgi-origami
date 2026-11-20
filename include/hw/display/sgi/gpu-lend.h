@@ -27,6 +27,8 @@ typedef struct SgiGpuLendBoard {
                     void *done_opaque);
     /* No compose is running or will call done after this returns. */
     void (*quiesce)(void *opaque);
+    /* Optional: as SGIScanoutGpuOps.pre_sample. */
+    void (*pre_sample)(void *opaque, bool cpu, bool gpu);
 } SgiGpuLendBoard;
 
 /*

@@ -133,6 +133,10 @@ typedef struct DisplayShmGpuAdapter {
 void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter);
 /* The GPU has finished opening: viewers refused only for want of it get it. */
 void dshm_head_gpu_ready(DShmHead *h);
+/* Whether a viewer reads the CPU frame, so the source must keep it current. */
+bool dshm_head_cpu_wanted(DShmHead *h);
+/* Whether a viewer holds the head's GPU images, to be lent a picture. */
+bool dshm_head_gpu_wanted(DShmHead *h);
 /*
  * dshm_head_sample_marks() for a GPU head: returns the id of an image to draw
  * the newest picture into, held open until published or aborted; 0 if none.

@@ -487,6 +487,11 @@ static DShmSet *head_gpu_set(DShmHead *h)
     return NULL;
 }
 
+bool dshm_head_gpu_wanted(DShmHead *h)
+{
+    return head_gpu_set(h) != NULL;
+}
+
 /* The viewer took linux.dmabuf and lists it, and no one else has the images. */
 static bool vh_gpu_ok(DShmVH *vh)
 {
@@ -1065,7 +1070,7 @@ void dshm_head_mark(DShmHead *h, int first, int count)
 }
 
 /* Whether a viewer is on shared memory, so the CPU frame must be current. */
-static bool head_cpu_wanted(DShmHead *h)
+bool dshm_head_cpu_wanted(DShmHead *h)
 {
     DisplayShm *d = h->d;
 
@@ -1118,7 +1123,7 @@ static uint32_t sample_marks(DShmHead *h, DShmResolveRow resolve,
     g_autofree uint32_t *row = g_malloc(MAX(h->width, 1) * 4);
     g_autofree uint32_t *row10 = NULL;
     size_t words = BITS_TO_LONGS(h->height);
-    bool cpu = head_cpu_wanted(h), any = false;
+    bool cpu = dshm_head_cpu_wanted(h), any = false;
     bool wide = cpu && resolve10 && h->ref10;
     uint32_t id = 0;
 

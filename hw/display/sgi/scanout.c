@@ -625,7 +625,10 @@ static void sgi_scanout_gpu_sample(SGIScanout *s)
     SGIScanoutGpuJob *job;
     uint32_t id;
 
-    if (s->ops->pre_update) {
+    if (g->ops->pre_sample) {
+        g->ops->pre_sample(g->opaque, dshm_head_cpu_wanted(s->dshm),
+                           dshm_head_gpu_wanted(s->dshm));
+    } else if (s->ops->pre_update) {
         s->ops->pre_update(s->opaque);
     }
     id = dshm_head_sample_marks_gpu(s->dshm, sgi_scanout_dshm_resolve, s);
