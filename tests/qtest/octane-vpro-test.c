@@ -373,6 +373,120 @@ static void test_reset_control_pulse_resets_board(void)
     qtest_quit(qts);
 }
 
+static uint64_t busy_ns(QTestState *qts)
+{
+    g_autoptr(QDict) rsp = qtest_qmp(qts,
+        "{'execute':'qom-get','arguments':{'path':%s,"
+        "'property':'x-test-busy-ns'}}", VPRO_PATH);
+
+    g_assert_true(qdict_haskey(rsp, "return"));
+    return qdict_get_int(rsp, "return");
+}
+
+/*
+ * The host time inside the board's accesses is counted while x-test-busy-timing
+ * is on, and the counter cannot be written.
+ */
+static void test_busy_timing(void)
+{
+    QTestState *qts = start(true, "v12");
+    g_autoptr(QDict) rsp = NULL;
+    uint64_t before;
+
+    g_assert_cmpuint(busy_ns(qts), ==, 0);
+    for (unsigned i = 0; i < 20; i++) {
+        qtest_readl(qts, VPRO_SHORT + ODSY_IDENTITY);
+    }
+    g_assert_cmpuint(busy_ns(qts), ==, 0);
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-busy-timing','value':true}}", VPRO_PATH);
+    for (unsigned i = 0; i < 20; i++) {
+        qtest_readl(qts, VPRO_SHORT + ODSY_IDENTITY);
+    }
+    before = busy_ns(qts);
+    g_assert_cmpuint(before, >, 0);
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-busy-timing','value':false}}", VPRO_PATH);
+    for (unsigned i = 0; i < 20; i++) {
+        qtest_readl(qts, VPRO_SHORT + ODSY_IDENTITY);
+    }
+    g_assert_cmpuint(busy_ns(qts), ==, before);
+    rsp = qtest_qmp(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-busy-ns','value':1}}", VPRO_PATH);
+    g_assert_true(qdict_haskey(rsp, "error"));
+    qtest_quit(qts);
+}
+
+static uint64_t busy_prop(QTestState *qts, const char *name)
+{
+    g_autoptr(QDict) rsp = qtest_qmp(qts,
+        "{'execute':'qom-get','arguments':{'path':%s,'property':%s}}",
+        VPRO_PATH, name);
+
+    g_assert_true(qdict_haskey(rsp, "return"));
+    return qdict_get_int(rsp, "return");
+}
+
+static void push_posted(QTestState *qts, unsigned rounds)
+{
+    for (unsigned n = 0; n < rounds; n++) {
+        for (unsigned i = 0; i < G_N_ELEMENTS(posted_words); i++) {
+            qtest_writel(qts, VPRO_SHORT + 0x110000, posted_words[i]);
+        }
+    }
+}
+
+static void set_busy_timing(QTestState *qts, bool on)
+{
+    if (on) {
+        qtest_qmp_assert_success(qts,
+            "{'execute':'qom-set','arguments':{'path':%s,"
+            "'property':'x-test-busy-timing','value':true}}", VPRO_PATH);
+    } else {
+        qtest_qmp_assert_success(qts,
+            "{'execute':'qom-set','arguments':{'path':%s,"
+            "'property':'x-test-busy-timing','value':false}}", VPRO_PATH);
+    }
+}
+
+/*
+ * The time the engine's own threads spend running the queued work is in the
+ * total, only while timing is on.
+ */
+static void test_busy_timing_engine_threads(void)
+{
+    QTestState *qts = start(true, "v12");
+    uint64_t engine, total, off;
+
+    /* The engine's threads follow the machine's clock, which the test steps. */
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    push_posted(qts, 5);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_usleep(200 * 1000);
+    g_assert_cmpuint(busy_prop(qts, "x-test-engine-busy-ns"), ==, 0);
+
+    set_busy_timing(qts, true);
+    push_posted(qts, 20);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_usleep(500 * 1000);
+    engine = busy_prop(qts, "x-test-engine-busy-ns");
+    total = busy_ns(qts);
+    g_assert_cmpuint(engine, >, 0);
+    g_assert_cmpuint(total, >=, engine);
+
+    set_busy_timing(qts, false);
+    off = busy_prop(qts, "x-test-engine-busy-ns");
+    g_assert_cmpuint(off, >=, engine);
+    push_posted(qts, 20);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_usleep(500 * 1000);
+    g_assert_cmpuint(busy_prop(qts, "x-test-engine-busy-ns"), ==, off);
+    qtest_quit(qts);
+}
+
 /*
  * A link reset to the board's Crossbow port resets it too. The IP30 driver
  * sends one only on a Crossbow of revision code 4 or less, after the 0x16d
@@ -433,6 +547,9 @@ int main(int argc, char **argv)
     qtest_add_func("/octane2/vpro/posted-fifo", test_posted_fifo);
     qtest_add_func("/octane2/vpro/reset-control-pulse-resets-board",
                    test_reset_control_pulse_resets_board);
+    qtest_add_func("/octane2/vpro/busy-timing", test_busy_timing);
+    qtest_add_func("/octane2/vpro/busy-timing-engine-threads",
+                   test_busy_timing_engine_threads);
     qtest_add_func("/octane2/vpro/link-reset-resets-board",
                    test_link_reset_resets_board);
     result = g_test_run();
