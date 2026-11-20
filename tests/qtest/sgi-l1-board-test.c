@@ -2888,6 +2888,49 @@ static void test_system_serial(void)
     quit_all(qts, &f);
 }
 
+/* rack and slot start the window with that rack and bay in record 1. */
+static void test_rack_slot(void)
+{
+    uint8_t got[SETTINGS_BYTES], sum = 0;
+    Asm a = { };
+    Flash f;
+    QTestState *qts;
+    uint32_t id;
+
+    prologue(&a);
+    mbar_on(&a);
+    cs_setup(&a, 0, 0xffe0, 0x000f0000, 0x1183);
+    cs_setup(&a, 1, 0x2000, 0, 0x1143);
+    finish(&a);
+    f = flash_build(&a, NULL, NULL);
+    qts = start_machine(&f, "sgi-l1-board,rack=1,slot=7", "");
+    go(qts);
+    wait_for(qts, DONE, 1);
+
+    qtest_memread(qts, 0x20000000, got, sizeof(got));
+    id = ldl_be_p(got + 0x008);
+    g_assert_cmpuint((id >> 14) & 0x3ff, ==, 1);
+    g_assert_cmpuint((id >> 8) & 0x3f, ==, 7);
+    for (unsigned i = 0x008; i < 0x078; i++) {
+        sum += got[i];
+    }
+    g_assert_cmphex(sum, ==, 0);
+    g_assert_cmpmem(got + 0x008, 0x70, got + 0x078, 0x70);
+    /* No serial was given: the field stays empty. */
+    g_assert_cmphex(got[0x010], ==, 0);
+    quit_all(qts, &f);
+}
+
+static void test_rack_slot_refused(void)
+{
+    expect_refused("sgi-l1-board,rack=1024", NULL, "above 1023");
+    expect_refused("sgi-l1-board,slot=64", NULL, "above 63");
+    expect_refused("sgi-l1-board,rack=1,settings=/nonexistent", NULL,
+                   "rack and slot and settings are exclusive");
+    expect_refused("sgi-l1-board,slot=1,settings=/nonexistent", NULL,
+                   "rack and slot and settings are exclusive");
+}
+
 /* A serial the firmware repairs or reports unassigned is refused. */
 static void test_system_serial_refused(void)
 {
@@ -3490,6 +3533,8 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-l1-board/quart-efr-bank", test_quart_efr_bank);
     qtest_add_func("sgi-l1-board/quart-timeout", test_quart_timeout);
     qtest_add_func("sgi-l1-board/quart-fcr-reset", test_quart_fcr_reset);
+    qtest_add_func("sgi-l1-board/rack-slot", test_rack_slot);
+    qtest_add_func("sgi-l1-board/rack-slot-refused", test_rack_slot_refused);
     qtest_add_func("sgi-l1-board/system-serial", test_system_serial);
     qtest_add_func("sgi-l1-board/system-serial-refused",
                    test_system_serial_refused);

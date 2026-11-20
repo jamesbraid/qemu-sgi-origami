@@ -79,6 +79,8 @@ struct L1BoardMachine {
     char *settings;
     /* The system serial to write a default settings window with. */
     char *system_serial;
+    /* The rack and slot (bay) of the default settings window; 0 is unset. */
+    uint32_t rack, slot;
 
     struct L1Board *board;
     /* Fit the C-brick's polled devices; needs brick-type=cbrick. */
@@ -383,6 +385,16 @@ static void l1_board_instance_init(Object *obj)
     object_property_set_description(obj, "signal-epoch",
         "Number the machine tells a restart of this process by; pass a new "
         "one for each restart");
+    object_property_add_uint32_ptr(obj, "rack", &m->rack,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "rack",
+        "Rack number, 0 to 1023, of the default settings window; excludes "
+        "settings");
+    object_property_add_uint32_ptr(obj, "slot", &m->slot,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "slot",
+        "Slot (bay) number, 0 to 63, of the default settings window; "
+        "excludes settings");
 }
 
 static void l1_board_init(MachineState *machine)
@@ -435,11 +447,18 @@ static void l1_board_init(MachineState *machine)
             error_setg(&error_fatal, "system-serial and settings are "
                        "exclusive: write the serial into the settings file");
         }
+        if (lm->settings && (lm->rack || lm->slot)) {
+            error_setg(&error_fatal, "rack and slot and settings are "
+                       "exclusive: write them into the settings file");
+        }
         if (lm->settings) {
             l1_board_load_settings(rtc, lm->settings, &error_fatal);
-        } else if (lm->system_serial) {
+        } else if (lm->system_serial || lm->rack || lm->slot) {
             uint8_t image[SGI_L1_SETTINGS_WINDOW_BYTES];
-            SGIL1Settings s = { .system_serial = lm->system_serial };
+            SGIL1Settings s = {
+                .system_serial = lm->system_serial,
+                .rack = lm->rack, .bay = lm->slot,
+            };
 
             sgi_l1_settings_image(image, &s, &error_fatal);
             l1_board_write_settings(rtc, image);

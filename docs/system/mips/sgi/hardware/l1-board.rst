@@ -1178,10 +1178,28 @@ value the image writer refuses; it excludes ``settings``, so a host that wants
 a serial and other fields writes the serial into its own file. The behavioural
 L1 takes the machine's system serial text, and the same text given to
 ``system-serial`` is meant to give both one serial; the two were not run side
-by side. The launcher's ``--serial`` resolves that text for the machine; the
-launcher does not yet pass it to this property. For a C-brick use a
-serial starting with ``L``: the format rule accepts any letter ``L`` to ``R``,
-but the firmware may rewrite one that is not the family's letter (*unknown*).
+by side. The launcher's ``--serial`` resolves that text for the machine and
+passes it to this property for a firmware board. A C-brick board keeps only a
+serial whose letter is ``L``: given ``M``, ``N``, ``O``, ``P``, ``Q`` or ``R``
+with the same digits, the stock firmware rewrote the whole serial to
+``L0000000`` at start and ``power up`` was refused with "No assigned System
+Serial Number", while ``L`` with a second digit 0 to 3 and six digits was kept
+(*software expectation*, from runs of the stock firmware on the model). The
+image writer's own check accepts the letters ``L`` to ``R`` the firmware's
+format test lists, so it does not refuse a serial the C-brick will not keep.
+
+``rack=N`` and ``slot=N`` start the same window with that rack, 0 to 1023, and
+slot (bay), 0 to 63, in the first record's identity word, the fields the
+firmware's ``brick`` command stores (*software expectation*); they exclude
+``settings`` and may be given with ``system-serial``. With neither the window
+has rack 0 and slot 0, and the stock :term:`PROM` then reports that no rack and
+bay are assigned (*software expectation*: the model runs show it, and the
+behavioural L1 does not do this). The behavioural L1 reports rack 1 and slots 4
+and 7 for the two C-bricks of an Origin 3200, a model choice and an
+*approximation*; the numbers a real brick carries are *unknown*. The firmware's
+``brick`` command says a change takes effect at the next L1 restart (*software
+expectation*, from its own message), and the process keeps no settings across a
+restart, so the properties are the way to set the identity for a launch.
 
 .. _sgi-l1-board-unimplemented:
 
