@@ -103,8 +103,25 @@ host side changes, *approximation*.
 Commands
 ========
 
-A command ends in a carriage return :src:`wtc-1002 p. 37`, *established*. The
-model also accepts a line feed, and answers ``~#`` without waiting for the
+A command ends in a carriage return, as the syntax shows
+:src:`wtc-1002 p. 6, 13, 21`, *established*. The manual does not say what a
+tablet does with bytes before a command on the same line. The model reads
+everything up to the terminator as one command and ignores it, so junk in
+front of a command loses that command. A ``@``, ``#`` or ``$`` at the head
+of the unread input acts even when it is junk, and a bare ``@`` in the middle
+of a line does not, *approximation*. Whether a real tablet does the same is
+*unknown*; a capture from a real UD tablet fed a junk-prefixed line, with and
+without a bare ``@`` in the junk, would settle it.
+
+The model ends every reply with a carriage return alone. The manual gives
+carriage return only for configuration bits 20 and 21 as set in
+``E202C000`` :src:`wtc-1002 p. 47`, but carriage return and line feed as the
+UD factory terminator for ``E203C000`` :src:`wtc-1002 p. 50`. Which one a UD
+tablet sends with ``E203C000`` is *unknown*. It affects output only, not
+input: the model accepts either terminator. A capture of the UD's reply to
+``~#`` at factory settings would settle it.
+
+The model also accepts a line feed, and answers ``~#`` without waiting for the
 carriage return, because the Discreet driver sends it as a separate write
 after ``~#``, *software expectation*. Both are *approximation*. ``#`` and
 ``$`` are the global resets to the WACOM IV and WACOM II-S factory defaults
