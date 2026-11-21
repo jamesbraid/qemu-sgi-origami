@@ -414,10 +414,15 @@ a block (see `Mailbox`_) and the number of 16 KiB pages in bits 57:49. The
 descriptor has a 0x50-byte header, whose first dword is the length in dwords,
 whose dwords at ``0x44`` and ``0x48`` are the descriptor's own address and
 whose dword at ``0x4c`` is a checksum, and then one doubleword for each page: the
-page's bus address as the host's DMA call returned it. A page the host
-reached with a 64-bit address has the hub's top nibble in the doubleword; a
-page it reached through the Bridge's 32-bit direct window comes as that 32-bit
-address sign-extended (*software expectation*). The board completes a buffer
+page's bus address as the host's DMA call returned it. IRIX hands the board
+a 64-bit address for every buffer page, with the hub's top nibble in the
+doubleword and the page's low 32 bits unchanged, including pages above 2 GiB
+(*observed* in a guest run, from the values the IRIX 6.5.23f IP27 kernel's
+bus-address translation returned at ``/unix`` address
+``0xc0000000000e3414``). The model also maps an entry with a zero high word
+through the Bridge's 32-bit direct window, though no guest has been seen to
+produce one (*approximation*; the Bridge's direct-map decode is the model's
+basis). The board completes a buffer
 with a packet of type ``0x8000`` whose word 1 is the slot (0 or 1), words 2 and
 3 the board clock and words 4 and 5 the frame counter, high word first
 (*software expectation* for the fields' use, *inferred* for the units).
