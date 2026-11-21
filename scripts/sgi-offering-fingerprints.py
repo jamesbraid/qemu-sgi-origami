@@ -206,9 +206,10 @@ def record_hash(catalogue, offering, topology=None):
     topology = topology or topology_named(catalogue, offering)
     topology = fit_clock_option(topology, offering)
     part = {k: offering[k] for k in OFFERING_FIELDS if k in offering}
-    # An adapter's boot target was added after the first fingerprint.
+    # An adapter's boot target and node were added after the first
+    # fingerprint.
     part["scsi-adapters"] = [
-        {k: v for k, v in adapter.items() if k != "boot-target"}
+        {k: v for k, v in adapter.items() if k not in ("boot-target", "node")}
         for adapter in part.get("scsi-adapters", [])]
     top = {k: v for k, v in topology.items() if k not in TOPOLOGY_IGNORED}
     # The one product renamed (onyx4-host to onyx4) appears in its records.

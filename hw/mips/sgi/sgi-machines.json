@@ -38491,6 +38491,7 @@
         {
           "boot-target": 1,
           "bus": "scsi.0",
+          "node": 0,
           "targets": [
             0,
             1,
@@ -38624,6 +38625,7 @@
         {
           "boot-target": 1,
           "bus": "scsi.1",
+          "node": 1,
           "targets": [
             0,
             1,
@@ -38801,6 +38803,20 @@
           "node": 1,
           "serial": 5,
           "setting": "l1-controller"
+        },
+        {
+          "chardev": "ioc3_a_node1",
+          "kind": "second-port",
+          "name": "ioc3-a-node1",
+          "node": 1,
+          "serial": 6
+        },
+        {
+          "chardev": "ioc3_a_node1_record",
+          "kind": "record",
+          "name": "ioc3-a-node1-record",
+          "node": 1,
+          "serial": 8
         },
         {
           "chardev": "l2",
@@ -41211,6 +41227,7 @@
         {
           "boot-target": 1,
           "bus": "scsi.0",
+          "node": 0,
           "targets": [
             0,
             1,
@@ -41344,6 +41361,7 @@
         {
           "boot-target": 1,
           "bus": "scsi.1",
+          "node": 1,
           "targets": [
             0,
             1,
@@ -41517,6 +41535,20 @@
           "name": "l1-node1",
           "node": 1,
           "serial": 5
+        },
+        {
+          "chardev": "ioc3_a_node1",
+          "kind": "second-port",
+          "name": "ioc3-a-node1",
+          "node": 1,
+          "serial": 6
+        },
+        {
+          "chardev": "ioc3_a_node1_record",
+          "kind": "record",
+          "name": "ioc3-a-node1-record",
+          "node": 1,
+          "serial": 8
         },
         {
           "chardev": "l2",

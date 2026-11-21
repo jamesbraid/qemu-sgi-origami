@@ -735,6 +735,156 @@ static unsigned offering_l1_links(QDict *o)
     return count;
 }
 
+/* How many second-node IOC3 port A lines the offering lists. */
+static unsigned offering_node_ioc3_lines(QDict *o)
+{
+    const QListEntry *e;
+    unsigned count = 0;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "serial-lines"), e) {
+        QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+
+        count += g_str_equal(qdict_get_str(line, "kind"), "second-port") &&
+                 qdict_get_int(line, "node") > 0;
+    }
+    return count;
+}
+
+/* The module index of the IO7 I/O board whose host is @node, or -1. */
+static int64_t io7_module_of_node(QDict *o, int64_t node)
+{
+    QDict *topology = topology_record(qdict_get_str(o, "topology"));
+    QList *attachments = qdict_get_qlist(topology, "xio-attachments");
+    const QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "io-boards"), e) {
+        QDict *board = qobject_to(QDict, qlist_entry_obj(e));
+        QDict *attachment;
+        const QListEntry *a = QTAILQ_FIRST(&attachments->head);
+
+        if (!g_str_equal(qdict_get_str(board, "preset"), "io7") ||
+            !qdict_haskey(board, "attachment")) {
+            continue;
+        }
+        for (int64_t i = 0; i < qdict_get_int(board, "attachment"); i++) {
+            a = QTAILQ_NEXT(a, next);
+        }
+        attachment = qobject_to(QDict, qlist_entry_obj(a));
+        if (qdict_get_int(attachment, "node-index") == node) {
+            return qdict_get_int(board, "module-index");
+        }
+    }
+    return -1;
+}
+
+static char *qom_string(QTestState *qts, const char *path, const char *prop)
+{
+    g_autoptr(QDict) reply = qtest_qmp(
+        qts, "{'execute':'qom-get','arguments':{'path':%s,'property':%s}}",
+        path, prop);
+
+    g_assert_true(qdict_haskey(reply, "return"));
+    return g_strdup(qdict_get_str(reply, "return"));
+}
+
+/*
+ * The second-node IOC3 lines of an offering, backed as a launcher does: each
+ * must reach its I-brick's IOC3, and each SCSI adapter must be on that bus.
+ */
+static void test_node_ioc3_lines(const void *opaque)
+{
+    const Launch *l = opaque;
+    QDict *o = l->offering;
+    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GPtrArray) wanted = g_ptr_array_new();
+    g_autofree char *prom = make_store("prom", 1476264);
+    g_autofree char *command = NULL;
+    const char *by_position[32] = { NULL };
+    int64_t last = 0;
+    const QListEntry *e;
+    QTestState *qts;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "serial-lines"), e) {
+        QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+        const char *kind = qdict_get_str(line, "kind");
+
+        if (qdict_get_int(line, "node") < 1 || !qdict_haskey(line, "serial") ||
+            (!g_str_equal(kind, "second-port") &&
+             !g_str_equal(kind, "record"))) {
+            continue;
+        }
+        g_assert_cmpint(qdict_get_int(line, "serial"), <, 32);
+        by_position[qdict_get_int(line, "serial")] =
+            qdict_get_str(line, "chardev");
+        last = MAX(last, qdict_get_int(line, "serial"));
+        g_ptr_array_add(wanted, line);
+    }
+    g_assert_cmpuint(wanted->len, >, 0);
+    g_ptr_array_add(args, g_strdup("-M"));
+    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "machine-options")));
+    for (int64_t i = 0; i <= last; i++) {
+        if (by_position[i]) {
+            g_ptr_array_add(args, g_strdup("-chardev"));
+            g_ptr_array_add(args, g_strdup_printf("null,id=%s",
+                                                  by_position[i]));
+            g_ptr_array_add(args, g_strdup("-serial"));
+            g_ptr_array_add(args, g_strdup_printf("chardev:%s",
+                                                  by_position[i]));
+        } else {
+            g_ptr_array_add(args, g_strdup("-serial"));
+            g_ptr_array_add(args, g_strdup("null"));
+        }
+    }
+    append_cpu_memory(args, o, 0);
+    for (const char *const *word = (const char *const[]) {
+             "-bios", prom, "-nodefaults", "-display", "none", "-S", NULL };
+         *word; word++) {
+        g_ptr_array_add(args, g_strdup(*word));
+    }
+    g_ptr_array_add(args, NULL);
+    command = g_strjoinv(" ", (char **)args->pdata);
+    qts = qtest_init(command);
+    for (guint i = 0; i < wanted->len; i++) {
+        QDict *line = g_ptr_array_index(wanted, i);
+        bool record = g_str_equal(qdict_get_str(line, "kind"), "record");
+        int64_t module = io7_module_of_node(o, qdict_get_int(line, "node"));
+        g_autofree char *path = g_strdup_printf("/machine/module%" PRId64
+                                                "/io7", module);
+        g_autofree char *got = NULL;
+
+        g_assert_cmpint(module, >=, 0);
+        /* The record line's name is its port's name and "-record". */
+        g_assert_true(g_str_has_suffix(qdict_get_str(line, "name"), "-record")
+                      == record);
+        got = qom_string(qts, path, record ? "record-a" : "chardev-a");
+        g_assert_cmpstr(got, ==, qdict_get_str(line, "chardev"));
+    }
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "scsi-adapters"), e) {
+        QDict *adapter = qobject_to(QDict, qlist_entry_obj(e));
+        g_autofree char *card = NULL;
+        g_autoptr(QDict) reply = NULL;
+        const QListEntry *c;
+        bool found = false;
+
+        if (!qdict_haskey(adapter, "node")) {
+            continue;
+        }
+        card = g_strdup_printf("/machine/module%" PRId64 "/io7/fibre-channel",
+            io7_module_of_node(o, qdict_get_int(adapter, "node")));
+        reply = qtest_qmp(qts, "{'execute':'qom-list','arguments':"
+                          "{'path':%s}}", card);
+        g_assert_true(qdict_haskey(reply, "return"));
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(reply, "return"), c) {
+            found |= g_str_equal(qdict_get_str(
+                qobject_to(QDict, qlist_entry_obj(c)), "name"),
+                qdict_get_str(adapter, "bus"));
+        }
+        g_assert_true(found);
+    }
+    qtest_quit(qts);
+    unlink(prom);
+}
+
 /* Whether this binary builds @product, so a configured-out one is skipped. */
 static bool machine_built(QTestState *qts, const char *product)
 {
@@ -900,6 +1050,17 @@ int main(int argc, char **argv)
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
             qtest_add_data_func(path, l, test_launch);
+        }
+        if (offering_node_ioc3_lines(o)) {
+            Launch *l = g_new0(Launch, 1);
+            g_autofree char *path = g_strdup_printf(
+                "/sgi-catalogue-launch/%s/node-ioc3-lines", id);
+
+            l->offering = o;
+            g_ptr_array_add(launches, l);
+            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
+                         '-');
+            qtest_add_data_func(path, l, test_node_ioc3_lines);
         }
         if (qlist_size(qdict_get_qlist(o, "networks")) > 1) {
             Launch *l = g_new0(Launch, 1);
