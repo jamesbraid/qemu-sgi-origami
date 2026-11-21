@@ -166,7 +166,7 @@ pub struct SgiGpuMgrasScanout {
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_mgras_scanout_new(gpu: *mut SgiGpu, width: u32, height: u32) -> *mut SgiGpuMgrasScanout {
     let Some(gpu) = from_c(gpu).and_then(|g| g.gpu()) else { return std::ptr::null_mut() };
-    let made = MgrasCompose::new(gpu, width, height).and_then(|c| Ok(SgiGpuMgrasScanout { compose: Arc::new(c), worker: Worker::new("sgi-gpu mgras scanout")? }));
+    let made = MgrasCompose::new(&gpu, width, height).and_then(|c| Ok(SgiGpuMgrasScanout { compose: Arc::new(c), worker: Worker::new("sgi-gpu mgras scanout")? }));
     match made {
         Ok(sc) => Box::into_raw(Box::new(sc)),
         Err(e) => {
@@ -430,7 +430,7 @@ mod tests {
     /// Random banks, overlay and tables composed on the GPU and compared with
     /// the C resolve word for word. Returns (differing, total).
     fn compare(gpu: &Arc<Gpu>, rounds: u32, spoil: bool) -> (usize, usize) {
-        let compose = MgrasCompose::new(gpu, W, H).unwrap();
+        let compose = MgrasCompose::new(&gpu, W, H).unwrap();
         let frame = SgiGpuFrame::new(gpu, W, H).unwrap();
         let planes: Vec<wgpu::Buffer> = (0..5).map(|i| plane_buffer(gpu, &format!("plane {i}"), (W * H) as usize)).collect();
         let mut r = Rng(0x9e37_79b9_7f4a_7c15);

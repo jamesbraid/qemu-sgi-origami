@@ -2,7 +2,9 @@
 //! VPro drawing: flat triangles and clears on a colour plane, with the coverage rule of
 //! sgi_soft_owns; a minimal kernel, not iris's, reusing only iris's `i64.wgsl`.
 
-use std::sync::OnceLock;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use sgi_gpu_core::library::I64;
 use sgi_gpu_core::shader::Source;
@@ -46,7 +48,7 @@ struct Kernels {
     clear: wgpu::ComputePipeline,
 }
 
-static KERNELS: OnceLock<Result<Kernels, String>> = OnceLock::new();
+static KERNELS: Mutex<Option<Result<Arc<Kernels>, String>>> = Mutex::new(None);
 
 fn entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -74,8 +76,13 @@ fn build(gpu: &Gpu) -> Result<Kernels, String> {
     })
 }
 
-fn kernels(gpu: &Gpu) -> Result<&'static Kernels, String> {
-    KERNELS.get_or_init(|| build(gpu)).as_ref().map_err(Clone::clone)
+fn kernels(gpu: &Gpu) -> Result<Arc<Kernels>, String> {
+    KERNELS.lock().get_or_insert_with(|| build(gpu).map(Arc::new)).clone()
+}
+
+/// Drop the pipelines, which hold the device open, before it closes.
+pub(crate) fn forget() {
+    *KERNELS.lock() = None;
 }
 
 /// The words of a job over `bx` (x0, y0, x1, y1), already within the plane.
@@ -93,7 +100,7 @@ fn header(count: usize, plane: &SgiGpuPlane, bx: [i32; 4]) -> Vec<u32> {
 fn run(plane: &SgiGpuPlane, clear: bool, words: &[u32], bx: [i32; 4]) -> u64 {
     let dev = plane.device();
     let Some(gpu) = dev.gpu() else { return 0 };
-    let k = match kernels(gpu) {
+    let k = match kernels(&gpu) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("sgi-gpu: vpro kernel: {e}");
