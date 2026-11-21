@@ -724,8 +724,8 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
     size_t wlen = sizeof(w), pos;
     const uint8_t *offers = msg + sizeof(h);
     size_t left = hdr->length - sizeof(h);
-    bool test_ok, steer_ok, gpu_ok = false, bad = false;
-    unsigned idx = 0, n_acc = 0, gpu_idx = 0, gpu_ver = 1;
+    bool test_ok, gpu_ok = false, bad = false;
+    unsigned idx = 0, n_acc = 0, gpu_idx = 0, steer_ver = 0, gpu_ver = 1;
     size_t gpu_len = sizeof(DShmGpuAccept);
     Error *err = NULL;
 #ifdef CONFIG_DARWIN
@@ -757,7 +757,7 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
         }
     }
     test_ok = offers_have(offers, left, h.n_ext, DSHM_EXT_TEST, &bad);
-    steer_ok = offers_have(offers, left, h.n_ext, DSHM_EXT_STEER, &bad);
+    offer_find(offers, left, h.n_ext, DSHM_EXT_STEER, 2, &steer_ver, &bad);
     if (DSHM_GPU_CLASS) {
         /* version 2 carries the adapter, which a producer may not know yet */
         gpu_ok = offer_find(offers, left, h.n_ext, DSHM_GPU_EXT,
@@ -801,7 +801,8 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
     v->max_width = h.max_width ? h.max_width : UINT32_MAX;
     v->max_height = h.max_height ? h.max_height : UINT32_MAX;
     v->ext_test = d->x_test && (v->features & DSHM_FEAT_TEST) && test_ok;
-    v->ext_steer = steer_ok && dshm_steer_wanted(d);
+    v->ext_steer = steer_ver && dshm_steer_wanted(d);
+    v->steer_ver = steer_ver;
     if (v->ext_test) {
         v->test_idx = ++idx;
         n_acc++;
@@ -845,7 +846,7 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
     snprintf((char *)w.name, sizeof(w.name), "qemu display-shm 4.0");
     wlen += n_acc * sizeof(DShmAccept);
     if (v->ext_steer) {
-        wlen += 8;
+        wlen += steer_ver > 1 ? 16 : 8;
     }
 #ifdef CONFIG_DARWIN
     gpu_len = sizeof(DShmMachAccept);
@@ -866,15 +867,19 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
         pos += sizeof(a);
     }
     if (v->ext_steer) {
-        DShmAccept a = { .version = 1, .index = v->steer_idx,
-                         .payload_len = 8 };
+        DShmAccept a = { .version = steer_ver, .index = v->steer_idx,
+                         .payload_len = steer_ver > 1 ? 16 : 8 };
 
         strcpy((char *)a.name, DSHM_EXT_STEER);
         memcpy(wb + pos, &a, sizeof(a));
         pos += sizeof(a);
         stl_le_p(wb + pos, d->steer_block_offset);
         stl_le_p(wb + pos + 4, DSHM_STEER_BLOCK_BYTES);
-        pos += 8;
+        if (steer_ver > 1) {
+            stl_le_p(wb + pos + 8, d->head_capacity);
+            stl_le_p(wb + pos + 12, 0);
+        }
+        pos += a.payload_len;
     }
     if (v->ext_gpu) {
         DShmAccept a = { .version = gpu_ver, .index = gpu_idx,
