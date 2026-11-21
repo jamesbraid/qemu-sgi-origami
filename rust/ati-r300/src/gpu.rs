@@ -336,6 +336,7 @@ impl Backend for WgpuBackend {
     }
 
     fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure> {
+        let (mode, src) = &crate::scanout::linear(mode, src);
         let mut consts = vec![0u32; SCAN_HEADER + 256];
         consts[..3].copy_from_slice(&[mode.width, mode.pitch_bytes, mode.pix]);
         consts[SCAN_HEADER..].copy_from_slice(&mode.palette);

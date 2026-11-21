@@ -9,6 +9,7 @@ mod faults;
 mod order;
 mod registers;
 mod stream;
+mod tiled;
 
 use std::sync::{Arc, Mutex};
 
