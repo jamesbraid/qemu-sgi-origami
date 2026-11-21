@@ -1225,8 +1225,8 @@ the board's frames are not made; a sink created after that is not found.
 The sink gets one frame for each frame period of the format, at the
 channel's frame rate (the first field's retrace of an interlaced format).
 The picture is 10-bit planar 4:2:2, limited range, from the head's wide
-pixels, which the KONA fills from its 8-bit picture with the top bits
-repeated (so the low two bits carry no more than that). The matrix is
+pixels, which carry ten of the gamma RAM's twelve bits for the GVO head. The
+matrix is
 BT.601 scaled to 10 bits with chroma the mean of each pixel pair, an
 *approximation*: the firmware loads a studio-range
 RGB-to-colour-difference matrix into the board's converter, but its values
@@ -1278,8 +1278,10 @@ the retrace, and a swap still waiting when the machine stops is saved with
 the engine. The engine composes the frame; the shell converts it to the
 console's pixels and gives it to the scan-out when the picture changed.
 
-A tap that asks for wide pixels gets the 8-bit frame with its top bits
-repeated, except for the DAC cursor's colours, which keep ten bits: the
+A tap that asks for wide pixels gets, for the GVO channel, ten of the gamma
+RAM's twelve bits (bits 10-9 of the option board's ``0xc006`` choose how the
+two low bits are formed). Any other channel's are the 8-bit frame with its top
+bits repeated, except for the DAC cursor's colours, which keep ten bits: the
 display chain cuts every other colour to 8 bits before the DAC (*software
 expectation*, :src:`kona 9f9c6ab2860d devices/dg/README.md`, "The far side
 of the video-controller port"; the shipped diagnostics' netlists).

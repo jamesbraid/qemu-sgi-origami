@@ -1155,8 +1155,7 @@ static void kona_resolve_row(void *opaque, unsigned y, uint32_t *dst)
 
 /*
  * Display line y at 10 bits. The engine composes the whole frame, so line 0
- * (which a wide pass resolves first) takes it. Until the engine composes
- * 10 bits this is the 8-bit frame with its top bits repeated.
+ * (which a wide pass resolves first) takes it.
  */
 static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
 {

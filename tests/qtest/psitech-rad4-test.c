@@ -3945,7 +3945,7 @@ static void test_tap_takes_each_frame_with_ten_bits(void)
         rgb_write_wat(qts, tables[i], 0, 1);
         rgb_write_wat(qts, tables[i], v[i], (v[i] << 2) + 1);
         px8 |= v[i] << (16 - 8 * i);
-        px10 |= ((v[i] << 2) + 1) << (20 - 10 * i);
+        px10 |= ((v[i] << 2) + 1) << (10 * i);
     }
     bar2_write(qts, 0, 0x00112233u);
 
