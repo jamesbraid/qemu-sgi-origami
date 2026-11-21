@@ -475,6 +475,11 @@ static void stimulus(DShmViewer *v, const DShmStimulus *m)
         }
         return;
     }
+    if (m->kind == 10) {
+        /* The head can lend GPU images (arg 1) or cannot (arg 0). */
+        dshm_head_set_lend(h, m->arg != 0);
+        return;
+    }
     if (m->kind == 9) {
         /* The producer learns its GPU's identity: linux.dmabuf version 2. */
         DisplayShmGpuAdapter a = { .render_major = 226, .render_minor = 128 };

@@ -319,8 +319,9 @@ a pattern, a seed and a step, so a viewer can compute every pixel it should
 see; it also moves and defines the cursor, changes the mode, makes the head
 wide (kind 8: an ``XB30`` picture that is each 8-bit channel with two set
 bits below it, and black as zero), tells the producer its GPU's adapter
-(kind 9: ``arg`` 0 a fixed adapter, 1 an all-zero one, which it must ignore)
-and adds or removes heads. ``CONTROL`` holds the next sample of a head (1,
+(kind 9: ``arg`` 0 a fixed adapter, 1 an all-zero one, which it must ignore),
+sets whether the head can lend GPU images (kind 10: ``arg`` 1 it can, 0 it
+cannot) and adds or removes heads. ``CONTROL`` holds the next sample of a head (1,
 2), retires the slot of a target's unsent ``FRAME`` (3), makes the next
 stimulus mark its lines from a second thread with a pause between the bit and
 the flag (4), and holds a target's socket writes (5, 6). ``INPUT_ECHO``

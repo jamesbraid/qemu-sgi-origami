@@ -265,6 +265,7 @@ struct DShmHead {
     uint32_t *ref10;            /* XB30 reference frame, width * 4 stride */
     bool ref10_valid;           /* every line has been resolved into it */
     const DShmGpuOps *gpu_ops;
+    bool lend_off;              /* the source cannot lend GPU images now */
     uint32_t gpu_next_id;
     uint32_t gpu_pending;       /* the image whose draw ends the sample */
     bool waiting_retrace;

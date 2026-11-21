@@ -2492,6 +2492,39 @@ static void test_dmabuf_import_failed(void)
     qtest_quit(qts);
 }
 
+/* A head that cannot lend moves its GPU viewer to shared memory, and back. */
+static void test_dmabuf_lend_off(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0);
+    Viewer *v = open_gpu(1, true, V_GPU_CLASS);
+    VMsg m = { };
+    VFrame f;
+
+    expect_slots(v, V_GPU_CLASS, 3);
+    v_stimulus(c, 0, 10, 0, 0, 0);
+    v_stats(c);
+    g_assert_true(v_take(v, DSHM_MSG_HEAD, &m, V_WAIT_MS));
+    v_msg_free(&m);
+    expect_slots(v, DSHM_STORAGE_SHM, 3);
+    v_pattern(v, 0, 1, 4, 6);
+    g_assert_true(fresh_frame(v, 0, 0, &f));
+    v_check_picture(v, &f, 1, 4, 6);
+    v_release(v, &f);
+
+    v_stimulus(c, 0, 10, 0, 0, 1);
+    v_stats(c);
+    g_assert_true(v_take(v, DSHM_MSG_HEAD, &m, V_WAIT_MS));
+    v_msg_free(&m);
+    expect_slots(v, V_GPU_CLASS, 3);
+    v_pattern(v, 0, 1, 5, 2);
+    g_assert_true(fresh_frame(v, 0, f.serial, &f));
+    check_gpu_picture(v, &f, 1, 5, 2);
+    v_close(c);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* A new mode gets new images of its size. */
 static void test_dmabuf_mode_change(void)
 {
@@ -2678,6 +2711,7 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/dmabuf-leases", test_dmabuf_leases);
     qtest_add_func("display-shm/dmabuf-import-failed",
                    test_dmabuf_import_failed);
+    qtest_add_func("display-shm/dmabuf-lend-off", test_dmabuf_lend_off);
     qtest_add_func("display-shm/dmabuf-mode-change", test_dmabuf_mode_change);
 #ifdef CONFIG_DARWIN
     qtest_add_func("display-shm/iosurface-latency", test_iosurface_latency);

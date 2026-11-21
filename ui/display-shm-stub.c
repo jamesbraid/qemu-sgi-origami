@@ -109,3 +109,7 @@ void dshm_head_gpu_publish(DShmHead *h, uint32_t id)
 void dshm_head_gpu_abort(DShmHead *h, uint32_t id)
 {
 }
+
+void dshm_head_set_lend(DShmHead *h, bool lend)
+{
+}

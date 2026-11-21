@@ -493,7 +493,8 @@ static bool vh_gpu_ok(DShmVH *vh)
     DShmSet *set;
 
     if (!DSHM_GPU_CLASS || !vh->v->ext_gpu || vh->gpu_off ||
-        !vh->h->gpu_ops || !dshm_storage_has(vh->v->storage, DSHM_GPU_CLASS)) {
+        vh->h->lend_off || !vh->h->gpu_ops ||
+        !dshm_storage_has(vh->v->storage, DSHM_GPU_CLASS)) {
         return false;
     }
     QTAILQ_FOREACH(set, &vh->h->sets, next) {
@@ -1268,6 +1269,29 @@ void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops)
         DShmVH *vh = viewer_vh(d->viewers[i], h);
 
         if (vh && d->viewers[i]->ready && vh->set && vh_gpu_ok(vh)) {
+            vh_rehome(vh, false);
+        }
+    }
+}
+
+void dshm_head_set_lend(DShmHead *h, bool lend)
+{
+    DisplayShm *d;
+
+    if (!h || h->lend_off == !lend) {
+        return;
+    }
+    h->lend_off = !lend;
+    d = h->d;
+    if (!d || h->idx == UINT_MAX || !h->present) {
+        return;
+    }
+    for (unsigned i = 0; i < d->n_viewers; i++) {
+        DShmVH *vh = viewer_vh(d->viewers[i], h);
+
+        /* Off: leave the GPU set, which would freeze. On: take it. */
+        if (vh && d->viewers[i]->ready && vh->set &&
+            (lend ? vh_gpu_ok(vh) : vh->set->gpu)) {
             vh_rehome(vh, false);
         }
     }
