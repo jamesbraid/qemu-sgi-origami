@@ -38,6 +38,23 @@ int ati_r300_observe(IrisEngine *h, int32_t x0, int32_t y0, int32_t x1,
                      int32_t y1);
 
 /*
+ * A CPU access to board memory through BAR 0: len bytes at aperture offset
+ * off, read into buf or, when write is not 0, stored from it, laid out as the
+ * surface registers say. ERROR if any of the range is outside the memory
+ * (reads give zeros there, stores are dropped).
+ */
+int ati_r300_aperture(IrisEngine *h, uint64_t off, uint8_t *buf, size_t len,
+                      int write);
+
+/*
+ * The ranges of BAR 0 that ati_r300_aperture must serve, one per surface
+ * slot: out[2n] is the start and out[2n + 1] the end (exclusive), equal where
+ * the slot has none. Everything outside them is plain board memory. Call it
+ * after the surface registers may have changed. out holds 16 values.
+ */
+int ati_r300_aperture_spans(IrisEngine *h, uint64_t *out);
+
+/*
  * Copy head 0 or 1's picture into buf (cap 32-bit words): 0x00RRGGBB a pixel (as sgi_odyssey_scanout),
  * row by row from the top. *w and *hgt are set to the frame's size: 0 by 0
  * while the head is off or its mode is refused (OK, nothing copied; the

@@ -172,6 +172,7 @@ fn tile_size_micro(bpp: u32) -> Option<(u32, u32)> {
 
 /// Byte offset of pixel (`x`, `y`) in a macro-tiled surface; the block index mixes the absolute
 /// block column and row. *Software expectation*: voyager a31c7fd `tiled-scanout.md`.
+#[inline]
 pub fn tiled_addr(x: u32, y: u32, bpp: u32, pitch_px: u32, micro: bool) -> u64 {
     let (mw, mh) = if micro {
         tile_size_micro(bpp).expect("micro tiling has no 16-byte form")

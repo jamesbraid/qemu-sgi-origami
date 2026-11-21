@@ -126,6 +126,61 @@ pub unsafe extern "C" fn ati_r300_observe(
     }
 }
 
+/// A CPU access to board memory through BAR 0: `len` bytes at aperture offset `off`, read into
+/// `buf` or, when `write` is not 0, stored from it, laid out as the surface registers say. ERROR
+/// if any of the range is outside the memory (reads give zeros there, stores are dropped).
+///
+/// # Safety
+/// `h` is a live R300 handle and `buf` points to `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_aperture(
+    h: *mut IrisEngine,
+    off: u64,
+    buf: *mut u8,
+    len: usize,
+    write: c_int,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::CpuWrote, IRIS_ENGINE_FAULT, |e| {
+            if buf.is_null() && len != 0 {
+                return IRIS_ENGINE_ERROR;
+            }
+            let data = if len == 0 {
+                &mut []
+            } else {
+                std::slice::from_raw_parts_mut(buf, len)
+            };
+            if e.aperture(off, data, write != 0) {
+                IRIS_ENGINE_OK
+            } else {
+                IRIS_ENGINE_ERROR
+            }
+        })
+    }
+}
+
+/// The ranges of BAR 0 that `ati_r300_aperture` must serve, one per surface slot: `out[2n]` is the
+/// start and `out[2n + 1]` the end (exclusive), equal where the slot has none. Everything outside
+/// them is plain board memory. Call it after the surface registers may have changed.
+///
+/// # Safety
+/// `h` is a live R300 handle and `out` points to 16 `uint64_t`.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_aperture_spans(h: *mut IrisEngine, out: *mut u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::CpuWrote, IRIS_ENGINE_FAULT, |e| {
+            if out.is_null() {
+                return IRIS_ENGINE_ERROR;
+            }
+            for (n, (lo, hi)) in e.aperture_spans().into_iter().enumerate() {
+                *out.add(2 * n) = lo;
+                *out.add(2 * n + 1) = hi;
+            }
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
 /// Copy head `head`'s (0 or 1) composed picture, one `0x00RRGGBB` word a pixel, row by row from
 /// the top, into `buf` (`cap` words). `*w` and `*hgt` are set to the frame's size: 0 by 0 while
 /// the head is off or its mode is refused (OK, nothing copied), and the size needed when `cap` is

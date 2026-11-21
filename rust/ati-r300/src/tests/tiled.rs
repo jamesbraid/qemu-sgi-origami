@@ -192,3 +192,65 @@ fn a_picture_whose_source_overflows_32_bits_is_refused_not_a_panic() {
     assert_eq!(b.eng.picture(Head::One, &mut v).unwrap(), None);
     assert!(b.notes().join("\n").contains("past the board memory"));
 }
+
+/// Surface 0 over the first 64 KB, macro tiled, 256 bytes a row (the info word counts 8 bytes).
+fn surface0(b: &mut Bench, info: u32) {
+    b.wr(0xb04, 0);
+    b.wr(0xb08, 0xffff);
+    b.wr(0xb0c, info);
+}
+
+#[test]
+fn the_cpu_draws_a_linear_picture_through_a_tiled_surface_and_the_head_shows_it() {
+    let (w, h) = (64u32, 32u32);
+    let mut b = Bench::new(Box::new(Cpu));
+    surface0(&mut b, 1 << 16 | 32);
+    for y in 0..h {
+        for x in 0..w {
+            let mut px = value(x, y).to_le_bytes();
+            assert!(b.eng.aperture(u64::from((y * w + x) * 4), &mut px, true));
+        }
+    }
+    program(&mut b, HEADS[0].1, 6, (w, h), w, 0x8e00, 0);
+    let shown = picture(&mut b, Head::One);
+    for y in 0..h {
+        for x in 0..w {
+            assert_eq!(
+                shown[(y * w + x) as usize] & 0xff_ffff,
+                value(x, y),
+                "{x},{y}"
+            );
+        }
+    }
+    // The CPU reads back what it wrote, through the same surface.
+    let mut px = [0u8; 4];
+    assert!(b.eng.aperture(u64::from((5 * w + 9) * 4), &mut px, false));
+    assert_eq!(u32::from_le_bytes(px), value(9, 5));
+}
+
+#[test]
+fn the_aperture_stays_linear_outside_a_surface_with_translation_off_and_for_micro_tiling() {
+    let mut b = Bench::new(Box::new(Cpu));
+    surface0(&mut b, 1 << 16 | 32);
+    let word = |b: &mut Bench, off: u64| {
+        let mut px = [0u8; 4];
+        b.eng.aperture(off, &mut px, false);
+        u32::from_le_bytes(px)
+    };
+    // Row 1 of the surface is at 0x40 in memory; past the upper bound nothing moves.
+    b.eng.aperture(256, &mut 0x1111_1111u32.to_le_bytes(), true);
+    b.eng
+        .aperture(0x1_0100, &mut 0x2222_2222u32.to_le_bytes(), true);
+    b.wr(0xb00, 1 << 8);
+    assert_eq!((word(&mut b, 0x40), word(&mut b, 256)), (0x1111_1111, 0));
+    assert_eq!(word(&mut b, 0x1_0100), 0x2222_2222);
+    b.wr(0xb00, 0);
+    assert_eq!(word(&mut b, 256), 0x1111_1111);
+    // Micro tiling is not modelled: linear, with a note.
+    surface0(&mut b, 3 << 16 | 32);
+    assert_eq!(b.eng.aperture_spans()[0], (0, 0));
+    b.eng.aperture(256, &mut 0x3333_3333u32.to_le_bytes(), true);
+    b.wr(0xb00, 1 << 8);
+    assert_eq!(word(&mut b, 256), 0x3333_3333);
+    assert!(b.notes().iter().any(|n| n.contains("surface 0")));
+}

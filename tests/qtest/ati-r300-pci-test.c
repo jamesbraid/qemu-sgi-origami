@@ -16,6 +16,8 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "libqos/pci-pc.h"
+#include <sys/un.h>
+#include <sys/wait.h>
 #include "hw/pci/pci_regs.h"
 #include "ati-r300-common.h"
 #include "sgi-migrate.h"
@@ -483,6 +485,198 @@ static void test_migration(void)
     g_rmdir(dir);
 }
 
+/* Whether BAR 0 has a trapped page range: a surface is set. */
+static bool fb_trapped(Card *c)
+{
+    g_autofree char *tree = qtest_hmp(c->qts, "info mtree -f");
+
+    return strstr(tree, "ati-r300.fb-surface") != NULL;
+}
+
+/* Surface 0: the first 64 KiB, macro tiled, 256-byte rows. */
+static void set_surface(Card *c)
+{
+    reg_write(c, 0xb04, 0);
+    reg_write(c, 0xb08, 0xffff);
+    reg_write(c, 0xb0c, 1 << 16 | 32);
+}
+
+/* Row 1 of a 256-byte-row macro-tiled surface is 0x40 into memory. */
+static void check_tiled_store(Card *c)
+{
+    qtest_writel(c->qts, BAR0_ADDR + 256, 0x5a5a5a5a);
+    reg_write(c, 0xb00, 1 << 8);
+    g_assert_cmphex(qtest_readl(c->qts, BAR0_ADDR + 0x40), ==, 0x5a5a5a5a);
+}
+
+/*
+ * The pages BAR 0 sends through the surface registers follow them: a write
+ * to the registers, a reset, a surface the command processor sets, and a
+ * migrated card all rebuild them.
+ */
+static void test_fb_surfaces_follow_the_registers(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-surface-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    /* One type-0 packet: three registers from SURFACE0_LOWER_BOUND. */
+    const uint32_t pkt[4] = {
+        (0xb04 >> 2) | 2u << 16, 0, 0xffff, 1 << 16 | 32
+    };
+    uint32_t ring[4];
+    Card *c = card_start(NULL, NULL);
+    Card *from, *to;
+
+    enable(c);
+    g_assert_false(fb_trapped(c));
+    set_surface(c);
+    g_assert_true(fb_trapped(c));
+    qtest_qmp_assert_success(c->qts, "{'execute': 'system_reset'}");
+    qtest_clock_step(c->qts, 1000000);
+    /* The reset returned the configuration space too: decode again. */
+    enable(c);
+    g_assert_false(fb_trapped(c));
+    card_quit(c);
+
+    /* The command processor sets one, with no register write after. */
+    c = card_start(NULL, NULL);
+    for (unsigned i = 0; i < 4; i++) {
+        ring[i] = cpu_to_le32(pkt[i]);
+    }
+    qtest_memwrite(c->qts, RING, ring, sizeof(ring));
+    enable(c);
+    reg_write(c, R_CP_RB_BASE, RING);
+    reg_write(c, R_CP_RB_CNTL, 7 | 0x3f << 8);
+    reg_write(c, R_CP_RB_RPTR_ADDR, RING + 0x1000);
+    reg_write(c, R_CP_CSQ_CNTL, 8u << 28);
+    reg_write(c, R_CP_RB_WPTR, 4);
+    qtest_clock_step(c->qts, 10 * 1000 * 1000);
+    g_assert_true(fb_trapped(c));
+    check_tiled_store(c);
+    card_quit(c);
+
+    from = card_start("", NULL);
+    to = card_start_with("-incoming defer", "", NULL);
+    enable(from);
+    set_surface(from);
+    qtest_writel(from->qts, BAR0_ADDR + 256, 0x5a5a5a5a);
+    qtest_qmp_assert_success(to->qts,
+        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
+    sgi_migrate_stopped(from->qts, uri);
+    sgi_wait_migration(to->qts, "completed");
+    g_assert_true(fb_trapped(to));
+    g_assert_cmphex(qtest_readl(to->qts, BAR0_ADDR + 256), ==, 0x5a5a5a5a);
+    card_quit(from);
+    card_quit(to);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
+/* Send lines to a raw qtest socket, and read one reply line each. */
+static void raw_send(int fd, const char *lines)
+{
+    g_assert_cmpint(write(fd, lines, strlen(lines)), ==, strlen(lines));
+}
+
+static char *raw_reply(int fd)
+{
+    GString *line = g_string_new(NULL);
+    char c;
+
+    while (read(fd, &c, 1) == 1 && c != '\n') {
+        g_string_append_c(line, c);
+    }
+    return g_string_free(line, false);
+}
+
+/*
+ * A store made right after the surface registers, before the main loop runs
+ * again, already goes through them: libqtest answers each command before it
+ * sends the next, which lets the card's bottom half in, so this speaks the
+ * qtest protocol on its own socket and sends the four commands at once.
+ */
+static void test_fb_store_straight_after_the_surface_registers(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-raw-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "qtest.sock", NULL);
+    g_autofree char *bin = g_strdup(qtest_qemu_binary(NULL));
+    g_autofree char *qtest =
+        g_strdup_printf("unix:%s,server=on,wait=off", sock);
+    char *argv[] = { bin, (char *)"-display", (char *)"none",
+                     (char *)"-nodefaults", (char *)"-machine",
+                     (char *)"pc", (char *)"-accel", (char *)"qtest",
+                     (char *)"-qtest", qtest, (char *)"-device",
+                     (char *)"ati-r300,addr=4", NULL };
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    g_autofree char *reply = NULL;
+    GPid pid;
+    int fd;
+
+    g_assert_true(g_spawn_async(NULL, argv, NULL,
+                                G_SPAWN_DO_NOT_REAP_CHILD |
+                                G_SPAWN_STDOUT_TO_DEV_NULL |
+                                G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &pid,
+                                NULL));
+    for (unsigned i = 0; i < 200 && access(sock, F_OK); i++) {
+        g_usleep(50000);
+    }
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    g_assert_cmpuint(strlen(sock), <, sizeof(addr.sun_path));
+    strcpy(addr.sun_path, sock);
+    g_assert_cmpint(connect(fd, (struct sockaddr *)&addr, sizeof(addr)), ==, 0);
+
+    /* Decode BAR 0 and 2 of the card at slot 4. */
+    raw_send(fd, "outl 0xcf8 0x80002010\noutl 0xcfc 0xe0000000\n"
+                 "outl 0xcf8 0x80002018\noutl 0xcfc 0xe8000000\n"
+                 "outl 0xcf8 0x80002004\noutl 0xcfc 0x6\n");
+    for (unsigned i = 0; i < 6; i++) {
+        g_free(raw_reply(fd));
+    }
+    raw_send(fd, "writel 0xe8000b04 0x0\nwritel 0xe8000b08 0xffff\n"
+                 "writel 0xe8000b0c 0x10020\nwritel 0xe0000100 0x5a5a5a5a\n");
+    for (unsigned i = 0; i < 4; i++) {
+        g_free(raw_reply(fd));
+    }
+    /* Translation off shows where the store landed: row 1 is 0x40 in. */
+    raw_send(fd, "writel 0xe8000b00 0x100\nreadl 0xe0000040\n");
+    g_free(raw_reply(fd));
+    reply = raw_reply(fd);
+
+    close(fd);
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    g_spawn_close_pid(pid);
+    g_unlink(sock);
+    g_rmdir(dir);
+    g_assert_cmpstr(reply, ==, "OK 0x000000005a5a5a5a");
+}
+
+/* A tiled address past the board memory drops the access, and says so. */
+static void test_fb_access_past_the_memory_is_logged(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-surface-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *args = g_strdup_printf("-d guest_errors -D %s", log_path);
+    g_autofree char *log = NULL;
+    Card *c = card_start_with(args, NULL, NULL);
+
+    enable(c);
+    /* All 128 MiB, 5120-byte rows: the last partial tile row lands past it. */
+    reg_write(c, 0xb04, 0);
+    reg_write(c, 0xb08, 0x7ffffff);
+    reg_write(c, 0xb0c, 1 << 16 | 640);
+    qtest_writel(c->qts, BAR0_ADDR + 0x7fff7fc, 1);
+    g_assert_cmphex(qtest_readl(c->qts, BAR0_ADDR + 0x7fff7fc), ==, 0);
+    card_quit(c);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "BAR 0 write of 4 bytes at 0x7fff7fc reached "
+                                 "no board memory"));
+    g_assert_nonnull(strstr(log, "BAR 0 read of 4 bytes at 0x7fff7fc reached "
+                                 "no board memory"));
+    g_unlink(log_path);
+    g_rmdir(dir);
+}
+
 /* DAC_8BIT_EN: 8-bit VGA palette entries, else 6-bit shifted left by 2. */
 static void test_vga_palette_width(void)
 {
@@ -560,6 +754,12 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300-pci/vga-decode", test_vga_decode);
     qtest_add_func("ati-r300-pci/beside-a-vga-card", test_beside_a_vga_card);
     qtest_add_func("ati-r300-pci/migration", test_migration);
+    qtest_add_func("ati-r300-pci/fb-surfaces-follow-the-registers",
+                   test_fb_surfaces_follow_the_registers);
+    qtest_add_func("ati-r300-pci/fb-store-after-the-surface-registers",
+                   test_fb_store_straight_after_the_surface_registers);
+    qtest_add_func("ati-r300-pci/fb-access-past-the-memory",
+                   test_fb_access_past_the_memory_is_logged);
     qtest_add_func("ati-r300-pci/migration-version", test_migration_version);
     qtest_add_func("ati-r300-pci/vga-palette-width", test_vga_palette_width);
     qtest_add_func("ati-r300-pci/migration-palette",

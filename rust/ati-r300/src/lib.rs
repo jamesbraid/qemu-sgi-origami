@@ -8,6 +8,7 @@
 
 #[cfg(any(test, feature = "acceptance"))]
 pub mod acceptance;
+pub mod aperture;
 pub mod backend;
 pub mod blend;
 pub mod clip;
