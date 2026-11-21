@@ -475,6 +475,17 @@ static void stimulus(DShmViewer *v, const DShmStimulus *m)
         }
         return;
     }
+    if (m->kind == 9) {
+        /* The producer learns its GPU's identity: linux.dmabuf version 2. */
+        DisplayShmGpuAdapter a = { .render_major = 226, .render_minor = 128 };
+
+        for (unsigned i = 0; i < 16 && !m->arg; i++) {
+            a.device_uuid[i] = 0x10 + i;
+            a.driver_uuid[i] = 0xa0 + i;
+        }
+        dshm_set_gpu_adapter(&a);
+        return;
+    }
     if (m->kind == 8) {
         /* The head carries 10 bits (arg 1) or is 8-bit again. */
         if (t) {

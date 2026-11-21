@@ -205,12 +205,23 @@ with ``SAMPLE_NOW`` is answered by the draw in flight, or the next.
 to shared memory at once, as does a producer that cannot allocate the images;
 ``SET_STORAGE`` offers the class again.
 
-The producer does not yet learn which formats, modifiers and adapter a viewer
+Version 2 names the producer's adapter. A viewer offers ``version_max`` 2 (the
+offer payload is still eight bytes) and, if the producer knows its adapter,
+is accepted at version 2 with a 48-byte payload: the eight bytes of version 1,
+``device_uuid`` and ``driver_uuid`` (sixteen bytes each, as Vulkan's
+``VkPhysicalDeviceIDProperties`` reports them for that adapter), then the
+render node's ``major`` and ``minor`` as two u32. A viewer on another adapter
+leaves class 2 out of ``SET_STORAGE``, or answers ``IMPORT_FAILED`` with reason
+``ADAPTER``, and keeps shared memory. A viewer that offers only version 1, and
+any viewer of a producer that does not know its adapter, gets version 1 and
+its eight bytes.
+
+The producer does not yet learn which formats and modifiers a viewer
 imports. It lends a linear XRGB8888 image on its own adapter to any viewer
 that offers both halves, and a viewer that cannot import it (another GPU, no
 linear import) answers ``IMPORT_FAILED`` and falls back to shared memory.
-Listing the viewer's formats, modifiers and adapter in ``HELLO`` is left for a
-later protocol step.
+Listing the viewer's formats and modifiers in ``HELLO`` is left for a later
+protocol step.
 
 Bit 1 of ``frame_flags`` is reserved for a sync_file fd on ``FRAME`` that
 would replace the producer's wait. Nothing sets it yet.
@@ -296,15 +307,17 @@ feature. ``STIMULUS`` changes the test head's picture to a pure function of
 a pattern, a seed and a step, so a viewer can compute every pixel it should
 see; it also moves and defines the cursor, changes the mode, makes the head
 wide (kind 8: an ``XB30`` picture that is each 8-bit channel with two set
-bits below it, and black as zero) and adds or removes heads. ``CONTROL``
-holds the next sample of a head (1, 2), retires the slot of a target's unsent
-``FRAME`` (3), makes the next stimulus mark its lines from a second thread
-with a pause between the bit and the flag (4), and holds a target's socket
-writes (5, 6). ``INPUT_ECHO`` reports each event as it reaches the guest's input layer, and ``STATS`` reports the
-producer's counters: ten u64 from offset 8 (samples, fills, lines produced,
-stored and copied, bytes copied, publishes, frames sent, wake-ups, retained
-bytes), then the u32 ``sets`` at 88 and ``max_queued`` at 92, then two
-u64: ``frames_acked`` at 96 and ``frames_replaced`` at 104 (the counters
+bits below it, and black as zero), tells the producer its GPU's adapter
+(kind 9: ``arg`` 0 a fixed adapter, 1 an all-zero one, which it must ignore)
+and adds or removes heads. ``CONTROL`` holds the next sample of a head (1,
+2), retires the slot of a target's unsent ``FRAME`` (3), makes the next
+stimulus mark its lines from a second thread with a pause between the bit and
+the flag (4), and holds a target's socket writes (5, 6). ``INPUT_ECHO``
+reports each event as it reaches the guest's input layer, and ``STATS``
+reports the producer's counters: ten u64 from offset 8 (samples, fills, lines
+produced, stored and copied, bytes copied, publishes, frames sent, wake-ups,
+retained bytes), then the u32 ``sets`` at 88 and ``max_queued`` at 92, then
+two u64: ``frames_acked`` at 96 and ``frames_replaced`` at 104 (the counters
 above). A viewer reads ``STATS`` by its length: it only grows by appending.
 
 Not yet

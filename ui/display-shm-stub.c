@@ -81,6 +81,10 @@ void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops)
 {
 }
 
+void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter)
+{
+}
+
 void dshm_head_gpu_ready(DShmHead *h)
 {
 }

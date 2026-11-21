@@ -48,6 +48,7 @@ typedef int DShmHandle;
 #if defined(CONFIG_LINUX)
 #define DSHM_GPU_CLASS DSHM_STORAGE_DMABUF
 #define DSHM_GPU_EXT DSHM_EXT_DMABUF
+#define DSHM_GPU_VERSION_MAX 2
 #elif defined(_WIN32)
 #define DSHM_GPU_CLASS DSHM_STORAGE_WIN32
 #define DSHM_GPU_EXT DSHM_EXT_WIN32
@@ -57,6 +58,9 @@ typedef int DShmHandle;
 #else
 #define DSHM_GPU_CLASS 0
 #define DSHM_GPU_EXT ""
+#endif
+#ifndef DSHM_GPU_VERSION_MAX
+#define DSHM_GPU_VERSION_MAX 1
 #endif
 
 /* One shared allocation with one handle. */
@@ -218,6 +222,7 @@ struct DShmViewer {
     uint64_t sync_pending;
     bool ext_test, ext_steer;
     bool ext_gpu;               /* linux.dmabuf accepted */
+    uint8_t gpu_ver;            /* the version linux.dmabuf was accepted at */
 };
 
 struct DShmHead {

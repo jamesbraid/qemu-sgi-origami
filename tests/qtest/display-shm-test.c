@@ -2199,6 +2199,55 @@ static void expect_slots(Viewer *v, uint32_t storage, unsigned n)
     }
 }
 
+#ifdef CONFIG_LINUX
+/* Version 2 names the adapter once the producer knows it; 1 stays as it was. */
+static void test_dmabuf_v2(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0), *v;
+
+    v = v_open(sock_path, (VOpts) { .credit = 1, .test = true, .dmabuf = true,
+                                    .dmabuf_max = 2,
+                                    .storage1 = V_GPU_CLASS });
+    /* no adapter known yet: the version both can speak without it */
+    g_assert_cmpuint(v->gpu_ver, ==, 1);
+    g_assert_cmpuint(v->gpu_len, ==, 8);
+    v_close(v);
+    /* an all-zero adapter is not one */
+    v_stimulus(c, 0, 9, 0, 0, 1);
+    v_stats(c);
+    v = v_open(sock_path, (VOpts) { .credit = 1, .test = true, .dmabuf = true,
+                                    .dmabuf_max = 2,
+                                    .storage1 = V_GPU_CLASS });
+    g_assert_cmpuint(v->gpu_ver, ==, 1);
+    v_close(v);
+    v_stimulus(c, 0, 9, 0, 0, 0);
+    v_stats(c);
+    v = v_open(sock_path, (VOpts) { .credit = 1, .test = true, .dmabuf = true,
+                                    .dmabuf_max = 2,
+                                    .storage1 = V_GPU_CLASS });
+    g_assert_cmpuint(v->gpu_ver, ==, 2);
+    g_assert_cmpuint(v->gpu_len, ==, 48);
+    g_assert_cmpuint(le32(v->gpu_acc), ==, DSHM_ALLOC_GPU);
+    g_assert_cmpuint(le32(v->gpu_acc + 4), ==, 0);
+    for (unsigned i = 0; i < 16; i++) {
+        g_assert_cmpuint(v->gpu_acc[8 + i], ==, 0x10 + i);
+        g_assert_cmpuint(v->gpu_acc[24 + i], ==, 0xa0 + i);
+    }
+    g_assert_cmpuint(le32(v->gpu_acc + 40), ==, 226);
+    g_assert_cmpuint(le32(v->gpu_acc + 44), ==, 128);
+    expect_slots(v, V_GPU_CLASS, 3);
+    v_close(v);
+    /* a viewer that offers only version 1 gets the 8 bytes it always did */
+    v = open_gpu(1, true, V_GPU_CLASS);
+    g_assert_cmpuint(v->gpu_ver, ==, 1);
+    g_assert_cmpuint(v->gpu_len, ==, 8);
+    v_close(v);
+    v_close(c);
+    qtest_quit(qts);
+}
+#endif
+
 /* A frame drawn by the GPU stand-in, none of it copied by the producer. */
 static void test_dmabuf_frames(void)
 {
@@ -2525,6 +2574,9 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/dmabuf-gpu-opens-late",
                    test_dmabuf_gpu_opens_late);
     qtest_add_func("display-shm/dmabuf-negotiation", test_dmabuf_negotiation);
+#ifdef CONFIG_LINUX
+    qtest_add_func("display-shm/dmabuf-v2", test_dmabuf_v2);
+#endif
     qtest_add_func("display-shm/dmabuf-one-viewer", test_dmabuf_one_viewer);
     qtest_add_func("display-shm/dmabuf-leases", test_dmabuf_leases);
     qtest_add_func("display-shm/dmabuf-import-failed",

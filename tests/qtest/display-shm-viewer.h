@@ -124,6 +124,8 @@ typedef struct Viewer {
     size_t state_size;
     unsigned test_idx, steer_idx, steer_block_off;
     uint32_t gpu_alloc;         /* the GPU extension accepted: the allocator */
+    unsigned gpu_ver, gpu_len;  /* the accept's version and payload size */
+    uint8_t gpu_acc[48];        /* and the payload, up to its 48 bytes */
 #ifdef CONFIG_DARWIN
     uint64_t mach_token;        /* macos.iosurface: accepted with these */
     char mach_service[DSHM_MACH_SERVICE_BYTES];
@@ -523,6 +525,7 @@ typedef struct VOpts {
     uint32_t credit;
     uint32_t storage0, storage1;
     bool test, steer, dmabuf;
+    uint16_t dmabuf_max;        /* offered version_max, 0 for 1 */
     uint32_t max_w, max_h;
     const char *name;
     uint32_t prev_id;           /* the last connection, for ORPHANS */
@@ -614,7 +617,7 @@ static inline Viewer *v_open(const char *path, VOpts o)
     if (o.dmabuf) {
         snprintf((char *)hello + off, 32, "%s", V_GPU_EXT);
         stw_le_p(hello + off + 32, 1);
-        stw_le_p(hello + off + 34, 1);
+        stw_le_p(hello + off + 34, o.dmabuf_max ? o.dmabuf_max : 1);
         stl_le_p(hello + off + 36, 8);
         off += 48;
         n_ext++;
@@ -649,6 +652,9 @@ static inline Viewer *v_open(const char *path, VOpts o)
                 v->steer_block_off = le32(a + 40);
             } else if (!strcmp((const char *)a, V_GPU_EXT)) {
                 v->gpu_alloc = le32(a + 40);
+                v->gpu_ver = le16(a + 32);
+                v->gpu_len = plen;
+                memcpy(v->gpu_acc, a + 40, MIN(plen, sizeof(v->gpu_acc)));
 #ifdef CONFIG_DARWIN
                 v->mach_token = le64(a + 48);
                 g_assert_cmpuint(strnlen((const char *)a + 56,

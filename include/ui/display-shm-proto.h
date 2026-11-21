@@ -327,6 +327,16 @@ typedef struct DShmGpuAccept {          /* 8 bytes */
     uint32_t flags;
 } DShmGpuAccept;
 
+/* linux.dmabuf version 2: the producer's adapter, for the viewer to match. */
+typedef struct DShmGpuAccept2 {         /* 48 bytes */
+    uint32_t allocator;
+    uint32_t flags;
+    uint8_t device_uuid[16];            /* VkPhysicalDeviceIDProperties */
+    uint8_t driver_uuid[16];
+    uint32_t render_major;              /* the render node's dev_t */
+    uint32_t render_minor;
+} DShmGpuAccept2;
+
 /* REGION payload of a dma-buf slot; the fd rides the message. */
 typedef struct DShmGpuRegion {          /* 32 bytes */
     uint32_t fourcc;
@@ -608,6 +618,10 @@ DSHM_CHECK(DShmFrame, input_seq, 60);
 DSHM_CHECK(DShmFrame, lease_seq, 64);
 QEMU_BUILD_BUG_ON(sizeof(DShmGpuOffer) != 8);
 QEMU_BUILD_BUG_ON(sizeof(DShmGpuAccept) != 8);
+QEMU_BUILD_BUG_ON(sizeof(DShmGpuAccept2) != 48);
+DSHM_CHECK(DShmGpuAccept2, device_uuid, 8);
+DSHM_CHECK(DShmGpuAccept2, driver_uuid, 24);
+DSHM_CHECK(DShmGpuAccept2, render_major, 40);
 QEMU_BUILD_BUG_ON(sizeof(DShmGpuRegion) != 32);
 QEMU_BUILD_BUG_ON(sizeof(DShmMachAccept) != 80);
 QEMU_BUILD_BUG_ON(sizeof(DShmMachRegister) != 8);
