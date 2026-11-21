@@ -151,6 +151,24 @@ read-only. A viewer closed with input unread sees its connection reset, so
 an ``ERROR`` sent just before the close, such as ``LIMIT`` for a full output
 queue, can be lost.
 
+``REGION_GONE`` is the producer's last word about a region: it never writes
+that slot again and never reuses the id. A viewer's import stays valid after
+it, because the operating system keeps the memory while any descriptor,
+handle or IOSurface port refers to it; the contents are the last picture the
+slot held. The viewer's reference is the only thing that frees it, so a
+viewer drops its descriptor, handle or port when it has finished with the
+slot. On Windows the producer closes nothing in the viewer's process once the
+first byte of a ``REGION`` has gone out. A handle the viewer did not take
+(its ``HANDLES_SEEN`` count short of the handles started) is the viewer's to
+close. The producer's ``ORPHANS`` is a best effort, not a promise: it keeps a
+record for each connection that ended with such handles, at most 8 (the oldest
+is dropped), and discards records older than 60 seconds only when another
+connection ends, so a ``HELLO`` is not checked against a clock. A ``HELLO``
+whose ``prev_viewer_id``, ``prev_session_id`` and process all match a record
+is answered once with the handles still open, and the record is then gone. A
+viewer that restarted gets nothing, and a handle not claimed that way stays
+open until the viewer's process exits.
+
 Wide pixels
 ===========
 
