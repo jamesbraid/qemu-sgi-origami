@@ -118,3 +118,42 @@ pub fn convert(m: &Mode, src: &[u8], out: &mut [u32]) {
         }
     }
 }
+
+const fn crc_table() -> [u32; 256] {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                0xedb8_8320 ^ c >> 1
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+
+static CRC_TABLE: [u32; 256] = crc_table();
+
+/// The fields of `0xd18` and `0xd1c` (blue, green; red, control) for a 0xFFRRGGBB picture.
+/// *Approximation*: low bits of CRC-32 per channel, the polynomial being *unknown*.
+pub fn dac_crc(px: &[u32]) -> (u32, u32) {
+    let step = |c: u32, b: u32| CRC_TABLE[((c ^ b) & 0xff) as usize] ^ c >> 8;
+    let (mut b, mut g, mut r, mut all) = (!0u32, !0u32, !0u32, !0u32);
+    for &p in px {
+        let (pb, pg, pr) = (p, p >> 8, p >> 16);
+        (b, g, r) = (step(b, pb), step(g, pg), step(r, pr));
+        all = step(step(step(all, pb), pg), pr);
+    }
+    let [b, g, r, all] = [b, g, r, all].map(|c| !c);
+    (
+        b & 0x3ff | (g & 0x3ff) << 16,
+        r & 0x3ff | (all & 0x3f) << 16,
+    )
+}

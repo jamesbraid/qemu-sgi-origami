@@ -36,6 +36,11 @@ pub use crate::regdefs::REGS;
 
 pub const GEN_INT_CNTL: u32 = 0x40;
 pub const GEN_INT_STATUS: u32 = 0x44;
+pub const DAC_CNTL: u32 = 0x58;
+/// `DAC_CNTL` bits 19 and 20 enable the DAC CRC; clearing bits 18 to 20 stops and clears it.
+pub const DAC_CRC_EN: u32 = 3 << 19;
+pub const DAC_CRC_BG: u32 = 0xd18;
+pub const DAC_CRC_R: u32 = 0xd1c;
 pub const CRTC_STATUS: u32 = 0x5c;
 pub const CRTC2_STATUS: u32 = 0x3fc;
 pub const CRTC_VLINE: u32 = 0x210;
