@@ -125,6 +125,7 @@ struct SGIMgrasState {
     bool gpu_enabled;           /* x-gpu: refused until the engine's GPU path */
     bool test_option_window;    /* x-test-option-window */
     uint8_t test_option[16];
+    SGIOverlayProvider test_overlay; /* x-test-option-window */
     bool in_pump;
     bool fault_reported;
     unsigned progress;          /* the engine's notifications, for a stall */
@@ -206,5 +207,7 @@ bool sgi_mgras_attach_option_window(SGIMgrasState *s,
                                     const SGIMgrasOptionWindowOps *ops,
                                     void *opaque);
 void sgi_mgras_detach_option_window(SGIMgrasState *s, void *opaque);
+/* Head 0's scan-out for a video board's overlay; NULL until it is realized. */
+SGIScanout *sgi_mgras_scanout(SGIMgrasState *s);
 
 #endif
