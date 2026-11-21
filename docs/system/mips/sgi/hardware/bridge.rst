@@ -704,20 +704,15 @@ completes or raises a machine check is not known, so completing is an
 *approximation*. A read of an empty slot on a real PIC, or a capture of the
 PROM's probe, would settle it. The other profiles take the failing read above.
 
-The same profile adds four things to the PIC for translated DMA: plain
-64-bit words at ``+0x48`` (the link configuration) and ``+0x280`` and
-``+0x288`` (the response buffer maps), the 1024 translation entries at
-``+0x10000``, and the translated DMA window, PCI ``0x4000_0000`` to
-``0x7fff_ffff``. An entry holds a valid bit (0), a target widget (11:8) and
-the :term:`Crosstalk` page address (47:12); the page is 4 KiB, or 16 KiB when control
-bit 21 is set, and PCI address bit 29 selects a byte swap. The layout and the
-window are from ``arch/ia64/sn/pci/pcibr/pcibr_dma.c`` in Linux and the PROM,
-rated *software expectation*. The entry's target widget is not used, because the one peer is
-reached whatever it says, and a DMA to an invalid entry or beyond the
-1024 entries fails, an *approximation*: what the device sees is not known,
-and a DMA through an invalid entry on a real PIC would settle it.
-The words reset to 0 and mean nothing to the model. Under the other
-profiles all of these accesses behave as before.
+The same profile adds plain 64-bit words at ``+0x48`` (the link configuration)
+and ``+0x280`` and ``+0x288`` (the response buffer maps) to the PIC; they reset
+to 0 and mean nothing to the model. The 1024 translation entries at
+``+0x10000`` and the translated DMA window, PCI ``0x4000_0000`` to
+``0x7fff_ffff``, belong to every runtime profile and are on the PIC page
+(:ref:`sgi-pic-mapped`). The layout and the window are from
+``arch/ia64/sn/pci/pcibr/pcibr_dma.c`` in Linux and the PROM, rated *software
+expectation*; this profile accepts the 16 KiB page bit that selects 16 KiB pages.
+Under the other profiles the plain words behave as before.
 
 The profile makes three more changes. A force-always write (``+0x180`` plus
 8 per input) sends for an input whose enable bit is clear. The kernel's DMA flush (``arch/ia64/sn/pci/pcibr/pcibr_dma.c`` and
