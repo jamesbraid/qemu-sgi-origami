@@ -1,0 +1,720 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * ATI R300 (FireGL X1) and R350 (FireGL X2) PCI graphics function: the
+ * shell around the ati-r300 engine (rust/ati-r300). The shell owns the PCI
+ * identity, the three BARs, the option ROM, the interrupt line and the
+ * consoles; the engine owns the command processor, the register state, the
+ * shaders and the draw path. The facts are in
+ * docs/system/mips/sgi/hardware/ati-r300.rst.
+ *
+ * A second type, ati-r300-secondary, is the card's config-only function 1
+ * (device 4e67): identity, no BAR.
+ */
+#include "qemu/osdep.h"
+#include "qapi/error.h"
+#include "qemu/error-report.h"
+#include "qemu/log.h"
+#include "qemu/module.h"
+#include "qemu/units.h"
+#include "qemu/timer.h"
+#include "hw/pci/pci_device.h"
+#include "hw/pci/pci_ids.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/resettable.h"
+#include "migration/vmstate.h"
+#include "system/runstate.h"
+#include "ui/console.h"
+#include "qom/object.h"
+#include "hw/display/sgi/engine-host.h"
+#include "hw/display/sgi/scanout.h"
+#include "hw/display/sgi-gpu-engine.h"
+#include "ati_r300.h"
+
+#define TYPE_ATI_R300 "ati-r300"
+#define TYPE_ATI_R300_SECONDARY "ati-r300-secondary"
+typedef struct ATIR300State ATIR300State;
+DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
+
+#define ATI_VENDOR_ID           0x1002
+#define ATI_DEVICE_R300         0x4e47  /* FireGL X1 */
+#define ATI_DEVICE_R350         0x4e4b  /* FireGL X2 */
+#define ATI_DEVICE_SECONDARY    0x4e67  /* FireGL X1 (Secondary) */
+
+#define R300_REG_SIZE           0x10000     /* BAR 2: the register window */
+#define R300_IO_SIZE            0x100       /* BAR 1 */
+#define R300_HEADS              2
+/* A mode the heads show before the guest sets one. */
+#define R300_BLANK_W            640
+#define R300_BLANK_H            480
+#define R300_SLICE_NS           (2 * SCALE_MS)
+#define R300_QUIESCE_NS         (10 * NANOSECONDS_PER_SECOND)
+/* An access that waits this long for the engine stops the machine. */
+#define R300_RETRIES            5000
+
+typedef struct R300Head {
+    ATIR300State *owner;
+    unsigned index;
+    SGIScanout sc;
+    uint32_t *pic;          /* what the head shows: w x h of 0x00RRGGBB */
+    uint32_t *next;         /* the engine's newest picture */
+    size_t cap;             /* words in each of pic and next */
+    uint32_t w, h;
+} R300Head;
+
+struct ATIR300State {
+    PCIDevice parent_obj;
+
+    MemoryRegion vram;      /* BAR 0, lent to the engine */
+    MemoryRegion regs;      /* BAR 2 */
+    MemoryRegion io;        /* BAR 1 */
+    char *product;
+    uint32_t vram_mib;
+    bool gpu_enabled;
+    SgiGpu *gpu;
+    SgiGpuRelease release;
+
+    IrisEngine *engine;
+    SGIEngineHostCtx *host;
+    QEMUBH *bh;
+    IrisEngineRun *runs;
+    size_t runs_cap;
+    VMChangeStateEntry *vm_state;
+    bool in_pump;
+    bool fault_reported;
+    uint32_t io_index;
+    uint32_t device_id;
+    R300Head head[R300_HEADS];
+
+    uint32_t engine_version;
+    uint32_t saved_len;
+    uint8_t *saved_state;
+};
+
+static void r300_fault(ATIR300State *s, const char *why)
+{
+    if (s->fault_reported) {
+        return;
+    }
+    s->fault_reported = true;
+    error_report("ati-r300: %s; stopping the machine", why);
+    qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
+}
+
+static void r300_check_fault(ATIR300State *s)
+{
+    const char *why = iris_engine_fault(s->engine);
+
+    if (why) {
+        r300_fault(s, why);
+    }
+}
+
+static void r300_update_irq(ATIR300State *s)
+{
+    pci_set_irq(&s->parent_obj, iris_engine_irq_levels(s->engine) & 1);
+}
+
+static void r300_drain(ATIR300State *s)
+{
+    IrisEngineEvent ev[32];
+    size_t n;
+
+    while ((n = iris_engine_drain_events(s->engine, ev, ARRAY_SIZE(ev)))) {
+        for (size_t i = 0; i < n; i++) {
+            const IrisEngineEvent *e = &ev[i];
+
+            switch (e->kind) {
+            case IRIS_ENGINE_EVENT_BUS_FAULT:
+                qemu_log_mask(LOG_GUEST_ERROR, "ati-r300: DMA %s at "
+                              "0x%" PRIx64 " reached no memory\n",
+                              e->data.bus_fault.write ? "write" : "read",
+                              e->data.bus_fault.addr);
+                break;
+            case IRIS_ENGINE_EVENT_NOTE:
+                qemu_log_mask(LOG_GUEST_ERROR | LOG_UNIMP, "ati-r300: %s\n",
+                              e->data.text);
+                break;
+            case IRIS_ENGINE_EVENT_DEVICE_FAULT:
+            case IRIS_ENGINE_EVENT_GPU_LOST:
+                r300_fault(s, e->data.text);
+                break;
+            default:
+                break;
+            }
+        }
+    }
+}
+
+/*
+ * Run the engine's queued work for a slice, collect its events and levels,
+ * and ask for another slice while work remains.
+ */
+static void r300_pump(ATIR300State *s)
+{
+    IrisEngineIdle idle;
+    IrisEnginePump pump;
+    uint64_t now;
+
+    if (!s->engine || s->in_pump) {
+        return;
+    }
+    s->in_pump = true;
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    iris_engine_wait_idle(s->engine, now, R300_SLICE_NS, &idle);
+    iris_engine_advance(s->engine, now, &pump);
+    r300_drain(s);
+    sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
+    r300_update_irq(s);
+    if (idle.state == IRIS_ENGINE_FAULTED ||
+        pump.idle.state == IRIS_ENGINE_FAULTED) {
+        r300_check_fault(s);
+    } else if (idle.state == IRIS_ENGINE_WORKING ||
+               pump.idle.state == IRIS_ENGINE_WORKING) {
+        qemu_bh_schedule(s->bh);
+    }
+    s->in_pump = false;
+}
+
+/*
+ * The card's DMA goes through the bus address space, which may reach MMIO, so
+ * it is not plain RAM: the engine calls these on the calling thread, inside
+ * a call, with the big lock held.
+ */
+static int r300_bus_read(void *opaque, uint64_t addr, uint8_t *buf, size_t len)
+{
+    ATIR300State *s = opaque;
+
+    return pci_dma_read(&s->parent_obj, addr, buf, len) != MEMTX_OK;
+}
+
+static int r300_bus_write(void *opaque, uint64_t addr, const uint8_t *buf,
+                          size_t len)
+{
+    ATIR300State *s = opaque;
+
+    return pci_dma_write(&s->parent_obj, addr, buf, len) != MEMTX_OK;
+}
+
+static void r300_notify(void *opaque)
+{
+    ATIR300State *s = opaque;
+
+    qemu_bh_schedule(s->bh);
+}
+
+static void r300_bh(void *opaque)
+{
+    r300_pump(opaque);
+}
+
+/*
+ * One access to the engine. A write or read the engine would answer BUSY to
+ * (the queue is full, or queued work could change the answer) runs the
+ * engine for a slice and asks again.
+ */
+static bool r300_access(ATIR300State *s, bool write, uint32_t off,
+                        unsigned bits, uint64_t *val)
+{
+    for (unsigned tries = 0; tries < R300_RETRIES; tries++) {
+        int r = write ? iris_engine_write(s->engine, off, bits, *val) :
+                iris_engine_read(s->engine, off, bits, val);
+
+        if (r == IRIS_ENGINE_OK) {
+            qemu_bh_schedule(s->bh);
+            return true;
+        }
+        if (r != IRIS_ENGINE_BUSY) {
+            r300_check_fault(s);
+            return false;
+        }
+        r300_pump(s);
+    }
+    r300_fault(s, "an access waited too long for the engine");
+    return false;
+}
+
+static uint64_t r300_regs_read(void *opaque, hwaddr addr, unsigned size)
+{
+    ATIR300State *s = opaque;
+    uint64_t val = 0;
+
+    if (!s->fault_reported && r300_access(s, false, addr, size * 8, &val)) {
+        r300_update_irq(s);
+        return val;
+    }
+    return 0;
+}
+
+static void r300_regs_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    ATIR300State *s = opaque;
+
+    if (!s->fault_reported) {
+        r300_access(s, true, addr, size * 8, &val);
+        r300_update_irq(s);
+    }
+}
+
+static const MemoryRegionOps r300_regs_ops = {
+    .read = r300_regs_read,
+    .write = r300_regs_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/*
+ * The I/O BAR: an index at 0 and a data port at 4 into the register window,
+ * the way Linux's radeon driver reaches registers through its I/O resource
+ * (MM_INDEX, MM_DATA). Anything else in it reads zero.
+ */
+static uint64_t r300_io_read(void *opaque, hwaddr addr, unsigned size)
+{
+    ATIR300State *s = opaque;
+
+    if (addr == 0) {
+        return s->io_index;
+    }
+    if (addr == 4 && size == 4) {
+        return r300_regs_read(s, s->io_index & (R300_REG_SIZE - 1), 4);
+    }
+    qemu_log_mask(LOG_UNIMP, "ati-r300: I/O read at 0x%" HWADDR_PRIx
+                  " is not modelled\n", addr);
+    return 0;
+}
+
+static void r300_io_write(void *opaque, hwaddr addr, uint64_t val,
+                          unsigned size)
+{
+    ATIR300State *s = opaque;
+
+    if (addr == 0 && size == 4) {
+        s->io_index = val;
+    } else if (addr == 4 && size == 4) {
+        r300_regs_write(s, s->io_index & (R300_REG_SIZE - 1), val, 4);
+    } else {
+        qemu_log_mask(LOG_UNIMP, "ati-r300: I/O write at 0x%" HWADDR_PRIx
+                      " is not modelled\n", addr);
+    }
+}
+
+static const MemoryRegionOps r300_io_ops = {
+    .read = r300_io_read,
+    .write = r300_io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* Display. The heads compose the engine's picture and show what changed. */
+
+static void r300_head_size(R300Head *h, size_t words)
+{
+    if (words > h->cap) {
+        h->pic = g_renew(uint32_t, h->pic, words);
+        h->next = g_renew(uint32_t, h->next, words);
+        memset(h->pic + h->cap, 0, (words - h->cap) * sizeof(uint32_t));
+        h->cap = words;
+    }
+}
+
+/*
+ * Before an update resolves lines: compose the head's picture, and mark the
+ * lines that differ from what it shows. A new size is a new mode. A head
+ * the guest has not set up keeps its last picture.
+ */
+static void r300_pre_update(void *opaque)
+{
+    R300Head *h = opaque;
+    ATIR300State *s = h->owner;
+    uint32_t w = 0, hgt = 0;
+    int r;
+
+    if (!s->engine || s->fault_reported) {
+        return;
+    }
+    r = iris_engine_scanout(s->engine, h->index, h->next, h->cap, &w, &hgt);
+    if (r == IRIS_ENGINE_ERROR && w && hgt && (uint64_t)w * hgt <= 1u << 26) {
+        r300_head_size(h, (size_t)w * hgt);
+        r = iris_engine_scanout(s->engine, h->index, h->next, h->cap, &w,
+                                &hgt);
+    }
+    if (r == IRIS_ENGINE_FAULT) {
+        r300_check_fault(s);
+        return;
+    }
+    if (r != IRIS_ENGINE_OK || !w || !hgt) {
+        return;
+    }
+    if (w != h->w || hgt != h->h) {
+        memcpy(h->pic, h->next, (size_t)w * hgt * sizeof(uint32_t));
+        h->w = w;
+        h->h = hgt;
+        sgi_scanout_set_mode(&h->sc, &(SGIScanoutMode) {
+            .width = w, .height = hgt,
+        });
+        return;
+    }
+    for (uint32_t y = 0; y < hgt; y++) {
+        size_t at = (size_t)y * w;
+
+        if (memcmp(h->pic + at, h->next + at, w * sizeof(uint32_t))) {
+            memcpy(h->pic + at, h->next + at, w * sizeof(uint32_t));
+            sgi_scanout_invalidate(&h->sc, y, 1);
+        }
+    }
+}
+
+static void r300_resolve_row(void *opaque, unsigned y, uint32_t *dst)
+{
+    R300Head *h = opaque;
+
+    if (y < h->h) {
+        memcpy(dst, h->pic + (size_t)y * h->w, h->w * sizeof(uint32_t));
+    }
+}
+
+static const SGIHeadOps r300_head_ops = {
+    .resolve_row = r300_resolve_row,
+    .pre_update = r300_pre_update,
+};
+
+/* Lifecycle. */
+
+static void r300_vm_state(void *opaque, bool running, RunState state)
+{
+    ATIR300State *s = opaque;
+    Error *err = NULL;
+
+    if (running) {
+        iris_engine_resume(s->engine);
+        r300_pump(s);
+        return;
+    }
+    /* Queued draws would write lent memory after migration's RAM pass. */
+    if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err)) {
+        error_report_err(err);
+    }
+    r300_pump(s);
+}
+
+/* Before the GPU closes, and from exit: free the engine, which holds it. */
+static void r300_gpu_release(void *opaque)
+{
+    ATIR300State *s = opaque;
+
+    if (s->engine) {
+        if (s->gpu) {
+            sgi_gpu_unwatch_engine(s->gpu, s->engine);
+        }
+        iris_engine_free(s->engine);
+        s->engine = NULL;
+    }
+    if (s->bh) {
+        qemu_bh_cancel(s->bh);
+    }
+}
+
+static void r300_realize(PCIDevice *dev, Error **errp)
+{
+    ATIR300State *s = ATI_R300(dev);
+    AtiR300Config cfg;
+    IrisEngineHost host;
+    uint64_t bytes;
+    uint32_t mib;
+    Error *local_err = NULL;
+
+    if (!g_strcmp0(s->product, "x1")) {
+        s->device_id = ATI_DEVICE_R300;
+        mib = 128;
+    } else if (!g_strcmp0(s->product, "x2")) {
+        s->device_id = ATI_DEVICE_R350;
+        mib = 256;
+    } else {
+        error_setg(errp, "ati-r300: product must be x1 or x2");
+        return;
+    }
+    if (s->vram_mib) {
+        mib = s->vram_mib;
+    }
+    if (!is_power_of_2(mib) || mib < 16 || mib > 1024) {
+        error_setg(errp, "ati-r300: vram-mib must be a power of two from 16 "
+                   "to 1024");
+        return;
+    }
+    if (s->gpu_enabled) {
+        /* The process-wide device, shared by every GPU-backed card. */
+        s->gpu = sgi_gpu_open();
+        if (!s->gpu) {
+            error_setg(errp, "x-gpu: the GPU back end is disabled "
+                       "(SGI_GPU=off)");
+            return;
+        }
+    }
+    bytes = (uint64_t)mib * MiB;
+    sgi_engine_log_init();
+
+    pci_set_word(&dev->config[PCI_DEVICE_ID], s->device_id);
+    pci_config_set_class(dev->config, PCI_CLASS_DISPLAY_VGA);
+    dev->config[PCI_INTERRUPT_PIN] = 1;
+
+    memory_region_init_ram(&s->vram, OBJECT(dev), "ati-r300.vram", bytes,
+                           &local_err);
+    if (local_err) {
+        error_propagate(errp, local_err);
+        return;
+    }
+    memory_region_init_io(&s->regs, OBJECT(dev), &r300_regs_ops, s,
+                          "ati-r300.regs", R300_REG_SIZE);
+    memory_region_init_io(&s->io, OBJECT(dev), &r300_io_ops, s,
+                          "ati-r300.io", R300_IO_SIZE);
+    pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY |
+                     PCI_BASE_ADDRESS_MEM_PREFETCH, &s->vram);
+    pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
+    pci_register_bar(dev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->regs);
+
+    cfg = (AtiR300Config) {
+        .common = {
+            .abi_version = IRIS_ENGINE_ABI_VERSION,
+            .struct_size = sizeof(AtiR300Config),
+            /* x-gpu builds on the shared device, which picks its adapter. */
+            .gpu = IRIS_ENGINE_GPU_NONE,
+            .lent_ptr = memory_region_get_ram_ptr(&s->vram),
+            .lent_len = bytes,
+        },
+    };
+    s->runs_cap = bytes / (16 * KiB) + 1;
+    s->runs = g_new(IrisEngineRun, s->runs_cap);
+    s->host = g_new0(SGIEngineHostCtx, 1);
+    *s->host = (SGIEngineHostCtx) {
+        .as = pci_get_address_space(dev),
+        .notify = r300_notify,
+        .bus_read = r300_bus_read,
+        .bus_write = r300_bus_write,
+        .opaque = s,
+    };
+    sgi_engine_host_init(&host, s->host);
+    s->bh = qemu_bh_new_guarded(r300_bh, s, &DEVICE(dev)->mem_reentrancy_guard);
+    if (s->gpu_enabled) {
+        s->engine = sgi_gpu_ati_r300_engine_new(&cfg, &host, s->gpu);
+    } else {
+        s->engine = ati_r300_new(&cfg, &host);
+    }
+    if (!s->engine) {
+        qemu_bh_delete(s->bh);
+        g_free(s->runs);
+        g_free(s->host);
+        s->bh = NULL;
+        s->runs = NULL;
+        s->host = NULL;
+        error_setg(errp, "ati-r300: the engine could not be built (see the "
+                   "message above)");
+        return;
+    }
+    s->engine_version = iris_engine_state_version(s->engine);
+
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        R300Head *h = &s->head[i];
+
+        h->owner = s;
+        h->index = i;
+        r300_head_size(h, (size_t)R300_BLANK_W * R300_BLANK_H);
+        h->w = R300_BLANK_W;
+        h->h = R300_BLANK_H;
+        sgi_scanout_init_head(&h->sc, DEVICE(dev), i, &r300_head_ops, h);
+        sgi_scanout_set_mode(&h->sc, &(SGIScanoutMode) {
+            .width = R300_BLANK_W, .height = R300_BLANK_H,
+        });
+    }
+    s->vm_state = qemu_add_vm_change_state_handler(r300_vm_state, s);
+    if (s->gpu_enabled) {
+        sgi_gpu_add_release(&s->release, r300_gpu_release, s);
+    }
+    r300_pump(s);
+}
+
+static void r300_exit(PCIDevice *dev)
+{
+    ATIR300State *s = ATI_R300(dev);
+
+    sgi_gpu_remove_release(&s->release);
+    qemu_del_vm_change_state_handler(s->vm_state);
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        sgi_scanout_cleanup(&s->head[i].sc);
+        g_free(s->head[i].pic);
+        g_free(s->head[i].next);
+    }
+    r300_gpu_release(s);
+    qemu_bh_delete(s->bh);
+    g_free(s->runs);
+    g_free(s->host);
+    g_free(s->saved_state);
+}
+
+static void r300_reset_hold(Object *obj, ResetType type)
+{
+    ATIR300State *s = ATI_R300(obj);
+    Error *err = NULL;
+
+    s->io_index = 0;
+    if (!s->engine) {
+        return;
+    }
+    if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err)) {
+        error_report_err(err);
+    }
+    iris_engine_reset(s->engine);
+    iris_engine_resume(s->engine);
+    s->fault_reported = false;
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        sgi_scanout_reset(&s->head[i].sc);
+    }
+    r300_pump(s);
+}
+
+static int r300_pre_save(void *opaque)
+{
+    ATIR300State *s = opaque;
+    g_autoptr(GByteArray) blob = g_byte_array_new();
+    Error *err = NULL;
+
+    if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err) ||
+        !sgi_engine_save(s->engine, blob, &err)) {
+        error_report_err(err);
+        return -EINVAL;
+    }
+    s->saved_len = blob->len;
+    s->saved_state = g_byte_array_free(g_steal_pointer(&blob), false);
+    return 0;
+}
+
+static void r300_post_save(void *opaque)
+{
+    ATIR300State *s = opaque;
+
+    g_free(s->saved_state);
+    s->saved_state = NULL;
+    s->saved_len = 0;
+}
+
+static int r300_post_load(void *opaque, int version_id)
+{
+    ATIR300State *s = opaque;
+    Error *err = NULL;
+    int ret = 0;
+
+    if (s->engine_version != iris_engine_state_version(s->engine)) {
+        error_report("ati-r300: the stream's engine state is version %u, "
+                     "this build's is %u", s->engine_version,
+                     iris_engine_state_version(s->engine));
+        ret = -EINVAL;
+    } else if (!sgi_engine_quiesce(s->engine, R300_QUIESCE_NS, &err) ||
+               !sgi_engine_load(s->engine, s->saved_state, s->saved_len,
+                                &err)) {
+        error_report_err(err);
+        iris_engine_reset(s->engine);
+        ret = -EINVAL;
+    }
+    g_free(s->saved_state);
+    s->saved_state = NULL;
+    s->saved_len = 0;
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        sgi_scanout_invalidate_all(&s->head[i].sc);
+    }
+    r300_pump(s);
+    return ret;
+}
+
+static const VMStateDescription vmstate_ati_r300 = {
+    .name = TYPE_ATI_R300,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = r300_pre_save,
+    .post_save = r300_post_save,
+    .post_load = r300_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, ATIR300State),
+        VMSTATE_UINT32(io_index, ATIR300State),
+        VMSTATE_UINT32(engine_version, ATIR300State),
+        VMSTATE_UINT32(saved_len, ATIR300State),
+        VMSTATE_VBUFFER_ALLOC_UINT32(saved_state, ATIR300State, 0, NULL,
+                                     saved_len),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static const Property r300_properties[] = {
+    DEFINE_PROP_STRING("product", ATIR300State, product),
+    DEFINE_PROP_UINT32("vram-mib", ATIR300State, vram_mib, 0),
+    DEFINE_PROP_BOOL("x-gpu", ATIR300State, gpu_enabled, false),
+};
+
+static void r300_instance_init(Object *obj)
+{
+    ATIR300State *s = ATI_R300(obj);
+
+    s->product = g_strdup("x1");
+}
+
+static void r300_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+
+    k->vendor_id = ATI_VENDOR_ID;
+    k->device_id = ATI_DEVICE_R300;
+    k->class_id = PCI_CLASS_DISPLAY_VGA;
+    k->realize = r300_realize;
+    k->exit = r300_exit;
+    rc->phases.hold = r300_reset_hold;
+    dc->desc = "ATI R300 or R350 (FireGL X1 or X2) PCI graphics function";
+    dc->vmsd = &vmstate_ati_r300;
+    set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
+    device_class_set_props(dc, r300_properties);
+}
+
+/* Function 1: identity only. */
+
+static void r300_secondary_realize(PCIDevice *dev, Error **errp)
+{
+    dev->config[PCI_INTERRUPT_PIN] = 1;
+}
+
+static void r300_secondary_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+
+    k->vendor_id = ATI_VENDOR_ID;
+    k->device_id = ATI_DEVICE_SECONDARY;
+    k->class_id = PCI_CLASS_DISPLAY_OTHER;
+    k->realize = r300_secondary_realize;
+    dc->desc = "ATI R300 (FireGL X1) secondary function, identity only";
+    set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
+}
+
+static const TypeInfo r300_types[] = {
+    {
+        .name = TYPE_ATI_R300,
+        .parent = TYPE_PCI_DEVICE,
+        .instance_size = sizeof(ATIR300State),
+        .instance_init = r300_instance_init,
+        .class_init = r300_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+            { },
+        },
+    },
+    {
+        .name = TYPE_ATI_R300_SECONDARY,
+        .parent = TYPE_PCI_DEVICE,
+        .instance_size = sizeof(PCIDevice),
+        .class_init = r300_secondary_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+            { },
+        },
+    },
+};
+
+DEFINE_TYPES(r300_types)

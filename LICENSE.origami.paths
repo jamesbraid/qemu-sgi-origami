@@ -119,6 +119,7 @@ hw/char/sgi-ioc-serial-dma.c
 hw/char/sgi-ioc3-parallel.c
 hw/display/psitech-rad1.c
 hw/display/psitech-rad4-modes-fixture.h
+hw/display/ati-r300.c
 hw/display/psitech-rad4.c
 hw/display/sgi-gpu-stub.c
 hw/display/sgi/board-memory.c
@@ -992,6 +993,7 @@ tests/qtest/prereq.h
 tests/qtest/psitech-rad1-test.c
 tests/qtest/psitech-rad4-mode0-fixture.h
 tests/qtest/psitech-rad4-modes-fixture.h
+tests/qtest/ati-r300-test.c
 tests/qtest/psitech-rad4-test.c
 tests/qtest/qlogic-isp-test.c
 tests/qtest/qtest-irq-test.c
