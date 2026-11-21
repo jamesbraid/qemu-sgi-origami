@@ -9,8 +9,9 @@ Video outputs as displays and files
 A board's video output is its own QEMU console, and can also be recorded to
 a file. Today the DMediaPro DM2 (:ref:`sgi-xt-digvid`) is the only board
 with the console; its input can be fed from a file (below). The Octane
-Digital Video option (:ref:`sgi-galileo`) takes the file sink and has no
-console.
+Digital Video option (:ref:`sgi-galileo`) takes the file sink and a source
+for capture, and has no console. The Galileo's capture source is a test
+pattern or a Y4M file.
 
 The console
 ===========
@@ -148,8 +149,9 @@ The input source
 ================
 
 A board that captures takes frames from a source, which is the built-in
-test pattern unless the board is given a Y4M file. Nothing is read from a
-camera or a signal.
+test pattern unless the board is given a Y4M file (the Octane Digital Video
+option's ``capture-y4m`` property, :ref:`sgi-galileo`). Nothing is read from
+a camera or a signal.
 
 The test pattern is eight vertical bars, equal in width, in the usual order:
 white, yellow, cyan, green, magenta, red, blue, black, at full level. A
