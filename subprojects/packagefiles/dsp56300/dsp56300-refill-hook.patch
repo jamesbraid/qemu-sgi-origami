@@ -1,0 +1,431 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -284,6 +284,15 @@
+ void dsp56300_run(Dsp56300Jit *dsp, int32_t cycles);
+ 
+ /**
++ * Set the function `dsp56300_run` calls when its budget is spent, with
++ * `opaque`. It returns more cycles to keep running, or zero to return.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_refill(Dsp56300Jit *dsp, int32_t (*func)(void*), void *opaque);
++
++/**
+  * Check if a halt has been requested.
+  *
+  * # Safety
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -265,7 +265,9 @@
+ pub unsafe extern "C" fn dsp56300_reset(dsp: *mut DspJit) {
+     let dsp = unsafe { &mut *dsp };
+     let map = std::mem::take(&mut dsp.state.map);
++    let refill = dsp.state.refill;
+     dsp.state = DspState::new(map);
++    dsp.state.refill = refill;
+     dsp.jit.invalidate_cache();
+ }
+ 
+@@ -289,6 +291,21 @@
+     dsp.state.run(&mut dsp.jit, cycles);
+ }
+ 
++/// Set the function `dsp56300_run` calls when its budget is spent, with
++/// `opaque`. It returns more cycles to keep running, or zero to return.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_refill(
++    dsp: *mut DspJit,
++    func: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
++    opaque: *mut std::ffi::c_void,
++) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.refill = func.map(|func| dsp56300_emu::core::Refill { func, opaque });
++}
++
+ /// Check if a halt has been requested.
+ ///
+ /// # Safety
+@@ -877,6 +894,24 @@
+             dsp56300_destroy(dsp);
+         }
+     }
++
++    #[test]
++    fn test_reset_keeps_the_refill_hook() {
++        unsafe extern "C" fn more(opaque: *mut c_void) -> i32 {
++            let calls = unsafe { &mut *(opaque as *mut u32) };
++            *calls += 1;
++            if *calls < 3 { 10 } else { 0 }
++        }
++        unsafe {
++            let dsp = make_dsp();
++            let mut calls = 0u32;
++            dsp56300_set_refill(dsp, Some(more), &mut calls as *mut u32 as *mut c_void);
++            dsp56300_reset(dsp);
++            dsp56300_run(dsp, 10);
++            assert_eq!(calls, 3, "the hook is asked after a reset");
++            dsp56300_destroy(dsp);
++        }
++    }
+ 
+     #[test]
+     fn test_invalidate_cache() {
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -544,6 +544,14 @@
+     }
+ }
+ 
++/// Called by `run()` when its budget is spent: returns more cycles to keep
++/// going, or zero or less to return. The embedder runs its events there.
++#[derive(Clone, Copy)]
++pub struct Refill {
++    pub func: unsafe extern "C" fn(*mut std::ffi::c_void) -> i32,
++    pub opaque: *mut std::ffi::c_void,
++}
++
+ /// DSP56300 state.
+ pub struct DspState {
+     /// Program counter
+@@ -571,6 +579,8 @@
+ 
+     /// Remaining cycle budget for `run()`
+     pub cycle_budget: i32,
++    /// Asked for more budget when `run()` spends it, before it returns.
++    pub refill: Option<Refill>,
+     /// External halt request (set by peripheral callback, checked by run loop)
+     pub halt_requested: bool,
+     /// Block-level exit request. Set when a condition requires the currently
+@@ -634,6 +644,7 @@
+             loop_rep: false,
+             pc_on_rep: false,
+             cycle_budget: 0,
++            refill: None,
+             halt_requested: false,
+             exit_requested: false,
+             fault_budget_hint: INVALID_FAULT_BUDGET,
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1116,6 +1116,23 @@
+     /// blocks end at LA+1 and the run loop handles loop-back/exit.
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+         self.cycle_budget += cycles;
++        loop {
++            self.run_budget(jit);
++            // The embedder may have more to do at this point: it runs its
++            // events and gives the next stretch without leaving `run()`.
++            let Some(refill) = self.refill else { break };
++            if self.halt_requested {
++                break;
++            }
++            let more = unsafe { (refill.func)(refill.opaque) };
++            if more <= 0 {
++                break;
++            }
++            self.cycle_budget += more;
++        }
++    }
++
++    fn run_budget(&mut self, jit: &mut JitEngine) {
+         self.idle = None; // the host may have changed memory since the last run
+         self.exit_requested = false;
+         // A request raised between runs is arbitrated after the next
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -3186,3 +3186,284 @@
+     assert_eq!(s.interrupts.state, InterruptState::None);
+     assert!(s.pc < 0x11);
+ }
++
++struct RefillCount {
++    left: i32,
++    stretch: i32,
++    calls: u32,
++}
++
++unsafe extern "C" fn refill_stretch(opaque: *mut std::ffi::c_void) -> i32 {
++    let c = unsafe { &mut *(opaque as *mut RefillCount) };
++    c.calls += 1;
++    if c.left == 0 {
++        return 0;
++    }
++    c.left -= 1;
++    c.stretch
++}
++
++#[test]
++fn test_refill_hook_matches_repeated_runs() {
++    // One run() asking for more budget from the hook goes through the same
++    // blocks and leaves the same state as run() called once per stretch.
++    let program = |pram: &mut [u32]| {
++        pram[0] = 0x000009; // INC B
++        pram[1] = 0x000009; // INC B
++        pram[2] = 0x0C0000; // JMP $0
++    };
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram_a = [0u32; PRAM_SIZE];
++    let mut pram_b = [0u32; PRAM_SIZE];
++    program(&mut pram_a);
++    program(&mut pram_b);
++
++    let mut jit_a = JitEngine::new(PRAM_SIZE);
++    let mut a = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram_a));
++    for _ in 0..3 {
++        a.run(&mut jit_a, 41);
++    }
++
++    let mut xram2 = [0u32; XRAM_SIZE];
++    let mut yram2 = [0u32; YRAM_SIZE];
++    let mut jit_b = JitEngine::new(PRAM_SIZE);
++    let mut b = DspState::new(MemoryMap::test(&mut xram2, &mut yram2, &mut pram_b));
++    let mut count = RefillCount {
++        left: 2,
++        stretch: 41,
++        calls: 0,
++    };
++    b.refill = Some(dsp56300_emu::core::Refill {
++        func: refill_stretch,
++        opaque: &mut count as *mut RefillCount as *mut std::ffi::c_void,
++    });
++    b.run(&mut jit_b, 41);
++
++    assert_eq!(count.calls, 3, "asked after each of three stretches");
++    assert_eq!(b.cycle_count, a.cycle_count);
++    assert_eq!(b.cycle_budget, a.cycle_budget);
++    assert_eq!(b.pc, a.pc);
++    assert_eq!(b.registers[reg::B0], a.registers[reg::B0]);
++    assert!(b.registers[reg::B0] > 0);
++}
++
++#[test]
++fn test_refill_hook_idle_loop_asks_again() {
++    // An idle poll gives up its budget; the hook is still asked, so the
++    // embedder's next event is not skipped.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x0C0000; // JMP $0: registers never change
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    let mut count = RefillCount {
++        left: 3,
++        stretch: 1000,
++        calls: 0,
++    };
++    s.refill = Some(dsp56300_emu::core::Refill {
++        func: refill_stretch,
++        opaque: &mut count as *mut RefillCount as *mut std::ffi::c_void,
++    });
++    s.run(&mut jit, 1000);
++    assert_eq!(count.calls, 4);
++    assert!(
++        s.cycle_count >= 4000,
++        "idle time still passes: {}",
++        s.cycle_count
++    );
++}
++
++struct HookCtl {
++    state: *mut DspState,
++    calls: u32,
++    raise_at: u32,
++    halt_at: u32,
++    stretch: i32,
++    stop_after: u32,
++}
++
++unsafe extern "C" fn hook_ctl(opaque: *mut std::ffi::c_void) -> i32 {
++    let c = unsafe { &mut *(opaque as *mut HookCtl) };
++    c.calls += 1;
++    let s = unsafe { &mut *c.state };
++    if c.calls == c.raise_at {
++        s.interrupts.raise(0x20, 1, false);
++    }
++    if c.calls == c.halt_at {
++        s.halt_requested = true;
++    }
++    if c.calls > c.stop_after { 0 } else { c.stretch }
++}
++
++fn hook_program(pram: &mut [u32]) {
++    pram[..6].copy_from_slice(&[0x000009, 0x000009, 0x000009, 0x000009, 0x0C0004, 0]);
++    pram[0x40] = 0x511000; // move b0,x:$10: where the vector took the core
++}
++
++#[test]
++fn test_refill_hook_interrupt_arbitrated_like_between_runs() {
++    // A request raised in the hook is arbitrated as for one raised between
++    // run() calls: the stretch starts by stepping one instruction, not by
++    // running a whole block. Compared over several stretch lengths, since
++    // the difference shows as where the handler found B0 and in the cycles.
++    for stretch in [1, 2, 3, 5, 7] {
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        hook_program(&mut pram);
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut a = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        a.registers[reg::SR] = 0;
++        a.write_memory(MemSpace::X, 0x10, 0xFFFFFF);
++        a.run(&mut jit, stretch);
++        a.interrupts.raise(0x20, 1, false);
++        for _ in 0..39 {
++            a.run(&mut jit, stretch);
++        }
++
++        let mut xram2 = [0u32; XRAM_SIZE];
++        let mut yram2 = [0u32; YRAM_SIZE];
++        let mut pram2 = [0u32; PRAM_SIZE];
++        hook_program(&mut pram2);
++        let mut jit2 = JitEngine::new(PRAM_SIZE);
++        let mut b = DspState::new(MemoryMap::test(&mut xram2, &mut yram2, &mut pram2));
++        b.registers[reg::SR] = 0;
++        b.write_memory(MemSpace::X, 0x10, 0xFFFFFF);
++        let mut ctl = HookCtl {
++            state: &mut b as *mut DspState,
++            calls: 0,
++            raise_at: 1,
++            halt_at: 0,
++            stretch,
++            stop_after: 39,
++        };
++        b.refill = Some(dsp56300_emu::core::Refill {
++            func: hook_ctl,
++            opaque: &mut ctl as *mut HookCtl as *mut std::ffi::c_void,
++        });
++        b.run(&mut jit2, stretch);
++
++        let want = a.read_memory(MemSpace::X, 0x10);
++        assert_ne!(want, 0xFFFFFF, "the handler ran");
++        assert_eq!(b.read_memory(MemSpace::X, 0x10), want, "stretch {stretch}");
++        assert_eq!(b.cycle_count, a.cycle_count, "stretch {stretch}");
++        assert_eq!(
++            b.registers[reg::B0],
++            a.registers[reg::B0],
++            "stretch {stretch}"
++        );
++    }
++}
++
++#[test]
++fn test_refill_hook_wakes_a_waiting_core() {
++    // WAIT spends the budget; the hook is still asked, and an interrupt it
++    // raises wakes the core and runs its handler.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x000086; // WAIT
++    pram[1] = 0x0C0000; // JMP $0
++    pram[0x40] = 0x501000; // move a0,x:$10
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::SR] = 0;
++    s.registers[reg::A0] = 0x1234;
++    s.write_memory(MemSpace::X, 0x10, 0);
++    let mut ctl = HookCtl {
++        state: &mut s as *mut DspState,
++        calls: 0,
++        raise_at: 2,
++        halt_at: 0,
++        stretch: 50,
++        stop_after: 4,
++    };
++    s.refill = Some(dsp56300_emu::core::Refill {
++        func: hook_ctl,
++        opaque: &mut ctl as *mut HookCtl as *mut std::ffi::c_void,
++    });
++    s.run(&mut jit, 50);
++    assert_eq!(ctl.calls, 5, "asked after each stretch, WAIT or not");
++    assert_eq!(s.read_memory(MemSpace::X, 0x10), 0x1234, "the handler ran");
++}
++
++#[test]
++fn test_refill_hook_not_asked_after_a_halt() {
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    hook_program(&mut pram);
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    let mut ctl = HookCtl {
++        state: &mut s as *mut DspState,
++        calls: 0,
++        raise_at: 0,
++        halt_at: 1,
++        stretch: 100,
++        stop_after: 10,
++    };
++    s.refill = Some(dsp56300_emu::core::Refill {
++        func: hook_ctl,
++        opaque: &mut ctl as *mut HookCtl as *mut std::ffi::c_void,
++    });
++    s.run(&mut jit, 20);
++    let cycles = s.cycle_count;
++    assert_eq!(ctl.calls, 1, "the hook halted it and is not asked again");
++    s.run(&mut jit, 20);
++    assert_eq!(s.cycle_count, cycles, "a halted core runs nothing");
++    assert_eq!(ctl.calls, 1);
++}
++
++struct PollHook {
++    state: *mut DspState,
++    calls: u32,
++    flagged: bool,
++}
++
++unsafe extern "C" fn poll_hook(opaque: *mut std::ffi::c_void) -> i32 {
++    let c = unsafe { &mut *(opaque as *mut PollHook) };
++    let s = unsafe { &mut *c.state };
++    c.calls += 1;
++    if c.calls == 1 {
++        return 1; // a stretch ending between the loop's two blocks, one by one
++    }
++    if !c.flagged {
++        if s.pc != 2 {
++            return 1;
++        }
++        s.write_memory(MemSpace::X, 0x10, 1);
++        c.flagged = true;
++        return 1000;
++    }
++    0
++}
++
++#[test]
++fn test_refill_hook_clears_the_idle_record_per_stretch() {
++    // `L: jset #0,x:$10,O; jmp L; O: inc a; jmp *`: the hook sets the flag
++    // while the core is stopped between the two blocks, as the host does
++    // between run() calls. The next stretch must read it, not resume the
++    // skip recorded in an earlier one.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..6].copy_from_slice(&[0x0A10A0, 0x000004, 0x0C0000, 0, 0x000008, 0x0C0005]);
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    let mut hook = PollHook {
++        state: &mut s as *mut DspState,
++        calls: 0,
++        flagged: false,
++    };
++    s.refill = Some(dsp56300_emu::core::Refill {
++        func: poll_hook,
++        opaque: &mut hook as *mut PollHook as *mut std::ffi::c_void,
++    });
++    s.run(&mut jit, 1000);
++    assert!(hook.flagged);
++    assert_eq!(s.registers[reg::A0], 1);
++}

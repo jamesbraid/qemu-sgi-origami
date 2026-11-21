@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/agu.rs b/crates/emu/src/emit/agu.rs
+--- a/crates/emu/src/emit/agu.rs
++++ b/crates/emu/src/emit/agu.rs
+@@ -102,7 +102,9 @@
+     /// Emit address register update with modulo/bit-reverse support.
+     ///
+     /// Fast path (M[numreg] == $FFFFFF): inline linear `Rn += modifier`.
+-    /// Slow path: call `jit_update_rn` helper for modulo/bit-reverse.
++    /// Second path: inline plain modulo (`DspState::update_rn_modulo`).
++    /// Slow path: call `jit_update_rn` for bit-reverse, multiple wrap-around
++    /// and a modifier above the modulus.
+     pub(super) fn emit_update_rn(&mut self, numreg: usize, modifier: Value) {
+         let mn = self.load_reg(reg::M0 + numreg);
+         let linear_mode = self
+@@ -112,6 +114,8 @@
+         let is_linear = self.builder.ins().icmp(IntCC::Equal, mn, linear_mode);
+ 
+         let linear_blk = self.builder.create_block();
++        let probe_blk = self.builder.create_block();
++        let modulo_blk = self.builder.create_block();
+         let nonlinear_blk = self.builder.create_block();
+         let merge_blk = self.builder.create_block();
+ 
+@@ -138,7 +142,7 @@
+         let mut cond_state = self.begin_conditional_keep_flags();
+         self.builder
+             .ins()
+-            .brif(is_linear, linear_blk, &[], nonlinear_blk, &[]);
++            .brif(is_linear, linear_blk, &[], probe_blk, &[]);
+ 
+         // Fast path: linear addressing
+         self.builder.switch_to_block(linear_blk);
+@@ -152,6 +156,81 @@
+         let new_rn = self.builder.ins().band(new_rn, r_mask);
+         self.store_reg(reg::R0 + numreg, new_rn);
+         self.end_conditional_arm(&mut cond_state);
++        self.builder.ins().jump(merge_blk, &[]);
++
++        // Plain modulo: M in 1..=$7FFFFF, not the multiple wrap-around form
++        // (M[15:14] = 10), with a modifier no larger than the modulus.
++        self.builder.switch_to_block(probe_blk);
++        self.builder.seal_block(probe_blk);
++        let one = self.builder.ins().iconst(types::I32, 1);
++        let m_minus_1 = self.builder.ins().isub(mn, one);
++        let m_limit = self.builder.ins().iconst(types::I32, 0x7FFFFF);
++        let in_range = self
++            .builder
++            .ins()
++            .icmp(IntCC::UnsignedLessThan, m_minus_1, m_limit);
++        let top_mask = self.builder.ins().iconst(types::I32, 0xC000);
++        let top = self.builder.ins().band(mn, top_mask);
++        let wrap_form = self.builder.ins().iconst(types::I32, 0x8000);
++        let not_multi = self.builder.ins().icmp(IntCC::NotEqual, top, wrap_form);
++        let modulus = self.builder.ins().iadd(mn, one);
++        let small = self
++            .builder
++            .ins()
++            .icmp(IntCC::SignedLessThanOrEqual, modifier, modulus);
++        let ok = self.builder.ins().band(in_range, not_multi);
++        let ok = self.builder.ins().band(ok, small);
++        self.builder
++            .ins()
++            .brif(ok, modulo_blk, &[], nonlinear_blk, &[]);
++
++        self.builder.switch_to_block(modulo_blk);
++        self.builder.seal_block(modulo_blk);
++        let rn = self.load_reg(reg::R0 + numreg);
++        let r_mask = self
++            .builder
++            .ins()
++            .iconst(types::I32, REG_MASKS[reg::R0] as i64);
++        // The buffer is the smallest power of two holding the modulus.
++        let clz = self.builder.ins().clz(mn);
++        let thirty_two = self.builder.ins().iconst(types::I32, 32);
++        let k = self.builder.ins().isub(thirty_two, clz);
++        let one_k = self.builder.ins().ishl(one, k);
++        let low_mask = self.builder.ins().isub(one_k, one);
++        let buf_mask = self.builder.ins().bnot(low_mask);
++        let buf_mask = self.builder.ins().band(buf_mask, r_mask);
++        let lobound = self.builder.ins().band(rn, buf_mask);
++        let hibound = self.builder.ins().iadd(lobound, mn);
++        let hibound = self.builder.ins().band(hibound, r_mask);
++        let sum = self.builder.ins().iadd(rn, modifier);
++        // A wrap is direction-gated and a modifier equal to the modulus
++        // never wraps, as in `update_rn_modulo`.
++        let zero = self.builder.ins().iconst(types::I32, 0);
++        let not_full = self.builder.ins().icmp(IntCC::NotEqual, modifier, modulus);
++        let pos = self
++            .builder
++            .ins()
++            .icmp(IntCC::SignedGreaterThan, modifier, zero);
++        let past_hi = self
++            .builder
++            .ins()
++            .icmp(IntCC::SignedGreaterThan, sum, hibound);
++        let wrap_down = self.builder.ins().band(pos, past_hi);
++        let wrap_down = self.builder.ins().band(wrap_down, not_full);
++        let neg = self
++            .builder
++            .ins()
++            .icmp(IntCC::SignedLessThan, modifier, zero);
++        let past_lo = self.builder.ins().icmp(IntCC::SignedLessThan, sum, lobound);
++        let wrap_up = self.builder.ins().band(neg, past_lo);
++        let wrap_up = self.builder.ins().band(wrap_up, not_full);
++        let neg_modulus = self.builder.ins().ineg(modulus);
++        let adj = self.builder.ins().select(wrap_up, modulus, zero);
++        let adj = self.builder.ins().select(wrap_down, neg_modulus, adj);
++        let new_rn = self.builder.ins().iadd(sum, adj);
++        let new_rn = self.builder.ins().band(new_rn, r_mask);
++        self.store_reg(reg::R0 + numreg, new_rn);
++        self.end_conditional_arm(&mut cond_state);
+         self.builder.ins().jump(merge_blk, &[]);
+ 
+         // Slow path: call jit_update_rn(state_ptr, numreg, modifier)
+diff --git a/crates/emu/tests/emu/agu.rs b/crates/emu/tests/emu/agu.rs
+--- a/crates/emu/tests/emu/agu.rs
++++ b/crates/emu/tests/emu/agu.rs
+@@ -971,3 +971,76 @@
+     s.run(&mut jit, 10);
+     assert_eq!(s.registers[reg::Y0], 0x654321);
+ }
++
++#[test]
++fn test_inline_modulo_matches_update_rn() {
++    // `movem p:(r0)+n0,x0` through the JIT against `update_rn`, over moduli,
++    // start addresses and modifiers on both sides of every inline condition:
++    // the modulus itself, one past it, the bit-reverse and multiple
++    // wrap-around forms, and 24-bit negative N.
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    let mut rx = [0u32; XRAM_SIZE];
++    let mut ry = [0u32; YRAM_SIZE];
++    let mut rp = [0u32; PRAM_SIZE];
++    pram[0] = 0x07C884; // movem p:(r0)+n0,x0
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    let mut r = DspState::new(MemoryMap::test(&mut rx, &mut ry, &mut rp));
++    let moduli_m: [u32; 19] = [
++        0, 1, 2, 3, 4, 5, 7, 8, 100, 255, 0x1234, 0x7FFF, 0x8001, 0x8007, 0xFFFFFF, 0x7FFFFF,
++        0x7FFFFE, 0x800000, 0xC00000,
++    ];
++    let mut checked = 0;
++    for &m in &moduli_m {
++        let modulus = (m + 1) as i32;
++        let starts = [
++            0u32,
++            1,
++            m & 0xFFFFFF,
++            m.wrapping_add(1) & 0xFFFFFF,
++            0x247,
++            0x10005,
++            0xFFFFFF,
++            0x800000,
++        ];
++        let mods = [
++            0,
++            1,
++            -1,
++            2,
++            -2,
++            modulus - 1,
++            modulus,
++            modulus + 1,
++            -modulus,
++            -modulus - 1,
++            3 * modulus,
++            -3 * modulus,
++            0x7FFFFF,
++            -0x800000,
++        ];
++        for &start in &starts {
++            for &n in &mods {
++                let n24 = (n as u32) & 0xFFFFFF;
++                s.pc = 0;
++                s.registers[reg::R0] = start;
++                s.registers[reg::M0] = m;
++                s.registers[reg::N0] = n24;
++                run_one(&mut s, &mut jit);
++                r.registers[reg::R0] = start;
++                r.registers[reg::M0] = m;
++                // update_rn takes the sign-extended 24-bit modifier.
++                r.update_rn(0, ((n24 << 8) as i32) >> 8);
++                assert_eq!(
++                    s.registers[reg::R0],
++                    r.registers[reg::R0],
++                    "M=${m:x} R=${start:x} N={n}"
++                );
++                checked += 1;
++            }
++        }
++    }
++    assert!(checked > 1000);
++}

@@ -67,6 +67,9 @@ typedef struct SonicDspEssi {
     int64_t slot_next;          /* when the next slot starts, DSP time */
     uint32_t slot_idx;
     uint32_t slot_armed;
+    /* essi_slot_ns's last answer and the inputs it was for; not migrated. */
+    int64_t slot_ns;
+    uint32_t slot_ns_key[4];
 } SonicDspEssi;
 
 typedef struct SonicDspDma {
@@ -97,6 +100,7 @@ struct SonicHDSPDSPState {
 
     DSP56300State core;
     struct SonicDspJit *jit;    /* the JIT's core; NULL on the interpreter */
+    void *adv;                  /* the advance the JIT is running, if any */
     Error *migration_blocker;
     uint32_t pmem[SONIC_DSP_PMEM_WORDS];
     uint32_t xmem[SONIC_DSP_XMEM_WORDS];
@@ -202,6 +206,7 @@ struct SonicHDSPState {
     uint64_t dsp_access_waits;  /* accesses that waited for a core's thread */
     uint64_t dsp_catchup_caps;  /* inline catch-ups cut at the 2 ms cap */
     uint64_t dsp_level_updates; /* interrupt level recomputes, all cores */
+    uint64_t dsp_refills;       /* times the JIT asked for more stretches */
     uint64_t iop_max_lead_ns;   /* most the i960 got past the slowest core */
     int64_t dsp_horizon;        /* the cores run up to this clock reading */
     VMChangeStateEntry *vmse;

@@ -14,6 +14,9 @@ SonicDspJit *sonic_dsp_jit_create(void *owner, uint32_t *xmem, uint32_t *ymem,
 void sonic_dsp_jit_destroy(SonicDspJit *j);
 void sonic_dsp_jit_reset(SonicDspJit *j, uint32_t boot_pc);
 void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles);
+/* @refill is asked for more cycles when a run spends its budget. */
+void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
+                              void *opaque);
 void sonic_dsp_jit_irq_raise(SonicDspJit *j, uint32_t vector, unsigned ipl,
                              bool level);
 void sonic_dsp_jit_irq_lower(SonicDspJit *j, uint32_t vector);

@@ -107,6 +107,12 @@ void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles)
     dsp56300_run((Dsp56300Jit *)j, MIN(cycles, INT32_MAX));
 }
 
+void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
+                              void *opaque)
+{
+    dsp56300_set_refill((Dsp56300Jit *)j, refill, opaque);
+}
+
 void sonic_dsp_jit_irq_raise(SonicDspJit *j, uint32_t vector, unsigned ipl,
                              bool level)
 {

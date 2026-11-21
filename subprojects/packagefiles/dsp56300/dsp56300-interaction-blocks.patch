@@ -1,0 +1,547 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -544,6 +544,22 @@
+     }
+ }
+ 
++/// Why the last `run()` returned.
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum RunExit {
++    /// The budget was spent.
++    #[default]
++    Budget,
++    /// An idle poll was skipped; `DspState::idle_period` is one pass.
++    Idle,
++    /// The core is in WAIT and nothing can wake it yet.
++    Wait,
++    /// The core is in STOP.
++    Stop,
++    /// A halt was requested.
++    Halt,
++}
++
+ /// Called by `run()` when its budget is spent: returns more cycles to keep
+ /// going, or zero or less to return. The embedder runs its events there.
+ #[derive(Clone, Copy)]
+@@ -581,6 +597,11 @@
+     pub cycle_budget: i32,
+     /// Asked for more budget when `run()` spends it, before it returns.
+     pub refill: Option<Refill>,
++    /// Why the last `run()` returned, and for `Idle` the cycles of one pass.
++    pub exit_reason: RunExit,
++    pub idle_period: u32,
++    /// Bit n: interrupt source n was taken since the embedder last cleared it.
++    pub interrupts_taken: [u64; 2],
+     /// External halt request (set by peripheral callback, checked by run loop)
+     pub halt_requested: bool,
+     /// Block-level exit request. Set when a condition requires the currently
+@@ -614,6 +635,7 @@
+     pub(crate) idle: Option<u32>,
+     pub(crate) idle_regs: [u32; reg::COUNT],
+     pub(crate) idle_top: [u32; 2],
++    pub(crate) idle_mark: u32,
+     /// A block that stores ran since that branch.
+     pub(crate) idle_stored: bool,
+ }
+@@ -645,6 +667,9 @@
+             pc_on_rep: false,
+             cycle_budget: 0,
+             refill: None,
++            exit_reason: RunExit::Budget,
++            idle_period: 0,
++            interrupts_taken: [0; 2],
+             halt_requested: false,
+             exit_requested: false,
+             fault_budget_hint: INVALID_FAULT_BUDGET,
+@@ -657,6 +682,7 @@
+             idle: None,
+             idle_regs: [0; reg::COUNT],
+             idle_top: [0; 2],
++            idle_mark: 0,
+             idle_stored: false,
+         }
+     }
+@@ -1002,6 +1028,7 @@
+         // Vector address = VBA[23:8] | slot_offset[7:0] (per Section 5.4.4.4)
+         let vba = self.registers[reg::VBA] & 0xFFFF00;
+         self.interrupts.vector_addr = vba | interrupt::vector_addr(idx) as u32;
++        self.interrupts_taken[idx >> 6] |= 1 << (idx & 63);
+         self.interrupts.vector_call_sp = None;
+         self.interrupts.ipl_to_raise = new_ipl as u8;
+         if (idx == interrupt::STACK_ERROR || idx == interrupt::ILLEGAL || idx == interrupt::TRAP)
+@@ -1050,6 +1077,7 @@
+         self.interrupts.clear_pending(idx);
+         let vba = self.registers[reg::VBA] & 0xFFFF00;
+         self.interrupts.vector_addr = vba | interrupt::vector_addr(idx) as u32;
++        self.interrupts_taken[idx >> 6] |= 1 << (idx & 63);
+         self.interrupts.ipl_to_raise = 3;
+         self.deliver_armed_fault();
+     }
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -71,6 +71,9 @@
+         addr: Value,
+     ) -> Value {
+         self.called_out = true;
++        if self.in_plain && self.callback_pcs.last() != Some(&self.cur_inst_pc) {
++            self.callback_pcs.push(self.cur_inst_pc);
++        }
+         // Deliberately NOT a `defer_hazard_sites` bump: pending flags
+         // already ride across callback calls unmaterialized (see
+         // emit_call_read_accu24), so "callbacks do not read SR" is a
+@@ -108,6 +111,9 @@
+         val: Value,
+     ) {
+         self.called_out = true;
++        if self.in_plain && self.callback_pcs.last() != Some(&self.cur_inst_pc) {
++            self.callback_pcs.push(self.cur_inst_pc);
++        }
+         // No `defer_hazard_sites` bump - see emit_callback_read_dyn.
+         let fn_val = self
+             .builder
+@@ -127,6 +133,28 @@
+             .call_indirect(sig_ref, fn_val, &[opaque_val, addr, val]);
+     }
+ 
++    /// A dynamic access whose address is a compile-time constant in a
++    /// callback region is an interaction like a constant one.
++    fn note_const_callback(&mut self, space: MemSpace, addr: Value) {
++        use cranelift_codegen::ir::{InstructionData, ValueDef};
++        if !self.in_plain {
++            return;
++        }
++        let ValueDef::Result(inst, _) = self.builder.func.dfg.value_def(addr) else {
++            return;
++        };
++        let InstructionData::UnaryImm { imm, .. } = self.builder.func.dfg.insts[inst] else {
++            return;
++        };
++        let a = imm.bits() as u32 & 0xFF_FFFF;
++        if let Some(region) = self.map.lookup(space, a)
++            && matches!(region.kind, RegionKind::Callback { .. })
++            && self.callback_pcs.last() != Some(&self.cur_inst_pc)
++        {
++            self.callback_pcs.push(self.cur_inst_pc);
++        }
++    }
++
+     /// Read from a memory space at a constant address (compile-time map lookup).
+     pub(super) fn read_mem(&mut self, space: MemSpace, addr: u32) -> Value {
+         let raw = if let Some(region) = self.map.lookup(space, addr) {
+@@ -266,6 +294,7 @@
+     /// the branch is resolved at run time - would add ~100 loads and ~44
+     /// stores to that same block.
+     pub(super) fn read_mem_dyn(&mut self, space: MemSpace, addr: Value) -> Value {
++        self.note_const_callback(space, addr);
+         let regions = self.map.regions(space);
+         let Some((base, offset, end)) = Self::ram_region(regions) else {
+             let raw = self.emit_read_mem_helper(space, addr);
+@@ -302,6 +331,7 @@
+     /// word nothing reads and only then takes the cold path. P-space
+     /// writes keep the helper form for their dirty tracking.
+     pub(super) fn write_mem_dyn(&mut self, space: MemSpace, addr: Value, val: Value) {
++        self.note_const_callback(space, addr);
+         self.stored = true;
+         if space == MemSpace::P {
+             return self.write_mem_dyn_p(addr, val);
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -443,6 +443,12 @@
+     stored: bool,
+     /// The instruction being emitted calls out to a callback or region walk.
+     called_out: bool,
++    /// Plain-instruction callback accesses at constant addresses, in order.
++    pub(crate) callback_pcs: Vec<u32>,
++    /// Set while a plain instruction is emitted, so only those are split.
++    in_plain: bool,
++    /// End the block before this instruction (it touches a callback).
++    split_before: Option<u32>,
+ }
+ 
+ impl<'a> Emitter<'a> {
+@@ -542,6 +548,9 @@
+             sr_written: false,
+             stored: false,
+             called_out: false,
++            callback_pcs: Vec::new(),
++            in_plain: false,
++            split_before: None,
+         }
+     }
+ 
+@@ -1789,6 +1798,11 @@
+         }
+     }
+ 
++    /// End the block before the instruction at `pc` (see `callback_pcs`).
++    pub fn set_split_before(&mut self, pc: Option<u32>) {
++        self.split_before = pc;
++    }
++
+     /// Emit a basic block of instructions starting at `start_pc`.
+     ///
+     /// Decodes instructions from `pram` until a block terminator is found,
+@@ -1832,7 +1846,10 @@
+                 self.builder.seal_block(merge_blk);
+                 self.merge_conditional(&cond_state);
+             }
+-            if count >= max_len || pc >= p_end {
++            if count >= max_len
++                || pc >= p_end
++                || (count > 0 && open_skips.is_empty() && self.split_before == Some(pc))
++            {
+                 break;
+             }
+ 
+@@ -1961,7 +1978,9 @@
+                 let arm_mark = self.fault_arm_sites;
+                 self.sr_written = false;
+                 self.called_out = false;
++                self.in_plain = true;
+                 self.emit_instruction(&inst, pc, next_word);
++                self.in_plain = false;
+                 debug_assert!(!self.sr_written || Self::ends_block(&inst));
+                 // Any callback may raise an interrupt, not only a MOVEP's.
+                 let check_exit = Self::needs_exit_check(&inst) || self.called_out;
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -12,7 +12,7 @@
+ use cranelift_jit::{JITBuilder, JITModule};
+ use cranelift_module::Module;
+ 
+-use crate::core::{DspState, InterruptState, MemoryMap, PowerState, REG_MASKS, reg, sr};
++use crate::core::{DspState, InterruptState, MemoryMap, PowerState, REG_MASKS, RunExit, reg, sr};
+ use crate::emit::Emitter;
+ use dsp56300_core::{Instruction, decode, mask_pc};
+ 
+@@ -736,7 +736,13 @@
+         }
+         let (func, len) = self.lookup_or_compile_instruction(pc, opcode, next_word, sc, map);
+         if let Some(slot) = self.step_cache.get_mut(pc as usize) {
+-            *slot = Some(StepEntry { opcode, next_word, sc, func, len });
++            *slot = Some(StepEntry {
++                opcode,
++                next_word,
++                sc,
++                func,
++                len,
++            });
+             self.step_lo = self.step_lo.min(pc as usize);
+             self.step_hi = self.step_hi.max(pc as usize + 1);
+         }
+@@ -943,30 +949,41 @@
+         generation: u32,
+         map: &MemoryMap,
+     ) -> CompiledBlock {
+-        self.ctx
+-            .func
+-            .signature
+-            .params
+-            .push(AbiParam::new(self.ptr_ty));
+-        self.ctx
+-            .func
+-            .signature
+-            .returns
+-            .push(AbiParam::new(types::I32));
+-
+-        let end_pc;
+-        let ends_open;
+-        let no_stores;
++        let mut end_pc;
++        let mut ends_open;
++        let mut no_stores;
++        let mut split = None;
+         let t_emit = std::time::Instant::now();
+-        {
++        loop {
++            self.ctx
++                .func
++                .signature
++                .params
++                .push(AbiParam::new(self.ptr_ty));
++            self.ctx
++                .func
++                .signature
++                .returns
++                .push(AbiParam::new(types::I32));
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+             let mut emitter = Emitter::new(builder, self.ptr_ty, map);
+             emitter.set_loop_quantum(self.loop_quantum);
+             emitter.set_sc(self.compile_sc);
++            emitter.set_split_before(split);
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
+             no_stores = !emitter.stored();
++            // An access to a callback region is an interaction with the
++            // outside, so it starts a block: compile again, cut before the
++            // first such instruction that is not the block's first.
++            let cut = emitter.callback_pcs.iter().copied().find(|&p| p > start_pc);
+             let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
+             emitter.finalize_and_return(frontend_config);
++            if split.is_none() && cut.is_some() {
++                self.ctx.clear();
++                split = cut;
++                continue;
++            }
++            break;
+         }
+         self.stats.emit_ns += t_emit.elapsed().as_nanos() as u64;
+ 
+@@ -1133,6 +1150,7 @@
+     }
+ 
+     fn run_budget(&mut self, jit: &mut JitEngine) {
++        self.exit_reason = RunExit::Budget;
+         self.idle = None; // the host may have changed memory since the last run
+         self.exit_requested = false;
+         // A request raised between runs is arbitrated after the next
+@@ -1155,6 +1173,7 @@
+             // STOP: all clocks halted, nothing happens until external RESET.
+             if self.power_state == PowerState::Stop {
+                 self.cycle_budget = 0;
++                self.exit_reason = RunExit::Stop;
+                 break;
+             }
+ 
+@@ -1175,10 +1194,12 @@
+                         self.power_state = PowerState::Normal;
+                     } else {
+                         self.cycle_budget = 0;
++                        self.exit_reason = RunExit::Wait;
+                         break;
+                     }
+                 } else {
+                     self.cycle_budget = 0;
++                    self.exit_reason = RunExit::Wait;
+                     break;
+                 }
+             }
+@@ -1367,11 +1388,14 @@
+                         && self.idle_regs == self.registers
+                         && self.idle_top == top
+                     {
++                        self.idle_period = self.cycle_count.wrapping_sub(self.idle_mark);
+                         self.cycle_count += self.cycle_budget.max(0) as u32;
+                         self.cycle_budget = 0;
++                        self.exit_reason = RunExit::Idle;
+                         break;
+                     }
+                     self.idle = Some(self.pc);
++                    self.idle_mark = self.cycle_count;
+                     self.idle_regs = self.registers;
+                     self.idle_top = top;
+                 }
+@@ -1382,6 +1406,9 @@
+                 profile.dispatch.post_ticks += read_ticks().wrapping_sub(t1);
+             }
+         }
++        if self.halt_requested {
++            self.exit_reason = RunExit::Halt;
++        }
+     }
+ }
+ 
+@@ -2135,6 +2162,76 @@
+         assert_eq!(jit.stats.block_entries, 1);
+     }
+ 
++    /// A map with a callback at X:$FFFF80.. whose reads store the state's
++    /// pc, which is the start of the block making the access.
++    fn callback_map<'a>(
++        xram: &'a mut [u32; XRAM_SIZE],
++        yram: &'a mut [u32; YRAM_SIZE],
++        pram: &'a mut [u32; PRAM_SIZE],
++        state: *mut *mut DspState,
++    ) -> MemoryMap {
++        use crate::core::{MemoryRegion, RegionKind};
++        unsafe extern "C" fn read(opaque: *mut std::ffi::c_void, _: u32) -> u32 {
++            let seen = unsafe { &mut **(opaque as *mut *mut DspState) };
++            seen.registers[reg::A0] += 1;
++            seen.pc
++        }
++        unsafe extern "C" fn write(_: *mut std::ffi::c_void, _: u32, _: u32) {}
++        let mut map = MemoryMap::test(xram, yram, pram);
++        map.x_regions.push(MemoryRegion {
++            start: 0xFFFF80,
++            end: 0x1000000,
++            kind: RegionKind::Callback {
++                opaque: state as *mut std::ffi::c_void,
++                read_fn: read,
++                write_fn: write,
++            },
++        });
++        map
++    }
++
++    #[test]
++    fn test_block_starts_at_each_callback_access() {
++        // `move x:>$FFFF80,x0; nop; move x:>$FFFF81,x1; jmp *`: each read of
++        // a callback address starts its own block, so the callback sees the
++        // pc of the access, not of the block's first instruction.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..8].copy_from_slice(&[
++            0x44F000, 0xFFFF80, 0x000000, 0x45F000, 0xFFFF81, 0x0C0005, 0, 0,
++        ]);
++        let mut ptr: *mut DspState = std::ptr::null_mut();
++        let map = callback_map(&mut xram, &mut yram, &mut pram, &mut ptr);
++        let mut s = DspState::new(map);
++        ptr = &mut s;
++        s.run(&mut jit, 20);
++        assert_eq!(
++            s.registers[reg::X0],
++            0,
++            "first read: the block starts at pc 0"
++        );
++        assert_eq!(s.registers[reg::X1], 3, "second read: a new block at pc 3");
++    }
++
++    #[test]
++    fn test_block_starts_at_a_direct_peripheral_access() {
++        // `nop; movep x:$ffffc0,x1; jmp *`: the peripheral read goes through
++        // the direct constant path and still starts its own block.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..3].copy_from_slice(&[0x000000, 0x084500, 0x0C0002]);
++        let mut ptr: *mut DspState = std::ptr::null_mut();
++        let map = callback_map(&mut xram, &mut yram, &mut pram, &mut ptr);
++        let mut s = DspState::new(map);
++        ptr = &mut s;
++        s.run(&mut jit, 20);
++        assert_eq!(s.registers[reg::X1], 1, "the read saw its own block's pc");
++    }
++
+     #[test]
+     fn test_subroutine_past_loop_end_compiles_whole() {
+         // `do #3,L; jsr $10; L: nop; jmp *` with `$10: inc a x3; rts`: the
+diff --git a/crates/emu/tests/emu/control.rs b/crates/emu/tests/emu/control.rs
+--- a/crates/emu/tests/emu/control.rs
++++ b/crates/emu/tests/emu/control.rs
+@@ -4004,6 +4004,11 @@
+     s.run(&mut jit, 300);
+ 
+     assert_eq!(s.registers[reg::R3], 0x30, "SE handler saw poisoned sp");
++    assert_ne!(
++        s.interrupts_taken[0] & (1 << interrupt::ILLEGAL),
++        0,
++        "the parked fault's delivery is reported as taken"
++    );
+     assert_eq!(
+         s.stack[0][1], 0x34,
+         "base countdown: delivery 3 completions after the stage-0 hook"
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -3467,3 +3467,103 @@
+     assert!(hook.flagged);
+     assert_eq!(s.registers[reg::A0], 1);
+ }
++
++#[test]
++fn test_run_reports_why_it_returned() {
++    use dsp56300_emu::core::RunExit;
++    // Budget: a loop that changes state is never idle.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..3].copy_from_slice(&[0x000008, 0x000008, 0x0C0000]);
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.run(&mut jit, 50);
++    assert_eq!(s.exit_reason, RunExit::Budget);
++
++    // Idle: `jmp 0` alone; the period is one pass, as stepped.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x0C0000;
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    let one = s.execute_one(&mut jit) as u32;
++    s.pc = 0;
++    s.run(&mut jit, 1000);
++    assert_eq!(s.exit_reason, RunExit::Idle);
++    assert_eq!(s.idle_period, one);
++
++    // A pass of two instructions.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..3].copy_from_slice(&[0x000000, 0x000000, 0x0C0000]);
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    let mut pass = 0;
++    for _ in 0..3 {
++        pass += s.execute_one(&mut jit) as u32;
++    }
++    s.pc = 0;
++    s.run(&mut jit, 1000);
++    assert_eq!(s.exit_reason, RunExit::Idle);
++    assert_eq!(s.idle_period, pass);
++
++    // Wait.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x000086;
++    pram[1] = 0x0C0001;
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.run(&mut jit, 1000);
++    assert!(matches!(s.exit_reason, RunExit::Wait | RunExit::Idle));
++}
++
++#[test]
++fn test_taken_interrupt_mask_sets_once_per_interrupt() {
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..6].copy_from_slice(&[0x000009, 0x000009, 0x000009, 0x000009, 0x0C0004, 0]);
++    pram[0x41] = 0x0C0041; // the handler spins; it is taken once
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.registers[reg::SR] = 0;
++    s.run(&mut jit, 20);
++    assert_eq!(s.interrupts_taken, [0, 0]);
++    s.interrupts.raise(0x20, 1, false);
++    s.run(&mut jit, 60);
++    assert_eq!(
++        s.interrupts_taken[0].count_ones() + s.interrupts_taken[1].count_ones(),
++        1
++    );
++    s.interrupts_taken = [0, 0];
++    s.run(&mut jit, 60);
++    assert_eq!(s.interrupts_taken, [0, 0], "nothing more was taken");
++}
++
++#[test]
++fn test_run_reports_stop_and_halt() {
++    use dsp56300_emu::core::RunExit;
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x000087; // STOP
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.run(&mut jit, 100);
++    assert_eq!(s.exit_reason, RunExit::Stop);
++
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x000009;
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.halt_requested = true;
++    s.run(&mut jit, 100);
++    assert_eq!(s.exit_reason, RunExit::Halt);
++}

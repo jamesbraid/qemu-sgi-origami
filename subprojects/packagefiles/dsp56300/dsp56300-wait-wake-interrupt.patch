@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1156,6 +1156,9 @@ impl DspState {
+                     let can_wake = self.interrupts.takeable(ipl_sr);
+                     if can_wake {
+                         self.power_state = PowerState::Normal;
++                        // Exception processing starts at the wake, ahead of
++                        // the code after the WAIT.
++                        self.process_pending_interrupts();
+                     } else {
+                         self.cycle_budget = 0;
+                         break;
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -3186,3 +3186,26 @@ fn test_fast_interrupt_two_word_instruction_returns() {
+     assert_eq!(s.interrupts.state, InterruptState::None);
+     assert!(s.pc < 0x11);
+ }
++
++#[test]
++fn test_wait_wake_takes_interrupt_before_next_block() {
++    // DSP56300FM p.13-183: an unmasked interrupt takes the core out of WAIT
++    // into exception processing. The code after the WAIT must not run as one
++    // whole block first.
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    pram[0] = 0x000086; // wait
++    pram[1..20].fill(0x000000); // nops
++    pram[20] = 0x000086; // wait
++    s.registers[reg::SR] &= !(0x3 << sr::I0);
++    s.run(&mut jit, 20);
++    assert_eq!(s.power_state, PowerState::Wait);
++
++    s.interrupts.raise(18, 0, false);
++    s.run(&mut jit, 3);
++    assert!(!s.interrupts.pending(18), "taken at the wake");
++    assert!((36..40).contains(&s.pc), "in the vector, pc={}", s.pc);
++}
