@@ -297,6 +297,11 @@ void sgi_mgras_detach_option_window(SGIMgrasState *s, void *opaque)
     }
 }
 
+SGIScanout *sgi_mgras_scanout(SGIMgrasState *s)
+{
+    return s->scanout.con ? &s->scanout : NULL;
+}
+
 /* The engine's board kind: 0 Solid IMPACT, 1 High, 2 Maximum. */
 static uint32_t mgras_engine_board(const SGIMgrasBoard *b)
 {
@@ -1054,18 +1059,39 @@ static int mgras_bus_write(void *user, uint32_t dev, uint32_t crs,
 }
 
 /* x-test-option-window: a board that keeps one byte a slot, for the qtests. */
+#define MGRAS_OPTION_BLOCK_A 0x072808
+
+static unsigned mgras_test_option_slot(hwaddr addr)
+{
+    return (addr >> 10) & 0xf;
+}
+
 static uint8_t mgras_test_option_read(void *opaque, hwaddr addr)
 {
     SGIMgrasState *s = opaque;
 
-    return s->test_option[(addr >> 10) & 0xf];
+    return s->test_option[mgras_test_option_slot(addr)];
 }
 
 static void mgras_test_option_write(void *opaque, hwaddr addr, uint8_t value)
 {
     SGIMgrasState *s = opaque;
 
-    s->test_option[(addr >> 10) & 0xf] = value;
+    s->test_option[mgras_test_option_slot(addr)] = value;
+}
+
+/* A nonzero byte in option block A shows a 2x2 window of 0x112233 at 0, 0. */
+static void mgras_test_overlay_get(void *opaque, SGIOverlayWindow *win)
+{
+    static const uint32_t px[4] = { 0x112233, 0x112233, 0x112233, 0x112233 };
+    SGIMgrasState *s = opaque;
+
+    win[0] = (SGIOverlayWindow) {
+        .enable = s->test_option[mgras_test_option_slot(MGRAS_OPTION_BLOCK_A)],
+        .right = 2, .bottom = 2,
+        .frame = { .format = SGI_OVERLAY_X8R8G8B8, .width = 2, .height = 2,
+                   .stride = 8, .data = px },
+    };
 }
 
 static const SGIMgrasOptionWindowOps mgras_test_option_ops = {
@@ -1778,6 +1804,12 @@ static bool mgras_finish_realize(SGIXioBoardState *board, Error **errp)
         sgi_mgras_attach_option_window(s, &mgras_test_option_ops, s);
     }
     sgi_scanout_init(&s->scanout, dev, &mgras_scanout_ops, s);
+    if (s->test_option_window) {
+        s->test_overlay = (SGIOverlayProvider) {
+            .get_windows = mgras_test_overlay_get, .opaque = s,
+        };
+        sgi_scanout_overlay_register(sgi_mgras_scanout(s), &s->test_overlay);
+    }
     s->timing_clocks = s->engine_timing_clocks = MGRAS_DEFAULT_FRAME_CLOCKS;
     s->timing_hz = s->engine_timing_hz = MGRAS_DEFAULT_VC3_CLOCK_HZ;
     s->engine_timing_lines = MGRAS_DEFAULT_LINES;
@@ -1812,6 +1844,9 @@ static void mgras_unrealize(DeviceState *dev)
         s->bh = NULL;
     }
     mc->parent_unrealize(dev);
+    if (s->test_option_window) {
+        sgi_scanout_overlay_unregister(&s->scanout, &s->test_overlay);
+    }
     sgi_scanout_cleanup(&s->scanout);
     address_space_destroy(&s->fabric_as);
     g_free(s->host);
