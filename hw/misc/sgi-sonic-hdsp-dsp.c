@@ -162,6 +162,9 @@ static bool dsp_off_thread(SonicHDSPDSPState *s)
 }
 
 static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr);
+#ifdef CONFIG_DSP56300_JIT
+static int32_t dsp_refill(void *opaque);
+#endif
 static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
                           uint32_t val);
 
@@ -642,7 +645,8 @@ static bool essi_od_pending(const SonicDspEssi *e)
     return (e->tx_written & essi_te(e)) || e->tsr_skip;
 }
 
-static int64_t essi_slot_ns(const SonicHDSPState *h, const SonicDspEssi *e)
+static int64_t essi_slot_ns_calc(const SonicHDSPState *h,
+                                 const SonicDspEssi *e)
 {
     unsigned slots = ((e->cra >> CRA_DC_SHIFT) & 0x1f) + 1;
     int64_t ns;
@@ -662,6 +666,18 @@ static int64_t essi_slot_ns(const SonicHDSPState *h, const SonicDspEssi *e)
                       (uint64_t)h->sample_rate * slots);
     }
     return MAX(ns, 1);
+}
+
+/* A slot's length changes only with these, and the division is not free. */
+static int64_t essi_slot_ns(const SonicHDSPState *h, SonicDspEssi *e)
+{
+    uint32_t key[4] = { e->cra, e->crb, h->sample_rate, h->dsp_clock };
+
+    if (memcmp(key, e->slot_ns_key, sizeof(key))) {
+        e->slot_ns = essi_slot_ns_calc(h, e);
+        memcpy(e->slot_ns_key, key, sizeof(key));
+    }
+    return e->slot_ns;
 }
 
 /* The earliest start of one DSP's next network slot (arming new ones at @t). */
@@ -1929,6 +1945,7 @@ static void dsp_realize(PCIDevice *d, Error **errp)
             error_setg(errp, "sgi-sonic-hdsp: cannot create the DSP JIT");
             return;
         }
+        sonic_dsp_jit_set_refill(s->jit, dsp_refill, s);
         /* The core's registers live in the JIT, outside vmstate. */
         error_setg(&s->migration_blocker, "sgi-sonic-hdsp: dsp-engine=jit "
                    "does not support migration");
@@ -2167,12 +2184,23 @@ static void dsp_post_run(SonicHDSPDSPState *s, uint64_t cycles)
     cycles += s->cyc_rem;
     events = cycles / 2;
     s->cyc_rem = cycles & 1;
-    for (unsigned n = 0; n < SONIC_DSP_NTIMER; n++) {
-        timer_advance(s, n, events);
+    if ((s->timer[0].tcsr | s->timer[1].tcsr | s->timer[2].tcsr) & TCSR_TE) {
+        for (unsigned n = 0; n < SONIC_DSP_NTIMER; n++) {
+            timer_advance(s, n, events);
+        }
     }
-    dsp_hc_check(s);
-    dsp_update_irqs(s);
-    dma_service(s);
+    if (s->hc_raised) {
+        dsp_hc_check(s);
+    }
+    /*
+     * Register accesses, slots, timer compares and host accesses recompute
+     * the levels and serve DMA themselves; only a timer request the core may
+     * have taken since changes with nothing else.
+     */
+    if (timer_irq_busy(&s->timer[0]) || timer_irq_busy(&s->timer[1]) ||
+        timer_irq_busy(&s->timer[2])) {
+        dsp_update_irqs(s);
+    }
 }
 
 /* An idle core is waiting on the world: its time still passes. */
@@ -2317,56 +2345,115 @@ static void dsp_thread_restart(SonicHDSPDSPState *s, int64_t now)
     qemu_cond_signal(&s->wake);
 }
 
-static void dsp_run_one(SonicHDSPDSPState *s, int64_t ns)
-{
-    uint64_t total = (uint64_t)ns * s->hub->dsp_clock + s->t_ns_rem;
+/* One advance of a core: its slots and frame syncs fall between stretches. */
+typedef struct DspAdv {
+    int64_t until, t, t1, next_frame;
+    uint64_t pending;           /* cycles of the stretch being run */
+    unsigned slots;
+    bool event;                 /* the stretch ends at an event at t1 */
+} DspAdv;
 
-    if (dsp_off_thread(s)) {
-        qatomic_add(&s->hub->dsp_inline_cycles, total / NANOSECONDS_PER_SECOND);
+/*
+ * The event that ended the last stretch, then the next stretch's cycles;
+ * zero when the advance is done. A stretch the core cannot run still
+ * passes its time.
+ */
+static uint64_t dsp_adv_next(SonicHDSPDSPState *s, DspAdv *a)
+{
+    SonicHDSPState *h = s->hub;
+
+    for (;;) {
+        int64_t slot_t;
+
+        if (a->event) {
+            a->event = false;
+            a->t = a->t1;
+            qatomic_set(&s->t_ns, a->t);
+            a->slots += essi_slots_fire_one(s, a->t);
+            if (a->slots >= DSP_MAX_SLOTS_PER_SLICE) {
+                dsp_thread_restart(s, a->until);
+                return 0;
+            }
+            if (a->t >= a->next_frame) {
+                s->frame_count++;
+                a->next_frame = frame_time(h, s->frame_count + 1);
+                if (!s->in_reset && s->boot == SONIC_DSP_BOOT_RUN) {
+                    essi_frame(s);
+                }
+            }
+        }
+        if (a->t >= a->until) {
+            return 0;
+        }
+        slot_t = essi_next_slot_one(s, a->t);
+        a->t1 = MIN(MIN(a->until, MAX(a->next_frame, a->t)),
+                    MAX(slot_t, a->t));
+        a->event = true;
+        if (a->t1 > a->t) {
+            uint64_t total = (uint64_t)(a->t1 - a->t) * h->dsp_clock +
+                             s->t_ns_rem;
+
+            if (dsp_off_thread(s)) {
+                qatomic_add(&h->dsp_inline_cycles,
+                            total / NANOSECONDS_PER_SECOND);
+            }
+            s->t_ns_rem = total % NANOSECONDS_PER_SECOND;
+            if (total / NANOSECONDS_PER_SECOND && !s->in_reset &&
+                s->boot == SONIC_DSP_BOOT_RUN) {
+                a->pending = total / NANOSECONDS_PER_SECOND;
+                return a->pending;
+            }
+        }
     }
-    s->t_ns_rem = total % NANOSECONDS_PER_SECOND;
-    dsp_run_core(s, total / NANOSECONDS_PER_SECOND);
 }
+
+#ifdef CONFIG_DSP56300_JIT
+/* The JIT spent a stretch inside run(): its peripherals, its events, more. */
+static int32_t dsp_refill(void *opaque)
+{
+    SonicHDSPDSPState *s = opaque;
+    DspAdv *a = s->adv;
+    uint64_t next;
+
+    if (!a) {
+        return 0;
+    }
+    qatomic_inc(&s->hub->dsp_refills);
+    dsp_post_run(s, a->pending);
+    a->pending = 0;
+    next = dsp_adv_next(s, a);
+    return MIN(next, INT32_MAX);
+}
+#endif
 
 /* dsp_advance for one core on its own timeline; the caller holds its lock. */
 static void dsp_advance_one(SonicHDSPDSPState *s, int64_t until)
 {
     SonicHDSPState *h = s->hub;
-    int64_t t = s->t_ns, next_frame;
-    unsigned slots = 0;
+    DspAdv a = { .until = until, .t = s->t_ns };
+    uint64_t cycles;
 
-    if (t < until && (s->in_reset || s->boot != SONIC_DSP_BOOT_RUN)) {
+    if (a.t < until && (s->in_reset || s->boot != SONIC_DSP_BOOT_RUN)) {
         dsp_thread_place(s, until);         /* no work: its thread sleeps on */
         return;
     }
-    if (dsp_off_thread(s) && t < until - DSP_MAX_CATCHUP_NS) {
+    if (dsp_off_thread(s) && a.t < until - DSP_MAX_CATCHUP_NS) {
         /* Other threads run 2 ms of a late core at most; no frame is lost. */
         qatomic_inc(&h->dsp_catchup_caps);
-        until = t + DSP_MAX_CATCHUP_NS;
+        a.until = a.t + DSP_MAX_CATCHUP_NS;
     }
-    next_frame = frame_time(h, s->frame_count + 1);
-    while (t < until) {
-        int64_t slot_t = essi_next_slot_one(s, t);
-        int64_t t1 = MIN(MIN(until, MAX(next_frame, t)), MAX(slot_t, t));
-
-        if (t1 > t) {
-            dsp_run_one(s, t1 - t);
+    a.next_frame = frame_time(h, s->frame_count + 1);
+    s->adv = &a;
+    for (cycles = dsp_adv_next(s, &a); cycles; ) {
+        dsp_core_run(s, cycles);
+        if (!a.pending) {
+            break;                  /* the JIT ran every stretch itself */
         }
-        t = t1;
-        qatomic_set(&s->t_ns, t);
-        slots += essi_slots_fire_one(s, t);
-        if (slots >= DSP_MAX_SLOTS_PER_SLICE) {
-            dsp_thread_restart(s, until);
-            break;
-        }
-        if (t >= next_frame) {
-            s->frame_count++;
-            next_frame = frame_time(h, s->frame_count + 1);
-            if (!s->in_reset && s->boot == SONIC_DSP_BOOT_RUN) {
-                essi_frame(s);
-            }
-        }
+        dsp_post_run(s, a.pending); /* an engine that returns per stretch */
+        a.pending = 0;
+        cycles = dsp_adv_next(s, &a);
     }
+    s->adv = NULL;
 }
 
 /* Where a core may run to: the earliest running peer plus dsp-skew-ns. */

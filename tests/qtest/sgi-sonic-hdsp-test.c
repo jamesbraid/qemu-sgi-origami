@@ -1472,6 +1472,40 @@ static void test_dsp_tio1_irqc(void)
 }
 
 /*
+ * A timer compare interrupt the core has taken clears the compare flag by the
+ * next stretch of core time, not only at the next compare.
+ */
+static void test_dsp_timer_irq_taken(void)
+{
+    Card c;
+    uint32_t prog[0x30] = { 0 }, out[4];
+    unsigned i = 0;
+
+    c = card_start(FW_PROXY, "");
+    PUT_PP(prog, i, X_IPRP, 0x100);                 /* timers at IPL 0 */
+    PUT_QQ(prog, i, X_TLR0, 0);
+    PUT_QQ(prog, i, X_TCPR0, 0xffff);               /* one compare, ~1.6 ms */
+    PUT_QQ(prog, i, X_TCSR0, 0x205);                /* TE, TCIE, TRM */
+    prog[i++] = ANDI_MR(0xfc);
+    prog[i++] = DSP_WAIT;                           /* woken by the compare */
+    for (unsigned k = 0; k < 8; k++) {
+        prog[i++] = 0x06b8ab;                       /* REP #3000, NOP: frames */
+        prog[i++] = 0;                              /* pass in the 24000 */
+    }
+    prog[i++] = MOVEQQ_RD(REG_A1, X_TCSR0);
+    prog[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    prog[i++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    qtest_clock_step(c.qts, 4 * 1000 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
+    g_assert_cmphex(out[0] & (1u << 21), ==, 0);    /* TCF cleared */
+    card_quit(&c);
+}
+
+/*
  * ESSI0's port C pin PC1 as a GPIO input reads high (the monitor's frame
  * loop waits for it); made an output it reads what was written.
  */
@@ -2027,6 +2061,28 @@ static void test_migration_dsp_hold(void)
  * frame syncs that passed between two reports.
  */
 static uint64_t hdsp_u64(Card *c, const char *prop);
+
+/*
+ * A core advanced by threads or x-dsp-sync runs its frame syncs inside the
+ * JIT's run(): the card counts the times the JIT asked for more. The
+ * interpreter has no such call.
+ */
+static void test_dsp_refills(const void *extra)
+{
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t prog[4] = { JMP(0x100) };
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, 1);
+    qtest_clock_step(c.qts, 2 * 1000 * 1000);
+    if (engine_is_jit()) {
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-refills"), >, 20);
+    } else {
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-refills"), ==, 0);
+    }
+    card_quit(&c);
+}
 
 static void test_slot_counts(void)
 {
@@ -3833,6 +3889,9 @@ int main(int argc, char **argv)
     add_dsp("dsp/io-ram-alias", test_dsp_io_ram_alias);
     add_dsp("dsp/ext-sram-xy", test_dsp_ext_sram_xy);
     add_dsp("dsp/tio1-irqc", test_dsp_tio1_irqc);
+    add_dsp("dsp/timer-irq-taken", test_dsp_timer_irq_taken);
+    qtest_add_data_func("/sgi-sonic-hdsp/threads/refills",
+                        THREADS ",x-dsp-sync=on", test_dsp_refills);
     add_dsp("dsp/essi0-pc1", test_dsp_essi0_pc1);
     add_dsp("dsp/essi0-on-demand", test_dsp_essi0_on_demand);
     add_dsp("dsp/ext-code-rewritten", test_dsp_ext_code_rewritten);

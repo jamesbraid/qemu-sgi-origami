@@ -365,6 +365,9 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-level-updates", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_level_updates);
+    object_property_add(obj, "x-dsp-refills", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_refills);
     object_property_add_uint64_ptr(obj, "x-dsp-bound-fallbacks",
                                    &SGI_SONIC_HDSP(obj)->dsp_bound_fallbacks,
                                    OBJ_PROP_FLAG_READ);
