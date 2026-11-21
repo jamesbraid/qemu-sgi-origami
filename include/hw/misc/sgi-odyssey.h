@@ -9,6 +9,7 @@
 #include "qemu/thread.h"
 #include "hw/display/sgi/pixel-dma.h"
 #include "hw/display/sgi/scanout.h"
+#include "hw/display/sgi-gpu.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "migration/misc.h"
 #include "system/memory.h"
@@ -85,6 +86,7 @@ struct SGIOdysseyState {
     struct SgiGpu *gpu;
     struct SgiGpuEngineLend *engine_lend;
     struct SgiGpuLend *lend;
+    SgiGpuRelease release;
     bool lend_dirty;            /* the lent frame is stale */
     bool lend_busy;             /* the engine had work after the last compose */
     bool lend_resize;           /* a compose found the engine at another size */

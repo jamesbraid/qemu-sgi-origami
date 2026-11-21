@@ -750,6 +750,31 @@ static bool odyssey_build_widget(SGIXioBoardState *board, Error **errp)
     return true;
 }
 
+/* Before the GPU closes, and from unrealize: nothing may touch it after. */
+static void odyssey_gpu_release(void *opaque)
+{
+    SGIOdysseyState *s = opaque;
+
+    /* No compose runs or calls done from here on. */
+    sgi_scanout_gpu_detach(&s->scanout);
+    sgi_gpu_engine_lend_detach(s->engine_lend);
+    if (s->gpu && s->engine) {
+        sgi_gpu_unwatch_engine(s->gpu, s->engine);
+    }
+    /* Stops the engine's threads: its notify hook is not called after. */
+    if (s->engine) {
+        iris_engine_free(s->engine);
+        s->engine = NULL;
+    }
+    if (s->bh) {
+        qemu_bh_cancel(s->bh);
+    }
+    sgi_gpu_lend_free(s->lend);
+    s->lend = NULL;
+    sgi_gpu_engine_lend_free(s->engine_lend);
+    s->engine_lend = NULL;
+}
+
 static void odyssey_realize(DeviceState *dev, Error **errp)
 {
     SGIOdysseyClass *oc = SGI_ODYSSEY_GET_CLASS(dev);
@@ -844,6 +869,7 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     s->vm_state = qemu_add_vm_change_state_handler(odyssey_vm_state, s);
     if (s->gpu_enabled) {
         migration_add_notifier(&s->migration, odyssey_migration_notify);
+        sgi_gpu_add_release(&s->release, odyssey_gpu_release, s);
     }
     odyssey_pump(s, false);
 }
@@ -864,16 +890,9 @@ static void odyssey_unrealize(DeviceState *dev)
         timer_free(s->pump_timer);
         s->pump_timer = NULL;
     }
+    sgi_gpu_remove_release(&s->release);
     /* Nothing may reach the engine or its host state from here on. */
-    if (s->gpu_enabled) {
-        sgi_gpu_engine_lend_detach(s->engine_lend);
-        sgi_gpu_unwatch_engine(s->gpu, s->engine);
-    }
-    /* Stops the engine's threads: its notify hook is not called after. */
-    if (s->engine) {
-        iris_engine_free(s->engine);
-        s->engine = NULL;
-    }
+    odyssey_gpu_release(s);
     if (s->bh) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;
@@ -882,10 +901,6 @@ static void odyssey_unrealize(DeviceState *dev)
     address_space_destroy(&s->fabric_as);
     /* The scanout's cleanup waits for any compose still running. */
     sgi_scanout_cleanup(&s->scanout);
-    sgi_gpu_lend_free(s->lend);
-    s->lend = NULL;
-    sgi_gpu_engine_lend_free(s->engine_lend);
-    s->engine_lend = NULL;
     g_free(s->frame);
     g_free(s->wide_frame);
     s->wide_frame = NULL;
