@@ -2456,13 +2456,18 @@
 #     takes the next free id of @targets.  Absent when the adapter
 #     takes no disk
 #
+# @node: position in the owning topology's @nodes list of the node
+#     whose I/O brick or expansion carries the adapter; absent when
+#     the adapter's board does not name its host
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelScsiAdapter',
   'data': { 'type': 'str',
             'bus': 'str',
             'targets': ['uint32'],
-            '*boot-target': 'uint32' } }
+            '*boot-target': 'uint32',
+            '*node': 'uint32' } }
 
 ##
 # @SGIModelNetworkMac:

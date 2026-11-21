@@ -602,6 +602,17 @@ they are the four :term:`IOC4` serial ports (:ref:`sgi-ip35-firmware`). A
 one-chassis machine uses lines 0 to 4. ``junk-uart`` has no effect on
 IP35.
 
+An Origin 3000 offering with an I-brick on a later node lists that
+I-brick's IOC3 serial port A as ``ioc3-a-nodeN`` (a ``second-port``,
+line ``5N+1``) and ``ioc3-a-nodeN-record`` (a ``record``, line
+``5N+3``). The I-brick's IOC3 has one serial port, so port B and its
+record are not listed. With two I-bricks each ``scsi-adapters`` entry
+also says which node's I-brick carries it, with ``node``. These are
+catalogue facts about how the machine numbers its lines, not hardware
+facts. The catalogue-launch qtest checks that each listed chardev
+reaches that I-brick's IOC3 as the port's console and record, and that
+each adapter's bus is the one under that node's I-brick.
+
 ``debug-leds`` (shows the firmware's decoded boot-progress indicator,
 on by default) and ``elsc-dip-switches`` (the eight physical DIP
 switches a node's embedded system controller reports to firmware) apply

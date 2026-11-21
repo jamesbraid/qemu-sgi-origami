@@ -554,6 +554,16 @@ _BOOT_PROM_KINDS = {
 _INIT_INPUT_KINDS = {**_BOOT_PROM_KINDS, "IA64": "altix350-prom"}
 
 
+def _scsi_node(topology: dict, board: dict) -> dict:
+    """The node an I-brick's adapter belongs to, once a second I-brick makes
+    the bus numbering ambiguous."""
+    if (board["board_kind"] != "IO7" or "slot_index" not in board or
+            sum(b["board_kind"] == "IO7" for b in topology["io_boards"]) < 2):
+        return {}
+    return {"node": topology["xio_attachments"][board["slot_index"]][
+        "node_index"]}
+
+
 def _scsi_adapters_for(topology: dict) -> list[dict]:
     """One `scsi-adapters` entry per SCSI host adapter any I/O board carries, in
     the same device order `_compile_io_board`/`_compile_bedrock_pci_function`
@@ -598,6 +608,7 @@ def _scsi_adapters_for(topology: dict) -> list[dict]:
                 "type": _SCSI_BUS_TYPES.get(kind, "scsi"),
                 "bus": f"scsi.{len(adapters)}",
                 "targets": list(targets),
+                **_scsi_node(topology, board),
                 # The PROM boots the first disk, which a launcher puts at
                 # target 1 (the loop id 1 on a Fibre Channel loop).
                 **({"boot-target": 1} if 1 in targets else {}),
@@ -1570,6 +1581,21 @@ def _serial_lines_for(topology: dict, machine_name: str,
                                   f"l1_node{c['node']}",
                                   "system-controller", node=c["node"],
                                   serial=c["line"]))
+        # An I-brick's onboard IOC3 on a later node: its serial port A
+        # and that port's transmit record, as the builder places them.
+        for board in topology["io_boards"]:
+            if board["board_kind"] != "IO7" or "slot_index" not in board:
+                continue
+            node = topology["xio_attachments"][
+                board["slot_index"]]["node_index"]
+            if node and node in nodes:
+                lines.append(line(f"ioc3-a-node{node}", f"ioc3_a_node{node}",
+                                  "second-port", node=node,
+                                  serial=_sn1_serial_line(node, 1)))
+                lines.append(line(f"ioc3-a-node{node}-record",
+                                  f"ioc3_a_node{node}_record", "record",
+                                  node=node,
+                                  serial=_sn1_serial_line(node, 3)))
         if machine_name == "origin3000":
             lines += _l2_link_lines(topology, nodes, line, l2_authored)
             lines += _l1_firmware_lines(topology, nodes, line, lines)

@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "61f54f27d97a2d2b579d34dd7c14e9c98df0090d955c424837d65be406cc5e11"
+    "886b4d312954e4a2ebfc12c7c92ec5801aca4d4fda4fa9dbfdf29411899b4557"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1714,6 +1714,34 @@ class FuelTests(unittest.TestCase):
             self.assertEqual(ends["router-link-%d" % port],
                              [("router", 0, port), ("router", 1, port)])
         self.assertEqual(len(router_ports), 16)
+
+    def test_later_node_ibricks_list_their_ioc3_lines_and_adapters(self):
+        """An I-brick on node n lists its IOC3 port A and record on the
+        machine's lines 5n+1 and 5n+3, and each SCSI adapter names its
+        host node; the first node's lines stay the fixed ones."""
+        catalogue = json.loads(_rendered()[
+            "hw/mips/sgi/sgi-machines.json"])
+        for topology in ("origin3200-two-ibricks", "origin3400-two-partitions"):
+            [offering] = [item for item in catalogue["offerings"]
+                          if item["topology"] == topology]
+            lines = {line["name"]: line for line in offering["serial-lines"]}
+            self.assertEqual(
+                (lines["ioc3-a-node1"]["kind"], lines["ioc3-a-node1"]["serial"],
+                 lines["ioc3-a-node1"]["chardev"]),
+                ("second-port", 6, "ioc3_a_node1"), topology)
+            self.assertEqual(
+                (lines["ioc3-a-node1-record"]["kind"],
+                 lines["ioc3-a-node1-record"]["serial"],
+                 lines["ioc3-a-node1-record"]["chardev"]),
+                ("record", 8, "ioc3_a_node1_record"), topology)
+            self.assertNotIn("ioc3-b-node1", lines)
+            self.assertEqual([a.get("node") for a in offering["scsi-adapters"]],
+                             [0, 1], topology)
+        [single] = [item for item in catalogue["offerings"]
+                    if item["id"].startswith("origin3200.4-4.r12000")]
+        self.assertEqual([line["name"] for line in single["serial-lines"]
+                          if "node" in line["name"] and "ioc3" in line["name"]],
+                         [])
 
     def test_second_ibrick_is_a_labelled_model_only_offering(self):
         """An I-brick on each C-brick is in no source, so the offering says
