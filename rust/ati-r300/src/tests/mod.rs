@@ -2,6 +2,7 @@
 //! Test rig: a small host memory and a command processor programmed the way
 //! the IRIX driver programs it (ring, write-back, scratch, bus-master mode).
 
+mod aperture;
 mod conformance;
 mod draw;
 mod engine;

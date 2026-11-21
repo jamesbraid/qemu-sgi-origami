@@ -783,6 +783,43 @@ static void test_head_timing(void)
     qtest_quit(qts);
 }
 
+/* Surface registers lay a macro-tiled surface out linearly for BAR 0 stores. */
+static void test_aperture_surface(void)
+{
+    QTestState *qts = start(NULL, NULL);
+
+    enable(qts);
+    /* Surface 0: the first 64 KiB, macro tiled, 256-byte rows. */
+    reg_write(qts, 0xb04, 0);
+    reg_write(qts, 0xb08, 0xffff);
+    reg_write(qts, 0xb0c, 1 << 16 | 32);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 256), 0x11111111);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 512), 0x22222222);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 0x10100), 0x33333333);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 256)), ==,
+                    0x11111111);
+    /*
+     * With translation off the memory shows where they landed: row 1 of a
+     * tile is 0x40 in, row 2 is 0x100 in; past the bound nothing moves.
+     */
+    reg_write(qts, 0xb00, 1 << 8);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x40)), ==,
+                    0x11111111);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x100)), ==,
+                    0x22222222);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 512)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x10100)), ==,
+                    0x33333333);
+    /* A surface smaller than a page: the rest of its page stays linear. */
+    reg_write(qts, 0xb00, 0);
+    reg_write(qts, 0xb08, 0xff);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 0x200), 0x44444444);
+    reg_write(qts, 0xb00, 1 << 8);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x200)), ==,
+                    0x44444444);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -792,5 +829,6 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/secondary-function", test_secondary);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
+    qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
     return g_test_run();
 }

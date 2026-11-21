@@ -59,6 +59,14 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_PALETTE_INDEX      0xb0
 #define R300_PALETTE_DATA       0xb4
 
+#define R300_SURFACES 8
+
+/* A trapped part of BAR 0 and the offset it starts at. */
+typedef struct R300Trap {
+    ATIR300State *owner;
+    hwaddr base;
+} R300Trap;
+
 typedef struct R300Head {
     ATIR300State *owner;
     unsigned index;
@@ -72,7 +80,12 @@ typedef struct R300Head {
 struct ATIR300State {
     PCIDevice parent_obj;
 
-    MemoryRegion vram;      /* BAR 0, lent to the engine */
+    MemoryRegion vram;      /* the board memory, lent to the engine */
+    MemoryRegion fb;        /* BAR 0: the CPU's view of it */
+    MemoryRegion fb_ram;    /* the board memory, where no surface says more */
+    MemoryRegion fb_trap[R300_SURFACES];    /* the macro-tiled surfaces */
+    R300Trap trap[R300_SURFACES];
+    uint64_t fb_span[2 * R300_SURFACES];    /* what fb_trap covers now */
     MemoryRegion regs;      /* BAR 2 */
     MemoryRegion io;        /* BAR 1 */
     char *product;
@@ -101,6 +114,8 @@ struct ATIR300State {
     uint32_t saved_len;
     uint8_t *saved_state;
 };
+
+static void r300_fb_remap(ATIR300State *s);
 
 static void r300_fault(ATIR300State *s, const char *why)
 {
@@ -174,6 +189,7 @@ static void r300_pump(ATIR300State *s)
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     iris_engine_wait_idle(s->engine, now, R300_SLICE_NS, &idle);
     iris_engine_advance(s->engine, now, &pump);
+    r300_fb_remap(s);
     r300_drain(s);
     sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
     r300_update_irq(s);
@@ -269,6 +285,10 @@ static void r300_regs_write(void *opaque, hwaddr addr, uint64_t val,
     if (!s->fault_reported) {
         r300_access(s, true, addr, size * 8, &val);
         r300_update_irq(s);
+        /* SURFACE_CNTL and the eight surfaces' bounds and info words. */
+        if (addr >= 0xb00 && addr < 0xb80) {
+            r300_fb_remap(s);
+        }
     }
 }
 
@@ -278,6 +298,88 @@ static const MemoryRegionOps r300_regs_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
+
+/*
+ * BAR 0 is the board memory, except the macro-tiled surfaces, whose accesses
+ * go through the engine so the surface registers lay them out.
+ */
+static uint64_t r300_fb_read(void *opaque, hwaddr addr, unsigned size)
+{
+    R300Trap *t = opaque;
+    uint8_t buf[8] = {};
+
+    if (!t->owner->fault_reported &&
+        ati_r300_aperture(t->owner->engine, t->base + addr, buf, size, 0) !=
+        IRIS_ENGINE_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "ati-r300: BAR 0 read of %u bytes at "
+                      "0x%" PRIx64 " reached no board memory\n", size,
+                      t->base + addr);
+    }
+    return ldn_le_p(buf, size);
+}
+
+static void r300_fb_write(void *opaque, hwaddr addr, uint64_t val,
+                          unsigned size)
+{
+    R300Trap *t = opaque;
+    uint8_t buf[8];
+
+    stn_le_p(buf, size, val);
+    if (!t->owner->fault_reported) {
+        if (ati_r300_aperture(t->owner->engine, t->base + addr, buf, size, 1) !=
+            IRIS_ENGINE_OK) {
+            qemu_log_mask(LOG_GUEST_ERROR, "ati-r300: BAR 0 write of %u bytes "
+                          "at 0x%" PRIx64 " reached no board memory\n", size,
+                          t->base + addr);
+        }
+    }
+}
+
+static const MemoryRegionOps r300_fb_ops = {
+    .read = r300_fb_read,
+    .write = r300_fb_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* Trap the surfaces' pages and nothing else; call after they may change. */
+static void r300_fb_remap(ATIR300State *s)
+{
+    uint64_t spans[2 * R300_SURFACES];
+    uint64_t mem = memory_region_size(&s->vram);
+
+    if (!s->engine || ati_r300_aperture_spans(s->engine, spans) !=
+        IRIS_ENGINE_OK) {
+        return;
+    }
+    for (unsigned i = 0; i < R300_SURFACES; i++) {
+        uint64_t start = QEMU_ALIGN_DOWN(spans[2 * i], 4 * KiB);
+        uint64_t end = MIN(QEMU_ALIGN_UP(spans[2 * i + 1], 4 * KiB), mem);
+
+        if (spans[2 * i + 1] <= spans[2 * i] || start >= end) {
+            start = end = 0;
+        }
+        spans[2 * i] = start;
+        spans[2 * i + 1] = end;
+    }
+    if (!memcmp(spans, s->fb_span, sizeof(spans))) {
+        return;
+    }
+    memcpy(s->fb_span, spans, sizeof(spans));
+    memory_region_transaction_begin();
+    for (unsigned i = 0; i < R300_SURFACES; i++) {
+        bool on = spans[2 * i + 1] > spans[2 * i];
+
+        if (on) {
+            s->trap[i].base = spans[2 * i];
+            memory_region_set_size(&s->fb_trap[i],
+                                   spans[2 * i + 1] - spans[2 * i]);
+            memory_region_set_address(&s->fb_trap[i], spans[2 * i]);
+        }
+        memory_region_set_enabled(&s->fb_trap[i], on);
+    }
+    memory_region_transaction_commit();
+}
 
 /*
  * The I/O BAR as the option ROM and radeon reach it: index port 0, data port 4,
@@ -399,6 +501,8 @@ static void r300_pre_update(void *opaque)
         r = iris_engine_scanout(s->engine, h->index, h->next, h->cap, &w,
                                 &hgt);
     }
+    /* The refresh ran queued work, which may have set a surface. */
+    r300_fb_remap(s);
     if (r == IRIS_ENGINE_FAULT) {
         r300_check_fault(s);
         return;
@@ -561,12 +665,23 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         error_propagate(errp, local_err);
         return;
     }
+    memory_region_init(&s->fb, OBJECT(dev), "ati-r300.fb", bytes);
+    memory_region_init_alias(&s->fb_ram, OBJECT(dev), "ati-r300.fb-ram",
+                             &s->vram, 0, bytes);
+    memory_region_add_subregion(&s->fb, 0, &s->fb_ram);
+    for (unsigned i = 0; i < R300_SURFACES; i++) {
+        s->trap[i].owner = s;
+        memory_region_init_io(&s->fb_trap[i], OBJECT(dev), &r300_fb_ops,
+                              &s->trap[i], "ati-r300.fb-surface", 4 * KiB);
+        memory_region_add_subregion_overlap(&s->fb, 0, &s->fb_trap[i], 1);
+        memory_region_set_enabled(&s->fb_trap[i], false);
+    }
     memory_region_init_io(&s->regs, OBJECT(dev), &r300_regs_ops, s,
                           "ati-r300.regs", R300_REG_SIZE);
     memory_region_init_io(&s->io, OBJECT(dev), &r300_io_ops, s,
                           "ati-r300.io", R300_IO_SIZE);
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY |
-                     PCI_BASE_ADDRESS_MEM_PREFETCH, &s->vram);
+                     PCI_BASE_ADDRESS_MEM_PREFETCH, &s->fb);
     pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
     pci_register_bar(dev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->regs);
 

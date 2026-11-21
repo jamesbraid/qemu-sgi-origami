@@ -11,6 +11,7 @@ use sgi_engine::{
     StateSource, Write,
 };
 
+use crate::aperture::{self, Map};
 use crate::backend::{Backend, Failure};
 use crate::clip::{self, ClipVertex, Clipped};
 use crate::cp::{Cp, Op};
@@ -65,6 +66,8 @@ pub struct R300Engine<M: HostMem> {
     job: Option<Job>,
     /// Bumped by a load, a reset or a CPU write of lent memory: the picture may have changed.
     epoch: u64,
+    /// The info word of each surface whose unmodelled parts have been noted.
+    noted: [u32; regs::SURFACES as usize],
 }
 
 /// One draw's triangles and where rasterising them has got to.
@@ -108,6 +111,7 @@ impl<M: HostMem> R300Engine<M> {
             stats: DrawStats::default(),
             job: None,
             epoch: 0,
+            noted: [0; regs::SURFACES as usize],
         }
     }
 
@@ -133,6 +137,54 @@ impl<M: HostMem> R300Engine<M> {
     /// Note something the shell's constructor decided.
     pub fn report(&mut self, text: String) {
         self.cp.note_text(text);
+    }
+
+    /// A CPU read or write of board memory through BAR 0, as the surface registers lay it out.
+    /// False if any of it is outside the memory (a read gives zeros there).
+    pub fn aperture(&mut self, off: u64, buf: &mut [u8], write: bool) -> bool {
+        let (mut at, mut ok) = (0, true);
+        while at < buf.len() {
+            let a = off + at as u64;
+            let left = (buf.len() - at) as u64;
+            let (phys, n) = match aperture::map(self.cp.state(), a, left) {
+                Map::Straight { len } => (a, len),
+                Map::Tiled { at, len } => (at, len),
+            };
+            let chunk = &mut buf[at..at + n as usize];
+            if write {
+                ok &= self.vram.write(phys, chunk);
+            } else if !self.vram.read(phys, chunk) {
+                chunk.fill(0);
+                ok = false;
+            }
+            at += n as usize;
+        }
+        ok
+    }
+
+    /// The ranges (start, end exclusive) BAR 0 must send through `aperture`, one slot per surface
+    /// and empty where there is none: those of the macro-tiled surfaces, all else being plain
+    /// memory. One note, per surface and info word, for what the model does not apply.
+    pub fn aperture_spans(&mut self) -> [(u64, u64); regs::SURFACES as usize] {
+        let mut out = [(0, 0); regs::SURFACES as usize];
+        if !aperture::enabled(self.cp.state()) {
+            return out;
+        }
+        for n in 0..regs::SURFACES {
+            let Some(s) = aperture::surface(self.cp.state(), n) else {
+                continue;
+            };
+            if self.noted[n as usize] != s.info {
+                self.noted[n as usize] = s.info;
+                for text in aperture::unmodelled(&s) {
+                    self.report(text);
+                }
+            }
+            if let aperture::Kind::Macro { .. } = s.kind {
+                out[n as usize] = (s.lo, s.hi + 1);
+            }
+        }
+        out
     }
 
     pub fn backend_name(&self) -> String {
