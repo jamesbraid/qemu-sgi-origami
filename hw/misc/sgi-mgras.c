@@ -95,6 +95,8 @@
 #define MGRAS_RETRACE_ACK 0x020028
 #define MGRAS_GIOSTATUS 0x020100
 #define MGRAS_DMABUSY 0x020200
+/* HQ4 video DMA control; the engine keeps its busy bit in the status. */
+#define MGRAS_VIDEO_DMA 0x081010
 #define MGRAS_FIFO 0x020400
 #define MGRAS_GE_READBACK_HI 0x028000
 #define MGRAS_GE_READBACK_LO 0x028004
@@ -1599,6 +1601,8 @@ static int64_t mgras_forward(hwaddr addr)
         return 0x70104;
     case MGRAS_FIFO:
         return HQ3_CFIFO;
+    case MGRAS_VIDEO_DMA:
+        return 0x81010;
     case MGRAS_GE_READBACK_HI:
         return HQ3_GE_READBACK_HI;
     case MGRAS_GE_READBACK_LO:
