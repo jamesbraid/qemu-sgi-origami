@@ -194,7 +194,7 @@ fn registers_the_option_rom_writes_are_stored_and_the_unnamed_ones_noted_once() 
 #[test]
 fn the_saved_state_version_is_pinned() {
     // A change to the saved registers moves this; a load path or a decision comes with it.
-    assert_eq!(crate::engine::STATE_VERSION, 3);
+    assert_eq!(crate::engine::STATE_VERSION, 4);
 }
 
 #[test]
@@ -219,4 +219,30 @@ fn the_head_timing_registers_follow_device_time_while_the_crtc_runs() {
         r.cp.advance(FRAME * 12 / 10);
         assert_eq!((r.rd(status), r.rd(vline) >> 16), (0, 19), "the next frame");
     }
+}
+
+#[test]
+fn the_configuration_registers_report_the_board_memory_and_the_linux_registers_store() {
+    let mut r = Rig::new();
+    r.cp.set_memory(128 << 20);
+    // radeonfb's video RAM size and the aperture size match the 128 MB BAR; CONFIG_CNTL reads 0.
+    assert_eq!(
+        (r.rd(0xf8), r.rd(0x108), r.rd(0xe0)),
+        (0x0800_0000, 0x0800_0000, 0)
+    );
+    for off in [
+        0x68, 0x6c, 0x2a0, 0x2d0, 0x2d4, 0xb04, 0xb08, 0xb0c, 0xb14, 0xb7c,
+    ] {
+        r.wr(off, off | 1);
+        assert_eq!(r.rd(off), off | 1, "{off:#x}");
+    }
+    assert_eq!(r.cp.write(0xb10, 32, 1), Write::Done);
+    assert_eq!(r.notes().len(), 1, "0xb10 is no surface register: one note");
+    r.cp.reset();
+    assert_eq!(
+        (r.rd(0xf8), r.rd(0x108)),
+        (0x0800_0000, 0x0800_0000),
+        "a reset keeps them"
+    );
+    assert_eq!(r.rd(0x68), 0);
 }

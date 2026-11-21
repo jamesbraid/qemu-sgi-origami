@@ -46,6 +46,9 @@ pub const CRTC2_STATUS: u32 = 0x3fc;
 pub const CRTC_VLINE: u32 = 0x210;
 pub const CRTC2_VLINE: u32 = 0x310;
 pub const RBBM_SOFT_RESET: u32 = 0xf0;
+pub const CONFIG_CNTL: u32 = 0xe0;
+pub const CONFIG_MEMSIZE: u32 = 0xf8;
+pub const CONFIG_APER_SIZE: u32 = 0x108;
 pub const CLOCK_CNTL_INDEX: u32 = 0x8;
 pub const CLOCK_CNTL_DATA: u32 = 0xc;
 pub const MC_IND_INDEX: u32 = 0x1f8;
@@ -162,6 +165,28 @@ pub const ROM_REGS: &[(u32, &str)] = &[
     (0x3428, "RB2D_DSTCACHE_MODE"),
 ];
 
+/// Linux radeon and radeonfb registers the definitions lack (`radeon_reg.h`; `TMDS_CRC` from
+/// `include/video/radeon.h`): stored, no effect, except `CONFIG_APER_SIZE`. *Software expectation*.
+pub const LINUX_REGS: &[(u32, &str)] = &[
+    (0x68, "GPIO_MONID"),
+    (0x6c, "GPIO_CRT2_DDC"),
+    (CONFIG_CNTL, "CONFIG_CNTL"),
+    (CONFIG_APER_SIZE, "CONFIG_APER_SIZE"),
+    (0x2a0, "TMDS_CRC"),
+    (0x2d0, "LVDS_GEN_CNTL"),
+    (0x2d4, "LVDS_PLL_CNTL"),
+];
+
+/// Eight surfaces of lower bound, upper bound and info words, 0x10 apart (`radeon_reg.h`).
+/// Stored, no effect: the model does not tile.
+pub const SURFACE_BASE: u32 = 0xb04;
+pub const SURFACES: u32 = 8;
+
+pub fn is_surface_reg(off: u32) -> bool {
+    (SURFACE_BASE..SURFACE_BASE + 0x10 * SURFACES).contains(&off)
+        && (off - SURFACE_BASE) % 0x10 < 12
+}
+
 /// The registers of `ROM_REGS` that no source names.
 pub fn is_unnamed_rom_reg(off: u32) -> bool {
     ROM_REGS.iter().any(|&(o, n)| o == off && n.is_empty())
@@ -260,6 +285,27 @@ mod tests {
                 "{off:#x} is a port"
             );
             assert!(seen.insert(off), "{off:#x} repeats");
+        }
+    }
+
+    #[test]
+    fn the_linux_registers_are_outside_every_other_list() {
+        for &(off, _) in LINUX_REGS {
+            assert!(
+                REGS.iter()
+                    .all(|r| (0..r.count).all(|i| r.off + i * r.stride != off)),
+                "{off:#x} is in the definitions"
+            );
+            assert!(!EXTRA.contains(&off), "{off:#x} is an extra");
+            assert!(
+                ROM_REGS.iter().all(|&(o, _)| o != off),
+                "{off:#x} is an option ROM register"
+            );
+        }
+        for r in REGS {
+            for i in 0..r.count {
+                assert!(!is_surface_reg(r.off + i * r.stride), "{}", r.name);
+            }
         }
     }
 

@@ -28,7 +28,8 @@ use crate::snap::{Get, Put};
 use crate::texture::Sampler;
 use crate::vram::Vram;
 
-pub(crate) const STATE_VERSION: u32 = 3;
+/// Version 3 states lack the board memory registers, which a load sets from the lent memory.
+pub(crate) const STATE_VERSION: u32 = 4;
 const BATCH: usize = 8192;
 /// Fragments rasterised per slice: bounds the time one call holds the caller.
 const SLICE: usize = 1 << 15;
@@ -95,6 +96,7 @@ impl<M: HostMem> R300Engine<M> {
     ) -> R300Engine<M> {
         let mut cp = Cp::new(mem);
         cp.set_ops_cap(1);
+        cp.set_memory(lent.len());
         R300Engine {
             cp,
             vram: Vram::new(lent),
@@ -865,7 +867,7 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
             return Err(mismatch("not an R300 engine state".into()));
         }
         let v = g.u32().map_err(mismatch)?;
-        if v != STATE_VERSION {
+        if v != STATE_VERSION && v != 3 {
             return Err(mismatch(format!(
                 "state version {v}, this engine takes {STATE_VERSION}"
             )));
@@ -892,6 +894,9 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         };
         let (arrays, indexed, clip_2d) = parse(&mut g).map_err(mismatch)?;
         self.cp.load(cp).map_err(mismatch)?;
+        if v == 3 {
+            self.cp.set_memory(self.vram.len());
+        }
         (self.arrays, self.indexed, self.clip_2d) = (arrays, indexed, clip_2d);
         self.epoch += 1;
         self.cp.post_event(Event::Irq);
