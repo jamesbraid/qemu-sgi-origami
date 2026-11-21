@@ -16,6 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SgiGpuTest, X_SGI_GPU_TEST)
 struct SgiGpuTest {
     DeviceState parent_obj;
     SgiGpu *gpu;
+    SgiGpuRelease release;
     uint32_t width;
     uint32_t height;
     QemuMutex lock;
@@ -235,6 +236,17 @@ static char *get_result(Object *obj, Error **errp)
     return r;
 }
 
+/* The test thread frees its own plane, so joining it is the release. */
+static void sgi_gpu_test_release(void *opaque)
+{
+    SgiGpuTest *s = opaque;
+
+    if (s->running) {
+        qemu_thread_join(&s->thread);
+        s->running = false;
+    }
+}
+
 static void sgi_gpu_test_init(Object *obj)
 {
     SgiGpuTest *s = X_SGI_GPU_TEST(obj);
@@ -258,15 +270,17 @@ static void sgi_gpu_test_realize(DeviceState *dev, Error **errp)
         return;
     }
     s->gpu = sgi_gpu_open();
+    if (s->gpu) {
+        sgi_gpu_add_release(&s->release, sgi_gpu_test_release, s);
+    }
 }
 
 static void sgi_gpu_test_finalize(Object *obj)
 {
     SgiGpuTest *s = X_SGI_GPU_TEST(obj);
 
-    if (s->running) {
-        qemu_thread_join(&s->thread);
-    }
+    sgi_gpu_remove_release(&s->release);
+    sgi_gpu_test_release(s);
     qemu_mutex_destroy(&s->lock);
 }
 

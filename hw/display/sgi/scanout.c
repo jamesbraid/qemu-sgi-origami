@@ -1127,21 +1127,28 @@ void sgi_scanout_init_head(SGIScanout *s, DeviceState *dev, uint32_t head,
     sgi_scanout_test_tap_init(s, head);
 }
 
+void sgi_scanout_gpu_detach(SGIScanout *s)
+{
+    if (!s->gpu) {
+        return;
+    }
+    /* Jobs already queued as bottom halves find the scanout gone. */
+    s->gpu->ops->quiesce(s->gpu->opaque);
+    s->gpu->s = NULL;
+    if (!s->gpu->inflight) {
+        g_free(s->gpu);
+    }
+    s->gpu = NULL;
+    dshm_head_set_gpu(s->dshm, NULL);
+}
+
 void sgi_scanout_cleanup(SGIScanout *s)
 {
     sgi_scanout_test_tap_cleanup(s);
     /* A tap that outlives the head would be handed a freed frame. */
     assert(QLIST_EMPTY(&s->taps));
     assert(!s->overlay);
-    if (s->gpu) {
-        /* Jobs already queued as bottom halves find the scanout gone. */
-        s->gpu->ops->quiesce(s->gpu->opaque);
-        s->gpu->s = NULL;
-        if (!s->gpu->inflight) {
-            g_free(s->gpu);
-        }
-        s->gpu = NULL;
-    }
+    sgi_scanout_gpu_detach(s);
     timer_free(s->retrace_timer);
     s->retrace_timer = NULL;
     dshm_head_remove(s->dshm);
