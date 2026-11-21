@@ -59,8 +59,25 @@ every later frame is dropped and counted. Lockstep without ``-icount`` waits
 on the host's writer, so the run is not deterministic; ``-icount`` makes
 virtual time follow the instructions run. The sink's ``frames`` (sent),
 ``written`` and ``dropped`` properties are readable with ``qom-get``. Its
-properties are ``path`` (required) and ``lockstep``. A raster the guest's
-timing record sets is limited to 4096 by 2304.
+properties are ``path`` (required), ``lockstep`` and ``repeat``. A raster the
+guest's timing record sets is limited to 4096 by 2304.
+
+A board that plays out a black frame every field makes a file that grows at
+the frame rate whatever is on screen. ``repeat=index`` (the default is
+``repeat=full``) writes a frame identical to the last one written only to an
+index, ``path`` with ``.idx`` added, and leaves it out of the Y4M file, which
+stays a standard file for any reader. The index has one text line per frame
+the sink recorded, ``N NS K``: the frame's number counted from 0 as the board
+sent it, the machine's virtual clock in nanoseconds when it was sent, and
+``W`` if the frame is in the Y4M file or ``R`` if it equals the latest ``W``
+frame before it. A gap in the numbers is a frame dropped, as above. The
+Y4M file holds the ``W`` frames in order, so a reader rebuilds every frame by
+repeating the latest ``W`` one, and every frame's timing from the index.
+The writer thread compares each frame with the last full frame, which it
+keeps; a frame of another format is dropped as before. ``written`` counts a
+repeat too, and ``repeated`` counts those alone. A write error on the index is logged once
+and the sink goes on writing every frame in full, unindexed; the index file
+name is in the log.
 
 The DM2 reads its frames in the packing named by ``x-packing`` (``8``,
 ``10``, ``10in16l`` or ``10in16r``); see
