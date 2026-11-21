@@ -1,0 +1,871 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The command processor: it pulls PM4 packets from the ring and from up to
+//! two levels of indirect buffer in host memory, applies register writes to
+//! the state block and hands draws and clears on as `Op`s.
+//!
+//! Behaviour is established for the R5xx by AMD's R5xx Acceleration guide
+//! (sections 5.4 to 5.11, 6.1 and the CP register tables) and is a software
+//! expectation for the R300: the guide's introduction says much of it applies
+//! to R3xx, and the IRIX driver's ring programming matches it. Where nothing
+//! says, the engine refuses and reports it with an `Event::Note`, once per
+//! cause. It never guesses.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::iface::{Event, Idle, Pump, Read, Write};
+use crate::mem::{read_dwords, write_dword, BufSwap, HostMem};
+use crate::packet::{self, op, Header};
+use crate::regs::{self, rb_cntl};
+use crate::state::{State, WINDOW};
+
+/// Packets and dwords one call pulls before the rest waits for `run` or
+/// `advance`, so a guest's long buffers cannot hold a vCPU.
+const PULL_PACKETS: usize = 4096;
+const PULL_DWORDS: u64 = 1 << 18;
+/// Draws held for the back end before the CP stops pulling, counted in ops and dwords.
+const OPS_CAP: usize = 4096;
+const QUEUED_CAP: u64 = 1 << 24;
+const EVENT_CAP: usize = 256;
+
+/// A draw or clear for the back end, in stream order. `generation` is the
+/// state block's `generation()` when the packet was parsed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Op {
+    pub opcode: u8,
+    pub header: u32,
+    pub body: Vec<u32>,
+    /// What `INDX_BUFFER` fetched through the second indirect buffer.
+    pub payload: Vec<u32>,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub packets: u64,
+    pub dwords: u64,
+    pub refused: u64,
+    pub bus_faults: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Ring,
+    Ib1,
+    Ib2,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Off,
+    Pio,
+    Bm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Ran,
+    Empty,
+    Blocked,
+}
+
+struct Ib {
+    base: u64,
+    len: u32,
+    pos: u32,
+}
+
+// Keys for `Event::Note`.
+const N_WIDTH: u8 = 0;
+const N_UNDEFINED: u8 = 1;
+const N_OPCODE: u8 = 2;
+const N_UNMODELLED: u8 = 3;
+const N_MODE: u8 = 4;
+const N_IB: u8 = 5;
+const N_WAIT: u8 = 6;
+const N_PACKET: u8 = 7;
+const N_STATUS: u8 = 8;
+
+/// Register writes that start something this part does not model.
+const UNMODELLED: &[(u32, &str)] = &[
+    (0x728, "a CP GUI DMA command"),
+    (0x7cc, "a CP video DMA command"),
+    (regs::GA_SOFT_RESET, "a 3D soft reset"),
+    (0x4f3c, "the Z-mask RAM data port"),
+    (0x4f4c, "the Hi-Z RAM data port"),
+    (0x4f5c, "the Z-pass counter write-back"),
+];
+
+pub struct Cp<M: HostMem> {
+    mem: M,
+    st: State,
+    rptr: u32,
+    wptr: u32,
+    since_wb: u64,
+    last_wb: Option<u32>,
+    ib: [Option<Ib>; 2],
+    me_ram: Box<[u64]>,
+    me_addr: u32,
+    me_hi: u32,
+    int_status: u32,
+    stalled: bool,
+    hung: bool,
+    // Set while one packet executes.
+    exec: Level,
+    ib_start: Option<Level>,
+    wait: bool,
+    ops: VecDeque<Op>,
+    queued: u64,
+    issued: u64,
+    retired: u64,
+    rptr_wb: Option<u32>,
+    scratch_wb: [Option<u32>; 8],
+    fire: u32,
+    levels: Arc<AtomicU64>,
+    events: VecDeque<Event>,
+    noted: HashSet<(u8, u32)>,
+    fault: Option<String>,
+    stats: Stats,
+}
+
+impl<M: HostMem> Cp<M> {
+    pub fn new(mem: M) -> Cp<M> {
+        Cp {
+            mem,
+            st: State::new(),
+            rptr: 0,
+            wptr: 0,
+            since_wb: 0,
+            last_wb: None,
+            ib: [None, None],
+            me_ram: vec![0; 256].into_boxed_slice(),
+            me_addr: 0,
+            me_hi: 0,
+            int_status: 0,
+            stalled: false,
+            hung: false,
+            exec: Level::Ring,
+            ib_start: None,
+            wait: false,
+            ops: VecDeque::new(),
+            queued: 0,
+            issued: 0,
+            retired: 0,
+            rptr_wb: None,
+            scratch_wb: [None; 8],
+            fire: 0,
+            levels: Arc::new(AtomicU64::new(0)),
+            events: VecDeque::new(),
+            noted: HashSet::new(),
+            fault: None,
+            stats: Stats::default(),
+        }
+    }
+
+    /// Power-on state; clears a fault. Posts `Event::Irq` if a line was up.
+    pub fn reset(&mut self) {
+        // Every field is named, so a new one cannot be missed here.
+        let Cp {
+            mem: _,
+            st,
+            rptr,
+            wptr,
+            since_wb,
+            last_wb,
+            ib,
+            me_ram,
+            me_addr,
+            me_hi,
+            int_status,
+            stalled,
+            hung,
+            exec,
+            ib_start,
+            wait,
+            ops,
+            queued,
+            issued,
+            retired,
+            rptr_wb,
+            scratch_wb,
+            fire,
+            levels: _,
+            events,
+            noted,
+            fault,
+            stats,
+        } = self;
+        *st = State::new();
+        (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
+        me_ram.fill(0);
+        (*me_addr, *me_hi, *int_status) = (0, 0, 0);
+        (*stalled, *hung, *exec, *ib_start, *wait) = (false, false, Level::Ring, None, false);
+        ops.clear();
+        (*queued, *issued, *retired) = (0, 0, 0);
+        (*rptr_wb, *scratch_wb, *fire) = (None, [None; 8], 0);
+        events.clear();
+        noted.clear();
+        (*fault, *stats) = (None, Stats::default());
+        self.update_levels();
+    }
+
+    /// The interrupt line as a level, from an atomic, for a shell that reads it
+    /// without the engine (`irq_levels` of the engine interface).
+    pub fn irq_source(&self) -> Arc<AtomicU64> {
+        self.levels.clone()
+    }
+
+    pub fn irq_levels(&self) -> u64 {
+        self.levels.load(Ordering::Acquire)
+    }
+
+    pub fn state(&self) -> &State {
+        &self.st
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    pub fn fault(&self) -> Option<String> {
+        self.fault.clone()
+    }
+
+    /// Stop the engine from outside; the first fault stays.
+    pub fn fail(&mut self, why: &str) {
+        if self.fault.is_none() {
+            self.fault = Some(why.to_string());
+            self.post(Event::DeviceFault(why.to_string()));
+        }
+    }
+
+    /// The display raised interrupt status bits (a vertical sync, say).
+    pub fn raise_status(&mut self, bits: u32) {
+        self.int_status |= bits;
+        self.update_levels();
+    }
+
+    // Back-end side.
+
+    /// Move up to `max` ops out, oldest first.
+    pub fn drain_ops(&mut self, out: &mut Vec<Op>, max: usize) {
+        for _ in 0..max.min(self.ops.len()) {
+            let op = self.ops.pop_front().unwrap();
+            self.queued -= (op.body.len() + op.payload.len()) as u64;
+            out.push(op);
+        }
+    }
+
+    /// The back end finished `n` ops. What waits for idle goes on at the next
+    /// `advance`.
+    pub fn retire(&mut self, n: u64) {
+        self.retired = (self.retired + n).min(self.issued);
+    }
+
+    /// Ops issued and not yet retired.
+    pub fn pending(&self) -> u64 {
+        self.issued - self.retired
+    }
+
+    // Engine interface.
+
+    pub fn access_waits(&self, _off: u32, _bits: u32, _write: bool) -> bool {
+        false
+    }
+
+    pub fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
+        if self.fault.is_some() {
+            return Write::Fault;
+        }
+        if !self.access_ok(off, bits) {
+            return Write::Fault;
+        }
+        self.write_reg(off, val as u32, false, false);
+        self.pull(PULL_PACKETS);
+        Write::Done
+    }
+
+    pub fn read(&mut self, off: u32, bits: u32) -> Read {
+        if self.fault.is_some() || !self.access_ok(off, bits) {
+            return Read::Fault;
+        }
+        if !self.st.defined(off) {
+            self.note(N_UNDEFINED, off, || {
+                format!("R300: read of undefined register {off:#x}")
+            });
+            return Read::Value(0);
+        }
+        let v = match off {
+            regs::CP_RB_RPTR => self.rptr,
+            regs::CP_RB_WPTR => self.wptr,
+            regs::GEN_INT_STATUS => self.int_status,
+            regs::CP_STAT => self.cp_stat(),
+            regs::RBBM_STATUS => self.rbbm_status(),
+            regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
+            _ => self.st.reg(off),
+        };
+        Read::Value(v as u64)
+    }
+
+    /// Pull up to `max_ops` packets; the number run.
+    pub fn run(&mut self, max_ops: usize) -> usize {
+        self.pull(max_ops)
+    }
+
+    /// The pump: resume a wait for idle, pull what the stream still holds, then
+    /// the write-backs, then the interrupts that follow from them.
+    pub fn advance(&mut self, _now_ns: u64) -> Pump {
+        if self.stalled && self.pending() == 0 {
+            self.stalled = false;
+        }
+        self.pull(PULL_PACKETS);
+        self.write_back();
+        self.int_status |= std::mem::take(&mut self.fire);
+        self.update_levels();
+        Pump {
+            idle: self.idle(),
+            events: !self.events.is_empty(),
+            next_deadline: None,
+            irq_levels: self.irq_levels(),
+        }
+    }
+
+    pub fn wait_idle(&mut self, now_ns: u64, _budget_ns: u64) -> Idle {
+        self.advance(now_ns).idle
+    }
+
+    pub fn drain_events(&mut self, out: &mut Vec<Event>, max: usize) {
+        for _ in 0..max.min(self.events.len()) {
+            out.push(self.events.pop_front().unwrap());
+        }
+    }
+
+    pub fn idle(&self) -> Idle {
+        if self.fault.is_some() {
+            Idle::Faulted
+        } else if self.cp_active()
+            || self.pending() > 0
+            || !self.ops.is_empty()
+            || self.rptr_wb.is_some()
+            || self.scratch_wb.iter().any(Option::is_some)
+            || self.fire != 0
+        {
+            Idle::Working
+        } else {
+            Idle::Yes
+        }
+    }
+
+    // Registers.
+
+    fn access_ok(&mut self, off: u32, bits: u32) -> bool {
+        if bits == 32 && off.is_multiple_of(4) && off < WINDOW {
+            return true;
+        }
+        self.note(N_WIDTH, off ^ bits << 24, || {
+            format!("R300: {bits}-bit access at {off:#x}; only aligned 32-bit access is taken")
+        });
+        false
+    }
+
+    /// `ring` is true for a write a packet makes; `last` that it is the final
+    /// register write of its packet.
+    fn write_reg(&mut self, off: u32, val: u32, ring: bool, last: bool) {
+        if !self.st.write(off, val) {
+            self.note(N_UNDEFINED, off, || {
+                format!("R300: write of {val:#x} to undefined register {off:#x}")
+            });
+            return;
+        }
+        if let Some((_, what)) = UNMODELLED.iter().find(|(o, _)| *o == off) {
+            self.note(N_UNMODELLED, off, || {
+                format!("R300: write to {off:#x} starts {what}, which is not modelled")
+            });
+        } else if (0x1000..0x1400).contains(&off) {
+            self.note(N_UNMODELLED, 0x1000, || {
+                "R300: write to a CP PIO aperture is dropped; push mode is not modelled".into()
+            });
+        }
+        match off {
+            regs::CP_RB_WPTR => {
+                if self.st.reg(regs::CP_RB_CNTL) & rb_cntl::RB_RPTR_WR_ENA != 0 {
+                    self.rptr = self.st.reg(regs::CP_RB_RPTR_WR) & 0x7f_ffff;
+                }
+                self.wptr = val & 0x7f_ffff;
+            }
+            regs::CP_IB_BUFSZ | regs::CP_IB2_BUFSZ if ring => {
+                self.ib_start = Some(if off == regs::CP_IB_BUFSZ {
+                    Level::Ib1
+                } else {
+                    Level::Ib2
+                });
+                if !last {
+                    self.note(N_PACKET, off, || {
+                        format!(
+                            "R300: write to {off:#x} is not the last register write of its packet"
+                        )
+                    });
+                }
+            }
+            regs::CP_IB_BUFSZ | regs::CP_IB2_BUFSZ => {
+                self.note(N_IB, off, || format!("R300: host write to {off:#x} would start an indirect buffer in push mode, which is not modelled"));
+            }
+            regs::CP_CSQ_CNTL if (9..=14).contains(&(val >> 28)) => {
+                self.note(N_MODE, val >> 28, || {
+                    format!(
+                        "R300: CP_CSQ_CNTL mode {} is reserved; the CP stays off",
+                        val >> 28
+                    )
+                });
+            }
+            regs::GEN_INT_CNTL => self.update_levels(),
+            regs::GEN_INT_STATUS => {
+                // Write one to clear; bit 26 fires the software interrupt, shown as bit 25 (Linux r100).
+                self.int_status &= !(val & !regs::INT_SW_FIRE);
+                if val & regs::INT_SW_FIRE != 0 {
+                    self.fire |= regs::INT_SW;
+                }
+                self.update_levels();
+            }
+            regs::WAIT_UNTIL if ring => self.wait_until(val),
+            regs::RBBM_SOFT_RESET if val & regs::SOFT_RESET_CP != 0 => {
+                (self.rptr, self.wptr, self.since_wb, self.last_wb) = (0, 0, 0, None);
+                (self.ib, self.stalled, self.hung) = ([None, None], false, false);
+            }
+            regs::CP_ME_RAM_ADDR => self.me_addr = val & 0xff,
+            regs::CP_ME_RAM_DATAH => self.me_hi = val & 0xff,
+            regs::CP_ME_RAM_DATAL => {
+                self.me_ram[self.me_addr as usize] = (self.me_hi as u64) << 32 | val as u64;
+                self.me_addr = (self.me_addr + 1) & 0xff;
+            }
+            o if (regs::SCRATCH_REG0..regs::SCRATCH_REG0 + 4 * regs::SCRATCH_COUNT)
+                .contains(&o) =>
+            {
+                let i = ((o - regs::SCRATCH_REG0) / 4) as usize;
+                if self.st.reg(regs::SCRATCH_UMSK) >> i & 1 != 0 {
+                    self.scratch_wb[i] = Some(val);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // The idle-class waits stall the stream until the back end is idle; the DMA
+    // waits are met because no DMA runs. Display waits are not modelled.
+    fn wait_until(&mut self, val: u32) {
+        const IDLE: u32 = 1 << 14 | 1 << 15 | 1 << 16 | 1 << 17 | 1 << 18 | 1 << 28;
+        const DMA: u32 = 1 << 8 | 1 << 9;
+        self.wait |= val & IDLE != 0;
+        let rest = val & !(IDLE | DMA);
+        if rest != 0 {
+            self.note(N_WAIT, rest, || {
+                format!(
+                    "R300: WAIT_UNTIL {val:#x}: bits {rest:#x} are not modelled and do not wait"
+                )
+            });
+        }
+    }
+
+    fn modes(&self) -> [Mode; 3] {
+        use Mode::*;
+        let (p, i) = match self.st.reg(regs::CP_CSQ_CNTL) >> 28 {
+            1 => (Pio, Off),
+            2 => (Bm, Off),
+            3 | 5 | 7 => (Pio, Bm),
+            4 | 6 | 8 => (Bm, Bm),
+            15 => (Pio, Pio),
+            _ => (Off, Off),
+        };
+        let alt = self.st.reg(regs::CP_CSQ_MODE);
+        let pick = |en: u32, cur: Mode| match (alt & 1 << en != 0, alt & 1 << (en - 1) != 0) {
+            (true, true) => Bm,
+            (true, false) => Pio,
+            _ => cur,
+        };
+        [pick(31, p), pick(29, i), pick(27, i)]
+    }
+
+    fn me_running(&self) -> bool {
+        self.st.reg(regs::CP_ME_CNTL) >> 30 & 1 != 0
+    }
+
+    // Status.
+
+    fn cp_active(&self) -> bool {
+        self.hung
+            || self.stalled
+            || self.ib.iter().any(Option::is_some)
+            || (self.ring_avail() > 0 && self.modes()[0] == Mode::Bm && self.me_running())
+    }
+
+    fn cp_stat(&self) -> u32 {
+        let mut s = 0;
+        if self.cp_active() {
+            s |= 1 << 31 | 1 << 30;
+        }
+        if self.hung || (self.ring_avail() > 0 && self.modes()[0] == Mode::Bm) {
+            s |= 1 << 9;
+        }
+        if self.ib[0].is_some() || self.hung {
+            s |= 1 << 10;
+        }
+        if self.ib[1].is_some() || self.hung {
+            s |= 1 << 14;
+        }
+        s
+    }
+
+    // Approximation: no source says which blocks the register shows busy
+    // when. GUI_ACTIVE (31) and CP_CMDSTRM_BUSY (16) are field names from the
+    // definitions; the IRIX driver polls bits 16 and 9 for idle. The FIFO
+    // count (6:0, a field the definitions establish) has no known value.
+    fn rbbm_status(&mut self) -> u32 {
+        self.note(N_STATUS, 0, || {
+            "R300: RBBM_STATUS busy bits and FIFO count are an approximation".into()
+        });
+        let mut s = 0x40;
+        if self.cp_active() {
+            s |= 1 << 31 | 1 << 16;
+        }
+        if self.pending() > 0 {
+            s |= 1 << 31;
+        }
+        s
+    }
+
+    // Interrupts and events.
+
+    fn update_levels(&mut self) {
+        let up = self.int_status & self.st.reg(regs::GEN_INT_CNTL) != 0;
+        if self.levels.swap(up as u64, Ordering::AcqRel) != up as u64 {
+            self.post(Event::Irq);
+        }
+    }
+
+    fn post(&mut self, e: Event) {
+        if (e == Event::Irq && self.events.contains(&e)) || self.events.len() >= EVENT_CAP {
+            return;
+        }
+        self.events.push_back(e);
+    }
+
+    fn note(&mut self, kind: u8, key: u32, what: impl FnOnce() -> String) {
+        if self.noted.insert((kind, key)) {
+            let text = what();
+            log::warn!("{text}");
+            self.post(Event::Note(text));
+        }
+    }
+
+    fn bus_fault(&mut self, addr: u64, write: bool) {
+        self.stats.bus_faults += 1;
+        self.post(Event::BusFault { addr, write });
+        // No source says what the CP does after a master abort. A fetch cannot
+        // go on without its data, so the stream stops until a CP reset.
+        self.hung |= !write;
+    }
+
+    // Host-memory writes: the read pointer, then each scratch register at
+    // SCRATCH_ADDR + 4n (Linux; the guide says "plus the number"). A pending
+    // value is the latest; no host sees the ones between.
+    fn write_back(&mut self) {
+        let cntl = self.st.reg(regs::CP_RB_CNTL);
+        if let Some(v) = self.rptr_wb.take() {
+            if cntl & rb_cntl::RB_NO_UPDATE == 0 {
+                let a = self.st.reg(regs::CP_RB_RPTR_ADDR);
+                self.store(a as u64 & !3, v, BufSwap::from_bits(a));
+            }
+            self.last_wb = Some(v);
+        }
+        for i in 0..self.scratch_wb.len() {
+            if let Some(v) = self.scratch_wb[i].take() {
+                let at = (self.st.reg(regs::SCRATCH_ADDR) & !3) as u64 + 4 * i as u64;
+                self.store(at, v, BufSwap::None);
+            }
+        }
+    }
+
+    fn store(&mut self, addr: u64, val: u32, swap: BufSwap) {
+        if write_dword(&self.mem, addr, val, swap).is_err() {
+            self.bus_fault(addr, true);
+        }
+    }
+
+    // The stream.
+
+    fn ring_dwords(&self) -> u32 {
+        2 << rb_cntl::bufsz(self.st.reg(regs::CP_RB_CNTL)).clamp(2, 22)
+    }
+
+    fn ring_avail(&self) -> u32 {
+        self.wptr.wrapping_sub(self.rptr) & (self.ring_dwords() - 1)
+    }
+
+    fn active(&self) -> Level {
+        match (&self.ib[0], &self.ib[1]) {
+            (_, Some(_)) => Level::Ib2,
+            (Some(_), None) => Level::Ib1,
+            _ => Level::Ring,
+        }
+    }
+
+    fn avail(&self, l: Level) -> u32 {
+        match l {
+            Level::Ring => self.ring_avail(),
+            Level::Ib1 | Level::Ib2 => self.ib[l as usize - 1]
+                .as_ref()
+                .map_or(0, |ib| ib.len - ib.pos),
+        }
+    }
+
+    fn pull(&mut self, max: usize) -> usize {
+        let (mut ran, start) = (0, self.stats.dwords);
+        while ran < max && self.stats.dwords - start < PULL_DWORDS {
+            let room = self.ops.len() < OPS_CAP && self.queued < QUEUED_CAP;
+            if self.fault.is_some() || self.hung || self.stalled || !self.me_running() || !room {
+                break;
+            }
+            match self.step() {
+                Step::Ran => ran += 1,
+                Step::Empty => {
+                    // The ring is drained: tell the host where the read pointer is.
+                    if self.last_wb != Some(self.rptr) {
+                        self.rptr_wb = Some(self.rptr);
+                    }
+                    self.since_wb = 0;
+                    break;
+                }
+                Step::Blocked => break,
+            }
+        }
+        ran
+    }
+
+    fn step(&mut self) -> Step {
+        for i in [1, 0] {
+            if self.ib[i].as_ref().is_some_and(|ib| ib.pos >= ib.len)
+                && (i == 1 || self.ib[1].is_none())
+            {
+                self.ib[i] = None;
+            }
+        }
+        let lvl = self.active();
+        if lvl == Level::Ring && self.modes()[0] != Mode::Bm {
+            if self.modes()[0] == Mode::Pio && self.ring_avail() > 0 {
+                self.note(N_MODE, 100, || {
+                    "R300: the primary stream is in push mode, which is not modelled".into()
+                });
+            }
+            return Step::Blocked;
+        }
+        let avail = self.avail(lvl);
+        if avail == 0 {
+            return Step::Empty;
+        }
+        let mut h = [0u32];
+        if !self.fetch(lvl, 0, &mut h) {
+            return Step::Blocked;
+        }
+        let hd = packet::decode(h[0]);
+        let n = hd.body();
+        if avail < 1 + n {
+            if lvl == Level::Ring {
+                // A ring holds at most size - 1 dwords, so a longer packet
+                // never completes. The chip would stream it; this engine
+                // cannot, so it stops until a CP reset and says why.
+                if 1 + n >= self.ring_dwords() {
+                    self.hung = true;
+                    self.stats.refused += 1;
+                    self.note(N_PACKET, h[0], || {
+                        format!("R300: packet {:#010x} is longer than the ring; the CP stops until reset", h[0])
+                    });
+                }
+                return Step::Blocked; // the host has not written the rest yet
+            }
+            self.ib[lvl as usize - 1] = None;
+            self.stats.refused += 1;
+            self.note(N_PACKET, h[0], || {
+                format!(
+                    "R300: indirect buffer ends inside the packet {:#010x}",
+                    h[0]
+                )
+            });
+            return Step::Ran;
+        }
+        let mut body = vec![0u32; n as usize];
+        if !self.fetch(lvl, 1, &mut body) {
+            return Step::Blocked;
+        }
+        self.consume(lvl, 1 + n);
+        self.exec = lvl;
+        self.stats.packets += 1;
+        self.run_packet(h[0], hd, &body);
+        Step::Ran
+    }
+
+    // Read `out.len()` dwords `skip` past the stream's position, without consuming them.
+    fn fetch(&mut self, l: Level, skip: u32, out: &mut [u32]) -> bool {
+        let swap = BufSwap::from_bits(rb_cntl::buf_swap(self.st.reg(regs::CP_RB_CNTL)));
+        let r = match l {
+            Level::Ring => {
+                let size = self.ring_dwords();
+                let base = (self.st.reg(regs::CP_RB_BASE) & !3) as u64;
+                let start = (self.rptr + skip) & (size - 1);
+                let first = ((size - start) as usize).min(out.len());
+                read_dwords(&self.mem, base + 4 * start as u64, &mut out[..first], swap).and_then(
+                    |_| {
+                        if first < out.len() {
+                            read_dwords(&self.mem, base, &mut out[first..], swap)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+            }
+            Level::Ib1 | Level::Ib2 => {
+                let ib = self.ib[l as usize - 1].as_ref().unwrap();
+                read_dwords(&self.mem, ib.base + 4 * (ib.pos + skip) as u64, out, swap)
+            }
+        };
+        r.map_err(|addr| self.bus_fault(addr, false)).is_ok()
+    }
+
+    fn consume(&mut self, l: Level, k: u32) {
+        self.stats.dwords += k as u64;
+        match l {
+            Level::Ring => {
+                self.rptr = (self.rptr + k) & (self.ring_dwords() - 1);
+                // The CP writes the read pointer back every `blksz` quadwords.
+                self.since_wb += k as u64;
+                if self.since_wb >= 2u64 << rb_cntl::blksz(self.st.reg(regs::CP_RB_CNTL)).min(40) {
+                    self.rptr_wb = Some(self.rptr);
+                    self.since_wb = 0;
+                }
+            }
+            _ => self.ib[l as usize - 1].as_mut().unwrap().pos += k,
+        }
+    }
+
+    fn run_packet(&mut self, h: u32, hd: Header, body: &[u32]) {
+        match hd {
+            Header::Type0 { reg, one_reg, .. } => {
+                for (i, &v) in body.iter().enumerate() {
+                    let off = if one_reg { reg } else { reg + 4 * i as u32 };
+                    self.write_reg(off, v, true, i + 1 == body.len());
+                }
+            }
+            Header::Type1 { reg1, reg2 } => {
+                self.write_reg(reg1, body[0], true, false);
+                self.write_reg(reg2, body[1], true, true);
+            }
+            Header::Type2 => {}
+            Header::Type3 { opcode, .. } => self.type3(h, opcode, body),
+        }
+        if let Some(l) = self.ib_start.take() {
+            self.start_ib(l);
+        }
+        if std::mem::take(&mut self.wait) && self.pending() > 0 {
+            self.stalled = true;
+        }
+    }
+
+    fn refuse(&mut self, kind: u8, key: u32, why: impl FnOnce() -> String) {
+        self.stats.refused += 1;
+        self.note(kind, key, why);
+    }
+
+    fn type3(&mut self, h: u32, opcode: u8, body: &[u32]) {
+        if (body.len() as u32) < op::min_body(opcode) {
+            return self.refuse(N_PACKET, h, || {
+                format!("R300: type-3 packet {h:#010x} is shorter than its layout")
+            });
+        }
+        match opcode {
+            op::NOP => {}
+            op::WAIT_FOR_IDLE => self.wait = true,
+            op::INDX_BUFFER => self.indx_buffer(h, body),
+            op::SET_SCISSORS
+            | op::DRAW_VBUF
+            | op::DRAW_IMMD
+            | op::DRAW_INDX
+            | op::LOAD_VBPNTR
+            | op::CLEAR_ZMASK
+            | op::DRAW_VBUF_2
+            | op::DRAW_IMMD_2
+            | op::DRAW_INDX_2
+            | op::CLEAR_HIZ
+            | op::CLEAR_CMASK => self.emit(h, opcode, body, Vec::new()),
+            _ => self.refuse(N_OPCODE, opcode as u32, || {
+                let why = op::unmodelled(opcode).unwrap_or("no source names it");
+                format!("R300: refused type-3 opcode {opcode:#04x} (header {h:#010x}): {why}")
+            }),
+        }
+    }
+
+    fn emit(&mut self, header: u32, opcode: u8, body: &[u32], payload: Vec<u32>) {
+        self.queued += (body.len() + payload.len()) as u64;
+        self.issued += 1;
+        let generation = self.st.generation();
+        self.ops.push_back(Op {
+            opcode,
+            header,
+            body: body.to_vec(),
+            payload,
+            generation,
+        });
+    }
+
+    // Fetch an index buffer through the second indirect buffer; its dwords go
+    // with the op (AMD R5xx guide 6.2.3.11). The base and size land in the
+    // IB2 registers, as the guide says, without starting a command stream.
+    fn indx_buffer(&mut self, h: u32, body: &[u32]) {
+        self.st.write(regs::CP_IB2_BASE, body[1]);
+        self.st.write(regs::CP_IB2_BUFSZ, body[2]);
+        if self.modes()[2] != Mode::Bm {
+            return self.refuse(N_IB, h, || {
+                "R300: INDX_BUFFER with the indirect streams not in bus-master mode".into()
+            });
+        }
+        let (base, size, skip) = (
+            (body[1] & !3) as u64,
+            (body[2] & 0x7f_ffff) as usize,
+            (body[0] >> 16 & 7) as usize,
+        );
+        let mut data = vec![0u32; size];
+        let swap = BufSwap::from_bits(rb_cntl::buf_swap(self.st.reg(regs::CP_RB_CNTL)));
+        if let Err(addr) = read_dwords(&self.mem, base, &mut data, swap) {
+            return self.bus_fault(addr, false);
+        }
+        data.drain(..skip.min(size));
+        self.emit(h, op::INDX_BUFFER, body, data);
+    }
+
+    // A type-0 write of an IB's size starts its fetch: the next packet is the
+    // buffer's first (guide 5.10). Only the ring starts the first level and
+    // only the first level starts the second (5.6).
+    fn start_ib(&mut self, l: Level) {
+        let (bsz, bs) = if l == Level::Ib1 {
+            (regs::CP_IB_BASE, regs::CP_IB_BUFSZ)
+        } else {
+            (regs::CP_IB2_BASE, regs::CP_IB2_BUFSZ)
+        };
+        let from = if l == Level::Ib1 {
+            Level::Ring
+        } else {
+            Level::Ib1
+        };
+        let (base, len) = ((self.st.reg(bsz) & !3) as u64, self.st.reg(bs) & 0x7f_ffff);
+        if self.exec != from {
+            return self.refuse(N_IB, bs, || format!("R300: write to {bs:#x} from the wrong stream; the CP starts no indirect buffer"));
+        }
+        if self.modes()[l as usize] != Mode::Bm {
+            return self.refuse(N_IB, bs, || {
+                format!("R300: write to {bs:#x} with that stream not in bus-master mode")
+            });
+        }
+        if len != 0 {
+            self.ib[l as usize - 1] = Some(Ib { base, len, pos: 0 });
+        }
+    }
+}

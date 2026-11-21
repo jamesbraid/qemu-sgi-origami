@@ -14,3 +14,6 @@ publish = false
 
 [lib]
 doctest = false
+
+[dependencies]
+log = "0.4"
