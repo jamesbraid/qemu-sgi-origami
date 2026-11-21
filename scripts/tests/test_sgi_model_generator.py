@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "1386dad2ebc8f57706266dfa63465d9d1466fdadd6b4cf145c6bb7fefa26be63"
+    "61f54f27d97a2d2b579d34dd7c14e9c98df0090d955c424837d65be406cc5e11"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1033,8 +1033,13 @@ class StorageTests(unittest.TestCase):
                     # A single I-brick keeps index 0 as the behavioural L1
                     # does; several take their module index, each distinct.
                     self.assertEqual(
-                        set(line["board"]) - {"identity-index"},
+                        set(line["board"]) - {"identity-index", "nic-index"},
                         {"brick-type", "board-peers", "rack", "slot"})
+                # Each I-brick's NIC follows the earlier bricks' NICs, as
+                # the machine numbers them: 0 for the first, then 1, 2.
+                self.assertEqual(
+                    [line["board"].get("nic-index", 0) for line in ibricks],
+                    list(range(len(ibricks))))
                 if len(ibricks) > 1:
                     numbers = [line["board"]["identity-index"]
                                for line in ibricks]

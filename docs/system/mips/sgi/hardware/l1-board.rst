@@ -370,7 +370,7 @@ general-purpose I/O (printed p. 10-2); the model ignores ``PAR`` here and
 treats the pins as always general-purpose. Register writes and the input byte
 are traced (``mcf5206e_pp_write``, ``mcf5206e_pp_pins``).
 
-With ``brick-type=cbrick`` and ``board-peers=on`` the lines reach a scan chain
+With ``brick-type=cbrick`` or ``ibrick`` and ``board-peers=on`` the lines reach a scan chain
 (``sgi-l1-scan-tap``), the master the firmware drives at each node release:
 before and after a scan it pulses a reset on the port and, between them,
 checks the chain. The pin roles are a *software expectation* from the
@@ -387,22 +387,34 @@ shifts out, which is what the firmware's order within a clock needs
 (*software expectation*). ``TRST`` low holds Test-Logic-Reset; what ``TDO``
 shows then is not specified, and the model leaves it at its last value until
 the next falling ``TCK`` edge (*unknown*). The instruction
-register is 12 bits and captures 1 followed by eleven 0s, the first bit
-out being the 1. Every instruction selects a 1-bit bypass register that
-captures 0, so a data scan returns its input one bit later. Only all ones is
-a known instruction; the firmware does not use any other, and any other
-value gets the same response rather than hanging (*software expectation* for
-the checks the firmware makes, *inferred* that a 1-bit bypass and a 12-bit
-register are what answers). The node-side chain, its identification codes and
-the meaning of any other instruction are *unknown*, and no ``IDCODE`` is
-read for this brick type. The state changes and each scan's shifted data are
+register is 12 bits and captures 1, then the address of the selected scan
+chip in bits 4 to 11, the first bit out being the 1. An 8-bit data scan after
+the instruction 4 selects the chip: the model keeps the shifted byte, low bit
+first, and the next capture carries it, which is what the firmware's compares
+expect (*software expectation*, from a static reading of the firmware's per
+brick-type table). The C-brick selects address 0, so its capture is 1 then
+eleven 0s; the I-brick selects ``0x0a``, so its capture is ``0x0a1`` and its
+first twelve samples are 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0. Every other
+instruction selects a 1-bit bypass register that captures 0, so a data scan
+returns its input one bit later. Only the instructions 4, 8 and all ones are
+used by the firmware; any other value gets the capture and the bypass rather
+than hanging (*software expectation* for the checks the firmware makes,
+*inferred* that a 1-bit bypass and a 12-bit register are what answers).
+Whether a real part captures the shifted address or a board strap, the
+selection's value after reset (the model starts it at 0) and the node-side
+chain, its identification codes and the meaning of any other instruction are
+*unknown*; no ``IDCODE`` is read. The state changes and each scan's shifted data are
 traced (``sgi_l1_tap_state``, ``sgi_l1_tap_scan``).
 
 Without ``board-peers`` no chain is fitted, a scan then reads the input pin's
 level and fails at its first instruction-register check, as it should; there
-is no setting to skip it. Only the C-brick has a chain here, because
-the firmware's scan is read for that brick type only (package 0); other
-brick types are unchanged.
+is no setting to skip it. The C-brick and I-brick boards have a chain, the
+two brick types the board models; the firmware's scan is also run for the P,
+PE, router, X, X2 and ``N`` letters and skipped for the Cx-brick (letter
+``6``), but no board models those bricks. The I-brick's ``power up`` ends
+without the scan error with this chain. The scan's per-letter values are a
+*software expectation* from a static reading of the firmware that has not been
+independently reviewed.
 
 .. _sgi-l1-board-interrupts:
 
@@ -1017,19 +1029,25 @@ not present" and "VRM not OK" for every regulator at power up). The part is
 *inferred* and the pin levels are an *approximation*: what the pins mean is
 *unknown* beyond the table's masks. The monitors read zero as the C-brick's do,
 so ``env`` shows every supply "Wait Pwr" and one voltage with a meaningless
-negative value, an *approximation*. There is no display part, no management USB
+negative value, an *approximation*. The I-brick has a front-panel display (*established*, owner's guide
+007-4240-002 pp. 121-122), modelled as the C-brick's part at wire ``0xf0``
+described above; without it the firmware logged "Display reset error" and
+"Display write error" at start. There is no management USB
 controller and no signal link: ``signals`` is refused. The record names the
 brick type, which the stock firmware then reports as ``I``; the firmware's
-power-up of the I-brick, its cable to a C-brick and what a C-brick's firmware
-asks of it are not modelled or checked here. The logic board's station address
+power-up ends without a scan error with the scan chain above. Its cable to a
+C-brick board is the machine's ``l1-cable`` line (:doc:`l1`). The logic board's station address
 is the one the machine's own NIC for that brick has: the board takes the shared
 ``emu-id`` and ``mac`` properties the machines take (only a brick with a
 station address takes them: a C-brick board refuses both) and derives the
 address with the machines' own function, the ``mac`` if given, else the default for the
 ``emu-id``, which is 0 when none is given, as it is for a machine. A launch
 passes its resolved ``emu-id``, so both compute the same address for the first
-onboard Ethernet; the sub-index for a second I-brick's NIC is not passed and is
-*unknown* here. Without ``board-peers`` the names stay ``POWER`` and ``LOGIC``.
+onboard Ethernet. ``nic-index`` (0 to 15, 0 by default; the C-brick refuses it)
+is the number of onboard Ethernets the machine numbers before this brick's,
+which the station address adds to the base address, as the machine adds it for
+that brick's NIC; a launch takes it from the catalogue's board line.
+Without ``board-peers`` the names stay ``POWER`` and ``LOGIC``.
 
 .. _sgi-l1-board-signals:
 
@@ -1230,6 +1248,10 @@ Serial Number", while ``L`` with a second digit 0 to 3 and six digits was kept
 (*software expectation*, from runs of the stock firmware on the model). The
 image writer's own check accepts the letters ``L`` to ``R`` the firmware's
 format test lists, so it does not refuse a serial the C-brick will not keep.
+An I-brick board keeps every letter ``L`` to ``R``: at start and after
+``serial set`` the stock firmware kept ``M`` to ``R`` unchanged, and its
+``power up`` refused ``J``, ``K`` and ``S`` as an invalid format
+(*software expectation*, from runs of the stock firmware on the model).
 
 ``rack=N`` and ``slot=N`` start the same window with that rack, 0 to 1023, and
 slot (bay), 0 to 63, in the first record's identity word, the fields the
@@ -1337,7 +1359,8 @@ the firmware's data-then-direction order and what an output and an input read.
 With ``board-peers`` the scan chain is driven pin by pin from the host as the
 firmware does: its reset pulse, the 32-clock reset, the 12-bit and all-ones
 instruction scans, the 32-bit data scan that must come back one bit late and
-the two closing resets, with each compare the firmware makes. Further tests
+the two closing resets, with each compare the firmware makes, for the
+C-brick's address 0 and the I-brick's ``0x0a``. Further tests
 check that the instruction register is 12 bits long, that ``TRST`` low holds
 the chain in reset and that a write to ``TDO``'s latch bit changes nothing a
 read shows.

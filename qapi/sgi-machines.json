@@ -2851,6 +2851,9 @@
 #     where the machine has several I-bricks, as the behavioural L1
 #     numbers them; absent when the machine's L1 uses 0
 #
+# @nic-index: how many onboard Ethernets the machine numbers before
+#     the I-brick's, the offset of its station address; absent when 0
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelL1Board',
@@ -2861,7 +2864,8 @@
             'board-peers': 'str',
             'rack': 'uint32',
             'slot': 'uint32',
-            '*identity-index': 'uint8' } }
+            '*identity-index': 'uint8',
+            '*nic-index': 'uint8' } }
 
 ##
 # @SGIModelSerialLine:

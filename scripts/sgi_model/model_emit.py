@@ -1357,7 +1357,7 @@ _L1_BOARD = {"cbrick": {"brick-type": "cbrick", "board-peers": "on"},
 
 
 # The system serial each firmware keeps (hardware/l1-board.rst): the brick's
-# letter, a digit 0 to 3 and six digits (not all zeros or the disabled marker).
+# letter (I-brick L to R, as its runs showed), a digit 0 to 3, six digits.
 _L1_SERIAL_PATTERN = {
     "cbrick": "L(?!0{7}$)(?!3999999$)[0-3][0-9]{6}",
     "ibrick": "[L-R](?!0{7}$)(?!3999999$)[0-3][0-9]{6}",
@@ -1370,6 +1370,25 @@ def _l1_location(topology: dict, controller: dict) -> dict:
     module = topology["modules"][controller["module_index"]]
     return {"rack": module.get("rack", 1),
             "slot": module["initial_module_number"]}
+
+
+# The boards the machine counts as an onboard Ethernet (sn-machine.c).
+_ONBOARD_ETHERNET_KINDS = {"IP29_IO", "IP29_IO_CROSSTOWN", "BASEIO",
+                           "BASEIO_G", "IO7"}
+
+
+def _l1_nic_index(topology: dict, controller: dict) -> int:
+    """How many onboard Ethernets the machine numbers before the IO7 of
+    this I-brick's module: the offset to its station address."""
+    count = 0
+    for board in topology["io_boards"]:
+        if (board["module_index"] == controller["module_index"]
+                and board["board_kind"] == "IO7"):
+            return count
+        if (board["board_kind"] in _ONBOARD_ETHERNET_KINDS
+                and board.get("populated", True)):
+            count += 1
+    raise CompileError(f"I-brick L1 '{controller['id']}' has no IO7")
 
 
 def _l1_ibrick_host(topology: dict, controller: dict, owner: dict):
@@ -1480,9 +1499,11 @@ def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
         number = controller["module_index"]
         # The machine's behavioural I-brick L1s take their module index once
         # there are several, and 0 for a single one.
+        nic = _l1_nic_index(topology, controller)
         links.append(board_line(
             f"l1-board-ibrick{number}", index, found[host], "ibrick",
-            {"identity-index": number} if ibricks > 1 else {}))
+            {**({"identity-index": number} if ibricks > 1 else {}),
+             **({"nic-index": nic} if nic else {})}))
         cable = line(f"l1-cable-{host}-{index}",
                      f"l1_cable_{host}_{index}", "l1-cable",
                      node=found[host])

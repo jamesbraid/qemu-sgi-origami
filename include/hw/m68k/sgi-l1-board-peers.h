@@ -21,6 +21,6 @@ void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
                              DeviceState *parallel_port);
 
 /* The I-brick's expanders and monitors, all on the controller's own bus. */
-void sgi_l1_ibrick_peers_fit(I2CBus *bus);
+void sgi_l1_ibrick_peers_fit(I2CBus *bus, DeviceState *parallel_port);
 
 #endif

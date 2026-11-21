@@ -38947,6 +38947,7 @@
             "board-peers": "on",
             "brick-type": "ibrick",
             "identity-index": 3,
+            "nic-index": 1,
             "rack": 1,
             "slot": 11
           },
