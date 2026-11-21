@@ -1429,6 +1429,12 @@ static void rad4_resolve_row(void *opaque, unsigned y, uint32_t *dst)
            rad4_width(s) * sizeof(uint32_t));
 }
 
+/* The crate's x2r10g10b10 word as the scan-out's x2b10g10r10. */
+static uint32_t rad4_xb30(uint32_t p)
+{
+    return (p >> 20 & 0x3ff) | (p & 0xffc00) | (p & 0x3ff) << 20;
+}
+
 /* The same line with 10-bit components: what the gamma tables hold. */
 static void rad4_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
 {
@@ -1440,8 +1446,9 @@ static void rad4_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
     if (s->rec_state == RAD4_REC_RECOGNIZED) {
         rad4_convert_scanout(s, y, y, true);
         rad4_cursor_compose(s, y, y, true);
-        memcpy(dst, &s->wide_buffer[(size_t)y * rad4_width(s)],
-               rad4_width(s) * sizeof(uint32_t));
+        for (unsigned x = 0; x < rad4_width(s); x++) {
+            dst[x] = rad4_xb30(s->wide_buffer[(size_t)y * rad4_width(s) + x]);
+        }
         return;
     }
     /* Nothing converted: the held 8-bit rows widen the way a bypass does. */
@@ -1453,7 +1460,7 @@ static void rad4_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
             c[i] = (p >> (8 * i)) & 0xff;
             c[i] = (c[i] << 2) | (c[i] >> 6);
         }
-        dst[x] = (c[2] << 20) | (c[1] << 10) | c[0];
+        dst[x] = c[2] | (c[1] << 10) | (c[0] << 20);
     }
 }
 

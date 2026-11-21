@@ -2018,10 +2018,11 @@ writing 0 to DAC register ``0x0400``, the pixel mask, and unblanks with
 ``0xff``; the engine blanks the picture while the mask reads 0 and takes no
 other value into account, so a partial mask has no effect, an *approximation*
 of a common RAMDAC's mask. Reset loads an identity gamma ramp and a mask of
-``0xff``, each an *approximation*. The picture is 8 bits per component whatever
-the gamma RAM holds: the engine reduces each gamma entry to its top 8 bits,
-and whether the board's output path carries all 10 bits to the DAC is
-*unknown*.
+``0xff``, each an *approximation*. The console's picture is 8 bits per
+component: the shell takes the top 8 bits of each gamma entry. The engine keeps
+all ten and can give them as wide pixels, which this shell does not ask for
+yet; that the DAC takes ten bits is *inferred* from the table's ten-bit
+entries, and whether the board's output path carries all ten is *unknown*.
 
 VC3 registers 2 and 3 position the cursor at its top-left pixel plus 31, and
 register ``0x1d`` bits 0 and 1 enable it, *inferred* from the X server's

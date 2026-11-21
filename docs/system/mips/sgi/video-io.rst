@@ -192,14 +192,17 @@ Pixels are resolved only for something that reads them: a console update,
 a display-shm sample, or a tap. A tap is a consumer a model adds to a head
 and is handed the whole picture, cursor drawn, at each frame start or each
 field. A head with none resolves no line at its retrace. A model whose
-colour maps carry 10 bits can give a tap x2r10g10b10 pixels as well, whose
+colour maps carry 10 bits can give a tap x2b10g10r10 pixels as well (the
+DRM XBGR2101010 order: red in bits 9:0, green 19:10, blue 29:20), whose
 top 8 bits are the 8-bit picture; consoles and display-shm viewers keep the
 8-bit picture. The RAD4 gives wide pixels from its gamma tables' ten bits,
 and the VPro from its colour maps' ten bits (see the VPro page for what is
-known of the board's output). The KONA and MGRAS give 8-bit precision in a
-wide word, the 8-bit picture with its top bits repeated: the KONA's display
-chain cuts to 8 bits before its DAC, except its DAC cursor's colours, which
-keep ten, and the MGRAS model's maps are 8-bit.
+known of the board's output). The KONA's GVO channel gives ten of the
+gamma RAM's twelve bits. A KONA monitor channel gives 8-bit precision in a wide
+word, the 8-bit picture with its top bits repeated, because its display chain
+cuts to 8 bits before its DAC, except its DAC cursor's colours, which keep ten.
+The MGRAS engine keeps the DAC gamma's ten bits, but its shell offers no wide
+pixels yet.
 
 Under qtest a device's first head also takes ``x-test-tap`` (set true to add
 a tap), and ``x-test-tap-frames`` and ``x-test-tap-hash`` (the count of

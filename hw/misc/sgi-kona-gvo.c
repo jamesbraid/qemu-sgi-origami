@@ -208,9 +208,9 @@ static void gvo_rgb10(const SGIScanoutFrame *f, size_t i, int *r, int *g,
                       int *b)
 {
     if (f->rgb10) {
-        *r = f->rgb10[i] >> 20 & 0x3ff;
+        *r = f->rgb10[i] & 0x3ff;
         *g = f->rgb10[i] >> 10 & 0x3ff;
-        *b = f->rgb10[i] & 0x3ff;
+        *b = f->rgb10[i] >> 20 & 0x3ff;
     } else {
         *r = gvo_ten(f->rgb[i] >> 16 & 0xff);
         *g = gvo_ten(f->rgb[i] >> 8 & 0xff);
