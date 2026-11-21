@@ -447,6 +447,7 @@ include/hw/display/sgi/gpu-lend.h
 include/hw/display/sgi/head-ops.h
 include/hw/display/sgi/pixel-dma.h
 include/hw/display/sgi/rasterizer.h
+include/hw/display/sgi/scanout-overlay.h
 include/hw/display/sgi/scanout.h
 include/hw/display/sgi/video-io.h
 include/hw/display/sgi/video-port.h
@@ -1059,6 +1060,7 @@ tests/qtest/sgi-pic-test.c
 tests/qtest/sgi-prom-container.h
 tests/qtest/sgi-rad1-pci-test.c
 tests/qtest/sgi-replay-test.c
+tests/qtest/sgi-scanout-overlay-test.c
 tests/qtest/sgi-restart-le.h
 tests/qtest/sgi-scsi-inquiry-test.h
 tests/qtest/sgi-shub-test.c

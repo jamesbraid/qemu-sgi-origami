@@ -63,23 +63,28 @@ static uint8_t clamp8(int v)
     return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
+uint32_t sgi_video_yuv_rgb(int y, int cb, int cr, bool hd)
+{
+    /* Integer BT.601 and BT.709 limited-range matrices, 8 fractional bits. */
+    int rv = hd ? 459 : 409, gu = hd ? 55 : 100, gv = hd ? 136 : 208;
+    int bu = hd ? 541 : 516;
+    int l = 298 * (y - 16), u = cb - 128, v = cr - 128;
+
+    return (clamp8((l + rv * v + 128) >> 8) << 16) |
+           (clamp8((l - gu * u - gv * v + 128) >> 8) << 8) |
+           clamp8((l + bu * u + 128) >> 8);
+}
+
 void sgi_video_row_rgb(const SGIVideoFrame *f, unsigned y, uint32_t *dst)
 {
     unsigned shift = f->fmt.depth - 8;
     bool hd = f->fmt.width > 720;
-    /* Integer BT.601 and BT.709 limited-range matrices, 8 fractional bits. */
-    int rv = hd ? 459 : 409, gu = hd ? 55 : 100, gv = hd ? 136 : 208;
-    int bu = hd ? 541 : 516;
 
     for (unsigned x = 0; x < f->fmt.width; x++) {
         size_t c = (size_t)y * (f->fmt.width / 2) + x / 2;
-        int l = 298 * ((f->y[(size_t)y * f->fmt.width + x] >> shift) - 16);
-        int u = (f->cb[c] >> shift) - 128;
-        int v = (f->cr[c] >> shift) - 128;
 
-        dst[x] = (clamp8((l + rv * v + 128) >> 8) << 16) |
-                 (clamp8((l - gu * u - gv * v + 128) >> 8) << 8) |
-                 clamp8((l + bu * u + 128) >> 8);
+        dst[x] = sgi_video_yuv_rgb(f->y[(size_t)y * f->fmt.width + x] >> shift,
+                                   f->cb[c] >> shift, f->cr[c] >> shift, hd);
     }
 }
 

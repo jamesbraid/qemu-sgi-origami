@@ -4,6 +4,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/bitmap.h"
+#include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "qemu/main-loop.h"
@@ -12,6 +13,7 @@
 #include "ui/sgi-display-shm.h"
 #include "ui/display-shm.h"
 #include "hw/display/sgi/scanout.h"
+#include "hw/display/sgi/video-port.h"
 #include "trace.h"
 
 static uint32_t sgi_scanout_fields(const SGIScanoutMode *mode)
@@ -109,6 +111,7 @@ void sgi_scanout_set_next_retrace(SGIScanout *s, int64_t when)
 }
 
 static void sgi_scanout_tap_frames(SGIScanout *s);
+static void sgi_scanout_overlay_pull(SGIScanout *s);
 
 static void sgi_scanout_retrace(void *opaque)
 {
@@ -136,6 +139,7 @@ static void sgi_scanout_retrace(void *opaque)
     if (swapped) {
         sgi_scanout_invalidate_all(s);
     }
+    sgi_scanout_overlay_pull(s);
     if (!QLIST_EMPTY(&s->taps)) {
         sgi_scanout_tap_frames(s);
     }
@@ -277,6 +281,246 @@ static void sgi_scanout_draw_cursor_row(SGIScanout *s, int y, uint32_t *dst)
     }
 }
 
+/* An 8-bit channel as a 10-bit one, the top bits repeated below. */
+static unsigned sgi_scanout_widen(unsigned c8)
+{
+    return (c8 << 2) | (c8 >> 6);
+}
+
+/* The windows the provider gave at the last pull, and how many are on. */
+typedef struct SGIScanoutOverlay {
+    SGIOverlayProvider *provider;
+    SGIOverlayWindow win[SGI_OVERLAY_WINDOWS];
+    unsigned active;
+} SGIScanoutOverlay;
+
+static bool sgi_overlay_usable(const SGIOverlayWindow *w)
+{
+    const SGIOverlayFrame *f = &w->frame;
+    size_t row;
+
+    if (!w->enable || w->left >= w->right || w->top >= w->bottom ||
+        !f->data || !f->width || !f->height ||
+        f->width > SGI_OVERLAY_MAX_DIM || f->height > SGI_OVERLAY_MAX_DIM) {
+        return false;
+    }
+    switch (f->format) {
+    case SGI_OVERLAY_X8R8G8B8:
+        row = (size_t)f->width * 4;
+        break;
+    case SGI_OVERLAY_B8G8R8:
+        row = (size_t)f->width * 3;
+        break;
+    case SGI_OVERLAY_CBYCRY8:
+        row = (size_t)f->width * 2;
+        break;
+    case SGI_OVERLAY_YUV422P:
+        if (!f->cb || !f->cr || (f->depth != 8 && f->depth != 10)) {
+            return false;
+        }
+        row = (size_t)f->width * 2;
+        break;
+    default:
+        return false;
+    }
+    /* 4:2:2 shares a chroma pair between two pixels. */
+    if ((f->format == SGI_OVERLAY_CBYCRY8 ||
+         f->format == SGI_OVERLAY_YUV422P) && (f->width & 1)) {
+        return false;
+    }
+    return f->stride >= row;
+}
+
+static bool sgi_overlay_same(const SGIOverlayWindow *a,
+                             const SGIOverlayWindow *b)
+{
+    const SGIOverlayFrame *fa = &a->frame, *fb = &b->frame;
+
+    return a->enable == b->enable && (!a->enable ||
+        (a->left == b->left && a->right == b->right && a->top == b->top &&
+         a->bottom == b->bottom && a->scale == b->scale &&
+         a->src_x == b->src_x && a->src_y == b->src_y &&
+         a->scale_num == b->scale_num && a->scale_den == b->scale_den &&
+         fa->format == fb->format && fa->width == fb->width &&
+         fa->height == fb->height && fa->stride == fb->stride &&
+         fa->data == fb->data && fa->cb == fb->cb && fa->cr == fb->cr &&
+         fa->depth == fb->depth && fa->generation == fb->generation));
+}
+
+/* Repaint the lines under an enabled window's rectangle. */
+static void sgi_overlay_dirty(SGIScanout *s, const SGIOverlayWindow *w)
+{
+    uint32_t bottom = MIN(w->bottom, s->mode.height);
+
+    if (w->enable && w->top < bottom) {
+        sgi_scanout_invalidate(s, w->top, bottom - w->top);
+    }
+}
+
+static void sgi_scanout_overlay_pull(SGIScanout *s)
+{
+    SGIScanoutOverlay *o = s->overlay;
+    SGIOverlayWindow cur[SGI_OVERLAY_WINDOWS] = {};
+
+    if (!o) {
+        return;
+    }
+    o->provider->get_windows(o->provider->opaque, cur);
+    o->active = 0;
+    for (int i = 0; i < SGI_OVERLAY_WINDOWS; i++) {
+        cur[i].enable = sgi_overlay_usable(&cur[i]);
+        cur[i].scale_num = MAX(cur[i].scale_num, 1);
+        cur[i].scale_den = MAX(cur[i].scale_den, 1);
+        if (!sgi_overlay_same(&o->win[i], &cur[i])) {
+            trace_sgi_scanout_overlay(i, cur[i].enable, cur[i].left,
+                                      cur[i].top, cur[i].right, cur[i].bottom,
+                                      cur[i].frame.generation);
+            sgi_overlay_dirty(s, &o->win[i]);
+            sgi_overlay_dirty(s, &cur[i]);
+        }
+        o->win[i] = cur[i];
+        o->active += cur[i].enable;
+    }
+}
+
+/* Pixels x0 .. x1 - 1 of frame line y as 0x00RRGGBB, at dst[x]. */
+static void sgi_overlay_frame_row(const SGIOverlayFrame *f, unsigned y,
+                                  unsigned x0, unsigned x1, uint32_t *dst)
+{
+    const uint8_t *row = (const uint8_t *)f->data + y * f->stride;
+    bool hd = f->width > 720;
+
+    for (unsigned x = x0; x < x1; x++) {
+        switch (f->format) {
+        case SGI_OVERLAY_X8R8G8B8:
+            dst[x] = ldl_he_p(row + x * 4) & 0xffffff;
+            break;
+        case SGI_OVERLAY_B8G8R8:
+            dst[x] = (row[x * 3 + 2] << 16) | (row[x * 3 + 1] << 8) |
+                     row[x * 3];
+            break;
+        case SGI_OVERLAY_CBYCRY8: {
+            const uint8_t *p = row + (x & ~1u) * 2;
+
+            dst[x] = sgi_video_yuv_rgb(p[1 + (x & 1) * 2], p[0], p[2], hd);
+            break;
+        }
+        default: {
+            unsigned shift = f->depth - 8, c = (x >> 1) * 2;
+            const uint8_t *cb = (const uint8_t *)f->cb + y * (f->stride / 2);
+            const uint8_t *cr = (const uint8_t *)f->cr + y * (f->stride / 2);
+
+            dst[x] = sgi_video_yuv_rgb(lduw_he_p(row + x * 2) >> shift,
+                                       lduw_he_p(cb + c) >> shift,
+                                       lduw_he_p(cr + c) >> shift, hd);
+        }
+        }
+    }
+}
+
+/* The video pixel (or line) d pixels into the rectangle shows. */
+static int64_t sgi_overlay_map(const SGIOverlayWindow *w, bool vertical,
+                               uint32_t d)
+{
+    uint64_t frame = vertical ? w->frame.height : w->frame.width;
+    uint64_t rect = vertical ? w->bottom - w->top : w->right - w->left;
+    int64_t src = vertical ? w->src_y : w->src_x;
+
+    if (w->scale == SGI_OVERLAY_NEAREST) {
+        return (int64_t)(d * frame / rect);
+    }
+    return src + (int64_t)(d * (uint64_t)w->scale_den / w->scale_num);
+}
+
+/* Draw the enabled windows over display line y, 8-bit or wide pixels. */
+static __attribute__((noinline)) void
+sgi_overlay_draw_row(const SGIScanout *s, unsigned y, uint32_t *dst, bool wide)
+{
+    const SGIScanoutOverlay *o = s->overlay;
+    uint32_t line[SGI_OVERLAY_MAX_DIM];
+
+    for (int i = 0; i < SGI_OVERLAY_WINDOWS; i++) {
+        const SGIOverlayWindow *w = &o->win[i];
+        uint32_t xe = MIN(w->right, s->mode.width);
+        int64_t sy, lo, hi;
+
+        if (!w->enable || y < w->top || y >= w->bottom || xe <= w->left) {
+            continue;
+        }
+        sy = sgi_overlay_map(w, true, y - w->top);
+        /* Only the span of the frame line the rectangle reaches. */
+        lo = MAX(sgi_overlay_map(w, false, 0), 0);
+        hi = MIN(sgi_overlay_map(w, false, xe - 1 - w->left),
+                 (int64_t)w->frame.width - 1);
+        if (sy < 0 || sy >= w->frame.height || lo > hi) {
+            continue;
+        }
+        sgi_overlay_frame_row(&w->frame, sy, lo, hi + 1, line);
+        for (uint32_t x = w->left; x < xe; x++) {
+            int64_t sx = sgi_overlay_map(w, false, x - w->left);
+            uint32_t c;
+
+            if (sx < lo || sx > hi) {
+                continue;
+            }
+            c = line[sx];
+            dst[x] = !wide ? c : sgi_scanout_widen(c >> 16 & 0xff) |
+                (sgi_scanout_widen(c >> 8 & 0xff) << 10) |
+                (sgi_scanout_widen(c & 0xff) << 20);
+        }
+    }
+}
+
+/* Whether an enabled window covers line y; the row buffer is in the callee. */
+static bool sgi_overlay_covers(const SGIScanout *s, unsigned y)
+{
+    for (int i = 0; i < SGI_OVERLAY_WINDOWS; i++) {
+        const SGIOverlayWindow *w = &s->overlay->win[i];
+
+        if (w->enable && y >= w->top && y < w->bottom &&
+            MIN(w->right, s->mode.width) > w->left) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline void sgi_scanout_overlay_row(const SGIScanout *s, unsigned y,
+                                           uint32_t *dst, bool wide)
+{
+    if (s->overlay && s->overlay->active && sgi_overlay_covers(s, y)) {
+        sgi_overlay_draw_row(s, y, dst, wide);
+    }
+}
+
+bool sgi_scanout_overlay_register(SGIScanout *s, SGIOverlayProvider *provider)
+{
+    if (s->overlay) {
+        return false;
+    }
+    s->overlay = g_new0(SGIScanoutOverlay, 1);
+    s->overlay->provider = provider;
+    return true;
+}
+
+void sgi_scanout_overlay_unregister(SGIScanout *s, SGIOverlayProvider *provider)
+{
+    SGIScanoutOverlay *o = s->overlay;
+
+    g_assert(o && o->provider == provider);
+    s->overlay = NULL;
+    for (int i = 0; i < SGI_OVERLAY_WINDOWS; i++) {
+        sgi_overlay_dirty(s, &o->win[i]);
+    }
+    g_free(o);
+}
+
+bool sgi_scanout_gpu_lendable(SGIScanout *s)
+{
+    return s->gpu && s->frame && !(s->overlay && s->overlay->active) &&
+           s->gpu->ops->usable(s->gpu->opaque);
+}
+
 /*
  * Resolve one line for a reader that sees the frame's memory: into a spare
  * row first, so the frame changes, and the line is marked, only where its
@@ -288,6 +532,7 @@ static bool sgi_scanout_resolve_published(SGIScanout *s, unsigned long line)
     uint32_t *dst = &s->frame[line * s->mode.width];
 
     s->ops->resolve_row(s->opaque, line, s->row);
+    sgi_scanout_overlay_row(s, line, s->row, false);
     if (s->composite_cursor) {
         sgi_scanout_draw_cursor_row(s, line, s->row);
     }
@@ -324,6 +569,9 @@ static void sgi_scanout_resolve_dirty(void *opaque)
             } else {
                 s->ops->resolve_row(s->opaque, line,
                                     &s->frame[line * s->mode.width]);
+                sgi_scanout_overlay_row(s, line,
+                                        &s->frame[line * s->mode.width],
+                                        false);
                 if (s->composite_cursor) {
                     sgi_scanout_draw_cursor_row(s, line,
                         &s->frame[line * s->mode.width]);
@@ -355,16 +603,11 @@ static void sgi_scanout_resolve_dirty(void *opaque)
 
 void sgi_scanout_update(SGIScanout *s)
 {
+    sgi_scanout_overlay_pull(s);
     if (s->ops->pre_update) {
         s->ops->pre_update(s->opaque);
     }
     sgi_scanout_resolve_dirty(s);
-}
-
-/* An 8-bit channel as a 10-bit one, the top bits repeated below. */
-static unsigned sgi_scanout_widen(unsigned c8)
-{
-    return (c8 << 2) | (c8 >> 6);
 }
 
 /* sgi_scanout_blend() for x2b10g10r10 pixels under an 8-bit cursor. */
@@ -418,6 +661,7 @@ static void sgi_scanout_resolve_wide(SGIScanout *s)
         uint32_t *dst8 = &s->frame8[(size_t)y * w];
 
         s->ops->resolve_row10(s->opaque, y, dst);
+        sgi_scanout_overlay_row(s, y, dst, true);
         if (s->composite_cursor) {
             sgi_scanout_draw_cursor_row10(s, y, dst);
         }
@@ -760,6 +1004,7 @@ static const DShmGpuOps sgi_scanout_dshm_gpu_ops = {
 void sgi_scanout_resolve_line(SGIScanout *s, unsigned y, uint32_t *dst)
 {
     s->ops->resolve_row(s->opaque, y, dst);
+    sgi_scanout_overlay_row(s, y, dst, false);
     if (s->composite_cursor) {
         sgi_scanout_draw_cursor_row(s, y, dst);
     }
@@ -838,7 +1083,8 @@ static void sgi_scanout_dshm_sample(void *opaque)
 {
     SGIScanout *s = opaque;
 
-    if (s->gpu && s->frame && s->gpu->ops->usable(s->gpu->opaque)) {
+    sgi_scanout_overlay_pull(s);
+    if (sgi_scanout_gpu_lendable(s)) {
         sgi_scanout_gpu_sample(s);
         return;
     }
@@ -918,6 +1164,7 @@ void sgi_scanout_cleanup(SGIScanout *s)
     sgi_scanout_test_tap_cleanup(s);
     /* A tap that outlives the head would be handed a freed frame. */
     assert(QLIST_EMPTY(&s->taps));
+    assert(!s->overlay);
     if (s->gpu) {
         /* Jobs already queued as bottom halves find the scanout gone. */
         s->gpu->ops->quiesce(s->gpu->opaque);

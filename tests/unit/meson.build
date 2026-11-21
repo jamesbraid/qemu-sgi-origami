@@ -328,6 +328,7 @@ if have_system
                               '../../hw/display/sgi/video-port.c'],
     'test-sgi-scanout': ['../../hw/display/sgi/scanout.c',
                          '../../hw/display/sgi/video-timing.c',
+                         '../../hw/display/sgi/video-port.c',
                          'test-sgi-scanout-stubs.c',
                          '../../ui/display-shm-stub.c',
                          migration, io, pixman, opengl],

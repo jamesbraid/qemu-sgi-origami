@@ -1167,6 +1167,476 @@ static void migration_case(const SGIScanoutMode *mode)
     head_free(h);
 }
 
+typedef struct OvlTest {
+    SGIOverlayProvider provider;
+    SGIOverlayWindow win[SGI_OVERLAY_WINDOWS];
+} OvlTest;
+
+static void ovl_get(void *opaque, SGIOverlayWindow *win)
+{
+    memcpy(win, ((OvlTest *)opaque)->win,
+           sizeof(SGIOverlayWindow) * SGI_OVERLAY_WINDOWS);
+}
+
+static SGIOverlayWindow ovl_xrgb(uint32_t left, uint32_t right, uint32_t top,
+                                 uint32_t bottom, const uint32_t *px,
+                                 uint32_t w, uint32_t h, uint64_t gen)
+{
+    return (SGIOverlayWindow) {
+        .enable = true, .left = left, .right = right, .top = top,
+        .bottom = bottom,
+        .frame = { .format = SGI_OVERLAY_X8R8G8B8, .width = w, .height = h,
+                   .stride = w * 4, .data = px, .generation = gen },
+    };
+}
+
+static void ovl_attach(OvlTest *o, SGIScanout *s)
+{
+    o->provider = (SGIOverlayProvider) { .get_windows = ovl_get, .opaque = o };
+    g_assert_true(sgi_scanout_overlay_register(s, &o->provider));
+}
+
+/* Rows resolved since the last call, as assert_resolved() wants them. */
+static void assert_resolved_reset(Head *h, const unsigned *want)
+{
+    assert_resolved(h, want);
+    memset(h->resolved, 0, sizeof(h->resolved));
+}
+
+/* A window's pixels replace the graphics under its rectangle, and only it. */
+static void test_overlay_window(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    OvlTest o = { 0 };
+    uint32_t px[8] = { 0x110000, 0x110001, 0x110002, 0x110003,
+                       0x120000, 0x120001, 0x120002, 0x120003 };
+    uint32_t px2[4] = { 0x440000, 0x440001, 0x440002, 0x440003 };
+
+    sgi_scanout_set_mode(s, &small);
+    sgi_scanout_update(s);
+    memset(h->resolved, 0, sizeof(h->resolved));
+
+    /* A provider with every window off changes nothing. */
+    ovl_attach(&o, s);
+    g_assert_false(sgi_scanout_overlay_register(s, &o.provider));
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 0, 0, 0, 0, 0 });
+
+    o.win[0] = ovl_xrgb(2, 6, 1, 3, px, 4, 2, 1);
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 1, 1, 0, 0, 0 });
+    g_assert_cmphex(s->frame[1 * 8 + 2], ==, 0x110000);
+    g_assert_cmphex(s->frame[1 * 8 + 5], ==, 0x110003);
+    g_assert_cmphex(s->frame[2 * 8 + 2], ==, 0x120000);
+    g_assert_cmphex(s->frame[1 * 8 + 1], ==, line_colour(1, 1));
+    g_assert_cmphex(s->frame[1 * 8 + 6], ==, line_colour(1, 6));
+    g_assert_cmphex(s->frame[3 * 8 + 2], ==, line_colour(3, 2));
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 0, 0, 0, 0, 0 });
+
+    /* A move repaints where the window was and where it is. */
+    o.win[0] = ovl_xrgb(0, 4, 4, 6, px, 4, 2, 1);
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 1, 1, 0, 1, 1 });
+    g_assert_cmphex(s->frame[1 * 8 + 2], ==, line_colour(1, 2));
+    g_assert_cmphex(s->frame[4 * 8 + 0], ==, 0x110000);
+    g_assert_cmphex(s->frame[5 * 8 + 3], ==, 0x120003);
+
+    /* A new frame generation repaints the window's lines. */
+    px[0] = 0x330000;
+    o.win[0].frame.generation = 2;
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 0, 0, 0, 1, 1 });
+    g_assert_cmphex(s->frame[4 * 8 + 0], ==, 0x330000);
+
+    /* Off, the graphics come back. */
+    o.win[0].enable = false;
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 0, 0, 0, 1, 1 });
+    g_assert_cmphex(s->frame[4 * 8 + 0], ==, line_colour(4, 0));
+
+    /* A frame that cannot be read is no window. */
+    o.win[0] = ovl_xrgb(0, 4, 4, 6, px, 4, 2, 1);
+    o.win[0].frame.stride = 4;
+    sgi_scanout_update(s);
+    assert_resolved_reset(h, (unsigned[]) { 0, 0, 0, 0, 0, 0 });
+
+    /* The frame's top-left at the rectangle's; what it lacks shows graphics. */
+    o.win[0] = ovl_xrgb(0, 8, 0, 2, px, 3, 1, 1);
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0 * 8 + 2], ==, 0x110002);
+    g_assert_cmphex(s->frame[0 * 8 + 3], ==, line_colour(0, 3));
+    g_assert_cmphex(s->frame[1 * 8 + 0], ==, line_colour(1, 0));
+
+    /* Later windows lie over earlier ones. */
+    o.win[0] = ovl_xrgb(0, 4, 0, 2, px, 4, 2, 1);
+    o.win[1] = ovl_xrgb(2, 6, 1, 3, px2, 4, 1, 1);
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0 * 8 + 3], ==, 0x110003);
+    g_assert_cmphex(s->frame[1 * 8 + 1], ==, 0x120001);
+    g_assert_cmphex(s->frame[1 * 8 + 2], ==, 0x440000);
+    g_assert_cmphex(s->frame[1 * 8 + 5], ==, 0x440003);
+
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[1 * 8 + 2], ==, line_colour(1, 2));
+    head_free(h);
+}
+
+/* Frame formats, and a frame stretched to its rectangle. */
+static void test_overlay_formats(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    OvlTest o = { 0 };
+    static const uint8_t bgr[6] = { 0x03, 0x02, 0x01, 0x30, 0x20, 0x10 };
+    /* Cb Y Cr Y: white then black, in limited range. */
+    static const uint8_t cbycry[4] = { 128, 235, 128, 16 };
+    static const uint16_t y10[2] = { 940, 64 }, c10[1] = { 512 };
+    static const uint16_t y8[2] = { 235, 16 }, c8[1] = { 128 };
+    static const uint32_t four[4] = { 0xff0000, 0x00ff00, 0x0000ff, 0xffffff };
+
+    sgi_scanout_set_mode(s, &small);
+    ovl_attach(&o, s);
+
+    o.win[0] = (SGIOverlayWindow) {
+        .enable = true, .left = 0, .right = 2, .top = 0, .bottom = 1,
+        .frame = { .format = SGI_OVERLAY_B8G8R8, .width = 2, .height = 1,
+                   .stride = 6, .data = bgr },
+    };
+    o.win[1] = o.win[0];
+    o.win[1].top = 1;
+    o.win[1].bottom = 2;
+    o.win[1].frame = (SGIOverlayFrame) {
+        .format = SGI_OVERLAY_CBYCRY8, .width = 2, .height = 1, .stride = 4,
+        .data = cbycry,
+    };
+    o.win[2] = o.win[0];
+    o.win[2].top = 2;
+    o.win[2].bottom = 3;
+    o.win[2].frame = (SGIOverlayFrame) {
+        .format = SGI_OVERLAY_YUV422P, .width = 2, .height = 1, .stride = 4,
+        .data = y10, .cb = c10, .cr = c10, .depth = 10,
+    };
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0], ==, 0x010203);
+    g_assert_cmphex(s->frame[1], ==, 0x102030);
+    g_assert_cmphex(s->frame[1 * 8 + 0], ==, 0xffffff);
+    g_assert_cmphex(s->frame[1 * 8 + 1], ==, 0x000000);
+    g_assert_cmphex(s->frame[2 * 8 + 0], ==, 0xffffff);
+    g_assert_cmphex(s->frame[2 * 8 + 1], ==, 0x000000);
+
+    o.win[2].frame.depth = 8;
+    o.win[2].frame.data = y8;
+    o.win[2].frame.cb = o.win[2].frame.cr = c8;
+    o.win[2].frame.generation++;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[2 * 8 + 0], ==, 0xffffff);
+    g_assert_cmphex(s->frame[2 * 8 + 1], ==, 0x000000);
+
+    /* Nearest: a 2x2 frame over a 4x4 rectangle, each pixel doubled. */
+    memset(o.win, 0, sizeof(o.win));
+    o.win[0] = ovl_xrgb(2, 6, 2, 6, four, 2, 2, 1);
+    o.win[0].scale = SGI_OVERLAY_NEAREST;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[2 * 8 + 2], ==, 0xff0000);
+    g_assert_cmphex(s->frame[3 * 8 + 3], ==, 0xff0000);
+    g_assert_cmphex(s->frame[2 * 8 + 4], ==, 0x00ff00);
+    g_assert_cmphex(s->frame[5 * 8 + 3], ==, 0x0000ff);
+    g_assert_cmphex(s->frame[5 * 8 + 5], ==, 0xffffff);
+
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    head_free(h);
+}
+
+/* Video pixel (x, y) of the 8x4 frame the zoom cases read. */
+static uint32_t zoom_px(unsigned x, unsigned y)
+{
+    return 0x200000 | y << 8 | x;
+}
+
+/* A zoom shows each video pixel num / den times, from the source offset. */
+static void test_overlay_zoom(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    OvlTest o = { 0 };
+    uint32_t px[32];
+
+    for (unsigned i = 0; i < 32; i++) {
+        px[i] = zoom_px(i % 8, i / 8);
+    }
+    sgi_scanout_set_mode(s, &small);
+    ovl_attach(&o, s);
+
+    /* 2x from video (1, 1) into columns 1-6, lines 1-4. */
+    o.win[0] = ovl_xrgb(1, 7, 1, 5, px, 8, 4, 1);
+    o.win[0].src_x = o.win[0].src_y = 1;
+    o.win[0].scale_num = 2;
+    o.win[0].scale_den = 1;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[1 * 8 + 1], ==, zoom_px(1, 1));
+    g_assert_cmphex(s->frame[2 * 8 + 2], ==, zoom_px(1, 1));
+    g_assert_cmphex(s->frame[1 * 8 + 3], ==, zoom_px(2, 1));
+    g_assert_cmphex(s->frame[3 * 8 + 5], ==, zoom_px(3, 2));
+    g_assert_cmphex(s->frame[4 * 8 + 6], ==, zoom_px(3, 2));
+    g_assert_cmphex(s->frame[0 * 8 + 1], ==, line_colour(0, 1));
+    g_assert_cmphex(s->frame[1 * 8 + 7], ==, line_colour(1, 7));
+
+    /* A negative offset leaves the pixels before the frame to the graphics. */
+    o.win[0].src_x = -1;
+    o.win[0].src_y = 0;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[1 * 8 + 2], ==, line_colour(1, 2));
+    g_assert_cmphex(s->frame[1 * 8 + 3], ==, zoom_px(0, 0));
+    g_assert_cmphex(s->frame[1 * 8 + 5], ==, zoom_px(1, 0));
+    g_assert_cmphex(s->frame[3 * 8 + 3], ==, zoom_px(0, 1));
+
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    head_free(h);
+}
+
+/* A decimation by 1/2 shows every second video pixel and line. */
+static void test_overlay_decimate(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    OvlTest o = { 0 };
+    uint32_t px[32];
+
+    for (unsigned i = 0; i < 32; i++) {
+        px[i] = zoom_px(i % 8, i / 8);
+    }
+    sgi_scanout_set_mode(s, &small);
+    ovl_attach(&o, s);
+
+    o.win[0] = ovl_xrgb(0, 4, 0, 2, px, 8, 4, 1);
+    o.win[0].scale_num = 1;
+    o.win[0].scale_den = 2;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0 * 8 + 0], ==, zoom_px(0, 0));
+    g_assert_cmphex(s->frame[0 * 8 + 1], ==, zoom_px(2, 0));
+    g_assert_cmphex(s->frame[0 * 8 + 3], ==, zoom_px(6, 0));
+    g_assert_cmphex(s->frame[1 * 8 + 2], ==, zoom_px(4, 2));
+    g_assert_cmphex(s->frame[1 * 8 + 4], ==, line_colour(1, 4));
+
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    head_free(h);
+}
+
+/* Chroma away from 128 and the width switch, with values worked by hand. */
+static void test_overlay_chroma(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    OvlTest o = { 0 };
+    /* Cb Y Cr Y: Cb 100, Cr 160, Y 126 then 60. */
+    static uint8_t sd[4] = { 100, 126, 160, 60 };
+    static uint8_t hd[722 * 2] = { 100, 126, 160, 60 };
+
+    sgi_scanout_set_mode(s, &small);
+    ovl_attach(&o, s);
+    o.win[0] = (SGIOverlayWindow) {
+        .enable = true, .right = 2, .bottom = 1,
+        .frame = { .format = SGI_OVERLAY_CBYCRY8, .width = 2, .height = 1,
+                   .stride = 4, .data = sd },
+    };
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0], ==, 0xb37148);
+    g_assert_cmphex(s->frame[1], ==, 0x662400);
+
+    /* Wider than 720: the BT.709 matrix. */
+    o.win[0].frame.width = 722;
+    o.win[0].frame.stride = sizeof(hd);
+    o.win[0].frame.data = hd;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0], ==, 0xb97545);
+    g_assert_cmphex(s->frame[1], ==, 0x6d2800);
+
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    head_free(h);
+}
+
+/* A frame that cannot be read, or that the source misses, is no window. */
+static void test_overlay_rejects(void)
+{
+    static const uint32_t px[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    static const uint16_t samples[8];
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    OvlTest o = { 0 };
+
+    sgi_scanout_set_mode(s, &small);
+    ovl_attach(&o, s);
+    for (unsigned i = 0; i < 12; i++) {
+        SGIOverlayWindow *w = &o.win[0];
+
+        *w = ovl_xrgb(0, 4, 0, 1, px, 4, 1, 1);
+        switch (i) {
+        case 0:
+            w->frame.data = NULL;
+            break;
+        case 1:
+            w->frame.width = 0;
+            break;
+        case 2:
+            w->frame.height = 0;
+            break;
+        case 3:
+            w->frame.width = SGI_OVERLAY_MAX_DIM + 1;
+            w->frame.stride = w->frame.width * 4;
+            break;
+        case 4:
+            w->frame.stride = 15;
+            break;
+        case 5:
+            w->frame.format = SGI_OVERLAY_CBYCRY8;
+            w->frame.width = 3;
+            w->frame.stride = 6;
+            break;
+        case 6:
+            w->frame.format = SGI_OVERLAY_YUV422P;
+            w->frame.width = 2;
+            w->frame.stride = 4;
+            w->frame.data = samples;
+            w->frame.depth = 9;
+            w->frame.cb = w->frame.cr = samples;
+            break;
+        case 7:
+            w->frame.format = SGI_OVERLAY_YUV422P;
+            w->frame.width = 2;
+            w->frame.stride = 4;
+            w->frame.data = samples;
+            w->frame.depth = 8;
+            break;
+        case 8:
+            w->frame.format = 99;
+            break;
+        case 9:
+            w->right = w->left;
+            break;
+        case 10:
+            w->src_x = 4;
+            break;
+        default:
+            w->src_y = 1;
+            break;
+        }
+        sgi_scanout_update(s);
+        for (unsigned x = 0; x < 4; x++) {
+            g_assert_cmphex(s->frame[x], ==, line_colour(0, x));
+        }
+    }
+
+    /* A negative source line skips the first rectangle line only. */
+    o.win[0] = ovl_xrgb(0, 4, 0, 2, px, 4, 2, 1);
+    o.win[0].src_y = -1;
+    sgi_scanout_update(s);
+    g_assert_cmphex(s->frame[0 * 8 + 0], ==, line_colour(0, 0));
+    g_assert_cmphex(s->frame[1 * 8 + 0], ==, 1);
+
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    head_free(h);
+}
+
+/* Wide taps see the window widened, and the cursor stays over it. */
+static void test_overlay_wide_cursor(void)
+{
+    Head *h = head_new_ops(true, &head_ops10);
+    SGIScanout *s = &h->scanout;
+    TapLog wide = { .head = h };
+    SGIScanoutTap wide_tap = { .frame = tap_frame, .opaque = &wide,
+                               .wide = true };
+    static const uint32_t px[1] = { 0x102030 }, red[1] = { 0xffff0000 };
+    OvlTest o = { 0 };
+
+    virtual_ns = 0;
+    sgi_scanout_set_mode(s, &mgras_1280x1024_60);
+    ovl_attach(&o, s);
+    sgi_scanout_tap_add(s, &wide_tap);
+    o.win[0] = ovl_xrgb(3, 4, 0, 1, px, 1, 1, 1);
+    run_to(sgi_scanout_retrace_time(s, 1));
+    g_assert_cmphex(wide.px, ==, 0x102030);
+    g_assert_cmphex(wide.px10, ==, (0xc0 << 20) | (0x80 << 10) | 0x40);
+
+    sgi_scanout_cursor_define(s, 1, 1, 0, 0, red);
+    sgi_scanout_cursor_move(s, 3, 0, true);
+    run_to(sgi_scanout_retrace_time(s, 2));
+    g_assert_cmphex(wide.px, ==, 0xff0000);
+    g_assert_cmphex(wide.px10, ==, 0x3ff);
+
+    sgi_scanout_tap_remove(s, &wide_tap);
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    head_free(h);
+}
+
+static bool fake_gpu_usable(void *opaque)
+{
+    return true;
+}
+
+static bool fake_gpu_slot_new(void *opaque, uint32_t id, uint32_t width,
+                              uint32_t height, DisplayShmGpuSlot *out)
+{
+    return false;
+}
+
+static void fake_gpu_slot_free(void *opaque, uint32_t id)
+{
+}
+
+static bool fake_gpu_compose(void *opaque, uint32_t id,
+                             void (*done)(void *done_opaque, bool ok),
+                             void *done_opaque)
+{
+    return false;
+}
+
+static void fake_gpu_quiesce(void *opaque)
+{
+}
+
+static const SGIScanoutGpuOps fake_gpu_ops = {
+    .slot_new = fake_gpu_slot_new, .slot_free = fake_gpu_slot_free,
+    .usable = fake_gpu_usable, .compose = fake_gpu_compose,
+    .quiesce = fake_gpu_quiesce,
+};
+
+/* The GPU lend is off while a window is on, picked up at the retrace. */
+static void test_overlay_lend(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    static const uint32_t px[1] = { 0x102030 };
+    OvlTest o = { 0 };
+
+    virtual_ns = 0;
+    sgi_scanout_set_mode(s, &(SGIScanoutMode) {
+        .width = 8, .height = 6, .frame_clocks = 16667, .clock_hz = 1000000,
+    });
+    g_assert_false(sgi_scanout_gpu_lendable(s));
+    sgi_scanout_set_gpu(s, &fake_gpu_ops, NULL);
+    g_assert_true(sgi_scanout_gpu_lendable(s));
+
+    ovl_attach(&o, s);
+    g_assert_true(sgi_scanout_gpu_lendable(s));
+    o.win[0] = ovl_xrgb(0, 1, 0, 1, px, 1, 1, 1);
+    run_to(sgi_scanout_retrace_time(s, 1));
+    g_assert_false(sgi_scanout_gpu_lendable(s));
+
+    o.win[0].enable = false;
+    run_to(sgi_scanout_retrace_time(s, 2));
+    g_assert_true(sgi_scanout_gpu_lendable(s));
+
+    o.win[0].enable = true;
+    run_to(sgi_scanout_retrace_time(s, 3));
+    g_assert_false(sgi_scanout_gpu_lendable(s));
+    sgi_scanout_overlay_unregister(s, &o.provider);
+    g_assert_true(sgi_scanout_gpu_lendable(s));
+    head_free(h);
+}
+
 static void test_migration(void)
 {
     migration_case(&mgras_1280x1024_60);
@@ -1198,6 +1668,15 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-scanout/cursor-composite", test_cursor_composite);
     g_test_add_func("/sgi-scanout/cursor-host", test_cursor_host);
     g_test_add_func("/sgi-scanout/cursor-clamp", test_cursor_clamp);
+    g_test_add_func("/sgi-scanout/overlay-window", test_overlay_window);
+    g_test_add_func("/sgi-scanout/overlay-formats", test_overlay_formats);
+    g_test_add_func("/sgi-scanout/overlay-zoom", test_overlay_zoom);
+    g_test_add_func("/sgi-scanout/overlay-decimate", test_overlay_decimate);
+    g_test_add_func("/sgi-scanout/overlay-chroma", test_overlay_chroma);
+    g_test_add_func("/sgi-scanout/overlay-rejects", test_overlay_rejects);
+    g_test_add_func("/sgi-scanout/overlay-wide-cursor",
+                    test_overlay_wide_cursor);
+    g_test_add_func("/sgi-scanout/overlay-lend", test_overlay_lend);
     g_test_add_func("/sgi-scanout/migration", test_migration);
     g_test_add_func("/sgi-scanout/migration-fields", test_migration_fields);
     return g_test_run();
