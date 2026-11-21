@@ -74,6 +74,14 @@ config PSITECH_RAD1
     bool
     depends on PCI
 
+# Plain PCI card, not tied to an SGI board: SGI_SN1 implies it, and any other
+# target turns it on with CONFIG_ATI_R300=y in its devices file.
+config ATI_R300
+    bool
+    depends on PCI && HAVE_SGI_GPU
+    # The head scan-out and engine host in hw/display/sgi/, shared with the SGI heads.
+    select SGI_DISPLAY
+
 config PSITECH_RAD4
     bool
     depends on PCI

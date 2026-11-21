@@ -142,6 +142,7 @@ config SGI_SN1
     bool
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN
+    imply ATI_R300
     imply TEST_DEVICES
     select QLOGIC_ISP2200_PCI
     select SGI_BOARD_CDROM
