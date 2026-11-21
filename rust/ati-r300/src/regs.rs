@@ -36,6 +36,10 @@ pub use crate::regdefs::REGS;
 
 pub const GEN_INT_CNTL: u32 = 0x40;
 pub const GEN_INT_STATUS: u32 = 0x44;
+pub const CRTC_STATUS: u32 = 0x5c;
+pub const CRTC2_STATUS: u32 = 0x3fc;
+pub const CRTC_VLINE: u32 = 0x210;
+pub const CRTC2_VLINE: u32 = 0x310;
 pub const RBBM_SOFT_RESET: u32 = 0xf0;
 pub const CLOCK_CNTL_INDEX: u32 = 0x8;
 pub const CLOCK_CNTL_DATA: u32 = 0xc;
@@ -191,6 +195,10 @@ mod tests {
             ("crtc", "palette_data", PALETTE_DATA),
             ("display", "gen_int_cntl", GEN_INT_CNTL),
             ("display", "gen_int_status", GEN_INT_STATUS),
+            ("display", "crtc_status", CRTC_STATUS),
+            ("crtc", "crtc2_status", CRTC2_STATUS),
+            ("crtc", "crtc_vline_crnt_vline", CRTC_VLINE),
+            ("crtc", "crtc2_vline_crnt_vline", CRTC2_VLINE),
             ("display", "rbbm_soft_reset", RBBM_SOFT_RESET),
             ("display", "cp_rb_base", CP_RB_BASE),
             ("display", "cp_rb_cntl", CP_RB_CNTL),

@@ -746,6 +746,43 @@ static void test_rom_init_replay(void)
     g_rmdir(dir);
 }
 
+/* A running head's blank bit and line counter move with device time. */
+static void test_head_timing(void)
+{
+    static const unsigned head[2][3] = {
+        { 0x50, 0x208, 0x5c }, { 0x3f8, 0x308, 0x3fc },
+    };
+    QTestState *qts = start(NULL, NULL);
+
+    enable(qts);
+    for (unsigned h = 0; h < 2; h++) {
+        unsigned blank = 0, shown = 0, last = 0, wraps = 0;
+
+        reg_write(qts, head[h][1], 79u << 16 | 99);
+        qtest_clock_step(qts, 1000 * 1000);
+        g_assert_cmphex(reg_read(qts, head[h][2]), ==, 0);
+        reg_write(qts, head[h][0], 1u << 25);
+        for (unsigned i = 0; i < 40; i++) {
+            unsigned line;
+
+            qtest_clock_step(qts, 1000 * 1000);
+            line = reg_read(qts, h ? 0x310 : 0x210) >> 16;
+            g_assert_cmpuint(line, <, 100);
+            wraps += line < last;
+            last = line;
+            if (reg_read(qts, head[h][2]) & 1) {
+                blank++;
+            } else {
+                shown++;
+            }
+        }
+        g_assert_cmpuint(blank, >, 0);
+        g_assert_cmpuint(shown, >, blank);
+        g_assert_cmpuint(wraps, >=, 2);
+    }
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -754,5 +791,6 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/ring-dma-swap", test_ring_dma_swap);
     qtest_add_func("ati-r300/secondary-function", test_secondary);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
+    qtest_add_func("ati-r300/head-timing", test_head_timing);
     return g_test_run();
 }

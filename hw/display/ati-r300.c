@@ -54,6 +54,8 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_DAC_CNTL           0x58
 #define R300_DAC_8BIT_EN        (1u << 8)
 #define R300_DAC_VGA_ADR_EN     (1u << 13)
+#define R300_TIMING_REG(a) \
+    ((a) == 0x5c || (a) == 0x210 || (a) == 0x310 || (a) == 0x3fc)
 #define R300_PALETTE_INDEX      0xb0
 #define R300_PALETTE_DATA       0xb4
 
@@ -248,6 +250,10 @@ static uint64_t r300_regs_read(void *opaque, hwaddr addr, unsigned size)
     ATIR300State *s = opaque;
     uint64_t val = 0;
 
+    if (R300_TIMING_REG(addr & ~3)) {
+        /* These read device time; a pump hands it to the engine. */
+        r300_pump(s);
+    }
     if (!s->fault_reported && r300_access(s, false, addr, size * 8, &val)) {
         r300_update_irq(s);
         return val;
