@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use crate::mem::{read_dwords, write_dword, BufSwap, HostMem};
 use crate::packet::{self, op, Header};
 use crate::regs::{self, rb_cntl};
+use crate::scanout::Head;
 use crate::snap::{Get, Put};
 use crate::state::{State, WINDOW};
 use sgi_engine::{Event, Idle, Pump, Read, Write};
@@ -135,6 +136,8 @@ pub struct Cp<M: HostMem> {
     fault: Mutex<Option<String>>,
     fault_posted: bool,
     stats: Stats,
+    /// Device time as of the last pump, for the head timing registers.
+    now_ns: u64,
 }
 
 impl<M: HostMem> Cp<M> {
@@ -172,6 +175,7 @@ impl<M: HostMem> Cp<M> {
             fault: Mutex::new(None),
             fault_posted: false,
             stats: Stats::default(),
+            now_ns: 0,
         }
     }
 
@@ -211,6 +215,7 @@ impl<M: HostMem> Cp<M> {
             fault,
             fault_posted,
             stats,
+            now_ns: _,
         } = self;
         *st = State::new();
         (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
@@ -471,9 +476,30 @@ impl<M: HostMem> Cp<M> {
             regs::CP_STAT => self.cp_stat(),
             regs::RBBM_STATUS => self.rbbm_status(),
             regs::MC_STATUS => regs::MC_STATUS_IDLE,
+            regs::CRTC_STATUS => self.head_timing(Head::One).1,
+            regs::CRTC2_STATUS => self.head_timing(Head::Two).1,
+            regs::CRTC_VLINE => self.head_timing(Head::One).0,
+            regs::CRTC2_VLINE => self.head_timing(Head::Two).0,
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
             _ => self.st.readback(off),
         }
+    }
+
+    /// A head's line counter and vertical blank bit at the last pump. *Approximation*: a fixed
+    /// 60 Hz frame, phase from device time, not the enable edge.
+    fn head_timing(&self, head: Head) -> (u32, u32) {
+        const FRAME_NS: u64 = 1_000_000_000 / 60;
+        let (gen, vtd) = match head {
+            Head::One => (0x50, 0x208),
+            Head::Two => (0x3f8, 0x308),
+        };
+        if self.st.reg(gen) >> 25 & 1 == 0 {
+            return (0, 0);
+        }
+        let v = self.st.reg(vtd);
+        let (total, disp) = (u64::from(v & 0x7ff) + 1, u64::from(v >> 16 & 0x7ff) + 1);
+        let line = self.now_ns % FRAME_NS * total / FRAME_NS;
+        ((line as u32) << 16, u32::from(line >= disp))
     }
 
     /// The aligned register an 8-, 16- or 32-bit access at `off` lies in and its first bit.
@@ -534,7 +560,8 @@ impl<M: HostMem> Cp<M> {
 
     /// The pump: resume a wait for idle, pull what the stream still holds, then
     /// the write-backs, then the interrupts that follow from them.
-    pub fn advance(&mut self, _now_ns: u64) -> Pump {
+    pub fn advance(&mut self, now_ns: u64) -> Pump {
+        self.now_ns = now_ns;
         self.post_fault();
         if self.stalled && self.pending() == 0 {
             self.stalled = false;

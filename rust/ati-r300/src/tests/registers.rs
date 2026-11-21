@@ -196,3 +196,27 @@ fn the_saved_state_version_is_pinned() {
     // A change to the saved registers moves this; a load path or a decision comes with it.
     assert_eq!(crate::engine::STATE_VERSION, 3);
 }
+
+#[test]
+fn the_head_timing_registers_follow_device_time_while_the_crtc_runs() {
+    // 100 lines a frame, 80 of them shown, at 60 Hz: blank from line 80, at 13.3 ms.
+    const FRAME: u64 = 1_000_000_000 / 60;
+    let mut r = Rig::new();
+    for (gen, vtd, status, vline) in [
+        (0x50, 0x208, CRTC_STATUS, CRTC_VLINE),
+        (0x3f8, 0x308, CRTC2_STATUS, CRTC2_VLINE),
+    ] {
+        r.wr(vtd, 79 << 16 | 99);
+        r.cp.advance(FRAME * 9 / 10);
+        assert_eq!((r.rd(status), r.rd(vline)), (0, 0), "the head is off");
+        r.wr(gen, 1 << 25);
+        r.cp.advance(0);
+        assert_eq!((r.rd(status), r.rd(vline)), (0, 0));
+        r.cp.advance(FRAME * 5 / 10);
+        assert_eq!((r.rd(status), r.rd(vline) >> 16), (0, 50));
+        r.cp.advance(FRAME * 9 / 10);
+        assert_eq!((r.rd(status), r.rd(vline) >> 16), (1, 89));
+        r.cp.advance(FRAME * 12 / 10);
+        assert_eq!((r.rd(status), r.rd(vline) >> 16), (0, 19), "the next frame");
+    }
+}
