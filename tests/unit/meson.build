@@ -24,6 +24,7 @@ fork_unit_tests = [
   'test-sgi-kona-mesa-provider',
   'test-sgi-renderer', 'test-sgi-renderer-gl',
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
+  'test-sgi-video-source',
 ]
 
 tests = {
@@ -319,6 +320,8 @@ if have_system
                      '../../hw/display/sgi/command-fetch.c',
                      migration, io],
     'test-sgi-video-port': ['../../hw/display/sgi/video-port.c'],
+    'test-sgi-video-source': ['../../hw/display/sgi/video-source.c',
+                              '../../hw/display/sgi/video-port.c'],
     'test-sgi-scanout': ['../../hw/display/sgi/scanout.c',
                          'test-sgi-scanout-stubs.c',
                          '../../ui/display-shm-stub.c',
