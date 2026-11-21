@@ -172,3 +172,38 @@ frame whose header is not a plain ``FRAME`` is not checked then, and capturing
 it fails. The conversion and scale are an *approximation*; the real board's
 input converter follows the settings the guest gives it, which the model does
 not read.
+
+Video overlay windows
+=====================
+
+A board that mixes a video input over the graphics screen, such as the
+Octane's video board with its three preview windows, registers a provider
+with the head (``include/hw/display/sgi/scanout-overlay.h``). The scan-out
+pulls the windows from it at each retrace and before it resolves lines for a
+console, a display-shm sample or a tap: for each of up to three windows a
+rectangle in display pixels and lines, an enable, and the video frame inside
+it (x8r8g8b8, B8G8R8, packed or planar 4:2:2) with a generation counter. An
+enabled window's rectangle replaces the graphics pixels under it, with the
+cursor still over it, and a changed rectangle, enable or generation repaints
+the lines under the old and new rectangles. Screendumps, taps (wide ones get
+the window's 8 bits widened) and display-shm viewers see the composited
+picture. A head with no provider, or none of whose windows is on, takes the
+unchanged path.
+
+The composite runs on the CPU, so while any window is on the head's GPU lend
+is off and a viewer gets the CPU frame, an *approximation* that costs the
+lend's saving on that head only. A window shows the part of the video frame
+chosen by a signed source offset and a zoom or decimation fraction N/D: the
+pixel at (x, y) in the rectangle shows video pixel (``src_x`` + (x - left) *
+D / N, ``src_y`` + (y - top) * D / N), and anything outside the frame shows
+the graphics. The provider may instead ask for the whole frame stretched to
+the rectangle. Both sample the nearest video pixel, an *approximation*: the
+video board's own filter is *unknown*. 4:2:2 samples are limited range,
+BT.601 up to 720 pixels wide and BT.709 above, the video port's matrices, an
+*approximation* that does not read the board's colour space converter.
+Windows lie in order, the last over the others; the real order is *unknown*.
+
+Under qtest the first head also takes ``x-test-overlay`` (set true to
+register a provider with one window) and ``x-test-overlay-enable``,
+``-left``, ``-right``, ``-top``, ``-bottom``, ``-scale`` and ``-colour``, the
+red byte of its 16 by 8 test frame.

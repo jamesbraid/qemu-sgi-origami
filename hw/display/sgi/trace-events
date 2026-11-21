@@ -24,6 +24,7 @@ sgi_scanout_tap(uint64_t retrace, uint32_t field, bool wide) "retrace %" PRIu64 
 sgi_scanout_swap(uint64_t seq, uint64_t cookie, uint64_t frame) "seq %" PRIu64 " cookie 0x%" PRIx64 " frame %" PRIu64
 sgi_scanout_update(unsigned first, unsigned last) "lines %u-%u"
 sgi_scanout_frame(unsigned resolved, unsigned changed) "resolved %u lines, %u changed"
+sgi_scanout_overlay(unsigned window, bool enable, uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint64_t generation) "window %u enable %d rect %u,%u - %u,%u generation %" PRIu64
 
 # render-shadow.c
 sgi_render_shadow_mismatch(const char *signature, unsigned resource, uint32_t x, uint32_t y) "%s resource %u at %u,%u"

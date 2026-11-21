@@ -1461,6 +1461,25 @@ loaded or for a table that gives no frame or one under 1 ms are
 each an *approximation*. The last logs ``LOG_GUEST_ERROR`` once per reset. A
 real SI's retrace rate under the stock timing would settle the period.
 
+.. _sgi-mgras-video-overlay:
+
+Video overlay
+-------------
+
+The Octane's video board composites up to three preview windows over the
+graphics screen on the video board itself, *inferred*. Each is a rectangle in
+the screen's 1280x1024 pixels and lines, top-left origin, *inferred*, holding
+the video input's frame, zoomed 2x to 7x or decimated 1/2 to 1/8 with signed
+offsets and a start line that choose the part shown, *inferred*. Its enable
+bit and the register encodings are *unknown*, so a model of the board supplies
+the rectangle, the enable, the source offset, the fraction and the frame
+through the scan-out's overlay interface (:ref:`sgi-video-io`) and the engine
+and this shell are not involved. The scan-out composites on the CPU and turns
+the head's GPU lend off while a window is on, an *approximation*, and samples
+the nearest video pixel, an *approximation* since the board's filter is
+*unknown*. A head with no video board attached
+resolves exactly as before.
+
 .. _sgi-mgras-dual-re:
 
 Boards with two raster engines
@@ -1571,6 +1590,9 @@ Model limits
   ``LOG_UNIMP`` and consumed by length.
 - Block copy, 1600x1200 and other modes, video options, stereo scanout and
   direct-colour XMAP visuals are not implemented.
+- A video board's preview windows are composited by the scan-out on the CPU,
+  which turns the GPU lend off while one is on
+  (:ref:`sgi-mgras-video-overlay`).
 - FIFO occupancy, bus status and DMA status always read idle, and HQ
   status reads busy for at most 500 ms of work. The low-water source is
   raised as soon as it is enabled.

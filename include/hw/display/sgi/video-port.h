@@ -46,6 +46,8 @@ void sgi_video_frame_free(SGIVideoFrame *f);
 /* Bytes of a frame in a Y4M file, without the "FRAME" line. */
 size_t sgi_video_frame_bytes(const SGIVideoFormat *fmt);
 
+/* One limited-range 8-bit sample as 0x00RRGGBB: BT.709 if hd, else BT.601. */
+uint32_t sgi_video_yuv_rgb(int y, int cb, int cr, bool hd);
 /* Row y as 0x00RRGGBB: BT.601 up to 720 wide, else BT.709, full range. */
 void sgi_video_row_rgb(const SGIVideoFrame *f, unsigned y, uint32_t *dst);
 

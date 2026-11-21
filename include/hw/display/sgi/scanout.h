@@ -47,6 +47,9 @@
  * generic xrgb family (ui/sgi-display-shm.c); a family that publishes its own
  * planes says so with sgi_display_head_bind().
  *
+ * A video board's overlay windows (scanout-overlay.h) are composited on the
+ * CPU, so the GPU lend is off while one is on.
+ *
  * Every field is main-loop owned, except that sgi_scanout_invalidate() may
  * be called from several threads.
  */
@@ -61,6 +64,7 @@
 #include "ui/display-shm.h"
 #include "hw/display/sgi/board-memory.h"
 #include "hw/display/sgi/head-ops.h"
+#include "hw/display/sgi/scanout-overlay.h"
 #include "hw/display/sgi/video-timing.h"
 
 #define SGI_CURSOR_MAX 64
@@ -187,6 +191,7 @@ typedef struct SGIScanout {
     int32_t cursor_drawn_first, cursor_drawn_last;
 
     SGIScanoutGpu *gpu;         /* sgi_scanout_set_gpu(), or NULL */
+    struct SGIScanoutOverlay *overlay; /* scanout-overlay.h, or NULL */
 } SGIScanout;
 
 /*
@@ -279,6 +284,8 @@ void sgi_scanout_set_gpu(SGIScanout *s, const SGIScanoutGpuOps *ops,
                          void *opaque);
 /* The family's GPU has finished opening: viewers refused for it may have it. */
 void sgi_scanout_gpu_ready(SGIScanout *s);
+/* Whether viewers may be lent the GPU picture: not while an overlay is on. */
+bool sgi_scanout_gpu_lendable(SGIScanout *s);
 /* Display line y as a shared-memory viewer sees it: resolved, cursor drawn. */
 void sgi_scanout_resolve_line(SGIScanout *s, unsigned y, uint32_t *dst);
 
