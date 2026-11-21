@@ -653,9 +653,13 @@ static size_t core_min_len(uint16_t type)
     }
 }
 
-/* The offer of name with version 1, or NULL; *bad if the offers overrun. */
+/*
+ * The offer of name that speaks a version up to max, or NULL, with the
+ * highest version both speak in *ver; *bad if the offers overrun.
+ */
 static const uint8_t *offer_find(const uint8_t *offers, size_t left,
-                                 unsigned n, const char *name, bool *bad)
+                                 unsigned n, const char *name, unsigned max,
+                                 unsigned *ver, bool *bad)
 {
     size_t off = 0;
     const uint8_t *found = NULL;
@@ -675,8 +679,10 @@ static const uint8_t *offer_find(const uint8_t *offers, size_t left,
             return NULL;
         }
         if (!strncmp((const char *)of.name, name, sizeof(of.name)) &&
-            of.version_min <= 1 && of.version_max >= 1) {
+            of.version_min <= MIN(of.version_max, max) &&
+            of.version_max >= 1) {
             found = offers + off;
+            *ver = MIN(of.version_max, max);
         }
         off += total;
     }
@@ -686,9 +692,26 @@ static const uint8_t *offer_find(const uint8_t *offers, size_t left,
 static bool offers_have(const uint8_t *offers, size_t left, unsigned n,
                         const char *name, bool *bad)
 {
-    return offer_find(offers, left, n, name, bad) != NULL;
+    unsigned ver;
+
+    return offer_find(offers, left, n, name, 1, &ver, bad) != NULL;
 }
 
+
+static DisplayShmGpuAdapter gpu_adapter;
+static bool gpu_adapter_known;
+
+void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter)
+{
+    static const uint8_t zero[16];
+
+    /* A failed UUID query must not become an adapter a viewer matches. */
+    if (!adapter || !memcmp(adapter->device_uuid, zero, sizeof(zero))) {
+        return;
+    }
+    gpu_adapter = *adapter;
+    gpu_adapter_known = true;
+}
 
 static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
                          const uint8_t *msg)
@@ -702,7 +725,7 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
     const uint8_t *offers = msg + sizeof(h);
     size_t left = hdr->length - sizeof(h);
     bool test_ok, steer_ok, gpu_ok = false, bad = false;
-    unsigned idx = 0, n_acc = 0, gpu_idx = 0;
+    unsigned idx = 0, n_acc = 0, gpu_idx = 0, gpu_ver = 1;
     size_t gpu_len = sizeof(DShmGpuAccept);
     Error *err = NULL;
 #ifdef CONFIG_DARWIN
@@ -736,7 +759,10 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
     test_ok = offers_have(offers, left, h.n_ext, DSHM_EXT_TEST, &bad);
     steer_ok = offers_have(offers, left, h.n_ext, DSHM_EXT_STEER, &bad);
     if (DSHM_GPU_CLASS) {
-        gpu_ok = offers_have(offers, left, h.n_ext, DSHM_GPU_EXT, &bad) &&
+        /* version 2 carries the adapter, which a producer may not know yet */
+        gpu_ok = offer_find(offers, left, h.n_ext, DSHM_GPU_EXT,
+                            gpu_adapter_known ? DSHM_GPU_VERSION_MAX : 1,
+                            &gpu_ver, &bad) &&
                  dshm_storage_has(h.storage, DSHM_GPU_CLASS);
     }
 #ifdef CONFIG_DARWIN
@@ -785,6 +811,7 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
         n_acc++;
     }
     v->ext_gpu = gpu_ok;
+    v->gpu_ver = gpu_ver;
     if (v->ext_gpu) {
         gpu_idx = ++idx;
         n_acc++;
@@ -822,6 +849,8 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
     }
 #ifdef CONFIG_DARWIN
     gpu_len = sizeof(DShmMachAccept);
+#else
+    gpu_len = gpu_ver > 1 ? sizeof(DShmGpuAccept2) : sizeof(DShmGpuAccept);
 #endif
     if (v->ext_gpu) {
         wlen += gpu_len;
@@ -848,13 +877,19 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
         pos += 8;
     }
     if (v->ext_gpu) {
-        DShmAccept a = { .version = 1, .index = gpu_idx,
+        DShmAccept a = { .version = gpu_ver, .index = gpu_idx,
                          .payload_len = gpu_len };
 
         strcpy((char *)a.name, DSHM_GPU_EXT);
         memcpy(wb + pos, &a, sizeof(a));
         pos += sizeof(a);
         stl_le_p(wb + pos, DSHM_ALLOC_GPU);
+        if (gpu_ver > 1) {
+            memcpy(wb + pos + 8, gpu_adapter.device_uuid, 16);
+            memcpy(wb + pos + 24, gpu_adapter.driver_uuid, 16);
+            stl_le_p(wb + pos + 40, gpu_adapter.render_major);
+            stl_le_p(wb + pos + 44, gpu_adapter.render_minor);
+        }
 #ifdef CONFIG_DARWIN
         stq_le_p(wb + pos + 8, dshm_mach_token(v));
         g_strlcpy((char *)wb + pos + 16, mach_service,

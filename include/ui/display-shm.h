@@ -110,6 +110,17 @@ typedef struct DShmGpuOps {
 } DShmGpuOps;
 
 void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops);
+
+/*
+ * The adapter the head's GPU images live on. linux.dmabuf version 2 names it
+ * to the viewer; until it is set only version 1 is accepted. A NULL or
+ * all-zero device UUID is ignored.
+ */
+typedef struct DisplayShmGpuAdapter {
+    uint8_t device_uuid[16], driver_uuid[16];
+    uint32_t render_major, render_minor;
+} DisplayShmGpuAdapter;
+void dshm_set_gpu_adapter(const DisplayShmGpuAdapter *adapter);
 /* The GPU has finished opening: viewers refused only for want of it get it. */
 void dshm_head_gpu_ready(DShmHead *h);
 /*
