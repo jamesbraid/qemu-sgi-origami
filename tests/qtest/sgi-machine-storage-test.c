@@ -312,6 +312,16 @@ static char *property_type(QTestState *qts, const char *type,
     return NULL;
 }
 
+/* Whether @type is in this build: no Altix model without the Rust part. */
+static bool type_built(QTestState *qts, const char *type)
+{
+    g_autoptr(QDict) reply = qtest_qmp(qts,
+        "{'execute': 'qom-list-properties', 'arguments': {'typename': %s}}",
+        type);
+
+    return qdict_haskey(reply, "return");
+}
+
 static QDict *setting_definition(QList *definitions, const char *name)
 {
     const QListEntry *entry;
@@ -440,6 +450,9 @@ static void test_settings_name_properties(void)
         g_autofree char *cpu = g_strdup_printf(
             "%s-mips64-cpu", qdict_get_str(offering, "default-cpu-model"));
 
+        if (!type_built(qts, machine)) {
+            continue;
+        }
         QLIST_FOREACH_ENTRY(qdict_get_qlist(offering, "settings"), item) {
             QDict *setting = qobject_to(QDict, qlist_entry_obj(item));
             const char *name = qdict_get_str(setting, "name");
