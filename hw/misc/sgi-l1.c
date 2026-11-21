@@ -2675,6 +2675,7 @@ static void l1_hold_resets(SGIL1State *s, bool in_reset)
             l1_router_role_repair(s);
             s->router_control = (s->router_control & 0x0f) |
                                 (s->router_role << 4);
+            qemu_set_irq(s->router_role_out, s->router_control >> 4);
         }
     }
 }
@@ -6018,6 +6019,7 @@ static int l1_post_load(void *opaque, int version_id)
         qemu_set_irq(s->node_power_out, s->node_power);
     }
     qemu_set_irq(s->reset_hold_out, s->reset_hold);
+    qemu_set_irq(s->router_role_out, s->router_control >> 4);
     return 0;
 }
 
@@ -7824,6 +7826,8 @@ static void l1_init(Object *obj)
     qdev_init_gpio_out_named(DEVICE(obj), &s->node_power_out, "node-power", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->node_reset_out, "node-reset", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->reset_hold_out, "reset-hold",
+                             1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->router_role_out, "router-role",
                              1);
     qdev_init_gpio_in_named(DEVICE(obj), l1_power_button, "power-button", 1);
     object_property_add_bool(obj, "reset-hold", l1_reset_held_get, NULL);

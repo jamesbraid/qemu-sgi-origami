@@ -118,8 +118,17 @@ following properties.
 ``role``
   The router role nibble an L1 would drive, ``0xf`` (ordinary, the default),
   ``0xe`` (MetaRouter) or ``0xc`` (repeat router). Realize fails for any
-  other value. See :ref:`sgi-sn1-router-role`. It is configuration, not
-  migrated state: source and destination must match.
+  other value. See :ref:`sgi-sn1-router-role`. It is the role a router
+  starts with and keeps unless an L1 drives the ``role`` input below; the
+  machine builder leaves it at the default on an R-brick's router, whose L1
+  holds the role. Not migrated: source and destination must match.
+
+``role`` input
+  A GPIO input whose level is the role nibble, which an R-brick's L1 drives
+  at each release of the router (:ref:`sgi-l1-router-role`). Only ``0xf``,
+  ``0xe`` and ``0xc`` are taken; any other level is logged and ignored. The
+  L1 repeats its last level after a migration, so the nibble is not
+  migrated here.
 
 ``port1-cable`` to ``port8-cable``
   Links to ``sgi-net-cable`` objects. The machine builder fixes them after
@@ -441,6 +450,12 @@ register bit 20 + *n* fits all three values and the inversion, but no
 document or capture states it: *inferred*, and the pin wiring is *unknown*,
 so the model is an *approximation*. A read of the register on a real
 MetaRouter and repeat router would settle it.
+
+An R-brick's router takes the nibble from its L1's release of the router,
+not from the property, so a role set with the L1's ``router-role`` shows at
+register ``0x50`` after the L1 releases the router and not before
+(*software expectation* for the L1 writing the nibble, :src:`l1-firmware-1.44.0`;
+the join to the register is the same *inferred* step).
 
 The role changes nothing else. The route calculation's use of the flags,
 the global route table and the repeat router's port pairing are not

@@ -208,6 +208,8 @@ struct SGIL1State {
     qemu_irq node_reset_out;
     /* An I-brick's bridge and PCI reset lines, high while held in reset. */
     qemu_irq reset_hold_out;
+    /* An R-brick's router role pins: the nibble in bits 7:4 of its byte. */
+    qemu_irq router_role_out;
     qemu_irq soft_reset_out;
     /* One line per node board served; only a Cx-brick serves several. */
     qemu_irq nmi_out[SGI_L1_CX_BOARDS];

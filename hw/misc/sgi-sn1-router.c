@@ -561,6 +561,19 @@ static void router_reset_hold_in(void *opaque, int n, int level)
     router_set_line(s, &s->reset_held, level);
 }
 
+/* The role pins of a router an L1 drives: the nibble, bits 7:4 of its byte. */
+static void router_role_in(void *opaque, int n, int level)
+{
+    SGISN1RouterState *s = opaque;
+
+    if (level != 0xf && level != 0xe && level != 0xc) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-sn1-router: role pins driven to 0x%x\n", level);
+        return;
+    }
+    s->role = level;
+}
+
 static void router_reset_exit(Object *obj, ResetType type)
 {
     sgi_net_port_flood_start();
@@ -740,6 +753,7 @@ static void router_init(Object *obj)
     qdev_init_gpio_in_named(DEVICE(obj), router_power_in, "power", 1);
     qdev_init_gpio_in_named(DEVICE(obj), router_reset_hold_in,
                             "reset-hold", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), router_role_in, "role", 1);
     object_property_add_link(obj, "l1-uart", TYPE_SGI_L1_UART,
         (Object **)&s->uart, qdev_prop_allow_set_link_before_realize,
         OBJ_PROP_LINK_STRONG);

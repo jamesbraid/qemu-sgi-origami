@@ -799,8 +799,8 @@ What the topologies add, and how sure it is:
   eight on ordinary or repeat routers (*software expectation*). The topology
   plan refuses an R-brick that cables a Cx-brick without the role, a Cx-brick
   router with any role, and a Cx-brick cable on any port but 1, 6, 7 or 8.
-  The Cx-brick routers stay ordinary. The R-brick's L1 does not yet carry
-  the role: its stored router type still reads ordinary (*approximation*).
+  The Cx-brick routers stay ordinary. The R-brick's L1 holds the role and
+  writes it to the router at each release (:ref:`sgi-l1-router-role`).
 * Module numbers are the model's: Cx-bricks 1, 5, 9 and 13 and, from six,
   33, 37, 41 and 45 for the second group, the I-brick 20 and the R-bricks
   30 and 31. A Cx-brick's other three node boards take the three numbers

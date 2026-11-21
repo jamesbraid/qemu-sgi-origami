@@ -8275,6 +8275,7 @@ static uint32_t sgi_machine_io_origin_count(SGIMachineState *s,
  * output the router's "reset-hold" input. The L1 settled both lines when it
  * realized, before the router existed, so the router takes their present
  * levels here: a brick the L1 starts off or held starts the router offline.
+ * Its "router-role" output drives the router's role pins the same way.
  * Only the R-brick board has that power state in the L1 model; a NUMAlink
  * module's or a Cx-brick's router keeps the router's defaults.
  */
@@ -8283,11 +8284,15 @@ static void sgi_machine_wire_router_l1(DeviceState *l1, DeviceState *router)
     SGIL1State *state = SGI_L1(l1);
     qemu_irq power = qdev_get_gpio_in_named(router, "power", 0);
     qemu_irq hold = qdev_get_gpio_in_named(router, "reset-hold", 0);
+    qemu_irq role = qdev_get_gpio_in_named(router, "role", 0);
 
     qdev_connect_gpio_out_named(l1, "node-power", 0, power);
     qdev_connect_gpio_out_named(l1, "reset-hold", 0, hold);
+    qdev_connect_gpio_out_named(l1, "router-role", 0, role);
     qemu_set_irq(power, state->node_power);
     qemu_set_irq(hold, state->reset_hold);
+    /* The role pins hold what the L1's last release wrote (0xf cold). */
+    qemu_set_irq(role, state->router_control >> 4);
 }
 
 static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
@@ -8360,6 +8365,10 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
                 qdev_prop_set_string(l1, "router-board", board);
             }
             rbrick = board && !strcmp(board, "rbrick");
+            if (rbrick && record->has_role) {
+                /* The L1 owns the role; its release drives the pins. */
+                qdev_prop_set_uint8(l1, "router-role", record->role);
+            }
             if (!qdev_realize(l1, NULL, errp)) {
                 return false;
             }
@@ -8382,7 +8391,7 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
         }
         object_property_add_child(module, "router", OBJECT(router));
         qdev_prop_set_uint8(router, "chip-revision", record->revision);
-        if (record->has_role) {
+        if (record->has_role && !rbrick) {
             qdev_prop_set_uint8(router, "role", record->role);
         }
         object_property_set_link(OBJECT(router), "l1-uart", OBJECT(uart),

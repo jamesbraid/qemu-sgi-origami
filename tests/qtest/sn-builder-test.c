@@ -11963,6 +11963,9 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
             }
         }
         g_assert_cmpuint(qom_get_uint(qts, chip, "role"), ==, role);
+        /* The role is the L1's setting, driven onto the router's pins. */
+        g_assert_cmpuint(qom_get_uint(qts, l1, "router-role"), ==, role);
+        g_assert_cmphex(qom_get_uint(qts, l1, "router-control") >> 4, ==, role);
         for (unsigned int port = 1; port <= 8; port++) {
             g_autofree char *name = g_strdup_printf("port%u-cable", port);
             g_autofree char *cable = qom_get_str(qts, chip, name);
