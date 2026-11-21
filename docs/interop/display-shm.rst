@@ -1,5 +1,7 @@
 .. SPDX-License-Identifier: BSD-3-Clause
 
+.. _display-shm:
+
 =========================================
 Display protocol version 4 (display-shm)
 =========================================
@@ -12,9 +14,8 @@ Nothing is sampled for a head unless a viewer is waiting for it.
 
 The wire is ``include/ui/display-shm-proto.h``, whose structure sizes and
 offsets are checked at build time, and ``tests/qtest/display-shm-test.c``
-runs the rules below against a producer. Version 3 (the machine property
-``display-shm``, :ref:`sgi-display-shm`) stays beside it and is not changed.
-A version 3 viewer that connects here is closed.
+runs the rules below against a producer. A viewer of the earlier version 3,
+which the SGI machines offered through a machine property, is closed.
 
 All integers are little endian. The producer refuses to start on a
 big-endian host.

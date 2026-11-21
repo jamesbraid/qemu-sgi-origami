@@ -732,8 +732,6 @@ sgi_qtests = \
      'octane-xt-digvid-test', 'octane-xt-digvid-video-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') ?
     ['octane-vpro-test'] : []) + \
-  (config_all_devices.has_key('CONFIG_SGI_OCTANE') and host_os != 'windows' ?
-    ['sgi-display-shm-test'] : []) + \
   ['display-shm-test'] + \
   (config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ? ['sgi-gpu-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and

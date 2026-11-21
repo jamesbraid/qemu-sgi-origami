@@ -20,6 +20,15 @@
     (0x30000000u | ((uint32_t)(index) << 14) | (count))
 #define ODSY_DISPMODE_RGB 0x005215a6u
 #define ODSY_CURSOR_POSITION 0x2580
+#define ODSY_CURSOR_CONTROL 0x2581
+
+#define MGRAS_VC3_INDEXDATA     (0x1b000000ULL + 0x072038)
+#define MGRAS_VC3_WORD(index, data) \
+    (((uint32_t)(index) << 24) | ((uint32_t)(data) << 8))
+#define MGRAS_CURSOR_ORIGIN     31
+#define GBE_BASE                0x16000000ULL
+#define GBE_VT(n)               (GBE_BASE + 0x10000 + (n) * 4)
+#define GBE_CRS_0               (GBE_BASE + 0x70000)
 
 /* The scanout comes up after the producer's machine-done step. */
 #define SGI_HEAD 1
@@ -200,6 +209,116 @@ static void test_sgi_cursor_block(void)
     g_assert_cmpuint(le32(blk + 4), ==, 2);
     g_assert_cmpint((int32_t)le32(blk + 8), ==, 380);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, 372);
+
+    /* Enabling the cursor moves nothing. */
+    backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_CONTROL, 1));
+    backend_push(qts, 1);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, 380);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 372);
+
+    /* Each coordinate is a signed 16-bit value. */
+    backend_push(qts, ODSY_BACKEND_HDR(ODSY_CURSOR_POSITION, 1));
+    backend_push(qts, ((uint32_t)(uint16_t)-5) << 16 | 1023);
+    v_stats(v);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, -5);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, 1023);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+static const uint8_t *steer_block(Viewer *v, unsigned head)
+{
+    return v->state + v->steer_block_off + 32 * head;
+}
+
+/* The guest's cursor position as the steering block holds it. */
+static void assert_cursor_reported(Viewer *v, unsigned head, int x, int y)
+{
+    const uint8_t *blk = steer_block(v, head);
+
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 2);
+    g_assert_cmpint((int32_t)le32(blk + 8), ==, x);
+    g_assert_cmpint((int32_t)le32(blk + 12), ==, y);
+}
+
+/*
+ * The IMPACT's VC3 registers 2 and 3 are the glyph's top-left pixel plus
+ * 31. They are separate writes, so the position is reported at the next
+ * retrace, once, not as an x with the old y.
+ */
+static void test_sgi_impact_cursor_position(void)
+{
+    QTestState *qts = qtest_initf("-M octane -m 128M -cpu R10000 -bios %s -S "
+                                  "-display none -serial none -monitor none "
+                                  "-device sgi-mgras,slot=widget-11,product=si "
+                                  "-device display-shm,path=%s,x-test=on",
+                                  prom_path, sock_path);
+    Viewer *v = open_sgi();
+    const uint8_t *blk = steer_block(v, 0);
+
+    g_assert_true(v->head[0].present);
+    /* The retrace timer is on the virtual clock, which only runs when going. */
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA,
+                 MGRAS_VC3_WORD(2, 380 + MGRAS_CURSOR_ORIGIN));
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA,
+                 MGRAS_VC3_WORD(3, 372 + MGRAS_CURSOR_ORIGIN));
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    assert_cursor_reported(v, 0, 380, 372);
+
+    /* Near the top left the glyph's corner is off the screen. */
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(2, 10));
+    qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(3, 0));
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    assert_cursor_reported(v, 0, 10 - MGRAS_CURSOR_ORIGIN,
+                           -MGRAS_CURSOR_ORIGIN);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/*
+ * The O2's GBE places CRS_0's position by the timing registers: less the
+ * 54-dot lead taken from VT_18, plus VT_18's signed Y start.
+ */
+static void test_sgi_gbe_cursor_position(void)
+{
+    QTestState *qts = qtest_initf(
+        "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
+        "crime-profile=1.5,reset-low-ram-approx=on,"
+        "functional-memory-transfer=on,prom-private-window=on,"
+        "prom-sb64-reset=on,gbe11-registers=on,prom-id-word=on,"
+        "password-clear-input=0,rom-image=%s,rom-size=524288,"
+        "rom-offset=0,rom-pad-byte=238 -cpu R10000 -m 1G -display none "
+        "-serial none -monitor none -S "
+        "-device display-shm,path=%s,x-test=on", prom_path, sock_path);
+    Viewer *v = open_sgi();
+    const uint8_t *blk = steer_block(v, 0);
+
+    g_assert_true(v->head[0].present);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* No line period yet: nothing to place the cursor in. */
+    qtest_writel(qts, GBE_CRS_0, 7u << 16 | 9);
+    v_stats(v);
+    g_assert_cmpuint(le32(blk + 4), ==, 0);
+
+    /* 1344 dots by 806 lines, the cursor lead 54 dots before the start. */
+    qtest_writel(qts, GBE_VT(1), 806u << 12 | 1344);
+    qtest_writel(qts, GBE_VT(18), (1344 - 54));
+    qtest_writel(qts, GBE_CRS_0, 100u << 16 | 200);
+    assert_cursor_reported(v, 0, 200, 100);
+
+    /* A negative position is signed, and VT_18's Y start moves it. */
+    qtest_writel(qts, GBE_VT(18), 3u << 12 | (1344 - 54));
+    qtest_writel(qts, GBE_CRS_0, ((uint32_t)(uint16_t)-4) << 16 |
+                                 (uint16_t)-31);
+    assert_cursor_reported(v, 0, -31, -1);
     v_close(v);
     qtest_quit(qts);
 }
@@ -410,6 +529,10 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm-machine/sgi-resolve", test_sgi_resolve);
     qtest_add_func("display-shm-machine/sgi-cursor-block",
                    test_sgi_cursor_block);
+    qtest_add_func("display-shm-machine/sgi-impact-cursor-position",
+                   test_sgi_impact_cursor_position);
+    qtest_add_func("display-shm-machine/sgi-gbe-cursor-position",
+                   test_sgi_gbe_cursor_position);
     qtest_add_func("display-shm-machine/sgi-retrace-pacing",
                    test_sgi_retrace_pacing);
     qtest_add_func("display-shm-machine/sgi-tap-without-viewer",

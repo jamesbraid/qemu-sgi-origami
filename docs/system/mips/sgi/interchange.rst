@@ -20,7 +20,7 @@ side, iris's command socket on the other), snapshots and saved machine state,
 the input paths and the consoles' byte rules. Those differ by
 design and no file is exchanged through them. A snapshot taken by one
 emulator is never opened by the other. The shared-memory display that QEMU
-offers external viewers has its own page, :doc:`display-shm`.
+offers external viewers has its own page, :doc:`/interop/display-shm`.
 
 How facts are rated
 ===================

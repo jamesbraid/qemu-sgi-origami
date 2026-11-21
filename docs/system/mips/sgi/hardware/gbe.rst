@@ -906,7 +906,7 @@ enable bit. A line period of 54 dots or fewer disables the cursor
 (``/sgi-gbe/cursor-projection``, ``/sgi-gbe/cursor-boundaries``).
 
 A write to CRS_0 reports the glyph's corrected top-left position (the
-crosshair's centre) to the shared-memory display (:ref:`sgi-display-shm`)
+crosshair's centre) to the shared-memory display (:ref:`display-shm`)
 so an absolute pointer can find it, whether or not the cursor is enabled. A
 line period of 54 dots or fewer, or no lines, reports nothing. The report
 is the glyph's corner and the pointer lands the hot spot's offset in the
