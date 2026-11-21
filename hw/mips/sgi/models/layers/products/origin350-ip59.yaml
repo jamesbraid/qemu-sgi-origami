@@ -68,6 +68,7 @@ layer:
         ip53_runtime:
           pic_profile: pic-rev3-bedrock-compat
           l1_irouter_compat: true
+          host_widget: 11
           node_boards:
             - processors: 4
               name: IP59_4CPU

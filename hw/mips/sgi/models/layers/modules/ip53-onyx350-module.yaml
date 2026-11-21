@@ -205,7 +205,7 @@ layer:
       - {component: cpu2, bus: sysad0, role: master, provenance: derived, sources: [onyx350-compatibility-proposal]}
       - {component: cpu3, bus: sysad0, role: master, provenance: derived, sources: [onyx350-compatibility-proposal]}
       - {component: bedrock, bus: sysad0, role: endpoint, provenance: vendor-document, sources: [onyx350-compatibility-proposal]}
-      - {component: bedrock, bus: xio, role: master, widget: 10, provenance: derived, sources: [onyx350-compatibility-proposal], notes: "Widget 10 is an explicit Bedrock XIO master choice; the physical Bedrock-to-PIC route remains unknown."}
+      - {component: bedrock, bus: xio, role: master, provenance: derived, sources: [onyx350-compatibility-proposal], notes: "The Bedrock's XIO port is the product's ip53_runtime host_widget, an explicit choice; the physical Bedrock-to-PIC route remains unknown."}
       - component: pic
         bus: xio
         role: bridge-upstream

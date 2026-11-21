@@ -3361,9 +3361,9 @@ static void test_onyx4_ip53_compatibility_construction(void)
     g_assert_cmpstr(pic, ==, "sgi-pic");
     g_assert_cmpstr(ioc4, ==, "sgi-ioc4");
     g_assert_cmpuint(qom_get_uint(qts, "/machine/pic-pic",
-                                  "pxbow-host-widget"), ==, 10);
+                                  "pxbow-host-widget"), ==, 11);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/node0/bedrock",
-                                  "host-widget"), ==, 0xa);
+                                  "host-widget"), ==, 0xb);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/node0/l1",
                                   "port-speed-first"), ==, 1);
     g_assert_cmpstr(scsi, ==, "qlogic-isp12160");
@@ -4665,7 +4665,7 @@ static void test_ip53_static_bcm5701_network_backend(void)
 static void test_ip53_bcm5701_direct64_tx(const void *opaque)
 {
     const uint32_t mode = *(const uint32_t *)opaque;
-    static const uint64_t direct64 = UINT64_C(0xa000000000000000);
+    static const uint64_t direct64 = UINT64_C(0xb000000000000000);
     uint8_t tx_frame[IP53_BCM_FRAME_SIZE];
     uint8_t tx_descriptor[16] = { 0 };
     uint8_t status[4];
@@ -5263,7 +5263,7 @@ static void test_ip53_runtime_pxbow_migration(const void *opaque)
                     0xa5);
     g_assert_cmphex(qtest_readl(from->qts, IP53_IO_SPACE + 0xbc), ==,
                     0x3c);
-    qtest_writel(from->qts, IP53_IO_SPACE + 0x1b4, 0);
+    qtest_writel(from->qts, IP53_IO_SPACE + 0x1f4, 0);
     g_assert_cmpuint(qom_get_uint(from->qts, pxbow, "links-alive"), ==,
                      0x8000);
 
@@ -5308,7 +5308,7 @@ static void test_ip53_runtime_pxbow_migration(const void *opaque)
         qtest_clock_step(to->qts, 20);
         qtest_qmp_assert_success(to->qts, "{'execute':'stop'}");
         g_assert_cmpuint(qom_get_uint(to->qts, pxbow, "links-alive"), ==,
-                         0x8400);
+                         0x8800);
         for (unsigned head = 0; head < 2; head++) {
             uint64_t pic_head = pic_widget + head * UINT64_C(0x800000);
             uint64_t destination = 0;
@@ -5602,16 +5602,25 @@ static void test_ip53_previous_direct64_migration(void)
 }
 
 /*
- * The Bedrock's crossbar entry port, read from its widget control. A
- * published PROM trace of a four-processor Onyx 350 module prints it
- * attached as widget 0xb; an Origin 350 server has no published trace and
- * Tezro and Fuel traces print 0xa.
+ * The Bedrock's crossbar entry port, read from its widget control, and the
+ * port the PICs' crossbars name as the host. Published PROM traces print 0xb
+ * for an Onyx 350 graphics blade and 0xa for a Tezro deskside. The Origin
+ * 350's 0xb is an approximation and the Onyx 4's an inference; this pins
+ * the model's value, not the hardware's.
  */
 static void ip53_check_host_widget(IP53RuntimeTestFixture *fixture,
-                                   uint64_t expect)
+                                   uint64_t expect, const char *pic,
+                                   const char *pic2)
 {
     uint64_t control = 0;
+    const char *pics[] = { pic, pic2 };
 
+    for (int i = 0; i < 2; i++) {
+        if (pics[i]) {
+            g_assert_cmpuint(qom_get_uint(fixture->qts, pics[i],
+                                          "pxbow-host-widget"), ==, expect);
+        }
+    }
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0,
                                        IP53_IO_SPACE + UINT64_C(0x1400020),
                                        &control));
@@ -5621,16 +5630,24 @@ static void ip53_check_host_widget(IP53RuntimeTestFixture *fixture,
 
 static void test_ip53_onyx350_host_widget(void)
 {
-    ip53_check_host_widget(ip53_onyx350_runtime_test_start(NULL), 0xb);
+    ip53_check_host_widget(ip53_onyx350_runtime_test_start(NULL), 0xb,
+                           "/machine/pic-pic", NULL);
+    ip53_check_host_widget(ip53_runtime_test_start_with_binary_profile(
+        NULL, "onyx350,topology=onyx350-ip59", NULL,
+        "4", "8G", "0x00edb385"), 0xb, "/machine/pic-pic", NULL);
 }
 
 static void test_ip53_other_products_host_widget(void)
 {
     ip53_check_host_widget(ip53_runtime_test_start(
-        "origin350", NULL), 0xa);
+        "origin350", NULL), 0xb, "/machine/pic-pic", NULL);
+    ip53_check_host_widget(ip53_runtime_test_start_with_binary_profile(
+        NULL, "origin350,topology=origin350-ip59", NULL,
+        "4", "2G", "0x00edb385"), 0xb, "/machine/pic-pic", NULL);
     ip53_check_host_widget(ip53_runtime_test_start_with_binary_profile(
         NULL, "tezro,topology=tezro-ip53", NULL,
-        "4", "4G", "0x009bad85"), 0xa);
+        "4", "4G", "0x009bad85"), 0xa, "/machine/pic-pic-xio-f",
+        "/machine/pic-pic-xio-b");
 }
 
 static void test_ip53_widget_zero_pxbow_identity(void)
@@ -5656,13 +5673,13 @@ static void test_ip53_widget_zero_pxbow_identity(void)
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "manufacturer"), ==,
                      0);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-present"), ==,
-                     0x8400);
+                     0x8800);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow,
-                                 "startup-links-alive"), ==, 0x8400);
+                                 "startup-links-alive"), ==, 0x8800);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow,
-                                 "link-reset-restore-alive"), ==, 0x8400);
+                                 "link-reset-restore-alive"), ==, 0x8800);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-alive"), ==,
-                     0x8400);
+                     0x8800);
     /*
      * The empty ports report failure mode alone. The 8-bit width bit an
      * empty port of the Octane2's standalone revision 5 Crossbow reads is
@@ -5671,7 +5688,7 @@ static void test_ip53_widget_zero_pxbow_identity(void)
     for (unsigned int widget = 8; widget < 15; widget++) {
         uint32_t aux = 0;
 
-        if (widget == 10) {
+        if (widget == 11) {
             continue;
         }
         g_assert_true(nasid_test_cpu_readl(fixture->qts, 0,
@@ -5707,7 +5724,7 @@ static void test_ip53_widget_zero_pxbow_identity(void)
             uint64_t value;
             uint64_t attempted;
         } properties[] = {
-            { "pxbow-host-widget", 10, 11 },
+            { "pxbow-host-widget", 11, 10 },
             { "pxbow-pic-widget", 15, 14 },
             { "pxbow-revision", 5, 4 },
         };
@@ -5840,14 +5857,14 @@ static void ip53_assert_crossbar_register_check(const char *extra)
     g_assert_cmphex(value & (1U << 5), ==, 1U << 5);
     /* The clearing read acknowledged it; the requester's widget stays. */
     g_assert_true(nasid_test_cpu_readl(qts, 0, IP53_IO_SPACE + 0x0c, &value));
-    g_assert_cmphex(value, ==, 0xa << 6);
+    g_assert_cmphex(value, ==, 0xb << 6);
     ip53_store_ok(qts, IP53_IO_SPACE + 0x14, 0);
     g_assert_true(nasid_test_cpu_readl(qts, 0, IP53_IO_SPACE + 0x54, &value));
     g_assert_cmphex(value & (1U << 5), ==, 1U << 5);
 
     /* Enabled and routed to the processor interface as vector 0x10. */
     ip53_store_ok(qts, IP53_IO_SPACE + 0x34,
-                  (UINT32_C(0x10) << 24) | (10 << 16) |
+                  (UINT32_C(0x10) << 24) | (11 << 16) |
                   (uint32_t)((destination >> 32) & 0xffff));
     ip53_store_ok(qts, IP53_IO_SPACE + 0x3c, (uint32_t)destination);
     ip53_store_ok(qts, IP53_IO_SPACE + 0x24, 1U << 5);
@@ -5882,15 +5899,15 @@ static void test_ip53_widget_zero_status_source(void)
         "origin350", NULL);
     uint32_t status = 0;
 
-    /* Seed widget-zero status, then read it through host ingress 10. */
+    /* Seed widget-zero status, then read it through host ingress 11. */
     (void)qtest_readl(fixture->qts, IP53_IO_SPACE + 0x1004);
     g_assert_true(nasid_test_cpu_readl(fixture->qts, 0,
                                        IP53_IO_SPACE + 0x0c, &status));
-    g_assert_cmphex((status >> 6) & 0xf, ==, 10);
+    g_assert_cmphex((status >> 6) & 0xf, ==, 11);
 
     g_assert_true(nasid_test_cpu_readl(fixture->qts, 0,
                                        IP53_IO_SPACE + 0x54, &status));
-    g_assert_cmphex((status >> 6) & 0xf, ==, 10);
+    g_assert_cmphex((status >> 6) & 0xf, ==, 11);
     ip53_runtime_test_stop(fixture);
 }
 
@@ -5900,12 +5917,12 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
         "origin350", NULL);
     const char *pxbow = "/machine/pic-pic/pxbow";
     uint64_t pic_widget = IP53_IO_SPACE + UINT64_C(15) * UINT64_C(0x1000000);
-    uint64_t packet_widget = IP53_IO_SPACE + UINT64_C(10) * UINT64_C(0x1000000);
+    uint64_t packet_widget = IP53_IO_SPACE + UINT64_C(11) * UINT64_C(0x1000000);
     uint64_t value = 0;
     uint64_t destination_value = 0;
     uint32_t device_value = 0;
     uint32_t status;
-    uint32_t upper = (UINT32_C(0x34) << 24) | (10 << 16) |
+    uint32_t upper = (UINT32_C(0x34) << 24) | (11 << 16) |
                      (uint32_t)((IP53_PI_INTERRUPT_ADDRESS >> 32) & 0xffff);
     uint32_t lower = (uint32_t)IP53_PI_INTERRUPT_ADDRESS;
 
@@ -5963,7 +5980,7 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
     g_assert_cmphex(qtest_readq(fixture->qts, IP53_PI_PENDING) &
                     IP53_PI_PENDING_BIT, ==, 0);
 
-    /* Widget 10 is the packet face; the CPU PIO window must refuse it. */
+    /* Widget 11 is the packet face; the CPU PIO window must refuse it. */
     g_assert_false(nasid_test_cpu_readq(fixture->qts, 0,
                                         packet_widget + 0x20, &value));
 
@@ -5971,7 +5988,7 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0, pic_widget + 0x20,
                                        &value));
     g_assert_cmphex(value, ==, 0x0f00320f);
-    qtest_writel(fixture->qts, IP53_IO_SPACE + 0x1b4, 0);
+    qtest_writel(fixture->qts, IP53_IO_SPACE + 0x1f4, 0);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-alive"), ==,
                      0x8000);
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0, pic_widget + 0x20,
@@ -5983,7 +6000,7 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
                                        &value));
     g_assert_cmphex(value, ==, 0x0f00320f);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-alive"), ==,
-                     0x8400);
+                     0x8800);
 
     qtest_qmp_assert_success(fixture->qts,
         "{'execute':'qom-set','arguments':{'path':%s,"
@@ -5999,7 +6016,7 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
                                         &value));
     qtest_qmp_assert_success(fixture->qts,
         "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'links-alive','value':%u}}", pxbow, 0x8400);
+        "'property':'links-alive','value':%u}}", pxbow, 0x8800);
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0, pic_widget + 0x20,
                                        &value));
     for (unsigned head = 0; head < 2; head++) {
@@ -6018,7 +6035,7 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
 
     qtest_writel(fixture->qts, IP53_IO_SPACE + 0x2f4, 0);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-alive"), ==,
-                     0x400);
+                     0x800);
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0, pic_widget + 0x20,
                                        &value));
     qtest_qmp_assert_success(fixture->qts, "{'execute':'cont'}");
@@ -6028,10 +6045,10 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
                                        &value));
     g_assert_cmphex(value, ==, 0x0f00320f);
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-alive"), ==,
-                     0x8400);
+                     0x8800);
     qtest_qmp_assert_success(fixture->qts,
         "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'links-alive','value':%u}}", pxbow, 0x400);
+        "'property':'links-alive','value':%u}}", pxbow, 0x800);
     qtest_writel(fixture->qts, pic_widget + 0x214, 0x101f);
     qtest_writel(fixture->qts, pic_widget + 0x134, 0xdeadbeef);
     g_assert_false(nasid_test_cpu_readl(fixture->qts, 0,
@@ -6043,7 +6060,7 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
                                         &value));
     qtest_qmp_assert_success(fixture->qts,
         "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'links-alive','value':%u}}", pxbow, 0x8400);
+        "'property':'links-alive','value':%u}}", pxbow, 0x8800);
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0, pic_widget + 0x20,
                                        &value));
     for (unsigned head = 0; head < 2; head++) {
@@ -6062,9 +6079,9 @@ static void test_ip53_pxbow_route_fences_and_interrupt(void)
 
     qtest_qmp_assert_success(fixture->qts, "{'execute':'system_reset'}");
     g_assert_cmpuint(qom_get_uint(fixture->qts, pxbow, "links-alive"), ==,
-                     0x8400);
+                     0x8800);
     g_assert_cmpuint(qom_get_uint(fixture->qts, "/machine/pic-pic",
-                                  "pxbow-host-widget"), ==, 10);
+                                  "pxbow-host-widget"), ==, 11);
     g_assert_cmpuint(qom_get_uint(fixture->qts, "/machine/pic-pic",
                                   "pxbow-pic-widget"), ==, 15);
     for (unsigned head = 0; head < 2; head++) {

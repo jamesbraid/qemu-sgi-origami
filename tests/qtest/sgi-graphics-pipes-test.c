@@ -930,6 +930,8 @@ static void test_ip53_v12(void)
 
     for (size_t i = 0; i < G_N_ELEMENTS(topologies); i++) {
         const Launch *l = launch_for(topologies[i]);
+        /* The host's crossbar widget: 11 on the Onyx 350, 10 on a Tezro. */
+        const uint32_t host = i ? 10u : 11u;
         QTestState *qts = start(l, "");
         g_autofree char *type = qom_type(qts, "/machine/module0/widget-12");
         g_autofree char *product = NULL;
@@ -967,7 +969,7 @@ static void test_ip53_v12(void)
         }
         /* The flag source raises through the routed destination, vector 5. */
         qtest_writel(qts, vpro + 0x1044,
-                     (10u << 25) |
+                     (host << 25) |
                      (uint32_t)(((UINT64_C(1) << 47) |
                                  UINT64_C(0x01800000) | 0x90) >> 32));
         qtest_writel(qts, vpro + 0x104c,
