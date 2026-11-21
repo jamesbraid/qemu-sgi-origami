@@ -993,6 +993,8 @@ tests/qtest/prereq.h
 tests/qtest/psitech-rad1-test.c
 tests/qtest/psitech-rad4-mode0-fixture.h
 tests/qtest/psitech-rad4-modes-fixture.h
+tests/qtest/ati-r300-common.h
+tests/qtest/ati-r300-pci-test.c
 tests/qtest/ati-r300-test.c
 tests/qtest/psitech-rad4-test.c
 tests/qtest/qlogic-isp-test.c

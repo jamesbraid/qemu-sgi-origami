@@ -1,8 +1,9 @@
 /*
- * ATI R300 and R350 PCI function (ati-r300): the shell's contract through a
- * PIC head. Configuration space, BAR sizes, the register window, the I/O
- * index and data ports, the frame buffer, the interrupt line, the option ROM
- * and a reset. The engine's own behaviour is tested in rust/ati-r300.
+ * ATI R300 and R350 PCI function (ati-r300) behind an SGI PIC head: what
+ * only the SGI attach shows. The card's identity and I/O window through the
+ * PIC, its ring DMA through the PIC's byte swap, function 1, and the init
+ * and mode set the IP35 PROM's option ROM runs. The card's own contract is in
+ * ati-r300-pci-test.c.
  *
  * Expected values come from the page docs/system/mips/sgi/hardware/ati-r300.rst
  * and the AMD register guides it cites, not from the device.
@@ -15,8 +16,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "hw/pci/pci_regs.h"
-#include "sgi-migrate.h"
-#include <glib/gstdio.h>
+#include "ati-r300-common.h"
 
 #define BASE            0x100000000000ULL
 #define HEAD(n)         (BASE + (n) * 0x800000ULL)
@@ -29,48 +29,11 @@
 /* Where the test puts the BARs. */
 #define BAR0_PCI        0x08000000u     /* 128 MiB, aligned to its size */
 #define BAR2_PCI        0x01000000u
-#define ROM_PCI         0x02000000u
 #define IO_PCI          0x40u           /* a 1 MiB short window base, in MiB */
 
-/* Register offsets from AMD's R3xx and R5xx guides. */
-#define R_GEN_INT_CNTL   0x40
-#define R_GEN_INT_STATUS 0x44
-#define R_CP_ME_CNTL     0x7d0
-#define R_DAC_CNTL       0x58
-#define R_PALETTE_INDEX  0xb0
-#define R_PALETTE_DATA   0xb4
-#define R_SCRATCH_REG0   0x15e0
-#define R_RB3D_CMASK     0x4e0c      /* RB3D_COLOR_CHANNEL_MASK */
-
-#define INT_SW           (1u << 25)
-#define INT_SW_FIRE      (1u << 26)
-/* The status word's bit 3, seen through the dword that holds the command. */
-#define PCI_STATUS_INTX  (1u << 19)
-
-#define ROM_SIZE         0x10000
-
 #define TARGET           0x20000000ULL /* the fabric's RAM, as the CPU sees it */
-#define R_CP_RB_BASE     0x700
-#define R_CP_RB_CNTL     0x704
-#define R_CP_RB_RPTR_ADDR 0x70c
-#define R_CP_RB_WPTR     0x714
-#define R_CP_CSQ_CNTL    0x740
 #define DEVICE_REG(slot) (HEAD(0) + 0x200 + 8 * ((slot) - 1))
 #define DMA_BIT19        (1u << 19)
-
-static char *rom_file(void)
-{
-    char *path = NULL;
-    uint8_t rom[ROM_SIZE] = { 0x55, 0xaa };
-    GError *err = NULL;
-    int fd = g_file_open_tmp("ati-r300-rom-XXXXXX", &path, &err);
-
-    g_assert_no_error(err);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(write(fd, rom, sizeof(rom)), ==, sizeof(rom));
-    close(fd);
-    return path;
-}
 
 static QTestState *start_with(const char *qemu, const char *extra,
                               const char *romfile)
@@ -136,52 +99,6 @@ static void test_identity(void)
     qtest_quit(qts);
 }
 
-static void test_bar_sizes(void)
-{
-    QTestState *qts = start(NULL, NULL);
-
-    /*
-     * BAR 0: 128 MiB of prefetchable memory; BAR 1: 256 bytes of I/O;
-     * BAR 2: 64 KiB.
-     */
-    cfg_write(qts, PCI_BASE_ADDRESS_0, 0xffffffff);
-    g_assert_cmphex(cfg_read(qts, PCI_BASE_ADDRESS_0), ==, 0xf8000008);
-    cfg_write(qts, PCI_BASE_ADDRESS_1, 0xffffffff);
-    g_assert_cmphex(cfg_read(qts, PCI_BASE_ADDRESS_1), ==, 0xffffff01);
-    cfg_write(qts, PCI_BASE_ADDRESS_2, 0xffffffff);
-    g_assert_cmphex(cfg_read(qts, PCI_BASE_ADDRESS_2), ==, 0xffff0000);
-    qtest_quit(qts);
-
-    /* The X2's frame buffer is 256 MiB; vram-mib overrides either. */
-    qts = start("product=x2", NULL);
-    cfg_write(qts, PCI_BASE_ADDRESS_0, 0xffffffff);
-    g_assert_cmphex(cfg_read(qts, PCI_BASE_ADDRESS_0), ==, 0xf0000008);
-    qtest_quit(qts);
-    qts = start("vram-mib=16", NULL);
-    cfg_write(qts, PCI_BASE_ADDRESS_0, 0xffffffff);
-    g_assert_cmphex(cfg_read(qts, PCI_BASE_ADDRESS_0), ==, 0xff000008);
-    qtest_quit(qts);
-}
-
-static void test_register_window(void)
-{
-    QTestState *qts = start(NULL, NULL);
-
-    enable(qts);
-    /* CP_ME_CNTL resets to 0x40000000 (R3xx guide). */
-    g_assert_cmphex(reg_read(qts, R_CP_ME_CNTL), ==, 0x40000000);
-    /* A scratch register stores what is written. */
-    reg_write(qts, R_SCRATCH_REG0, 0x12345678);
-    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0x12345678);
-    reg_write(qts, R_RB3D_CMASK, 0xf);
-    g_assert_cmphex(reg_read(qts, R_RB3D_CMASK), ==, 0xf);
-    /* An offset the definitions do not name reads zero. */
-    g_assert_cmphex(reg_read(qts, 0xfffc), ==, 0);
-    /* MC_STATUS reads idle, the bits the option ROM and drivers poll for. */
-    g_assert_cmphex(reg_read(qts, 0x150), ==, 0x1f);
-    qtest_quit(qts);
-}
-
 static void test_io_ports(void)
 {
     QTestState *qts = start(NULL, NULL);
@@ -202,81 +119,6 @@ static void test_io_ports(void)
     qtest_quit(qts);
 }
 
-static void test_frame_buffer(void)
-{
-    QTestState *qts = start(NULL, NULL);
-
-    enable(qts);
-    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 0x1000), 0xcafef00d);
-    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 0x7fffffc), 0x0badc0de);
-    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x1000)), ==,
-                    0xcafef00d);
-    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x7fffffc)), ==,
-                    0x0badc0de);
-    qtest_quit(qts);
-}
-
-static void test_interrupt(void)
-{
-    QTestState *qts = start(NULL, NULL);
-
-    enable(qts);
-    g_assert_cmphex(cfg_read(qts, PCI_COMMAND) & PCI_STATUS_INTX, ==, 0);
-    reg_write(qts, R_GEN_INT_CNTL, INT_SW);
-    /* The software interrupt: bit 26 fires, bit 25 shows (Linux r300_reg.h). */
-    reg_write(qts, R_GEN_INT_STATUS, INT_SW_FIRE);
-    qtest_clock_step(qts, 1000000);
-    g_assert_cmphex(reg_read(qts, R_GEN_INT_STATUS) & INT_SW, ==, INT_SW);
-    g_assert_cmphex(cfg_read(qts, PCI_COMMAND) & PCI_STATUS_INTX, ==,
-                    PCI_STATUS_INTX);
-    /* Masking the source drops the line; the status bit stays. */
-    reg_write(qts, R_GEN_INT_CNTL, 0);
-    g_assert_cmphex(cfg_read(qts, PCI_COMMAND) & PCI_STATUS_INTX, ==, 0);
-    g_assert_cmphex(reg_read(qts, R_GEN_INT_STATUS) & INT_SW, ==, INT_SW);
-    reg_write(qts, R_GEN_INT_CNTL, INT_SW);
-    g_assert_cmphex(cfg_read(qts, PCI_COMMAND) & PCI_STATUS_INTX, ==,
-                    PCI_STATUS_INTX);
-    /* Write one to clear. */
-    reg_write(qts, R_GEN_INT_STATUS, INT_SW);
-    g_assert_cmphex(reg_read(qts, R_GEN_INT_STATUS) & INT_SW, ==, 0);
-    g_assert_cmphex(cfg_read(qts, PCI_COMMAND) & PCI_STATUS_INTX, ==, 0);
-    qtest_quit(qts);
-}
-
-static void test_rom(void)
-{
-    char *rom = rom_file();
-    QTestState *qts = start(NULL, rom);
-
-    /* The ROM BAR's size is the next power of two over the file. */
-    cfg_write(qts, PCI_ROM_ADDRESS, 0xfffff800);
-    g_assert_cmphex(cfg_read(qts, PCI_ROM_ADDRESS), ==, 0xffff0000);
-    cfg_write(qts, PCI_ROM_ADDRESS, ROM_PCI | PCI_ROM_ADDRESS_ENABLE);
-    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_MEMORY);
-    g_assert_cmphex(qtest_readb(qts, PCI_MEMORY(ROM_PCI)), ==, 0x55);
-    g_assert_cmphex(qtest_readb(qts, PCI_MEMORY(ROM_PCI + 1)), ==, 0xaa);
-    qtest_quit(qts);
-    unlink(rom);
-    g_free(rom);
-}
-
-static void test_reset(void)
-{
-    QTestState *qts = start(NULL, NULL);
-
-    enable(qts);
-    reg_write(qts, R_SCRATCH_REG0, 0x12345678);
-    reg_write(qts, R_RB3D_CMASK, 0xf);
-    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
-    qtest_clock_step(qts, 1000000);
-    /* Reset returns the configuration space too: decode again. */
-    enable(qts);
-    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0);
-    g_assert_cmphex(reg_read(qts, R_RB3D_CMASK), ==, 0);
-    g_assert_cmphex(reg_read(qts, R_CP_ME_CNTL), ==, 0x40000000);
-    qtest_quit(qts);
-}
-
 /*
  * The card fetches its ring through the PIC's direct DMA window. IRIX writes
  * Device bit 19 clear (word values): the PIC reverses each 32-bit word on the
@@ -287,15 +129,16 @@ static void test_reset(void)
 static uint32_t ring_scratch(uint64_t device_bits)
 {
     QTestState *qts = start(NULL, NULL);
-    uint32_t v;
+    uint32_t ring[2] = { cpu_to_be32(R_SCRATCH_REG0 >> 2),
+                         cpu_to_be32(0xcafe0001) };
+    uint32_t v, rptr;
 
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
     enable(qts);
     qtest_writeq(qts, HEAD(0) + 0x80, 0);           /* direct map: widget 0 */
     qtest_writeq(qts, DEVICE_REG(SLOT), device_bits);
-    /* One type-0 packet: SCRATCH_REG0 = 0xcafe0001, then a filler. */
-    qtest_writel(qts, TARGET + 0x1000, R_SCRATCH_REG0 >> 2);
-    qtest_writel(qts, TARGET + 0x1004, 0xcafe0001);
+    /* One type-0 packet: SCRATCH_REG0 = 0xcafe0001, as big-endian dwords. */
+    qtest_memwrite(qts, TARGET + 0x1000, ring, sizeof(ring));
     reg_write(qts, R_CP_RB_BASE, 0x80001000);
     reg_write(qts, R_CP_RB_CNTL, 7 | 0x3f << 8);
     reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002000);
@@ -305,7 +148,8 @@ static uint32_t ring_scratch(uint64_t device_bits)
     v = reg_read(qts, R_SCRATCH_REG0);
     if (!device_bits) {
         /* The read pointer is written back, as the card's own dword. */
-        g_assert_cmphex(qtest_readl(qts, TARGET + 0x2000), ==, 2);
+        qtest_memread(qts, TARGET + 0x2000, &rptr, sizeof(rptr));
+        g_assert_cmphex(be32_to_cpu(rptr), ==, 2);
     }
     qtest_quit(qts);
     return v;
@@ -337,229 +181,6 @@ static void test_secondary(void)
     qtest_quit(qts);
 }
 
-/*
- * More queued packets than one pull takes (4096): the pump's bottom half has
- * to run the rest, which no register write does for itself.
- */
-static void test_run_loop(void)
-{
-    enum { PACKETS = 4100 };
-    QTestState *qts = start(NULL, NULL);
-    uint32_t *ring = g_new(uint32_t, 2 * PACKETS);
-
-    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
-    enable(qts);
-    qtest_writeq(qts, HEAD(0) + 0x80, 0);
-    for (unsigned i = 0; i < PACKETS; i++) {
-        /* Each packet writes SCRATCH_REG0; the bridge swaps each word. */
-        ring[2 * i] = cpu_to_be32(R_SCRATCH_REG0 >> 2);
-        ring[2 * i + 1] = cpu_to_be32(0x1000 + i);
-    }
-    qtest_memwrite(qts, TARGET + 0x1000, ring, 8 * PACKETS);
-    reg_write(qts, R_CP_RB_BASE, 0x80001000);
-    reg_write(qts, R_CP_RB_CNTL, 13 | 0x3f << 8);
-    reg_write(qts, R_CP_RB_RPTR_ADDR, 0x8000f000);
-    reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);
-    reg_write(qts, R_CP_RB_WPTR, 2 * PACKETS);
-    qtest_clock_step(qts, 10 * 1000 * 1000);
-    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0x1000 + PACKETS - 1);
-    qtest_quit(qts);
-    g_free(ring);
-}
-
-/* A head shows what its CRTC registers point at in the frame buffer. */
-static uint32_t mode_pixel(QTestState *qts, const char *id, unsigned head,
-                           unsigned w, unsigned h)
-{
-    g_autofree char *dir = g_dir_make_tmp("ati-r300-screen-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "screen.ppm", NULL);
-    g_autofree char *header = g_strdup_printf("P6\n%u %u\n255\n", w, h);
-    g_autofree char *data = NULL;
-    gsize size;
-    const uint8_t *p;
-    uint32_t rgb;
-
-    qtest_qmp_assert_success(qts, "{'execute': 'screendump', 'arguments': "
-        "{'filename': %s, 'device': %s, 'head': %u}}", path, id, head);
-    g_assert_true(g_file_get_contents(path, &data, &size, NULL));
-    g_assert_cmpmem(data, strlen(header), header, strlen(header));
-    p = (const uint8_t *)data + strlen(header);
-    rgb = p[0] << 16 | p[1] << 8 | p[2];
-    g_unlink(path);
-    g_rmdir(dir);
-    return rgb;
-}
-
-static uint32_t head_pixel(QTestState *qts, const char *id, unsigned head)
-{
-    return mode_pixel(qts, id, head, 64, 32);
-}
-
-static void set_mode(QTestState *qts, unsigned head)
-{
-    /* CRTC_GEN_CNTL (enable, ARGB8888), H and V total/disp, pitch, offset. */
-    static const unsigned base[2][2] = { { 0x50, 0x200 }, { 0x3f8, 0x300 } };
-    unsigned gen = base[head][0], crtc = base[head][1];
-
-    reg_write(qts, gen, 1u << 25 | 6u << 8);
-    reg_write(qts, crtc, (64 / 8 - 1) << 16);
-    reg_write(qts, crtc + 0x8, (32 - 1) << 16);
-    reg_write(qts, crtc + 0x24, 0);
-    reg_write(qts, crtc + 0x2c, 64 / 8);
-    reg_write(qts, crtc + 0x28, 0);
-}
-
-static void test_consoles(void)
-{
-    QTestState *qts = start("id=gpu", NULL);
-
-    enable(qts);
-    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00123456);
-    /* Head 1 reads the same frame buffer from its own CRTC. */
-    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 64 * 4), 0x00abcdef);
-    set_mode(qts, 0);
-    set_mode(qts, 1);
-    reg_write(qts, 0x324, 64 * 4);
-    qtest_clock_step(qts, 100 * 1000 * 1000);
-    g_assert_cmphex(head_pixel(qts, "gpu", 0), ==, 0x123456);
-    g_assert_cmphex(head_pixel(qts, "gpu", 1), ==, 0xabcdef);
-    qtest_quit(qts);
-}
-
-/* The legacy VGA ports answer only while I/O is enabled; no VBE ports. */
-static void test_vga_decode(void)
-{
-    QTestState *qts = start("id=gpu", NULL);
-    uint64_t io = SHORT_WINDOW(0);
-    uint8_t reset;
-
-    qtest_writeq(qts, SHORT_DEVICE(0), 0);
-    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_IO);
-    reset = qtest_readb(qts, io + 0x3c4);
-    g_assert_cmphex(reset, !=, 0x03);
-    cfg_write(qts, PCI_COMMAND, 0);
-    qtest_writeb(qts, io + 0x3c4, 0x03);
-    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_IO);
-    g_assert_cmphex(qtest_readb(qts, io + 0x3c4), ==, reset);
-    qtest_writeb(qts, io + 0x3c4, 0x03);
-    g_assert_cmphex(qtest_readb(qts, io + 0x3c4), ==, 0x03);
-    qtest_writew(qts, io + 0x1ce, 0);
-    g_assert_cmphex(qtest_readw(qts, io + 0x1d0), !=, 0xb0c5);
-    cfg_write(qts, PCI_COMMAND, 0);
-    g_assert_cmphex(qtest_readb(qts, io + 0x3c4), !=, 0x03);
-    qtest_quit(qts);
-}
-
-/* Pin the device's vmstate version; cargo pins the engine blob's. */
-static void test_migration_version(void)
-{
-    g_autofree char *dir = g_dir_make_tmp("ati-r300-vmsd-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(dir, "vmstate.json", NULL);
-    g_autofree char *bin = g_strdup(qtest_qemu_binary(NULL));
-    g_autofree char *json = NULL;
-    char *argv[] = { bin, (char *)"-machine", (char *)"none",
-                     (char *)"-dump-vmstate", path, NULL };
-    const char *at;
-
-    g_assert_true(g_spawn_sync(NULL, argv, NULL, 0, NULL, NULL, NULL, NULL,
-                               NULL, NULL));
-    g_assert_true(g_file_get_contents(path, &json, NULL, NULL));
-    at = strstr(json, "\"ati-r300\": {");
-    g_assert_nonnull(at);
-    at = strstr(at, "\"version_id\": ");
-    g_assert_nonnull(at);
-    g_assert_cmpint(g_ascii_strtoll(at + strlen("\"version_id\": "), NULL, 10),
-                    ==, 2);
-    g_unlink(path);
-    g_rmdir(dir);
-}
-
-/* A migrated card keeps its registers, its frame buffer and its decode. */
-static void test_migration(void)
-{
-    g_autofree char *dir = g_dir_make_tmp("ati-r300-migrate-XXXXXX", NULL);
-    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
-    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
-    QTestState *from = start("", NULL);
-    QTestState *to = start_with("-incoming defer", "", NULL);
-
-    enable(from);
-    reg_write(from, R_SCRATCH_REG0, 0x12345678);
-    reg_write(from, R_RB3D_CMASK, 0xf);
-    qtest_writel(from, PCI_MEMORY(BAR0_PCI + 0x1000), 0xcafef00d);
-    qtest_qmp_assert_success(to,
-        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
-    sgi_migrate_stopped(from, uri);
-    sgi_wait_migration(to, "completed");
-    g_assert_cmphex(cfg_read(to, PCI_BASE_ADDRESS_2), ==, BAR2_PCI);
-    g_assert_cmphex(reg_read(to, R_SCRATCH_REG0), ==, 0x12345678);
-    g_assert_cmphex(reg_read(to, R_RB3D_CMASK), ==, 0xf);
-    g_assert_cmphex(qtest_readl(to, PCI_MEMORY(BAR0_PCI + 0x1000)), ==,
-                    0xcafef00d);
-    qtest_quit(from);
-    qtest_quit(to);
-    g_unlink(sock);
-    g_rmdir(dir);
-}
-
-
-/* DAC_8BIT_EN: 8-bit VGA palette entries, else 6-bit shifted left by 2. */
-static void test_vga_palette_width(void)
-{
-    QTestState *qts = start("id=gpu", NULL);
-    uint64_t io = SHORT_WINDOW(0);
-
-    enable(qts);
-    set_mode(qts, 0);
-    qtest_writeq(qts, SHORT_DEVICE(0), 0);
-    cfg_write(qts, PCI_COMMAND,
-              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | PCI_COMMAND_IO);
-    qtest_writeb(qts, io + 0x3c8, 255);
-    qtest_writeb(qts, io + 0x3c9, 0x12);
-    qtest_writeb(qts, io + 0x3c9, 0x34);
-    qtest_writeb(qts, io + 0x3c9, 0x56);
-    reg_write(qts, R_DAC_CNTL, 1u << 13);
-    qtest_clock_step(qts, 100 * 1000 * 1000);
-    head_pixel(qts, "gpu", 0);
-    g_assert_cmphex(reg_read(qts, R_PALETTE_DATA), ==, 0x48d058);
-    reg_write(qts, R_DAC_CNTL, 1u << 13 | 1u << 8);
-    qtest_clock_step(qts, 100 * 1000 * 1000);
-    head_pixel(qts, "gpu", 0);
-    g_assert_cmphex(reg_read(qts, R_PALETTE_DATA), ==, 0x123456);
-    qtest_quit(qts);
-}
-
-/* A chip palette the guest loaded survives migration and the next refresh. */
-static void test_migration_keeps_the_chip_palette(void)
-{
-    g_autofree char *dir = g_dir_make_tmp("ati-r300-palette-XXXXXX", NULL);
-    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
-    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
-    QTestState *from = start("id=gpu", NULL);
-    QTestState *to = start_with("-incoming defer", "id=gpu", NULL);
-
-    enable(from);
-    set_mode(from, 0);
-    reg_write(from, R_DAC_CNTL, 1u << 13);
-    /* The first refresh copies the VGA palette in; the index stays put. */
-    reg_write(from, R_PALETTE_INDEX, 7);
-    qtest_clock_step(from, 100 * 1000 * 1000);
-    head_pixel(from, "gpu", 0);
-    g_assert_cmphex(reg_read(from, R_PALETTE_INDEX), ==, 7);
-    reg_write(from, R_PALETTE_INDEX, 0);
-    reg_write(from, R_PALETTE_DATA, 0x123456);
-    qtest_qmp_assert_success(to,
-        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
-    sgi_migrate_stopped(from, uri);
-    sgi_wait_migration(to, "completed");
-    qtest_clock_step(to, 100 * 1000 * 1000);
-    head_pixel(to, "gpu", 0);
-    g_assert_cmphex(reg_read(to, R_PALETTE_DATA), ==, 0x123456);
-    qtest_quit(from);
-    qtest_quit(to);
-    g_unlink(sock);
-    g_rmdir(dir);
-}
 
 /* The ROM's init and mode 0x107, replayed from the notes (6.5.22 tables). */
 #define ROM_P           0x400u          /* where the IP35 PROM puts BAR 1 */
@@ -1129,23 +750,9 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("ati-r300/identity", test_identity);
-    qtest_add_func("ati-r300/bar-sizes", test_bar_sizes);
-    qtest_add_func("ati-r300/register-window", test_register_window);
     qtest_add_func("ati-r300/io-ports", test_io_ports);
-    qtest_add_func("ati-r300/frame-buffer", test_frame_buffer);
-    qtest_add_func("ati-r300/interrupt", test_interrupt);
-    qtest_add_func("ati-r300/rom", test_rom);
-    qtest_add_func("ati-r300/reset", test_reset);
     qtest_add_func("ati-r300/ring-dma-swap", test_ring_dma_swap);
     qtest_add_func("ati-r300/secondary-function", test_secondary);
-    qtest_add_func("ati-r300/run-loop", test_run_loop);
-    qtest_add_func("ati-r300/consoles", test_consoles);
-    qtest_add_func("ati-r300/vga-decode", test_vga_decode);
-    qtest_add_func("ati-r300/migration", test_migration);
-    qtest_add_func("ati-r300/migration-version", test_migration_version);
-    qtest_add_func("ati-r300/vga-palette-width", test_vga_palette_width);
-    qtest_add_func("ati-r300/migration-palette",
-                   test_migration_keeps_the_chip_palette);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     return g_test_run();
 }
