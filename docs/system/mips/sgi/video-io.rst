@@ -143,3 +143,30 @@ The DM2 reads and writes its frames in the packing named by ``x-packing``
 (``8``, ``10``, ``10in16l``, ``10in16r`` or the RGB packings ``444_8`` and
 ``444_10``); see
 :ref:`sgi-xt-digvid-payload` for why that is a property.
+
+The input source
+================
+
+A board that captures takes frames from a source, which is the built-in
+test pattern unless the board is given a Y4M file. Nothing is read from a
+camera or a signal.
+
+The test pattern is eight vertical bars, equal in width, in the usual order:
+white, yellow, cyan, green, magenta, red, blue, black, at full level. A
+mid-grey box, one bar wide and square, sits at half the frame's height and
+steps right by its own width each frame, wrapping, so every frame differs
+from the one before it. Frame 0 has the box at the left edge. The pattern is
+the model's own and stands for no real signal (*approximation*).
+
+A Y4M file is read as 8-bit ``C420`` (also ``C420jpeg``, ``C420mpeg2`` and
+``C420paldv``), ``C422`` or ``C444``, with plain ``FRAME`` lines; the frames
+are mapped, not loaded, so a long file costs no memory, and they loop at the
+end. Interlace, aspect and frame-rate tags are ignored. Each frame is converted
+from limited-range YCbCr with the matrix of the output side (BT.601 up to 720
+samples wide, BT.709 above) and scaled to the board's raster by nearest
+pixel, with no filtering. A file that is not Y4M, is deeper than 8 bits or
+holds no whole frame stops the board at realize with the reason; a later
+frame whose header is not a plain ``FRAME`` is not checked then, and capturing
+it fails. The conversion and scale are an *approximation*; the real board's
+input converter follows the settings the guest gives it, which the model does
+not read.

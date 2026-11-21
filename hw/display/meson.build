@@ -34,7 +34,8 @@ system_ss.add(when: 'CONFIG_SGI_DISPLAY',
                              'sgi/render-resource.c',
                              'sgi/render-shadow.c',
                              'sgi/scanout.c', 'sgi/video-file.c',
-                             'sgi/video-port.c', 'sgi/x-gc.c'))
+                             'sgi/video-port.c', 'sgi/video-source.c',
+                             'sgi/x-gc.c'))
 subdir('sgi')
 system_ss.add(when: 'CONFIG_SGI_DISPLAY', if_true: sgi_fp_dep)
 

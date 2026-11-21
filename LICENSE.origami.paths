@@ -134,6 +134,7 @@ hw/display/sgi/trace-events
 hw/display/sgi/trace.h
 hw/display/sgi/video-file.c
 hw/display/sgi/video-port.c
+hw/display/sgi/video-source.c
 hw/display/sgi/x-gc.c
 hw/i2c/pcf8584.c
 hw/ia64/Kconfig
@@ -433,6 +434,7 @@ include/hw/display/sgi/rasterizer.h
 include/hw/display/sgi/scanout.h
 include/hw/display/sgi/video-io.h
 include/hw/display/sgi/video-port.h
+include/hw/display/sgi/video-source.h
 include/hw/display/sgi/x-gc.h
 include/hw/i2c/pcf8584.h
 include/hw/ia64/sapic.h
@@ -1180,6 +1182,7 @@ tests/unit/test-sgi-scanout.c
 tests/unit/test-sgi-scanout-stubs.c
 tests/unit/test-sgi-synthetic-serial.c
 tests/unit/test-sgi-video-port.c
+tests/unit/test-sgi-video-source.c
 tests/unit/test-sgi-x-gc.c
 tests/unit/test-sn-model.c
 tests/unit/test-sn0-fabric-routed.c
