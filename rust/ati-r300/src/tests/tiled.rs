@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Macro- and micro-tiled scan-out: the address formula and the heads reading it.
+
+use crate::acceptance::*;
+use crate::backend::Cpu;
+use crate::scanout::{tiled_addr, Head};
+
+/// voyager a31c7fd `tiled-scanout.md`, worked examples: 32 bits per pixel, pitch 1280 pixels.
+/// Micro linear (0x8e00), micro tiled (0xa600); `None` where the page did not compute one.
+const EXAMPLES: [((u32, u32), u64, Option<u64>); 9] = [
+    ((0, 0), 0x0, Some(0x0)),
+    ((7, 0), 0x1c, Some(0x2c)),
+    ((8, 0), 0x20, Some(0x80)),
+    ((0, 1), 0x40, Some(0x10)),
+    ((0, 8), 0xa200, Some(0x480)),
+    ((31, 15), 0xa77c, Some(0x67c)),
+    ((64, 0), 0xc00, Some(0x1000)),
+    ((100, 37), 0x28bd0, Some(0x29d30)),
+    ((1279, 1023), 0x4ff87c, None),
+];
+
+#[test]
+fn the_formula_gives_the_worked_examples_of_the_page() {
+    for ((x, y), linear, tiled) in EXAMPLES {
+        assert_eq!(
+            tiled_addr(x, y, 4, 1280, false),
+            linear,
+            "micro linear {x},{y}"
+        );
+        if let Some(t) = tiled {
+            assert_eq!(tiled_addr(x, y, 4, 1280, true), t, "micro tiled {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn every_pixel_of_a_tiled_surface_has_its_own_bytes_at_every_pixel_size() {
+    for (bpp, micro) in [
+        (1, false),
+        (2, false),
+        (4, false),
+        (8, false),
+        (16, false),
+        (1, true),
+        (2, true),
+        (4, true),
+        (8, true),
+    ] {
+        // Two tile rows and columns, so the mixing that uses the tile's own row and column shows.
+        let (w, h) = (2 * 2048 / 8 / bpp, 32);
+        let mut used = vec![false; (w * h * bpp) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let a = tiled_addr(x, y, bpp, w, micro) as usize;
+                for (i, u) in used[a..a + bpp as usize].iter_mut().enumerate() {
+                    assert!(
+                        !*u,
+                        "{bpp} bytes, micro {micro}: {x},{y} reuses {:#x}",
+                        a + i
+                    );
+                    *u = true;
+                }
+            }
+        }
+        assert!(used.iter().all(|&u| u), "{bpp} bytes, micro {micro}: a gap");
+    }
+}
+
+/// The value of pixel (x, y) in a test picture, 0x00RRGGBB for 32 bits or the low 16 bits of it.
+fn value(x: u32, y: u32) -> u32 {
+    ((y * 7) & 0xff) << 16 | ((x * 5) & 0xff) << 8 | ((x ^ y) & 0xff)
+}
+
+const HEADS: [(Head, [u32; 8]); 2] = [
+    // CRTC_GEN_CNTL, H and V total and display, offset, pitch, offset control, tile origin.
+    (
+        Head::One,
+        [0x50, 0x200, 0x208, 0x224, 0x22c, 0x228, 0x350, 0],
+    ),
+    (
+        Head::Two,
+        [0x3f8, 0x300, 0x308, 0x324, 0x32c, 0x328, 0x358, 0],
+    ),
+];
+
+/// Program a head to show `w` by `h` pixels of a surface, `pitch_px` wide, at offset 0.
+fn program(
+    b: &mut Bench,
+    regs: [u32; 8],
+    pix: u32,
+    (w, h): (u32, u32),
+    pitch_px: u32,
+    cntl: u32,
+    tile: u32,
+) {
+    b.wr(regs[0], 1 << 25 | pix << 8);
+    b.wr(regs[1], (w / 8 - 1) << 16);
+    b.wr(regs[2], (h - 1) << 16);
+    b.wr(regs[3], 0);
+    b.wr(regs[4], pitch_px / 8);
+    b.wr(regs[5], cntl);
+    b.wr(regs[6], tile);
+}
+
+fn picture(b: &mut Bench, head: Head) -> Vec<u32> {
+    let mut v = Vec::new();
+    b.eng
+        .picture(head, &mut v)
+        .unwrap()
+        .expect("the head shows a picture");
+    v
+}
+
+#[test]
+fn a_tiled_surface_drawn_through_the_formula_scans_out_as_the_same_picture_as_a_linear_one() {
+    let (w, h, pitch, origin) = (64u32, 32u32, 128u32, (8u32, 3u32));
+    for (head, regs) in HEADS {
+        // CRTC1 and CRTC2 take 0x8e00/0xa600 and 0x8200/0xa200: macro tile, X/Y mode, micro tile.
+        let second = head == Head::Two;
+        for (pix, bpp) in [(6u32, 4u32), (4, 2)] {
+            for micro in [false, true] {
+                let cntl = match (second, micro) {
+                    (false, false) => 0x8e00,
+                    (false, true) => 0xa600,
+                    (true, false) => 0x8200,
+                    (true, true) => 0xa200,
+                };
+                let mut tiled = Bench::new(Box::new(Cpu));
+                let mut linear = Bench::new(Box::new(Cpu));
+                for y in 0..h + origin.1 {
+                    for x in 0..pitch {
+                        let v = value(x, y).to_le_bytes();
+                        let at = tiled_addr(x, y, bpp, pitch, micro) as u32;
+                        tiled.poke(at, &v[..bpp as usize]);
+                        if x >= origin.0 && y >= origin.1 && x - origin.0 < w {
+                            let at = ((y - origin.1) * w + (x - origin.0)) * bpp;
+                            linear.poke(at, &v[..bpp as usize]);
+                        }
+                    }
+                }
+                program(
+                    &mut tiled,
+                    regs,
+                    pix,
+                    (w, h),
+                    pitch,
+                    cntl,
+                    origin.0 | origin.1 << 16,
+                );
+                program(&mut linear, regs, pix, (w, h), w, 0, 0);
+                assert_eq!(
+                    picture(&mut tiled, head),
+                    picture(&mut linear, head),
+                    "{head:?} {bpp} bytes micro {micro} {cntl:#x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tiled_corner_cases_the_page_leaves_unknown_are_refused_with_a_reason() {
+    let refused = |cntl: u32, pix: u32, pitch: u32, tile: u32, offset: u32| {
+        let mut b = Bench::new(Box::new(Cpu));
+        program(&mut b, HEADS[0].1, pix, (64, 32), pitch, cntl, tile);
+        b.wr(0x224, offset);
+        let mut v = Vec::new();
+        assert_eq!(b.eng.picture(Head::One, &mut v).unwrap(), None);
+        b.notes().join("\n")
+    };
+    assert!(refused(0x8e00, 5, 128, 0, 0).contains("24 bits per pixel with tiling"));
+    assert!(refused(0xa600, 2, 128, 0, 0).contains("8 bits per pixel with tiling"));
+    assert!(refused(0x8e00, 6, 96, 0, 0).contains("not a whole number"));
+    assert!(refused(0x8e00, 6, 128, 100, 0).contains("pan origin"));
+    assert!(refused(0x8e00, 6, 128, 0, 0x400).contains("not 2 KB aligned"));
+}
+
+#[test]
+fn a_picture_whose_source_overflows_32_bits_is_refused_not_a_panic() {
+    // 255 tiles a row, 2048 rows, origin y 65535: 4.4e9 bytes of source.
+    let mut b = Bench::new(Box::new(Cpu));
+    program(
+        &mut b,
+        HEADS[0].1,
+        6,
+        (64, 2048),
+        16320,
+        0x8e00,
+        65535 << 16,
+    );
+    let mut v = Vec::new();
+    assert_eq!(b.eng.picture(Head::One, &mut v).unwrap(), None);
+    assert!(b.notes().join("\n").contains("past the board memory"));
+}

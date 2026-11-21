@@ -175,6 +175,8 @@ pub const LINUX_REGS: &[(u32, &str)] = &[
     (0x2a0, "TMDS_CRC"),
     (0x2d0, "LVDS_GEN_CNTL"),
     (0x2d4, "LVDS_PLL_CNTL"),
+    (0x350, "R300_CRTC_TILE_X0_Y0"),
+    (0x358, "R300_CRTC2_TILE_X0_Y0"),
 ];
 
 /// Eight surfaces of lower bound, upper bound and info words, 0x10 apart (`radeon_reg.h`).

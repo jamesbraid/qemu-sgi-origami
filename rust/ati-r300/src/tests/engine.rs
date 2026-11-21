@@ -222,11 +222,19 @@ fn a_primitive_the_pipeline_does_not_draw_is_refused_and_a_clip_drop_is_reported
 #[test]
 fn display_tiling_flip_and_stereo_bits_are_refused_not_scanned_out_as_linear() {
     for (bits, what) in [
-        (1 << 15, "tiled display surface"),
-        (1 << 13, "tiled display surface"),
+        (
+            1 << 15,
+            "tiled display surface without X/Y start mode (CRTC_OFFSET_CNTL 0x8000)",
+        ),
+        (
+            1 << 13,
+            "micro-tiled display surface without macro tiling (CRTC_OFFSET_CNTL 0x2000)",
+        ),
         (1 << 16, "flip-controlled"),
         (1 << 17, "flip-controlled"),
-        (1 << 6, "X/Y mode"),
+        (1 << 6, "right-eye"),
+        (1 << 12, "right-eye"),
+        (1 << 14, "right-eye"),
         (1 << 9, "X/Y mode"),
     ] {
         let mut b = bench();
