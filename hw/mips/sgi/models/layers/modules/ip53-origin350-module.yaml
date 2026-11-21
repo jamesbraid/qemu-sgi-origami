@@ -207,7 +207,7 @@ layer:
       - {component: cpu2, bus: sysad0, role: master, provenance: derived, sources: ["qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-serial-profiles  selected Origin 350 runtime inputs"]}
       - {component: cpu3, bus: sysad0, role: master, provenance: derived, sources: ["qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-serial-profiles  selected Origin 350 runtime inputs"]}
       - {component: bedrock, bus: sysad0, role: endpoint, provenance: vendor-document, sources: [sn-family-closure-origin350]}
-      - {component: bedrock, bus: xio, role: master, widget: 10, provenance: derived, sources: [ip53-origin350-profile-closure], notes: "Widget 10 is an explicit Bedrock XIO master choice; the physical Bedrock-to-PIC route remains unknown."}
+      - {component: bedrock, bus: xio, role: master, provenance: derived, sources: [ip53-origin350-profile-closure], notes: "The Bedrock's XIO port is the product's ip53_runtime host_widget, an explicit choice; the physical Bedrock-to-PIC route remains unknown."}
       - component: pic
         bus: xio
         role: bridge-upstream

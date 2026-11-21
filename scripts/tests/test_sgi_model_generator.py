@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "26128841e1196b76001081cc901552707b5a37a8067f1ade6170066909a41452"
+    "2d689a43bd4fb6e479765141ef6976e01558f34789fbb05fa3e1dbbf0ceeddb7"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))

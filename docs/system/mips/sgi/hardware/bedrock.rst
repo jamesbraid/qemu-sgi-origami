@@ -1194,15 +1194,22 @@ after a migration load.
 
 Widget control bits 3:0 reset to the ``host-widget`` property, ``0xa``
 unless the board sets another value, and a reset restores it. The
-property is the crossbar port where the Bedrock enters its XBridge. The
-value must be below 16. The ``onyx350`` machine sets ``0xb``, which a
-published PROM trace of a four-processor IP53 module prints as the
-Bedrock's attachment widget (*observed*; that the module is an Onyx 350
-is *inferred*). A Fuel trace and a Tezro deskside session print ``0xa``,
-and no Origin 350 server trace is published, so the other IP35 and IP53
-products use ``0xa``. The property changes the register only: the
-XBridge the node builds stays wired to port ``0xa``. The out-of-tree port reads the field as the port
-to skip when walking the crossbar, a *software expectation*. Bit 17
+property is the crossbar port where the Bedrock enters its XBridge or
+PIC. The value must be below 16. The ``onyx350`` machine sets ``0xb``,
+which a published PROM trace of a four-processor IP53 module prints as
+the Bedrock's attachment widget (*observed*; that the module is an Onyx
+350 is *inferred*). ``onyx4`` sets it too, *inferred* from the PROM's
+crossbar code, which cannot take a hub id equal to a G2's widget 10
+(:ref:`sgi-ip53-graphics`). ``origin350`` sets it as an *approximation*:
+no trace covers its module class, and a Tezro trace on the same board
+prints ``0xa``. The id is read by the PROM from this register and is
+probably a hardware strap (*inferred*), so the property stands for it. A Fuel
+trace, an Origin 300 trace and a Tezro deskside session print ``0xa``
+(*observed*); the Tezro profiles and the other IP35 products use it, an
+*approximation* where no trace exists. On an IP53 node the PIC's crossbar
+enters at the same port; the XBridge of an IP35 node stays wired to port
+``0xa``. The out-of-tree port reads the field as the port to skip when
+walking the crossbar, a *software expectation*. Bit 17
 reads 0 at reset: every consumer then assumes a crossbar, not a directly
 attached widget. Whether any IP35 PROM sets it is *unknown*.
 

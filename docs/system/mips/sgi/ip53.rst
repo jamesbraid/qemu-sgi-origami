@@ -299,13 +299,27 @@ Components and connections
      - Rating and basis
    * - Bedrock
      - both processor interfaces; enters the crossbar at :term:`widget`
-       ``0xa``, or ``0xb`` on ``onyx350``
+       ``0xb``, or ``0xa`` on the Tezro profiles
      - *observed* at ``0xb`` in a published PROM trace of a
        four-processor IP53 module
        (:src:`graphica-o350-notes lines 949-952`). That the module is an
        Onyx 350 is *inferred* from its graphics blade type and VPro
-       sensor. ``onyx350`` reports ``0xb``; the other IP53 products
-       report ``0xa``, an *approximation*
+       sensor. ``onyx350`` takes ``0xb`` from it; ``onyx350-ip59``
+       extends that IP53 observation to the IP59 board, *inferred*. A
+       Tezro deskside trace prints ``0xa`` with PICs at ``0xb`` and
+       ``0xf`` (:src:`irixnet-thread-3613`), *observed*, so the
+       two/four-processor Tezro keeps ``0xa``; the rack, one-processor and
+       IP59 Tezro profiles have no trace and keep it as the default, an
+       *approximation*. ``onyx4`` uses ``0xb``, *inferred* from the PROM's
+       crossbar code (:ref:`sgi-ip53-graphics`). ``origin350`` uses ``0xb``,
+       an *approximation*: its module class has no trace, and the Tezro
+       trace shows a shared board does not fix the port. The port is the
+       hub id the PROM reads, a hardware strap that ``host-widget``
+       stands for (*inferred*). The Onyx 4 host is seen on both IP53
+       ``030-1868`` and IP59 ``030-1989`` boards (:src:`irixnet-thread-2263`;
+       the wiki.preterhuman.net SGI_Onyx4 listing; just.graphica.com.au),
+       and the same IP35 PROM code sets the crossbar port, so the id follows
+       the configuration, not the board
    * - PIC
      - one at widget 15; on the Tezro two/four-processor board, two, at
        widgets 11
@@ -549,11 +563,14 @@ population, also an *approximation*.
 The Bedrock's entry widget on an Origin 350 server is *unknown*. A
 published PROM trace from a four-processor IP53 module attaches the
 Bedrock at widget ``0xb`` (:src:`graphica-o350-notes lines 949-952`),
-*observed*. The module reads as an Onyx 350 graphics blade (*inferred*),
-and the split may follow the blade type rather than the product, so an
-Origin 350 with graphics could also use ``0xb``. No Origin 350 trace is
-published. The ``origin350`` profile reports ``0xa``, an *approximation*
-that may disagree with the hardware. The profile names no netboot
+*observed*. The module reads as an Onyx 350 graphics blade (*inferred*).
+A Tezro trace on the same board family and PROM prints ``0xa``, and the
+three published traces pair a module class with a port (graphics blade
+``0xb``, deskside workstation and Fuel ``0xa``), so the port may follow the
+module class rather than the product or the board. The Origin 350 is a
+different, untraced class. The ``origin350`` profile enters at ``0xb``, an
+*approximation*: a model choice that may disagree with the hardware. The
+host-widget test pins the model's value only. The profile names no netboot
 adapter.
 
 The ``origin350`` machine is a one-node software profile, an emulation
@@ -604,12 +621,10 @@ revision 2 at 200 MHz, 8 GiB in eight logical 1 GiB banks, a
 four-processor IP53 module attaches the Bedrock at widget ``0xb``
 (:src:`graphica-o350-notes lines 949-952`), *observed*, and reads as an
 Onyx 350 graphics blade (*inferred*). The profile sets the Bedrock's
-``host-widget`` property to ``0xb`` so the widget control register reads
-that value. This sets the register only. The XBridge stays wired to
-port ``0xa`` (``SN1_XBRIDGE_HOST_PORT``), an *approximation* where the
-trace puts the entry at ``0xb``; the stock PROM and IRIX 6.5.30 run with
-it, which shows compatibility only. The capture does not show the
-module booting alone, and it reports PROM 6.211 where the model runs
+``host-widget`` property to ``0xb``, so the widget control register
+reads that value and the PIC's crossbar names it as its host port.
+The IP59 topology applies the same value to the IP59 board, *inferred* from
+the IP53 observation. The capture does not show the module booting alone, and it reports PROM 6.211 where the model runs
 6.210. The guide describes the base module's factory disk, four-port USB
 card, IO9 and serial daughtercard (:src:`007-4632-001 p. 47, 50, 53`),
 *established*. The capture does not tie them to this module, and none
@@ -1034,15 +1049,22 @@ the port it sits behind, a *software expectation* from the widget scan at
 :src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md` agrees with. The one G2 inventory
 that numbers its bridge prints widget 10 (:src:`irixnet-thread-2263`),
 *observed*, and the PROM sends the type request for widget 10 to the
-attached brick, so the model joins the G2's PIC at widget 10 and moves the host's own port, the
-crossbar master of both PICs and the port the Bedrock reports for itself,
-to 11, an *approximation*: a free port, which no PROM scan or G2 capture
-gives, with the Onyx 350 PROM trace the one 11 in evidence. The G2's 10 stays
+attached brick, so the model joins the G2's PIC at widget 10. The host enters
+at 11. The PROM reads the hub's own widget id from bits 3:0 of the widget
+control register (routine at ``0x1fc53208`` of :src:`ip35-prom-6.210`, no
+stores) and its crossbar setup (``0x1fc4dcd8``) makes the hub's own link
+master: id 10 makes port 11 the other port, any other id makes port 10 the
+peer. A PIC at widget 10 therefore cannot share the hub's id: the PROM
+steps establish that the host is not 10. The code treats 11 to 15 alike, so
+11 is a choice among them, *inferred* from observed hosts using 10 or 11.
+``onyx4-g2`` used 11 first and ``onyx4`` without the brick follows it as the
+same host. The id is probably a hardware strap (*inferred*) and
+``host-widget`` stands for it. The crossbar
+setup does not use the L1 type class (*inferred*), so the type 7 an Origin 350
+or Onyx 4 host reports gives it no port of its own. The G2's 10 stays
 the *software expectation*. The ``ip53-runtime`` ``host-widget`` field
-of the topology carries that port; the other IP53 products leave it
-unset, which means 10, and keep it there in this model: the published
-Onyx 350 PROM trace prints its Bedrock as widget 0xb, so moving the family
-is a separate change. Whether that 10 is numbered inside the brick, as
+of the topology carries the host's port; the Tezro profiles leave it
+unset, which means 10. Whether that 10 is numbered inside the brick, as
 the capture's bridge line reads, or at the host's port is *unknown*. That
 a G2 carries a PIC, and one pipe at PCI device 1 of each of its two heads,
 are *inferred* from the PIC's two heads, the two pipes of a brick and the

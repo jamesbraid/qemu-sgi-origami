@@ -67,8 +67,7 @@ layer:
         display_description: Onyx 4 host, IP59 node board, G2 graphics brick
         pic_profiles:
           g2: pic-rev3-bedrock-compat
-        # The G2's PIC takes widget 10, so the host's own crossbar port moves
-        # to 11, the port a published Onyx 350 PROM trace shows for it.
+        # The G2's PIC takes widget 10, so the host's own port stays at 11.
         ip53_runtime:
           host_widget: 11
         l1_controllers:

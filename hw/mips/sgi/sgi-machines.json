@@ -62046,6 +62046,7 @@
         "machine-type": 0
       },
       "ip53-runtime": {
+        "host-widget": 11,
         "l1-irouter-compat": true,
         "node-boards": [
           {
@@ -62313,6 +62314,7 @@
         "machine-type": 0
       },
       "ip53-runtime": {
+        "host-widget": 11,
         "l1-irouter-compat": true,
         "node-boards": [
           {
@@ -62543,7 +62545,7 @@
         "machine-type": 0
       },
       "ip53-runtime": {
-        "host-widget": 10,
+        "host-widget": 11,
         "l1-irouter-compat": true,
         "node-boards": [
           {
@@ -76531,6 +76533,7 @@
         "machine-type": 0
       },
       "ip53-runtime": {
+        "host-widget": 11,
         "l1-irouter-compat": true,
         "node-boards": [
           {
@@ -76809,6 +76812,7 @@
         "machine-type": 0
       },
       "ip53-runtime": {
+        "host-widget": 11,
         "l1-irouter-compat": true,
         "node-boards": [
           {

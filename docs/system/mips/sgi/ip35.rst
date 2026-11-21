@@ -280,10 +280,11 @@ Components and connections
      - Rating and basis
    * - Bedrock
      - both processor interfaces; enters the crossbar at :term:`widget` ``0xa``
-     - Origin 300: *approximation*; the model uses ``0xa`` as on the
-       Fuel. Fuel: *observed* (:src:`graphica-o350-notes`).
+     - Origin 300: *observed* in a verbose PROM trace of an Origin 300
+       (:src:`irixnet-thread-2737 post 9`). Fuel: *observed*
+       (:src:`graphica-o350-notes`).
        The Bedrock's ``host-widget`` property sets the value, ``0xa`` by
-       default. The IP53 entry widget, ``0xb`` on ``onyx350``, is on
+       default. The IP53 entry widget, ``0xb`` except on Tezro, is on
        :ref:`sgi-ip53-components`
    * - XBridge (Origin 300, Fuel)
      - crossbar at widget 0, PCI heads at widgets 14 (head E) and 15

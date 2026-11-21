@@ -1088,9 +1088,10 @@ The IP53 board has no :term:`Crossbow`, but software expects one at widget 0.
 Public Linux headers name the IP53 crossbar PXBOW, with manufacturer 0
 and part ``0xd100``, a *software expectation*. In the runtime profiles
 the PIC owns an ``sgi-xbow`` child that answers as widget 0 with that
-identity and revision 5, connects host widget 10 to the PIC's widget,
-and carries processor I/O to the PIC (:doc:`xbow`). Reusing the Crossbow
-model is an *approximation*: PXBOW's register set, revision and routing
+identity and revision 5, connects the host widget (11, or 10 on
+Tezro) to the PIC's widget, and carries processor I/O to the PIC
+(:doc:`xbow`). Reusing the Crossbow model is an *approximation*: PXBOW's
+register set, revision and routing
 are *unknown*. The ``pxbow-revision``, ``pxbow-host-widget`` and
 ``pxbow-pic-widget`` properties set it. Every runtime PIC builds this
 child, but a machine maps only one as widget 0: when a machine has two
