@@ -418,7 +418,7 @@ static void test_sink_exact_frames(void)
     g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
     g_autofree char *cmd = g_strdup_printf(
         "-device sgi-video-file-sink,id=rec,path=%s", path);
-    g_autofree char *want = NULL, *got = NULL;
+    g_autofree char *want = NULL, *got = NULL, *idx = NULL;
     GString *file = NULL;
 
     start("out-sink=rec", cmd);
@@ -442,9 +442,162 @@ static void test_sink_exact_frames(void)
     want = string_sha(file);
     got = file_sha(path);
     g_assert_cmpstr(got, ==, want);
+    /* The default records every frame in full and makes no index. */
+    idx = g_strdup_printf("%s.idx", path);
+    g_assert_false(g_file_test(idx, G_FILE_TEST_EXISTS));
     qtest_quit(qts);
     g_string_free(file, true);
     g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * repeat=index: a frame equal to the last full one is not written again, and
+ * the index still has a line for every frame: number, virtual time, W or R.
+ */
+static void test_sink_repeat_index(void)
+{
+    static const char kind[] = "WRWRRWR";
+    static const unsigned pic[] = { 0, 0, 1, 1, 1, 0, 0 };
+    enum { FRAMES = sizeof(pic) / sizeof(pic[0]) };
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *idx = g_strdup_printf("%s.idx", path);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s,repeat=index", path);
+    g_autofree char *want = NULL, *got = NULL, *text = NULL;
+    g_auto(GStrv) lines = NULL;
+    GString *file = NULL;
+    uint64_t last_ns = 0;
+
+    start("out-sink=rec", cmd);
+    send_record(W, H / 2);
+    for (unsigned n = 0; n < FRAMES; n++) {
+        Frame *f = frame_new(W, H, 8, pic[n]);
+        g_autofree uint8_t *mem = NULL;
+        size_t len;
+
+        if (!file) {
+            file = y4m_header(f);
+        }
+        mem = frame_pack(f, P8, &len);
+        play(mem, len, 2);
+        if (kind[n] == 'W') {
+            y4m_frame(file, f);
+        }
+        frame_free(f);
+    }
+    sink_wait(FRAMES);
+    g_assert_cmpuint(sink_get("frames"), ==, FRAMES);
+    g_assert_cmpuint(sink_get("repeated"), ==, 4);
+    g_assert_cmpuint(sink_get("dropped"), ==, 0);
+    want = string_sha(file);
+    got = file_sha(path);
+    g_assert_cmpstr(got, ==, want);
+
+    g_assert_true(g_file_get_contents(idx, &text, NULL, NULL));
+    lines = g_strsplit(text, "\n", 0);
+    g_assert_cmpuint(g_strv_length(lines), ==, FRAMES + 1);
+    g_assert_cmpstr(lines[FRAMES], ==, "");
+    for (unsigned n = 0; n < FRAMES; n++) {
+        uint64_t seq, ns;
+        char k;
+
+        g_assert_cmpint(sscanf(lines[n], "%" SCNu64 " %" SCNu64 " %c",
+                               &seq, &ns, &k), ==, 3);
+        g_assert_cmpuint(seq, ==, n);
+        g_assert_cmpint(k, ==, kind[n]);
+        if (n) {
+            g_assert_cmpuint(ns - last_ns, ==, 2 * FIELD_NS);
+        }
+        last_ns = ns;
+    }
+    qtest_quit(qts);
+    g_string_free(file, true);
+    g_unlink(path);
+    g_unlink(idx);
+    g_rmdir(dir);
+}
+
+/* In index mode a frame of another format is dropped, its number skipped. */
+static void test_sink_repeat_format_change(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *idx = g_strdup_printf("%s.idx", path);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s,repeat=index", path);
+    Frame *a = frame_new(W, H, 8, 1), *b = frame_new(32, H, 8, 2);
+    g_autofree uint8_t *ma = NULL, *mb = NULL;
+    g_autofree char *want = NULL, *got = NULL, *text = NULL;
+    GString *file = y4m_header(a);
+    size_t la, lb;
+
+    start("out-sink=rec", cmd);
+    send_record(W, H / 2);
+    ma = frame_pack(a, P8, &la);
+    play(ma, la, 2);
+    play(ma, la, 2);
+    send_record(32, H / 2);
+    mb = frame_pack(b, P8, &lb);
+    play(mb, lb, 2);
+    for (int i = 0; i < 2000 && sink_get("written") + sink_get("dropped") < 3;
+         i++) {
+        g_usleep(5000);
+    }
+    g_assert_cmpuint(sink_get("frames"), ==, 3);
+    g_assert_cmpuint(sink_get("written"), ==, 2);
+    g_assert_cmpuint(sink_get("repeated"), ==, 1);
+    g_assert_cmpuint(sink_get("dropped"), ==, 1);
+    y4m_frame(file, a);
+    want = string_sha(file);
+    got = file_sha(path);
+    g_assert_cmpstr(got, ==, want);
+    g_assert_true(g_file_get_contents(idx, &text, NULL, NULL));
+    g_assert_true(g_regex_match_simple("^0 \\d+ W\\n1 \\d+ R\\n$", text,
+                                       0, 0));
+    qtest_quit(qts);
+    g_string_free(file, true);
+    frame_free(a);
+    frame_free(b);
+    g_unlink(path);
+    g_unlink(idx);
+    g_rmdir(dir);
+}
+
+/* A failing index stops being used; the Y4M still gets every frame in full. */
+static void test_sink_index_failure(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *idx = g_strdup_printf("%s.idx", path);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s,repeat=index", path);
+    Frame *f = frame_new(W, H, 8, 1);
+    g_autofree uint8_t *mem = NULL;
+    g_autofree char *want = NULL, *got = NULL;
+    GString *file = y4m_header(f);
+    size_t len;
+
+    g_assert_cmpint(symlink("/dev/full", idx), ==, 0);
+    start("out-sink=rec", cmd);
+    send_record(W, H / 2);
+    mem = frame_pack(f, P8, &len);
+    for (unsigned n = 0; n < 3; n++) {
+        play(mem, len, 2);
+        y4m_frame(file, f);
+    }
+    sink_wait(3);
+    g_assert_cmpuint(sink_get("dropped"), ==, 0);
+    g_assert_cmpuint(sink_get("repeated"), ==, 0);
+    want = string_sha(file);
+    got = file_sha(path);
+    g_assert_cmpstr(got, ==, want);
+    qtest_quit(qts);
+    g_string_free(file, true);
+    frame_free(f);
+    g_unlink(path);
+    g_unlink(idx);
     g_rmdir(dir);
 }
 
@@ -623,6 +776,12 @@ int main(int argc, char **argv)
                    test_mismatched_packing);
     qtest_add_func("/octane2/xt-digvid-video/sink-exact-frames",
                    test_sink_exact_frames);
+    qtest_add_func("/octane2/xt-digvid-video/sink-repeat-index",
+                   test_sink_repeat_index);
+    qtest_add_func("/octane2/xt-digvid-video/sink-repeat-format-change",
+                   test_sink_repeat_format_change);
+    qtest_add_func("/octane2/xt-digvid-video/sink-index-failure",
+                   test_sink_index_failure);
     qtest_add_func("/octane2/xt-digvid-video/sink-drops-when-behind",
                    test_sink_drops_when_behind);
     qtest_add_func("/octane2/xt-digvid-video/sink-format-change",
