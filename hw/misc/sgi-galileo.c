@@ -17,6 +17,7 @@
 #include "hw/mips/sgi/sgi-synthetic-serial.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "hw/display/sgi/video-io.h"
+#include "hw/display/sgi/video-source.h"
 #include "hw/misc/sgi-mgras.h"
 #include "hw/pci-host/sgi-bridge.h"
 #include "migration/vmstate.h"
@@ -26,6 +27,7 @@
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "qom/object.h"
+#include "system/dma.h"
 #include "trace.h"
 
 #define TYPE_SGI_GALILEO "sgi-galileo"
@@ -108,6 +110,7 @@ static const uint16_t blk_last[BLK_COUNT] = { 38, 80, 39, 5 };
 #define CH_ST_TRIGGER   BIT(4)
 #define CH_ST_START     BIT(5)
 #define CH_ST_ERROR     BIT(8)
+#define CH_ST_CAP_ERROR BIT(9)
 #define CH_ST_EVENTS    0xffff
 #define CH_ST_LINE_SHIFT 16
 #define CH_ST_COUNT_SHIFT 33
@@ -117,6 +120,9 @@ static const uint16_t blk_last[BLK_COUNT] = { 38, 80, 39, 5 };
 #define GAL_GIO_MASK    0xffffffffffULL
 /* Approximation: the setup bits that stay set from set-up to abort. */
 #define CH_SETUP_ACTIVE 0x0c
+/* Inferred (see the page): a capture sets bit 10. Other set bits are logged. */
+#define CH_SETUP_CAPTURE BIT(10)
+#define CH_SETUP_MODELLED (CH_SETUP_ACTIVE | CH_SETUP_CAPTURE | BIT(13))
 
 typedef struct GalReq {
     uint64_t start_offset, page_list;
@@ -142,6 +148,9 @@ struct GalState {
     MemoryRegion *fabric;
     uint32_t field_period_ns;
     Object *out_sink;
+    char *capture_y4m;
+    SGIVideoSource *source;
+    uint64_t unimp_setup[2];
 
     SGIBridgeState *bridge;
     SGIMgrasState *graphics;
@@ -151,7 +160,7 @@ struct GalState {
     GalChan ch[2];
     QEMUTimer *dma_timer;
     QEMUTimer *end_timer;
-    uint32_t field_count, event_count;
+    uint32_t field_count, event_count, capture_frame;
     bool dma_irq;
     AddressSpace fabric_as;
     uint8_t direct[BLK_COUNT][8];
@@ -374,27 +383,36 @@ static const SGIMgrasOptionWindowOps gal_option_window_ops = {
 /* ---- The GIO window ---- */
 
 /* Bytes the Bridge's GIO translation reaches, one page at a time. */
-static bool gal_dma_read(GalState *s, uint64_t gio, void *buf, size_t len)
+static bool gal_dma_rw(GalState *s, uint64_t gio, void *buf, size_t len,
+                       bool write)
 {
     IOMMUMemoryRegion *iommu = &s->bridge->dma[0].iommu;
     IOMMUMemoryRegionClass *imrc = IOMMU_MEMORY_REGION_GET_CLASS(iommu);
-    uint8_t *dst = buf;
+    IOMMUAccessFlags flag = write ? IOMMU_WO : IOMMU_RO;
+    uint8_t *p = buf;
 
     while (len) {
-        IOMMUTLBEntry e = imrc->translate(iommu, gio, IOMMU_RO, 0);
+        IOMMUTLBEntry e = imrc->translate(iommu, gio, flag, 0);
         size_t n = MIN(len, e.addr_mask + 1 - (gio & e.addr_mask));
+        hwaddr pa = e.translated_addr | (gio & e.addr_mask);
 
-        if (e.perm == IOMMU_NONE ||
-            address_space_read(&s->fabric_as,
-                               e.translated_addr | (gio & e.addr_mask),
-                               MEMTXATTRS_UNSPECIFIED, dst, n) != MEMTX_OK) {
+        if (!(e.perm & flag) ||
+            (write ? dma_memory_write(&s->fabric_as, pa, p, n,
+                                      MEMTXATTRS_UNSPECIFIED) :
+                     dma_memory_read(&s->fabric_as, pa, p, n,
+                                     MEMTXATTRS_UNSPECIFIED)) != MEMTX_OK) {
             return false;
         }
         gio += n;
-        dst += n;
+        p += n;
         len -= n;
     }
     return true;
+}
+
+static bool gal_dma_read(GalState *s, uint64_t gio, void *buf, size_t len)
+{
+    return gal_dma_rw(s, gio, buf, len, false);
 }
 
 /*
@@ -434,7 +452,10 @@ static void gal_put_frame(GalState *s, const uint8_t *buf, size_t stride,
     sgi_video_frame_free(f);
 }
 
-/* One request: the page list's entries name 16 KiB GIO pages by number. */
+/*
+ * One request: the page list's entries name 16 KiB GIO pages by number. A
+ * capture fills them from the source; playback reads them out.
+ */
 static bool gal_request_run(GalState *s, unsigned c, const GalReq *rq)
 {
     GalChan *ch = &s->ch[c];
@@ -444,9 +465,10 @@ static bool gal_request_run(GalState *s, unsigned c, const GalReq *rq)
     g_autofree uint8_t *buf = NULL;
     uint8_t *dst;
     uint64_t off = rq->start_offset;
+    bool capture = CH_R(ch, CH_SETUP) & CH_SETUP_CAPTURE;
     size_t bytes, pages;
 
-    if (off >= GAL_PAGE || stride > 4 * SGI_VIDEO_MAX_WIDTH ||
+    if (off >= GAL_PAGE || stride < 4 || stride > 4 * SGI_VIDEO_MAX_WIDTH ||
         lines > SGI_VIDEO_MAX_HEIGHT) {
         return false;
     }
@@ -456,6 +478,10 @@ static bool gal_request_run(GalState *s, unsigned c, const GalReq *rq)
         return false;
     }
     buf = dst = g_malloc0(bytes);
+    if (capture && !sgi_video_source_bgr(s->source, s->capture_frame,
+                                         stride / 4, lines, buf)) {
+        return false;
+    }
     for (size_t i = 0; i < pages; i++) {
         uint8_t raw[8];
         uint64_t pfn, gio;
@@ -467,13 +493,17 @@ static bool gal_request_run(GalState *s, unsigned c, const GalReq *rq)
         pfn = ldq_be_p(raw) & 0xffffffff;
         gio = (pfn << 14) + off;
         trace_sgi_galileo_desc(c, i, pfn);
-        if (!gal_dma_read(s, gio, dst, n)) {
+        if (!gal_dma_rw(s, gio, dst, n, capture)) {
             return false;
         }
         dst += n;
         off = 0;
     }
-    gal_put_frame(s, buf, stride, lines);
+    if (capture) {
+        s->capture_frame++;
+    } else {
+        gal_put_frame(s, buf, stride, lines);
+    }
     return true;
 }
 
@@ -545,7 +575,8 @@ static bool gal_dma_end(GalState *s)
             continue;
         }
         if (!gal_request_run(s, c, &ch->cur)) {
-            CH_R(ch, CH_STATUS) |= CH_ST_ERROR;
+            CH_R(ch, CH_STATUS) |= (CH_R(ch, CH_SETUP) & CH_SETUP_CAPTURE) ?
+                                   CH_ST_CAP_ERROR : CH_ST_ERROR;
         }
         CH_R(ch, CH_STATUS) |= CH_ST_DONE;
         ch->active = ch->ending = false;
@@ -657,6 +688,19 @@ static uint64_t gal_gio_read(void *opaque, hwaddr addr, unsigned size)
     return value;
 }
 
+static void gal_setup_write(GalState *s, GalChan *ch, uint64_t value)
+{
+    unsigned c = ch - s->ch;
+    uint64_t unknown = value & ~CH_SETUP_MODELLED;
+
+    CH_R(ch, CH_SETUP) = value;
+    if ((value & CH_SETUP_CAPTURE) && unknown != s->unimp_setup[c]) {
+        qemu_log_mask(LOG_UNIMP, "sgi-galileo: channel %u capture setup bits "
+                      "0x%" PRIx64 " are not modelled\n", c + 1, unknown);
+    }
+    s->unimp_setup[c] = unknown;
+}
+
 static void gal_gio_write(void *opaque, hwaddr addr, uint64_t value,
                           unsigned size)
 {
@@ -669,6 +713,8 @@ static void gal_gio_write(void *opaque, hwaddr addr, uint64_t value,
 
         switch (off) {
         case CH_SETUP:
+            gal_setup_write(s, ch, value);
+            break;
         case CH_INT_ENABLE:
         case CH_HORIZONTAL:
         case CH_VERTICAL:
@@ -768,6 +814,10 @@ static bool gal_build_widget(SGIXioBoardState *board, Error **errp)
     if (!sysbus_realize(SYS_BUS_DEVICE(bridge), errp)) {
         return false;
     }
+    s->source = sgi_video_source_new(s->capture_y4m, errp);
+    if (!s->source) {
+        return false;
+    }
     if (!sgi_mgras_attach_option_window(s->graphics, &gal_option_window_ops,
                                         s)) {
         error_setg(errp, "the graphics board's option window already has "
@@ -804,6 +854,8 @@ static void gal_unrealize(DeviceState *dev)
     s->dma_timer = NULL;
     timer_free(s->end_timer);
     s->end_timer = NULL;
+    sgi_video_source_free(s->source);
+    s->source = NULL;
 }
 
 /* A reset returns the registers to the model's zero state and stops fields. */
@@ -829,7 +881,8 @@ static void gal_reset_hold(Object *obj, ResetType type)
     if (s->end_timer) {
         timer_del(s->end_timer);
     }
-    s->field_count = s->event_count = 0;
+    s->field_count = s->event_count = s->capture_frame = 0;
+    memset(s->unimp_setup, 0, sizeof(s->unimp_setup));
     if (s->dma_timer) {
         timer_del(s->dma_timer);
     }
@@ -897,6 +950,7 @@ static const VMStateDescription vmstate_gal = {
         VMSTATE_BOOL(tmi_start, GalState),
         VMSTATE_UINT32(field_count, GalState),
         VMSTATE_UINT32(event_count, GalState),
+        VMSTATE_UINT32(capture_frame, GalState),
         VMSTATE_STRUCT_ARRAY(ch, GalState, 2, 0, vmstate_gal_chan, GalChan),
         VMSTATE_END_OF_LIST()
     },
@@ -909,6 +963,7 @@ static const Property gal_properties[] = {
                      SGIMgrasState *),
     DEFINE_PROP_LINK("out-sink", GalState, out_sink, TYPE_SGI_VIDEO_SINK,
                      Object *),
+    DEFINE_PROP_STRING("capture-y4m", GalState, capture_y4m),
     /* The CC1 field interrupt period: an NTSC field by default. */
     DEFINE_PROP_UINT32("field-period-ns", GalState, field_period_ns,
                        16683333),

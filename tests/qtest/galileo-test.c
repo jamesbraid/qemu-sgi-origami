@@ -708,6 +708,421 @@ static void test_dma_migrate(void)
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
+/*
+ * "Video in": a capture channel (setup bit 10 set, status base 0x211) writes
+ * the source's frame through the page list. The test pattern is eight bars,
+ * white first, B G R, and a grey box of 2 by 2 pixels at this size, which
+ * steps right by its width each frame.
+ */
+#define CAP_SETUP   0x44c
+#define CAP_ENABLE  0x211
+#define SENTINEL    0xa5
+#define FRAME_BYTES (16 * 16 * 3)
+
+static void capture_prepare(const char *irq)
+{
+    uint8_t fill[0x8000];
+
+    dma_prepare(irq);
+    memset(fill, SENTINEL, sizeof(fill));
+    qtest_memwrite(qts, DATA, fill, sizeof(fill));
+    gio_wr(CH1 + CH_SETUP, CAP_SETUP);
+    gio_wr(CH1 + CH_INT_ENABLE, CAP_ENABLE);
+}
+
+/* The frame's bytes, which straddle the two pages. */
+static void frame_read(uint8_t *out)
+{
+    qtest_memread(qts, DATA + START, out, 16384 - START);
+    qtest_memread(qts, DATA + 16384, out + (16384 - START),
+                  FRAME_BYTES - (16384 - START));
+}
+
+static void pixel_is(const uint8_t *f, unsigned x, unsigned y,
+                     uint8_t b, uint8_t g, uint8_t r)
+{
+    const uint8_t *p = f + (y * 16 + x) * 3;
+
+    g_assert_cmphex(p[0], ==, b);
+    g_assert_cmphex(p[1], ==, g);
+    g_assert_cmphex(p[2], ==, r);
+}
+
+/* Within a few levels: the YCbCr conversion rounds. */
+static void pixel_near(const uint8_t *f, unsigned x, unsigned y,
+                       uint8_t b, uint8_t g, uint8_t r)
+{
+    const uint8_t *p = f + (y * 16 + x) * 3;
+
+    g_assert_cmpint(abs(p[0] - b), <=, 3);
+    g_assert_cmpint(abs(p[1] - g), <=, 3);
+    g_assert_cmpint(abs(p[2] - r), <=, 3);
+}
+
+/* One request to its end of DMA, clearing each event as the driver does. */
+static void run_request(void)
+{
+    bool end = false;
+
+    dma_request();
+    for (int i = 0; i < 24 && !end; i++) {
+        uint64_t ev;
+
+        qtest_clock_step(qts, FIELD_NS / 4);
+        ev = EVENTS(st());
+        end = ev & 8;
+        if (ev) {
+            gio_wr(CH1 + CH_STATUS, ev);
+        }
+    }
+    g_assert_true(end);
+}
+
+/* The events and counters are playback's; the bytes land at the end. */
+static void test_capture_transfer(void)
+{
+    uint8_t f[FRAME_BYTES], before, after;
+    uint64_t v, count;
+
+    start_video();
+    capture_prepare(NULL);
+    qtest_clock_step(qts, FIELD_NS);
+    v = st();
+    g_assert_cmphex(EVENTS(v), ==, 0x1);
+    count = COUNT(v);
+    gio_wr(CH1 + CH_STATUS, EVENTS(v));
+    dma_request();
+
+    qtest_clock_step(qts, FIELD_NS);
+    v = st();
+    g_assert_cmphex(EVENTS(v), ==, 0x23);
+    g_assert_cmpuint(COUNT(v), ==, count + 1);
+    gio_wr(CH1 + CH_STATUS, EVENTS(v));
+    qtest_clock_step(qts, FIELD_NS);
+    v = st();
+    g_assert_cmphex(EVENTS(v), ==, 0x1);
+    g_assert_cmpuint(COUNT(v), ==, count + 2);
+    gio_wr(CH1 + CH_STATUS, EVENTS(v));
+    qtest_memread(qts, DATA + START, f, 1);
+    g_assert_cmphex(f[0], ==, SENTINEL);
+    qtest_clock_step(qts, FIELD_NS / 2 + 1000);
+    v = st();
+    g_assert_cmphex(EVENTS(v), ==, 0x8);
+    g_assert_cmpuint(COUNT(v), ==, count + 2);
+    gio_wr(CH1 + CH_STATUS, EVENTS(v));
+
+    frame_read(f);
+    pixel_is(f, 0, 0, 0xff, 0xff, 0xff);
+    pixel_is(f, 2, 0, 0x00, 0xff, 0xff);
+    pixel_is(f, 4, 0, 0xff, 0xff, 0x00);
+    pixel_is(f, 6, 0, 0x00, 0xff, 0x00);
+    pixel_is(f, 8, 0, 0xff, 0x00, 0xff);
+    pixel_is(f, 10, 0, 0x00, 0x00, 0xff);
+    pixel_is(f, 12, 0, 0xff, 0x00, 0x00);
+    pixel_is(f, 14, 0, 0x00, 0x00, 0x00);
+    pixel_is(f, 15, 15, 0x00, 0x00, 0x00);
+    /* The box, whose first byte is the second page's first. */
+    pixel_is(f, 0, 7, 0x80, 0x80, 0x80);
+    pixel_is(f, 1, 8, 0x80, 0x80, 0x80);
+    pixel_is(f, 2, 7, 0x00, 0xff, 0xff);
+    /* Nothing outside the frame is touched. */
+    qtest_memread(qts, DATA + START - 1, &before, 1);
+    qtest_memread(qts, DATA + 16384 + FRAME_BYTES - (16384 - START), &after,
+                  1);
+    g_assert_cmphex(before, ==, SENTINEL);
+    g_assert_cmphex(after, ==, SENTINEL);
+    qtest_quit(qts);
+}
+
+/* The next frame differs: the box has stepped right. */
+static void test_capture_frames(void)
+{
+    uint8_t f[FRAME_BYTES];
+
+    start_video();
+    capture_prepare(NULL);
+    run_request();
+    run_request();
+    frame_read(f);
+    pixel_is(f, 0, 7, 0xff, 0xff, 0xff);
+    pixel_is(f, 2, 7, 0x80, 0x80, 0x80);
+    pixel_is(f, 3, 8, 0x80, 0x80, 0x80);
+    pixel_is(f, 4, 7, 0xff, 0xff, 0x00);
+    qtest_quit(qts);
+}
+
+/* Clearing setup bits 3:2 stops the channel; no event or frame follows. */
+static void test_capture_stop(void)
+{
+    uint8_t f[FRAME_BYTES];
+
+    start_video();
+    capture_prepare(NULL);
+    run_request();
+    gio_wr(CH1 + CH_SETUP, 0x400);
+    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
+    memset(f, SENTINEL, sizeof(f));
+    qtest_memwrite(qts, DATA + START, f, 16384 - START);
+    dma_request();
+    qtest_clock_step(qts, 4 * FIELD_NS);
+    g_assert_cmphex(EVENTS(st()), ==, 0);
+    qtest_memread(qts, DATA + START, f, 1);
+    g_assert_cmphex(f[0], ==, SENTINEL);
+    qtest_quit(qts);
+}
+
+/* The trigger abort drops a capture that has not written. */
+static void test_capture_abort(void)
+{
+    uint8_t f[FRAME_BYTES];
+
+    start_video();
+    capture_prepare(NULL);
+    dma_request();
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(EVENTS(st()), ==, 0x23);
+    gio_wr(CH1 + CH_TRIGGER, 2);
+    gio_wr(CH1 + CH_TRIGGER, 0);
+    gio_wr(CH1 + CH_STATUS, 0x23);
+    qtest_clock_step(qts, 4 * FIELD_NS);
+    g_assert_cmphex(EVENTS(st()) & 0x28, ==, 0);
+    qtest_memread(qts, DATA + START, f, 1);
+    g_assert_cmphex(f[0], ==, SENTINEL);
+    qtest_quit(qts);
+}
+
+/* A page list the Bridge cannot reach raises bit 9, not playback's bit 8. */
+static void test_capture_error(void)
+{
+    start_video();
+    capture_prepare(NULL);
+    gio_wr(CH1 + CH_START_OFFSET, 0);
+    gio_wr(CH1 + CH_PAGE_LIST, 0x40000000);
+    for (unsigned i = 0; i < 2; i++) {
+        qtest_clock_step(qts, FIELD_NS);
+        gio_wr(CH1 + CH_STATUS, EVENTS(st()));
+    }
+    qtest_clock_step(qts, FIELD_NS / 2 + 1000);
+    g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x200);
+    qtest_quit(qts);
+}
+
+/* A stride below one pixel is a request error, not a divide by zero. */
+static void test_capture_stride_small(void)
+{
+    for (unsigned stride = 0; stride < 4; stride++) {
+        start_video();
+        capture_prepare(NULL);
+        gio_wr(CH1 + CH_STRIDE, stride);
+        dma_request();
+        for (unsigned i = 0; i < 2; i++) {
+            qtest_clock_step(qts, FIELD_NS);
+            gio_wr(CH1 + CH_STATUS, EVENTS(st()));
+        }
+        qtest_clock_step(qts, FIELD_NS / 2 + 1000);
+        g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x200);
+        qtest_quit(qts);
+    }
+}
+
+/*
+ * Frames from a Y4M file loop: white, red, white. The red frame's chroma
+ * planes differ, so a Cb and Cr swap or red and blue exchanged shows.
+ */
+static void test_capture_y4m(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("galileo-cap-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *opt = g_strdup_printf(
+        "-device sgi-galileo,slot=widget-10,id=galileo,capture-y4m=%s", path);
+    const char *head = "YUV4MPEG2 W16 H16 F30000:1001 Ip A0:0 C422\n";
+    GString *g = g_string_new(head);
+    uint8_t f[FRAME_BYTES];
+
+    for (unsigned n = 0; n < 2; n++) {
+        g_string_append(g, "FRAME\n");
+        for (unsigned i = 0; i < 16 * 16; i++) {
+            g_string_append_c(g, n ? 81 : 235);
+        }
+        /* 4:2:2: a Cb plane then a Cr plane, 8 by 16 each. */
+        for (unsigned i = 0; i < 8 * 16; i++) {
+            g_string_append_c(g, n ? 90 : 128);
+        }
+        for (unsigned i = 0; i < 8 * 16; i++) {
+            g_string_append_c(g, n ? 240 : 128);
+        }
+    }
+    g_assert_true(g_file_set_contents(path, g->str, g->len, NULL));
+    g_string_free(g, true);
+
+    start(opt);
+    capture_prepare(NULL);
+    run_request();
+    frame_read(f);
+    pixel_is(f, 0, 0, 0xff, 0xff, 0xff);
+    pixel_is(f, 15, 15, 0xff, 0xff, 0xff);
+    run_request();
+    frame_read(f);
+    pixel_near(f, 0, 0, 0x00, 0x00, 0xff);
+    pixel_near(f, 15, 15, 0x00, 0x00, 0xff);
+    run_request();
+    frame_read(f);
+    pixel_is(f, 7, 7, 0xff, 0xff, 0xff);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/* A reset restarts the frame count: the box is back at the left edge. */
+static void test_capture_reset(void)
+{
+    uint8_t f[FRAME_BYTES];
+
+    start_video();
+    capture_prepare(NULL);
+    run_request();
+    run_request();
+    run_request();
+    frame_read(f);
+    pixel_is(f, 4, 7, 0x80, 0x80, 0x80);
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    capture_prepare(NULL);
+    run_request();
+    frame_read(f);
+    pixel_is(f, 0, 7, 0x80, 0x80, 0x80);
+    pixel_is(f, 4, 7, 0xff, 0xff, 0x00);
+    qtest_quit(qts);
+}
+
+/*
+ * A playback setup word, bit 10 clear, writes nothing into the pages of its
+ * list; capture writes (the tests above), so the direction bit is pinned both
+ * ways. 0x184c is the low half of Smoke's playback word.
+ */
+static void test_playback_no_write(void)
+{
+    static const uint64_t setups[] = { 0x4c, 0x184c };
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(setups); i++) {
+        uint8_t fill[0x8000], after[0x8000];
+
+        start_video();
+        dma_prepare(NULL);
+        memset(fill, SENTINEL, sizeof(fill));
+        qtest_memwrite(qts, DATA, fill, sizeof(fill));
+        gio_wr(CH1 + CH_SETUP, setups[i]);
+        run_request();
+        qtest_memread(qts, DATA, after, sizeof(after));
+        g_assert_cmpint(memcmp(fill, after, sizeof(fill)), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
+/* A migration between the second vertical and the end keeps the frame count. */
+static void test_capture_migrate(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("galileo-capmig-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *from, *to;
+    uint8_t f[FRAME_BYTES];
+
+    start_video();
+    from = qts;
+    capture_prepare(NULL);
+    run_request();
+    dma_request();
+    qtest_clock_step(qts, FIELD_NS);
+    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(EVENTS(st()), ==, 0x1);
+    gio_wr(CH1 + CH_STATUS, 0x1);
+
+    to = launch("-device sgi-galileo,slot=widget-10,id=galileo "
+                "-incoming defer");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    qts = to;
+
+    qtest_clock_step(qts, FIELD_NS / 2 + 1000);
+    g_assert_cmphex(EVENTS(st()), ==, 0x8);
+    /* The second frame, as if there had been no migration. */
+    frame_read(f);
+    pixel_is(f, 2, 7, 0x80, 0x80, 0x80);
+    pixel_is(f, 0, 7, 0xff, 0xff, 0xff);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(sock);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+/*
+ * The driver's cadence, as the status reads see it: a request is a start
+ * vertical (0x23), a plain vertical (0x01) and its own end of DMA (0x08),
+ * then the next queued request's start vertical. The next request is queued
+ * on seeing the start vertical, so the queue is two deep. No vertical comes
+ * while a request is in flight except that one, and the end never rides one.
+ */
+static void cadence(bool capture)
+{
+    static const uint64_t want[] = { 0x23, 0x01, 0x08, 0x23, 0x01, 0x08 };
+    uint8_t f[FRAME_BYTES];
+    uint64_t v = 0, last_count = 0;
+    unsigned n = 0;
+
+    start_video();
+    if (capture) {
+        capture_prepare(NULL);
+    } else {
+        dma_prepare(NULL);
+    }
+    qtest_clock_step(qts, FIELD_NS);
+    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
+    dma_request();
+    for (int i = 0; i < 40 && n < G_N_ELEMENTS(want); i++) {
+        uint64_t ev;
+
+        qtest_clock_step(qts, FIELD_NS / 4);
+        v = st();
+        ev = EVENTS(v);
+        if (!ev) {
+            continue;
+        }
+        g_assert_cmphex(ev, ==, want[n]);
+        if (want[n] == 0x23) {
+            if (n == 0) {
+                dma_request();
+            }
+        } else if (want[n] == 0x01) {
+            g_assert_cmpuint(COUNT(v), ==, last_count + 1);
+        } else {
+            g_assert_cmpuint(COUNT(v), ==, last_count);
+        }
+        last_count = COUNT(v);
+        gio_wr(CH1 + CH_STATUS, ev);
+        n++;
+    }
+    g_assert_cmpuint(n, ==, G_N_ELEMENTS(want));
+    if (capture) {
+        /* Two requests, two frames: the box has stepped once. */
+        frame_read(f);
+        pixel_is(f, 2, 7, 0x80, 0x80, 0x80);
+    }
+    qtest_quit(qts);
+}
+
+static void test_cadence_playback(void)
+{
+    cadence(false);
+}
+
+static void test_cadence_capture(void)
+{
+    cadence(true);
+}
+
 typedef struct Case {
     void (*fn)(void);
     bool octane2;
@@ -736,6 +1151,18 @@ static const struct {
     { "dma-grid", test_dma_grid },
     { "dma-masked-end", test_dma_masked_end },
     { "dma-migrate", test_dma_migrate },
+    { "capture-transfer", test_capture_transfer },
+    { "capture-frames", test_capture_frames },
+    { "capture-stop", test_capture_stop },
+    { "capture-abort", test_capture_abort },
+    { "capture-error", test_capture_error },
+    { "capture-stride-small", test_capture_stride_small },
+    { "capture-y4m", test_capture_y4m },
+    { "capture-reset", test_capture_reset },
+    { "playback-no-write", test_playback_no_write },
+    { "capture-migrate", test_capture_migrate },
+    { "cadence-playback", test_cadence_playback },
+    { "cadence-capture", test_cadence_capture },
 };
 
 static Case cases[2][G_N_ELEMENTS(tests)];

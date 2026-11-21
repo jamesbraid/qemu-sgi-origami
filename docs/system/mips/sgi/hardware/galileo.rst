@@ -338,18 +338,20 @@ translation entries the guest set apply. The Bridge's byte swapping for
 the slot is not applied (*approximation*: the swap setting the driver
 chooses is *unknown*).
 
-The model plays every request out. The direction is *unknown*, so input is not
-modelled. A frame is the lines of all the vparam counts at the stride. A pixel
-is three bytes, B G R, with the lines back to back, so a frame fills three
-quarters of the stride's worth of pages. Smoke 5.0's buffers decoded that way,
-read from guest memory on the model, give the clip's own picture (*inferred*;
-the IRIX 6.5 video library names the packing ``bgr_8_p``, a *software
-expectation*). The model converts it to studio-range BT.601 4:2:2
-(*approximation*: other formats are not read; the colour space follows the
-board's colour space converter, whose settings the model does not read). The
-frame is 30000/1001 per second, bottom field first, at 8 bits
-(*approximation*: NTSC only). With the ``out-sink`` link it goes to a video
-sink (:ref:`sgi-video-io`); without one it is read and dropped.
+The model plays every request out unless the channel is set up to capture
+(:ref:`sgi-galileo-video-in`). A stride under four bytes, less than a pixel,
+fails the request in either direction (*approximation*). A frame is the lines
+of all the vparam counts at the stride. A pixel is three bytes, B G R, with
+the lines back to back, so a frame fills three quarters of the stride's worth
+of pages. Smoke 5.0's buffers decoded that way, read from guest memory on the
+model, give the clip's own picture (*inferred*; the IRIX 6.5 video library
+names the packing ``bgr_8_p``, a *software expectation*). The model converts
+it to studio-range BT.601 4:2:2 (*approximation*: other formats are not read;
+the colour space follows the board's colour space converter, whose settings
+the model does not read). The frame is 30000/1001 per second, bottom field
+first, at 8 bits (*approximation*: NTSC only). With the ``out-sink`` link it
+goes to a video sink (:ref:`sgi-video-io`); without one it is read and
+dropped.
 
 Smoke 5.0 runs on the model, not on hardware: with a ``Vtr`` line for live
 video, Output Clip (SHIFT+F9) and Process reach "Press pen to start". After
@@ -389,6 +391,87 @@ with the bit reading clear, and does not deliver the table bytes, so the
 converter keeps its power-on table and the model does not apply it to the
 frame (*approximation*).
 
+.. _sgi-galileo-video-in:
+
+Video in
+========
+
+A channel set up for capture moves video to memory. Everything above holds
+for it: the registers, the page list, the event order and the field counter,
+the grid of verticals, the end of DMA as its own interrupt. A capture
+request differs in what the end of DMA does and in two bits.
+
+Software expectation, from the shipped IRIX 6.5 video driver, video library,
+video daemon and Smoke 5.0. Smoke 5.0's Input Clip on the model wrote interrupt
+enable ``0x2f1b`` to both channels, not ``0x211``, so the base is not
+confirmed by a trace:
+
+- Clip capture uses a channel in the write direction. It is set up by the
+  same request as playback.
+- The capture interrupt bits are vertical (status bit 0), trigger (bit 4) and
+  error (bit 9), with a base of ``0x211``; playback's base is ``0x2f1b``.
+- The horizontal, vertical and stride parameters read as for playback
+  (``0x05a00110``: start 272, width 1440 bytes; line 17 and 243 lines a field),
+  and one descriptor builder serves both directions.
+- On completion the driver invalidates the cache and builds a record of
+  time stamp, media stream count, address and length, which Smoke reads.
+- Smoke's frame tick is a completed buffer transfer, which the video library
+  makes from the end of DMA, so every capture request must end as a playback
+  one does. The library's event mask drops only the three vertical-retrace
+  events; its sync loop tolerates a lost sequence and aborts on an
+  unexpected event.
+- Setup word bits: 14 is the input round, 46 the round type (0 simple, 1
+  dynamic) and 47 the dynamic-round mode (0 repeat, 1 free), all capture
+  only; 5 (output blank), 15 (output expand) are playback only. Bit 47 in a
+  playback word is a capture default the hardware ignores (*inferred*). Bit 6
+  (field dominance) and bit 45 (a packed 24-bit variant) are *inferred*; bits
+  11, 48 and 49 are *unknown* (set by format code); 13, 16 to 22 and 50 to 63
+  are unused. The code read names no use for bits 7 to 10 and 12 either, but
+  the words observed below set bit 12 in both directions and bits 7 and 10 in
+  the capture word, so those bits are set by something that was not read and
+  their meaning is *unknown*.
+- Opening a capture sets up a paired channel (setup bit 13).
+
+What the model does:
+
+- Capture is a channel whose setup register has bit 10 set (*inferred*).
+  On the model, Smoke 5.0 on an Octane runs Output Clip's
+  playback with ``0x9fff0080184c`` (channel 2 ``...384c``) and Input Clip
+  with Live video, the capture, runs with ``0x9fff0020148c`` (channel 2
+  ``...348c``), queuing requests from the moment the Input Clip screen opens.
+  The two words differ in bits 6, 7, 10, 11, 37 and 39 and agree in the rest,
+  in particular bit 0, which is clear in both, so the request word's bit 0 of
+  the software expectation above is not the register's bit 0. Which of the
+  differing bits is the direction is not known; the model takes bit 10
+  (playback has bit 11), the one nearest the format code bits, and a word that
+  has it clear is playback. The Input Clip monitor drawing the pattern shows
+  only that the model's direction follows a bit that is set on capture and
+  clear on playback, which bit 7 would also do, so the trace does not choose
+  bit 10 over bit 7. A trace that sets one without the other, or a capture of
+  a second format, would settle it. Bits 3:2 still start the channel, and
+  interrupt enable bit 0 is still required.
+- Timing, events and counters are as for playback, on the same grid. At the
+  end of DMA the model fetches the next frame from the source
+  (:ref:`sgi-video-io`) and writes it through the page list and the Bridge's
+  GIO translation into guest memory, three bytes a pixel, B G R, lines back to
+  back, at the stride's four-byte pixel count (*inferred*: the playback
+  packing assumed for capture, with a pixel-pattern test; on the model Smoke's
+  Input Clip monitor draws the bars and the moving box correctly from these
+  bytes). An unreachable list or page sets status bit 9 on the end of DMA
+  (*approximation*: the meaning of the error bits is *unknown*).
+- The source is a built-in test pattern, or a Y4M file named by the
+  ``capture-y4m`` property. The frame count advances by one per captured
+  frame, is part of the saved state, and a reset clears it.
+- Setup bits other than 3:2, 10 and 13 that are set on a capture setup are
+  logged as unimplemented; the rounding bits have no effect on 8-bit
+  sources. Whether the model's status bit 3 interrupts depends on the
+  guest's enable bits; the capture base ``0x211`` has no bit 3, so a guest that
+  waits for an interrupt on it gets none (*unknown*).
+- Not done: the live input preview. It is composited on the video board into
+  the graphics output through the board's hardware overlay window, which the
+  graphics model does not decode, so a capture produces no picture on a
+  console.
+
 .. _sgi-galileo-model:
 
 Model
@@ -407,9 +490,10 @@ board's probe byte reads ``0xff`` (*software expectation*). With it, bit 7
 of the graphics board's ``0x071708`` byte reads clear (*inferred*, see
 :doc:`mgras`); Smoke's board search needs that. The ``field-period-ns``
 property sets the field period, and ``out-sink`` names a video sink for
-the frames of :ref:`sgi-galileo-vgi1`. The guest needs the 2 x 50 MiB of low
-memory the driver reserves when the machine has more than 1.5 GiB (*software
-expectation*); the model does nothing about it.
+the frames of :ref:`sgi-galileo-vgi1`, and ``capture-y4m`` a Y4M file for
+:ref:`sgi-galileo-video-in` (the test pattern without it). The guest needs
+the 2 x 50 MiB of low memory the driver reserves when the machine has more
+than 1.5 GiB (*software expectation*); the model does nothing about it.
 
 .. _sgi-galileo-limits:
 
@@ -419,12 +503,13 @@ Model limits
 Each of these is unimplemented, and an access that reaches one is logged
 as such where it can be told apart:
 
-- DMA input, any trigger event besides status bit 4 at a start, a list
+- Any trigger event besides status bit 4 at a start, a list
   longer than one page, the second channel's use (the driver sets it up and
   never queues on it) and the Smoke restart loop described above.
 - The keyer, colour lookup tables and the EDH parts behind I2C. Their
   registers are plain storage (*approximation*).
-- A video signal source, the console, genlock and the second video DMA chip.
+- A video signal source besides the test pattern and a Y4M file, the
+  console, genlock and the second video DMA chip.
 - The compression board.
 - Channel registers other than the ten above, and accesses that are not 8
   bytes.
@@ -454,3 +539,23 @@ unreachable page list and the trigger abort. It also checks a held vertical
 waiting for the next grid field, the end of DMA never riding a vertical when
 the guest masks its enable bit, and a migration between the second vertical
 and its end, after which the counter and both timers resume.
+
+``capture-transfer``, ``capture-frames``, ``capture-stop``,
+``capture-abort``, ``capture-error``, ``capture-stride-small``,
+``capture-y4m``, ``capture-reset`` and ``capture-migrate`` cover the capture
+direction: the event order and counters, the bytes in guest memory against the
+pattern (across a page boundary, with the bytes around the frame untouched),
+the box stepping between frames, stop, the trigger abort, bit 9 on an
+unreachable list or a stride under a pixel, a Y4M file in colour looping,
+a reset that restarts the frame count, and a migration before the end of DMA
+after which the frame count carries on. ``playback-no-write`` checks the
+other way: a playback setup word, with bit 10 clear, writes nothing into the
+pages of its list. ``tests/unit/test-sgi-video-source.c`` checks the pattern
+and the Y4M reader, including a colour frame in each layout.
+
+``cadence-playback`` and ``cadence-capture`` walk two queued requests through
+the status reads: ``0x23``, ``0x01``, ``0x08``, ``0x23``, ``0x01``, ``0x08``,
+with the field counter stepping on the verticals only, the next request queued
+on seeing the first start vertical (two deep), and the end of DMA never in the
+same read as a vertical. This is the two-field request rule the video driver
+needs (*software expectation*); one-field modes are not modelled.
