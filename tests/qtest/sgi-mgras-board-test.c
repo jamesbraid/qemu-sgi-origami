@@ -397,6 +397,18 @@ static void test_hq_status_bringup_bit(void)
 }
 
 
+/* A video DMA start shows busy in the status until it is polled once. */
+static void test_hq_status_video_dma_busy(void)
+{
+    mgras_reset();
+
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS) & 0x1000, ==, 0);
+    qtest_writel(qts, MGRAS_REG(0x081010), 0x11);
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS) & 0x1000, ==, 0x1000);
+    g_assert_cmphex(qtest_readl(qts, REG_HQ_STATUS) & 0x1000, ==, 0);
+}
+
+
 static void test_hq_status_hiwater_poll_bit(void)
 {
     mgras_reset();
@@ -1690,6 +1702,9 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/hq-status-hiwater-poll-bit",
         test_hq_status_hiwater_poll_bit, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/hq-status-video-dma-busy",
+        test_hq_status_video_dma_busy, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/hq-status-independent-of-error",
         test_hq_status_independent_of_sticky_error, true);
