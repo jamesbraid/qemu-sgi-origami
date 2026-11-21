@@ -34,6 +34,7 @@ pub struct State {
     pll: Box<[u32]>,
     mc: Box<[u32]>,
     gen: u64,
+    memory: u32,
 }
 
 impl State {
@@ -50,8 +51,13 @@ impl State {
         for &o in regs::EXTRA {
             defined[(o / 4) as usize] = true;
         }
-        for &(o, _) in regs::ROM_REGS {
+        for &(o, _) in regs::ROM_REGS.iter().chain(regs::LINUX_REGS) {
             defined[(o / 4) as usize] = true;
+        }
+        for o in (regs::SURFACE_BASE..regs::SURFACE_BASE + 0x10 * regs::SURFACES).step_by(4) {
+            if regs::is_surface_reg(o) {
+                defined[(o / 4) as usize] = true;
+            }
         }
         for o in [
             regs::CLOCK_CNTL_INDEX,
@@ -77,7 +83,20 @@ impl State {
             pll: vec![0; PORT_REGS].into_boxed_slice(),
             mc: vec![0; PORT_REGS].into_boxed_slice(),
             gen: 0,
+            memory: 0,
         }
+    }
+
+    /// The board memory in bytes, as `CONFIG_MEMSIZE` and `CONFIG_APER_SIZE` read it (*inferred*:
+    /// the model's BAR is all of the memory).
+    pub fn set_memory(&mut self, bytes: u64) {
+        self.memory = u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.regs[(regs::CONFIG_MEMSIZE / 4) as usize] = self.memory;
+        self.regs[(regs::CONFIG_APER_SIZE / 4) as usize] = self.memory;
+    }
+
+    pub fn memory(&self) -> u64 {
+        u64::from(self.memory)
     }
 
     /// Whether the definitions (or the scratch window) name `off`.

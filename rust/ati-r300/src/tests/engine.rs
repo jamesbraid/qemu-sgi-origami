@@ -332,6 +332,40 @@ fn a_state_from_another_version_or_a_torn_one_is_refused() {
 }
 
 #[test]
+fn a_version_3_state_loads_with_the_board_memory_registers_set() {
+    let mut a = bench();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    a.eng.save(&mut chunks).unwrap();
+    // Version 3 saved zeros in CONFIG_MEMSIZE and CONFIG_APER_SIZE (the registers come first).
+    chunks[0].bytes[4] = 3;
+    let cp = chunks.iter_mut().find(|c| c.name == "cp").unwrap();
+    cp.bytes[0xf8..0xfc].fill(0);
+    cp.bytes[0x108..0x10c].fill(0);
+    a.eng.load(&mut VecSource::new(chunks)).unwrap();
+    assert_eq!(
+        (a.rd(0xf8), a.rd(0x108)),
+        (VRAM_BYTES as u32, VRAM_BYTES as u32)
+    );
+    a.eng.reset().unwrap();
+    assert_eq!(
+        a.rd(0xf8),
+        VRAM_BYTES as u32,
+        "a load keeps the memory size for a reset"
+    );
+}
+
+#[test]
+fn a_version_4_state_keeps_the_board_memory_across_a_load_and_a_reset() {
+    let mut a = bench();
+    let mut chunks: Vec<Chunk> = Vec::new();
+    a.eng.save(&mut chunks).unwrap();
+    a.eng.load(&mut VecSource::new(chunks)).unwrap();
+    assert_eq!(a.rd(0xf8), VRAM_BYTES as u32);
+    a.eng.reset().unwrap();
+    assert_eq!(a.rd(0xf8), VRAM_BYTES as u32);
+}
+
+#[test]
 fn reset_returns_the_registers_and_the_pending_draw_state_to_power_on() {
     let mut b = bench();
     draw_with(

@@ -217,7 +217,9 @@ impl<M: HostMem> Cp<M> {
             stats,
             now_ns: _,
         } = self;
+        let memory = st.memory();
         *st = State::new();
+        st.set_memory(memory);
         (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
         me_ram.fill(0);
         (*me_addr, *me_hi, *int_status) = (0, 0, 0);
@@ -241,6 +243,11 @@ impl<M: HostMem> Cp<M> {
 
     pub fn irq_levels(&self) -> u64 {
         self.levels.load(Ordering::Acquire)
+    }
+
+    /// The board memory size, for the configuration registers.
+    pub fn set_memory(&mut self, bytes: u64) {
+        self.st.set_memory(bytes);
     }
 
     pub fn mem(&self) -> &M {
@@ -362,6 +369,7 @@ impl<M: HostMem> Cp<M> {
         // Read and check everything into locals first: a refused state leaves this one untouched.
         let mut g = Get(bytes);
         let mut st = State::new();
+        st.set_memory(self.st.memory());
         st.load(&mut g)?;
         let (rptr, wptr) = (g.u32()?, g.u32()?);
         let since_wb = g.u64()?;
