@@ -270,7 +270,7 @@ static void divo_read_block(SGIDivoLincState *s, uint64_t word, size_t len)
 /* The two 32-bit halves of a doubleword in a DMA buffer, host word order. */
 static uint64_t divo_dma_u64(const uint8_t *p)
 {
-    return ((uint64_t)ldl_le_p(p) << 32) | ldl_le_p(p + 4);
+    return ((uint64_t)(uint32_t)ldl_le_p(p) << 32) | (uint32_t)ldl_le_p(p + 4);
 }
 
 /* Bytes in a row of memory: control word 2 in dwords, else 16 bits a pixel. */
@@ -362,14 +362,6 @@ static void divo_play_frame(SGIDivoLincState *s, uint64_t word)
     }
     for (i = 0; i < pages; i++) {
         uint64_t page = divo_dma_u64(list + 8 * i);
-
-        /*
-         * A page the host reached with a 32-bit direct address comes sign
-         * extended. It is the page's hub address on the descriptor's widget.
-         */
-        if (extract64(page, 32, 32) == 0xffffffff) {
-            page = (desc & ~MAKE_64BIT_MASK(0, 60)) | (uint32_t)page;
-        }
 
         if (pci_dma_read(pdev, page, data + i * DMA_PAGE_SIZE,
                          DMA_PAGE_SIZE) != MEMTX_OK) {

@@ -23,9 +23,12 @@
 #define LINC_DEVICE_ID      0x0002
 #define LINC_SLOT           2
 #define BRIDGE_INT_STATUS   0x40000104ULL
+#define BRIDGE_DIRECT_MAP   0x40000084ULL
 #define TRANSFER_RAM        0x02000000ULL
 /* The board's DMA names widget 8, which this head answers with a copy. */
 #define HUB_ALIAS(a)        ((8ULL << 48) | (a))
+/* The same transfer RAM again, 2 GiB higher. */
+#define HIGH_RAM            (0x80000000ULL | TRANSFER_RAM)
 
 #define CFG_BAR1            0x14
 #define MAILBOX             0x4400000
@@ -97,6 +100,8 @@ static void divo_open(Divo *t, void *obj, QGuestAllocator *alloc)
     t->alloc = alloc;
     qtest_sysbus_mmio_map(t->qts, "/machine/peripheral/hub-ram", 0,
                           HUB_ALIAS(TRANSFER_RAM));
+    qtest_sysbus_mmio_map(t->qts, "/machine/peripheral/hub-ram-high", 0,
+                          HUB_ALIAS(HIGH_RAM));
     qpci_device_enable(t->dev);
     t->bar = qpci_iomap(t->dev, 0, NULL);
 }
@@ -574,15 +579,26 @@ static uint64_t make_buffer(Divo *t, unsigned pages, uint8_t seed)
     g_autofree uint8_t *bytes = g_malloc(pages * PAGE);
     g_autofree uint8_t *list = g_malloc(8 * pages);
 
+    /* The direct window reaches widget 8 at offset zero. */
+    qtest_writel(t->qts, BRIDGE_DIRECT_MAP, 8u << 20);
     for (unsigned i = 0; i < pages * PAGE; i++) {
         bytes[i] = seed + i * 7 + (i >> 8);
     }
     qtest_memwrite(t->qts, HUB_ALIAS(data), bytes, pages * PAGE);
     for (unsigned i = 0; i < pages; i++) {
-        /* Odd pages are 32-bit direct addresses, sign extended. */
+        /* Odd pages are 32-bit direct addresses, zero extended. */
         if (i & 1) {
-            stq_be_p(list + 8 * i,
-                     0xffffffff00000000ULL | (uint32_t)(data + i * PAGE));
+            stq_be_p(list + 8 * i, 0x80000000ULL | (uint32_t)(data + i * PAGE));
+        } else if (i % 4 == 0) {
+            /*
+             * A 64-bit address of a page above 2 GiB: its low word has bit 31
+             * set. The copy the direct window would reach by mistake is wrong.
+             */
+            uint64_t high = 0x80000000ULL | (data + i * PAGE);
+
+            qtest_memset(t->qts, HUB_ALIAS(data + i * PAGE), 0x5a, PAGE);
+            qtest_memwrite(t->qts, HUB_ALIAS(high), bytes + i * PAGE, PAGE);
+            stq_be_p(list + 8 * i, (1ULL << 63) | high);
         } else {
             stq_be_p(list + 8 * i, (1ULL << 63) | (data + i * PAGE));
         }
@@ -917,6 +933,8 @@ static void divo_register_nodes(void)
     g_assert(dir);
     sink_path = g_build_filename(dir, "out.y4m", NULL);
     before = g_strdup_printf("-device sgi-xio-test-target,id=hub-ram,size=16M "
+                             "-device sgi-xio-test-target,id=hub-ram-high,"
+                             "size=16M "
                              "-device sgi-video-file-sink,id=rec,path=%s",
                              sink_path);
     opts.before_cmd_line = g_steal_pointer(&before);
