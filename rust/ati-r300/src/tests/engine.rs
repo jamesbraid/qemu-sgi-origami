@@ -245,6 +245,33 @@ fn display_tiling_flip_and_stereo_bits_are_refused_not_scanned_out_as_linear() {
 }
 
 #[test]
+fn the_dac_crc_changes_with_the_picture_and_reads_zero_unless_enabled() {
+    let mut b = bench();
+    b.wr(0x50, 1 << 25 | 6 << 8);
+    b.wr(0x200, 7 << 16);
+    b.wr(0x208, 7 << 16);
+    b.wr(0x22c, 8);
+    b.poke(0, &[0x11; 64 * 4]);
+    let crc = |b: &mut Bench| (b.rd(DAC_CRC_BG), b.rd(DAC_CRC_R));
+    assert_eq!(crc(&mut b), (0, 0), "not enabled");
+    b.wr(DAC_CNTL, 1 << 19);
+    assert_eq!(crc(&mut b), (0, 0), "both enable bits are needed");
+    b.wr(DAC_CNTL, DAC_CRC_EN);
+    let a = crc(&mut b);
+    assert_ne!(a, (0, 0));
+    assert_eq!(crc(&mut b), a, "the same picture, the same signature");
+    assert_eq!(
+        (a.0 & !0x03ff_03ff, a.1 & !0x003f_03ff),
+        (0, 0),
+        "fields as the diagnostics read them"
+    );
+    b.poke(100, &[0x22]);
+    assert_ne!(crc(&mut b), a, "a changed pixel changes it");
+    b.wr(DAC_CNTL, 0);
+    assert_eq!(crc(&mut b), (0, 0), "stopped and cleared");
+}
+
+#[test]
 fn hyper_z_clears_and_push_mode_are_reported_not_swallowed() {
     let mut b = bench();
     b.submit(&[t3(crate::packet::op::CLEAR_HIZ, 3), 0, 4, 0]);

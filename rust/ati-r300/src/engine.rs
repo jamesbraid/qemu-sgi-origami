@@ -19,6 +19,7 @@ use crate::packet::op;
 use crate::pipeline::{self, Config, Source};
 use crate::prim;
 use crate::raster::{Triangle, Vertex};
+use crate::regs;
 use crate::rop;
 use crate::scanout::{self, Head};
 use crate::shader::fragment::FragmentState;
@@ -637,6 +638,21 @@ impl<M: HostMem> R300Engine<M> {
         Ok(Some((mode.width, mode.height)))
     }
 
+    /// A DAC CRC register: the signature of head 1's picture while `DAC_CNTL` enables it, else 0.
+    fn dac_crc(&mut self, off: u32) -> u32 {
+        let mut px = Vec::new();
+        let on = self.cp.state().reg(regs::DAC_CNTL) & regs::DAC_CRC_EN == regs::DAC_CRC_EN;
+        if !on || !matches!(self.picture(Head::One, &mut px), Ok(Some(_))) {
+            return 0;
+        }
+        let (bg, r) = scanout::dac_crc(&px);
+        if off == regs::DAC_CRC_BG {
+            bg
+        } else {
+            r
+        }
+    }
+
     /// One slice of work: a slice of the draw in progress, or the next op from the stream.
     fn step(&mut self) -> Step {
         if let Some(job) = self.job.take() {
@@ -732,6 +748,10 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn read(&mut self, off: u32, bits: u32) -> Read {
+        let crc = bits == 32 && matches!(off, regs::DAC_CRC_BG | regs::DAC_CRC_R);
+        if crc && self.cp.fault().is_none() {
+            return Read::Value(u64::from(self.dac_crc(off)));
+        }
         self.cp.read(off, bits)
     }
 
