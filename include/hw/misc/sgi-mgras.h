@@ -48,6 +48,8 @@ static inline bool sgi_mgras_option_window_claims(hwaddr addr)
 typedef struct SGIMgrasOptionWindowOps {
     uint8_t (*read)(void *opaque, hwaddr addr);
     void (*write)(void *opaque, hwaddr addr, uint8_t value);
+    /* Optional: the head is about to be cleaned up. */
+    void (*head_gone)(void *opaque);
 } SGIMgrasOptionWindowOps;
 
 /* GE11 program words a download slot holds: 59392 lines of three. */

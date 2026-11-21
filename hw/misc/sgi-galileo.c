@@ -16,6 +16,7 @@
 #include "hw/core/irq.h"
 #include "hw/mips/sgi/sgi-synthetic-serial.h"
 #include "hw/mips/sgi/xio-board.h"
+#include "hw/display/sgi/scanout-overlay.h"
 #include "hw/display/sgi/video-io.h"
 #include "hw/display/sgi/video-source.h"
 #include "hw/misc/sgi-mgras.h"
@@ -124,6 +125,47 @@ static const uint16_t blk_last[BLK_COUNT] = { 38, 80, 39, 5 };
 #define CH_SETUP_CAPTURE BIT(10)
 #define CH_SETUP_MODELLED (CH_SETUP_ACTIVE | CH_SETUP_CAPTURE | BIT(13))
 
+/*
+ * Live preview, per window w: blender registers 16 * w + 0..7 and CC1
+ * registers 8 + 8 * w + 0..4; CC1 5 and 6 (vertical start) are ignored.
+ */
+#define PV_AB_STRIDE    0x10
+#define PV_AB_X_LO      0
+#define PV_AB_X_HI      1
+#define PV_AB_Y_LO      2
+#define PV_AB_Y_HI      3
+#define PV_AB_FINE      4
+#define PV_AB_CTRL      5
+#define PV_AB_FREEZE    6
+#define PV_AB_DECIM     7
+#define PV_CTRL_ENABLE  BIT(0)
+#define PV_CTRL_DEINT   BIT(1)
+#define PV_CTRL_OFFSET  BIT(2)
+#define PV_CTRL_ZOOM(c) ((c) >> 3 & 7)
+#define PV_CTRL_KNOWN   0x3f
+#define PV_CC_FIRST     0x08
+#define PV_CC_STRIDE    8
+#define PV_CC_LEFT      0
+#define PV_CC_RIGHT     1
+#define PV_CC_TOPBOT    2
+#define PV_CC_TOP       3
+#define PV_CC_BOTTOM    4
+/* CC1 indirect 2 (window B) and 4 (C): bit 7 latches the window registers. */
+#define PV_LATCH_B_REG  2
+#define PV_LATCH_C_REG  4
+#define PV_LATCH_BIT    0x80
+#define PV_SCREEN_W     1280
+#define PV_SCREEN_H     1024
+/* Approximation: the NTSC raster, as the Smoke capture asks for it. */
+#define PV_VIDEO_W      720
+#define PV_VIDEO_H      486
+
+typedef struct GalPreview {
+    uint8_t *buf;
+    uint64_t frame, generation;
+    bool valid;
+} GalPreview;
+
 typedef struct GalReq {
     uint64_t start_offset, page_list;
 } GalReq;
@@ -168,6 +210,16 @@ struct GalState {
     uint8_t tmi[TMI_LAST + 1];
     uint8_t blend2[BLEND_LAST2 + 1];
     bool tmi_start;
+
+    SGIOverlayProvider pv_provider;
+    SGIScanout *pv_head;
+    /* What each window shows: A follows the registers, B and C latch. */
+    uint8_t pv_ab[SGI_OVERLAY_WINDOWS][8];
+    uint8_t pv_cc[SGI_OVERLAY_WINDOWS][8];
+    bool pv_pending[SGI_OVERLAY_WINDOWS];
+    int64_t pv_at[SGI_OVERLAY_WINDOWS];
+    uint64_t pv_freeze_frame[SGI_OVERLAY_WINDOWS];
+    GalPreview pv[SGI_OVERLAY_WINDOWS];
 };
 
 static void gal_unimp(const char *what, hwaddr addr, bool write)
@@ -231,6 +283,193 @@ static void gal_field_tick(void *opaque)
     timer_mod(s->field_timer, gal_next_field(s));
 }
 
+/* ---- Live preview ---- */
+
+/* The live source's frame number: the NTSC frame, two fields, of now. */
+static uint64_t gal_pv_live_frame(GalState *s)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / (2 * s->field_period_ns);
+}
+
+static const uint8_t *gal_pv_ab(GalState *s, unsigned w)
+{
+    return &s->ind[BLK_BLEND][w * PV_AB_STRIDE];
+}
+
+static const uint8_t *gal_pv_cc(GalState *s, unsigned w)
+{
+    return &s->ind[BLK_CC1][PV_CC_FIRST + w * PV_CC_STRIDE];
+}
+
+/* Window A follows its registers; B and C take them at a field boundary. */
+static void gal_pv_sync(GalState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    for (unsigned w = 0; w < SGI_OVERLAY_WINDOWS; w++) {
+        if (w && !(s->pv_pending[w] && now >= s->pv_at[w])) {
+            continue;
+        }
+        s->pv_pending[w] = false;
+        memcpy(s->pv_ab[w], gal_pv_ab(s, w), sizeof(s->pv_ab[w]));
+        memcpy(s->pv_cc[w], gal_pv_cc(s, w), sizeof(s->pv_cc[w]));
+    }
+}
+
+/* Log what the model has no behaviour for; the bytes are stored anyway. */
+static void gal_pv_write(GalState *s, unsigned blk, unsigned idx,
+                         uint8_t old, uint8_t value)
+{
+    unsigned w, r;
+
+    if (blk == BLK_CC1 &&
+        (idx == PV_LATCH_B_REG || idx == PV_LATCH_C_REG) &&
+        (value & ~old & PV_LATCH_BIT)) {
+        w = idx == PV_LATCH_B_REG ? 1 : 2;
+        s->pv_pending[w] = true;
+        s->pv_at[w] = gal_next_field(s);
+    }
+    if (blk != BLK_BLEND || idx / PV_AB_STRIDE >= SGI_OVERLAY_WINDOWS ||
+        idx % PV_AB_STRIDE > PV_AB_DECIM) {
+        return;
+    }
+    w = idx / PV_AB_STRIDE;
+    r = idx % PV_AB_STRIDE;
+    switch (r) {
+    case PV_AB_CTRL:
+        if (value & ~PV_CTRL_KNOWN) {
+            gal_unimp("window control bits", idx, true);
+        }
+        if (PV_CTRL_ZOOM(value) == 7) {
+            gal_unimp("zoom field 7", idx, true);
+        }
+        break;
+    case PV_AB_FREEZE:
+        if ((value & ~old & 1)) {
+            s->pv_freeze_frame[w] = gal_pv_live_frame(s);
+        }
+        if (value & ~1) {
+            gal_unimp("window freeze bits", idx, true);
+        }
+        break;
+    case PV_AB_DECIM:
+        if (value & ~7) {
+            gal_unimp("window decimation bits", idx, true);
+        }
+        break;
+    default:
+        break;
+    }
+    if ((r == PV_AB_CTRL || r == PV_AB_DECIM) &&
+        PV_CTRL_ZOOM(gal_pv_ab(s, w)[PV_AB_CTRL]) &&
+        (gal_pv_ab(s, w)[PV_AB_DECIM] & 7)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-galileo: window %c has a zoom "
+                      "and a decimation; the zoom is used\n", 'A' + w);
+    }
+}
+
+/* A value of n bits, two's complement. */
+static int32_t gal_pv_signed(unsigned value, unsigned n)
+{
+    return sextract32(value, 0, n);
+}
+
+static void gal_pv_decode(const uint8_t *ab, const uint8_t *cc,
+                          SGIOverlayWindow *win)
+{
+    unsigned left = 5 * cc[PV_CC_LEFT] + (ab[PV_AB_FINE] & 7);
+    unsigned right = 5 * cc[PV_CC_RIGHT] + (ab[PV_AB_FINE] >> 3 & 7);
+    unsigned top = (cc[PV_CC_TOPBOT] & 3) << 8 | cc[PV_CC_TOP];
+    unsigned bottom = (cc[PV_CC_TOPBOT] >> 2 & 3) << 8 | cc[PV_CC_BOTTOM];
+    unsigned zoom = PV_CTRL_ZOOM(ab[PV_AB_CTRL]);
+    unsigned decim = ab[PV_AB_DECIM] & 7;
+
+    /* The right and bottom edges name the last pixel and line. */
+    win->left = MIN(left, PV_SCREEN_W);
+    win->right = MIN(right + 1, PV_SCREEN_W);
+    win->top = MIN(top, PV_SCREEN_H);
+    win->bottom = MIN(bottom + 1, PV_SCREEN_H);
+    win->scale = SGI_OVERLAY_CROP;
+    win->scale_num = zoom && zoom < 7 ? zoom + 1 : 1;
+    win->scale_den = !zoom && decim ? decim + 1 : 1;
+    if (ab[PV_AB_CTRL] & PV_CTRL_OFFSET) {
+        win->src_x = gal_pv_signed(ab[PV_AB_X_HI] << 8 | ab[PV_AB_X_LO], 10);
+        win->src_y = gal_pv_signed(ab[PV_AB_Y_HI] << 8 | ab[PV_AB_Y_LO], 9);
+    }
+}
+
+static bool gal_pv_frame(GalState *s, unsigned w, uint64_t n,
+                         SGIOverlayFrame *frame)
+{
+    GalPreview *p = &s->pv[w];
+
+    if (!p->buf) {
+        p->buf = g_malloc(PV_VIDEO_W * PV_VIDEO_H * 3);
+    }
+    if (!p->valid || p->frame != n) {
+        if (!sgi_video_source_bgr(s->source, n, PV_VIDEO_W, PV_VIDEO_H,
+                                  p->buf)) {
+            return false;
+        }
+        p->valid = true;
+        p->frame = n;
+        p->generation++;
+    }
+    *frame = (SGIOverlayFrame) {
+        .format = SGI_OVERLAY_B8G8R8, .width = PV_VIDEO_W,
+        .height = PV_VIDEO_H, .stride = PV_VIDEO_W * 3, .data = p->buf,
+        .generation = p->generation,
+    };
+    return true;
+}
+
+static void gal_pv_get_windows(void *opaque,
+                               SGIOverlayWindow win[SGI_OVERLAY_WINDOWS])
+{
+    GalState *s = opaque;
+
+    gal_pv_sync(s);
+    for (unsigned w = 0; w < SGI_OVERLAY_WINDOWS; w++) {
+        const uint8_t *ab = s->pv_ab[w];
+        bool frozen = gal_pv_ab(s, w)[PV_AB_FREEZE] & 1;
+
+        if (!(ab[PV_AB_CTRL] & PV_CTRL_ENABLE)) {
+            continue;
+        }
+        gal_pv_decode(ab, s->pv_cc[w], &win[w]);
+        if (win[w].right <= win[w].left || win[w].bottom <= win[w].top ||
+            !gal_pv_frame(s, w, frozen ? s->pv_freeze_frame[w] :
+                                         gal_pv_live_frame(s),
+                          &win[w].frame)) {
+            win[w] = (SGIOverlayWindow) { };
+            continue;
+        }
+        win[w].enable = true;
+    }
+}
+
+/* The head's scan-out may not exist yet; the option window retries. */
+static void gal_pv_attach(GalState *s)
+{
+    SGIScanout *head;
+
+    if (s->pv_head || !s->graphics) {
+        return;
+    }
+    head = sgi_mgras_scanout(s->graphics);
+    if (head && sgi_scanout_overlay_register(head, &s->pv_provider)) {
+        s->pv_head = head;
+    }
+}
+
+static void gal_pv_detach(GalState *s)
+{
+    if (s->pv_head) {
+        sgi_scanout_overlay_unregister(s->pv_head, &s->pv_provider);
+        s->pv_head = NULL;
+    }
+}
+
 static uint8_t gal_ind_read(GalState *s, unsigned blk, unsigned idx)
 {
     if (!gal_ind_valid(blk, idx)) {
@@ -250,15 +489,19 @@ static uint8_t gal_ind_read(GalState *s, unsigned blk, unsigned idx)
 static void gal_ind_write(GalState *s, unsigned blk, unsigned idx,
                            uint8_t value)
 {
+    uint8_t old;
+
     if (!gal_ind_valid(blk, idx)) {
         qemu_log_mask(LOG_GUEST_ERROR, "sgi-galileo: %s indirect %u is "
                       "out of range\n", blk_name[blk], idx);
         return;
     }
+    old = s->ind[blk][idx];
     s->ind[blk][idx] = value;
     if (blk == BLK_CC1 && idx == CC1_FIELD_CONTROL) {
         gal_field_update(s);
     }
+    gal_pv_write(s, blk, idx, old, value);
 }
 
 static uint8_t gal_option_read_reg(void *opaque, hwaddr addr)
@@ -372,12 +615,23 @@ static uint8_t gal_option_read(void *opaque, hwaddr addr)
 static void gal_option_write(void *opaque, hwaddr addr, uint8_t value)
 {
     trace_sgi_galileo_option(addr, value, true);
+    gal_pv_attach(opaque);
     gal_option_write_reg(opaque, addr, value);
+}
+
+/* The graphics board is going: its scan-out must not keep the provider. */
+static void gal_head_gone(void *opaque)
+{
+    GalState *s = opaque;
+
+    gal_pv_detach(s);
+    s->graphics = NULL;
 }
 
 static const SGIMgrasOptionWindowOps gal_option_window_ops = {
     .read = gal_option_read,
     .write = gal_option_write,
+    .head_gone = gal_head_gone,
 };
 
 /* ---- The GIO window ---- */
@@ -825,6 +1079,10 @@ static bool gal_build_widget(SGIXioBoardState *board, Error **errp)
                    "a board");
         return false;
     }
+    s->pv_provider = (SGIOverlayProvider) {
+        .get_windows = gal_pv_get_windows, .opaque = s,
+    };
+    gal_pv_attach(s);
     s->field_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gal_field_tick, s);
     s->dma_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gal_dma_tick, s);
     s->end_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gal_dma_end_timer, s);
@@ -843,8 +1101,13 @@ static void gal_unrealize(DeviceState *dev)
     GalState *s = SGI_GALILEO(dev);
 
     dc->parent_unrealize(dev);
+    gal_pv_detach(s);
     if (s->graphics) {
         sgi_mgras_detach_option_window(s->graphics, s);
+    }
+    for (unsigned w = 0; w < SGI_OVERLAY_WINDOWS; w++) {
+        g_free(s->pv[w].buf);
+        s->pv[w].buf = NULL;
     }
     timer_free(s->field_timer);
     s->field_timer = NULL;
@@ -873,6 +1136,10 @@ static void gal_reset_hold(Object *obj, ResetType type)
     memset(s->tmi, 0, sizeof(s->tmi));
     memset(s->blend2, 0, sizeof(s->blend2));
     s->tmi_start = false;
+    memset(s->pv_ab, 0, sizeof(s->pv_ab));
+    memset(s->pv_cc, 0, sizeof(s->pv_cc));
+    memset(s->pv_pending, 0, sizeof(s->pv_pending));
+    memset(s->pv_freeze_frame, 0, sizeof(s->pv_freeze_frame));
     s->tmi[TMI_REVISION_REG] = GAL_TMI_REVISION;
     s->direct[BLK_CSC][CSC_DIRECT_REVISION] = GAL_CSC_REVISION;
     memset(s->ch, 0, sizeof(s->ch));
@@ -938,6 +1205,35 @@ static const VMStateDescription vmstate_gal_chan = {
     },
 };
 
+static bool gal_pv_needed(void *opaque)
+{
+    GalState *s = opaque;
+    unsigned acc = 0;
+
+    for (unsigned w = 0; w < SGI_OVERLAY_WINDOWS; w++) {
+        acc |= s->pv_pending[w] | s->pv_freeze_frame[w];
+        for (unsigned i = 0; i < 8; i++) {
+            acc |= s->pv_ab[w][i] | s->pv_cc[w][i];
+        }
+    }
+    return acc;
+}
+
+static const VMStateDescription vmstate_gal_preview = {
+    .name = TYPE_SGI_GALILEO ".preview",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = gal_pv_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8_2DARRAY(pv_ab, GalState, SGI_OVERLAY_WINDOWS, 8),
+        VMSTATE_UINT8_2DARRAY(pv_cc, GalState, SGI_OVERLAY_WINDOWS, 8),
+        VMSTATE_BOOL_ARRAY(pv_pending, GalState, SGI_OVERLAY_WINDOWS),
+        VMSTATE_INT64_ARRAY(pv_at, GalState, SGI_OVERLAY_WINDOWS),
+        VMSTATE_UINT64_ARRAY(pv_freeze_frame, GalState, SGI_OVERLAY_WINDOWS),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_gal = {
     .name = TYPE_SGI_GALILEO,
     .version_id = 1,
@@ -954,6 +1250,10 @@ static const VMStateDescription vmstate_gal = {
         VMSTATE_UINT32(capture_frame, GalState),
         VMSTATE_STRUCT_ARRAY(ch, GalState, 2, 0, vmstate_gal_chan, GalChan),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_gal_preview,
+        NULL
     },
 };
 

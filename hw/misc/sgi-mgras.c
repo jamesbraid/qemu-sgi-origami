@@ -2579,6 +2579,9 @@ static void mgras_unrealize(DeviceState *dev)
     if (s->test_option_window) {
         sgi_scanout_overlay_unregister(&s->scanout, &s->test_overlay);
     }
+    if (s->option_window_ops && s->option_window_ops->head_gone) {
+        s->option_window_ops->head_gone(s->option_window_opaque);
+    }
     sgi_scanout_cleanup(&s->scanout);
     address_space_destroy(&s->fabric_as);
     g_free(s->host);

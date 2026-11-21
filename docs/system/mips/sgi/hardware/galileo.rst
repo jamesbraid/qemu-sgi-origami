@@ -515,10 +515,123 @@ What the model does:
   on the guest's enable bits. Smoke 5.0 writes ``0x2f1b``, which has it; a
   guest that takes the ``0x211`` branch gets no end-of-DMA interrupt
   (*unknown* for the model).
-- Not done: the live input preview. It is composited on the video board into
-  the graphics output through the board's hardware overlay window, which the
-  graphics model does not decode, so a capture produces no picture on a
-  console.
+- The live input preview is separate from the capture; see
+  :ref:`sgi-galileo-preview`.
+
+.. _sgi-galileo-preview:
+
+Live preview
+============
+
+The video board mixes the input over the graphics output in three windows,
+A, B and C, with no graphics-side writes (*software expectation*, from the
+shipped IRIX 6.5 Octane video driver and video library). The model decodes the
+window registers and hands them to the graphics board's scan-out as overlay
+windows (:ref:`sgi-video-io`), which composites them over the picture; a
+console, a screendump and a viewer all show them. The registers are the
+blender block's (``AB`` below, registers 0 to 38) and the CC1 block's
+(``CC``). Window *w* (A 0, B 1, C 2) uses AB registers ``16 * w + n`` and CC
+registers ``8 + 8 * w + n``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Register
+     - What
+     - Rating
+   * - CC 0, 1
+     - left and right edge, in units of five pixels
+     - *software expectation*
+   * - CC 2
+     - bits 1:0 top and bits 3:2 bottom, each bits 9:8 of the line
+     - *software expectation*
+   * - CC 3, 4
+     - top and bottom line, low byte
+     - *software expectation*
+   * - AB 4
+     - bits 2:0 the left edge's remainder, bits 5:3 the right edge's
+     - *software expectation*
+   * - AB 5
+     - bit 0 window on, bit 1 deinterlace, bit 2 offset enable, bits 5:3
+       zoom
+     - *software expectation*
+   * - AB 6
+     - bit 0 freeze
+     - *software expectation*
+   * - AB 7
+     - decimation, bits 2:0 (windows A and B)
+     - *inferred*
+   * - AB 0, 1 and 2, 3
+     - signed x and y offsets, low byte first
+     - *software expectation* for the registers, *unknown* for the encoding
+   * - CC 5, 6
+     - vertical start: bit 8, then the low byte; stored, no effect
+     - *software expectation* for the registers, *unknown* for the meaning
+   * - CC1 2 (B), 4 (C)
+     - bit 7 set after a write that had it clear latches B or C
+     - *inferred*
+
+What the model does, with each rating:
+
+- An edge is five times its coarse register plus the remainder, in pixels
+  and lines of the graphics screen, from the top left (*inferred* for the
+  units and the origin). The right and bottom edges name the last pixel and
+  line, so the window holds them (*inferred*: the driver clamps the edges to
+  0 to 1279 and 0 to 1023). A window with its right edge before its left, or
+  its bottom before its top, shows nothing. The rectangle alone selects the
+  pixels; there is no keyer, and the window is not keyed against the graphics
+  colour (*software expectation*).
+- AB 5 bit 0 set shows the video. The video layer's own flag to show the
+  graphics is the inverse of it, so a window with the flag clear is on
+  (*software expectation*). Every window is off after a reset, which is
+  an *approximation*: the first-setup values are known to be zero for the
+  flag, deinterlace, freeze and zoom, and the board's power-on value is not.
+- Window A follows its registers. B and C take theirs at a field boundary:
+  after a write that sets CC1 2 bit 7 (B) or CC1 4 bit 7 (C) from clear, the
+  window changes at the next field of the grid
+  of :ref:`sgi-galileo-interrupts`, so the driver's two-step write, ``0x19`` then
+  ``0x99`` for B and ``0x08`` then ``0x88`` for C, takes effect one field later
+  (*inferred*; which register latches which window is *inferred* from the
+  order in which the driver writes them, and what the other bits of those
+  registers do is *unknown*).
+- The zoom field *z* of AB 5 is a zoom of *z* + 1 for 1 to 6, so 2x to 7x, and
+  the decimation field *d* of AB 7 is a decimation of 1/(*d* + 1), 1/2 to 1/8.
+  The video layer refuses both at once. If both are set the model logs it
+  and uses the zoom. A zero in both is 1:1. The mapping to *N*\ -1 and *D*\ -1
+  is *inferred*. The model passes the fraction to the scan-out as the
+  overlay's ``scale_num`` and ``scale_den`` with its crop mode (the screen
+  rectangle's pixel at ``x - left`` shows source pixel ``x - left`` times
+  *D* over *N*), which is an *approximation*: it is a nearest-pixel scale and
+  the board's filtering is *unknown*. A zoom field of 7 is logged as
+  unimplemented and shows 1:1. The decimation register of window C is *unknown*
+  (the driver's entry for it repeats B's, and a register 39 is out of the
+  blender's range), so C has no decimation.
+- The offsets crop the source: the source pixel at the window's top left is
+  ``(x offset, y offset)``, the offsets counting only while AB 5 bit 2 is
+  set (*approximation*). The x offset is taken as ten bits and the y offset
+  as nine, two's complement across the two bytes; the driver clamps them to
+  -512 and -256, and the encoding of the sign and which of the two bytes of
+  window A's y offset is the high one are *unknown*. Source pixels beyond the
+  frame show the graphics.
+- The vertical start is stored and moves nothing (*approximation*). It is in
+  video lines, and the driver computes it to centre a zoomed window
+  (*inferred*), but it is not the source line of the window's top: on the
+  model the driver sets a 720 by 490 window at 1:1 with starts of
+  130, 202, 97 and 175 for the same size at different places, and taking it
+  as a source line cut the picture from the top by that many lines, where the
+  window shows the whole frame.
+- Freeze, AB 6 bit 0, keeps the frame that was current when the bit was set.
+  Clearing it resumes the live frame (*approximation*: the board's
+  behaviour is the bit's name, nothing more).
+- The live frame is the source's (:ref:`sgi-galileo-video-in`: the test
+  pattern or the Y4M file), 720 by 486. Frame *n* is the one that is current
+  after *n* frame periods, two field periods each, of virtual time, so a Y4M
+  file plays at the NTSC rate and loops. The preview needs no capture to run
+  and does not read what a capture wrote. The frame size and the rate are an
+  *approximation*. The deinterlace bit is stored and has no effect
+  (*unknown*).
+- Bits of AB 5, 6 and 7 the table does not name are logged as unimplemented
+  and stored.
 
 .. _sgi-galileo-model:
 
@@ -558,6 +671,9 @@ as such where it can be told apart:
   registers are plain storage (*approximation*).
 - A video signal source besides the test pattern and a Y4M file, the
   console, genlock and the second video DMA chip.
+- Preview windows beyond :ref:`sgi-galileo-preview`: the board's filtering,
+  window C's decimation, interlaced fields and the effect of the deinterlace
+  bit.
 - The compression board.
 - Channel registers other than the ten above, and accesses that are not 8
   bytes.
@@ -600,6 +716,14 @@ the end of DMA after which the frame count carries on. ``playback-no-write``
 checks the other way: a playback setup word, with bit 10 clear, writes nothing
 into the pages of its list. ``tests/unit/test-sgi-video-source.c`` checks the
 pattern and the Y4M reader, including a colour frame in each layout.
+
+``preview-window``, ``preview-enable``, ``preview-latch``, ``preview-zoom``,
+``preview-offset`` and ``preview-freeze`` take a screendump of the graphics
+head to check the preview: the edges against the rectangle, the enable and
+its inverse flag, B and C taking their registers one field after the latch,
+a zoom, a decimation and both at once, the offsets, the vertical start
+having no effect, and a frozen window against a moving source. They run
+through the scan-out's overlay compositor (:ref:`sgi-video-io`).
 
 ``cadence-playback`` and ``cadence-capture`` walk two queued requests through
 the status reads: ``0x23``, ``0x08``, ``0x23``, ``0x08``, with the field
