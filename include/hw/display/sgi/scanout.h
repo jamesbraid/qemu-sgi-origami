@@ -274,6 +274,11 @@ void sgi_scanout_invalidate_plane(SGIScanout *s, const SGIPlane *p,
  */
 void sgi_scanout_set_gpu(SGIScanout *s, const SGIScanoutGpuOps *ops,
                          void *opaque);
+/*
+ * Before the GPU is destroyed: no compose runs or will call done, and the
+ * head stops using the GPU. Does not give a running head CPU frames.
+ */
+void sgi_scanout_gpu_detach(SGIScanout *s);
 /* The family's GPU has finished opening: viewers refused for it may have it. */
 void sgi_scanout_gpu_ready(SGIScanout *s);
 /* Whether viewers may be lent the GPU picture: not while an overlay is on. */

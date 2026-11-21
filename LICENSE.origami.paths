@@ -129,6 +129,7 @@ hw/display/sgi/gbe.c
 hw/display/sgi/gl-context.c
 hw/display/sgi/gpu-board.c
 hw/display/sgi/gpu-lend.c
+hw/display/sgi/gpu-release.c
 hw/display/sgi/meson.build
 hw/display/sgi/pixel-dma.c
 hw/display/sgi/rasterizer.c

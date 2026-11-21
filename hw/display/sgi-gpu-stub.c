@@ -29,6 +29,20 @@ const char *sgi_gpu_lost(SgiGpu *gpu)
     return NULL;
 }
 
+int sgi_gpu_close(void)
+{
+    return 0;
+}
+
+void sgi_gpu_add_release(SgiGpuRelease *r, void (*release)(void *opaque),
+                         void *opaque)
+{
+}
+
+void sgi_gpu_remove_release(SgiGpuRelease *r)
+{
+}
+
 SgiGpuPlane *sgi_gpu_plane_new(SgiGpu *gpu, uint32_t width, uint32_t height)
 {
     return NULL;

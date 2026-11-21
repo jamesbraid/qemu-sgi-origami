@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "qemu/queue.h"
 
 typedef struct SgiGpu SgiGpu;
 typedef struct SgiGpuPlane SgiGpuPlane;
@@ -23,10 +24,25 @@ const char *sgi_gpu_adapter_name(SgiGpu *gpu);
 /* Device loss is fatal; this returns its message once it has happened. */
 const char *sgi_gpu_lost(SgiGpu *gpu);
 /*
- * Destroy the device before exit, once every user has let go of it. 0: done,
- * or never opened; -1: still opening; else how many users still hold it.
+ * Destroy the device before exit. 0: done or never opened; -1: still
+ * opening; else the number of users still holding it.
  */
 int sgi_gpu_close(void);
+
+/* A board's release of its GPU objects, run once before sgi_gpu_close(). */
+typedef struct SgiGpuRelease {
+    void (*release)(void *opaque);
+    void *opaque;
+    QLIST_ENTRY(SgiGpuRelease) next;
+} SgiGpuRelease;
+
+/*
+ * Call release once on orderly exit, last registered first, with the vCPUs
+ * stopped and the BQL held, then close the GPU.
+ */
+void sgi_gpu_add_release(SgiGpuRelease *r, void (*release)(void *opaque),
+                         void *opaque);
+void sgi_gpu_remove_release(SgiGpuRelease *r);
 
 /* A plane holds one 32-bit word per pixel, laid out as the board stores it. */
 SgiGpuPlane *sgi_gpu_plane_new(SgiGpu *gpu, uint32_t width, uint32_t height);
