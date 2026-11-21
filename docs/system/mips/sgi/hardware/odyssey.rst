@@ -829,7 +829,7 @@ and no second channel. The display back end's 32 by 32 hardware cursor is
 drawn into the scanned-out picture, and a write to its position entry
 (``0x2580``, x in 31:16 and y in 15:0 as signed values) is reported to the
 shared-memory display as the cursor's position, so an absolute pointer can
-find it (:ref:`sgi-display-shm`). The entry holds the glyph's top-left pixel
+find it (:ref:`display-shm`). The entry holds the glyph's top-left pixel
 and the board has no hot spot, so that is the position reported, an
 *approximation*.
 

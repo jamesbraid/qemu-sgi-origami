@@ -10,7 +10,6 @@
 #include "qemu/main-loop.h"
 #include "hw/core/qdev.h"
 #include "ui/surface.h"
-#include "ui/sgi-display-shm.h"
 #include "ui/display-shm.h"
 #include "hw/display/sgi/scanout.h"
 #include "hw/display/sgi/video-port.h"
@@ -170,11 +169,6 @@ void sgi_scanout_invalidate(SGIScanout *s, int first, int count)
     if (first > last) {
         return;
     }
-    /*
-     * A family publishing its own planes tells the reader before the
-     * cheap exit below: the reader clears its bits on its own schedule.
-     */
-    sgi_display_head_invalidated(s, first, last - first + 1);
     /* Its GPU frames are drawn from marks of their own, never from dirty. */
     if (s->gpu) {
         if (s->gpu->ops->damaged) {
@@ -538,7 +532,6 @@ static bool sgi_scanout_resolve_published(SGIScanout *s, unsigned long line)
     }
     if (memcmp(dst, s->row, bytes)) {
         memcpy(dst, s->row, bytes);
-        sgi_display_head_presented(s, line, 1);
         dshm_head_changed(s->dshm, line, 1);
         return true;
     }
@@ -557,7 +550,7 @@ static void sgi_scanout_resolve_dirty(void *opaque)
         return;
     }
     dshm_head_sample_start(s->dshm);
-    published = sgi_display_head_exact(s) || dshm_head_active(s->dshm);
+    published = dshm_head_active(s->dshm);
     h = s->mode.height;
     for (y = find_first_bit(s->dirty, h); y < h;
          y = find_next_bit(s->dirty, h, end)) {
@@ -585,7 +578,6 @@ static void sgi_scanout_resolve_dirty(void *opaque)
     if (resolved) {
         trace_sgi_scanout_frame(resolved, changed);
     }
-    sgi_display_head_published(s);
     dshm_head_produced(s->dshm, resolved);
     dshm_head_sample_end(s->dshm);
     if (s->composite_cursor) {
@@ -777,8 +769,6 @@ void sgi_scanout_cursor_move(SGIScanout *s, int x, int y, bool on)
     s->cursor_on = on;
     if (s->composite_cursor) {
         sgi_scanout_cursor_invalidate(s);
-        /* No host cursor, but absolute input still needs to see it move. */
-        sgi_display_head_guest_cursor(s, x, y);
         dshm_head_cursor_move(s->dshm, x, y, on);
     } else {
         qemu_console_set_mouse(s->con, x, y, on);
@@ -787,7 +777,6 @@ void sgi_scanout_cursor_move(SGIScanout *s, int x, int y, bool on)
 
 void sgi_scanout_cursor_report(SGIScanout *s, int x, int y)
 {
-    sgi_display_head_guest_cursor(s, x, y);
     dshm_head_guest_cursor(s->dshm, 2, x, y);
 }
 
@@ -803,10 +792,7 @@ void sgi_scanout_queue_swap(SGIScanout *s, uint64_t seq, uint64_t cookie)
     s->swap_count++;
 }
 
-/*
- * The reader's view of the mode and of the frame that holds it, in one
- * layout update so it never sees the new size with the old frame.
- */
+/* The display-shm head's mode, with the frame that holds it. */
 static void sgi_scanout_publish_mode(SGIScanout *s)
 {
     uint32_t mhz = 0;
@@ -814,9 +800,6 @@ static void sgi_scanout_publish_mode(SGIScanout *s)
     if (s->mode.clock_hz && s->mode.frame_clocks) {
         mhz = muldiv64(s->mode.clock_hz, 1000, s->mode.frame_clocks);
     }
-    sgi_display_head_set_frame(s, s->frame ? s->frame_region : NULL,
-                               s->frame ? s->mode.width : 0,
-                               s->frame ? s->mode.height : 0, mhz);
     dshm_head_set_cursor_embedded(s->dshm, s->composite_cursor);
     dshm_head_set_mode(s->dshm, s->frame ? s->mode.width : 0,
                        s->frame ? s->mode.height : 0, mhz, s->frame,
@@ -828,22 +811,16 @@ static void sgi_scanout_frame_free(pixman_image_t *image, void *mem)
     g_free(mem);
 }
 
-/* Plain frame memory belongs to the surface: a retained reader keeps it. */
+/* The frame belongs to the surface: a retained reader keeps it. */
 static DisplaySurface *sgi_scanout_surface(SGIScanout *s, uint32_t w,
                                            uint32_t h)
 {
-    void *mem;
+    pixman_image_t *image = pixman_image_create_bits(PIXMAN_x8r8g8b8, w, h,
+                                                     s->frame, w * 4);
 
-    if (sgi_display_region_take_local(s->frame_region, &mem)) {
-        pixman_image_t *image = pixman_image_create_bits(PIXMAN_x8r8g8b8, w, h,
-                                                         mem, w * 4);
-
-        pixman_image_set_destroy_function(image, sgi_scanout_frame_free, mem);
-        s->frame_region = NULL;
-        return qemu_create_displaysurface_pixman(image);
-    }
-    return qemu_create_displaysurface_from(w, h, PIXMAN_x8r8g8b8, w * 4,
-                                           (uint8_t *)s->frame);
+    pixman_image_set_destroy_function(image, sgi_scanout_frame_free,
+                                      s->frame);
+    return qemu_create_displaysurface_pixman(image);
 }
 
 /* A frame, dirty map and surface for the mode, when its size changed. */
@@ -851,7 +828,6 @@ static void sgi_scanout_alloc(SGIScanout *s)
 {
     uint32_t w = s->mode.width, h = s->mode.height;
     uint32_t *old = s->frame;
-    SGIDisplayRegion *old_region = s->frame_region;
 
     if (old && w == s->frame_width && h == s->frame_height) {
         return;
@@ -863,16 +839,12 @@ static void sgi_scanout_alloc(SGIScanout *s)
     s->frame10 = s->frame8 = NULL;
     s->row = NULL;
     s->frame = NULL;
-    s->frame_region = NULL;
     s->dirty = NULL;
     s->frame_width = s->frame_height = 0;
     /* The size is sanitized, so w * 4 fits an int. */
     QEMU_BUILD_BUG_ON(SGI_SCANOUT_MAX_DIM > INT_MAX / 4);
     if (w && h) {
-        s->frame = sgi_display_region_alloc(OBJECT(s->dev), "frame",
-                                            (uint64_t)w * h * 4,
-                                            SGI_SHM_KIND_PLANE,
-                                            &s->frame_region);
+        s->frame = g_malloc0((size_t)w * h * 4);
         s->dirty = bitmap_new(h);
         s->row = g_new(uint32_t, w);
         s->frame_width = w;
@@ -885,8 +857,6 @@ static void sgi_scanout_alloc(SGIScanout *s)
         qemu_console_set_surface(s->con,
             qemu_create_placeholder_surface(640, 480, "No display mode"));
     }
-    /* Only now: the console's previous surface pointed into it. */
-    sgi_display_region_free(old_region);
 }
 
 void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode)
@@ -1152,8 +1122,6 @@ void sgi_scanout_init_head(SGIScanout *s, DeviceState *dev, uint32_t head,
     s->retrace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sgi_scanout_retrace,
                                     s);
     s->con = qemu_graphic_console_create(dev, head, &sgi_scanout_gfx_ops, s);
-    /* Until a model converts, every head reaches the reader as xrgb. */
-    sgi_display_head_bind(s, SGI_SHM_FAMILY_XRGB, 1);
     s->dshm = dshm_head_add(s->con, &sgi_scanout_dshm_ops, s, "sgi");
     dshm_head_set_steerable(s->dshm, true);
     sgi_scanout_test_tap_init(s, head);
@@ -1176,19 +1144,16 @@ void sgi_scanout_cleanup(SGIScanout *s)
     }
     timer_free(s->retrace_timer);
     s->retrace_timer = NULL;
-    sgi_display_head_unbind(s);
     dshm_head_remove(s->dshm);
     s->dshm = NULL;
     qemu_graphic_console_close(s->con);
     s->con = NULL;
-    sgi_display_region_free(s->frame_region);
     g_free(s->dirty);
     g_free(s->row);
     g_free(s->frame10);
     g_free(s->frame8);
     s->frame = NULL;
     s->frame10 = s->frame8 = NULL;
-    s->frame_region = NULL;
     s->dirty = NULL;
     s->row = NULL;
 }

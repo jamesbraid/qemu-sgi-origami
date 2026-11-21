@@ -42,11 +42,6 @@
  * into the presented frame instead, repainting the lines it covered and
  * covers.
  *
- * With the machine property display-shm the frame lives in shared memory and
- * the scanout publishes its dirty lines to the external reader as the
- * generic xrgb family (ui/sgi-display-shm.c); a family that publishes its own
- * planes says so with sgi_display_head_bind().
- *
  * A video board's overlay windows (scanout-overlay.h) are composited on the
  * CPU, so the GPU lend is off while one is on.
  *
@@ -165,9 +160,6 @@ typedef struct SGIScanout {
 
     SGIScanoutMode mode;
     uint32_t *frame;            /* width x height of 0x00RRGGBB */
-    /* The frame's storage, and the head that publishes it (display-shm). */
-    struct SGIDisplayRegion *frame_region;
-    struct SGIDisplayHead *dhead;
     /* The display-shm (protocol version 4) head, or NULL without the device. */
     struct DShmHead *dshm;
     unsigned long *dirty;       /* one bit per display line */

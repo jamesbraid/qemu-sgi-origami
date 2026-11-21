@@ -2764,7 +2764,6 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     mc->no_cdrom = true;
     mc->auto_create_sdcard = false;
     sgi_board_cdrom_class_init(mc);
-    sgi_machine_class_add_display_shm(oc);
     for (const SGIModelOfferingList *entry = sgi_machines()->offerings;
          entry; entry = entry->next) {
         if (!g_str_equal(entry->value->product, product)) {

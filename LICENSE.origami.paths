@@ -568,7 +568,6 @@ scripts/ci/sgi-register-tables.py
 scripts/ci/sgi-regs-check.py
 scripts/ci/test_sgi_check.py
 scripts/performance/compare-system.py
-scripts/sgi-display-probe.py
 scripts/sgi-model.py
 scripts/sgi-topology.py
 scripts/sgi-offering-fingerprints.py
@@ -860,8 +859,6 @@ tests/functional/mips64/roms/xcontext.c
 tests/functional/mips64/roms/xkphys.c
 tests/functional/mips64/roms/xtlbvector.c
 tests/functional/mips64/smdk-matrix
-tests/functional/mips64/test_display_probe.py
-tests/functional/mips64/test_display_realtime.py
 tests/functional/mips64/test_gdb_registers.py
 tests/functional/mips64/test_graphics_matrix.py
 tests/functional/mips64/test_graphics_matrix_thorough.py
@@ -1458,7 +1455,6 @@ tests/qtest/sgi-machine-init-test.c
 tests/qtest/sgi-identity-props-test.c
 tests/qtest/sgi-machine-storage-test.c
 tests/qtest/sgi-origin300-memory-test.c
-tests/qtest/sgi-display-shm-test.c
 tests/qtest/sgi-store-format-test.c
 tests/qtest/sgi-o2-product-fixture.h
 tests/qtest/sgi-pci-expansion-ni-fixture.h
