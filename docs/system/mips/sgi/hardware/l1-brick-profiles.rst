@@ -681,7 +681,13 @@ set to any value, and shows it with the ``router`` command (also ``rtr``).
        move during the release sequence; it is written at every release the
        model performs, among them ``reset``, ``power up`` and the power-up
        at start with ``auto-power``. Which router input each bit reaches,
-       and the polarity, is *unknown*, so the byte drives nothing.
+       and the polarity, is *unknown*. The machine builder joins an
+       R-brick's ``router-role`` output to the ``role`` input of its router
+       (:ref:`sgi-sn1-router-role`), which takes the byte's bits 7:4 at each
+       release and at the builder's join; that nibble bit *n* reaches the
+       router's register bit 20 + *n* is *inferred* there, so the join is an
+       *approximation*. The builder gives the topology's role to the L1 and
+       not to the router.
      - software expectation for the release; unknown for the pins
      - :src:`l1-firmware-1.44.0-base R-brick release routine`; the same routine is in :src:`l1-firmware-1.44.0-mips R-brick release routine`
    * - The start-up initialiser copies the validated nibble into word

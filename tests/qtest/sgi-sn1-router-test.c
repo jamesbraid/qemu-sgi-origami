@@ -1660,6 +1660,32 @@ static void test_role(void)
     }
 }
 
+/*
+ * An L1 drives the role pins at each release: the "role" input replaces the
+ * property's nibble, and only the three legal nibbles reach the pins.
+ */
+static void test_role_pins(void)
+{
+    static const struct {
+        int level;
+        unsigned int bits;
+    } steps[] = {
+        { 0xe, 2 }, { 0xc, 0 }, { 0x6, 0 }, { 0xf, 3 }, { 0x0, 3 },
+    };
+    QTestState *s = qtest_init("-M none -cpu R10000 "
+        "-device sgi-sn1-router,id=r,role=0xc "
+        "-device sgi-sn1-router-test,id=test,router=r");
+
+    g_assert_cmphex((qtest_readq(s, BASE + 0x50) >> 20) & 3, ==, 0);
+    for (unsigned i = 0; i < G_N_ELEMENTS(steps); i++) {
+        qtest_set_irq_in(s, "/machine/peripheral/r", "role", 0,
+                         steps[i].level);
+        g_assert_cmphex((qtest_readq(s, BASE + 0x50) >> 20) & 3, ==,
+                        steps[i].bits);
+    }
+    qtest_quit(s);
+}
+
 static void test_role_refused(void)
 {
     if (!g_test_subprocess()) {
@@ -2780,6 +2806,7 @@ int main(int argc, char **argv)
                    test_inactive_barrier_no_effects);
     qtest_add_func("/sgi/sn1-router/position", test_position);
     qtest_add_func("/sgi/sn1-router/role", test_role);
+    qtest_add_func("/sgi/sn1-router/role-pins", test_role_pins);
     qtest_add_func("/sgi/sn1-router/role-refused", test_role_refused);
     qtest_add_func("/sgi/sn1-router/partition-fence-state",
                    test_partition_fence_state);
