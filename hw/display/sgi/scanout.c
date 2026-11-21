@@ -367,17 +367,18 @@ static unsigned sgi_scanout_widen(unsigned c8)
     return (c8 << 2) | (c8 >> 6);
 }
 
-/* sgi_scanout_blend() for x2r10g10b10 pixels under an 8-bit cursor. */
+/* sgi_scanout_blend() for x2b10g10r10 pixels under an 8-bit cursor. */
 static uint32_t sgi_scanout_blend10(uint32_t src, uint32_t dst)
 {
     unsigned a = src >> 24;
     uint32_t out = 0;
 
+    /* The cursor's channel i is blue, green, red; red is the low field. */
     for (int i = 0; i < 3; i++) {
         unsigned s10 = sgi_scanout_widen((src >> (8 * i)) & 0xff);
-        unsigned d10 = (dst >> (10 * i)) & 0x3ff;
+        unsigned d10 = (dst >> (10 * (2 - i))) & 0x3ff;
 
-        out |= ((s10 * a + d10 * (255 - a) + 127) / 255) << (10 * i);
+        out |= ((s10 * a + d10 * (255 - a) + 127) / 255) << (10 * (2 - i));
     }
     return out;
 }
@@ -422,8 +423,8 @@ static void sgi_scanout_resolve_wide(SGIScanout *s)
         }
         /* The 8-bit picture a wide tap sees is the wide one's top bits. */
         for (uint32_t x = 0; x < w; x++) {
-            dst8[x] = (((dst[x] >> 22) & 0xff) << 16) |
-                      (((dst[x] >> 12) & 0xff) << 8) | ((dst[x] >> 2) & 0xff);
+            dst8[x] = (((dst[x] >> 2) & 0xff) << 16) |
+                      (((dst[x] >> 12) & 0xff) << 8) | ((dst[x] >> 22) & 0xff);
         }
     }
 }

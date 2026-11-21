@@ -86,7 +86,7 @@ typedef struct SGIHeadOps {
 
     /*
      * Optional, for a family whose colour maps carry 10 bits: display line
-     * y as width pixels of x2r10g10b10 in dst, resolved exactly as
+     * y as width pixels of x2b10g10r10 in dst, resolved exactly as
      * resolve_row() does, which must give the top 8 bits of each channel.
      * Only taps that ask for wide pixels call it. NULL: the family has no
      * more than 8 bits.

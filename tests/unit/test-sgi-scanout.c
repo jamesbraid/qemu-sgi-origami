@@ -205,7 +205,8 @@ static void head_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
         uint32_t c = line_colour(y, x), out = 0;
 
         for (int i = 0; i < 3; i++) {
-            out |= ((((c >> (8 * i)) & 0xff) << 2) | (x & 3)) << (10 * i);
+            out |= ((((c >> (8 * i)) & 0xff) << 2) | (x & 3)) <<
+                   (10 * (2 - i));
         }
         dst[x] = out;
     }
@@ -546,9 +547,9 @@ static void test_wide_taps(void)
     px8 = wide.px;
     px10 = wide.px10;
     for (int i = 0; i < 3; i++) {
-        g_assert_cmpuint((px10 >> (10 * i + 2)) & 0xff, ==,
+        g_assert_cmpuint((px10 >> (10 * (2 - i) + 2)) & 0xff, ==,
                          (px8 >> (8 * i)) & 0xff);
-        g_assert_cmpuint((px10 >> (10 * i)) & 3, ==, 3);
+        g_assert_cmpuint((px10 >> (10 * (2 - i))) & 3, ==, 3);
     }
 
     /* An opaque cursor is the 8-bit colour widened. */
@@ -556,7 +557,7 @@ static void test_wide_taps(void)
     sgi_scanout_cursor_move(s, 3, 0, true);
     run_to(sgi_scanout_retrace_time(s, 2));
     g_assert_cmpuint(wide.px, ==, 0xff0000);
-    g_assert_cmpuint(wide.px10, ==, 0x3ff00000);
+    g_assert_cmpuint(wide.px10, ==, 0x3ff);
     g_assert_cmpuint(narrow.px, ==, 0xff0000);
     /*
      * A translucent cursor blends in 10 bits for the wide tap, and the 8-bit
@@ -569,10 +570,10 @@ static void test_wide_taps(void)
         run_to(sgi_scanout_retrace_time(s, 3));
         g_assert_true(wide.had_rgb10);
         for (int i = 0; i < 3; i++) {
-            g_assert_cmpuint((wide.px10 >> (10 * i + 2)) & 0xff, ==,
+            g_assert_cmpuint((wide.px10 >> (10 * (2 - i) + 2)) & 0xff, ==,
                              (wide.px >> (8 * i)) & 0xff);
         }
-        g_assert_cmphex(wide.px10, !=, 0x3ff00000);
+        g_assert_cmphex(wide.px10, !=, 0x3ff);
     }
     sgi_scanout_tap_remove(s, &narrow_tap);
     sgi_scanout_tap_remove(s, &wide_tap);

@@ -86,7 +86,8 @@ typedef struct SGIScanoutFrame {
     uint32_t width, height;
     const uint32_t *rgb;        /* 0x00RRGGBB */
     /*
-     * x2r10g10b10 words (red 29:20, green 19:10, blue 9:0), or NULL when
+     * x2b10g10r10 words (DRM XBGR2101010: red 9:0, green 19:10, blue 29:20),
+     * or NULL when
      * the family resolves no more than 8 bits or the tap did not ask. Then
      * rgb is made from these: each channel is the top 8 bits of this one.
      */
