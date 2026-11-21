@@ -1275,10 +1275,8 @@ static void expect_done(Viewer *v, uint32_t reason, int32_t x, int32_t y)
     v_msg_free(&m);
 }
 
-static void test_steer_basic(void)
+static void steer_basic(QTestState *qts, Viewer *v)
 {
-    QTestState *qts = start();
-    Viewer *v = open_input(1);
     const uint8_t *blk;
 
     g_assert_cmpuint(v->head[0].pointer_mode, ==, DSHM_POINTER_STEERED);
@@ -1294,7 +1292,77 @@ static void test_steer_basic(void)
     g_assert_cmpint((int32_t)le32(blk + 8), ==, 110);
     g_assert_cmpint((int32_t)le32(blk + 12), ==, 60);
     g_assert_cmpuint(le32(blk + 16), ==, 0);
+}
+
+static void test_steer_basic(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_input(1);
+
+    steer_basic(qts, v);
     v_close(v);
+    qtest_quit(qts);
+}
+
+/* Version 1 is what it was: 8 bytes, and no new HEAD flag. */
+static void test_steer_v1_unchanged(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_input(1);
+
+    g_assert_cmpuint(v->steer_ver, ==, 1);
+    g_assert_cmpuint(v->steer_len, ==, 8);
+    g_assert_cmpuint(le32(v->steer_acc + 4), ==, 32);
+    g_assert_cmpuint(v->head[0].pointer_mode, ==, DSHM_POINTER_STEERED);
+    g_assert_cmpuint(v->head[0].flags & ~(uint32_t)DSHM_HEAD_PRESENT, ==, 0);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* Version 2: 16 bytes, and the head says it is steerable; v1 is not told. */
+static void test_steer_v2(void)
+{
+    QTestState *qts = start();
+    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true,
+                                            .steer = true, .steer_max = 2,
+                                            .features = DSHM_FEAT_INPUT });
+    Viewer *o = open_input(1);
+
+    g_assert_cmpuint(v->steer_ver, ==, 2);
+    g_assert_cmpuint(v->steer_len, ==, 16);
+    g_assert_cmpuint(le32(v->steer_acc), ==, v->steer_block_off);
+    g_assert_cmpuint(le32(v->steer_acc + 4), ==, 32);
+    g_assert_cmpuint(le32(v->steer_acc + 8), ==, le32(v->state + 24));
+    g_assert_cmpuint(le32(v->steer_acc + 12), ==, 0);
+    g_assert_cmpuint(v->head[0].flags & DSHM_HEAD_STEERABLE, ==,
+                     DSHM_HEAD_STEERABLE);
+    g_assert_cmpuint(o->head[0].flags & DSHM_HEAD_STEERABLE, ==, 0);
+    /* the block and the move are the ones version 1 has */
+    steer_basic(qts, v);
+    v_close(o);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* Which steering version each offered range is accepted at, 0 for none. */
+static void test_steer_offer_versions(void)
+{
+    static const struct { uint16_t min, max, want; } t[] = {
+        { 1, 1, 1 }, { 1, 2, 2 }, { 2, 2, 2 }, { 1, 65535, 2 },
+        { 3, 4, 0 }, { 2, 1, 0 }, { 0, 2, 2 },
+    };
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(t); i++) {
+        Viewer *v = v_open(sock_path, (VOpts) { .credit = 1, .test = true,
+                                                .steer = true,
+                                                .steer_min = t[i].min,
+                                                .steer_max = t[i].max,
+                                                .features = DSHM_FEAT_INPUT });
+
+        g_assert_cmpuint(v->steer_ver, ==, t[i].want);
+        v_close(v);
+    }
     qtest_quit(qts);
 }
 
@@ -2200,6 +2268,30 @@ static void expect_slots(Viewer *v, uint32_t storage, unsigned n)
 }
 
 #ifdef CONFIG_LINUX
+/* A viewer that sets no new bit gets today's bytes from every extension. */
+static void test_old_viewer(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_gpu(1, true, V_GPU_CLASS);
+    Viewer *s = open_input(1);
+
+    g_assert_cmpuint(v->echoed, ==, DSHM_FEAT_TEST);
+    g_assert_cmpuint(s->echoed, ==, DSHM_FEAT_TEST | DSHM_FEAT_INPUT);
+    g_assert_cmpuint(v->gpu_ver, ==, 1);
+    g_assert_cmpuint(v->gpu_len, ==, 8);
+    g_assert_cmpuint(le32(v->gpu_acc), ==, DSHM_ALLOC_GPU);
+    g_assert_cmpuint(le32(v->gpu_acc + 4), ==, 0);
+    g_assert_cmpuint(s->steer_ver, ==, 1);
+    g_assert_cmpuint(s->steer_len, ==, 8);
+    /* a wide head stays XR24 for it, and its HEAD flags stay as they were */
+    set_wide(s, true);
+    expect_head(s, DSHM_FOURCC_XR24, 1);
+    g_assert_cmpuint(s->head[0].flags, ==, DSHM_HEAD_PRESENT);
+    v_close(s);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* Version 2 names the adapter once the producer knows it; 1 stays as it was. */
 static void test_dmabuf_v2(void)
 {
@@ -2561,6 +2653,10 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/input-dropped", test_input_dropped);
     qtest_add_func("display-shm/input-ownership", test_input_ownership);
     qtest_add_func("display-shm/steer-basic", test_steer_basic);
+    qtest_add_func("display-shm/steer-v1-unchanged", test_steer_v1_unchanged);
+    qtest_add_func("display-shm/steer-v2", test_steer_v2);
+    qtest_add_func("display-shm/steer-offer-versions",
+                   test_steer_offer_versions);
     qtest_add_func("display-shm/steer-no-answer", test_steer_no_answer);
     qtest_add_func("display-shm/steer-retarget", test_steer_retarget);
     qtest_add_func("display-shm/steer-click-order", test_steer_click_order);
@@ -2576,6 +2672,7 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/dmabuf-negotiation", test_dmabuf_negotiation);
 #ifdef CONFIG_LINUX
     qtest_add_func("display-shm/dmabuf-v2", test_dmabuf_v2);
+    qtest_add_func("display-shm/old-viewer", test_old_viewer);
 #endif
     qtest_add_func("display-shm/dmabuf-one-viewer", test_dmabuf_one_viewer);
     qtest_add_func("display-shm/dmabuf-leases", test_dmabuf_leases);

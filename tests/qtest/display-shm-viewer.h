@@ -124,8 +124,8 @@ typedef struct Viewer {
     size_t state_size;
     unsigned test_idx, steer_idx, steer_block_off;
     uint32_t gpu_alloc;         /* the GPU extension accepted: the allocator */
-    unsigned gpu_ver, gpu_len;  /* the accept's version and payload size */
-    uint8_t gpu_acc[48];        /* and the payload, up to its 48 bytes */
+    unsigned gpu_ver, gpu_len, steer_ver, steer_len;    /* accept versions */
+    uint8_t gpu_acc[48], steer_acc[16];                 /* and payloads */
 #ifdef CONFIG_DARWIN
     uint64_t mach_token;        /* macos.iosurface: accepted with these */
     char mach_service[DSHM_MACH_SERVICE_BYTES];
@@ -525,7 +525,8 @@ typedef struct VOpts {
     uint32_t credit;
     uint32_t storage0, storage1;
     bool test, steer, dmabuf;
-    uint16_t dmabuf_max;        /* offered version_max, 0 for 1 */
+    uint16_t steer_max, dmabuf_max;     /* offered version_max, 0 for 1 */
+    uint16_t steer_min, dmabuf_min;     /* offered version_min, 0 for 1 */
     uint32_t max_w, max_h;
     const char *name;
     uint32_t prev_id;           /* the last connection, for ORPHANS */
@@ -609,14 +610,14 @@ static inline Viewer *v_open(const char *path, VOpts o)
     }
     if (o.steer) {
         snprintf((char *)hello + off, 32, "qemu.pointer-steering");
-        stw_le_p(hello + off + 32, 1);
-        stw_le_p(hello + off + 34, 1);
+        stw_le_p(hello + off + 32, o.steer_min ? o.steer_min : 1);
+        stw_le_p(hello + off + 34, o.steer_max ? o.steer_max : 1);
         off += 40;
         n_ext++;
     }
     if (o.dmabuf) {
         snprintf((char *)hello + off, 32, "%s", V_GPU_EXT);
-        stw_le_p(hello + off + 32, 1);
+        stw_le_p(hello + off + 32, o.dmabuf_min ? o.dmabuf_min : 1);
         stw_le_p(hello + off + 34, o.dmabuf_max ? o.dmabuf_max : 1);
         stl_le_p(hello + off + 36, 8);
         off += 48;
@@ -649,6 +650,9 @@ static inline Viewer *v_open(const char *path, VOpts o)
                 v->test_idx = a[34];
             } else if (!strcmp((const char *)a, "qemu.pointer-steering")) {
                 v->steer_idx = a[34];
+                v->steer_ver = le16(a + 32);
+                v->steer_len = plen;
+                memcpy(v->steer_acc, a + 40, MIN(plen, sizeof(v->steer_acc)));
                 v->steer_block_off = le32(a + 40);
             } else if (!strcmp((const char *)a, V_GPU_EXT)) {
                 v->gpu_alloc = le32(a + 40);

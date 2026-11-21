@@ -338,7 +338,9 @@ static void vh_build_head(DShmVH *vh, DShmHeadMsg *m)
     m->head = h->idx;
     m->flags = (h->present ? DSHM_HEAD_PRESENT : 0) |
                (vh->too_large ? DSHM_HEAD_TOO_LARGE : 0) |
-               (h->unsupported ? DSHM_HEAD_UNSUPPORTED : 0);
+               (h->unsupported ? DSHM_HEAD_UNSUPPORTED : 0) |
+               (vh->v->ext_steer && vh->v->steer_ver > 1 && h->steerable ?
+                DSHM_HEAD_STEERABLE : 0);
     m->mode_serial = vh->mode_serial;
     m->source_index = h->con ? qemu_console_get_index(h->con) : h->idx;
     if (shows) {
@@ -1905,7 +1907,19 @@ void dshm_head_set_steerable(DShmHead *h, bool steerable)
     if (!h) {
         return;
     }
+    bool changed = h->steerable != steerable;
+
     h->steerable = steerable;
+    if (!changed || !h->d || h->idx == UINT_MAX || !h->present) {
+        return;
+    }
+    for (unsigned i = 0; i < h->d->n_viewers; i++) {
+        DShmViewer *v = h->d->viewers[i];
+
+        if (v->ready && v->ext_steer && v->steer_ver > 1) {
+            dshm_head_send_to(v, h);
+        }
+    }
 }
 
 void dshm_head_set_wide(DShmHead *h, bool wide)

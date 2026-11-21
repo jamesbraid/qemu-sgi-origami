@@ -289,7 +289,7 @@ continuous maximum flooding: closing that needs a change in the PS/2 model.
 Pointer steering
 ================
 
-``qemu.pointer-steering`` (version 1) gives a relative-only pointer an
+``qemu.pointer-steering`` gives a relative-only pointer an
 absolute one: ``ABS`` closes a loop on the cursor position the guest
 reports, one relative packet in flight at a time. A button during a move
 waits, and everything after it waits behind it, until the move ends or the
@@ -298,6 +298,17 @@ moves the target. ``REL`` or ``ABS`` for another head ends the move
 (``STEER_DONE`` reason 4) after the queue is flushed in order; a mode
 change does the same; a reset, an owner change or a disconnect drops the
 queue and releases held keys and buttons.
+
+A viewer offers version 1, or ``version_max`` 2 to be accepted at version 2.
+The accept payload of version 1 is eight bytes: the offset in the state region
+of the 32-byte steering blocks, one per head number, and the block size.
+Version 2's is sixteen: ``block_offset``, ``block_stride``, ``heads`` (the
+number of blocks) and ``flags`` (zero), all u32. The block itself is the same.
+A version 2 viewer is also sent ``HEAD`` flag ``STEERABLE`` (bit 4) on a head
+that can be steered; on such a head a block of kind 0 means only that the
+guest shows no cursor, and on any other head it still means not steered.
+Version 1 stays accepted, with no new ``HEAD`` flag, for at least one
+more release; it is removed only after the viewers agree.
 
 ``qemu.test``
 =============

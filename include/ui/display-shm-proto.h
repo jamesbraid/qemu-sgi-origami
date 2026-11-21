@@ -111,6 +111,7 @@
 #define DSHM_HEAD_TOO_LARGE     (1u << 1)
 #define DSHM_HEAD_UNSUPPORTED   (1u << 2)
 #define DSHM_HEAD_CURSOR_OUT    (1u << 3)
+#define DSHM_HEAD_STEERABLE     (1u << 4)       /* steering version 2 only */
 
 #define DSHM_POINTER_ABSOLUTE   1
 #define DSHM_POINTER_RELATIVE   2
@@ -461,7 +462,7 @@ typedef struct DShmFeedbackHead {       /* 128 bytes */
     uint64_t released[DSHM_MAX_LEASES];
 } DShmFeedbackHead;
 
-/* qemu.pointer-steering, version 1. */
+/* qemu.pointer-steering, version 1; version 2's accept is below. */
 #define DSHM_STEER_BLOCK_BYTES  32
 #define DSHM_STEER_STEER_DONE   0x01
 typedef struct DShmSteerBlock {         /* 32 bytes */
@@ -472,6 +473,14 @@ typedef struct DShmSteerBlock {         /* 32 bytes */
     uint32_t moving;
     uint8_t reserved[12];
 } DShmSteerBlock;
+
+/* The accept payload of version 2 (version 1's is the first two fields). */
+typedef struct DShmSteerAccept2 {       /* 16 bytes */
+    uint32_t block_offset;              /* in the state region */
+    uint32_t block_stride;
+    uint32_t heads;                     /* blocks, indexed by head number */
+    uint32_t flags;                     /* zero */
+} DShmSteerAccept2;
 
 typedef struct DShmSteerDone {          /* 24 bytes */
     DShmHdr hdr;
@@ -650,6 +659,7 @@ DSHM_CHECK(DShmStateHead, skipped, 56);
 QEMU_BUILD_BUG_ON(sizeof(DShmFeedbackHeader) != 64);
 QEMU_BUILD_BUG_ON(sizeof(DShmFeedbackHead) != 128);
 QEMU_BUILD_BUG_ON(sizeof(DShmSteerBlock) != 32);
+QEMU_BUILD_BUG_ON(sizeof(DShmSteerAccept2) != 16);
 QEMU_BUILD_BUG_ON(sizeof(DShmSteerDone) != 24);
 QEMU_BUILD_BUG_ON(sizeof(DShmStimulus) != 32);
 QEMU_BUILD_BUG_ON(sizeof(DShmControl) != 24);

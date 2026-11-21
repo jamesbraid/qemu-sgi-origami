@@ -222,7 +222,7 @@ struct DShmViewer {
     uint64_t sync_pending;
     bool ext_test, ext_steer;
     bool ext_gpu;               /* linux.dmabuf accepted */
-    uint8_t gpu_ver;            /* the version linux.dmabuf was accepted at */
+    uint8_t gpu_ver, steer_ver; /* the version each extension was accepted at */
 };
 
 struct DShmHead {
