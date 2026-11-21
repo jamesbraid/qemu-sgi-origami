@@ -267,6 +267,102 @@ static void test_shared_memory_viewer(void)
     finish(sock);
 }
 
+static void overlay_set(const char *property, uint32_t value)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': %s, 'value': %u}}", KONA_PATH, property, value);
+}
+
+/* Frames until one is in GPU or shared-memory storage and satisfies ok. */
+static bool frame_until(Viewer *v, VFrame *f, bool gpu,
+                        bool (*ok)(Viewer *, const VFrame *, bool))
+{
+    for (unsigned i = 0; i < 100; i++) {
+        if (!next_frame(v, f)) {
+            return false;
+        }
+        if ((v_region(v, f->region)->storage == V_GPU_CLASS) == gpu &&
+            ok(v, f, gpu)) {
+            return true;
+        }
+        v_release(v, f);
+    }
+    return false;
+}
+
+/* The window's pixel (frame x 1, y 1, red 0x7f) and the point drawn after. */
+static bool shows_window(Viewer *v, const VFrame *f, bool gpu)
+{
+    return (gpu ? v_gpu_px(v, f, 101, 21) : v_px(v, f, 101, 21)) == 0x7f0101 &&
+           v_px(v, f, 300, line_of(400)) == 0x40a0e0;
+}
+
+static bool shows_second_point(Viewer *v, const VFrame *f, bool gpu)
+{
+    return shows_window(v, f, gpu) &&
+           v_px(v, f, 301, line_of(400)) == 0x40a0e0;
+}
+
+static bool shows_graphics(Viewer *v, const VFrame *f, bool gpu)
+{
+    return v_gpu_px(v, f, 101, 21) == 0 &&
+           v_gpu_px(v, f, 300, line_of(400)) == 0x40a0e0;
+}
+
+/* A lent viewer sees a window turned on, and is lent frames again after. */
+static void test_overlay_window(void)
+{
+    char *sock;
+    uint64_t lent;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    v_release(v, &f);
+
+    /* Window A over (100, 20): the viewer moves to shared memory for it. */
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-overlay', 'value': %i}}", KONA_PATH, true);
+    overlay_set("x-test-overlay-colour", 0x7f);
+    overlay_set("x-test-overlay-left", 100);
+    overlay_set("x-test-overlay-right", 116);
+    overlay_set("x-test-overlay-top", 20);
+    overlay_set("x-test-overlay-bottom", 28);
+    overlay_set("x-test-overlay-enable", 1);
+    point(300, 400, 0x40a0e0);
+    g_assert_true(frame_until(v, &f, false, shows_window));
+    v_release(v, &f);
+
+    /* Frames keep updating while it is on. */
+    point(301, 400, 0x40a0e0);
+    g_assert_true(frame_until(v, &f, false, shows_second_point));
+    v_release(v, &f);
+
+    /* Off: lent frames come back, with the graphics under the window. */
+    lent = qom_get("x-test-lent-frames");
+    overlay_set("x-test-overlay-enable", 0);
+    g_assert_true(frame_until(v, &f, true, shows_graphics));
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), >, lent);
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
 /* SGI_KONA_LEND_CHECKPOINT=FILE: a replay's state, lent frame vs screendump. */
 static void test_checkpoint_frame(void)
 {
@@ -429,6 +525,7 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-kona-lend/lent-frame", test_lent_frame);
     qtest_add_func("sgi-kona-lend/shared-memory-viewer",
                    test_shared_memory_viewer);
+    qtest_add_func("sgi-kona-lend/overlay-window", test_overlay_window);
     if (g_getenv("SGI_KONA_LEND_BENCH")) {
         qtest_add_func("sgi-kona-lend/bench", test_bench);
     }
