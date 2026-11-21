@@ -3808,7 +3808,7 @@ static void test_runtime_profile_reserved_device_and_dma(void)
                             0xa5, 0xa5, 0xa5, 0xa5 };
     const uint64_t unsupported_sources[] = {
         UINT64_C(0x100000000), UINT64_C(0x180000000),
-        UINT64_C(0x40000000),
+        UINT64_C(0x3ffffff0),
     };
 
     g_assert_no_error(error);
@@ -3884,6 +3884,89 @@ static void test_runtime_profile_reserved_device_and_dma(void)
         g_assert_nonnull(strstr(log_contents, copy_failure));
         g_assert_nonnull(strstr(log_contents, pic_refusal));
     }
+    unlink(log_path);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+static void pic_mapped_write(QTestState *qts, uint32_t address, uint8_t pattern,
+                             uint8_t *out, uint64_t target_offset)
+{
+    memset(out, 0xa5, 8);
+    qtest_memwrite(qts, TARGET + target_offset, out, 8);
+    qtest_writel(qts, CARD(0), address);
+    qtest_writel(qts, CARD(0) + 4, 8);
+    qtest_writel(qts, CARD(0) + 8, pattern);
+    qtest_writel(qts, CARD(0) + 0xc, 1);
+    qtest_memread(qts, TARGET + target_offset, out, 8);
+}
+
+/* The mapped window at 0x40000000 is translated by the head's entries. */
+static void test_runtime_mapped_dma_uses_translation_entries(void)
+{
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sgi-pic-mapped-XXXXXX", &error);
+    g_autofree char *log_path = NULL;
+    g_autofree char *log_arg = NULL;
+    g_autofree char *log_contents = NULL;
+    const uint32_t swap = 1U << 29;
+    uint8_t got[8];
+    QTestState *qts;
+    unsigned i;
+
+    g_assert_no_error(error);
+    log_path = g_build_filename(dir, "qemu.log", NULL);
+    log_arg = g_strdup_printf("-D %s", log_path);
+    qts = pic_runtime_start(true, log_arg);
+    qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
+    qtest_writel(qts, HEAD(0) + 0x21004,
+                 PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);
+
+    /* Entries read back; an unwritten one is invalid. */
+    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x10018), ==, 0);
+    qtest_writeq(qts, HEAD(0) + 0x10018, 0x2001);
+    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x10018), ==, 0x2001);
+
+    /*
+     * 4 KiB pages: entry 3 maps 0x3000 to target address 0x2000. Bit 29
+     * clear exchanges each word, as Device bit 19 clear does.
+     */
+    pic_mapped_write(qts, 0x40003010, 0x31, got, 0x2010);
+    for (i = 0; i < 8; i++) {
+        g_assert_cmpuint(got[i], ==, 0x31 + (i ^ 3));
+    }
+    /* Address bit 29 set keeps the bytes, as Device bit 19 set does. */
+    pic_mapped_write(qts, 0x40003010 | swap, 0x41, got, 0x2010);
+    for (i = 0; i < 8; i++) {
+        g_assert_cmpuint(got[i], ==, 0x41 + i);
+    }
+
+    /* Nothing reaches the target; the log lines below are the real check. */
+    pic_mapped_write(qts, 0x40008000, 0x61, got, 0x2010);
+    pic_mapped_write(qts, 0x40000000 | (1U << 24), 0x61, got, 0x2010);
+    for (i = 0; i < 8; i++) {
+        g_assert_cmpuint(got[i], ==, 0xa5);
+    }
+
+    /* An entry naming widget 1 when the direct map says 0 is refused. */
+    qtest_writeq(qts, HEAD(0) + 0x10020, 0x4101);
+    pic_mapped_write(qts, 0x40004000, 0x71, got, 0x4000);
+    for (i = 0; i < 8; i++) {
+        g_assert_cmpuint(got[i], ==, 0xa5);
+    }
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(log_path, &log_contents, NULL, &error));
+    g_assert_no_error(error);
+    g_assert_nonnull(strstr(log_contents,
+        "sgi-pic: head 0 mapped DMA 0x40008000 uses invalid translation "
+        "entry 8"));
+    g_assert_nonnull(strstr(log_contents,
+        "sgi-pic: head 0 mapped DMA 0x41000000 is past the translation "
+        "entries"));
+    g_assert_nonnull(strstr(log_contents,
+        "sgi-pic: head 0 translation entry 4 targets widget 1, not the "
+        "direct map's"));
     unlink(log_path);
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
@@ -5332,6 +5415,7 @@ static void test_runtime_profile_migration(void)
     socket = g_build_filename(dir, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
     qtest_writeq(from, HEAD(0) + 0x80, UINT64_C(5) << 20);
+    qtest_writeq(from, HEAD(1) + 0x10008, 0x3001);
     qtest_writeq(from, HEAD(1) + 0x130,
                  (UINT64_C(0x34) << 48) | UINT64_C(0x800001800090));
     qtest_writel(from, PIC_SHORT_CFG(0, 1) + 0x10, 0x04000000);
@@ -5356,6 +5440,8 @@ static void test_runtime_profile_migration(void)
     assert_runtime_pic_identity(to);
     g_assert_cmphex(qtest_readq(to, HEAD(0) + 0x80), ==,
                     UINT64_C(5) << 20);
+    g_assert_cmphex(qtest_readq(to, HEAD(1) + 0x10008), ==, 0x3001);
+    g_assert_cmphex(qtest_readq(to, HEAD(0) + 0x10008), ==, 0);
     g_assert_cmphex(qtest_readq(to, HEAD(1) + 0x130), ==,
                     (UINT64_C(0x34) << 48) |
                     UINT64_C(0x800001800090));
@@ -5867,6 +5953,9 @@ static void test_direct_dma_end(void)
     qtest_writel(qts, CARD(0) + 0xc, 1);
     qtest_memread(qts, 0x80000000, after, sizeof(after));
     g_assert_cmpmem(after, sizeof(after), sentinel, sizeof(sentinel));
+    /* The fixture has no translation entries either. */
+    qtest_writeq(qts, HEAD(0) + 0x10000, 0x1001);
+    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x10000), ==, 0);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log_path, &log_contents, NULL, &error));
     g_assert_no_error(error);
@@ -6014,6 +6103,8 @@ int main(int argc, char **argv)
                    test_runtime_invalid_address_error_trial);
     qtest_add_func("/sgi-pic/runtime-dir-map-unsupported-fields",
                    test_runtime_dir_map_unsupported_fields);
+    qtest_add_func("/sgi-pic/runtime-mapped-dma",
+                   test_runtime_mapped_dma_uses_translation_entries);
     qtest_add_func("/sgi-pic/type1-configuration", test_type1_configuration);
     qtest_add_func("/sgi-pic/unsupported-registers",
                    test_unsupported_registers);

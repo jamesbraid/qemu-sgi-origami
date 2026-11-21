@@ -38,6 +38,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIPICHead, SGI_PIC_HEAD)
 #define PIC_REG_COUNT (0x640 / 8)
 #define PIC_ATE_COUNT 1024
 #define PIC_ATE_BASE 0x10000
+#define PIC_MAPPED_BASE 0x40000000
+#define PIC_MAPPED_SWAP BIT(29)
 #define PIC_REQ_COUNT 256
 #define PIC_PIN_COUNT 8
 #define PIC_INTERNAL_SLOTS 4
@@ -782,48 +784,54 @@ static const MemoryRegionOps pic_swap_ops = {
     .impl.max_access_size = 8,
 };
 
-/*
- * Translated window 0x40000000-0x7fffffff: valid bit 0, page address 47:12,
- * 4/16 KiB by control bit 21, address bit 29 swaps; entry widget 11:8 unused.
- */
-static IOMMUTLBEntry pic_ate_translate(SGIPICDMA *dma, hwaddr addr)
+/* Entry: valid bit 0, widget 11:8, address 47:12; control bit 21: 16K pages. */
+static bool pic_ate_target(SGIPICDMA *dma, hwaddr addr, unsigned *widget,
+                           uint64_t *destination)
 {
     SGIPICHead *s = dma->head;
-    IOMMUTLBEntry entry = {
-        .iova = addr & ~0xfffULL,
-        .addr_mask = 0xfff,
-        .perm = IOMMU_NONE,
-    };
-    unsigned shift = REG(s, 0x20) & (1ULL << 21) ? 14 : 12;
-    /* PCI address bit 29 selects the byte swap: not part of the index. */
-    uint64_t index = ((addr - 0x40000000) & ~(1ULL << 29)) >> shift;
-    uint64_t ate = index < PIC_ATE_COUNT ? s->ate[index] : 0;
-    uint64_t page = (1ULL << shift) - 1;
+    unsigned shift = (REG(s, 0x20) & BIT(21)) ? 14 : 12;
+    uint64_t offset = addr & (PIC_MAPPED_SWAP - 1);
+    uint64_t index = offset >> shift;
+    uint64_t ate;
 
+    if (index >= PIC_ATE_COUNT) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-pic: head %u mapped DMA 0x%" HWADDR_PRIx
+                      " is past the translation entries (slot %u)\n",
+                      s->head, addr, dma->slot);
+        return false;
+    }
+    ate = s->ate[index];
     if (!(ate & 1)) {
         qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-pic: head %u DMA 0x%" HWADDR_PRIx " from slot %u "
-                      "uses an invalid translation entry\n",
-                      s->head, addr, dma->slot);
-        return entry;
+                      "sgi-pic: head %u mapped DMA 0x%" HWADDR_PRIx
+                      " uses invalid translation entry %" PRIu64
+                      " (slot %u)\n", s->head, addr, index, dma->slot);
+        return false;
     }
-    entry.translated_addr = (((ate & 0xffffffffffffULL) & ~page) |
-                             (addr & page)) & ~0xfffULL;
-    entry.target_as = addr & (1U << 29) ? &dma->linked_swap_as :
-                                           &dma->linked_as;
-    entry.perm = IOMMU_RW;
-    return entry;
+    *widget = (ate >> 8) & 15;
+    *destination = (ate & MAKE_64BIT_MASK(shift, 48 - shift)) |
+                   (offset & MAKE_64BIT_MASK(0, shift));
+    if (pic_uses_linked_transport(s->pic) &&
+        *widget != ((REG(s, 0x80) >> 20) & 15)) {
+        /* The linked path sends to the direct map's widget only. */
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-pic: head %u translation entry %" PRIu64
+                      " targets widget %u, not the direct map's\n",
+                      s->head, index, *widget);
+        return false;
+    }
+    return true;
 }
 
 /*
- * Device bit 19 set keeps byte addresses, clear exchanges each 32-bit word,
- * and Control bit 9 clear swaps that. A self-ordered requester cancels it.
+ * A set byte stream bit (Device bit 19, or address bit 29 in the mapped
+ * window) keeps byte addresses and a clear one exchanges each 32-bit word, and
+ * Control bit 9 clear swaps that. A self-ordered requester cancels it. The
+ * SHub profile exchanges when the bit is set, whatever the card.
  */
-static bool pic_dma_exchanges(SGIPICDMA *dma)
+static bool pic_dma_exchanges(SGIPICDMA *dma, bool stream)
 {
-    bool stream = REG(dma->head, 0x200 + (dma->slot - 1) * 8) & BIT(19);
-
-    /* The SHub profile exchanges when the bit is set, whatever the card. */
     if (pic_uses_shub_profile(dma->head->pic)) {
         return stream;
     }
@@ -845,6 +853,7 @@ static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
     unsigned widget = (direct >> 20) & 15;
     uint64_t destination = ((direct & 0x1ffff) << 31) |
                            (addr & 0x7fffffff);
+    bool swap;
 
     if (addr > UINT32_MAX && pic_uses_runtime_profile(s->pic)) {
         if (!pic_direct64_valid(dma, addr, 1)) {
@@ -855,15 +864,20 @@ static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
         entry.perm = IOMMU_RW;
         return entry;
     }
-    if (pic_uses_shub_profile(s->pic) && pic_uses_linked_transport(s->pic) &&
-        addr >= 0x40000000 && addr < 0x80000000) {
-        return pic_ate_translate(dma, addr);
-    }
-    if (addr < 0x80000000 || addr > UINT32_MAX) {
+    if (addr >= PIC_MAPPED_BASE && addr < 0x80000000 &&
+        pic_uses_runtime_profile(s->pic)) {
+        if (!pic_ate_target(dma, addr, &widget, &destination)) {
+            return entry;
+        }
+        swap = pic_dma_exchanges(dma, addr & PIC_MAPPED_SWAP);
+    } else if (addr < 0x80000000 || addr > UINT32_MAX) {
         qemu_log_mask(LOG_UNIMP,
                       "sgi-pic: head %u unsupported DMA 0x%" HWADDR_PRIx
                       " from slot %u\n", s->head, addr, dma->slot);
         return entry;
+    } else {
+        swap = pic_dma_exchanges(dma, REG(s, 0x200 + (dma->slot - 1) * 8) &
+                                       BIT(19));
     }
     if (!pic_uses_linked_transport(s->pic) &&
         (!s->pic->target[widget] ||
@@ -875,12 +889,10 @@ static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
         return entry;
     }
     if (pic_uses_linked_transport(s->pic)) {
-        entry.target_as = pic_dma_exchanges(dma) ? &dma->linked_swap_as :
-                                                   &dma->linked_as;
+        entry.target_as = swap ? &dma->linked_swap_as : &dma->linked_as;
     } else {
-        entry.target_as = pic_dma_exchanges(dma) ?
-                          &s->pic->endpoint[widget].swap_as :
-                          &s->pic->endpoint[widget].as;
+        entry.target_as = swap ? &s->pic->endpoint[widget].swap_as :
+                                 &s->pic->endpoint[widget].as;
     }
     entry.translated_addr = destination & ~entry.addr_mask;
     entry.perm = IOMMU_RW;
@@ -934,11 +946,15 @@ static const TypeInfo pic_iommu_info = {
 };
 
 /*
- * Under the SHub profile the PIC also holds plain words at +0x48, +0x280 and
- * +0x288 and the 1024 translation entries at +0x10000.
+ * The runtime profiles hold the 1024 translation entries at +0x10000; the
+ * SHub profile also holds plain words at +0x48, +0x280 and +0x288.
  */
 static uint64_t *pic_dma_reg(SGIPICHead *s, hwaddr addr)
 {
+    if (addr >= PIC_ATE_BASE && addr < PIC_ATE_BASE + PIC_ATE_COUNT * 8) {
+        return pic_uses_runtime_profile(s->pic) ?
+               &s->ate[(addr - PIC_ATE_BASE) / 8] : NULL;
+    }
     if (!pic_uses_shub_profile(s->pic)) {
         return NULL;
     }
@@ -949,9 +965,6 @@ static uint64_t *pic_dma_reg(SGIPICHead *s, hwaddr addr)
     case 0x288:
         return &s->dma_regs[1 + (addr - 0x280) / 8];
     default:
-        if (addr >= PIC_ATE_BASE && addr < PIC_ATE_BASE + PIC_ATE_COUNT * 8) {
-            return &s->ate[(addr - PIC_ATE_BASE) / 8];
-        }
         return NULL;
     }
 }
@@ -2219,7 +2232,7 @@ static bool pic_head_ate_needed(void *opaque)
 {
     SGIPICHead *s = opaque;
 
-    return pic_uses_shub_profile(s->pic);
+    return pic_uses_runtime_profile(s->pic);
 }
 
 static const VMStateDescription vmstate_pic_head_ate = {

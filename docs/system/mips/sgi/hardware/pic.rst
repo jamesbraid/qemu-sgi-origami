@@ -344,12 +344,19 @@ processor view's 32-bit word view also reaches the slot.
      -
      - unsupported
      -
-   * - ``0x10000``-``0x13fff``
+   * - ``0x10000``-``0x11fff``
      - Address translation entries
+     - 64
+     - ``0``
+     - read/write
+     - 1024 entries, stored. See :ref:`sgi-pic-mapped`. A 32-bit access is
+       unsupported.
+   * - ``0x12000``-``0x13fff``
+     - Entry parity-write view
      -
      -
      - unsupported
-     - 1024 entries and a parity-write view in the public header.
+     - The public header's second array of 1024 entries.
    * - ``0x18000``-``0x197ff``
      - Write-request RAM
      - 64, +4
@@ -867,8 +874,47 @@ Linux IOC4 drivers. No guest exercises its ring DMA, since IRIX
 never advances the transmit produce index, *observed* on the model, so
 only qtests check this. The model reads the property from the slot's
 function 0, because the Device register belongs to the slot. PCI
-addresses below ``0x80000000``, including the
-translated window at ``0x40000000``, log ``LOG_UNIMP`` and are refused.
+addresses below ``0x80000000`` are not direct: ``0x40000000`` and up is the
+mapped window (:ref:`sgi-pic-mapped`) in the runtime profiles, and the rest
+log ``LOG_UNIMP`` and are refused.
+
+.. _sgi-pic-mapped:
+
+Mapped DMA
+----------
+
+In the runtime profiles PCI addresses ``0x40000000`` to ``0x7fffffff`` are the
+page-mapped window, a *software expectation* from the public Linux SN2 PCI
+provider (``pcibr_dma.c``, ``pcibr_provider.h``, ``pic.h``;
+``PCI32_MAPPED_BASE``). The 1024 translation entries at ``0x10000`` translate
+it one page per entry. The page is 4 KiB, or 16 KiB when widget control bit 21
+is set (``PCIBR_CTRL_PAGE_SIZE``), which only the SHub profile keeps, so the
+other runtime profiles map 4 KiB pages. The entry index is the window offset
+divided by the page. An entry holds the valid flag in bit 0, the target widget
+in bits 11:8 and the target address in bits 47:12 (a 16 KiB page ignores bits
+13:12). Bits 4:1 (coherence, message interrupt, prefetch, BAR) are stored and
+ignored.
+
+The XBridge specification gives an entry its own swap bit, bit 5
+(:ref:`sgi-xbridge-ate`); the public Linux header defines bits 0 to 4 only, so
+what bit 5 does on a PIC is *unknown* and it is stored with no effect. Linux
+instead sets PCI address bit 29 of the address it hands the device, and the
+model reads that, with the sense of Device bit 19 in the direct 32-bit
+window: a set bit keeps byte addresses and a clear one exchanges each 32-bit
+word, and a self-ordered function cancels it (:ref:`sgi-pic-direct32`). Under
+``pic-rev3-shub-compat`` the window follows the SHub sense described there
+and not this one: a set bit exchanges and a clear bit keeps the bytes, which
+is what the Altix 350's tests encode (*inferred*). Whether PIC maps 512 or 1024 entries is *unknown*, as
+on the XBridge; the header has 1024 and the model maps them all. The entries'
+reset contents are *unknown*; they clear to invalid.
+
+An invalid entry, or an index past the 1024 entries, logs ``LOG_GUEST_ERROR``
+and is refused, an *approximation*: what a PIC does with such an address is
+*unknown*, and a bus capture or a PIC specification would settle it
+(``sgi-pic-test``'s mapped DMA test is the discriminating check here). With the linked transport the packet goes to the direct map's
+widget, so an entry that names another widget is refused with ``LOG_UNIMP``,
+an *approximation*. A 32-bit access to an entry is unsupported here, where the
+Bridge pages serve one at ``+4``.
 
 .. _sgi-pic-direct64:
 
@@ -1171,7 +1217,8 @@ Migration
 =========
 
 Each head migrates its registers, request RAM, input levels, packet
-counters and its unsupported-access log count. The PIC migrates no
+counters and its unsupported-access log count, and under the runtime profiles
+its translation entries in the ``ate-dma`` subsection. The PIC migrates no
 mutable state of its own, but records its transport, interrupt mode,
 profile, PXBOW composition, processor-lane policy, 64-bit DMA policy and
 ``REQ64#`` slots, and refuses a stream
@@ -1189,9 +1236,9 @@ Model limits
 
 - No PCI-X bus mode, split transactions or PCI-X error registers.
   Accesses to ``0x600``-``0x638`` log ``LOG_UNIMP``.
-- No translated DMA. The address translation entries and their parity
-  view are unsupported, and PCI DMA below ``0x80000000`` logs
-  ``LOG_UNIMP``.
+- Translated DMA is modelled in the runtime profiles only. The entries'
+  parity view is unsupported, and PCI DMA below ``0x40000000`` (everywhere
+  below ``0x80000000`` in the fixture profile) logs ``LOG_UNIMP``.
 - No PIC PCI function at device 0 outside the fixture.
 - Widget status, the device-to-pin map, the flush register's ordering,
   the request timeout and write-request RAM have no effect.
