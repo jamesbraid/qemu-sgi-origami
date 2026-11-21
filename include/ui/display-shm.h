@@ -110,6 +110,11 @@ typedef struct DShmGpuOps {
 } DShmGpuOps;
 
 void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops);
+/*
+ * Whether the head can lend GPU images now. Without, viewers on the GPU
+ * image set move to shared memory and none joins it; with, they may again.
+ */
+void dshm_head_set_lend(DShmHead *h, bool lend);
 
 /*
  * The adapter the head's GPU images live on. linux.dmabuf version 2 names it
