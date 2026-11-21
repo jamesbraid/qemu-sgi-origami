@@ -137,6 +137,14 @@ fn the_clock_pll_and_memory_controller_files_sit_behind_their_index_and_data_por
     assert_eq!(r.cp.write(CLOCK_CNTL_DATA + 2, 8, 0x07), Write::Done);
     assert_eq!(r.rd(CLOCK_CNTL_DATA), 0x0207_0000);
 
+    // The REF_DIV PLLs' atomic-update flag (bit 15) clears at once; the other bits stay.
+    for pll in [0x03, 0x2b] {
+        r.wr(CLOCK_CNTL_INDEX, 0x80 | pll);
+        r.wr(CLOCK_CNTL_DATA, 0x0024_8009);
+        r.wr(CLOCK_CNTL_INDEX, pll);
+        assert_eq!(r.rd(CLOCK_CNTL_DATA), 0x0024_0009, "{pll:#x}");
+    }
+
     r.wr(MC_IND_INDEX, 0x100 | 0x24);
     r.wr(MC_IND_DATA, 0x0cb3_0cb3);
     r.wr(MC_IND_INDEX, 0x100 | 0x18);
