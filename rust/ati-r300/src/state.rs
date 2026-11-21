@@ -15,6 +15,10 @@ const PVS_DWORDS: u32 = 2048 * 4;
 /// (`radeon_reg.h`); what they mean is *unknown*, so they only store.
 const PORT_REGS: usize = 64;
 const PLL_WR_EN: u32 = 1 << 7;
+/// `PPLL_REF_DIV` and `P2PLL_REF_DIV` (PLL indexes 3 and 0x2b) bit 15, the atomic-update flag
+/// (`radeon_reg.h`).
+const REF_DIV_PLLS: [usize; 2] = [3, 0x2b];
+const PLL_ATOMIC_UPDATE: u32 = 1 << 15;
 const MC_IND_WR_EN: u32 = 1 << 8;
 
 pub struct State {
@@ -119,7 +123,15 @@ impl State {
             regs::CLOCK_CNTL_DATA => {
                 let index = self.regs[(regs::CLOCK_CNTL_INDEX / 4) as usize];
                 if index & PLL_WR_EN != 0 {
-                    self.pll[(index & 0x3f) as usize] = val;
+                    let at = (index & 0x3f) as usize;
+                    // *software expectation*: Linux radeon polls the flag until it clears; the
+                    // update applies at once here (*approximation*, silicon latency unknown).
+                    let keep = if REF_DIV_PLLS.contains(&at) {
+                        !PLL_ATOMIC_UPDATE
+                    } else {
+                        !0
+                    };
+                    self.pll[at] = val & keep;
                 }
             }
             regs::MC_IND_DATA => {
