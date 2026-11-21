@@ -106,6 +106,7 @@ typedef struct VFrame {
 typedef struct Viewer {
     int fd;
     uint32_t id, granted_credit, features, credit_asked;
+    uint32_t echoed;            /* WELCOME.features */
     uint64_t session;
     uint32_t state_region, feedback_region, max_viewers;
     VRegion reg[V_REGIONS];
@@ -627,6 +628,7 @@ static inline Viewer *v_open(const char *path, VOpts o)
 
     g_assert_true(v_take(v, DSHM_MSG_WELCOME, &m, V_WAIT_MS));
     v->session = le64(m.d + 16);
+    v->echoed = le32(m.d + 12);
     v->id = le32(m.d + 24);
     v->state_region = le32(m.d + 28);
     v->feedback_region = le32(m.d + 32);
@@ -953,6 +955,23 @@ static inline VStateCursor v_state_cursor(Viewer *v, unsigned head)
 
 /* ---- qemu.test ---------------------------------------------------------- */
 
+/* A wide slot's word at (x, y): x2b10g10r10, red in the low bits. */
+static inline uint32_t v_px10(Viewer *v, const VFrame *f, unsigned x,
+                              unsigned y)
+{
+    uint8_t *m = v_map(v, f->region, false);
+    uint32_t stride = v->head[f->head].stride;
+
+    return ldl_le_p(m + (size_t)y * stride + x * 4);
+}
+
+/* The 8-bit pixel (x2r8g8b8) a wide word's top 8 bits make. */
+static inline uint32_t t_top8(uint32_t w)
+{
+    return (((w >> 2) & 0xff) << 16) | (((w >> 12) & 0xff) << 8) |
+           ((w >> 22) & 0xff);
+}
+
 static inline unsigned v_ext(Viewer *v, unsigned local)
 {
     return (v->test_idx << 8) | local;
@@ -1080,6 +1099,32 @@ static inline void v_check_picture(Viewer *v, const VFrame *f, unsigned pattern,
             g_assert_cmphex(v_px(v, f, x, y), ==,
                             t_pixel(pattern, seed, step, x, y, h->width,
                                     h->height));
+        }
+    }
+}
+
+/* The wide picture: each 8-bit channel with two set bits below it. */
+static inline uint32_t t_wide(uint32_t p)
+{
+    if (!p) {
+        return 0;
+    }
+    return ((((p & 0xff) << 2) | 3) << 20) |
+           (((((p >> 8) & 0xff) << 2) | 3) << 10) |
+           ((((p >> 16) & 0xff) << 2) | 3);
+}
+
+static inline void v_check_picture_wide(Viewer *v, const VFrame *f,
+                                        unsigned pattern, uint64_t seed,
+                                        uint32_t step)
+{
+    const VHead *h = &v->head[f->head];
+
+    for (unsigned y = 0; y < h->height; y++) {
+        for (unsigned x = 0; x < h->width; x++) {
+            g_assert_cmphex(v_px10(v, f, x, y), ==,
+                            t_wide(t_pixel(pattern, seed, step, x, y,
+                                           h->width, h->height)));
         }
     }
 }

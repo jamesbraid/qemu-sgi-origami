@@ -91,6 +91,7 @@ struct DShmSet {
     DShmHead *h;
     bool writable;
     bool gpu;                   /* dma-buf images; at most one per head */
+    bool wide;                  /* XB30 words, copied from the head's ref10 */
     DShmSlot *cur;              /* gpu: the newest picture */
     bool current;               /* matches the head's mode */
     uint32_t width, height, stride;
@@ -134,6 +135,7 @@ struct DShmVH {
     bool lost_once;             /* device-lost re-creation used */
     bool gpu_off;               /* the viewer refused GPU frames */
     bool gpu_wait;              /* gpu_off only because the GPU was not ready */
+    bool wide_off;              /* the viewer refused wide pixels here */
     bool nothing;               /* the set could not be allocated */
     bool needs_eval;
     uint64_t set_gen;           /* one more for every re-home or mode change */
@@ -254,6 +256,9 @@ struct DShmHead {
     bool hold_armed, held;
     bool steerable;
     bool cursor_embedded;
+    bool wide;                  /* the source carries more than 8 bits */
+    uint32_t *ref10;            /* XB30 reference frame, width * 4 stride */
+    bool ref10_valid;           /* every line has been resolved into it */
     const DShmGpuOps *gpu_ops;
     uint32_t gpu_next_id;
     uint32_t gpu_pending;       /* the image whose draw ends the sample */

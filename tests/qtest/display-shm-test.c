@@ -1655,6 +1655,247 @@ static void test_set_storage(void)
     qtest_quit(qts);
 }
 
+/* ---- Wide pixels ------------------------------------------------------- */
+
+/* Make the test head carry 10 bits (or stop). */
+static void set_wide(Viewer *v, bool wide)
+{
+    v_stimulus(v, 0, 8, 0, 0, wide);
+}
+
+/* Let the HEADs in flight arrive, then check the one that stands. */
+static void expect_head(Viewer *v, uint32_t fourcc, uint32_t mode_serial)
+{
+    const VHead *h = &v->head[0];
+
+    for (unsigned i = 0; i < 100 && h->fourcc != fourcc; i++) {
+        v_drain(v, 100);
+    }
+    v_drain(v, V_QUIET_MS);
+    g_assert_cmphex(h->fourcc, ==, fourcc);
+    g_assert_cmpuint(h->mode_serial, ==, mode_serial);
+}
+
+/* A frame of the picture, checked as the head's depth says. */
+static void check_wide_frame(Viewer *v, uint64_t *seen, unsigned pattern,
+                             uint64_t seed, uint32_t step)
+{
+    VFrame f;
+
+    g_assert_true(fresh_frame(v, 0, *seen, &f));
+    if (v->head[0].fourcc == DSHM_FOURCC_XB30) {
+        v_check_picture_wide(v, &f, pattern, seed, step);
+    } else {
+        v_check_picture(v, &f, pattern, seed, step);
+    }
+    *seen = f.serial;
+    v_release(v, &f);
+}
+
+/* Only a viewer that set WIDE sees XB30, and a depth change is a new mode. */
+static void test_wide_depth(void)
+{
+    QTestState *qts = start();
+    Viewer *w = open_v(1, DSHM_FEAT_WIDE), *n = open_v(1, 0);
+    uint32_t sw = w->head[0].mode_serial, sn = n->head[0].mode_serial;
+    uint64_t seen_w = 0, seen_n = 0;
+
+    g_assert_cmpuint(w->echoed & DSHM_FEAT_WIDE, ==, DSHM_FEAT_WIDE);
+    g_assert_cmpuint(n->echoed & DSHM_FEAT_WIDE, ==, 0);
+    /* an 8-bit head is XR24 for everyone */
+    g_assert_cmphex(w->head[0].fourcc, ==, DSHM_FOURCC_XR24);
+    set_wide(n, true);
+    expect_head(w, DSHM_FOURCC_XB30, sw + 1);
+    expect_head(n, DSHM_FOURCC_XR24, sn);
+    g_assert_cmpuint(w->head[0].stride, ==, n->head[0].stride);
+    /* both depths from one session, the same top 8 bits */
+    v_pattern(n, 0, 3, 21, 2);
+    check_wide_frame(w, &seen_w, 3, 21, 2);
+    check_wide_frame(n, &seen_n, 3, 21, 2);
+    {
+        VFrame fw, fn;
+
+        v_pattern(n, 0, 1, 4, 9);
+        g_assert_true(fresh_frame(w, 0, seen_w, &fw));
+        g_assert_true(fresh_frame(n, 0, seen_n, &fn));
+        for (unsigned y = 0; y < w->head[0].height; y++) {
+            for (unsigned x = 0; x < w->head[0].width; x++) {
+                g_assert_cmphex(t_top8(v_px10(w, &fw, x, y)), ==,
+                                v_px(n, &fn, x, y));
+            }
+        }
+        v_release(w, &fw);
+        v_release(n, &fn);
+    }
+    set_wide(n, false);
+    expect_head(w, DSHM_FOURCC_XR24, sw + 2);
+    expect_head(n, DSHM_FOURCC_XR24, sn);
+    v_pattern(n, 0, 2, 3, 5);
+    seen_w = 0;
+    check_wide_frame(w, &seen_w, 2, 3, 5);
+    v_close(w);
+    v_close(n);
+    qtest_quit(qts);
+}
+
+/* REPRESENTATION on a wide region drops a viewer to 8 bits. */
+static void test_wide_refused(void)
+{
+    QTestState *qts = start();
+    Viewer *w = open_v(1, DSHM_FEAT_WIDE), *o = open_v(1, DSHM_FEAT_WIDE);
+    uint32_t serial;
+    uint64_t seen_w = 0, seen_o = 0;
+    uint8_t b[8] = { }, ss[40] = { };
+
+    set_wide(o, true);
+    expect_head(w, DSHM_FOURCC_XB30, 2);
+    expect_head(o, DSHM_FOURCC_XB30, 2);
+    stl_le_p(b, w->head[0].slot[0]);
+    stl_le_p(b + 4, DSHM_IMPORT_REPRESENTATION);
+    v_send_msg(w, DSHM_MSG_IMPORT_FAILED, DSHM_F_MUST, b, 8);
+    expect_head(w, DSHM_FOURCC_XR24, 3);
+    serial = w->head[0].mode_serial;
+    /* the other viewer keeps its depth */
+    expect_head(o, DSHM_FOURCC_XB30, 2);
+    v_pattern(o, 0, 3, 8, 4);
+    check_wide_frame(w, &seen_w, 3, 8, 4);
+    check_wide_frame(o, &seen_o, 3, 8, 4);
+    g_assert_cmphex(o->head[0].fourcc, ==, DSHM_FOURCC_XB30);
+    /* the refusal outlasts the head going 8-bit and wide again */
+    set_wide(o, false);
+    expect_head(o, DSHM_FOURCC_XR24, 3);
+    set_wide(o, true);
+    expect_head(o, DSHM_FOURCC_XB30, 4);
+    expect_head(w, DSHM_FOURCC_XR24, serial);
+    stl_le_p(ss + 8, DSHM_STORAGE_SHM);
+    v_send_msg(w, DSHM_MSG_SET_STORAGE, DSHM_F_MUST, ss, sizeof(ss));
+    expect_head(w, DSHM_FOURCC_XB30, 4);
+    seen_w = 0;
+    v_pattern(o, 0, 3, 8, 6);
+    check_wide_frame(w, &seen_w, 3, 8, 6);
+    v_close(w);
+    v_close(o);
+    qtest_quit(qts);
+}
+
+/* A viewer on a wide head from the start, a later one after the last left. */
+static void test_wide_join_and_mode(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0), *w;
+    uint64_t seen = 0;
+    VMsg m = { };
+
+    set_wide(c, true);
+    v_stats(c);
+    w = open_v(1, DSHM_FEAT_WIDE);
+    g_assert_cmphex(w->head[0].fourcc, ==, DSHM_FOURCC_XB30);
+    v_pattern(c, 0, 1, 30, 7);
+    check_wide_frame(w, &seen, 1, 30, 7);
+    v_close(w);
+    w = open_v(1, DSHM_FEAT_WIDE);
+    v_pattern(c, 0, 1, 31, 7);
+    seen = 0;
+    check_wide_frame(w, &seen, 1, 31, 7);
+    /* a new mode allocates the wide reference frame again */
+    v_stimulus(c, 0, 4, 96 | (48u << 16), 0, 0);
+    g_assert_true(v_take(w, DSHM_MSG_HEAD, &m, V_WAIT_MS));
+    v_msg_free(&m);
+    g_assert_cmpuint(w->head[0].width, ==, 96);
+    g_assert_cmphex(w->head[0].fourcc, ==, DSHM_FOURCC_XB30);
+    check_wide_frame(w, &seen, 1, 0, 0);
+    v_close(w);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+/* No wide set within max-sets-per-head: the viewer gets 8 bits, not LIMIT. */
+static void wide_set_bound(const char *extra, uint32_t want)
+{
+    QTestState *qts = start_with(extra);
+    Viewer *c = open_v(1, 0);
+    Viewer *a = open_v(1, DSHM_FEAT_RW_PIXELS), *d, *w;
+
+    set_wide(c, true);
+    d = open_v(1, DSHM_FEAT_WIDE | DSHM_FEAT_RW_PIXELS);
+    w = open_v(1, DSHM_FEAT_WIDE);
+    g_assert_cmphex(w->head[0].fourcc, ==, want);
+    v_close(w);
+    v_close(d);
+    v_close(a);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+static void test_wide_set_bound(void)
+{
+    wide_set_bound(",max-viewers=8", DSHM_FOURCC_XR24);
+}
+
+static void test_wide_set_bound_room(void)
+{
+    wide_set_bound(",max-viewers=8,max-sets-per-head=4", DSHM_FOURCC_XB30);
+}
+
+/* A line that clears before a wide viewer's first sample reaches 8 bits. */
+static void test_wide_black_line(void)
+{
+    QTestState *qts = start();
+    Viewer *n = open_v(1, 0), *w;
+    uint64_t seen = 0, seen_w = 0;
+
+    set_wide(n, true);
+    v_pattern(n, 0, 2, 0, 0);
+    check_wide_frame(n, &seen, 2, 0, 0);
+    /* w joins and the picture changes before anything samples it */
+    w = open_v(1, DSHM_FEAT_WIDE);
+    v_pattern(n, 0, 2, 0, 1);
+    v_stats(n);
+    check_wide_frame(n, &seen, 2, 0, 1);
+    check_wide_frame(w, &seen_w, 2, 0, 1);
+    v_close(w);
+    v_close(n);
+    qtest_quit(qts);
+}
+
+/* With no wide viewer on a wide head the producer does what it always did. */
+static VStats wide_run(bool wide)
+{
+    QTestState *qts = start();
+    Viewer *v = open_v(1, 0);
+    uint64_t seen = 0;
+    VStats s;
+
+    if (wide) {
+        set_wide(v, true);
+    }
+    for (uint32_t step = 0; step < 6; step++) {
+        VFrame f;
+
+        v_pattern(v, 0, 3, 77, step);
+        g_assert_true(next_frame(v, 0, seen, &f, V_WAIT_MS));
+        v_check_picture(v, &f, 3, 77, step);
+        seen = f.serial;
+        v_release(v, &f);
+    }
+    s = v_stats(v);
+    v_close(v);
+    qtest_quit(qts);
+    return s;
+}
+
+static void test_wide_unused_counters(void)
+{
+    VStats a = wide_run(false), b = wide_run(true);
+
+    g_assert_cmpuint(b.publishes, ==, a.publishes);
+    g_assert_cmpuint(b.fills, ==, a.fills);
+    g_assert_cmpuint(b.lines_produced, ==, a.lines_produced);
+    g_assert_cmpuint(b.lines_stored, ==, a.lines_stored);
+    g_assert_cmpuint(b.lines_copied, ==, a.lines_copied);
+    g_assert_cmpuint(b.bytes_copied, ==, a.bytes_copied);
+}
+
 /* Held keys are released on the head they went to. */
 static void test_held_key_head(void)
 {
@@ -2248,6 +2489,15 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/import-failed-moves",
                    test_import_failed_moves);
     qtest_add_func("display-shm/set-storage", test_set_storage);
+    qtest_add_func("display-shm/wide-depth", test_wide_depth);
+    qtest_add_func("display-shm/wide-refused", test_wide_refused);
+    qtest_add_func("display-shm/wide-join-and-mode", test_wide_join_and_mode);
+    qtest_add_func("display-shm/wide-set-bound", test_wide_set_bound);
+    qtest_add_func("display-shm/wide-set-bound-room",
+                   test_wide_set_bound_room);
+    qtest_add_func("display-shm/wide-black-line", test_wide_black_line);
+    qtest_add_func("display-shm/wide-unused-counters",
+                   test_wide_unused_counters);
     qtest_add_func("display-shm/held-key-head", test_held_key_head);
     qtest_add_func("display-shm/head-capacity", test_head_capacity);
     qtest_add_func("display-shm/wheel-pair-dropped", test_wheel_pair_dropped);

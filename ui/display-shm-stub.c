@@ -68,6 +68,15 @@ void dshm_head_mark(DShmHead *h, int first, int count)
 {
 }
 
+void dshm_head_set_wide(DShmHead *h, bool wide)
+{
+}
+
+void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
+                                 DShmResolveRow10 resolve10, void *opaque)
+{
+}
+
 void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops)
 {
 }
@@ -78,6 +87,13 @@ void dshm_head_gpu_ready(DShmHead *h)
 
 uint32_t dshm_head_sample_marks_gpu(DShmHead *h, DShmResolveRow resolve,
                                     void *opaque)
+{
+    return 0;
+}
+
+uint32_t dshm_head_sample_marks_gpu_wide(DShmHead *h, DShmResolveRow resolve,
+                                         DShmResolveRow10 resolve10,
+                                         void *opaque)
 {
     return 0;
 }

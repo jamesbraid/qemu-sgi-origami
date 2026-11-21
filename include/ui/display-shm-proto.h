@@ -75,7 +75,8 @@
 #define DSHM_FEAT_LEDS          (1u << 2)
 #define DSHM_FEAT_CURSOR_OVERLAY (1u << 3)
 #define DSHM_FEAT_TEST          (1u << 4)
-#define DSHM_FEAT_ALL           0x1fu
+#define DSHM_FEAT_WIDE          (1u << 5)       /* can draw DSHM_FOURCC_XB30 */
+#define DSHM_FEAT_ALL           0x3fu
 
 /* Storage classes; 3 is reserved (Vulkan fd). */
 #define DSHM_STORAGE_SHM        1
@@ -117,6 +118,7 @@
 
 #define DSHM_FOURCC_XR24        0x34325258u
 #define DSHM_FOURCC_XB24        0x34324258u
+#define DSHM_FOURCC_XB30        0x30334258u     /* x2b10g10r10, red low */
 #define DSHM_FOURCC_AR24        0x34325241u
 #define DSHM_FOURCC_BGRA        0x42475241u     /* 'BGRA': an IOSurface */
 
