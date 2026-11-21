@@ -8,14 +8,18 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Once, OnceLock};
+use std::time::{Duration, Instant};
 
 use sgi_engine::GpuLoss;
 use sgi_gpu_core::{Gpu, GpuOptions};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
+
+use crate::{fill, vpro};
 
 const OPENING: u8 = 0;
 const READY: u8 = 1;
 const UNAVAILABLE: u8 = 2;
+const CLOSED: u8 = 3;
 
 static GPU: OnceLock<SgiGpu> = OnceLock::new();
 static START: Once = Once::new();
@@ -29,7 +33,8 @@ struct Fences {
 
 pub struct SgiGpu {
     state: AtomicU8,
-    gpu: OnceLock<Arc<Gpu>>,
+    /// Emptied by `close`, so the device can be destroyed before exit.
+    gpu: RwLock<Option<Arc<Gpu>>>,
     adapter: OnceLock<CString>,
     /// Why the device is unusable: the open failure or the first loss.
     failure: OnceLock<CString>,
@@ -43,7 +48,7 @@ impl SgiGpu {
     fn new() -> SgiGpu {
         SgiGpu {
             state: AtomicU8::new(OPENING),
-            gpu: OnceLock::new(),
+            gpu: RwLock::new(None),
             adapter: OnceLock::new(),
             failure: OnceLock::new(),
             fences: Mutex::new(Fences::default()),
@@ -56,7 +61,7 @@ impl SgiGpu {
     #[cfg(test)]
     pub(crate) fn ready_for_test(gpu: Arc<Gpu>) -> &'static SgiGpu {
         let dev = Box::leak(Box::new(SgiGpu::new()));
-        let _ = dev.gpu.set(gpu);
+        *dev.gpu.write() = Some(gpu);
         dev.state.store(READY, Ordering::Release);
         dev
     }
@@ -90,7 +95,8 @@ impl SgiGpu {
     pub(crate) fn wait_open(&self) -> Result<Arc<Gpu>, String> {
         loop {
             match self.state.load(Ordering::Acquire) {
-                READY => return self.gpu.get().cloned().ok_or_else(|| "the GPU is not open".to_string()),
+                READY => return self.gpu.read().clone().ok_or_else(|| "the GPU is not open".to_string()),
+                CLOSED => return Err("the GPU is closed".to_string()),
                 UNAVAILABLE => return Err(self.failure.get().map_or_else(|| "the GPU is unavailable".to_string(), |f| f.to_string_lossy().into_owned())),
                 _ => std::thread::sleep(std::time::Duration::from_millis(2)),
             }
@@ -111,7 +117,7 @@ impl SgiGpu {
                 let name = CString::new(gpu.caps.adapter.replace('\0', " ")).unwrap_or_default();
                 let _ = self.adapter.set(name);
                 eprintln!("sgi-gpu: {}", gpu.caps);
-                let _ = self.gpu.set(gpu);
+                *self.gpu.write() = Some(gpu);
                 self.state.store(READY, Ordering::Release);
             }
             Err(e) => {
@@ -122,7 +128,38 @@ impl SgiGpu {
         }
     }
 
+    /// Destroy the device. 0: done or never opened; -1: still opening; else the other holders of it.
+    fn close(&self) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.state.load(Ordering::Acquire) == OPENING {
+            if Instant::now() >= deadline {
+                eprintln!("sgi-gpu: still opening at exit; it stays open");
+                return -1;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.state.store(CLOSED, Ordering::Release);
+        self.losses.lock().clear();
+        self.fences.lock().pending.clear();
+        fill::forget();
+        vpro::forget();
+        let Some(gpu) = self.gpu.write().take() else { return 0 };
+        let others = Arc::strong_count(&gpu) - 1;
+        if others > 0 {
+            eprintln!("sgi-gpu: {others} users still hold the GPU at exit; it stays open");
+            return others as i32;
+        }
+        // Finish what is submitted, so wgpu frees what it tracks before the device goes.
+        let _ = gpu.wait(None);
+        drop(gpu);
+        0
+    }
+
     fn lose(&self, why: &str) {
+        // Destroying the device at close reports it lost; that is not a failure.
+        if self.state.load(Ordering::Acquire) == CLOSED {
+            return;
+        }
         self.fail(why);
         // Under the lock, so `unwatch_engine` waits for a delivery in progress.
         for (_, l) in self.losses.lock().iter() {
@@ -139,19 +176,17 @@ impl SgiGpu {
     }
 
     /// The device, once ready and until it is lost.
-    pub(crate) fn gpu(&self) -> Option<&Arc<Gpu>> {
+    pub(crate) fn gpu(&self) -> Option<Arc<Gpu>> {
         if !self.is_ready() || self.lost().is_some() {
             return None;
         }
-        self.gpu.get()
+        self.gpu.read().clone()
     }
 
     /// The failure message once the device has failed to open or been lost.
     pub(crate) fn lost(&self) -> Option<&CString> {
-        if let Some(gpu) = self.gpu.get() {
-            if let Err(e) = gpu.check() {
-                self.fail(&e);
-            }
+        if let Some(Err(e)) = self.gpu.read().as_ref().map(|g| g.check()) {
+            self.fail(&e);
         }
         self.failure.get()
     }
@@ -190,7 +225,8 @@ impl SgiGpu {
         if fence > self.fences.lock().last {
             return false;
         }
-        if let Some(gpu) = self.gpu.get() {
+        let gpu = self.gpu.read().clone();
+        if let Some(gpu) = gpu {
             gpu.poll();
         }
         self.completed.load(Ordering::Acquire) >= fence
@@ -200,7 +236,7 @@ impl SgiGpu {
         if fence == 0 || self.completed.load(Ordering::Acquire) >= fence {
             return true;
         }
-        let Some(gpu) = self.gpu.get() else { return false };
+        let Some(gpu) = self.gpu.read().clone() else { return false };
         let index = {
             let mut f = self.fences.lock();
             if fence > f.last {
@@ -255,6 +291,13 @@ pub extern "C" fn sgi_gpu_open() -> *mut SgiGpu {
     ptr::from_ref(dev).cast_mut()
 }
 
+/// Destroy the process-wide device before exit, after every user has let go of it. 0 on success or
+/// when it never opened; otherwise how many users still hold it, or -1 if it is still opening.
+#[no_mangle]
+pub extern "C" fn sgi_gpu_close() -> i32 {
+    GPU.get().map_or(0, |g| catch_unwind(AssertUnwindSafe(|| g.close())).unwrap_or(-1))
+}
+
 #[no_mangle]
 pub extern "C" fn sgi_gpu_ready(gpu: *mut SgiGpu) -> bool {
     from_c(gpu).is_some_and(|g| g.is_ready())
@@ -293,6 +336,20 @@ pub extern "C" fn sgi_gpu_unwatch_engine(gpu: *mut SgiGpu, engine: *mut c_void) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_destroys_the_device_unless_another_user_holds_it() {
+        let (Some(a), Some(b)) = (crate::test_util::open_gpu("close"), crate::test_util::open_gpu("close")) else { return };
+        let user = Arc::clone(&a);
+        let held = SgiGpu::ready_for_test(a);
+        assert_eq!(held.close(), 1, "one other user");
+        assert!(held.gpu().is_none() && held.wait_open().is_err(), "closed either way");
+        drop(user);
+        let dev = SgiGpu::ready_for_test(b);
+        assert_eq!(dev.close(), 0);
+        assert!(dev.gpu().is_none() && dev.wait_open().is_err());
+        assert_eq!(dev.close(), 0, "closing twice is harmless");
+    }
 
     #[test]
     fn a_loss_reaches_only_the_engines_still_watching() {

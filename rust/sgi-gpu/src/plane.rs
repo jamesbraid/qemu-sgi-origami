@@ -20,7 +20,7 @@ pub struct SgiGpuPlane {
 
 impl SgiGpuPlane {
     fn new(dev: &'static SgiGpu, width: u32, height: u32) -> Result<SgiGpuPlane, String> {
-        let gpu = Arc::clone(dev.gpu().ok_or("the GPU is not ready")?);
+        let gpu = dev.gpu().ok_or("the GPU is not ready")?;
         let bytes = u64::from(width) * u64::from(height) * 4;
         let mem = GpuMemory::new(&gpu, "sgi-gpu plane", bytes)?;
         Ok(SgiGpuPlane { dev, gpu, width, height, buffer: mem.buffer.clone(), mem: Mutex::new(mem) })

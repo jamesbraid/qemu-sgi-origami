@@ -329,7 +329,7 @@ fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_frame_new(gpu: *mut SgiGpu, width: u32, height: u32) -> *mut SgiGpuFrame {
     let Some(gpu) = from_c(gpu).and_then(|g| g.gpu()) else { return std::ptr::null_mut() };
-    match guarded("sgi_gpu_frame_new", || SgiGpuFrame::new(gpu, width, height)) {
+    match guarded("sgi_gpu_frame_new", || SgiGpuFrame::new(&gpu, width, height)) {
         Some(Ok(f)) => Box::into_raw(Box::new(f)),
         Some(Err(e)) => {
             eprintln!("sgi-gpu: {e}");

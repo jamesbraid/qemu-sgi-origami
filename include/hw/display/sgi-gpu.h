@@ -22,6 +22,11 @@ bool sgi_gpu_ready(SgiGpu *gpu);
 const char *sgi_gpu_adapter_name(SgiGpu *gpu);
 /* Device loss is fatal; this returns its message once it has happened. */
 const char *sgi_gpu_lost(SgiGpu *gpu);
+/*
+ * Destroy the device before exit, once every user has let go of it. 0: done,
+ * or never opened; -1: still opening; else how many users still hold it.
+ */
+int sgi_gpu_close(void);
 
 /* A plane holds one 32-bit word per pixel, laid out as the board stores it. */
 SgiGpuPlane *sgi_gpu_plane_new(SgiGpu *gpu, uint32_t width, uint32_t height);

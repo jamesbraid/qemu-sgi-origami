@@ -118,7 +118,7 @@ pub struct SgiGpuVproScanout {
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_vpro_scanout_new(gpu: *mut SgiGpu, width: u32, height: u32) -> *mut SgiGpuVproScanout {
     let Some(gpu) = from_c(gpu).and_then(|g| g.gpu()) else { return std::ptr::null_mut() };
-    let made = VproCompose::new(gpu, width, height).and_then(|c| Ok(SgiGpuVproScanout { compose: Arc::new(c), worker: Worker::new("sgi-gpu scanout")? }));
+    let made = VproCompose::new(&gpu, width, height).and_then(|c| Ok(SgiGpuVproScanout { compose: Arc::new(c), worker: Worker::new("sgi-gpu scanout")? }));
     match made {
         Ok(sc) => Box::into_raw(Box::new(sc)),
         Err(e) => {
@@ -289,7 +289,7 @@ mod tests {
     /// Random planes, ids and tables, composed on the GPU and compared with
     /// the CPU resolve word for word. Returns (differing, total).
     fn compare(gpu: &Arc<Gpu>, b0: &wgpu::Buffer, b1: &wgpu::Buffer, rounds: u32, spoil: bool) -> (usize, usize) {
-        let compose = VproCompose::new(gpu, W, H).unwrap();
+        let compose = VproCompose::new(&gpu, W, H).unwrap();
         let frame = SgiGpuFrame::new(gpu, W, H).unwrap();
         let mut r = Rng(0x9e37_79b9_7f4a_7c15);
         let (mut differing, mut total) = (0, 0);
