@@ -90,6 +90,8 @@ struct L1BoardMachine {
     bool board_peers;
     /* Numbers the brick's synthetic board serials. */
     uint8_t identity_index;
+    /* Onboard Ethernets the machine numbers before this brick's. */
+    uint8_t nic_index;
 };
 
 typedef struct L1Board {
@@ -261,15 +263,15 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
     if (!m->brick_type) {
         if (m->node_board_name || m->node_board_part ||
             m->node_board_revision || m->mac || m->identity.emu_id ||
-            m->identity_index) {
+            m->identity_index || m->nic_index) {
             error_setg(errp, "identity properties need a brick-type");
         }
         return;
     }
     if (!strcmp(m->brick_type, "cbrick")) {
-        if (m->mac || m->identity.emu_id) {
-            error_setg(errp, "emu-id and mac are for a brick with a station "
-                       "address: the I-brick");
+        if (m->mac || m->identity.emu_id || m->nic_index) {
+            error_setg(errp, "emu-id, mac and nic-index are for a brick with "
+                       "a station address: the I-brick");
             return;
         }
         /* A name alone is a record with an empty part and revision. */
@@ -306,7 +308,7 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
             return;
         }
         /* The machine's address for this brick's NIC: same function, inputs. */
-        text = sgi_board_mac(m->mac, &m->identity.id, 0, errp);
+        text = sgi_board_mac(m->mac, &m->identity.id, m->nic_index, errp);
         if (!text) {
             return;
         }
@@ -400,6 +402,11 @@ static void l1_board_instance_init(Object *obj)
     object_property_set_description(obj, "identity-index",
         "Number, 0 to 99, in the brick's board serials; each brick of a "
         "machine needs its own, as the PROM names a hub by the serial");
+    object_property_add_uint8_ptr(obj, "nic-index", &m->nic_index,
+                                  OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "nic-index",
+        "Onboard Ethernets the machine numbers before this I-brick's, which "
+        "its station address adds to the base address; 0 by default");
     m->signal_epoch = 1;
     object_property_add_uint32_ptr(obj, "signal-epoch", &m->signal_epoch,
                                    OBJ_PROP_FLAG_READWRITE);
@@ -456,7 +463,7 @@ static void l1_board_init(MachineState *machine)
         if (lm->signals) {
             error_setg(&error_fatal, "signals is for the C-brick only");
         }
-        sgi_l1_ibrick_peers_fit(mcf5206e_sim_mbus(b->sim));
+        sgi_l1_ibrick_peers_fit(mcf5206e_sim_mbus(b->sim), sim_dev);
     } else if (lm->board_peers) {
         if (!lm->brick_type || strcmp(lm->brick_type, "cbrick")) {
             error_setg(&error_fatal,

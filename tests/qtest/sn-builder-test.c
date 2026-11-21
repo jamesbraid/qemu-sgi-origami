@@ -12615,6 +12615,27 @@ static void test_origin3200_two_ibricks(void)
         g_assert_cmpuint(qom_get_uint(qts, io_peer, "identity-index"), ==,
                          node + 2);
     }
+    /*
+     * The second I-brick's NIC takes the next address; the catalogue's
+     * nic-index for its firmware board carries the same offset.
+     */
+    for (unsigned int brick = 0; brick < 2; brick++) {
+        g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
+                                              brick + 2);
+        g_autofree char *io7 = g_strdup_printf("/machine/module%u/io7",
+                                               brick + 2);
+        g_autofree char *base = qom_get_str(qts, "/machine/module2/l1",
+                                            "mac");
+        g_autofree char *want = NULL;
+        unsigned int mac[6];
+
+        g_assert_cmpint(sscanf(base, "%x:%x:%x:%x:%x:%x", &mac[0], &mac[1],
+                               &mac[2], &mac[3], &mac[4], &mac[5]), ==, 6);
+        want = g_strdup_printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0],
+                               mac[1], mac[2], mac[3], mac[4], mac[5] + brick);
+        g_assert_cmpstr(qom_get_str(qts, l1, "mac"), ==, want);
+        g_assert_cmpstr(qom_get_str(qts, io7, "ioc3-mac"), ==, want);
+    }
     expect_l1_location(qts, "/machine/module2/l1", 1, 14);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/module3/l1", "bay"), !=, 14);
     g_assert_cmpuint(qom_get_uint(qts, "/machine/module3/l1", "rack"), ==, 1);

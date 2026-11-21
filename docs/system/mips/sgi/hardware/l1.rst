@@ -1290,7 +1290,8 @@ for one). The line also says, as fields of its own, whether the board's brick
 has a station address (only the I-brick does, and only such a board takes the
 identity options ``emu-id`` and ``mac``) and which system serials its firmware
 keeps (``system-serial-pattern``; a C-brick keeps only the letter ``L``, a
-*software expectation* from runs of the stock firmware on the model). An
+*software expectation* from runs of the stock firmware on the model; an
+I-brick keeps ``L`` to ``R``, from runs of the same kind). An
 I-brick with exactly one C-brick
 cabled to its crossbar has an ``l1-board`` line, a console line and an
 ``l1-cable`` line from that C-brick's channel 1 to its own channel 0

@@ -9,6 +9,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/host-utils.h"
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -1764,6 +1765,7 @@ static void test_identity_write(void)
 }
 
 /* Wire addresses, segments, select bytes and masks are the board page's. */
+#define PEERS_IBRICK    "sgi-l1-board,brick-type=ibrick,board-peers=on"
 #define PEERS_CBRICK    "sgi-l1-board,brick-type=cbrick,node-board-name=IP35," \
                         "node-board-part=TESTPART0,node-board-revision=7," \
                         "board-peers=on"
@@ -2262,6 +2264,9 @@ static void test_ibrick_station_address(void)
         { "emu-id=0", "080069E10000" },
         { "emu-id=3000", "080069E1BB80" },
         { "emu-id=3000,mac=00:00:5e:00:53:07", "00005E005307" },
+        /* The second I-brick's NIC follows the first's. */
+        { "emu-id=3000,nic-index=1", "080069E1BB81" },
+        { "mac=00:00:5e:00:53:07,nic-index=2", "00005E005309" },
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -2283,6 +2288,10 @@ static void test_ibrick_station_address(void)
                    "for a brick with a station address");
     expect_refused("sgi-l1-board,brick-type=cbrick,mac=00:00:5e:00:53:07",
                    NULL, "for a brick with a station address");
+    expect_refused("sgi-l1-board,brick-type=cbrick,nic-index=1", NULL,
+                   "for a brick with a station address");
+    expect_refused("sgi-l1-board,brick-type=ibrick,board-peers=on,"
+                   "emu-id=3000,nic-index=16", NULL, "numbers at most 16");
 }
 
 /* The I-brick's three monitors are separate parts that keep a write. */
@@ -2499,6 +2508,24 @@ static void test_peers_display(void)
     text = display_last_write(qts);
     g_assert_cmpstr(text, ==, "");
     /* The next wire address is not the display. */
+    g_assert_false(answers(qts, 0xf2));
+    quit_all(qts, &f);
+}
+
+/* The I-brick's display is the same part on the same wire, on segment 0. */
+static void test_ibrick_display(void)
+{
+    static const uint8_t line1[] = { '1', 'O', 'K', ' ', ' ', ' ', ' ', ' ',
+                                     ' ', ' ', ' ', ' ', ' ' };
+    g_autofree char *text = NULL;
+    Flash f;
+    QTestState *qts = board_start(&f, PEERS_IBRICK, "");
+    uint8_t v;
+
+    g_assert_true(bus_txn(qts, 0xf0, line1, sizeof(line1), NULL, 0));
+    text = display_last_write(qts);
+    g_assert_cmpstr(text, ==, "31 4f 4b 20 20 20 20 20 20 20 20 20 20");
+    g_assert_true(byte_read(qts, 0xf1, &v));
     g_assert_false(answers(qts, 0xf2));
     quit_all(qts, &f);
 }
@@ -3181,21 +3208,30 @@ static void tap_start(QTestState *qts)
     qtest_writeb(qts, PPDDR, 0xfe);
 }
 
-/* An IR scan returns 1 then eleven 0s in time order, most significant first. */
+/*
+ * An IR scan returns 1 then the selected chip's address, low bit first, from
+ * the fifth sample on. Time order puts the first bit in the top place.
+ */
 static void tap_check_ir_capture(QTestState *qts, const char *entry,
-                                 unsigned value)
+                                 unsigned value, uint8_t sel)
 {
     uint64_t out = tap_scan(qts, PP_PSI | PP_TRST, entry, 12, value);
+    unsigned want = 0;
 
-    /* Time order puts the first bit in the top place of this word. */
-    g_assert_cmphex(out, ==, 1u << 11);
+    for (unsigned i = 0; i < 12; i++) {
+        unsigned bit = i == 0 ? 1 : (i >= 4 && (sel >> (i - 4) & 1));
+
+        want |= bit << (11 - i);
+    }
+    g_assert_cmphex(out, ==, want);
 }
 
-/* The firmware's whole scan, with every compare it makes. */
-static void test_scan_chain(void)
+/*
+ * The firmware's whole scan, with every compare it makes, for a chip
+ * address @sel (a brick letter's) and setting byte @setting.
+ */
+static void tap_firmware_scan(QTestState *qts, uint8_t sel, uint8_t setting)
 {
-    Flash f;
-    QTestState *qts = board_start(&f, PEERS_CBRICK, "");
     uint8_t first;
     unsigned i;
 
@@ -3215,15 +3251,15 @@ static void test_scan_chain(void)
     for (i = 0; i < 32; i++) {
         tap_clk(qts, PP_PSI | PP_TRST, 1, 0);
     }
-    /* 12-bit IR of 4, 8-bit DR of 0: not checked. */
+    /* 12-bit IR of 4, then the address low bit first (sent high first). */
     tap_scan(qts, PP_PSI | PP_TRST, ENTER_IR_FROM_TLR, 12, 0x200);
-    tap_scan(qts, PP_PSI | PP_TRST, ENTER_DR, 8, 0);
+    tap_scan(qts, PP_PSI | PP_TRST, ENTER_DR, 8, revbit8(sel));
     /* All ones selects BYPASS, whose 1 bit returns the stream delayed. */
-    tap_check_ir_capture(qts, ENTER_IR, 0xfff);
+    tap_check_ir_capture(qts, ENTER_IR, 0xfff, sel);
     g_assert_cmphex(tap_scan(qts, PP_PSI | PP_TRST, ENTER_DR, 32, 0xa800ffea),
                     ==, 0x54007ff5);
-    tap_check_ir_capture(qts, ENTER_IR, 0x100);
-    tap_scan(qts, PP_PSI | PP_TRST, ENTER_DR, 8, 0xa5);
+    tap_check_ir_capture(qts, ENTER_IR, 0x100, sel);
+    tap_scan(qts, PP_PSI | PP_TRST, ENTER_DR, 8, setting);
     /* Two resets, with TRST and PSI low, then TRST high. */
     for (i = 0; i < 32; i++) {
         tap_clk(qts, 0, 1, 0);
@@ -3231,6 +3267,31 @@ static void test_scan_chain(void)
     for (i = 0; i < 32; i++) {
         tap_clk(qts, PP_TRST, 1, 0);
     }
+}
+
+/* The C-brick's address is 0, so the capture is 1 then eleven 0s. */
+static void test_scan_chain(void)
+{
+    Flash f;
+    QTestState *qts = board_start(&f, PEERS_CBRICK, "");
+
+    tap_firmware_scan(qts, 0x00, 0x77);
+    quit_all(qts, &f);
+}
+
+/* The I-brick's is 0x0a: its scan fails on the C-brick's capture. */
+static void test_scan_chain_ibrick(void)
+{
+    Flash f;
+    QTestState *qts = board_start(&f, PEERS_IBRICK, "");
+
+    tap_firmware_scan(qts, 0x0a, 0xbb);
+    /* The address follows each select scan, and a reset leaves it. */
+    tap_scan(qts, PP_PSI | PP_TRST, ENTER_IR_FROM_TLR, 12, 0x200);
+    tap_scan(qts, PP_PSI | PP_TRST, ENTER_DR, 8, revbit8(0x35));
+    tap_check_ir_capture(qts, ENTER_IR, 0xfff, 0x35);
+    tap_tms(qts, PP_PSI | PP_TRST, "11111");
+    tap_check_ir_capture(qts, ENTER_IR_FROM_TLR, 0xfff, 0x35);
     quit_all(qts, &f);
 }
 
@@ -3260,7 +3321,7 @@ static void test_scan_trst(void)
     g_assert_cmphex(tap_scan(qts, PP_PSI, ENTER_IR, 12, 0xfff), ==, 0);
     /* Released, the same walk captures. */
     tap_tms(qts, PP_PSI | PP_TRST, "11111");
-    tap_check_ir_capture(qts, ENTER_IR_FROM_TLR, 0xfff);
+    tap_check_ir_capture(qts, ENTER_IR_FROM_TLR, 0xfff, 0);
     quit_all(qts, &f);
 }
 
@@ -3657,6 +3718,7 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-l1-board/peers-pimm0-monitors",
                    test_peers_pimm0_monitors);
     qtest_add_func("sgi-l1-board/peers-display", test_peers_display);
+    qtest_add_func("sgi-l1-board/ibrick-display", test_ibrick_display);
     qtest_add_func("sgi-l1-board/peers-usb", test_peers_usb);
 
 
@@ -3673,6 +3735,7 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-l1-board/settings-refused", test_settings_refused);
     qtest_add_func("sgi-l1-board/parallel-port-regs", test_parallel_port_regs);
     qtest_add_func("sgi-l1-board/scan-chain", test_scan_chain);
+    qtest_add_func("sgi-l1-board/scan-chain-ibrick", test_scan_chain_ibrick);
     qtest_add_func("sgi-l1-board/scan-ir-length", test_scan_ir_length);
     qtest_add_func("sgi-l1-board/scan-trst", test_scan_trst);
     qtest_add_func("sgi-l1-board/scan-tdo-edge", test_scan_tdo_edge);

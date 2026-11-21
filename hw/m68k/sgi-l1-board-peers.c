@@ -520,6 +520,8 @@ static void signals_class_init(ObjectClass *oc, const void *data)
 #define PP_TDI      0x80
 #define PP_TDO      0x01
 #define TAP_IR_BITS 12
+/* The instruction after which an 8-bit data scan selects the scan chip. */
+#define TAP_IR_SELECT   0x004
 
 enum {
     TAP_TLR, TAP_RTI, TAP_SELDR, TAP_CAPDR, TAP_SHDR, TAP_EX1DR, TAP_PAUDR,
@@ -554,8 +556,8 @@ static const uint8_t tap_next[16][2] = {
 };
 
 /*
- * A 12-bit instruction register and a 1-bit bypass every instruction selects.
- * A sysbus device for the machine reset; not migrated, as the board refuses.
+ * A 12-bit instruction register and a 1-bit bypass. The instruction register
+ * captures 1 and the selected chip's address (bits 4 to 11) for the firmware.
  */
 struct ScanTap {
     SysBusDevice parent_obj;
@@ -567,6 +569,7 @@ struct ScanTap {
     uint16_t ir;
     bool bypass;
     bool tdo;
+    uint8_t sel;            /* the address the last select scan shifted in */
     /* The data of the scan in progress, in time order. */
     uint64_t din, dout;
     unsigned nbits;
@@ -590,7 +593,7 @@ static void tap_enter(ScanTap *t, unsigned state)
         t->ir = (1u << TAP_IR_BITS) - 1;
         break;
     case TAP_CAPIR:
-        t->ir_shift = 1;
+        t->ir_shift = 1 | t->sel << 4;
         break;
     case TAP_CAPDR:
         t->bypass = false;
@@ -599,6 +602,9 @@ static void tap_enter(ScanTap *t, unsigned state)
         t->ir = t->ir_shift;
         /* fall through */
     case TAP_UPDR:
+        if (state == TAP_UPDR && t->ir == TAP_IR_SELECT && t->nbits == 8) {
+            t->sel = revbit8(t->din);
+        }
         trace_sgi_l1_tap_scan(state == TAP_UPIR, t->nbits, t->din, t->dout);
         t->nbits = 0;
         t->din = t->dout = 0;
@@ -676,6 +682,7 @@ static void tap_reset_hold(Object *obj, ResetType type)
     t->state = TAP_TLR;
     t->ir = t->ir_shift = (1u << TAP_IR_BITS) - 1;
     t->bypass = false;
+    t->sel = 0;
     t->nbits = 0;
     t->din = t->dout = 0;
     tap_set_tdo(t, false);
@@ -683,7 +690,7 @@ static void tap_reset_hold(Object *obj, ResetType type)
 
 static void tap_class_init(ObjectClass *oc, const void *data)
 {
-    DEVICE_CLASS(oc)->desc = "SGI L1 board C-brick scan chain";
+    DEVICE_CLASS(oc)->desc = "SGI L1 board scan chain";
     DEVICE_CLASS(oc)->user_creatable = false;
     RESETTABLE_CLASS(oc)->phases.hold = tap_reset_hold;
 }
@@ -917,9 +924,24 @@ static const struct {
     { 0x40, 0x0f, 0xff },  /* display control */
 };
 
-void sgi_l1_ibrick_peers_fit(I2CBus *bus)
+/* A pin has a path to link by only once its device is realized. */
+static void sgi_l1_scan_tap_fit(DeviceState *parallel_port)
+{
+    DeviceState *tap = qdev_new(TYPE_SGI_L1_SCAN_TAP);
+
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(tap), &error_abort);
+    qdev_connect_gpio_out_named(parallel_port, "pp-out", 0,
+                                qdev_get_gpio_in_named(tap, "pins", 0));
+    qdev_connect_gpio_out_named(tap, "tdo", 0,
+        qdev_get_gpio_in_named(parallel_port, "pp-in", 0));
+}
+
+void sgi_l1_ibrick_peers_fit(I2CBus *bus, DeviceState *parallel_port)
 {
     static const uint8_t monitor_wires[] = { 0x58, 0x5a, 0x5c };
+    I2CSlave *d;
+
+    sgi_l1_scan_tap_fit(parallel_port);
 
     for (int i = 0; i < ARRAY_SIZE(ibrick_expanders); i++) {
         I2CSlave *e = i2c_slave_new(TYPE_SGI_L1_EXPANDER,
@@ -936,6 +958,9 @@ void sgi_l1_ibrick_peers_fit(I2CBus *bus)
             i2c_slave_new(TYPE_SGI_L1_MONITOR, monitor_wires[i] >> 1), bus,
             &error_abort);
     }
+    d = i2c_slave_new(TYPE_SGI_L1_DISPLAY, DISPLAY_ADDR7);
+    qdev_set_id(DEVICE(d), g_strdup("l1-display"), &error_abort);
+    i2c_slave_realize_and_unref(d, bus, &error_abort);
 }
 
 void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
@@ -943,7 +968,6 @@ void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
 {
     I2CSlave *sel = i2c_slave_new(TYPE_SGI_L1_BUS_SELECT, SELECT_ADDR7);
     DeviceState *decode = NULL;
-    DeviceState *tap;
     I2CSlave *d;
     int i;
 
@@ -956,13 +980,7 @@ void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
         sysbus_realize_and_unref(SYS_BUS_DEVICE(decode), &error_abort);
     }
 
-    /* A pin has a path to link by only once its device is realized. */
-    tap = qdev_new(TYPE_SGI_L1_SCAN_TAP);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(tap), &error_abort);
-    qdev_connect_gpio_out_named(parallel_port, "pp-out", 0,
-                                qdev_get_gpio_in_named(tap, "pins", 0));
-    qdev_connect_gpio_out_named(tap, "tdo", 0,
-        qdev_get_gpio_in_named(parallel_port, "pp-in", 0));
+    sgi_l1_scan_tap_fit(parallel_port);
 
     qdev_set_id(DEVICE(sel), g_strdup("l1-bus-select"), &error_abort);
     i2c_slave_realize_and_unref(sel, bus, &error_abort);
