@@ -95,8 +95,9 @@ controller in the selected topology, the same numbering as
   standard (:src:`007-4311-002 p. 42`, *established*), as does every rack
   with an R-brick, but whether a launch starts one is a launch choice, so
   its default is an *approximation*. The L2 is the shipped firmware
-  running under user-mode emulation behind a model L1 that drops the
-  requests the L2 originates. The default is on for the three topologies
+  running under user-mode emulation behind a model L1 that serves the
+  L2's configuration and text-command requests and drops its others
+  (:ref:`sgi-l1-l2-command`). The default is on for the three topologies
   above because the PROM booted with the L2 attached on the Origin 3200,
   the Origin 3400, the two-partition Origin 3400 and the Onyx 3400, and
   IRIX on the Origin 3200 and the Origin 3400 only. The two-partition
@@ -293,11 +294,14 @@ Requests toward the L2
 ----------------------
 
 A plain request from the node for type 1 or 2 is forwarded as one
-request segment when every argument is an integer, because no other
-descriptor form is known. A request with another argument type
-keeps the router error reply. The stock PROM sends its partition-record
-fetch another way, as the multi-frame transport (below) carrying a
-complete inner message for controller type 1, task ``0xa``; the inner
+request segment when every argument is an integer, or when it is one
+text, which is how the kernel's power-off line ``p <n> pwr d`` leaves
+(task 3, code 0). The text goes as the integer code then the string, the
+two descriptors the L2's command handler reads (*software expectation*,
+routed shutdown sheet). No other descriptor form is known, so a request
+with another argument type keeps the router error reply. The stock PROM
+sends its partition-record fetch another way, as the multi-frame
+transport (below) carrying a complete inner message for controller type 1, task ``0xa``; the inner
 message already has the segment layout, so the model forwards it as it
 arrived. In a boot run of the stock firmware it was a 28-byte request
 segment with code 1 and one integer argument, 4 on the C-brick in bay 4,
@@ -353,9 +357,44 @@ pending is returned to it.
 
 Segments that are not responses (requests and events from the L2),
 responses that name no requester or one with nothing pending, and
-continuations out of order are logged and dropped, except the one
-request described next. The L2's other housekeeping requests are not
+continuations out of order are logged and dropped, except the two
+requests described next. The L2's other housekeeping requests are not
 served, because nothing published says what the L1 answers.
+
+.. _sgi-l1-l2-command:
+
+The L2's text command
+---------------------
+
+The L2 turns a console line addressed to a partition, such as ``p 0 pwr
+d``, into one text packet per brick: class request, code 0, destination
+the brick's rack and slot in bits 27:12 and task 3, two descriptors, the
+integer 0 and the string ``power down`` (*software expectation*, routed
+shutdown sheet; the IRIX kernel sends the line when it halts for a power
+off). With the link up, the model runs a single-segment request of this
+shape for a destination that names this controller (a Cx-brick answers
+for each fitted board's slot) through the same interpreter as the
+operator's console, so ``power down`` takes the brick off, with the
+machine shutdown that the console's ``power down`` brings. A request for
+another brick, with other than two descriptors or with a first descriptor
+that is not an integer, is logged and dropped. The model runs any line,
+not only ``power down``, because the interpreter does not depend on where a
+line came from (*inferred* from the host's task 3 running the same
+lines); that the L2 sends other lines is *unknown*.
+
+What a real L1 answers is not read. The model answers one segment of
+class response to the request's source word from the request's
+destination, status 0 and the request's sequence bytes: descriptor 0 is the
+line's result (0 or -1), and a string descriptor holds whatever text the
+line printed, if any. That is an *approximation*. The L2 waits up to 15
+seconds for the answer and prints ``no response`` without it (*software
+expectation*, same sheet), so a request that is not answered shows at the
+L2 as a brick that did not reply.
+
+A router's L1 takes no L2 link in the machine builder, so the L2's
+``power down`` to a router, which it sends only when every other brick is
+off, is not delivered; whether the L2 powers routers down by another path
+is *unknown*.
 
 .. _sgi-l1-l2-config:
 

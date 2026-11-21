@@ -2298,6 +2298,91 @@ static void test_l2_config_reply(void)
 }
 
 /*
+ * The text command the L2 sends a brick (the routed "p <n> pwr d"): class 0,
+ * destination the brick's rack and bay with task 3, the integer 0 then the
+ * line as a string. The source word and sequence bytes are the test's own.
+ */
+static size_t build_l2_command(uint8_t *segment, uint32_t dest,
+                               const char *text, unsigned ndesc)
+{
+    size_t length = SGI_L1_L2_SEG_DESC + 16 + strlen(text) + 1;
+    uint8_t *desc = segment + SGI_L1_L2_SEG_DESC + 8;
+
+    memset(segment, 0, length);
+    stw_be_p(segment + SGI_L1_L2_SEG_LENGTH, length);
+    segment[SGI_L1_L2_SEG_FORMAT] = 2;
+    segment[SGI_L1_L2_SEG_SEQ_LOW] = 0x42;
+    segment[SGI_L1_L2_SEG_COUNT] = SGI_L1_L2_FIRST_SEGMENT | 1;
+    segment[SGI_L1_L2_SEG_CLASS] = SGI_L1_L2_CLASS_REQUEST;
+    stl_be_p(segment + SGI_L1_L2_SEG_DEST, dest);
+    stl_be_p(segment + SGI_L1_L2_SEG_SOURCE, 0x84000001);
+    segment[SGI_L1_L2_SEG_NDESC] = ndesc;
+    segment[SGI_L1_L2_SEG_SEQ_HIGH] = 0x09;
+    desc[0] = SGI_L1_L2_DESC_STRING;
+    desc[1] = 1;
+    stw_be_p(desc + 2, strlen(text) + 1);
+    stl_be_p(desc + 4, SGI_L1_L2_SEG_DESC + 16 + SGI_L1_L2_DESC_PREFIX);
+    memcpy(segment + SGI_L1_L2_SEG_DESC + 16, text, strlen(text) + 1);
+    return length;
+}
+
+/*
+ * An L2 text command runs on the brick it names and is answered; a request
+ * for another brick or of another shape is neither run nor answered.
+ */
+static void test_l2_command_request(void)
+{
+    const uint32_t dest = (1 << 18) | (4 << 12) | SGI_L1_L2_COMMAND_TASK;
+    L2Stub *stub = l2_stub_listen();
+    QTestState *s = start_linked_traced(stub, "brick-type=cbrick,named=on,"
+                                        "rack=1,bay=4", "-no-shutdown");
+    const char *refused = "ERROR: invalid arguments for 'power' command, "
+                          "try \"help power\"";
+    uint8_t segment[SGI_L1_L2_SEGMENT_MAX];
+    size_t length;
+
+    expect_command(s, 0, "power check", "power appears on\n");
+    /* Another brick, one descriptor, a response: not run, not answered. */
+    l2_stub_write_segment(stub, segment,
+        build_l2_command(segment, dest + (1 << 12), "power down", 2));
+    l2_stub_write_segment(stub, segment,
+        build_l2_command(segment, dest, "power down", 1));
+    segment[SGI_L1_L2_SEG_CLASS] = SGI_L1_L2_CLASS_RESPONSE;
+    l2_stub_write_segment(stub, segment, SGI_L1_L2_SEG_DESC + 27);
+    expect_command(s, 0, "power check", "power appears on\n");
+    g_assert_cmpuint(l2_stub_read_segment(stub, segment, 300), ==, 0);
+
+    length = build_l2_command(segment, dest, "power sideways", 2);
+    l2_stub_write_segment(stub, segment, length);
+    length = l2_stub_read_segment(stub, segment, L2_STUB_TIMEOUT_MS);
+    g_assert_cmpuint(segment[SGI_L1_L2_SEG_CLASS], ==,
+                     SGI_L1_L2_CLASS_RESPONSE);
+    g_assert_cmpuint(desc_integer(segment, 0), ==, 0);
+    g_assert_cmpuint(segment_ndesc(segment), ==, 2);
+    g_assert_cmpuint(segment[SGI_L1_L2_SEG_SEQ_LOW], ==, 0x42);
+    g_assert_cmpuint(segment[SGI_L1_L2_SEG_SEQ_HIGH], ==, 0x09);
+    g_assert_cmphex((uint32_t)ldl_be_p(segment + SGI_L1_L2_SEG_DEST), ==,
+                    0x84000001);
+    g_assert_cmphex(ldl_be_p(segment + SGI_L1_L2_SEG_SOURCE), ==, dest);
+    g_assert_cmpstr((const char *)desc_data(segment, length, 1,
+                                            SGI_L1_L2_DESC_STRING,
+                                            strlen(refused) + 1),
+                    ==, refused);
+    expect_command(s, 0, "power check", "power appears on\n");
+
+    length = build_l2_command(segment, dest, "power down", 2);
+    l2_stub_write_segment(stub, segment, length);
+    length = l2_stub_read_segment(stub, segment, L2_STUB_TIMEOUT_MS);
+    g_assert_cmpuint(length, ==, SGI_L1_L2_SEG_DESC + 8);
+    g_assert_cmpuint(segment_ndesc(segment), ==, 1);
+    g_assert_cmpuint(desc_integer(segment, 0), ==, 0);
+    qtest_qmp_eventwait(s, "SHUTDOWN");
+    expect_command(s, 0, "power check", "power appears off\n");
+    qtest_quit(s);
+    l2_stub_free(stub);
+}
+
+/*
  * The records are the controller's own entries, its I-brick's at 1, and the
  * entries a paired C-brick sent at 5.
  */
@@ -3544,13 +3629,53 @@ static void test_l2_forward_plain(void)
     g_assert_cmpuint(reply[6], ==, 0);
     g_assert_cmphex(ldl_be_p(reply + 7), ==, 0x55);
 
-    /* A non-integer argument has no descriptor form: no route. */
+    /* A binary argument has no descriptor form: no route. */
+    args[0] = 0x81;
+    args[1] = 'a';
+    send_rpc(s, 0, 0x1ffff006, 3, args, 2, 1);
+    length = receive_waiting(s, 0, reply);
+    expect_router_error(reply, length);
+    qtest_quit(s);
+    l2_stub_free(stub);
+}
+
+/*
+ * The kernel's "p 0 pwr d" reaches the L2 as the integer 0 then the string,
+ * the shape its command handler reads.
+ */
+static void test_l2_forward_text(void)
+{
+    L2Stub *stub = l2_stub_listen();
+    QTestState *s = start_linked(stub, L2_FETCH_PROPS);
+    uint8_t args[16] = { 1 }, segment[SGI_L1_L2_SEGMENT_MAX];
+    size_t length;
+
+    strcpy((char *)args + 1, "p 0 pwr d");
+    send_rpc(s, 0, 0x1ffff003, 0, args, 11, 1);
+    length = l2_stub_read_segment(stub, segment, L2_STUB_TIMEOUT_MS);
+    g_assert_cmpuint(length, ==, SGI_L1_L2_SEG_DESC + 16 + 10);
+    g_assert_cmpuint(lduw_be_p(segment), ==, length);
+    g_assert_cmphex(ldl_be_p(segment + SGI_L1_L2_SEG_DEST), ==, 0x1ffff003);
+    g_assert_cmpuint(segment[SGI_L1_L2_SEG_NDESC], ==, 2);
+    g_assert_cmpuint(segment[SGI_L1_L2_SEG_DESC], ==,
+                     SGI_L1_L2_DESC_INTEGER);
+    g_assert_cmphex(ldl_be_p(segment + SGI_L1_L2_SEG_DESC + 4), ==, 0);
+    g_assert_cmpuint(segment[SGI_L1_L2_SEG_DESC + 8], ==,
+                     SGI_L1_L2_DESC_STRING);
+    g_assert_cmpuint(lduw_be_p(segment + SGI_L1_L2_SEG_DESC + 10), ==, 10);
+    g_assert_cmphex(ldl_be_p(segment + SGI_L1_L2_SEG_DESC + 12), ==,
+                    SGI_L1_L2_SEG_DESC + 16 + SGI_L1_L2_DESC_PREFIX);
+    g_assert_cmpstr((char *)segment + SGI_L1_L2_SEG_DESC + 16, ==,
+                    "p 0 pwr d");
+
+    /* A text with another argument has no descriptor form: no route. */
     args[0] = 1;
     args[1] = 'a';
     args[2] = 0;
-    send_rpc(s, 0, 0x1ffff006, 3, args, 3, 1);
-    length = receive_waiting(s, 0, reply);
-    expect_router_error(reply, length);
+    memset(args + 3, 0, 5);
+    send_rpc(s, 0, 0x1ffff003, 0, args, 8, 2);
+    length = receive_waiting(s, 0, segment);
+    expect_router_error(segment, length);
     qtest_quit(s);
     l2_stub_free(stub);
 }
@@ -4224,6 +4349,7 @@ int main(int argc, char **argv)
                    test_l2_config_request_malformed);
     qtest_add_func("sgi-l1-o3k/l2-link/chunk-trace", test_chunk_trace);
     qtest_add_func("sgi-l1-o3k/l2-link/forward-plain", test_l2_forward_plain);
+    qtest_add_func("sgi-l1-o3k/l2-link/forward-text", test_l2_forward_text);
     qtest_add_func("sgi-l1-o3k/l2-link/unanswered-and-local",
                    test_l2_unanswered_and_local);
     qtest_add_func("sgi-l1-o3k/l2-link/fetch-single-buffer",
@@ -4232,6 +4358,8 @@ int main(int argc, char **argv)
                    test_l2_fetch_multi_frame);
     qtest_add_func("sgi-l1-o3k/l2-link/noise", test_l2_link_noise);
     qtest_add_func("sgi-l1-o3k/l2-link/config-reply", test_l2_config_reply);
+    qtest_add_func("sgi-l1-o3k/l2-link/command-request",
+                   test_l2_command_request);
     qtest_add_func("sgi-l1-o3k/l2-link/config-peer-table",
                    test_l2_config_peer_table);
     qtest_add_func("sgi-l1-o3k/l2-link/config-peer-packets",

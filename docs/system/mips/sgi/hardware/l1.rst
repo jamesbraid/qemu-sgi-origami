@@ -1647,9 +1647,11 @@ Model limits
 - No M-Bus, environmental monitoring, events other than the deferred
   power-down, JTAG scan, flash, management USB device or RS-422 wire
   protocol. The L2 link carries segments only; of what the L2 sends on its
-  own, only its selector 6 configuration request is answered
-  (:ref:`sgi-l1-l2-config`), and the peer table exchange it starts is a
-  direct call between paired C-bricks (:ref:`sgi-l1-table-exchange`).
+  own, only its selector 6 configuration request
+  (:ref:`sgi-l1-l2-config`) and a single-segment text command naming the
+  controller (:ref:`sgi-l1-l2-command`) are answered, and the
+  peer table exchange it starts is a direct call between paired C-bricks
+  (:ref:`sgi-l1-table-exchange`).
 - The operator commands ``env``, ``date``, ``config``, ``uart``,
   ``flash``, ``network``, ``cpu``, ``port``, ``serial``, ``autopower``,
   ``history``, ``l1dbg console`` and ``select filter`` are not modelled.

@@ -1492,10 +1492,12 @@ static bool l1_l2_forward_chunked(SGIL1State *s, unsigned transport,
 }
 
 /*
- * A plain request from the node for the L2. Only integer arguments have a
- * known descriptor form, so a request with any other argument keeps the
- * router error reply. Returns true when the request left on the link.
+ * A plain request for the L2: integer arguments, or one text sent as the code
+ * then the string. Other argument types keep the router error reply.
  */
+static void l1_l2_put_integer(uint8_t *segment, unsigned i, uint32_t value);
+static void l1_l2_put_data(uint8_t *segment, unsigned i, uint8_t type,
+                           unsigned data_length, unsigned offset);
 static bool l1_l2_forward_plain(SGIL1State *s, uint8_t channel,
                                 uint32_t address, uint16_t command,
                                 const uint8_t *args, unsigned args_len,
@@ -1503,13 +1505,20 @@ static bool l1_l2_forward_plain(SGIL1State *s, uint8_t channel,
 {
     uint8_t segment[SGI_L1_L2_SEGMENT_MAX] = { 0 };
     unsigned tag = transport * SGI_L1_IROUTER_CHANNELS + channel;
-    unsigned length = SGI_L1_L2_SEG_DESC + 8 * count;
+    unsigned text_length = 0, length;
 
-    if (!l1_l2_linked(s) || !sgi_l1_arguments_valid(args, args_len, count) ||
-        length > sizeof(segment)) {
+    if (!l1_l2_linked(s) || !sgi_l1_arguments_valid(args, args_len, count)) {
         return false;
     }
-    for (unsigned i = 0; i < count; i++) {
+    if (count == 1 && args[0] == 1) {
+        text_length = args_len - 1;
+        count = 2;
+    }
+    length = SGI_L1_L2_SEG_DESC + 8 * count + text_length;
+    if (length > sizeof(segment)) {
+        return false;
+    }
+    for (unsigned i = 0; !text_length && i < count; i++) {
         if (args[5 * i]) {
             qemu_log_mask(LOG_UNIMP,
                           "sgi-l1: request for the L2 has a non-integer "
@@ -1525,9 +1534,15 @@ static bool l1_l2_forward_plain(SGIL1State *s, uint8_t channel,
     stl_be_p(segment + SGI_L1_L2_SEG_SOURCE, l1_l2_source(s, tag));
     segment[SGI_L1_L2_SEG_NDESC] = count;
     stw_be_p(segment + SGI_L1_L2_SEG_CODE, command);
-    for (unsigned i = 0; i < count; i++) {
+    for (unsigned i = 0; !text_length && i < count; i++) {
         /* A scalar descriptor: type 0, segment byte 0, length 0, value. */
         memcpy(segment + SGI_L1_L2_SEG_DESC + 8 * i + 4, args + 5 * i + 1, 4);
+    }
+    if (text_length) {
+        l1_l2_put_integer(segment, 0, command);
+        l1_l2_put_data(segment, 1, SGI_L1_L2_DESC_STRING, text_length,
+                       SGI_L1_L2_SEG_DESC + 16);
+        memcpy(segment + SGI_L1_L2_SEG_DESC + 16, args + 1, text_length);
     }
     s->l2_pending[tag] = L1_L2_PENDING_PLAIN;
     l1_l2_send(s, segment, length);
@@ -2112,6 +2127,51 @@ static void l1_l2_config_request(SGIL1State *s, const uint8_t *request,
     l1_l2_send(s, segment, reply_length);
 }
 
+static int l1_run_line(SGIL1State *s, const char *text, bool console);
+static bool l1_local(SGIL1State *s, uint32_t address);
+
+/*
+ * A text command from the L2 (task 3, "p <n> pwr d" arrives as "power down"):
+ * run as the console would; the reply is an approximation, none was read.
+ */
+static void l1_l2_command_request(SGIL1State *s, const uint8_t *request,
+                                  unsigned length)
+{
+    uint8_t segment[SGI_L1_L2_SEGMENT_MAX] = { 0 };
+    g_autofree char *output = NULL;
+    const char *text = l1_l2_config_text(request, length);
+    unsigned reply_length = SGI_L1_L2_SEG_DESC + 8, ndesc = 1, n = 0;
+    int result;
+
+    if (request[SGI_L1_L2_SEG_NDESC] != 2 || !text ||
+        (request[SGI_L1_L2_SEG_DESC] & SGI_L1_L2_DESC_KIND) !=
+            SGI_L1_L2_KIND_INTEGER) {
+        qemu_log_mask(LOG_UNIMP, "sgi-l1: L2 task 3 request is not an "
+                      "integer and a text\n");
+        return;
+    }
+    s->capture = g_string_new(NULL);
+    result = l1_run_line(s, text, false);
+    output = g_string_free(s->capture, FALSE);
+    s->capture = NULL;
+    g_strchomp(output);
+    if (*output) {
+        n = MIN(strlen(output) + 1, 200);
+        ndesc = 2;
+        reply_length += 8 + n;
+    }
+    l1_l2_header(segment, reply_length, SGI_L1_L2_CLASS_RESPONSE,
+                 ldl_be_p(request + SGI_L1_L2_SEG_SOURCE),
+                 ldl_be_p(request + SGI_L1_L2_SEG_DEST), ndesc, request, 0);
+    l1_l2_put_integer(segment, 0, result);
+    if (n) {
+        l1_l2_put_data(segment, 1, SGI_L1_L2_DESC_STRING, n,
+                       SGI_L1_L2_SEG_DESC + 16);
+        pstrcpy((char *)segment + SGI_L1_L2_SEG_DESC + 16, n, output);
+    }
+    l1_l2_send(s, segment, reply_length);
+}
+
 static void l1_l2_segment(SGIL1State *s, const uint8_t *segment,
                           unsigned length)
 {
@@ -2136,6 +2196,13 @@ static void l1_l2_segment(SGIL1State *s, const uint8_t *segment,
             dest == SGI_L1_L2_CONFIG_DEST &&
             count == (SGI_L1_L2_FIRST_SEGMENT | 1)) {
             l1_l2_config_request(s, segment, length);
+            return;
+        }
+        if (length >= SGI_L1_L2_SEG_DESC + 16 &&
+            segment[SGI_L1_L2_SEG_CLASS] == SGI_L1_L2_CLASS_REQUEST &&
+            (dest & 0x1f) == SGI_L1_L2_COMMAND_TASK && l1_local(s, dest) &&
+            count == (SGI_L1_L2_FIRST_SEGMENT | 1)) {
+            l1_l2_command_request(s, segment, length);
             return;
         }
         if (length < SGI_L1_L2_SEG_DESC ||
@@ -2729,7 +2796,6 @@ bool sgi_l1_bind_power_command(SGIL1State *issuer, SGIL1State *owner,
     return true;
 }
 
-static int l1_run_line(SGIL1State *s, const char *text, bool console);
 static void l1_pbay_done(void *opaque, const char *text, bool ok);
 
 /* Restart the controller. A C-brick's or I-brick's peers hear nothing. */
