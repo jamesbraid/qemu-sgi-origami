@@ -183,7 +183,6 @@ struct SGIMgrasState {
     int height;
     uint32_t *frame;
     size_t frame_cap;
-    bool frame_dirty;
     int32_t cursor_x, cursor_y; /* the glyph's top-left as last reported */
     uint64_t timing_clocks;     /* the frame last given the scan-out */
     uint32_t timing_hz;
@@ -197,6 +196,7 @@ struct SGIMgrasState {
     uint64_t test_last_interrupt_value;
     uint32_t test_pixel_x;
     uint32_t test_pixel_y;
+    uint64_t test_composed_rows;
 };
 
 /* Whether `name` is a board the "product" property accepts. */

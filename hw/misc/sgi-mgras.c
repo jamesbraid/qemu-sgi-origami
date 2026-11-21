@@ -424,6 +424,7 @@ static void mgras_error(SGIMgrasState *s, hwaddr addr, unsigned size,
 
 /* ---- The engine: its events, and calls that may have to wait ---- */
 
+static void mgras_damage(SGIMgrasState *s, const IrisEngineDamage *d);
 static void mgras_frame_dirty(SGIMgrasState *s);
 
 /* Deliver what the engine queued, in order, under the big lock. */
@@ -448,7 +449,7 @@ static void mgras_drain(SGIMgrasState *s)
                 }
                 break;
             case IRIS_ENGINE_EVENT_DAMAGE:
-                mgras_frame_dirty(s);
+                mgras_damage(s, &e->data.damage);
                 break;
             case IRIS_ENGINE_EVENT_BUS_FAULT:
                 qemu_log_mask(LOG_GUEST_ERROR, "sgi-mgras: DMA %s at "
@@ -709,16 +710,25 @@ static uint64_t mgras_engine_read(SGIMgrasState *s, uint32_t off,
 
 /* ---- The picture ---- */
 
-/* The engine drew or the display bus changed: compose at the next update. */
 static void mgras_frame_dirty(SGIMgrasState *s)
 {
-    s->frame_dirty = true;
-    if (s->scanout.dirty) {
-        sgi_scanout_invalidate_all(&s->scanout);
+    sgi_scanout_invalidate_all(&s->scanout);
+}
+
+/* The engine drew, or the display bus changed the picture. */
+static void mgras_damage(SGIMgrasState *s, const IrisEngineDamage *d)
+{
+    if (d->store == IRIS_MGRAS_DAMAGE_DISPLAY) {
+        int first = MAX(d->y0, 0);
+        int last = MIN(d->y1, s->height - 1);
+
+        sgi_scanout_invalidate(&s->scanout, first, last - first + 1);
+    } else {
+        mgras_frame_dirty(s);
     }
 }
 
-/* Take the engine's composed picture: its size is the display's. */
+/* Take the engine's picture if rows are marked: its size is the display's. */
 static void mgras_pre_update(void *opaque)
 {
     SGIMgrasState *s = opaque;
@@ -726,7 +736,11 @@ static void mgras_pre_update(void *opaque)
     uint32_t w = 0, h = 0;
     int r;
 
-    if (!s->engine || !s->frame_dirty) {
+    if (!s->engine || !s->scanout.dirty) {
+        return;
+    }
+    mgras_drain(s);
+    if (find_first_bit(s->scanout.dirty, mode.height) >= mode.height) {
         return;
     }
     r = iris_engine_scanout(s->engine, 0, s->frame, s->frame_cap, &w, &h);
@@ -736,7 +750,7 @@ static void mgras_pre_update(void *opaque)
         s->frame = g_new0(uint32_t, s->frame_cap);
         r = iris_engine_scanout(s->engine, 0, s->frame, s->frame_cap, &w, &h);
     }
-    s->frame_dirty = false;
+    s->test_composed_rows += h;
     if (r != IRIS_ENGINE_OK || !w || !h) {
         return;
     }
@@ -1304,9 +1318,6 @@ static void mgras_write(SGIMgrasState *s, hwaddr addr, uint64_t value,
     int64_t fwd;
     int slot;
 
-    if (addr >= MGRAS_DCB && addr < MGRAS_DCB_END) {
-        mgras_frame_dirty(s);
-    }
     /* The front's own registers are 32-bit: other widths are ignored. */
     if (bits != 32 && addr != MGRAS_COMMAND && addr != MGRAS_MAPPING &&
         addr != MGRAS_SELECT && mgras_forward(addr) < 0 &&
@@ -1818,7 +1829,6 @@ static bool mgras_finish_realize(SGIXioBoardState *board, Error **errp)
         .frame_clocks = s->timing_clocks, .clock_hz = s->timing_hz,
         .fields = 1, .lines = MGRAS_DEFAULT_LINES,
     });
-    s->frame_dirty = true;
     s->vm_state = qemu_add_vm_change_state_handler(mgras_vm_state, s);
     device_cold_reset(dev);
     return true;
@@ -2084,6 +2094,8 @@ static void mgras_instance_init(Object *obj)
                              mgras_test_get_second_ack, NULL);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-composed-rows",
+                                   &s->test_composed_rows, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-last-interrupt-addr",
                                    &s->test_last_interrupt_addr,
                                    OBJ_PROP_FLAG_READ);
