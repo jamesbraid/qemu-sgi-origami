@@ -1143,6 +1143,317 @@ static void test_cadence_capture(void)
     cadence(true);
 }
 
+/* "Live preview": windows on the graphics screen, read back by screendump. */
+#define PV_W 720
+#define PV_H 486
+
+typedef struct Shot {
+    char *data;
+    const uint8_t *px;
+    unsigned w;
+} Shot;
+
+static char *pv_dir, *pv_path;
+
+/*
+ * A 720x486 4:2:2 Y4M. Kind 0: white where left and top half agree, else
+ * grey. Kind 1: white on even frames, grey on odd.
+ */
+static void start_preview(unsigned kind)
+{
+    g_autofree char *opt = NULL;
+    GString *g = g_string_new("YUV4MPEG2 W720 H486 F30000:1001 Ip A0:0 C422\n");
+
+    pv_dir = g_dir_make_tmp("galileo-pv-XXXXXX", NULL);
+    pv_path = g_build_filename(pv_dir, "in.y4m", NULL);
+    for (unsigned n = 0; n < (kind ? 2 : 1); n++) {
+        g_string_append(g, "FRAME\n");
+        for (unsigned y = 0; y < PV_H; y++) {
+            for (unsigned x = 0; x < PV_W; x++) {
+                bool white = kind ? !(n & 1) : (x < PV_W / 2) == (y < PV_H / 2);
+
+                g_string_append_c(g, white ? 235 : 126);
+            }
+        }
+        for (unsigned i = 0; i < PV_W * PV_H; i++) {
+            g_string_append_c(g, 128);
+        }
+    }
+    g_assert_true(g_file_set_contents(pv_path, g->str, g->len, NULL));
+    g_string_free(g, true);
+    opt = g_strdup_printf(
+        "-device sgi-galileo,slot=widget-10,id=galileo,capture-y4m=%s",
+        pv_path);
+    start(opt);
+}
+
+static void stop_preview(void)
+{
+    qtest_quit(qts);
+    g_unlink(pv_path);
+    g_rmdir(pv_dir);
+    g_free(pv_path);
+    g_free(pv_dir);
+}
+
+static Shot shot(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("galileo-shot-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+    unsigned h, n = 0;
+    Shot sh = { };
+    gsize len;
+
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'screendump', 'arguments': {'filename': %s}}", path);
+    g_assert_true(g_file_get_contents(path, &sh.data, &len, NULL));
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_assert_cmpint(sscanf(sh.data, "P6\n%u %u\n255\n%n", &sh.w, &h, &n), ==,
+                    2);
+    sh.px = (const uint8_t *)sh.data + n;
+    return sh;
+}
+
+/* 'W' for white video, 'G' for grey video, '.' for the black graphics. */
+static char look(const Shot *sh, unsigned x, unsigned y)
+{
+    const uint8_t *p = sh->px + 3 * (y * sh->w + x);
+
+    g_assert_cmpuint(p[0], ==, p[2]);
+    if (p[0] > 240) {
+        return 'W';
+    }
+    if (p[0] > 100 && p[0] < 160) {
+        return 'G';
+    }
+    g_assert_cmpuint(p[0], ==, 0);
+    return '.';
+}
+
+static void bl_wr(uint8_t idx, uint8_t v)
+{
+    blend_addr(idx);
+    wb(DIRECT(BLEND, 1), v);
+}
+
+static void cc_wr(uint8_t idx, uint8_t v)
+{
+    ind_wr(CC1, 1, 2, idx, v);
+}
+
+/* Window w's edges, the last pixel and line inclusive, as the page lays out. */
+static void win_rect(unsigned w, unsigned l, unsigned r, unsigned t,
+                     unsigned b)
+{
+    unsigned ab = w * 0x10, cc = 8 + w * 8;
+
+    bl_wr(ab + 4, l % 5 | (r % 5) << 3);
+    cc_wr(cc, l / 5);
+    cc_wr(cc + 1, r / 5);
+    cc_wr(cc + 2, t >> 8 | (b >> 8) << 2);
+    cc_wr(cc + 3, t & 0xff);
+    cc_wr(cc + 4, b & 0xff);
+}
+
+/* The edges decode to the rectangle, inclusive, and nothing else is video. */
+static void test_preview_window(void)
+{
+    Shot sh;
+
+    start_preview(0);
+    win_rect(0, 103, 199, 300, 540);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 400), ==, '.');
+    g_free(sh.data);
+
+    bl_wr(5, 1);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 103, 300), ==, 'W');
+    g_assert_cmpint(look(&sh, 199, 540), ==, 'W');
+    g_assert_cmpint(look(&sh, 150, 400), ==, 'W');
+    g_assert_cmpint(look(&sh, 102, 300), ==, '.');
+    g_assert_cmpint(look(&sh, 200, 540), ==, '.');
+    g_assert_cmpint(look(&sh, 103, 299), ==, '.');
+    g_assert_cmpint(look(&sh, 199, 541), ==, '.');
+    g_free(sh.data);
+    stop_preview();
+}
+
+/*
+ * Bit 0 of the control byte shows the video; clear is the video layer's own
+ * flag to show the graphics.
+ */
+static void test_preview_enable(void)
+{
+    Shot sh;
+
+    start_preview(0);
+    win_rect(0, 100, 199, 300, 399);
+    bl_wr(5, 0);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 350), ==, '.');
+    g_free(sh.data);
+    bl_wr(5, 1);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 350), ==, 'W');
+    g_free(sh.data);
+    bl_wr(5, 0);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 350), ==, '.');
+    g_free(sh.data);
+    stop_preview();
+}
+
+/* Window B takes its registers at the field boundary after the latch. */
+static void test_preview_latch(void)
+{
+    Shot sh;
+
+    start_preview(0);
+    win_rect(1, 100, 199, 300, 399);
+    bl_wr(0x15, 1);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 350), ==, '.');
+    g_free(sh.data);
+    cc_wr(2, 0x19);
+    cc_wr(2, 0x99);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 350), ==, '.');
+    g_free(sh.data);
+    qtest_clock_step(qts, FIELD_NS);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 150, 350), ==, 'W');
+    g_free(sh.data);
+
+    /* An edit waits for the next latch; C is latched by CC1 4. */
+    win_rect(1, 100, 249, 300, 399);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 220, 350), ==, '.');
+    g_free(sh.data);
+    win_rect(2, 400, 499, 300, 399);
+    bl_wr(0x25, 1);
+    cc_wr(4, 0x08);
+    cc_wr(4, 0x88);
+    qtest_clock_step(qts, FIELD_NS);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 450, 350), ==, 'W');
+    g_assert_cmpint(look(&sh, 220, 350), ==, '.');
+    g_free(sh.data);
+    stop_preview();
+}
+
+/* Zoom 2x, decimation 1/2 and both at once (the zoom is used). */
+static void test_preview_zoom(void)
+{
+    Shot sh;
+
+    start_preview(0);
+    win_rect(0, 100, 899, 50, 149);
+    bl_wr(5, 1);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 459, 100), ==, 'W');
+    g_assert_cmpint(look(&sh, 460, 100), ==, 'G');
+    g_free(sh.data);
+
+    bl_wr(5, 1 | 1 << 3);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 819, 100), ==, 'W');
+    g_assert_cmpint(look(&sh, 820, 100), ==, 'G');
+    g_free(sh.data);
+
+    /* The window reaches past the frame's edge, where the graphics show. */
+    bl_wr(5, 1);
+    bl_wr(7, 1);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 279, 100), ==, 'W');
+    g_assert_cmpint(look(&sh, 280, 100), ==, 'G');
+    g_assert_cmpint(look(&sh, 459, 100), ==, 'G');
+    g_assert_cmpint(look(&sh, 460, 100), ==, '.');
+    g_free(sh.data);
+
+    bl_wr(5, 1 | 1 << 3);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 819, 100), ==, 'W');
+    g_assert_cmpint(look(&sh, 820, 100), ==, 'G');
+    g_free(sh.data);
+    stop_preview();
+}
+
+/* The offsets, when enabled, move the source; the vertical start does not. */
+static void test_preview_offset(void)
+{
+    Shot sh;
+
+    start_preview(0);
+    win_rect(0, 100, 899, 100, 700);
+    bl_wr(5, 1);
+    cc_wr(0x0d, 0);
+    cc_wr(0x0e, 43);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 110, 100 + 242), ==, 'W');
+    g_assert_cmpint(look(&sh, 110, 100 + 243), ==, 'G');
+    g_free(sh.data);
+
+    /* An x offset of 50 and a y offset of -3 apply with bit 2 only. */
+    bl_wr(0, 50);
+    bl_wr(1, 0);
+    bl_wr(2, 0xfd);
+    bl_wr(3, 0x01);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 110, 100 + 243), ==, 'G');
+    g_free(sh.data);
+    bl_wr(5, 1 | 4);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 409, 100 + 100), ==, 'W');
+    g_assert_cmpint(look(&sh, 410, 100 + 100), ==, 'G');
+    g_assert_cmpint(look(&sh, 110, 100 + 245), ==, 'W');
+    g_assert_cmpint(look(&sh, 110, 100 + 246), ==, 'G');
+    g_assert_cmpint(look(&sh, 409, 100 + 246), ==, 'G');
+    g_assert_cmpint(look(&sh, 410, 100 + 246), ==, 'W');
+    g_free(sh.data);
+
+    /* A negative x offset leaves the first columns to the graphics. */
+    bl_wr(0, 0xce);
+    bl_wr(1, 0x03);
+    sh = shot();
+    g_assert_cmpint(look(&sh, 149, 100 + 100), ==, '.');
+    g_assert_cmpint(look(&sh, 150, 100 + 100), ==, 'W');
+    g_free(sh.data);
+    stop_preview();
+}
+
+/* A frozen window keeps its frame while the source moves on. */
+static void test_preview_freeze(void)
+{
+    Shot sh;
+    char before, frozen, after;
+
+    start_preview(1);
+    win_rect(0, 100, 199, 300, 399);
+    bl_wr(5, 1);
+    sh = shot();
+    before = look(&sh, 150, 350);
+    g_free(sh.data);
+    g_assert_cmpint(before, !=, '.');
+
+    bl_wr(6, 1);
+    qtest_clock_step(qts, 2 * FIELD_NS);
+    sh = shot();
+    frozen = look(&sh, 150, 350);
+    g_free(sh.data);
+    g_assert_cmpint(frozen, ==, before);
+
+    /* One frame on, the file's other frame shows. */
+    bl_wr(6, 0);
+    sh = shot();
+    after = look(&sh, 150, 350);
+    g_free(sh.data);
+    g_assert_cmpint(after, !=, before);
+    g_assert_cmpint(after, !=, '.');
+    stop_preview();
+}
+
 typedef struct Case {
     void (*fn)(void);
     bool octane2;
@@ -1184,6 +1495,12 @@ static const struct {
     { "capture-migrate", test_capture_migrate },
     { "cadence-playback", test_cadence_playback },
     { "cadence-capture", test_cadence_capture },
+    { "preview-window", test_preview_window },
+    { "preview-enable", test_preview_enable },
+    { "preview-latch", test_preview_latch },
+    { "preview-zoom", test_preview_zoom },
+    { "preview-offset", test_preview_offset },
+    { "preview-freeze", test_preview_freeze },
 };
 
 static Case cases[2][G_N_ELEMENTS(tests)];
