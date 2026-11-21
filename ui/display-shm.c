@@ -320,6 +320,12 @@ uint32_t dshm_head_pointer_mode(DShmHead *h, DShmViewer *v)
     return DSHM_POINTER_RELATIVE;
 }
 
+/* Whether the viewer gets the head as XB30: it can, and was not refused. */
+static bool vh_wide(const DShmVH *vh)
+{
+    return (vh->v->features & DSHM_FEAT_WIDE) && vh->h->wide && !vh->wide_off;
+}
+
 static void vh_build_head(DShmVH *vh, DShmHeadMsg *m)
 {
     DShmHead *h = vh->h;
@@ -339,7 +345,7 @@ static void vh_build_head(DShmVH *vh, DShmHeadMsg *m)
         m->width = h->width;
         m->height = h->height;
         m->refresh_mhz = h->mhz;
-        m->fourcc = DSHM_FOURCC_XR24;
+        m->fourcc = set && set->wide ? DSHM_FOURCC_XB30 : DSHM_FOURCC_XR24;
         m->stride = stride_for(h->width);
     }
     if (shows && set) {
@@ -385,13 +391,14 @@ void dshm_head_send_to(DShmViewer *v, DShmHead *h)
 
 /* ---- Joining and leaving sets ----------------------------------------- */
 
-static DShmSet *head_find_set(DShmHead *h, bool writable, unsigned credit)
+static DShmSet *head_find_set(DShmHead *h, bool writable, bool wide,
+                              unsigned credit)
 {
     DShmSet *set;
 
     QTAILQ_FOREACH(set, &h->sets, next) {
         if (set->current && !set->gpu && set->writable == writable &&
-            set->credits + credit + 1 <= DSHM_MAX_SLOTS) {
+            set->wide == wide && set->credits + credit + 1 <= DSHM_MAX_SLOTS) {
             return set;
         }
     }
@@ -409,13 +416,14 @@ static unsigned head_live_sets(DShmHead *h)
     return n;
 }
 
-static DShmSet *set_new(DShmHead *h, bool writable, bool gpu)
+static DShmSet *set_new(DShmHead *h, bool writable, bool gpu, bool wide)
 {
     DShmSet *set = g_new0(DShmSet, 1);
 
     set->h = h;
     set->writable = writable;
     set->gpu = gpu;
+    set->wide = wide;
     set->current = true;
     set->width = h->width;
     set->height = h->height;
@@ -423,6 +431,27 @@ static DShmSet *set_new(DShmHead *h, bool writable, bool gpu)
     set->slot_bytes = (size_t)set->stride * h->height;
     QTAILQ_INSERT_TAIL(&h->sets, set, next);
     return set;
+}
+
+/* ref10 exists while a viewer is on a wide set; the next sample fills it. */
+static void head_wide_sync(DShmHead *h)
+{
+    DisplayShm *d = h->d;
+    bool want = false;
+
+    for (unsigned i = 0; i < d->n_viewers && !want; i++) {
+        DShmVH *vh = viewer_vh(d->viewers[i], h);
+
+        want = vh && vh->set && vh->set->wide;
+    }
+    if (want && !h->ref10 && h->width && h->height) {
+        h->ref10 = g_malloc0((size_t)h->width * h->height * 4);
+        h->ref10_valid = false;
+        dshm_head_mark(h, 0, h->height);
+    } else if (!want) {
+        g_free(h->ref10);
+        h->ref10 = NULL;
+    }
 }
 
 static void vh_leave_set(DShmVH *vh)
@@ -440,6 +469,7 @@ static void vh_leave_set(DShmVH *vh)
     } else {
         set_maybe_free(set);
     }
+    head_wide_sync(vh->h);
 }
 
 /* The one set of GPU images the head lends, if a viewer has it. */
@@ -478,6 +508,7 @@ static bool vh_join_set(DShmVH *vh)
     DShmHead *h = vh->h;
     DShmViewer *v = vh->v;
     bool gpu = vh_gpu_ok(vh);
+    bool wide = !gpu && vh_wide(vh);
     bool writable = !gpu && (v->features & DSHM_FEAT_RW_PIXELS);
     unsigned credit = v->credit;
     DShmSet *set;
@@ -495,15 +526,23 @@ static bool vh_join_set(DShmVH *vh)
         vh->too_large = true;
         return true;
     }
-    set = gpu ? NULL : head_find_set(h, writable, credit);
+    set = gpu ? NULL : head_find_set(h, writable, wide, credit);
     if (!set && head_live_sets(h) < h->d->max_sets) {
-        set = set_new(h, writable, gpu);
+        set = set_new(h, writable, gpu, wide);
     }
-    if (!set && writable) {
+    if (!set && wide) {
+        /* No wide set fits: 8 bits is the fallback. */
+        wide = false;
+        set = head_find_set(h, writable, false, credit);
+        if (!set && head_live_sets(h) < h->d->max_sets) {
+            set = set_new(h, writable, false, false);
+        }
+    }
+    if (!set && !gpu) {
         /* Over the bound: the core read-only set, if it fits. */
-        set = head_find_set(h, false, credit);
+        set = head_find_set(h, false, false, credit);
         if (!set) {
-            set = set_new(h, false, false);
+            set = set_new(h, false, false, false);
         }
     }
     if (!set && gpu) {
@@ -538,6 +577,7 @@ static bool vh_join_set(DShmVH *vh)
         /* the CPU frame may be stale, or the GPU has no picture yet */
         dshm_head_mark(h, 0, h->height);
     }
+    head_wide_sync(h);
     return true;
 }
 
@@ -563,6 +603,7 @@ static void vh_drop_queued(DShmVH *vh)
 static void vh_rehome(DShmVH *vh, bool new_mode)
 {
     DShmViewer *v = vh->v;
+    bool was_wide = vh->set && vh->set->wide;
 
     vh_drop_queued(vh);
     vh_leave_set(vh);
@@ -577,6 +618,11 @@ static void vh_rehome(DShmVH *vh, bool new_mode)
     if (!vh_join_set(vh)) {
         dshm_viewer_doom(v, DSHM_ERR_LIMIT, "no slot set within limits");
         return;
+    }
+    if (!new_mode && vh->set && vh->set->wide != was_wide) {
+        /* a depth change is a new mode */
+        vh->mode_serial++;
+        vh_reset_damage(vh);
     }
     vh_send_head(vh);
     /* A request recorded across the re-home is due again. */
@@ -1026,15 +1072,33 @@ static uint32_t gpu_acquire(DShmHead *h)
     return 0;
 }
 
+/* The XR24 word whose channels are the top 8 bits of an XB30 word's. */
+static uint32_t row8_from_10(uint32_t p)
+{
+    return (((p >> 2) & 0xff) << 16) | (((p >> 12) & 0xff) << 8) |
+           ((p >> 22) & 0xff);
+}
+
 /* Sampling steps 2 to 4 for a source whose marks the producer holds. */
 static uint32_t sample_marks(DShmHead *h, DShmResolveRow resolve,
-                             void *opaque, bool gpu)
+                             DShmResolveRow10 resolve10, void *opaque,
+                             bool gpu)
 {
     g_autofree uint32_t *row = g_malloc(MAX(h->width, 1) * 4);
+    g_autofree uint32_t *row10 = NULL;
     size_t words = BITS_TO_LONGS(h->height);
     bool cpu = head_cpu_wanted(h), any = false;
+    bool wide = cpu && resolve10 && h->ref10;
     uint32_t id = 0;
 
+    if (cpu && h->wide && h->ref10 && !resolve10) {
+        warn_report_once("display-shm: a wide head sampled with 8-bit calls; "
+                         "its wide viewers get no frames");
+    }
+
+    if (wide) {
+        row10 = g_malloc(MAX(h->width, 1) * 4);
+    }
     dshm_head_sample_start(h);
     for (size_t w = 0; w < words; w++) {
         unsigned long bits = qatomic_xchg(&h->marks[w], 0);
@@ -1052,6 +1116,23 @@ static uint32_t sample_marks(DShmHead *h, DShmResolveRow resolve,
                 continue;
             }
             dst = (uint32_t *)((uint8_t *)h->ref + y * h->ref_stride);
+            if (wide) {
+                uint32_t *dst10 = h->ref10 + (size_t)y * h->width;
+
+                /* One resolve in 10 bits; the 8-bit row is its top bits. */
+                resolve10(opaque, y, row10);
+                for (unsigned x = 0; x < h->width; x++) {
+                    row[x] = row8_from_10(row10[x]);
+                }
+                h->d->stats.lines_produced++;
+                if (memcmp(dst10, row10, h->width * 4) ||
+                    memcmp(dst, row, h->width * 4)) {
+                    memcpy(dst10, row10, h->width * 4);
+                    memcpy(dst, row, h->width * 4);
+                    dshm_head_changed(h, y, 1);
+                }
+                continue;
+            }
             resolve(opaque, y, row);
             h->d->stats.lines_produced++;
             if (memcmp(dst, row, h->width * 4)) {
@@ -1059,6 +1140,9 @@ static uint32_t sample_marks(DShmHead *h, DShmResolveRow resolve,
                 dshm_head_changed(h, y, 1);
             }
         }
+    }
+    if (wide) {
+        h->ref10_valid = true;
     }
     if (gpu && any) {
         id = gpu_acquire(h);
@@ -1071,13 +1155,26 @@ static uint32_t sample_marks(DShmHead *h, DShmResolveRow resolve,
 
 void dshm_head_sample_marks(DShmHead *h, DShmResolveRow resolve, void *opaque)
 {
-    sample_marks(h, resolve, opaque, false);
+    sample_marks(h, resolve, NULL, opaque, false);
+}
+
+void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
+                                 DShmResolveRow10 resolve10, void *opaque)
+{
+    sample_marks(h, resolve, resolve10, opaque, false);
 }
 
 uint32_t dshm_head_sample_marks_gpu(DShmHead *h, DShmResolveRow resolve,
                                     void *opaque)
 {
-    return sample_marks(h, resolve, opaque, true);
+    return sample_marks(h, resolve, NULL, opaque, true);
+}
+
+uint32_t dshm_head_sample_marks_gpu_wide(DShmHead *h, DShmResolveRow resolve,
+                                         DShmResolveRow10 resolve10,
+                                         void *opaque)
+{
+    return sample_marks(h, resolve, resolve10, opaque, true);
 }
 
 static DShmSlot *gpu_slot_find(DShmHead *h, uint32_t id)
@@ -1232,8 +1329,10 @@ static void fill_slot(DShmHead *h, DShmSlot *s)
 
     for (y = find_first_bit(s->stale, set->height); y < set->height;
          y = find_next_bit(s->stale, set->height, y + 1)) {
-        memcpy(s->r->ptr + y * set->stride,
-               (uint8_t *)h->ref + y * h->ref_stride, wbytes);
+        const uint8_t *src = set->wide ? (uint8_t *)h->ref10 + y * wbytes :
+                             (uint8_t *)h->ref + y * h->ref_stride;
+
+        memcpy(s->r->ptr + y * set->stride, src, wbytes);
         n++;
     }
     bitmap_zero(s->stale, set->height);
@@ -1464,7 +1563,8 @@ void dshm_vh_eval(DShmVH *vh)
     if (vh->v->closing || !vh->v->ready || !vh->req.frame) {
         return;
     }
-    if (!h->present || !h->ref_valid || !vh->set || !h->n) {
+    if (!h->present || !h->ref_valid || !vh->set || !h->n ||
+        (vh->set->wide && !h->ref10_valid)) {
         /* A recorded request waits for the mode's first sample. */
         if (vh->req.sample_now && !vh->req.bound && h->present && vh->set &&
             vh_free_index(vh) >= 0) {
@@ -1563,6 +1663,12 @@ void dshm_import_failed(DShmViewer *v, uint32_t region, uint32_t reason)
         if (!found) {
             continue;
         }
+        if (vh->set->wide && reason == DSHM_IMPORT_REPRESENTATION) {
+            /* this viewer cannot draw XB30 here: 8 bits for the connection */
+            vh->wide_off = true;
+            vh_rehome(vh, false);
+            continue;
+        }
         if (vh->set && vh->set->gpu && reason >= DSHM_IMPORT_CLASS &&
             reason <= DSHM_IMPORT_REPRESENTATION &&
             reason != DSHM_IMPORT_TOO_LARGE) {
@@ -1627,6 +1733,7 @@ void dshm_vh_set_storage(DShmVH *vh, const uint32_t *storage)
     vh->lost_once = false;
     vh->gpu_off = false;
     vh->gpu_wait = false;
+    vh->wide_off = false;
     vh_rehome(vh, false);
 }
 
@@ -1801,6 +1908,25 @@ void dshm_head_set_steerable(DShmHead *h, bool steerable)
     h->steerable = steerable;
 }
 
+void dshm_head_set_wide(DShmHead *h, bool wide)
+{
+    if (!h || h->wide == wide) {
+        return;
+    }
+    h->wide = wide;
+    if (!h->d || h->idx == UINT_MAX || !h->present) {
+        return;
+    }
+    for (unsigned i = 0; i < h->d->n_viewers; i++) {
+        DShmVH *vh = viewer_vh(h->d->viewers[i], h);
+
+        if (vh && h->d->viewers[i]->ready && !(vh->set && vh->set->gpu) &&
+            vh_wide(vh) != (vh->set && vh->set->wide)) {
+            vh_rehome(vh, false);
+        }
+    }
+}
+
 void dshm_head_set_cursor_embedded(DShmHead *h, bool embedded)
 {
     if (!h) {
@@ -1955,6 +2081,9 @@ void dshm_head_set_mode(DShmHead *h, uint32_t width, uint32_t height,
     h->height = height;
     h->ref = ref;
     h->ref_stride = stride;
+    g_free(h->ref10);
+    h->ref10 = NULL;
+    h->ref10_valid = false;
     h->ref_valid = false;
     h->need_first = true;
     qatomic_set(&h->unsampled, true);
@@ -2089,7 +2218,9 @@ void dshm_head_remove(DShmHead *h)
     g_free(h->changed);
     g_free(h->own);
     g_free(h->cursor_pixels);
+    g_free(h->ref10);
     h->marks = h->changed = NULL;
+    h->ref10 = NULL;
     h->own = NULL;
     h->cursor_pixels = NULL;
 }

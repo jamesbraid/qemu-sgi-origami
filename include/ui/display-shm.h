@@ -50,6 +50,16 @@ void dshm_head_mark(DShmHead *h, int first, int count);
 void dshm_head_sample_marks(DShmHead *h, DShmResolveRow resolve,
                             void *opaque);
 
+/*
+ * A head whose source carries more than 8 bits per colour says so and samples
+ * with the _wide calls. resolve10 fills x2b10g10r10 words (red low); the
+ * 8-bit picture is their top 8 bits.
+ */
+typedef void (*DShmResolveRow10)(void *opaque, unsigned y, uint32_t *dst);
+void dshm_head_set_wide(DShmHead *h, bool wide);
+void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
+                                 DShmResolveRow10 resolve10, void *opaque);
+
 /* A line was marked: any thread, after the mark's store. */
 void dshm_head_marked(DShmHead *h);
 /* Sampling step 2: the flag clears before the marks are read. */
@@ -108,6 +118,10 @@ void dshm_head_gpu_ready(DShmHead *h);
  */
 uint32_t dshm_head_sample_marks_gpu(DShmHead *h, DShmResolveRow resolve,
                                     void *opaque);
+/* dshm_head_sample_marks_gpu() for a wide head. */
+uint32_t dshm_head_sample_marks_gpu_wide(DShmHead *h, DShmResolveRow resolve,
+                                         DShmResolveRow10 resolve10,
+                                         void *opaque);
 /* The GPU finished the image, its fence waited for: it is the picture. */
 void dshm_head_gpu_publish(DShmHead *h, uint32_t id);
 /* The image was not drawn after all. */

@@ -149,6 +149,31 @@ read-only. A viewer closed with input unread sees its connection reset, so
 an ``ERROR`` sent just before the close, such as ``LIMIT`` for a full output
 queue, can be lost.
 
+Wide pixels
+===========
+
+A source that carries more than 8 bits per colour on a head can show a viewer
+all of them. The viewer sets core feature bit ``WIDE`` (bit 5) in ``HELLO``
+only when it can draw ``XB30`` on every storage class it offers, and reads the
+bit in ``WELCOME.features`` before it expects a wide head. ``XB30``
+(``0x30334258``, DRM ``XBGR2101010``) packs a pixel as
+``b << 20 | g << 10 | r``, with bits 31:30 zero; stride and slot sizes are
+those of ``XR24``.
+
+Depth is per head and per viewer, and ``HEAD.fourcc`` announces it: ``XB30``
+for a viewer that set ``WIDE`` on a head whose source is wide, ``XR24``
+everywhere else, as before. A change of depth is a new mode, so
+``mode_serial`` rises and the next frame is whole. A viewer that did not set
+``WIDE`` never sees ``XB30``. ``IMPORT_FAILED`` with reason
+``REPRESENTATION`` on a wide region moves that viewer's head to ``XR24`` for
+the rest of the connection; ``SET_STORAGE`` for the head clears the refusal.
+
+An 8-bit viewer beside a wide one on the same head sees the wide words' top
+8 bits, so the two pictures agree. With no wide viewer on a head the producer
+samples exactly as it does for a source with 8 bits. Cursor images stay
+``AR24``; a viewer of a wide head widens them. Lent GPU frames are ``XR24``
+for now.
+
 GPU frames (``linux.dmabuf``)
 =============================
 
@@ -269,12 +294,13 @@ queue and releases held keys and buttons.
 Offered only with ``x-test`` and only to a viewer that sets the ``TEST``
 feature. ``STIMULUS`` changes the test head's picture to a pure function of
 a pattern, a seed and a step, so a viewer can compute every pixel it should
-see; it also moves and defines the cursor, changes the mode and adds or
-removes heads. ``CONTROL`` holds the next sample of a head (1, 2), retires
-the slot of a target's unsent ``FRAME`` (3), makes the next stimulus mark
-its lines from a second thread with a pause between the bit and the flag
-(4), and holds a target's socket writes (5, 6). ``INPUT_ECHO`` reports each
-event as it reaches the guest's input layer, and ``STATS`` reports the
+see; it also moves and defines the cursor, changes the mode, makes the head
+wide (kind 8: an ``XB30`` picture that is each 8-bit channel with two set
+bits below it, and black as zero) and adds or removes heads. ``CONTROL``
+holds the next sample of a head (1, 2), retires the slot of a target's unsent
+``FRAME`` (3), makes the next stimulus mark its lines from a second thread
+with a pause between the bit and the flag (4), and holds a target's socket
+writes (5, 6). ``INPUT_ECHO`` reports each event as it reaches the guest's input layer, and ``STATS`` reports the
 producer's counters: ten u64 from offset 8 (samples, fills, lines produced,
 stored and copied, bytes copied, publishes, frames sent, wake-ups, retained
 bytes), then the u32 ``sets`` at 88 and ``max_queued`` at 92, then two

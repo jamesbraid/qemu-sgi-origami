@@ -52,6 +52,7 @@ typedef struct TestHead {
     uint32_t step;
     int mark_delay_us;          /* op 4: mark from a second thread */
     bool gpu_wait;              /* stimulus 7: the GPU is still opening */
+    bool wide;                  /* stimulus 8: the head carries 10 bits */
 } TestHead;
 
 typedef struct TestHold {
@@ -117,6 +118,21 @@ static void test_resolve(void *opaque, unsigned y, uint32_t *dst)
         for (unsigned i = 0; i < 8 && i < t->h->width; i++) {
             dst[i] = (t->step >> (4 * i)) & 0xf;
         }
+    }
+}
+
+/* The 10-bit line: each 8-bit channel, then two set bits; black stays 0. */
+static void test_resolve10(void *opaque, unsigned y, uint32_t *dst)
+{
+    TestHead *t = opaque;
+
+    test_resolve(opaque, y, dst);
+    for (unsigned x = 0; x < t->h->width; x++) {
+        uint32_t p = dst[x];
+
+        dst[x] = !p ? 0 : ((((p & 0xff) << 2) | 3) << 20) |
+                 (((((p >> 8) & 0xff) << 2) | 3) << 10) |
+                 ((((p >> 16) & 0xff) << 2) | 3);
     }
 }
 
@@ -303,13 +319,20 @@ static void test_sample(void *opaque)
 {
     TestHead *t = opaque;
 #ifdef TEST_GPU
-    uint32_t id = dshm_head_sample_marks_gpu(t->h, test_resolve, t);
+    uint32_t id = t->wide ?
+        dshm_head_sample_marks_gpu_wide(t->h, test_resolve, test_resolve10,
+                                        t) :
+        dshm_head_sample_marks_gpu(t->h, test_resolve, t);
 
     if (id) {
         test_gpu_draw(t, id);
     }
 #else
-    dshm_head_sample_marks(t->h, test_resolve, t);
+    if (t->wide) {
+        dshm_head_sample_marks_wide(t->h, test_resolve, test_resolve10, t);
+    } else {
+        dshm_head_sample_marks(t->h, test_resolve, t);
+    }
 #endif
 }
 
@@ -449,6 +472,14 @@ static void stimulus(DShmViewer *v, const DShmStimulus *m)
             if (!t->gpu_wait) {
                 dshm_head_gpu_ready(h);
             }
+        }
+        return;
+    }
+    if (m->kind == 8) {
+        /* The head carries 10 bits (arg 1) or is 8-bit again. */
+        if (t) {
+            t->wide = m->arg != 0;
+            dshm_head_set_wide(h, t->wide);
         }
         return;
     }
