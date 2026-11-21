@@ -78,6 +78,9 @@
 #define SGI_L1_TABLE_GROUP      5
 #define SGI_L1_TABLE_GROUPS     2
 
+/* The task that runs a text command, as the L2 sends "power down" to it. */
+#define SGI_L1_L2_COMMAND_TASK  3
+
 /* Packet classes. */
 #define SGI_L1_L2_CLASS_REQUEST  0
 #define SGI_L1_L2_CLASS_RESPONSE 1
