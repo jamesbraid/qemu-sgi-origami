@@ -7,6 +7,7 @@
 #define HW_MISC_SGI_KONA_H
 
 #include "hw/display/sgi/scanout.h"
+#include "hw/display/sgi-gpu.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "system/memory.h"
 #include "qemu/thread.h"
@@ -97,6 +98,7 @@ struct SGIKonaState {
     struct SgiGpu *gpu;
     struct SgiGpuEngineLend *engine_lend;
     struct SgiGpuLend *lend;
+    SgiGpuRelease release;
     bool lend_dirty;            /* the lent frame is stale */
     bool lend_busy;             /* the engine had work after the last compose */
     bool lend_resize;           /* a compose found the engine at another size */

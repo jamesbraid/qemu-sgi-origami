@@ -818,6 +818,31 @@ static bool kona_build_widget(SGIXioBoardState *board, Error **errp)
     return true;
 }
 
+/* Before the GPU closes, and from unrealize: nothing may touch it after. */
+static void kona_gpu_release(void *opaque)
+{
+    SGIKonaState *s = opaque;
+
+    /* No compose runs or calls done from here on. */
+    sgi_scanout_gpu_detach(&s->scanout);
+    sgi_gpu_engine_lend_detach(s->engine_lend);
+    if (s->gpu && s->engine) {
+        sgi_gpu_unwatch_engine(s->gpu, s->engine);
+    }
+    /* Stops the engine's threads: its notify hook is not called after. */
+    if (s->engine) {
+        iris_engine_free(s->engine);
+        s->engine = NULL;
+    }
+    if (s->bh) {
+        qemu_bh_cancel(s->bh);
+    }
+    sgi_gpu_lend_free(s->lend);
+    s->lend = NULL;
+    sgi_gpu_engine_lend_free(s->engine_lend);
+    s->engine_lend = NULL;
+}
+
 static void kona_realize(DeviceState *dev, Error **errp)
 {
     SGIKonaClass *kc = SGI_KONA_GET_CLASS(dev);
@@ -897,6 +922,9 @@ static void kona_realize(DeviceState *dev, Error **errp)
         }
     }
     s->vm_state = qemu_add_vm_change_state_handler(kona_vm_state, s);
+    if (s->gpu_enabled) {
+        sgi_gpu_add_release(&s->release, kona_gpu_release, s);
+    }
     kona_pump(s);
 }
 
@@ -909,16 +937,9 @@ static void kona_unrealize(DeviceState *dev)
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;
     }
+    sgi_gpu_remove_release(&s->release);
     /* Nothing may reach the engine or its host state from here on. */
-    if (s->gpu_enabled) {
-        sgi_gpu_engine_lend_detach(s->engine_lend);
-        sgi_gpu_unwatch_engine(s->gpu, s->engine);
-    }
-    /* Stops the engine's threads: its notify hook is not called after. */
-    if (s->engine) {
-        iris_engine_free(s->engine);
-        s->engine = NULL;
-    }
+    kona_gpu_release(s);
     if (s->bh) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;
@@ -929,10 +950,6 @@ static void kona_unrealize(DeviceState *dev)
     }
     /* The scanout's cleanup waits for any compose still running. */
     sgi_scanout_cleanup(&s->scanout);
-    sgi_gpu_lend_free(s->lend);
-    s->lend = NULL;
-    sgi_gpu_engine_lend_free(s->engine_lend);
-    s->engine_lend = NULL;
     g_free(s->frame);
     g_free(s->wide_frame);
     s->wide_frame = NULL;
