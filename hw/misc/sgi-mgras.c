@@ -636,7 +636,13 @@ static void mgras_notify(void *opaque)
 
 static void mgras_bh(void *opaque)
 {
-    mgras_pump(opaque);
+    SGIMgrasState *s = opaque;
+
+    if (s->redo) {
+        s->redo = false;
+        mgras_frame_dirty(s);
+    }
+    mgras_pump(s);
 }
 
 /* One access's wait: when its stall began and the progress it last saw. */
@@ -710,9 +716,18 @@ static uint64_t mgras_engine_read(SGIMgrasState *s, uint32_t off,
 
 /* ---- The picture ---- */
 
+/* Rows changed; a compose in progress may miss them (see mgras_pre_update). */
+static void mgras_rows_dirty(SGIMgrasState *s, int first, int count)
+{
+    if (qatomic_read(&s->composing)) {
+        qatomic_set(&s->recompose, true);
+    }
+    sgi_scanout_invalidate(&s->scanout, first, count);
+}
+
 static void mgras_frame_dirty(SGIMgrasState *s)
 {
-    sgi_scanout_invalidate_all(&s->scanout);
+    mgras_rows_dirty(s, 0, s->scanout.mode.height);
 }
 
 /* The engine drew, or the display bus changed the picture. */
@@ -722,17 +737,45 @@ static void mgras_damage(SGIMgrasState *s, const IrisEngineDamage *d)
         int first = MAX(d->y0, 0);
         int last = MIN(d->y1, s->height - 1);
 
-        sgi_scanout_invalidate(&s->scanout, first, last - first + 1);
+        mgras_rows_dirty(s, first, last - first + 1);
     } else {
         mgras_frame_dirty(s);
     }
 }
 
-/* Take the engine's picture if rows are marked: its size is the display's. */
+/* Rows of the engine's picture into s->frame, the big lock let go meanwhile. */
+static int mgras_scan(SGIMgrasState *s, IrisMgrasScan *scan, uint32_t first,
+                      uint32_t end, uint32_t *w, uint32_t *h)
+{
+    uint32_t *frame = s->frame;
+    size_t cap = s->frame_cap;
+    bool locked = bql_locked();
+    int r;
+
+    qatomic_set(&s->composing, true);
+    if (locked) {
+        bql_unlock();
+    }
+    if (s->test_mark_in_compose) {
+        /* What a processor's access that marks rows does meanwhile. */
+        s->test_mark_in_compose = false;
+        mgras_frame_dirty(s);
+    }
+    r = sgi_mgras_scan_rows(scan, first, end, frame, cap, w, h);
+    if (locked) {
+        bql_lock();
+    }
+    s->test_composed_rows += end - first;
+    return r;
+}
+
+/* Compose the rows marked since the last update; the scan-out resolves them. */
 static void mgras_pre_update(void *opaque)
 {
     SGIMgrasState *s = opaque;
-    SGIScanoutMode mode = s->scanout.mode;
+    SGIScanoutMode mode;
+    unsigned long first, end;
+    IrisMgrasScan *scan;
     uint32_t w = 0, h = 0;
     int r;
 
@@ -740,21 +783,39 @@ static void mgras_pre_update(void *opaque)
         return;
     }
     mgras_drain(s);
-    if (find_first_bit(s->scanout.dirty, mode.height) >= mode.height) {
+    first = find_first_bit(s->scanout.dirty, s->scanout.mode.height);
+    if (first >= s->scanout.mode.height) {
         return;
     }
-    r = iris_engine_scanout(s->engine, 0, s->frame, s->frame_cap, &w, &h);
-    if (r == IRIS_ENGINE_ERROR && w && h && (uint64_t)w * h > s->frame_cap) {
-        g_free(s->frame);
-        s->frame_cap = (size_t)w * h;
-        s->frame = g_new0(uint32_t, s->frame_cap);
-        r = iris_engine_scanout(s->engine, 0, s->frame, s->frame_cap, &w, &h);
+    end = find_last_bit(s->scanout.dirty, s->scanout.mode.height) + 1;
+    scan = sgi_mgras_scan_begin(s->engine);
+    if (!scan) {
+        /* An engine with a GPU unit has no scan source; x-gpu refuses it. */
+        return;
     }
-    s->test_composed_rows += h;
+    r = mgras_scan(s, scan, first, end, &w, &h);
+    if (w && h && (w != s->width || h != s->height)) {
+        /* Another size: the whole picture, in a buffer that holds it. */
+        if ((uint64_t)w * h > s->frame_cap) {
+            g_free(s->frame);
+            s->frame_cap = (size_t)w * h;
+            s->frame = g_new0(uint32_t, s->frame_cap);
+        }
+        r = mgras_scan(s, scan, 0, h, &w, &h);
+    }
+    sgi_mgras_scan_end(scan);
+    qatomic_set(&s->composing, false);
+    if (qatomic_xchg(&s->recompose, false)) {
+        /* A mark came in meanwhile, and the update will clear the rows. */
+        s->redo = true;
+        qemu_bh_schedule(s->bh);
+    }
     if (r != IRIS_ENGINE_OK || !w || !h) {
         return;
     }
     if (w != s->width || h != s->height) {
+        /* A processor may have changed the timing meanwhile. */
+        mode = s->scanout.mode;
         s->width = mode.width = w;
         s->height = mode.height = h;
         sgi_scanout_set_mode(&s->scanout, &mode);
@@ -2067,6 +2128,17 @@ static bool mgras_test_get_second_ack(Object *obj, Error **errp)
     return SGI_MGRAS(obj)->second_ack;
 }
 
+static bool mgras_test_get_mark_in_compose(Object *obj, Error **errp)
+{
+    return SGI_MGRAS(obj)->test_mark_in_compose;
+}
+
+static void mgras_test_set_mark_in_compose(Object *obj, bool value,
+                                           Error **errp)
+{
+    SGI_MGRAS(obj)->test_mark_in_compose = value;
+}
+
 static void mgras_instance_init(Object *obj)
 {
     SGIMgrasState *s = SGI_MGRAS(obj);
@@ -2092,6 +2164,9 @@ static void mgras_instance_init(Object *obj)
                              NULL);
     object_property_add_bool(obj, "x-test-second-ack",
                              mgras_test_get_second_ack, NULL);
+    object_property_add_bool(obj, "x-test-mark-in-compose",
+                             mgras_test_get_mark_in_compose,
+                             mgras_test_set_mark_in_compose);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-composed-rows",
