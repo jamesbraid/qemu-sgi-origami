@@ -42,7 +42,8 @@ Starting it
      - Viewers at once, 1 to 8 (default 4).
    * - ``heads``
      - Rooms for heads in the state region (default: the consoles and
-       registered sources, plus a spare, and four more with ``x-test``).
+       registered sources, plus 8 spare for devices that realize later, such
+       as an SGI machine's default pipe, and four more with ``x-test``).
    * - ``allow-uid``
      - Comma separated user ids, besides the user's own, that may connect.
    * - ``steering``
