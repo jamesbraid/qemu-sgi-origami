@@ -6,9 +6,24 @@ layer:
   requires: {architecture: ia64, assembly: ip57}
   data:
     components:
+    - id: compute-module
+      name: Altix 350 compute module
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350"]
+    - id: l1
+      name: L1 system controller
+      kind: system-controller
+      hardware_kind: l1
+      system_controller: {kind: l1}
+      parent: compute-module
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sn2-l1.rst#sgi-sn2-l1]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
     - id: ip57-board
       name: Altix 350 node board
       kind: board
+      parent: compute-module
       hardware_kind: ip57
       provenance: derived
       sources: ["qemu:docs/system/ia64/altix350.rst#altix350"]
@@ -69,7 +84,45 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/bcm570x.rst#sgi-bcm570x-identity]
       provenance: derived
       sources: ["qemu:docs/system/ia64/altix350.rst#altix350"]
+    - id: numalink-0
+      name: NUMAlink port 0
+      kind: connector
+      parent: compute-module
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, left connector
+        occupancy: opaque
+        notes: The SHub's first network interface, NI0. A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: numalink-1
+      name: NUMAlink port 1
+      kind: connector
+      parent: compute-module
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, right connector
+        occupancy: opaque
+        notes: The SHub's second network interface, NI1. A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
     buses:
+    - id: numalink-0-cable
+      name: NUMAlink cable at port 0
+      kind: fabric
+      master: shub
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: numalink-1-cable
+      name: NUMAlink cable at port 1
+      kind: fabric
+      master: shub
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
     - id: sysbus
       name: Processor system interface
       kind: sysad
@@ -87,3 +140,7 @@ layer:
       role: endpoint
       provenance: derived
       sources: ["qemu:docs/system/ia64/altix350.rst#altix350"]
+    - {component: shub, bus: numalink-0-cable, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: numalink-0, bus: numalink-0-cable, role: endpoint, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: shub, bus: numalink-1-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: numalink-1, bus: numalink-1-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}

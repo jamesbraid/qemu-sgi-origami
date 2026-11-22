@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 350 ring of two to eight modules. Resolve before validation or generation.
+configuration_version: 1
+layers:
+- layers/architectures/ia64.yaml
+- layers/assemblies/ip57.yaml
+- layers/products/altix350-ring.yaml
+module_instances:
+- model: layers/modules/altix350.yaml
+  prefix: m1-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m2-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m3-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m4-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m5-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m6-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m7-
+  parent: system
+- model: layers/modules/altix350.yaml
+  prefix: m8-
+  parent: system

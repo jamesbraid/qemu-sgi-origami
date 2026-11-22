@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: product
+  id: altix350-ring
+  requires: {assembly: ip57}
+  topology:
+    min_nodes: 2
+    max_nodes: 8
+    supported_cpu_populations: [[2, 2, 2, 2, 2, 2, 2, 2]]
+    node_populations:
+    - node_slots: [1, 2]
+      routers: []
+      fabric_links: [cable-1-0-2-0, cable-1-1-2-1]
+      supported_cpu_populations: [[2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: Figure 2-5 draws both of the two modules' ports to each other.
+    - node_slots: [1, 2, 3]
+      routers: []
+      fabric_links: [cable-1-0-3-1, cable-1-1-2-0, cable-2-1-3-0]
+      supported_cpu_populations: [[2, 2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - node_slots: [1, 2, 3, 4]
+      routers: []
+      fabric_links: [cable-1-0-2-0, cable-1-1-3-1, cable-2-1-4-1, cable-3-0-4-0]
+      supported_cpu_populations: [[2, 2, 2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The two- and four-module rings differ from the pattern of the larger ones, so each size's cables are recorded as drawn, not by a rule.
+    - node_slots: [1, 2, 3, 4, 5]
+      routers: []
+      fabric_links: [cable-1-0-3-1, cable-1-1-2-0, cable-2-1-4-0, cable-3-0-5-1, cable-4-1-5-0]
+      supported_cpu_populations: [[2, 2, 2, 2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - node_slots: [1, 2, 3, 4, 5, 6]
+      routers: []
+      fabric_links: [cable-1-0-3-1, cable-1-1-2-0, cable-2-1-4-0, cable-3-0-5-1, cable-4-1-6-0, cable-5-0-6-1]
+      supported_cpu_populations: [[2, 2, 2, 2, 2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - node_slots: [1, 2, 3, 4, 5, 6, 7]
+      routers: []
+      fabric_links: [cable-1-0-3-1, cable-1-1-2-0, cable-2-1-4-0, cable-3-0-5-1, cable-4-1-6-0, cable-5-0-7-1, cable-6-1-7-0]
+      supported_cpu_populations: [[2, 2, 2, 2, 2, 2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - node_slots: [1, 2, 3, 4, 5, 6, 7, 8]
+      routers: []
+      fabric_links: [cable-1-0-3-1, cable-1-1-2-0, cable-2-1-4-0, cable-3-0-5-1, cable-4-1-6-0, cable-5-0-7-1, cable-6-1-8-0, cable-7-0-8-1]
+      supported_cpu_populations: [[2, 2, 2, 2, 2, 2, 2, 2]]
+      grade: established
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    provenance: vendor-document
+    sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+  population:
+    nodes: 8
+    cpus_per_node: [2, 2, 2, 2, 2, 2, 2, 2]
+    provenance: vendor-document
+    sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+  cpu_selection:
+    default: {clock_mhz: 1600, cache_mib: 3}
+    slots: [cpu0, cpu1]
+  memory_kits_per_node: [selected-2g, selected-2g, selected-2g, selected-2g, selected-2g, selected-2g, selected-2g, selected-2g]
+  data:
+    components:
+      - id: system
+        name: Altix 350 ring
+        kind: chassis
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    machine:
+      name: Altix 350 ring
+      model_role: emulation-target
+      notes: >-
+        A ring of two to eight Altix 350 modules, cabled as the guide's figures
+        draw them. Each size has its own wiring, rated as the guide's drawn
+        example; the guide states no rule and calls them examples.
+
+      emulation:
+        machine_name: altix350
+        display_description: SGI Altix 350 (IP57), two to eight modules in a ring
+        lifecycle: planned
+        profile: serial
+        emulator_constraints: {accepted_bank_sizes_mib: [2048]}
+        firmware_payload:
+          argument: -bios
+          path: firmware/snprom-10.54/shub1snprom.bin
+          size: '0x600000'
+          sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
+          read_only: true
+          views:
+          - {name: reset-window, address: '0xffa00000', payload_offset: '0x0', size: '0x600000'}
+          provenance: derived
+          sources: ["qemu:docs/system/ia64/altix350.rst#altix350"]
+          notes: The unmodified SGI SN PROM image the machine boots, from snprom 10.54 build 70399 (SAL 5.04).
+        initial_module_numbers:
+        - {component: m1-compute-module, number: 1, reason: "Model choice: a distinct number for module 1."}
+        - {component: m2-compute-module, number: 2, reason: "Model choice: a distinct number for module 2."}
+        - {component: m3-compute-module, number: 3, reason: "Model choice: a distinct number for module 3."}
+        - {component: m4-compute-module, number: 4, reason: "Model choice: a distinct number for module 4."}
+        - {component: m5-compute-module, number: 5, reason: "Model choice: a distinct number for module 5."}
+        - {component: m6-compute-module, number: 6, reason: "Model choice: a distinct number for module 6."}
+        - {component: m7-compute-module, number: 7, reason: "Model choice: a distinct number for module 7."}
+        - {component: m8-compute-module, number: 8, reason: "Model choice: a distinct number for module 8."}
+      harness:
+        console: l1-uart
+        launch_recipe: ia64
+        prom_dialogue: efi-shell
+        default_cpu_model: madison-1600-3m
+        netboot_adapter: none
+        default_topology: altix350
+        supported_guests: []
+        install_media: [disk-image]
+    buses:
+      - id: cable-1-0-2-0
+        name: NUMAlink cable, module 1 port 0 to module 2 port 0
+        kind: fabric
+        master: m1-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-1-1-2-1
+        name: NUMAlink cable, module 1 port 1 to module 2 port 1
+        kind: fabric
+        master: m1-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-1-0-3-1
+        name: NUMAlink cable, module 1 port 0 to module 3 port 1
+        kind: fabric
+        master: m1-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-1-1-2-0
+        name: NUMAlink cable, module 1 port 1 to module 2 port 0
+        kind: fabric
+        master: m1-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-2-1-3-0
+        name: NUMAlink cable, module 2 port 1 to module 3 port 0
+        kind: fabric
+        master: m2-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-1-1-3-1
+        name: NUMAlink cable, module 1 port 1 to module 3 port 1
+        kind: fabric
+        master: m1-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-2-1-4-1
+        name: NUMAlink cable, module 2 port 1 to module 4 port 1
+        kind: fabric
+        master: m2-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-3-0-4-0
+        name: NUMAlink cable, module 3 port 0 to module 4 port 0
+        kind: fabric
+        master: m3-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-2-1-4-0
+        name: NUMAlink cable, module 2 port 1 to module 4 port 0
+        kind: fabric
+        master: m2-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-3-0-5-1
+        name: NUMAlink cable, module 3 port 0 to module 5 port 1
+        kind: fabric
+        master: m3-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-4-1-5-0
+        name: NUMAlink cable, module 4 port 1 to module 5 port 0
+        kind: fabric
+        master: m4-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-4-1-6-0
+        name: NUMAlink cable, module 4 port 1 to module 6 port 0
+        kind: fabric
+        master: m4-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-5-0-6-1
+        name: NUMAlink cable, module 5 port 0 to module 6 port 1
+        kind: fabric
+        master: m5-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-5-0-7-1
+        name: NUMAlink cable, module 5 port 0 to module 7 port 1
+        kind: fabric
+        master: m5-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-6-1-7-0
+        name: NUMAlink cable, module 6 port 1 to module 7 port 0
+        kind: fabric
+        master: m6-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-6-1-8-0
+        name: NUMAlink cable, module 6 port 1 to module 8 port 0
+        kind: fabric
+        master: m6-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      - id: cable-7-0-8-1
+        name: NUMAlink cable, module 7 port 0 to module 8 port 1
+        kind: fabric
+        master: m7-shub
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    connections:
+      - {component: m1-shub, bus: cable-1-0-2-0, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m2-shub, bus: cable-1-0-2-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m1-shub, bus: cable-1-1-2-1, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m2-shub, bus: cable-1-1-2-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m1-shub, bus: cable-1-0-3-1, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m3-shub, bus: cable-1-0-3-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m1-shub, bus: cable-1-1-2-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m2-shub, bus: cable-1-1-2-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m2-shub, bus: cable-2-1-3-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m3-shub, bus: cable-2-1-3-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m1-shub, bus: cable-1-1-3-1, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m3-shub, bus: cable-1-1-3-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m2-shub, bus: cable-2-1-4-1, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m4-shub, bus: cable-2-1-4-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m3-shub, bus: cable-3-0-4-0, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m4-shub, bus: cable-3-0-4-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m2-shub, bus: cable-2-1-4-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m4-shub, bus: cable-2-1-4-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m3-shub, bus: cable-3-0-5-1, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m5-shub, bus: cable-3-0-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m4-shub, bus: cable-4-1-5-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m5-shub, bus: cable-4-1-5-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m4-shub, bus: cable-4-1-6-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m6-shub, bus: cable-4-1-6-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m5-shub, bus: cable-5-0-6-1, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m6-shub, bus: cable-5-0-6-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m5-shub, bus: cable-5-0-7-1, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m7-shub, bus: cable-5-0-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m6-shub, bus: cable-6-1-7-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m7-shub, bus: cable-6-1-7-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m6-shub, bus: cable-6-1-8-0, role: master, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m8-shub, bus: cable-6-1-8-0, role: endpoint, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m7-shub, bus: cable-7-0-8-1, role: master, fabric_port: 0, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+      - {component: m8-shub, bus: cable-7-0-8-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}

@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 350 router module: one eight-port NUMAlink 4 router. A composition
+# cables a port by attaching its far end to port-<n>-cable.
+layer_version: 1
+layer:
+  kind: module
+  id: altix-router
+  requires: {architecture: ia64}
+  data:
+    components:
+    - id: brick
+      name: Altix 350 router module
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: Its L1 is not modelled; the router's L1 mailbox is the router device's own.
+    - id: router
+      name: NUMAlink 4 router
+      kind: router-asic
+      hardware_kind: router
+      router_asic: {port_count: 8, role: router}
+      identity: {part: "0x239", hardware_revision: 1, chip_inputs: 0}
+      parent: brick
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The part number is the router chip's. Its revision is the model's own choice, an approximation; no source gives an R-brick's.
+    - id: port-1
+      name: Connector A
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector A
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-2
+      name: Connector B
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector B
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-3
+      name: Connector C
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector C
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-4
+      name: Connector D
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector D
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-5
+      name: Connector E
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector E
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-6
+      name: Connector F
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector F
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-7
+      name: Connector G
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector G
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    - id: port-8
+      name: Connector H
+      kind: connector
+      parent: brick
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector H
+        occupancy: opaque
+        notes: A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+    buses:
+    - id: port-1-cable
+      name: NUMAlink 4 cable at connector A
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-2-cable
+      name: NUMAlink 4 cable at connector B
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-3-cable
+      name: NUMAlink 4 cable at connector C
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-4-cable
+      name: NUMAlink 4 cable at connector D
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-5-cable
+      name: NUMAlink 4 cable at connector E
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-6-cable
+      name: NUMAlink 4 cable at connector F
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-7-cable
+      name: NUMAlink 4 cable at connector G
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: port-8-cable
+      name: NUMAlink 4 cable at connector H
+      kind: fabric
+      master: router
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    connections:
+    - {component: router, bus: port-1-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-1, bus: port-1-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-2-cable, role: master, fabric_port: 2, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-2, bus: port-2-cable, role: endpoint, fabric_port: 2, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-3-cable, role: master, fabric_port: 3, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-3, bus: port-3-cable, role: endpoint, fabric_port: 3, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-4-cable, role: master, fabric_port: 4, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-4, bus: port-4-cable, role: endpoint, fabric_port: 4, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-5-cable, role: master, fabric_port: 5, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-5, bus: port-5-cable, role: endpoint, fabric_port: 5, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-6-cable, role: master, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-6, bus: port-6-cable, role: endpoint, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-7-cable, role: master, fabric_port: 7, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-7, bus: port-7-cable, role: endpoint, fabric_port: 7, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: router, bus: port-8-cable, role: master, fabric_port: 8, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}
+    - {component: port-8, bus: port-8-cable, role: endpoint, fabric_port: 8, provenance: derived, sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]}

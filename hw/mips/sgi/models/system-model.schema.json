@@ -1134,7 +1134,7 @@
           "provenance": { "$ref": "#/$defs/fact-provenance" },
           "sources": { "$ref": "#/$defs/sources" },
           "evidence_gap": { "type": "string", "minLength": 1 },
-          "fabric_port": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Numbered fabric port on a router or its connector. The compiler checks the selected chip's port count. Valid only on a fabric bus and unique per component and port. Hub and Bedrock network interfaces use implicit port zero." },
+          "fabric_port": { "type": "integer", "minimum": 0, "maximum": 8, "description": "Numbered fabric port on a router or its connector. The compiler checks the selected chip's port count. Valid only on a fabric bus and unique per component and port. Hub and Bedrock network interfaces use implicit port zero; a SHub names its port, 0 or 1." },
           "widget": { "type": "integer", "minimum": 0, "maximum": 15, "description": "XIO widget number." },
           "xio": {
             "type": "object",
@@ -1729,7 +1729,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["kind"],
-      "description": "Which crossbar chip this component is: a standalone Crossbow, or an XBridge's internal crossbar section.",
+      "description": "Which crossbar chip this component is: a standalone Crossbow, an XBridge's internal crossbar section, or the integrated crossbar of an enclosure's middle PIC.",
       "properties": {
         "kind": { "enum": ["xbow", "xbridge", "pic"] }
       }

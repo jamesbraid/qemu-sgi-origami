@@ -129,13 +129,16 @@ static void check_modules_partition_nodes(const SGIModelTopology *t)
     }
 }
 
-/* IP32, IA64 and Jazz records are standalone boards, not Scalable Nodes. */
+/*
+ * IP32, IA64 and Jazz records are standalone boards, not Scalable Nodes, except
+ * an Altix of several modules, which lists them as modules and cables.
+ */
 static void check_topology_ownership(const SGIModelTopology *t)
 {
     const SGIModelNode *node;
 
     if (t->generation != SGI_MODEL_GENERATION_IP32 &&
-        t->generation != SGI_MODEL_GENERATION_IA64 &&
+        (t->generation != SGI_MODEL_GENERATION_IA64 || node_count(t) > 1) &&
         t->generation != SGI_MODEL_GENERATION_JAZZ) {
         check_modules_partition_nodes(t);
         return;

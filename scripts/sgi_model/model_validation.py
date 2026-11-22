@@ -362,6 +362,10 @@ def check_widget_and_pci_uniqueness(
     seen_placements: dict[tuple, str] = {}
     physical_ports: dict[tuple[str, int], tuple[str, int]] = {}
     fabric_ports: dict[tuple[str, int], int] = {}
+    per_row_wiring = (
+        model.get("machine", {}).get("generation") == "IA64"
+        and bool(model.get("composition", {}).get("topology", {})
+                 .get("node_populations")))
     widget_claims: dict[tuple[str, int], list[tuple[str, str, int]]] = {}
     for i, conn in enumerate(model["connections"]):
         where = f"connection {i} ({conn.get('component')} -> {conn.get('bus')})"
@@ -375,7 +379,9 @@ def check_widget_and_pci_uniqueness(
                     f"{where}: fabric_port is only valid on a fabric bus")
             else:
                 key = (conn["component"], conn["fabric_port"])
-                if key in fabric_ports:
+                # An Altix ring wires each size differently, so a port is
+                # on one cable per node-population row, which compile checks.
+                if key in fabric_ports and not per_row_wiring:
                     problems.append(
                         f"{where}: fabric port {conn['fabric_port']} on component "
                         f"'{conn['component']}' is already used by connection "

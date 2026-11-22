@@ -1100,6 +1100,7 @@ def _merge_module_instances(
                          for component in graph["components"])
         instance_nodes += node_count
         if (population is not None and node_count and
+                resolved.get("machine", {}).get("generation") != "IA64" and
                 declaration.get("module_role") not in {"MASTER", "SLAVE"}):
             unroled.append(index)
         carries_router |= any(component.get("kind") == "router-asic"
