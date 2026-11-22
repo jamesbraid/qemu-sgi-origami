@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* The Altix 350 node's L1 controller. */
+/* An SN2 brick's L1 controller: one link per node. */
 #ifndef HW_MISC_SGI_L1_SN2_H
 #define HW_MISC_SGI_L1_SN2_H
 
@@ -11,15 +11,26 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIL1SN2State, SGI_L1_SN2)
 /* The link chardev the device creates, for the node 16550's "chardev". */
 typedef struct Chardev Chardev;
 Chardev *sgi_l1_sn2_link(SGIL1SN2State *s);
+/* The chardev of link @index, which is also the slab its node answers as. */
+Chardev *sgi_l1_sn2_link_at(SGIL1SN2State *s, unsigned index);
 
-/* The SH_SCRATCH2 word: rack, bay, slab 0 and partition, low byte 0x6c. */
-static inline uint64_t sgi_l1_sn2_identity_word(unsigned rack, unsigned bay,
-                                                unsigned partition)
+/* The SH_SCRATCH2 word: rack, bay, slab, partition, low byte 0x6c. */
+static inline uint64_t sgi_l1_sn2_identity_word_slab(unsigned rack,
+                                                     unsigned bay,
+                                                     unsigned slab,
+                                                     unsigned partition)
 {
     return ((uint64_t)(rack >> 6 & 0xf) << 32) |
            ((uint64_t)(rack & 0x1ff) << 26) |
            ((uint64_t)(bay & 0x3f) << 20) |
+           ((uint64_t)(slab & 0x7) << 16) |
            ((uint64_t)(partition & 0xff) << 8) | 0x6c;
+}
+
+static inline uint64_t sgi_l1_sn2_identity_word(unsigned rack, unsigned bay,
+                                                unsigned partition)
+{
+    return sgi_l1_sn2_identity_word_slab(rack, bay, 0, partition);
 }
 
 #endif

@@ -1191,6 +1191,452 @@ static void test_pending_reply_migration(Fixture *f, gconstpointer data)
     expect_wire(f, ack, sizeof(ack));
 }
 
+/* A brick with two links: each link is a Fixture view of one device. */
+typedef struct BrickConfig {
+    uint32_t links;
+    uint32_t type;
+    uint32_t cpus[2];
+    bool dimms[2];
+    bool console;
+} BrickConfig;
+
+typedef struct Brick {
+    Fixture link[2];
+    BrickConfig config;
+} Brick;
+
+static const BrickConfig cbrick = {
+    .links = 2, .type = 0x35, .cpus = { 2, 1 }, .dimms = { true, true },
+    .console = true,
+};
+/* The second node has no DIMM and no processor: a remote stand-in. */
+static const BrickConfig stand_in = {
+    .links = 2, .type = 0x35, .cpus = { 1, 0 }, .dimms = { true, false },
+};
+/* A router's L1: one link, no processor, read through a mailbox. */
+static const BrickConfig mailbox = {
+    .links = 1, .type = 'O', .cpus = { 0, 1 }, .dimms = { true, true },
+};
+
+static void setup_brick(Brick *b, gconstpointer data)
+{
+    const BrickConfig *c = data;
+    DeviceState *dev = qdev_new(TYPE_SGI_L1_SN2);
+
+    b->config = *c;
+    qdev_prop_set_uint32(dev, "links", c->links);
+    qdev_prop_set_uint32(dev, "brick-type", c->type);
+    qdev_prop_set_uint32(dev, "cpus", c->cpus[0]);
+    qdev_prop_set_uint32(dev, "link1-cpus", c->cpus[1]);
+    qdev_prop_set_bit(dev, "dimms", c->dimms[0]);
+    qdev_prop_set_bit(dev, "link1-dimms", c->dimms[1]);
+    if (c->console) {
+        ChardevRingbuf ring = { .has_size = true, .size = 256 };
+        ChardevBackend backend = { .type = CHARDEV_BACKEND_KIND_RINGBUF };
+
+        backend.u.ringbuf.data = &ring;
+        qdev_prop_set_chr(dev, "chardev",
+                          qemu_chardev_new("brick-console",
+                                           TYPE_CHARDEV_RINGBUF, &backend,
+                                           NULL, &error_abort));
+    }
+    qdev_realize(dev, NULL, &error_abort);
+    device_cold_reset(dev);
+    for (unsigned i = 0; i < c->links; i++) {
+        Fixture *f = &b->link[i];
+
+        f->rx = g_byte_array_new();
+        f->room = 4096;
+        f->dev = dev;
+        qemu_chr_fe_init(&f->uart, sgi_l1_sn2_link_at(SGI_L1_SN2(dev), i),
+                         &error_abort);
+        qemu_chr_fe_set_handlers(&f->uart, can_read, receive, NULL, NULL,
+                                 f, NULL, true);
+    }
+    start_log(&b->link[0]);
+}
+
+static void teardown_brick(Brick *b, gconstpointer data)
+{
+    DeviceState *dev = b->link[0].dev;
+    Chardev *console = qemu_chr_find("brick-console");
+
+    qemu_set_log_filename_flags(NULL, 0, &error_abort);
+    drain_call_rcu();
+    for (unsigned i = 0; i < b->config.links; i++) {
+        /* Every reply must have been checked by its test. */
+        g_assert_cmpuint(b->link[i].rx->len, ==, 0);
+        g_byte_array_free(b->link[i].rx, true);
+    }
+    qdev_unrealize(dev);
+    for (unsigned i = 0; i < b->config.links; i++) {
+        qemu_chr_fe_deinit(&b->link[i].uart, false);
+    }
+    object_unparent(OBJECT(dev));
+    object_unref(OBJECT(dev));
+    if (console) {
+        object_unparent(OBJECT(console));
+    }
+    g_remove(b->link[0].path);
+    g_rmdir(b->link[0].dir);
+    g_free(b->link[0].path);
+    g_free(b->link[0].dir);
+}
+
+static void expect_ints_at(Fixture *f, uint8_t index, unsigned count,
+                           const uint32_t *value)
+{
+    uint8_t reply[6 + 5 * 6] = { 0x20 | index, 0, 0, 0, 0, count };
+
+    for (unsigned i = 0; i < count; i++) {
+        put_int(reply + 6 + 5 * i, value[i]);
+    }
+    expect_reply(f, reply, 6 + 5 * count);
+}
+
+static void expect_ints(Fixture *f, unsigned count, const uint32_t *value)
+{
+    expect_ints_at(f, 5, count, value);
+}
+
+/* The same bytes on both links: only the slab differs. */
+static void test_link_identity(Brick *b, gconstpointer data)
+{
+    /* The all-slab reply: nodes, processors, then presence and enable. */
+    const uint32_t presence[] = { 2, 3, 5, 5, 1, 1 };
+    const uint32_t module[] = { (1 << 6) | 1, 0x35 };
+    const uint32_t slot[] = { 0, 0x35 };
+
+    for (unsigned link = 0; link < 2; link++) {
+        Fixture *f = &b->link[link];
+        const uint32_t slab = link;
+
+        send_request(f, 5, 0x000e, 0, NULL, 0);
+        expect_ints(f, 1, &slab);
+        send_request(f, 5, 0x0003, 0, NULL, 0);
+        expect_ints(f, 2, module);
+        send_request(f, 5, 0x0013, 0, NULL, 0);
+        expect_ints(f, 2, slot);
+        send_request(f, 5, 0x0010, 0, NULL, 0);
+        expect_ints(f, 6, presence);
+    }
+}
+
+/* The PROM asks all 16 DIMM slots of a node, bank-major. */
+static void test_link_spd(Brick *b, gconstpointer data)
+{
+    static const uint8_t ids[] = { 8, 16, 9, 17, 10, 18, 11, 19,
+                                   12, 20, 13, 21, 14, 22, 15, 23 };
+    Fixture *with = &b->link[0], *without = &b->link[1];
+
+    for (unsigned i = 0; i < sizeof(ids); i++) {
+        send_eeprom(without, ids[i], 4, 0, 48);
+        expect_status(without, -104);
+        send_eeprom(with, ids[i], 4, 0, 48);
+        if (i < 4) {
+            expect_spd(with, 0, 48, 208);
+        } else {
+            expect_status(with, -104);
+        }
+    }
+    /* The checksum byte of a populated link, as the L1 checks it. */
+    send_eeprom(with, 8, 4, 56, 8);
+    expect_spd(with, 56, 8, 192);
+}
+
+/* A node with no processor never gets an answer, as the real L1 sends none. */
+static void test_version_unanswered(Brick *b, gconstpointer data)
+{
+    uint8_t args[15];
+    g_autofree char *log = NULL;
+
+    put_int(args, 1);
+    put_int(args + 5, 5);
+    put_int(args + 10, 4);
+    send_request(&b->link[1], 5, 0x100b, 3, args, sizeof(args));
+    /* A link with processors keeps the estimate the 350 boots on. */
+    send_request(&b->link[0], 5, 0x100b, 3, args, sizeof(args));
+    expect_status(&b->link[0], 0);
+    log = read_log(&b->link[0]);
+    expect_count(log, "link 1 request 0x100b not answered", 1);
+    expect_count(log, "unsupported request", 0);
+}
+
+/* After the second node's memory set-up the PROM asks on request slot 9. */
+static void test_remote_requests(Brick *b, gconstpointer data)
+{
+    const uint32_t module[] = { (1 << 6) | 1, 0x35 };
+    /* Slab 1 has no processor: its presence and enable words are 0. */
+    const uint32_t presence[] = { 2, 1, 1, 1, 0, 0 };
+    uint8_t not_string[] = { 0x29, 0xff, 0xff, 0xff, 0x9a, 0 };
+    Fixture *f = &b->link[1];
+    uint8_t args[32];
+    unsigned n = put_string(args, "Memory test");
+
+    send_request(f, 9, 0x1005, 1, args, n);
+    expect_reply(f, (const uint8_t[]){ 0x29, 0, 0, 0, 0, 0 }, 6);
+    /* The display handler wants a string. */
+    send_request(f, 9, 0x1005, 1, args, put_int(args, 1));
+    expect_reply(f, not_string, sizeof(not_string));
+    send_eeprom(f, 1, 2, 0, 64);
+    expect_fru_window(f, 0, 64);
+    send_request(f, 9, 0x0003, 0, NULL, 0);
+    expect_ints_at(f, 9, 2, module);
+    send_request(f, 9, 0x0010, 0, NULL, 0);
+    expect_ints_at(f, 9, 6, presence);
+}
+
+/* Anything the L1 section does not list is refused, never answered. */
+static void test_unlisted_refused(Brick *b, gconstpointer data)
+{
+    g_autofree char *log = NULL;
+
+    send_request(&b->link[1], 5, 0x0042, 0, NULL, 0);
+    send_request(&b->link[0], 5, 0x0042, 0, NULL, 0);
+    log = read_log(&b->link[0]);
+    expect_count(log, "unsupported request link=1", 1);
+    expect_count(log, "unsupported request link=0", 1);
+}
+
+static void console_write(const char *keys)
+{
+    qemu_chr_be_write(qemu_chr_find("brick-console"), (const uint8_t *)keys,
+                      strlen(keys));
+}
+
+static char *console_text(void)
+{
+    return qmp_ringbuf_read("brick-console", 64, false, 0, &error_abort);
+}
+
+/* Class 2 text with the console index in the header, as the PROM sends it. */
+static void node_prints(Brick *b, unsigned link, uint8_t index,
+                        const char *text)
+{
+    uint8_t p[32] = { 0x40 | index };
+
+    memcpy(p + 1, text, strlen(text));
+    send_packet(&b->link[link], p, 1 + strlen(text));
+}
+
+/* The frame a typed key becomes: the console index, then the byte. */
+static void expect_key(Fixture *f, uint8_t index)
+{
+    const uint8_t key[] = { index, 'k' };
+
+    expect_reply(f, key, sizeof(key));
+}
+
+static void test_console_routing(Brick *b, gconstpointer data)
+{
+    g_autofree char *text = NULL;
+
+    /* The L1 starts at its prompt: output is dropped, keys are not typed. */
+    node_prints(b, 0, 4, "lost");
+    console_write("k");
+    g_free(console_text());
+    g_assert_cmpuint(b->link[0].rx->len, ==, 0);
+    /* Ctrl-D enters console mode and output arrives in arrival order. */
+    console_write("\x04");
+    node_prints(b, 0, 4, "A>");
+    node_prints(b, 1, 4, "B>");
+    text = console_text();
+    g_assert_cmpstr(text, ==, "A>B>");
+    /* Both print at index 4, slab 1 last: keys still go to slab 0. */
+    console_write("k");
+    expect_key(&b->link[0], 4);
+    g_assert_cmpuint(b->link[1].rx->len, ==, 0);
+    /* Slab 0 leaves index 4, so the lowest slab at index 4 is slab 1. */
+    node_prints(b, 0, 5, ".");
+    console_write("k");
+    expect_key(&b->link[1], 4);
+    /* With nobody at index 4 the keys follow the last sender. */
+    node_prints(b, 1, 6, ".");
+    console_write("k");
+    expect_key(&b->link[1], 6);
+    node_prints(b, 0, 5, ".");
+    console_write("k");
+    expect_key(&b->link[0], 5);
+    /* Ctrl-T returns to the prompt: output is dropped again. */
+    g_free(console_text());
+    console_write("\x14");
+    node_prints(b, 1, 6, "dropped");
+    g_free(text);
+    text = console_text();
+    g_assert_cmpstr(text, ==, "");
+    console_write("k");
+    g_assert_cmpuint(b->link[1].rx->len, ==, 0);
+}
+
+/* A frame dropped at the prompt still moves the target: slab 1 is at 4. */
+static void test_console_retarget_dropped(Brick *b, gconstpointer data)
+{
+    node_prints(b, 1, 4, "dropped");
+    console_write("\x04k");
+    expect_key(&b->link[1], 4);
+    g_assert_cmpuint(b->link[0].rx->len, ==, 0);
+}
+
+/* A reset puts the L1 back at its prompt with the target on slab 0. */
+static void test_console_reset(Brick *b, gconstpointer data)
+{
+    console_write("\x04");
+    node_prints(b, 1, 6, ".");
+    g_free(console_text());
+    device_cold_reset(b->link[0].dev);
+    console_write("k");
+    g_assert_cmpuint(b->link[0].rx->len + b->link[1].rx->len, ==, 0);
+    console_write("\x04k");
+    expect_key(&b->link[0], 0);
+}
+
+static void test_brick_migration(Brick *b, gconstpointer data)
+{
+    static const uint8_t reply[] = { 0x22, 0, 0, 0, 0, 2,
+                                     0, 0, 0, 0, 0x41, 0, 0, 0, 0, 0x35 };
+    g_autofree char *text = NULL;
+
+    console_write("\x04");
+    node_prints(b, 1, 6, "y");
+    /* Half a request in flight on slab 1 when the state is saved. */
+    send_bytes(&b->link[1], identity, 6);
+    migrate(&b->link[0]);
+    send_bytes(&b->link[1], identity + 6, sizeof(identity) - 6);
+    expect_reply(&b->link[1], reply, sizeof(reply));
+    text = console_text();
+    g_assert_cmpstr(text, ==, "y");
+    /* The console mode and the target came back too. */
+    console_write("k");
+    expect_key(&b->link[1], 6);
+}
+
+/* A reply queued for link 1 survives a save and load, link 0's stays empty. */
+static void test_brick_queued_reply(Brick *b, gconstpointer data)
+{
+    const uint32_t slab = 1;
+    Fixture *f = &b->link[1];
+
+    set_room(f, 0);
+    send_request(f, 5, 0x000e, 0, NULL, 0);
+    migrate(&b->link[0]);
+    set_room(f, 4096);
+    qemu_chr_fe_accept_input(&f->uart);
+    expect_ints(f, 1, &slab);
+}
+
+/* The links subsection is sent only by a brick with more than one link. */
+static bool stream_has_links(Fixture *f)
+{
+    const VMStateDescription *vmsd = DEVICE_GET_CLASS(f->dev)->vmsd;
+    QIOChannelBuffer *buffer = qio_channel_buffer_new(2048);
+    QEMUFile *file = qemu_file_new_output(QIO_CHANNEL(buffer));
+    const char name[] = "sgi-l1-sn2/links";
+    bool found = false;
+
+    g_assert_cmpint(vmstate_save_state(file, vmsd, f->dev, NULL,
+                                       &error_abort), ==, 0);
+    g_assert_cmpint(qemu_fflush(file), ==, 0);
+    for (size_t i = 0; i + strlen(name) <= buffer->usage; i++) {
+        found |= !memcmp(buffer->data + i, name, strlen(name));
+    }
+    qemu_fclose(file);
+    object_unref(OBJECT(buffer));
+    return found;
+}
+
+static void test_one_link_stream(Fixture *f, gconstpointer data)
+{
+    g_assert_false(stream_has_links(f));
+}
+
+static void test_brick_stream(Brick *b, gconstpointer data)
+{
+    g_assert_true(stream_has_links(&b->link[0]));
+}
+
+/* A router's mailbox sends 8-byte words padded with 0x7e and reads the same. */
+static void send_words(Fixture *f, const uint8_t *payload, unsigned len)
+{
+    g_autoptr(GByteArray) wire = encode(payload, len);
+
+    while (wire->len % 8) {
+        g_byte_array_append(wire, (const uint8_t *)"\x7e", 1);
+    }
+    for (unsigned i = 0; i < wire->len; i += 8) {
+        send_bytes(f, wire->data + i, 8);
+    }
+}
+
+static void test_mailbox(Brick *b, gconstpointer data)
+{
+    const uint8_t module[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0x00, 0x03, 0x00 };
+    const uint32_t value[] = { (1 << 6) | 1, 'O' };
+    Fixture *f = &b->link[0];
+    g_autoptr(GByteArray) want = NULL;
+    uint8_t reply[6 + 10] = { 0x25, 0, 0, 0, 0, 2 };
+
+    put_int(reply + 6, value[0]);
+    put_int(reply + 11, value[1]);
+    want = encode(reply, sizeof(reply));
+    /* One word of reply room at a time, as the mailbox's busy bit allows. */
+    set_room(f, 8);
+    send_words(f, module, sizeof(module));
+    g_assert_cmpuint(f->rx->len, ==, 8);
+    while (f->rx->len < want->len) {
+        set_room(f, 8);
+        qemu_chr_fe_accept_input(&f->uart);
+    }
+    expect_wire(f, want->data, want->len);
+    set_room(f, 4096);
+}
+
+/* Each link has its own reply queue: a full UART does not hold the other. */
+static void test_link_queues(Brick *b, gconstpointer data)
+{
+    const uint32_t slab = 1;
+
+    set_room(&b->link[0], 0);
+    send_request(&b->link[0], 5, 0x000e, 0, NULL, 0);
+    send_request(&b->link[1], 5, 0x000e, 0, NULL, 0);
+    expect_ints(&b->link[1], 1, &slab);
+    g_assert_cmpuint(b->link[0].rx->len, ==, 0);
+    set_room(&b->link[0], 4096);
+    qemu_chr_fe_accept_input(&b->link[0].uart);
+    expect_ints(&b->link[0], 1, (const uint32_t[]){ 0 });
+}
+
+static void test_link_realize(void)
+{
+    static const struct {
+        const char *name;
+        uint32_t value;
+    } bad[] = {
+        { "links", 0 }, { "links", 3 }, { "link1-cpus", 3 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+        DeviceState *dev = qdev_new(TYPE_SGI_L1_SN2);
+        Error *err = NULL;
+
+        /* The second link's count only matters when the link exists. */
+        qdev_prop_set_uint32(dev, "links", 2);
+        qdev_prop_set_uint32(dev, bad[i].name, bad[i].value);
+        g_assert_false(qdev_realize(dev, NULL, &err));
+        g_assert_nonnull(err);
+        error_free(err);
+        object_unref(OBJECT(dev));
+    }
+}
+
+/* The slab joins the identity word at bits 18:16, ahead of the partition. */
+static void test_identity_slab(void)
+{
+    g_assert_cmphex(sgi_l1_sn2_identity_word_slab(1, 1, 1, 0), ==,
+                    0x0411006c);
+    g_assert_cmphex(sgi_l1_sn2_identity_word_slab(1, 1, 0, 0), ==,
+                    sgi_l1_sn2_identity_word(1, 1, 0));
+}
+
 int main(int argc, char **argv)
 {
     Object *machine;
@@ -1222,6 +1668,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-sn2-l1/console-full-frames",
                     test_console_full_frames);
     ADD("reset", test_reset);
+    ADD("one-link-stream", test_one_link_stream);
     ADD("display", test_display);
     ADD("version-report-estimate", test_version_report_estimate);
     ADD("plain-requests", test_plain_requests);
@@ -1244,5 +1691,24 @@ int main(int argc, char **argv)
         g_test_add(name, Fixture, GUINT_TO_POINTER(i), setup,
                    test_migration, teardown);
     }
+    g_test_add_func("/sgi-sn2-l1/link-realize", test_link_realize);
+    g_test_add_func("/sgi-sn2-l1/identity-slab", test_identity_slab);
+#define BRICK(name, config, fn) \
+    g_test_add("/sgi-sn2-l1/brick/" name, Brick, &config, setup_brick, fn, \
+               teardown_brick)
+    BRICK("identity", cbrick, test_link_identity);
+    BRICK("spd", stand_in, test_link_spd);
+    BRICK("version-unanswered", stand_in, test_version_unanswered);
+    BRICK("remote-requests", stand_in, test_remote_requests);
+    BRICK("unlisted-refused", cbrick, test_unlisted_refused);
+    BRICK("console-routing", cbrick, test_console_routing);
+    BRICK("console-retarget-dropped", cbrick, test_console_retarget_dropped);
+    BRICK("console-reset", cbrick, test_console_reset);
+    BRICK("queued-reply", cbrick, test_brick_queued_reply);
+    BRICK("stream", cbrick, test_brick_stream);
+    BRICK("migration", cbrick, test_brick_migration);
+    BRICK("queues", cbrick, test_link_queues);
+    BRICK("mailbox", mailbox, test_mailbox);
+#undef BRICK
     return g_test_run();
 }
