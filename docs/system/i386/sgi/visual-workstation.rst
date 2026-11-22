@@ -1047,17 +1047,20 @@ processor table, scans PCI, installs its devices, checks the processors and
 memory, and brings up the display and console before its first message
 (*software expectation*, PROM 1.1005). On the model PROM 1.1005 runs
 its self-test and then its console on the first serial port, with the
-environment above (*observed*). It prints its diagnostic report, waits for
+environment above. It prints its diagnostic report, waits for
 Esc, then reports that it cannot load a boot file and offers its menu. The
-report fails the Cobalt display test, the DIMM speed check, the first-start
-configuration check and, in about two runs in three, the real-time clock
-check (*observed*). The display and the memory controller's counter pair are
-not modelled to the self-test's expectation. The clock check compares the
+report passes the Cobalt display and DIMM speed checks, and fails the
+first-start configuration check and the real-time clock check, which passed
+in 3 of 30 runs on the model. The clock check compares the
 seconds and minutes a self-test saved with a second read in the main module,
 and prints "Real-time clock is not running!" when they are unchanged, so it
 passes only if a second boundary falls between the two reads and depends on
-the model's timing. A year outside 1998 to 2040 counts too (*software
-expectation*, PROM 1.1005, chips ``3bed10c1d586``).
+the model's timing: the two reads are about 0.25 s apart on the model. A year
+outside 1998 to 2040 counts too (*software expectation*, PROM 1.1005, chips
+``3bed10c1d586``). With the stock environment, ``console=g``, the PROM takes
+the display: it programs Arsenic for 1024 by 768 at 75 Hz, draws its screen
+at ``0x2000000``, prints nothing on the serial port and waits for a keyboard
+key at its Esc prompt without running the embedded BIOS (*observed*).
 Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
@@ -1527,10 +1530,11 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Behaviour
      - Rating
      - What would settle it
-   * - The self-test's display, DIMM speed and clock checks fail on the model
-     - *observed*
-     - A display model, what the DIMM speed check compares, and a
-       time-stamp counter at the speed the PROM assumes
+   * - The self-test's clock check fails on the model in most runs, because
+       the PROM takes about 0.25 s between its two reads of the seconds
+     - *unknown*
+     - The real elapsed time between those reads on a real machine, which
+       sets the rate of the memory controller's counter pair
    * - The IDE channels' interrupts go to Lithium by replacing the stock
        PIIX4's outputs after it is created, and the machine hands the PCI
        bus's interrupt hooks back to Lithium after the PIIX4 takes them
