@@ -105,9 +105,14 @@ struct SGIOdysseyState {
     unsigned progress;
     QemuCond wake;
     QemuMutex engine_lock;      /* around every engine call, after the BQL */
+    QEMUBH *change_bh;          /* marks the picture for a store with no BQL */
+    bool change_pending;
 
     /* Host-only qtest state. */
     uint8_t test_counted_stores;
+    uint64_t test_fast_stores;  /* FIFO words queued without the BQL */
+    uint64_t test_slow_stores;  /* FIFO words that took the BQL */
+    uint64_t test_refused;      /* stores the engine refused or faulted */
     uint32_t test_pixel_x, test_pixel_y;
     /* The cursor position last reported to the shared-memory display. */
     int32_t cursor_x, cursor_y;

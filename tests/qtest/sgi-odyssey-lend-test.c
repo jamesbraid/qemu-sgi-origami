@@ -11,17 +11,26 @@
 #include "qobject/qdict.h"
 #include "display-shm-viewer.h"
 #include "sgi-migrate.h"
+#include "sn0-user-image.h"
 
 #define OCTANE2_CPU "R12000,r12000-prid=0xe24,r12000-fpu-id=0x7654," \
     "reset-mode=0x1aa683"
 #define VPRO_SHORT 0x1b000000ULL
 #define VPRO_PATH "/machine/module0/widget-11"
 #define ODSY_BACKEND_SELECT 0x400000
+#define ODSY_SWAP_ARM 0x10b4
+#define ODSY_SWAP_ARM_BIT 0x01000000
 #define ODSY_BACKEND_HDR(index, count) \
     (0x30000000u | ((uint32_t)(index) << 14) | (count))
 #define ODSY_DISPMODE_RGB 0x009655a6u
 #define WIDTH 1280
 #define HEIGHT 1024
+#define HEART_REGS 0x0ff00000ULL
+#define MAILBOX 0x20004000ULL
+#define UNCACHED(a) (0x9000000000000000ULL | (a))
+#define GUEST_ENTRY 0x800
+#define ODSY_FIFO 0x110000
+#define MB_GO 0
 
 static char *prom_path;
 static QTestState *qts;
@@ -120,7 +129,7 @@ static void set_pixel(uint32_t x, uint32_t y, uint32_t colour)
 }
 
 /* The console's picture as 0x00RRGGBB, which makes the CPU scan-out. */
-static uint32_t *screendump(const char *dir)
+static uint32_t *screendump(const char *dir, uint32_t width, uint32_t height)
 {
     g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
     g_autofree char *data = NULL;
@@ -136,8 +145,8 @@ static uint32_t *screendump(const char *dir)
     unlink(path);
     g_assert_cmpint(sscanf(data, "P6\n%u %u\n%u\n%n", &w, &h, &maxval,
                            &hdr_len), >=, 3);
-    g_assert_cmpuint(w, ==, WIDTH);
-    g_assert_cmpuint(h, ==, HEIGHT);
+    g_assert_cmpuint(w, ==, width);
+    g_assert_cmpuint(h, ==, height);
     px = g_new(uint32_t, (size_t)w * h);
     for (size_t i = 0; i < (size_t)w * h; i++) {
         const uint8_t *p = (uint8_t *)data + hdr_len + i * 3;
@@ -147,10 +156,15 @@ static uint32_t *screendump(const char *dir)
     return px;
 }
 
-static bool next_frame(Viewer *v, VFrame *f)
+static bool next_frame_within(Viewer *v, VFrame *f, int ms)
 {
     v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
-    return v_frame(v, f, V_WAIT_MS);
+    return v_frame(v, f, ms);
+}
+
+static bool next_frame(Viewer *v, VFrame *f)
+{
+    return next_frame_within(v, f, V_WAIT_MS);
 }
 
 static char *start(void)
@@ -163,6 +177,8 @@ static char *start(void)
         "-M octane2 -m 256M -cpu %s -bios %s -display none -serial none "
         "-monitor none -global sgi-odyssey.x-gpu=on "
         "-device display-shm,path=%s", OCTANE2_CPU, prom_path, sock);
+    /* Set here, not in main(): gpu_available() would skip on an abort. */
+    g_setenv("SGI_GPU_CLOSE_CHECK", "1", true);
     qts = qtest_init(args);
     display_identity();
     set_pixel(5, 100, 0x3ff00ff0);
@@ -222,13 +238,352 @@ static void test_lent_frame(void)
     g_assert_cmpuint(qom_get("x-test-cpu-frames"), ==, 0);
 
     /* Whoever wants CPU pixels gets them, and they are the lent picture. */
-    cpu = screendump(dir);
+    cpu = screendump(dir, WIDTH, HEIGHT);
     g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
     for (unsigned y = 0; y < HEIGHT; y++) {
         for (unsigned x = 0; x < WIDTH; x++) {
             g_assert_cmphex(v_gpu_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
         }
     }
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
+/* A guest loop of command words: one zero word, then a pause, forever. */
+static void build_store_loop(SN0Image *p)
+{
+    unsigned int at, wait, loop, pause;
+
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+    sn0_patch_branch(p, at, GUEST_ENTRY);
+    p->pos = GUEST_ENTRY;
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_li64(p, SN0_R_K0, UNCACHED(MAILBOX));
+    sn0_emit_li64(p, SN0_R_S1, UNCACHED(VPRO_SHORT + ODSY_FIFO));
+    wait = p->pos;
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_GO);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
+    sn0_patch_branch(p, at, wait);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_S1, SN0_R_ZERO, 0);
+    sn0_emit_li(p, 11, 300);
+    pause = p->pos;
+    sn0_emit_i(p, SN0_OPC_ADDIU, 11, 11, 0xffff);
+    at = sn0_emit_branch(p, SN0_OPC_BNE, 11, SN0_R_ZERO);
+    sn0_patch_branch(p, at, pause);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+    sn0_patch_branch(p, at, loop);
+}
+
+/*
+ * The processor stores command words without the big lock while the main
+ * thread lends frames to the viewer: the two must never meet in the engine.
+ */
+static void test_stores_beside_lent_frames(void)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *dir = NULL;
+    g_autofree char *path = NULL;
+    char *sock;
+    int64_t end;
+    Viewer *v;
+    VFrame f;
+
+    if (!qtest_has_accel("tcg") || !need_gpu()) {
+        return;
+    }
+    dir = g_dir_make_tmp("odyssey-lend-XXXXXX", NULL);
+    sock = g_build_filename(dir, "dshm.sock", NULL);
+    build_store_loop(image);
+    path = sn0_image_write(image, "odyssey-lend-stores");
+    qts = qtest_initf("-M octane2 -m 256M -cpu %s -bios %s "
+                      "-accel tcg,thread=multi -S -display none "
+                      "-global sgi-odyssey.x-gpu=on "
+                      "-device display-shm,path=%s", OCTANE2_CPU, path, sock);
+    unlink(path);
+    /* Memory bank 0 present, as the HEART CPU test configures it. */
+    qtest_writel(qts, HEART_REGS + 0x20, 0x80070000);
+    display_identity();
+    qtest_writel(qts, MAILBOX + MB_GO, 1);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    v_release(v, &f);
+    end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+    while (g_get_monotonic_time() < end) {
+        if (next_frame_within(v, &f, 2000)) {
+            v_release(v, &f);
+        }
+    }
+    /* A refusal is the engine meeting a lend call: a frame lost. */
+    g_assert_cmpuint(qom_get("x-test-fast-stores"), >, 0);
+    g_assert_cmpuint(qom_get("x-test-refused"), ==, 0);
+    v_close(v);
+    finish(sock);
+}
+
+/* QEMU exits through the GPU release; a viewer's frame outlives it. */
+static void test_quit_releases_gpu(void)
+{
+    char *sock;
+    uint32_t px;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    px = v_gpu_px(v, &f, 5, 100);
+    g_assert_cmphex(px, !=, 0);
+    qtest_qmp_assert_success(qts, "{'execute': 'quit'}");
+    /* Dies on signal 6 if the release did not run or the GPU stayed in use. */
+    qtest_wait_qemu(qts);
+    g_assert_cmphex(v_gpu_px(v, &f, 5, 100), ==, px);
+    v_close(v);
+    finish(sock);
+}
+
+/* A VM that never started releases from the shutdown notifier. */
+static void test_quit_while_stopped(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("odyssey-lend-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "dshm.sock", NULL);
+    g_autofree char *args = NULL;
+
+    if (!need_gpu()) {
+        return;
+    }
+    args = g_strdup_printf(
+        "-M octane2 -m 256M -cpu %s -bios %s -display none -serial none "
+        "-monitor none -global sgi-odyssey.x-gpu=on -S "
+        "-device display-shm,path=%s", OCTANE2_CPU, prom_path, sock);
+    g_setenv("SGI_GPU_CLOSE_CHECK", "1", true);
+    qts = qtest_init(args);
+    qtest_qmp_assert_success(qts, "{'execute': 'quit'}");
+    qtest_wait_qemu(qts);
+    qtest_quit(qts);
+    qts = NULL;
+    g_unlink(sock);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/*
+ * With x-gpu on, a tap beside a shared-memory viewer takes each retrace's
+ * picture, which is the one the viewer and the console show.
+ */
+static void test_tap_beside_viewer(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree uint32_t *cpu = NULL;
+    uint64_t hash = 0xcbf29ce484222325ull;
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    g_assert_true(next_frame(v, &f));
+    v_release(v, &f);
+    g_assert_cmpuint(qom_get("x-test-tap-frames"), ==, 0);
+
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-tap', 'value': true}}", VPRO_PATH);
+    set_pixel(9, 200, 0x2a55aa55);
+    qtest_clock_step(qts, 40000000);
+    g_assert_cmpuint(qom_get("x-test-tap-frames"), >=, 2);
+    g_assert_true(next_frame(v, &f));
+    cpu = screendump(dir, WIDTH, HEIGHT);
+    for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; i++) {
+        hash = (hash ^ cpu[i]) * 0x100000001b3ull;
+    }
+    g_assert_cmphex(qom_get("x-test-tap-hash"), ==, hash);
+    g_assert_cmphex(v_px(v, &f, 9, 200), ==, cpu[200 * WIDTH + 9]);
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
+/* Make the screen w by h, as the X server does on a video mode change. */
+static void set_size(uint32_t w, uint32_t h)
+{
+    backend_push(ODSY_BACKEND_HDR(0x2802, 5));
+    backend_push(w);
+    backend_push(h);
+    for (int i = 0; i < 3; i++) {
+        backend_push(0);
+    }
+    /* The frame's width in 16-pixel tiles. */
+    backend_push(ODSY_BACKEND_HDR(0x2807, 1));
+    backend_push((w + 15) / 16);
+}
+
+/* Frames until the viewer's head is w by h and a frame comes at that size. */
+static void wait_for_size(Viewer *v, uint32_t w, uint32_t h)
+{
+    VFrame f;
+
+    for (unsigned i = 0; i < 40; i++) {
+        if (next_frame_within(v, &f, 300)) {
+            v_release(v, &f);
+            if (v->head[0].width == w && v->head[0].height == h) {
+                return;
+            }
+        }
+    }
+    g_assert_not_reached();
+}
+
+/* The video mode changes under a lent viewer: new images, no stop. */
+static void test_mode_change(void)
+{
+    g_autofree char *dir = NULL;
+    char *sock;
+    Viewer *v;
+    VFrame f;
+    QDict *rsp;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    v_release(v, &f);
+    set_size(1024, 768);
+    wait_for_size(v, 1024, 768);
+    set_size(1600, 1200);
+    wait_for_size(v, 1600, 1200);
+    set_size(1280, 1024);
+    wait_for_size(v, 1280, 1024);
+    rsp = qtest_qmp(qts, "{'execute': 'query-status'}");
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(rsp, "return"), "status"),
+                    !=, "internal-error");
+    qobject_unref(rsp);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), ==, 0);
+    v_close(v);
+    finish(sock);
+}
+
+/* 800 pixels sit in 832-word rows: several rows show a wrong stride. */
+static void test_stride_at_width_800(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree uint32_t *cpu = NULL;
+    unsigned rows = 0, last_row = ~0u;
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    v_release(v, &f);
+    set_size(800, 600);
+    wait_for_size(v, 800, 600);
+    for (unsigned k = 0; k < 8; k++) {
+        set_pixel(16 * k + 3, 16 * k + 5, 0x3ff00ff0 - k * 0x1111);
+    }
+    g_assert_true(next_frame(v, &f));
+    g_assert_cmpuint(v->head[0].width, ==, 800);
+    cpu = screendump(dir, 800, 600);
+    for (unsigned y = 0; y < 600; y++) {
+        bool seen = false;
+
+        for (unsigned x = 0; x < 800; x++) {
+            g_assert_cmphex(v_gpu_px(v, &f, x, y), ==, cpu[y * 800 + x]);
+            seen |= cpu[y * 800 + x] != 0;
+        }
+        if (seen && y / 16 != last_row) {
+            rows++;
+            last_row = y / 16;
+        }
+    }
+    g_assert_cmpuint(rows, >=, 4);
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
+/* A swap latching with the engine idle must still reach the viewer. */
+static void test_swap_on_idle_engine(void)
+{
+    char *sock;
+    uint64_t lent;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    v_release(v, &f);
+    /* The round trip lets a sample start before the store. */
+    lent = qom_get("x-test-lent-frames");
+    qtest_writel(qts, VPRO_SHORT + ODSY_SWAP_ARM, ODSY_SWAP_ARM_BIT);
+    g_assert_true(next_frame(v, &f));
+    v_release(v, &f);
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), >, lent);
+    lent = qom_get("x-test-lent-frames");
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_true(next_frame(v, &f));
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), >, lent);
     v_release(v, &f);
     v_close(v);
     finish(sock);
@@ -250,7 +605,7 @@ static void test_shared_memory_viewer(void)
     dir = g_path_get_dirname(sock);
     v = v_open(sock, (VOpts) { .credit = 1 });
     g_assert_true(next_frame(v, &f));
-    cpu = screendump(dir);
+    cpu = screendump(dir, WIDTH, HEIGHT);
     g_assert_cmpuint(qom_get("x-test-lent-frames"), ==, 0);
     g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
     for (unsigned y = 0; y < HEIGHT; y++) {
@@ -499,8 +854,21 @@ int main(int argc, char **argv)
     g_assert_cmpint(write(fd, erased, sizeof(erased)), ==, sizeof(erased));
     close(fd);
     qtest_add_func("sgi-odyssey-lend/lent-frame", test_lent_frame);
+    qtest_add_func("sgi-odyssey-lend/quit-releases-gpu",
+                   test_quit_releases_gpu);
+    qtest_add_func("sgi-odyssey-lend/quit-while-stopped",
+                   test_quit_while_stopped);
+    qtest_add_func("sgi-odyssey-lend/tap-beside-viewer",
+                   test_tap_beside_viewer);
     qtest_add_func("sgi-odyssey-lend/shared-memory-viewer",
                    test_shared_memory_viewer);
+    qtest_add_func("sgi-odyssey-lend/mode-change", test_mode_change);
+    qtest_add_func("sgi-odyssey-lend/stride-at-width-800",
+                   test_stride_at_width_800);
+    qtest_add_func("sgi-odyssey-lend/swap-on-idle-engine",
+                   test_swap_on_idle_engine);
+    qtest_add_func("sgi-odyssey-lend/stores-beside-lent-frames",
+                   test_stores_beside_lent_frames);
     if (g_getenv("SGI_ODYSSEY_LEND_BENCH")) {
         qtest_add_func("sgi-odyssey-lend/bench", test_bench);
     }

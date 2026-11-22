@@ -471,6 +471,53 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     return MEMTX_OK;
 }
 
+/*
+ * A command word that only joins the queue takes no big lock (odyssey.rst,
+ * "Command path"). The picture is marked from a bottom half instead.
+ */
+static bool odyssey_store_fast(SGIOdysseyState *s, hwaddr addr, uint64_t value,
+                               unsigned size)
+{
+    int r = IRIS_ENGINE_BUSY;
+
+    sgi_head_work_enter_work();
+    /*
+     * In the lock: the trace follows the engine's order, and unrealize
+     * clears the engine here before it deletes the bottom half.
+     */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine) {
+            r = iris_engine_try_store(s->engine, addr, size * 8, value);
+        }
+        if (r == IRIS_ENGINE_OK) {
+            trace_sgi_odyssey_mmio(qatomic_fetch_inc(&s->trace_sequence), addr,
+                                   size, value, true, odyssey_trace_vtime());
+            if (!qatomic_read(&s->change_pending)) {
+                qatomic_set(&s->change_pending, true);
+                qemu_bh_schedule(s->change_bh);
+            }
+        }
+    }
+    sgi_head_work_leave();
+    if (r == IRIS_ENGINE_FAULT) {
+        qatomic_inc(&s->test_refused);
+    }
+    if (r != IRIS_ENGINE_OK) {
+        return false;
+    }
+    qatomic_set(&s->test_fast_stores, qatomic_read(&s->test_fast_stores) + 1);
+    return true;
+}
+
+static void odyssey_change_bh(void *opaque)
+{
+    SGIOdysseyState *s = opaque;
+
+    if (qatomic_xchg(&s->change_pending, false)) {
+        odyssey_frame_changed(s);
+    }
+}
+
 static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
                                       uint64_t value, unsigned size,
                                       MemTxAttrs attrs)
@@ -482,6 +529,14 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     OdysseyWait waited = { 0 };
     int r;
 
+    if (fifo && !counted && !s->engine_inline && !bql_locked() &&
+        odyssey_store_fast(s, addr, value, size)) {
+        return MEMTX_OK;
+    }
+    BQL_LOCK_GUARD();
+    if (fifo) {
+        s->test_slow_stores++;
+    }
     sgi_head_work_enter_work();
     trace_sgi_odyssey_mmio(qatomic_fetch_inc(&s->trace_sequence), addr, size,
                            value, true, odyssey_trace_vtime());
@@ -495,6 +550,9 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
             r = IRIS_ENGINE_FAULT;
             break;
         }
+    }
+    if (r == IRIS_ENGINE_FAULT) {
+        qatomic_inc(&s->test_refused);
     }
     if (r != IRIS_ENGINE_OK) {
         odyssey_check_fault(s, r);
@@ -968,6 +1026,8 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(odyssey_bh, s,
                                 &dev->mem_reentrancy_guard);
+    s->change_bh = qemu_bh_new_guarded(odyssey_change_bh, s,
+                                       &dev->mem_reentrancy_guard);
     if (s->gpu_enabled) {
         /* On the process-wide device, so the frame can be lent from it. */
         s->gpu = sgi_gpu_open();
@@ -988,6 +1048,8 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     s->pump_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, odyssey_timer, s);
     for (unsigned i = 0; s->posted_fifo && i < ARRAY_SIZE(s->fifo_page); i++) {
         memory_region_enable_posted_writes(&s->fifo_page[i]);
+        /* Also drops the guard: a store that waits lets the big lock go. */
+        memory_region_enable_lockless_io(&s->fifo_page[i]);
     }
 
     s->frame_cap = ODSY_FRAME_PIXELS;
@@ -1035,6 +1097,10 @@ static void odyssey_unrealize(DeviceState *dev)
     if (s->bh) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;
+    }
+    if (s->change_bh) {
+        qemu_bh_delete(s->change_bh);
+        s->change_bh = NULL;
     }
     oc->parent_unrealize(dev);
     address_space_destroy(&s->fabric_as);
@@ -1331,6 +1397,12 @@ static void odyssey_instance_init(Object *obj)
     }
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->regs);
 
+    object_property_add_uint64_ptr(obj, "x-test-fast-stores",
+                                   &s->test_fast_stores, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-slow-stores",
+                                   &s->test_slow_stores, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-refused",
+                                   &s->test_refused, OBJ_PROP_FLAG_READ);
     /*
      * Treat every store from outside a processor as one the processor
      * interface counted, so a qtest can watch its credit come back.
