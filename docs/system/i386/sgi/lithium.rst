@@ -131,11 +131,15 @@ read after firmware start-up is not a reset value.
      - *software expectation*, HAL
 
 Whether other registers exist between ``0x4a`` and ``0xf8``, and what they
-do, is *unknown*. The model stores every written bit of ``0x58`` and
-``0x60`` to ``0x70`` and reads it back (*approximation*), and logs
-accesses to every other offset as unimplemented and returns zero. Access
-widths other than those in the table are *unknown*; the model accepts 8,
-16 and 32 bits at every offset of the 4 KiB window.
+do, is *unknown*. The model stores every written bit of the command word
+(``0x04``), ``0x44`` to ``0x4b``, ``0x58`` to ``0x5b`` and ``0x60`` to
+``0x73`` and reads it back, so ``+0x48`` keeps what is written and no error
+ever sets it. It makes the status word (``0x06``) write one to clear, and
+reads 1 at ``0x08``. It logs a write to the identification words and
+accesses to every other offset as unimplemented and reads 0
+(*approximation*). Access widths other than those in the table are
+*unknown*; the model accepts 8, 16 and 32 bits at every offset of the 4 KiB
+window.
 
 Two words sit outside a standard header: the bus number and interrupt enable
 (a Linux comment calls them "not a standard PCI?", *software expectation*). Linux disables its
@@ -239,12 +243,17 @@ other bridge's bus is *unknown*.
 Bus 0 is bridge B for the PROM, and a different assignment misplaces devices
 (*software expectation*, PROM 1.1005). The model routes both paths
 to one PCI configuration space per bus by the bus number in the address: a port cycle for bus 0 reaches bridge B and for bus 1
-bridge A, and a window cycle reaches the bus of the same number if it is the
-bridge's own and otherwise ends in a master abort. A write of ``0x120002``
-to the data register after address ``0x8000ff00`` is delivered to the PIIX4
-as a stop-grant special cycle (*approximation*). A read
-of a device that does not answer returns all ones and sets bit 13 of
-``+0x06`` (*inferred*, from the standard header). The model keeps no
+bridge A, and a window cycle reaches the bridge's own bus and any bus behind a
+PCI-to-PCI bridge on it, found through the secondary bus registers, as the
+PROM's scan needs. A window cycle for the other bridge's bus ends in a master
+abort (*approximation*). A read or a write of a device that does not
+answer sets bit 13 of ``+0x06`` and a read returns all ones (*inferred*,
+from the standard header). A configuration address with bit 31 clear reads
+all ones without an abort and ignores writes, and a port cycle for a bus no
+bridge owns reads all ones and sets no status (*approximation*). A write of
+``0x120002`` to the data register after address ``0x8000ff00`` is the
+stop-grant special cycle: the model accepts it and logs it as unimplemented,
+and does not deliver it to the PIIX4 (*approximation*). The model keeps no
 other error state.
 
 Memory and I/O windows
@@ -337,7 +346,8 @@ apply, are *unknown*. The model maps a bus
 master's address to the same physical address for any address below
 ``0x80000000`` and does not forward bus master accesses above that
 (*approximation*). Peer access between the two buses is *unknown* and the
-model refuses it.
+model refuses it. A read of PCI memory that nothing claims returns 0
+(*approximation*).
 
 PCI-to-PCI bridges and resources are assigned by software. The HAL assigns
 every base address register itself. The PROM's main module walks devices 0
@@ -366,11 +376,18 @@ expectation*, HAL). Lines 16 and up have no bridge bit.
 
 What each bit does to a pending interrupt, whether it masks at the source,
 and the register's reset state are *unknown*. Linux's 2.2 kernel writes
-``0xffff``, later kernels ``0x00ff``. The model resets the register to 0
-and drives a Cobalt line only while the owning bridge's bit for it is set
-(*approximation*). How a bridge presents a pending interrupt to Cobalt,
+``0xffff``, later kernels ``0x00ff``. The model keeps ``+0x46`` as plain
+16-bit storage, reset to 0, and reads bits 15:8 back. Only bits 7:0 gate:
+it drives Cobalt entries 0 to 7 only while bridge A's bit n is set and
+entries 8 to 15 only while bridge B's bit n-8 is set, whichever bus the
+source is on (*inferred*). Entry 7 is both bridge A's shared line on the
+oldest generation and the USB function from bridge B, device 4, pin D, so the
+page gates by line number. The IDE channels and the 8259 pair reach the chip
+as 16 input wires numbered by entry, and are gated like a PCI source: the
+primary channel on input 4, the secondary on input 2 on the 320, and the
+8259 pair on input 12. How a bridge presents a pending interrupt to Cobalt,
 as one wire per source or encoded, is *unknown*. The model has one wire
-per source.
+per source and 16 outputs, one for each entry below 16.
 
 Audio engine
 ============
@@ -403,10 +420,14 @@ back is *unknown*. The model accepts the store, resets all audio registers to
 0, and reads host control back as the value written with bit 0 set once bit 14
 is set, with bits 1 and 2 always clear (*approximation*). A 32-bit write to
 a channel control word resets both of that channel's byte-wide pointers
-(*software expectation*, chips audio page).
+(*software expectation*, chips audio page), and the model does the same.
+The model's interrupt status and mask are plain storage, codec register 0
+reads 0 after reset, no counter runs, no sample moves, and entry 22 is
+never raised (*approximation*). The RAM window at ``0xff018000`` is 16 KiB
+and its contents are not cleared at reset.
 
 The first page holds the following. Offsets are from ``0xff001000``. The
-Windows driver reads and writes the link control, codec command and codec
+Windows driver reads and writes the host control, codec command and codec
 data words as 16 bits, and the other registers are 32 bits. The ratings are
 *software expectation* where the Linux and Windows drivers agree.
 
@@ -417,13 +438,14 @@ data words as 16 bits, and the other registers are 32 bits. The ratings are
    * - Offset
      - Meaning
    * - ``0x00``
-     - Link control. Software writes ``0x8000``, ``0`` and then ``0x4000``
+     - Host control. Software writes ``0x8000``, ``0`` and then ``0x4000``
        to bring the codec link up; bit 2 clear means the link is good
        (Windows driver only).
    * - ``0x10``, ``0x14``
      - Interrupt status and mask. Bit 15 link error, bit 3 output trigger,
        bit 2 output underflow, bit 1 input trigger, bit 0 input overflow.
-       Linux only: status is cleared by writing ones (*inferred*).
+       Linux only: status is cleared by writing ones (*inferred*). The model
+       keeps both as plain storage (*approximation*).
    * - ``0x18``, ``0x1c``
      - Codec command and data, 16 bits used. The command holds the register
        number in bits 6:0 and a read flag at bit 7. Bit 15 is busy.
@@ -493,7 +515,7 @@ it.
        a cycle for another bridge's bus
      - *unknown*
      - The specification or a reviewed PROM reading
-   * - Error reporting, parity, master abort
+   * - Error reporting, parity, master abort, unclaimed PCI memory reading 0
      - *approximation*
      - The specification
    * - PCI memory and I/O windows for a machine other than the 320 export
