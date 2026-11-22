@@ -3061,6 +3061,112 @@ static void test_ptc_purges_the_translation_cache(void)
 }
 
 /*
+ * Store through an itc.d page after an ld8.a, purge from the device hook, then
+ * check the ALAT and store again: 0x1000 = page re-walked, 0x1018 = ALAT lost.
+ */
+static void run_device_purge(uint64_t va, unsigned ps, unsigned rid, bool alat,
+                             uint64_t *mapped, uint64_t *missed,
+                             uint64_t *alat_lost)
+{
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                              "-m 16M -accel tcg -S "
+                              "-device loader,addr=0x2000,cpu-num=0 "
+                              "-device ia64-purge-test,id=purge");
+    g_autofree char *args = NULL;
+    uint64_t at = 0x2000;
+
+    ia64_translation_setup(s, &at, 0x8000, (1ULL << 8) | (12 << 2));
+    load_const(s, &at, 12, 0x1850, 0x30000);
+    step(s, &at, to_cr(20, 12));                /* cr.ifa */
+    step(s, &at, adds(10, 12 << 2, 0));
+    step(s, &at, to_cr(21, 10));                /* cr.itir */
+    step(s, &at, SRLZ_D);
+    load_const(s, &at, 11, 0x1858, 0x4000 | (2 << 9) | 0x61);
+    bundle(s, at, 0x0a, m42(0x2e, 0, 11), NOP, NOP);    /* itc.d */
+    at += 16;
+    step(s, &at, SRLZ_D);
+    ia64_rfi_virtual(s, &at, 0x3000);
+    qtest_writeq(s, 0x1848, 0x30000);
+    bundle(s, 0x3000, 1, adds(5, 0x1848, 0), adds(6, 0x1100, 0),
+           adds(15, 0x1018, 0));
+    bundle(s, 0x3010, 1, ld8(10, 5), adds(13, 0x42, 0), adds(14, 0x1010, 0));
+    bundle(s, 0x3020, 1, st8(10, 13), NOP, NOP);        /* va 0x30000 */
+    bundle(s, 0x3030, 1, ld8_x(0x0b, 11, 6), NOP, NOP); /* ld8.a r11 = [r6] */
+    bundle(s, 0x3040, 1, st8(14, 13), NOP, NOP);
+    bundle(s, 0x3050, 0x11, NOP, NOP, branch(0));
+    /* Entered once the test redirects the spin above: check, store again. */
+    bundle(s, 0x3100, 1, chk_a(4, 11), NOP, NOP);       /* miss: 0x3140 */
+    bundle(s, 0x3110, 1, st8(10, 13), adds(14, 0x1008, 0), NOP);
+    bundle(s, 0x3120, 1, st8(14, 13), NOP, NOP);
+    bundle(s, 0x3130, 0x11, NOP, NOP, branch(0));
+    bundle(s, 0x3140, 1, st8(15, 13), NOP, NOP);
+    bundle(s, 0x3150, 0x11, NOP, NOP, branch(0x3110 - 0x3150));
+    bundle(s, 0x9000, 1, adds(14, 0x1000, 0), adds(16, 1, 0),
+           adds(17, 0x42, 0));
+    bundle(s, 0x9010, 1, st8(14, 16), adds(15, 8, 14), NOP);
+    bundle(s, 0x9020, 1, st8(15, 17), NOP, NOP);
+    bundle(s, 0x9030, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1010);
+    g_assert_cmphex(qtest_readq(s, 0x4000), ==, 0x42);
+    qtest_writeq(s, 0x4000, 0);
+
+    args = g_strdup_printf("0x%" PRIx64 ",%u,%u,%u", va, ps, rid, alat);
+    qtest_qmp_assert_success(s, "{ 'execute': 'qom-set', 'arguments': "
+                             "{ 'path': '/machine/peripheral/purge', "
+                             "'property': 'purge', 'value': %s } }", args);
+    bundle(s, 0x3050, 0x11, NOP, NOP, branch(0x3100 - 0x3050));
+    run_to_marker_at(s, 0x1008);
+    *mapped = qtest_readq(s, 0x4000);
+    *missed = qtest_readq(s, 0x1000);
+    *alat_lost = qtest_readq(s, 0x1018);
+    qtest_quit(s);
+}
+
+static void test_device_purge_drops_the_translation(void)
+{
+    uint64_t mapped;
+    uint64_t missed;
+    uint64_t lost;
+
+    run_device_purge(0x30000, 12, 1, false, &mapped, &missed, &lost);
+    g_assert_cmphex(mapped, ==, 0);
+    g_assert_cmphex(missed, ==, 1);
+    g_assert_cmphex(lost, ==, 0);
+    /* ps is the log2 size: 128 KiB at 0x20000 covers 0x30000. */
+    run_device_purge(0x20000, 17, 1, false, &mapped, &missed, &lost);
+    g_assert_cmphex(mapped, ==, 0);
+    g_assert_cmphex(missed, ==, 1);
+    /* Without the ALAT bit the ALAT entry survives. */
+    g_assert_cmphex(lost, ==, 0);
+}
+
+static void test_device_purge_of_another_page_or_region_keeps_it(void)
+{
+    uint64_t mapped;
+    uint64_t missed;
+    uint64_t lost;
+
+    run_device_purge(0x31000, 12, 1, false, &mapped, &missed, &lost);
+    g_assert_cmphex(mapped, ==, 0x42);
+    g_assert_cmphex(missed, ==, 0);
+    run_device_purge(0x30000, 12, 2, false, &mapped, &missed, &lost);
+    g_assert_cmphex(mapped, ==, 0x42);
+    g_assert_cmphex(missed, ==, 0);
+}
+
+/* The ALAT bit is the ptc.ga form: it empties the ALAT of the target. */
+static void test_device_purge_with_the_alat_bit_clears_the_alat(void)
+{
+    uint64_t mapped;
+    uint64_t missed;
+    uint64_t lost;
+
+    run_device_purge(0x31000, 12, 1, true, &mapped, &missed, &lost);
+    g_assert_cmphex(mapped, ==, 0x42);
+    g_assert_cmphex(lost, ==, 0x42);
+}
+
+/*
  * With psr.i set and cr.tpr.mic 4, vector 0x40 stays pending after the timer
  * fires until cr.tpr is cleared and data serialized (SDM vol. 2, 5.8.3).
  */
@@ -6377,6 +6483,12 @@ int main(int argc, char **argv)
                    test_itc_d_in_a_handler_lets_the_load_retry);
     qtest_add_func("ia64/ptc-purges-the-translation-cache",
                    test_ptc_purges_the_translation_cache);
+    qtest_add_func("ia64/device-purge-drops-the-translation",
+                   test_device_purge_drops_the_translation);
+    qtest_add_func("ia64/device-purge-of-another-page-or-region-keeps-it",
+                   test_device_purge_of_another_page_or_region_keeps_it);
+    qtest_add_func("ia64/device-purge-with-the-alat-bit-clears-the-alat",
+                   test_device_purge_with_the_alat_bit_clears_the_alat);
     qtest_add_func("ia64/tpr-defers-an-enabled-interrupt-until-lowered",
                    test_tpr_defers_an_enabled_interrupt_until_it_is_lowered);
     qtest_add_func("ia64/alternate-itlb-vector-and-rfi-to-physical-mode",
