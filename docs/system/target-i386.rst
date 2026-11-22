@@ -18,6 +18,7 @@ Board-specific documentation
    i386/microvm
    i386/nitro-enclave
    i386/sgi/cobalt
+   i386/sgi/lithium
 
 Architectural features
 ~~~~~~~~~~~~~~~~~~~~~~

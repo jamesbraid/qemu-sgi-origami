@@ -8,6 +8,10 @@ Cobalt: system chip
 
 Used in the SGI Visual Workstation 320 and 540.
 
+.. seealso::
+
+   I/O side: :ref:`sgi-visws-lithium`.
+
 Cobalt is the system chip of the Visual Workstation 320 and 540. It sits
 between the Pentium II or III front-side bus, main memory and the Lithium
 I/O chip, and it holds the machine's interrupt controller and system timer.
@@ -347,7 +351,7 @@ Linux and the HAL program every line they enable as level triggered
 generation the legacy devices must be level triggered and active low, as
 Lithium requires, and the polarity elsewhere is *unknown*. The model asserts a
 line while its source is asserted and has no polarity (*approximation*).
-The bridge enable bits are in the Lithium page. The table lists each
+The bridge enable bits are in :ref:`sgi-visws-lithium`. The table lists each
 line's source; the board generation the model wires follows the table.
 
 .. list-table::
