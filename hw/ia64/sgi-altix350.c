@@ -14,21 +14,17 @@
 #include "qapi/error.h"
 #include "hw/core/boards.h"
 #include "system/blockdev.h"
-#include "system/block-backend.h"
-#include "block/block.h"
 #include "net/net.h"
 #include "net/util.h"
 #include "hw/core/qdev-properties.h"
 #include "system/system.h"
 #include "system/qtest.h"
-#include "chardev/char-fe.h"
-#include "hw/core/cpu.h"
 #include "hw/core/loader.h"
 #include "system/address-spaces.h"
 #include "system/rtc.h"
-#include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub.h"
-#include "hw/ia64/sgi-shub-uart.h"
+#include "hw/ia64/sgi-sn2-fabric.h"
+#include "hw/ia64/sgi-sn2-node.h"
 #include "system/reset.h"
 #include "hw/misc/sgi-l1-sn2.h"
 #include "hw/misc/sgi-xio-link.h"
@@ -44,10 +40,7 @@
 #define TYPE_ALTIX350_MACHINE MACHINE_TYPE_NAME("altix350")
 OBJECT_DECLARE_SIMPLE_TYPE(Altix350State, ALTIX350_MACHINE)
 
-#define ALTIX350_FLASH_BASE 0xffa00000ULL
 #define ALTIX350_FLASH_SIZE (6 * MiB)
-/* The node's 16550 is device 4 on the SHub junk bus (offset 0x7fed40000). */
-#define ALTIX350_UART_JUNK_BUS_DEVICE 4
 
 #define ALTIX350_TOD_SIZE 0x8000
 /* The node's place in the rack: the L1 reports it and SH_SCRATCH2 holds it. */
@@ -57,15 +50,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Altix350State, ALTIX350_MACHINE)
 
 struct Altix350State {
     MachineState parent_obj;
-    MemoryRegion hole;
-    MemoryRegion flash_reset;
-    MemoryRegion ram_cacheable;
-    MemoryRegion ram_local;
     MemoryRegion tod;
     uint8_t tod_ram[ALTIX350_TOD_SIZE];
-    SGIShubState shub;
     DeviceState *l1;
-    DeviceState *uart;
     SGIXioLink pic_link;
     DeviceState *pic;
     /* mac= and emu-id=: the NIC's station address when -nic gives none. */
@@ -83,49 +70,6 @@ static const VMStateDescription vmstate_altix350_tod = {
         VMSTATE_BUFFER(tod_ram, Altix350State),
         VMSTATE_END_OF_LIST()
     }
-};
-
-/* Local compatibility space above 4 GiB is a hole: a load completes with 0. */
-static MemTxResult altix350_hole_read(void *opaque, hwaddr addr,
-                                      uint64_t *data, unsigned size,
-                                      MemTxAttrs attrs)
-{
-    static unsigned logged;
-
-    *data = 0;
-    /* The first few only: a kernel's table walk can touch it often. */
-    if (logged < 32) {
-        logged++;
-        qemu_log_mask(LOG_UNIMP, "altix350: load of %u bytes at 0x%" HWADDR_PRIx
-                      " in the compatibility-space hole reads zero "
-                      "(approximation)\n", size, (hwaddr)(1ULL << 32) + addr);
-    }
-    return MEMTX_OK;
-}
-
-static MemTxResult altix350_hole_write(void *opaque, hwaddr addr,
-                                       uint64_t data, unsigned size,
-                                       MemTxAttrs attrs)
-{
-    qemu_log_mask(LOG_UNIMP, "altix350: unsupported write at 0x%" HWADDR_PRIx
-                  " size %u value 0x%" PRIx64 "\n", addr, size, data);
-    return MEMTX_DECODE_ERROR;
-}
-
-static const MemoryRegionOps altix350_hole_ops = {
-    .read_with_attrs = altix350_hole_read,
-    .write_with_attrs = altix350_hole_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = {
-        .min_access_size = 1,
-        .max_access_size = 8,
-        .unaligned = true,
-    },
-    .impl = {
-        .min_access_size = 1,
-        .max_access_size = 8,
-        .unaligned = true,
-    },
 };
 
 /*
@@ -186,9 +130,10 @@ static const MemoryRegionOps altix350_tod_ops = {
 };
 
 /* The riser's PIC and its crossbow: XIO host on the SHub, windows 0 and 15. */
-static void altix350_add_pic(Altix350State *s)
+static void altix350_add_io9_riser(Altix350State *s, SGISN2NodeState *node,
+                                   unsigned module)
 {
-    SGIShubState *shub = &s->shub;
+    SGIShubState *shub = sgi_sn2_node_shub(node);
     SGIPICState *pic;
     PCIDevice *isp, *ioc4, *nic;
     DeviceState *head;
@@ -220,7 +165,7 @@ static void altix350_add_pic(Altix350State *s)
     qdev_prop_set_bit(DEVICE(ioc4), "attach-compat", true);
     memory_region_init_io(&s->tod, OBJECT(s), &altix350_tod_ops, s,
                           "altix350.tod", ALTIX350_TOD_SIZE);
-    vmstate_register_any(NULL, &vmstate_altix350_tod, s);
+    vmstate_register(NULL, module, &vmstate_altix350_tod, s);
     object_property_set_link(OBJECT(ioc4), "clock", OBJECT(&s->tod),
                              &error_abort);
     pci_realize_and_unref(ioc4, sgi_pic_pci_bus(pic, 0), &error_fatal);
@@ -295,16 +240,6 @@ static void altix350_check_flash_node(Altix350State *s, bool pflash_drive)
                                 &error_fatal);
 }
 
-/* A BlockBackend over the bound node; the flash attaches by its node name. */
-static BlockBackend *altix350_flash_node_blk(const char *node)
-{
-    BlockDriverState *bs = bdrv_lookup_bs(node, node, &error_fatal);
-    BlockBackend *blk = blk_new(qemu_get_aio_context(), 0, BLK_PERM_ALL);
-
-    blk_insert_bs(blk, bs, &error_fatal);
-    return blk;
-}
-
 static void altix350_init(MachineState *machine)
 {
     Altix350State *s = ALTIX350_MACHINE(machine);
@@ -314,7 +249,7 @@ static void altix350_init(MachineState *machine)
     gsize image_len = 0;
     const char *flash_node;
     DriveInfo *flash_drive;
-    BlockBackend *flash_blk = NULL;
+    SGISN2NodeState *node;
 
     if (machine->ram_size != 2 * GiB) {
         error_setg(&error_fatal,
@@ -359,25 +294,6 @@ static void altix350_init(MachineState *machine)
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_TEXT, s->mac,
                                &error_fatal);
 
-    memory_region_init_io(&s->hole, OBJECT(machine), &altix350_hole_ops, s,
-                          "altix350.compat-hole", 7ULL << 32);
-    memory_region_add_subregion_overlap(memory, 1ULL << 32, &s->hole, -1);
-
-    object_initialize_child(OBJECT(machine), "shub", &s->shub, TYPE_SGI_SHUB);
-    object_property_set_link(OBJECT(&s->shub), "dma-memory", OBJECT(memory),
-                             &error_abort);
-    qdev_prop_set_uint64(DEVICE(&s->shub), "scratch2-reset",
-                         sgi_l1_sn2_identity_word(ALTIX350_RACK, ALTIX350_BAY,
-                                                  ALTIX350_PARTITION));
-    sysbus_realize(SYS_BUS_DEVICE(&s->shub), &error_fatal);
-    memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MMR_BASE,
-                                sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub),
-                                                       0));
-    /* The device moves this window when the firmware sets its NASID. */
-    memory_region_add_subregion(memory, SGI_SHUB_GLOBAL_MMR_BASE,
-                                sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub),
-                                                       1));
-
     /* The SN2 L1 answers the PROM's requests; its link is the node's 16550. */
     s->l1 = qdev_new(TYPE_SGI_L1_SN2);
     object_property_add_child(OBJECT(machine), "l1", OBJECT(s->l1));
@@ -392,68 +308,35 @@ static void altix350_init(MachineState *machine)
     qdev_realize_and_unref(s->l1, NULL, &error_fatal);
     /* The node's L1 is released with it, after the SHub has been reset. */
     qemu_register_resettable(OBJECT(s->l1));
-    s->uart = qdev_new(TYPE_SGI_SHUB_UART);
-    object_property_add_child(OBJECT(machine), "uart", OBJECT(s->uart));
-    qdev_prop_set_uint32(s->uart, "baudbase", 115200);
-    qdev_prop_set_chr(s->uart, "chardev", sgi_l1_sn2_link(SGI_L1_SN2(s->l1)));
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(s->uart), &error_fatal);
-    sysbus_connect_irq(SYS_BUS_DEVICE(s->uart), 0,
-                       qdev_get_gpio_in_named(DEVICE(&s->shub), "uart-irq", 0));
-    sgi_shub_map_junk_bus(&s->shub, ALTIX350_UART_JUNK_BUS_DEVICE,
-                          sysbus_mmio_get_region(SYS_BUS_DEVICE(s->uart), 0),
-                          &error_fatal);
 
-    /* SAL_B builds its own early stack table at 0x1000000. */
-    memory_region_add_subregion(memory, 0, machine->ram);
-    altix350_add_pic(s);
-    /* The same node memory in the cacheable address space (AS 3, NASID 0). */
-    memory_region_init_alias(&s->ram_cacheable, OBJECT(machine),
-                             "altix350.ram.cacheable", machine->ram, 0,
-                             machine->ram_size);
-    memory_region_add_subregion(memory, SGI_SHUB_CACHEABLE_BASE,
-                                &s->ram_cacheable);
-    /* AS 0, space id 4: local memory whatever the NASID; SAL's copy uses it. */
-    memory_region_init_alias(&s->ram_local, OBJECT(machine),
-                             "altix350.ram.local", machine->ram, 0,
-                             machine->ram_size);
-    memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MEMORY_BASE,
-                                &s->ram_local);
+    node = SGI_SN2_NODE(qdev_new(TYPE_SGI_SN2_NODE));
+    object_property_add_child(OBJECT(machine), "node0", OBJECT(node));
+    qdev_prop_set_uint32(DEVICE(node), "index", 0);
+    qdev_prop_set_string(DEVICE(node), "shub-type", TYPE_SGI_SHUB);
+    qdev_prop_set_uint32(DEVICE(node), "nr-cpus", machine->smp.cpus);
+    qdev_prop_set_string(DEVICE(node), "cpu-type", machine->cpu_type);
+    object_property_set_link(OBJECT(node), "ram", OBJECT(machine->ram),
+                             &error_abort);
+    object_property_set_link(OBJECT(node), "fabric", OBJECT(memory),
+                             &error_abort);
+    qdev_prop_set_uint32(DEVICE(node), "rack", ALTIX350_RACK);
+    qdev_prop_set_uint32(DEVICE(node), "bay", ALTIX350_BAY);
+    qdev_prop_set_uint32(DEVICE(node), "partition", ALTIX350_PARTITION);
+    object_property_set_link(OBJECT(node), "l1", OBJECT(s->l1), &error_abort);
+    if (flash_node) {
+        qdev_prop_set_string(DEVICE(node), "flash-node", flash_node);
+    }
     /* A flash backend holds its own firmware, so -bios is not read then. */
     if (filename &&
         !g_file_get_contents(filename, &image, &image_len, NULL)) {
         error_setg(&error_fatal, "altix350: failed to read the PROM image");
     }
-    if (flash_node) {
-        flash_blk = altix350_flash_node_blk(flash_node);
-    } else if (flash_drive) {
-        flash_blk = blk_by_legacy_dinfo(flash_drive);
+    if (image) {
+        sgi_sn2_node_set_prom_image(node, image, image_len);
     }
-    /* One flash: the reset window views its top 6 MiB, not the chip's mode. */
-    sgi_shub_add_prom_flash(&s->shub, flash_blk, image, image_len,
-                            &error_fatal);
-    if (flash_node) {
-        /* The flash holds its own reference to the node. */
-        blk_unref(flash_blk);
-    }
-    memory_region_init_ram_ptr(&s->flash_reset, OBJECT(machine),
-                               "altix350.flash.reset", ALTIX350_FLASH_SIZE,
-                               memory_region_get_ram_ptr(
-                                   sgi_shub_prom_flash_array(&s->shub)) +
-                               SGI_SHUB_PROM_FLASH_IMAGE);
-    memory_region_set_readonly(&s->flash_reset, true);
-    memory_region_add_subregion(memory, ALTIX350_FLASH_BASE, &s->flash_reset);
-
-    /* The CPU's architectural reset path enters the shipped PAL. */
-    for (unsigned i = 0; i < machine->smp.cpus; i++) {
-        Object *obj = object_new(machine->cpu_type);
-
-        /* The generic PAL_A's DSA key block, read by br.ia's image check. */
-        object_property_set_uint(obj, "pal-auth-key-addr", 0xffffa1d0,
-                                 &error_fatal);
-        /* Id 0x0100 is the second front-side bus: slice 2. */
-        object_property_set_uint(obj, "sapic-id", i << 8, &error_fatal);
-        qdev_realize_and_unref(DEVICE(obj), NULL, &error_fatal);
-    }
+    qdev_realize_and_unref(DEVICE(node), NULL, &error_fatal);
+    sgi_sn2_fabric_add_node(sgi_sn2_fabric_new(memory), node);
+    altix350_add_io9_riser(s, node, 0);
 }
 
 static const char *const altix350_valid_cpu_types[] = {
