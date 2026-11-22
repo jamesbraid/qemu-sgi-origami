@@ -347,9 +347,14 @@ static void cpu_block_registers(void)
     qtest_writel(qts, PB_CONTROL, 0);
     qtest_writel(qts, PB_RELOAD, 1000000);
     g_assert_cmphex(qtest_readl(qts, PB_RELOAD), ==, 1000000);
-    /* The reset bit is stored and the machine carries on. */
+    /* The self-test stores 3, then 1; the model keeps them and carries on. */
+    qtest_writel(qts, LO(5), 0x2c);
+    qtest_writel(qts, PB_RESET, 3);
+    g_assert_cmphex(qtest_readl(qts, PB_RESET), ==, 3);
     qtest_writel(qts, PB_RESET, 1);
     g_assert_cmphex(qtest_readl(qts, PB_RESET), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, LO(5)), ==, 0x2c);
+    g_assert_cmphex(qtest_readl(qts, PB_RELOAD), ==, 1000000);
     g_assert_cmphex(qtest_readl(qts, PB_REVISION), ==, 0xa4);
 
     /* Revision and the current count are read only. */
@@ -390,12 +395,27 @@ static void timer_count(void)
     /* Started again, it loads the reload value. */
     qtest_writel(qts, PB_CONTROL, CTL_RUN | CTL_MASK);
     g_assert_cmpuint(qtest_readl(qts, PB_COUNT), ==, 1000);
-    /* A new reload value waits for the next reload. */
-    qtest_writel(qts, PB_RELOAD, 2000);
+    qtest_quit(qts);
+}
+
+/* The HAL's calibration: all ones into a running timer, read a second on. */
+static void timer_restart_on_write(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writel(qts, PB_CONTROL, CTL_RUN | CTL_MASK);
+    qtest_clock_step(qts, 12345);
+    qtest_writel(qts, PB_RELOAD, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PB_COUNT), ==, 0xffffffff);
+    qtest_clock_step(qts, 1000000000);
+    g_assert_cmphex(qtest_readl(qts, PB_COUNT), ==, 0xffffffff - 100000000);
+    /* A write mid-count restarts it, and the period is the new value. */
+    qtest_writel(qts, PB_RELOAD, 1000);
     qtest_clock_step(qts, 5000);
     g_assert_cmpuint(qtest_readl(qts, PB_COUNT), ==, 500);
     qtest_clock_step(qts, 5000);
-    g_assert_cmpuint(qtest_readl(qts, PB_COUNT), ==, 2000);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+    g_assert_cmpuint(qtest_readl(qts, PB_COUNT), ==, 1000);
     qtest_quit(qts);
 }
 
@@ -739,6 +759,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt/mc/migration", mc_migration);
     qtest_add_func("/sgi-cobalt/cpu/registers", cpu_block_registers);
     qtest_add_func("/sgi-cobalt/cpu/timer-count", timer_count);
+    qtest_add_func("/sgi-cobalt/cpu/timer-restart-on-write",
+                   timer_restart_on_write);
     qtest_add_func("/sgi-cobalt/cpu/timer-pending", timer_pending);
     qtest_add_func("/sgi-cobalt/cpu/timer-interrupt", timer_interrupt);
     qtest_add_func("/sgi-cobalt/cpu/timer-tick-sequence", timer_tick_sequence);
