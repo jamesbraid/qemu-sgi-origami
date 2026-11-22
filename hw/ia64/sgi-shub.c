@@ -498,8 +498,8 @@ static unsigned shub_issuing_slice(void)
 /* True once the board names this SHub's own processors. */
 static bool shub_has_slice_cpus(SGIShubState *s)
 {
-    return s->slice_cpu[0] || s->slice_cpu[1] || s->slice_cpu[2] ||
-           s->slice_cpu[3];
+    return s->no_cpus || s->slice_cpu[0] || s->slice_cpu[1] ||
+           s->slice_cpu[2] || s->slice_cpu[3];
 }
 
 /* The CPU a pid names: pid bits 10:7 pick a linked slice, else any CPU. */
@@ -1302,6 +1302,11 @@ static void shub_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-shub: the dma-memory link is not set");
         return;
     }
+    if (s->no_cpus && (s->slice_cpu[0] || s->slice_cpu[1] ||
+                       s->slice_cpu[2] || s->slice_cpu[3])) {
+        error_setg(errp, "sgi-shub: no-cpus is set but a slice has a cpu");
+        return;
+    }
     address_space_init(&s->dma_as, s->dma_mr, "sgi-shub.dma");
     if (s->shub_id_reset & ~(SHUB_ID_WRITABLE |
         (SHUB_SHUB_ID_REVISION_MASK << SHUB_SHUB_ID_REVISION_SHIFT))) {
@@ -1402,6 +1407,7 @@ static const Property shub_properties[] = {
     SHUB_SLICE_CPU(1),
     SHUB_SLICE_CPU(2),
     SHUB_SLICE_CPU(3),
+    DEFINE_PROP_BOOL("no-cpus", SGIShubState, no_cpus, false),
     DEFINE_PROP_UINT64("shub-id", SGIShubState, shub_id_reset,
                        SGI_SHUB_ID_DEFAULT),
     DEFINE_PROP_UINT64("scratch2-reset", SGIShubState, scratch2_reset, 0),

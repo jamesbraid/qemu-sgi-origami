@@ -32,6 +32,7 @@ typedef struct ShubTestState {
     MachineState parent_obj;
 
     char *slice_cpus;
+    bool no_cpus;
     MemoryRegion ram[2];
     Notifier nasid_notifier;
     uint32_t nasid_notified;
@@ -79,6 +80,16 @@ static void shub_test_set_slice_cpus(Object *obj, const char *value,
     st->slice_cpus = g_strdup(value);
 }
 
+static bool shub_test_get_no_cpus(Object *obj, Error **errp)
+{
+    return SHUB_TEST_MACHINE(obj)->no_cpus;
+}
+
+static void shub_test_set_no_cpus(Object *obj, bool value, Error **errp)
+{
+    SHUB_TEST_MACHINE(obj)->no_cpus = value;
+}
+
 static void shub_test_init(MachineState *machine)
 {
     ShubTestState *st = SHUB_TEST_MACHINE(machine);
@@ -94,6 +105,7 @@ static void shub_test_init(MachineState *machine)
         ia64_cpu_set_sapic_id(cpus[i], i << 8);
     }
     shub_test_link_slices(st, dev, cpus, machine->smp.cpus);
+    qdev_prop_set_bit(dev, "no-cpus", st->no_cpus);
     st->nasid_notifier.notify = shub_test_nasid_changed;
     sgi_shub_add_nasid_notifier(SGI_SHUB(dev), &st->nasid_notifier);
     memory_region_init_ram(&st->ram[0], NULL, "shub-test.ram0",
@@ -138,6 +150,8 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
     mc->desc = "SGI SHub 1 test fixture";
     object_class_property_add_str(oc, "slice-cpus", shub_test_get_slice_cpus,
                                   shub_test_set_slice_cpus);
+    object_class_property_add_bool(oc, "no-cpus", shub_test_get_no_cpus,
+                                   shub_test_set_no_cpus);
     mc->init = shub_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;

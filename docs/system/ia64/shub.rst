@@ -71,8 +71,11 @@ Board connections
     processor in the machine is a candidate, as on a lone node. With any set,
     only the linked processors count: slice presence and interrupt delivery
     come from them alone, so a second node's processors are never this SHub's.
-    A node with no processor cannot say so yet: it needs a way to mark that its
-    list is empty.
+
+``no-cpus``
+    This node has no processor. Slice presence reads 0 and every interrupt
+    that names a processor is refused, where without it the SHub would fall
+    back to the machine's processors. Setting it with a slice link is an error.
 
 ``dma-memory``
     The node's DMA view. Block transfers and inbound DMA address it with the
