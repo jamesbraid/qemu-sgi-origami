@@ -1,0 +1,529 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * Register contract of the Lithium PCI bridges on the x-lithium-test machine.
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "sgi-migrate.h"
+
+#define WIN_A 0xfc000000ULL
+#define WIN_B 0xfd000000ULL
+#define MEM_A 0xf0000000ULL
+#define MEM_B 0xf4000000ULL
+#define GENERATION 0xff01c004ULL
+#define LITHIUM "/machine/lithium"
+
+#define R_CMD 0x04
+#define R_STATUS 0x06
+#define R_REV 0x08
+#define R_BUS 0x44
+#define R_IRQ_EN 0x46
+#define R_ERR 0x48
+#define R_58 0x58
+#define R_DW(n) (0x60 + 4 * (n))
+#define R_CFG_ADDR 0xf8
+#define R_CFG_DATA 0xfc
+#define MASTER_ABORT 0x2000
+
+#define EDU_ID 0x010000ed
+#define EDU_VENDOR_DEVICE 0x11e81234
+#define EDU_IRQ_RAISE 0x60
+#define EDU_IRQ_LOWER 0x64
+#define PCI_MEM_BASE 0x80000000
+
+static char *tmp_dir;
+static char *log_path;
+static unsigned serial;
+static unsigned log_seen;
+
+static QTestState *start(const char *args)
+{
+    g_free(log_path);
+    log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
+    log_seen = 0;
+    return qtest_initf("-machine x-lithium-test -d unimp,guest_errors "
+                       "-D %s %s", log_path, args);
+}
+
+static unsigned log_count(void)
+{
+    g_autofree char *contents = NULL;
+    unsigned n = 0;
+
+    if (g_file_get_contents(log_path, &contents, NULL, NULL)) {
+        for (const char *p = contents; (p = strstr(p, "sgi-lithium:")); p++) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* A refused or unmodelled access is logged, once, and the VM keeps running. */
+static void assert_logged(void)
+{
+    for (unsigned i = 0; i < 100 && log_count() <= log_seen; i++) {
+        g_usleep(100000);
+    }
+    g_assert_cmpuint(log_count(), ==, log_seen + 1);
+    log_seen++;
+}
+
+static bool log_has(const char *text)
+{
+    g_autofree char *contents = NULL;
+
+    return g_file_get_contents(log_path, &contents, NULL, NULL) &&
+           strstr(contents, text);
+}
+
+static uint32_t cfg(unsigned bus, unsigned dev, unsigned fn, unsigned reg)
+{
+    return 0x80000000 | bus << 16 | dev << 11 | fn << 8 | reg;
+}
+
+/* Configuration cycles through a bridge window and through the ports. */
+static uint32_t win_read(QTestState *qts, uint64_t win, uint32_t addr)
+{
+    qtest_writel(qts, win + R_CFG_ADDR, addr);
+    return qtest_readl(qts, win + R_CFG_DATA);
+}
+
+static void win_write(QTestState *qts, uint64_t win, uint32_t addr,
+                      uint32_t val)
+{
+    qtest_writel(qts, win + R_CFG_ADDR, addr);
+    qtest_writel(qts, win + R_CFG_DATA, val);
+}
+
+static uint32_t port_read(QTestState *qts, uint32_t addr)
+{
+    qtest_outl(qts, 0xcf8, addr);
+    return qtest_inl(qts, 0xcfc);
+}
+
+static void port_write(QTestState *qts, uint32_t addr, uint32_t val)
+{
+    qtest_outl(qts, 0xcf8, addr);
+    qtest_outl(qts, 0xcfc, val);
+}
+
+/* Give an EDU device its register block at PCI memory @bar and enable it. */
+static void edu_enable(QTestState *qts, uint64_t win, unsigned bus,
+                       unsigned dev, uint32_t bar)
+{
+    win_write(qts, win, cfg(bus, dev, 0, 0x10), bar);
+    win_write(qts, win, cfg(bus, dev, 0, 0x04), 0x0006);
+}
+
+static uint64_t cpu_addr(uint64_t window, uint32_t bar)
+{
+    return window + bar - PCI_MEM_BASE;
+}
+
+static void identity(void)
+{
+    QTestState *qts = start("");
+
+    for (uint64_t win = WIN_A; win <= WIN_B; win += WIN_B - WIN_A) {
+        g_assert_cmphex(qtest_readl(qts, win), ==, 0x100210a9);
+        g_assert_cmphex(qtest_readw(qts, win), ==, 0x10a9);
+        g_assert_cmphex(qtest_readw(qts, win + 2), ==, 0x1002);
+        g_assert_cmphex(qtest_readb(qts, win + R_REV), ==, 1);
+        /* The identification is read-only. */
+        qtest_writel(qts, win, 0);
+        assert_logged();
+        g_assert_cmphex(qtest_readl(qts, win), ==, 0x100210a9);
+    }
+    g_assert_cmphex(qtest_readl(qts, GENERATION), ==, 0x366c3dfb);
+    g_assert_cmphex(qtest_readl(qts, GENERATION - 4), ==, 0);
+    assert_logged();
+    qtest_quit(qts);
+}
+
+static void stored_registers(void)
+{
+    QTestState *qts = start("");
+
+    for (uint64_t win = WIN_A; win <= WIN_B; win += WIN_B - WIN_A) {
+        /* The firmware's writes, read back. */
+        qtest_writel(qts, win + R_ERR, 0xffffffff);
+        qtest_writel(qts, win + R_58, 0x81f);
+        qtest_writel(qts, win + R_58, qtest_readl(qts, win + R_58) | 0x1f);
+        for (unsigned n = 0; n < 5; n++) {
+            qtest_writel(qts, win + R_DW(n), 0x20c2 | 0x400);
+            g_assert_cmphex(qtest_readl(qts, win + R_DW(n)), ==, 0x24c2);
+        }
+        qtest_writew(qts, win + R_CMD, 0xffff);
+        g_assert_cmphex(qtest_readl(qts, win + R_ERR), ==, 0xffffffff);
+        g_assert_cmphex(qtest_readl(qts, win + R_58), ==, 0x81f);
+        g_assert_cmphex(qtest_readw(qts, win + R_CMD), ==, 0xffff);
+        /* Status clears by writing ones. */
+        qtest_writew(qts, win + R_STATUS, 0xf800);
+        g_assert_cmphex(qtest_readw(qts, win + R_STATUS), ==, 0);
+        /* Nothing else is modelled: zero and a log line. */
+        g_assert_cmphex(qtest_readl(qts, win + 0x4c), ==, 0);
+        assert_logged();
+        qtest_writel(qts, win + 0x80, 1);
+        assert_logged();
+        g_assert_cmphex(qtest_readl(qts, win + 0x80), ==, 0);
+        assert_logged();
+    }
+    /* The two bridges hold separate values. */
+    g_assert_cmphex(qtest_readl(qts, WIN_A + R_ERR), ==, 0xffffffff);
+    qtest_writel(qts, WIN_A + R_58, 0);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + R_58), ==, 0x81f);
+    qtest_quit(qts);
+}
+
+static void bus_numbers(void)
+{
+    QTestState *qts = start("-device edu,bus=pci.0,addr=1 "
+                            "-device edu,bus=pci.1,addr=3");
+
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_BUS), ==, 0xff00);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_BUS), ==, 0xff01);
+    /* B owns bus 0 and A bus 1, for both paths. */
+    g_assert_cmphex(win_read(qts, WIN_B, cfg(0, 1, 0, 0)), ==,
+                    EDU_VENDOR_DEVICE);
+    g_assert_cmphex(win_read(qts, WIN_A, cfg(1, 3, 0, 0)), ==,
+                    EDU_VENDOR_DEVICE);
+    g_assert_cmphex(port_read(qts, cfg(0, 1, 0, 0)), ==, EDU_VENDOR_DEVICE);
+    g_assert_cmphex(port_read(qts, cfg(1, 3, 0, 0)), ==, EDU_VENDOR_DEVICE);
+
+    /* The firmware numbers the buses itself, a byte at a time. */
+    qtest_writeb(qts, WIN_A + R_BUS, 0xff);
+    qtest_writeb(qts, WIN_B + R_BUS + 1, 0xfe);
+    qtest_writeb(qts, WIN_B + R_BUS + 1, 0);
+    qtest_writeb(qts, WIN_A + R_BUS, 1);
+    qtest_writew(qts, WIN_A + R_BUS, 0xff05);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_BUS), ==, 0xff05);
+    g_assert_cmphex(qtest_readb(qts, WIN_A + R_BUS), ==, 5);
+    g_assert_cmphex(qtest_readb(qts, WIN_A + R_BUS + 1), ==, 0xff);
+    g_assert_cmphex(win_read(qts, WIN_A, cfg(5, 3, 0, 0)), ==,
+                    EDU_VENDOR_DEVICE);
+    g_assert_cmphex(port_read(qts, cfg(5, 3, 0, 0)), ==, EDU_VENDOR_DEVICE);
+    /* The old number no longer answers, on either path. */
+    g_assert_cmphex(win_read(qts, WIN_A, cfg(1, 3, 0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(port_read(qts, cfg(1, 3, 0, 0)), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+static void config_access(void)
+{
+    QTestState *qts = start("-device edu,bus=pci.0,addr=1 "
+                            "-device edu,bus=pci.1,addr=3");
+
+    /* Byte and halfword accesses pick their lane from the address. */
+    qtest_writel(qts, WIN_B + R_CFG_ADDR, cfg(0, 1, 0, 0));
+    g_assert_cmphex(qtest_readb(qts, WIN_B + R_CFG_DATA + 1), ==, 0x12);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_CFG_DATA + 2), ==, 0x11e8);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + R_CFG_ADDR), ==, cfg(0, 1, 0, 0));
+    /* A byte at +0xff or port 0xcff reaches the top byte of a register. */
+    qtest_writel(qts, WIN_B + R_CFG_ADDR, cfg(0, 1, 0, 0x10));
+    qtest_writeb(qts, WIN_B + R_CFG_DATA + 3, 0x80);
+    g_assert_cmphex(port_read(qts, cfg(0, 1, 0, 0x10)), ==, 0x80000000);
+    qtest_outl(qts, 0xcf8, cfg(0, 1, 0, 0x10));
+    qtest_outb(qts, 0xcff, 0x90);
+    g_assert_cmphex(qtest_readb(qts, WIN_B + R_CFG_DATA + 3), ==, 0x90);
+    /* The enable bit is bit 31. */
+    qtest_writel(qts, WIN_B + R_CFG_ADDR, cfg(0, 1, 0, 0) & 0x7fffffff);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + R_CFG_DATA), ==, 0xffffffff);
+
+    /* A device that does not answer reads all ones and aborts. */
+    g_assert_cmphex(win_read(qts, WIN_B, cfg(0, 2, 0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_STATUS), ==, MASTER_ABORT);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_STATUS), ==, 0);
+    qtest_writew(qts, WIN_B + R_STATUS, MASTER_ABORT);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_STATUS), ==, 0);
+    /* A window does not reach the other bridge's bus. */
+    g_assert_cmphex(win_read(qts, WIN_B, cfg(1, 3, 0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_STATUS), ==, MASTER_ABORT);
+    g_assert_cmphex(win_read(qts, WIN_A, cfg(0, 1, 0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_STATUS), ==, MASTER_ABORT);
+    /* The ports name the bridge by the bus number. */
+    qtest_writew(qts, WIN_A + R_STATUS, MASTER_ABORT);
+    g_assert_cmphex(port_read(qts, cfg(1, 4, 0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_STATUS), ==, MASTER_ABORT);
+    qtest_quit(qts);
+}
+
+/* Linux's power-off writes the stop-grant special cycle through the ports. */
+static void special_cycle(void)
+{
+    QTestState *qts = start("");
+
+    port_write(qts, 0x8000ff00, 0x120002);
+    assert_logged();
+    g_assert_true(log_has("special cycle 0x120002"));
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_STATUS), ==, 0);
+    win_write(qts, WIN_B, 0x8000ff00, 0x120002);
+    assert_logged();
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_STATUS), ==, 0);
+    qtest_quit(qts);
+}
+
+/* BARs placed through the windows appear at the processors' addresses. */
+static void memory_windows(void)
+{
+    QTestState *qts = start("-device edu,bus=pci.0,addr=1 "
+                            "-device edu,bus=pci.1,addr=3");
+
+    edu_enable(qts, WIN_B, 0, 1, PCI_MEM_BASE);
+    edu_enable(qts, WIN_A, 1, 3, PCI_MEM_BASE + 0x100000);
+    g_assert_cmphex(qtest_readl(qts, MEM_B), ==, EDU_ID);
+    g_assert_cmphex(qtest_readl(qts, MEM_A + 0x100000), ==, EDU_ID);
+    /* Each bridge's memory is its own: the other bus has nothing there. */
+    g_assert_cmphex(qtest_readl(qts, MEM_A), !=, EDU_ID);
+    g_assert_cmphex(qtest_readl(qts, MEM_B + 0x100000), !=, EDU_ID);
+    qtest_writel(qts, MEM_A + 0x100000 + 4, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, MEM_A + 0x100004), ==, ~0x12345678u);
+    qtest_quit(qts);
+}
+
+/* The test device's port BAR answers a name byte once a test is selected. */
+static uint8_t port_name(QTestState *qts, uint16_t base)
+{
+    qtest_outb(qts, base, 0);
+    return qtest_inb(qts, base + 16);
+}
+
+static void io_windows(void)
+{
+    QTestState *qts = start("-device pci-testdev,bus=pci.0,addr=1 "
+                            "-device pci-testdev,bus=pci.1,addr=3");
+
+    win_write(qts, WIN_B, cfg(0, 1, 0, 0x14), 0x1001);
+    win_write(qts, WIN_B, cfg(0, 1, 0, 0x04), 0x0001);
+    win_write(qts, WIN_A, cfg(1, 3, 0, 0x14), 0x9001);
+    win_write(qts, WIN_A, cfg(1, 3, 0, 0x04), 0x0001);
+    g_assert_cmphex(port_name(qts, 0x1000), ==, 'p');
+    g_assert_cmphex(port_name(qts, 0x9000), ==, 'p');
+    /* Bridge A's ports start at 0x8000, bridge B's end below it. */
+    win_write(qts, WIN_A, cfg(1, 3, 0, 0x14), 0x1101);
+    g_assert_cmphex(port_name(qts, 0x1100), ==, 0xff);
+    win_write(qts, WIN_B, cfg(0, 1, 0, 0x14), 0x9101);
+    g_assert_cmphex(port_name(qts, 0x9100), ==, 0xff);
+    qtest_quit(qts);
+}
+
+/* The wires of all sixteen entries, as a bit mask. */
+static unsigned lines(QTestState *qts)
+{
+    unsigned mask = 0;
+
+    for (unsigned n = 0; n < 16; n++) {
+        mask |= qtest_get_irq(qts, n) << n;
+    }
+    return mask;
+}
+
+static void edu_irq(QTestState *qts, uint64_t reg, bool raise)
+{
+    qtest_writel(qts, reg + (raise ? EDU_IRQ_RAISE : EDU_IRQ_LOWER), 1);
+}
+
+/* INTA of devices 0 to 4 of each bridge reaches the entry the table gives. */
+static void routing(void)
+{
+    static const int line_a[5] = { 0, 1, 2, 3, -1 };
+    static const int line_b[5] = { 8, 9, 10, 11, -1 };
+    g_autoptr(GString) args = g_string_new("");
+    QTestState *qts;
+
+    for (unsigned dev = 0; dev < 5; dev++) {
+        g_string_append_printf(args, "-device edu,bus=pci.0,addr=%u "
+                               "-device edu,bus=pci.1,addr=%u ", dev, dev);
+    }
+    qts = start(args->str);
+    qtest_irq_intercept_out(qts, LITHIUM);
+    qtest_writew(qts, WIN_A + R_IRQ_EN, 0x00ff);
+    qtest_writew(qts, WIN_B + R_IRQ_EN, 0x00ff);
+    for (unsigned dev = 0; dev < 5; dev++) {
+        uint32_t bar = PCI_MEM_BASE + dev * 0x100000;
+
+        edu_enable(qts, WIN_A, 1, dev, bar);
+        edu_enable(qts, WIN_B, 0, dev, bar);
+        for (unsigned b = 0; b < 2; b++) {
+            uint64_t reg = cpu_addr(b ? MEM_B : MEM_A, bar);
+            int line = (b ? line_b : line_a)[dev];
+
+            edu_irq(qts, reg, true);
+            g_assert_cmphex(lines(qts), ==, line < 0 ? 0 : 1u << line);
+            edu_irq(qts, reg, false);
+            g_assert_cmphex(lines(qts), ==, 0);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/* Bridge A's bit n gates entry n, and bridge B's bit n entry 8 + n. */
+static void enable_bits(void)
+{
+    QTestState *qts = start("-device edu,bus=pci.0,addr=0 "
+                            "-device edu,bus=pci.1,addr=3");
+    const uint64_t b0 = cpu_addr(MEM_B, PCI_MEM_BASE);
+    const uint64_t a3 = cpu_addr(MEM_A, PCI_MEM_BASE);
+
+    qtest_irq_intercept_out(qts, LITHIUM);
+    edu_enable(qts, WIN_B, 0, 0, PCI_MEM_BASE);
+    edu_enable(qts, WIN_A, 1, 3, PCI_MEM_BASE);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_IRQ_EN), ==, 0);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_IRQ_EN), ==, 0);
+
+    edu_irq(qts, b0, true);
+    edu_irq(qts, a3, true);
+    g_assert_cmphex(lines(qts), ==, 0);
+    /* The firmware sets one bit at a time: read, OR, write. */
+    qtest_writew(qts, WIN_B + R_IRQ_EN, qtest_readw(qts, WIN_B + R_IRQ_EN) | 1);
+    g_assert_cmphex(lines(qts), ==, 1u << 8);
+    qtest_writew(qts, WIN_A + R_IRQ_EN,
+                 qtest_readw(qts, WIN_A + R_IRQ_EN) | 1 << 3);
+    g_assert_cmphex(lines(qts), ==, 1u << 8 | 1u << 3);
+    qtest_writew(qts, WIN_B + R_IRQ_EN,
+                 qtest_readw(qts, WIN_B + R_IRQ_EN) | 1 << 1);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_IRQ_EN), ==, 3);
+    g_assert_cmphex(lines(qts), ==, 1u << 8 | 1u << 3);
+    /* A bit of the other bridge does not gate it. */
+    qtest_writew(qts, WIN_B + R_IRQ_EN, 0);
+    qtest_writew(qts, WIN_A + R_IRQ_EN, 0xff);
+    g_assert_cmphex(lines(qts), ==, 1u << 3);
+    edu_irq(qts, a3, false);
+    g_assert_cmphex(lines(qts), ==, 0);
+
+    /* Sources that are not PCI functions pass through the same bits. */
+    qtest_writew(qts, WIN_A + R_IRQ_EN, 1 << 4);
+    qtest_set_irq_in(qts, LITHIUM, "unnamed-gpio-in", 4, 1);
+    qtest_set_irq_in(qts, LITHIUM, "unnamed-gpio-in", 12, 1);
+    g_assert_cmphex(lines(qts), ==, 1u << 4);
+    qtest_writew(qts, WIN_B + R_IRQ_EN, 1 << 4);
+    g_assert_cmphex(lines(qts), ==, 1u << 4 | 1u << 12);
+    qtest_set_irq_in(qts, LITHIUM, "unnamed-gpio-in", 4, 0);
+    g_assert_cmphex(lines(qts), ==, 1u << 12);
+    /* A reset clears the enables, and so every wire. */
+    qtest_system_reset(qts);
+    g_assert_cmphex(lines(qts), ==, 0);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + R_IRQ_EN), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Behind a PCI-to-PCI bridge, the swizzled pins reach the shared entries. */
+static void routing_behind_bridge(void)
+{
+    QTestState *qts = start("-device pci-bridge,id=br,chassis_nr=1,"
+                            "bus=pci.0,addr=1,shpc=off "
+                            "-device edu,bus=br,addr=0 -device edu,bus=br,addr=1 "
+                            "-device edu,bus=br,addr=2 -device edu,bus=br,addr=3");
+    static const unsigned line[4] = { 9, 15, 13, 14 };
+
+    qtest_irq_intercept_out(qts, LITHIUM);
+    qtest_writew(qts, WIN_B + R_IRQ_EN, 0x00ff);
+    /* Bus 2 behind device 1 of bus 0, with the window the cards sit in. */
+    win_write(qts, WIN_B, cfg(0, 1, 0, 0x18), 0x00020200);
+    win_write(qts, WIN_B, cfg(0, 1, 0, 0x20), 0x80f08000);
+    win_write(qts, WIN_B, cfg(0, 1, 0, 0x04), 0x0006);
+    for (unsigned slot = 0; slot < 4; slot++) {
+        uint32_t bar = PCI_MEM_BASE + slot * 0x100000;
+
+        g_assert_cmphex(win_read(qts, WIN_B, cfg(2, slot, 0, 0)), ==,
+                        EDU_VENDOR_DEVICE);
+        edu_enable(qts, WIN_B, 2, slot, bar);
+        edu_irq(qts, cpu_addr(MEM_B, bar), true);
+        g_assert_cmphex(lines(qts), ==, 1u << line[slot]);
+        edu_irq(qts, cpu_addr(MEM_B, bar), false);
+    }
+    g_assert_cmphex(lines(qts), ==, 0);
+    /* The ports reach the same bus. */
+    g_assert_cmphex(port_read(qts, cfg(2, 1, 0, 0)), ==, EDU_VENDOR_DEVICE);
+    qtest_quit(qts);
+}
+
+/* Bus masters reach RAM below 2 GiB and no other device's registers. */
+static void bus_master(void)
+{
+    QTestState *qts = start("-device edu,bus=pci.1,addr=3,dma_mask=0xffffffff "
+                            "-device edu,bus=pci.1,addr=2");
+    const uint64_t dma = cpu_addr(MEM_A, PCI_MEM_BASE);
+    const uint64_t peer = cpu_addr(MEM_A, PCI_MEM_BASE + 0x100000);
+    uint32_t word = 0x11223344, back = 0;
+
+    edu_enable(qts, WIN_A, 1, 3, PCI_MEM_BASE);
+    edu_enable(qts, WIN_A, 1, 2, PCI_MEM_BASE + 0x100000);
+    qtest_memwrite(qts, 0x1000, &word, 4);
+    /* RAM to the device's buffer at 0x40000 and back to other RAM. */
+    qtest_writel(qts, dma + 0x80, 0x1000);
+    qtest_writel(qts, dma + 0x88, 0x40000);
+    qtest_writel(qts, dma + 0x90, 4);
+    qtest_writel(qts, dma + 0x98, 1);
+    qtest_clock_step(qts, 200000000);
+    qtest_writel(qts, dma + 0x80, 0x40000);
+    qtest_writel(qts, dma + 0x88, 0x2000);
+    qtest_writel(qts, dma + 0x90, 4);
+    qtest_writel(qts, dma + 0x98, 3);
+    qtest_clock_step(qts, 200000000);
+    qtest_memread(qts, 0x2000, &back, 4);
+    g_assert_cmphex(back, ==, 0x11223344);
+    /* A write into the other device's register block goes nowhere. */
+    qtest_writel(qts, dma + 0x80, 0x40000);
+    qtest_writel(qts, dma + 0x88, PCI_MEM_BASE + 0x100004);
+    qtest_writel(qts, dma + 0x90, 4);
+    qtest_writel(qts, dma + 0x98, 3);
+    qtest_clock_step(qts, 200000000);
+    g_assert_cmphex(qtest_readl(qts, peer + 4), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Pending state arrives with the registers. */
+static void migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
+    QTestState *from = start("-device edu,bus=pci.1,addr=3");
+    QTestState *to = start("-device edu,bus=pci.1,addr=3 -incoming defer");
+
+    qtest_writew(from, WIN_A + R_BUS, 0xff07);
+    qtest_writew(from, WIN_B + R_IRQ_EN, 0x00ff);
+    qtest_writel(from, WIN_B + R_58, 0x81f);
+    qtest_writel(from, WIN_A + R_CFG_ADDR, cfg(7, 3, 0, 0));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    g_assert_cmphex(qtest_readw(to, WIN_A + R_BUS), ==, 0xff07);
+    g_assert_cmphex(qtest_readw(to, WIN_B + R_IRQ_EN), ==, 0x00ff);
+    g_assert_cmphex(qtest_readl(to, WIN_B + R_58), ==, 0x81f);
+    g_assert_cmphex(qtest_readl(to, WIN_A + R_CFG_DATA), ==,
+                    EDU_VENDOR_DEVICE);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+int main(int argc, char **argv)
+{
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    tmp_dir = g_dir_make_tmp("sgi-lithium-test-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+    qtest_add_func("/sgi-lithium/identity", identity);
+    qtest_add_func("/sgi-lithium/stored-registers", stored_registers);
+    qtest_add_func("/sgi-lithium/bus-numbers", bus_numbers);
+    qtest_add_func("/sgi-lithium/config-access", config_access);
+    qtest_add_func("/sgi-lithium/special-cycle", special_cycle);
+    qtest_add_func("/sgi-lithium/memory-windows", memory_windows);
+    qtest_add_func("/sgi-lithium/io-windows", io_windows);
+    qtest_add_func("/sgi-lithium/routing", routing);
+    qtest_add_func("/sgi-lithium/enable-bits", enable_bits);
+    qtest_add_func("/sgi-lithium/routing-behind-bridge", routing_behind_bridge);
+    qtest_add_func("/sgi-lithium/bus-master", bus_master);
+    qtest_add_func("/sgi-lithium/migration", migration);
+    ret = g_test_run();
+    for (unsigned i = 0; i < serial; i++) {
+        g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
+
+        unlink(log);
+    }
+    rmdir(tmp_dir);
+    return ret;
+}
