@@ -23,6 +23,20 @@
 #define INT_CMP 0x1101b0080ULL
 #define RTC 0x1101c0000ULL
 #define SCRATCH2 0x1101d0100ULL
+#define SHUB_ID 0x110060580ULL
+#define FW_WORD_1540 0x150031540ULL
+#define EVENT_ALIAS 0x110010008ULL
+#define II_INT0 0x110000000ULL
+#define II_INT1 0x110000100ULL
+#define II_INT0_CONFIG 0x110000080ULL
+#define BTE0 0x1c10000ULL
+#define NASID_SHIFT 38
+#define PEER_NASID 2
+/* The fixture's RAM: node 0's, and a peer at NASID 2's cacheable address. */
+#define CACHEABLE 0x3000000000ULL
+#define PEER_RAM ((uint64_t)PEER_NASID << NASID_SHIFT | CACHEABLE)
+/* The SHub's packet face, as the fixture maps it. */
+#define PACKET_FACE (1ULL << 48)
 
 static char *tmp_dir;
 static char *unimp_log;
@@ -457,6 +471,167 @@ static void test_scratch2_reset(void)
     qtest_quit(qts);
 }
 
+static uint64_t event_of(QTestState *qts)
+{
+    return qtest_readq(qts, LOCAL + EVENT);
+}
+
+static void wait_irr(QTestState *qts, unsigned cpu)
+{
+    for (unsigned i = 0; i < 500 && irr_of(qts, cpu, 0) == 0; i++) {
+        g_usleep(10000);
+    }
+}
+
+/* With slice links, only the SHub's own processors are presence and targets. */
+static void test_slice_links_own_processors_only(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,slice-cpus=0 -smp 2");
+    const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
+
+    /* The second processor exists in the machine but not on this SHub. */
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 1);
+    qtest_writeq(qts, LOCAL + IPI_INT, send | (0x0100ULL << 4));
+    assert_unmodelled(qts);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 0);
+    qtest_writeq(qts, LOCAL + IPI_INT, send);
+    wait_irr(qts, 0);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 1ULL << 0x31);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 0);
+    /* A PIC interrupt aimed by ii_int_config at it is refused, no event. */
+    qtest_writeq(qts, LOCAL + II_INT0_CONFIG, 0x0100ULL << 4);
+    qtest_writeq(qts, LOCAL + II_INT0, 0x100 | 0x51);
+    assert_unmodelled(qts);
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 0);
+    qtest_quit(qts);
+}
+
+/* The links, not the processors' ids, say who is on which slice. */
+static void test_slice_links_pick_by_slice(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,slice-cpus=1-0 -smp 2");
+    const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
+
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 3);
+    /* Slice 0 is processor 1 (id 0x0100), slice 2 is processor 0. */
+    qtest_writeq(qts, LOCAL + IPI_INT, send);
+    wait_irr(qts, 1);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 1ULL << 0x31);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 0);
+    /* Slice 2's pid, and with a NASID in its low bits: the NASID is ignored. */
+    qtest_writeq(qts, LOCAL + IPI_INT, send | (0x0102ULL << 4));
+    wait_irr(qts, 0);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 1ULL << 0x31);
+    qtest_quit(qts);
+}
+
+static uint32_t fixture_count(QTestState *qts, const char *name)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': '/machine', 'property': %s}}", name);
+    uint32_t value = qdict_get_int(reply, "return");
+
+    qobject_unref(reply);
+    return value;
+}
+
+/* The notifier runs after a NASID write and after a reset. */
+static void test_nasid_notifier(void)
+{
+    QTestState *qts = start();
+    uint32_t base = fixture_count(qts, "nasid-notified");
+
+    g_assert_cmpuint(base, >, 0);
+    g_assert_cmpuint(fixture_count(qts, "nasid-seen"), ==, 0);
+    qtest_writeq(qts, LOCAL + SHUB_ID,
+                 qtest_readq(qts, LOCAL + SHUB_ID) | (2ULL << 32));
+    g_assert_cmpuint(fixture_count(qts, "nasid-notified"), ==, base + 1);
+    g_assert_cmpuint(fixture_count(qts, "nasid-seen"), ==, 2);
+    qtest_system_reset(qts);
+    g_assert_cmpuint(fixture_count(qts, "nasid-notified"), >, base + 1);
+    g_assert_cmpuint(fixture_count(qts, "nasid-seen"), ==, 0);
+    qtest_quit(qts);
+}
+
+static void bte_copy(QTestState *qts, uint64_t src, uint64_t dst, uint64_t note)
+{
+    qtest_writeq(qts, LOCAL + BTE0, 2);
+    qtest_writeq(qts, LOCAL + BTE0 + 0x08, src);
+    qtest_writeq(qts, LOCAL + BTE0 + 0x10, dst);
+    qtest_writeq(qts, LOCAL + BTE0 + 0x20, note);
+    qtest_writeq(qts, LOCAL + BTE0 + 0x18, 0x10);
+}
+
+/* A block transfer follows the NASID in its addresses, into a peer's memory. */
+static void test_bte_reaches_another_nodes_memory(void)
+{
+    QTestState *qts = start();
+    uint8_t pattern[256], got[256], zero[256] = { 0 };
+
+    memset(pattern, 0x5a, sizeof(pattern));
+    qtest_memwrite(qts, CACHEABLE + 0x1000, pattern, sizeof(pattern));
+    bte_copy(qts, 0x1000, (uint64_t)PEER_NASID << NASID_SHIFT | 0x2000, 0x3000);
+    qtest_memread(qts, PEER_RAM + 0x2000, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), pattern, sizeof(pattern));
+    qtest_memread(qts, CACHEABLE + 0x2000, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), zero, sizeof(zero));
+    /* And back from the peer. */
+    memset(pattern, 0xa7, sizeof(pattern));
+    qtest_memwrite(qts, PEER_RAM + 0x4000, pattern, sizeof(pattern));
+    bte_copy(qts, (uint64_t)PEER_NASID << NASID_SHIFT | 0x4000, 0x5000, 0x3000);
+    qtest_memread(qts, CACHEABLE + 0x5000, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), pattern, sizeof(pattern));
+    qtest_quit(qts);
+}
+
+/* A bus master's request lands in the node its address names. */
+static void test_inbound_dma_names_its_node(void)
+{
+    QTestState *qts = start();
+
+    qtest_writeb(qts, PACKET_FACE + ((uint64_t)PEER_NASID << 36 | 0x40), 0xc3);
+    g_assert_cmphex(qtest_readb(qts, PEER_RAM + 0x40), ==, 0xc3);
+    g_assert_cmphex(qtest_readb(qts, CACHEABLE + 0x40), ==, 0);
+    qtest_writeb(qts, PACKET_FACE + 0x80, 0x3c);
+    g_assert_cmphex(qtest_readb(qts, CACHEABLE + 0x80), ==, 0x3c);
+    g_assert_cmphex(qtest_readb(qts, PEER_RAM + 0x80), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, PACKET_FACE +
+                                ((uint64_t)PEER_NASID << 36 | 0x40)), ==, 0xc3);
+    qtest_quit(qts);
+}
+
+/* A PIC interrupt write latches event bit 29 (INT0) or 30 (INT1). */
+static void test_ii_int_latches_event_bits(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 0);
+    qtest_writeq(qts, LOCAL + II_INT0, 0x100 | 0x51);
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 1);
+    qtest_writeq(qts, LOCAL + II_INT1, 0x100 | 0x52);
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 3);
+    qtest_writeq(qts, LOCAL + EVENT_ALIAS, 1ULL << 29);
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 2);
+    /* A refused packet latches nothing. */
+    qtest_writeq(qts, LOCAL + II_INT0, 0x51);
+    assert_unmodelled(qts);
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 2);
+    qtest_quit(qts);
+}
+
+/* The firmware's lock word is plain storage: reads agree, a store sticks. */
+static void test_lock_word_is_plain_storage(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + FW_WORD_1540), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + FW_WORD_1540), ==, 0);
+    qtest_writeq(qts, GLOBAL + FW_WORD_1540, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + FW_WORD_1540), ==, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + FW_WORD_1540), ==, 0x1234);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -487,6 +662,19 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/scratch2-reset", test_scratch2_reset);
     qtest_add_func("/sgi-shub/xn-zero-cells", test_xn_zero_cells);
     qtest_add_func("/sgi-shub/blind-cells", test_blind_cells);
+    qtest_add_func("/sgi-shub/slice-links/own-processors-only",
+                   test_slice_links_own_processors_only);
+    qtest_add_func("/sgi-shub/slice-links/pick-by-slice",
+                   test_slice_links_pick_by_slice);
+    qtest_add_func("/sgi-shub/nasid-notifier", test_nasid_notifier);
+    qtest_add_func("/sgi-shub/dma/bte-reaches-another-nodes-memory",
+                   test_bte_reaches_another_nodes_memory);
+    qtest_add_func("/sgi-shub/dma/inbound-names-its-node",
+                   test_inbound_dma_names_its_node);
+    qtest_add_func("/sgi-shub/ii-int-latches-event-bits",
+                   test_ii_int_latches_event_bits);
+    qtest_add_func("/sgi-shub/lock-word-plain-storage",
+                   test_lock_word_is_plain_storage);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);
