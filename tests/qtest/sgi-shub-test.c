@@ -525,6 +525,20 @@ static void test_slice_links_pick_by_slice(void)
     qtest_quit(qts);
 }
 
+/* A node with no processor has none to target, whatever else is around. */
+static void test_no_cpus_has_no_targets(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,no-cpus=on -smp 2");
+    const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
+
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + SLICE_PRESENT), ==, 0);
+    qtest_writeq(qts, LOCAL + IPI_INT, send);
+    assert_unmodelled(qts);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 0);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 0);
+    qtest_quit(qts);
+}
+
 static uint32_t fixture_count(QTestState *qts, const char *name)
 {
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
@@ -664,6 +678,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/blind-cells", test_blind_cells);
     qtest_add_func("/sgi-shub/slice-links/own-processors-only",
                    test_slice_links_own_processors_only);
+    qtest_add_func("/sgi-shub/slice-links/no-cpus-has-no-targets",
+                   test_no_cpus_has_no_targets);
     qtest_add_func("/sgi-shub/slice-links/pick-by-slice",
                    test_slice_links_pick_by_slice);
     qtest_add_func("/sgi-shub/nasid-notifier", test_nasid_notifier);

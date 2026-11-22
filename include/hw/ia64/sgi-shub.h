@@ -128,8 +128,9 @@ struct SGIShubState {
     /* Widget-originated packets: a PIC's interrupt writes (SHub 1). */
     MemoryRegion xio_packet;
 
-    /* Links: the processor on each slice; none set means every processor. */
+    /* Links: the processor on each slice; none set (and no-cpus off): all. */
     CPUState *slice_cpu[4];
+    bool no_cpus;               /* a node with no processor: empty list */
     NotifierList nasid_notifiers;
 
     /* Property: the SHub ID register's reset value. */
