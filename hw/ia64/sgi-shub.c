@@ -126,6 +126,9 @@ typedef enum {
 #define SHUB_SPACE_MEMORY 3
 #define SHUB_GLOBAL_WINDOW_BIT (1ULL << 35)
 
+/* The PROM's lock bit in the word at 0x1_5003_1540. */
+#define SHUB_FW_1540_LOCK (1ULL << 6)
+
 /* SH_FSB_VGA_REMAP, from the 2.4 header; not yet in the generated list. */
 #define SHUB_FSB_VGA_REMAP 0x120010180ULL
 
@@ -865,6 +868,11 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
                                    "reset value unknown and not yet written");
         }
         *data = slot->value;
+        if (spec->slot == SHUB_SLOT_FW_1540) {
+            /* Whether this read, like the one before, still sees bit 6. */
+            s->fw_retry = s->fw_prev_set && (*data & SHUB_FW_1540_LOCK);
+            s->fw_prev_set = *data & SHUB_FW_1540_LOCK;
+        }
         return MEMTX_OK;
     }
     case K_RTC_INT_CONFIG:
@@ -904,6 +912,15 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return MEMTX_OK;
     case K_RTC:
         *data = shub_rtc_count(s);
+        /* The PROM times its waits with this pair: sample what it sees. */
+        if (!(++s->rtc_reads % 4096)) {
+            qemu_log_mask(LOG_UNIMP, "sgi-shub: SH_RTC read %u: 0x%" PRIx64
+                          ", period field %" PRIu64 ", fw_word_1540 retry "
+                          "path: %s\n", s->rtc_reads, *data,
+                          (uint64_t)SHUB_RTC_PERIOD_FIELD(
+                              s->slot[SHUB_SLOT_RTC_CTL].value),
+                          s->fw_retry ? "yes" : "no");
+        }
         return MEMTX_OK;
     case K_PIO_WRITE_STATUS:
         /* PIO writes complete synchronously, so the count is always idle. */
