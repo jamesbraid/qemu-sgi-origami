@@ -16,49 +16,28 @@ Cobalt is the system chip of the Visual Workstation 320 and 540. It sits
 between the Pentium II or III front-side bus, main memory and the Lithium
 I/O chip, and it holds the machine's interrupt controller and system timer.
 The 3D rendering engine is part of the same chip, and the Arsenic display
-back end is a separate chip beside it. Both belong to a later page. This
+back end is a separate chip beside it. Both are not covered here. This
 page covers the processor block, the interrupt controller, the memory
 controller and the address-space fact that graphics memory is ordinary RAM.
 
 SGI never released a Cobalt specification. Every register below comes from
-software that drives it, so the ratings are mostly *software expectation*.
-Statements about "the model" set what the device model implements. Where
-the model differs from a source, both values are given and the model's is an
-*approximation*.
+software that drives it, so most ratings are *software expectation*. The
+rating words, the sources with their commits, the firmware images and the
+meaning of "the model" are on the board page (:ref:`sgi-visws-sources`).
 
 Sources
 =======
 
-- The chips repository (``github.com/jamesbraid/chips``) at commit
-  ``be15d5ab7d82``: ``devices/cobalt/README.md``,
-  ``devices/cobalt/registers.md``, ``software/visws/firmware.md``,
-  ``software/visws/boot-path.md``, ``software/visws/nt-hal.md``,
-  ``software/visws/emulator-requirements.md``,
-  ``platforms/visws/README.md`` and ``platforms/visws/interrupts.md``. They
-  record what SGI's Linux platform code for the
-  machine (kernels 2.2 to 3.14, called "Linux" below), SGI's Windows NT 4.0
-  hardware abstraction layer revision 1.3 (the "HAL") and the system
-  firmware (the "PROM") do to this chip. The HAL page and the interrupt page
-  have not had independent review, so every fact that rests only on them is
-  marked "HAL, unreviewed". The reading of PROM 1.1005
-  from reset to the loader hand-off has not had review either, and a fact
-  that rests only on it is marked "PROM 1.1005, unreviewed".
-- The cobalt repository (``github.com/jamesbraid/cobalt``) at commit
-  ``0a5383c99fa8``, ``devices/cobalt-graphics/README.md`` and
-  ``devices/cobalt-graphics/board-data.md``: the graphics windows, the memory reservation, and the
-  hardware export of one running 320 (the "registry export", below).
-- *Silicon Graphics 320 Visual Workstation Owner's Guide*, 007-3701-001,
-  and *540 Owner's Guide*, 007-3882-001: configurations.
-
-PROM 1.1005 is the reference firmware release for the model. Its flash image
-has SHA-256
-``9367dc0b496b78283acee7201405c7871f2ec24e957917f6affbbc927a1b2ec3``. PROM
-1.0006, whose flash image has SHA-256
-``e33af79a9111568e1e4b8f31d4810c46cd38408fa04f54426d2c34eff288d69d``, was
-read first and compared with it. Where this page says "the PROM" the two agree
-at the hardware interface, and a difference is named. The registry export is
-from a 320 that ran PROM 1.1005. The unreviewed reading is why every
-PROM-derived row below carries a mark.
+In the chips repository this page draws on ``devices/cobalt/README.md``,
+``devices/cobalt/registers.md``, ``software/visws/firmware.md``,
+``software/visws/boot-path.md``, ``software/visws/nt-hal.md``,
+``software/visws/emulator-requirements.md``,
+``platforms/visws/README.md``, ``platforms/visws/interrupts.md`` and
+``platforms/visws/boards-320-540.md``. In the cobalt repository it draws on
+``devices/cobalt-graphics/README.md`` and
+``devices/cobalt-graphics/board-data.md``: the graphics windows, the memory
+reservation, and the hardware export of one running 320 (the "registry
+export"). The owner's guides give the memory configurations.
 
 Identity
 ========
@@ -66,20 +45,23 @@ Identity
 The Linux kernel's own platform notes say Cobalt interfaces one to four
 IA-32 processors, the memory system and the I/O system in Lithium, and
 contains the 3D engine, which renders into main memory (*software
-expectation*). The published 320 datasheet states a 100 MHz SDRAM array 256
-bits wide with ECC (*established*, as recorded in the cobalt repository).
+expectation*). Trade press gives a 100 MHz SDRAM array (*inferred*). SGI's
+white paper on the 320 and 540 graphics subsystem (form J10043, 1999, as
+recorded in the cobalt repository) states a 288-bit main memory bus with 32 ECC
+bits (*established*, for the 320 and 540 alike). That the array holds 256 data
+bits is the repository's subtraction, 288 less 32 (*inferred*).
 
-The registry export of one 320 reports "Cobalt: a4" in the revision text
+The registry export of one 320 reports ``Cobalt:a4`` in the revision text
 the firmware hands to Windows (*observed*). The processor block's revision
 register at ``+0x08`` is read by Linux, which prints it, by the HAL, which
 tests it against ``0xa0`` and ``0xa8``, and by the PROM, which reads its bank
 registers at a different offset for those two values (*software
-expectation*, PROM 1.1005, unreviewed). That the register reads
+expectation*, PROM 1.1005). That the register reads
 ``0xa4`` on that machine is *inferred* from the firmware's text and the
 graphics driver's use of the high nibble. The two reduced revisions
 ``0xa0`` and ``0xa8`` have no ECC, no memory error reporting and no cache
 operation invalidate, and move the clock and NMI interrupts (*software
-expectation*, HAL, unreviewed). Which products carried them is *unknown*.
+expectation*, HAL). Which products carried them is *unknown*.
 The model reads revision ``0xa4`` and implements no reduced revision
 (*approximation*).
 
@@ -105,23 +87,23 @@ Address windows
    * - ``0xc6000000``
      - not known
      - Memory controller
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
    * - ``0xc8000000``
      - ``0x19000``
-     - Rendering engine window (later page)
+     - Rendering engine window (not covered here)
      - *inferred*
    * - ``0xca000000``
      - 4 bytes
-     - Display retrace register (later page)
+     - Display retrace register (not covered here)
      - *inferred*
    * - ``0xd0000000``
      - 16 MiB
-     - Display back end (later page)
+     - Display back end (not covered here)
      - *software expectation*
 
 Linux maps each of the first two with one fixed page. The extent of each
 block is *unknown*; the interrupt controller's identification register at
-``+0xffc`` puts its end above 4 KiB. All
+``+0xffc`` puts its end at 4 KiB or more. All
 registers are 32 bits wide, and no software read uses a narrower access
 (*software expectation*). The model decodes each block as 4 KiB and answers
 32-bit accesses only (*approximation*): the other access widths are
@@ -155,19 +137,20 @@ read after firmware start-up is not a reset value.
      - read, write
      - Control. Bit 0 enables ECC checking, together with bit 0 of the
        first memory controller register. Bit 1 is a page policy the HAL
-       sets for its ``CLOSE`` option. Bit 2 runs the timer. Bit 3 masks the
+       sets for its page-close policy option. Bit 2 runs the timer. Bit 3 masks the
        timer interrupt (0 lets it through). The HAL clears bit 0 and sets
        bit 3 at start-up.
-     - *software expectation*; bit 1 and bit 0 HAL, unreviewed
+     - *software expectation*; bit 1 and bit 0 HAL
    * - ``0x18``
      - 32
      - write
      - Bit 0 resets the machine on early boards: the 320 below board
        revision 12 and the 540 revision 0 (see :ref:`sgi-visws-reset`). The
-       PROM also sets bit 0 when the marker in its CMOS is absent, and
-       the machine does not reset on the board it was read on. What that
-       write does there is not known.
-     - *software expectation*, HAL, unreviewed; PROM 1.1005, unreviewed
+       PROM also sets bit 0 whenever CMOS bytes ``0x2e`` and ``0x2f`` lack
+       ``0xa5``, and zeroes them afterwards, so it does so on every boot.
+       The 320 whose export shows board revision ``0x11`` ran PROM 1.1005
+       normally, so the write does not reset that board (*inferred*).
+     - *software expectation*, HAL; PROM 1.1005
    * - ``0x20``
      - 32
      - read, write
@@ -175,7 +158,7 @@ read after firmware start-up is not a reset value.
        pending, and writing 0 to it clears it (the HAL writes
        ``0xfffffffd`` in every tick). Bit 0 is a cache operation interrupt
        that the HAL treats as unexpected.
-     - *software expectation*; bit 0 HAL, unreviewed
+     - *software expectation*; bit 0 HAL
    * - ``0x30``
      - 32
      - read, write
@@ -186,54 +169,55 @@ read after firmware start-up is not a reset value.
      - 32
      - read
      - Timer current value, counting down.
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
 
-The model stores the value written to ``0x18`` and does not reset on bit 0
-(*approximation*), because it provides only the newest board generation,
-which the HAL resets through port ``0xcf9``.
+The model logs the write to ``0x18``, stores the value and does not reset on
+bit 0 (*approximation*), because it provides only the newest board
+generation, which the HAL resets through port ``0xcf9``. The self-test also
+has a "reset for BIST" path selected by extended CMOS byte ``0x8c``. Whether
+that path uses this bit is *unknown*.
 
 Timer
 -----
 
-Linux loads the reload value, sets the run bit, then clears the mask bit,
-and uses the timer as its tick. It takes the core clock to be 100 MHz
-(*software expectation*). The HAL assumes no rate: in two passes it
-waits for the real-time clock's update-in-progress flag to fall and rise,
-starts the timer with ``0xffffffff``, waits for the same transition one
-second later and reads how far the counter fell (*software expectation*,
-HAL, unreviewed). The timer must therefore count
-at its true rate against the emulated real-time clock. The model counts
-down at exactly 100 MHz of guest time while the run bit is set
-(*approximation*). The core clock rate itself is *unknown*.
+- Linux loads the reload value, sets the run bit, then clears the mask
+  bit, and takes the core clock to be 100 MHz (*software expectation*). The
+  real rate is *unknown*.
+- The HAL assumes no rate. In two passes it waits for the real-time
+  clock's update-in-progress flag to fall and rise, starts the timer with
+  ``0xffffffff``, waits for the same transition one second later and reads
+  how far the counter fell (*software expectation*, HAL). The timer must
+  therefore count at its true rate against the emulated clock.
+- That the counter reloads on reaching zero is *inferred*: Linux writes
+  the reload value once and takes periodic ticks.
+- The timer interrupt is line 28 (``0x1c``), which the header also names
+  the cache interrupt (*software expectation*). A second source that shares
+  line 28 is *unknown*.
+- Linux 2.2, 2.4 and the HAL write 0 to the pending bit in every tick.
+  Linux 2.5 to 3.14 never touches it (*software expectation*). Whether the
+  pending bit clears by itself is *unknown*, and a real 2.6 boot that reads
+  the status register in the tick handler would settle it.
 
-That the counter reloads on reaching zero is *inferred*: Linux writes the
-reload value once and takes periodic ticks. The model reloads and sets the
-pending bit on each expiry (*approximation*). The timer interrupt is
-interrupt controller line 28 (``0x1c``) (*software expectation*), which
-the header also names the cache interrupt. A second source that shares
-line 28 is *unknown*, and the model has none.
+The model, each an *approximation*:
 
-Whether the pending bit clears by itself is *unknown*. Linux 2.2, 2.4 and
-the HAL write 0 to it in every tick. Linux 2.5 to 3.14 never touches it
-(*software expectation*). The model clears the pending bit on a write of 0
-to bit 1, and also when the interrupt controller delivers the timer's
-vector to a processor (*approximation*). The second rule only keeps the
-kernels that never write the register from taking an endless stream of
-ticks. A real 2.6 boot that reads the status register in the tick handler
-would settle what the hardware does. The model also holds the line low
-while the timer mask bit is set (*approximation*).
-
-The model never sets bit 0 of the status register: the source of the cache
-operation interrupt is *unknown* (*approximation*). The model treats a
-write of 1 to bit 1 as no change.
+- counts down at exactly 100 MHz of guest time while the run bit is set;
+- reloads and sets the pending bit on each expiry, and has no second
+  source on line 28;
+- clears the pending bit on a write of 0 to bit 1, and also when the
+  controller delivers the timer's vector to a processor, so that kernels
+  that never write the register do not take an endless stream of ticks;
+- holds the line low while the timer mask bit is set;
+- never sets bit 0 of the status register, because the source of the cache
+  operation interrupt is *unknown*, and treats a write of 1 to bit 1 as no
+  change.
 
 Interrupt controller
 ====================
 
 Linux calls it the Cobalt APIC and installs it in place of an I/O APIC; it
 skips I/O APIC detection altogether (*software expectation*). The
-controller has 30 entries, line 0 to line 29. Offsets are from
-``0xc4000000``.
+controller has 30 entries, line 0 to line 29 (*software expectation*).
+Offsets are from ``0xc4000000``.
 
 Entry n is two 32-bit words: the low word at ``0x10 * n`` and the high word
 at ``0x10 * n + 4`` (*software expectation*).
@@ -252,19 +236,15 @@ at ``0x10 * n + 4`` (*software expectation*).
    * - 10:8
      - Delivery mode. The HAL's NMI entry writes ``0x400`` here (mode 4,
        NMI).
-     - *inferred*, HAL, unreviewed
+     - *inferred*, HAL
    * - 11
      - Destination mode, logical when set. The HAL writes ``0x8ff`` to its
        NMI entry: vector ``0xff`` and logical mode.
-     - *inferred*, HAL, unreviewed
-   * - 17
-     - Not known. The HAL reads the entry back after writing it and gives
-       up on the NMI entry, with an error, if this bit reads set.
-     - *software expectation*, HAL, unreviewed
+     - *inferred*, HAL
    * - 14
      - Remote interrupt request bit. The HAL reads it and clears it in its
        NMI path.
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
    * - 15
      - Level triggered when 1. Linux and the HAL set it on every line they
        enable.
@@ -272,24 +252,30 @@ at ``0x10 * n + 4`` (*software expectation*).
    * - 16
      - Mask: 1 masks the line, 0 enables it.
      - *software expectation*
+   * - 17
+     - Not known. The HAL reads the entry back after writing it and gives
+       up on the NMI entry, with an error, if this bit reads set.
+     - *software expectation*, HAL
 
 The high word is written zero beside every low word by Linux and never
 read. By the I/O APIC layout it holds the destination in bits 31:24. The
-HAL's NMI entry puts one bit per processor there, for logical delivery
-(*software expectation*, HAL, unreviewed). The HAL starts by masking all 30
-entries, writing ``0x10000`` to each low word. It writes every device entry
-and the clock with destination 0, physical, so it never steers a line to
-another processor, and its local APICs use the flat model with logical
-identifier ``1 << processor number`` (*software expectation*, HAL,
-unreviewed). That processor 0 is the boot processor is *inferred* from that
-and from the HAL working on a machine with several processors. The model
+HAL starts by masking all 30 entries, writing ``0x10000`` to each low
+word (*software expectation*, HAL). It writes every device entry and the
+clock with destination 0, physical, so it never steers a line to another
+processor, and only its NMI entry is logical, with one bit per processor in
+the high word. Its local APICs use the flat model with logical identifier
+``1 << processor number`` (*software expectation*, HAL; resting only on the
+chips HAL hot-path page, which is unreviewed). The PROM sets the boot
+processor's local APIC identifier to its sequence number, 0, and gives each
+other processor the next number from a counter at ``0x504`` (*software
+expectation*, PROM 1.1005). So processor 0 is the boot processor. The model
 delivers a line to the boot processor when the destination is 0, and
 otherwise to the processor whose local APIC identifier, or logical
 identifier when bit 11 is set, matches bits 31:24 (*approximation*). Which
 processor receives a line when software writes another non-zero destination
 is *unknown*. The HAL's timer interrupt arrives on one processor, which
-re-sends the tick to the others itself (*software expectation*, HAL,
-unreviewed), so the model delivers a line to one processor only.
+re-sends the tick to the others itself (*software expectation*, HAL), so the
+model delivers a line to one processor only.
 
 The model keeps the vector, delivery mode, destination mode and mask bits
 as written, reads bits 14 and 17 as 0, and treats every line as level
@@ -304,11 +290,10 @@ The register at ``+0xffc`` holds the controller's identification and an
 enable. Bit 8 enables the whole controller. Linux and the HAL set it with a
 read-modify-write and Linux comments that the identification must not
 change (*software expectation*). The HAL, when it reads bits 27:24 as
-zero, writes 4 into them before it sets bit 8 (*software expectation*, HAL,
-unreviewed), and the PROM writes 4 into the same field in its processor
-start-up (*software expectation*, PROM 1.1005, unreviewed); what the field
+zero, writes 4 into them before it sets bit 8 (*software expectation*, HAL), and the PROM writes 4 into the same field in its processor
+start-up (*software expectation*, PROM 1.1005); what the field
 means is *unknown*. The PROM reads and writes the register back as a whole
-and holds what it wrote (*software expectation*, PROM 1.1005, unreviewed).
+and holds what it wrote (*software expectation*, PROM 1.1005).
 Where the identification field sits, what value it holds and whether the
 controller starts enabled or disabled are all *unknown*. The boot log line that Linux prints for it on a real machine
 would settle the first two. The model resets the register to 0, keeps
@@ -332,7 +317,8 @@ word with level and vector. The HAL writes nothing to the controller on
 delivery or at the end of an interrupt: it only writes the local APIC's
 end-of-interrupt register, and when its last user disables a line it reads
 the low word and writes it back with the mask bit set (*software
-expectation*, HAL, unreviewed). A masked line whose source is still asserted
+expectation*, HAL; the first clause rests only on the unreviewed hot-path
+page). A masked line whose source is still asserted
 delivers again when unmasked. Whether Cobalt keeps an in-service state per
 line, as an I/O APIC does with its remote interrupt request bit, is
 *unknown*, because the mask-then-unmask order hides it. The model has no
@@ -340,7 +326,7 @@ in-service state: delivery follows the line level and the mask
 (*approximation*).
 
 The HAL does not use the local APIC's LINT0 input: it masks it
-(*software expectation*, HAL, unreviewed), so no device interrupt reaches
+(*software expectation*, HAL), so no device interrupt reaches
 a processor except through this controller (*inferred*).
 
 Lines
@@ -364,18 +350,21 @@ line's source; the board generation the model wires follows the table.
    * - 0 to 4
      - Lithium bridge A, INTA of PCI device 0 to 4.
      - *software expectation*
-   * - 5 to 7
+   * - 5, 6
      - Lithium bridge A, the shared lines for INTB, INTC and INTD. Linux
-       names 5 and 6.
-     - *software expectation*
+       names 5 and 6, and the newest generation's HAL table uses only
+       those. The oldest generation's table also puts INTD on 7,
+       which the newest generation gives to the USB function.
+     - *software expectation*, HAL for the older table
    * - 2
      - Second IDE channel, on the 320 only. It shares the number with
        bridge A device 2.
      - *software expectation*
    * - 4
-     - First IDE channel. 5 on the 320 board generation with raw board
-       revision 6 to 11, and 1 on the oldest generation.
-     - *software expectation*, HAL, unreviewed for the other values
+     - First IDE channel. The HAL uses 5 on the middle 320 generation (raw
+       board revision 6 to 11) and on the 540 revision 0, and 1 on the oldest
+       generation. The model wires 4 only.
+     - *software expectation*, HAL for the other values
    * - 7
      - PIIX4 USB function.
      - *software expectation*
@@ -390,7 +379,7 @@ line's source; the board generation the model wires follows the table.
    * - 13 to 15
      - Lithium bridge B, the shared lines. Linux uses none. The HAL routes
        them.
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
    * - 16, 17
      - Video output 0 and 1.
      - *software expectation*
@@ -402,12 +391,12 @@ line's source; the board generation the model wires follows the table.
        connects no interrupt.
      - *software expectation*
    * - 24, 25
-     - Display retrace and rendering engine (later page). Linux names them
+     - Display retrace and rendering engine (not covered here). Linux names them
        AS and RE and uses neither.
      - *software expectation*; the roles *inferred*
    * - 26, 27
      - Memory errors (two vectors). Which is which is *unknown*.
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
    * - 28
      - Timer and the cache interrupt.
      - *software expectation*
@@ -453,18 +442,18 @@ anything reads them, and no source reads the others before writing them.
        fills a block of RAM with ones and flushes the caches, and clears it
        when its probe ends. The main module clears it before it sizes
        memory, and the HAL clears it at start-up.
-     - *software expectation*, HAL, unreviewed; PROM 1.1005, unreviewed
+     - *software expectation*, HAL; PROM 1.1005
    * - ``0x08``
      - 32
      - read
      - A period. The self-test takes half of it as a threshold.
-     - *inferred*, PROM 1.1005, unreviewed
+     - *inferred*, PROM 1.1005
    * - ``0x10``
      - 32
      - read
      - A counter. The self-test waits between probe writes for it to fall to
        the threshold and rise through it again.
-     - *inferred*, PROM 1.1005, unreviewed
+     - *inferred*, PROM 1.1005
    * - ``0x18``
      - 32
      - read, write
@@ -472,30 +461,30 @@ anything reads them, and no source reads the others before writing them.
        set, or when bit 17 is set and the syndrome is zero, and as fatal
        otherwise. It clears the register by writing zero, and the
        self-test writes zero right after it sets the ECC bit.
-     - *software expectation*, HAL, unreviewed; PROM 1.1005, unreviewed
+     - *software expectation*, HAL; PROM 1.1005
    * - ``0x28``
      - 32
      - read
      - Error address. After a failed read-back the self-test reads it as a
        failing address.
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
    * - ``0x30``
      - 32
      - read
      - Syndrome. The self-test reads it as a byte-lane mask.
-     - *software expectation*, HAL, unreviewed
+     - *software expectation*, HAL
    * - ``0x48 + 8 * i`` or ``0x50 + 8 * i``, i from 0 to 15
      - 32
      - read, write
      - Bank registers. See below.
-     - *software expectation*, PROM 1.1005, unreviewed
+     - *software expectation*, PROM 1.1005
 
 What the error status bits mean is *inferred* from the HAL's messages: an
 invalid address on a read or write, a hard ECC error, a soft ECC error
 with a syndrome, and multiple errors. A non-fatal error with a non-zero
 syndrome sends the HAL to a routine that logs it and does not rewrite the
 location, so the model must not depend on a write-back (*software
-expectation*, HAL, unreviewed). The HAL enables the two
+expectation*, HAL). The HAL enables the two
 memory error interrupts on lines 26 and 27 unless the board is a reduced
 revision. The model implements ``0x00`` and ``0x18`` as storage that software
 can write, keeps ECC checking disabled in effect and never reports an
@@ -514,7 +503,7 @@ Bank registers
 
 The bank registers start at ``0xc6000048`` for revisions ``0xa0`` and
 ``0xa8`` and at ``0xc6000050`` for every other revision, at an 8-byte
-stride (*software expectation*, PROM 1.1005, unreviewed; PROM 1.0006 reads
+stride (*software expectation*, PROM 1.1005; PROM 1.0006 reads
 the same). The PROM's self-test probes the RAM and writes the sixteen
 registers, and the main module reads them to size memory. There is no DIMM
 EEPROM access in either image (*inferred* from the absence of any such
@@ -527,23 +516,25 @@ register, never 0 for slot 0; which probe outcome stores which value is
 *unknown*. The main module decodes each register as follows: bit 2 set
 marks the bank absent or bad; otherwise bit 0 set marks it populated, and
 bit 1 then gives its size, 128 MiB when set and 32 MiB when clear. The total
-memory is the sum (*software expectation*, PROM 1.1005, unreviewed).
+memory is the sum (*software expectation*, PROM 1.1005).
 PROM 1.1005 counts only 128 MiB banks, so a 32 MiB bank is not seen. A
 memory test then marks good and bad pages.
 
 The model presets register i to 3 when RAM covers ``i * 128 MiB`` and to 0
 otherwise, and stores what software writes (*approximation*, because the
 reset values are unknown and the PROM overwrites them). Its RAM is a
-multiple of 128 MiB, from 128 MiB to 2 GiB. The guides give the 320 128 MiB to
-1 GiB and the 540 128 MiB to 2 GiB (*established*). The model answers a
+multiple of 128 MiB with a floor of 128 MiB, at most 1 GiB on the 320 and 2 GiB
+on the 540 (*established* by the guides, which give each product 128 MiB at the
+low end). The model answers a
 write and read-back at the probe addresses of every slot RAM covers, and an
 address no RAM covers reads as all ones so that the probe finds the slot
 empty (*approximation*). The model has no 32 MiB banks. The PROM's graphics memory allocation
 fails below 64 MiB, and what follows that failure is *unknown* (*software
-expectation*, PROM 1.1005, unreviewed). The PROM also needs
+expectation*, PROM 1.1005). That never binds here, because the PROM counts
+only 128 MiB banks and the model's floor is 128 MiB. The PROM also needs
 plain RAM at ``0`` to ``0xf60000``, ``0x110000`` to ``0x11ffff``,
 ``0x50000`` and ``0xc0080``, present before the probe runs (*software
-expectation*, PROM 1.1005, unreviewed). What each other bit of a bank
+expectation*, PROM 1.1005). What each other bit of a bank
 register does, whether banks interleave and what an empty bank's register
 reads are *unknown*. The Cobalt specification, or reading the probe's
 outcome handling, would settle them.
@@ -559,10 +550,12 @@ probe's slot spacing that is slots 0 and 1 and slots 4 and 5. The guides give
 the 320 two memory groups and the 540 four, each holding up to 512 MiB, which
 is four slots. That group n starts at ``n * 512 MiB`` is *inferred* from
 the one observation, the slot spacing and the group sizes. The model places
-all RAM contiguously from 0 (*approximation*). That matches the inferred
-hardware layout when the RAM is at most 512 MiB or a multiple of 512 MiB, and
-differs from it for other sizes above 512 MiB. Which layout the PROM
-expects, and the layout for any other memory configuration, are *unknown*.
+all RAM contiguously from 0 (*approximation*), and so cannot produce a hole.
+That matches the inferred hardware layout when every populated group below
+the last is a full 512 MiB. It differs from it for a configuration such as
+two groups of 256 MiB, which is the one real configuration observed. Which
+layout the PROM expects, and the layout for any other memory configuration,
+are *unknown*.
 
 Graphics memory
 ===============
@@ -577,8 +570,7 @@ ways:
   memory map Linux builds marks it reserved (*software expectation*).
 - The Windows HAL takes the graphics memory from the firmware's memory
   descriptor list as one or more descriptors of a special type, up to 32,
-  each a multiple of 4 MiB and 4 MiB aligned (*software expectation*, HAL,
-  unreviewed).
+  each a multiple of 4 MiB and 4 MiB aligned (*software expectation*, HAL).
 
 The PROM chooses the reservation. It reads a setting that lists a total and
 up to twelve sizes in 4 KiB pages, and without a usable setting it takes two
@@ -586,7 +578,7 @@ entries of 4 MiB and 8 MiB. It rounds every entry up to 4 MiB. It then carves
 each entry in order out of RAM at or above 16 MiB, on a 4 MiB boundary, and
 starts the search for the next piece at the next 32 MiB boundary, so the
 reservation is scattered through low memory and is not at the top of RAM
-(*software expectation*, PROM 1.1005, unreviewed; PROM 1.0006 read the same
+(*software expectation*, PROM 1.1005; PROM 1.0006 read the same
 way). The registry export lists nine reserved ranges of 4, 12, 12, 8, 4, 4,
 4, 4 and 4 MiB, starting at multiples of 32 MiB (*observed*), which fits that
 algorithm. That they are the graphics memory is *inferred* from their sizes
@@ -651,9 +643,11 @@ it.
    * - Counter pair at ``0x08`` and ``0x10``
      - *approximation*
      - The specification
-   * - Contiguous RAM against the inferred groups at 512 MiB multiples
+   * - Contiguous RAM, with no way to make a hole, against the inferred
+       groups at 512 MiB multiples
      - *approximation*
-     - An export from another memory configuration
+     - A PROM trace of a memory group starting at a multiple of 512 MiB, or
+       an export from another configuration
    * - Graphics memory split with no PROM
      - *approximation*
      - A Linux or NT boot that shows what the reservation must be

@@ -13,54 +13,61 @@ chip) and standard PC parts: an Intel PIIX4 and a National Semiconductor
 NS87307 Super I/O. The firmware is an ARC-style PROM, not a PC BIOS. This
 page covers the machine as a board: its address map, topology, interrupt
 wiring, board-level devices and what the PROM expects of them. The chips
-have their own pages, and the 3D engine and the Arsenic display belong to a
-later page. How a machine is started, with ``-M <machine>``, belongs to the
+have their own pages, and the 3D engine and the Arsenic display are not
+covered here. How a machine is started, with ``-M <machine>``, belongs to the
 running pages.
 
 .. seealso::
 
    Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`.
 
-Statements about "the model" set what the device models and the machine
-implement. Where the model differs from a source, both values are given and
-the model's is an *approximation*. A behaviour no source describes is an
-*approximation* or *unknown*, and the table at the end of the page lists each
-with what would settle it.
+.. _sgi-visws-sources:
 
-Sources
-=======
+Sources and ratings
+===================
+
+This section holds what the Cobalt and Lithium pages share. Facts carry the
+six ratings of :ref:`sgi-ratings`. Statements about "the model" set what
+the device models and the machine implement. Where the model differs from a
+source, both values are given and the model's is an *approximation*. A
+behaviour no source describes is an *approximation* or *unknown*, and the
+table at the end of each page lists each with what would settle it.
 
 - The chips repository (``github.com/jamesbraid/chips``) at commit
-  ``be15d5ab7d82``: ``platforms/visws/README.md``,
+  ``843604b241c3``: ``platforms/visws/README.md``,
   ``platforms/visws/boot-and-detection.md``,
   ``platforms/visws/interrupts.md``, ``platforms/visws/documents.md``,
-  ``platforms/visws/boards-320-540.md``,
-  ``devices/cobalt``, ``devices/lithium``, ``software/visws/firmware.md``,
+  ``platforms/visws/boards-320-540.md``, ``devices/cobalt``,
+  ``devices/lithium``, ``software/visws/firmware.md``,
   ``software/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
-  ``software/visws/emulator-requirements.md``. They record what SGI's
-  Linux platform code for the machine (kernels 2.2 to 3.14, "Linux" below),
-  SGI's Windows NT 4.0 hardware abstraction layer revision 1.3 (the "HAL"),
-  SGI's drivers and the system firmware (the "PROM") do. The HAL page and the
-  interrupt page have not had independent review, so every fact that rests
-  only on them is marked "HAL, unreviewed". The
-  reading of PROM 1.1005 from reset to the loader hand-off has not had
-  review either, and a fact that rests only on it is marked "PROM 1.1005,
-  unreviewed".
+  ``software/visws/emulator-requirements.md``. They record what SGI's Linux
+  platform code for the machine (kernels 2.2 to 3.14, "Linux"), SGI's Windows
+  NT 4.0 hardware abstraction layer revision 1.3 (the "HAL"), SGI's drivers
+  and the system firmware (the "PROM") do.
 - The cobalt repository (``github.com/jamesbraid/cobalt``) at commit
-  ``0a5383c99fa8``: the graphics windows, and the hardware export of one
+  ``84922350726a``: the graphics windows, and the hardware export of one
   running 320 that ran PROM 1.1005 (the "registry export").
 - *Silicon Graphics 320 Visual Workstation Owner's Guide*, 007-3701-001,
   and *540 Owner's Guide*, 007-3882-001 (the "guides"), and SGI's release
   notes for PROM 1.1005 as reposted to Usenet.
 
-PROM 1.1005 is the reference firmware release for the model. Its flash image
-has SHA-256
-``9367dc0b496b78283acee7201405c7871f2ec24e957917f6affbbc927a1b2ec3``.
-PROM 1.0006, whose flash image has SHA-256
+Review. The chips HAL pages have had independent review
+(``software/visws/nt-hal.md``, its Review section, and chips commit
+``2ccd2f20``). So has the reading of PROM 1.1005 from reset to the loader
+hand-off (chips commits ``ce7405d8``, ``a0abb8ad`` and ``be15d5ab``) and the
+audio page (``15ebb063``). The PROM has never been run, and "Gaps in this
+trace" in ``software/visws/boot-path.md`` lists the routines not read. The
+chips HAL hot-path page (``software/visws/hal-hot-path.md``) has not been
+reviewed, and a fact that rests only on it says so.
+
+Firmware. PROM 1.1005 is the reference release for the model. Its flash
+image has SHA-256
+``9367dc0b496b78283acee7201405c7871f2ec24e957917f6affbbc927a1b2ec3``. PROM
+1.0006, whose flash image has SHA-256
 ``e33af79a9111568e1e4b8f31d4810c46cd38408fa04f54426d2c34eff288d69d``,
-was read first and compared with it. Where this page says "the PROM" the two
+was read first and compared with it. Where a page says "the PROM" the two
 agree at the hardware interface, and a difference is named. No firmware bytes
-are distributed with QEMU, and no run of the PROM on a model has been made.
+are distributed with QEMU.
 
 Products
 ========
@@ -83,8 +90,8 @@ Products
      - Two UltraDMA/33 channels
      - One UltraDMA/33 channel
    * - PCI slots
-     - Three, on one bus according to the guide
-     - Six, on two buses of four and two according to the guide
+     - Three: one 32-bit and two 64-bit
+     - Six, on two buses of four and two
    * - On board
      - Two USB, two IEEE 1394, one serial, parallel, floppy, 10/100 Ethernet,
        analog audio, composite and S-Video in and out
@@ -93,7 +100,8 @@ Products
 All rows are *established* by the guides (printed pages 24 and 25 and
 appendix A of 007-3701-001, pages 28 to 31 and appendix A of 007-3882-001).
 The release notes for PROM 1.0006 add 600 MHz Pentium III processors and
-slot 2 processors with 2 MB of cache (*observed*, reposted vendor text). The
+slot 2 processors with 2 MB of cache (*established*, the vendor text as
+reposted). The
 registry export shows one 320 with one processor reporting family 6, model 5,
 stepping 2 at about 451 MHz (*observed*). The model provides one or two
 processors on the 320 and up to four on the 540 (*approximation*, because the
@@ -109,7 +117,7 @@ Topology
    1..4 processors (front-side bus)
          |
       Cobalt ---- memory (the graphics memory is part of it)
-      |   \---- 3D engine, video DMA ---- Arsenic (display; later page)
+      |   \---- 3D engine, video DMA ---- Arsenic (display; not covered here)
       |
    Lithium ---- bridge A (bus 1) ---- Ethernet (device 3), option slots
       |---- bridge B (bus 0) ---- PIIX4 (device 4: ISA bridge, IDE, USB,
@@ -120,12 +128,12 @@ Topology
 
 Lithium contains both PCI bridges and the audio engine (*software
 expectation*, Linux platform notes). Bridge B is bus 0 and bridge A bus 1
-(*software expectation*, PROM 1.1005, unreviewed). The Super I/O is on the
+(*software expectation*, PROM 1.1005). The Super I/O is on the
 PIIX4's ISA side (*inferred*, because it is at the usual Super I/O ports and
 no source places it elsewhere). The Arsenic link and the video paths are not
-covered here. The 320 guide describes one PCI bus holding the PIIX4 and
-three slots, and the kernel finds two bridges on every machine. How the
-guide's slots divide between the two bridges is *unknown*.
+covered here. The 320 guide's text describes one PCI bus holding the PIIX4
+and three slots, but its slot table labels two buses, and the kernel finds
+two bridges on every machine. The wiring below comes from the HAL's tables.
 
 Physical address map
 ====================
@@ -143,6 +151,12 @@ Physical address map
      - RAM. The HAL writes the warm-reset vector at ``0x467`` and the
        reset flag at ``0x472`` in the first page.
      - *software expectation*
+   * - ``0x00000504`` to ``0x00000506``
+     - 3 bytes
+     - Mailbox bytes of the processor start-up: the next local APIC
+       identifier at ``0x504``, a lock at ``0x505`` and a state byte at
+       ``0x506``.
+     - *software expectation*, PROM 1.1005
    * - ``0x00001000``
      - one page
      - Firmware tables: system parameter block, vector tables at
@@ -151,8 +165,7 @@ Physical address map
      - *software expectation*
    * - ``0x00050000``
      - ``0x210``
-     - Start-up stub the PROM copies for the other processors, with mailbox
-       bytes at ``0x504`` to ``0x506``.
+     - Start-up stub the PROM copies for the other processors.
      - *software expectation*
    * - ``0x00080000``
      - 512 KiB
@@ -164,7 +177,7 @@ Physical address map
      - 64 KiB
      - Legacy BIOS image the PROM copies in when its V86 set-up runs, and the
        ACPI root pointer at ``0xf0020`` (PROM 1.1005 only).
-     - *software expectation*, PROM 1.1005, unreviewed
+     - *software expectation*, PROM 1.1005
    * - ``0xc2000000``
      - not known
      - Cobalt processor block
@@ -179,15 +192,15 @@ Physical address map
      - *software expectation*
    * - ``0xc8000000``
      - ``0x19000``
-     - Rendering engine window (later page)
+     - Rendering engine window (not covered here)
      - *inferred*
    * - ``0xca000000``
      - 4 bytes
-     - Display retrace register (later page)
+     - Display retrace register (not covered here)
      - *inferred*
    * - ``0xd0000000``
      - 16 MiB
-     - Display back end (later page)
+     - Display back end (not covered here)
      - *software expectation*
    * - ``0xf0000000``
      - 64 MiB
@@ -200,7 +213,7 @@ Physical address map
      - *observed*
    * - ``0xf8000000`` to ``0xfb000000``
      - 16 MiB each
-     - Four video channel windows (later page)
+     - Four video channel windows (not covered here)
      - *software expectation*
    * - ``0xfc000000``
      - 4 KiB
@@ -213,7 +226,7 @@ Physical address map
    * - ``0xfc800000``, ``0xfd800000``
      - 8 MiB each
      - One further window per bridge, A then B. Role not traced.
-     - *software expectation*, PROM 1.1005, unreviewed
+     - *software expectation*, PROM 1.1005
    * - ``0xfee00000``
      - 4 KiB
      - Local APIC of each processor
@@ -239,8 +252,8 @@ Physical address map
 
 The PROM also maps ``0xfe000000``, ``0xff004000``, ``0xff018000`` and
 ``0xff01c000``, Lithium-side blocks whose uses are not described, and the
-word at ``0xff01c004`` selects the Lithium generation
-(:ref:`sgi-visws-lithium`). Where the PROM keeps its embedded legacy BIOS
+word at ``0xff01c004`` selects the Lithium generation (*software
+expectation*, PROM 1.1005; :ref:`sgi-visws-lithium`). Where the PROM keeps its embedded legacy BIOS
 image and whether any of it is visible to an operating system is *unknown*.
 The model leaves those blocks unassigned. Any other physical address that
 nothing claims reads as all ones and drops writes (*approximation*, logged
@@ -272,13 +285,16 @@ I/O ports
    * - ``0x64``
      - Keyboard controller. The HAL writes ``0xfe`` here to pulse the reset
        line.
-     - *software expectation*, HAL, unreviewed
-   * - ``0x80``, ``0xed``
+     - *software expectation*, HAL
+   * - ``0x80``
      - Diagnostic port. The PROM writes progress codes here.
      - *software expectation*
+   * - ``0xed``
+     - Written by the PROM, accepted with no effect.
+     - *software expectation*, PROM 1.1005
    * - ``0x92``
      - The PROM's other processors set bit 1 of it, the fast A20 gate.
-     - *software expectation*, PROM 1.1005, unreviewed
+     - *software expectation*, PROM 1.1005
    * - ``0xcf8``, ``0xcfc``
      - PCI type 1 configuration (:ref:`sgi-visws-lithium`)
      - *software expectation*
@@ -300,7 +316,7 @@ I/O ports
    * - ``0x70`` to ``0x73``
      - CMOS and real-time clock, with an extended bank at ``0x72`` and
        ``0x73``
-     - *software expectation*, PROM 1.1005, unreviewed
+     - *software expectation*, PROM 1.1005
    * - ``0x40`` to ``0x43``
      - 8254 timer
      - *inferred*
@@ -315,8 +331,7 @@ the master 8259 (*approximation*).
 PCI topology
 ============
 
-Bridge B is bus 0 and bridge A is bus 1 (*software expectation*, PROM 1.1005,
-unreviewed; :ref:`sgi-visws-lithium`). Each bridge describes five device
+Bridge B is bus 0 and bridge A is bus 1 (*software expectation*, PROM 1.1005; :ref:`sgi-visws-lithium`). Each bridge describes five device
 numbers, 0 to 4, in its interrupt tables.
 
 **Bridge A, bus 1.** The Ethernet controller is device 3 (*software
@@ -345,8 +360,8 @@ empty slots at those devices for each product (*approximation*, the
 inference above). A SCSI controller on the 540 is an option card, not a board
 device (*inferred*, because the guides list no SCSI port).
 
-IEEE 1394 is not found by the Windows driver by scanning PCI. Where the
-1394 controller sits is *unknown* and the model has none. The model
+IEEE 1394 is not found by the Windows driver by scanning PCI (*software
+expectation*). Where the 1394 controller sits is *unknown* and the model has none. The model
 provides no video or audio inputs and outputs, and the board's analog video
 option is unsupported.
 
@@ -354,11 +369,10 @@ Interrupt wiring
 ================
 
 There is no I/O APIC. Linux skips I/O APIC set-up (*software expectation*),
-and the HAL masks the local APIC's LINT0 input (*software expectation*, HAL,
-unreviewed). When the PROM sets up its legacy BIOS monitor, the boot
+and the HAL masks the local APIC's LINT0 input (*software expectation*, HAL). When the PROM sets up its legacy BIOS monitor, the boot
 processor's LINT0 is masked with vector ``0x1f`` and LINT1 is masked,
 non-maskable-interrupt delivery and level triggered (*software
-expectation*, PROM 1.1005, unreviewed). The other processors' local vector
+expectation*, PROM 1.1005). The other processors' local vector
 tables are not programmed by the start-up stub that was read, and what
 they hold is *unknown*. The PIIX4's interrupt output does not reach a
 processor directly (*inferred*). Every device interrupt passes through the 30
@@ -372,30 +386,28 @@ there to the processors' local APICs. The PIIX4 sources reach it like this:
   ``0x80808080`` to the PIIX4's four PCI interrupt routing registers, which
   disables each, and writes 0 and 6 to the edge and level control registers
   at ``0x4d0`` and ``0x4d1`` (*software expectation*, PROM 1.0006 and PROM
-  1.1005, unreviewed). Software finds the interrupting input by polling: it
+  1.1005). Software finds the interrupting input by polling: it
   writes the poll command ``0x0c`` to port ``0x20``, reads the port, follows
   input 2 into the slave, and acknowledges with a specific end of
   interrupt on the master (``0x60`` plus the input, ``0x62`` for a slave
-  source) and a non-specific one on the slave (*software expectation*, HAL,
-  unreviewed). The model's 8259 therefore implements poll mode, both kinds of
+  source) and a non-specific one on the slave (*software expectation*, HAL). The model's 8259 therefore implements poll mode, both kinds of
   end of interrupt and masking as the standard part does (*approximation*,
   because only these uses are stated).
 - The two IDE channels bypass the 8259. Primary IDE (ISA IRQ 14) drives Cobalt
   line 4 and secondary (IRQ 15) line 2 on the newest board generation, and
-  the 540 has only the primary (*software expectation*, HAL, unreviewed).
+  the 540 has only the primary (*software expectation*, HAL).
 - The USB function drives line 7 through pin D of device 4 on bus 0
   (*software expectation*).
 - The other legacy devices (serial, floppy, parallel) use the 8259
   (*software expectation*, Linux 2.6 and the HAL). The Super I/O steers some
-  legacy inputs on other board generations (*software expectation*, HAL,
-  unreviewed). The model has no steering and no other generation
+  legacy inputs on other board generations (*software expectation*, HAL). The model has no steering and no other generation
   (*approximation*).
 - The PIIX4's power-management interrupt is ISA IRQ 9, enabled for the power
-  button (*software expectation*, HAL, unreviewed).
+  button (*software expectation*, HAL).
 
 PCI interrupt pins reach lines as the HAL's table gives for the newest board
 generation. Each row is a device number, and each entry lists the line for
-pin A, B, C and D (*software expectation*, HAL, unreviewed):
+pin A, B, C and D (*software expectation*, HAL):
 
 .. list-table::
    :header-rows: 1
@@ -468,33 +480,39 @@ model inspects them.
 
 The PROM writes the table and wakes the other processors itself, with no
 warm-reset vector and no CMOS shutdown byte (*software expectation*, PROM
-1.1005, unreviewed; PROM 1.0006 read the same). The boot processor stores the
-count 1 at ``0x1e00``, copies a ``0x210``-byte start-up stub to ``0x50000``,
-enables its local APIC, writes its own entry, sets bits 27:24 of the Cobalt
-interrupt controller identification register to 4, clears the local APIC error
-status, and sends a start-up interrupt with vector ``0x50`` to all other
-processors. It then waits a fixed loop, ``0x180000`` iterations on a 320 and
-``0xe00000`` on a 540, reads the error status, sends INIT assert and
-deassert to the same set, and clears the error status again. That parks the
-others in wait-for-start-up state for the operating system. Each other
-processor runs the stub: it takes a byte lock at ``0x505``, enters protected
-mode, sets bit 1 of port ``0x92``, increments the count, writes its entry at
-``0x1e02 + 20 * (count - 1)``, clears the fixed-range MTRRs only, releases
-the lock, sets the
-mailbox byte ``0x506`` to ``0xaa`` and halts. The wait is a spin and not a
-handshake, so a missing second processor leaves the count at 1
-(*inferred*). Linux and the HAL start processors the usual way, with the
-warm-reset vector at ``0x467``, CMOS shutdown byte ``0x0f`` set to ``0x0a``,
-INIT and, if the first entry's version is non-zero, two start-up interrupts
-(*software expectation*).
+1.1005; PROM 1.0006 read the same). The boot processor:
+
+1. stores the count 1 at ``0x1e00`` and clears the mailbox bytes at
+   ``0x504`` and ``0x505``;
+2. copies a ``0x210``-byte start-up stub to ``0x50000``;
+3. enables its local APIC, sets its local APIC identifier to its sequence
+   number, 0, writes its own entry, and sets bits 27:24 of the Cobalt
+   interrupt controller identification register to 4;
+4. clears the local APIC error status and sends a start-up interrupt with
+   vector ``0x50`` to all other processors;
+5. waits a fixed loop, ``0x180000`` iterations on a 320 and ``0xe00000`` on
+   a 540, reads the error status, sends INIT assert and deassert to the same
+   set, and clears the error status again, which parks the others in
+   wait-for-start-up state for the operating system.
+
+Each other processor runs the stub: it takes the byte lock at ``0x505``,
+enters protected mode, sets bit 1 of port ``0x92``, takes its local APIC
+identifier from the counter at ``0x504``, increments the count, writes its
+entry at ``0x1e02 + 20 * (count - 1)``, clears the fixed-range MTRRs only,
+releases the lock, sets the mailbox byte ``0x506`` to ``0xaa`` and halts. The
+wait is a spin and not a handshake, so a missing second processor leaves the
+count at 1 (*inferred*). Linux and the HAL start processors the usual way,
+with the warm-reset vector at ``0x467``, CMOS shutdown byte ``0x0f`` set to
+``0x0a``, INIT and, if the first entry's version is non-zero, two start-up
+interrupts (*software expectation*).
 
 The PROM needs local APICs that accept the start-up and INIT broadcasts, RAM
 at ``0x50000`` and ``0x1000`` to ``0x1fff``, and port ``0x92``. A non-zero
 local APIC version in the first entry makes the HAL send start-up interrupts
 as well as INIT. Without the PROM, whatever loads the guest writes the
-table. The model writes nothing there and gives its local APICs identifiers
-from 0 for the boot processor upward (*approximation*, because the PROM takes
-them from the identifier register and no source gives the values). All
+table. The model writes nothing there. Its local APIC identifiers run from 0
+for the boot processor upward, as the PROM sets them (*software
+expectation*, PROM 1.1005). All
 processors report one CPUID signature and the same L2 size, because the PROM
 reports a mismatch (*software expectation*, PROM 1.0004 and later; never
 fatal).
@@ -504,7 +522,7 @@ Board identification
 
 Board type is ``(inb(0xfb2) >> 2) & 0xf`` in the PROM, with 0 for the 320 and
 1 for the 540, and 2 and 3 for two further board names PROM 1.1005 knows
-(*software expectation*, PROM 1.1005, unreviewed). The four bits are the
+(*software expectation*, PROM 1.1005). The four bits are the
 PIIX4's general-purpose inputs 18 to 21, bits 2 to 5 of the byte (*software
 expectation*). A different value changes the board name and the wake-up wait.
 Linux reads the same byte but masks it with the port number ``0xfb2`` instead
@@ -518,7 +536,7 @@ Board revision is the low seven bits of the byte at port ``0xfc0``, the
 Super I/O's GPIO data (*software expectation*). Linux maps a 320 value below
 6 to revision 4, below 12 to revision 5 and otherwise 6, and a 540 to revision
 2. The HAL reads the same byte from the firmware's configuration tree
-instead (*software expectation*, HAL, unreviewed, and the equality of the
+instead (*software expectation*, HAL, and the equality of the
 two is *inferred*). The registry export reports a board revision of
 ``0x11`` on one 320 (*observed*). The model returns ``0x11`` at ``0xfc0``
 (*approximation*), which is the newest wiring generation. The 540's
@@ -528,8 +546,7 @@ treats as the oldest generation.
 
 Bit 7 of the byte at port ``0xfb1`` (the PIIX4's general-purpose input 15) is
 read by the boot block as a request for floppy recovery and by the main
-module as a password-override jumper (*software expectation*, PROM 1.1005,
-unreviewed). The model reads 0 there. Port ``0xfb7`` bit 4 (general-purpose
+module as a password-override jumper (*software expectation*, PROM 1.1005). The model reads 0 there. Port ``0xfb7`` bit 4 (general-purpose
 output 28) is a front-panel line the PROM only writes and reads back for
 read-modify-write, and ``0xfb5`` is a latch the HAL writes
 (*software expectation*). The model makes both plain read and write latches
@@ -543,41 +560,52 @@ Super I/O
 =========
 
 The NS87307 answers an index at port ``0x2e`` and data at ``0x2f`` (*software
-expectation*). Linux selects logical device 7 (GPIO) by writing 7 to index
-``0x07``, writes the base ``0x0fc0`` to registers ``0x60`` and ``0x61`` (high
-then low byte) and enables the device with register ``0x30`` set to 1. It
-does the same for logical device 8 (power management) with base ``0x0fc8``.
-It then writes register 1 of the power management block, through index
-``0xfc8`` and data ``0xfc9``, with bit 7 set, "which enables access to the
-GPIO registers". The PROM does the same with 26 index and data writes that
-activate logical devices 0 to 8 (*software expectation*, PROM, the logical
-device numbering *inferred* from the part's standard layout). Linux and the
-HAL name device 3 floppy, 4 parallel, 5 the second UART and 6 the first
-UART, the serial port (*software expectation*). The HAL steers some
-legacy interrupts with the interrupt destination register ``0x70`` and the
-interrupt type register ``0x71`` (bit 0 level, bit 1 polarity) of a logical
-device (*software expectation*, HAL, unreviewed).
+expectation*). Logical devices 3 floppy, 4 parallel, 5 the second UART, 6 the
+first UART, 7 GPIO and 8 power management (*software expectation*, Linux
+and the HAL; the numbering of the others *inferred* from the part's standard
+layout).
+
+- Linux selects logical device 7 by writing 7 to index ``0x07``, writes the
+  base ``0x0fc0`` to registers ``0x60`` and ``0x61`` (high then low byte)
+  and enables the device with register ``0x30`` set to 1. It does the same
+  for device 8 with base ``0x0fc8``. It then writes register 1 of the power
+  management block, through index ``0xfc8`` and data ``0xfc9``, with bit 7
+  set, "which enables access to the GPIO registers" (*software
+  expectation*).
+- The PROM does the same with 26 index and data writes that activate
+  devices 0 to 8 (*software expectation*, PROM).
+- The HAL writes only the interrupt type register ``0x71`` of a logical
+  device (bit 0 level, bit 1 polarity), to steer IRQs 1, 3, 4, 6, 7 and 12,
+  and only from the no-8259 route table and the 540 revision 0 table, never
+  on a default board (*software expectation*, HAL). The interrupt destination
+  register ``0x70`` is written only by Linux 2.2, on a 320 revision 5 board
+  (*software expectation*).
 
 The two UARTs are 16550-compatible, at ``0x3f8`` with IRQ 4 and at ``0x2f8``
-with IRQ 3, as logical devices 6 and 5, and the PIIX4 has no UART
-(*software expectation*, PROM 1.1005, unreviewed). The PROM's self-test writes
-its progress text to ``0x3f8`` first, at 9600 baud, 8N1, with interrupts off,
-polling bit 5 of the line status register before each byte. It does not test
-that a UART is present, so an absent UART that reads ``0xff`` is tolerated. It
-then writes the modem control register with 0, 1 and 2 and reads the modem
-status register with the loop-back plug test: with a plug the self-test's
-serial manager runs, and without one it continues. Extended CMOS byte
-``0x80`` holding ``0xee`` makes a failed plug test count as a pass. After a failed self-test it
-loops on the console until a byte arrives on ``0x3f8``, and an absent UART
-does not stop it hard (*software expectation*, PROM 1.1005, unreviewed). The main module selects its console from a firmware
-setting: if the setting does not begin with a lowercase ``d``, the console is
-the display and keyboard (the test that a display and keyboard exist is
-always true in this image); otherwise it is the first serial port, or the
-second when the setting begins with ``r``. Choosing
-serial involves no access to the Arsenic display (*software expectation*,
-PROM 1.1005, unreviewed). The console setting defaults to ``g`` and a
-setting of 9600 baud sits beside it, but whether the main module's serial
-driver uses it, and its line speed, are *unknown*.
+with IRQ 3, as logical devices 6 and 5, and the PIIX4 has no UART (*software
+expectation*, PROM 1.1005). The PROM uses them as follows (*software
+expectation*, PROM 1.1005):
+
+- The self-test writes its progress text to ``0x3f8`` first, at 9600 baud,
+  8N1, with interrupts off, polling bit 5 of the line status register before
+  each byte. It does not test that a UART is present, so an absent UART that
+  reads ``0xff`` is tolerated.
+- It then writes the modem control register with 0, 1 and 2 and reads the
+  modem status register with the loop-back plug test. With a plug the
+  self-test's serial manager runs, and without one it continues. Extended
+  CMOS byte ``0x80`` holding ``0xee`` makes a failed plug test count as a
+  pass.
+- After a failed self-test it loops on the console until a byte arrives on
+  ``0x3f8``. An absent UART reads as data ready with ``0xff``, which the loop
+  accepts, so it does not stop hard.
+- The main module chooses the console from a firmware setting whose default is
+  ``g``. If the setting does not begin with a lowercase ``d``, the console is
+  the display and keyboard, because the test that a display and keyboard
+  exist is always true in this image. Otherwise it is the first serial port.
+  Choosing serial involves no access to the Arsenic display. A clause for
+  the second serial port when the setting begins with ``r`` is never reached.
+- A setting of 9600 baud sits beside the console default. Whether the main
+  module's serial driver uses it, and its line speed, are *unknown*.
 
 The model provides an index and data pair that selects 9 logical devices,
 stores and reads back the base and activate registers for the GPIO and
@@ -585,9 +613,10 @@ power management devices, applies the GPIO enable of bit 7 of power management
 register 1, and returns the board revision at ``0xfc0`` (*approximation*).
 It provides two 16550 UARTs at the addresses above, activated by logical
 devices 5 and 6, with a loop-back that answers the PROM's test as a plain
-16550 does, and the standard PC floppy and parallel port at their usual
-addresses and interrupts (*approximation*). The first serial port is a
-console that works without the display. The model does not implement the
+16550 does. The baud divisor is stored and does not pace the serial line
+(*approximation*). It provides the standard PC floppy and parallel port at
+their usual addresses and interrupts (*approximation*). The first serial port
+is a console that works without the display. The model does not implement the
 interrupt steering. The part's reset values, its register map beyond what is
 listed, and which of its blocks are on the board are *unknown*.
 
@@ -602,14 +631,14 @@ nine writes (*software expectation*, PROM): register ``0x04`` = ``0x0f``,
 ``0x0c``, ``0x77`` = ``0x0c``, ``0xb0`` = ``0x4d``, ``0xb3`` = ``0x60`` and
 ``0xcb`` = ``0x25``. The self-test also writes register ``0x04`` with 9 and
 the dword ``0x25000000`` to register ``0xc8`` through the window's data
-register (*software expectation*, PROM 1.1005, unreviewed).
+register (*software expectation*, PROM 1.1005).
 It then sets the power management function (function 3) base to ``0xf80``
 at register ``0x40`` and enables it with register ``0x80`` set to 1. The
 model's PIIX4 holds all of these, and accepts the base and enable writes as
 the standard part does and moves the power management block to ``0xf80``
 (*approximation*, because the effect of the other writes is not described by
 any source). A wrong base leaves ports ``0xf80`` to ``0xfbf`` reading all
-ones (*software expectation*, PROM 1.1005, unreviewed).
+ones (*software expectation*, PROM 1.1005).
 
 Power management registers, at the base ``0xf80``, are the status word at
 ``+0x00`` (bit 8 is the power button), the enable word at ``+0x02`` and the
@@ -617,15 +646,14 @@ control word at ``+0x04`` (bit 13, ``0x2000``, is the suspend enable)
 (*software expectation*). Status clears on a write of one, and the PROM also
 reads ``0xf8c`` and the general-purpose registers ``0xfb0`` to ``0xfb7``.
 Wake status bits that read set make the self-test take its resume path, so
-the model's status reads 0 after reset (*software expectation*, PROM 1.1005,
-unreviewed; the model's value an *approximation*). Linux powers off by
+the model's status reads 0 after reset (*software expectation*, PROM 1.1005; the model's value an *approximation*). Linux powers off by
 writing the status back to clear the power button, writing ``0x2000`` to the
 control, waiting 10 ms and, in kernels up to 2.6.20, issuing a PCI special
 cycle through ``0xcf8`` for device 31 function 7 and writing ``0x00120002`` to
 ``0xcfc`` (the stop grant cycle). Linux comments that the PIIX4 insists on it
 before it powers down (*software expectation*). The HAL arms the power button
 with ``0x100`` in the enable word and suspends on its event (*software
-expectation*, HAL, unreviewed). The general-purpose input byte at ``0xfb2`` is
+expectation*, HAL). The general-purpose input byte at ``0xfb2`` is
 at ``+0x32``.
 
 The model powers the machine off on the write of ``0x2000`` to the control
@@ -642,8 +670,7 @@ CMOS and real-time clock
 ========================
 
 The PROM uses CMOS at ports ``0x70`` and ``0x71`` and an extended bank at
-``0x72`` and ``0x73``, 128 bytes each (*software expectation*, PROM 1.1005,
-unreviewed). It looks for a marker byte ``0xa5`` in the standard bank, and
+``0x72`` and ``0x73``, 128 bytes each (*software expectation*, PROM 1.1005). It looks for a marker byte ``0xa5`` in the standard bank, and
 when neither byte holds it the PROM writes ``0xa5`` to both and sets bit 0 of
 Cobalt processor block ``+0x18``. It then always zeroes both bytes, and it
 clears bit 0 of PIIX4 ISA register ``0xcb`` and sets it again whatever the
@@ -657,13 +684,12 @@ extended bank, which is a PIIX4 feature. The NS87307 also has a clock, and
 which chip the board uses is *unknown*.
 
 The HAL reads the clock in BCD, takes a year below 70 as 20xx and resets an
-out-of-range date to 1 January 1998 (*software expectation*, HAL,
-unreviewed). It uses the update-in-progress flag (register ``0x0a``, bit 7)
+out-of-range date to 1 January 1998 (*software expectation*, HAL). It uses the update-in-progress flag (register ``0x0a``, bit 7)
 as a one-second reference, which calibrates both the Cobalt timer and the
 local APIC timer, so the flag must toggle about once a second. The PROM flags
 a clock that is not running and falls back to the same flag for its speed
 measurement, and nothing halts on a clock value (*software expectation*,
-PROM 1.1005, unreviewed). CMOS register ``0x0f`` is the shutdown byte, set to
+PROM 1.1005). CMOS register ``0x0f`` is the shutdown byte, set to
 ``0x0a`` for the other-processor start of Linux and the HAL (*software
 expectation*). The model provides an MC146818-compatible clock at ``0x70``
 and ``0x71`` with the update flag (*approximation*).
@@ -675,8 +701,7 @@ Reset
 
 At reset the processor fetches ``0xfffffff0``, where the flash holds a near
 jump to offset ``0xc000`` of the segment at ``0xffff0000``: flash offset
-``0x7c000``, physical ``0xffffc000`` (*software expectation*, PROM 1.1005,
-unreviewed; PROM 1.0006 read the same). The flash must read back at
+``0x7c000``, physical ``0xffffc000`` (*software expectation*, PROM 1.1005; PROM 1.0006 read the same). The flash must read back at
 ``0xfff80000`` to ``0xffffffff``, with the last 64 KiB also at
 ``0xffff0000``, before RAM works. The PROM never looks for the image at
 ``0xe0000`` or ``0xf0000``. Which chip select decodes the flash at reset is
@@ -690,7 +715,7 @@ PIIX4 reset control takes as processor and system reset (*software
 expectation*). The HAL does the same except on the earliest boards (the 320
 with a raw board revision below 12, and the 540 revision 0), where it sets
 bit 0 of the Cobalt processor block register at ``+0x18`` instead
-(*software expectation*, HAL, unreviewed). The HAL's restart path also
+(*software expectation*, HAL). The HAL's restart path also
 clears the shutdown byte, writes ``0x1234`` to ``0x472`` and pulses the
 keyboard controller reset line with ``0xfe`` at port ``0x64``. The model
 resets the whole machine on a write to ``0xcf9`` with bit 2 set and on
@@ -705,12 +730,13 @@ Flash
 
 The flash is 512 KiB at ``0xfff80000``, the top of the 4 GiB space, and the
 reset vector at ``0xfffffff0`` is in its last bytes (*software expectation*,
-HAL, unreviewed, and PROM, whose reset code uses the same window). The
-HAL's table names an M29F400T, a 4-Mbit, 16-bit, top-boot part. Its datasheet
-is not held. The firmware's sector table has eleven sectors, which with the
-image layout gives seven 64 KiB sectors, then 32, 8, 8 and 16 KiB
-(*software expectation* for the count, *inferred* for the sizes). The PROM
-1.1005 image places:
+HAL and PROM, whose reset code uses the same window). The HAL's table names
+an M29F400T, a 4-Mbit, 16-bit, top-boot part, and its datasheet is not held
+(*inferred* by the name). The firmware carries its own table of eleven
+sectors (*software expectation*). With the image layout that gives seven
+64 KiB sectors, then 32, 8, 8 and 16 KiB. The model fixes those sizes
+(*approximation*). The PROM
+1.1005 image places (*software expectation*, PROM 1.1005):
 
 .. list-table::
    :header-rows: 1
@@ -720,8 +746,8 @@ image layout gives seven 64 KiB sectors, then 32, 8, 8 and 16 KiB
      - Contents
    * - ``0x00000`` to ``0x61f6f``
      - Module table and compressed firmware modules
-   * - ``0x74000`` to ``0x79fc0``
-     - Self-test module, with its record at ``0x79fc0``
+   * - ``0x74000`` to ``0x79fbf``
+     - Self-test module, with its 24-byte record at ``0x79fa8`` to ``0x79fbf``
    * - ``0x79fe8``
      - Record for the whole image, covering ``0x00000`` to ``0x79fff``
    * - ``0x7a000`` to ``0x7bfff``
@@ -729,7 +755,7 @@ image layout gives seven 64 KiB sectors, then 32, 8, 8 and 16 KiB
    * - ``0x7c000`` to ``0x7ffff``
      - Boot block, with the reset vector at ``0x7fff0``
 
-(*software expectation*, PROM 1.1005, unreviewed; PROM 1.0006 has a longer
+PROM 1.0006 has a longer
 module area, ``0x00000`` to ``0x6aa0f``, and the same boot block, record
 position and environment sector). The environment sector holds
 NUL-terminated ``NAME=value`` strings in its first ``0x1fe8`` bytes, ended
@@ -740,38 +766,52 @@ otherwise loads built-in defaults (*software expectation*, PROM; the defaults
 path *inferred* from a short reading). The operating system rewrites the
 sector.
 
-The flash answers an AMD autoselect: 16-bit writes ``0xaa`` to word ``0x5555``
-and ``0x55`` to word ``0x2aaa`` (byte offsets ``0xaaaa`` and ``0x5554``),
-then ``0x90`` to word ``0x5555``, after which word 0 reads ``0x20`` and
-word 1 reads ``0xd5``, and ``0xf0`` returns the array to read mode. A part
-that gives other words is marked unknown, with settings saving and the flash
-upgrade disabled and no halt (*software expectation*, PROM 1.1005,
-unreviewed; the codes are the usual ones for the named part, *inferred*).
-Programming uses the AMD command set with 16-bit writes (*software
-expectation*, HAL, unreviewed): program is ``0xa0``; sector erase is
-``0x80`` followed by the same two unlock cycles and ``0x30`` at the sector
-address. Completion is polled through data polling (bit 7), time-out (bit 5)
-and the two toggle bits (6 and 2); the HAL allows up to 30,000 polls for a
-program. The HAL erases the 8 KiB at ``0x7a000``. A failed write is error 6,
-and the environment is then rebuilt from defaults at each start. The flash
-tool also reads a protection word of the boot sector at ``0x7c004`` and
-leaves the boot block unwritten when it is protected (*software expectation*,
-PROM 1.0006). The update package's file adds a 512-byte text header that the
-flash tool skips (*software expectation*, PROM 1.0006). The model implements
-the AMD command set above with a persistent erasable backing store of
-512 KiB at ``0xfff80000`` and the autoselect words ``0x20`` and ``0xd5``
-(*approximation*, because the sector sizes are inferred). The model takes the
-raw 512 KiB image.
+The flash command set is AMD's, with 16-bit writes (*software expectation*,
+PROM 1.1005 and HAL):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Operation
+     - Sequence
+   * - Unlock
+     - ``0xaa`` to word ``0x5555`` and ``0x55`` to word ``0x2aaa``, byte
+       offsets ``0xaaaa`` and ``0x5554``
+   * - Autoselect
+     - Unlock, then ``0x90`` to word ``0x5555``. Word 0 reads ``0x20`` and
+       word 1 reads ``0xd5``. ``0xf0`` returns the array to read mode.
+   * - Program
+     - Unlock, then ``0xa0``, then the data word
+   * - Sector erase
+     - Unlock, ``0x80``, unlock again, then ``0x30`` at the sector address
+   * - Completion
+     - Poll data polling (bit 7), time-out (bit 5) and the toggle bits (6
+       and 2). The HAL allows up to 30,000 polls for a program.
+
+A part that gives other autoselect words is marked unknown, with settings
+saving and the flash upgrade disabled and no halt (the codes are the usual
+ones for the named part, *inferred*). The HAL erases the 8 KiB at
+``0x7a000``. A failed write is error 6, and the environment is then rebuilt
+from defaults at each start. The flash tool also reads a protection word of
+the boot sector at ``0x7c004`` and leaves the boot block unwritten when it is
+protected, and the update package's file adds a 512-byte text header that
+the tool skips (*software expectation*, PROM 1.0006). The model implements the
+commands above with a persistent erasable backing store of 512 KiB at
+``0xfff80000`` and the autoselect words ``0x20`` and ``0xd5``
+(*approximation*). The model takes the raw 512 KiB image.
 
 Firmware start and hand-off
 ===========================
 
 The boot block gives its segments 4 GiB limits by entering protected mode
-once, clears every MTRR except one over the flash window, sets only the
-variable-range enable in MSR ``0x2ff``, enables the cache and runs the
-self-test module, then a table of steps, with the step number
-written to port ``0x80`` first (*software expectation*, PROM 1.1005,
-unreviewed; the boot block is byte-identical in the five images read):
+once. It programs variable MTRR 0 write-protect over the flash window and
+variable MTRR 1 write-back over 0 to 2 GiB, clears MSRs ``0x204`` to
+``0x20e`` and sets only the enable bit E in MSR ``0x2ff``, so the fixed ranges
+stay off. It then enables the cache, runs the self-test module and walks a
+table of steps, with the step number written to port ``0x80`` first
+(*software expectation*, PROM 1.1005; the boot block is byte-identical in the
+five images read):
 
 .. list-table::
    :header-rows: 1
@@ -797,55 +837,60 @@ unreviewed; the boot block is byte-identical in the five images read):
    * - ``0x2a``
      - Low five bits of ``+0x58`` set in both Lithium windows
 
-After the steps the boot block copies the flash to ``0x80000`` and jumps into
-the copy. There it reads bit 7 of port ``0xfb1`` and checks the whole-image
-record at flash ``0x79fe8``: its flag byte must be 1, the covered range must
-start at ``0x80000`` and the 32-bit word sum must be zero, and otherwise it
-loops forever, trying floppy recovery and waiting 5 s between tries. Recovery
-reads the first 16 root directory entries at LBA ``0x13`` and then contiguous
-sectors from the first cluster's LBA plus ``0x1f``, with no FAT walk, so a
-fragmented file fails, and a PROM image loads at most ``0x76000`` bytes. It
-tries
-recovery once when bit 7 of port ``0xfb1`` is set. Before it jumps, it copies
-31 dwords of vector table from the flash to physical 0, and it clears a work
-area at ``0x110000``. RAM from 0 must be writable and no BIOS data page is
-expected. It expands the modules and enters the main module with RAM working
-to 16 MiB, the processor time-stamp counter running, MSR ``0x2a`` readable
-and a write of 0 to MSR ``0x10`` accepted (*software expectation*, PROM
-1.1005, unreviewed). The main module then reads the board identification,
-sizes memory, maps its windows, sets up Lithium, wakes the other processors
-and writes the processor table, scans PCI, installs its devices, checks the
-processors and memory, and brings up the display and console before its
-first message. Whether the PROM, given these devices, reaches its menus is
-*unknown*: no run has been made. Windows NT boots through the PROM's ARC
-interface, so NT needs the firmware and is unsupported without it. The
-graphics, audio, video input and output, IEEE 1394 and analog video option
-are unsupported by this page's contract.
+After the steps the boot block:
+
+1. copies the flash to ``0x80000`` and jumps into the copy;
+2. there, reads bit 7 of port ``0xfb1``, and checks the whole-image record at
+   flash ``0x79fe8``: its flag byte must be 1, the covered range must start
+   at ``0x80000`` and the 32-bit word sum must be zero, and otherwise it
+   loops forever, trying floppy recovery and waiting 5 s between tries;
+3. tries floppy recovery once when bit 7 of port ``0xfb1`` is set. Recovery
+   reads the first 16 root directory entries at LBA ``0x13`` and then
+   contiguous sectors from the first cluster's LBA plus ``0x1f``, with no FAT
+   walk, so a fragmented file fails, and a PROM image loads at most
+   ``0x76000`` bytes;
+4. copies 31 dwords of vector table from the flash to physical 0 and clears
+   a work area at ``0x110000``, so RAM from 0 must be writable and no BIOS
+   data page is expected;
+5. expands the modules and enters the main module with RAM working to
+   16 MiB, the processor time-stamp counter running, MSR ``0x2a`` readable
+   and a write of 0 to MSR ``0x10`` accepted.
+
+The main module then reads the board identification, sizes memory, maps its
+windows, sets up Lithium, wakes the other processors and writes the
+processor table, scans PCI, installs its devices, checks the processors and
+memory, and brings up the display and console before its first message
+(*software expectation*, PROM 1.1005). Whether the PROM, given these devices,
+reaches its menus is *unknown*: no run has been made. Windows NT boots
+through the PROM's ARC interface, so NT needs the firmware and is
+unsupported without it. The graphics, audio, video input and output, IEEE
+1394 and analog video option are unsupported by this page's contract.
 
 The PROM's V86 set-up runs only if the console setting does not begin with
 ``d`` or ``D``, a BIOS-skip setting does not begin with ``y``, the board is
 newer than the second generation unless a setting overrides that, and either a
 PCI scan has set its flag or a DOS-boot setting begins with ``y``
-(*software expectation*, PROM 1.1005, unreviewed). When it runs, it copies a
+(*software expectation*, PROM 1.1005). When it runs, it copies a
 legacy BIOS image to ``0xf0000`` and a monitor. The PROM also writes an ACPI root pointer at ``0xf0020`` that
 points to a root table with one entry and one fixed description table, with no
-FACS, DSDT or MADT (*software expectation*, PROM 1.1005, unreviewed). Whether
+FACS, DSDT or MADT (*software expectation*, PROM 1.1005). Whether
 a Windows 2000 loader uses it is *unknown*. The model supplies RAM there and
 no table of its own (*approximation*).
 
 To load the operating system the PROM calls the loader named by its
 settings as a PE image with machine type ``0x14c``, with its sections at
 their linked addresses masked with ``0x1fffffff``. The wrapper that calls the
-loader returns status 16 when total RAM is below 64 MiB, so the model must
-supply at least 64 MiB or the loader will not load. The loader itself also
+loader returns status 16 when total RAM is below 64 MiB (*software
+expectation*, PROM 1.1005). That never binds in this model, because the PROM
+counts only 128 MiB banks and the model's floor is 128 MiB. The loader itself also
 returns 16 when its text range is not inside a free memory descriptor. The
 PROM's graphics memory allocation also fails below 64 MiB, and what that
-leads to is *unknown* (*software expectation*, PROM 1.1005, unreviewed). It
+leads to is *unknown* (*software expectation*, PROM 1.1005). It
 calls the loader entry in flat 32-bit
 protected mode with the stack at ``0x61ff0`` and cdecl arguments argc, argv
 and envp, the firmware's own page tables still active, the ARC system
 parameter block at ``0x1000`` with its vectors at ``0x1200`` and ``0x1300``, and
-no other register set up (*software expectation*, PROM 1.1005, unreviewed).
+no other register set up (*software expectation*, PROM 1.1005).
 Nothing in the PROM is specific to Linux or Windows.
 
 Linux, started by a loader, needs the following of the machine: a boot
@@ -859,9 +904,10 @@ an E820 map, an MP table or ACPI. The platform code was removed in Linux
 Exact and tolerated accesses
 ============================
 
-Every row is a *software expectation* of PROM 1.1005, unreviewed, that a model
-must answer before the PROM's console is up, with what happens on any other
-answer. "Exact" means a different value changes the path taken so that the
+Every row is a *software expectation* of PROM 1.1005 that a model must
+answer before the PROM's console is up, with what happens on any other
+answer. The rows for flash program and erase, the real-time clock and the
+Cobalt revision also rest on the HAL. "Exact" means a different value changes the path taken so that the
 boot stops or the operating system sees something else. "Tolerated" means the
 PROM flags, reports or ignores it. Widths are those of the instruction. Where
 a row cites a register block, its page has the register.
@@ -895,7 +941,7 @@ a row cites a register block, its page has the register.
      - Flag 1, zero word sum
      - Boot block retries floppy recovery forever
      - exact
-   * - Self-test record at ``0x79fc0``
+   * - Self-test record at ``0x79fa8``
      - Consistent
      - Self-test skipped
      - tolerated
@@ -975,10 +1021,10 @@ a row cites a register block, its page has the register.
      - The load fails with status 16
      - exact
    * - Total memory
-     - At least 64 MiB
+     - At least 64 MiB, which the model's 128 MiB floor always meets
      - The load wrapper returns status 16 and the graphics memory allocation
        fails, and what that leads to is unknown
-     - exact
+     - exact, never binding here
    * - Self-test record bad, so the self-test is skipped
      - The model presets the bank registers, the UART and the CMOS itself
      - No memory is found
@@ -1069,12 +1115,14 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Behaviour
      - Rating
      - What would settle it
-   * - Behaviour of PROM 1.1005 where it rests only on the unreviewed reading
+   * - Whether the PROM reaches its menus on the model
      - *unknown*
-     - Independent review of that reading
-   * - RAM contiguous from 0, against the inferred groups at 512 MiB multiples
+     - A run, with a trace
+   * - RAM contiguous from 0, with no way to make a hole, against the
+       inferred groups at 512 MiB multiples
      - *approximation*
-     - An export from another memory configuration
+     - A PROM trace of a memory group starting at a multiple of 512 MiB, or
+       an export from another configuration
    * - Only the newest wiring generation; board revision ``0x11`` for both
        models
      - *approximation*
@@ -1115,9 +1163,9 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Reset triggers, and device state after reset
      - *approximation*, *unknown*
      - The PIIX4 datasheet, the Cobalt and Lithium specifications
-   * - Flash sector sizes, update header handling
+   * - Flash sector sizes the model fixes
      - *approximation*
-     - The part datasheet
+     - The part datasheet or the firmware's sector table
    * - Processor table written by the loader, local APIC identifiers, local
        vector tables of the other processors
      - *approximation*, *unknown*
@@ -1125,6 +1173,3 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Processor type, count limits
      - *approximation*
      - The guides and a capture from each product
-   * - Whether the PROM reaches its menus on the model
-     - *unknown*
-     - A run, with a reviewed trace
