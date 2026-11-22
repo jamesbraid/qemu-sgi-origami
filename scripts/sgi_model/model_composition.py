@@ -1012,6 +1012,10 @@ def validate_router_ports(model: dict[str, Any]) -> None:
                       if item is not router and item.get("kind") != "connector"]
             if not others:
                 continue
+            if port in facts.get("disabled_ports", ()):
+                raise ResolutionError(
+                    f"router '{router['id']}' port {port} is disabled and "
+                    "takes no cable")
             node_ports = facts.get("node_ports")
             nodes = [item["id"] for item in others
                      if item.get("kind") == "node-asic"]

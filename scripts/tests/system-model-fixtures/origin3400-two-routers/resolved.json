@@ -444,6 +444,10 @@
       "provenance": "derived",
       "regions": [],
       "router_asic": {
+        "disabled_ports": [
+          7,
+          8
+        ],
         "node_ports": [
           2,
           3,
@@ -661,6 +665,10 @@
       "provenance": "derived",
       "regions": [],
       "router_asic": {
+        "disabled_ports": [
+          7,
+          8
+        ],
         "node_ports": [
           2,
           3,
@@ -2156,20 +2164,20 @@
         "component": "rbrick0-port-7",
         "occupancy": "empty",
         "provenance": "vendor-document",
-        "reason": "Two R-bricks are joined on ports 1 and 6 only.",
+        "reason": "An Origin 3400 R-brick ships with ports 7 and 8 switched off.",
         "sources": [
-          "007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks",
-          "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"
+          "108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks",
+          "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"
         ]
       },
       {
         "component": "rbrick0-port-8",
         "occupancy": "empty",
         "provenance": "vendor-document",
-        "reason": "Two R-bricks are joined on ports 1 and 6 only.",
+        "reason": "An Origin 3400 R-brick ships with ports 7 and 8 switched off.",
         "sources": [
-          "007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks",
-          "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"
+          "108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks",
+          "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"
         ]
       },
       {
@@ -2194,20 +2202,20 @@
         "component": "rbrick1-port-7",
         "occupancy": "empty",
         "provenance": "vendor-document",
-        "reason": "Two R-bricks are joined on ports 1 and 6 only.",
+        "reason": "An Origin 3400 R-brick ships with ports 7 and 8 switched off.",
         "sources": [
-          "007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks",
-          "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"
+          "108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks",
+          "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"
         ]
       },
       {
         "component": "rbrick1-port-8",
         "occupancy": "empty",
         "provenance": "vendor-document",
-        "reason": "Two R-bricks are joined on ports 1 and 6 only.",
+        "reason": "An Origin 3400 R-brick ships with ports 7 and 8 switched off.",
         "sources": [
-          "007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks",
-          "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"
+          "108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks",
+          "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"
         ]
       },
       {
@@ -2279,7 +2287,7 @@
     },
     "module_instances": [
       {
-        "model": "layers/modules/r-brick.yaml",
+        "model": "layers/modules/r-brick-six-port.yaml",
         "omit_buses": [
           "port-1-cable",
           "port-6-cable"
@@ -2288,7 +2296,7 @@
         "prefix": "rbrick0-"
       },
       {
-        "model": "layers/modules/r-brick.yaml",
+        "model": "layers/modules/r-brick-six-port.yaml",
         "omit_buses": [
           "port-1-cable",
           "port-6-cable"

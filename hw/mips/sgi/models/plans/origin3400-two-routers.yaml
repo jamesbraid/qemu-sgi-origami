@@ -28,8 +28,8 @@ blocks:
         reason: This composition puts two C-bricks on each R-brick, on ports 2 and 3.
         sources: ["007-4311-002 printed pages 36 and 37: a C-brick is cabled only to router port 2, 3, 4 or 5"]
       - ports: [7, 8]
-        reason: Two R-bricks are joined on ports 1 and 6 only.
-        sources: ["007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks", "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"]
+        reason: An Origin 3400 R-brick ships with ports 7 and 8 switched off.
+        sources: ["108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks", "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"]
   model-xio-empty:
     kind: empty-components
     cbricks_from: 1
@@ -38,7 +38,7 @@ blocks:
     sources: ["007-4311-002 printed pages 55 and 89: one I-brick on the first C-brick's XIO (II) connector"]
   model-router-instances:
     kind: instances
-    model: layers/modules/r-brick.yaml
+    model: layers/modules/r-brick-six-port.yaml
     prefixes: [rbrick0, rbrick1]
     parent: rack
     comment: The two router-to-router cables are product buses.

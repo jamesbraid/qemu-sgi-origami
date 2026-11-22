@@ -72,7 +72,8 @@ which the compiler refuses to compile. Facts are rated as described in
      - Builder PIC enclosure, no layer
    * - R-brick
      - Eight-port NUMAlink router
-     - Layer, built in two systems
+     - Layers for the eight- and six-port form, built in the Origin 3400,
+       3800 and 3900 and the Onyx 3400
    * - V-brick
      - VPro graphics enclosure
      - Layer, built in the Onyx 3000
@@ -1234,9 +1235,30 @@ ports 2, 3, 4, 5". A cable to another router may use any port. The layer
 sets no L1 brick-type character: the router L1 profile answers ``R``
 (``0x52``) for every router's controller, which is what the stock IP35
 PROM 6.210 and IRIX 6.5.30 expect, *software expectation*, not a capture
-of a fitted R-brick. It does not model the disabled-port variant. The SN1 router
-device that the Origin 300 routed topology builds is described in
-:doc:`sn1-router`.
+of a fitted R-brick. The SN1 router device that the Origin 300 routed
+topology builds is described in :doc:`sn1-router`.
+
+``modules/r-brick-six-port.yaml`` is the same chassis with the router's
+``disabled_ports`` set to 7 and 8, the R-brick the Origin 3400 ships. That
+a shipped six-port R-brick is an eight-port one with two ports switched off
+by a setting in its controller is *established*
+(:src:`108-0301-001 pp. 3-1, 3-2`). That the two ports are 7 and 8 rests on
+one preliminary cabling draft (page 2-30 of the system cabling guide),
+*inferred*, and the draft's own cable tables agree (its 3400 systems join R-bricks only
+on ports 1 and 6). The model keeps the setting fixed in the catalogue
+(*approximation*): the L1's ``router 6 port`` and ``router 8 port``
+commands and the authenticator do not change it, since how the controller
+makes the ASIC refuse the ports is *unknown*. A disabled port takes no
+cable: resolution refuses one, the builder refuses it in a topology it is
+handed, and the router device refuses to link a cable to it through
+``disabled-ports``. Only ``origin3400-two-routers`` uses the six-port
+module, the one Origin 3400 composition whose guide drawing names the
+R-brick pair; ``origin3400`` and the other compositions keep an eight-port
+router with ports 7 and 8 uncabled, which a guest cannot tell apart. What
+a cable plugged into a disabled port sees on hardware is *unknown*, so the
+model reads such a port as never cabled. The six-port variant is not an
+option: the Origin 3400's R-bricks are six-port as shipped, so the setting
+is a fact of that topology and no launcher input.
 
 The ``origin3400`` composition is the guide's 8- to 16-processor
 interconnect drawn with one R-brick (:src:`007-4311-002 p. 55`): four
@@ -1264,7 +1286,8 @@ guide reserves ports 1, 6, 7 and 8 for R-brick links
 (:src:`007-4311-002 pp. 36-37`) and draws two cables between the two
 R-bricks of its 32-processor interconnect (:src:`007-4311-002 p. 56`) but
 numbers no ports, so the port pairing and the C-bricks' ports are
-model choices (*approximation*). The R-bricks take rack slots 19 and 25,
+model choices (*approximation*). The R-bricks are six-port ones, with
+ports 7 and 8 off. They take rack slots 19 and 25,
 where the published Origin 3400 inventory places its two. The catalogue
 expresses each router-to-router cable as a product bus that both routers
 join at their port number, and each R-brick instance omits its own port 1

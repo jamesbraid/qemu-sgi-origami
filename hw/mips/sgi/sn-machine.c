@@ -2279,6 +2279,33 @@ static bool sgi_machine_validate_router_ports(const SGIModelTopology *t,
                 return false;
             }
         }
+        for (port = routers[i]->disabled_ports; port; port = port->next) {
+            if (port->value < 1 || port->value > SGI_SN1_ROUTER_PORTS) {
+                error_setg(errp, "router '%s' disables port %u, which it "
+                           "does not have", routers[i]->id, port->value);
+                return false;
+            }
+        }
+    }
+    for (entry = t->cables; entry; entry = entry->next) {
+        for (const SGIModelLinkEndList *e = entry->value->ends; e;
+             e = e->next) {
+            const SGIModelLinkEnd *end = e->value;
+
+            if (end->kind != SGI_MODEL_LINK_END_KIND_ROUTER ||
+                end->index >= router_count) {
+                continue;
+            }
+            for (port = routers[end->index]->disabled_ports; port;
+                 port = port->next) {
+                if (port->value == end->port) {
+                    error_setg(errp, "cable '%s' ends on port %u of router "
+                               "'%s', which is disabled", entry->value->name,
+                               end->port, routers[end->index]->id);
+                    return false;
+                }
+            }
+        }
     }
     for (entry = t->cables; entry; entry = entry->next) {
         const SGIModelLinkEnd *ends[2];
@@ -8402,6 +8429,15 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
         qdev_prop_set_uint8(router, "chip-revision", record->revision);
         if (record->has_role && !rbrick) {
             qdev_prop_set_uint8(router, "role", record->role);
+        }
+        if (record->disabled_ports) {
+            uint8_t mask = 0;
+
+            for (const uint8List *p = record->disabled_ports; p;
+                 p = p->next) {
+                mask |= 1 << (p->value - 1);
+            }
+            qdev_prop_set_uint8(router, "disabled-ports", mask);
         }
         object_property_set_link(OBJECT(router), "l1-uart", OBJECT(uart),
                                  &error_abort);

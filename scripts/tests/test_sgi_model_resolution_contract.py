@@ -3641,6 +3641,33 @@ class Origin3900Tests(unittest.TestCase):
 
 
 
+class SixPortRouterTests(unittest.TestCase):
+    """The Origin 3400's R-bricks have ports 7 and 8 switched off."""
+
+    TWO_ROUTERS = INPUTS / "origin3400-two-routers.yaml"
+
+    def test_the_composition_uses_the_six_port_module(self):
+        model = _resolver.load_system_model(self.TWO_ROUTERS)
+        routers = [item for item in model["components"]
+                   if item.get("kind") == "router-asic"]
+        self.assertEqual(len(routers), 2)
+        for router in routers:
+            self.assertEqual(router["router_asic"]["disabled_ports"], [7, 8])
+            self.assertEqual(router["router_asic"]["port_count"], 8)
+
+    def test_a_cable_on_a_disabled_port_is_refused(self):
+        for port in (7, 8):
+            with self.subTest(port=port), self.assertRaisesRegex(
+                    _resolver.ResolutionError,
+                    f"router 'rbrick1-router' port {port} is disabled"):
+                model = _resolver.load_system_model(self.TWO_ROUTERS)
+                for item in model["connections"]:
+                    if (item["bus"] == "rbrick1-port-3-cable" and
+                            item["component"].startswith("c3-")):
+                        item["bus"] = f"rbrick1-port-{port}-cable"
+                _resolver.model_composition.validate_router_ports(model)
+
+
 class Origin3400RoutedTests(unittest.TestCase):
     """The Origin 3400 composition: four C-bricks on one R-brick."""
 

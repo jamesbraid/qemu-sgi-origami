@@ -243,10 +243,13 @@ def _fabric_links(model: dict, components: dict[str, dict],
                 port = 0
             else:
                 port = _integer(attachment, "fabric_port", f"router '{cid}' fabric endpoint", 8)
-                count = components[cid]["router_asic"]["port_count"]
-                if not 1 <= port <= count:
+                facts = components[cid]["router_asic"]
+                if not 1 <= port <= facts["port_count"]:
                     raise CompileError(
                         f"router '{cid}' fabric port is out of range")
+                if port in facts.get("disabled_ports", ()):
+                    raise CompileError(
+                        f"router '{cid}' fabric port {port} is disabled")
                 if (model["machine"]["generation"] == "SN1"
                         and any(vertices[a["component"]][0] == "IO_PEER"
                                 for a in real)
@@ -3440,6 +3443,8 @@ def _compile_router(model: dict, entry: dict, router_index: int,
         # handed to it again.
         **({"node_ports": sorted(router_asic["node_ports"])}
            if "node_ports" in router_asic else {}),
+        **({"disabled_ports": sorted(router_asic["disabled_ports"])}
+           if "disabled_ports" in router_asic else {}),
         **({"role": roles[router["id"]]} if router["id"] in roles else {}),
     }
 
