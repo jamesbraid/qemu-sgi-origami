@@ -18,10 +18,15 @@ config SGI_SN2_NODE
     select SGI_SHUB2
     select SGI_L1
 
+# The machine-store helpers and the catalogue they read, shared by the machines.
+config SGI_IA64_STORAGE
+    bool
+    select SGI_BOARD_MAC
+
 config ALTIX350
     bool
     imply TEST_DEVICES
-    select SGI_BOARD_MAC
+    select SGI_IA64_STORAGE
     select SGI_SHUB
     select SGI_SN2_NODE
     select SGI_IOC4
@@ -29,6 +34,13 @@ config ALTIX350
     select QLOGIC_ISP_SCSI_PCI
     select SGI_L1
     select OR_IRQ
+
+config ALTIX330
+    bool
+    select SGI_IA64_STORAGE
+    select SGI_SHUB
+    select SGI_SN2_NODE
+    select SGI_L1
 
 # The PCI bus-master fixture, built into the emulator for test builds only.
 config ALTIX350_TEST_FIXTURES

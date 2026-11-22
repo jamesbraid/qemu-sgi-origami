@@ -14,6 +14,7 @@ group_problems = checker['group_problems']
 guarded_names = checker['guarded_names']
 registration_names = checker['registration_names']
 main = checker['main']
+ia64_gate_problems = checker['ia64_gate_problems']
 
 
 class RegistrationTests(unittest.TestCase):
@@ -90,6 +91,54 @@ qtests_mips64 = sn1_xbridge_qtests
         status, output = self.check_tree(meson, ('sn1-xbridge-chip-test',))
         self.assertEqual(status, 0, output)
 
+
+
+class IA64GateTests(unittest.TestCase):
+    MESON = """qtests_ia64 = ['ia64-cpu-test'] + \\
+  (config_all_devices.has_key('CONFIG_ALTIX330') ? ['sgi-altix330-test'] : [])
+
+"""
+    KCONFIG = """config ALTIX330
+    bool
+    select SGI_IA64_STORAGE
+    select SGI_SN2_NODE
+
+config SGI_SN2_NODE
+    bool
+"""
+    MAK = "CONFIG_ALTIX330=y\n"
+
+    def problems(self, meson=MESON, kconfig=KCONFIG, mak=MAK):
+        return ia64_gate_problems(meson, kconfig, mak)
+
+    def test_enabled_gate_with_its_selects_passes(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_gate_symbol_missing_from_kconfig_fails(self):
+        out = self.problems(kconfig='config SGI_SN2_NODE\n    bool\n')
+        self.assertEqual(len(out), 1)
+        self.assertIn('does not define it', out[0])
+
+    def test_gate_never_enabled_fails(self):
+        out = self.problems(mak='# CONFIG_ALTIX330=y\n')
+        self.assertEqual(len(out), 1)
+        self.assertIn('nothing enables it', out[0])
+
+    def test_dropped_select_fails(self):
+        out = self.problems(kconfig=self.KCONFIG.replace(
+            '    select SGI_SN2_NODE\n', ''))
+        self.assertEqual(out, ['config ALTIX330 does not select SGI_SN2_NODE'])
+
+    def test_a_list_with_no_gate_fails(self):
+        out = self.problems(meson="qtests_ia64 = ['ia64-cpu-test']\n\n")
+        self.assertEqual(out, ['qtests_ia64 has no device gate to check'])
+
+    def test_the_tree_passes(self):
+        meson = (Path(__file__).parents[1] / 'tests/qtest/meson.build')
+        self.assertIn('CONFIG_ALTIX330', meson.read_text())
+        self.assertEqual(ia64_gate_problems(
+            meson.read_text(), checker['IA64_KCONFIG'].read_text(),
+            checker['IA64_DEFAULT_MAK'].read_text()), [])
 
 
 class GroupTests(unittest.TestCase):

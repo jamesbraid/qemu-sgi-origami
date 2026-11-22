@@ -9,6 +9,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 QTEST = ROOT / "tests" / "qtest"
+IA64_KCONFIG = ROOT / "hw" / "ia64" / "Kconfig"
+IA64_DEFAULT_MAK = ROOT / "configs" / "devices" / "ia64-softmmu" / "default.mak"
 FAMILIES = ("sn0-", "sn1-", "sgi-", "mips64-")
 # These device tests kept their upstream-style names when they moved onto
 # the SGI Bridge test fixture. New SGI tests use the sgi- family above.
@@ -20,6 +22,11 @@ FAMILY_GUARDS = {
     "sn1-": r"CONFIG_SGI_(?:SN1|BEDROCK(?:_[A-Z0-9_]+)?|L1|XBRIDGE)",
     "mips64-": r"CONFIG_MALTA",
 }
+
+
+# Shared symbols a gated machine's sources need. Another machine selecting
+# them hides the loss, so a build without that machine would fail instead.
+IA64_MACHINE_SELECTS = {"ALTIX330": ("SGI_IA64_STORAGE", "SGI_SN2_NODE")}
 
 
 def registration_names(meson: str) -> set[str]:
@@ -42,6 +49,37 @@ def guarded_names(meson: str, config_pattern: str) -> set[str]:
     )
     return {name for block in blocks
             for name in re.findall(r"'([^']+)'", block.group(1))}
+
+
+def ia64_gate_problems(meson: str, kconfig: str, default_mak: str) -> list[str]:
+    """Fail a gate symbol that is undefined or never enabled: its qtest
+    would drop out of the run silently while still looking registered."""
+    uncommented = "\n".join(line for line in meson.splitlines()
+                            if not line.lstrip().startswith("#"))
+    block = re.search(r"(?s)^qtests_ia64\s*=(.*?)(?:\n\s*\n|\Z)",
+                      uncommented, re.M)
+    if not block:
+        return ["qtests_ia64 is not a top-level list"]
+    gates = re.findall(r"has_key\('CONFIG_(\w+)'\)", block.group(1))
+    if not gates:
+        return ["qtests_ia64 has no device gate to check"]
+    problems = []
+    for symbol in gates:
+        body = re.search(rf"(?ms)^config {symbol}\n(.*?)(?=^\S|\Z)", kconfig)
+        if not body:
+            problems.append(f"CONFIG_{symbol} gates an ia64 qtest but "
+                            "hw/ia64/Kconfig does not define it")
+            continue
+        enabled = (re.search(rf"(?m)^CONFIG_{symbol}=y\s*$", default_mak) or
+                   re.search(rf"(?m)^\s+(?:select|imply) {symbol}\b", kconfig))
+        if not enabled:
+            problems.append(f"CONFIG_{symbol} gates an ia64 qtest but nothing "
+                            "enables it")
+        problems.extend(f"config {symbol} does not select {need}"
+                        for need in IA64_MACHINE_SELECTS.get(symbol, ())
+                        if not re.search(rf"(?m)^\s+select {need}$",
+                                         body.group(1)))
+    return problems
 
 
 def registration_occurrences(meson: str) -> Counter[str]:
@@ -161,6 +199,9 @@ def main() -> int:
     problems.extend(f"{n} is registered more than once"
                     for n, count in registration_occurrences(meson).items()
                     if count > 1)
+    if "qtests_ia64" in meson:
+        problems.extend(ia64_gate_problems(
+            meson, IA64_KCONFIG.read_text(), IA64_DEFAULT_MAK.read_text()))
     qos_sources = re.search(r"(?s)qos_test_ss\.add\(\s*(.*?)\n\)", meson)
     qos_names = set(re.findall(r"'([^']+)'", qos_sources.group(1))) \
         if qos_sources else set()

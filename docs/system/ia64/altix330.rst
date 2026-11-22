@@ -1,0 +1,215 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _altix330:
+
+Altix 330
+=========
+
+The ``altix330`` machine models one SGI Altix 330 module: a SHub 1 on the IP67
+node board, one or two Itanium 2 (Madison) processors, an L1 controller and
+the PIC that carries the board's base I/O. It builds the node, the L1 and the
+PIC from the same models as :ref:`altix350`, and puts nothing on either PCI bus
+of the PIC. The board's disk, Ethernet, USB and DVD controllers are not
+modelled, so the machine can run the PROM and cannot boot a disk. No claim is
+made that any operating system runs on it.
+
+Behaviour that no source describes is an *approximation* or *inferred*. The
+table near the end of the page lists the parts that are left out and why.
+
+Sources
+-------
+
+The Altix 330 System User's Guide (SGI 007-4790-001, printed pp. 39, 40, 47,
+70, 74, 76, 78 and 79) is the document source. The chips repository's page
+``platforms/sn2/altix-330.md`` (commit ``700b9bdd``) records what the guide
+prints and a 2005 Linux boot console from a real module. The L1 brick-type
+table is from the sysco repository's ``software/firmware/l1/sn2-brick-packages.md``
+(commit ``3a634e2``). The firmware is the one the Altix 350 runs, described
+on :ref:`altix350`.
+
+The module
+----------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating and source
+   * - One node on an IP67 board, its chip labelled "SHub 1.2 ASIC"
+     - The label is *established* (the guide's Figure 3-4, p. 76).
+   * - The node runs the SHub 1 firmware image
+     - *established*: SGI's package statement for ``shub1snprom.bin`` lists
+       the 330. No boot of a 330 on that image has been observed.
+   * - One or two processors, up to 16 GB on four or eight DIMMs
+     - *established* (guide p. 70, p. 78). The model takes ``-smp 1`` or
+       ``-smp 2`` and exactly 2 GiB, an *approximation*: the guide names no
+       smaller size and no source gives a 330's default.
+   * - Madison 1600 MHz processor
+     - *approximation*: no source names the 330's clock.
+   * - The SHub's revision field reads 3
+     - *approximation*, as on the Altix 350: the revision a SHub 1.2 reports
+       is *unknown*, and 3 keeps every SHub 1 machine on the side of the
+       firmware's revision test that the Altix 350 takes.
+   * - Memory, processors and flash are the node's
+     - The node is the one :ref:`altix350-sn2-node` describes. That the 330's
+       node board has its own flash is *inferred* from the 350's.
+
+The model refuses direct kernel loading, any ``-m`` other than 2 GiB and
+``-numa``. Firmware comes from ``-bios`` (a 6 MiB image) or from a bound
+``node0-flash`` of 8 MiB, which holds the PROM itself, so ``-bios`` beside it
+and ``-drive if=pflash`` beside it are refused, as on :ref:`altix350`. With
+neither, the machine refuses to start, except under qtest, where the flash
+starts erased and nothing runs from it. The catalogue does not list the
+machine, so the bound store has no entry to check its size against: a store of
+another size is refused by the flash itself.
+
+The L1
+------
+
+The machine has one ``sgi-l1-sn2`` link, on the node's 16550, at rack 1, bay 1
+and partition 0 (an *approximation*, as on the 350), with brick type ``M``.
+
+- The letter is a *software expectation*: the L1 firmware's brick-type table
+  lists ``M`` for the IP67 board, read as a string, and SAL 5.04's type test
+  compares with ``m`` and folds it to ``c``. That a real 330's L1 reports it is
+  *inferred*; no capture exists.
+- Every other answer is the Altix 350 model's, read from a brick L1 and an
+  *approximation* for the 330: the L1 firmware's IP67 routines have not been
+  read.
+- The guide says the L1 operates in an emulated L2 mode and needs no separate
+  L2 controller (p. 47, *established*). The model has no L2. The PROM's L2
+  probe gets a non-zero status, which the PROM reads as "no L2" (*software
+  expectation*, as on the 350).
+
+The PIC and its buses
+---------------------
+
+Figure 3-4 draws a PIC with two buses: B0 at 133 MHz PCI-X and B1 at 66 MHz
+PCI (*established*, as drawn), and a 1200 MB/s link between the SHub's II block
+and the PIC (*established*, as drawn). The model joins the PIC to the SHub's
+XIO port as the 350's riser PIC is joined, in small windows 0 and 15 with the
+same compatibility profile (*inferred*: both are drawn straight to the SHub).
+B0 is head 0 of the PIC and B1 is head 1 (*inferred* from the figure's two
+buses and the PIC's two heads). Which Linux bus number belongs to which head
+is *inferred* too: bus ``01`` for B0 (where the console puts the LSI part) and
+bus ``02`` for B1 (where it puts the Broadcom part) follow the figure's
+placement of those parts, not a PIC register.
+
+Both heads are empty. A configuration read of any device on either head
+completes with all ones, which is the PIC model's rule for an empty slot and
+an *approximation* here, since no source says what a 330's PIC returns.
+
+What the board carries behind the PIC is known only in part:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Part (Figure 3-4)
+     - What is known
+     - In the model
+   * - LSI SAS/SATA controller, B0
+     - An LSISAS1064 at ``0000:01:01.0`` on the ``mptbase`` driver
+       (*observed*: a 2005 Linux boot console from a real module, as
+       recorded in chips ``700b9bdd``). Its PCI ids
+       (``1000:0050``) are *inferred* from Linux's tables.
+     - Absent. The tree's ``mptsas`` model covers the SAS1068, which is not
+       this part, so the 1064's device behaviour has no source: a stated
+       gap.
+   * - Broadcom dual GigE, B1
+     - Two functions of one device at ``0000:02:01.0`` and ``.1`` are
+       *inferred* from interrupt lines; no driver line names the part. Its
+       part and ids are *unknown*.
+     - Absent.
+   * - NEC USB host, behind a bridge on B1
+     - Three functions at ``0000:d0:02.0``, ``.1`` and ``.2`` are *inferred*
+       from interrupt lines. Its part and ids are *unknown*.
+     - Absent.
+   * - Silicon Image PCI-to-IDE, behind the other bridge
+     - A SiI680 at ``0000:d1:04.0``, revision 2, base clock 133, driving the
+       DVD-ROM (*observed*, same console). Its ids (``1095:0680``) are
+       *inferred*. The tree has no SiI680 model.
+     - Absent.
+   * - Two PCI-to-PCI bridges, to the 33 MHz segments
+     - Bridge parts *unknown*. The two segments are buses ``d0`` and ``d1``
+       in the console; the numbers are Linux's, not the PIC's.
+     - Absent. A bridge is a device with ids of its own, and none is held.
+
+The PIC's device numbers and interrupt wiring on the 330 are *unknown*, so no
+interrupt line is wired to anything. No device id is fixed anywhere in the
+model; a capture of a module's PCI space must supply each one.
+
+NUMAlink
+--------
+
+The module has one NUMAlink 4 connector. Both figures draw it on the SHub's NI1
+with NI0 left unconnected (guide pp. 74 and 76, *established* as drawn; the
+text calls the port NUMAlink-4 and Figure 3-4 labels it "NUMAlink 3/4", which
+the guide does not explain). The lone module leaves both ports uncabled, so
+neither reports a link and no packet leaves. Joining two modules is not
+modelled.
+
+Running the PROM
+----------------
+
+The stock ``shub1snprom.bin`` (SAL 5.04, SHA256
+``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``) runs
+from reset to the EFI shell prompt with ``-smp 1`` and 2 GiB (in a model run: one
+run, which took 28 s of wall time to reach ``Shell>`` on a loaded host). The
+console shows the SAL banner, a line that it found an I/O brick attached to the
+module, the memory and processor tests, ``Found 1 objects (1 chipsets, 0 routers, 0 iochipsets)``, the local I/O
+discovery, the runtime and EFI loads, a topology table with one PCI segment for
+each of the PIC's two buses, the generated ACPI tables, the boot menu and
+``Shell>``. Nothing was typed at the shell, and ``-smp 2`` was not run.
+
+The "I/O brick" line, and the brick class the topology table gives both PIC
+segments, are not facts about a 330. They follow from the SHub model's link
+status bit 13, which the model sets as it does for the Altix 350 (an
+*approximation* here). The guide puts the 330's base I/O on the node board (*established*), so what
+its console prints at those points is *unknown*.
+
+What the PROM complains about on the way is seen in the same model run, and
+none of it stops it:
+
+- It prints a failed status read for each NUMAlink port, "Hub got HW err
+  accessing rtr", because neither port has a peer. It notes that no NI port is
+  up.
+- It twice reports that it could not read board information for the node and
+  warns that it cannot retrieve the system serial number. The L1 model answers
+  the board information request with an empty area.
+- It reads the configuration space of devices 1 to 4 on both heads of the PIC
+  and takes the all-ones answer for an empty slot. It touches no other device.
+
+With ``-d unimp,guest_errors`` the run also logs the SHub's and the L1's usual
+approximations, the PIC's unmodelled widget registers, one store to an
+unnamed SHub register that raises a PIO write error, and the processor
+model's unimplemented machine registers. No log line names a device the
+machine lacks. Whether the same lines appear on a 350 run was not compared.
+Whether the PROM's console on a real 330 differs is *unknown*: no capture of
+one is held.
+
+Model limits
+------------
+
+- No SAS/SATA, Ethernet, USB or IDE controller, no bridges and no riser: see
+  the table above. The machine has no disk and cannot boot an operating
+  system.
+- No L2, and the L1's answers are the 350's (*approximation*).
+- One module only, and no NUMAlink peer.
+- Not in the catalogue: ``query-sgi-machines`` does not list the machine and
+  the launcher does not know it.
+
+Tests
+-----
+
+``tests/qtest/sgi-altix330-test.c`` starts the machine with no firmware, under
+qtest, and checks that it builds with an erased flash; that ``SH_SHUB_ID`` reads
+revision 3 locally and through the global window and that ``SH_SCRATCH2``
+carries the L1's identity; that ``-smp 2`` gives the node two processors; that
+the L1 answers the module and slot requests with brick type ``M`` through the
+node's 16550; that every function of every device on both PIC heads reads all
+ones; that neither NUMAlink port reports a link; and that ``-smp 3``,
+``-numa``, ``-m`` of another size, a short ``-bios``, ``-bios`` beside a bound
+flash, a flash drive beside a bound flash and a start with no PROM outside
+qtest are refused.
+``tests/functional/ia64/test_altix330_prom.py`` runs the stock PROM when
+``ALTIX330_PROM`` names it.

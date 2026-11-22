@@ -552,6 +552,14 @@ Glossary
 
     def test_current_pages_are_clean(self):
         self.assertEqual(lint.lint(SOURCE), [])
+        self.assertEqual(lint.missing_extra_pages(SOURCE), [])
+
+    def test_missing_extra_page_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = lint.missing_extra_pages(Path(tmp))
+        self.assertEqual(len(out), len(lint.EXTRA_PAGES))
+        self.assertIn('docs/system/ia64/altix330.rst:1: listed in EXTRA_PAGES '
+                      'but missing', out)
 
 
 if __name__ == '__main__':
