@@ -374,6 +374,14 @@ a comma-separated list of names. Every prerequisite skip carries the reason
 names a prerequisite in ``QEMU_TEST_UNAVAILABLE``. Every other skip is an
 error.
 
+The checker also compares each TAP suite's ``1..N`` plan with the testcases
+the report holds. Meson records no failure for a test killed at its timeout
+or that crashes before its last result, so a short run, a missing plan or an
+extra case is an error.
+It cannot see a test that printed every planned result and then crashed or
+exited non-zero: Meson marks that ERROR but writes nothing to the report, so
+also check Meson's exit status, as the recipe below does.
+
 To require selected results, use a unique Meson log base and remove its earlier
 report before the run:
 
@@ -384,11 +392,11 @@ report before the run:
    build/pyvenv/bin/meson test -C build --setup qemu:thorough \
        --logbase sgi-prom --print-errorlogs \
        --test-args OriginPromMatrix.test_prom_full_boot_1cpu \
-       func-mips64-origin200_prom
+       func-mips64-origin200_prom && \
    test "$(find build/meson-logs -maxdepth 1 -type f \
-       -name 'sgi-prom*.junit.xml' | wc -l)" -eq 1
+       -name 'sgi-prom*.junit.xml' | wc -l)" -eq 1 && \
    junit=$(find build/meson-logs -maxdepth 1 \
-       -name 'sgi-prom*.junit.xml' -print -quit)
+       -name 'sgi-prom*.junit.xml' -print -quit) && \
    python3 scripts/check-sgi-test-results.py \
        --junit "$junit" --expect build/expected.txt
 
