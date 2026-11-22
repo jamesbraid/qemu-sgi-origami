@@ -181,9 +181,14 @@ The ``compatibility-profile`` property selects a profile:
   3 (:ref:`enclosure reset values <sgi-pic-enclosure-reset>`), the identity
   bit 0, the timeout and destination slots, the ``+0x7c`` error test and
   64-bit direct DMA below, and none of the other runtime-profile behaviours.
+  Packets travel through the enclosure's crossbar.
 ``pic-rev3-bedrock``
   A synthetic register fixture for qtest, with ``test-fixture=on``. It
   refuses to realize outside qtest.
+
+The SHub profile takes the enclosure transport when ``enclosure`` is on, which
+puts a PIC in an Altix 3000 IX-brick (:ref:`sgi-pic-ixbrick`). The property
+needs the SHub profile.
 
 The rest of this page describes the runtime profiles unless it says
 otherwise. The fixture keeps simpler masks, zero reset values, a
@@ -259,7 +264,8 @@ processor view's 32-bit word view also reaches the slot.
      - ``0``
      - read/write
      - Used only by the link-error interrupt. Target widget in bits 51:48,
-       address in bits 47:0.
+       address in bits 47:0. Under the SHub profile in an enclosure, bits
+       51:48 also steer every interrupt packet (:ref:`sgi-pic-ixbrick`).
    * - ``0x050``
      - Widget flush
      - 64
@@ -1259,7 +1265,9 @@ uses it:
 - If the lower word's bits 47:32 are zero, the address is the upper
   word's bits 15:0 above the lower 32 bits.
 - Lower-word bits 51:48 hold the target widget. The model stores them and
-  routes by the address alone, an *approximation*.
+  routes by the address alone, an *approximation*. Under the SHub profile
+  in an enclosure they are also the host widget id
+  (:ref:`sgi-pic-ixbrick`).
 - Conflicting high fields, lower-word bits 63:52, upper-word bits above 31
   and a zero address are refused with ``LOG_GUEST_ERROR``. The status bit
   stays set.
@@ -1302,6 +1310,112 @@ PROM check; no public capture of that check is cited, so limiting
 completion to these crossbars is an *approximation*, and whether those
 addresses are registers is *unknown*.
 
+.. _sgi-pic-ixbrick:
+
+IX-brick under a SHub
+=====================
+
+The Altix 3000 IX-brick holds three PICs. The middle one meets the brick's
+two XIO connectors on its ports A and B, and the bottom and top PICs each
+hang off it by one link (*established*, as drawn: :src:`007-4604-001 p. 4`,
+and the Altix 3000 User's Guide 007-4579-001 Figure 6-2, printed p. 113).
+The middle PIC is widget 15 and drives buses 3 and 4, the bottom is widget 12
+on buses 1 and 2, and the top is widget 13 on buses 5 and 6 (*established*,
+as drawn: the Linux porting guide 007-4520-006, printed pp. 38, 52 and 54).
+Those readings are in the chips repository's ``platforms/sn2/altix-3000.md``
+and ``platforms/bricks/ixbrick.md``, commits ``f400a1b`` and ``d2be695``.
+
+XIO 10 is port A, to node 0, and XIO 11 is port B, to node 1 (*established*,
+as drawn for the PX-brick's back panel, 007-4520-006 Figure 5-1, printed
+p. 52; *inferred* for the IX-brick, which the figure does not show). The rear
+view puts connector XIO 10 between buses 2 and 3 and XIO 11 between buses 4
+and 5 (007-4579-001 Figure 6-6, printed p. 120): that is where each cable
+enters, not which PIC it reaches, so the model joins both connectors to the
+middle PIC. Both connectors can join one compute brick, and the second can join
+a different one (:src:`007-4604-001 p. 10`, *established*).
+
+The model builds the brick from three PICs on ``pic-rev3-shub-compat`` with
+``enclosure=on``: the SHub profile's behaviour at the PIC, and the
+enclosure's transport of :ref:`sgi-sn-family-ixpx` for its packets. The
+middle PIC builds the enclosure
+crossbar with host port A on crossbar port 10, the bottom PIC on port 12, the
+top on 13 and its own heads on 15, and ``sgi_pic_enclosure_add_host_b()`` adds
+host port B on port 11. Reading the port letters as hex digits follows the
+Origin 3000 enclosure model and is an *approximation*, not a measured board.
+Every processor access, DMA and interrupt crosses the crossbar. A PIC's packets
+enter at its own port and reach the SHub as packets from that widget, so the
+SHub's inbound access register governs each PIC, an *approximation*.
+
+Each host port is one SHub's XIO port. A SHub reaches the PICs through its own
+widget windows, which ``sgi_pic_enclosure_host_view()`` fills with views of
+the crossbar entered by that SHub's port: the crossbar's status register
+names the port an access came in by. Both hosts reach every PIC at once. Whether
+hardware lets two hosts share a brick that way is *unknown*.
+
+The stock SAL 5.04 PROM aims all three PICs of an IX-brick at one target:
+each head's ``+0x38`` takes the host hub's own widget id in bits 51:48, once
+per bus, a *software expectation* (chips ``devices/pic/README.md`` at
+``ca8d2099`` and ``4165e5f0``, read from the PROM image). That bits 47:0 hold
+the error-interrupt address is *inferred*. The PROM stores the register twice
+per call, first with the field clear and then with the final value, so the
+field reads 0 between the two writes. The middle and outer PICs do not
+differ, and ``int_device`` at ``+0x120`` holds the PCI slot per pin. The two
+PROM accessors write no other register that picks a host port, a *software
+expectation*; inline stores to ``+0x38`` were not searched for. That the
+field also steers pin interrupts and the error interrupt is *inferred*. The
+model sends every interrupt packet of a head, pin or error, out of the host
+port the field names. The number a real crossbar assigns is *unknown*; 0xa
+for a host on XIO 10 and 0xb on XIO 11 is *inferred*. The PROM prefers the
+0xa link (at ``0xffaaf970``, a *software expectation*) and skips a widget
+scan unless the node's own widget id is 10, which makes 0xa the *inferred*
+default. A field of zero, including between the two writes, uses
+``enclosure-interrupt-widget``, a property of each PIC that is the host
+widget id (0xa by default, 0xb accepted; another value fails realize in an
+enclosure, and outside one the property is accepted and ignored). The SHub
+that owns the port takes the packet: its own interrupt path delivers it, or
+sends it on over the network when the :term:`NASID` is another node's. A widget id that is no host
+port logs ``LOG_GUEST_ERROR`` and drops the packet. The catalogue records no
+such port, so the machine that builds the brick sets the property for each
+PIC. A PIC's 32-bit direct DMA names its host port in the widget field of
+the direct-map register (:ref:`sgi-pic-direct32`), so two PICs can work
+through different hosts.
+
+The IO9 is on head 0 of the bottom PIC, which the model takes as bus 1: the
+IX-brick's head-to-bus mapping is *unknown*, and head 0 drives the
+lower-numbered bus, as in the Origin 3000 enclosure model. It carries an IOC4
+at device 1, an ISP12160 and a BCM5701. The IOC4 is device 1 because the
+porting guide labels it "Bus 1 Slot 1" (Figure 2-3, printed p. 19), and
+reading that label as a device number is *inferred*. The IOC4 block is drawn
+as one IOC4 FPGA ASIC (007-4579-001 Figure 6-3, printed p. 115); the model
+has one IOC4 and the FPGA's role is *unknown*. The BCM5701 is *established*, as
+drawn, in the same figure. That the SCSI part is an ISP12160 is *inferred*
+from the Origin 350's IO9 and from a public Altix hardware listing. The
+BCM5701 is present only when a ``-nic`` names a ``bcm570x``, as on the Altix
+350.
+
+The sources disagree about the SCSI and Ethernet device numbers. The porting
+guide's figure labels the Ethernet "Bus 1 Slot 3" and the SCSI "Bus 1 Slot 4".
+The Origin 350's IO9 capture, read with its one-device offset, and the Altix
+hardware listing both put the SCSI at device 3 and the Ethernet at device 4
+(chips ``platforms/sn2/altix-3000.md``, commit ``d2be695``). Nothing held
+settles it, so the order is *unknown*. ``io9-ethernet-first`` selects it: off
+puts the SCSI at 3 and the Ethernet at 4, as the Origin 350 does, and on
+reverses them. The default carries no evidence for the IX-brick, an
+*approximation*. A PCI listing from an IX-brick would settle it.
+
+The model wires the IO9's INTx lines as the Altix 350 riser does: INTA and
+INTC of device *d* reach input *d* - 1 of head 0, INTB and INTD reach
+input (*d* + 3) & 7, joined by an OR gate per input. The stock Altix 350 PROM
+expects that rule of its riser, a *software expectation*, and carrying it to
+this brick is *inferred*. The wiring of the other slots is
+*unknown*, so the model fits nothing else on any bus.
+
+A bus runs at 133 MHz with one card and 100 MHz with two
+(:src:`007-4604-001 pp. 11-14`, *established*), and the IO9's bus 1 is a
+66 MHz PCI bus (007-4520-006 p. 38, chips ``platforms/sn2/altix-3000.md``
+at ``f400a1b``, *established*). The model has no bus speed or PCI-X mode,
+so none is visible.
+
 .. _sgi-pic-reset:
 
 Reset
@@ -1334,7 +1448,9 @@ PIC stream versions 1 to 9. An older stream lacks the newer policy
 fields, which load as their earlier defaults, and a destination whose
 policy differs refuses it. A stream from before the enclosure profile took
 the processor-lane rule or 64-bit direct DMA is refused for that profile.
-Only migration between identical builds is supported.
+Only migration between identical builds is supported. The ``enclosure``
+property, the host ports and the IO9 order are not recorded: the machines
+that use them do not migrate.
 
 .. _sgi-pic-limits:
 
@@ -1343,6 +1459,8 @@ Model limits
 
 - No PCI-X bus mode, split transactions or PCI-X error registers.
   Accesses to ``0x600``-``0x638`` log ``LOG_UNIMP``.
+- Under the SHub profile in an IX-brick, no bus speed, no hot plug, no
+  card beyond the IO9 and no link state or credit on the host ports.
 - Translated DMA is modelled in the runtime profiles only. The entries'
   parity view is unsupported, and PCI DMA below ``0x40000000`` (everywhere
   below ``0x80000000`` in the fixture profile) logs ``LOG_UNIMP``.
@@ -1360,6 +1478,14 @@ Model limits
   0. The short windows log ``LOG_GUEST_ERROR`` instead, without a limit.
 - PCI transaction failures never set PIC status or send an error
   interrupt.
+- On the Altix 350 the stock SAL 5.04 PROM writes the host widget id into
+  ``+0x38`` bits 51:48 of both heads (``0x000a000000000000`` after the PROM
+  reaches the EFI shell, two runs), in a model run. The 350 has no
+  enclosure, so the error destination still refuses bits above 47. Only a
+  32-bit write at ``+0x7c`` with status bit 24 enabled reaches that refusal,
+  and the PROM's boot to the shell makes none, a *software expectation* from
+  reading the model and the chips PIC notes. Whether Linux or the SAL ever
+  makes that write is *unknown*.
 - Control bit 9 sets the processor view and the 32-bit direct DMA sense of
   the Bedrock runtime profiles, but not the 64-bit window or the SHub
   profile (:ref:`sgi-pic-little-endian`, :ref:`sgi-pic-direct32`).
@@ -1385,6 +1511,20 @@ edges, clear and enable effects, the force registers on both views, packets to
 a Bedrock, held-input reassertion with migration, the link-error interrupt, the
 direct-map mask, and migration between matching and mismatched profiles and
 older stream versions.
+
+``tests/qtest/sgi-pic-test.c`` also builds an IX-brick under two SHubs on the
+``ia64`` target, with a test machine that wires the crossbar, both host ports
+and the IO9. It covers each host port's own link into the crossbar, both
+hosts reaching the same PICs, the IO9's three functions in both device orders
+and without a NIC, the IOC4's interrupt reaching a SHub's processor through
+the PIC, an interrupt and 32-bit and 64-bit direct DMA transfers reaching the
+SHub of the port they leave by (port 10 aimed at node 1's memory too), the
+host widget id in ``+0x38``, stored in two writes, steering a pin interrupt
+and an error interrupt to either SHub, a cleared field and the gap between
+the two writes falling back to the property, error addresses above bit 51, the
+refused property values, and the refusals of a crossbar on the SHub profile
+without ``enclosure`` and of ``enclosure`` on another profile. Translated DMA
+through the crossbar has no test.
 
 ``tests/qtest/sgi-pic-little-endian-test.c`` runs the processor view with control
 bit 9 clear, from both processor orders: lanes through a short and a large

@@ -138,3 +138,7 @@ config SGI_PIC
     default y if SGI_DEVICES
     select PCI
     select SGI_XIO_PORT
+    select SGI_IOC4
+    select BCM570X
+    select QLOGIC_ISP_SCSI_PCI
+    select OR_IRQ

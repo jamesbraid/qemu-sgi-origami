@@ -65,5 +65,19 @@ bool sgi_pic_enable_enclosure_crossbar(SGIPICState *s, uint64_t span,
 MemoryRegion *sgi_pic_enclosure_widget_view(SGIPICState *s,
                                             unsigned int widget,
                                             Error **errp);
+/* A SHub-profile PIC joins an IX-brick with "enclosure"=on. */
+/* Host port B, on crossbar port 11: add before realization; both reach all. */
+bool sgi_pic_enclosure_add_host_b(SGIPICState *s, Error **errp);
+MemoryRegion *sgi_pic_enclosure_host_view(SGIPICState *s,
+                                          unsigned int host_widget,
+                                          unsigned int widget, Error **errp);
+
+/*
+ * Fit the IO9 on head 0 of a realized bottom PIC: IOC4 at device 1, ISP12160
+ * and (given @mac and a bcm570x -nic) BCM5701 at 3 and 4, swapped by
+ * "io9-ethernet-first". @tod is the IOC4's clock. Returns the IOC4.
+ */
+PCIDevice *sgi_pic_add_io9(SGIPICState *pic, MemoryRegion *tod,
+                           const uint8_t *mac, Error **errp);
 
 #endif
