@@ -168,6 +168,13 @@ static DeviceState *shub_test_add_peer(ShubTestState *st, DeviceState *dev,
     return peer;
 }
 
+/* As a node does: a mapped window re-renders when its NASID moves. */
+static void shub_test_map_window(MemoryRegion *memory, DeviceState *shub)
+{
+    memory_region_add_subregion_overlap(memory, SGI_SHUB_GLOBAL_MMR_BASE,
+        sysbus_mmio_get_region(SYS_BUS_DEVICE(shub), 1), -5);
+}
+
 static void shub_test_init(MachineState *machine)
 {
     ShubTestState *st = SHUB_TEST_MACHINE(machine);
@@ -213,9 +220,11 @@ static void shub_test_init(MachineState *machine)
     if (peer) {
         sysbus_realize_and_unref(SYS_BUS_DEVICE(peer), &error_fatal);
         sgi_shub_add_prom_flash(SGI_SHUB(peer), NULL, NULL, 0, &error_fatal);
+        shub_test_map_window(memory, peer);
     }
     if (peer2) {
         sysbus_realize_and_unref(SYS_BUS_DEVICE(peer2), &error_fatal);
+        shub_test_map_window(memory, peer2);
     }
     memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MMR_BASE,
                                 sysbus_mmio_get_region(sbd, 0));
