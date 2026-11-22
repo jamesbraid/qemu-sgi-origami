@@ -326,6 +326,8 @@ def _io_board(raw: dict) -> dict:
     if "pci_host_index" in raw:
         board["pci-host-index"] = raw["pci_host_index"]
         board["pci-head"] = raw["pci_head"]
+    elif "pci_head" in raw:
+        board["pci-head"] = raw["pci_head"]
     if raw.get("label") is not None:
         board["label"] = raw["label"]
     for name, key in (("part", "part"), ("revision", "revision"),
@@ -346,7 +348,8 @@ def _io_board(raw: dict) -> dict:
             board[key.replace("_", "-")] = _kebab_keys(raw[key])
     pci_functions = raw.get("pci_functions", [])
     emit_pci_functions = "pci_functions" in raw
-    if raw.get("board_kind") == "IO9":
+    if raw.get("board_kind") == "IO9" or (
+            raw.get("board_kind") == "PIC" and raw.get("pci")):
         pci_functions = raw.get("pci", [])
         emit_pci_functions = "pci" in raw
     if emit_pci_functions:

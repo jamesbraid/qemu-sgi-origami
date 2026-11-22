@@ -45,6 +45,7 @@ CONFIGURATIONS = {
     "origin3200-xbrick": "origin3200-xbrick.yaml",
     "origin3200-with-pbrick": "origin3200-with-pbrick.yaml",
     "origin3200-with-pxbrick": "origin3200-with-pxbrick.yaml",
+    "origin3200-with-ixbrick": "origin3200-with-ixbrick.yaml",
     "origin3900": "origin3900.yaml",
     "origin3900-memory-node": "origin3900-memory-node.yaml",
     "origin3900-4cx": "origin3900-4cx.yaml",

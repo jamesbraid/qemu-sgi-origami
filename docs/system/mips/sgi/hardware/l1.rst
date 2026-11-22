@@ -1277,8 +1277,9 @@ controller on the Origin 3000. Its ``nmi`` lines reach the node's NMI split.
 (*approximation*: nothing reads them yet).
 
 **Catalogue.** The offerings of the topologies that accept the mode
-(``onyx3000``, ``origin3200`` and ``origin3200-two-ibricks``) list, for each
-C-brick controller, an ``l1-node-link`` line (transport 0) and an
+(``onyx3000``, ``origin3200``, ``origin3200-two-ibricks`` and the
+``origin3200-xbrick``, ``-with-pbrick``, ``-with-pxbrick`` and
+``-with-ixbrick`` variants) list, for each C-brick controller, an ``l1-node-link`` line (transport 0) and an
 ``l1-signals`` line, which bind the two options above, and for each pair of
 such controllers the topology cables together an ``l1-cable`` line, channel 0
 at both ends (*inferred*). Each firmware controller, a C-brick's or an

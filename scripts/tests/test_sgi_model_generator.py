@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "eed699182d0c4950e98010eb55cff3e7e192255e7f66957cf2bbcb7d74dad38f"
+    "da1601d26f8234f15f197888cda46cfd74b29fb4eae30c772ebbe1cc84e5dba7"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 262)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 77)
-        self.assertEqual(len(layers), 150)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 265)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 78)
+        self.assertEqual(len(layers), 152)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -821,10 +821,17 @@ class StorageTests(unittest.TestCase):
                       for function in board.get("pci-functions", [])]
             if not listed:
                 continue
-            expected = [{"type": "scsi", "bus": f"scsi.{index}",
+            # An I-brick's Fibre Channel card is built from its preset and
+            # takes the first bus.
+            fibre = sum(board["preset"] == "io7" and board.get("fibre-channel")
+                        for board in topologies[offering["topology"]]
+                        ["io-boards"])
+            expected = [{"type": "scsi", "bus": f"scsi.{index + fibre}",
                          "targets": targets[kind], "boot-target": 1}
                         for index, kind in enumerate(
                             kind for kind in listed if kind in targets)]
+            expected = [item for item in offering["scsi-adapters"]
+                        if item["type"] == "fc-loop"] + expected
             with self.subTest(options=offering["machine-options"]):
                 self.assertEqual(offering["scsi-adapters"], expected)
 
@@ -928,7 +935,8 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(optional_offerings, {
             "onyx3000", "origin3200", "origin3200-two-ibricks",
             "origin3200-xbrick", "origin3200-with-pbrick",
-            "origin3200-with-pxbrick"}
+            "origin3200-with-pxbrick",
+            "origin3200-with-ixbrick"}
             | L2_DEFAULT_ON | L2_DEFAULT_OFF)
 
     def test_firmware_l1_lines_and_setting(self):
@@ -955,7 +963,8 @@ class StorageTests(unittest.TestCase):
                                            "origin3200-two-ibricks",
                                            "origin3200-xbrick",
                                            "origin3200-with-pbrick",
-                                           "origin3200-with-pxbrick"):
+                                           "origin3200-with-pxbrick",
+                                           "origin3200-with-ixbrick"):
                     self.assertEqual((links, found), ([], []))
                     self.assertFalse([line for line in lines
                                       if line.get("setting") ==
@@ -1085,7 +1094,7 @@ class StorageTests(unittest.TestCase):
                     [("l1", 0), ("l1-node1", 1)] + [
                         (f"l1-ibrick{line['name'][len('l1-board-ibrick'):]}",
                          line["controller"]) for line in ibricks])
-        self.assertEqual(len(seen), 6)
+        self.assertEqual(len(seen), 7)
         definition = next(item for item in catalogue["setting-definitions"]
                           if item["name"] == "l1-controller")
         self.assertEqual((definition["kind"], definition["target"],
@@ -1146,7 +1155,8 @@ class StorageTests(unittest.TestCase):
                                              "origin3200-two-ibricks",
                                              "origin3200-xbrick",
                                              "origin3200-with-pbrick",
-                                             "origin3200-with-pxbrick")):
+                                             "origin3200-with-pxbrick",
+                                             "origin3200-with-ixbrick")):
                     self.assertEqual(
                         found, [{"name": "l2-controller", "required": False,
                                  "default": "off",
@@ -1556,6 +1566,7 @@ class FuelTests(unittest.TestCase):
                                     "origin3200-xbrick",
                                     "origin3200-with-pbrick",
                                     "origin3200-with-pxbrick",
+                                    "origin3200-with-ixbrick",
                                     "origin3400-two-routers",
                                     "origin3400-two-partitions",
                                     "origin3800",
@@ -1910,7 +1921,8 @@ class FuelTests(unittest.TestCase):
                                    "origin3200-two-ibricks",
                                    "origin3200-xbrick",
                                    "origin3200-with-pbrick",
-                                   "origin3200-with-pxbrick"):
+                                   "origin3200-with-pxbrick",
+                                           "origin3200-with-ixbrick"):
                 want.append("l1-controller")
             if "controller-brick-serial" in names:
                 # The Origin 300 expansion topologies add their controllers.

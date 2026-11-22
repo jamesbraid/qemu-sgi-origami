@@ -94,8 +94,8 @@ device IOC4, any subsystem, class ``0x0b4000`` with mask ``0xffffff``
 (Linux v2.6.30 ``drivers/misc/ioc4.c``), a *software expectation*. The
 model's other configuration values are each an *approximation*: interrupt pin 1
 (INTA) and one 1 MiB 32-bit memory BAR, sized so the byte-bus select at
-``0x80000`` falls inside it. On IP53 boards the ``pci-status-compat``
-property sets PCI Status to ``0x0220`` at realize and at every reset.
+``0x80000`` falls inside it. On every IO9 the machine builders set the
+``pci-status-compat`` property, which sets PCI Status to ``0x0220`` at realize and at every reset.
 Status bit 5 is the 66 MHz-capable bit and bits 10-9 are DEVSEL timing,
 where ``01`` is medium; both are read-only
 (:src:`pci-local-bus-2.2 section 6.2.3`), *established*. The model
@@ -588,7 +588,7 @@ nowhere; no source states what the board returns, an *approximation*. The DMA
 block at ``0x140`` is not modelled.
 
 The one exception is ``0x148`` with the ``ata-readback-compat``
-property, which IP53 boards set. The IP35 PROM writes each one-bit
+property, which every IO9 sets. The IP35 PROM writes each one-bit
 value and all ones there and reads each back
 (:src:`ip35-prom-6.210 IOC4 diagnostics`), a *software expectation*.
 The model keeps a 32-bit latch, zero after reset, with no DMA or
