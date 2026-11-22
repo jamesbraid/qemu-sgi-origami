@@ -328,11 +328,16 @@
 #     C-brick its XIO cable joins
 # @g2brick: the G2 graphics brick's L1, owned by its module, reached
 #     through the L1 query registry as the host's attached brick
+# @pbrick: the P-brick's L1, owned and reached as the N-brick's is,
+#     with no base I/O board
+# @pxbrick: the PX-brick's L1, owned and reached as the P-brick's is
+# @ixbrick: the IX-brick's L1, owned and reached as the I-brick's is
 #
 # Since: 11.2
 ##
 { 'enum': 'SGIModelL1Profile',
-  'data': ['cbrick', 'ibrick', 'nbrick', 'vbrick', 'g2brick'] }
+  'data': ['cbrick', 'ibrick', 'nbrick', 'vbrick', 'g2brick', 'pbrick',
+           'pxbrick', 'ixbrick'] }
 
 ##
 # @SGIModelL1Config:

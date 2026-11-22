@@ -3920,7 +3920,8 @@ def compile_model(model: dict) -> dict:
             cid for cid, entry in machine.get("emulation", {}).get(
                 "l1_controllers", {}).items()
             if entry.get("profile") not in {"ibrick", "nbrick", "vbrick",
-                                            "g2brick"}}
+                                            "g2brick", "pbrick", "pxbrick",
+                                            "ixbrick"}}
         unused_l1 = configured_l1 - used_l1
         if unused_l1:
             raise CompileError(
