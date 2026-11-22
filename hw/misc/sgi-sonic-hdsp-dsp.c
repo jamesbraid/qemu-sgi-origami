@@ -25,6 +25,38 @@
 #ifdef CONFIG_DSP56300_JIT
 #include "sgi-sonic-hdsp-jit.h"
 #endif
+#ifndef CONFIG_DSP56300_JIT
+#define sonic_dsp_jit_clear_idle(...) ((void)0)
+#define sonic_dsp_jit_idle_reads_ram(...) false
+#define sonic_dsp_jit_idle_armed(...) false
+#define sonic_dsp_jit_idle_mark(...) 0u
+#define sonic_dsp_jit_cycles(...) 0u
+#define sonic_dsp_jit_exit_reason(...) 0u
+#define sonic_dsp_jit_idle_period(...) 0u
+#define sonic_dsp_jit_set_step_below(...) ((void)0)
+#endif
+#ifndef CONFIG_DSP56300_JIT
+#define sonic_dsp_jit_cycles(...) 0u
+#define sonic_dsp_jit_exit_reason(...) 0u
+#define sonic_dsp_jit_idle_period(...) 0u
+#define sonic_dsp_jit_set_step_below(...) ((void)0)
+#endif
+#ifndef CONFIG_DSP56300_JIT
+#define sonic_dsp_jit_cycles(...) 0u
+#define sonic_dsp_jit_exit_reason(...) 0u
+#define sonic_dsp_jit_idle_period(...) 0u
+#define sonic_dsp_jit_set_step_below(...) ((void)0)
+#endif
+#ifndef CONFIG_DSP56300_JIT
+#define sonic_dsp_jit_cycles(...) 0u
+#define sonic_dsp_jit_exit_reason(...) 0u
+#define sonic_dsp_jit_idle_period(...) 0u
+#define sonic_dsp_jit_set_step_below(...) ((void)0)
+#endif
+#ifndef CONFIG_DSP56300_JIT
+#define sonic_dsp_jit_cycles(...) 0u
+#define sonic_dsp_jit_exit_reason(...) 0u
+#endif
 #include "migration/vmstate.h"
 #include "migration/blocker.h"
 #include "qemu/module.h"
@@ -165,6 +197,18 @@ static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr);
 #ifdef CONFIG_DSP56300_JIT
 static int32_t dsp_refill(void *opaque);
 #endif
+static void dsp_exact_sync(SonicHDSPDSPState *s);
+static void dsp_exact_timers(SonicHDSPDSPState *s);
+static void dsp_exact_wake_now(SonicHDSPDSPState *s);
+static uint64_t dsp_exact_now(SonicHDSPDSPState *s);
+static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word);
+static void dsp_exact_watch(SonicHDSPDSPState *s, unsigned word);
+#ifdef CONFIG_DSP56300_JIT
+static int32_t dsp_exact_refill(SonicHDSPDSPState *s);
+#endif
+static void dsp_exact_sync_to(SonicHDSPDSPState *a, uint64_t t);
+static int64_t frame_time(SonicHDSPState *h, uint64_t frame);
+static uint64_t frames_at(SonicHDSPState *h, int64_t t);
 static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
                           uint32_t val);
 
@@ -176,6 +220,8 @@ static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
 static void dsp_core_reset(SonicHDSPDSPState *s, uint32_t boot_pc)
 {
     memset(s->irq_level, -1, sizeof(s->irq_level));     /* core state unknown */
+    s->exact_parked = false;
+    s->exact_ev_init = false;
     s->irq_key = 0;
 #ifdef CONFIG_DSP56300_JIT
     if (s->jit) {
@@ -199,6 +245,10 @@ static void dsp_core_run(SonicHDSPDSPState *s, uint64_t cycles)
 
 static void dsp_irq_raise(SonicHDSPDSPState *s, uint32_t vector, unsigned ipl)
 {
+    dsp_exact_wake_now(s);
+    if (s->hub->dsp_exact) {
+        sonic_dsp_jit_clear_idle(s->jit);
+    }
 #ifdef CONFIG_DSP56300_JIT
     if (s->jit) {
         sonic_dsp_jit_irq_raise(s->jit, vector, ipl, false);
@@ -211,6 +261,10 @@ static void dsp_irq_raise(SonicHDSPDSPState *s, uint32_t vector, unsigned ipl)
 static void dsp_irq_raise_level(SonicHDSPDSPState *s, uint32_t vector,
                                 unsigned ipl)
 {
+    dsp_exact_wake_now(s);
+    if (s->hub->dsp_exact) {
+        sonic_dsp_jit_clear_idle(s->jit);
+    }
 #ifdef CONFIG_DSP56300_JIT
     if (s->jit) {
         sonic_dsp_jit_irq_raise(s->jit, vector, ipl, true);
@@ -222,6 +276,10 @@ static void dsp_irq_raise_level(SonicHDSPDSPState *s, uint32_t vector,
 
 static void dsp_irq_lower(SonicHDSPDSPState *s, uint32_t vector)
 {
+    dsp_exact_wake_now(s);
+    if (s->hub->dsp_exact) {
+        sonic_dsp_jit_clear_idle(s->jit);
+    }
 #ifdef CONFIG_DSP56300_JIT
     if (s->jit) {
         sonic_dsp_jit_irq_lower(s->jit, vector);
@@ -525,6 +583,7 @@ static bool essi_link_rx(SonicHDSPDSPState *s, unsigned essi, uint32_t *word,
         return sonic_ada8824_rx(h->box, word, wl);
     }
     if (essi == 1 && h->essi1_chain) {
+        dsp_exact_sync(s);      /* the neighbour's frame at this time first */
         if (e->in_valid) {
             e->in_valid = 0;
             *word = e->in_word >> (24 - wl);
@@ -547,6 +606,7 @@ static void dma_service(SonicHDSPDSPState *s);
 
 static void essi_slot(SonicHDSPDSPState *s, unsigned n, unsigned slot)
 {
+    dsp_exact_wake_now(s);
     SonicDspEssi *e = &s->essi[n];
     unsigned wl = essi_wl(e);
     bool network = e->crb & CRB_MOD;
@@ -1151,6 +1211,10 @@ static uint32_t timer_read(SonicHDSPDSPState *s, unsigned n, unsigned reg)
 {
     SonicDspTimer *t = &s->timer[n];
 
+    dsp_exact_timers(s);
+    s->exact_timer_read = true;
+    s->timer_read_cc = s->jit ? sonic_dsp_jit_cycles(s->jit) : 0;
+
     switch (reg) {
     case 0:
         return t->tcsr;
@@ -1168,6 +1232,7 @@ static void timer_write(SonicHDSPDSPState *s, unsigned n, unsigned reg,
 {
     SonicDspTimer *t = &s->timer[n];
 
+    dsp_exact_timers(s);
     val &= 0xffffff;
     switch (reg) {
     case 0: {
@@ -1186,8 +1251,11 @@ static void timer_write(SonicHDSPDSPState *s, unsigned n, unsigned reg,
             timer_tio_level(t->tcsr) && s->hub->dsp[3]) {
             /* TIO1's rising edge is taken as IRQC's edge (inferred, see */
             /* the page). */
+            dsp_exact_sync(s);
             dsp_lock(s->hub->dsp[3]);
+            s->hub->dsp[3]->exact_at = dsp_exact_now(s);    /* DSP 0's time */
             dsp_irq_pin_edge(s->hub->dsp[3], 2);
+            s->hub->dsp[3]->exact_at = 0;
             dsp_unlock(s->hub->dsp[3]);
         }
         break;
@@ -1539,12 +1607,16 @@ static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr)
     uint32_t off = addr - SONIC_DSP_EXT_BASE;
 
     if (space == DSP56300_SPACE_X && addr >= DSP_PERIPH_BASE) {
+        s->read_periph = true;
+        s->periph_cc = s->jit ? sonic_dsp_jit_cycles(s->jit) : 0;
         return periph_read(s, addr);
     }
     if (off < SONIC_DSP_EXT_WORDS) {
         return s->ext[off];     /* one array for X, Y and P */
     }
     if (addr - SONIC_DSP_IO_BASE < SONIC_DSP_IO_WORDS) {
+        dsp_exact_sync(s);
+        dsp_exact_watch(s, (addr - SONIC_DSP_IO_BASE) & 0x7ff);
         /* The card decodes 11 bits: every 0x800 words is the same RAM. */
         return qatomic_read(&s->hub->io_ram[(addr - SONIC_DSP_IO_BASE) &
                                             0x7ff]);
@@ -1575,8 +1647,13 @@ static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
         return;
     }
     if (addr - SONIC_DSP_IO_BASE < SONIC_DSP_IO_WORDS) {
-        qatomic_set(&s->hub->io_ram[(addr - SONIC_DSP_IO_BASE) & 0x7ff],
-                    val & 0xffffff);
+        unsigned w = (addr - SONIC_DSP_IO_BASE) & 0x7ff;
+
+        dsp_exact_sync(s);
+        if (qatomic_read(&s->hub->io_ram[w]) != (val & 0xffffff)) {
+            dsp_exact_wake_word(s, w);
+        }
+        qatomic_set(&s->hub->io_ram[w], val & 0xffffff);
         return;
     }
     /* Log the first few off-the-end accesses only. */
@@ -1637,6 +1714,7 @@ static void dsp_catch_up(SonicHDSPDSPState *s)
 {
     SonicHDSPState *h = s->hub;
 
+    dsp_exact_wake_now(s);      /* a host access: wake a parked poller */
     if (sonic_hdsp_iop_caller(h)) {
         sonic_hdsp_dsp_wait_present(h, s);
         h->cpu.insn_cycles += MAX(1, muldiv64(DSP_HOSTPORT_ACCESS_NS,
@@ -1946,6 +2024,11 @@ static void dsp_realize(PCIDevice *d, Error **errp)
             return;
         }
         sonic_dsp_jit_set_refill(s->jit, dsp_refill, s);
+        sonic_dsp_jit_set_idle_skip(s->jit, true);
+        sonic_dsp_jit_set_keep_idle(s->jit, s->hub->dsp_exact);
+        sonic_dsp_jit_set_idle_report(s->jit, s->hub->dsp_exact);
+        /* Ends within an instruction of a deadline; a block is under 64. */
+        sonic_dsp_jit_set_step_below(s->jit, s->hub->dsp_exact ? 64 : 0);
         /* The core's registers live in the JIT, outside vmstate. */
         error_setg(&s->migration_blocker, "sgi-sonic-hdsp: dsp-engine=jit "
                    "does not support migration");
@@ -2176,8 +2259,8 @@ type_init(sonic_hdsp_dsp_register_types)
 /* Scheduling: the cores and the sample clock                         */
 /* ------------------------------------------------------------------ */
 
-/* After a stretch of core time: the peripherals that count it. */
-static void dsp_post_run(SonicHDSPDSPState *s, uint64_t cycles)
+/* Count @cycles of core time on the three timers. */
+static void dsp_timers_advance(SonicHDSPDSPState *s, uint64_t cycles)
 {
     uint64_t events;
 
@@ -2189,6 +2272,12 @@ static void dsp_post_run(SonicHDSPDSPState *s, uint64_t cycles)
             timer_advance(s, n, events);
         }
     }
+}
+
+/* After a stretch of core time: the peripherals that count it. */
+static void dsp_post_run(SonicHDSPDSPState *s, uint64_t cycles)
+{
+    dsp_timers_advance(s, cycles);
     if (s->hc_raised) {
         dsp_hc_check(s);
     }
@@ -2212,11 +2301,493 @@ static void dsp_run_core(SonicHDSPDSPState *s, uint64_t cycles)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* x-dsp-exact: shared accesses in core time                          */
+/* ------------------------------------------------------------------ */
+
+static bool dsp_alive(const SonicHDSPDSPState *s)
+{
+    return !s->in_reset && s->boot == SONIC_DSP_BOOT_RUN;
+}
+
+/* The core's time in clocks: the JIT's count of finished blocks in run(). */
+static uint64_t dsp_pos(SonicHDSPDSPState *s)
+{
+    if (s->exact_running) {
+        return s->run_pos0 +
+               (uint32_t)(sonic_dsp_jit_cycles(s->jit) - s->run_cc0);
+    }
+    return s->clk_pos;
+}
+
+/* Time for an access: the core's own while it runs, else the event's. */
+static uint64_t dsp_exact_now(SonicHDSPDSPState *s)
+{
+    if (s->exact_running) {
+        return dsp_pos(s);
+    }
+    if (s->exact_at) {
+        return s->exact_at;
+    }
+    return s->exact_post ? s->clk_pos : s->hub->exact_target;
+}
+
+/* A parked poller resumes in the pass it would have been in at @at. */
+static void dsp_exact_wake(SonicHDSPDSPState *s, uint64_t at)
+{
+    SonicHDSPState *h = s->hub;
+    uint8_t bit = 1u << (s->index & 7);
+
+    if (!s->exact_parked) {
+        return;
+    }
+    s->exact_parked = false;
+    qatomic_inc(&h->dsp_wakes);
+    for (unsigned i = 0; i < s->nwatch; i++) {
+        h->io_watch[s->watch[i]] &= ~bit;
+    }
+    h->io_watch_all &= ~bit;
+    sonic_dsp_jit_clear_idle(s->jit);
+    if (at > s->park_pos) {
+        s->clk_pos = s->park_pos +
+                     (at - s->park_pos) / s->park_period * s->park_period;
+    }
+}
+
+static void dsp_exact_wake_now(SonicHDSPDSPState *s)
+{
+    if (s->hub->dsp_exact && s->exact_parked) {
+        uint64_t now = dsp_exact_now(s);
+
+        if (!s->exact_busy) {
+            /* A peer's earlier write wakes it first. */
+            s->exact_busy = true;
+            dsp_exact_sync_to(s, now);
+            s->exact_busy = false;
+        }
+        dsp_exact_wake(s, now);
+    }
+}
+
+/*
+ * What a core's loop reads is gathered over the whole pass, which a peer's
+ * sync may cut into several runs: it starts again only when the crate has
+ * no idle record armed.
+ */
+static void dsp_exact_watch_reset(SonicHDSPDSPState *s)
+{
+    if (!sonic_dsp_jit_idle_armed(s->jit)) {
+        s->nwatch = 0;
+        s->watch_all = false;
+        s->read_periph = false;
+        s->exact_timer_read = false;
+    }
+}
+
+/*
+ * The shared words a core's loop reads, up to eight, each with the core cycle
+ * count of its last read: the crate says where the loop's first pass began
+ * (idle_mark), and only reads from there on belong to it. Words read before
+ * it are dropped when the list is full or when the core parks.
+ */
+static void dsp_exact_watch(SonicHDSPDSPState *s, unsigned word)
+{
+    uint32_t cc = s->jit ? sonic_dsp_jit_cycles(s->jit) : 0;
+    unsigned victim = 0;
+
+    if (!s->hub->dsp_exact || s->watch_all) {
+        return;
+    }
+    for (unsigned i = 0; i < s->nwatch; i++) {
+        if (s->watch[i] == word) {
+            s->watch_cc[i] = cc;
+            return;
+        }
+        if ((int32_t)(s->watch_cc[i] - s->watch_cc[victim]) < 0) {
+            victim = i;
+        }
+    }
+    if (s->nwatch < ARRAY_SIZE(s->watch)) {
+        victim = s->nwatch++;
+    } else if (sonic_dsp_jit_idle_armed(s->jit) &&
+               (int32_t)(s->watch_cc[victim] -
+                         sonic_dsp_jit_idle_mark(s->jit)) >= 0) {
+        s->watch_all = true;            /* every one belongs to the loop */
+        return;
+    }
+    s->watch[victim] = word;
+    s->watch_cc[victim] = cc;
+}
+
+/* Whether a read at core cycle count @cc belongs to the loop being parked. */
+static bool dsp_exact_loop_read(const SonicHDSPDSPState *s, bool any,
+                                uint32_t cc)
+{
+    return any && (int32_t)(cc - sonic_dsp_jit_idle_mark(s->jit)) >= 0;
+}
+
+static bool dsp_exact_loop_read_timer(const SonicHDSPDSPState *s)
+{
+    return dsp_exact_loop_read(s, s->exact_timer_read, s->timer_read_cc);
+}
+
+/* Keep only the words the loop read. */
+static void dsp_exact_watch_loop(SonicHDSPDSPState *s)
+{
+    uint32_t mark = sonic_dsp_jit_idle_mark(s->jit);
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < s->nwatch; i++) {
+        if ((int32_t)(s->watch_cc[i] - mark) >= 0) {
+            s->watch[n] = s->watch[i];
+            s->watch_cc[n++] = s->watch_cc[i];
+        }
+    }
+    s->nwatch = n;
+}
+
+/* A write that changed a word wakes the cores parked on it, and only them. */
+static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word)
+{
+    SonicHDSPState *h = a->hub;
+    uint8_t mask;
+
+    if (!h->dsp_exact) {
+        return;
+    }
+    mask = (h->io_watch[word] | h->io_watch_all) & ~(1u << (a->index & 7));
+    for (unsigned n = 0; mask && n < SONIC_HDSP_NUM_DSP; n++) {
+        if ((mask & (1u << n)) && h->dsp[n]) {
+            if (h->dsp[n]->exact_parked) {
+                qatomic_inc(&h->dsp_word_wakes);
+            }
+            dsp_exact_wake(h->dsp[n], dsp_exact_now(a));
+        }
+    }
+}
+
+/*
+ * The clock of the first timer event that could raise an interrupt or serve
+ * a DMA channel, or ~0: a parked core wakes there. Timers count lazily from
+ * timer_clk, two clocks to an event.
+ */
+static uint64_t dsp_exact_timer_deadline(const SonicHDSPDSPState *s)
+{
+    uint64_t best = UINT64_MAX;
+
+    for (unsigned n = 0; n < SONIC_DSP_NTIMER; n++) {
+        const SonicDspTimer *t = &s->timer[n];
+        bool dma = false;
+        uint64_t ev = UINT64_MAX;
+
+        if (!(t->tcsr & TCSR_TE)) {
+            continue;
+        }
+        for (unsigned c = 0; c < SONIC_DSP_NDMA; c++) {
+            dma |= (s->dma[c].dcr & DCR_DE) &&
+                   ((s->dma[c].dcr >> 11) & 0x1f) == 0x10 + n;
+        }
+        if ((t->tcsr & TCSR_TCIE) || dma) {
+            ev = ((t->tcpr - t->tcr) & 0xffffff) + 1;
+        }
+        if (t->tcsr & TCSR_TOIE) {
+            ev = MIN(ev, (0xffffff - t->tcr) + 1);
+        }
+        if (ev != UINT64_MAX) {
+            best = MIN(best, s->timer_clk + 2 * ev - s->cyc_rem);
+        }
+    }
+    return best;
+}
+
+static bool dsp_exact_can_park(const SonicHDSPDSPState *s)
+{
+    return !s->hc_raised;
+}
+
+/* Core clocks to nanoseconds and back (rounding up), for the slot clock. */
+static int64_t clk_to_ns(const SonicHDSPState *h, uint64_t clk)
+{
+    return muldiv64(clk, NANOSECONDS_PER_SECOND, h->dsp_clock);
+}
+
+static uint64_t ns_to_clk(const SonicHDSPState *h, int64_t ns)
+{
+    uint64_t c = muldiv64(ns, h->dsp_clock, NANOSECONDS_PER_SECOND);
+
+    return clk_to_ns(h, c) < ns ? c + 1 : c;
+}
+
+/* The clock of this core's next slot, frame sync or timer event. */
+static uint64_t dsp_exact_next_stop(SonicHDSPDSPState *s, uint64_t pos)
+{
+    SonicHDSPState *h = s->hub;
+    int64_t tns = clk_to_ns(h, pos);
+    int64_t slot = essi_next_slot_one(s, tns);
+    int64_t frame = frame_time(h, s->frame_count + 1);
+    uint64_t stop = ns_to_clk(h, MIN(slot, frame));
+
+    stop = MIN(stop, dsp_exact_timer_deadline(s));
+    return MAX(stop, pos + 1);
+}
+
+/* The core's timers, slots and frame syncs that fall due by @pos. */
+static void dsp_exact_tick(SonicHDSPDSPState *s, uint64_t pos)
+{
+    SonicHDSPState *h = s->hub;
+    bool was = s->exact_post;
+    int64_t tns;
+
+    if (!dsp_alive(s)) {
+        return;
+    }
+    if (!s->exact_running) {
+        s->exact_post = true;
+    }
+    if (pos > s->timer_clk) {
+        uint64_t c = pos - s->timer_clk;
+
+        s->timer_clk = pos;
+        dsp_post_run(s, c);
+    }
+    tns = clk_to_ns(h, pos);
+    if (!s->exact_ev_init) {
+        s->exact_ev_init = true;
+        s->frame_count = frames_at(h, tns);
+        for (unsigned k = 0; k < SONIC_DSP_NESSI; k++) {
+            s->essi[k].slot_armed = 0;
+        }
+    }
+    essi_slots_fire_one(s, tns);
+    while (frame_time(h, s->frame_count + 1) <= tns) {
+        s->frame_count++;
+        essi_frame(s);
+    }
+    s->exact_post = was;
+}
+
+/*
+ * The end of the next stretch, and whether it stops at one of the core's own
+ * events (stepped, so the event is on time) or only at the run's goal (a
+ * block may overrun it: the overrun is private work, and a poller keeps its
+ * idle proof).
+ */
+static uint64_t dsp_exact_segment(SonicHDSPDSPState *s, uint64_t pos)
+{
+    uint64_t stop = dsp_exact_next_stop(s, pos);
+
+    sonic_dsp_jit_set_step_below(s->jit, stop <= s->exact_goal ? 64 : 0);
+    return MIN(stop, s->exact_goal);
+}
+
+#ifdef CONFIG_DSP56300_JIT
+/*
+ * The JIT spent a stretch: fire what fell due and give the next one, up to
+ * the run's goal. A core in WAIT or STOP has its time pass here.
+ */
+static int32_t dsp_exact_refill(SonicHDSPDSPState *s)
+{
+    uint64_t pos = dsp_pos(s), nxt;
+    unsigned why = sonic_dsp_jit_exit_reason(s->jit);
+
+    qatomic_inc(&s->hub->dsp_refills);
+    dsp_exact_tick(s, pos);
+    if (why == 1 || why == 4 || pos >= s->exact_goal) {
+        return 0;
+    }
+    if (why == 3) {
+        s->run_pos0 += s->exact_goal - pos;
+        return 0;
+    }
+    if (why == 2) {
+        nxt = MIN(s->exact_goal, dsp_exact_next_stop(s, pos));
+        s->run_pos0 += nxt - pos;
+        dsp_exact_tick(s, nxt);
+        return nxt >= s->exact_goal ? 0 : 1;
+    }
+    dsp_exact_watch_reset(s);
+    nxt = dsp_exact_segment(s, pos);
+    return MIN(nxt - pos, INT32_MAX);
+}
+#endif
+
+static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
+{
+    uint64_t pos0 = s->clk_pos, pos = pos0;
+
+    s->exact_goal = pos0 + cycles;
+    dsp_exact_tick(s, pos0);
+    while (pos < s->exact_goal) {
+        uint64_t nxt = dsp_exact_segment(s, pos);
+        uint32_t cc0 = sonic_dsp_jit_cycles(s->jit);
+        unsigned why;
+
+        dsp_exact_watch_reset(s);
+        s->run_pos0 = pos;
+        s->run_cc0 = cc0;
+        s->exact_running = true;
+        dsp_core_run(s, nxt - pos);
+        pos = dsp_pos(s);
+        s->exact_running = false;
+        why = sonic_dsp_jit_exit_reason(s->jit);
+        if (why == 4 || why == 3) {
+            pos = MAX(pos, s->exact_goal);
+        } else if (why == 1 && dsp_exact_loop_read_timer(s)) {
+            qatomic_inc(&s->hub->dsp_park_timer_refused);
+        } else if (why == 1 && dsp_exact_can_park(s)) {
+            s->exact_parked = true;     /* until something can change it */
+            s->park_pos = pos;
+            s->park_until = MIN(dsp_exact_timer_deadline(s),
+                                dsp_exact_next_stop(s, pos));
+            s->park_period = MAX(sonic_dsp_jit_idle_period(s->jit), 1);
+            s->park_events = dsp_exact_loop_read(s, s->read_periph,
+                                                 s->periph_cc) ||
+                             sonic_dsp_jit_idle_reads_ram(s->jit);
+            dsp_exact_watch_loop(s);
+            for (unsigned i = 0; !s->watch_all && i < s->nwatch; i++) {
+                s->hub->io_watch[s->watch[i]] |= 1u << (s->index & 7);
+            }
+            if (s->watch_all) {
+                s->hub->io_watch_all |= 1u << (s->index & 7);
+                qatomic_inc(&s->hub->dsp_parks_all);
+            }
+            qatomic_inc(&s->hub->dsp_parks);
+            break;
+        }
+    }
+    s->clk_pos = pos;
+    if (pos > s->timer_clk) {
+        uint64_t c = pos - s->timer_clk;
+
+        s->timer_clk = pos;
+        s->exact_post = true;
+        dsp_post_run(s, c);
+        s->exact_post = false;
+    }
+}
+
+/* Bring a core to @target; a parked one wakes at its timer event first. */
+static void dsp_exact_catch(SonicHDSPDSPState *s, uint64_t target)
+{
+    for (;;) {
+        if (s->exact_parked) {
+            uint64_t until = s->park_until;
+
+            if (until > target) {
+                return;
+            }
+            if (!s->park_events) {
+                /*
+                 * Its events happen on time without entering the core, once
+                 * the peers are at that time: a write before it wakes the
+                 * core first.
+                 */
+                s->exact_busy = true;
+                dsp_exact_sync_to(s, until);
+                s->exact_busy = false;
+                if (s->exact_parked) {
+                    s->exact_at = until;
+                    dsp_exact_tick(s, until);
+                    s->exact_at = 0;
+                }
+                if (s->exact_parked) {
+                    s->park_until = MIN(dsp_exact_timer_deadline(s),
+                                        dsp_exact_next_stop(s, until));
+                    continue;
+                }
+            }
+        }
+        if (s->exact_parked) {
+            uint64_t until = s->park_until;
+
+            /* What a peer writes before @until wakes it there, not later. */
+            s->exact_busy = true;
+            dsp_exact_sync_to(s, until);
+            s->exact_busy = false;
+            if (s->exact_parked) {
+                dsp_exact_wake(s, until);
+                dsp_exact_run(s, until > s->clk_pos ? until - s->clk_pos : 0);
+            }
+        }
+        if (s->clk_pos < target) {
+            dsp_exact_run(s, target - s->clk_pos);
+        }
+        if (!s->exact_parked || s->park_until > target) {
+            return;
+        }
+    }
+}
+
+static void dsp_exact_run_to(SonicHDSPDSPState *s, uint64_t target)
+{
+    if (!dsp_alive(s)) {
+        s->exact_parked = false;
+        s->clk_pos = s->timer_clk = MAX(s->clk_pos, target);
+    } else {
+        dsp_exact_catch(s, target);
+    }
+}
+
+/*
+ * Before an access that other cores can see, bring them to this core's
+ * time: lower-numbered cores past it (they go first on a tie). A core
+ * already inside run() is ahead of everything it waits for; a parked one
+ * does nothing a peer can see.
+ */
+static void dsp_exact_sync_to(SonicHDSPDSPState *a, uint64_t t)
+{
+    SonicHDSPState *h = a->hub;
+
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *b = h->dsp[n];
+        uint64_t need = t + (n < a->index ? 1 : 0);
+
+        if (b && b != a && !b->exact_running && !b->exact_busy &&
+            dsp_alive(b) &&
+            (b->exact_parked ? b->park_until <= need : b->clk_pos < need)) {
+            dsp_exact_catch(b, need);
+        }
+    }
+}
+
+static void dsp_exact_sync(SonicHDSPDSPState *a)
+{
+    if (a->hub->dsp_exact) {
+        dsp_exact_sync_to(a, dsp_exact_now(a));
+    }
+}
+
+/* Timers are counted lazily: up to the core's time when one is touched. */
+static void dsp_exact_timers(SonicHDSPDSPState *s)
+{
+    uint64_t pos;
+
+    if (!s->hub->dsp_exact || !dsp_alive(s)) {
+        return;
+    }
+    pos = dsp_exact_now(s);
+    if (pos > s->timer_clk) {
+        uint64_t c = pos - s->timer_clk;
+
+        s->timer_clk = pos;
+        dsp_timers_advance(s, c);
+    }
+}
+
 static void dsp_run_cores(SonicHDSPState *h, int64_t ns)
 {
     uint64_t total = (uint64_t)ns * h->dsp_clock + h->dsp_ns_rem;
 
     h->dsp_ns_rem = total % NANOSECONDS_PER_SECOND;
+    if (h->dsp_exact) {
+        h->exact_target += total / NANOSECONDS_PER_SECOND;
+        for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+            if (h->dsp[n]) {
+                dsp_exact_run_to(h->dsp[n], h->exact_target);
+            }
+        }
+        return;
+    }
     for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
         if (h->dsp[n]) {
             dsp_run_core(h->dsp[n], total / NANOSECONDS_PER_SECOND);
@@ -2257,6 +2828,15 @@ static void dsp_advance(SonicHDSPState *h, int64_t now)
     int64_t t = MAX(h->dsp_last_ns, now - DSP_MAX_CATCHUP_NS);
     int64_t next_frame;
     unsigned ticks = 0, slots = 0;
+
+    if (h->dsp_exact) {
+        /* The cores fire their own slots and frame syncs as they run. */
+        if (now > t) {
+            dsp_run_cores(h, now - t);
+        }
+        h->dsp_last_ns = MAX(h->dsp_last_ns, now);
+        return;
+    }
 
     while (t < now) {
         int64_t t1, slot_t;
@@ -2415,6 +2995,9 @@ static int32_t dsp_refill(void *opaque)
     DspAdv *a = s->adv;
     uint64_t next;
 
+    if (s->hub->dsp_exact) {
+        return dsp_exact_refill(s);
+    }
     if (!a) {
         return 0;
     }
@@ -2741,6 +3324,20 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
     if (h->dsp_skew_ns > NANOSECONDS_PER_SECOND) {
         error_setg(errp, "sgi-sonic-hdsp: x-dsp-skew-ns must be at most 1 s");
         return false;
+    }
+    if (h->dsp_exact &&
+        (!h->dsp_jit || h->dsp_threads_prop == ON_OFF_AUTO_ON)) {
+        error_setg(errp, "sgi-sonic-hdsp: x-dsp-exact needs dsp-engine=jit "
+                   "and dsp-threads=off");
+        return false;
+    }
+    if (h->dsp_exact && h->essi1_chain) {
+        error_setg(errp, "sgi-sonic-hdsp: x-essi1-chain is not ordered by "
+                   "x-dsp-exact");
+        return false;
+    }
+    if (h->dsp_exact) {
+        h->dsp_threads_prop = ON_OFF_AUTO_OFF;
     }
     /* Threads would make icount and record/replay nondeterministic. */
     if (h->dsp_threads_prop == ON_OFF_AUTO_AUTO) {

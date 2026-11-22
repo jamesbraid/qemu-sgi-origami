@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/loops.rs b/crates/emu/src/emit/loops.rs
+index e23f33c..45cfa51 100644
+--- a/crates/emu/src/emit/loops.rs
++++ b/crates/emu/src/emit/loops.rs
+@@ -497,6 +497,7 @@ impl<'a> Emitter<'a> {
+         self.store_bool(OFF_REP_RESUME, off);
+         let lc_val = self.load_reg(reg::LC);
+         self.emit_rep_iterations(target_pc, lc_val);
++        self.loop_end = self.pending_cycles + self.cycles_flushed;
+         let len = decode::instruction_length(&decode::decode(self.map.read_pram(target_pc)));
+         let next = self
+             .builder
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 0633bd8..05f747c 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -368,6 +368,8 @@ pub struct Emitter<'a> {
+     inst_cycles: i64,
+     /// Inline REP and DO loops emitted.
+     inline_loops: u32,
++    /// `pending_cycles + cycles_flushed` where the last inline loop ended.
++    loop_end: i64,
+     /// Stack of deferred-load scopes. Bottom element = entry scope.
+     /// Loop scopes are pushed/popped on top.
+     scope_stack: Vec<DeferredScope>,
+@@ -539,6 +541,7 @@ impl<'a> Emitter<'a> {
+             cycles_flushed: 0,
+             inst_cycles: 0,
+             inline_loops: 0,
++            loop_end: 0,
+             scope_stack: vec![entry_scope],
+             instructions_block,
+             sm_needs_sat_var,
+@@ -577,6 +580,12 @@ impl<'a> Emitter<'a> {
+         self.read_ram
+     }
+ 
++    /// Most cycles the code emitted so far can take after its last inline
++    /// loop ends (the whole of it when there is none), summed as `cycle_bound`.
++    pub fn tail_bound(&self) -> Option<u32> {
++        Some((self.pending_cycles + self.cycles_flushed - self.loop_end) as u32)
++    }
++
+     /// Most cycles one run of the code emitted so far can take: every
+     /// cycle charged on any path, summed. None once an inline loop is in.
+     pub fn cycle_bound(&self) -> Option<u32> {
+@@ -1952,6 +1961,7 @@ impl<'a> Emitter<'a> {
+                 }
+                 self.called_out = false;
+                 self.emit_rep_inline(&inst, pc);
++                self.loop_end = self.pending_cycles + self.cycles_flushed;
+                 // REP consumes itself (1 word) + the repeated instruction
+                 let rep_inst_pc = pc + 1;
+                 let rep_opcode = self.map.read_pram(rep_inst_pc);
+@@ -1977,6 +1987,7 @@ impl<'a> Emitter<'a> {
+                 if !is_forever && Self::is_do_body_inlineable(self.map, pc + 2, la, stop_pc) {
+                     self.called_out = false;
+                     self.emit_do_inline(&inst, pc, la);
++                    self.loop_end = self.pending_cycles + self.cycles_flushed;
+                     // Count body instructions for the max_len budget.
+                     let body_count = Self::count_body_instructions(self.map, pc + 2, la);
+                     count += 1 + body_count; // +1 for the DO itself
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index e38358d..6e47c0f 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -49,6 +49,8 @@ struct CompiledBlock {
+     reads_ram: bool,
+     /// Most cycles one dispatch can take; None when an inline loop is inside.
+     max_cycles: Option<u32>,
++    /// Most cycles a dispatch can take after its last inline loop ends.
++    tail_cycles: Option<u32>,
+ }
+ 
+ /// Code cache: flat array indexed by start_pc.
+@@ -347,7 +349,7 @@ pub struct JitStats {
+ /// A retained translation: the words it was compiled from, the function,
+ /// and whether the block ended at the instruction cap rather than at a
+ /// terminator.
+-type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>);
++type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>, Option<u32>);
+ 
+ /// Whether PRAM still holds `words` starting at `start_pc`. Two translations
+ /// of a range are interchangeable exactly when its words are unchanged, so
+@@ -483,6 +485,13 @@ impl JitEngine {
+         self.compile_block(start_pc, u32::MAX, 0, &state.map).max_cycles
+     }
+ 
++    /// The tail bound `compile_block` records for the block at `start_pc`.
++    #[doc(hidden)]
++    pub fn block_tail_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
++        self.compile_sc = state.sc_mode();
++        self.compile_block(start_pc, u32::MAX, 0, &state.map).tail_cycles
++    }
++
+     /// Instruction cap for the blocks this engine compiles; the bench
+     /// that prices translation against block length sets it.
+     #[doc(hidden)]
+@@ -950,7 +959,7 @@ impl JitEngine {
+     ) -> CompiledBlock {
+         self.compile_sc = sc;
+         if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+-            for (words, func, ends_open, no_stores, reads_ram, max_cycles) in candidates {
++            for (words, func, ends_open, no_stores, reads_ram, max_cycles, tail_cycles) in candidates {
+                 if pram_matches(map, start_pc, words) {
+                     self.stats.cache_hits += 1;
+                     return CompiledBlock {
+@@ -962,6 +971,7 @@ impl JitEngine {
+                         no_stores: *no_stores,
+                         reads_ram: *reads_ram,
+                         max_cycles: *max_cycles,
++                        tail_cycles: *tail_cycles,
+                     };
+                 }
+             }
+@@ -988,6 +998,7 @@ impl JitEngine {
+                 block.no_stores,
+                 block.reads_ram,
+                 block.max_cycles,
++                block.tail_cycles,
+             ));
+         self.translation_count += 1;
+         self.stats.retained = self.translation_count as u64;
+@@ -1006,6 +1017,7 @@ impl JitEngine {
+         let mut no_stores;
+         let mut reads_ram;
+         let mut max_cycles;
++        let mut tail_cycles;
+         let mut split = None;
+         let t_emit = std::time::Instant::now();
+         loop {
+@@ -1028,6 +1040,7 @@ impl JitEngine {
+             no_stores = !emitter.stored();
+             reads_ram = emitter.read_ram();
+             max_cycles = emitter.cycle_bound();
++            tail_cycles = emitter.tail_bound();
+             // An access to a callback region is an interaction with the
+             // outside, so it starts a block: compile again, cut before the
+             // first such instruction that is not the block's first.
+@@ -1054,6 +1067,7 @@ impl JitEngine {
+             no_stores,
+             reads_ram,
+             max_cycles,
++            tail_cycles,
+         }
+     }
+ 
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+index 349a138..b09ffd8 100644
+--- a/crates/emu/tests/blockdiff.rs
++++ b/crates/emu/tests/blockdiff.rs
+@@ -553,3 +553,24 @@ fn rep_in_a_do_stops_at_the_limit() {
+         assert_eq!((step.pc, step.cycles, &step.regs), (block.pc, block.cycles, &block.regs), "limit {limit}");
+     }
+ }
++
++/// The tail bound counts what follows a block's last inline loop, and is
++/// the whole bound without one.
++#[test]
++fn tail_bound_counts_after_the_loop() {
++    let (mut p, mut x, mut y) = (vec![0u32; PRAM], vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
++    let mut jit = JitEngine::new(PRAM);
++    // do #3,$2 / add x0,a, then WAIT; then the same with two adds after.
++    let a = [0x060380, 0x000002, 0x200040, 0x000087];
++    let b = [0x060380, 0x000002, 0x200040, 0x200048, 0x200048, 0x000087];
++    let s = ram_state(&a, &mut p, &mut x, &mut y);
++    let tail_a = jit.block_tail_bound(&s, 0).unwrap();
++    let s = ram_state(&b, &mut p, &mut x, &mut y);
++    let mut jit = JitEngine::new(PRAM);
++    let tail_b = jit.block_tail_bound(&s, 0).unwrap();
++    assert_eq!(tail_b, tail_a + 2, "two one-cycle adds after the loop");
++    let straight = [0x200040, 0x200048, 0x000087];
++    let s = ram_state(&straight, &mut p, &mut x, &mut y);
++    let mut jit = JitEngine::new(PRAM);
++    assert_eq!(jit.block_tail_bound(&s, 0), jit.block_cycle_bound(&s, 0));
++}

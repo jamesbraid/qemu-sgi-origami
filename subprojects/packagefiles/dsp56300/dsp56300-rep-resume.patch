@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 286f940..c5aaeb0 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -629,6 +629,10 @@ pub struct DspState {
+     /// Cycles an inline DO may run in one block dispatch: it ends at a
+     /// pass boundary before a pass would take it past this.
+     pub loop_limit: i32,
++    /// An inline REP stopped at `loop_limit` with passes left: `loop_rep` is
++    /// set and PC is at its target, so the step path or a REP continuation
++    /// (`JitEngine::compile_rep_continuation`) finishes it.
++    pub rep_resume: bool,
+     /// Shadow word budget of the instruction currently executing, spilled
+     /// by JIT code immediately before calls that can post a core fault
+     /// (stack errors). Consumed as `InterruptPipeline::fault_budget` when
+@@ -701,6 +705,7 @@ impl DspState {
+             exit_requested: false,
+             block_cycles: 0,
+             loop_limit: crate::emit::INLINE_LOOP_QUANTUM,
++            rep_resume: false,
+             fault_budget_hint: INVALID_FAULT_BUDGET,
+             power_state: PowerState::Normal,
+             interrupts: InterruptPipeline::new(),
+@@ -860,6 +865,7 @@ impl DspState {
+                     self.pc_advance = 0; // stay on instruction
+                 } else {
+                     self.loop_rep = false;
++                    self.rep_resume = false;
+                     self.registers[reg::LC] = self.registers[reg::TEMP];
+                     self.rep_truncate_armed_window();
+                 }
+diff --git a/crates/emu/src/emit/loops.rs b/crates/emu/src/emit/loops.rs
+index 1ec9ba5..e23f33c 100644
+--- a/crates/emu/src/emit/loops.rs
++++ b/crates/emu/src/emit/loops.rs
+@@ -485,9 +485,31 @@ impl<'a> Emitter<'a> {
+ 
+         let lc_val = self.emit_rep_lc_value(rep_inst);
+         self.store_reg(reg::LC, lc_val);
++        self.emit_rep_iterations(rep_pc + 1, lc_val);
++    }
+ 
+-        // 2. Decode the next instruction (the one to repeat)
+-        let next_pc = rep_pc + 1;
++    /// The step path's mid-REP state after a bail: `run()` can finish the
++    /// REP by stepping, or through `emit_rep_continuation`.
++    pub fn emit_rep_continuation(&mut self, target_pc: u32) {
++        self.inline_loops += 1;
++        let off = self.builder.ins().iconst(types::I8, 0);
++        self.store_bool(OFF_LOOP_REP, off);
++        self.store_bool(OFF_REP_RESUME, off);
++        let lc_val = self.load_reg(reg::LC);
++        self.emit_rep_iterations(target_pc, lc_val);
++        let len = decode::instruction_length(&decode::decode(self.map.read_pram(target_pc)));
++        let next = self
++            .builder
++            .ins()
++            .iconst(types::I32, (target_pc + len) as i64);
++        self.store_pc(next);
++        self.set_inst_len(len);
++    }
++
++    /// LC passes of the instruction at `next_pc`, then LC back from TEMP.
++    /// A pass that would take the block past `DspState::loop_limit` is
++    /// left to the step path's REP state (`loop_rep`, PC at the target).
++    fn emit_rep_iterations(&mut self, next_pc: u32, lc_val: Value) {
+         let next_opcode = self.map.read_pram(next_pc);
+         let next_next_word = self.map.read_pram(mask_pc(next_pc + 1));
+         let next_inst = decode::decode(next_opcode);
+@@ -534,7 +556,9 @@ impl<'a> Emitter<'a> {
+         // Each iteration re-enters here with the quarter possibly elided.
+         self.eunz_current = false;
+         let lc_cur = self.load_reg(reg::LC);
++        let pass_start = self.pending_cycles + self.cycles_flushed;
+         self.emit_instruction(&next_inst, next_pc, next_next_word);
++        let pass = self.pending_cycles + self.cycles_flushed - pass_start;
+ 
+         // 5. Decrement LC and branch: back to the top, or out.
+         self.flush_pending_cycles(); // flush body cycles once per iteration
+@@ -543,9 +567,8 @@ impl<'a> Emitter<'a> {
+         // helper call - a pure overwrite, dead on every iteration but the
+         // last - defers to the loop exit and runs once, on the final
+         // iteration's result; the sticky/overwrite V/C/L/SM half still
+-        // lands per iteration. REP is not preemptible (silicon locks out
+-        // interrupts for its duration, and no quantum check is emitted),
+-        // so the exit is the only materialization site.
++        // lands per iteration. The exit and the loop-limit bail are where it
++        // materializes.
+         let deferred_nz = if self.defer_hazard_sites == hazard_mark {
+             self.flush_pending_flags_backedge_deferring_eunz()
+         } else {
+@@ -571,7 +594,12 @@ impl<'a> Emitter<'a> {
+         // body-bottom flush.
+         self.flush_reg(reg::LC);
+         let done = self.builder.ins().icmp(IntCC::Equal, new_lc, zero);
+-        self.builder.ins().brif(done, loop_exit, &[], loop_top, &[]);
++        let again = self.builder.create_block();
++        self.builder.ins().brif(done, loop_exit, &[], again, &[]);
++        self.builder.switch_to_block(again);
++        self.builder.seal_block(again);
++        self.emit_rep_limit_check(next_pc, pass, deferred_nz);
++        self.builder.ins().jump(loop_top, &[]);
+ 
+         // 6. Pop loop scope and emit pre-loop block with targeted loads
+         self.pop_loop_scope(loop_top);
+@@ -607,6 +635,45 @@ impl<'a> Emitter<'a> {
+         self.flush_reg(reg::LC);
+     }
+ 
++    /// Leave the REP between passes when the next would cross the limit,
++    /// with LC the passes left, as the step path holds a REP in progress.
++    fn emit_rep_limit_check(&mut self, target_pc: u32, pass: i64, deferred_nz: Option<Value>) {
++        let total = self.builder.use_var(self.total_cycles);
++        let limit = self.builder.ins().load(
++            types::I32,
++            Self::flags(),
++            self.state_ptr,
++            offset_of!(DspState, loop_limit) as i32,
++        );
++        let next = self.builder.ins().iadd_imm_s(total, pass);
++        let past = self.builder.ins().icmp(IntCC::SignedGreaterThan, next, limit);
++        let bail = self.builder.create_block();
++        let cont = self.builder.create_block();
++        self.builder.set_cold_block(bail);
++        self.builder.ins().brif(past, bail, &[], cont, &[]);
++
++        self.builder.switch_to_block(bail);
++        self.builder.seal_block(bail);
++        let saved_eunz_current = self.eunz_current;
++        if let Some(result56) = deferred_nz {
++            self.emit_deferred_nz(result56);
++        }
++        self.flush_all_to_memory();
++        let one = self.builder.ins().iconst(types::I8, 1);
++        let zero = self.builder.ins().iconst(types::I8, 0);
++        self.store_bool(OFF_LOOP_REP, one);
++        self.store_bool(OFF_PC_ON_REP, zero);
++        self.store_bool(OFF_REP_RESUME, one);
++        let pc_val = self.builder.ins().iconst(types::I32, target_pc as i64);
++        self.store_pc(pc_val);
++        let ret = self.builder.use_var(self.total_cycles);
++        self.builder.ins().return_(&[ret]);
++
++        self.builder.switch_to_block(cont);
++        self.builder.seal_block(cont);
++        self.eunz_current = saved_eunz_current;
++    }
++
+     /// Emit a DO/DOR instruction as an inline Cranelift loop. The loop body
+     /// [do_pc+2, la] executes LC times inside a native loop with no per-
+     /// iteration run-loop overhead.
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index fdc7426..0633bd8 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -57,6 +57,7 @@ const OFF_REGS: i32 = offset_of!(DspState, registers) as i32;
+ const OFF_STACK: i32 = offset_of!(DspState, stack) as i32;
+ const OFF_LOOP_REP: i32 = offset_of!(DspState, loop_rep) as i32;
+ const OFF_PC_ON_REP: i32 = offset_of!(DspState, pc_on_rep) as i32;
++const OFF_REP_RESUME: i32 = offset_of!(DspState, rep_resume) as i32;
+ const OFF_PC_ADVANCE: i32 = offset_of!(DspState, pc_advance) as i32;
+ const OFF_MEM_WRITE_SINK: i32 = offset_of!(DspState, mem_write_sink) as i32;
+ const OFF_INTERRUPT_STATE: i32 = offset_of!(DspState, interrupts.state) as i32;
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 5689eea..e38358d 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -452,6 +452,30 @@ impl JitEngine {
+         (block.func, block.end_pc)
+     }
+ 
++    /// The block that finishes a REP an inline REP left with
++    /// `DspState::rep_resume` set: it runs the target at `target_pc` LC more
++    /// times (or to the next `loop_limit` stop), restores LC from TEMP and
++    /// ends after the target. `run()` keeps these apart from ordinary blocks.
++    pub fn compile_rep_continuation(
++        &mut self,
++        state: &DspState,
++        target_pc: u32,
++    ) -> unsafe fn(*mut DspState) -> i32 {
++        self.compile_sc = state.sc_mode();
++        self.ctx.func.signature.params.push(AbiParam::new(self.ptr_ty));
++        self.ctx.func.signature.returns.push(AbiParam::new(types::I32));
++        {
++            let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
++            let mut emitter = Emitter::new(builder, self.ptr_ty, &state.map);
++            emitter.set_loop_quantum(self.loop_quantum);
++            emitter.set_sc(self.compile_sc);
++            emitter.emit_rep_continuation(target_pc);
++            let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
++            emitter.finalize_and_return(frontend_config);
++        }
++        self.finalize_function(&format!("dsp_rep_{:04x}", target_pc))
++    }
++
+     /// The bound `compile_block` records for the block at `start_pc`.
+     #[doc(hidden)]
+     pub fn block_cycle_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+index 6026348..349a138 100644
+--- a/crates/emu/tests/blockdiff.rs
++++ b/crates/emu/tests/blockdiff.rs
+@@ -469,3 +469,87 @@ fn loop_limit_ends_a_pass_before_it() {
+         assert_eq!((step.pc, step.cycles, &step.regs), (block.pc, block.cycles, &block.regs));
+     }
+ }
++
++/// An inline REP stopped by `loop_limit` leaves the step path's REP state,
++/// and both the step path and a REP continuation finish it as single steps do.
++#[test]
++fn rep_stops_at_the_limit_and_resumes() {
++    // nop / rep #100 / add x0,a / add x0,b, then WAIT
++    let words = [0x000000, 0x0664A0, 0x200040, 0x200048, 0x000087];
++    let mut regs = [0u32; reg::COUNT];
++    for i in 0..8 {
++        regs[reg::M0 + i] = 0xFF_FFFF;
++    }
++    regs[reg::SR] = 0x0300;
++    regs[reg::X0] = 0x12345;
++    regs[reg::LC] = 7; // the REP saves and restores it
++    let mut pw = vec![0u32; PRAM];
++    pw[..words.len()].copy_from_slice(&words);
++    let case = (regs, pw, vec![0; RAM as usize], vec![0; RAM as usize]);
++    let step = execute(&case, false).unwrap();
++
++    // run() finishing the rest by stepping.
++    for limit in [10, 50, 4096] {
++        let block = execute_limited(&case, limit).unwrap();
++        assert_eq!((step.pc, step.cycles, &step.regs), (block.pc, block.cycles, &block.regs));
++    }
++
++    // Continuations, each stopped at the limit again, then the rest.
++    let (mut p, mut x, mut y) = (vec![0u32; PRAM], vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
++    let mut s = ram_state(&words, &mut p, &mut x, &mut y);
++    s.registers = regs;
++    s.loop_limit = 30;
++    let mut jit = JitEngine::new(PRAM);
++    let (f, _) = jit.compile_block_at(&s, 0);
++    let mut cycles = unsafe { f(&mut s) } as u32;
++    assert!(cycles <= 30 && s.rep_resume && s.loop_rep && s.pc == 2, "{cycles} cycles, pc {}", s.pc);
++    assert!(s.registers[reg::LC] > 0 && s.registers[reg::LC] < 100);
++    // The step path finishing it clears the flag too.
++    {
++        let (mut p2, mut x2, mut y2) = (vec![0u32; PRAM], vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
++        let mut t = ram_state(&words, &mut p2, &mut x2, &mut y2);
++        t.registers = s.registers;
++        (t.pc, t.loop_rep, t.rep_resume) = (s.pc, true, true);
++        let mut jit2 = JitEngine::new(PRAM);
++        while t.loop_rep {
++            t.execute_one(&mut jit2);
++        }
++        assert!(!t.rep_resume && t.pc == 3);
++    }
++    let cont = jit.compile_rep_continuation(&s, 2);
++    let mut stops = 0;
++    while s.rep_resume {
++        let c = unsafe { cont(&mut s) } as u32;
++        assert!(c <= 30, "a continuation ran {c} cycles");
++        cycles += c;
++        stops += 1;
++    }
++    assert!(stops > 2 && !s.loop_rep && s.pc == 3);
++    s.cycle_count = cycles;
++    while s.power_state == PowerState::Normal {
++        s.run(&mut jit, 1000);
++    }
++    assert_eq!((step.pc, step.cycles, &step.regs[..]), (s.pc, s.cycle_count, &s.registers[..]));
++}
++
++/// A REP stopped inside an inlined DO body leaves both loops' state as
++/// single steps would, and run() finishes them.
++#[test]
++fn rep_in_a_do_stops_at_the_limit() {
++    // do #3,$4 / rep #40 / add x0,a / add x0,b / nop, then WAIT
++    let words = [0x060380, 0x000004, 0x0628A0, 0x200040, 0x200048, 0x000000, 0x000087];
++    let mut regs = [0u32; reg::COUNT];
++    for i in 0..8 {
++        regs[reg::M0 + i] = 0xFF_FFFF;
++    }
++    regs[reg::SR] = 0x0300;
++    regs[reg::X0] = 0x12345;
++    let mut pw = vec![0u32; PRAM];
++    pw[..words.len()].copy_from_slice(&words);
++    let case = (regs, pw, vec![0; RAM as usize], vec![0; RAM as usize]);
++    let step = execute(&case, false).unwrap();
++    for limit in [7, 25, 60, 4096] {
++        let block = execute_limited(&case, limit).unwrap();
++        assert_eq!((step.pc, step.cycles, &step.regs), (block.pc, block.cycles, &block.regs), "limit {limit}");
++    }
++}

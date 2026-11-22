@@ -107,6 +107,61 @@ void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles)
     dsp56300_run((Dsp56300Jit *)j, MIN(cycles, INT32_MAX));
 }
 
+uint32_t sonic_dsp_jit_cycles(SonicDspJit *j)
+{
+    return dsp56300_cycle_count((Dsp56300Jit *)j);
+}
+
+uint32_t sonic_dsp_jit_exit_reason(SonicDspJit *j)
+{
+    return dsp56300_exit_reason((Dsp56300Jit *)j);
+}
+
+void sonic_dsp_jit_set_idle_skip(SonicDspJit *j, bool on)
+{
+    dsp56300_set_idle_skip((Dsp56300Jit *)j, on);
+}
+
+void sonic_dsp_jit_set_keep_idle(SonicDspJit *j, bool on)
+{
+    dsp56300_set_keep_idle((Dsp56300Jit *)j, on);
+}
+
+void sonic_dsp_jit_clear_idle(SonicDspJit *j)
+{
+    dsp56300_clear_idle((Dsp56300Jit *)j);
+}
+
+uint32_t sonic_dsp_jit_idle_mark(SonicDspJit *j)
+{
+    return dsp56300_idle_mark((Dsp56300Jit *)j);
+}
+
+bool sonic_dsp_jit_idle_armed(SonicDspJit *j)
+{
+    return dsp56300_idle_armed((Dsp56300Jit *)j);
+}
+
+bool sonic_dsp_jit_idle_reads_ram(SonicDspJit *j)
+{
+    return dsp56300_idle_reads_ram((Dsp56300Jit *)j);
+}
+
+void sonic_dsp_jit_set_idle_report(SonicDspJit *j, bool on)
+{
+    dsp56300_set_idle_report((Dsp56300Jit *)j, on);
+}
+
+uint32_t sonic_dsp_jit_idle_period(SonicDspJit *j)
+{
+    return dsp56300_idle_period((Dsp56300Jit *)j);
+}
+
+void sonic_dsp_jit_set_step_below(SonicDspJit *j, int32_t cycles)
+{
+    dsp56300_set_step_below((Dsp56300Jit *)j, cycles);
+}
+
 void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
                               void *opaque)
 {

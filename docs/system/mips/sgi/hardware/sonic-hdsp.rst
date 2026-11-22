@@ -2228,6 +2228,24 @@ kept up with the clock on its own thread; interpreter cores did not.
   lock: program memory written by the host bootstrap or by the core's own
   DMA invalidates it as before.
 
+``x-dsp-exact`` (JIT only, no threads) orders the cores' accesses to the
+shared RAM and the timer-1 edge into IRQC by core time instead of by
+host scheduling: before such an access the engine brings every other core
+to the accessing core's time, lower-numbered cores first on a tie. A core
+whose loop changes nothing parks on the shared words that loop read (up to
+eight, else any word) and wakes in the pass it would have been in when a
+peer changes one of them, an interrupt reaches it or the host touches it.
+Its own slots, frame syncs, timer events and DMA happen on time without
+entering the core, unless its loop read a peripheral register or RAM, when
+each of them wakes it. Each core fires its own events as it runs, and a
+stretch that ends at one of them is stepped, so the event is on time. The
+option does not support migration, because the JIT blocks it, and refuses
+``x-essi1-chain``. An exact tie at one clock is not tested, and a
+shared-RAM access through a register at a site's first execution can still
+be out of order by under a block (*approximations*). ``x-dsp-wakes``
+counts parked cores woken, ``x-dsp-word-wakes`` those woken by a write that
+changed a word they watch, and ``x-dsp-parks`` the parks.
+
 ``x-dsp-sync`` (test only) keeps the threads parked and runs the cores
 from the main loop a frame at a time in index order, as without threads,
 so the qtests give the same results either way. ``x-iop-sync`` (test only,

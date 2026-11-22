@@ -1,0 +1,325 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -319,6 +319,58 @@
+ uint32_t dsp56300_cycle_count(const Dsp56300Jit *dsp);
+ 
+ /**
++ * Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
++ * skipped, 2 WAIT, 3 STOP, 4 halt.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++uint32_t dsp56300_exit_reason(const Dsp56300Jit *dsp);
++
++/**
++ * Turn the idle-poll skip on or off. Off, a polling loop runs every pass.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_idle_skip(Dsp56300Jit *dsp, bool on);
++
++/**
++ * Read the bit mask of interrupt sources taken since the last call into
++ * `out[0..2]`, and clear it.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`; `out` must hold two words.
++ */
++void dsp56300_take_interrupts_taken(Dsp56300Jit *dsp, uint64_t *out);
++
++/**
++ * With the idle skip on, return at an idle poll without spending the rest
++ * of the budget; read the pass length with `dsp56300_idle_period`.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_idle_report(Dsp56300Jit *dsp, bool on);
++
++/**
++ * Below `cycles` of budget, `dsp56300_run` steps instruction by instruction
++ * so it ends within one instruction of its deadline. Zero: always blocks.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_step_below(Dsp56300Jit *dsp, int32_t cycles);
++
++/**
++ * Cycles of one pass of the idle loop `dsp56300_run` last skipped.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++uint32_t dsp56300_idle_period(const Dsp56300Jit *dsp);
++
++/**
+  * Set the cycle count.
+  *
+  * # Safety
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -266,8 +266,14 @@
+     let dsp = unsafe { &mut *dsp };
+     let map = std::mem::take(&mut dsp.state.map);
+     let refill = dsp.state.refill;
++    let idle_skip = dsp.state.idle_skip;
++    let step_below = dsp.state.step_below;
++    let idle_report = dsp.state.idle_report;
+     dsp.state = DspState::new(map);
++    dsp.state.idle_report = idle_report;
+     dsp.state.refill = refill;
++    dsp.state.idle_skip = idle_skip;
++    dsp.state.step_below = step_below;
+     dsp.jit.invalidate_cache();
+ }
+ 
+@@ -341,6 +347,81 @@
+     dsp.state.cycle_count
+ }
+ 
++/// Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
++/// skipped, 2 WAIT, 3 STOP, 4 halt.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_exit_reason(dsp: *const DspJit) -> u32 {
++    use dsp56300_emu::core::RunExit;
++    let dsp = unsafe { &*dsp };
++    match dsp.state.exit_reason {
++        RunExit::Budget => 0,
++        RunExit::Idle => 1,
++        RunExit::Wait => 2,
++        RunExit::Stop => 3,
++        RunExit::Halt => 4,
++    }
++}
++
++/// Turn the idle-poll skip on or off. Off, a polling loop runs every pass.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_idle_skip(dsp: *mut DspJit, on: bool) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.idle_skip = on;
++}
++
++/// Read the bit mask of interrupt sources taken since the last call into
++/// `out[0..2]`, and clear it.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`; `out` must hold two words.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_take_interrupts_taken(dsp: *mut DspJit, out: *mut u64) {
++    let dsp = unsafe { &mut *dsp };
++    let taken = std::mem::take(&mut dsp.state.interrupts_taken);
++    unsafe {
++        *out = taken[0];
++        *out.add(1) = taken[1];
++    }
++}
++
++/// With the idle skip on, return at an idle poll without spending the rest
++/// of the budget; read the pass length with `dsp56300_idle_period`.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_idle_report(dsp: *mut DspJit, on: bool) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.idle_report = on;
++}
++
++/// Below `cycles` of budget, `dsp56300_run` steps instruction by instruction
++/// so it ends within one instruction of its deadline. Zero: always blocks.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_step_below(dsp: *mut DspJit, cycles: i32) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.step_below = cycles;
++}
++
++/// Cycles of one pass of the idle loop `dsp56300_run` last skipped.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_idle_period(dsp: *const DspJit) -> u32 {
++    let dsp = unsafe { &*dsp };
++    dsp.state.idle_period
++}
++
+ /// Set the cycle count.
+ ///
+ /// # Safety
+@@ -912,6 +993,34 @@
+             dsp56300_destroy(dsp);
+         }
+     }
++
++    #[test]
++    fn test_taken_interrupts_are_read_and_cleared() {
++        unsafe {
++            let dsp = make_dsp();
++            let mut out = [7u64; 2];
++            dsp56300_take_interrupts_taken(dsp, out.as_mut_ptr());
++            assert_eq!(out, [0, 0]);
++            (*dsp).state.interrupts_taken = [0x10, 0x2];
++            dsp56300_take_interrupts_taken(dsp, out.as_mut_ptr());
++            assert_eq!(out, [0x10, 0x2]);
++            dsp56300_take_interrupts_taken(dsp, out.as_mut_ptr());
++            assert_eq!(out, [0, 0]);
++            dsp56300_destroy(dsp);
++        }
++    }
++
++    #[test]
++    fn test_exit_reason_is_reported() {
++        unsafe {
++            let dsp = make_dsp();
++            dsp56300_write_memory(dsp, CMemSpace::P, 0, 0x0C0000); // jmp 0
++            dsp56300_run(dsp, 100);
++            assert_eq!(dsp56300_exit_reason(dsp), 1, "an idle loop");
++            assert!(dsp56300_idle_period(dsp) > 0);
++            dsp56300_destroy(dsp);
++        }
++    }
+ 
+     #[test]
+     fn test_invalidate_cache() {
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -600,6 +600,15 @@
+     /// Why the last `run()` returned, and for `Idle` the cycles of one pass.
+     pub exit_reason: RunExit,
+     pub idle_period: u32,
++    /// Skip an idle poll's remaining budget (default). Off: run every pass.
++    pub idle_skip: bool,
++    /// With the skip on: on finding an idle poll return at once, leaving
++    /// the budget unspent, instead of skipping its time.
++    pub idle_report: bool,
++    /// Below this many cycles of budget `run()` steps one instruction at a
++    /// time instead of running a block, so it ends within an instruction of
++    /// the deadline. Zero: blocks always.
++    pub step_below: i32,
+     /// Bit n: interrupt source n was taken since the embedder last cleared it.
+     pub interrupts_taken: [u64; 2],
+     /// External halt request (set by peripheral callback, checked by run loop)
+@@ -669,6 +678,9 @@
+             refill: None,
+             exit_reason: RunExit::Budget,
+             idle_period: 0,
++            idle_skip: true,
++            idle_report: false,
++            step_below: 0,
+             interrupts_taken: [0; 2],
+             halt_requested: false,
+             exit_requested: false,
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1224,7 +1224,7 @@
+             // Armed stepping above ends with loop_rep still set) or when a
+             // block ended on the legacy fallback for an uninlineable REP
+             // target; step until the REP context retires.
+-            if self.loop_rep {
++            if self.loop_rep || self.cycle_budget < self.step_below {
+                 let consumed = self.step_one(jit);
+                 self.idle = None; // the step path's stores are not tracked
+                 self.cycle_budget -= consumed;
+@@ -1376,7 +1376,10 @@
+             // last time, with no store in between, is a loop waiting on the
+             // outside world: let its time pass, as the interpreter does.
+             self.idle_stored |= !block.no_stores;
+-            if self.pc <= pc && pc - self.pc <= 16 && self.interrupts.state == InterruptState::None
++            if self.idle_skip
++                && self.pc <= pc
++                && pc - self.pc <= 16
++                && self.interrupts.state == InterruptState::None
+             {
+                 if self.idle_stored {
+                     // A store since the last look rules idling out; hashing
+@@ -1389,7 +1392,9 @@
+                         && self.idle_top == top
+                     {
+                         self.idle_period = self.cycle_count.wrapping_sub(self.idle_mark);
+-                        self.cycle_count += self.cycle_budget.max(0) as u32;
++                        if !self.idle_report {
++                            self.cycle_count += self.cycle_budget.max(0) as u32;
++                        }
+                         self.cycle_budget = 0;
+                         self.exit_reason = RunExit::Idle;
+                         break;
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -3567,3 +3567,58 @@
+     s.run(&mut jit, 100);
+     assert_eq!(s.exit_reason, RunExit::Halt);
+ }
++
++#[test]
++fn test_idle_skip_can_be_turned_off() {
++    // `jmp 0` is skipped as idle by default; with the skip off every pass
++    // runs and the run ends on its budget.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x0C0000;
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.idle_skip = false;
++    s.run(&mut jit, 1000);
++    assert_eq!(s.exit_reason, dsp56300_emu::core::RunExit::Budget);
++    assert!(jit.stats.block_entries > 100, "every pass ran");
++}
++
++#[test]
++fn test_step_below_ends_run_at_the_deadline() {
++    // A block of 31 `inc a` overruns a 10-cycle budget by the whole block;
++    // with step_below it ends within one instruction of it.
++    let overrun = |step_below: i32| -> u32 {
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        for w in pram[..31].iter_mut() {
++            *w = 0x000008;
++        }
++        pram[31] = 0x0C0000;
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.step_below = step_below;
++        s.run(&mut jit, 10);
++        s.cycle_count
++    };
++    assert!(overrun(0) >= 31, "a block runs whole");
++    assert_eq!(overrun(64), 10, "stepped to the deadline");
++}
++
++#[test]
++fn test_idle_report_leaves_the_budget_unspent() {
++    // `jmp 0`: with the report on, run() returns at the idle detection with
++    // only the passes it ran counted, and says how long a pass is.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[0] = 0x0C0000;
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.idle_report = true;
++    s.run(&mut jit, 100_000);
++    assert_eq!(s.exit_reason, dsp56300_emu::core::RunExit::Idle);
++    assert!(s.cycle_count < 100, "the budget was not spent: {}", s.cycle_count);
++    assert!(s.idle_period > 0);
++}

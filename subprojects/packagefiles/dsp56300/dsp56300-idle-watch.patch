@@ -1,0 +1,396 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -345,6 +345,47 @@
+ void dsp56300_take_interrupts_taken(Dsp56300Jit *dsp, uint64_t *out);
+ 
+ /**
++ * Keep the idle record across `dsp56300_run` calls (the embedder then
++ * calls `dsp56300_clear_idle` when something can change what a loop reads).
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_keep_idle(Dsp56300Jit *dsp, bool on);
++
++/**
++ * Forget the idle record: the next idle skip needs two fresh arrivals.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_clear_idle(Dsp56300Jit *dsp);
++
++/**
++ * The cycle count at which the armed idle record began.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++uint32_t dsp56300_idle_mark(const Dsp56300Jit *dsp);
++
++/**
++ * Whether an idle record is armed (a loop head has been seen once).
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++bool dsp56300_idle_armed(const Dsp56300Jit *dsp);
++
++/**
++ * Whether the loop the last idle skip found loaded from RAM.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++bool dsp56300_idle_reads_ram(const Dsp56300Jit *dsp);
++
++/**
+  * With the idle skip on, return at an idle poll without spending the rest
+  * of the budget; read the pass length with `dsp56300_idle_period`.
+  *
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -269,7 +269,9 @@
+     let idle_skip = dsp.state.idle_skip;
+     let step_below = dsp.state.step_below;
+     let idle_report = dsp.state.idle_report;
++    let keep_idle = dsp.state.keep_idle;
+     dsp.state = DspState::new(map);
++    dsp.state.keep_idle = keep_idle;
+     dsp.state.idle_report = idle_report;
+     dsp.state.refill = refill;
+     dsp.state.idle_skip = idle_skip;
+@@ -390,6 +392,57 @@
+     }
+ }
+ 
++/// Keep the idle record across `dsp56300_run` calls (the embedder then
++/// calls `dsp56300_clear_idle` when something can change what a loop reads).
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_keep_idle(dsp: *mut DspJit, on: bool) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.keep_idle = on;
++}
++
++/// Forget the idle record: the next idle skip needs two fresh arrivals.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_clear_idle(dsp: *mut DspJit) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.clear_idle();
++}
++
++/// The cycle count at which the armed idle record began.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_idle_mark(dsp: *const DspJit) -> u32 {
++    let dsp = unsafe { &*dsp };
++    dsp.state.idle_mark()
++}
++
++/// Whether an idle record is armed (a loop head has been seen once).
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_idle_armed(dsp: *const DspJit) -> bool {
++    let dsp = unsafe { &*dsp };
++    dsp.state.idle_armed()
++}
++
++/// Whether the loop the last idle skip found loaded from RAM.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_idle_reads_ram(dsp: *const DspJit) -> bool {
++    let dsp = unsafe { &*dsp };
++    dsp.state.idle_ram_reads
++}
++
+ /// With the idle skip on, return at an idle poll without spending the rest
+ /// of the budget; read the pass length with `dsp56300_idle_period`.
+ ///
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -605,6 +605,12 @@
+     /// With the skip on: on finding an idle poll return at once, leaving
+     /// the budget unspent, instead of skipping its time.
+     pub idle_report: bool,
++    /// Keep the idle record across `run()` calls. The embedder clears it
++    /// (`clear_idle`) on anything that can change what the loop reads.
++    pub keep_idle: bool,
++    /// The loop the last idle skip found read RAM (not only callbacks).
++    pub idle_ram_reads: bool,
++    pub(crate) idle_ram: bool,
+     /// Below this many cycles of budget `run()` steps one instruction at a
+     /// time instead of running a block, so it ends within an instruction of
+     /// the deadline. Zero: blocks always.
+@@ -680,6 +686,9 @@
+             idle_period: 0,
+             idle_skip: true,
+             idle_report: false,
++            keep_idle: false,
++            idle_ram_reads: false,
++            idle_ram: false,
+             step_below: 0,
+             interrupts_taken: [0; 2],
+             halt_requested: false,
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -4,6 +4,7 @@
+     /// Emit an inline load from a Buffer region at a constant address.
+     /// The base pointer is baked as an immediate -- zero overhead.
+     pub(super) fn emit_buffer_load(&mut self, base: *mut u32, idx: u32) -> Value {
++        self.read_ram = true;
+         let base_val = self.builder.ins().iconst(self.ptr_ty, base as i64);
+         let byte_off = (idx as i64) * 4;
+         self.builder.ins().load(
+@@ -56,6 +57,7 @@
+         offset: u32,
+         addr: Value,
+     ) -> Value {
++        self.read_ram = true;
+         let elem_addr = self.emit_buffer_elem_addr(base, start, offset, addr);
+         self.builder
+             .ins()
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -441,6 +441,8 @@
+     sr_written: bool,
+     /// Some instruction in the block stores to memory.
+     stored: bool,
++    /// Whether the code emitted so far loads from a buffer region (RAM).
++    read_ram: bool,
+     /// The instruction being emitted calls out to a callback or region walk.
+     called_out: bool,
+     /// Plain-instruction callback accesses at constant addresses, in order.
+@@ -547,6 +549,7 @@
+             sc: false,
+             sr_written: false,
+             stored: false,
++            read_ram: false,
+             called_out: false,
+             callback_pcs: Vec::new(),
+             in_plain: false,
+@@ -559,6 +562,11 @@
+         self.stored
+     }
+ 
++    /// Whether the code emitted so far loads from RAM (a buffer region).
++    pub fn read_ram(&self) -> bool {
++        self.read_ram
++    }
++
+     /// Compile for Sixteen-bit Compatibility mode (SR.SC set).
+     pub fn set_sc(&mut self, sc: bool) {
+         self.sc = sc;
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -45,6 +45,8 @@
+     /// The block stores to no memory, so a pass that leaves the registers
+     /// as they were changed nothing.
+     no_stores: bool,
++    /// The block loads from RAM.
++    reads_ram: bool,
+ }
+ 
+ /// Code cache: flat array indexed by start_pc.
+@@ -343,7 +345,7 @@
+ /// A retained translation: the words it was compiled from, the function,
+ /// and whether the block ended at the instruction cap rather than at a
+ /// terminator.
+-type Translation = (Box<[u32]>, CompiledFn, bool, bool);
++type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool);
+ 
+ /// Whether PRAM still holds `words` starting at `start_pc`. Two translations
+ /// of a range are interchangeable exactly when its words are unchanged, so
+@@ -902,7 +904,7 @@
+     ) -> CompiledBlock {
+         self.compile_sc = sc;
+         if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+-            for (words, func, ends_open, no_stores) in candidates {
++            for (words, func, ends_open, no_stores, reads_ram) in candidates {
+                 if pram_matches(map, start_pc, words) {
+                     self.stats.cache_hits += 1;
+                     return CompiledBlock {
+@@ -912,6 +914,7 @@
+                         sc,
+                         ends_open: *ends_open,
+                         no_stores: *no_stores,
++                        reads_ram: *reads_ram,
+                     };
+                 }
+             }
+@@ -936,6 +939,7 @@
+                 block.func,
+                 block.ends_open,
+                 block.no_stores,
++                block.reads_ram,
+             ));
+         self.translation_count += 1;
+         self.stats.retained = self.translation_count as u64;
+@@ -952,6 +956,7 @@
+         let mut end_pc;
+         let mut ends_open;
+         let mut no_stores;
++        let mut reads_ram;
+         let mut split = None;
+         let t_emit = std::time::Instant::now();
+         loop {
+@@ -972,6 +977,7 @@
+             emitter.set_split_before(split);
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
+             no_stores = !emitter.stored();
++            reads_ram = emitter.read_ram();
+             // An access to a callback region is an interaction with the
+             // outside, so it starts a block: compile again, cut before the
+             // first such instruction that is not the block's first.
+@@ -996,6 +1002,7 @@
+             sc: self.compile_sc,
+             ends_open,
+             no_stores,
++            reads_ram,
+         }
+     }
+ 
+@@ -1055,6 +1062,24 @@
+         self.registers[reg::SR] & (1 << sr::SC) != 0
+     }
+ 
++    /// Forget the idle record: the next idle skip needs two fresh arrivals.
++    pub fn clear_idle(&mut self) {
++        self.idle = None;
++        self.idle_stored = false;
++    }
++
++    /// The cycle count at which the armed idle record began: reads the
++    /// embedder saw at or after it belong to the loop being proved idle.
++    pub fn idle_mark(&self) -> u32 {
++        self.idle_mark
++    }
++
++    /// Whether an idle record is armed: a loop head waits for its second
++    /// arrival or a skip.
++    pub fn idle_armed(&self) -> bool {
++        self.idle.is_some()
++    }
++
+     /// Execute exactly one instruction at the current PC.
+     /// Returns cycles consumed. Does not touch cycle_budget.
+     pub fn execute_one(&mut self, jit: &mut JitEngine) -> i32 {
+@@ -1151,7 +1176,9 @@
+ 
+     fn run_budget(&mut self, jit: &mut JitEngine) {
+         self.exit_reason = RunExit::Budget;
+-        self.idle = None; // the host may have changed memory since the last run
++        if !self.keep_idle {
++            self.idle = None; // the host may have changed memory since the last run
++        }
+         self.exit_requested = false;
+         // A request raised between runs is arbitrated after the next
+         // instruction, as the core does, rather than after a whole block.
+@@ -1376,6 +1403,7 @@
+             // last time, with no store in between, is a loop waiting on the
+             // outside world: let its time pass, as the interpreter does.
+             self.idle_stored |= !block.no_stores;
++            self.idle_ram |= block.reads_ram;
+             if self.idle_skip
+                 && self.pc <= pc
+                 && pc - self.pc <= 16
+@@ -1391,6 +1419,7 @@
+                         && self.idle_regs == self.registers
+                         && self.idle_top == top
+                     {
++                        self.idle_ram_reads = self.idle_ram;
+                         self.idle_period = self.cycle_count.wrapping_sub(self.idle_mark);
+                         if !self.idle_report {
+                             self.cycle_count += self.cycle_budget.max(0) as u32;
+@@ -1401,6 +1430,7 @@
+                     }
+                     self.idle = Some(self.pc);
+                     self.idle_mark = self.cycle_count;
++                    self.idle_ram = false;
+                     self.idle_regs = self.registers;
+                     self.idle_top = top;
+                 }
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -3619,6 +3619,60 @@
+     s.idle_report = true;
+     s.run(&mut jit, 100_000);
+     assert_eq!(s.exit_reason, dsp56300_emu::core::RunExit::Idle);
+-    assert!(s.cycle_count < 100, "the budget was not spent: {}", s.cycle_count);
++    assert!(
++        s.cycle_count < 100,
++        "the budget was not spent: {}",
++        s.cycle_count
++    );
+     assert!(s.idle_period > 0);
+ }
++
++#[test]
++fn test_idle_mark_is_where_the_loop_began() {
++    // `inc a; inc a; jmp $2`: the idle loop is the jmp alone; the mark is
++    // after the two `inc` and the first pass of the jmp, not at the start.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..4].copy_from_slice(&[0x000008, 0x000008, 0x0C0002, 0]);
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    s.idle_report = true;
++    s.run(&mut jit, 1000);
++    assert_eq!(s.exit_reason, dsp56300_emu::core::RunExit::Idle);
++    let mark = s.idle_mark();
++    assert!(mark > 0, "after the code that ran before the loop: {mark}");
++    assert!(mark < s.cycle_count, "and before the skip");
++}
++
++#[test]
++fn test_keep_idle_survives_short_runs() {
++    // `jclr #0,x:$10,self` polls a RAM word. With keep_idle the second
++    // arrival may come in a later run() call; without it every call needs
++    // two arrivals of its own, so calls of one pass never prove idle.
++    let run = |keep: bool| -> (u32, bool) {
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..2].copy_from_slice(&[0x0A10A0, 0x000000]); // jset #0,x:$10,$0
++        pram[0] = 0x0A1080; // jclr #0,x:$10,$0: spins while the bit is clear
++        pram[1] = 0x000000;
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.idle_report = true;
++        s.keep_idle = keep;
++        let mut idle_at = 0;
++        for call in 1..=6 {
++            s.run(&mut jit, 1);
++            if s.exit_reason == dsp56300_emu::core::RunExit::Idle && idle_at == 0 {
++                idle_at = call;
++            }
++        }
++        (idle_at, s.idle_ram_reads)
++    };
++    let (with, ram) = run(true);
++    assert!(with > 0, "proved across calls: {with}");
++    assert!(ram, "the poll reads RAM");
++    let (without, _) = run(false);
++    assert_eq!(without, 0, "never proved without keep_idle");
++}

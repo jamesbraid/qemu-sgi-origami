@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+index 219cec1..ab159c2 100644
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -318,6 +318,16 @@ void dsp56300_set_halt_requested(Dsp56300Jit *dsp, bool halt);
+  */
+ uint32_t dsp56300_cycle_count(const Dsp56300Jit *dsp);
+ 
++/**
++ * Inside a memory callback, the cycles the running block spent before the
++ * instruction making the access: the access is at `dsp56300_cycle_count`
++ * plus this.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++uint32_t dsp56300_block_cycles(const Dsp56300Jit *dsp);
++
+ /**
+  * Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
+  * skipped, 2 WAIT, 3 STOP, 4 halt.
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+index a037a39..b9cae3e 100644
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -349,6 +349,18 @@ pub unsafe extern "C" fn dsp56300_cycle_count(dsp: *const DspJit) -> u32 {
+     dsp.state.cycle_count
+ }
+ 
++/// Inside a memory callback, the cycles the running block spent before the
++/// instruction making the access: the access is at `dsp56300_cycle_count`
++/// plus this.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_block_cycles(dsp: *const DspJit) -> u32 {
++    let dsp = unsafe { &*dsp };
++    dsp.state.block_cycles
++}
++
+ /// Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
+ /// skipped, 2 WAIT, 3 STOP, 4 halt.
+ ///
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 9956dc9..4a34fe4 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -623,6 +623,9 @@ pub struct DspState {
+     /// executing block to return to the run loop (e.g. halt_requested was
+     /// set by a peripheral callback). Cleared by the run loop after each block.
+     pub exit_requested: bool,
++    /// In a memory callback, the running block's cycles before the accessing
++    /// instruction: the access is at `cycle_count + block_cycles`.
++    pub block_cycles: u32,
+     /// Shadow word budget of the instruction currently executing, spilled
+     /// by JIT code immediately before calls that can post a core fault
+     /// (stack errors). Consumed as `InterruptPipeline::fault_budget` when
+@@ -693,6 +696,7 @@ impl DspState {
+             interrupts_taken: [0; 2],
+             halt_requested: false,
+             exit_requested: false,
++            block_cycles: 0,
+             fault_budget_hint: INVALID_FAULT_BUDGET,
+             power_state: PowerState::Normal,
+             interrupts: InterruptPipeline::new(),
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+index 9d673f6..125c8c1 100644
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -73,6 +73,7 @@ impl<'a> Emitter<'a> {
+         addr: Value,
+     ) -> Value {
+         self.called_out = true;
++        self.emit_store_block_cycles();
+         if self.in_plain && self.callback_pcs.last() != Some(&self.cur_inst_pc) {
+             self.callback_pcs.push(self.cur_inst_pc);
+         }
+@@ -113,6 +114,7 @@ impl<'a> Emitter<'a> {
+         val: Value,
+     ) {
+         self.called_out = true;
++        self.emit_store_block_cycles();
+         if self.in_plain && self.callback_pcs.last() != Some(&self.cur_inst_pc) {
+             self.callback_pcs.push(self.cur_inst_pc);
+         }
+@@ -237,6 +239,7 @@ impl<'a> Emitter<'a> {
+     /// addresses outside the space's RAM.
+     fn emit_read_mem_helper(&mut self, space: MemSpace, addr: Value) -> Value {
+         self.called_out = true;
++        self.emit_store_block_cycles();
+         let fn_ptr = self.builder.ins().iconst(
+             self.ptr_ty,
+             crate::core::jit_read_mem as *const () as usize as i64,
+@@ -259,6 +262,7 @@ impl<'a> Emitter<'a> {
+     /// the space's RAM.
+     fn emit_write_mem_helper(&mut self, space: MemSpace, addr: Value, val: Value) {
+         self.called_out = true;
++        self.emit_store_block_cycles();
+         let fn_ptr = self
+             .builder
+             .ins()
+@@ -374,6 +378,7 @@ impl<'a> Emitter<'a> {
+     /// tracking.
+     fn write_mem_dyn_p(&mut self, addr: Value, val: Value) {
+         self.flush_promoted();
++        self.emit_store_block_cycles();
+         let fn_ptr = self
+             .builder
+             .ins()
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index c800572..127a3f0 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -361,6 +361,10 @@ pub struct Emitter<'a> {
+     /// Cycle count accumulated at compile time, flushed to `total_cycles`
+     /// Cranelift variable at return points and loop boundaries.
+     pending_cycles: i64,
++    /// Everything `flush_pending_cycles` has moved into `total_cycles`.
++    cycles_flushed: i64,
++    /// `pending_cycles + cycles_flushed` when the current instruction began.
++    inst_cycles: i64,
+     /// Stack of deferred-load scopes. Bottom element = entry scope.
+     /// Loop scopes are pushed/popped on top.
+     scope_stack: Vec<DeferredScope>,
+@@ -529,6 +533,8 @@ impl<'a> Emitter<'a> {
+             promoted,
+             map,
+             pending_cycles: 0,
++            cycles_flushed: 0,
++            inst_cycles: 0,
+             scope_stack: vec![entry_scope],
+             instructions_block,
+             sm_needs_sat_var,
+@@ -710,6 +716,7 @@ impl<'a> Emitter<'a> {
+ 
+     /// Emit IR for a single decoded instruction.
+     pub fn emit_instruction(&mut self, inst: &Instruction, pc: u32, next_word: u32) {
++        self.inst_cycles = self.pending_cycles + self.cycles_flushed;
+         self.cur_inst_pc = pc;
+         self.cur_decode_len = decode::instruction_length(inst);
+         match inst {
+@@ -2096,7 +2103,17 @@ impl<'a> Emitter<'a> {
+ 
+     /// Flush compile-time accumulated cycles into the Cranelift `total_cycles`
+     /// variable. Called at return points and loop boundaries.
++    /// Before a call out: `DspState::block_cycles` for the callback.
++    pub(super) fn emit_store_block_cycles(&mut self) {
++        let total = self.builder.use_var(self.total_cycles);
++        let before = self.inst_cycles - self.cycles_flushed;
++        let v = self.builder.ins().iadd_imm_s(total, before);
++        let off = offset_of!(DspState, block_cycles) as i32;
++        self.store_u32(off, v);
++    }
++
+     fn flush_pending_cycles(&mut self) {
++        self.cycles_flushed += self.pending_cycles;
+         if self.pending_cycles > 0 {
+             let prev = self.builder.use_var(self.total_cycles);
+             let add = self.builder.ins().iconst(types::I32, self.pending_cycles);
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+index 68d64bf..bc8d93d 100644
+--- a/crates/emu/tests/blockdiff.rs
++++ b/crates/emu/tests/blockdiff.rs
+@@ -1,6 +1,7 @@
+ //! Block-versus-step differential: a straight-line program run as compiled
+ //! blocks must leave the machine exactly as the same program run one
+-//! instruction at a time, including the order of every callback access.
++//! instruction at a time, including the order and clock of every callback
++//! access.
+ //!
+ //! Block code keeps registers in host registers, defers flags and folds
+ //! cycle counts across instructions; the single-instruction path does none
+@@ -40,7 +41,7 @@ impl Rng {
+ }
+ 
+ thread_local! {
+-    static LOG: RefCell<Vec<(u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
++    static LOG: RefCell<Vec<(u32, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
+     static STATE: std::cell::Cell<*mut DspState> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+ }
+ 
+@@ -57,13 +58,19 @@ fn maybe_halt(addr: u32) {
+ }
+ 
+ // The opaque pointer carries the space (1 = X, 2 = Y, 3 = P).
++/// When the access happened, as the callback can tell.
++fn stamp() -> u32 {
++    let s = STATE.with(|s| s.get());
++    unsafe { (*s).cycle_count + (*s).block_cycles }
++}
++
+ unsafe extern "C" fn cb_read(o: *mut std::ffi::c_void, addr: u32) -> u32 {
+-    LOG.with(|l| l.borrow_mut().push((o as u32, addr, u32::MAX)));
++    LOG.with(|l| l.borrow_mut().push((o as u32, addr, u32::MAX, stamp())));
+     maybe_halt(addr);
+     addr.wrapping_mul(0x9E37_79B9) >> 8
+ }
+ unsafe extern "C" fn cb_write(o: *mut std::ffi::c_void, addr: u32, val: u32) {
+-    LOG.with(|l| l.borrow_mut().push((o as u32, addr, val)));
++    LOG.with(|l| l.borrow_mut().push((o as u32, addr, val, stamp())));
+     maybe_halt(addr);
+ }
+ 
+@@ -233,7 +240,7 @@ struct Outcome {
+     cycles: u32,
+     regs: Vec<u32>,
+     mem: Vec<u32>,
+-    log: Vec<(u32, u32, u32)>,
++    log: Vec<(u32, u32, u32, u32)>,
+ }
+ 
+ fn execute(
+@@ -348,3 +355,30 @@ fn block_matches_step() {
+         .unwrap_or(0x0bd1_ff00);
+     check(seed, iters);
+ }
++
++/// A callback inside an inlined DO or REP loop sees each pass's own clock.
++#[test]
++fn loop_access_clock_matches_step() {
++    let body: [&[u32]; 2] = [
++        // do #5,$3 / move x:(r0)+,x0 / nop / nop
++        &[0x060580, 0x000003, 0x44D800, 0x000000, 0x000000],
++        // nop / rep #4 / move x:(r0)+,x0 / nop
++        &[0x000000, 0x0604A0, 0x44D800, 0x000000],
++    ];
++    for words in body {
++        let mut p = vec![0u32; PRAM];
++        p[..words.len()].copy_from_slice(words);
++        p[words.len()] = WAIT;
++        let mut regs = [0u32; reg::COUNT];
++        for i in 0..8 {
++            regs[reg::M0 + i] = 0xFF_FFFF;
++        }
++        regs[reg::R0] = 0x1000; // the callback window
++        regs[reg::SR] = 0x0300;
++        let case = (regs, p, vec![0; RAM as usize], vec![0; RAM as usize]);
++        let step = execute(&case, false).unwrap();
++        let block = execute(&case, true).unwrap();
++        assert!(step.log.len() >= 4);
++        assert_eq!(step.log, block.log, "{words:06x?}");
++    }
++}
