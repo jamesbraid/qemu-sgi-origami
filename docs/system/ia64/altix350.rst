@@ -62,9 +62,15 @@ from snprom 10.54 build 70399, SAL 5.04. Its SHA256 is
 Product compatibility is vendor intent, not boot proof. No firmware bytes
 are distributed with QEMU.
 
-The model requires exactly 2 GiB of RAM and, unless ``node0-flash`` is bound
-(below), ``-bios``. It rejects direct kernel loading. Firmware size is
-checked, but image identity remains the caller's responsibility.
+The model requires exactly 2 GiB of RAM. It rejects direct kernel loading.
+Firmware comes from ``-bios`` or a bound ``node0-flash`` (below). A ``-bios``
+file that is missing or not 6 MiB is a fatal error; image identity remains the
+caller's responsibility.
+
+With neither, the machine refuses to start, except under qtest, as on the SN
+machines. The generic tests create every machine bare, so a qtest may start
+with the flash erased (all ones) and no code loaded. Nothing runs from it,
+and whether it matches a real board with an empty flash is *unknown*.
 
 The SHub's 8 MiB PROM flash is RAM-backed by default: it starts erased (all
 ones) with the firmware image copied in at offset ``0x200000``, and what the
@@ -72,8 +78,9 @@ firmware writes is lost when QEMU exits. Two options back it with an 8 MiB
 file instead, so the firmware's changes persist. Neither copies the image into
 the file, which is used as it is.
 
-``-drive if=pflash,format=raw,file=...`` is the hand-run form. It still
-requires ``-bios``, which the machine reads and checks but does not use.
+``-drive if=pflash,format=raw,file=...`` is the hand-run form. Outside qtest
+it still requires ``-bios``, which the machine reads and checks but does not
+use. Under qtest the drive alone is enough.
 
 ``node0-flash=NODE`` is the catalogue's store, as on the other SGI machines:
 ``NODE`` names a block node of exactly 8 MiB (``query-sgi-machines`` lists the

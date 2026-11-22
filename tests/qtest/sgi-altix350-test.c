@@ -339,7 +339,7 @@ static void test_flash_program_reaches_running_code(void)
 }
 
 /* A -drive if=pflash file is what boots: it shows at the reset vector. */
-static void test_flash_drive_boots(void)
+static void flash_drive_boots(bool with_bios)
 {
     g_autofree char *path = NULL;
     g_autofree char *args = NULL;
@@ -352,10 +352,27 @@ static void test_flash_drive_boots(void)
     memset(file, 0x5a, 8 * MiB);
     g_assert_true(g_file_set_contents(path, (char *)file, 8 * MiB, NULL));
     args = g_strdup_printf("-drive if=pflash,format=raw,file=%s", path);
-    qts = altix350_start_with(args);
+    if (with_bios) {
+        qts = altix350_start_with(args);
+    } else {
+        unimp_log_new();
+        qts = qtest_initf("-machine altix350 -d unimp -D %s %s", unimp_log,
+                          args);
+    }
     g_assert_cmphex(qtest_readq(qts, FLASH_BASE), ==, 0x5a5a5a5a5a5a5a5aULL);
     qtest_quit(qts);
     g_unlink(path);
+}
+
+static void test_flash_drive_boots(void)
+{
+    flash_drive_boots(true);
+}
+
+/* Under qtest the drive alone is enough; -bios is not needed. */
+static void test_flash_drive_without_bios(void)
+{
+    flash_drive_boots(false);
 }
 
 /* A temporary 8 MiB flash file the builder made with NoACPIIO=1. */
@@ -546,6 +563,36 @@ static void test_missing_bios(void)
                          "cannot find -bios file");
 }
 
+/* A wrongly sized -bios file is refused, as before. */
+static void test_wrong_size_bios(void)
+{
+    g_autofree char *short_path = g_build_filename(tmp_dir, "short-bios.bin",
+                                                   NULL);
+    g_autofree char *args = g_strdup_printf("-bios %s", short_path);
+
+    g_assert_true(g_file_set_contents(short_path, "short", 5, NULL));
+    expect_startup_error(args, "-bios requires a 6 MiB SHub 1 PROM image");
+    g_unlink(short_path);
+}
+
+/* Under qtest, no firmware at all still creates the machine, flash erased. */
+static void test_no_firmware(void)
+{
+    QTestState *qts;
+    uint8_t data[16], erased[16];
+
+    unimp_log_new();
+    qts = qtest_initf("-machine altix350 -d unimp -D %s", unimp_log);
+    memset(erased, 0xff, sizeof(erased));
+    qtest_memread(qts, FLASH_BASE, data, sizeof(data));
+    g_assert_cmpmem(data, sizeof(data), erased, sizeof(erased));
+    qtest_memread(qts, 0xfffffff0, data, sizeof(data));
+    g_assert_cmpmem(data, sizeof(data), erased, sizeof(erased));
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
 /* Both stores, -bios beside a bound one and a wrong size are refused. */
 static void test_node0_flash_refusals(void)
 {
@@ -572,7 +619,8 @@ static void test_node0_flash_refusals(void)
         short_path);
     expect_startup_error(args, "node0-flash is 5 bytes; it must be exactly "
                          "8388608");
-    expect_startup_error("", "-bios must name the unmodified SHub 1 PROM");
+    /* This runs outside qtest, where a bare machine is refused. */
+    expect_startup_error("", "no boot PROM: pass -bios");
     g_unlink(short_path);
     g_unlink(path);
 }
@@ -3098,11 +3146,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/fit-pointer-alias",
                    test_fit_pointer_through_the_flash_alias);
     qtest_add_func("/sgi-altix350/missing-bios", test_missing_bios);
+    qtest_add_func("/sgi-altix350/wrong-size-bios", test_wrong_size_bios);
+    qtest_add_func("/sgi-altix350/no-firmware", test_no_firmware);
     qtest_add_func("/sgi-altix350/wrong-cpu", test_wrong_cpu);
     qtest_add_func("/sgi-altix350/early-ram", test_early_ram);
     qtest_add_func("/sgi-altix350/cacheable-alias", test_cacheable_alias);
     qtest_add_func("/sgi-altix350/flash-write", test_flash_write);
     qtest_add_func("/sgi-altix350/flash-drive-boots", test_flash_drive_boots);
+    qtest_add_func("/sgi-altix350/flash-drive-without-bios",
+                   test_flash_drive_without_bios);
     qtest_add_func("/sgi-altix350/flash-drive-variables",
                    test_flash_drive_variables);
     qtest_add_func("/sgi-altix350/node0-flash-boots", test_node0_flash_boots);
