@@ -1,0 +1,520 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * The Visual Workstation 320 and 540 machines: limits, memory map, wiring.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+
+#define COBALT "/machine/cobalt"
+#define WIN_A 0xfc000000ULL
+#define WIN_B 0xfd000000ULL
+#define MEM_A 0xf0000000ULL
+#define MEM_B 0xf4000000ULL
+#define PCI_MEM_BASE 0x80000000
+#define R_BUS 0x44
+#define R_IRQ_EN 0x46
+#define BANK(i) (0xc6000050ULL + 8 * (i))
+#define FLASH 0xfff80000ULL
+#define FLASH_SIZE (512 * 1024)
+#define ENV 0x7a000
+#define EDU_IRQ_RAISE 0x60
+#define EDU_IRQ_LOWER 0x64
+#define NO_NIC "-nic none "
+#define SECOND 1000000000ULL
+
+typedef struct {
+    const char *name;
+    unsigned board_type;
+    unsigned max_cpus;
+    const char *max_ram;
+    uint64_t max_ram_bytes;
+} Product;
+
+static const Product products[] = {
+    { "visws320", 0, 2, "1G", 1ULL << 30 },
+    { "visws540", 1, 4, "2G", 2ULL << 30 },
+};
+
+static uint32_t le32(const void *p)
+{
+    return ldl_le_p(p);
+}
+
+static uint16_t le16(const void *p)
+{
+    return lduw_le_p(p);
+}
+
+static char *tmp_dir;
+static char *log_path;
+static unsigned serial;
+
+static QTestState *start(const Product *p, const char *args)
+{
+    g_free(log_path);
+    log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
+    return qtest_initf("-machine %s -d unimp,guest_errors -D %s %s",
+                       p->name, log_path, args);
+}
+
+/* The log is written as the machine runs, so give it a moment. */
+static bool log_has(const char *text)
+{
+    for (unsigned i = 0; i < 50; i++) {
+        g_autofree char *contents = NULL;
+
+        if (g_file_get_contents(log_path, &contents, NULL, NULL) &&
+            strstr(contents, text)) {
+            return true;
+        }
+        g_usleep(100000);
+    }
+    return false;
+}
+
+static uint32_t cfg(unsigned bus, unsigned dev, unsigned fn, unsigned reg)
+{
+    return 0x80000000 | bus << 16 | dev << 11 | fn << 8 | reg;
+}
+
+static uint32_t port_read(QTestState *qts, uint32_t addr)
+{
+    qtest_outl(qts, 0xcf8, addr);
+    return qtest_inl(qts, 0xcfc);
+}
+
+static void port_write(QTestState *qts, uint32_t addr, uint32_t val)
+{
+    qtest_outl(qts, 0xcf8, addr);
+    qtest_outl(qts, 0xcfc, val);
+}
+
+static uint8_t sio_read(QTestState *qts, uint8_t index)
+{
+    qtest_outb(qts, 0x2e, index);
+    return qtest_inb(qts, 0x2f);
+}
+
+static void sio_write(QTestState *qts, uint8_t index, uint8_t val)
+{
+    qtest_outb(qts, 0x2e, index);
+    qtest_outb(qts, 0x2f, val);
+}
+
+/* The wires of all sixteen Cobalt entries, as a bit mask. */
+static unsigned lines(QTestState *qts)
+{
+    unsigned mask = 0;
+
+    for (unsigned n = 0; n < 16; n++) {
+        mask |= qtest_get_irq(qts, n) << n;
+    }
+    return mask;
+}
+
+static void intercept_cobalt(QTestState *qts)
+{
+    qtest_irq_intercept_in(qts, COBALT);
+    qtest_writew(qts, WIN_A + R_IRQ_EN, 0x00ff);
+    qtest_writew(qts, WIN_B + R_IRQ_EN, 0x00ff);
+}
+
+static void identity(const void *data)
+{
+    const Product *p = data;
+    QTestState *qts = start(p, "");
+
+    g_assert_cmphex(qtest_readl(qts, 0xc2000008), ==, 0xa4);
+    g_assert_cmphex(qtest_readl(qts, WIN_A), ==, 0x100210a9);
+    g_assert_cmphex(qtest_readl(qts, WIN_B), ==, 0x100210a9);
+    g_assert_cmphex(qtest_readl(qts, 0xff01c004), ==, 0x366c3dfb);
+    /* Bridge B is bus 0 and bridge A bus 1. */
+    g_assert_cmphex(qtest_readb(qts, WIN_B + R_BUS), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, WIN_A + R_BUS), ==, 1);
+    /* The PIIX4's four functions are on bus 0, device 4. */
+    for (unsigned fn = 0; fn < 4; fn++) {
+        g_assert_cmphex(port_read(qts, cfg(0, 4, fn, 0)), ==,
+                        0x71108086 + 0x10000 * fn);
+    }
+    g_assert_cmphex(sio_read(qts, 0x20), ==, 0xc0);
+    g_assert_cmphex(qtest_inb(qts, 0xfb2), ==, p->board_type << 2);
+    g_assert_cmphex(qtest_inb(qts, 0xfb1) & 0x80, ==, 0);
+    /* 128 MiB of RAM from 0, filling one bank, and A20 open. */
+    qtest_writel(qts, 0, 0x11111111);
+    qtest_writel(qts, 0x100000, 0x22222222);
+    qtest_writel(qts, 0x8000000 - 4, 0x33333333);
+    g_assert_cmphex(qtest_readl(qts, 0), ==, 0x11111111);
+    g_assert_cmphex(qtest_readl(qts, 0x8000000 - 4), ==, 0x33333333);
+    g_assert_cmphex(qtest_readl(qts, BANK(0)), ==, 3);
+    g_assert_cmphex(qtest_readl(qts, BANK(1)), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The Super I/O's GPIO data is the board revision. */
+static void board_revision(const void *data)
+{
+    QTestState *qts = start(data, "");
+
+    sio_write(qts, 0x07, 8);
+    sio_write(qts, 0x60, 0x0f);
+    sio_write(qts, 0x61, 0xc8);
+    sio_write(qts, 0x30, 1);
+    sio_write(qts, 0x07, 7);
+    sio_write(qts, 0x60, 0x0f);
+    sio_write(qts, 0x61, 0xc0);
+    sio_write(qts, 0x30, 1);
+    qtest_outb(qts, 0xfc8, 1);
+    qtest_outb(qts, 0xfc9, qtest_inb(qts, 0xfc9) | 0x80);
+    g_assert_cmphex(qtest_inb(qts, 0xfc0) & 0x7f, ==, 0x11);
+    qtest_quit(qts);
+}
+
+static void gpio_and_cmos(const void *data)
+{
+    QTestState *qts = start(data, "");
+
+    /* The PIIX4's general-purpose output bytes are latches. */
+    g_assert_cmphex(qtest_inb(qts, 0xfb5), ==, 0xbf);
+    g_assert_cmphex(qtest_inb(qts, 0xfb7), ==, 0x7f);
+    qtest_outb(qts, 0xfb7, 0x6f);
+    g_assert_cmphex(qtest_inb(qts, 0xfb7), ==, 0x6f);
+    qtest_outb(qts, 0xfb2, 0xff);
+    g_assert_true(log_has("general-purpose input"));
+    /* The extended CMOS bank answers once register 0xcb bit 2 is set. */
+    qtest_outb(qts, 0x72, 0x85);
+    qtest_outb(qts, 0x73, 0x5a);
+    g_assert_cmphex(qtest_inb(qts, 0x73), ==, 0xff);
+    port_write(qts, cfg(0, 4, 0, 0xc8), 0x25000000);
+    qtest_outb(qts, 0x72, 0x85);
+    qtest_outb(qts, 0x73, 0x5a);
+    qtest_outb(qts, 0x72, 0x05);
+    g_assert_cmphex(qtest_inb(qts, 0x73), ==, 0x5a);
+    qtest_outb(qts, 0x70, 0x05);
+    g_assert_cmphex(qtest_inb(qts, 0x71), ==, 0);
+    qtest_quit(qts);
+}
+
+static void cpus(const void *data)
+{
+    const Product *p = data;
+    g_autofree char *args = g_strdup_printf("-smp %u", p->max_cpus);
+    QTestState *qts = start(p, args);
+    g_autoptr(QDict) reply = qtest_qmp(qts,
+                                       "{'execute': 'query-cpus-fast'}");
+    g_autofree char *regs = qtest_hmp(qts, "info registers -a");
+    const QListEntry *entry;
+    const char *hlt = regs;
+    unsigned n = 0;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(reply, "return"), entry) {
+        QDict *cpu = qobject_to(QDict, qlist_entry_obj(entry));
+        g_autoptr(QDict) id = qtest_qmp(qts,
+            "{'execute': 'qom-get', 'arguments': {'path': %s, "
+            "'property': 'apic-id'}}", qdict_get_str(cpu, "qom-path"));
+
+        g_assert_cmpint(qdict_get_int(id, "return"), ==, n++);
+    }
+    g_assert_cmpuint(n, ==, p->max_cpus);
+    /* Only the boot processor runs until it wakes the others. */
+    for (unsigned i = 0; i < n; i++) {
+        hlt = strstr(hlt, "HLT=");
+        g_assert_nonnull(hlt);
+        g_assert_cmpint(hlt[4] - '0', ==, i != 0);
+        hlt++;
+    }
+    qtest_quit(qts);
+}
+
+static bool fails_with(const char *machine, const char *more, const char *text)
+{
+    g_autofree char *err = NULL;
+    g_autofree char *cmd = g_strdup_printf("%s -machine %s %s -display none "
+                                           "-nodefaults -S",
+                                           qtest_qemu_binary(NULL), machine,
+                                           more);
+    g_auto(GStrv) argv = NULL;
+    int status;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL,
+                               NULL, NULL, NULL, &err, &status, NULL));
+    return !g_spawn_check_exit_status(status, NULL) && strstr(err, text);
+}
+
+static void limits(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(products); i++) {
+        const Product *p = &products[i];
+        g_autofree char *args = g_strdup_printf("-m %s -smp %u",
+                                                p->max_ram, p->max_cpus);
+        QTestState *qts = start(p, args);
+
+        /* The limits are accepted, and the banks follow the RAM size. */
+        unsigned banks = p->max_ram_bytes / (128 << 20);
+
+        g_assert_cmphex(qtest_readl(qts, BANK(banks - 1)), ==, 3);
+        if (banks < 16) {
+            g_assert_cmphex(qtest_readl(qts, BANK(banks)), ==, 0);
+        }
+        qtest_writel(qts, p->max_ram_bytes - 4, 0xdeadbeef);
+        g_assert_cmphex(qtest_readl(qts, p->max_ram_bytes - 4), ==,
+                        0xdeadbeef);
+        qtest_quit(qts);
+
+        g_assert_true(fails_with(p->name, "-m 64M", "multiple of 128 MiB"));
+        g_assert_true(fails_with(p->name, "-m 192M", "multiple of 128 MiB"));
+        g_assert_true(fails_with(p->name,
+                                 p->board_type ? "-m 2176M" : "-m 1152M",
+                                 "RAM is at most"));
+        g_assert_true(fails_with(p->name, p->board_type ? "-smp 5" : "-smp 3",
+                                 "Invalid SMP CPUs"));
+        g_assert_true(fails_with(p->name, "-kernel /dev/null",
+                                 "direct kernel loading"));
+    }
+}
+
+/* The eight-bit write that makes a device raise its software interrupt. */
+static void edu_irq(QTestState *qts, uint64_t reg, bool raise)
+{
+    qtest_writel(qts, reg + (raise ? EDU_IRQ_RAISE : EDU_IRQ_LOWER), 1);
+}
+
+static void edu_enable(QTestState *qts, unsigned bus, unsigned dev,
+                       uint32_t bar)
+{
+    port_write(qts, cfg(bus, dev, 0, 0x10), bar);
+    port_write(qts, cfg(bus, dev, 0, 0x04), 0x0006);
+}
+
+/* A device behind each bridge reaches the entry the HAL's table gives. */
+static void wiring_pci(const void *data)
+{
+    QTestState *qts = start(data, NO_NIC "-device edu,bus=pci.1,addr=1 "
+                                  "-device edu,bus=pci.0,addr=2");
+
+    intercept_cobalt(qts);
+    edu_enable(qts, 1, 1, PCI_MEM_BASE);
+    edu_enable(qts, 0, 2, PCI_MEM_BASE);
+    edu_irq(qts, MEM_A, true);
+    g_assert_cmphex(lines(qts), ==, 1 << 1);
+    edu_irq(qts, MEM_A, false);
+    edu_irq(qts, MEM_B, true);
+    g_assert_cmphex(lines(qts), ==, 1 << 10);
+    edu_irq(qts, MEM_B, false);
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The Ethernet is an i82557 at device 3 of bridge A, pin A to entry 3. */
+static void wiring_ethernet(const void *data)
+{
+    QTestState *qts = start(data, "-nic user,model=i82557b");
+
+    intercept_cobalt(qts);
+    g_assert_cmphex(port_read(qts, cfg(1, 3, 0, 0)), ==, 0x12298086);
+    g_assert_cmphex(port_read(qts, cfg(1, 3, 0, 8)) & 0xff, ==, 2);
+    port_write(qts, cfg(1, 3, 0, 0x10), PCI_MEM_BASE);
+    port_write(qts, cfg(1, 3, 0, 0x04), 0x0006);
+    qtest_writeb(qts, MEM_A + 3, 0x02);     /* software interrupt */
+    g_assert_cmphex(lines(qts), ==, 1 << 3);
+    qtest_writeb(qts, MEM_A + 1, 0x04);     /* acknowledge */
+    g_assert_cmphex(lines(qts), ==, 0);
+    /* The USB function uses pin D, which bridge B routes to entry 7. */
+    g_assert_cmphex(port_read(qts, cfg(0, 4, 2, 0x3c)) >> 8 & 0xff, ==, 4);
+    qtest_quit(qts);
+}
+
+/* UART 1 reaches the 8259 and the 8259 pair reaches entry 12. */
+static void wiring_8259(const void *data)
+{
+    QTestState *qts = start(data, "");
+
+    intercept_cobalt(qts);
+    sio_write(qts, 0x07, 6);
+    sio_write(qts, 0x30, 1);
+    qtest_outb(qts, 0x20, 0x11);
+    qtest_outb(qts, 0x21, 0x08);
+    qtest_outb(qts, 0x21, 0x04);
+    qtest_outb(qts, 0x21, 0x01);
+    qtest_outb(qts, 0x21, 0xff);
+    qtest_outb(qts, 0x3fc, 0x08);
+    qtest_outb(qts, 0x3f9, 0x02);
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_outb(qts, 0x21, 0xef);
+    g_assert_cmphex(lines(qts), ==, 1 << 12);
+    /* Software finds the input by polling. */
+    qtest_outb(qts, 0x20, 0x0c);
+    g_assert_cmphex(qtest_inb(qts, 0x20), ==, 0x84);
+    qtest_outb(qts, 0x3f9, 0);
+    qtest_outb(qts, 0x20, 0x64);
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The IDE channels bypass the 8259: primary to entry 4, secondary to 2. */
+static void wiring_ide(const void *data)
+{
+    const Product *p = data;
+    QTestState *qts = start(p, "-drive if=ide,index=0,file=null-co://,"
+                               "format=raw -drive if=ide,index=2,"
+                               "file=null-co://,format=raw");
+
+    intercept_cobalt(qts);
+    qtest_outb(qts, 0x1f7, 0xec);
+    g_assert_cmphex(lines(qts), ==, 1 << 4);
+    qtest_inb(qts, 0x1f7);
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_outb(qts, 0x177, 0xec);
+    g_assert_cmphex(lines(qts), ==, p->board_type ? 0 : 1 << 2);
+    qtest_inb(qts, 0x177);
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_quit(qts);
+}
+
+static void reset(const void *data)
+{
+    const uint16_t ports[][2] = { { 0xcf9, 0x06 }, { 0x64, 0xfe } };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(ports); i++) {
+        QTestState *qts = start(data, "");
+
+        qtest_writel(qts, 0xc4000050, 0x2c);
+        g_assert_cmphex(qtest_readl(qts, 0xc4000050), ==, 0x2c);
+        qtest_outb(qts, ports[i][0], ports[i][1]);
+        qtest_qmp_eventwait(qts, "RESET");
+        g_assert_cmphex(qtest_readl(qts, 0xc4000050), ==, 0x10000);
+        qtest_quit(qts);
+    }
+}
+
+static void unclaimed(const void *data)
+{
+    QTestState *qts = start(data, "");
+
+    /* The display, the 3D engine and video are not modelled. */
+    g_assert_cmphex(qtest_readl(qts, 0xd0000014), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readw(qts, 0xfe000000), ==, 0xffff);
+    qtest_writel(qts, 0xc8000000, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, 0xc8000000), ==, 0xffffffff);
+    g_assert_true(log_has("read of 4 bytes at unclaimed 0xd0000014"));
+    g_assert_true(log_has("write of 4 bytes at unclaimed 0xc8000000"));
+    qtest_quit(qts);
+}
+
+static void flash_unlock(QTestState *qts)
+{
+    qtest_writew(qts, FLASH + 0xaaaa, 0xaa);
+    qtest_writew(qts, FLASH + 0x5554, 0x55);
+}
+
+/* The image from -bios is the 512 KiB flash; its environment gets a console. */
+static void flash(const void *data)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree uint8_t *env = g_malloc(0x2000);
+    g_autofree char *path = g_strdup_printf("%s/flash.bin", tmp_dir);
+    g_autofree char *args = NULL;
+    QTestState *qts;
+    uint32_t sum = 0;
+
+    for (unsigned i = 0; i < FLASH_SIZE; i++) {
+        image[i] = i * 7 + (i >> 8);
+    }
+    memset(image + ENV, 0xff, 0x2000);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    args = g_strdup_printf("-bios %s", path);
+    qts = start(data, args);
+
+    /* Readable at once from the reset vector and the whole window. */
+    g_assert_cmphex(qtest_readl(qts, 0xfffffff0), ==,
+                    le32(image + FLASH_SIZE - 16));
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x1234), ==,
+                    le16(image + 0x1234));
+    g_assert_cmphex(qtest_readb(qts, 0xffff0003), ==, image[0x70003]);
+    /* An erased environment sector gets a valid one that selects serial. */
+    qtest_memread(qts, FLASH + ENV, env, 0x2000);
+    g_assert_cmpstr((char *)env, ==, "console=d");
+    for (unsigned i = 0; i < 0x2000; i += 4) {
+        sum += le32(env + i);
+    }
+    g_assert_cmphex(sum, ==, 0);
+    /* Autoselect, then back to the array. */
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + 0xaaaa, 0x90);
+    g_assert_cmphex(qtest_readw(qts, FLASH), ==, 0x20);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 2), ==, 0xd5);
+    qtest_writew(qts, FLASH, 0xf0);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x1234), ==,
+                    le16(image + 0x1234));
+    /* Erase the 8 KiB environment sector and program a word in it. */
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + 0xaaaa, 0x80);
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + ENV, 0x30);
+    qtest_clock_step(qts, 5 * SECOND);
+    g_assert_cmphex(qtest_readl(qts, FLASH + ENV), ==, 0xffffffff);
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + 0xaaaa, 0xa0);
+    qtest_writew(qts, FLASH + ENV + 8, 0x1234);
+    qtest_clock_step(qts, SECOND);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV + 8), ==, 0x1234);
+    /* The sector below is untouched. */
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV - 0x1000), ==,
+                    le16(image + ENV - 0x1000));
+    qtest_quit(qts);
+
+    /* A sector that holds something is left alone. */
+    image[ENV] = 'x';
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = start(data, args);
+    g_assert_cmphex(qtest_readb(qts, FLASH + ENV), ==, 'x');
+    qtest_quit(qts);
+
+    /* No image: an erased flash that still answers autoselect. */
+    qts = start(data, "");
+    g_assert_cmphex(qtest_readl(qts, 0xfffffff0), ==, 0xffffffff);
+    qtest_quit(qts);
+    g_assert_true(fails_with(((Product *)data)->name, "-bios /dev/null",
+                             "-bios must name"));
+    unlink(path);
+}
+
+int main(int argc, char **argv)
+{
+    static const struct {
+        const char *name;
+        void (*fn)(const void *);
+    } per_product[] = {
+        { "identity", identity }, { "board-revision", board_revision },
+        { "gpio-and-cmos", gpio_and_cmos }, { "cpus", cpus },
+        { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
+        { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
+        { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
+    };
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    tmp_dir = g_dir_make_tmp("visws-test-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+    for (unsigned i = 0; i < ARRAY_SIZE(products); i++) {
+        for (unsigned t = 0; t < ARRAY_SIZE(per_product); t++) {
+            g_autofree char *path = g_strdup_printf("/visws/%s/%s",
+                products[i].name, per_product[t].name);
+
+            qtest_add_data_func(path, &products[i], per_product[t].fn);
+        }
+    }
+    qtest_add_func("/visws/limits", limits);
+    ret = g_test_run();
+    for (unsigned i = 0; i < serial; i++) {
+        g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
+
+        unlink(log);
+    }
+    rmdir(tmp_dir);
+    return ret;
+}
