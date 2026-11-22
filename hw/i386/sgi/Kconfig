@@ -51,6 +51,11 @@ config SGI_PIIX4_TEST_FIXTURE
     default y
     depends on TEST_DEVICES && SGI_PIIX4
 
+config SGI_ARSENIC
+    bool
+    default y
+    depends on I386
+
 config SGI_VISWS
     bool
     default y
@@ -61,6 +66,7 @@ config SGI_VISWS
     select PC87307
     select PCKBD
     select PFLASH_CFI02
+    select SGI_ARSENIC
     select SGI_COBALT
     select SGI_LITHIUM
     select SGI_PIIX4

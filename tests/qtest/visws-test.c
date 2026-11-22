@@ -412,12 +412,10 @@ static void unclaimed(const void *data)
 {
     QTestState *qts = start(data, "");
 
-    /* The display, the 3D engine and video are not modelled. */
-    g_assert_cmphex(qtest_readl(qts, 0xd0000014), ==, 0xffffffff);
+    /* The 3D engine and video are not modelled. */
     g_assert_cmphex(qtest_readw(qts, 0xfe000000), ==, 0xffff);
     qtest_writel(qts, 0xc8000000, 0x12345678);
     g_assert_cmphex(qtest_readl(qts, 0xc8000000), ==, 0xffffffff);
-    g_assert_true(log_has("read of 4 bytes at unclaimed 0xd0000014"));
     g_assert_true(log_has("write of 4 bytes at unclaimed 0xc8000000"));
     qtest_quit(qts);
 }
