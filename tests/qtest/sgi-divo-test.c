@@ -401,6 +401,46 @@ static void test_ring_position(void *obj, void *data, QGuestAllocator *alloc)
     g_assert_cmphex(entry_word(&t, 0, 1), ==, 0);
 }
 
+/* A consumed report that trails the board's own packets must not rewind it. */
+static void test_ring_late_report(void *obj, void *data,
+                                  QGuestAllocator *alloc)
+{
+    Divo t;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    mb_send(&t, 1, op_word(OP_READ_WORD, 0));
+    /* The host consumed entry 0 while entries 1 and 2 were already posted. */
+    mb_send(&t, 2, op_word(OP_RING_CONSUMED, 0));
+    mb_send(&t, 3, op_word(OP_READ_WORD, 0));
+    g_assert_cmphex(entry_word(&t, 3, 0), ==, 0x01000000);
+    g_assert_cmphex(entry_word(&t, 3, 1), ==, 3);
+    g_assert_cmphex(entry_word(&t, 4, 0), ==, 0x10000);
+    /* The packets already there are not overwritten. */
+    g_assert_cmphex(entry_word(&t, 1, 1), ==, 1);
+    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+}
+
+/* A host that zeroes its ring and announces it again gets entry 0 back. */
+static void test_ring_reannounce(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    for (unsigned i = 1; i <= 10; i++) {
+        mb_send(&t, i, op_word(OP_READ_WORD, 0));
+    }
+    g_assert(entry_valid(&t, 20));
+    ring_setup(&t);
+    /* The announcement's own consumer packet is the new ring's entry 0. */
+    g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x01000000);
+    mb_send(&t, 11, op_word(OP_READ_WORD, 0));
+    g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
+    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+    g_assert(!entry_valid(&t, 3));
+}
+
 /* No packet is sent before the host announces its ring. */
 static void test_no_ring(void *obj, void *data, QGuestAllocator *alloc)
 {
@@ -959,6 +999,10 @@ static void divo_register_nodes(void)
     qos_add_test("standin-unknown", "sgi-divo-linc", test_standin_unknown,
                  NULL);
     qos_add_test("ring-position", "sgi-divo-linc", test_ring_position, NULL);
+    qos_add_test("ring-late-report", "sgi-divo-linc", test_ring_late_report,
+                 NULL);
+    qos_add_test("ring-reannounce", "sgi-divo-linc", test_ring_reannounce,
+                 NULL);
     qos_add_test("no-ring", "sgi-divo-linc", test_no_ring, NULL);
     qos_add_test("flash-identity", "sgi-divo-linc", test_flash_identity,
                  NULL);

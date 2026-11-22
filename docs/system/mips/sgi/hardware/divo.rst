@@ -262,8 +262,15 @@ board's consumer index from the status block before each store
      - *software expectation*
    * - ``0x0b``
      - Index of the last packet the host consumed. The model sets its next
-       entry to the one after it.
-     - *software expectation* for the opcode, *inferred* for the use
+       entry to the one after it, unless that entry holds a packet the host
+       has not consumed yet: the report is sent before the host reads
+       packets the board posted since, and rewinding onto one would drop the
+       next packet. A report stale by two or more entries names a free entry
+       and still rewinds the board (a limitation). A guest restart that
+       hung after four packets were dropped at entry 0 did not recur with
+       this rule, which does not show the rewind to be its only cause.
+     - *software expectation* for the opcode, *inferred* for the use and
+       for the report trailing the board's packets
    * - ``0x0c``
      - Base of the host's 16 KiB packet buffer, which holds the status
        block. The ring base announced by ``0x09`` is 8 KiB above it, as
@@ -395,7 +402,10 @@ path, as 32-bit little-endian words that a Bridge DMA window without byte
 swapping delivers as the host's word values (*inferred*), starting at entry 0
 after the ring is announced (*inferred*: the host's initial saved index is
 not stated). A packet whose slot is still valid is dropped and logged with
-``LOG_GUEST_ERROR``.
+``LOG_GUEST_ERROR``. A host that announces the ring again has zeroed it
+first, as at reset, so the model starts at entry 0 and does not clear
+entries itself (*inferred*: the host's ring is zeroed before every
+announcement).
 
 Video out
 =========
