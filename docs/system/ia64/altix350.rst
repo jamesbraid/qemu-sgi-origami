@@ -153,13 +153,20 @@ through the L1 as console input (*inferred* frame format).
 Address map
 -----------
 
+The machine builds one :ref:`SN2 node <altix350-sn2-node>` at
+``/machine/node0`` and adds the IO9 riser to it. The node owns the SHub
+(``/machine/node0/shub``), the junk-bus UART (``/machine/node0/uart``), the
+processors (``/machine/node0/cpu0`` and ``cpu1``), the flash and the address
+views. The L1 (``/machine/l1``) and the riser's PIC (``/machine/pic``) stay
+children of the machine. The table is the processors' view of the node.
+
 ======================= ===================== ====================================
 Physical start          Size                  Model backing
 ======================= ===================== ====================================
 ``0``                   2 GiB                 RAM
 ``0x100000000``         28 GiB                Compatibility hole: loads read 0, stores refused
 ``0x800000000``         32 GiB                SHub 1 global MMR, moves with NASID
-``0x3000000000``        2 GiB                 RAM again, cacheable space, NASID 0
+``0x3000000000``        2 GiB                 RAM again, cacheable space, at the SHub's NASID (0 from reset)
 ``0x10000000000``       2 GiB                 RAM again, local memory (space id 4)
 ``0x8000000000``        32 GiB                SHub 1 local MMR (:ref:`sgi-shub`)
 ``0xffa00000``          6 MiB                 Top 6 MiB of the PROM flash
@@ -1103,6 +1110,20 @@ is *inferred*). The SHub's DMA view is the node's own RAM at the same
 cacheable address over its own alias of the shared space, so a block transfer or inbound DMA to
 the node's own memory never leaves the node (*inferred*: no source describes
 the SHub's DMA path). A transfer to another NASID reaches that node's claim.
+
+The processors' cacheable RAM alias and the SHub's DMA view both follow the
+SHub's NASID (*inferred* from the SHub's address form, which carries the node).
+After a guest writes NASID 2, RAM answers at ``0xb000000000`` and not at
+``0x3000000000``, and a block transfer or inbound DMA needs addresses of NASID 2.
+The PROM keeps the lone node at NASID 0 (*software expectation*, SAL 5.04).
+
+The node links its processors to the SHub's slices, so an interrupt or IPI pid
+selects the processor of the slice in bits 10:7 and ignores the low bits
+(*inferred*: the SHub's per-node rule, :ref:`sgi-shub`). A pid whose slice has
+no processor is refused and logged: with ``-smp 1`` only pids ``0`` to ``0x7f``
+reach the processor, and with ``-smp 2`` pids ``0`` to ``0x7f`` reach the first
+and ``0x100`` to ``0x17f`` the second. A ``SH_PTC_0``/``SH_PTC_1`` pair purges
+the node's processors, as :ref:`sgi-shub` describes.
 
 Memory claims
 ~~~~~~~~~~~~~
