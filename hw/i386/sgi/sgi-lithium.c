@@ -37,7 +37,7 @@
 #define R_IRQ_EN 0x46
 #define R_CFG_ADDR 0xf8
 #define R_CFG_DATA 0xfc
-#define REG_SPAN 0x74
+#define REG_SPAN 0xe0
 #define STATUS_MASTER_ABORT_HI 0x20     /* bit 13, in the high byte */
 #define CFG_ENABLE BIT(31)
 
