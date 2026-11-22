@@ -59,7 +59,7 @@ which the compiler refuses to compile. Facts are rated as described in
      - Layer, built
    * - IX-brick
      - Base I/O (three PICs, PCI-X, IO9)
-     - Builder PIC enclosure, no layer
+     - Layer, built in the Origin 3200 with an IX-brick
    * - N-brick
      - Passive C-brick to graphics pipe connector
      - Layer, built in the Onyx 3400 with InfiniteReality3
@@ -1059,9 +1059,11 @@ brick. Widget numbers of the PICs, PCI device numbers per slot, and the
 PIC revisions are *unknown*. An inventory of a standalone IX-brick would
 settle them.
 
-Catalogue: no layer. The machine builder builds the enclosure from the PIC
-(:doc:`pic`), IOC4 (:doc:`ioc4`) and BCM5701 (:doc:`bcm570x`)
-(:ref:`sgi-sn-family-ixpx`).
+Catalogue: ``modules/ix-brick.yaml``, the three-PIC enclosure with its L1
+(brick type ``=``) and no board in the outer PICs; the Origin 3200 with an
+IX-brick fits the IO9 there from the PIC (:doc:`pic`), IOC4 (:doc:`ioc4`)
+and BCM5701 (:doc:`bcm570x`) models (:ref:`sgi-sn-family-ixpx`,
+:ref:`sgi-sn-origin3200-ixbrick`).
 
 .. _sgi-bricks-nbrick:
 
@@ -1189,8 +1191,8 @@ contract does not transfer to this three-PIC enclosure.
 IX-brick and PX-brick PIC enclosures
 ------------------------------------
 
-Catalogue: ``modules/px-brick.yaml`` records the PX-brick enclosure and the
-IX-brick has no layer; the machine builder builds both.
+Catalogue: ``modules/ix-brick.yaml`` and ``modules/px-brick.yaml`` record
+the enclosure; the machine builder builds it.
 
 Both bricks hold three PICs. The middle one serves buses 3 and 4, meets
 the two Crosstown2 connectors on its ports A and B, and joins the lower
@@ -1222,16 +1224,16 @@ Model limits:
 * Only single attachment is built: a cable to port 0xb, a cable from an
   Origin 350 compute module and a board on any other crossbar port are
   refused.
-* Neither brick has an L1, and no on-board device is fitted. The
-  IX-brick's IO9 waits on contracts for its IOC4 port presence, its
-  QLogic part and its BCM5701 identity, so its bus 1 slot 1 is empty and
-  logged as such.
-* The catalogue offers the PX-brick on a C-brick's XIO (II) connector in an
-  Origin 3200, ``origin3200-with-pxbrick``
-  (:ref:`sgi-sn-origin3200-pxbrick`); no source pairs one with an IP35
-  C-brick, so the offering is inferred. No catalogued machine builds the
-  IX-brick, because no reviewed configuration attaches one to a C-brick.
-  The builder test builds both enclosures alone.
+* The middle PIC's own heads carry no device, and the model logs that
+  at build time. Only the Origin 3200 with an IX-brick fits the IX-brick's
+  IO9, on an outer PIC (:ref:`sgi-sn-origin3200-ixbrick`); the builder's
+  own enclosure leaves bus 1 slot 1 empty.
+* The catalogue offers each brick on a C-brick's XIO (II) connector in an
+  Origin 3200: ``origin3200-with-pxbrick`` and ``origin3200-with-ixbrick``
+  (:ref:`sgi-sn-origin3200-pxbrick`, :ref:`sgi-sn-origin3200-ixbrick`).
+  The PX-brick offering is inferred, since no source pairs one with an IP35
+  C-brick. In both, the outer PICs are boards on the middle PIC's ports.
+  The builder test also builds the enclosures alone.
 
 .. _sgi-bricks-rbrick:
 
@@ -1957,6 +1959,51 @@ II reads up as an XBridge does, since the node's ``xio-peer`` is set for
 either. Not established: the fitted PIC revision, which Crosstown2 connector
 is port A, the per-brick ``hinv`` text, and any PX-brick on an IP53 or
 Origin 3900 host.
+
+.. _sgi-sn-origin3200-ixbrick:
+
+Origin 3200 with an IX-brick
+----------------------------
+
+``-M origin3000,topology=origin3200-with-ixbrick`` is the PX-brick topology
+(:ref:`sgi-sn-origin3200-pxbrick`) with the IO9 base I/O card on the lower
+PIC's first head, behind widget 12 as PCI bus 1. The parts and their PCI
+devices are the IX-brick note's: the IOC4, with its serial ports and ATA
+(the DVD drive's controller), at device 1, the QLogic ISP12160 SCSI part at
+device 3 and the Ethernet part at device 4, with device 2 the serial
+daughtercard's slot and no function there. The IRIX kernel's table gives
+widget 12 as the IX-brick's first bus, which the model matches by
+construction (*software expectation*). That the IO9 sits at these devices is
+*established* for the Altix IX-brick from a real console capture and
+*inferred* for an Origin or Onyx 3000 one: the device numbers of an Origin
+3000 IX-brick are *unknown*. The IO9 parts are the models the Origin 350
+and Tezro IO9 use. The ISP12160's two channels are one adapter here, as on
+those boards, and the brick's L1 takes the Ethernet station address the way
+an I-brick's does. The PROM 6.210 reaches the menu with ``ALL DIAGS
+PASSED``; ``hinv -v`` lists ``IXBRICK Bridge, Module 001c07`` with an IOC4,
+its ATA function, a SCSI adapter at PCI id 3 and a GigE adapter at PCI id
+4 on widget 12, and bridges at widgets 13 and 15. IRIX 6.5.30 gets past the
+IOC4 serial reset, then stalls (*observed*, a model run, not hardware): the
+kernel's first mailbox command to the ISP12160 loads its RAM from a 64-bit
+direct DMA address, which the enclosure profile does not decode, so the
+command fails with host interface error ``0x4002`` and the boot goes idle
+before the root disk is mounted.
+
+The enclosure's PCI functions are built on the outer PIC's own head by a
+new path, since the IP53 PIC-host path takes only an Origin 350 or Tezro
+node; that path and the experimental PIC profile check are unchanged. Not
+modelled: the daughtercard, the brick's other five buses and eleven free
+slots, external SCSI, and which of XIO 10 and 11 an IP35 or IP53 uses
+(*unknown*). Whether the IX-brick's IO9 carries a timekeeper behind its
+IOC4 is also *unknown*: no source read says so, so the model fits none and
+the IOC4's byte-bus window at ``0x80000`` is left unserved. The module letter is unknown for the same reason as the
+PX-brick's, and the L1's ``=`` is a *software expectation*. An IX-brick per
+Origin 3900 partition is not modelled.
+
+The IOC4's four serial ports take the attached node's ``-serial`` lines 1
+to 4. The catalogue lists only the L1 for the IX-brick's node on this
+offering, so a launcher backs no IOC4 port: a limit of the catalogue, not
+of the model.
 
 .. _sgi-bricks-numalink-module:
 

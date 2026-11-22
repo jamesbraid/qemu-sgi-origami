@@ -13103,6 +13103,52 @@ static void test_origin3200_pxbrick(void)
 }
 
 /*
+ * The Origin 3200 with an IX-brick on the second C-brick: the PX-brick's
+ * enclosure plus the IO9 behind widget 12 (bricks.rst, ixbrick).
+ */
+static void test_origin3200_ixbrick(void)
+{
+    g_autofree char *prom = zero_prom_file("sn-builder-ixbrick-prom-XXXXXX");
+    static const struct {
+        unsigned int device;
+        const char *kind;
+        const char *type;
+    } parts[] = {
+        { 1, "d1-f0", "sgi-ioc4" },
+        { 3, "d3-f0", "qlogic-isp12160" },
+        { 4, "d4-f0", "bcm570x" },
+    };
+    QTestState *qts;
+
+    qts = qtest_initf("-M origin3000,topology=origin3200-with-ixbrick "
+                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-display none -S", prom);
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
+                    "ixbrick");
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "ixbrick-wc"),
+                    ==, "sgi-pic");
+    for (unsigned int i = 0; i < G_N_ELEMENTS(parts); i++) {
+        g_autofree char *name = g_strdup_printf("io9-ixbrick-wc-%s",
+                                                parts[i].kind);
+
+        g_assert_cmpstr(qom_child_type(qts, "/machine", name), ==,
+                        parts[i].type);
+    }
+    /* The IP35 PROM's IOC4 checks need the PCI status and 0x148 latch. */
+    g_assert_true(qom_get_bool(qts, "/machine/io9-ixbrick-wc-d1-f0",
+                               "pci-status-compat"));
+    g_assert_true(qom_get_bool(qts, "/machine/io9-ixbrick-wc-d1-f0",
+                               "ata-readback-compat"));
+    /* Device 2 is the daughtercard slot: no function, and none on the PX. */
+    g_assert_null(qom_child_type(qts, "/machine", "io9-ixbrick-wc-d2-f0"));
+    /* The outer PIC without the IO9 carries no function. */
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "ixbrick-wd"),
+                    ==, "sgi-pic");
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/*
  * Each router L1 is given its product's board record, which the stock PROM
  * reads at router initialisation and prints an EEPROM vector read error
  * without. The Origin 3400 R-brick takes the R-brick row, each of the two
@@ -16499,6 +16545,8 @@ int main(int argc, char **argv)
                    test_origin3200_pbrick);
     qtest_add_func("sn/builder/origin3200/pxbrick",
                    test_origin3200_pxbrick);
+    qtest_add_func("sn/builder/origin3200/ixbrick",
+                   test_origin3200_ixbrick);
     qtest_add_func("sn/builder/origin3400/six-port-routers",
                    test_origin3400_six_port_routers);
     qtest_add_func("sn/builder/origin3900/memory-node",

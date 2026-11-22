@@ -4897,6 +4897,11 @@ static bool sgi_machine_instantiate_enclosure_pic(
     SGIMachineState *s, const SGIModelTopology *t,
     const SGIModelIoBoard *record, unsigned int board_index,
     const SGIModelXioAttachment *attachment, Error **errp);
+static bool sgi_machine_build_io9_function(
+    SGIMachineState *s, const SGIModelTopology *t, const SGIModelIoBoard *board,
+    const SGIModelPciFunction *function, SGIPICState *pic,
+    unsigned int node_index, MemoryRegion *rtc_clock, bool wire_intx,
+    Error **errp);
 
 static bool sgi_machine_instantiate_io_board(
     SGIMachineState *s, const SGIModelTopology *t,
@@ -5073,13 +5078,9 @@ static bool sgi_machine_create_pic_crossbar(SGIMachineState *s,
                                       errp)) {
         return false;
     }
-    /*
-     * The IX-brick's IO9 waits on its IOC4 port presence, its QLogic part
-     * and its BCM5701 identity; neither brick has another on-board device.
-     */
-    qemu_log_mask(LOG_UNIMP, "%s: PIC enclosure '%s' fits no on-board "
-                  "device; an IX-brick's IO9 in bus 1 slot 1 is not "
-                  "modelled\n", t->name, record->id);
+    /* No device on the crossbar's heads; an IX IO9 is on an outer PIC. */
+    qemu_log_mask(LOG_UNIMP, "%s: PIC enclosure '%s' crossbar fits no "
+                  "on-board device\n", t->name, record->id);
     s->enclosure_pic = pic;
     return true;
 }
@@ -5120,6 +5121,26 @@ static bool sgi_machine_instantiate_enclosure_pic(
         return false;
     }
     sgi_machine_wire_enclosure_pic_intx(SGI_PIC(pic));
+    /* An IX-brick's IO9 parts sit on this PIC's head, as the record gives. */
+    if (record->pci_functions) {
+        g_autofree const SGIModelNode **nodes = NULL;
+        size_t node_count;
+
+        nodes = sgi_model_node_array(t->nodes, &node_count);
+        if (attachment->node_index >= node_count) {
+            error_setg(errp, "topology '%s' attaches an IO9 to a node it "
+                       "does not have", t->name);
+            return false;
+        }
+        for (const SGIModelPciFunctionList *entry = record->pci_functions;
+             entry; entry = entry->next) {
+            if (!sgi_machine_build_io9_function(
+                    s, t, record, entry->value, SGI_PIC(pic),
+                    attachment->node_index, NULL, false, errp)) {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -5804,20 +5825,100 @@ static bool sgi_machine_pic_head_has_io9(const SGIModelTopology *t,
     return false;
 }
 
+/*
+ * One PCI function of an IO9-style board on @pic's head @board->pci_head, at
+ * the record's device and interrupt input; @node_index is the PIC's node.
+ */
+static bool sgi_machine_build_io9_function(
+    SGIMachineState *s, const SGIModelTopology *t, const SGIModelIoBoard *board,
+    const SGIModelPciFunction *function, SGIPICState *pic,
+    unsigned int node_index, MemoryRegion *rtc_clock, bool wire_intx,
+    Error **errp)
+{
+    DeviceState *head = sgi_pic_head_device(pic, board->pci_head);
+    PCIBus *bus = sgi_pic_pci_bus(pic, board->pci_head);
+    PCIDevice *pci;
+    const SGIIO9PciKind *kind = sgi_io9_pci_kind(function->kind);
+    g_autofree char *child_name = NULL;
+
+    if (!kind) {
+        error_setg(errp, "IO9 board '%s' has an unsupported PCI function",
+                   board->id);
+        return false;
+    }
+    if (function->has_behind) {
+        PCIDevice *bridge = pci_find_device(bus, 0,
+            PCI_DEVFN(function->behind, 0));
+
+        if (!bridge || !object_dynamic_cast(OBJECT(bridge),
+                                            TYPE_PCI_BRIDGE)) {
+            error_setg(errp, "IO9 board '%s' has no realized bridge at "
+                       "device %u", board->id, function->behind);
+            return false;
+        }
+        bus = pci_bridge_get_sec_bus(PCI_BRIDGE(bridge));
+        child_name = g_strdup_printf("io9-%s-d%u-d%u-f%u", board->id,
+                                     function->behind, function->pci_device,
+                                     function->pci_function);
+    } else {
+        child_name = g_strdup_printf("io9-%s-d%u-f%u", board->id,
+                                     function->pci_device,
+                                     function->pci_function);
+    }
+    pci = PCI_DEVICE(qdev_new(kind->type));
+    object_property_add_child(OBJECT(s), child_name, OBJECT(pci));
+    pci->devfn = PCI_DEVFN(function->pci_device, function->pci_function);
+    if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_IOC4) {
+        unsigned int port;
+
+        qdev_prop_set_uint32(DEVICE(pci), "clock-hz", function->clock_hz);
+        qdev_prop_set_bit(DEVICE(pci), "serial-dma-experimental",
+                          function->serial_dma_experimental);
+        qdev_prop_set_bit(DEVICE(pci), "pci-status-compat", true);
+        qdev_prop_set_bit(DEVICE(pci), "ata-readback-compat", true);
+        if (rtc_clock) {
+            object_property_set_link(OBJECT(pci), "clock",
+                                     OBJECT(rtc_clock), &error_abort);
+        }
+        for (port = 0; port < 4; port++) {
+            static const char *const chardev_props[] = {
+                "chardev1", "chardev2", "chardev3", "chardev4",
+            };
+            Chardev *chr = serial_hd(
+                sgi_sn1_serial_line(node_index, port + 1));
+
+            qdev_prop_set_chr(DEVICE(pci), chardev_props[port], chr);
+        }
+    } else if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_BCM5701) {
+        qdev_prop_set_string(DEVICE(pci), "model", "bcm5701");
+        if (!sgi_machine_io9_ethernet(s, t, board, DEVICE(pci), errp)) {
+            return false;
+        }
+    }
+    if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_ICE1724) {
+        qdev_prop_set_string(DEVICE(pci), "variant", "ac97");
+    }
+    if (wire_intx && !kind->bridge) {
+        qdev_connect_gpio_out_named(head, "pci-intx",
+                                    sgi_io9_irq_line(function),
+                                    qdev_get_gpio_in(head,
+                                                     function->pic_input));
+    }
+    return pci_realize_and_unref(pci, bus, errp);
+}
+
 static bool sgi_machine_build_pic_io9(SGIMachineState *s,
                                       const SGIModelTopology *t,
                                       Error **errp)
 {
     g_autofree const SGIModelPciHostBridge **hosts = NULL;
     g_autofree const SGIModelXioAttachment **attachments = NULL;
-    g_autofree const SGIModelNode **nodes = NULL;
     const SGIModelIoBoardList *board_entry;
-    size_t host_count, attachment_count, node_count, i;
+    size_t host_count, attachment_count, i;
 
     hosts = sgi_model_pci_host_bridge_array(t->pci_host_bridges, &host_count);
     attachments = sgi_model_xio_attachment_array(t->xio_attachments,
                                                   &attachment_count);
-    nodes = sgi_model_node_array(t->nodes, &node_count);
     if (s->ip53_runtime_enabled &&
         host_count > SGI_BEDROCK_PI_LEVEL_SOURCES / SGI_PIC_LEVEL_SOURCES) {
         error_setg(errp, "IP53 PIC count exceeds the supported interrupt "
@@ -5946,94 +6047,14 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
         }
         for (function_entry = board->pci_functions; function_entry;
              function_entry = function_entry->next) {
-            const SGIModelPciFunction *function = function_entry->value;
-            SGIPICState *pic = SGI_PIC(s->pic_hosts[board->pci_host_index]);
-            DeviceState *head = sgi_pic_head_device(pic, board->pci_head);
-            PCIBus *bus = sgi_pic_pci_bus(pic, board->pci_head);
-            PCIDevice *pci;
-            const SGIIO9PciKind *kind = sgi_io9_pci_kind(function->kind);
-            g_autofree char *child_name = NULL;
+            unsigned int host_attachment =
+                hosts[board->pci_host_index]->xio_attachment_index;
+            unsigned int node_index = attachments[host_attachment]->node_index;
 
-            if (!kind) {
-                error_setg(errp, "IO9 board '%s' has an unsupported PCI "
-                           "function", board->id);
-                return false;
-            }
-            if (function->has_behind) {
-                PCIDevice *bridge = pci_find_device(bus, 0,
-                    PCI_DEVFN(function->behind, 0));
-
-                if (!bridge || !object_dynamic_cast(OBJECT(bridge),
-                                                    TYPE_PCI_BRIDGE)) {
-                    error_setg(errp, "IO9 board '%s' has no realized "
-                               "bridge at device %u", board->id,
-                               function->behind);
-                    return false;
-                }
-                bus = pci_bridge_get_sec_bus(PCI_BRIDGE(bridge));
-                child_name = g_strdup_printf("io9-%s-d%u-d%u-f%u", board->id,
-                                             function->behind,
-                                             function->pci_device,
-                                             function->pci_function);
-            } else {
-                child_name = g_strdup_printf("io9-%s-d%u-f%u", board->id,
-                                             function->pci_device,
-                                             function->pci_function);
-            }
-            pci = PCI_DEVICE(qdev_new(kind->type));
-            object_property_add_child(OBJECT(s), child_name, OBJECT(pci));
-            pci->devfn = PCI_DEVFN(function->pci_device,
-                                   function->pci_function);
-            if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_IOC4) {
-                unsigned int node_index =
-                    attachments[hosts[board->pci_host_index]->
-                                xio_attachment_index]->node_index;
-                unsigned int port;
-
-                qdev_prop_set_uint32(DEVICE(pci), "clock-hz",
-                                     function->clock_hz);
-                qdev_prop_set_bit(DEVICE(pci), "serial-dma-experimental",
-                                  function->serial_dma_experimental);
-                qdev_prop_set_bit(
-                    DEVICE(pci), "pci-status-compat",
-                    nodes[node_index]->has_board_kind &&
-                    nodes[node_index]->board_kind ==
-                        SGI_MODEL_BOARD_KIND_IP53);
-                qdev_prop_set_bit(
-                    DEVICE(pci), "ata-readback-compat",
-                    nodes[node_index]->has_board_kind &&
-                    nodes[node_index]->board_kind ==
-                        SGI_MODEL_BOARD_KIND_IP53);
-                if (rtc_clock) {
-                    object_property_set_link(OBJECT(pci), "clock",
-                                             OBJECT(rtc_clock), &error_abort);
-                }
-                for (port = 0; port < 4; port++) {
-                    static const char *const chardev_props[] = {
-                        "chardev1", "chardev2", "chardev3", "chardev4",
-                    };
-                    Chardev *chr = serial_hd(
-                        sgi_sn1_serial_line(node_index, port + 1));
-
-                    qdev_prop_set_chr(DEVICE(pci), chardev_props[port], chr);
-                }
-            } else if (function->kind ==
-                       SGI_MODEL_PCI_FUNCTION_KIND_BCM5701) {
-                qdev_prop_set_string(DEVICE(pci), "model", "bcm5701");
-                if (!sgi_machine_io9_ethernet(s, t, board, DEVICE(pci),
-                                              errp)) {
-                    return false;
-                }
-            }
-            if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_ICE1724) {
-                qdev_prop_set_string(DEVICE(pci), "variant", "ac97");
-            }
-            if (!kind->bridge) {
-                qdev_connect_gpio_out_named(head, "pci-intx",
-                    sgi_io9_irq_line(function),
-                    qdev_get_gpio_in(head, function->pic_input));
-            }
-            if (!pci_realize_and_unref(pci, bus, errp)) {
+            if (!sgi_machine_build_io9_function(
+                    s, t, board, function_entry->value,
+                    SGI_PIC(s->pic_hosts[board->pci_host_index]),
+                    node_index, rtc_clock, true, errp)) {
                 return false;
             }
         }
@@ -7594,6 +7615,7 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
         bool found_board = false;
         bool nbrick;
         bool vbrick;
+        bool ixbrick;
 
         if (!s->l1_config || !s->l1_config[index].has_profile ||
             (s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_IBRICK &&
@@ -7609,6 +7631,7 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
                  s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_PBRICK ||
                  s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_PXBRICK;
         vbrick = s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_VBRICK;
+        ixbrick = s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_IXBRICK;
         if (controller->module_index >= module_count) {
             error_setg(errp, "I/O brick L1 '%s' names an absent module",
                        controller->id);
@@ -7653,15 +7676,22 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
         if (!vbrick && !nbrick) {
             for (const SGIModelIoBoardList *board = t->io_boards; board;
                  board = board->next, board_index++) {
+                /*
+                 * An I-brick's base I/O is its IO7. An IX-brick's is the
+                 * IO9 on its lower PIC, whose Ethernet takes the L1's address.
+                 */
                 if (board->value->module_index == controller->module_index &&
-                    board->value->preset == SGI_MODEL_IO_BOARD_PRESET_IO7) {
+                    (board->value->preset == SGI_MODEL_IO_BOARD_PRESET_IO7 ||
+                     (ixbrick &&
+                      board->value->preset == SGI_MODEL_IO_BOARD_PRESET_PIC &&
+                      board->value->pci_functions))) {
                     found_board = true;
                     break;
                 }
             }
             if (!found_board) {
-                error_setg(errp, "I-brick L1 '%s' has no IO7 in its brick",
-                           controller->id);
+                error_setg(errp, "I-brick L1 '%s' has no base I/O in its "
+                           "brick", controller->id);
                 return false;
             }
             mac = sgi_machine_onboard_mac(s, t, board_index, errp);
@@ -7685,7 +7715,7 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
          * That holds only while the index is nonzero: the I-brick and
          * N-brick L1s keep index 0 with the same letters.
          */
-        if (vbrick || (!nbrick && ibrick_count > 1)) {
+        if (vbrick || ixbrick || (!nbrick && ibrick_count > 1)) {
             /*
              * With several I-bricks the stock PROM would name every node
              * by one shared base I/O identity and merge their hubs, so
@@ -7727,7 +7757,7 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
             }
         }
         qemu_register_resettable(OBJECT(l1));
-        if (!vbrick && !nbrick) {
+        if (!vbrick && !nbrick && !ixbrick) {
             sgi_machine_wire_ibrick_bridge(s, t, controller, l1);
         }
     }
@@ -9577,7 +9607,10 @@ static bool sgi_machine_preflight_io_descriptors(
                 }
             }
         } else if (!board->has_attachment || board->has_pci_host_index ||
-                   board->has_pci_head) {
+                   (board->has_pci_head &&
+                    /* An enclosure PIC board carries its own IO9 parts. */
+                    !(board->preset == SGI_MODEL_IO_BOARD_PRESET_PIC &&
+                      board->pci_functions))) {
             error_setg(errp, "topology '%s' board '%s' has inconsistent "
                        "XIO and PCI references", t->name, board->id);
             return false;
