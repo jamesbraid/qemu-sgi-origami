@@ -69,7 +69,7 @@ which the compiler refuses to compile. Facts are rated as described in
        built in the Origin 3200 with a P-brick
    * - PX-brick
      - PCI-X expansion (three PICs)
-     - Builder PIC enclosure, no layer
+     - Layer, built in the Origin 3200 with a PX-brick
    * - R-brick
      - Eight-port NUMAlink router
      - Layers for the eight- and six-port form, built in the Origin 3400,
@@ -1189,7 +1189,8 @@ contract does not transfer to this three-PIC enclosure.
 IX-brick and PX-brick PIC enclosures
 ------------------------------------
 
-Catalogue: no layer; the machine builder builds both enclosures.
+Catalogue: ``modules/px-brick.yaml`` records the PX-brick enclosure and the
+IX-brick has no layer; the machine builder builds both.
 
 Both bricks hold three PICs. The middle one serves buses 3 and 4, meets
 the two Crosstown2 connectors on its ports A and B, and joins the lower
@@ -1225,8 +1226,12 @@ Model limits:
   IX-brick's IO9 waits on contracts for its IOC4 port presence, its
   QLogic part and its BCM5701 identity, so its bus 1 slot 1 is empty and
   logged as such.
-* No catalogued machine builds either brick, because no reviewed
-  configuration attaches one to a C-brick. The builder test builds them.
+* The catalogue offers the PX-brick on a C-brick's XIO (II) connector in an
+  Origin 3200, ``origin3200-with-pxbrick``
+  (:ref:`sgi-sn-origin3200-pxbrick`); no source pairs one with an IP35
+  C-brick, so the offering is inferred. No catalogued machine builds the
+  IX-brick, because no reviewed configuration attaches one to a C-brick.
+  The builder test builds both enclosures alone.
 
 .. _sgi-bricks-rbrick:
 
@@ -1914,6 +1919,44 @@ stock PROM 6.210 reaches the menu with ``ALL DIAGS PASSED`` and ``hinv -v``
 lists ``PBRICK Bridge, Module 001c07`` at widgets 14 and 15 and the four
 bridges at widgets 8, 9, 12 and 13. The reference ``origin3200-pbrick``
 composition keeps the chained form for the record.
+
+.. _sgi-sn-origin3200-pxbrick:
+
+Origin 3200 with a PX-brick
+---------------------------
+
+``-M origin3000,topology=origin3200-with-pxbrick`` is the ``origin3200``
+brick set with a PX-brick on the second C-brick's ``XIO (II)`` connector,
+the first C-brick keeping the I-brick. The PX-brick addendum describes the
+brick (:src:`007-4605-001 pp. 4, 6`, *established* as product description),
+but no source puts one on an IP35 C-brick: that pairing is *inferred*, and so
+are port A as the host port and rack slot U11 (*approximation*).
+
+The enclosure is three PIC ASICs. The middle one takes the cable and
+carries the lower and upper PICs on its ports C and D, one link each, with
+its own two PCI heads at widget 15 (*approximation*; the enclosure policy
+of :ref:`sgi-pic-identity`). The builder takes no XIO cable
+between two PICs, so the outer PICs are boards on the middle PIC's ports,
+and no PCI card is fitted: the brick's six two-slot buses are *not*
+modelled. The stock :term:`PROM` 6.210 reaches the menu with
+``ALL DIAGS PASSED``, and ``hinv -v`` lists ``PXBRICK Bridge, Module
+001c07`` at widgets 12, 13 and 15 (two heads each) and ``ASIC XBOW Rev 5``
+for the crossbar. The widget-to-bus map the IRIX kernel's table gives
+(widgets 12, 13 and 15 drive buses 1-2, 5-6 and 3-4) is a *software
+expectation* of the guest's, and the model matches it by construction.
+
+The brick's L1 answers ``#`` (the ``pxbrick`` profile), which the PROM's
+board table and the L1 header give (*software expectation*). What the
+brick's module letter prints is a conflict between sources: the driver
+guide draws ``001#14`` and the Linux module-id formatter prints ``p``;
+what a real LCD shows is *unknown*, and the model's ``config`` prints
+``p``. The PX-brick and the IX-brick carry the same board-table row on the
+PROM (*software expectation*), so the guest may name a PX-brick an IX-brick
+when its node records carry the local-master flag. A PIC crossbar on a node's
+II reads up as an XBridge does, since the node's ``xio-peer`` is set for
+either. Not established: the fitted PIC revision, which Crosstown2 connector
+is port A, the per-brick ``hinv`` text, and any PX-brick on an IP53 or
+Origin 3900 host.
 
 .. _sgi-bricks-numalink-module:
 

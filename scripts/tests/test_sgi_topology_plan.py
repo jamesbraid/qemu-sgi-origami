@@ -24,6 +24,7 @@ from sgi_model import cx3900_plan, topology_plan as tp
 # built: no source gives their port-level cabling.
 UNPLANNED = {"origin3200", "origin3200-two-ibricks", "origin3200-dbrick",
              "origin3200-pbrick", "origin3200-xbrick", "origin3200-with-pbrick",
+             "origin3200-with-pxbrick",
              "onyx3000",
              "origin3900", "origin3900-memory-node"}
 

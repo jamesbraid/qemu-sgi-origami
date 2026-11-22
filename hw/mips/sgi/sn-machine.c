@@ -2132,7 +2132,11 @@ static bool sgi_machine_refuse_unbuilt_records(const SGIModelTopology *t,
                (!strcmp(m->brick_type, "X") &&
                 owner->value->l1->profile == SGI_MODEL_L1_PROFILE_VBRICK) ||
                (!strcmp(m->brick_type, "P") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_PBRICK)))) {
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_PBRICK) ||
+               (!strcmp(m->brick_type, "#") &&
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_PXBRICK) ||
+               (!strcmp(m->brick_type, "=") &&
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_IXBRICK)))) {
             error_setg(errp, "topology '%s' module '%s' names L1 brick type "
                        "'%s'; brick types from the catalogue are not built "
                        "yet", t->name, m->id, m->brick_type);

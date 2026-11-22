@@ -816,7 +816,8 @@ def index_graph(model: dict) -> dict:
                 if (components[board].get("hardware_kind") == "odyssey" or
                         (master in enclosure_crossbars and
                          (_board_ancestor(components, components[board]) or
-                          {}).get("hardware_kind") == "pci-carrier")):
+                          {}).get("hardware_kind") in
+                          ("pci-carrier", "pic-outer"))):
                     # A graphics pipe, or a PCI bridge board standing in for a
                     # P-brick's downstream XBridge head, on a crossbar port.
                     pipe_attachments.append(xio_attachments[-1])
@@ -2854,6 +2855,7 @@ def _brick_head_functions(model: dict, components: dict[str, dict],
 _XIO_BOARD_KINDS = {
     "pci-shoehorn": "PCI_SHOEHORN",
     "pci-carrier": "PCI_CARRIER",
+    "pic-outer": "PIC",
     "gigachannel-midplane": "GIGACHANNEL",
     "kona": "KONA",
     "menet": "MENET",
@@ -3530,13 +3532,13 @@ def _compile_crossbars(model: dict, components: dict[str, dict], modules: dict[s
     builds it in that brick's module and it needs its own record, with its
     fitted revision authored like a Crossbow's.
     """
-    kinds = {"xbow": "XBOW", "xbridge": "XBRIDGE"}
+    kinds = {"xbow": "XBOW", "xbridge": "XBRIDGE", "pic": "PIC"}
     result = []
     for crossbar in crossbars:
         kind = (crossbar.get("crossbar") or {}).get("kind")
         if kind not in kinds:
             raise CompileError(f"crossbar '{crossbar['id']}' names unsupported kind '{kind}'")
-        if kind == "xbridge" and crossbar["id"] not in enclosure:
+        if kind in ("xbridge", "pic") and crossbar["id"] not in enclosure:
             continue
         identity = crossbar.get("identity") or {}
         result.append({
@@ -4013,6 +4015,22 @@ def compile_model(model: dict) -> dict:
                     crossbars, len(xio_attachments))
                 io_boards.extend(boards)
                 xio_attachments.extend(attachments)
+                # An enclosure PIC's own PCI heads answer at widget 15 of its
+                # crossbar, hosted by the node whose cable reaches it.
+                node_at = {item["id"]: index
+                           for index, item in enumerate(graph["nodes"])}
+                for index, chip in enumerate(crossbars):
+                    if chip["kind"] != "PIC":
+                        continue
+                    hosts = sorted(graph["enclosure_crossbars"][chip["id"]])
+                    if len(hosts) != 1:
+                        raise CompileError(
+                            f"PIC crossbar '{chip['id']}' needs exactly one "
+                            "host node")
+                    xio_attachments.append({
+                        "crossbar_index": index, "widget": 15,
+                        "node_index": node_at[hosts[0]],
+                    })
                 for entry, attachment in zip(graph["io_boards"],
                                              graph["xio_attachments"], strict=True):
                     board = _compile_io_board(model, components, entry)

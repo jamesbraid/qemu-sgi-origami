@@ -3561,7 +3561,9 @@ static bool sn1_node_create_bedrock(SN1NodeState *node, MachineState *machine,
      * has been read uncabled).
      */
     if (sn1_node_is_ip35(node)) {
-        qdev_prop_set_bit(node->bedrock, "xio-peer", !!node->supplied_xbridge);
+        qdev_prop_set_bit(node->bedrock, "xio-peer",
+                          node->supplied_xbridge ||
+                          node->supplied_pic_crossbar);
     }
     {
         const uint64List *bank_entry = node->model_node->bank_mib;

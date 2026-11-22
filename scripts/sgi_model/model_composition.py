@@ -1098,7 +1098,7 @@ def validate_xio_cables(model: dict[str, Any]) -> None:
 # that reports them. Every other brick's character is unknown until its own
 # L1 contract supplies it, so a guessed letter cannot reach a guest.
 ESTABLISHED_BRICK_TYPES = {"4": "IP45", "C": "IP35", "P": "P-brick",
-                           "X": "X-brick"}
+                           "X": "X-brick", "#": "PX-brick", "=": "IX-brick"}
 
 
 def validate_brick_types(model: dict[str, Any]) -> None:
@@ -1119,7 +1119,7 @@ def validate_brick_types(model: dict[str, Any]) -> None:
         if letter not in ESTABLISHED_BRICK_TYPES:
             raise ResolutionError(
                 f"component '{cid}' brick_type '{letter}' is not an "
-                "established L1 brick type (4, C, P or X)")
+                "established L1 brick type (4, C, P, X, # or =)")
 
 
 def validate_synthetic_identities(model: dict[str, Any]) -> None:
