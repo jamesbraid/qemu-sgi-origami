@@ -24,7 +24,8 @@ the host path (:src:`007-3454-005 p. 28`, *established*), one, two or four
 raster managers each with its texture memory, and a display generator.
 Linux and OpenBSD call the widget KONA.
 
-QEMU models the pipe in two parts. The engine, ``rust/sgi-kona`` with its
+QEMU models the pipe in two parts, both needing the Rust library: a build
+without it (``HAVE_SGI_GPU``) has no ``sgi-kona``. The engine, ``rust/sgi-kona`` with its
 call contract in ``rust/sgi-engine/include/iris_engine.h``, is a copy of the
 Iris engine of the same name, and is the pipe: the register file, the
 command framers and token layer, the one-wire chain, the flash, the pipe's
@@ -84,6 +85,12 @@ Sources
   What a program sends or expects is a *software expectation*, never a
   statement of what the raster chips do. No raster chip has a program, and no
   pixel from a pipe is held.
+- The kona notes on the display generator's option boards,
+  :src:`kona 9d9f07de12ee devices/dg/gvo-option.md` and
+  :src:`kona c0a865dd1090 devices/dg/combination-files.md`, for the GVO
+  board: what the shipped X server, display firmware and diagnostic do with
+  it. No hardware was used there, so each fact about the board is a
+  *software expectation* at most.
 - SGI's *InfiniteReality Graphics Upgrade for Onyx*,
   :src:`108-0132-002 p. A-4`, for the flash part's identification codes.
 - The IP27 PROM, :src:`ip27-prom-6.156 graphics classifier`, and the IO6
@@ -234,12 +241,17 @@ catalogue sets the product itself.
    * - ``display``
      - ``dg5-8`` 030-1087-001, eight channels; ``dg5-2`` 030-1055-001,
        two channels
-     - Default ``dg5-2`` with a Ktown, ``dg5-8`` without. The DG5-2 with
-       GVO option (``dg5-2-gvo``) is refused: see
-       :ref:`the GVO option <sgi-kona-gvo>`.
+     - Default ``dg5-2`` with a Ktown, ``dg5-8`` without. ``dg5-2-gvo``
+       is the DG5-2 with the GVO option, 030-1242-001 rev D, and makes the
+       pipe's option board (:ref:`the GVO option <sgi-kona-gvo>`).
    * - ``channels``
      - 0 or the display board's count
      - Any other count is refused.
+   * - ``video-sink``
+     - the id of a video sink device, such as ``sgi-video-file-sink``
+     - The GVO's video out goes to it (:ref:`sgi-video-io`), looked up once
+       when the machine is ready. Refused without ``display=dg5-2-gvo``,
+       the only pipe with a video out.
    * - ``pixel-depth``
      - ``small`` (default), ``medium``
      - Refused when the raster managers' pixel memory cannot hold it.
@@ -269,13 +281,27 @@ pipe's credits when a store carries no sender (:ref:`sgi-kona-credits`).
 (:ref:`sgi-kona-flash`). ``x-pool-threads`` (default 2, at most 256) is the
 tile workers the engine draws on, 0 drawing on the thread of the access, and
 ``x-pool-tile`` the tile size in pixels (default 32), each a model choice
-with no hardware counterpart. The engine's managed area is 1280 by 1024.
+with no hardware counterpart. ``x-engine-inline`` (default off) runs the
+command stream inside each access instead of on the worker, so a test reads
+what a store did; it has no hardware counterpart either. The engine's managed
+area is 1280 by 1024.
 
-The catalogue's ``gpu`` setting turns on ``x-gpu`` on every fitted pipe, rated
-*model capability, not hardware*, but the shell refuses ``x-gpu`` at realize:
-the engine has a GPU path that the shell does not wire, so a pipe always
-draws on the CPU, and a ``record`` file is refused too. Both properties
-exist so that the refusal can name them.
+The catalogue's ``gpu`` setting turns on ``x-gpu`` (host GPU drawing, off
+by default) on every fitted pipe; it is rated *model capability, not
+hardware*.
+
+With ``x-gpu`` the shared engine draws and composes on the host GPU, built on
+the device that exports the shared-memory display's GPU images. A viewer that
+accepts them is lent the pipe's picture by the engine's own scan-out drawing
+straight into the image, made at the engine's size, with no readback; the
+CPU frame (a readback) is made only for a viewer on shared memory, a
+screendump or a console. A loss of the shared device from display work also
+faults the engine and stops the machine. Setting ``SGI_GPU_SCANOUT_VERIFY``
+in the environment makes both frames and compares them when the pipe is
+freed.
+
+The ``record`` property is refused: the stream recorder went with the old
+device, and the engine's replay tool takes its place.
 
 .. _sgi-kona-register-map:
 
@@ -448,7 +474,10 @@ strobe are described after the table.
 
 Any other offset reads zero and drops writes; the engine's dropped and
 refused accesses reach the QEMU log under ``-d unimp,guest_errors``.
-Accessing the interrupt-cause register drains queued completion reasons.
+Accessing the interrupt-cause register drains queued completion reasons: the
+access usually posts the next waiting reason before it answers, when the worker
+is between stores, and otherwise the worker posts it a moment after, an
+*approximation* of the timing, which no source gives.
 
 The widget control register's bits 25:22 give the widget a pipe's DMA and
 interrupt packets go to (*software expectation*, from the pipe-manager
@@ -824,8 +853,10 @@ word 7 set to 2, an *approximation*. The flash keeps its contents across
 reset and migration. With a ``drive`` property, or the machine's
 ``<slot>-kona-flash`` store (:ref:`sgi-sn-firmware-supply`), the shell
 reads a 512 KiB image at realize, hands it to the engine as the flash and
-writes every range the pipe programs through to it, so a stored video combination is kept for a later run; at the next
-graphics initialization the pipe runs the combination stored at
+writes every range the pipe programs through to it. The worker only queues
+a range: the shell writes it at its next pump, at a save, and when the
+device goes away, so a stored video combination is kept for a later run; at the
+next graphics initialization the pipe runs the combination stored at
 ``0x20000``.
 
 
@@ -877,15 +908,20 @@ display-list work is pending the register reads ``0x7fe``, full, an
 *approximation*: the kernel's flow-control handler then enables the
 low-water cause and sleeps.
 
-A display list a processor invokes runs in slices as the shell pumps the
-engine, so the store returns while the pipe still has work. Command-stream
+A display list a processor invokes runs on the engine's worker thread (inside
+the access with ``x-engine-inline``), so the store returns while the pipe
+still has work. The shell takes the credits and interrupts the worker raises
+at its next access or at its bottom half, whichever is first. Command-stream
 stores queue behind the work, up to 65,536 stores, after which the next
 waits; the interrupt cause, interrupt enable, mailbox, retrace tag,
 identification, low window word, activity and credit reads act at once;
 every other access waits for the work to finish. Which registers a busy
-pipe serves is *inferred* from the kernel's use. An access that waits does
-so with the big lock released, and if the engine raises no event for 30
-seconds the shell stops the machine with an error that names the cause.
+pipe serves is *inferred* from the kernel's use. An access that waits sleeps in
+the engine for 100 microseconds at a time with the big lock held, then lets it
+go for up to 2 milliseconds before it looks again, and if the engine raises no
+event for 30 seconds the shell stops the machine with an error that names the
+cause. How long the worker takes to run a store is the model's, not the
+pipe's, so the time the credit level takes to fall to zero is an *approximation*.
 
 .. _sgi-kona-interrupts:
 
@@ -1026,6 +1062,188 @@ on format loads, channel enable and disable, resize, blanking, gamma map
 selection, cursor priority and channel source. Other commands are framed
 and consumed.
 
+.. _sgi-kona-heads:
+
+Heads
+-----
+
+Each channel of the display board has a scan-out head and a console of its
+own: two for a DG5-2 (three with the GVO), eight for a DG5-8, the count the
+engine reports. Head ``i`` shows the engine's ``i``-th running channel (the
+display channels in order, then the GVO's), so a head's channel moves when an
+earlier one starts or stops: with channel 0 and the GVO running and channel 1
+not, head 0 is channel 0, head 1 is the GVO and head 2 is idle. A head shows
+its channel's input rectangle of the managed area at 1:1, or the whole area
+for a channel that has not been resized, and runs its own retrace at the
+channel's own format timing, pulsing ``sgi-vsync-N`` (``sgi-vsync`` for head
+0). A head the engine does not run shows the "No display mode" placeholder.
+A channel the engine runs but has blanked scans out black, so the GVO head is
+black until a video format runs on it.
+Head 0's retrace is also the pipe's frame boundary for buffer swaps, an
+*approximation*: which channel's retrace the display generator completes a
+swap at is *unknown*. The consoles are made when the pipe is realized, not as
+channels start, because a console made later queues behind the text consoles
+and QEMU's lookup of a console by device and head aborts on a text console.
+
+The engine draws channel 0's DAC cursor into the picture and gives its image
+origin and whether it is enabled in X11 mode; it has no other channel's, an
+*approximation*. Head 0, which shows channel 0 when that runs, reports the
+origin less its window as the guest cursor and is the one head that offers
+pointer steering. The origin stands for the pointer's position, an
+*approximation*: the image's hot spot is not known.
+
+.. _sgi-kona-gvo:
+
+The GVO option board
+--------------------
+
+The DG5-2 with the GVO option board (030-1184; the DG5-2 itself
+030-1242-001 rev D, :src:`nekonomicon-16285`) is ``display=dg5-2-gvo``. The
+pipe makes the board as a child device, ``sgi-kona-gvo``. The engine plays
+the display generator's firmware, so the board's side is the display-bus
+accesses that firmware makes for it, which the device answers. Every fact
+about the board's registers and behaviour is a *software expectation* from
+the shipped X server, display firmware and diagnostic, read without
+hardware (:src:`kona 9d9f07de12ee devices/dg/gvo-option.md`); where a fact
+has another rating the text says so.
+
+Identity and channel. The display board's identity word carries option type 6
+in bits 21-19 (``f9311002`` for a DG5-2 with GVO, ``f9391002`` for a plain
+one, *observed* in a published capture), and the board configuration answer's
+fourth word is the option mask, ``0x10`` for the GVO and 0 without (*software
+expectation*). The captured rack's ``DGOPT`` record is the GVO board,
+030-1184-002 rev B (*observed*, :src:`nekonomicon-16285`); the pipe's one-wire
+chain carries that record with ``display=dg5-2-gvo``. The X server adds a channel for the
+mask's bit, with physical id ``0xc6`` and ``0xc7`` its video output chip's
+pair, puts a combination's slot 11, the GVO's, on it, and numbers it after the
+display channels, 2 on a DG5-2 (*software expectation*). The channel exists
+once the firmware's probe has found both chips. A command that names it before
+the probe, or on a pipe without the board, names nothing and is logged.
+Without the board slot 11 lands on channel 0 and replaces the desktop format
+there (*inferred* from the loader).
+
+Probe. Requests 17 and 83 find a chip when ``id + 0x3e8`` written to its
+register 0x31 reads back: bus 0xc831 and 0xc931 for ids 0xc6 and 0xc7, with
+0xe8xx writing both chips (*software expectation*). Request 83 first writes
+1 then 0 to 0xc000, the soft reset; the model keeps no more of that than the
+value, and what a reset does to the other registers is *unknown*.
+
+Logic download. Request 82 writes 1 to 0x8900 for a count of -1, and
+otherwise up to 16 bytes, packed four to a word, each to 0x8a02 and polled
+for bit 7 set for up to 999 reads, answering code 27 with status 1 on
+success (*software expectation*; the bytes' order in the word is *inferred*).
+The engine answers it whenever the board's device is attached, before or
+after the probe, since the X server sends it first. The model sets bit 7 as
+soon as a byte is written, an *approximation*: the firmware and the
+diagnostic poll only that bit, and whether it can stay clear is *unknown*.
+The option board's logic image is not run, since its logic family and what
+it implements are *unknown*; the device counts the bytes and their sum
+(``logic-bytes`` and ``logic-sum``). A count past 16 is refused with
+status 0.
+
+Data format. Request 88 writes 0x8400 (bits 12-11 = 1), 0xc006 = 0x484 (the
+firmware's default after a GVO format: frame-buffer mode, external crystal,
+true 10-bit output) and 0xc214 to 0xc216 (*software expectation*). It does
+not write the converter matrix, 0xc200 to 0xc213, or the genlock chip's
+47-bit image at 0xc400: their values are *unknown*, and the model does not
+invent them. A diagnostic request may write them, and the device stores and
+logs the write (``LOG_UNIMP``).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Bus address
+     - Register
+     - Model
+   * - 0x8000
+     - power register of the display board
+     - not answered: whether the option board shares it is *unknown*
+   * - 0x8400
+     - option mode word
+     - storage
+   * - 0x8900, 0x8a02
+     - logic load control and data
+     - above
+   * - 0xc000, 0xc001, 0xc003, 0xc006, 0xc007
+     - soft reset and the control registers
+     - storage, not interpreted (*unknown*)
+   * - 0xc008
+     - write-only delay register
+     - written, not read
+   * - 0xc100 to 0xc104
+     - output window and frame-buffer control
+     - storage; the letterbox is not applied (*approximation*)
+   * - 0xc200 to 0xc216
+     - converter matrix, key and control
+     - storage; the output uses BT.601 (*approximation*)
+   * - 0xc400, 0xc401
+     - genlock chip serial port and strobe
+     - written, stored and logged; a read is not answered, since the
+       status stream's layout is *inferred* only
+   * - 0xc600
+     - frame-buffer readback port
+     - one word of storage, *approximation*: the board's frame buffer is
+       *unknown*
+   * - 0xc800 to 0xc89f, 0xc900 to 0xc99f, 0xe800 to 0xe89f
+     - the video output chips' register files; a write to 0xe8xx goes to
+       both
+     - storage; a read of 0xe8xx is not answered
+   * - 0xcf00
+     - status
+     - reads 0x0c, a healthy output: TRS present, both serializer PLLs
+       locked (*software expectation*, from the diagnostic's own decode)
+   * - 0xf000 to 0xf3ff
+     - colour look-up table, 1,024 words
+     - storage; the table is not applied
+
+Every register is a full 32-bit word of storage, an *approximation*: the
+diagnostic's register tests exercise 1 to 13 bits. It is answered whether or
+not the logic has been downloaded; whether the board's own registers answer
+before that is *unknown*. An address the board does not have answers 0 and
+is logged. The board's own state is saved and loaded with the pipe's, and a
+reset of the pipe clears it, with the probe in the engine's state.
+
+The board's mode and pixel path are those of the frame-buffer mode the
+firmware selects: the two chips fetch the channel's window from the main
+frame buffer and the board reads it out at the 601 timing (*inferred* from
+the register and mode names; the board's frame buffer and its depth are
+*unknown*). The model has no second clock: the GVO head shows the channel's
+input rectangle, 1:1 and nearest-pixel as a display channel does, at the
+channel's own timing, and the picture the board outputs is that head's. A
+combination reads the top-left 720x486 of the managed area for the
+525-line CCIR 601 format (*software expectation*, from the combination
+file :src:`kona c0a865dd1090 devices/dg/combination-files.md`). The hardware
+cursor is not drawn on it, an *approximation*.
+
+Video out. The board needs no sink: with ``video-sink`` unset its output is
+discarded, and the GVO head's console still shows the picture. With it set,
+the pipe looks the id up once, when the machine is ready and every
+``-device`` exists, and puts a tap on the GVO head only if it found a sink
+(:ref:`sgi-video-io` shows the ``-device`` pair that attaches one). A name
+that matches no sink, or several, is reported once with ``error_report`` and
+the board's frames are not made; a sink created after that is not found.
+The sink gets one frame for each frame period of the format, at the
+channel's frame rate (the first field's retrace of an interlaced format).
+The picture is 10-bit planar 4:2:2, limited range, from the head's wide
+pixels, which the KONA fills from its 8-bit picture with the top bits
+repeated (so the low two bits carry no more than that). The matrix is
+BT.601 scaled to 10 bits with chroma the mean of each pixel pair, an
+*approximation*: the firmware loads a studio-range
+RGB-to-colour-difference matrix into the board's converter, but its values
+and the board's output filtering are *unknown*. Bits 10-9 of 0xc006, which
+select how the output's low two bits are formed, are not applied. An
+interlaced format's frame is marked top-field-first, an *approximation*:
+the picture is progressive, so both fields carry the same lines and the
+order does not show. No genlock is modelled: the output runs at the
+channel's own rate whatever the combination's sync source, and the board's
+lock state and error bits are *unknown* (nothing shipped reads them at run
+time, :src:`kona 9d9f07de12ee devices/dg/gvo-option.md`).
+
+The board configuration answer, the per-channel configuration reply and the
+other display requests are answered for the GVO channel as for a display
+channel. The option's other id (``0xe6``), the other option boards (TVO,
+HDGVO, DVP, DPLEX, Sirius) and the HD GVO are not modelled.
+
 The gamma load ``0x12f`` fills three components of 4,096 entries;
 channels select a linear ramp or the loaded table. The cursor is 64x64 at
 two bits per pixel with three colours, up to 64 images loaded with
@@ -1033,8 +1251,24 @@ two bits per pixel with three colours, up to 64 images loaded with
 the indirect pair with selectors ``0x100``-``0x103``, a *software
 expectation*.
 
-The shell's 60 Hz timer is the retrace, on channel 0, an *approximation*:
-no timing table is held. A ``0x1e6`` with a nonzero window word is the
+Each head's retrace follows the timing a format load gave its channel: word
+19 of the load is the frame rate times 65,536, word 20 the fields in a frame
+and words 21 and 22 the total lines and pixels (*software expectation*: the
+display generator's firmware reads them from the host's
+request, :src:`kona e01766393df0 devices/dg/README.md`, "The LoadFormat
+request"). A format with its own rate, interlaced or field-sequential,
+retraces at that rate once per field, and the display generator's video
+interrupt follows it, *inferred* from the sync counter's documented
+per-field count (:src:`kona e01766393df0 devices/dg/README.md`, "Retrace
+sequence"). Until a load gives a line count, which the built-in combination
+and a reset do not, the retrace is 60 Hz, an *approximation*:
+``0x1e6`` names a timing-table index the model does not decode. The timing
+is not saved in a snapshot (the next load sends it again), and a new timing
+restarts the retrace phase at the moment the model sees it, an
+*approximation*. Each head pulses its ``sgi-vsync`` output (``sgi-vsync-N``
+for head N) at each retrace whether or not anything looks at the picture.
+
+A ``0x1e6`` with a nonzero window word is the
 buffer swap and with window 0 loads a display ID's mode byte, which picks the
 window kind the scan-out uses; ``0x132`` loads the display-ID table entry
 (*software expectation*, from the senders). A ``0x1e7`` request completes at the next retrace, one
@@ -1042,8 +1276,7 @@ per retrace in order. Completing a request sets the retrace tag and, for a
 double-buffered GL context, exchanges its banks. A buffer swap waits for
 the retrace, and a swap still waiting when the machine stops is saved with
 the engine. The engine composes the frame; the shell converts it to the
-console's pixels and gives it to the scan-out, composing only after a store
-or while the engine has work.
+console's pixels and gives it to the scan-out when the picture changed.
 
 A tap that asks for wide pixels gets the 8-bit frame with its top bits
 repeated, except for the DAC cursor's colours, which keep ten bits: the
@@ -1051,51 +1284,24 @@ display chain cuts every other colour to 8 bits before the DAC (*software
 expectation*, :src:`kona 9f9c6ab2860d devices/dg/README.md`, "The far side
 of the video-controller port"; the shipped diagnostics' netlists).
 
-.. _sgi-kona-gvo:
-
-The GVO option
---------------
-
-The DG5-2 with the GVO option exists on the real product (*observed*: the
-rack capture lists a DG5-2 base, 030-1242-001 rev D, and a GVO option board,
-030-1184-002 rev B, :src:`nekonomicon-16285`). The model does not offer it: ``display=dg5-2-gvo`` is absent from
-the catalogue, and a hand-written ``-device`` that names it fails at
-realize, because the option channel, the option mask and the logic
-download below are not modelled. The refusal is the engine's own check;
-the catalogue's ``unmodelled`` mark and that check are kept in step by the
-``kona-config`` qtest, which refuses every value the catalogue marks and
-accepts every other. What the shipped software expects of the option is
-recorded for when it is modelled
-(:src:`kona 1b52fca6a49f devices/dg/README.md`):
-
-- The board configuration answer carries a bit for each display channel
-  and, in its fourth word, an option mask: ``0x10`` for the GVO, 0 with no
-  option board, as the shipped display firmware builds it (*software
-  expectation*; that a pipe with the option answers it so is *inferred*
-  from the identity words it gives ``gfxinfo``).
-- The X server adds one channel per option bit to its channel list, the
-  GVO's with physical id ``0xc6``, and sends a combination's GVO slot to
-  that id (*software expectation*, read from the shipped X module).
-- ``setmon`` sends the option board a logic download before it loads the
-  channel, and the firmware polls a done bit that a pipe without the option
-  does not answer (*inferred* from the firmware).
-- That the GVO's own picture is the channel's input rectangle is *inferred*
-  from the commands the X server sends it; no capture shows the serial
-  digital output.
-
-The other option boards (TVO, HDGVO, DVP, DPLEX, Sirius) are not modelled.
+A format loads into a channel that shows a window of the managed area, at
+its input origin and size, with the channel's own timing
+(:src:`kona 9f9c6ab2860d devices/dg/README.md`, "Loading a format: per
+channel or as a combination"); a channel smaller than the area shows that
+rectangle of it, one to one, and whether the board crops or scales when the
+output size differs from the input's is *unknown*.
 
 .. _sgi-kona-reset:
 
 Reset
 =====
 
-A machine reset abandons the queued stores, clears every register above to
-zero, the map RAM, the mailbox, the reason queue, the framers and their open
+A machine reset clears every register above to zero, the map RAM, the mailbox, the reason queue, the framers and their open
 commands, all contexts and textures, the colour maps, gamma, cursor images,
 board memory and the credits the engine owed, and returns the channels to
-their start-up state. The shell quiesces the engine first. The flash keeps
-its contents. After reset the textport expects a sync word. How the pipe's
+their start-up state. The shell quiesces the engine first, so a store queued
+before the reset has run, and its effects are cleared with the rest, when the
+worker stops. The flash keeps its contents. After reset the textport expects a sync word. How the pipe's
 reset domains behave is *unknown*; these are model choices.
 
 Two pulses reach the pipe without a machine reset. The first is a write of
@@ -1145,7 +1351,8 @@ Migration
 =========
 
 The shell saves the engine's state as one blob, quiescing the engine first
-so no work in progress is saved, together with the engine's state version
+(the worker finishes the stores queued and stops) so no work in progress is
+saved, together with the engine's state version
 and the Hubs behind the credit numbers, as their object paths in number
 order. Loading refuses a stream whose engine state version differs or that
 names a Hub the machine does not have, and checks the flash size. A
@@ -1190,10 +1397,21 @@ Model limits
 - The DMA FIFO push register's placement at ``0x80007c`` is a model
   choice; the kernel's own offset is ambiguous.
 - The pipe's DMA goes to one widget, and its interrupt packets are sent to
-  the widget the destination register names.
-- The DG5-2 with GVO is refused (:ref:`the GVO option <sgi-kona-gvo>`).
-  Genlock, stereo, swap groups and multiple pipes are not modelled.
-  ``reality``, ``ir`` and ``ir4`` are refused.
+  the widget the destination register names. The worker's DMA reaches guest
+  RAM only: a target that is not RAM fails like one the fabric cannot complete.
+  With ``x-engine-inline`` the DMA goes through the bus and may reach device
+  space. Both are model choices.
+- The GVO board's logic, converter, genlock, look-up table and frame
+  buffer are not modelled (:ref:`the GVO option <sgi-kona-gvo>`); no other
+  option board is. Genlock, stereo, swap groups and multiple pipes are not
+  modelled. ``reality``, ``ir`` and ``ir4`` are refused.
+- A channel that copies another's pixels (the display request that names a
+  source channel; a *software expectation* that only the GVO, the encoder and
+  Sirius channels can) shows its source's picture and timing for one hop, a
+  source that is itself dependent shows its own, and a dependent channel
+  whose source is off keeps its own: an *approximation*, since what it shows
+  then is not in the sources. A gamma map other than 0 is not held: what map
+  1 of a two-channel board is, is *unknown*.
 - ``x-gpu`` and ``record`` are refused: the pipe draws on the CPU and its
   command stream is not recorded.
 - The Hub credit table holds 64 Hubs; a Hub past it is reported once and
@@ -1231,6 +1449,19 @@ engine's drawing is covered by its cargo tests in ``rust/sgi-kona/tests``.
 - ``tests/qtest/sn0-origin2000-kona-scanout-test.c`` and
   ``sn0-origin2000-kona-video-test.c``: board memory, scanout, retrace
   period, the video command, its replies and the gamma load.
+- ``tests/qtest/sn0-origin2000-kona-worker-test.c``: the stream on the
+  worker: an answer that reaches guest memory after the store returns, the
+  credit level falling to zero, a display list read from guest memory, a DMA
+  to a target that is not RAM, a flash write reaching the drive, and a reset and a
+  migration with stores still queued. The other KONA qtests run on the worker
+  and settle it (``x-test-device-fence``) before they read what a store did;
+  the recorded-register replays run with ``x-engine-inline``, since a replay's
+  expected read values cannot follow a worker.
+- ``tests/qtest/sn0-origin2000-kona-heads-test.c``: a head for each channel
+  of the display board, with its own size and retrace.
+- ``tests/qtest/sn0-origin2000-kona-gvo-test.c``: the GVO's option mask,
+  probe, logic download and registers, its channel and head, the video the
+  sink receives and migration.
 - ``tests/qtest/sn0-origin2000-kona-context-test.c``: context swap, the
   save area, buffer swaps and migration with a swap latched.
 - ``tests/qtest/sn0-origin2000-kona-pixel-test.c`` and
