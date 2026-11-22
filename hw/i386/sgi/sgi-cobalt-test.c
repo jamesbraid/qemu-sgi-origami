@@ -36,6 +36,7 @@ static void cobalt_test_init(MachineState *machine)
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, SGI_COBALT_MMIO_IC, SGI_COBALT_IC_BASE);
+    sysbus_mmio_map(sbd, SGI_COBALT_MMIO_CPU, SGI_COBALT_CPU_BASE);
 }
 
 static void cobalt_test_reset(MachineState *machine, ResetType type)
