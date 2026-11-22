@@ -17,9 +17,9 @@ Board-specific documentation
    i386/pc
    i386/microvm
    i386/nitro-enclave
-   i386/sgi/visual-workstation
    i386/sgi/cobalt
    i386/sgi/lithium
+   i386/sgi/visual-workstation
 
 Architectural features
 ~~~~~~~~~~~~~~~~~~~~~~

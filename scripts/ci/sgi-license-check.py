@@ -64,6 +64,7 @@ SGI_PATTERNS = [
     'scripts/ci/sgi-*',
     'scripts/tests/*sgi*',
     'scripts/tests/system-model-fixtures/**',
+    'docs/system/i386/sgi/**',
     'docs/system/mips/sgi/**',
     'docs/system/devices/sgi-*',
     'docs/devel/sgi-*',
