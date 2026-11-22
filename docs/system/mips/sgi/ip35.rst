@@ -1149,6 +1149,11 @@ midplane XBridge takes one host, so a two-pipe V-brick, whose second pipe
 needs a second C-brick on the other Crosstown2 port, is refused like any
 second host.
 
+The PX- and IX-brick enclosure is a :term:`PIC` crossbar on the cable's
+port. Its two outer PICs are boards on the crossbar's ports 0xc and 0xd,
+because the builder takes no XIO cable between two PICs
+(:ref:`sgi-sn-family-ixpx`).
+
 A G-brick pipe record at such a port is a slot, named by the record's
 label, that ``-device sgi-kona,slot=<label>`` claims after machine init,
 as the Onyx2's pipe slot is. The pipe joins the chip's port, sits in its

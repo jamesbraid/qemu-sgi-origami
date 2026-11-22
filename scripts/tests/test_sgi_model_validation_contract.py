@@ -1663,7 +1663,7 @@ class CheckSystemModelTests(unittest.TestCase):
         model = self.checker_module.load_system_model(
             INPUTS / "origin2000.yaml")
         crossbow = next(c for c in model["components"] if c["id"] == "crossbow-0")
-        crossbow["crossbar"]["kind"] = "pic"
+        crossbow["crossbar"]["kind"] = "nonesuch"
         self.assertDocumentFails(model, "schema:")
 
     def test_crossbar_facts_are_rejected_off_a_crossbar_component(self):

@@ -1729,7 +1729,7 @@
       "required": ["kind"],
       "description": "Which crossbar chip this component is: a standalone Crossbow, or an XBridge's internal crossbar section.",
       "properties": {
-        "kind": { "enum": ["xbow", "xbridge"] }
+        "kind": { "enum": ["xbow", "xbridge", "pic"] }
       }
     },
 

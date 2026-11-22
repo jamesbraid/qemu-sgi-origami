@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Origin 3000 PX-brick: three PIC ASICs behind one crossbar. The middle PIC
+# takes the Crosstown2 cable on port A and carries the lower and upper PICs
+# on its ports C and D, one link each, and its own two PCI heads at widget
+# 15. The outer PICs are boards a composition fits.
+layer_version: 1
+layer:
+  kind: module
+  id: px-brick
+  requires: {architecture: sn1}
+  data:
+    components:
+      - id: brick
+        name: PX-brick
+        kind: module
+        provenance: vendor-document
+        # '#' is the PX-brick's letter in the published drivers and the
+        # PROM's board table, a software expectation; no L1 reply is captured.
+        brick_type: "#"
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+      - id: l1
+        name: L1 system controller
+        kind: system-controller
+        hardware_kind: l1
+        system_controller: {kind: l1}
+        provenance: vendor-document
+        parent: brick
+        description: >-
+          The PX-brick's L1, with a display, on its own power switch. It is
+          modelled like the P-brick's: it knows only the C-brick its XIO
+          cable joins. Its address and ID PROM contents are unknown.
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/l1.rst]
+        sources: ["007-4605-001 printed pages 4 and 6: the PX-brick has an L1 controller with a display"]
+      - id: pic-board
+        name: Middle PIC board
+        kind: board
+        hardware_kind: pic-enclosure
+        provenance: derived
+        parent: brick
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+      - id: pic-crossbar
+        name: Middle PIC integrated crossbar
+        kind: crossbar
+        hardware_kind: pic
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles]
+        crossbar: {kind: pic}
+        identity:
+          widget_revision: 5
+          notes: >-
+            The revision the QEMU PIC model presents for its integrated
+            crossbar; the fitted revision is unknown.
+        provenance: derived
+        parent: pic-board
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+      - id: port-a
+        name: Crosstown2 port A connector
+        kind: connector
+        provenance: vendor-document
+        parent: pic-crossbar
+        connector: {interface: Crosstown2, location: rear panel, occupancy: opaque, port: 0xa}
+        notes: "The host port. Which rear connector, XIO 10 or XIO 11, is port A is unknown."
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+      - id: port-b
+        name: Crosstown2 port B connector
+        kind: connector
+        provenance: vendor-document
+        parent: pic-crossbar
+        connector: {interface: Crosstown2, location: rear panel, occupancy: opaque, port: 0xb}
+        notes: "The second Crosstown2 port; nothing is cabled here."
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+      - id: link-c
+        name: Crossbar port C link
+        kind: connector
+        provenance: vendor-document
+        parent: pic-crossbar
+        connector: {interface: XIO, location: crossbar port C, occupancy: opaque, port: 0xc}
+        notes: "The link to the lower PIC."
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+      - id: link-d
+        name: Crossbar port D link
+        kind: connector
+        provenance: vendor-document
+        parent: pic-crossbar
+        connector: {interface: XIO, location: crossbar port D, occupancy: opaque, port: 0xd}
+        notes: "The link to the upper PIC."
+        sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]
+    buses:
+      - {id: port-b-xio, name: "PIC crossbar Crosstown2 port B", kind: xio, master: pic-crossbar, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+      - {id: port-c-xio, name: "PIC crossbar port C", kind: xio, master: pic-crossbar, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+      - {id: port-d-xio, name: "PIC crossbar port D", kind: xio, master: pic-crossbar, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+    connections:
+      # host-port-a-xio is the attached C-brick's XIO bus, which the
+      # composition binds with bus_bindings.
+      - {component: pic-crossbar, bus: host-port-a-xio, role: bridge-upstream, widget: 10, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+      - {component: port-a, bus: host-port-a-xio, role: endpoint, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+      - {component: port-b, bus: port-b-xio, role: endpoint, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+      - {component: link-c, bus: port-c-xio, role: endpoint, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}
+      - {component: link-d, bus: port-d-xio, role: endpoint, provenance: vendor-document, sources: ["007-4605-001 PX-brick Addendum, and 108-0240-002 printed pages 2-26 to 2-29: the enclosure holds three PIC ASICs; the middle one takes the Crosstown2 cable and its outer two sit on its ports C and D"]}

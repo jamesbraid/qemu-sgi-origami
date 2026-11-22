@@ -31,6 +31,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "origin3200-two-ibricks",
     "origin3200-xbrick",
     "origin3200-with-pbrick",
+    "origin3200-with-pxbrick",
     "origin3400",
     "origin3400-two-routers",
     "origin3400-two-partitions",

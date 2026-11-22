@@ -290,6 +290,7 @@ hw/mips/sgi/models/origin3200-dbrick.yaml
 hw/mips/sgi/models/origin3200-pbrick.yaml
 hw/mips/sgi/models/origin3200-xbrick.yaml
 hw/mips/sgi/models/origin3200-with-pbrick.yaml
+hw/mips/sgi/models/origin3200-with-pxbrick.yaml
 hw/mips/sgi/models/origin3200.yaml
 hw/mips/sgi/models/origin3400.yaml
 hw/mips/sgi/models/origin350-reference.yaml
@@ -1293,6 +1294,8 @@ hw/mips/sgi/models/layers/modules/xtown.yaml
 hw/mips/sgi/models/layers/products/origin3200-two-ibricks.yaml
 hw/mips/sgi/models/layers/products/origin3200-xbrick.yaml
 hw/mips/sgi/models/layers/products/origin3200-with-pbrick.yaml
+hw/mips/sgi/models/layers/products/origin3200-with-pxbrick.yaml
+hw/mips/sgi/models/layers/modules/px-brick.yaml
 hw/mips/sgi/models/layers/modules/p-brick-flattened.yaml
 hw/mips/sgi/models/layers/products/origin3400-two-routers.yaml
 hw/mips/sgi/models/layers/products/origin3400-two-partitions.yaml
@@ -1331,6 +1334,8 @@ scripts/tests/system-model-fixtures/origin3200-xbrick/resolved.json
 scripts/tests/system-model-fixtures/origin3200-xbrick/resolved.sha256
 scripts/tests/system-model-fixtures/origin3200-with-pbrick/resolved.json
 scripts/tests/system-model-fixtures/origin3200-with-pbrick/resolved.sha256
+scripts/tests/system-model-fixtures/origin3200-with-pxbrick/resolved.json
+scripts/tests/system-model-fixtures/origin3200-with-pxbrick/resolved.sha256
 scripts/tests/system-model-fixtures/origin3400-two-routers/resolved.json
 scripts/tests/system-model-fixtures/origin3400-two-routers/resolved.sha256
 scripts/tests/system-model-fixtures/origin3400-two-partitions/resolved.json

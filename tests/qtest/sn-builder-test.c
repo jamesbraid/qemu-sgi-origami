@@ -13070,6 +13070,39 @@ static void test_origin3200_pbrick(void)
 }
 
 /*
+ * The Origin 3200 with a PX-brick on the second C-brick: the middle PIC's
+ * crossbar and the lower and upper PICs (bricks.rst, pxbrick).
+ */
+static void test_origin3200_pxbrick(void)
+{
+    g_autofree char *prom = zero_prom_file("sn-builder-pxbrick-prom-XXXXXX");
+    QTestState *qts;
+
+    qts = qtest_initf("-M origin3000,topology=origin3200-with-pxbrick "
+                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-display none -S", prom);
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
+                    "pxbrick");
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "pic"), ==,
+                    "sgi-pic");
+    /* A PIC crossbar on the II makes the link read up, as an XBridge does. */
+    g_assert_true(qtest_qom_get_bool(qts, "/machine/node1/bedrock",
+                                     "xio-peer"));
+    /* The outer PICs are the topology's two boards, each its own chip. */
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "pxbrick-wc"),
+                    ==, "sgi-pic");
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "pxbrick-wd"),
+                    ==, "sgi-pic");
+    /* Only the C-brick the cable joins reaches the enclosure's widgets. */
+    for (unsigned int w = 0xc; w <= 0xd; w++) {
+        g_assert_true(cbrick_bedrock_links(qts, "node1", w));
+        g_assert_false(cbrick_bedrock_links(qts, "node0", w));
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/*
  * Each router L1 is given its product's board record, which the stock PROM
  * reads at router initialisation and prints an EEPROM vector read error
  * without. The Origin 3400 R-brick takes the R-brick row, each of the two
@@ -16464,6 +16497,8 @@ int main(int argc, char **argv)
                    test_origin3200_xbrick);
     qtest_add_func("sn/builder/origin3200/pbrick",
                    test_origin3200_pbrick);
+    qtest_add_func("sn/builder/origin3200/pxbrick",
+                   test_origin3200_pxbrick);
     qtest_add_func("sn/builder/origin3400/six-port-routers",
                    test_origin3400_six_port_routers);
     qtest_add_func("sn/builder/origin3900/memory-node",

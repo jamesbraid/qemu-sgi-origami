@@ -439,7 +439,8 @@ static void check_io_board_presets(const SGIModelTopology *t)
                       preset == SGI_MODEL_IO_BOARD_PRESET_MGRAS ||
                       preset == SGI_MODEL_IO_BOARD_PRESET_ODYSSEY ||
                       preset == SGI_MODEL_IO_BOARD_PRESET_VBRICK ||
-                      preset == SGI_MODEL_IO_BOARD_PRESET_IO7);
+                      preset == SGI_MODEL_IO_BOARD_PRESET_IO7 ||
+                      preset == SGI_MODEL_IO_BOARD_PRESET_PIC);
         if (preset != SGI_MODEL_IO_BOARD_PRESET_IO8 &&
             preset != SGI_MODEL_IO_BOARD_PRESET_FUEL &&
             preset != SGI_MODEL_IO_BOARD_PRESET_IO9 &&
