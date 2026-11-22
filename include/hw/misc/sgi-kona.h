@@ -118,6 +118,7 @@ struct SGIKonaState {
     uint64_t lend_gen;          /* its frame_generation at that compose */
     uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
     uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
+    uint64_t test_composed_rows;
 
     /* The GVO board of a display=dg5-2-gvo pipe, and the tap on its head. */
     struct SGIKonaGvoState *gvo;
