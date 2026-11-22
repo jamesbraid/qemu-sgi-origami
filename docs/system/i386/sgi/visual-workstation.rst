@@ -9,17 +9,17 @@ SGI Visual Workstation 320 and 540
 The Visual Workstation 320 and 540 are IA-32 workstations that SGI sold in
 1999 and 2000 with Windows NT. They are built from SGI's own system chips
 (:ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium` and the Arsenic display
-chip) and standard PC parts: an Intel PIIX4 and a National Semiconductor
+chip, :ref:`sgi-visws-arsenic`) and standard PC parts: an Intel PIIX4 and a National Semiconductor
 NS87307 Super I/O. The firmware is an ARC-style PROM, not a PC BIOS. This
 page covers the machine as a board: its address map, topology, interrupt
 wiring, board-level devices and what the PROM expects of them. The chips
-have their own pages, and the 3D engine and the Arsenic display are not
-covered here. How a machine is started, with ``-M <machine>``, belongs to the
+have their own pages, and the 3D engine is not covered here. How a machine is started, with ``-M <machine>``, belongs to the
 running pages.
 
 .. seealso::
 
-   Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`.
+   Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`,
+   :ref:`sgi-visws-arsenic`.
 
 .. _sgi-visws-sources:
 
@@ -34,7 +34,7 @@ behaviour no source describes is an *approximation* or *unknown*, and the
 table at the end of each page lists each with what would settle it.
 
 - The chips repository (``github.com/jamesbraid/chips``) at commit
-  ``dd9d4bb47164``: ``platforms/visws/README.md``,
+  ``3dde05c851f1``: ``platforms/visws/README.md``,
   ``platforms/visws/boot-and-detection.md``,
   ``platforms/visws/interrupts.md``, ``platforms/visws/documents.md``,
   ``platforms/visws/boards-320-540.md``, ``devices/cobalt``,
@@ -59,7 +59,10 @@ audio page (``15ebb063``). The PROM was first run on the model after that
 review (see "Firmware start and hand-off"), and "Gaps in this
 trace" in ``software/visws/boot-path.md`` lists the routines not read. The
 chips HAL hot-path page (``software/visws/hal-hot-path.md``) has had two
-independent reviews (chips commit ``7bf0cf82``).
+independent reviews (chips commit ``7bf0cf82``). The PROM 1.1005 ARC read
+(``software/visws/boot-path.md``, "ARC firmware services, tree and
+descriptors", chips commit ``3dde05c8``) has not been reviewed, and a fact that
+rests only on it says so.
 
 Firmware. PROM 1.1005 is the reference release for the model. Its flash
 image has SHA-256
@@ -124,7 +127,7 @@ Topology
    1..4 processors (front-side bus)
          |
       Cobalt ---- memory (the graphics memory is part of it)
-      |   \---- 3D engine, video DMA ---- Arsenic (display; not covered here)
+      |   \---- 3D engine, video DMA ---- Arsenic (display)
       |
    Lithium ---- bridge A (bus 1) ---- Ethernet (device 3), option slots
       |---- bridge B (bus 0) ---- PIIX4 (device 4: ISA bridge, IDE, USB,
@@ -137,8 +140,7 @@ Lithium contains both PCI bridges and the audio engine (*software
 expectation*, Linux platform notes). Bridge B is bus 0 and bridge A bus 1
 (*software expectation*, PROM 1.1005). The Super I/O is on the
 PIIX4's ISA side (*inferred*, because it is at the usual Super I/O ports and
-no source places it elsewhere). The Arsenic link and the video paths are not
-covered here. The 320 guide's text describes one PCI bus holding the PIIX4
+no source places it elsewhere). The video paths are not covered here. The 320 guide's text describes one PCI bus holding the PIIX4
 and three slots, but its slot table labels two buses, and the kernel finds
 two bridges on every machine. The wiring below comes from the HAL's tables.
 
@@ -206,8 +208,8 @@ Physical address map
      - Display retrace register (not covered here)
      - *inferred*
    * - ``0xd0000000``
-     - 16 MiB
-     - Display back end (not covered here)
+     - ``0x81000`` at least
+     - Display back end (:ref:`sgi-visws-arsenic`). The extent is unknown.
      - *software expectation*
    * - ``0xf0000000``
      - 64 MiB
@@ -262,8 +264,11 @@ The PROM also maps ``0xfe000000``, ``0xff004000``, ``0xff018000`` and
 word at ``0xff01c004`` selects the Lithium generation (*software
 expectation*, PROM 1.1005; :ref:`sgi-visws-lithium`). Where the PROM keeps its embedded legacy BIOS
 image and whether any of it is visible to an operating system is *unknown*.
-The model leaves ``0xfe000000`` and ``0xff004000`` unassigned and maps the
-others (see "Machine wiring"). Any other physical address that
+The PROM's revision text prints the top nibble of the dword at ``0xfe000000``
+as the 1394 figure, when its bus speed code is 100 (*software expectation*,
+PROM 1.1005, unreviewed). The model leaves ``0xfe000000`` and ``0xff004000``
+unassigned, so that read returns ones, and maps the others (see "Machine
+wiring"). Any other physical address that
 nothing claims reads as all ones and drops writes (*approximation*, logged
 as unimplemented), and the model decodes no legacy VGA range, whose
 existence is *unknown*.
@@ -461,7 +466,8 @@ slot on either product, and what sits there on a 540 is *unknown*. Which
 physical slot number is which device is *unknown*. The model provides
 empty slots at those devices for each product (*approximation*, the
 inference above). A SCSI controller on the 540 is an option card, not a board
-device (*inferred*, because the guides list no SCSI port).
+device (*inferred*, because the guides list no SCSI port). The PROM binds a
+SCSI driver only to a QLogic ISP1080 (see "Boot devices").
 
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown* and the model has none. The model
@@ -638,9 +644,9 @@ bit (*approximation*; the 540's byte is *unknown*).
 Board revision is the low seven bits of the byte at port ``0xfc0``, the
 Super I/O's GPIO data (*software expectation*). Linux maps a 320 value below
 6 to revision 4, below 12 to revision 5 and otherwise 6, and a 540 to revision
-2. The HAL reads the same byte from the firmware's configuration tree
-instead (*software expectation*, HAL, and the equality of the
-two is *inferred*). The registry export reports a board revision of
+2. The HAL reads the byte from the firmware's configuration tree instead, and
+the PROM fills that tree node from the same byte (*software expectation*,
+HAL and PROM 1.1005, unreviewed ARC read). The registry export reports a board revision of
 ``0x11`` on one 320 (*observed*). The model returns ``0x11`` at ``0xfc0``
 (*approximation*), which is the newest wiring generation. The 540's
 revision byte is *unknown*. The model returns ``0x11`` for the 540 as well
@@ -701,12 +707,14 @@ expectation*, PROM 1.1005):
 - After a failed self-test it loops on the console until a byte arrives on
   ``0x3f8``. An absent UART reads as data ready with ``0xff``, which the loop
   accepts, so it does not stop hard.
-- The main module chooses the console from a firmware setting whose default is
-  ``g``. If the setting does not begin with a lowercase ``d``, the console is
-  the display and keyboard, because the test that a display and keyboard
-  exist is always true in this image. Otherwise it is the first serial port.
-  Choosing serial involves no access to the Arsenic display. A clause for
-  the second serial port when the setting begins with ``r`` is never reached.
+- The PROM's display start-up runs the full display set-up only when the
+  console setting begins with ``g`` or ``G``, and any other value only freezes
+  the display (:ref:`sgi-visws-arsenic`). The setting's default is ``g``.
+  How the main module chooses the console from the setting is not
+  established: the routine is unread, so which values select the serial
+  console, and how, are *unknown*. A reading that a setting not beginning with
+  a lowercase ``d`` gives the display and keyboard is in one source and is not
+  confirmed.
 - A setting of 9600 baud sits beside the console default. Whether the main
   module's serial driver uses it, and its line speed, are *unknown*.
 
@@ -719,7 +727,7 @@ devices 5 and 6, with a loop-back that answers the PROM's test as a plain
 16550 does. The baud divisor is stored and does not pace the serial line
 (*approximation*). It provides the standard PC floppy and parallel port at
 their usual addresses and interrupts (*approximation*). The first serial port
-is a console that works without the display. The model does not implement the
+is a console that works without the display, whatever selects it. The model does not implement the
 interrupt steering. The part's reset values, its register map beyond what is
 listed, and which of its blocks are on the board are *unknown*.
 
@@ -818,7 +826,10 @@ PIIX4 reset control takes as processor and system reset (*software
 expectation*). The HAL does the same except on the earliest boards (the 320
 with a raw board revision below 12, and the 540 revision 0), where it sets
 bit 0 of the Cobalt processor block register at ``+0x18`` instead
-(*software expectation*, HAL). The HAL's restart path also
+(*software expectation*, HAL). The PROM's restart and reboot also write 6 to
+``0xcf9``, except on the 320 below revision 12 and the 540 below revision 2,
+where they set that Cobalt bit, so the 540 revision 1 differs between the PROM
+and the HAL (*software expectation*, PROM 1.1005, unreviewed ARC read). The HAL's restart path also
 clears the shutdown byte, writes ``0x1234`` to ``0x472`` and pulses the
 keyboard controller reset line with ``0xfe`` at port ``0x64``. The model
 resets the whole machine on a write to ``0xcf9`` with bit 2 set and on
@@ -984,10 +995,13 @@ unsupported without it. The graphics, audio, video input and output, IEEE
 
 The PROM's V86 set-up runs only if the console setting does not begin with
 ``d`` or ``D``, a BIOS-skip setting does not begin with ``y``, the board is
-newer than the second generation unless a setting overrides that, and either a
-PCI scan has set its flag or a DOS-boot setting begins with ``y``
-(*software expectation*, PROM 1.1005). When it runs, it copies a
-legacy BIOS image to ``0xf0000`` and a monitor. The PROM also writes an ACPI root pointer at ``0xf0020`` that
+newer than the second generation unless a setting overrides that, and either
+the PCI scan found a card with an x86 expansion ROM or a DOS-boot setting
+begins with ``y`` (*software expectation*, PROM 1.1005). A stock board
+without such a card does not run it (*inferred*). When it runs, it copies a
+legacy BIOS image to ``0xf0000`` and a monitor. Whether that image offers a
+VGA service is *unknown*: its monitor names a VGA mode setting and no code
+refers to it. The PROM also writes an ACPI root pointer at ``0xf0020`` that
 points to a root table with one entry and one fixed description table, with no
 FACS, DSDT or MADT (*software expectation*, PROM 1.1005). Whether
 a Windows 2000 loader uses it is *unknown*. The model supplies RAM there and
@@ -1008,6 +1022,71 @@ and envp, the firmware's own page tables still active, the ARC system
 parameter block at ``0x1000`` with its vectors at ``0x1200`` and ``0x1300``, and
 no other register set up (*software expectation*, PROM 1.1005).
 Nothing in the PROM is specific to Linux or Windows.
+
+ARC hand-off
+------------
+
+The PROM builds these before it calls the loader (*software expectation*,
+PROM 1.1005, unreviewed: the chips ARC read has not been reviewed):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - What
+     - Contents
+   * - System parameter block at ``0x1000``
+     - ``ARCS``, length ``0x48``, version 1, revision 10, restart block,
+       debug block and adapter count 0, vector lengths ``0x8c`` and ``0x3c``
+       with their addresses ``0x1200`` and ``0x1300``. The exception and
+       TLB-miss fields are not written.
+   * - Vector tables
+     - The PROM copies ``0x8c`` bytes of static table to ``0x1200`` and
+       ``0x3c`` bytes to ``0x1300``. The firmware vector has 35 entries, 0 to
+       34, with entries 8 and 19 reserved. There is no entry for the
+       test-unicode-character or display-status calls.
+   * - Restart and reboot
+     - Write 6 to ``0xcf9``, except on the 320 below revision 12 and the 540
+       below revision 2, where the PROM sets bit 0 of Cobalt ``+0x18``.
+   * - Power down
+     - Does nothing on the second-southbridge case below. Otherwise it clears
+       the PIIX4 power-button status, writes ``0x2000`` to ``0xf84`` and then,
+       for Lithium generation 1 or more, writes ``0x8000ff00`` to bridge B's
+       ``+0xf8`` and ``0x00120002`` to ``+0xfc``.
+   * - System identifier
+     - ``SGI-320_ARCx86_mp``, ``SGI-540_ARCx86_mp``, ``SGI-330_ARCx86_mp`` or
+       ``SGI-530_ARCx86_mp`` by board type, with ``_mp`` always appended.
+   * - System ID
+     - Vendor ``SGI`` and an 8-character product id taken from the last four
+       octets of the ``eaddr`` setting (its characters 6, 7, 9, 10, 12, 13, 15
+       and 16)
+   * - Revision information nodes
+     - ``SYS TYPE`` is ``(inb(0xfb2) >> 2) & 0xf`` (0 to 3 are the 320, 540,
+       330 and 530). ``BOARD REV`` is ``inb(0xfc0) & 0x7f``. ``COBALT`` is the
+       byte at ``0xc2000008``. ``COBALT I/O`` is the Lithium generation.
+       ``DISPLAY ENGINE`` is the low nibble of the dword at ``0xd0000000``.
+   * - Memory descriptors
+     - 20 bytes each: type, base page, page count, magic ``0x4b45565e``, next
+       pointer. The first ``min(RAM, 32 MiB)`` is type 2 and each further range
+       type 5. Graphics banks are type ``0x16``. The graphics allocation fails
+       below 64 MiB, and between 64 and 128 MiB it uses a built-in 4 MiB and
+       8 MiB pair.
+
+If bridge B device 4 reads ``0x05961106`` (a VIA 596-style southbridge) the
+PROM changes behaviour: ``SYS TYPE`` reads 0, ``BOARD REV`` reads ``0x20``,
+power down does nothing and the IDE timing it writes differs. The model never
+presents that southbridge (*software expectation*, PROM 1.1005, unreviewed).
+
+Boot devices
+------------
+
+The PROM registers drivers only for these PCI functions (*software
+expectation*, PROM 1.1005, unreviewed): the PIIX4 power management
+(``8086:7113``), the Intel 82557 Ethernet (``8086:1229``), UHCI USB
+(``8086:7112`` and ``1106:3038``), PIIX4 IDE (``8086:7111`` and
+``1106:0571``) and the QLogic ISP1080 (``1077:1080``). The only SCSI binding is
+the ISP1080 PCI card, and there is none for a ``1077:1240`` or ``1077:1020``.
+The floppy is reached through the legacy floppy controller.
 
 Linux, started by a loader, needs the following of the machine: a boot
 parameter block with the memory size in kilobytes in its alternate-memory
@@ -1198,8 +1277,9 @@ a row cites a register block, its page has the register.
      - tolerated
    * - Display identification ``0xd0000014``, 32-bit read
      - ``0x666``
-     - The self-test's display register test fails. The main module goes on.
-     - exact for the self-test
+     - The self-test's display register test fails, and every display driver
+       (SGI's NT miniport and both Windows 2000 drivers) refuses to attach
+     - exact for every display driver and the self-test
    * - Page ``0x00fff000``, 32-bit read
      - RAM
      - Use unknown
@@ -1210,12 +1290,13 @@ a row cites a register block, its page has the register.
      - Bridge assignment and the device scan misplace devices
      - exact
    * - Floppy, IDE, SCSI, USB and network adapters
-     - As the drivers name them
+     - Only the PIIX4 power management, Intel 82557, UHCI, PIIX4 IDE and
+       QLogic ISP1080 functions (see "Boot devices")
      - The boot entry cannot be opened, "Invalid boot device"
      - exact for the chosen boot device
-   * - Console setting beginning with a lowercase ``d``
-     - The first serial port is the console
-     - The display and keyboard
+   * - Console setting
+     - ``g`` or ``G`` for the full display set-up
+     - Any other value only freezes the display
      - tolerated
 
 Approximations and unknowns
