@@ -498,6 +498,10 @@ static void test_km_pci_identity(void)
     g_assert_cmphex(id & 0xffff, ==, RAD4_VENDOR_ID);
     g_assert_cmphex(id >> 16, ==, RAD4_KM_DEVICE_ID);
 
+    /* The shipped RAD4-KM serial EEPROM image loads revision 2. */
+    g_assert_cmphex(qtest_readl(qts, CFG0(RAD4_KM_SLOT) + PCI_REVISION_ID_OFF)
+                    & 0xff, ==, 0x02);
+
     /* BAR0/BAR2 sizing is unchanged from plain RAD4 (128 B / 16 MiB). */
     qtest_writel(qts, CFG0(RAD4_KM_SLOT) + PCI_BAR0_OFF, 0xffffffffu);
     uint32_t bar0_size_mask = qtest_readl(qts,
@@ -2875,7 +2879,7 @@ static const struct {
 };
 
 static const uint32_t dma_eq_masks[] = {
-    0xffffffffu, 0x00ffffffu, 0x0f000000u, 0xf0000000u,
+    0xffffffffu, 0x00ffffffu, 0x0f000000u, 0x0fffffffu, 0xf0000000u,
 };
 
 static uint8_t eq_local_byte(const uint32_t *words, uint32_t off)

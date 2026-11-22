@@ -107,8 +107,10 @@ The model presents:
      - *established*
    * - Revision
      - ``0x03``
-     - ``0x03``
-     - *approximation*
+     - ``0x02``
+     - *approximation* (RAD4); *software expectation* (RAD4-KM), the
+       shipped serial EEPROM image (:src:`psitech e97a37b2136f
+       devices/rad4/README.md`)
    * - Class
      - ``0x0380``, other display controller
      - same
@@ -563,7 +565,8 @@ low 24 bits as direct colour (:src:`ibm-rgb561-architecture-1.1 p. 9,
 
 A CPU store at BAR2 merges under the plane mask:
 ``new = (old & ~mask) | (value & mask)``. The X server sets ``0x00ffffff``
-for colour drawing and ``0x0f000000`` for its 4-plane overlay visual, so
+for colour drawing, ``0x0f000000`` for its 4-plane overlay visual and
+``0x0fffffff`` at screen start, so
 the mask must apply to ordinary drawing, *software expectation*. The
 plane-mask arithmetic is the general raster convention; which mask bits
 reach which board plane is *unknown*. The model does not mask reads.
@@ -1053,7 +1056,8 @@ information. QEMU does not model it.
 Model limits
 ============
 
-- Revision, class, subsystem and BAR sizes are model choices; no
+- Class, subsystem, BAR sizes and the plain RAD4 revision are model
+  choices, and the RAD4-KM revision is its EEPROM image's; no
   configuration-space dump of a real card exists. PsiTech's PROM also
   lists ``12d1:0100``, a board no document, driver or firmware names; it
   is not modelled.

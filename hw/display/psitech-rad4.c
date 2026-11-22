@@ -2821,7 +2821,9 @@ static void rad4_realize(PCIDevice *dev, Error **errp)
     memory_region_add_subregion_overlap(&s->bar2, A_RAD4_BOARD_FLASH,
                                         &s->flash_mr, 1);
 
-    pci_set_byte(&s->pci.config[PCI_REVISION_ID], 0x03);
+    /* RAD4-KM: revision 2 as its shipped serial EEPROM image loads it. */
+    pci_set_byte(&s->pci.config[PCI_REVISION_ID],
+                 s->device_id == RAD4_KM_DEVICE_ID ? 0x02 : 0x03);
     pci_config_set_class(s->pci.config, PCI_CLASS_DISPLAY_OTHER);
     pci_set_word(&s->pci.config[PCI_SUBSYSTEM_VENDOR_ID], 0);
     pci_set_word(&s->pci.config[PCI_SUBSYSTEM_ID], 0);
