@@ -9,11 +9,17 @@ config SGI_SHUB
     select SGI_DMA_PLACEMENT
     select SGI_NET_CABLE
 
+config SGI_SN2_NODE
+    bool
+    select SGI_SHUB
+    select SGI_L1
+
 config ALTIX350
     bool
     imply TEST_DEVICES
     select SGI_BOARD_MAC
     select SGI_SHUB
+    select SGI_SN2_NODE
     select SGI_IOC4
     select BCM570X
     select QLOGIC_ISP_SCSI_PCI

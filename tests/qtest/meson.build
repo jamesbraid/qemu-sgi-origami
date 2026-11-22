@@ -394,7 +394,7 @@ qtests_avr = [ 'boot-serial-test' ]
 
 qtests_ia64 = ['ia64-cpu-test'] + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
-   ['sgi-altix350-test', 'sgi-shub-test'] : [])
+   ['sgi-altix350-test', 'sgi-shub-test', 'sgi-sn2-node-test'] : [])
 
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \
