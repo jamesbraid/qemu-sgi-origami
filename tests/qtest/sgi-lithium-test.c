@@ -13,6 +13,10 @@
 #define MEM_B 0xf4000000ULL
 #define GENERATION 0xff01c004ULL
 #define LITHIUM "/machine/lithium"
+#define AUDIO 0xff001000ULL
+#define SILENCE 0xff00f000ULL
+#define WORDS 0xff010000ULL
+#define WINDOW 0xff018000ULL
 
 #define R_CMD 0x04
 #define R_STATUS 0x06
@@ -52,7 +56,7 @@ static unsigned log_count(void)
     unsigned n = 0;
 
     if (g_file_get_contents(log_path, &contents, NULL, NULL)) {
-        for (const char *p = contents; (p = strstr(p, "sgi-lithium:")); p++) {
+        for (const char *p = contents; (p = strstr(p, "sgi-lithium")); p++) {
             n++;
         }
     }
@@ -473,6 +477,124 @@ static void bus_master(void)
     qtest_quit(qts);
 }
 
+/* Link up as the Windows driver does it, then the PROM's store. */
+static void audio_host_control(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(qtest_readw(qts, AUDIO), ==, 0);
+    qtest_writew(qts, AUDIO, 0x8000);
+    g_assert_cmphex(qtest_readw(qts, AUDIO) & 4, ==, 0);
+    qtest_writew(qts, AUDIO, 0);
+    qtest_writew(qts, AUDIO, 0x4000);
+    /* Neither exactly 0x4000 nor with bit 1: Linux finds a codec. */
+    g_assert_cmphex(qtest_readw(qts, AUDIO), ==, 0x4001);
+    qtest_writel(qts, AUDIO, 0x4100);
+    g_assert_cmphex(qtest_readl(qts, AUDIO), ==, 0x4101);
+    /* Bits 1 and 2 are never set, whatever is written. */
+    qtest_writel(qts, AUDIO, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, AUDIO), ==, 0xfffffff9);
+    qtest_writew(qts, AUDIO, 0x0100);
+    g_assert_cmphex(qtest_readw(qts, AUDIO), ==, 0x0100);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, AUDIO), ==, 0);
+    qtest_quit(qts);
+}
+
+static void audio_codec_port(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writew(qts, AUDIO, 0x4000);
+    /* Status register 0 reads clear, so the start-up loop ends at once. */
+    qtest_writew(qts, AUDIO + 0x18, 0x80);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x1c), ==, 0);
+    /* A write: data first, then the register number. */
+    qtest_writew(qts, AUDIO + 0x1c, 0x0195);
+    qtest_writew(qts, AUDIO + 0x18, 26);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x18), ==, 0x8000 | 26);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x18), ==, 26);
+    /* A read: the read flag and the number, then the data. */
+    qtest_writew(qts, AUDIO + 0x1c, 0);
+    qtest_writew(qts, AUDIO + 0x18, 0x80 | 26);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x1c), ==, 0x0195);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x18), ==, 0x80 | 26);
+    qtest_writew(qts, AUDIO + 0x18, 0x80 | 27);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x1c), ==, 0);
+    qtest_quit(qts);
+}
+
+static void audio_storage(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned off = 0x100; off < 0x118; off += 4) {
+        if (off != 0x104 && off != 0x110) {
+            qtest_writel(qts, AUDIO + off, 0x20000000 + off);
+            g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==,
+                            0x20000000 + off);
+        }
+    }
+    for (unsigned off = 0x300; off < 0x310; off += 4) {
+        qtest_writel(qts, AUDIO + off, 0x1000 + off);
+        g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==, 0x1000 + off);
+    }
+    qtest_writel(qts, AUDIO + 0x14, 0x8f);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x14), ==, 0x8f);
+    qtest_writel(qts, AUDIO + 0x200, 5);
+    qtest_writel(qts, AUDIO + 0x204, 6);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x200), ==, 5);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x204), ==, 6);
+
+    /* The pointers are bytes; a whole-word control store zeroes them. */
+    qtest_writeb(qts, AUDIO + 0x104, 0x12);
+    qtest_writeb(qts, AUDIO + 0x105, 0x34);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x104), ==, 0x3412);
+    qtest_writel(qts, AUDIO + 0x104, 0x5000abcd);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x104), ==, 0x50000000);
+    qtest_writeb(qts, AUDIO + 0x110, 0x56);
+    qtest_writel(qts, AUDIO + 0x110, 0x70000000);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x110), ==, 0x70000000);
+    /* Enabling a channel moves no samples, and says so. */
+    qtest_writel(qts, AUDIO + 0x110, 0x78000000);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x110), ==, 0x78000000);
+
+    qtest_writel(qts, SILENCE + 0x500, 0x80808080);
+    g_assert_cmphex(qtest_readl(qts, SILENCE + 0x500), ==, 0x80808080);
+    qtest_writel(qts, WORDS + 0x98, 0);
+    qtest_writel(qts, WORDS + 0x9c, 0x11);
+    g_assert_cmphex(qtest_readl(qts, WORDS + 0x9c), ==, 0x11);
+    /* Everything else of the engine is refused and logged. */
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x20), ==, 0);
+    assert_logged();
+    qtest_writel(qts, AUDIO + 0x400, 1);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x118), ==, 0);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, SILENCE), ==, 0);
+    assert_logged();
+    qtest_writel(qts, WORDS, 1);
+    assert_logged();
+    qtest_quit(qts);
+}
+
+/* The firmware copies 117 dwords into the four pages at 0xff018000. */
+static void audio_window(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned i = 0; i < 117; i++) {
+        qtest_writel(qts, WINDOW + 4 * i, 0x1000 + i);
+    }
+    qtest_writel(qts, WINDOW + 0x3ffc, 0xfeedface);
+    for (unsigned i = 0; i < 117; i++) {
+        g_assert_cmphex(qtest_readl(qts, WINDOW + 4 * i), ==, 0x1000 + i);
+    }
+    g_assert_cmphex(qtest_readl(qts, WINDOW + 0x3ffc), ==, 0xfeedface);
+    qtest_quit(qts);
+}
+
 /* Pending state arrives with the registers. */
 static void migration(void)
 {
@@ -484,6 +606,10 @@ static void migration(void)
     qtest_writew(from, WIN_B + R_IRQ_EN, 0x00ff);
     qtest_writel(from, WIN_B + R_58, 0x81f);
     qtest_writel(from, WIN_A + R_CFG_ADDR, cfg(7, 3, 0, 0));
+    qtest_writew(from, AUDIO, 0x4000);
+    qtest_writew(from, AUDIO + 0x1c, 0x0195);
+    qtest_writew(from, AUDIO + 0x18, 26);
+    qtest_writel(from, WINDOW, 0xfeedface);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
@@ -494,6 +620,11 @@ static void migration(void)
     g_assert_cmphex(qtest_readl(to, WIN_B + R_58), ==, 0x81f);
     g_assert_cmphex(qtest_readl(to, WIN_A + R_CFG_DATA), ==,
                     EDU_VENDOR_DEVICE);
+    g_assert_cmphex(qtest_readw(to, AUDIO), ==, 0x4001);
+    g_assert_cmphex(qtest_readw(to, AUDIO + 0x18), ==, 0x8000 | 26);
+    qtest_writew(to, AUDIO + 0x18, 0x80 | 26);
+    g_assert_cmphex(qtest_readw(to, AUDIO + 0x1c), ==, 0x0195);
+    g_assert_cmphex(qtest_readl(to, WINDOW), ==, 0xfeedface);
     qtest_quit(from);
     qtest_quit(to);
     unlink(uri + 5);
@@ -517,6 +648,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lithium/enable-bits", enable_bits);
     qtest_add_func("/sgi-lithium/routing-behind-bridge", routing_behind_bridge);
     qtest_add_func("/sgi-lithium/bus-master", bus_master);
+    qtest_add_func("/sgi-lithium/audio-host-control", audio_host_control);
+    qtest_add_func("/sgi-lithium/audio-codec-port", audio_codec_port);
+    qtest_add_func("/sgi-lithium/audio-storage", audio_storage);
+    qtest_add_func("/sgi-lithium/audio-window", audio_window);
     qtest_add_func("/sgi-lithium/migration", migration);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {

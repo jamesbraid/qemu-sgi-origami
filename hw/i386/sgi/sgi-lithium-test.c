@@ -20,6 +20,7 @@ static void lithium_test_init(MachineState *machine)
     MemoryRegion *memory = get_system_memory();
     MemoryRegion *io = get_system_io();
     DeviceState *dev = qdev_new(TYPE_SGI_LITHIUM);
+    DeviceState *audio;
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     Object *cpu;
 
@@ -42,6 +43,18 @@ static void lithium_test_init(MachineState *machine)
                     SGI_LITHIUM_PCI_MEM_B_BASE);
     sysbus_mmio_map(sbd, SGI_LITHIUM_MMIO_GENERATION,
                     SGI_LITHIUM_GENERATION_BASE);
+    audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
+    object_property_add_child(OBJECT(machine), "lithium-audio",
+                              OBJECT(audio));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(audio), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_REGS,
+                    SGI_LITHIUM_AUDIO_REGS_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_SILENCE,
+                    SGI_LITHIUM_AUDIO_SILENCE_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_WORDS,
+                    SGI_LITHIUM_AUDIO_WORDS_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_WINDOW,
+                    SGI_LITHIUM_AUDIO_WINDOW_BASE);
     memory_region_add_subregion(io, SGI_LITHIUM_PCI_IO_A_BASE,
         sysbus_mmio_get_region(sbd, SGI_LITHIUM_MMIO_PCI_IO_A));
     memory_region_add_subregion(io, SGI_LITHIUM_PCI_IO_B_BASE,
