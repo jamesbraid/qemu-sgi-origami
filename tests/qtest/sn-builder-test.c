@@ -12980,6 +12980,42 @@ static void test_origin3200_xbrick(void)
 }
 
 /*
+ * The Origin 3200 with a P-brick on the second C-brick: U0's crossbar at the
+ * host port and a bridge on ports 8, 9, C and D (bricks.rst, pbrick).
+ */
+static void test_origin3200_pbrick(void)
+{
+    g_autofree char *prom = zero_prom_file("sn-builder-pbrick-prom-XXXXXX");
+    static const unsigned int bridges[] = { 8, 9, 0xc, 0xd };
+    QTestState *qts;
+    uint32_t identity = 0;
+
+    qts = qtest_initf("-M origin3000,topology=origin3200-with-pbrick "
+                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-display none -S", prom);
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
+                    "pbrick");
+    g_assert_true(cbrick_bedrock_links(qts, "node1", 0xa));
+    for (unsigned int i = 0; i < G_N_ELEMENTS(bridges); i++) {
+        unsigned int w = bridges[i];
+
+        g_assert_true(cbrick_bedrock_links(qts, "node1", w));
+        g_assert_false(cbrick_bedrock_links(qts, "node0", w));
+        g_assert_true(nasid_test_cpu_readl(qts, 4, CBRICK_WIDGET(w) + 4,
+                                           &identity));
+        g_assert_cmphex((identity >> 12) & 0xffff, ==, 0xc002);
+    }
+    /* U0 itself answers at its host port, as a crossbar, not a bridge. */
+    g_assert_true(nasid_test_cpu_readl(qts, 4, CBRICK_WIDGET(0xa) + 4,
+                                       &identity));
+    g_assert_cmphex((identity >> 12) & 0xffff, ==, 0xd000);
+    /* No chained crossbar is built: a bridge's own ports hold no widget. */
+    g_assert_false(cbrick_bedrock_links(qts, "node1", 0xb));
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/*
  * Each router L1 is given its product's board record, which the stock PROM
  * reads at router initialisation and prints an EEPROM vector read error
  * without. The Origin 3400 R-brick takes the R-brick row, each of the two
@@ -16372,6 +16408,8 @@ int main(int argc, char **argv)
                    test_origin3200_two_ibricks);
     qtest_add_func("sn/builder/origin3200/xbrick",
                    test_origin3200_xbrick);
+    qtest_add_func("sn/builder/origin3200/pbrick",
+                   test_origin3200_pbrick);
     qtest_add_func("sn/builder/origin3900/memory-node",
                    test_origin3900_memory_node);
     qtest_add_func("sn/builder/origin3900/memory-node-ii-link",

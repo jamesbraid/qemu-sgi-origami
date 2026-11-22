@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Origin 3000 P-brick as the guest sees it: U0's XBridge crossbar with its
+# PCI heads E and F (buses 4 and 3) and four more bridge widgets on its
+# ports 8, 9, C and D (buses 2, 1, 5 and 6), the downstream chips U1 and U2
+# flattened into those four widgets as the Origin 300 PCI expansion's six
+# widgets are. A composition fits one board at each of the four ports.
+layer_version: 1
+layer:
+  kind: module
+  id: p-brick-flattened
+  requires: {architecture: sn1}
+  data:
+    components:
+      - id: brick
+        name: P-brick
+        kind: module
+        provenance: vendor-document
+        # The character the P-brick's L1 reports. IRIX 6.5.30 and the stock
+        # IP35 PROM name a brick that answers X an Xbrick (module class x),
+        # a software expectation, not a capture of a fitted brick.
+        brick_type: P
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)", "linux-history:381ab1f53816 include/asm-ia64/sn/ksys/l1.h line 267: brick type X is 0x58"]
+      - id: l1
+        name: L1 system controller
+        kind: system-controller
+        hardware_kind: l1
+        system_controller: {kind: l1}
+        provenance: vendor-document
+        parent: brick
+        description: >-
+          The P-brick's L1, on its power board. It is modelled like the
+          I-brick's: it knows only the C-brick its XIO cable joins, and that
+          C-brick's L1 reaches it over the same cable. Its X personality
+          names the logic board XBRICK; the board records are synthetic
+          apart from that name, and the L1 address is unknown.
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/l1.rst]
+        sources: ["007-4240-002 printed page 140: the P-brick has an L1 on its power board"]
+      - id: xbridge
+        name: XBridge
+        kind: pci-host-bridge
+        hardware_kind: xbridge
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/xbridge.rst, qemu:docs/system/mips/sgi/hardware/bridge.rst]
+        pci_host_bridge: {heads: 2}
+        provenance: vendor-document
+        parent: brick
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"]
+        notes: >-
+          U0, the chip that takes the Crosstown2 cable. Its PCI ports E and F
+          carry buses 4 and 3. Its revision, and the revision of the chips
+          U1 and U2 that this layer flattens into widgets, are unknown.
+      - id: xbridge-crossbar
+        name: XBridge crossbar section
+        kind: crossbar
+        hardware_kind: xbridge
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/xbridge.rst]
+        crossbar: {kind: xbridge}
+        identity:
+          widget_revision: 2
+          notes: >-
+            The revision the QEMU XBridge model presents, as for the
+            I-brick. The P-brick's fitted XBridge revision is unknown.
+        provenance: vendor-document
+        parent: xbridge
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"]
+      # U0's PCI ports E (14, bus 4) and F (15, bus 3), drawn in Figure 2-24
+      # (108-0240-002 printed pages 2-30 and 2-31).
+      - id: xbridge-bridge-e
+        name: XBridge bridge at port 0xe
+        kind: subfunction
+        provenance: vendor-document
+        parent: xbridge
+        description: The PCI head behind widget 14, PCI bus 4.
+        sources: &pbrick-heads ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: U0 E and F serve PCI buses 4 and 3"]
+      - id: xbridge-bridge-f
+        name: XBridge bridge at port 0xf
+        kind: subfunction
+        provenance: vendor-document
+        parent: xbridge
+        description: The PCI head behind widget 15, PCI bus 3.
+        sources: *pbrick-heads
+      - id: port-a
+        name: Crosstown2 port A connector
+        kind: connector
+        provenance: vendor-document
+        parent: xbridge-crossbar
+        connector:
+          interface: Crosstown2
+          location: rear panel
+          occupancy: opaque
+          port: 0xa
+          notes: >-
+            A compute-node port. Which rear connector, XIO 10 or XIO 11, is
+            port A is unknown; the composition says which brick's cable
+            ends here.
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"]
+      - id: port-b
+        name: Crosstown2 port B connector
+        kind: connector
+        provenance: vendor-document
+        parent: xbridge-crossbar
+        connector:
+          interface: Crosstown2
+          location: rear panel
+          occupancy: opaque
+          port: 0xb
+          notes: >-
+            The second Crosstown2 port: a second C-brick, or a G-brick pipe.
+            Nothing is cabled here in this layer.
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)", "007-4240-002 printed page 153: the second connector can go to another C-brick"]
+      - id: link-8
+        name: U0 port 8 link
+        kind: connector
+        provenance: vendor-document
+        parent: xbridge-crossbar
+        connector: {interface: XIO, location: U0 port 8, occupancy: opaque, port: 0x8}
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]
+      - id: link-9
+        name: U0 port 9 link
+        kind: connector
+        provenance: vendor-document
+        parent: xbridge-crossbar
+        connector: {interface: XIO, location: U0 port 9, occupancy: opaque, port: 0x9}
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]
+      - id: link-c
+        name: U0 port C link
+        kind: connector
+        provenance: vendor-document
+        parent: xbridge-crossbar
+        connector: {interface: XIO, location: U0 port C, occupancy: opaque, port: 0xc}
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]
+      - id: link-d
+        name: U0 port D link
+        kind: connector
+        provenance: vendor-document
+        parent: xbridge-crossbar
+        connector: {interface: XIO, location: U0 port D, occupancy: opaque, port: 0xd}
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]
+    buses:
+      - id: heads-xio
+        name: XBridge crossbar to its PCI heads
+        kind: xio
+        master: xbridge-crossbar
+        provenance: vendor-document
+        sources: *pbrick-heads
+        notes: The crossbar's internal ports E (14) and F (15), one PCI head each.
+      - id: port-b-xio
+        name: XBridge Crosstown2 port B
+        kind: xio
+        master: xbridge-crossbar
+        provenance: vendor-document
+        sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"]
+        notes: >-
+          The crossbar's port B, out to its connector. A composition that
+          cables a brick here attaches that brick's widget to this bus.
+      - {id: link-8-xio, name: "U0 port 8 widget link", kind: xio, master: xbridge-crossbar, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+      - {id: link-9-xio, name: "U0 port 9 widget link", kind: xio, master: xbridge-crossbar, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+      - {id: link-c-xio, name: "U0 port C widget link", kind: xio, master: xbridge-crossbar, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+      - {id: link-d-xio, name: "U0 port D widget link", kind: xio, master: xbridge-crossbar, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+    connections:
+      - {component: xbridge-bridge-e, bus: heads-xio, role: bridge-upstream, widget: 14, provenance: vendor-document, sources: *pbrick-heads}
+      - {component: xbridge-bridge-f, bus: heads-xio, role: bridge-upstream, widget: 15, provenance: vendor-document, sources: *pbrick-heads}
+      # host-port-a-xio is the attached C-brick's XIO bus, which the
+      # composition binds with bus_bindings.
+      - {component: xbridge-crossbar, bus: host-port-a-xio, role: bridge-upstream, widget: 10, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"], notes: "Host port A, widget 0xA (10 decimal)."}
+      - {component: port-a, bus: host-port-a-xio, role: endpoint, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"]}
+      - {component: port-b, bus: port-b-xio, role: endpoint, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: three XBridges; U0 serves buses 3 and 4 and is the Crosstown2 interface for U1 (buses 1, 2) and U2 (buses 5, 6)"]}
+      - {component: link-8, bus: link-8-xio, role: endpoint, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+      - {component: link-9, bus: link-9-xio, role: endpoint, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+      - {component: link-c, bus: link-c-xio, role: endpoint, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}
+      - {component: link-d, bus: link-d-xio, role: endpoint, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-30 and 2-31, Figure 2-24: a U0 port runs to a downstream chip's head"]}

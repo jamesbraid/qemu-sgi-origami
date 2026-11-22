@@ -2130,7 +2130,9 @@ static bool sgi_machine_refuse_unbuilt_records(const SGIModelTopology *t,
               ((!strcmp(m->brick_type, "C") &&
                 owner->value->l1->profile == SGI_MODEL_L1_PROFILE_CBRICK) ||
                (!strcmp(m->brick_type, "X") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_VBRICK)))) {
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_VBRICK) ||
+               (!strcmp(m->brick_type, "P") &&
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_PBRICK)))) {
             error_setg(errp, "topology '%s' module '%s' names L1 brick type "
                        "'%s'; brick types from the catalogue are not built "
                        "yet", t->name, m->id, m->brick_type);
@@ -7534,10 +7536,16 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
         if (!s->l1_config || !s->l1_config[index].has_profile ||
             (s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_IBRICK &&
              s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_NBRICK &&
+             s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_PBRICK &&
+             s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_PXBRICK &&
+             s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_IXBRICK &&
              s->l1_config[index].profile != SGI_MODEL_L1_PROFILE_VBRICK)) {
             continue;
         }
-        nbrick = s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_NBRICK;
+        /* The P- and PX-brick are built as the N-brick is: no base I/O. */
+        nbrick = s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_NBRICK ||
+                 s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_PBRICK ||
+                 s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_PXBRICK;
         vbrick = s->l1_config[index].profile == SGI_MODEL_L1_PROFILE_VBRICK;
         if (controller->module_index >= module_count) {
             error_setg(errp, "I/O brick L1 '%s' names an absent module",
@@ -7606,7 +7614,8 @@ static bool sgi_machine_build_ibrick_l1s(SGIMachineState *s,
             OBJECT(l1));
         object_unref(OBJECT(l1));
         qdev_prop_set_string(l1, "brick-type",
-                             nbrick ? "nbrick" : vbrick ? "vbrick" : "ibrick");
+                             SGIModelL1Profile_str(
+                                 s->l1_config[index].profile));
         sgi_machine_set_l1_system_serial(MACHINE(s), l1);
         /*
          * A V-brick's power and logic boards take the I-brick's serial

@@ -65,7 +65,8 @@ which the compiler refuses to compile. Facts are rated as described in
      - Layer, built in the Onyx 3400 with InfiniteReality3
    * - P-brick
      - PCI expansion (three XBridges)
-     - Layer, reference composition
+     - Layers for the chained and the flattened form; the flattened form is
+       built in the Origin 3200 with a P-brick
    * - PX-brick
      - PCI-X expansion (three PICs)
      - Builder PIC enclosure, no layer
@@ -1107,9 +1108,10 @@ the composition (*approximation*). The first C-brick carries the I-brick,
 as in ``origin3200``.
 
 The machine builder checks the four links like any other cable, then
-refuses to build them, so no P-brick is built. The XBridge model takes one
-host port, and a downstream chip's mode is not given by any source cited
-here (*unknown*). Also *unknown* are whether U1 and U2 present each head
+refuses to build them, so the chained P-brick is not built; the offering
+builds the flattened form instead (:ref:`sgi-sn-origin3200-pbrick`). The
+XBridge model takes one host port, and a downstream chip's mode is not
+given by any source cited here (*unknown*). Also *unknown* are whether U1 and U2 present each head
 on its own link, which head rides which link, the PCI device number of
 each slot and the slots' interrupt wiring. The widget numbering above
 stays *inferred* for that reason. A document that names the downstream
@@ -1118,7 +1120,8 @@ chips' mode straps, or a P-brick widget inventory, would settle these.
 The layer records the brick's L1 type letter as ``P`` (``0x50``, Linux
 ``ksys/l1.h``), which IRIX 6.5.30 and the stock IP35 PROM 6.210 name a
 P-brick with module class ``p``, expecting a 600 MHz link, *software
-expectation*. Nothing is built from it.
+expectation*. The flattened form's layer (``p-brick-flattened.yaml``)
+carries the same letter.
 
 .. _sgi-bricks-pxbrick:
 
@@ -1810,6 +1813,44 @@ slot 3 empty, and reaches each card only from the C-brick cabled at the
 chip's host port. The product qtest checks the cabling, the L1 profile
 and that port A answers an XBridge at the X-brick's host port and nothing
 answers at its slot ports.
+
+.. _sgi-sn-origin3200-pbrick:
+
+Origin 3200 with a P-brick
+--------------------------
+
+``-M origin3000,topology=origin3200-with-pbrick`` is the ``origin3200``
+brick set with a P-brick on the second C-brick's ``XIO (II)`` connector,
+the first C-brick keeping the I-brick. The owner's guide lists the P-brick
+in an Origin 3200 (:src:`007-4240-002 p. 15`, *established* as product
+description). Port A as the host port and rack slot U11 are model choices
+(*approximation*), and which rear connector is port A is *unknown*.
+
+The brick has three XBridges: U0 serves buses 3 and 4 and takes the
+Crosstown2 cable, U1 serves buses 1 and 2, U2 serves buses 5 and 6, and U0's
+ports 8, 9, C and D run to the other chips' heads (*established* as drawn,
+:src:`108-0240-002 pp. 2-30, 2-31`, Figure 2-24). The builder refuses a
+cable between two crossbars, since no reviewed contract gives the
+downstream chips' mode. The topology therefore builds what the guest is
+inferred to see: U0's crossbar at widget 10, its two PCI heads at widgets
+15 and 14 (buses 3 and 4), and one bridge widget each at U0's ports 8, 9,
+C and D (buses 2, 1, 5 and 6), the same six-widget view as the Origin 300
+PCI expansion (*inferred*, from public driver tables, a Usenet hardware
+graph and the diagnostics sample, not a chip measurement). Which head of a
+downstream chip rides which link is *established* from one preliminary
+cabling draft for three of four and *inferred* for the fourth.
+
+The four downstream bridges are the Origin 2000 PCI carrier's :term:`Bridge` with
+its empty slots, a stand-in (*approximation*): the stock PROM prints them
+as ``PCI_XIO`` bridges of revision 3 where a real P-brick is expected to
+print its own bridges, so the PROM's inventory of this topology differs
+from hardware in that name and revision. The twelve PCI slots are empty and
+the slot to PCI device numbering is *unknown*. The L1 is the ``pbrick``
+profile, answering ``P`` (*approximation*, :ref:`sgi-l1-origin3000`). The
+stock PROM 6.210 reaches the menu with ``ALL DIAGS PASSED`` and ``hinv -v``
+lists ``PBRICK Bridge, Module 001c07`` at widgets 14 and 15 and the four
+bridges at widgets 8, 9, 12 and 13. The reference ``origin3200-pbrick``
+composition keeps the chained form for the record.
 
 .. _sgi-bricks-numalink-module:
 

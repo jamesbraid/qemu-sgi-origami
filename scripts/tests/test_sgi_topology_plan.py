@@ -23,7 +23,8 @@ from sgi_model import cx3900_plan, topology_plan as tp
 # The Origin 3900 of 4, 6 and 8 Cx-bricks is planned. Larger sizes are not
 # built: no source gives their port-level cabling.
 UNPLANNED = {"origin3200", "origin3200-two-ibricks", "origin3200-dbrick",
-             "origin3200-pbrick", "origin3200-xbrick", "onyx3000",
+             "origin3200-pbrick", "origin3200-xbrick", "origin3200-with-pbrick",
+             "onyx3000",
              "origin3900", "origin3900-memory-node"}
 
 

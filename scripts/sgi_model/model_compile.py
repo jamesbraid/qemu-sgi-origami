@@ -809,7 +809,12 @@ def index_graph(model: dict) -> dict:
                     "node_index": controller_index,
                     "decoded_widget_mask": 0, "discovery_widget": 0,
                 })
-                if components[board].get("hardware_kind") == "odyssey":
+                if (components[board].get("hardware_kind") == "odyssey" or
+                        (master in enclosure_crossbars and
+                         (_board_ancestor(components, components[board]) or
+                          {}).get("hardware_kind") == "pci-carrier")):
+                    # A graphics pipe, or a PCI bridge board standing in for a
+                    # P-brick's downstream XBridge head, on a crossbar port.
                     pipe_attachments.append(xio_attachments[-1])
             elif component.get("kind") == "connector":
                 controller = attachment.get("controlled_by")
