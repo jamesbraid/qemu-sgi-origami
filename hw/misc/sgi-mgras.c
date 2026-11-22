@@ -331,7 +331,8 @@ static void mgras_fault(SGIMgrasState *s, const char *why)
     qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
 }
 
-static void mgras_check_fault(SGIMgrasState *s)
+/* @r is the failed call's answer: a refusal carries no fault text. */
+static void mgras_check_fault(SGIMgrasState *s, int r)
 {
     g_autofree char *why = NULL;
 
@@ -340,6 +341,8 @@ static void mgras_check_fault(SGIMgrasState *s)
     }
     if (why) {
         mgras_fault(s, why);
+    } else if (r == IRIS_ENGINE_FAULT) {
+        mgras_fault(s, "the engine refused an access");
     }
 }
 
@@ -421,6 +424,12 @@ static void mgras_update_irq(SGIMgrasState *s)
     }
 }
 
+/* The fast store path reads this, never ready or protocol. */
+static void mgras_sync_cfifo(SGIMgrasState *s)
+{
+    qatomic_set(&s->cfifo_open, s->ready && s->protocol != 1);
+}
+
 static void mgras_error(SGIMgrasState *s, hwaddr addr, unsigned size,
                         const char *why)
 {
@@ -428,6 +437,7 @@ static void mgras_error(SGIMgrasState *s, hwaddr addr, unsigned size,
     s->error_addr = addr;
     s->error_width = size;
     s->protocol = 0xff;
+    mgras_sync_cfifo(s);
     s->pending |= MGRAS_PENDING_ERROR;
     mgras_update_irq(s);
     qemu_log_mask(LOG_GUEST_ERROR, "sgi-mgras: %s at 0x%" HWADDR_PRIx
@@ -575,6 +585,7 @@ static void mgras_sync_timing(SGIMgrasState *s)
 static void mgras_pump(SGIMgrasState *s)
 {
     IrisEnginePump pump;
+    int advanced;
 
     if (!s->engine || s->in_pump) {
         return;
@@ -586,14 +597,18 @@ static void mgras_pump(SGIMgrasState *s)
         if (s->engine_inline) {
             iris_engine_run(s->engine, SIZE_MAX);
         }
-        iris_engine_advance(s->engine,
-                            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), &pump);
+        advanced = iris_engine_advance(s->engine,
+                                       qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                       &pump);
     }
     sgi_head_work_leave();
+    if (advanced != IRIS_ENGINE_OK) {
+        qatomic_inc(&s->test_refused);
+    }
     mgras_drain(s);
     mgras_sync_timing(s);
     if (pump.idle.state == IRIS_ENGINE_FAULTED) {
-        mgras_check_fault(s);
+        mgras_check_fault(s, IRIS_ENGINE_FAULT);
     }
     s->in_pump = false;
 }
@@ -765,7 +780,7 @@ static void mgras_engine_write(SGIMgrasState *s, uint32_t off, unsigned bits,
         }
     }
     if (r != IRIS_ENGINE_OK) {
-        mgras_check_fault(s);
+        mgras_check_fault(s, r);
     }
 }
 
@@ -784,7 +799,7 @@ static uint64_t mgras_engine_read(SGIMgrasState *s, uint32_t off,
         }
     }
     if (r != IRIS_ENGINE_OK) {
-        mgras_check_fault(s);
+        mgras_check_fault(s, r);
         return 0;
     }
     return v;
@@ -983,7 +998,7 @@ static void mgras_pre_update_gpu(SGIMgrasState *s)
         }
     }
     if (r == IRIS_ENGINE_FAULT) {
-        mgras_check_fault(s);
+        mgras_check_fault(s, r);
     }
     if (r != IRIS_ENGINE_OK || !w || !h) {
         return;
@@ -1433,6 +1448,7 @@ static void mgras_complete_context(SGIMgrasState *s)
 {
     s->ready = true;
     s->protocol = 3;
+    mgras_sync_cfifo(s);
     s->pending |= MGRAS_PENDING_CONTEXT;
     mgras_update_irq(s);
 }
@@ -1485,10 +1501,13 @@ static void mgras_select_write(SGIMgrasState *s, unsigned bits, uint64_t val)
         mgras_error(s, MGRAS_SELECT, bits / 8, "invalid HQ entry");
         return;
     }
+    /* Close the port first: a store after the switch is a context word. */
+    qatomic_set(&s->cfifo_open, false);
     mgras_engine_write(s, HQ3_CONTEXT_SWITCH, 32, 0);
     s->entry = val;
     s->entry_selected = true;
     s->protocol = 1;
+    mgras_sync_cfifo(s);
     s->first_ack = s->second_ack = false;
     s->context_words = 0;
     s->pending |= MGRAS_PENDING_FLAGS;
@@ -2007,7 +2026,7 @@ static bool mgras_poll(SGIMgrasState *s, hwaddr addr, unsigned size,
         }
     }
     if (r != IRIS_ENGINE_OK) {
-        qatomic_inc(&s->test_poll_refused);
+        qatomic_inc(&s->test_refused);
     }
     if (!ok) {
         return false;
@@ -2076,21 +2095,79 @@ static MemTxResult mgras_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     return mgras_mmio_read_locked(opaque, addr, data, size);
 }
 
+static void mgras_trace_write(uint64_t sequence, hwaddr addr, uint64_t value,
+                              unsigned size)
+{
+    trace_sgi_mgras_mmio(sequence, addr, value, size, true);
+    if (addr != MGRAS_COMMAND && addr != MGRAS_MAPPING) {
+        trace_sgi_mgras_control_mmio(sequence, addr, value, size, true);
+    }
+}
+
+/*
+ * Only a command word with room stages (mgras.rst, "Display lists"); every
+ * other store keeps the BQL. A counted store arrives through the Hub with it.
+ */
+static bool mgras_store_is_lockless(SGIMgrasState *s, hwaddr addr,
+                                    unsigned size)
+{
+    return (addr == MGRAS_FIFO || addr == MGRAS_COMMAND) &&
+           !s->engine_inline && !mgras_bad_width(addr, size, true);
+}
+
+/* False on a full queue or any error: the BQL path repeats the store. */
+static bool mgras_store(SGIMgrasState *s, hwaddr addr, uint64_t value,
+                        unsigned size)
+{
+    bool tried = false;
+    int r = IRIS_ENGINE_FAULT;
+
+    /* The handle is only touched in the lock: unrealize clears it there. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine && (addr == MGRAS_FIFO || qatomic_read(&s->cfifo_open))) {
+            tried = true;
+            r = iris_engine_write(s->engine, HQ3_CFIFO, size * 8, value);
+            if (r == IRIS_ENGINE_OK) {
+                /* Numbered in the engine's order. */
+                mgras_trace_write(qatomic_fetch_inc(&s->trace_sequence), addr,
+                                  value, size);
+            }
+        }
+    }
+    if (tried && r != IRIS_ENGINE_OK && r != IRIS_ENGINE_BUSY) {
+        qatomic_inc(&s->test_refused);
+    }
+    return r == IRIS_ENGINE_OK;
+}
+
 static MemTxResult mgras_mmio_write(void *opaque, hwaddr addr,
                                     uint64_t value, unsigned size,
                                     MemTxAttrs attrs)
 {
     SGIMgrasState *s = opaque;
     bool counted = sgi_pi_gfx_store_counted();
+    bool done;
     uint64_t sequence;
     const char *why;
 
-    BQL_LOCK_GUARD();
-    sequence = qatomic_fetch_inc(&s->trace_sequence);
-    trace_sgi_mgras_mmio(sequence, addr, value, size, true);
-    if (addr != MGRAS_COMMAND && addr != MGRAS_MAPPING) {
-        trace_sgi_mgras_control_mmio(sequence, addr, value, size, true);
+    if (!counted && !bql_locked() && mgras_store_is_lockless(s, addr, size)) {
+        if (!sgi_head_work_enter()) {
+            return MEMTX_ACCESS_ERROR;
+        }
+        done = mgras_store(s, addr, value, size);
+        sgi_head_work_leave();
+        if (done) {
+            qatomic_set(&s->test_fast_stores,
+                        qatomic_read(&s->test_fast_stores) + 1);
+            return MEMTX_OK;
+        }
     }
+    BQL_LOCK_GUARD();
+    if (addr == MGRAS_FIFO || addr == MGRAS_COMMAND) {
+        s->test_slow_stores++;
+    }
+    sequence = qatomic_fetch_inc(&s->trace_sequence);
+    mgras_trace_write(sequence, addr, value, size);
     if (!sgi_head_work_enter()) {
         return MEMTX_ACCESS_ERROR;
     }
@@ -2157,6 +2234,7 @@ static void mgras_reset_enter(Object *obj, ResetType type)
     s->error = s->error_addr = s->error_width = 0;
     s->entry_selected = s->first_ack = s->second_ack = s->ready = false;
     s->protocol = s->context_words = 0;
+    mgras_sync_cfifo(s);
     s->lowater_asserted = s->general_asserted = s->error_asserted = false;
     s->retrace_no_dest_logged = false;
     s->cursor_x = s->cursor_y = -MGRAS_CURSOR_ORIGIN;
@@ -2342,6 +2420,7 @@ static bool mgras_finish_realize(SGIXioBoardState *board, Error **errp)
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(IrisMgrasConfig),
             .mode = s->engine_inline ? 0 : 1,
+            .queue_ops = s->test_queue_ops,
         },
         .board = mgras_engine_board(s->board),
         /* HQ4 front, 8-byte page entries, identity bytes, PP1 revision. */
@@ -2566,6 +2645,7 @@ static int mgras_post_load(void *opaque, int version_id)
     }
     qemu_mutex_unlock(&s->engine_lock);
     sgi_head_work_leave();
+    mgras_sync_cfifo(s);
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
@@ -2843,8 +2923,12 @@ static void mgras_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
                         mgras_test_get_lent, NULL, NULL, NULL);
-    object_property_add_uint64_ptr(obj, "x-test-poll-refused",
-                                   &s->test_poll_refused, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-refused",
+                                   &s->test_refused, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-fast-stores",
+                                   &s->test_fast_stores, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-slow-stores",
+                                   &s->test_slow_stores, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-fast-polls",
                                    &s->test_fast_polls, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
@@ -2875,6 +2959,7 @@ static const Property mgras_properties[] = {
     DEFINE_PROP_BOOL("x-test-option-window", SGIMgrasState,
                      test_option_window, false),
     DEFINE_PROP_BOOL("x-test-hold-bh", SGIMgrasState, test_hold_bh, false),
+    DEFINE_PROP_UINT32("x-test-queue-ops", SGIMgrasState, test_queue_ops, 0),
     DEFINE_PROP_LINK("fabric", SGIMgrasState, fabric, TYPE_MEMORY_REGION,
                      MemoryRegion *),
     /*

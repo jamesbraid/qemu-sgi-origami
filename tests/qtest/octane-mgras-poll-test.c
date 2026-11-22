@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
 /*
- * MGRAS polls on the Octane from a guest loop: the qtest accelerator takes
- * the big lock, so only guest code reaches the lockless path.
+ * MGRAS polls and command stores on the Octane from a guest loop: the qtest
+ * accelerator takes the big lock, so only guest code goes lockless.
  */
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
@@ -34,7 +34,13 @@
 #define HQ_PREFIX       0x011000
 #define HQ_ENTRY        0x130500
 #define HQ_COMMAND      0x120400
+#define HQ_FIFO         0x020400
 #define RASTER_REG      0x02c454
+#define RASTER_REG_B    0x02c458
+/* OpenBSD's raster packet: the register in bits 48:40, the value below. */
+#define PACKET(reg, v)  (0x0018000400000000ULL | (uint64_t)(reg) << 40 | (v))
+#define REG_A           0x115
+#define REG_B           0x116
 #define PENDING_FLAGS   0x00080000
 #define PENDING_SWAP    0x00000400
 #define PENDING_CONTEXT 0x10000000
@@ -58,6 +64,9 @@
 #define MB_GO2          36
 #define MB_BUSY         40
 #define MB_OTHER        44
+#define MB_CTX          48
+#define MB_CTXDONE      52
+#define CONTEXT_WORDS   63
 #define MB_SWEEP        0x100
 
 #define R_T3            11
@@ -75,9 +84,9 @@ static const unsigned int sweep_offsets[6] = {
 };
 
 /* Read once, wait on GO2 and store, then poll. Words are in the mailbox. */
-static void build_image(SN0Image *p)
+static void emit_prologue(SN0Image *p)
 {
-    unsigned int at, skip, round, other, next, loop, done, wait, ok;
+    unsigned int at;
 
     at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
     sn0_patch_branch(p, at, ENTRY);
@@ -93,6 +102,13 @@ static void build_image(SN0Image *p)
     sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL);
     sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
     sn0_emit_li64(p, SN0_R_K0, UNCACHED(MAILBOX));
+}
+
+static void build_image(SN0Image *p)
+{
+    unsigned int at, skip, round, other, next, loop, done, wait, ok;
+
+    emit_prologue(p);
     sn0_emit_li64(p, SN0_R_S1, UNCACHED(SI + HQ_FLAGS));
     sn0_emit_li(p, SN0_R_T8, STABLE_FLAG);
     sn0_emit_li(p, SN0_R_S2, 0);
@@ -162,6 +178,68 @@ static void build_image(SN0Image *p)
     sn0_emit_park(p);
 }
 
+/*
+ * Optional context words, then raster packets to @port that set register A to
+ * the count so far; @poll adds a flags read after each, MB_BAD counts misses.
+ */
+static void build_store_image(SN0Image *p, unsigned int port, bool poll)
+{
+    unsigned int at, skip, wait, loop, ctx, done, ok;
+
+    emit_prologue(p);
+    sn0_emit_li64(p, SN0_R_S1, UNCACHED(SI + HQ_FLAGS));
+    sn0_emit_li(p, SN0_R_T8, STABLE_FLAG);
+    sn0_emit_li(p, R_S3, 0);
+    sn0_emit_li64(p, R_S6, UNCACHED(SI + port));
+    sn0_emit_li64(p, R_S7, PACKET(REG_A, 0));
+    sn0_emit_li(p, SN0_R_S2, 0);
+    wait = p->pos;
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_GO);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
+    sn0_patch_branch(p, at, wait);
+
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_CTX);
+    skip = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
+    sn0_emit_li(p, R_S5, 0);
+    ctx = p->pos;
+    sn0_emit_i(p, SN0_OPC_SW, R_S6, R_S5, 0);
+    sn0_emit_i(p, SN0_OPC_ADDIU, R_S5, R_S5, 1);
+    sn0_emit_li(p, SN0_R_T1, CONTEXT_WORDS);
+    at = sn0_emit_branch(p, SN0_OPC_BNE, R_S5, SN0_R_T1);
+    sn0_patch_branch(p, at, ctx);
+    sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, MB_CTXDONE);
+    sn0_patch_branch(p, skip, p->pos);
+
+    wait = p->pos;
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_GO2);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
+    sn0_patch_branch(p, at, wait);
+
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, R_S4, MB_LIMIT);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_S2, SN0_R_S2, 1);
+    sn0_emit_or(p, SN0_R_T1, R_S7, SN0_R_S2);
+    sn0_emit_i(p, SN0_OPC_SD, R_S6, SN0_R_T1, 0);
+    if (poll) {
+        sn0_emit_i(p, SN0_OPC_LW, SN0_R_S1, SN0_R_T1, 0);
+        sn0_emit(p, mips_and(SN0_R_T1, SN0_R_T1, SN0_R_T8));
+        ok = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T1, SN0_R_ZERO);
+        sn0_emit_i(p, SN0_OPC_ADDIU, R_S3, R_S3, 1);
+        sn0_patch_branch(p, ok, p->pos);
+    }
+    done = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_S2, R_S4);
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_STOP);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
+    sn0_patch_branch(p, at, loop);
+    sn0_patch_branch(p, done, p->pos);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_S2, MB_POLLS);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, R_S3, MB_BAD);
+    sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, MB_DONE);
+    sn0_emit_park(p);
+}
+
 static uint64_t property(QTestState *s, const char *name)
 {
     g_autoptr(QDict) reply = qtest_qmp(s,
@@ -182,8 +260,8 @@ static uint32_t mailbox_get(QTestState *s, unsigned int word)
     return qtest_readl(s, MAILBOX + word);
 }
 
-/* The board in the state the kernel leaves it in: context entered, swap on. */
-static void board_setup(QTestState *s)
+/* The kernel's context switch up to the words, which a guest may send. */
+static void board_select(QTestState *s)
 {
     qtest_writel(s, SI + HQ_DEST_UPPER, 8u << 24);
     qtest_writel(s, SI + HQ_DEST_LOWER, 0x80);
@@ -192,27 +270,30 @@ static void board_setup(QTestState *s)
     qtest_writel(s, SI + HQ_PREFIX, 0);
     qtest_writel(s, SI + HQ_ENTRY, 0x4fc);
     qtest_writel(s, SI + HQ_ACK, PENDING_FLAGS);
-    for (int i = 0; i < 63; i++) {
-        qtest_writel(s, SI + HQ_COMMAND, i);
-    }
+}
+
+static void board_finish(QTestState *s)
+{
     qtest_writel(s, SI + HQ_ACK, PENDING_CONTEXT);
     qtest_writel(s, SI + HQ_FLAGS, STABLE_FLAG);
 }
 
-/* The guest runs at once and stops after @limit flag polls. */
-static QTestState *start(const char *board_args, uint32_t limit,
-                         uint32_t rounds, bool second_go)
+/* The board in the state the kernel leaves it in: context entered, swap on. */
+static void board_setup(QTestState *s)
 {
-    g_autofree SN0Image *image = g_new0(SN0Image, 1);
-    g_autofree char *path = NULL;
-    QTestState *s;
-    SgiWait w;
-
-    if (!qtest_has_accel("tcg")) {
-        return NULL;
+    board_select(s);
+    for (int i = 0; i < CONTEXT_WORDS; i++) {
+        qtest_writel(s, SI + HQ_COMMAND, i);
     }
-    build_image(image);
-    path = sn0_image_write(image, "octane-mgras-poll");
+    board_finish(s);
+}
+
+/* The guest runs at once and stops after @limit flag polls. */
+static QTestState *boot(const SN0Image *image, const char *board_args)
+{
+    g_autofree char *path = sn0_image_write(image, "octane-mgras-poll");
+    QTestState *s;
+
     s = qtest_initf("-M octane -m 128M -cpu R10000 -bios %s "
                     "-accel tcg,thread=multi -S "
                     "-device sgi-mgras,slot=widget-11,product=si%s",
@@ -220,6 +301,21 @@ static QTestState *start(const char *board_args, uint32_t limit,
     unlink(path);
     /* Memory bank 0 present, as the HEART CPU test configures it. */
     qtest_writel(s, HEART_REGS + 0x20, 0x80030000);
+    return s;
+}
+
+static QTestState *start(const char *board_args, uint32_t limit,
+                         uint32_t rounds, bool second_go)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    QTestState *s;
+    SgiWait w;
+
+    if (!qtest_has_accel("tcg")) {
+        return NULL;
+    }
+    build_image(image);
+    s = boot(image, board_args);
     board_setup(s);
     mailbox_set(s, MB_LIMIT, limit);
     mailbox_set(s, MB_ROUNDS, rounds);
@@ -298,7 +394,7 @@ static void test_polls_beside_engine_work(void)
     g_test_message("%u polls, %" PRIu64 " without the big lock", polls,
                    property(s, "x-test-fast-polls"));
     g_assert_cmpuint(property(s, "x-test-error"), ==, 0);
-    g_assert_cmpuint(property(s, "x-test-poll-refused"), ==, 0);
+    g_assert_cmpuint(property(s, "x-test-refused"), ==, 0);
     g_assert_cmpuint(polls, >=, property(s, "x-test-fast-polls"));
     qtest_quit(s);
 }
@@ -356,6 +452,155 @@ static void test_every_fast_offset(void)
     qtest_quit(s);
 }
 
+/* A guest that stores raster packets to @port, after the context is set up. */
+static QTestState *start_stores(const char *board_args, unsigned int port,
+                                bool context, bool poll, uint32_t limit)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        return NULL;
+    }
+    build_store_image(image, port, poll);
+    s = boot(image, board_args);
+    if (context) {
+        board_select(s);
+        mailbox_set(s, MB_CTX, 1);
+    } else {
+        board_setup(s);
+    }
+    mailbox_set(s, MB_LIMIT, limit);
+    mailbox_set(s, MB_GO, 1);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    return s;
+}
+
+static void finish_stores(QTestState *s, uint32_t want)
+{
+    wait_word(s, MB_DONE, "the guest's stores");
+    g_assert_cmpuint(mailbox_get(s, MB_TRAP), ==, 0);
+    g_assert_cmpuint(mailbox_get(s, MB_BAD), ==, 0);
+    g_assert_cmpuint(mailbox_get(s, MB_POLLS), ==, want);
+    g_assert_cmpuint(property(s, "x-test-error"), ==, 0);
+    g_assert_cmpuint(property(s, "x-test-refused"), ==, 0);
+}
+
+/* Words with room in the queue take no big lock, on either command port. */
+static void test_stores_with_room(gconstpointer port)
+{
+    QTestState *s = start_stores("", GPOINTER_TO_UINT(port), false, false,
+                                 20000);
+    uint64_t slow;
+
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    slow = property(s, "x-test-slow-stores");
+    mailbox_set(s, MB_GO2, 1);
+    finish_stores(s, 20000);
+    g_assert_cmpuint(property(s, "x-test-fast-stores"), ==, 20000);
+    g_assert_cmpuint(property(s, "x-test-slow-stores"), ==, slow);
+    g_assert_cmphex(qtest_readl(s, SI + RASTER_REG), ==, 20000);
+    qtest_quit(s);
+}
+
+/* A full queue sends the store to the big lock path, which waits for room. */
+static void test_full_queue_falls_back(void)
+{
+    QTestState *s = start_stores(",x-test-queue-ops=4", HQ_FIFO, false, false,
+                                 3000);
+    uint64_t slow;
+
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    slow = property(s, "x-test-slow-stores");
+    mailbox_set(s, MB_GO2, 1);
+    finish_stores(s, 3000);
+    g_assert_cmpuint(property(s, "x-test-slow-stores"), >, slow);
+    g_assert_cmpuint(property(s, "x-test-fast-stores") +
+                     property(s, "x-test-slow-stores") - slow, ==, 3000);
+    g_assert_cmphex(qtest_readl(s, SI + RASTER_REG), ==, 3000);
+    qtest_quit(s);
+}
+
+/* The 63 context words complete a switch and raise an interrupt: BQL only. */
+static void test_context_words_take_the_big_lock(void)
+{
+    QTestState *s = start_stores("", HQ_COMMAND, true, false, 2000);
+
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    wait_word(s, MB_CTXDONE, "the guest's context words");
+    g_assert_cmpuint(property(s, "x-test-slow-stores"), ==, CONTEXT_WORDS);
+    g_assert_cmpuint(property(s, "x-test-fast-stores"), ==, 0);
+    g_assert_cmphex(qtest_readl(s, SI + HQ_PENDING) & PENDING_CONTEXT, ==,
+                    PENDING_CONTEXT);
+    board_finish(s);
+    mailbox_set(s, MB_GO2, 1);
+    finish_stores(s, 2000);
+    g_assert_cmpuint(property(s, "x-test-fast-stores"), ==, 2000);
+    g_assert_cmphex(qtest_readl(s, SI + RASTER_REG), ==, 2000);
+    qtest_quit(s);
+}
+
+/* A poll after each lockless store sees the flag and no refusal. */
+static void test_stores_against_polls(void)
+{
+    QTestState *s = start_stores("", HQ_FIFO, false, true, 5000);
+
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    mailbox_set(s, MB_GO2, 1);
+    finish_stores(s, 5000);
+    g_assert_cmpuint(property(s, "x-test-fast-stores"), ==, 5000);
+    g_assert_cmpuint(property(s, "x-test-fast-polls"), >, 0);
+    g_assert_cmphex(qtest_readl(s, SI + RASTER_REG), ==, 5000);
+    qtest_quit(s);
+}
+
+/* The guest's lockless stores and the host's slow ones keep one order each. */
+static void test_stores_beside_the_big_lock(void)
+{
+    QTestState *s = start_stores("", HQ_FIFO, false, false, 0xffffffff);
+    uint32_t count;
+    uint64_t slow;
+
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    slow = property(s, "x-test-slow-stores");
+    mailbox_set(s, MB_GO2, 1);
+    for (uint32_t j = 1; j <= 1000; j++) {
+        qtest_writeq(s, SI + HQ_FIFO, PACKET(REG_B, j));
+        if (j % 10 == 0) {
+            qtest_readl(s, SI + HQ_STATUS);
+        }
+    }
+    mailbox_set(s, MB_STOP, 1);
+    wait_word(s, MB_DONE, "the guest's stores to stop");
+    count = mailbox_get(s, MB_POLLS);
+    g_assert_cmpuint(count, >, 0);
+    g_assert_cmpuint(property(s, "x-test-error"), ==, 0);
+    g_assert_cmpuint(property(s, "x-test-refused"), ==, 0);
+    g_assert_cmphex(qtest_readl(s, SI + RASTER_REG), ==, count);
+    g_assert_cmphex(qtest_readl(s, SI + RASTER_REG_B), ==, 1000);
+    /* A full queue sends some of the guest's stores the slow way too. */
+    g_assert_cmpuint(property(s, "x-test-slow-stores") - slow, >=, 1000);
+    g_assert_cmpuint(property(s, "x-test-fast-stores") +
+                     property(s, "x-test-slow-stores") - slow, ==,
+                     count + 1000);
+    qtest_quit(s);
+}
+
 /* MGRAS_POLL_BENCH=N times N polls; MGRAS_POLL_BUSY adds BQL reads. */
 static void test_poll_bench(void)
 {
@@ -395,6 +640,46 @@ static void test_poll_bench(void)
     qtest_quit(s);
 }
 
+/* MGRAS_STORE_BENCH=N times N stores; MGRAS_POLL_BUSY adds BQL reads. */
+static void test_store_bench(void)
+{
+    const char *n = g_getenv("MGRAS_STORE_BENCH");
+    bool busy = g_getenv("MGRAS_POLL_BUSY");
+    QTestState *s;
+    int64_t start_us;
+    uint32_t limit = 0;
+    SgiWait w;
+
+    if (n) {
+        g_assert_cmpint(qemu_strtoui(n, NULL, 0, &limit), ==, 0);
+    }
+    g_assert_cmpuint(limit, >, 0);
+    s = start_stores("", HQ_FIFO, false, false, limit);
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    start_us = g_get_monotonic_time();
+    mailbox_set(s, MB_GO2, 1);
+    sgi_wait_start(&w, "%u stores", limit);
+    while (!mailbox_get(s, MB_DONE)) {
+        if (busy) {
+            for (int i = 0; i < 100; i++) {
+                qtest_readl(s, HEART_WIDGET + 4);
+            }
+        } else {
+            g_assert_true(sgi_wait_continue(&w, 1000));
+        }
+    }
+    start_us = g_get_monotonic_time() - start_us;
+    g_test_message("%u stores in %" PRId64 " us: %.1f ns a store, %" PRIu64
+                   " without the big lock, %" PRIu64 " with it", limit,
+                   start_us, start_us * 1000.0 / limit,
+                   property(s, "x-test-fast-stores"),
+                   property(s, "x-test-slow-stores"));
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -404,8 +689,23 @@ int main(int argc, char **argv)
                    test_poll_with_events_waiting_pumps);
     qtest_add_func("/octane/mgras-poll/every-fast-offset",
                    test_every_fast_offset);
+    qtest_add_data_func("/octane/mgras-poll/stores-with-room-fifo",
+                        GUINT_TO_POINTER(HQ_FIFO), test_stores_with_room);
+    qtest_add_data_func("/octane/mgras-poll/stores-with-room-command",
+                        GUINT_TO_POINTER(HQ_COMMAND), test_stores_with_room);
+    qtest_add_func("/octane/mgras-poll/full-queue-falls-back",
+                   test_full_queue_falls_back);
+    qtest_add_func("/octane/mgras-poll/context-words-take-the-big-lock",
+                   test_context_words_take_the_big_lock);
+    qtest_add_func("/octane/mgras-poll/stores-beside-the-big-lock",
+                   test_stores_beside_the_big_lock);
+    qtest_add_func("/octane/mgras-poll/stores-against-polls",
+                   test_stores_against_polls);
     if (g_getenv("MGRAS_POLL_BENCH")) {
         qtest_add_func("/octane/mgras-poll/bench", test_poll_bench);
+    }
+    if (g_getenv("MGRAS_STORE_BENCH")) {
+        qtest_add_func("/octane/mgras-poll/store-bench", test_store_bench);
     }
     return g_test_run();
 }

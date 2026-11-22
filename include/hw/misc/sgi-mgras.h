@@ -164,6 +164,7 @@ struct SGIMgrasState {
     bool second_ack;
     uint32_t context_words;
     bool ready;
+    bool cfifo_open;            /* ready, not mid-switch; atomic */
     bool lowater_asserted;
     bool general_asserted;
     bool error_asserted;
@@ -217,7 +218,10 @@ struct SGIMgrasState {
     uint32_t test_compose_delay_ms; /* x-test-compose-delay-ms: slow compose */
     bool test_hold_bh;          /* x-test-hold-bh: no pump from the BH */
     uint64_t test_fast_polls;   /* polls answered without the BQL */
-    uint64_t test_poll_refused; /* polls the engine refused: lock missing */
+    uint64_t test_fast_stores;  /* command words staged without the BQL */
+    uint64_t test_slow_stores;  /* command words that took the BQL */
+    uint32_t test_queue_ops;    /* x-test-queue-ops: engine queue limit */
+    uint64_t test_refused;      /* calls the engine refused: lock missing */
 };
 
 /* Whether `name` is a board the "product" property accepts. */
