@@ -1362,6 +1362,40 @@ static void test_version_unanswered(Brick *b, gconstpointer data)
     expect_count(log, "unsupported request", 0);
 }
 
+/* The PROM's L2 probe, sent on index 0x12: the text goes to 0x1ffff003. */
+static void send_l2_probe(Fixture *f, const char *text)
+{
+    uint8_t p[40] = { 0x12, 0x1f, 0xff, 0xf0, 0x03, 0x00, 0x00, 1 };
+
+    send_packet(f, p, 8 + put_string(p + 8, text));
+}
+
+/* No L2: "version" is answered on its own link, never silently. */
+static void test_l2_probe(Brick *b, gconstpointer data)
+{
+    static const uint8_t no_l2[] = { 0x32, 0xff, 0xff, 0xff, 0xff, 0 };
+    unsigned links = b->config.links;
+    g_autofree char *log = NULL;
+
+    for (unsigned link = 0; link < links; link++) {
+        send_l2_probe(&b->link[link], "version");
+        expect_reply(&b->link[link], no_l2, sizeof(no_l2));
+        for (unsigned other = 0; other < links; other++) {
+            g_assert_cmpuint(b->link[other].rx->len, ==, 0);
+        }
+    }
+    /* Any other text has no known reply: logged, nothing sent. */
+    for (unsigned link = 0; link < links; link++) {
+        send_l2_probe(&b->link[link], "status");
+        g_assert_cmpuint(b->link[link].rx->len, ==, 0);
+    }
+    log = read_log(&b->link[0]);
+    expect_count(log, "unsupported request link=0 index=18 "
+                 "address=0x1ffff003", 1);
+    expect_count(log, "unsupported request link=1 index=18 "
+                 "address=0x1ffff003", links - 1);
+}
+
 /* After the second node's memory set-up the PROM asks on request slot 9. */
 static void test_remote_requests(Brick *b, gconstpointer data)
 {
@@ -1699,6 +1733,8 @@ int main(int argc, char **argv)
     BRICK("identity", cbrick, test_link_identity);
     BRICK("spd", stand_in, test_link_spd);
     BRICK("version-unanswered", stand_in, test_version_unanswered);
+    BRICK("l2-probe", cbrick, test_l2_probe);
+    BRICK("l2-probe-one-link", mailbox, test_l2_probe);
     BRICK("remote-requests", stand_in, test_remote_requests);
     BRICK("unlisted-refused", cbrick, test_unlisted_refused);
     BRICK("console-routing", cbrick, test_console_routing);
