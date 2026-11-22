@@ -1218,6 +1218,14 @@ static const BrickConfig mailbox = {
     .links = 1, .type = 'O', .cpus = { 0, 1 }, .dimms = { true, true },
 };
 
+/* A one-link brick per slot letter an XG2N TIO's PROM set-up may see. */
+static const BrickConfig slot_letters[] = {
+    { .links = 1, .type = 'l', .cpus = { 1, 0 }, .dimms = { true, true } },
+    { .links = 1, .type = '^', .cpus = { 1, 0 }, .dimms = { true, true } },
+    { .links = 1, .type = 'b', .cpus = { 1, 0 }, .dimms = { true, true } },
+    { .links = 1, .type = 'o', .cpus = { 1, 0 }, .dimms = { true, true } },
+};
+
 static void setup_brick(Brick *b, gconstpointer data)
 {
     const BrickConfig *c = data;
@@ -1320,6 +1328,18 @@ static void test_link_identity(Brick *b, gconstpointer data)
         send_request(f, 5, 0x0010, 0, NULL, 0);
         expect_ints(f, 6, presence);
     }
+}
+
+/* The slot type is the configured letter, and no letter alters the module. */
+static void test_slot_letter(Brick *b, gconstpointer data)
+{
+    const uint32_t module[] = { (1 << 6) | 1, b->config.type };
+    const uint32_t slot[] = { 0, b->config.type };
+
+    send_request(&b->link[0], 5, 0x0013, 0, NULL, 0);
+    expect_ints(&b->link[0], 2, slot);
+    send_request(&b->link[0], 5, 0x0003, 0, NULL, 0);
+    expect_ints(&b->link[0], 2, module);
 }
 
 /* The PROM asks all 16 DIMM slots of a node, bank-major. */
@@ -1745,6 +1765,16 @@ int main(int argc, char **argv)
     BRICK("migration", cbrick, test_brick_migration);
     BRICK("queues", cbrick, test_link_queues);
     BRICK("mailbox", mailbox, test_mailbox);
+    static const char *const letter_names[] = { "l", "caret", "b", "o" };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(slot_letters); i++) {
+        g_autofree char *name = g_strdup_printf("/sgi-sn2-l1/brick/"
+                                                "slot-letter-%s",
+                                                letter_names[i]);
+
+        g_test_add(name, Brick, &slot_letters[i], setup_brick,
+                   test_slot_letter, teardown_brick);
+    }
 #undef BRICK
     return g_test_run();
 }

@@ -167,6 +167,14 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - Layout: software expectation.
 
        Type letter ``O``: *inferred* as above.
+
+       The model returns ``brick-type`` unchanged (*approximation*), so an
+       XG2N TIO's slot can be ``l``, ``^`` or ``b``, the letters a TIOCA
+       attach accepts (firmware registry entry
+       ``firmware/snprom-10.54/shub1snprom.bin``, PROM 10.54 at
+       ``0xffac0420``; chips ``devices/pic/README.md`` at ``ca8d2099``,
+       unreviewed: *software expectation*). The letter a real XG2N reports
+       is *unknown*.
    * - ``0009`` partition
      - One integer, the ``partition`` property (default 0).
      - Layout software expectation, value *inferred* (blank settings).
