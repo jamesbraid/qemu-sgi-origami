@@ -17,9 +17,13 @@
 #define WIDTH 1280
 #define HEIGHT 1024
 
-#define MACHINE_ARGS \
+#define MACHINE_CPU_ARGS \
     "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M " \
-    "-device sgi-kona,id=kona0,slot=io4,fabric-hub-widget=9,x-gpu=on"
+    "-device sgi-kona,id=kona0,slot=io4,fabric-hub-widget=9"
+#define MACHINE_ARGS MACHINE_CPU_ARGS ",x-gpu=on"
+
+/* Start the machine on the default CPU store, without a GPU. */
+static bool cpu_store;
 
 static QTestState *qts;
 
@@ -144,7 +148,10 @@ static char *start(void)
     g_autofree char *args = NULL;
     char *sock = g_build_filename(dir, "dshm.sock", NULL);
 
-    args = g_strdup_printf(MACHINE_ARGS " -device display-shm,path=%s", sock);
+    args = g_strdup_printf("%s -device display-shm,path=%s",
+                           cpu_store ? MACHINE_CPU_ARGS : MACHINE_ARGS, sock);
+    /* Set here, not in main(): gpu_available() would skip on an abort. */
+    g_setenv("SGI_GPU_CLOSE_CHECK", "1", true);
     qts = qtest_init(args);
     seen = 0;
     point(100, 50, 0xff0000);
@@ -160,6 +167,31 @@ static void finish(char *sock)
     g_unlink(sock);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
     g_free(sock);
+}
+
+/*
+ * On the CPU store a viewer that waits to be told of changes keeps getting
+ * frames. The retrace used to set the head stale without marking the
+ * scan-out, and a store marks only a head that is not stale, so after the
+ * first frame nothing woke display-shm again.
+ */
+static void test_cpu_viewer_keeps_getting_frames(void)
+{
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    cpu_store = true;
+    sock = start();
+    v = v_open(sock, (VOpts) { .credit = 2 });
+    for (unsigned i = 0; i < 6; i++) {
+        point(100 + i, 50, 0x40a0e0 + i);
+        g_assert_true(next_frame(v, &f));
+        v_release(v, &f);
+    }
+    v_close(v);
+    finish(sock);
+    cpu_store = false;
 }
 
 static void test_lent_frame(void)
@@ -522,6 +554,8 @@ static void test_bench(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_add_func("sgi-kona-lend/cpu-viewer-keeps-getting-frames",
+                   test_cpu_viewer_keeps_getting_frames);
     qtest_add_func("sgi-kona-lend/lent-frame", test_lent_frame);
     qtest_add_func("sgi-kona-lend/shared-memory-viewer",
                    test_shared_memory_viewer);

@@ -9,6 +9,7 @@
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/units.h"
+#include "qemu/bitmap.h"
 #include "qemu/module.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
@@ -181,13 +182,34 @@ static void kona_drain(SGIKonaState *s)
     }
 }
 
-/* Mark every head's picture stale, and head 0's lent frame. */
+/* Rows of a head's picture changed: tell viewers; its wide frame is stale. */
+static void kona_rows_dirty(SGIKonaHead *head, int first, int count)
+{
+    head->wide_stale = true;
+    sgi_scanout_invalidate(&head->scanout, first, count);
+}
+
+/* Every head's picture and head 0's lent frame are stale. */
 static void kona_dirty(SGIKonaState *s)
 {
     for (unsigned i = 0; i < s->live_heads; i++) {
-        s->heads[i].frame_dirty = true;
+        kona_rows_dirty(&s->heads[i], 0, s->heads[i].scanout.mode.height);
     }
     s->lend_dirty = true;
+}
+
+/* Mark the rows the engine drew or changed since the last look. */
+static void kona_poll_damage(SGIKonaState *s)
+{
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        uint32_t first = 0, end = 0;
+
+        if (s->heads[i].frame_width &&
+            sgi_kona_take_damage(s->engine, i, &first, &end) ==
+            IRIS_ENGINE_OK && end > first) {
+            kona_rows_dirty(&s->heads[i], first, end - first);
+        }
+    }
 }
 
 /*
@@ -224,7 +246,6 @@ static void kona_head_create(SGIKonaState *s, unsigned i)
     sgi_scanout_init_head(&head->scanout, DEVICE(s), i, &kona_head_ops, head);
     /* Only the head that shows channel 0, which has the DAC cursor, steers. */
     sgi_scanout_set_steerable(&head->scanout, i == 0);
-    head->frame_dirty = true;
     head->live = true;
     s->live_heads = i + 1;
 }
@@ -312,7 +333,6 @@ static void kona_follow_timing(SGIKonaHead *head)
         };
         head->generation = t.generation;
     }
-    head->frame_dirty = true;
     if (head->frame_width && head->frame_height) {
         mode = kona_mode(head, head->frame_width, head->frame_height);
         sgi_scanout_set_mode_if_changed(&head->scanout, &mode);
@@ -399,7 +419,7 @@ static void kona_follow_heads(SGIKonaState *s)
             continue;
         }
         kona_follow_timing(head);
-        if (!head->frame_width && head->frame_dirty) {
+        if (!head->frame_width) {
             kona_head_fetch(head);
         }
     }
@@ -468,18 +488,11 @@ static void kona_bh(void *opaque)
     kona_pump(s);
 }
 
-/* A store: the first change since a compose marks every line, to wake viewers. */
+/* A store: the first since a lent compose wakes the lent viewers. */
 static void kona_frame_changed(SGIKonaState *s)
 {
-    for (unsigned i = 0; i < s->live_heads; i++) {
-        SGIKonaHead *head = &s->heads[i];
-        bool wake = !head->frame_dirty ||
-                    (i == 0 && s->lend && !s->lend_dirty);
-
-        head->frame_dirty = true;
-        if (wake) {
-            sgi_scanout_invalidate_all(&head->scanout);
-        }
+    if (s->lend && !s->lend_dirty) {
+        sgi_scanout_invalidate_all(&s->heads[0].scanout);
     }
     s->lend_dirty = true;
 }
@@ -661,10 +674,9 @@ static void kona_retrace(void *opaque)
     if (head->index == 0) {
         iris_engine_frame(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         /* A swap the guest stored since the last retrace shows at this one. */
-        if (s->stored) {
-            kona_dirty(s);
-        }
+        s->lend_dirty |= s->stored;
         s->stored = false;
+        kona_poll_damage(s);
         /* A lent frame still to compose is shown at this retrace. */
         if (s->lend && s->lend_dirty) {
             sgi_scanout_invalidate_all(&head->scanout);
@@ -683,24 +695,26 @@ static bool kona_busy(SGIKonaState *s)
     return idle.state != IRIS_ENGINE_IDLE;
 }
 
-/* Compose only after a store or while the engine has work: idle is free. */
+/* Take the engine's picture when rows of it changed: idle is free. */
 static void kona_pre_update(void *opaque)
 {
     SGIKonaHead *head = opaque;
     SGIKonaState *s = head->kona;
 
-    if (!head->frame_dirty || !s->engine) {
+    if (!s->engine) {
+        return;
+    }
+    kona_poll_damage(s);
+    if (!head->scanout.dirty ||
+        find_first_bit(head->scanout.dirty, head->scanout.mode.height) >=
+        head->scanout.mode.height) {
         return;
     }
     if (!kona_head_fetch(head)) {
-        head->frame_dirty = false;
         return;
     }
     s->cpu_frames++;
     trace_sgi_kona_scanout("cpu", head->frame_width, head->frame_height);
-    sgi_scanout_invalidate_all(&head->scanout);
-    /* Still drawing: the next update composes what it has drawn since. */
-    head->frame_dirty = kona_busy(s);
 }
 
 /* Before a GPU sample of head 0: make the CPU frame if cpu; mark the lent one if gpu. */
@@ -1374,7 +1388,7 @@ static void kona_test_get_display_pixel(Object *obj, Visitor *v,
     if (DEVICE(obj)->realized) {
         SGIScanout *scanout = &s->heads[0].scanout;
 
-        s->heads[0].frame_dirty = true;
+        kona_rows_dirty(&s->heads[0], 0, scanout->mode.height);
         qemu_console_hw_update(scanout->con);
         if (scanout->frame && s->test_pixel_x < scanout->mode.width &&
             s->test_pixel_y < scanout->mode.height) {

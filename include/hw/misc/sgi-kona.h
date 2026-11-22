@@ -38,7 +38,6 @@ typedef struct SGIKonaHead {
     uint32_t *frame;
     size_t frame_cap;           /* pixels */
     uint32_t frame_width, frame_height;
-    bool frame_dirty;           /* the CPU frame is stale */
     /* The timing the engine last gave the head, if it holds one. */
     SGIVideoTiming timing;
     uint64_t generation;
