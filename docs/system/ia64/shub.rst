@@ -742,6 +742,10 @@ Ratings
   refused. The CRB message control word at ``0x1_2000_0000``, which a local
   store of the quiesce value turns into an exit, only stores the value
   there (*approximation*: what a neighbour's quiesce does is *unknown*).
+- Every 4096th read of ``SH_RTC`` logs (``-d unimp``) its value, the period
+  field of ``SH_GC_SRC_CTRL`` and whether the last two reads of
+  ``fw_word_1540`` both saw bit 6 set, the PROM's lock spin. It changes
+  nothing: it marks reads the PROM could mistime, for a later check.
 - The identification word at ``0x1_0000_0000`` takes its revision from
   ``shub_id``. That is an *approximation*:
   no source ties the two, and the PROM stores both separately.

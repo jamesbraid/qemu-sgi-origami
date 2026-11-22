@@ -129,6 +129,10 @@ struct SGIShubState {
     /* The issuer of the network access in progress, for the PIO error. */
     SGIShubState *origin;
     unsigned origin_slice;
+    /* Counters behind the PROM timing log lines. */
+    uint32_t rtc_reads;
+    bool fw_prev_set;
+    bool fw_retry;
     /* NASID to reachable SHub, rebuilt when the generation moves on. */
     GHashTable *nasid_map;
     uint64_t nasid_map_generation;
