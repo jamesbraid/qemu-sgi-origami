@@ -51,6 +51,7 @@
 #define PIO_WRITE_STATUS 0x120070200ULL
 #define CAM_WORDS 0x120060100ULL
 #define LB_HOLE 0x110050608ULL
+#define LB_ERROR_SUMMARY 0x110050580ULL
 #define PEER_WINDOW(nasid) (GLOBAL + ((uint64_t)(nasid) << NASID_SHIFT))
 /* The PROM's scrub store: 8 zero bytes in the memory space of NASID 0x400. */
 #define SCRUB_STORE 0x10033fffff600ULL
@@ -609,6 +610,23 @@ static void test_pi_cam_lookup_reads_empty(void)
     qtest_writeq(qts, LOCAL + cam, 0x20);               /* no bit 63 */
     assert_unmodelled(qts);
     qtest_writeq(qts, LOCAL + words + 0x100, 1);
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
+/* No error is pending: the summary reads 0 in every window. */
+static void test_lb_error_summary_reads_zero(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + LB_ERROR_SUMMARY), ==, 0);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + LB_ERROR_SUMMARY), ==, 0);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(PEER_NASID) +
+                                LB_ERROR_SUMMARY), ==, 0);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    qtest_writeq(qts, LOCAL + LB_ERROR_SUMMARY, 1);
     assert_unmodelled(qts);
     qtest_quit(qts);
 }
@@ -1391,6 +1409,8 @@ int main(int argc, char **argv)
                    test_slice_links_own_processors_only);
     qtest_add_func("/sgi-shub/slice-links/no-cpus-has-no-targets",
                    test_no_cpus_has_no_targets);
+    qtest_add_func("/sgi-shub/lb-error-summary/reads-zero",
+                   test_lb_error_summary_reads_zero);
     qtest_add_func("/sgi-shub/pi-cam/lookup-reads-empty",
                    test_pi_cam_lookup_reads_empty);
     qtest_add_func("/sgi-shub/slice-links/pick-by-slice",

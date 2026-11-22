@@ -368,6 +368,11 @@ core as a bus error. Access is little endian.
      - Reset 0. A reply sets bit 63, copies bits 45:35 and the address from
        the request and holds the type in bit 0. No reply leaves it 0. A write of 0
        clears it and any other value is refused.
+   * - ``SH_LB_ERROR_SUMMARY``
+     - ``0x1_1005_0580``
+     - Reads 0, in the local window and through the global one, so a node
+       reading a peer's sees no error pending (*inferred*: no error is raised
+       and the PROM only tests bit 16). A write is refused.
    * - ``llp_reset_en`` (2 ports, stride 0x2000)
      - ``0x1_5000_0010``, ``0x1_5000_2010``
      - One-bit stored words, reset 1 (the header's INIT, *inferred*). The

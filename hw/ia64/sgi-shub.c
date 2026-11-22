@@ -58,6 +58,7 @@ typedef enum {
     K_PIO_ERR_HOLE,     /* unnamed LB address: a write raises a PIO error */
     K_PI_CREDITS,       /* PI-to-memory credits: reads 8, no writes */
     K_DIR_RESULT,       /* directory-entry read result: reads 0, no writes */
+    K_LB_ERROR_SUMMARY, /* local block error summary: reads 0, no writes */
     K_LOCK,
     K_LOCK_STATUS,
     K_LOCK2,
@@ -89,6 +90,7 @@ typedef enum {
 #define SHUB_PIO_ERR_ADDR_MASK 0x3fffffffffff8ULL
 #define SHUB_LB_ERROR_DETAIL_1 0x110050200ULL
 #define SHUB_LB_ERROR_DETAIL_2 0x110050280ULL
+#define SHUB_LB_ERROR_SUMMARY 0x110050580ULL
 #define SHUB_PI_ERROR_DETAIL_1 0x120060500ULL
 #define SHUB_LB_ERROR_DETAIL_VALID (1ULL << 63)
 #define SHUB_LB_ERROR_CMD_WRITE 0xea
@@ -419,6 +421,7 @@ static const ShubRegSpec shub_regs[] = {
     { K_SLICE_REC, SHUB_JUNK_BUS_LED0, SHUB_JUNK_BUS_LED0_COUNT,
       SHUB_JUNK_BUS_LED0_STRIDE, 0 },
     { K_SLICE_PRESENT, SHUB_FSB_SYMMETRIC_AGENT_STATUS, 1, 0, 0 },
+    { K_LB_ERROR_SUMMARY, SHUB_LB_ERROR_SUMMARY, 1, 0, 0 },
     { K_DIR_RESULT, SHUB_MD_DIR_RESULT, 2, SHUB_MD_DIR_RESULT_STRIDE, 0 },
     { K_DIR_RESULT, SHUB_MD_DIR_RESULT_HIGH, 2, SHUB_MD_DIR_RESULT_STRIDE, 0 },
     { K_LOCK, SHUB_LB_LOCK, 1, 0, 0 },
@@ -990,6 +993,10 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return MEMTX_OK;
     case K_PI_CAM_READ:
         /* An empty CAM: the PROM's scan ends after one pass. */
+        *data = 0;
+        return MEMTX_OK;
+    case K_LB_ERROR_SUMMARY:
+        /* No error is ever raised, so none is pending (inferred). */
         *data = 0;
         return MEMTX_OK;
     case K_DIR_RESULT:
