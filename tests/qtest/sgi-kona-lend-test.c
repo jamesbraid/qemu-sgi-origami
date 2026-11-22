@@ -486,7 +486,10 @@ static int cmp_double(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* SGI_KONA_LEND_BENCH=gpu|shm: frame time and QEMU CPU, lent or copied. */
+/*
+ * SGI_KONA_LEND_BENCH=gpu|shm|cpu: frame time and QEMU CPU, lent or copied;
+ * shm is the GPU store with a CPU viewer, cpu the CPU store with one.
+ */
 static void test_bench(void)
 {
     const char *mode = g_getenv("SGI_KONA_LEND_BENCH");
@@ -503,7 +506,8 @@ static void test_bench(void)
     VFrame f;
     FILE *fp;
 
-    if (!need_gpu()) {
+    cpu_store = !strcmp(mode, "cpu");
+    if (!cpu_store && !need_gpu()) {
         return;
     }
     sock = start();

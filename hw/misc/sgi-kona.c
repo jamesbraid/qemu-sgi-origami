@@ -268,32 +268,20 @@ static void kona_show_size(SGIKonaHead *head, uint32_t w, uint32_t h)
     sgi_scanout_invalidate_all(&head->scanout);
 }
 
-/*
- * Fetch the head's picture from the engine and follow its size and timing.
- * False when the engine has no picture for it.
- */
-static bool kona_head_fetch(SGIKonaHead *head)
+/* The size of a head with no picture yet, from an engine call with no rows. */
+static void kona_head_probe(SGIKonaHead *head)
 {
-    SGIKonaState *s = head->kona;
+    IrisKonaScan *scan = sgi_kona_scan_begin(head->kona->engine);
     uint32_t w = 0, h = 0;
-    int r;
 
-    r = iris_engine_scanout(s->engine, head->index, head->frame,
-                            head->frame_cap, &w, &h);
-    if (r == IRIS_ENGINE_ERROR && w && h &&
-        (uint64_t)w * h > head->frame_cap) {
-        g_free(head->frame);
-        head->frame_cap = (size_t)w * h;
-        head->frame = g_new0(uint32_t, head->frame_cap);
-        r = iris_engine_scanout(s->engine, head->index, head->frame,
-                                head->frame_cap, &w, &h);
+    if (!scan) {
+        return;
     }
-    if (r != IRIS_ENGINE_OK || !w || !h) {
-        return false;
+    sgi_kona_scan_rows(scan, head->index, 0, 0, NULL, 0, &w, &h);
+    sgi_kona_scan_end(scan);
+    if (w && h) {
+        kona_set_size(head, w, h);
     }
-    head->wide_stale = true;
-    kona_set_size(head, w, h);
-    return true;
 }
 
 /*
@@ -378,7 +366,7 @@ static void kona_follow_gvo_tap(SGIKonaState *s, unsigned heads)
     s->gvo_tap_head = want;
     if (want >= 0) {
         /* The head's size is the channel's window before its first frame. */
-        kona_head_fetch(&s->heads[want]);
+        kona_head_probe(&s->heads[want]);
         sgi_scanout_tap_add(&s->heads[want].scanout, &s->gvo_tap);
     }
 }
@@ -420,7 +408,7 @@ static void kona_follow_heads(SGIKonaState *s)
         }
         kona_follow_timing(head);
         if (!head->frame_width) {
-            kona_head_fetch(head);
+            kona_head_probe(head);
         }
     }
     if (s->gvo) {
@@ -475,6 +463,7 @@ static void kona_bh(void *opaque)
 {
     SGIKonaState *s = opaque;
     uint32_t w, h;
+
 
     if (s->lend_resize) {
         /* A lent compose found a size the display does not have. */
@@ -695,24 +684,72 @@ static bool kona_busy(SGIKonaState *s)
     return idle.state != IRIS_ENGINE_IDLE;
 }
 
-/* Take the engine's picture when rows of it changed: idle is free. */
+/* Rows of the head's picture into its frame, the big lock let go meanwhile. */
+static int kona_scan(SGIKonaHead *head, IrisKonaScan *scan, uint32_t first,
+                     uint32_t end, uint32_t *w, uint32_t *h)
+{
+    SGIKonaState *s = head->kona;
+    uint32_t *frame = head->frame;
+    size_t cap = head->frame_cap;
+    bool locked = bql_locked();
+    int r;
+
+    if (locked) {
+        bql_unlock();
+    }
+    r = sgi_kona_scan_rows(scan, head->index, first, end, frame, cap, w, h);
+    if (locked) {
+        bql_lock();
+    }
+    s->test_composed_rows += end - first;
+    return r;
+}
+
+/* Compose the rows marked since the last update; the scan-out resolves them. */
 static void kona_pre_update(void *opaque)
 {
     SGIKonaHead *head = opaque;
     SGIKonaState *s = head->kona;
+    unsigned long first, end;
+    IrisKonaScan *scan;
+    uint32_t w = 0, h = 0;
+    int r;
 
     if (!s->engine) {
         return;
     }
     kona_poll_damage(s);
-    if (!head->scanout.dirty ||
-        find_first_bit(head->scanout.dirty, head->scanout.mode.height) >=
-        head->scanout.mode.height) {
+    if (!head->scanout.dirty) {
         return;
     }
-    if (!kona_head_fetch(head)) {
+    first = find_first_bit(head->scanout.dirty, head->scanout.mode.height);
+    if (first >= head->scanout.mode.height) {
         return;
     }
+    end = find_last_bit(head->scanout.dirty, head->scanout.mode.height) + 1;
+    scan = sgi_kona_scan_begin(s->engine);
+    if (!scan) {
+        kona_check_fault(s);
+        return;
+    }
+    r = kona_scan(head, scan, first, end, &w, &h);
+    if (w && h && (r == IRIS_ENGINE_ERROR || w != head->frame_width ||
+                   h != head->frame_height)) {
+        /* Another size: the whole picture, in a buffer that holds it. */
+        if ((uint64_t)w * h > head->frame_cap) {
+            g_free(head->frame);
+            head->frame_cap = (size_t)w * h;
+            head->frame = g_new0(uint32_t, head->frame_cap);
+        }
+        r = kona_scan(head, scan, 0, h, &w, &h);
+    }
+    sgi_kona_scan_end(scan);
+    if (r != IRIS_ENGINE_OK || !w || !h || !head->frame_width) {
+        /* No picture, or a processor blanked the head meanwhile. */
+        return;
+    }
+    /* A processor may have changed the size meanwhile. */
+    kona_set_size(head, w, h);
     s->cpu_frames++;
     trace_sgi_kona_scanout("cpu", head->frame_width, head->frame_height);
 }
@@ -799,7 +836,8 @@ static void kona_resolve_row(void *opaque, unsigned y, uint32_t *dst)
 {
     SGIKonaHead *head = opaque;
 
-    if (y < head->frame_height) {
+    if (y < head->frame_height &&
+        (size_t)(y + 1) * head->frame_width <= head->frame_cap) {
         memcpy(dst, &head->frame[(size_t)y * head->frame_width],
                head->frame_width * sizeof(uint32_t));
     } else {
@@ -1388,6 +1426,13 @@ static void kona_test_get_display_pixel(Object *obj, Visitor *v,
     if (DEVICE(obj)->realized) {
         SGIScanout *scanout = &s->heads[0].scanout;
 
+        /* The drawing the tile workers have queued is part of the pixel. */
+        if (sgi_kona_observe(s->engine, &(IrisKonaRegion){ 0 }) !=
+            IRIS_ENGINE_OK) {
+            error_setg(errp, "x-test-display-pixel: the engine could not "
+                       "settle its drawing");
+            return;
+        }
         kona_rows_dirty(&s->heads[0], 0, scanout->mode.height);
         qemu_console_hw_update(scanout->con);
         if (scanout->frame && s->test_pixel_x < scanout->mode.width &&
@@ -1480,6 +1525,8 @@ static void kona_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-composed-rows",
+                                   &s->test_composed_rows, OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
                         kona_test_get_lent, NULL, NULL, NULL);
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,

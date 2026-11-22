@@ -249,32 +249,47 @@ static uint64_t kona_cpu_frames(QTestState *s)
     return n;
 }
 
-/*
- * The scan-out takes the engine's picture when the engine says it changed:
- * a store to a register the picture does not depend on is no change, a
- * pixel is.
- */
-static void test_scanout_follows_what_changed(void)
+static uint64_t kona_composed_rows(QTestState *s)
 {
-    uint64_t frames;
+    QDict *rsp = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': 'x-test-composed-rows'}}",
+                           KONA_QOM_PATH);
+    uint64_t n = qdict_get_uint(rsp, "return");
+
+    qobject_unref(rsp);
+    return n;
+}
+
+/*
+ * The scan-out takes the engine's picture when the engine says rows of it
+ * changed: a store to a register the picture does not depend on composes
+ * nothing, and a textport point composes the one row it drew in, once.
+ */
+static void test_scanout_composes_the_marked_rows(void)
+{
+    uint64_t rows, frames;
 
     qtest_system_reset(qts);
     qtest_qmp_assert_success(qts,
         "{'execute': 'qom-set', 'arguments': {'path': %s, "
         "'property': 'x-test-tap', 'value': true}}", KONA_QOM_PATH);
     qtest_clock_step(qts, 100 * 1000 * 1000);
+    rows = kona_composed_rows(qts);
     frames = kona_cpu_frames(qts);
+    g_assert_cmpuint(rows, >=, KONA_FB_HEIGHT);
     g_assert_cmpuint(frames, >=, 1);
 
     qtest_writel(qts, KONA_REG(0x5c), 0x3e2210);
     qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmpuint(kona_composed_rows(qts), ==, rows);
     g_assert_cmpuint(kona_cpu_frames(qts), ==, frames);
 
     kona_textport_push(qts, 0x6, (uint32_t[]){ 700, 700 }, 2);
     qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmpuint(kona_composed_rows(qts), ==, rows + 1);
     g_assert_cmpuint(kona_cpu_frames(qts), ==, frames + 1);
     qtest_clock_step(qts, 100 * 1000 * 1000);
-    g_assert_cmpuint(kona_cpu_frames(qts), ==, frames + 1);
+    g_assert_cmpuint(kona_composed_rows(qts), ==, rows + 1);
 }
 
 /*
@@ -405,8 +420,8 @@ int main(int argc, char **argv)
     qtest_add_func("sn0/origin2000/kona-scanout/wide-tap", test_wide_tap);
     qtest_add_func("sn0/origin2000/kona-scanout/mode-and-retrace-period",
                    test_mode_and_retrace_period);
-    qtest_add_func("sn0/origin2000/kona-scanout/follows-what-changed",
-                   test_scanout_follows_what_changed);
+    qtest_add_func("sn0/origin2000/kona-scanout/composes-the-marked-rows",
+                   test_scanout_composes_the_marked_rows);
     qtest_add_func("sn0/origin2000/kona-scanout/reset-repaints",
                    test_reset_repaints);
     qtest_add_func("sn0/origin2000/kona-scanout/migration-carries-temp-blank",
