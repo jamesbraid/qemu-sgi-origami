@@ -373,14 +373,14 @@ master's address to the same physical address for any address below
 model refuses it. A read of PCI memory that nothing claims returns 0
 (*approximation*).
 
-PCI-to-PCI bridges and resources are assigned by software. The HAL assigns
-every base address register itself. The PROM's main module walks devices 0
-to 31 and functions 0 to 7 on a bus for PCI-to-PCI bridges, recursively, and
-assigns the bridges' memory and I/O windows, from the root window down, with
-memory alignment of at least 1 MiB and I/O of at least 4 KiB (*software
-expectation*, PROM 1.0006, first present in PROM 1.0005, and the same in PROM
-1.1005). Whether the PROM assigns resources to endpoint devices for its own
-boot devices is *unknown*. The model assigns none (*approximation*).
+PCI-to-PCI bridges and resources are assigned by software. The PROM assigns
+every base address register and bridge window itself through ports ``0xcf8``
+and ``0xcfc`` before the operating system runs, bus 0 (bridge B) before bus 1
+(bridge A), with the PCI address the CPU address minus ``0x80000000`` and I/O
+from ``0x1000`` on bridge B and ``0x9000`` on bridge A; the board page lists the
+order (*software expectation*, PROM 1.1005, prom-console-path page, not yet
+re-reviewed). The HAL assigns the base address registers itself too. The model
+assigns none (*approximation*), so it relies on the PROM or the guest.
 
 Interrupt enables
 =================

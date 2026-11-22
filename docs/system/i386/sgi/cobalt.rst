@@ -16,7 +16,8 @@ Cobalt is the system chip of the Visual Workstation 320 and 540. It sits
 between the Pentium II or III front-side bus, main memory and the Lithium
 I/O chip, and it holds the machine's interrupt controller and system timer.
 The 3D rendering engine is part of the same chip, and the Arsenic display
-back end is a separate chip beside it. Both are not covered here. This
+back end is a separate chip beside it. The engine is not covered here, and
+the display back end has its own page (:ref:`sgi-visws-arsenic`). This
 page covers the processor block, the interrupt controller, the memory
 controller and the address-space fact that graphics memory is ordinary RAM.
 
@@ -65,8 +66,12 @@ nibble. The two reduced revisions
 ``0xa0`` and ``0xa8`` have no ECC, no memory error reporting and no cache
 operation invalidate, and move the clock and NMI interrupts (*software
 expectation*, HAL). Which products carried them is *unknown*.
-The model reads revision ``0xa4`` and implements no reduced revision
-(*approximation*).
+The PROM's "Cobalt-I/O Bus" self-test row also returns the revision word with
+its low nibble cleared, XOR ``0xa0``, so a revision outside ``0xa0`` to
+``0xaf`` is a soft failure: the main module prints "FAILED" and waits for Esc
+(*software expectation*, PROM 1.1005, prom-console-path page, not yet
+re-reviewed). The PROM also reads the register as a byte. The model reads
+revision ``0xa4`` and implements no reduced revision (*approximation*).
 
 Address windows
 ===============
@@ -97,11 +102,11 @@ Address windows
      - *inferred*
    * - ``0xca000000``
      - 4 bytes
-     - Display retrace register (not covered here)
+     - Display retrace register (:ref:`sgi-visws-arsenic`)
      - *inferred*
    * - ``0xd0000000``
      - 16 MiB
-     - Display back end (not covered here)
+     - Display back end (:ref:`sgi-visws-arsenic`)
      - *software expectation*
 
 Linux maps each of the first two with one fixed page. The HAL and the PROM map
@@ -158,7 +163,9 @@ would settle each.
      - Bit 0 resets the machine on early boards: the 320 below board
        revision 12 and the 540 revision 0 (see :ref:`sgi-visws-reset`). The
        PROM also sets bit 0 whenever CMOS bytes ``0x2e`` and ``0x2f`` lack
-       ``0xa5``, and zeroes them afterwards, so it does so on every boot. The
+       ``0xa5``, which on its cold boot it then rewrites. Chips also says it
+       zeroes both bytes afterwards on every boot, so whether the bit is set on
+       a warm boot is unclear (*software expectation*, PROM 1.1005). The
        self-test also stores 3 here right after it stores ``0xbb`` in
        extended CMOS byte ``0x8c``, and stores 1 on a second path whose caller
        was not traced. What bit 1 does is unknown.
@@ -188,9 +195,32 @@ would settle each.
      - read
      - Timer current value, counting down.
      - *software expectation*, HAL
+   * - ``0x40``
+     - 32
+     - read, write
+     - Cache operation request. The HAL waits for bit 16 to clear, writes the
+       start address to ``0x48``, then writes the line count (32-byte lines,
+       at most ``0xffff``) with ``0x10000`` set, and ``0x40000`` too to
+       invalidate. Bit 16 reads clear when idle.
+     - *software expectation*, HAL
+   * - ``0x48``
+     - 32
+     - read, write
+     - Cache operation start address.
+     - *software expectation*, HAL
+   * - ``0x50``
+     - 32
+     - read
+     - Cache operation busy: after the last request the HAL polls bit 16 until
+       it clears. It reads clear when idle.
+     - *software expectation*, HAL
 
-The model stores the value written to ``0x18``, reads it back and does not
-reset on any bit (*approximation*), because it provides only the newest board
+The model stores the written value of ``0x40`` and ``0x48``, reads
+bit 16 of ``0x40`` and ``0x50`` as clear, and does nothing for a cache
+operation (*approximation*). What an operation does is *unknown*. The HAL skips
+these registers on revisions ``0xa0`` and ``0xa8``. The model stores the value
+written to ``0x18``, reads it back and does not reset on any bit
+(*approximation*), because it provides only the newest board
 generation, which the HAL resets through port ``0xcf9``. The self-test also
 has a "reset for BIST" path selected by extended CMOS byte ``0x8c``, which is
 the byte it sets to ``0xbb`` just before it stores 3 here. Whether that store
@@ -439,7 +469,8 @@ line's source; the board generation the model wires follows the table.
        connects no interrupt.
      - *software expectation*
    * - 24, 25
-     - Display retrace and rendering engine (not covered here). Linux names them
+     - Display retrace (:ref:`sgi-visws-arsenic`) and rendering engine (not covered
+       here). Linux names them
        AS and RE and uses neither.
      - *software expectation*; the roles *inferred*
    * - 26, 27
@@ -508,7 +539,9 @@ anything reads them, and no source reads the others before writing them.
      - Error status. The HAL treats an error as non-fatal when bit 16 is
        set, or when bit 17 is set and the syndrome is zero, and as fatal
        otherwise. It clears the register by writing zero, and the
-       self-test writes zero right after it sets the ECC bit.
+       self-test writes zero right after it sets the ECC bit. The self-test's
+       "ECC RAM Bus" row then reads it, and a non-zero value marks the slot bad,
+       so it must read 0 after the ECC test.
      - *software expectation*, HAL; PROM 1.1005
    * - ``0x28``
      - 32
@@ -521,6 +554,17 @@ anything reads them, and no source reads the others before writing them.
      - read
      - Syndrome. The self-test reads it as a byte-lane mask.
      - *software expectation*, HAL
+   * - ``0x48``
+     - 32
+     - read
+     - The PROM's "DIMM Speed Check" row reads this fixed address on every
+       revision and passes only if bit 16 reads 1. On a revision other than
+       ``0xa0`` and ``0xa8`` it is not a bank register, since those start at
+       ``0x50``, so it is a separate register whose other bits are unknown.
+       Otherwise the row soft-fails, the main module prints "FAILED" and the PROM
+       waits for Esc.
+     - *software expectation*, PROM 1.1005, prom-console-path page, not yet
+       re-reviewed
    * - ``0x48 + 8 * i`` or ``0x50 + 8 * i``, i from 0 to 15
      - 32
      - read, write
@@ -557,18 +601,39 @@ stride (*software expectation*, PROM 1.1005; PROM 1.0006 reads
 the same). The PROM's self-test probes the RAM and writes the sixteen
 registers, and the main module reads them to size memory. There is no DIMM
 EEPROM access in either image (*inferred* from the absence of any such
-access in the code read). For each slot i from 0 to 15, with a slot spaced
-128 MiB apart, the self-test writes four 32-byte patterns at
-``i * 128 MiB + 64 MiB`` in 16 MiB steps and zero words to
-``0x00fffffc``, waits on the counter between writes, and reads back
-(*inferred*, from a listing, not a run). It stores 3, 2 or 0 in the bank
-register, never 0 for slot 0; which probe outcome stores which value is
-*unknown*. The main module decodes each register as follows: bit 2 set
+access in the code read). For each slot i from 0 to 15, in order, with
+``base = i * 128 MiB + 64 MiB``, the self-test (*software expectation*,
+PROM 1.1005, prom-console-path page, not yet re-reviewed):
+
+1. writes a 32-byte block (eight 32-bit words) of a pattern at each of four
+   addresses 16 MiB apart: ``0x12345678`` at ``base``, ``0x5a5a5a5a`` at
+   ``base + 16 MiB``, ``0xc3c3c3c3`` at ``base + 32 MiB`` and ``0x9abcdef0`` at
+   ``base + 48 MiB``;
+2. writes one zero word at each of ``0x00fffffc``, ``0x01fffffc`` and
+   ``0x02fffffc``, in that order, and waits on the counter pair after each of
+   the seven writes;
+3. reads back the first word of each block and XORs them, and compares all eight
+   words of the fourth block with ``0x9abcdef0``;
+4. stores a code in the bank register: 3 when nothing mismatches and the XOR is
+   ``0x11111111``, 2 for no mismatch and another XOR, 0 for eight mismatches, and
+   2 for one to seven mismatches, except that slot 0 is never 0 (it gets 2 for
+   eight mismatches and 3 for one to seven);
+5. stores each register at standard CMOS byte ``0x40 + i`` and a 16-bit mask of
+   the slots whose value is 2 at extended CMOS ``0xb4`` to ``0xb7``. Any slot of
+   2 makes the "RAM Sizing" row soft-fail.
+
+Only a failure in the low 16 MiB, in the "Test Valid RAM Banks" row, is fatal:
+the PROM writes ``0xee`` to port ``0x80`` and its serial test manager waits for
+a byte on COM1. Every other failure is soft: the main module prints "FAILED"
+and waits for Esc. A model that backs every populated 128 MiB slot completely,
+including the three zero-word addresses and all four block addresses, gets 3
+for it and 0 for the rest, with no soft failure. The main module decodes
+each register as follows: bit 2 set
 marks the bank absent or bad; otherwise bit 0 set marks it populated, and
 bit 1 then gives its size, 128 MiB when set and 32 MiB when clear. The total
-memory is the sum (*software expectation*, PROM 1.1005).
-PROM 1.1005 counts only 128 MiB banks, so a 32 MiB bank is not seen. A
-memory test then marks good and bad pages.
+memory is the sum (*software expectation*, PROM 1.1005). PROM 1.1005 counts only
+128 MiB banks, so a 32 MiB bank is not seen. A memory test then marks good and
+bad pages.
 
 The device takes a ``ram-size`` property, which must be a multiple of
 128 MiB from 128 MiB to 2 GiB, and refuses to realize otherwise. It presets
