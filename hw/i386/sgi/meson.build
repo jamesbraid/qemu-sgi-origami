@@ -6,3 +6,6 @@ i386_ss.add(when: 'CONFIG_SGI_LITHIUM',
             if_true: files('sgi-lithium.c', 'sgi-lithium-audio.c'))
 i386_ss.add(when: 'CONFIG_SGI_LITHIUM_TEST_FIXTURE',
             if_true: files('sgi-lithium-test.c'))
+i386_ss.add(when: 'CONFIG_PC87307', if_true: files('pc87307.c'))
+i386_ss.add(when: 'CONFIG_PC87307_TEST_FIXTURE',
+            if_true: files('pc87307-test.c'))
