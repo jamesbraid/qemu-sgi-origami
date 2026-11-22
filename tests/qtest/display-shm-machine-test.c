@@ -574,6 +574,23 @@ static void test_kona_head_0_is_steerable_with_its_cursor(void)
     qtest_quit(qts);
 }
 
+/* The default pipe realizes after display-shm sizes its table: no heads=. */
+static void test_default_pipe_heads_published(void)
+{
+    QTestState *qts = qtest_initf(
+        "-M onyx2 -smp 4 -m 256M -S -display none "
+        "-serial none -monitor none -device display-shm,path=%s", sock_path);
+    Viewer *v = v_open(sock_path, (VOpts) { .credit = 1 });
+    unsigned present = 0;
+
+    for (unsigned i = 0; i < V_HEADS; i++) {
+        present += v->head[i].present;
+    }
+    g_assert_cmpuint(present, ==, 2);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* ---- A 2D PCI device --------------------------------------------------- */
 
 static QTestState *start_malta(void)
@@ -657,6 +674,8 @@ int main(int argc, char **argv)
                    test_rad4_head_is_not_steerable);
     qtest_add_func("display-shm-machine/kona-head-0-steerable-with-cursor",
                    test_kona_head_0_is_steerable_with_its_cursor);
+    qtest_add_func("display-shm-machine/kona-default-pipe-heads",
+                   test_default_pipe_heads_published);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
     qtest_add_func("display-shm-machine/frame-in-socket-with-no-wait",
                    test_frame_in_socket_with_no_wait);
