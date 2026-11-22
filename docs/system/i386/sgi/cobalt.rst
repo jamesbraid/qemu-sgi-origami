@@ -56,9 +56,12 @@ the firmware hands to Windows (*observed*). The processor block's revision
 register at ``+0x08`` is read by Linux, which prints it, by the HAL, which
 tests it against ``0xa0`` and ``0xa8``, and by the PROM, which reads its bank
 registers at a different offset for those two values (*software
-expectation*, PROM 1.1005). That the register reads
-``0xa4`` on that machine is *inferred* from the firmware's text and the
-graphics driver's use of the high nibble. The two reduced revisions
+expectation*, PROM 1.1005). The PROM's self-test also accepts only a word
+whose bits 31:8 are zero and whose bits 7:4 are ``0xa``, and no reader
+constrains the low nibble, so ``0xa4`` is not excluded (*inferred*, from the
+self-test's comparison). That the register reads ``0xa4`` on that machine is
+*inferred* from the firmware's text and the graphics driver's use of the high
+nibble. The two reduced revisions
 ``0xa0`` and ``0xa8`` have no ECC, no memory error reporting and no cache
 operation invalidate, and move the clock and NMI interrupts (*software
 expectation*, HAL). Which products carried them is *unknown*.
@@ -101,12 +104,15 @@ Address windows
      - Display back end (not covered here)
      - *software expectation*
 
-Linux maps each of the first two with one fixed page. The extent of each
-block is *unknown*; the interrupt controller's identification register at
-``+0xffc`` puts its end at 4 KiB or more. All registers are 32 bits wide,
-and the only narrower access software makes is a byte read of the high word of
-an interrupt controller entry, which the HAL does as a write-then-read
-ordering test (*software expectation*, HAL). The model decodes each block as
+Linux maps each of the first two with one fixed page. The HAL and the PROM map
+each of the three blocks as one page, and the highest offset any of them
+uses is the interrupt controller's identification word at ``+0xffc``, so each
+block decodes at least one 4 KiB page (*software expectation*, HAL and PROM
+1.1005). Its upper extent is *unknown*. Every access the disassembly of the
+HAL and the PROM shows is 32 bits wide. The earlier HAL reading also reports
+one narrower access, a byte read of the high word of an interrupt controller
+entry as a write-then-read ordering test, which the disassembly pass did not
+re-check (*software expectation*, HAL). The model decodes each block as
 4 KiB (*approximation*). It answers 32-bit accesses, and that one byte read,
 which returns the matching byte of the high word. Byte reads of an entry's
 low word, 16-bit and 64-bit accesses and byte writes are *unknown*, and the
@@ -115,9 +121,11 @@ model logs them as unimplemented and reads 0 (*approximation*).
 Processor block
 ===============
 
-Offsets are from ``0xc2000000``. Reset values of every register are
-*unknown*: no source reads them before software has written them, and a
-read after firmware start-up is not a reset value.
+Offsets are from ``0xc2000000``. No reset value of any register of the three
+blocks is established: no shipped code tests a read against a power-on value,
+and a read after firmware start-up is not a reset value. The model's reset
+values are *approximation* choices, listed under "Model limits" with what
+would settle each.
 
 .. list-table::
    :header-rows: 1
@@ -150,7 +158,10 @@ read after firmware start-up is not a reset value.
      - Bit 0 resets the machine on early boards: the 320 below board
        revision 12 and the 540 revision 0 (see :ref:`sgi-visws-reset`). The
        PROM also sets bit 0 whenever CMOS bytes ``0x2e`` and ``0x2f`` lack
-       ``0xa5``, and zeroes them afterwards, so it does so on every boot.
+       ``0xa5``, and zeroes them afterwards, so it does so on every boot. The
+       self-test also stores 3 here right after it stores ``0xbb`` in
+       extended CMOS byte ``0x8c``, and stores 1 on a second path whose caller
+       was not traced. What bit 1 does is unknown.
        The 320 whose export shows board revision ``0x11`` ran PROM 1.1005
        normally, so the write does not reset that board (*inferred*).
      - *software expectation*, HAL; PROM 1.1005
@@ -165,8 +176,12 @@ read after firmware start-up is not a reset value.
    * - ``0x30``
      - 32
      - read, write
-     - Timer reload value. Linux writes 100,000,000 divided by the tick
-       rate. The HAL writes ``0xffffffff`` to measure the clock.
+     - Timer count and reload value. Linux writes 100,000,000 divided by the
+       tick rate before it starts the timer. The HAL writes ``0xffffffff``
+       with the run bit already set, and reads ``0x38`` about one second
+       later. For that to measure a second, a write while the timer runs must
+       restart the count from the value written (*inferred*, the HAL's need
+       is a *software expectation*).
      - *software expectation*
    * - ``0x38``
      - 32
@@ -175,10 +190,12 @@ read after firmware start-up is not a reset value.
      - *software expectation*, HAL
 
 The model stores the value written to ``0x18``, reads it back and does not
-reset on bit 0 (*approximation*), because it provides only the newest board
+reset on any bit (*approximation*), because it provides only the newest board
 generation, which the HAL resets through port ``0xcf9``. The self-test also
-has a "reset for BIST" path selected by extended CMOS byte ``0x8c``. Whether
-that path uses this bit is *unknown*.
+has a "reset for BIST" path selected by extended CMOS byte ``0x8c``, which is
+the byte it sets to ``0xbb`` just before it stores 3 here. Whether that store
+resets the machine is *unknown*, and a model that does not reset takes that
+path differently.
 
 Timer
 -----
@@ -187,9 +204,10 @@ Timer
   bit, and takes the core clock to be 100 MHz (*software expectation*). The
   real rate is *unknown*.
 - The HAL assumes no rate. In two passes it waits for the real-time
-  clock's update-in-progress flag to fall and rise, starts the timer with
-  ``0xffffffff``, waits for the same transition one second later and reads
-  how far the counter fell (*software expectation*, HAL). The timer must
+  clock's update-in-progress flag to fall and rise, writes ``0xffffffff`` to
+  the count (in the second pass with the run bit already set), waits for the
+  same transition one second later and reads how far the counter fell
+  (*software expectation*, HAL). The timer must
   therefore count at its true rate against the emulated clock.
 - That the counter reloads on reaching zero is *inferred*: Linux writes
   the reload value once and takes periodic ticks.
@@ -207,9 +225,9 @@ The model, each an *approximation*:
 - loads the reload value into the count on a rising edge of the run bit,
   and holds the count when the run bit falls;
 - counts down at exactly 100 MHz of guest time while the run bit is set, so
-  a reload value R gives a period of R ticks, the count reads R down to 1
-  and 0 is never seen, and a reload value written while running takes effect
-  at the next expiry;
+  a reload value R gives a period of R ticks and the count reads R down to 1,
+  0 is never seen. A write to ``0x30`` sets the reload value and, while the
+  run bit is set, restarts the count from the value written;
 - sets the pending bit on each expiry. Periods missed while the clock
   jumps count as one pending bit;
 - clears the pending bit on a write of 0 to bit 1, and also when the
@@ -218,7 +236,8 @@ The model, each an *approximation*:
 - holds the line low while the timer mask bit is set;
 - holds only bit 1 in the status register, never sets bit 0 because the
   source of the cache operation interrupt is *unknown*, and treats a write of
-  1 to bit 1 as no change. The HAL reads the status, writes ``0xfffffffd``
+  1 to bit 1 as no change, which also accepts the all-ones store the HAL
+  makes once at timer set-up. The HAL reads the status, writes ``0xfffffffd``
   and reads it again, and the model returns the current status each time, so
   the second read has bit 1 clear. That a written 0 clears the bit is
   *inferred* from the HAL's use.
@@ -612,10 +631,19 @@ it.
    * - Behaviour
      - Rating
      - What would settle it
-   * - Reset values of every register
-     - *unknown*
-     - The Cobalt specification, or a capture of a real machine's registers
-       straight after reset
+   * - Reset values of the processor block ``+0x10``, ``+0x20``, ``+0x30``,
+       ``+0x38`` (all 0) and of the 30 interrupt entries (masked, vector 0,
+       destination 0)
+     - *approximation*
+     - A read-only sample from the PROM monitor (its ``dump``, ``get`` or
+       ``ioread``) after power-on and before any operating system has run,
+       or the Cobalt specification
+   * - Reset values of the registers the firmware writes before anything
+       reads them: ``+0x18``, the identification word (0), the memory
+       controller (all 0, bank registers preset) and the counter period
+     - *approximation*
+     - The Cobalt specification only, since a sample would read what the
+       firmware wrote
    * - Block extents and access widths, and the one byte read the model
        answers
      - *approximation*
