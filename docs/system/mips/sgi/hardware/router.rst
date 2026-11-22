@@ -252,6 +252,55 @@ field when a mapped read, write or exchange completes
 expectation*. A vector read captured from a real Router would settle
 the encoding.
 
+.. _sgi-router-net-port:
+
+Network port contract
+=====================
+
+Every device a cable joins implements one QEMU interface, ``sgi-net-port``
+(``include/hw/mips/sgi-net-port.h``), which carries vector requests between
+:term:`Hub` ports, Router ports and the IA-64 SHub and NUMAlink 4 router
+ports (:doc:`../../../ia64/shub`). The contract is the model's own: the
+chips do not define it, so what it says about hardware carries these
+ratings.
+
+- A port answers by an index: 0 for a Hub, 1 to 6 for a Router, 0 and 1
+  (NI0 and NI1) for a SHub, 1 to 8 for a NUMAlink 4 router (connectors A
+  to H, the connector letters *established*, unreviewed). The index
+  numbering is the model's choice, an *approximation*.
+- A request whose remaining vector is zero ends at the port that receives
+  it. This is the model's reading of the printed route format, and the
+  SN2 ``0xf`` end nybble is converted to zero by the SHub before the first
+  hop (*inferred*: the PROM puts ``0xf`` in nybble 8 of its route
+  register when no hop remains, a *software expectation*, and why it does
+  is open).
+- A Hub of the SN0 and SN1 families never forwards: a request that names a
+  further hop past it is refused with no answer (*inferred* from the
+  printed Hub-to-Hub route, which can carry no hop). A SHub forwards and
+  so does every router, because modules in a ring and the printed router
+  layouts reach a node through a partner module's SHub (*inferred* from
+  the printed topologies).
+- A forwarding port sends the request out of the port its next nybble
+  names, appends its own arrival port to the reply route and counts the hop.
+  The 15-hop limit and the refusal of a further hop at a peer that does
+  not forward are the model's (*approximation*). An SN2 SHub numbers its
+  ports from 1 in a route (nybble 1 for NI0), a *software expectation*
+  from the PROM's route building.
+- The register address the request carries is in the target's own width:
+  bits 19:3 for a Hub or Router, wider for a NUMAlink 4 router (*inferred*
+  from the router register offsets the PROM uses).
+- A port reports a neighbour only while the cable is up and both ends are
+  enabled. A SHub shows that as the link-up nibble of its link status
+  register (*software expectation*, the nibble the PROM tests), and a down
+  cable or a disabled end leaves the request unanswered.
+- A walk from a device through its forwarding neighbours finds every device
+  a predicate accepts, visiting each once. A caller needing a unique holder
+  of a node number checks for exactly one: which of two holders hardware
+  would reach is *unknown*, and the model refuses both.
+- Only the protection failure code of the packet matches an SN2 text
+  (*software expectation*); the address and command codes have SN0 and SN1
+  meanings only.
+
 .. _sgi-router-registers:
 
 Register map
@@ -766,6 +815,10 @@ link resets, a port reset with no peer, histograms (rescaling and
 unsupported modes), the one-wire master (search, timing, absent part,
 memory contents, reset, oversized image) and migration.
 
+``tests/unit/test-sgi-net-port.c`` builds a never-forwarding Hub and a
+two-port forwarding node on real cables: that the Hub ends every route, the
+walk of a chain, a ring, a down cable, a disabled port and a duplicate holder,
+and forwarding by the next nybble with its reply route and hop limit.
 ``tests/unit/test-sgi-router.c`` covers the same target below the QOM
 layer: reset values, storage masks, the conditional exchange, the
 error-clear addresses and counter saturation, histogram events and

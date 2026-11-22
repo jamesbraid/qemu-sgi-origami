@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * The network port: a QOM interface for anything a network cable can join to
- * a peer: the Hub's one network interface port, and each of a Router's six
- * numbered ports. This interface carries the vector-routing protocol those
- * two devices use to reach a register over the network.
+ * a peer: the Hub's one network interface port, each of a Router's six
+ * numbered ports, and the IA-64 SHub's and NUMAlink 4 router's ports. This
+ * interface carries the vector-routing protocol those devices use to reach a
+ * register over the network. Who forwards and the contract's ratings are in
+ * docs/system/mips/sgi/hardware/router.rst, "Network port contract".
  *
  * index selects among the several ports one device may answer for: the Hub
  * has one network port and always answers index 0; a Router has six, numbered
@@ -31,7 +33,7 @@ DECLARE_CLASS_CHECKERS(SGINetPortClass, SGI_NET_PORT, TYPE_SGI_NET_PORT)
  * A vector holds at most fifteen hops (the sixteen-nybble register, one
  * hop consumed per nybble, with the terminating nybble zero). Shared by
  * live packet forwarding and offline route derivation, both bounded the
- * * same way by the same hardware fact.
+ * * same way by the same hardware fact. SN2 takes the limit as the model's.
  */
 #define SGI_NET_PORT_MAX_HOPS 15
 
@@ -85,7 +87,7 @@ typedef struct SGINetPacket {
     SGINetPacketFailure failure;
     /* The destination Bedrock refused because its main power is off. */
     bool power_off_refusal;
-    /* The register address the request carries (bits 19:3). */
+    /* The register address, in the target's own width (bits 19:3 on SN0). */
     hwaddr addr;
     /* Write or exchange data in; read or exchange data out. */
     uint64_t data;
@@ -128,9 +130,9 @@ struct SGINetPortClass {
     const char *(*describe)(Object *port, unsigned int index);
 
     /*
-     * Whether this port forwards a nonzero vector onward by its routing
-     * tables (true for a Router's ports) rather than only ever terminating an
-     * access (a Hub's port, always false).
+     * Whether this port forwards a nonzero vector onward (a Router's ports,
+     * an SN2 SHub's) rather than only ever terminating an access (an SN0 or
+     * SN1 Hub's port, always false).
      */
     bool (*forwards)(Object *port, unsigned int index);
 
@@ -139,6 +141,14 @@ struct SGINetPortClass {
      * * own administrative enable and forced-width bits.
      */
     SGINetPortLinkState (*link_state)(Object *port, unsigned int index);
+
+    /*
+     * The peer across this port while the link is up (cable up, both ends
+     * enabled), false for an index the device does not own. Optional. It
+     * gives the SHub its link status.
+     */
+    bool (*neighbor)(Object *port, unsigned int index, Object **peer_port,
+                     unsigned int *peer_index);
 
     /*
      * The peer's routing table, protection or diagnostic state, programmed
@@ -200,6 +210,34 @@ bool sgi_net_port_forwards(Object *port, unsigned int index);
 SGINetPortLinkState sgi_net_port_link_state(Object *port, unsigned int index);
 void sgi_net_port_peer_changed(Object *port, unsigned int index);
 void sgi_net_port_link_reset(Object *port, unsigned int index);
+
+/* The peer across (port, index) when the link is up; false otherwise. */
+bool sgi_net_port_neighbor(Object *port, unsigned int index,
+                           Object **peer_port, unsigned int *peer_index);
+
+/* Called by sgi_net_port_find() on each device reached; true counts it. */
+typedef bool (*SGINetPortMatch)(Object *port, unsigned int index,
+                                void *opaque);
+
+/*
+ * Count the devices match accepts, walking out from start across up links
+ * and through forwarding ports, once each. The first match, in depth-first
+ * order, goes in *found and *found_index (either may be NULL). It stops at
+ * a device without a neighbor hook, as the SN0 and SN1 Routers are.
+ */
+unsigned int sgi_net_port_find(Object *start, SGINetPortMatch match,
+                               void *opaque, Object **found,
+                               unsigned int *found_index);
+
+/*
+ * Forward out of exit_index, which the caller decoded from the low nybble of
+ * packet->vector: hop limit, reply path and a peer that cannot forward a
+ * longer route are checked here.
+ */
+SGINetPacketResult sgi_net_port_forward(Object *port,
+                                        unsigned int arrival_index,
+                                        unsigned int exit_index,
+                                        SGINetPacket *packet, Error **errp);
 
 /*
  * The width a link between (port, index) and (peer_port, peer_index) comes
