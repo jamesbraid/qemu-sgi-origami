@@ -22,7 +22,6 @@
 #include "exec/target_page.h"
 #include "exec/tlb-flags.h"
 #include "exec/translation-block.h"
-#include "system/address-spaces.h"
 #include "system/memory.h"
 
 bool ia64_exec_is_parallel(CPUIA64State *env)
@@ -398,16 +397,18 @@ bool ia64_exec_debug_read(CPUState *cs, uint64_t addr, void *buffer,
     return cpu_memory_rw_debug(cs, addr, buffer, size, false) == 0;
 }
 
-bool ia64_exec_physical_rw(uint64_t addr, void *buffer, size_t size,
-                           bool is_write)
+bool ia64_exec_physical_rw(CPUIA64State *env, uint64_t addr, void *buffer,
+                           size_t size, bool is_write)
 {
-    return address_space_rw(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED,
+    return address_space_rw(env_cpu(env)->as, addr, MEMTXATTRS_UNSPECIFIED,
                             buffer, size, is_write) == MEMTX_OK;
 }
 
 /* Read RAM and ROM only; a device register read can have side effects. */
-bool ia64_exec_physical_read_mem(uint64_t addr, void *buffer, size_t size)
+bool ia64_exec_physical_read_mem(CPUIA64State *env, uint64_t addr,
+                                 void *buffer, size_t size)
 {
+    AddressSpace *as = env_cpu(env)->as;
     uint8_t *out = buffer;
 
     while (size != 0) {
@@ -416,15 +417,15 @@ bool ia64_exec_physical_read_mem(uint64_t addr, void *buffer, size_t size)
 
         {
             RCU_READ_LOCK_GUARD();
-            mr = address_space_translate(&address_space_memory, addr, &xlat,
-                                         &len, false, MEMTXATTRS_UNSPECIFIED);
+            mr = address_space_translate(as, addr, &xlat, &len, false,
+                                         MEMTXATTRS_UNSPECIFIED);
             if (len == 0 || !(memory_region_is_ram(mr) ||
                               memory_region_is_romd(mr))) {
                 return false;
             }
         }
-        if (address_space_read(&address_space_memory, addr,
-                               MEMTXATTRS_UNSPECIFIED, out, len) != MEMTX_OK) {
+        if (address_space_read(as, addr, MEMTXATTRS_UNSPECIFIED, out,
+                               len) != MEMTX_OK) {
             return false;
         }
         addr += len;
@@ -450,7 +451,7 @@ void ia64_exec_invalidate_phys_range(CPUIA64State *env, uint64_t addr,
         hwaddr len = remaining;
         MemoryRegion *mr;
 
-        mr = address_space_translate(&address_space_memory, start, &xlat, &len,
+        mr = address_space_translate(env_cpu(env)->as, start, &xlat, &len,
                                      false, MEMTXATTRS_UNSPECIFIED);
         if (len == 0) {
             break;

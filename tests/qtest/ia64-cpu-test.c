@@ -1090,6 +1090,31 @@ static void test_other_reserved_words_still_fault(void)
 #define IC_NO_GATE      4  /* leave MSR 1225 clear */
 #define IC_NO_KEY       8  /* 1 GiB of RAM: the key addresses are unmapped */
 #define IC_NO_KEY_ADDR  16 /* leave the pal-auth-key-addr property at 0 */
+#define IC_L3_KEY       32 /* a private L3 way covers the key addresses */
+
+/* The PAL's way install: tag state 3, one range write for way 0, MSR 1504. */
+#define IC_L3_WAY_BASE  0xfffc0000ULL
+#define IC_L3_TAG       ((IC_L3_WAY_BASE >> 18 << 22) | 3)
+
+static void ic_msr_set(QTestState *s, uint64_t *at, uint64_t slot,
+                       unsigned msr, uint64_t value)
+{
+    qtest_writeq(s, slot, value);
+    step(s, at, adds(5, slot, 0));
+    step(s, at, ld8(6, 5));
+    step(s, at, adds(7, msr, 0));
+    step(s, at, to_msr(7, 6));
+}
+
+static void ic_install_l3_way(QTestState *s, uint64_t *at)
+{
+    ic_msr_set(s, at, 0x1c00, 1504, 0x26fd0008000800f3ULL | 0x301000000ULL);
+    ic_msr_set(s, at, 0x1c08, 1545, IC_L3_TAG);
+    ic_msr_set(s, at, 0x1c10, 1544, 0);
+    ic_msr_set(s, at, 0x1c18, 1546, 0x94c00000000007ffULL);
+    bundle(s, *at, 0x0b, NOP, 0x108000000ULL, NOP);
+    *at += 16;
+}
 
 /* Append "reg = 0x1000 << doublings" to the program at *at. */
 static void load_shifted(QTestState *s, uint64_t *at, unsigned reg,
@@ -1117,6 +1142,9 @@ static QTestState *start_image_check(const uint8_t *component, uint64_t units,
     QTestState *s = qtest_init(args);
     uint64_t at = 0x2020;
 
+    if (flags & IC_L3_KEY) {
+        ic_install_l3_way(s, &at);
+    }
     qtest_memwrite(s, 0xffffa1d0, vec_p, sizeof(vec_p));
     qtest_memwrite(s, 0xffffa250, vec_g, sizeof(vec_g));
     qtest_memwrite(s, 0xffffa2d0, vec_y, sizeof(vec_y));
@@ -1215,6 +1243,12 @@ static void test_bria_image_check_rejects_unreadable_key(void)
 static void test_bria_image_check_rejects_without_a_key_address(void)
 {
     g_assert_cmphex(run_image_check(vec_component, 63, IC_NO_KEY_ADDR), ==, 1);
+}
+
+/* The check reads the CPU's view: a zero-filled way over the key hides it. */
+static void test_bria_image_check_reads_l3_way_over_key(void)
+{
+    g_assert_cmphex(run_image_check(vec_component, 63, IC_L3_KEY), ==, 1);
 }
 
 static void test_bria_image_check_needs_the_gate(void)
@@ -6497,6 +6531,8 @@ int main(int argc, char **argv)
                    test_bria_image_check_rejects_without_a_key_address);
     qtest_add_func("ia64/bria-image-check-rejects-unreadable-key",
                    test_bria_image_check_rejects_unreadable_key);
+    qtest_add_func("ia64/bria-image-check-reads-l3-way-over-key",
+                   test_bria_image_check_reads_l3_way_over_key);
     qtest_add_func("ia64/bria-image-check-needs-the-gate",
                    test_bria_image_check_needs_the_gate);
     qtest_add_func("ia64/bria-service-image-stops",

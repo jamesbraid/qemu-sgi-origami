@@ -536,7 +536,9 @@ coherent in a way the PAL's single-writer use hides. The entry keys on the tag
 install and the exit on the MSR 1504 clear (inferred from the PAL's order of
 writes, not from a description), and it accepts any memory attribute. The
 page-table walker, ``fc.i`` and the physical-range invalidation, and the
-``br.ia`` image check, still use system memory and do not see the ways.
+``br.ia`` image check read through the CPU's own view and see the ways, as
+the CPU's loads do (*inferred*, and *unknown* for hardware; see
+:ref:`ia64-cpu-memory-view`).
 
 The PAL's data tests store with ordinary stores and then read the arrays back
 (sub-test 3, ``0xfff015b0``). A line the port does not hold therefore reads as

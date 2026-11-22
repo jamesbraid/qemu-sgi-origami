@@ -847,11 +847,14 @@ static void ia64_cpu_realize(DeviceState *dev, Error **errp)
     cpu->semantic_profile_id = icc->semantic_profile_id;
     cpu->semantic_profile_abi = icc->semantic_profile_abi;
 
-    /* Each CPU sees system memory through its own container for L3 ways. */
+    /*
+     * Each CPU sees memory through its own container for L3 ways, over its
+     * memory link (the system space unless the machine set one).
+     */
     memory_region_init(&cpu->l3_root, OBJECT(cpu), "ia64-cpu-memory",
                        UINT64_MAX);
     memory_region_init_alias(&cpu->l3_system, OBJECT(cpu), "ia64-system-memory",
-                             get_system_memory(), 0, UINT64_MAX);
+                             cs->memory, 0, UINT64_MAX);
     memory_region_add_subregion(&cpu->l3_root, 0, &cpu->l3_system);
     object_property_set_link(OBJECT(cs), "memory", OBJECT(&cpu->l3_root),
                              &error_abort);

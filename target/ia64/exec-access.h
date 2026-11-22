@@ -64,9 +64,10 @@ bool ia64_exec_advanced_load_allowed(CPUIA64State *env, uint64_t addr,
                                      int mmu_idx);
 bool ia64_exec_debug_read(CPUState *cs, uint64_t addr, void *buffer,
                           size_t size);
-bool ia64_exec_physical_read_mem(uint64_t addr, void *buffer, size_t size);
-bool ia64_exec_physical_rw(uint64_t addr, void *buffer, size_t size,
-                           bool is_write);
+bool ia64_exec_physical_read_mem(CPUIA64State *env, uint64_t addr,
+                                 void *buffer, size_t size);
+bool ia64_exec_physical_rw(CPUIA64State *env, uint64_t addr, void *buffer,
+                           size_t size, bool is_write);
 void ia64_exec_invalidate_phys_range(CPUIA64State *env, uint64_t addr,
                                      uint64_t length);
 

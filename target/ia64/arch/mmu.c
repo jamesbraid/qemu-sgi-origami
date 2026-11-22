@@ -2440,7 +2440,7 @@ static uint64_t ia64_vhpt_load_u64(CPUIA64State *env, uint64_t pa)
 {
     uint8_t buf[8];
 
-    if (!ia64_exec_physical_rw(pa, buf, sizeof(buf), false)) {
+    if (!ia64_exec_physical_rw(env, pa, buf, sizeof(buf), false)) {
         ia64_cpu_checkstop(env, "VHPT read from unreadable memory is not "
                                 "implemented");
     }
