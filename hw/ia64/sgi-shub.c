@@ -42,6 +42,7 @@ typedef enum {
     K_RTC,
     K_RTC_CTL,
     K_PI_CAM_CONTROL,
+    K_PI_CAM_READ,      /* CAM entry words: read 0, no writes */
     K_PIO_WRITE_STATUS,
     K_PIO_WRITE_STATUS_ALIAS,
     K_LED,
@@ -211,6 +212,7 @@ static const ShubRegSpec shub_regs[] = {
     { K_INT_CMP, SHUB_INT_CMPA, 4, SHUB_INT_CMP_STRIDE, 0 },
     { K_RTC, SHUB_RTC, 1, 0, 0 },
     { K_PI_CAM_CONTROL, SHUB_PI_CAM_CONTROL, 1, 0, 0 },
+    { K_PI_CAM_READ, SHUB_PI_CAM_READ0, 3, SHUB_PI_CAM_READ_STRIDE, 0 },
     { K_PIO_WRITE_STATUS, SHUB_PIO_WRITE_STATUS, SHUB_PIO_WRITE_STATUS_COUNT,
       SHUB_PIO_WRITE_STATUS_STRIDE, 0 },
     { K_PIO_WRITE_STATUS_ALIAS, SHUB_PIO_WRITE_STATUS_ALIAS,
@@ -838,6 +840,10 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
                       "sgi-shub: the credit count is an approximation\n");
         *data = 8;
         return MEMTX_OK;
+    case K_PI_CAM_READ:
+        /* An empty CAM: the PROM's scan ends after one pass. */
+        *data = 0;
+        return MEMTX_OK;
     case K_DIR_RESULT:
         /* Op 80 would load a directory entry here; the PROM never tests it. */
         qemu_log_mask(LOG_UNIMP,
@@ -1149,8 +1155,9 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         shub_comparator_arm(s, n, true);
         return MEMTX_OK;
     case K_PI_CAM_CONTROL:
-        /* Only the value Linux writes is known; its effect is not modelled. */
-        if (value != SHUB_PI_CAM_WAR_VALUE) {
+        /* Linux's value, or a lookup: bit 63 and an entry number (inferred). */
+        if (value != SHUB_PI_CAM_WAR_VALUE &&
+            (value >> 7) != (1ULL << 56)) {
             return shub_unmodelled(offset, size, true, value,
                                    "value not known");
         }

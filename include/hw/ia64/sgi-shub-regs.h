@@ -322,6 +322,9 @@
 
 #define SHUB_PIO_WRITE_STATUS_ALIAS_CLEAR            0x7u
 #define SHUB_PIO_WRITE_STATUS_IDLE                   0x3f00000000000000ull
+/* The three CAM entry words the PROM reads after a lookup (0x1_2006_0100..). */
+#define SHUB_PI_CAM_READ0                            0x120060100
+#define SHUB_PI_CAM_READ_STRIDE                      0x80
 #define SHUB_PI_CAM_WAR_VALUE                        0x8000000000000010ull
 #define SHUB_RTC_CONFIG_MASK                         0xff3ffffffefffffull
 #define SHUB_RTC_ENABLE_MASK                         0x1u
