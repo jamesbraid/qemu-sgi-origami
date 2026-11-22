@@ -460,11 +460,12 @@ line's source; the board generation the model wires follows the table.
        them.
      - *software expectation*, HAL
    * - 16, 17
-     - Video output 0 and 1.
-     - *software expectation*
+     - Video output 0 and 1. That the video ports raise them is *inferred*
+       (cobalt 2d-blit-video page, unreviewed, review queued).
+     - *software expectation* for the names
    * - 18, 19
-     - Video input 0 and 1.
-     - *software expectation*
+     - Video input 0 and 1. Same caveat.
+     - *software expectation* for the names
    * - 22
      - Lithium audio engine. Linux requests it. The Windows audio driver
        connects no interrupt.
