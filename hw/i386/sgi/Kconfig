@@ -39,6 +39,18 @@ config PC87307_TEST_FIXTURE
     depends on TEST_DEVICES && PC87307
     select I8257
 
+config SGI_PIIX4
+    bool
+    default y
+    depends on I386
+    select PIIX
+
+# The x-sgi-piix4-test machine is a qtest fixture, so it is built with them only.
+config SGI_PIIX4_TEST_FIXTURE
+    bool
+    default y
+    depends on TEST_DEVICES && SGI_PIIX4
+
 config SGI_VISWS
     bool
     default y
