@@ -1,0 +1,530 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-visws-lithium:
+
+===========================================
+Lithium: I/O chip with two PCI bridges
+===========================================
+
+Used in the SGI Visual Workstation 320 and 540.
+
+.. seealso::
+
+   System side: :ref:`sgi-visws-cobalt`.
+
+Lithium is the I/O chip of the Visual Workstation 320 and 540. It holds two
+PCI host bridges, A and B, each with a window of its own in physical
+address space, and an audio engine that talks to an AD1843 codec
+(:ref:`sgi-ad1843`). The video input and output windows and the Arsenic link
+also pass through the chip and belong to a later page.
+
+SGI never released a Lithium specification. Every register below comes from
+software that drives it, so the ratings are mostly *software expectation*.
+Statements about "the model" set what the device model implements. Where
+the model differs from a source, both values are given and the model's is an
+*approximation*.
+
+Sources
+=======
+
+- The chips repository (``github.com/jamesbraid/chips``) at commit
+  ``be15d5ab7d82``: ``devices/lithium/README.md``,
+  ``devices/lithium/audio.md``, ``devices/lithium/registers.md``,
+  ``software/visws/firmware.md``, ``software/visws/boot-path.md``,
+  ``software/visws/nt-hal.md``, ``software/visws/emulator-requirements.md``,
+  ``platforms/visws/README.md`` and ``platforms/visws/interrupts.md``. They
+  record what
+  SGI's Linux platform code for the machine (kernels 2.2 to 3.14, "Linux"
+  below), SGI's Linux and Windows audio drivers, SGI's Windows NT 4.0
+  hardware abstraction layer revision 1.3 (the "HAL") and the system
+  firmware (the "PROM") do to this chip. The HAL page and the interrupt page
+  have not had independent review, so every fact that rests only on them is
+  marked "HAL, unreviewed". The reading of PROM 1.1005
+  from reset to the loader hand-off has not had review either, and a fact
+  that rests only on it is marked "PROM 1.1005, unreviewed".
+- The cobalt repository (``github.com/jamesbraid/cobalt``) at commit
+  ``0a5383c99fa8``, ``devices/cobalt-graphics/board-data.md``: the hardware
+  export of one running 320 that ran PROM 1.1005 (the "registry export"),
+  which lists its PCI resource windows and its Ethernet controller.
+- *Silicon Graphics 320 Visual Workstation Owner's Guide*, 007-3701-001,
+  and *540 Owner's Guide*, 007-3882-001.
+
+PROM 1.1005 is the reference firmware release for the model. PROM 1.0006
+was read first and compared with it. Where this page says "the PROM" the two
+agree at the hardware interface, and a difference is named.
+
+Identity
+========
+
+Each bridge answers 16-bit reads of ``0x10a9`` (SGI) at its window offset
+``0x00`` and ``0x1002`` at ``0x02``. Linux reads both words and prints a
+warning when they differ. The PROM's self-test reads the 32-bit word at
+``0x00`` of both windows and fails its register test unless it is
+``0x100210a9`` (*software expectation*, PROM 1.1005, unreviewed). A
+different value is therefore not tolerated by the PROM. No Windows binary read
+uses either identifier. The registry
+export reports "Cobalt I/O: 005" and "PCI Bridge: 01" in the firmware's
+revision text (*observed*). Which register holds either number is *unknown*.
+The HAL reads the byte at ``+0x08`` and takes its value above zero to mean
+the bus-number layout below (*software expectation*, HAL, unreviewed). The
+model reads 1 there (*approximation*).
+
+Bridge windows
+==============
+
+Bridge A is at ``0xfc000000`` and bridge B at ``0xfd000000``. Bridge A
+carries the Ethernet controller and bridge B carries the PIIX4
+(*software expectation*). Linux maps one page of each, the HAL and the PROM
+4 KiB, and a Windows USB driver ``0x70`` bytes. The window must extend at least to the
+configuration data register at ``+0xfc``. The extent is *unknown*. The
+model decodes 4 KiB from each base (*approximation*).
+
+Offsets below are from the bridge window. Reset values of every register
+are *unknown*: no source reads them before software has written them, and a
+read after firmware start-up is not a reset value.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 8 46 36
+
+   * - Offset
+     - Width
+     - Meaning
+     - Rating
+   * - ``0x00``, ``0x02``
+     - 16
+     - Vendor and device identification.
+     - *software expectation*
+   * - ``0x04``
+     - 16
+     - Command. The HAL writes ``0xffff`` while it sets up a bridge.
+     - *software expectation*, HAL, unreviewed
+   * - ``0x06``
+     - 16
+     - Status. The HAL writes ``0xf800`` when it sets up a bridge and
+       ``0x2000`` after every configuration cycle. A standard header makes
+       these bits write-one-to-clear and bit 13 the received master abort.
+     - *software expectation*, HAL, unreviewed; the clear semantics
+       *inferred*
+   * - ``0x08``
+     - 8
+     - Revision. The HAL tests it above zero.
+     - *software expectation*, HAL, unreviewed
+   * - ``0x40``
+     - 32
+     - When the revision is 0 the HAL puts the bus number in the top byte.
+     - *software expectation*, HAL, unreviewed
+   * - ``0x44``
+     - 16
+     - Bus numbers: the low byte is the bus the bridge owns, the high byte
+       the highest bus behind it. Linux reads the low byte. The HAL writes
+       the word.
+     - low byte *software expectation*; high byte *inferred*
+   * - ``0x46``
+     - 16
+     - Interrupt enable. See below.
+     - *software expectation*
+   * - ``0x48``
+     - 32
+     - Error status. Software writes all ones to clear it.
+     - *inferred*
+   * - ``0x58``
+     - 32
+     - Written by the PROM. The meaning is unknown.
+     - *software expectation*, PROM 1.0006
+   * - ``0x60`` to ``0x70``
+     - 32
+     - Five dwords the PROM sets up. The meaning is unknown.
+     - *software expectation*, PROM 1.0006
+   * - ``0xf8``
+     - 32
+     - Configuration address.
+     - *software expectation*, HAL, unreviewed
+   * - ``0xfc``
+     - 8, 16, 32
+     - Configuration data.
+     - *software expectation*, HAL, unreviewed
+
+Whether other registers exist between ``0x4a`` and ``0xf8``, and what they
+do, is *unknown*. The model stores every written bit of ``0x58`` and
+``0x60`` to ``0x70`` and reads it back (*approximation*), and logs
+accesses to every other offset as unimplemented and returns zero. Access
+widths other than those in the table are *unknown*; the model accepts 8,
+16 and 32 bits at every offset of the 4 KiB window.
+
+Two words sit outside a standard header: the bus number and interrupt enable
+(a Linux comment calls them "not a standard PCI?"). Linux disables its
+standard host bridge check on this machine with the comment that the Lithium
+bridges are non-standard (*software expectation*).
+
+Firmware set-up
+---------------
+
+For both bridges the PROM writes ``0xffffffff`` to ``+0x48`` and ``0x81f``
+to ``+0x58``. For each of the five dwords ``+0x60``, ``+0x64``, ``+0x68``,
+``+0x6c`` and ``+0x70`` it writes ``(old & 0xfffffbc1) | 0x400 | 0x20c2``,
+where ``0x400`` is applied unless a firmware setting turns coherent DMA off
+and ``0x20c2`` only on Lithium generation 5 or later and unless a firmware
+setting turns stream buffering off. A later boot step sets the low five bits
+of ``+0x58`` in both bridges (*software expectation*, PROM 1.1005,
+unreviewed; PROM 1.0006 read the same). The writes are the same in both
+releases. PROM 1.0002 and 1.0004 also read-modify-write ``+0x40`` of each
+window, which neither PROM 1.0005, 1.0006 nor 1.1005 does, so the model
+ignores it. The meanings of the bits are named only by the two settings:
+``0x400`` is coherent DMA and ``0x20c2`` stream buffering (*inferred*), and
+the five dwords are likely per-channel controls (*inferred*, with no register
+source). The model stores every written bit and reads it back, as the PROM
+does when it writes and then reads the dwords (*approximation*). Software
+also treats ``+0x44`` and ``+0x45`` as write-then-read-back bytes.
+
+The generation comes from the byte at ``+0x08`` of bridge B and a 32-bit word
+in a Lithium-side block at ``0xff01c004``. The generation is 1 when the byte
+is zero and otherwise 2, 3, 4 or 5 when the word is ``0x35c0194c``,
+``0x35f7357f``, ``0x363e4470`` or ``0x366c3dfb``, and any other value counts
+as a generation of 5 or later (*software expectation*, PROM 1.1005,
+unreviewed). The registry export reports "Serial I/O: 366c3dfb" in its
+revision text (*observed*), and that the word at ``0xff01c004`` has the same
+value is *inferred*. The model reads ``0x366c3dfb`` at ``0xff01c004``, a
+non-zero byte at ``+0x08`` and so generation 5 (*approximation*, the one value
+the export shows). What the word is and what the other bits do are *unknown*.
+The Lithium specification, or a capture of the bridges' registers before and
+after the writes, would settle them.
+
+Before it hands over to the operating system, the PROM also disables the
+PIIX4's four PCI interrupt routing registers and clears its two edge and level
+control registers (see the board page).
+
+Bus numbering
+=============
+
+The PROM numbers the buses itself, with a counter that starts at -1. It
+gives bridge A the primary number ``0xff`` first, then bridge B bus 0, with
+subordinate ``0xfe`` while it scans below it and then the highest bus it
+allocated, and then bridge A the next number, 1 when nothing sits behind B,
+with subordinate ``0xff``. It writes the primary number to the byte at
+``+0x44`` and the subordinate number to the byte at ``+0x45`` (*software
+expectation*, PROM 1.1005, unreviewed; PROM 1.0006 read the same). The
+HAL does the same in its own order, and writes the word (*software
+expectation*, HAL, unreviewed). Linux 2.6 reads both bridges and treats B's
+number as the PIIX4's bus. Linux 2.4 reads B's number only, and scans the
+same bus twice if it is 0 (*software expectation*). The PROM addresses the
+PIIX4 as bus 0 through bridge B's window (*software expectation*). Bridge B
+is bus 0 and bridge A bus 1 (*software expectation*, PROM 1.1005,
+unreviewed), and the registry export agrees: it lists the I/O range
+``0x10`` to ``0x7fff`` and memory translated to ``0xf4000000`` for its
+first PCI bus and ``0x8000`` to ``0xffff`` and ``0xf0000000`` for its
+second (*observed*). What a bridge holds in ``+0x44`` at reset is *unknown*.
+
+The model resets the word to ``0xff00`` in bridge B and ``0xff01`` in
+bridge A, and accepts writes to both bytes (*approximation*). A guest or
+firmware that numbers the buses itself overwrites them.
+
+Configuration cycles
+====================
+
+Two paths reach a device's configuration space.
+
+**Through the window.** The HAL and the PROM write a 32-bit address to
+``+0xf8`` and read or write the data at ``+0xfc``. The address has bit 31
+set, the bus number in bits 23:16, the device number in bits 15:11, the
+function in bits 10:8 and the dword-aligned register number in bits 7:2.
+The bridge performs a type 1 cycle for its own bus. A byte or halfword
+access at ``+0xfc`` to ``+0xff`` picks the lane by its low address bits.
+All of this is *software expectation* (HAL, unreviewed; PROM 1.1005,
+unreviewed), but the lane rule is *inferred*. The PROM also writes bytes at
+``+0xfc`` to ``+0xff``. The HAL reads a slot it has judged absent as all
+ones without touching the bus. The PROM uses this path for the PIIX4 in its
+boot block and self-test (see the board page), and its main module
+sends the stop-grant special cycle through it too: address ``0x8000ff00``
+(bus 0, device 31, function 7, register 0) at ``+0xf8`` and ``0x120002`` at
+``+0xfc`` (*software expectation*, PROM 1.0006).
+
+**Through ports.** Linux uses the PC mechanism, ports ``0xcf8`` and
+``0xcfc``, with the bus numbers above and no other mechanism, and writes the
+PIIX4's stop-grant special cycle through ``0xcfc`` at power-off. The PROM
+uses ports ``0xcf8`` and ``0xcfc`` against the PIIX4 as well, with a
+32-bit address and an 8-bit data access at ``0xcff``, and its generic
+routines use them for other devices. The ports reach the same PIIX4 registers
+as the window, and a model that gets them wrong costs the PROM its CMOS marker
+handling and the PIIX4's register ``0xcb`` bit 0, without a halt (*software
+expectation*, PROM 1.1005, unreviewed). The HAL uses the window and never
+the ports. Whether
+the ports decode the bus number to choose a bridge, or reach one bridge
+only, is *unknown*. Whether the window of one bridge accepts a cycle for the
+other bridge's bus is *unknown*.
+
+Bus 0 is bridge B for the PROM, and a different assignment misplaces devices
+(*software expectation*, PROM 1.1005, unreviewed). The model routes both paths
+to one PCI configuration space per bus by the bus number in the address: a port cycle for bus 0 reaches bridge B and for bus 1
+bridge A, and a window cycle reaches the bus of the same number if it is the
+bridge's own and otherwise ends in a master abort. A write of ``0x120002``
+to the data register after address ``0x8000ff00`` is delivered to the PIIX4
+as a stop-grant special cycle (*approximation*). A read
+of a device that does not answer returns all ones and sets bit 13 of
+``+0x06`` (*inferred*, from the standard header). The model keeps no
+other error state.
+
+Memory and I/O windows
+======================
+
+Each bridge maps a PCI memory range of 64 MiB, ``0x80000000`` to
+``0x83ffffff`` on the PCI side, into the processors' physical address
+space. The HAL holds the same range for both buses (*software expectation*,
+HAL, unreviewed; the layout of its records is *inferred* from their use).
+The PROM maps the two ranges at ``0xf0000000`` for bridge A and
+``0xf4000000`` for bridge B, 64 MiB each, and gives its root bridge objects
+the I/O bases ``0x9000`` for A and ``0x1000`` for B (*software expectation*,
+PROM 1.1005, unreviewed; PROM 1.0006 read the same). The registry export
+shows where each range appears in physical address space (*observed*):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 28 28 24
+
+   * - Bridge
+     - PCI memory
+     - Physical address
+     - I/O ports
+   * - B, bus 0
+     - ``0x80000000`` to ``0x83ffffff``
+     - ``0xf4000000`` to ``0xf7ffffff``
+     - ``0x10`` to ``0x7fff``
+   * - A, bus 1
+     - ``0x80000000`` to ``0x83ffffff``
+     - ``0xf0000000`` to ``0xf3ffffff``
+     - ``0x8000`` to ``0xffff``
+
+The HAL's records carry ``0x74000000`` for bridge B and ``0x70000000`` for
+bridge A, which added to the PCI address give the same physical addresses
+(*inferred*). The PROM, the HAL's records and the export agree, so the
+windows are consistent between a real machine and both firmware images. The
+model uses them (*approximation*, because the model's PCI memory range is
+the one the HAL and the PROM use and nothing says the hardware decodes more
+or less). The I/O ranges are the HAL's records, ``0x0000`` to ``0x7fff`` for B
+and ``0x8000`` to ``0xffff`` for A, and the export's first range starts at
+``0x10`` (*observed*). Whether a bridge decodes any memory or I/O range beyond
+these, and what it does with an access it does not claim, are *unknown*.
+
+The PROM maps further windows (*software expectation*, PROM 1.1005,
+unreviewed). Their roles are *unknown*:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 18 52
+
+   * - Physical address
+     - Size
+     - Known use
+   * - ``0xfc800000``, ``0xfd800000``
+     - 8 MiB each
+     - One window per bridge, A then B. Role not traced.
+   * - ``0xf8000000``, ``0xf9000000``, ``0xfa000000``, ``0xfb000000``
+     - 16 MiB each
+     - Mapped. The video capture driver pairs them with control words in the
+       audio page (later page).
+   * - ``0xff004000``
+     - 3 pages
+     - Lithium-side block. Not described.
+   * - ``0xff018000``
+     - 4 pages
+     - On generation 5 the PROM copies 117 dwords into this window, only
+       when the word at ``0xff01c004`` is at most ``0x36ffd62f``. What they
+       are is not known (*software expectation*, PROM 1.1005, unreviewed).
+   * - ``0xff01c000``
+     - 1 page
+     - Lithium-side block. The word at ``+0x04`` selects the generation.
+   * - ``0xfe000000``
+     - 1 page
+     - Lithium-side block. Not described.
+
+The model decodes none of them except the word at ``0xff01c004``, the audio
+pages and the four pages at ``0xff018000``, which accept and keep writes
+(*approximation*), and logs the rest as unimplemented.
+
+How the processors reach a bridge's I/O range, and whether the split of the
+ports at ``0x8000`` is a decode or only a resource assignment, are *unknown*.
+The model sends a processor's I/O access below ``0x8000`` to bridge B's
+bus and one from ``0x8000`` up to bridge A's (*approximation*).
+
+The HAL programs no inbound translation for a bridge (*software
+expectation*, HAL, unreviewed). Whether a bus master's address reaches RAM
+unchanged, and what translation, limit or snooping the bridges or Cobalt
+apply, are *unknown*. The model maps a bus
+master's address to the same physical address for any address below
+``0x80000000`` and does not forward bus master accesses above that
+(*approximation*). Peer access between the two buses is *unknown* and the
+model refuses it.
+
+PCI-to-PCI bridges and resources are assigned by software. The HAL assigns
+every base address register itself. The PROM's main module walks devices 0
+to 31 and functions 0 to 7 on a bus for PCI-to-PCI bridges, recursively, and
+assigns the bridges' memory and I/O windows, from the root window down, with
+memory alignment of at least 1 MiB and I/O of at least 4 KiB (*software
+expectation*, PROM 1.0006, first present in PROM 1.0005, and the same in PROM
+1.1005). Whether the PROM assigns resources to endpoint devices for its own
+boot devices is *unknown*. The model assigns none (*approximation*).
+
+Interrupt enables
+=================
+
+The 16-bit register at ``+0x46`` holds eight enable bits: bit 0 to bit 4
+for INTA of PCI device 0 to 4, and bits 5, 6 and 7 for the shared INTB, INTC
+and INTD of the bridge (*software expectation*, the layout of the bits
+*inferred*). Linux writes all of them on both bridges once at start-up and
+never reads the register. The HAL sets one bit when it first enables a
+line, for line numbers below 16: lines 0 to 7 in bridge A and lines 8 to 15
+in bridge B, bit ``n & 7`` (*software expectation*, HAL, unreviewed). The
+bit therefore gates the Cobalt line by its number, including lines carrying
+the IDE channels, the USB function and the 8259 pair, whichever bus the
+source is on (*inferred*). The HAL only sets bits and never clears one, so
+the Cobalt entry's mask is the only way it disables a line (*software
+expectation*, HAL, unreviewed). Lines 16 and up have no bridge bit.
+
+What each bit does to a pending interrupt, whether it masks at the source,
+and the register's reset state are *unknown*. Linux's 2.2 kernel writes
+``0xffff``, later kernels ``0x00ff``. The model resets the register to 0
+and drives a Cobalt line only while the owning bridge's bit for it is set
+(*approximation*). How a bridge presents a pending interrupt to Cobalt,
+as one wire per source or encoded, is *unknown*. The model has one wire
+per source.
+
+Audio engine
+============
+
+The audio engine has three register pages at ``0xff001000``, ``0xff00f000``
+and ``0xff010000``, each ``0x1000`` bytes long as mapped. Linux and a
+Windows audio driver map the same three (*software expectation*). Only
+the first page holds registers in general. The other two are used for one
+word at ``0xff00f000 + 0x500`` and two at ``0xff010000 + 0x98`` and ``+0x9c``. Cobalt line 22 is the
+audio interrupt according to Linux (*software expectation*); the Windows
+driver connects no interrupt and polls (*software expectation*). The engine
+is a block of registers at fixed physical addresses and not a PCI function:
+the Windows driver never looks it up through PCI (*software expectation*),
+and no PCI configuration space lists it (*inferred*, from that absence).
+The PROM maps the two pages at ``0xff000000`` and, when the Lithium generation
+is exactly 5, writes ``0x4100`` as a 32-bit store to offset ``0x1000``, which
+is the host control register at ``0xff001000`` (*software expectation*,
+PROM 1.1005, unreviewed; PROM 1.0004 to 1.0006 read the same, and PROM 1.0002
+makes no such write). It is the PROM's only access to that window, and it
+comes late in the main module's start-up, after the device scan and just
+after the copy into the window at ``0xff018000``. Bit 14 is
+the link-enable bit the Windows driver sets last, and what bit 8 does is
+*unknown*. The PROM writes no codec register and starts no DMA, so on a
+generation 5 board it enables the codec link and nothing more. The Windows
+driver fails to load unless bit 2 of host control, the link failure bit,
+reads clear from reset (*software expectation*, chips audio page). Linux
+takes a host control read-back of exactly ``0x4000``, or with bit 1 set, to
+mean there is no codec (*software expectation*). What a real engine reads
+back is *unknown*. The model accepts the store, resets all audio registers to
+0, and reads host control back as the value written with bit 0 set once bit 14
+is set, with bits 1 and 2 always clear (*approximation*). A 32-bit write to
+a channel control word resets both of that channel's byte-wide pointers
+(*software expectation*, chips audio page).
+
+The first page holds the following. Offsets are from ``0xff001000``. The
+Windows driver reads and writes the link control, codec command and codec
+data words as 16 bits, and the other registers are 32 bits. The ratings are
+*software expectation* where the Linux and Windows drivers agree.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 88
+
+   * - Offset
+     - Meaning
+   * - ``0x00``
+     - Link control. Software writes ``0x8000``, ``0`` and then ``0x4000``
+       to bring the codec link up; bit 2 clear means the link is good
+       (Windows driver only).
+   * - ``0x10``, ``0x14``
+     - Interrupt status and mask. Bit 15 link error, bit 3 output trigger,
+       bit 2 output underflow, bit 1 input trigger, bit 0 input overflow.
+       Linux only: status is cleared by writing ones (*inferred*).
+   * - ``0x18``, ``0x1c``
+     - Codec command and data, 16 bits used. The command holds the register
+       number in bits 6:0 and a read flag at bit 7. Bit 15 is busy.
+   * - ``0x100``, ``0x104``, ``0x108``
+     - Input channel: ring base, control, configuration.
+   * - ``0x10c``, ``0x110``, ``0x114``
+     - Output channel: ring base, control, configuration.
+   * - ``0x200``, ``0x204``
+     - Low and high words of a 64-bit microsecond counter.
+   * - ``0x300``, ``0x304``, ``0x308``, ``0x30c``
+     - Time stamp and sample count of the input and the output channel.
+
+A ring base is the physical address shifted right by 8 with bit 29 set. A
+ring is up to 8 KiB, 256-byte aligned, and read in 32-byte steps. The control
+word carries a reset bit (31), a size code (30:28, the base-2 logarithm of
+the ring size less 6), an enable bit (27), a trigger mask (26:24), a trigger
+pointer (23:16), a read pointer (15:8) and a write pointer (7:0). The
+configuration word carries the codec slot (6:4, which Linux sets to 2 and
+the Windows driver leaves at 0), a direction bit (3, 1 for output), a stereo bit (2) and the format (1:0, 0 for 8-bit unsigned
+and 1 for 16-bit two's complement). Software reads and writes each pointer
+as one byte. All of this is *software expectation*. Four things are Linux
+only: the interrupt status and mask, the trigger fields, the reset bit and
+the slot and lock bits.
+
+Two words outside this page are written by the drivers: the silence value at
+``0xff00f000 + 0x500`` (``0x80808080`` for 8-bit samples, 0 for 16-bit) and
+two zeroed words at ``0xff010000 + 0x98`` and ``+0x9c`` (*software
+expectation*). Their function is *unknown*. The Windows driver's table
+lists seven rows of channel registers, ``0x100`` to ``0x150``, and seven
+rows of time stamp and count, ``0x300`` to ``0x334``, and uses two of each.
+That the other five exist in the silicon is *inferred* from the table. The
+model implements the registers above as plain storage with
+the codec command and data registers working, a busy bit that clears on the
+next access, and no sample movement (*approximation*). Sample movement, the
+trigger and interrupt behaviour and the counters are not specified by this
+page, and the model raises no audio interrupt. The audio engine's DMA is
+*unknown* beyond what the table shows.
+
+Model limits
+============
+
+Each item below is an *approximation* or *unknown*, with what would settle
+it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 16 54
+
+   * - Behaviour
+     - Rating
+     - What would settle it
+   * - Reset values of every bridge and audio register
+     - *unknown*
+     - The Lithium specification, or a capture of a real machine's registers
+       straight after reset
+   * - Window extent, access widths, registers between ``0x4a`` and ``0xf8``
+     - *approximation*
+     - The specification
+   * - Meaning of ``+0x48``, ``+0x58`` and ``+0x60`` to ``+0x70``
+     - *unknown*
+     - The specification, or a capture of the registers before and after
+       the PROM's writes
+   * - Bus numbers at reset
+     - *approximation*
+     - A capture of a real machine straight after reset
+   * - Decode of port-based configuration cycles across two bridges, and of
+       a cycle for another bridge's bus
+     - *unknown*
+     - The specification or a reviewed PROM reading
+   * - Error reporting, parity, master abort
+     - *approximation*
+     - The specification
+   * - PCI memory and I/O windows for a machine other than the 320 export
+     - *approximation*
+     - An export from a 540, or a capture of the bridges' registers
+   * - Roles of the windows the PROM maps, the generation word beyond its
+       one value
+     - *unknown*
+     - A reading of the PROM code that uses them, or the specification
+   * - Inbound DMA translation, peer access
+     - *approximation*
+     - The specification
+   * - Interrupt enable reset, what a bit masks, wire encoding
+     - *approximation*
+     - The specification or a HAL read of the bridge's pending state
+   * - Audio DMA and interrupt behaviour, bit 8 of host control
+     - *unknown*, *approximation*
+     - The audio specification
