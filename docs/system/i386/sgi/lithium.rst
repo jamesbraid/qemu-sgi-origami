@@ -45,7 +45,7 @@ Each bridge answers 16-bit reads of ``0x10a9`` (SGI) at its window offset
 ``0x00`` and ``0x1002`` at ``0x02``. Linux reads both words and prints a
 warning when they differ. The PROM's self-test reads the 32-bit word at
 ``0x00`` of both windows and fails its register test unless it is
-``0x100210a9`` (*software expectation*, PROM 1.1005). A
+``0x100210a9`` (*inferred*, from that register test). A
 different value is therefore not tolerated by the PROM. No Windows binary read
 uses either identifier. The registry
 export reports "Cobalt I/O: 005" and "PCI Bridge: 01" in the firmware's
@@ -64,8 +64,8 @@ carries the Ethernet controller and bridge B carries the PIIX4
 configuration data register at ``+0xfc``. The extent is *unknown*. The
 model decodes 4 KiB from each base (*approximation*).
 
-Offsets below are from the bridge window. Reset values of every register
-are *unknown*: no source reads them before software has written them, and a
+Offsets below are from the bridge window. No reset value of any register is
+established, so each is *unknown*: no source reads them before software has written them, and a
 read after firmware start-up is not a reset value.
 
 .. list-table::
@@ -107,20 +107,27 @@ read after firmware start-up is not a reset value.
      - low byte *software expectation*; high byte *inferred*
    * - ``0x46``
      - 16
-     - Interrupt enable. See below.
-     - *software expectation*
+     - Interrupt enable. See below. The PROM's self-test needs bits 13:8
+       settable as well.
+     - *software expectation*; bits 13:8 PROM 1.1005
    * - ``0x48``
      - 32
      - Error status. Software writes all ones to clear it.
      - *inferred*
    * - ``0x58``
      - 32
-     - Written by the PROM. The meaning is unknown.
-     - *software expectation*, PROM 1.0006
-   * - ``0x60`` to ``0x70``
+     - Written by the PROM: the boot block ORs in the low five bits, the
+       self-test needs bits 1:0 to toggle, and the main module then stores
+       ``0x81f``, which is the final value after a normal boot. The meaning
+       is unknown.
+     - *software expectation*, PROM 1.1005
+   * - ``0x60`` to ``0xdc``
      - 32
-     - Five dwords the PROM sets up. The meaning is unknown.
-     - *software expectation*, PROM 1.0006
+     - Thirty-two words, one per PCI device number on the bridge's bus
+       (*inferred*, from the loop's shape). The PROM sets up the first five,
+       and its device scan changes the word of a QLogic ISP2100 adapter. The
+       meaning is unknown.
+     - *software expectation*, PROM 1.1005
    * - ``0xf8``
      - 32
      - Configuration address.
@@ -130,10 +137,11 @@ read after firmware start-up is not a reset value.
      - Configuration data.
      - *software expectation*, HAL
 
-Whether other registers exist between ``0x4a`` and ``0xf8``, and what they
-do, is *unknown*. The model stores every written bit of the command word
+Whether registers exist at ``0x4a`` to ``0x54``, at ``0x5c`` and at ``0xe0`` to
+``0xf4``, and what they do, is *unknown*: no access to them was found. The
+model stores every written bit of the command word
 (``0x04``), ``0x44`` to ``0x4b``, ``0x58`` to ``0x5b`` and ``0x60`` to
-``0x73`` and reads it back, so ``+0x48`` keeps what is written and no error
+``0xdf`` and reads it back, so ``+0x48`` keeps what is written and no error
 ever sets it. It makes the status word (``0x06``) write one to clear, and
 reads 1 at ``0x08``. It logs a write to the identification words and
 accesses to every other offset as unimplemented and reads 0
@@ -149,19 +157,27 @@ bridges are non-standard (*software expectation*).
 Firmware set-up
 ---------------
 
-For both bridges the PROM writes ``0xffffffff`` to ``+0x48`` and ``0x81f``
-to ``+0x58``. For each of the five dwords ``+0x60``, ``+0x64``, ``+0x68``,
-``+0x6c`` and ``+0x70`` it writes ``(old & 0xfffffbc1) | 0x400 | 0x20c2``,
+For both bridges the boot block ORs ``0x1f`` into ``+0x58``, the self-test
+checks that bits 1:0 can be set and cleared, and the main module's set-up
+writes ``0xffffffff`` to ``+0x48`` and ``0x81f`` to ``+0x58``, so the final
+value of ``+0x58`` is ``0x81f`` (*software expectation*, PROM 1.1005; PROM
+1.0006 does the same). For each of the first five words ``+0x60``,
+``+0x64``, ``+0x68``, ``+0x6c`` and ``+0x70``, which are PCI devices 0 to 4, it
+writes ``(old & 0xfffffbc1) | 0x400 | 0x20c2``,
 where ``0x400`` is applied unless a firmware setting turns coherent DMA off
 and ``0x20c2`` only on Lithium generation 5 or later and unless a firmware
-setting turns stream buffering off. A later boot step sets the low five bits
-of ``+0x58`` in both bridges (*software expectation*, PROM 1.1005; PROM 1.0006 read the same). The writes are the same in both
+setting turns stream buffering off. When its device scan finds a QLogic
+ISP2100 Fibre Channel adapter (vendor ``0x1077``, device ``0x2100``) at
+function 0 of any device number, it clears bits 7:6 and sets bits 9:8 of the
+word at ``0x60 + 4 * device`` in the window of that bus, bridge B for bus 0
+and bridge A for the others (*software expectation*, PROM 1.1005). The
+meaning of bits 9:8 is *unknown*. The writes are the same in both
 releases. PROM 1.0002 and 1.0004 also read-modify-write ``+0x40`` of each
 window, which neither PROM 1.0005, 1.0006 nor 1.1005 does, so the model
 ignores it. The meanings of the bits are named only by the two settings:
 ``0x400`` is coherent DMA and ``0x20c2`` stream buffering (*inferred*), and
-the five dwords are likely per-channel controls (*inferred*, with no register
-source). The model stores every written bit and reads it back, as the PROM
+the thirty-two words are likely per-device DMA controls (*inferred*, with no
+register source). The model stores every written bit and reads it back, as the PROM
 does when it writes and then reads the dwords (*approximation*). Software
 also treats ``+0x44`` and ``+0x45`` as write-then-read-back bytes (*software
 expectation*, PROM 1.1005).
@@ -361,6 +377,13 @@ boot devices is *unknown*. The model assigns none (*approximation*).
 Interrupt enables
 =================
 
+The PROM's self-test requires bits 13:8 of ``+0x46`` to be settable and
+cleared as well, by testing the 32-bit word at ``+0x44`` with mask bits 29:24
+and restoring it, so six more bits exist above the eight below. What drives
+them is *unknown*, and nothing shows bits 15:14 (*software expectation*, PROM
+1.1005). The HAL sets bits only. The model's plain 16-bit storage satisfies
+the test.
+
 The 16-bit register at ``+0x46`` holds eight enable bits: bit 0 to bit 4
 for INTA of PCI device 0 to 4, and bits 5, 6 and 7 for the shared INTB, INTC
 and INTD of the bridge (*software expectation*, the layout of the bits
@@ -497,14 +520,24 @@ it.
    * - Behaviour
      - Rating
      - What would settle it
-   * - Reset values of every bridge and audio register
-     - *unknown*
-     - The Lithium specification, or a capture of a real machine's registers
-       straight after reset
-   * - Window extent, access widths, registers between ``0x4a`` and ``0xf8``
+   * - Reset values of the bridge words ``+0x04``, ``+0x06``, ``+0x40`` and
+       ``+0x46`` (all 0), which the PROM never writes
      - *approximation*
+     - A read-only sample from the PROM monitor (its ``dump``, ``get`` or
+       ``ioread``) after power-on and before any operating system has run,
+       or the Lithium specification
+   * - Reset values of the registers the firmware writes before anything
+       reads them (``+0x44``, ``+0x48``, ``+0x58``, ``+0x60`` to ``+0xdc``)
+       and of the audio registers (all 0). No reset value of any Lithium
+       register is established.
+     - *approximation*
+     - The Lithium specification only, since a sample would read what the
+       firmware wrote
+   * - Window extent, access widths, registers at ``0x4a`` to ``0x54``,
+       ``0x5c`` and ``0xe0`` to ``0xf4``
+     - *approximation*, *unknown*
      - The specification
-   * - Meaning of ``+0x48``, ``+0x58`` and ``+0x60`` to ``+0x70``
+   * - Meaning of ``+0x40``, ``+0x48``, ``+0x58`` and ``+0x60`` to ``+0xdc``
      - *unknown*
      - The specification, or a capture of the registers before and after
        the PROM's writes
