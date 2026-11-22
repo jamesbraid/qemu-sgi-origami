@@ -9,6 +9,9 @@ config SGI_SHUB
     select SGI_DMA_PLACEMENT
     select SGI_NET_CABLE
 
+config SGI_SHUB2
+    bool
+
 config SGI_SN2_NODE
     bool
     select SGI_SHUB
@@ -32,3 +35,4 @@ config ALTIX350_TEST_FIXTURES
     default y
     depends on TEST_DEVICES && ALTIX350
     select SGI_NL4_ROUTER
+    select SGI_SHUB2
