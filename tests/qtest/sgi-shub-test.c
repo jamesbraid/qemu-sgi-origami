@@ -720,6 +720,29 @@ static void test_lock_word_is_plain_storage(void)
     qtest_quit(qts);
 }
 
+/* The clock-read line is a debug log: only -d unimp writes it. */
+static void test_rtc_line_needs_the_unimp_log(void)
+{
+    g_autofree char *quiet = g_strdup_printf("%s/quiet.log", tmp_dir);
+    g_autofree char *contents = NULL;
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < 4096; i++) {
+        qtest_readq(qts, LOCAL + RTC);
+    }
+    g_assert_cmpuint(unimp_count_of("SH_RTC read 4096"), ==, 1);
+    qtest_quit(qts);
+
+    qts = qtest_initf("-machine x-shub1-test -D %s", quiet);
+    for (unsigned i = 0; i < 4096; i++) {
+        qtest_readq(qts, LOCAL + RTC);
+    }
+    qtest_quit(qts);
+    if (g_file_get_contents(quiet, &contents, NULL, NULL)) {
+        g_assert_null(strstr(contents, "SH_RTC read"));
+    }
+}
+
 /* Send a vector request out of NI port @port; true when a reply came. */
 static bool vec_request(QTestState *qts, unsigned port, uint64_t route,
                         uint64_t addr, bool write, uint64_t data,
@@ -1381,6 +1404,8 @@ int main(int argc, char **argv)
                    test_ii_int_latches_event_bits);
     qtest_add_func("/sgi-shub/lock-word-plain-storage",
                    test_lock_word_is_plain_storage);
+    qtest_add_func("/sgi-shub/rtc-line-needs-unimp",
+                   test_rtc_line_needs_the_unimp_log);
     qtest_add_func("/sgi-shub/network/link-status", test_ni_link_status);
     qtest_add_func("/sgi-shub/network/peer-chip-word",
                    test_vector_reads_peer_chip_word);
