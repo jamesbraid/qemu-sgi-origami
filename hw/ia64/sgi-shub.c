@@ -444,6 +444,9 @@ static const ShubRegSpec shub_regs[] = {
 
 #define SHUB_RTC_CTL_ENABLE 1ULL
 #define SHUB_RTC_CTL_RESET 0x100000000ULL
+#define SHUB_RTC_CTL_SOURCE_SHIFT 32
+#define SHUB_RTC_CTL_SOURCE_MASK 3
+#define SHUB_RTC_SOURCE_OWN 1
 
 #define SHUB_RTC_PERIOD_FIELD(ctl) \
     (((ctl) >> SHUB_RTC_CTL_PERIOD_SHIFT) & SHUB_RTC_CTL_PERIOD_MASK)
@@ -522,10 +525,14 @@ static unsigned shub_rtc_period_ns(SGIShubState *s)
     return 10 * (SHUB_RTC_PERIOD_FIELD(s->slot[SHUB_SLOT_RTC_CTL].value) + 1);
 }
 
-/* The counter runs only while the control word's enable bit is set. */
+/* Own clock needs the enable bit; a slave counts without it (approximation). */
 static bool shub_rtc_running(SGIShubState *s)
 {
-    return s->slot[SHUB_SLOT_RTC_CTL].value & SHUB_RTC_CTL_ENABLE;
+    uint64_t ctl = s->slot[SHUB_SLOT_RTC_CTL].value;
+
+    return (ctl & SHUB_RTC_CTL_ENABLE) ||
+           ((ctl >> SHUB_RTC_CTL_SOURCE_SHIFT) & SHUB_RTC_CTL_SOURCE_MASK) !=
+           SHUB_RTC_SOURCE_OWN;
 }
 
 /* The counter at the current rate. */
