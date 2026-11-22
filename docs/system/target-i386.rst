@@ -21,6 +21,7 @@ Board-specific documentation
    i386/sgi/cobalt
    i386/sgi/lithium
    i386/sgi/ns-pc87307
+   i386/sgi/piix4
    i386/sgi/visual-workstation
 
 Architectural features
