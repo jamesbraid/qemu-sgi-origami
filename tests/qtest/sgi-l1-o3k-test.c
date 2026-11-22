@@ -308,6 +308,24 @@ static void test_identity(void)
                    "serial:(null), source: EEPROM\n");
     expect_command(s, 0, "config", "0: 001x10\n");
     qtest_quit(s);
+
+    /*
+     * The P-brick answers P and the PX-brick '#', both named p in the
+     * brick list; the IX-brick answers '=' and is named i, with a base I/O
+     * address as an I-brick has.
+     */
+    s = start_one("brick-type=pbrick,named=on,rack=1,bay=12");
+    expect_identity(s, 0, LOCAL_GENERAL, packed(1, 12), 'P');
+    expect_command(s, 0, "config", "0: 001p12\n");
+    qtest_quit(s);
+    s = start_one("brick-type=pxbrick,named=on,rack=1,bay=13");
+    expect_identity(s, 0, LOCAL_GENERAL, packed(1, 13), '#');
+    expect_command(s, 0, "config", "0: 001p13\n");
+    qtest_quit(s);
+    s = start_one("brick-type=ixbrick,named=on,rack=1,bay=14,mac=" MAC_PROP);
+    expect_identity(s, 0, LOCAL_GENERAL, packed(1, 14), '=');
+    expect_command(s, 0, "config", "0: 001i14\n");
+    qtest_quit(s);
 }
 
 static void test_unnamed(void)
@@ -2298,9 +2316,8 @@ static void test_l2_config_reply(void)
 }
 
 /*
- * The text command the L2 sends a brick (the routed "p <n> pwr d"): class 0,
- * destination the brick's rack and bay with task 3, the integer 0 then the
- * line as a string. The source word and sequence bytes are the test's own.
+ * The routed "p <n> pwr d" the L2 sends a brick: task 3, the integer 0 then
+ * the line as a string. The source word and sequence bytes are the test's own.
  */
 static size_t build_l2_command(uint8_t *segment, uint32_t dest,
                                const char *text, unsigned ndesc)

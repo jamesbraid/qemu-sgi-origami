@@ -94,6 +94,11 @@ static const SGIL1ProductProfile l1_profiles[] = {
      * but no capture shows what it reports.
      */
     { "nbrick", 0x4e, 0, 0, false, L1_O3K_IBRICK },
+    /* The P-brick and PX-brick: I/O bricks with no base I/O, as the N-brick. */
+    { "pbrick", 0x50, 0, 0, false, L1_O3K_IBRICK },
+    { "pxbrick", 0x23, 0, 0, false, L1_O3K_IBRICK },
+    /* The IX-brick, an I-brick with an IO9 base I/O card: letter '='. */
+    { "ixbrick", 0x3d, 0, 0, false, L1_O3K_IBRICK },
     /*
      * The Origin 3900 and Onyx 3000 Cx-brick: one L1 for one to four IP53 node
      * boards. The L1 firmware's personality for it is 6, and request 0x0003
@@ -171,10 +176,12 @@ static bool l1_is_ibrick(const SGIL1State *s)
     return s->profile->o3k == L1_O3K_IBRICK;
 }
 
-/* The N-brick shares the I/O brick profile and several C-bricks share it. */
+/* The N-, P- and PX-brick share the I/O brick profile, with no base I/O. */
 static bool l1_is_nbrick(const SGIL1State *s)
 {
-    return l1_is_ibrick(s) && s->profile->identity == 0x4e;
+    return l1_is_ibrick(s) && (s->profile->identity == 0x4e ||
+                               s->profile->identity == 0x50 ||
+                               s->profile->identity == 0x23);
 }
 
 static bool l1_is_vbrick(const SGIL1State *s)
@@ -270,7 +277,9 @@ static char *l1_module_name(const SGIL1State *s)
         g_strlcpy(bay, "--", sizeof(bay));
     }
     return g_strdup_printf("%s%c%s", rack,
-                           l1_is_nbrick(s) ? 'n' : l1_is_ibrick(s) ? 'i' :
+                           l1_is_nbrick(s) ?
+                               (s->profile->identity == 0x4e ? 'n' : 'p') :
+                           l1_is_ibrick(s) ? 'i' :
                            l1_is_vbrick(s) ? 'x' : 'c', bay);
 }
 

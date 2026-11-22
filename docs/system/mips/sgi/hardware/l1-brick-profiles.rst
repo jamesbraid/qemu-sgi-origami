@@ -46,6 +46,17 @@ way is *unknown*. ``brick-type-code`` is refused. Request ``0x0005``
 answers the firmware revision ``revision-*`` configures, and minus 104
 without one.
 
+``brick-type=pbrick`` and ``brick-type=pxbrick`` are the N-brick's
+personality with the P-brick's letter ``P`` and the PX-brick's ``#``, and
+``brick-type=ixbrick`` is the I-brick's with the letter ``=``. The L1
+guide lists ``p`` as the P-brick's type letter and names no PX- or
+IX-brick (:src:`007-3938-006 p. 60`); the stock :term:`PROM` and the public
+Linux and OpenBSD trees give ``#`` and ``=`` (*software expectation*, not
+a captured reply). A P-brick and a PX-brick are both named ``p`` in
+``config`` (the PX-brick's brief form was ``#``, *inferred*), an IX-brick
+``i``. The uppercase reply and the shared records are the model's choice
+(*approximation*): no P-, PX- or IX-brick L1 reply is captured.
+
 Facts are rated as described in :ref:`sgi-ratings`; the choices below are approximations, not
 captured controller output.
 
