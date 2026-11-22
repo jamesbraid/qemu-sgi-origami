@@ -3885,6 +3885,29 @@ if have_sgi_gpu
                                    include_directories: [sgi_engines,
                                      include_directories(
                                        'rust/psitech-rad4/include')])
+
+  # The SGI crates are standalone cargo workspaces, so rust.test() does not
+  # reach them: run each one's own tests in the same suite as the others. A
+  # build with no GPU driver skips the cases that need one.
+  if not meson.is_cross_build()
+    foreach crate : ['sgi-engine', 'sgi-gl-math', 'sgi-gpu-core',
+                     'sgi-odyssey', 'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4', 'sgi-gpu']
+      # The engine crates are members of the pinned iris checkout's workspace.
+      crate_dir = crate in ['ati-r300', 'psitech-rad4', 'sgi-gpu'] ? \
+        meson.project_source_root() / 'rust' / crate : \
+        meson.project_source_root() / 'subprojects/sgi-engines/crates' / crate
+      # One thread for the GPU core: its .cargo/config.toml asks for it, so
+      # that tests do not open several NVIDIA devices at once, but a variable
+      # already in the environment wins over cargo's [env].
+      test('rust-' + crate + '-tests', sgi_gpu_cargo,
+           args: ['test', '--release', '--locked', '--manifest-path',
+                  crate_dir / 'Cargo.toml',
+                  '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
+           env: {'RUST_TEST_THREADS': crate == 'sgi-gpu-core' ? '1' : '8'},
+           suite: ['unit', 'rust'], is_parallel: false,
+           timeout: 3600)
+    endforeach
+  endif
 endif
 stub_ss = ss.source_set()
 trace_ss = ss.source_set()
