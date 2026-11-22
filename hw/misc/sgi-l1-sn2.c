@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The Altix 350 node's L1 controller on the node's 16550 link; see
+ * An SN2 brick's L1 controller on its nodes' 16550 links; see
  * docs/system/mips/sgi/hardware/sn2-l1.rst.
  */
 #include "qemu/osdep.h"
@@ -26,31 +26,44 @@
 /* Encoded replies waiting for the node UART's receive FIFO. */
 #define L1_SN2_TX_SIZE 1024
 #define L1_SN2_COMMAND_SIZE 128
+/* A C-brick opens two links, one per node. */
+#define L1_SN2_MAX_LINKS 2
 
 #define TYPE_SGI_L1_SN2_LINK "chardev-sgi-l1-sn2"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIL1SN2Link, SGI_L1_SN2_LINK)
 
-struct SGIL1SN2State {
-    DeviceState parent_obj;
-    CharFrontend chr;
+/* One node's link; its index is the slab the L1 answers to that node. */
+typedef struct SGIL1SN2Slab {
     Chardev *link;
     uint32_t cpus;
-    uint32_t rack;
-    uint32_t bay;
-    uint32_t partition;
+    bool dimms;
     SGIL1FrameState frame;
     /* The console index the last output used; typed input goes back to it. */
     uint8_t port_field;
+    uint32_t tx_len;
+    uint8_t tx[L1_SN2_TX_SIZE];
+} SGIL1SN2Slab;
+
+struct SGIL1SN2State {
+    DeviceState parent_obj;
+    CharFrontend chr;
+    uint32_t links;
+    uint32_t brick_type;
+    uint32_t rack;
+    uint32_t bay;
+    uint32_t partition;
+    SGIL1SN2Slab slab[L1_SN2_MAX_LINKS];
+    /* The link typed input goes to: one target for the whole console. */
+    uint8_t target;
     bool escaped;
     uint8_t command[L1_SN2_COMMAND_SIZE];
     uint32_t command_len;
-    uint32_t tx_len;
-    uint8_t tx[L1_SN2_TX_SIZE];
 };
 
 struct SGIL1SN2Link {
     Chardev parent_obj;
     SGIL1SN2State *controller;
+    unsigned index;
 };
 
 /* A guest reset or power-off request: the main loop acts on it. */
@@ -64,27 +77,30 @@ static void l1_sn2_request_action(bool shutdown)
 }
 
 /* The node's 16550 takes only what its receive FIFO has room for. */
-static void l1_sn2_pump(SGIL1SN2State *s)
+static void l1_sn2_pump(SGIL1SN2State *s, unsigned link)
 {
-    while (s->tx_len) {
-        int room = qemu_chr_be_can_write(s->link);
-        unsigned n = MIN(room > 0 ? room : 0, s->tx_len);
+    SGIL1SN2Slab *l = &s->slab[link];
+
+    while (l->tx_len) {
+        int room = qemu_chr_be_can_write(l->link);
+        unsigned n = MIN(room > 0 ? room : 0, l->tx_len);
 
         if (!n) {
             return;
         }
-        qemu_chr_be_write(s->link, s->tx, n);
-        s->tx_len -= n;
-        memmove(s->tx, s->tx + n, s->tx_len);
+        qemu_chr_be_write(l->link, l->tx, n);
+        l->tx_len -= n;
+        memmove(l->tx, l->tx + n, l->tx_len);
     }
     if (qemu_chr_fe_backend_connected(&s->chr)) {
         qemu_chr_fe_accept_input(&s->chr);
     }
 }
 
-static void l1_sn2_emit(SGIL1SN2State *s, const uint8_t *payload,
-                        unsigned length)
+static void l1_sn2_emit(SGIL1SN2State *s, unsigned link,
+                        const uint8_t *payload, unsigned length)
 {
+    SGIL1SN2Slab *l = &s->slab[link];
     uint8_t encoded[2 * (128 + 2) + 2];
     unsigned n;
 
@@ -92,18 +108,18 @@ static void l1_sn2_emit(SGIL1SN2State *s, const uint8_t *payload,
     assert(length <= 128);
     /* The SN2 link escapes neither CR nor XON/XOFF. */
     n = sgi_l1_frame_encode(encoded, payload, length, false);
-    if (n > sizeof(s->tx) - s->tx_len) {
+    if (n > sizeof(l->tx) - l->tx_len) {
         qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: node link reply queue full, "
                       "reply dropped\n");
         return;
     }
-    memcpy(s->tx + s->tx_len, encoded, n);
-    s->tx_len += n;
-    l1_sn2_pump(s);
+    memcpy(l->tx + l->tx_len, encoded, n);
+    l->tx_len += n;
+    l1_sn2_pump(s, link);
 }
 
-static void l1_sn2_reply(SGIL1SN2State *s, uint8_t channel, int32_t code,
-                         unsigned count, const uint8_t *fields,
+static void l1_sn2_reply(SGIL1SN2State *s, unsigned link, uint8_t channel,
+                         int32_t code, unsigned count, const uint8_t *fields,
                          unsigned length)
 {
     uint8_t payload[128];
@@ -115,7 +131,7 @@ static void l1_sn2_reply(SGIL1SN2State *s, uint8_t channel, int32_t code,
     if (length) {
         memcpy(payload + 6, fields, length);
     }
-    l1_sn2_emit(s, payload, length + 6);
+    l1_sn2_emit(s, link, payload, length + 6);
 }
 
 /*
@@ -126,7 +142,7 @@ static int l1_sn2_console_can_read(void *opaque)
 {
     SGIL1SN2State *s = opaque;
 
-    return (sizeof(s->tx) - s->tx_len) / 16;
+    return (sizeof(s->slab[0].tx) - s->slab[s->target].tx_len) / 16;
 }
 
 /* The operator's L1 mode: Ctrl-T enters it; only "pwr d" is modelled. */
@@ -160,7 +176,7 @@ static void l1_sn2_console_read(void *opaque, const uint8_t *buf, int size)
 
     warn_report_once("sgi-l1-sn2: console input frames are inferred");
     for (int i = 0; i < size; i++) {
-        uint8_t payload[2] = { s->port_field & 0x1f, buf[i] };
+        uint8_t payload[2] = { s->slab[s->target].port_field & 0x1f, buf[i] };
 
         if (s->escaped) {
             l1_sn2_operator_byte(s, buf[i]);
@@ -171,7 +187,7 @@ static void l1_sn2_console_read(void *opaque, const uint8_t *buf, int size)
             s->command_len = 0;
             continue;
         }
-        l1_sn2_emit(s, payload, sizeof(payload));
+        l1_sn2_emit(s, s->target, payload, sizeof(payload));
     }
 }
 
@@ -200,9 +216,7 @@ static const struct {
     /* The module word and partition follow the rack, bay and partition. */
     { 0x0003, 0, 2, { 0, 'O' } },
     { 0x0008, -104, 0, { 0 } },
-    /* Nodes, processors, then presence and enable of the one node. */
     { 0x0009, 0, 1, { 0 } },
-    { 0x0010, 0, 4, { 1, 1, 1, 1 } },
     { 0x000e, 0, 1, { 0 } },
     { 0x0012, 0, 1, { 0 } },
     { 0x0013, 0, 2, { 0, 'O' } },
@@ -226,7 +240,7 @@ static const uint8_t l1_sn2_chassis_fru[512] = {
 };
 
 /* Answer a read of up to 64 bytes: the bytes left, then the raw window. */
-static bool l1_sn2_window(SGIL1SN2State *s, uint8_t channel,
+static bool l1_sn2_window(SGIL1SN2State *s, unsigned link, uint8_t channel,
                           const uint8_t *data, unsigned size, uint32_t offset,
                           uint32_t length)
 {
@@ -234,7 +248,7 @@ static bool l1_sn2_window(SGIL1SN2State *s, uint8_t channel,
     unsigned n, left;
 
     if (offset >= size) {
-        l1_sn2_reply(s, channel, -105, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, -105, 0, NULL, 0);
         return true;
     }
     n = (uint64_t)offset + length > size ? size - offset : length;
@@ -248,19 +262,19 @@ static bool l1_sn2_window(SGIL1SN2State *s, uint8_t channel,
         fields[5] = 0x80 | n;
         memcpy(fields + 6, data + offset, n);
     }
-    l1_sn2_reply(s, channel, 0, n ? 2 : 1, fields, n ? 6 + n : 5);
+    l1_sn2_reply(s, link, channel, 0, n ? 2 : 1, fields, n ? 6 + n : 5);
     return true;
 }
 
 /* EEPROM read: id, selector, offset, length. False if contents unknown. */
-static bool l1_sn2_eeprom(SGIL1SN2State *s, uint8_t channel,
+static bool l1_sn2_eeprom(SGIL1SN2State *s, unsigned link, uint8_t channel,
                           const uint8_t *args, unsigned args_len,
                           unsigned count)
 {
     uint32_t v[4];
 
     if (count < 4) {
-        l1_sn2_reply(s, channel, -100, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, -100, 0, NULL, 0);
         return true;
     }
     if (count != 4 || args_len != 20) {
@@ -275,43 +289,51 @@ static bool l1_sn2_eeprom(SGIL1SN2State *s, uint8_t channel,
     if (v[0] == 1 && v[1] == 2) {
         warn_report_once("sgi-l1-sn2: the board information area is empty "
                          "(approximation)");
-        return l1_sn2_window(s, channel, l1_sn2_fru, sizeof(l1_sn2_fru),
+        return l1_sn2_window(s, link, channel, l1_sn2_fru, sizeof(l1_sn2_fru),
                              v[2], v[3]);
     }
     if (v[0] == 1 && v[1] == 1) {
         warn_report_once("sgi-l1-sn2: the chassis area is empty "
                          "(approximation)");
-        return l1_sn2_window(s, channel, l1_sn2_chassis_fru,
+        return l1_sn2_window(s, link, channel, l1_sn2_chassis_fru,
                              sizeof(l1_sn2_chassis_fru), v[2], v[3]);
     }
     if (v[0] == 98 && v[1] == 2) {
         /* No riser fitted (the strap, *inferred*): the record is absent. */
         warn_report_once("sgi-l1-sn2: no riser record (approximation)");
-        l1_sn2_reply(s, channel, -104, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, -104, 0, NULL, 0);
         return true;
     }
     if (v[0] < 8 || v[0] > 23) {
         return false;
     }
+    if (!s->slab[link].dimms) {
+        l1_sn2_reply(s, link, channel, -104, 0, NULL, 0);
+        return true;
+    }
     /* Bank 0 holds the only DIMMs; every other slot reads as empty. */
     if (v[0] != 8 && v[0] != 16 && v[0] != 9 && v[0] != 17) {
-        l1_sn2_reply(s, channel, -104, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, -104, 0, NULL, 0);
         return true;
     }
     if (v[1] != 4) {
-        l1_sn2_reply(s, channel, v[1] > 4 ? -105 : -104, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, v[1] > 4 ? -105 : -104, 0, NULL, 0);
         return true;
     }
     warn_report_once("sgi-l1-sn2: the DIMM records are a chosen part "
                      "(approximation)");
-    return l1_sn2_window(s, channel, l1_sn2_spd, L1_SN2_SPD_SIZE, v[2], v[3]);
+    return l1_sn2_window(s, link, channel, l1_sn2_spd, L1_SN2_SPD_SIZE, v[2],
+                         v[3]);
 }
 
 /* Answer the SN2 node's task-6 requests the PROM sends. */
-static bool l1_sn2_request(SGIL1SN2State *s, uint8_t channel, uint32_t address,
-                           uint16_t command, const uint8_t *args,
-                           unsigned args_len, unsigned count)
+static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
+                           uint32_t address, uint16_t command,
+                           const uint8_t *args, unsigned args_len,
+                           unsigned count)
 {
+    SGIL1SN2Slab *l = &s->slab[link];
+
     for (unsigned i = 0; i < ARRAY_SIZE(l1_sn2_plain); i++) {
         uint8_t fields[20];
         uint32_t value[4];
@@ -324,22 +346,48 @@ static bool l1_sn2_request(SGIL1SN2State *s, uint8_t channel, uint32_t address,
         memcpy(value, l1_sn2_plain[i].value, sizeof(value));
         if (command == 0x0003) {
             value[0] = (s->rack << 6) | s->bay;
+            value[1] = s->brick_type;
+        } else if (command == 0x0013) {
+            value[1] = s->brick_type;
+        } else if (command == 0x000e) {
+            value[0] = link;
         } else if (command == 0x0009) {
             value[0] = s->partition;
-        } else if (command == 0x0010) {
-            /* One processor per front-side bus, at slices 0 and 2. */
-            value[1] = s->cpus;
-            value[2] = value[3] = s->cpus > 1 ? 0x5 : 0x1;
         }
         for (unsigned j = 0; j < l1_sn2_plain[i].count; j++) {
             fields[j * 5] = 0;
             stl_be_p(fields + j * 5 + 1, value[j]);
         }
-        l1_sn2_reply(s, channel, l1_sn2_plain[i].status, l1_sn2_plain[i].count,
-                 fields, l1_sn2_plain[i].count * 5);
+        l1_sn2_reply(s, link, channel, l1_sn2_plain[i].status,
+                     l1_sn2_plain[i].count, fields,
+                     l1_sn2_plain[i].count * 5);
         return true;
     }
     switch (command) {
+    case 0x0010: {
+        /* Nodes, processors, then presence and enable of every slab. */
+        uint8_t fields[5 * (2 + 2 * L1_SN2_MAX_LINKS)];
+        uint32_t value[2 + 2 * L1_SN2_MAX_LINKS] = { s->links };
+        unsigned n = 2;
+
+        if (count) {
+            return false;
+        }
+        for (unsigned i = 0; i < s->links; i++) {
+            /* One processor per front-side bus, at slices 0 and 2. */
+            uint32_t mask = s->slab[i].cpus > 1 ? 0x5 : s->slab[i].cpus ? 1 : 0;
+
+            value[1] += s->slab[i].cpus;
+            value[n++] = mask;
+            value[n++] = mask;
+        }
+        for (unsigned i = 0; i < n; i++) {
+            fields[i * 5] = 0;
+            stl_be_p(fields + i * 5 + 1, value[i]);
+        }
+        l1_sn2_reply(s, link, channel, 0, n, fields, n * 5);
+        return true;
+    }
     case 0x0000:
         /* The PROM probes for an L2 with "version"; this 350 has none. */
         if (address == 0x1ffff003) {
@@ -348,7 +396,7 @@ static bool l1_sn2_request(SGIL1SN2State *s, uint8_t channel, uint32_t address,
                 strcmp((char *)args + 1, "version")) {
                 return false;
             }
-            l1_sn2_reply(s, channel, -1, 0, NULL, 0);
+            l1_sn2_reply(s, link, channel, -1, 0, NULL, 0);
             return true;
         }
         /* Reboot: "* rst" (no L2) or "p <partition> rst", to task 3. */
@@ -359,7 +407,7 @@ static bool l1_sn2_request(SGIL1SN2State *s, uint8_t channel, uint32_t address,
                g_str_has_suffix((char *)args + 1, " rst")))) {
             return false;
         }
-        l1_sn2_reply(s, channel, 0, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, 0, 0, NULL, 0);
         l1_sn2_request_action(false);
         return true;
     case 0x200e: {
@@ -369,7 +417,7 @@ static bool l1_sn2_request(SGIL1SN2State *s, uint8_t channel, uint32_t address,
         int v[6];
 
         if (count) {
-            l1_sn2_reply(s, channel, -100, 0, NULL, 0);
+            l1_sn2_reply(s, link, channel, -100, 0, NULL, 0);
             return true;
         }
         qemu_get_timedate(&tm, 0);
@@ -383,40 +431,48 @@ static bool l1_sn2_request(SGIL1SN2State *s, uint8_t channel, uint32_t address,
             fields[i * 5] = 0;
             stl_be_p(fields + i * 5 + 1, v[i]);
         }
-        l1_sn2_reply(s, channel, 0, 6, fields, sizeof(fields));
+        l1_sn2_reply(s, link, channel, 0, 6, fields, sizeof(fields));
         return true;
     }
     case 0x200d:
         /* Set the time: the 'O' L1's helper does nothing and returns 0. */
-        l1_sn2_reply(s, channel, 0, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, 0, 0, NULL, 0);
         return true;
     case 0x0006:
-        return l1_sn2_eeprom(s, channel, args, args_len, count);
+        return l1_sn2_eeprom(s, link, channel, args, args_len, count);
     case 0x100b:
+        /* No processor behind the link: no PROM needs its wait ended. */
+        if (!l->cpus) {
+            qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: link %u request 0x100b not "
+                          "answered, the L1 sends no reply\n", link);
+            return true;
+        }
         /* ESTIMATE: the real L1 sends no reply; this ends the PROM's wait. */
         if (count != 3) {
-            l1_sn2_reply(s, channel, -100, 0, NULL, 0);
+            l1_sn2_reply(s, link, channel, -100, 0, NULL, 0);
             return true;
         }
         qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: request 0x100b answered by "
                       "approximation, the L1 sends no reply\n");
         trace_sgi_l1_sn2_estimate(command);
-        l1_sn2_reply(s, channel, 0, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, 0, 0, NULL, 0);
         return true;
     case 0x1005:
         /* Display text: the L1 acks it and shows it. */
         if (count < 1) {
-            l1_sn2_reply(s, channel, -100, 0, NULL, 0);
+            l1_sn2_reply(s, link, channel, -100, 0, NULL, 0);
             return true;
         }
-        if (args[0] == 1) {
-            trace_sgi_l1_sn2_display((const char *)args + 1);
+        if (args[0] != 1) {
+            l1_sn2_reply(s, link, channel, -102, 0, NULL, 0);
+            return true;
         }
-        l1_sn2_reply(s, channel, 0, 0, NULL, 0);
+        trace_sgi_l1_sn2_display((const char *)args + 1);
+        l1_sn2_reply(s, link, channel, 0, 0, NULL, 0);
         return true;
     case 0x1007:
         /* The event subchannel the kernel opened: acked, no events follow. */
-        l1_sn2_reply(s, channel, count == 1 ? 0 : -100, 0, NULL, 0);
+        l1_sn2_reply(s, link, channel, count == 1 ? 0 : -100, 0, NULL, 0);
         return true;
     default:
         return false;
@@ -431,17 +487,34 @@ static bool l1_sn2_routed(uint32_t address, uint16_t command)
            (address == 0x1ffff003 && !command);
 }
 
-static void l1_sn2_request_frame(SGIL1SN2State *s, const uint8_t *p,
-                                 unsigned length)
+/* A console frame retargets input: the lowest slab at index 4, else sender. */
+static void l1_sn2_retarget(SGIL1SN2State *s, unsigned sender)
 {
+    s->target = sender;
+    for (unsigned i = 0; i < s->links; i++) {
+        if ((s->slab[i].port_field & 0x1f) == 4) {
+            s->target = i;
+            break;
+        }
+    }
+}
+
+static void l1_sn2_request_frame(SGIL1SN2State *s, unsigned link,
+                                 const uint8_t *p, unsigned length)
+{
+    SGIL1SN2Slab *l = &s->slab[link];
     uint8_t channel = p[0] & 0x1f;
     uint32_t address;
     uint16_t command;
 
     if ((p[0] >> 5) == 2 && qemu_chr_fe_backend_connected(&s->chr)) {
         /* Console text from the PROM: the bytes after the class byte. */
-        s->port_field = (s->port_field & 0x60) | channel;
-        qemu_chr_fe_write_all(&s->chr, p + 1, length - 1);
+        l->port_field = (l->port_field & 0x60) | channel;
+        l1_sn2_retarget(s, link);
+        /* Several nodes share the console only in console mode. */
+        if (s->links == 1 || !s->escaped) {
+            qemu_chr_fe_write_all(&s->chr, p + 1, length - 1);
+        }
         return;
     }
     if (p[0] >> 5) {
@@ -460,7 +533,7 @@ static void l1_sn2_request_frame(SGIL1SN2State *s, const uint8_t *p,
 
         memcpy(padded, p, 7);
         padded[7] = 0;
-        l1_sn2_request_frame(s, padded, 8);
+        l1_sn2_request_frame(s, link, padded, 8);
         return;
     }
     address = ldl_be_p(p + 1);
@@ -469,7 +542,7 @@ static void l1_sn2_request_frame(SGIL1SN2State *s, const uint8_t *p,
         g_autofree char *hex = g_malloc(length * 2 + 1);
 
         qemu_hexdump_to_buffer(hex, length * 2 + 1, p + 8, length - 8);
-        trace_sgi_l1_request("sn2", s->rack, s->bay, 0, address, command,
+        trace_sgi_l1_request("sn2", s->rack, s->bay, link, address, command,
                              p[7], hex);
     }
     if (command >= 0x3001 && command <= 0x3003) {
@@ -479,27 +552,27 @@ static void l1_sn2_request_frame(SGIL1SN2State *s, const uint8_t *p,
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-l1-sn2: malformed arguments code=0x%04x\n", command);
     } else if (!l1_sn2_routed(address, command) ||
-               !l1_sn2_request(s, channel, address, command, p + 8,
+               !l1_sn2_request(s, link, channel, address, command, p + 8,
                                length - 8, p[7])) {
         g_autofree char *hex = g_malloc(length * 2 + 1);
 
         qemu_hexdump_to_buffer(hex, length * 2 + 1, p + 8, length - 8);
         qemu_log_mask(LOG_UNIMP,
-                      "sgi-l1-sn2: unsupported request index=%u "
+                      "sgi-l1-sn2: unsupported request link=%u index=%u "
                       "address=0x%08x code=0x%04x args=%u bytes=%s\n",
-                      channel, address, command, p[7], hex);
+                      link, channel, address, command, p[7], hex);
     }
 }
 
 /* A frame closed on a good check: serve it, then reopen for the next. */
-static void l1_sn2_parse(SGIL1SN2State *s, uint8_t byte)
+static void l1_sn2_parse(SGIL1SN2State *s, unsigned link, uint8_t byte)
 {
-    SGIL1FrameState *frame = &s->frame;
+    SGIL1FrameState *frame = &s->slab[link].frame;
     bool ends_data = byte == 0x7e && frame->in_frame &&
                      (frame->length || frame->escape || frame->overflow);
 
     if (sgi_l1_frame_parse(frame, L1_SN2_FRAME_CAPACITY, byte)) {
-        l1_sn2_request_frame(s, frame->data, frame->length - 2);
+        l1_sn2_request_frame(s, link, frame->data, frame->length - 2);
         sgi_l1_frame_restart(frame);
     } else if (ends_data) {
         qemu_log_mask(LOG_GUEST_ERROR, "sgi-l1-sn2: invalid frame\n");
@@ -508,12 +581,13 @@ static void l1_sn2_parse(SGIL1SN2State *s, uint8_t byte)
 
 static int l1_sn2_link_write(Chardev *chr, const uint8_t *buf, int len)
 {
-    SGIL1SN2State *s = SGI_L1_SN2_LINK(chr)->controller;
+    SGIL1SN2Link *lk = SGI_L1_SN2_LINK(chr);
+    SGIL1SN2State *s = lk->controller;
 
     /* The platform's 16550 calls this synchronously under the BQL. */
     if (s && DEVICE(s)->realized && !resettable_is_in_reset(OBJECT(s))) {
         for (int i = 0; i < len; i++) {
-            l1_sn2_parse(s, buf[i]);
+            l1_sn2_parse(s, lk->index, buf[i]);
         }
     }
     return len;
@@ -521,10 +595,10 @@ static int l1_sn2_link_write(Chardev *chr, const uint8_t *buf, int len)
 
 static void l1_sn2_link_accept_input(Chardev *chr)
 {
-    SGIL1SN2State *s = SGI_L1_SN2_LINK(chr)->controller;
+    SGIL1SN2Link *lk = SGI_L1_SN2_LINK(chr);
 
-    if (s) {
-        l1_sn2_pump(s);
+    if (lk->controller) {
+        l1_sn2_pump(lk->controller, lk->index);
     }
 }
 
@@ -538,23 +612,72 @@ static void l1_sn2_reset_enter(Object *obj, ResetType type)
 {
     SGIL1SN2State *s = SGI_L1_SN2(obj);
 
-    memset(&s->frame, 0, sizeof(s->frame));
-    s->tx_len = 0;
-    s->port_field = 0;
-    s->escaped = false;
+    for (unsigned i = 0; i < L1_SN2_MAX_LINKS; i++) {
+        memset(&s->slab[i].frame, 0, sizeof(s->slab[i].frame));
+        s->slab[i].tx_len = 0;
+        s->slab[i].port_field = 0;
+    }
+    s->target = 0;
+    /* Several nodes: the L1 starts at its prompt, outside console mode. */
+    s->escaped = s->links > 1;
     s->command_len = 0;
+}
+
+static bool l1_sn2_slab_valid(const SGIL1SN2Slab *l)
+{
+    return l->frame.length <= L1_SN2_FRAME_CAPACITY &&
+           l->tx_len <= sizeof(l->tx) && l->port_field <= 0x7f;
 }
 
 static int l1_sn2_post_load(void *opaque, int version_id)
 {
     SGIL1SN2State *s = opaque;
 
-    if (s->frame.length > L1_SN2_FRAME_CAPACITY || s->tx_len > sizeof(s->tx) ||
-        s->command_len >= sizeof(s->command) || s->port_field > 0x7f) {
+    if (!l1_sn2_slab_valid(&s->slab[0]) ||
+        s->command_len >= sizeof(s->command)) {
         return -EINVAL;
     }
     return 0;
 }
+
+static bool l1_sn2_links_needed(void *opaque)
+{
+    SGIL1SN2State *s = opaque;
+
+    return s->links > 1;
+}
+
+static int l1_sn2_links_post_load(void *opaque, int version_id)
+{
+    SGIL1SN2State *s = opaque;
+
+    if (!l1_sn2_slab_valid(&s->slab[1]) || s->target >= s->links) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
+/* The second node's link and the console target; absent for one link. */
+static const VMStateDescription vmstate_l1_sn2_links = {
+    .name = "sgi-l1-sn2/links",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = l1_sn2_links_needed,
+    .post_load = l1_sn2_links_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(target, SGIL1SN2State),
+        VMSTATE_BUFFER_UNSAFE(slab[1].frame.data, SGIL1SN2State, 0,
+                              L1_SN2_FRAME_CAPACITY),
+        VMSTATE_UINT32(slab[1].frame.length, SGIL1SN2State),
+        VMSTATE_BOOL(slab[1].frame.in_frame, SGIL1SN2State),
+        VMSTATE_BOOL(slab[1].frame.escape, SGIL1SN2State),
+        VMSTATE_BOOL(slab[1].frame.overflow, SGIL1SN2State),
+        VMSTATE_UINT8(slab[1].port_field, SGIL1SN2State),
+        VMSTATE_UINT32(slab[1].tx_len, SGIL1SN2State),
+        VMSTATE_UINT8_ARRAY(slab[1].tx, SGIL1SN2State, L1_SN2_TX_SIZE),
+        VMSTATE_END_OF_LIST()
+    },
+};
 
 static const VMStateDescription vmstate_l1_sn2 = {
     .name = "sgi-l1-sn2",
@@ -562,61 +685,93 @@ static const VMStateDescription vmstate_l1_sn2 = {
     .minimum_version_id = 1,
     .post_load = l1_sn2_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_BUFFER_UNSAFE(frame.data, SGIL1SN2State, 0,
+        VMSTATE_BUFFER_UNSAFE(slab[0].frame.data, SGIL1SN2State, 0,
                               L1_SN2_FRAME_CAPACITY),
-        VMSTATE_UINT32(frame.length, SGIL1SN2State),
-        VMSTATE_BOOL(frame.in_frame, SGIL1SN2State),
-        VMSTATE_BOOL(frame.escape, SGIL1SN2State),
-        VMSTATE_BOOL(frame.overflow, SGIL1SN2State),
-        VMSTATE_UINT8(port_field, SGIL1SN2State),
+        VMSTATE_UINT32(slab[0].frame.length, SGIL1SN2State),
+        VMSTATE_BOOL(slab[0].frame.in_frame, SGIL1SN2State),
+        VMSTATE_BOOL(slab[0].frame.escape, SGIL1SN2State),
+        VMSTATE_BOOL(slab[0].frame.overflow, SGIL1SN2State),
+        VMSTATE_UINT8(slab[0].port_field, SGIL1SN2State),
         VMSTATE_BOOL(escaped, SGIL1SN2State),
         VMSTATE_UINT8_ARRAY(command, SGIL1SN2State, L1_SN2_COMMAND_SIZE),
         VMSTATE_UINT32(command_len, SGIL1SN2State),
-        VMSTATE_UINT32(tx_len, SGIL1SN2State),
-        VMSTATE_UINT8_ARRAY(tx, SGIL1SN2State, L1_SN2_TX_SIZE),
+        VMSTATE_UINT32(slab[0].tx_len, SGIL1SN2State),
+        VMSTATE_UINT8_ARRAY(slab[0].tx, SGIL1SN2State, L1_SN2_TX_SIZE),
         VMSTATE_END_OF_LIST()
     },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_l1_sn2_links,
+        NULL
+    },
 };
+
+static void l1_sn2_unrealize(DeviceState *dev)
+{
+    SGIL1SN2State *s = SGI_L1_SN2(dev);
+
+    for (unsigned i = 0; i < L1_SN2_MAX_LINKS; i++) {
+        Chardev *link = s->slab[i].link;
+
+        if (!link) {
+            continue;
+        }
+        qemu_chr_be_event(link, CHR_EVENT_CLOSED);
+        SGI_L1_SN2_LINK(link)->controller = NULL;
+        object_unparent(OBJECT(link));
+        s->slab[i].link = NULL;
+    }
+}
 
 static void l1_sn2_realize(DeviceState *dev, Error **errp)
 {
     SGIL1SN2State *s = SGI_L1_SN2(dev);
-    Chardev *link;
 
-    if (s->cpus < 1 || s->cpus > 2) {
-        error_setg(errp, "sgi-l1-sn2 cpus must be 1 or 2");
+    if (s->links < 1 || s->links > L1_SN2_MAX_LINKS) {
+        error_setg(errp, "sgi-l1-sn2 links must be 1 or %d", L1_SN2_MAX_LINKS);
         return;
     }
-    /* The id is generated; the machine gets the chardev from the accessor. */
-    link = qemu_chardev_new(NULL, TYPE_SGI_L1_SN2_LINK, NULL, NULL, errp);
-    if (!link) {
-        return;
+    for (unsigned i = 0; i < s->links; i++) {
+        if (s->slab[i].cpus > 2) {
+            error_setg(errp, "sgi-l1-sn2 link %u cpus must be 0 to 2", i);
+            return;
+        }
     }
-    SGI_L1_SN2_LINK(link)->controller = s;
-    s->link = link;
-    qemu_chr_be_event(link, CHR_EVENT_OPENED);
+    for (unsigned i = 0; i < s->links; i++) {
+        /* The id is generated; the machine gets the chardev by accessor. */
+        Chardev *link = qemu_chardev_new(NULL, TYPE_SGI_L1_SN2_LINK, NULL,
+                                         NULL, errp);
+
+        if (!link) {
+            l1_sn2_unrealize(dev);
+            return;
+        }
+        SGI_L1_SN2_LINK(link)->controller = s;
+        SGI_L1_SN2_LINK(link)->index = i;
+        s->slab[i].link = link;
+        qemu_chr_be_event(link, CHR_EVENT_OPENED);
+    }
     qemu_chr_fe_set_handlers(&s->chr, l1_sn2_console_can_read,
                              l1_sn2_console_read, NULL, NULL, s, NULL, true);
 }
 
 Chardev *sgi_l1_sn2_link(SGIL1SN2State *s)
 {
-    return s->link;
+    return s->slab[0].link;
 }
 
-static void l1_sn2_unrealize(DeviceState *dev)
+Chardev *sgi_l1_sn2_link_at(SGIL1SN2State *s, unsigned index)
 {
-    SGIL1SN2State *s = SGI_L1_SN2(dev);
-
-    qemu_chr_be_event(s->link, CHR_EVENT_CLOSED);
-    SGI_L1_SN2_LINK(s->link)->controller = NULL;
-    object_unparent(OBJECT(s->link));
-    s->link = NULL;
+    return index < s->links ? s->slab[index].link : NULL;
 }
 
 static const Property l1_sn2_properties[] = {
     DEFINE_PROP_CHR("chardev", SGIL1SN2State, chr),
-    DEFINE_PROP_UINT32("cpus", SGIL1SN2State, cpus, 1),
+    DEFINE_PROP_UINT32("links", SGIL1SN2State, links, 1),
+    DEFINE_PROP_UINT32("brick-type", SGIL1SN2State, brick_type, 'O'),
+    DEFINE_PROP_UINT32("cpus", SGIL1SN2State, slab[0].cpus, 1),
+    DEFINE_PROP_BOOL("dimms", SGIL1SN2State, slab[0].dimms, true),
+    DEFINE_PROP_UINT32("link1-cpus", SGIL1SN2State, slab[1].cpus, 1),
+    DEFINE_PROP_BOOL("link1-dimms", SGIL1SN2State, slab[1].dimms, true),
     DEFINE_PROP_UINT32("rack", SGIL1SN2State, rack, 1),
     DEFINE_PROP_UINT32("bay", SGIL1SN2State, bay, 1),
     DEFINE_PROP_UINT32("partition", SGIL1SN2State, partition, 0),
@@ -627,7 +782,7 @@ static void l1_sn2_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
-    dc->desc = "SGI SN2 node L1 controller";
+    dc->desc = "SGI SN2 brick L1 controller";
     dc->realize = l1_sn2_realize;
     dc->unrealize = l1_sn2_unrealize;
     dc->vmsd = &vmstate_l1_sn2;

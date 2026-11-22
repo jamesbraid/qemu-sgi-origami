@@ -8,7 +8,8 @@ SN2 L1: node serial link
 Used in the Altix 350 machine, which attaches the device to the node's 16550
 through a Chardev. The device is the
 node's controller link: the node :term:`PROM` and the kernel's console driver talk to
-it through the node's 16550.
+it through the node's 16550. One device serves one brick and has one link per
+node (:ref:`Links <sgi-sn2-l1-links>`); the Altix 350 has one.
 
 .. seealso::
 
@@ -111,8 +112,9 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - Reply
      - Rating
    * - ``1005`` display text (one string)
-     - Status 0, no arguments; -100 if the request has no argument. The text
-       is traced, not shown anywhere.
+     - Status 0, no arguments; -100 if the request has no argument, -102 if
+       the first argument is not a string. The text is traced, not shown
+       anywhere.
      - Software expectation
    * - ``1007`` event subchannel (one integer: the subchannel slot the PROM
        claimed for events, 19 on the Altix 350)
@@ -123,13 +125,20 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        goes on without events). The real L1's own events, class-2 frames with
        header ``0x40`` plus the slot, are not known and are not sent.
    * - ``100b`` PROM version report (three integers)
-     - Status 0 and no arguments; -100 if the count is not three. **An
-       estimate, not the L1's behaviour**: see below.
-     - *approximation*. What the real L1 does is not known.
+     - On a link with processors: status 0 and no arguments; -100 if the
+       count is not three. **An estimate, not the L1's behaviour**: see
+       below. On a link with none (``cpus`` 0): no reply, logged.
+     - *approximation* for the estimate. What the real L1 does is not
+       known. No reply is *software expectation*, see :ref:`Remote nodes
+       <sgi-sn2-l1-remote>`. For a node's own request, silence ends in the
+       PROM's die routine, which parks its boot processor, so a brick with
+       several links answers on each link that has a processor (*software
+       expectation*).
    * - ``0003`` rack, bay and type (no arguments)
      - Two integers: the module word ``rack << 6 | bay`` from the ``rack`` and
-       ``bay`` properties (default rack 1, bay 1: 0x41), then the type letter
-       ``O`` (0x4f). The PROM lowercases it to ``o``, the onboard I/O
+       ``bay`` properties (default rack 1, bay 1: 0x41), then the brick type
+       from ``brick-type`` (default the letter ``O``, 0x4f). The PROM
+       lowercases ``O`` to ``o``, the onboard I/O
        letter its :term:`PIC` attach accepts.
      - Layout: software expectation.
 
@@ -142,14 +151,19 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        or the slab fold to ``c`` would make it reject the base I/O board with
        "Unknown ioboard". ``o`` is the only accepted letter that names an
        Altix 350.
+
+       Type ``0x35`` (the character ``5``) for a C-brick: *software
+       expectation*, see :ref:`Links <sgi-sn2-l1-links>`.
    * - ``000e`` slab
-     - One integer, 0.
+     - One integer: the index of the link the request arrived on (0 on a
+       one-link brick).
      - Layout: software expectation.
 
-       Value (one node): *inferred*.
+       Value (one node): *inferred*. Per link: see :ref:`Links
+       <sgi-sn2-l1-links>`.
    * - ``0013`` slot
-     - Two integers: slot 0, then the type letter ``O``. The reply layout
-       equals ``0003``'s. The PROM does not fold this letter by slab.
+     - Two integers: slot 0, then the brick type as in ``0003``. The reply
+       layout equals ``0003``'s. The PROM does not fold this letter by slab.
      - Layout: software expectation.
 
        Type letter ``O``: *inferred* as above.
@@ -176,15 +190,23 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - Software expectation for an L1 with no serial. A deployed serial is
        not known.
    * - ``0010`` processor presence (no arguments)
-     - Four integers: node count 1, the processor count (the ``cpus``
-       property, 1 or 2), then the presence word and the enable word of that
-       node: ``0x1``, or ``0x5`` with two processors (slices 0 and 2). The
-       PROM tests the bit of its own processor in presence AND enable, and
-       parks any processor whose bit is clear.
-     - Layout: software expectation.
+     - One link: four integers, the node count 1, the processor count (the
+       ``cpus`` property, 0 to 2), then the presence word and the enable word
+       of the node: ``0x1``, ``0x5`` with two processors (slices 0 and 2), or
+       0 with none. More than one link: the same reply on every link, with
+       ``2 + 2 * links`` integers: the node count (``links``), the processor
+       count summed over the links, then the presence and enable words of each
+       link in slab order. The PROM tests the bit of its own processor in
+       presence AND enable, indexed by its slab, and parks any processor whose
+       bit is clear.
+     - Layout, and the same reply on both links for a C-brick: software
+       expectation (sysco ``software/firmware/l1/cbrick-console-routing-1.62.1.md``
+       at ``636cb83``; chips ``software/firmware/snprom/l1-requests.md`` at
+       ``676d4eae``, not yet independently reviewed in this repository).
 
        Values: *inferred*. What a blank L1 reports is not known, because the
-       real L1 reads the masks from the board.
+       real L1 reads the masks from the board. That the processor count is
+       the sum over the links is *inferred*.
 
    * - ``0000`` reboot, to the controller task 3 (destination ``0x0ffff003``;
        one string, ``* rst`` or ``p <partition> rst``)
@@ -218,7 +240,9 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        the Micron MT9VDDT6472A table (Table 21 of its datasheet, rev. B)
        byte for byte, 2 GiB in all, with byte 63 the sum of bytes 0 to 62.
        Bytes 72 and up, which the datasheet calls variable data, read as
-       zero. Every other slot, including 14, 15, 22 and 23, answers -104.
+       zero. Every other slot, including 14, 15, 22 and 23, answers -104. A
+       link whose ``dimms`` property is false answers -104 in all 16 slots
+       (ids 8 to 23), whatever the selector.
        An offset of 256 or more, or a selector above 4, is -105. A selector
        other than 4 on a DIMM is -104. Fewer than four arguments is -100.
        A read of 64 bytes is the most the PROM sends and the most the model
@@ -229,6 +253,10 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        chassis area. For both, an offset of 512 or more is -105. Device 98 (the Prism riser, which
        a 350 asks for only when its type is ``O``) answers -104.
      - Frame and statuses: software expectation.
+
+       No DIMM in all 16 slots, for a node with no memory: *software
+       expectation* of the PROM's path for it (:ref:`Remote nodes
+       <sgi-sn2-l1-remote>`).
 
        DIMM module: *approximation*. The DIMMs of a real Altix 350 are not
        known, so this is a part chosen so that the PROM sizes 2 GiB, with the
@@ -254,7 +282,8 @@ machine may show that nothing is sent. Each answer is traced
 (``sgi_l1_sn2_estimate``) and logged under ``LOG_UNIMP``.
 
 The requests from ``0003`` on take no arguments, except ``0006``. One sent
-with arguments is not answered.
+with arguments is not answered. Every link answers the whole table; only the
+values named above differ per link.
 
 Any other valid request is not answered either. That covers a code with no
 row above, a request with a shape the row does not describe, a chunk code
@@ -277,14 +306,162 @@ pass-through console mode; the model forwards them always. The PROM drops a
 frame unless a console poll is outstanding, so input is only seen once it
 reads the console.
 
+.. _sgi-sn2-l1-links:
+
+Links
+-----
+
+The ``links`` property (1 or 2, default 1) sets how many node links the
+brick's L1 opens. Each link is its own Chardev (``sgi_l1_sn2_link_at()``,
+``sgi_l1_sn2_link()`` being link 0) with its own frame decoder and reply
+queue, so a full UART on one never holds up the other. The link a request
+arrives on tells the L1 which node asked, because requests carry no node
+selector (*inferred*). Link ``n`` is slab ``n``: byte-identical requests get
+slab 0 on link 0 and slab 1 on link 1. All three of these are *software
+expectation* of the shipped L1 1.62.1 and the PROM, which stamps each frame
+with the slab and answers per link (chips
+``software/firmware/snprom/l1-requests.md`` at ``676d4eae`` and sysco
+``software/firmware/l1/cbrick-console-routing-1.62.1.md`` at ``636cb83``, not
+yet independently reviewed in this repository). ``000e`` certainly reads the
+slab from the request's tag; ``0010`` does not, it is the same reply on both
+links (see its row). Other handlers that may read the slab were not read.
+Which physical node sits on which link is *unknown*.
+
+``brick-type`` is the type ``0003`` and ``0013`` report. A C-brick reports
+``0x35``; the L1 takes it from the ``IP41`` product name of its board
+record and opens two links for it (chips ``platforms/sn2/altix-3000.md`` at
+``d1dd9dd`` and ``d95b883``, *software expectation*). That a real board record says ``IP41``
+is *inferred*, and the record's contents are *unknown*. The PROM folds ``5``
+to ``c`` before it builds the module word, so the kernel sees ``c``
+(*inferred*). The machine decides which brick type goes with which ``links``
+value: nothing in the device ties them, although the L1 opens two links for
+type ``5`` and one for ``O`` (*software expectation*).
+
+Each link has its own ``cpus`` (``cpus`` for link 0, ``link1-cpus`` for link
+1) and ``dimms`` (``dimms``, ``link1-dimms``), and a node count shared by
+the brick. A link with no processor is a headless node. A node's answers
+here and its ``SH_SCRATCH2`` identity word must agree on rack, bay, slot and
+slab; the PROM's duplicate-node comparison masks the type byte out, so a
+differing type letter does not break it (chips ``cfca696``, *software
+expectation*). Every node also needs a valid identity word (low byte
+``0x6c``): any other value makes the PROM print a failure message and store a
+type-0 geoid (*software expectation*, chips ``cfca696``).
+``sgi_l1_sn2_identity_word_slab()`` builds the word with the
+slab at bits 18:16 (slab 1 with rack 1, bay 1: ``0x0411006c``).
+
+.. _sgi-sn2-l1-remote:
+
+Remote nodes
+------------
+
+While the first node's PROM discovers the second node's memory it sends
+requests to the second node's UART, which the L1 answers on the second link
+(chips ``software/firmware/snprom/numalink-neighbours.md`` at ``b5d1c52e`` and
+sysco ``software/firmware/l1/sn2-remote-node-replies-1.62.1.md`` at
+``a2495e7f``, *software expectation* of the PROM, read from the shipped L1; not
+yet independently reviewed in this repository). After the PROM has built its
+record for a memory-less node it reaches that node on request slot 9: those
+frames carry header byte 9 and want ``0x20 | 9`` back, and the model echoes
+the request's header whatever it is. A request that goes unanswered costs the
+PROM a 3.3 s wait on its own clock. With a silent L1 the display request of
+the PROM's failure routine can open on that slot and fail too, and the
+failure re-enters once per free slot, up to about eleven further waits (read
+from code, not run). Answering the requests avoids it, which is why the model
+answers every row below.
+
+The nine requests the PROM sends a node that has no DIMM are:
+
+* ``0003``, ``000e`` and ``0013``, answered at once, and again after the
+  record is built, because the new record's cache is empty.
+* ``0006`` reads 16 DIMM records per node, bank-major. A node with no memory
+  answers -104 to all 16 (``ff ff ff 98``, count 0); the PROM then marks the
+  node memory-less and goes on. Otherwise the answers are SPD images with a
+  valid byte-63 checksum (the model's table). Each bank's reads are followed
+  by ``0003`` and ``000e``.
+* ``0006`` for device 1 (the board information area) and ``0010``, sent after
+  slot 81 and answered as for any node.
+* ``100b`` (the PROM version, three integers), twice: once during the set-up
+  and once when it sets up the I/O side. It gets no reply on a link with no
+  processor: the real L1 sends none, and the PROM waits 3 s each time. A link
+  with processors keeps the estimate above, because the PROM behind it would
+  park without it. The request is the same whichever PROM sends it, so the
+  link's processor count is the only thing the model can tell them apart by
+  (*approximation*).
+* ``1005`` display text, from the PROM's failure routine and its memory-bank
+  check: acknowledged, -100 for no argument and -102 for a first argument
+  that is not a string.
+
+All nine are *software expectation*. Any other request is a finding: the
+model logs it under ``LOG_UNIMP`` with its link and sends no reply. It never
+answers one with a made-up success.
+
+.. _sgi-sn2-l1-console:
+
+Console routing
+---------------
+
+With more than one link the model follows the shipped C-brick L1's console
+rules (sysco ``software/firmware/l1/cbrick-console-routing-1.62.1.md`` at
+``636cb83``, *software expectation*; not yet independently reviewed in this
+repository). With one link the model keeps its older behaviour above: output
+always shown, input always forwarded. With more than one link the console
+shows nothing until the operator types Ctrl-D.
+
+* The L1 starts outside console mode. Ctrl-D enters console mode and Ctrl-T
+  returns to the prompt, as the operator mode above. Node output is shown
+  only in console mode and is dropped otherwise. The model keeps one flag
+  for the real L1's two non-console states, the one it starts in (left on
+  Ctrl-D) and the prompt (left on Ctrl-D or on Enter after a command), and
+  accepts both keys in either (*approximation*).
+* Output from both nodes is forwarded in arrival order with no node tag.
+  The frame's low five header bits are the node's console index.
+* Typed input has one target for the whole console. Each slab has a cell
+  holding the console index of its last frame. Every console frame, shown or
+  dropped, writes its slab's cell and retargets to the lowest slab whose cell
+  is 4, and to the sender if none is. So when both nodes print at index 4,
+  keys arrive on slab 0's UART whichever node spoke last. The input frame
+  carries the target's console index.
+* A reset returns to the prompt with the target on slab 0.
+
+The L1's ``select`` command writes the same per-slab cell, so a console it
+selects sticks until the selected slab sends another index. The model does
+not implement ``select``. It also does not model: a third output-suppress
+word, the Ctrl-X path that hands events to another consumer, the ``select
+disable`` and ``select filter`` switches (which stop or drop node output),
+and events from source task 4, which skip the console-mode test.
+
+The following are *unknown*: the initial target (the model uses slab 0), what
+a PROM that is not the partition master prints on the master-only stream,
+which node of a pair becomes partition master, whether another node can bind
+the ``r`` console through a later SAL call (the boot path binds it only on the
+partition master, and who calls the later call is not known), and the default
+of the L1's setting 8 (PPP or raw) in 1.62.1.
+
+.. _sgi-sn2-l1-mailbox:
+
+Mailbox front end
+-----------------
+
+A :term:`NUMAlink` router's L1 mailbox connects to a link Chardev as the node UART
+does, so the frame code is shared. A mailbox passes frames in 64-bit words
+of eight bytes padded with ``7e``, and takes replies the same way (*software
+expectation*, chips ``software/firmware/snprom/numalink-neighbours.md``). The
+decoder already ignores repeated flags, and the reply queue hands out only
+what the consumer says it has room for, so a word-at-a-time consumer works
+unchanged. Such an L1 is one link, ``cpus`` 0, with no ``chardev`` console
+(no processor runs behind a router's L1, so it gets no console line). What
+that L1 answers for module id, slot and slab is a stand-in choice: the
+router's L1 index and its L2 address are not printed. *approximation*.
+
 Integration and state
 ---------------------
 
 A platform selects ``CONFIG_SGI_L1``, creates a ``sgi-l1-sn2`` device with
-the ``rack``, ``bay``, ``partition`` and ``cpus`` properties and an optional
-``chardev`` for the console, realizes it, and connects the node's 16550 to
-the chardev the device creates (type ``chardev-sgi-l1-sn2``, returned by
-``sgi_l1_sn2_link()``) through that UART's ``chardev`` property. The
+the ``rack``, ``bay``, ``partition``, ``cpus``, ``dimms``, ``links``,
+``brick-type``, ``link1-cpus`` and ``link1-dimms`` properties and an optional
+``chardev`` for the console, realizes it, and connects each node's 16550 to
+the chardev the device creates for it (type ``chardev-sgi-l1-sn2``, returned by
+``sgi_l1_sn2_link_at()``) through that UART's ``chardev`` property. The
 controller has no
 MMIO registers. The platform owns UART spacing, interrupts and mapping. SAL
 5.04 uses an eight-byte register stride at local address
@@ -294,7 +471,10 @@ UART's stride.
 The receive callback runs synchronously under the UART's BQL. Device reset
 clears partial-frame, escape and overflow state, the reply queue and the
 operator mode. The device's own migration section (``sgi-l1-sn2``, version
-1) carries those fields and the typed-ahead operator line. The shared decoder
+1) carries those fields for link 0 and the typed-ahead operator line. A
+subsection (``sgi-l1-sn2/links``) carries link 1 and the console target, and
+is sent only by a brick with more than one link, so a one-link stream is
+unchanged. The shared decoder
 checks the FCS at the closing flag, so a frame may continue across migration,
 including between the two bytes of an escape.
 
@@ -341,3 +521,16 @@ status-0 reply that the PROM-side contract gives, a receive FIFO that takes
 four bytes at a time, a reply held by a full FIFO across reset and
 migration, and that a request with no known reply is logged, gets no
 reply and does not stop the VM.
+
+The brick tests add a two-link L1 and check: slab 0 and 1, type ``0x35`` and
+the same all-slab ``0010`` reply for the same bytes on both links; the 16 DIMM
+reads with no DIMM (-104) and with checksummed images; no reply to ``100b``
+on a link with no processor and the estimate on one with; ``1005`` (with the
+-102 case), the board area, ``0003`` and ``0010`` on request slot 9 of the
+second link, including a headless slab; an unlisted request refused with its
+link in the log; console routing (output only in console mode, keys to slab 0
+when both print at index 4, retargeting, a frame dropped at the prompt still
+retargeting, Ctrl-T, reset); migration with a frame in flight and with a
+queued reply on link 1; that only a two-link stream carries the links
+subsection; independent reply queues; and a mailbox consumer that sends and
+takes eight-byte words.
