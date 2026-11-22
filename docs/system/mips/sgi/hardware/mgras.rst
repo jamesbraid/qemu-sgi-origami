@@ -14,21 +14,50 @@ ESI, ESI with texture, ESSI and EMXI. Each board presents one XIO widget,
 built around the HQ4 host interface, with one or two GE11 or GE12 geometry
 engines, one or two RE4 raster engines, two PP1 pixel processors per
 raster engine, and on the textured boards one TE1 texture engine and its
-TRAM per raster engine. QEMU models the family as ``sgi-mgras`` in
-``hw/misc/sgi-mgras.c``, with the raster engine and DMA in
-``sgi-mgras-raster.c``, scanout in ``sgi-mgras-display.c``, texture in
-``sgi-mgras-texture.c`` and the OpenGL command subset in
-``sgi-mgras-gl.c``; ``hw/display/sgi/`` holds the scanout, display-list
-work and DMA code it shares with the other SGI graphics heads. The
-``product`` property picks the board; the default is ``si``. The
-``octane``, ``octane2``, ``origin2000-deskside``, ``origin2000-rack`` and
-``origin200-gigachannel`` topologies offer it in their graphics slots
-(:ref:`sgi-ip30-graphics`, :ref:`sgi-sn-graphics-pipes`), and the overview
-of all three graphics families is :ref:`sgi-graphics`.
+TRAM per raster engine. The ``product`` property picks the board; the
+default is ``si``. The ``octane``, ``octane2``, ``origin2000-deskside``,
+``origin2000-rack`` and ``origin200-gigachannel`` topologies offer it in their
+graphics slots (:ref:`sgi-ip30-graphics`, :ref:`sgi-sn-graphics-pipes`), and
+the overview of all three graphics families is :ref:`sgi-graphics`.
 
 .. seealso::
 
    Platform pages: :ref:`sgi-ip30`, :ref:`sgi-ip27`, :ref:`sgi-sn`.
+
+QEMU models the family as ``sgi-mgras`` in two parts, both needing the Rust
+library: a build without it (``HAVE_SGI_GPU``) has no ``sgi-mgras``. The engine,
+``rust/sgi-mgras`` with its call contract in
+``rust/sgi-engine/include/iris_engine.h``, is a copy of the Iris engine of the
+same name and is the board behind the host interface: the command FIFO and
+its parser, the raster engines, texture, DMA through the mapping port, the
+display control bus (colour maps, DAC, XMAP, VC3) and the picture composed
+from the pixel memory. The C shell, ``hw/misc/sgi-mgras.c``, is the HQ4 front
+and the widget around the engine, and owns what the engine does not have:
+
+- the widget identity, the register window and its access widths, and the
+  registers the HQ4 keeps (interrupt sources, enables and vectors, the
+  context-switch handshake, the serial-number master, the GE program
+  download ports and the plain storage words);
+- the crosstalk interrupt packets, the processor interface's graphics
+  credits and the widget error (:ref:`sgi-mgras-interrupts`);
+- DMA through the system address space or the XIO fabric, for the addresses
+  the engine asks for (:ref:`sgi-mgras-dma`);
+- the scan-out hookup: the shell takes the finished picture from the engine,
+  gives it to the console and paces the retrace
+  (:ref:`sgi-mgras-display`);
+- the option window of a video option board on the display control bus
+  (:ref:`sgi-mgras-option-window`);
+- reset, quiescence at stop and save, and migration.
+
+Everything else behind the window, from the command port to the pixels, is
+the engine's. Drawing is therefore covered by the engine's own tests in
+``rust/sgi-mgras/tests`` and the shell's contract by qtests
+(:ref:`sgi-mgras-tests`), and the page says what the engine does where a
+hardware fact is rated, without restating its arithmetic. An engine fault, a
+panic or an access that gets no progress from the engine for 30 seconds
+stops the machine with an error that names the cause. ``x-engine-inline``
+runs the engine inside each access instead of on its own thread, for tests
+that need no waits.
 
 Facts are rated as described in :ref:`sgi-ratings`. No IMPACT register
 specification is public. The model is a functional profile: it gives the
@@ -65,7 +94,7 @@ Sources
   page list on Octane.
 - MAME's Newport model at ``b1da4a1b278c``,
   ``src/devices/bus/gio64/newport.cpp``, for the VC2 timing and
-  display-ID table walk the model applies to the VC3.
+  display-ID table walk the engine applies to the VC3.
 - Published ``hinv`` and ``gfxinfo`` output of real boards:
   :src:`mimgfx-origin2000-inventory` (SI with texture, GM10 board),
   :src:`usenet-1123184831` (SI with texture, MOT10 board, Origin 200),
@@ -96,12 +125,17 @@ Sources
   is recompiled and was not matched routine by routine, so what those builds
   write to the registers is *unknown*.
 - gr4, the reverse-engineering notes on IMPACT, branch ``re`` at commit
-  ``8cb8350dfcf4365db2f2e1726b9f7398813cf23a``
-  (https://github.com/jamesbraid/gr4/commit/8cb8350dfcf4365db2f2e1726b9f7398813cf23a),
-  :src:`gr4 8cb8350dfcf4`: the raster arithmetic reference, the readings of
-  the diagnostic's raster tests, the board facts and the register names the
+  ``c86de263648f1cedb1b91a669b5e612380ba4017``
+  (https://github.com/jamesbraid/gr4/commit/c86de263648f1cedb1b91a669b5e612380ba4017),
+  :src:`gr4 c86de263648f`: the raster arithmetic reference, the readings of
+  the diagnostic's raster tests, the board facts, the captured board
+  identities, the display control bus word layout and the register names the
   raster arithmetic section uses. Its ratings are restated here, and where it
   says a fact is fitted to stored tables this page says *inferred*.
+- Iris's MGRAS engine, copied into ``rust/sgi-mgras`` with its tests. It is
+  the model, not a source for the hardware: a value that only the engine
+  holds is rated *approximation* or left unrated as the model's own, and an
+  expectation derived only from its implementation is not evidence.
 
 No IMPACT board has been measured for this model.
 
@@ -192,14 +226,19 @@ shows; GM10 revision U for plain SI is an *approximation*.
      - 2, 4 MB each
      - MOT20 ``030-1240-003`` G
 
-The model renders an E-series board exactly as its first-generation
+The model gives an E-series board the engine of its first-generation
 counterpart, an *approximation*: no capture shows GE12, the later PP1 or
-MGRAS revision 4 behaving differently to software. Every board scans out
-1280x1024, the screen the stock IRIX timing sets up. Which boards also
+MGRAS revision 4 behaving differently to software, so only the identity
+words and the PP1 revision differ (:ref:`sgi-mgras-identity`). The engine
+has three boards, chosen by the counts: Solid IMPACT (one RE4, no TRAM, for
+SI and ESI), High IMPACT (one RE4 with TRAM, for the textured boards) and
+Maximum IMPACT (two RE4s with TRAM, for MXI and EMXI and also for SSI and
+ESSI). The SSI and ESSI therefore have texture the board does not report,
+an *approximation*. Every board shows 1280x1024 until the guest loads its
+video tables, the screen the stock IRIX timing sets up; the engine then
+takes the size from them (:ref:`sgi-mgras-display`). Which boards also
 drive 1600x1200 is *unknown*: the report's feature list gives it to MXI
-alone while its Table 4.3 lists SI and SSI visuals at that size. The model
-has no mode change. A board whose descriptor named a screen wider than
-1280 pixels would be refused at realize.
+alone while its Table 4.3 lists SI and SSI visuals at that size.
 
 Published Octane inventories give each IMPACT board, single- or
 double-width, one widget and one serial-number record, *observed*
@@ -251,13 +290,14 @@ this is *software expectation* from the kernel and ``hinv`` binaries:
 - ``0x071708``, byte: CMAP revision in bits 2:0, RA revision in bits 6:4;
   bit 7 clear means a video option is fitted (*inferred*: the kernel's
   board-information path reports a video option from it, and the IRIX
-  ``impact.so`` video library module takes a board only when that report
-  is set). The model clears it when a :doc:`galileo` board is attached
-  to the option window, and reads it set otherwise. Limitation: that
-  mapping from "video option fitted" is inferred, so any other board
-  attached to the window would also clear the bit, and the Octane's other
-  video options are *unknown*. A capture of a fitted board's byte, or a
-  disassembly of the kernel's option probes, would settle it.
+  ``impact.so`` video library module takes a board only when that report is
+  set). The model clears it while an option board, in practice the
+  :doc:`galileo` board, is attached to the option window
+  (:ref:`sgi-mgras-option-window`) and reads it set otherwise. The
+  mapping from "video option fitted" is *inferred*, so any other board attached
+  to the window would also clear the bit, and the Octane's other video options
+  are *unknown*. A capture of a fitted board's byte, or a disassembly of the
+  kernel's option probes, would settle it.
 - ``0x071d00`` under XMAP index byte 4: the PP1 revision in bits 2:0.
 - ``0x02c578``: the RE4 revision in bits 7:4.
 - ``0x028004``: after the GE program verifies, the low byte is the GE
@@ -359,11 +399,14 @@ where each board's values come from.
 
 Every board answers HQ revision 2, RE4 revision 2, VC3 revision 0 and RA
 revision 0, with ``0x071708`` bit 7 set (no video option), as every capture
-prints; no capture has a video option fitted. The model clears that bit when
-an Octane Digital Video board is attached. Bit 7 of ``0x072488``, never read
-by IRIX, is 0, and the ``0x072408`` bytes beyond "path present" or "path
-absent" are an *approximation*: IRIX maps fields 0, 1 and 2 alike to four
-TRAMs. Writes to ``0x072408`` and ``0x072488`` do not change these answers.
+prints; no capture has a video option fitted. The model clears that bit
+while an option board is attached, which is the Octane Digital Video board
+(:doc:`galileo`). The VC3 revision field, bits 7:6 of VC3
+register ``0x1f``, is read-only, so a guest's write to it does not change the
+answer, an *approximation*. Bit 7 of ``0x072488``, never read by IRIX, is 0,
+and the ``0x072408`` bytes beyond "path present" or "path absent" are an
+*approximation*: IRIX maps fields 0, 1 and 2 alike to four TRAMs. Writes to
+``0x072408`` and ``0x072488`` do not change these answers.
 
 ``0x071308`` answers monitor ID ``0xf`` in bits 7:4 on every board, what
 every decoded Origin capture prints and what selects the kernel's stock
@@ -374,18 +417,23 @@ a board whose two CMAP revisions differ or fall outside 2 to 3, *software
 expectation*. Bit 3 is 0, an *approximation*. A 32-bit read returns the
 byte in bits 31:24.
 
-``0x028004`` holds the descriptor's GE revision from reset until the first
-HQ query (:ref:`sgi-mgras-hq-commands`), then that query's answer. When a
-real board replaces its revision is *unknown*. ``0x028000`` answers 0, an
+``0x028004`` holds the board's GE revision, which the shell gives the engine
+in its configuration, from reset until the first HQ query
+(:ref:`sgi-mgras-hq-commands`), then that query's answer. When a real board
+replaces its revision is *unknown*. ``0x028000`` answers 0, an
 *approximation*, kept distinct so a guest that took its revision there
 would see the difference.
 
-The ESI, ESI with texture, ESSI and EMXI descriptors answer PP1 revision 4
-or 7 because the captures print ``PP1 rev E`` and ``H``. The stock IDE
-diagnostic reads the same register as the XMAP revision and passes only 0
-or 1, so it would fail every E-series board as described here. Which side
-is right is *unknown*; ``gfxinfo -v`` and the IDE tests from one E-series
-board would settle it.
+The shell gives the engine each board's PP1 revision, the captured one: A
+(0) on the GE11 boards, E (4) on the ESI boards and H (7) on the two-GE
+E-series boards, and the XMAP answers it at configuration index 4
+(:src:`gr4 c86de263648f devices/mgras/board-identity.md section "Captured values"`,
+*inferred*). The stock IDE diagnostic reads the same register as the XMAP
+revision and passes only 0 or 1, so it would fail every E-series board as
+described here; gr4 records the conflict as open
+(:src:`gr4 c86de263648f devices/mgras/board-identity.md section "Open questions"`).
+Which side is right is *unknown*; ``gfxinfo -v`` and the IDE tests from one
+E-series board would settle it.
 
 .. _sgi-mgras-board-record:
 
@@ -412,9 +460,15 @@ Register map
 ============
 
 The board decodes a 2 MiB window, big-endian. Offsets below are from its
-start. Registers are 32 bits unless the width column says otherwise, and
-an aligned 64-bit access to a 32-bit register reads it zero-extended or
-writes its low word. Reset is a cold reset of the device. Window offsets
+start. Registers are 32 bits unless the width column says otherwise. The
+shell keeps the HQ4 front's registers itself: an aligned 64-bit read of one
+returns it zero-extended, and a 64-bit write to it is ignored, logged and latches the widget error. It
+passes the rest to the engine, which answers them at its own host window
+(``0x020000`` status, the flag ports, the command FIFO, the GE read-back,
+the raster window at ``0x02c000``, the HQ program memory and the whole
+display control bus, ``0x070000`` to ``0x077fff``); the notes name those
+registers, and the engine's width and data-position rules apply to them
+(:ref:`sgi-mgras-dcb`). Reset is a cold reset of the device. Window offsets
 ``0x020000`` to ``0x020400``, ``0x040000`` to ``0x040030``, ``0x071c00``
 and ``0x072000`` match OpenBSD ``impactreg.h``, *software expectation*.
 Every other placement, value and side effect is what the IRIX 6.5.30
@@ -556,10 +610,12 @@ otherwise.
    * - ``0x020000``
      - HQ status
      - 32
-     - ``0x13``
+     - ``0x53``
      - R
-     - Bits 0 (raster sync), 1 (idle) and 4. Reads ``0x10`` for at most
-       500 ms of continuous display-list work. Writes ignored.
+     - Engine. Bits 0 (HQ idle) and 1 (board idle) read set while the engine
+       has no queued work and clear while it has, and bits 4 and 6 read set.
+       Bit 6 has no source (:ref:`sgi-mgras-hq-commands`). Writes ignored.
+       *approximation*.
    * - ``0x020008``
      - FIFO status
      - 32
@@ -572,6 +628,8 @@ otherwise.
      - 0
      - RW, W1S
      - Reads the flag word.
+       Engine; bits 6, 10 and 19, which the engine uses itself, read as
+       written. *software expectation*.
    * - ``0x020018``
      - HQ flags clear
      - 32
@@ -595,37 +653,39 @@ otherwise.
      - 32
      - 0
      - R
-     - Always idle.
+     - Engine. Reads 0. *approximation*.
    * - ``0x020200``
      - DMA status
      - 32
      - 0
      - R
-     - Always idle.
+     - Engine. Reads 0. *approximation*.
    * - ``0x020400``
-     - Normal FIFO
+     - Command FIFO
      - 64
      - none
      - W
-     - OpenBSD's raster packet (:ref:`sgi-mgras-normal-fifo`).
+     - Engine. The command FIFO takes OpenBSD's raster packet
+       (:ref:`sgi-mgras-normal-fifo`). *software expectation*.
    * - ``0x028000``
      - GE word 0
      - 32
      - 0
      - R
-     -
+     - Engine. *approximation*.
    * - ``0x028004``
      - GE revision and query answer
      - 32
      - GE rev
      - R
-     -
+     - Engine. The board's GE revision until the first query, then the
+       query's answer (:ref:`sgi-mgras-identity`). *approximation*.
    * - ``0x02c1c4``, ``0x02d1c0``
      - Raster data port
      - 32
      - none
      - R
-     - :ref:`sgi-mgras-raster`.
+     - Engine. :ref:`sgi-mgras-raster`. *software expectation*.
    * - ``0x02c574``
      - RDRAM data
      - 32
@@ -638,13 +698,15 @@ otherwise.
      - see notes
      - R
      - ``0x100``, RE4 revision in 7:4, selected RE in 3:2, RE count less
-       one in 1:0.
+       one in 1:0. The selected RE is raster register ``0x112`` bits 1:0 as the
+       engine holds it. A write reaches the raster window at the same offset.
    * - ``0x040000``-``0x040030``
      - FIFO thresholds
      - 32
      - 0
      - RW
-     - Thirteen words, stored.
+     - Thirteen words, stored; ``0x040000`` and ``0x040008`` also set the
+       engine's command FIFO high and low marks.
    * - ``0x040068``-``0x040088``
      - Scheduler words
      - 32
@@ -662,7 +724,7 @@ otherwise.
      - 32
      - 0
      - RW
-     - 5,120 words; reads return bits 23:0.
+     - Engine. 5,120 words; reads return bits 23:0. *approximation*.
    * - ``0x058040``-``0x05804c``
      - GE program ports
      - 32
@@ -687,30 +749,42 @@ otherwise.
      - 0
      - RW
      - 64 words, stored; ``0x061038`` is a separate stored word.
+   * - ``0x070008``
+     - Option board ID
+     - 8
+     - ``0xff``
+     - R
+     - Reads ``0xff`` with no option board attached
+       (:ref:`sgi-mgras-option-window`). *software expectation*.
    * - ``0x070c30``
      - CMAP selector
      - 16
      - 0
      - RW
-     - :ref:`sgi-mgras-display`.
+     - Engine. The register select and device of the address are gr4's
+       decode of the display control bus
+       (:src:`gr4 c86de263648f devices/mgras/registers.md section "Word DCB_ADDR"`,
+       *inferred*; :ref:`sgi-mgras-dcb`).
    * - ``0x070d18``
      - CMAP data
      - 32
      - 0
      - RW
-     - Auto-increments.
+     - Engine. Auto-increments; the entry's colour is bits 31:8 of the
+       word. *approximation*.
    * - ``0x070d88``
-     - VC3 word
+     - Colour map command
      - 8 (write), 32
      - 0
      - RW
-     - Stored.
+     - Engine. Stored in both colour maps' command register, which
+       the picture does not use. *approximation*.
    * - ``0x071208``
-     - Display status
+     - Colour map status
      - 8, 32
      - ``0x08``
      - R
-     - Fixed.
+     - Engine. Fixed: ready for writes. *approximation*.
    * - ``0x071308``
      - Monitor ID, CMAP 0 revision
      - 8, 32
@@ -722,13 +796,14 @@ otherwise.
      - 8, 32
      - see notes
      - R
-     - :ref:`sgi-mgras-identity`.
+     - :ref:`sgi-mgras-identity`. Bit 7 reads clear while an option board is attached.
    * - ``0x071810``
      - DAC address
      - 16
      - 0
      - RW
-     - Register number in bits 15:8.
+     - Engine. Register number in bits 15:8, read back as written.
+       *software expectation*.
    * - ``0x071811``
      - DAC register number
      - 8
@@ -740,75 +815,90 @@ otherwise.
      - 16 (write), 32
      - 0
      - RW
-     - The high byte loads the next gamma entry. Reads the last value
-       written.
+     - Engine. The 16-bit store loads the next gamma component, red,
+       green, blue, then the next row: bits 9:2 from the high byte and bits 1:0 from
+       the low byte's low two bits. Reads 0. *approximation*.
    * - ``0x071910``
      - DAC register data
      - 8
      - see notes
      - RW
-     - One byte of the addressed DAC register.
+     - Engine. One byte of the addressed DAC register. *software expectation*.
    * - ``0x071988``
      - DAC mode
      - 8, 32
      - 0
      - RW
-     - Stored.
+     - Engine. Stored. *approximation*.
    * - ``0x071c08``
      - ``PP1SELECT``
      - 8 (write), 32
      - 0
      - RW
-     - :ref:`sgi-mgras-dual-re`.
+     - Stored and read back as written, whatever the XMAP index. The engine
+       keeps one XMAP register file and does not route by it
+       (:ref:`sgi-mgras-dual-re`). *approximation*.
    * - ``0x071c88``
      - XMAP index
      - 8
      - 0
      - RW
-     - Index in bits 6:2.
+     - The index as written, which the registers from ``0x071d00`` on use:
+       the kernel writes 4 here before it reads the PP1 revision
+       (:src:`gr4 c86de263648f devices/mgras/board-identity.md section "The identity reads, in the order IRIX makes them"`,
+       *software expectation*).
    * - ``0x071d00``, ``0x071d08``
      - XMAP configuration
      - 32
      - 0
      - RW
-     - Per PP1. ``0x071d08`` also takes byte writes. ``0x071d00`` reads
-       the PP1 revision under index byte 4 and 1 under index byte 8.
+     - One configuration word, which a byte or word write reaches from
+       index 0 to 3. ``0x071d08`` also takes byte writes. ``0x071d00`` reads
+       the PP1 revision under index 4 (:src:`gr4 c86de263648f
+       devices/mgras/registers.md section "Word PP1_REVISION"`, *inferred*) and
+       1 under index 8, an *approximation*.
    * - ``0x071d80``
      - XMAP buffer select
      - 32
      - 0
      - RW
-     - 32 entries per PP1.
+     - One word for each index; the scan-out uses index 0. *approximation*.
    * - ``0x071e00``
      - XMAP main mode
      - 32
-     - ``0x7a4``
+     - 0
      - RW
-     - 32 entries per PP1.
+     - One mode word for each window ID, at index 4 times the ID. *approximation*.
    * - ``0x071e80``
      - XMAP overlay mode
      - 32
      - 0
      - RW
-     - 32 entries per PP1.
+     - One mode word for each window ID, at index 4 times the ID. *approximation*.
    * - ``0x071f00``
-     - PP1 status
+     - XMAP buffer pointers
      - 32
-     - 1
-     - R
-     - Fixed; writes ignored.
+     - 0
+     - RW
+     - The word at the current index, read back as written. Index 0 holds
+       the scan-out page pointers; the engine shows the stock 1280x1024
+       pointers until it is written. *approximation*.
    * - ``0x071f80``
-     - PP1 sync
+     - XMAP raster link
      - 32
-     - ``0x101``
+     - ``0x10101``
      - R
-     - Fixed; writes ignored.
+     - Fixed: the engine's answer for the register gr4 names ``RE_RAC``,
+       writes ignored. *approximation*.
    * - ``0x072008``
      - VC3 index
      - 8, 32
      - 0
      - W
-     - A 32-bit write takes bits 31:24.
+     - Engine. The kernel writes the register number here before it reads
+       VC3 register ``0x1f``
+       (:src:`gr4 c86de263648f devices/mgras/board-identity.md section "The identity reads, in the order IRIX makes them"`,
+       *software expectation*).
    * - ``0x072038``
      - VC3 index and data
      - 32
@@ -820,7 +910,8 @@ otherwise.
      - 16, 32
      - 0
      - R
-     - The indexed register; a 32-bit read puts it in bits 31:16.
+     - The indexed register; a 32-bit read puts it in bits 31:16. Register
+       ``0x0b`` reads the beam's line (:ref:`sgi-mgras-dcb`). *inferred*.
    * - ``0x072190``
      - VC3 SRAM data
      - 16, 32
@@ -831,20 +922,22 @@ otherwise.
      - Board version 0
      - 32
      - per board
-     - RW
-     - Reads the TRAM byte; writes are kept for the timing reference.
+     - R
+     - Reads the TRAM byte (:ref:`sgi-mgras-identity`); writes ignored,
+       an *approximation*.
    * - ``0x072488``
      - Board version 1
      - 8, 32
      - per board
      - R
-     - A byte read returns the byte itself.
+     - A byte read returns the byte itself; writes ignored. *approximation*.
    * - ``0x073c08``, ``0x073c88``
-     - I2C data and strobe
+     - Probe data and strobe
      - 8, 32
      - 0
      - RW
-     - Data is stored; the strobe reads 0 and ignores writes.
+     - Slot 15's registers for register selects 0 and 1, each read back as
+       written (:ref:`sgi-mgras-dcb`). *approximation*.
    * - ``0x120400``
      - Command port
      - 32, 64
@@ -866,8 +959,133 @@ otherwise.
 
 The widths are the ones the model accepts. Byte reads are accepted only
 at ``0x071208``, ``0x071308``, ``0x071708``, ``0x071910``, ``0x071988``,
-``0x071c88``, ``0x072488``, ``0x073c08`` and ``0x073c88``; halfword reads
-only at ``0x071810``, ``0x0720b0`` and ``0x072190``.
+``0x071c88``, ``0x072488``, ``0x073c08`` and ``0x073c88``, in the option
+window (:ref:`sgi-mgras-option-window`) and in slot 11 at ``0x072c00``; halfword reads only at
+``0x071810``, ``0x0720b0`` and ``0x072190``. Any other width at a register
+raises the widget error (:ref:`sgi-mgras-interrupts`).
+
+.. _sgi-mgras-dcb:
+
+Display control bus
+-------------------
+
+The window from ``0x070000`` to ``0x077fff`` is the display control bus, the
+board's side bus to its video chips, and the engine decodes all of it. gr4
+reads each 1 KB of the window as one device and the rest of the address as
+the transaction: bits 9:7 choose the device's register, bits 4:3 the width
+in bytes (0 meaning 4), bit 5 asks the chip to advance its register select
+and bit 6 packs data
+(:src:`gr4 c86de263648f devices/mgras/registers.md section "Word DCB_ADDR"`),
+*inferred*. The engine models device 3 (``0x070c00``, both colour maps at
+once), 4 and 5 (colour map 0 and 1), 6 (the DAC), 7 (the XMAP), 8 (the VC3)
+and 9 (the board-version bytes), and device 11, which reads 0 and ignores
+word writes, an *approximation*. That the same assignment holds on the
+hardware is *inferred*: it is the placement of every register the kernel and
+X server use. Any other slot has one scratch register for each register
+select that reads back what was written, an *approximation*, unless an option
+board answers it first (:ref:`sgi-mgras-option-window`).
+
+IRIX probes slot 15. The kernel's I2C probe routine writes the strobe byte
+``0x40`` to ``0x073c88``, writes a test byte ``0x55`` and, if that fails,
+``0xaa`` to ``0x073c08``, strobes again and reads ``0x073c08`` back, taking a
+match as a device present, *software expectation* from a live trace; no kernel
+image or routine address is given for it. The model reads both registers back
+as written, an *approximation* that satisfies the loopback, and accepts byte
+accesses to them. gr4 places the
+Corona I2C controller and the multi-channel option's registers in device 11,
+at ``0x072c08`` and following
+(:src:`gr4 c86de263648f devices/mgras/MGRAS.h`), and records the kernel's
+probe of that option as a byte write of ``0xff`` to ``0x072c08`` and a read of
+``0x070008`` (:src:`gr4 c86de263648f devices/mgras/registers.md section "Word MCO_ID"`),
+*inferred*. The two placements are not reconciled: which slot hosts the I2C
+controller is *unknown*. The shell lets byte accesses to slot 11 through
+the width check: a byte write there is accepted and ignored and a byte read
+returns 0, with no widget error, an *approximation* that may be wrong for the
+option's probe.
+
+The data of a register rides in the most significant bytes of a word access:
+a register one byte wide is bits 31:24 of a 32-bit load, a three-byte one
+bits 31:8, and on a 64-bit access the same in the upper word. The kernel
+loads the board-version bytes as words and takes the top byte (it reads the
+monitor ID as a byte), and the VC3 data register's 32-bit read puts it in
+bits 31:16, both *software expectation* from the kernel binary. The engine applies the same
+rule to every register of the bus, an *approximation* for the registers no
+software reads at that width.
+
+The XMAP's registers follow the select in bits 9:7: 0 is ``PP1SELECT``, 1 the
+index, 2 the configuration word, 3 the buffer select, 4 and 5 the main and
+overlay modes, 6 the display buffer pointers and 7 the register gr4 names ``RE_RAC`` (:src:`gr4 c86de263648f devices/cmap/CMAP.h`,
+*inferred*). Index 4 of the configuration select is the PP1 revision
+(:src:`gr4 c86de263648f devices/mgras/board-identity.md section "The identity reads, in the order IRIX makes them"`).
+gr4's constants ``XMAP_REG_REV`` (``0x24``) and ``XMAP_REG_FIFO_CAP``
+(``0x28``) name index 4 and index 8 only if the ``0x20`` is a flag on the
+index, an assumption. The engine answers 1 at index 8. That the stock IDE
+diagnostic's XMAP test wants a low nibble of 1 and the kernel polls the value
+nonzero before each display-mode write is the engine's own comment, with no
+image address behind it, so the answer is *inferred*; the real value is
+*unknown*. The mode registers reset to 0 and the display buffer
+pointers read 0 until written, and gr4 gives no reset value for either, so each
+is an *approximation*. The link register reads ``0x00010101`` and ignores
+writes, which the engine reads as a signature for a link in sync, an
+*approximation* whose hardware value is *unknown*.
+
+The VC3's register ``0x0b``, the current scan line (:src:`gr4 c86de263648f
+devices/vc3/VC3.h`, ``VC3_VERT_LINE_COUNT``, *inferred*), reads the line the
+beam is on: 0 at the start of each frame up to the frame's last line, wrapping
+once a frame of the timing the guest loaded (:ref:`sgi-mgras-display`). The
+beam starts at line 0 at the shell time of the display enable that loaded a
+new timing and moves with the shell's time. Each read also moves it 1 µs, so a
+loop that only polls the register still sweeps the frame, an *approximation*:
+a bus read's duration is *unknown*. That it counts from 0 and wraps each frame
+is *inferred* from the stock IDE diagnostic's waits, which wait for 0, then
+for at least 200, then for 0 again, *software expectation*. Before a timing
+is loaded the register advances by one on every read and wraps at 1066, an
+*approximation*. A write to it holds the value written until the
+display is next enabled by a write of register ``0x1e`` with bit 2 set: the
+stock IDE diagnostic's VC3 register test stops the timing, writes patterns to
+registers 0 to ``0x13`` and reads each back whole, *software expectation*,
+and the held value is the engine's way to give that read, an *approximation*.
+
+Registers 2 and 3 position the cursor at its top-left
+pixel plus 31, and register ``0x1d`` bits 0 and 1 enable it and bit 3 selects a
+64x64 glyph in place of a 32x32 one, *inferred* from the X server's writes and
+gr4's register names. Register ``0x1e`` bit 2 enables the display and bit 0
+the retrace interrupt, as the VC2's matching bits do in Linux ``newport.h``,
+*inferred*. Register ``0x1f``'s revision field, bits 7:6, is read-only
+(:ref:`sgi-mgras-identity`).
+
+.. _sgi-mgras-option-window:
+
+Option window
+-------------
+
+An option board that adds video to the IMPACT, the Octane Digital Video
+board (:doc:`galileo`), answers inside the display control bus. The kernel's option probe
+reads one byte at ``0x070008``, after a byte write of ``0xff`` to
+``0x072c08``, and takes ``0xff`` as no board
+(:src:`gr4 c86de263648f devices/mgras/registers.md section "Word MCO_ID"`,
+*established* there for the multi-channel option; that the Digital Video board
+answers the same probe is *inferred*). Its video driver, shipped with IRIX 6.5,
+uses four register blocks of ``0x400`` bytes at ``0x072800``, ``0x073000``,
+``0x073400`` and ``0x073800``, bytes only, *software expectation*; no
+registry id or address for that driver is recorded here. What the window is
+on the hardware is *unknown*. The probe's byte write to ``0x072c08`` is in
+slot 11, not in the window the board answers, so the model accepts and ignores
+it and the probe byte reads ``0xff`` with no board
+(:ref:`sgi-mgras-dcb`).
+
+The engine offers the shell every access to a slot it has no device for, with
+its display lock held. The shell answers the option window's addresses only:
+a byte at ``0x070008`` or in a block goes to the board attached with
+``sgi_mgras_attach_option_window``, which one board at a time may hold, and
+the shell lets those bytes past the width check that every other register
+has. With no board the probe byte reads ``0xff``, *software expectation*, and
+a block is a scratch register of the engine like any other free slot,
+an *approximation*. While a board is attached the shell reads bit 7 of
+``0x071708`` clear (:ref:`sgi-mgras-identity`). The engine keeps the shell's
+device across a reset and a state load, so a board is not detached by them.
+``x-test-option-window`` attaches a stand-in that keeps one byte for each
+slot, for the qtests.
 
 .. _sgi-mgras-interrupts:
 
@@ -895,11 +1113,12 @@ routing:
   enable the retrace interrupt, never enables it in ``0x011040`` and never
   acknowledges it on the board, *software expectation*; that bit 0 gates a
   per-frame message is *inferred* from that and the VC2's matching enable
-  bit in Linux ``newport.h``.
+  bit in Linux ``newport.h``. The shell reads the register from the engine
+  at each retrace and paces the retrace (:ref:`sgi-mgras-display`).
 - *Widget error*: the model's own error latch, pending bit 1, set by any
-  access the model rejects, sends a packet to the destination at
-  ``0x000030``/``0x000038`` when bit 1 is enabled in ``0x011040``, and
-  ``0x011048`` clears it. IRIX's default enable word ``0x3008a200`` leaves
+  access the shell rejects (a width or an offset it does not decode), sends a
+  packet to the destination at ``0x000030``/``0x000038`` when bit 1 is
+  enabled in ``0x011040``, and ``0x011048`` clears it. IRIX's default enable word ``0x3008a200`` leaves
   bit 1 clear.
 
 ``0x011040`` sets the enable bits written and ``0x011048`` clears them.
@@ -912,6 +1131,22 @@ source raised with no destination programmed sends nothing and logs
 kernel names (FIFO overflow, HQ program error, DMA address error,
 privilege violation, DMA access error) are never raised by the model.
 
+The engine's own interrupt cause is one line, which the shell reads after
+each pump of the engine: a buffer swap that reaches the HQ sets general
+source 10. The shell acknowledges it in the engine when the guest writes
+that bit to ``0x011028``. The engine raises the swap interrupt once the draws
+ahead of the swap word are finished, an *approximation*: when a real board
+raises it is *unknown*.
+
+Every processor store that the processor interface counts into the board's
+command-port page returns one credit to the node that sent it as soon as the
+engine has taken the store, an
+*approximation*: when a real board returns it is *unknown*. A store the
+engine cannot yet queue waits with the big lock released, and if the engine
+makes no progress for 30 seconds the shell stops the machine with an error
+that names the cause. On :term:`SN0` machines the credits go to the :term:`Hub`
+the store came through (:ref:`sgi-hub`).
+
 .. _sgi-mgras-hq-commands:
 
 HQ4 command port
@@ -921,19 +1156,20 @@ Command words
 -------------
 
 Once a context has been loaded (:ref:`sgi-mgras-context`), 32-bit stores
-to ``0x120400`` are command words. A header carries a class in bits
+to ``0x120400`` are command words, and the shell hands each to the engine's
+command FIFO, whose parser decodes them. A header carries a class in bits
 31:16, a register or opcode in bits 15:8 and a payload length in bytes in
 bits 7:0; the payload follows as whole words, so a 3-byte payload takes
 one word. A header with bit 31 set opens an inline data block whose byte
 length is bits 19:0, with the first byte's offset in its first word in
 bits 23:22. This framing is a *software expectation*: it is what the IRIX
 6.5.30 kernel and OpenGL client write and what the stock IDE diagnostic
-builds. A 64-bit store is two command words, the high one first. Between
-packets the model also takes a 64-bit direct raster record: the value in
-bits 31:0 and, from bit 34, a selector whose bits 14:6 name the register
-and whose other bits read ``0x60001`` (state) or ``0x70001`` (execute).
+builds. A 64-bit store goes to the engine whole, and between packets it
+carries the same numeric packet as ``0x020400`` (:ref:`sgi-mgras-normal-fifo`):
+the recordings send their execute writes this way, as ``0x001c450400000018``
+for the ``IR_ALIAS`` execute.
 
-The model decodes these classes:
+The classes IRIX sends, which the engine decodes, are:
 
 - ``0x0018``/``0x0019`` write raster register ``(class & 1) << 8 | reg``,
   and ``0x001c``/``0x001d`` write and execute it
@@ -941,38 +1177,36 @@ The model decodes these classes:
   ``0x00180004 | reg << 8`` with a value, *software expectation*.
 - ``0x0008``, ``0x000a`` and ``0x000c`` store DMA descriptor registers
   (:ref:`sgi-mgras-dma`).
-- Class 0 opcodes the HQ answers itself: ``0xa2`` (state query, three
-  arguments), ``0xa1`` (attribute query, one) and ``0x8b`` (histogram
-  query, two) put an answer at ``0x028004`` and set HQ flag 17; ``0x37``
-  (swap) raises general source 10; ``0xf2`` (sync request) does nothing,
-  since nothing is ever queued ahead of it.
-- ``0x000e0400`` sets HQ flag 16, the fence the DMA writers poll; the
-  ``0x000e0100`` read fence is consumed quietly.
-- The OpenGL client's packets, which the model executes itself
+- Class 0 opcodes the HQ answers itself: ``0xa2`` (state query), ``0xa1``
+  (attribute query) and ``0x8b`` (histogram query) put an answer at
+  ``0x028004`` and set HQ flag 17; ``0x37`` (swap) raises general source 10
+  once the draws ahead of it are finished, without waiting for a retrace.
+- ``0x000e0400`` sets HQ flag 16, the fence the DMA writers poll. IRIX also
+  sends a sync request, opcode ``0xf2``, and a read fence, ``0x000e0100``,
+  *software expectation* from the kernel and client; what the board does with
+  them is *unknown*.
+- The OpenGL client's packets, which the engine executes itself
   (:ref:`sgi-mgras-ge`).
 
 The IRIX 6.5.30 client clears flag 17, writes a query and polls the flag
 with no bound before reading ``0x028004``; the kernel enables source 10,
 writes ``0x00003700`` and sleeps until its handler sees source 10,
-*software expectation*. The model sets flag 17 as soon as a query's
-arguments arrive and answers from its own GL state or with zero, and it
-raises source 10 when it consumes the swap word, since its queue is
-always drained; each is an *approximation*, and the board's true answers
-are *unknown*. A raster, descriptor or class-0 header with more than 8
-payload words, a header with a byte length that is not whole words where
-whole words are required, and any unknown class are logged
-``LOG_UNIMP`` and their payload is discarded by length, so the next word
-parses as a header.
+*software expectation*. The engine sets flag 17 when the worker has run the
+query and answers from the GL state its parser keeps or with zero, so a read
+of the flag taken before the queued work ran lacks it; the board's true
+answers, and when it raises source 10 against its pipe, are *unknown*. Each
+is an *approximation*. The engine logs a word it does not support through
+QEMU's log (guest errors and unimplemented).
 
 HQ flags
 --------
 
 ``0x020010`` sets the bits written, ``0x020018`` clears them, and both
 read the flag word, *software expectation* from every kernel and client
-site. Flag 16 is set by the fence word and by every write-direction DMA
-kick, flag 17 by a query; the model sets neither on its own otherwise.
-Flag 20 is set and cleared by software only. The model sets flags at
-once, an *approximation*: fence completion order is *unknown*.
+site. Flag 16 is set by the fence word, flag 17 by a query; the engine sets
+neither on its own otherwise. Flag 20 is set and cleared by software only. The
+model sets flags when the engine's worker has run the word, an
+*approximation*: fence completion order is *unknown*.
 
 Status
 ------
@@ -982,29 +1216,27 @@ pixel read (about 2 s in the kernel, unbounded in the client) and for bit
 1 to be set as raster idle (3 s in the kernel, unbounded in ``glFinish``);
 no IRIX code waits for either to clear, *software expectation*. X.Org's
 driver waits for bit 0 after its DMA without a request, so the bit is
-*inferred* to read set whenever the board is idle. The model answers
-``0x13`` and, while display-list work is still running, ``0x10`` for at
-most 500 ms of continuous work, which stays inside both kernel limits;
-when the board clears either bit is *unknown*.
-
-On :term:`SN0` machines every processor store the :term:`Hub` counted on its way to the
-board returns one graphics credit to that Hub at once, because the model
-takes every word off the port before the store completes
-(:ref:`sgi-hub`).
+*inferred* to read set whenever the board is idle. The engine reads bit 6 set
+whatever the board is doing, and its meaning is *unknown*: gr4 defines bits
+0, 1, 3, 4, 7, 8 and 12 of the status word and none for bit 6
+(:src:`gr4 c86de263648f devices/hq3/registers.md`, *inferred*), so the model's
+answer ``0x53`` for an idle engine has no source, an *approximation*. While the
+engine has queued work both idle bits read clear and the model's status is
+``0x50``; when the board clears either bit is *unknown*.
 
 .. _sgi-mgras-normal-fifo:
 
 Normal FIFO
 -----------
 
-``0x020400`` takes OpenBSD's raster packet only: a 64-bit write of
-``0x0018000400000000`` with the register in bits 48:40, bit 50 for
-execute and the value in bits 31:0, *software expectation* from
-``impactreg.h``. The model draws OpenBSD's console fill (``IR_ALIAS``
-execute with ``FILLMODE`` 0) and its glyph rows (``FILLMODE``
-``0x00400018``, ``CHAR_H`` and ``CHAR_L`` executes), an *approximation*
-of the pixels. Any other packet or execute is logged ``LOG_UNIMP``; a
-write of another width is a guest error.
+``0x020400`` takes OpenBSD's raster packet: a 64-bit write of
+``0x0018000400000000`` with the register in bits 48:40, bit 50 for execute
+and the value in bits 31:0, *software expectation* from ``impactreg.h``
+(:src:`gr4 c86de263648f devices/mgras/registers.md section "Word HQ4_NUMERIC_PACKET"`:
+the layout is the driver's, what the board does with each field is not
+*established*). The engine's command FIFO decodes it, and OpenBSD's console
+fill and glyph rows draw through it. A write of 8 or 16 bits is the shell's
+guest error.
 
 .. _sgi-mgras-context:
 
@@ -1018,25 +1250,29 @@ until general source 19, writes 63 32-bit words of the incoming context
 to ``0x120400`` with no header or trailer, and sleeps until source 28.
 What the board does with the 63 words is *unknown*.
 
-The model's rule, an *approximation* of that expectation:
+The shell's rule, an *approximation* of that expectation:
 
 - A write to ``0x130500`` other than a 32-bit ``0x4fc`` after a
-  ``0x011000`` write is a guest error. A valid one starts a transaction
-  and raises source 19.
+  ``0x011000`` write is a guest error. A valid one starts a transaction,
+  starts the engine's context switch and raises source 19.
 - Writing bit 19 to ``0x011028`` acknowledges it. 32-bit words to
   ``0x120400`` before that acknowledgement are guest errors; after it,
-  the next 63 are the context image.
+  the next 63 are the context image, which the shell passes to the
+  engine's command FIFO.
 - The 63rd word completes the transaction, raises source 28 and makes the
   port a command port. No closing word is needed.
-- 64-bit writes to ``0x120400`` before any selection are ignored.
+- 64-bit writes to ``0x120400`` before any selection are dropped unless they
+  are one whole packet with a four-byte payload, which the engine takes: the
+  IP30 PROM's console draws that way.
 
-The model reads only the image words its OpenGL execution needs, to find
-the context's GL state and its window and buffers. Under clip mode 1 the
-image's rectangle 0 is the window and rectangles 1 to 3 are the parts other
-windows cover (*observed* in traces of IRIX 6.5 window validation); the model
-treats a pixel as the window's when it lies inside an odd number of enabled
-rectangles (*inferred*). Rectangle 3 under word ``0x1f``, overlapping
-rectangles, and raster-path writes under these modes have not been traced. A cold reset discards
+The engine reads the image to find the context's window, buffers and GL
+state. When other windows cover part of a GL window, the traced images
+(IRIX 6.5 window validation, *observed*) hold the whole window in screen
+mask 0 and each covered part in one of masks 1 to 3, with word 3 at ``0x13``
+or ``0x17``. The engine loads the masks into the RE4, keeps mask 0's inside
+and the other masks' outside, so GL leaves the covered parts alone. That the
+board reads word 3's bits 7:4 that way is *inferred*; overlapping masks and
+the mask 3 layout (``0x1f``) have not been traced. A cold reset discards
 any handshake in progress, including both acknowledgements. The board's
 reset retention is *unknown*.
 
@@ -1045,43 +1281,72 @@ reset retention is *unknown*.
 DMA
 ===
 
+The shell passes the mapping port and the DMA descriptor registers to the
+engine, which reads and writes guest memory itself. What it asks of the shell
+is a read or write of an address that carries a widget, which the shell
+completes in the system address space for widget 0 and through the XIO
+fabric for any other; an address that reaches no memory is reported to the
+guest-error log.
+
 Mapping port
 ------------
 
-``0x130400`` takes the same 16:8:8 headers as the command port.
-Class ``0x48`` writes its payload words into a register file of 80 words
-starting at the header's register, *software expectation* from the
-kernel. Five mapping slots ``k`` = 0 to 4 sit there: base high at
-``0x20 + 2k``, base low at ``0x21 + 2k``, index width at ``0x2b + k``,
-page count at ``0x30 + k`` and control at ``0x4b + k``. ``0x000e0100``
-closes a kernel sequence and is ignored. Classes ``0x58`` to ``0x5f`` are
-handed to the command parser as raster classes ``0x18`` to ``0x1f`` with
-their payload, because the stock IDE diagnostic writes raster registers
-this way, *inferred*; what bit 22 of the header selects is *unknown*.
-Anything else is logged ``LOG_UNIMP`` and discarded by length. 64-bit
-writes are two words, high first.
+``0x130400`` takes the same 16:8:8 headers as the command port, and the shell
+hands each word to the engine's privileged command FIFO. Class ``0x48``
+writes its payload words into a register file starting at the header's
+register, *software expectation* from the kernel. Mapping slots ``k`` = 0 to
+4 sit there: base high at ``0x20 + 2k``, base low at ``0x21 + 2k``, index
+width at ``0x2b + k``, page count at ``0x30 + k`` and control at ``0x4b + k``.
+``0x000e0100`` closes a kernel sequence and is ignored. Classes ``0x58`` to
+``0x5f`` carry raster registers, because the stock IDE diagnostic writes them
+this way, *inferred*; what bit 22 of the header selects is *unknown*. 64-bit
+writes are two words, high first. The port reads back the last word written.
 
 Page lists
 ----------
 
 A slot's page list starts at ``(base_hi & 0xff) << 32 | base_lo`` with the
 bits below the entry size cleared, so the low byte of the high word is the
-SN0 node, and holds ``count`` big-endian page-frame numbers of 4 KiB. The
-IP27 kernel writes 64-bit entries starting 24 bytes into a page; the IP30
-kernel and X server write 32-bit entries starting 12 bytes in, and the
-Octane IMPACTSR driver also keeps a 32-bit table
+SN0 node, and holds big-endian page-frame numbers of 4 KiB, one for each
+page of the transfer. The IP27 kernel writes 64-bit entries starting 24 bytes
+into a page; the IP30 kernel and X server write 32-bit entries starting 12
+bytes in, and the Octane IMPACTSR driver also keeps a 32-bit table
 (:src:`linux-mips-impactsr-2008`), *software expectation*. What the board
 keys the entry size on is *unknown*, so the machine states it with the
-``page-list-entry-bytes`` property: 4 on Octane, 8 elsewhere, an
-*approximation* that does not model a guest writing the other layout.
-Entries are masked to 28 bits, so a frame number carries the SN0 node in
-bits 27:20; that width is *inferred* from node addressing. The transfer's
-widget comes from bits 19:16 of the slot's control word, which carries
-HEART's widget 8 on Octane and the Hub's on SN0. A count of 0 or over
-2^20, or a list that would run past its node's 4 GiB, logs and transfers
-nothing.
+``page-list-entry-bytes`` property, which the shell gives the engine: 4 on
+Octane, 8 elsewhere, an *approximation* that does not model a guest writing
+the other layout. An 8-byte entry's frame number is masked to 28 bits, so it
+carries the SN0 node in bits 27:20, *inferred* from node addressing; a
+4-byte entry names a frame below 4 GiB and the node byte of the base is not
+used. A transfer through a slot whose base is parked at a small value, which
+the kernel leaves there between transfers, is dropped and logged. The
+kernel maps a large buffer a window of pages at a time and the board asks for
+the next window on a graphics TLB miss; the engine stops a transfer at the end
+of the window the kernel has mapped, an *approximation* that leaves the
+refill unmodelled.
 
-The model keeps one set of slot registers and keeps them until the next
+The widget of a transfer is in bits 19:16 of the slot's base-high word
+(the word the engine reads them from; the control register at ``0x4b + k``
+above is a different register, and which of the two carries the widget is
+*inferred* from the kernel's slot programming). It is HEART's widget 8 on
+Octane and the Hub's on SN0. The engine puts
+it in bits 51:48 of every address it hands the shell for the transfer, the
+page-table fetch and the data, and leaves widget 0 bare. The shell completes
+a bare address in the system address space and any other through the XIO
+fabric, as the widget would route it, an *approximation* of the board's
+crosstalk master. Inline, a transfer runs inside the access that started it
+and goes through the shell's bus callbacks, so it reaches whatever the fabric
+routes to the widget; on the worker thread it goes through the engine's RAM
+callbacks, which the shell redirects to the fabric for a nonzero widget and
+which resolve the address to RAM only, so a threaded transfer to anything
+else, a device's registers for instance, fails and is reported as a bus
+fault, an *approximation*. An address that reaches no memory fails as a bus
+fault and is reported to the guest-error log. How a transfer reaches another SN0
+node's memory is *unknown* for the model: no guest has been booted on a
+machine with more than one node with an image transfer, and the only node-N
+test is the engine's own, against its test memory.
+
+The engine keeps one set of slot registers and keeps them until the next
 mapping-port write. Observed with Discreet Flame 7.0 on IRIX 6.5.13f on
 an MXI: the X server programs slot 0 when it starts and copies through it
 with kicks ``0xb9`` and ``0xb1``; Flame's OpenGL client reprograms slot 0
@@ -1090,30 +1355,27 @@ base, and the desktop backdrop the server then copies stays grey or
 black. That those copies read Flame's freed page list, and that a board
 behaves the same, are *inferred* from analysis of the graphics software
 shipped with IRIX 6.5.13f and the IRIX 6.5.30m maintenance release.
-Restarting the X server would reprogram slot 0, *inferred* and not yet
+Restarting the X server would reprogram slot 0, *inferred* and not
 observed.
 
 Image transfers
 ---------------
 
 Descriptor class ``0x0008`` holds the transfer: pitch at register 4, a
-source offset split between registers 5 and 6 that the model adds, the
+source offset split between registers 5 and 6 that the engine adds, the
 row count at 7, bytes per row at 8 and the kick at 11; the destination
 box is raster registers ``0x046`` and ``0x047``. A store that reaches
-register 11 starts the transfer. The kick byte's bits 2:1 name the
-mapping slot and bit 3 the direction: clear moves host memory to the
-screen, set reads the screen back to host memory, *software
-expectation* of what the X server and client send. Each byte offset ``row * pitch + byte`` plus
-the source offset walks the slot's page list, 4 KiB to an entry. A kick
-naming a slot with no pages logs and moves nothing.
+register 11 starts the transfer. The kick byte's bit 0 starts it, bits 2:1
+name the mapping slot and bit 3 the direction: clear moves host memory to the
+screen, set reads the screen back to host memory, *software expectation* of
+what the X server and client send. Each byte offset ``row * pitch + byte``
+plus the source offset walks the slot's page list, 4 KiB to an entry.
 
-The model runs a transfer to completion inside the store that kicks it.
-A write-direction kick then sets HQ flag 16, which the X server polls
-before reusing its buffer; a read kick sets nothing. Bit 4 of the kick
-byte is set in every X server kick and clear in the OpenGL client's and
-the kernel's; the model sends a transfer with bit 4 clear to the pending
-OpenGL pixel draw, a texture load or a context restore when one is
-waiting, *inferred* from that split, and to the raster engine otherwise.
+The X server follows a write-direction kick with the fence word and polls HQ
+flag 16 before reusing its buffer, *software expectation*; the engine raises
+the flag for that word and not at the end of the DMA. Bit 4 of the kick byte
+is set in every X server kick and clear in the OpenGL client's and the
+kernel's, *software expectation*.
 
 The OpenGL client's ``glReadPixels`` reads arrive inside its read bracket
 with a signature in descriptor class ``0x000a`` and the transfer mode in
@@ -1122,18 +1384,8 @@ format, 8 for RGBA, bits 10:8 the destination address's low three bits
 and bits 16:14 a stride skip, *software expectation* from the client
 library, with bits 10:8 *inferred*. The client splits a wide row into a
 part starting on an 8-byte boundary and a remainder, each its own read
-with one descriptor row per image row and the whole row's pitch. The
-model returns such a strided read whenever the signature's mode equals
-the one in ``0x159`` (an *inferred* requirement), the context type is 0,
-the format RGBA, bits 10:8 match the destination, and the rows, bytes
-per row and a pitch of whole pixels
-no shorter than the row agree with the signature, from either buffer of
-a deep visual and through any mapping slot. The stride skip in bits
-16:14 and the mode's other bits are not checked: the descriptor's pitch
-decides the stride. Other reads keep to the
-shapes captured from stock clients and are otherwise refused with
-``LOG_UNIMP``, writing nothing. Discreet Flame 7.0 on IRIX 6.5.13f reads
-its screen and message line this way.
+with one descriptor row per image row and the whole row's pitch. Discreet
+Flame 7.0 on IRIX 6.5.13f reads its screen and message line this way.
 
 Display lists
 -------------
@@ -1141,26 +1393,22 @@ Display lists
 Descriptor class ``0x0008`` register ``0x0c`` with two words, a byte
 offset and a size, executes a display list from the page list in slot 4,
 which the IRIX kernel installs for the client's list pool just before,
-*software expectation*. The model reads the list through the page list
-and follows its chain of ranges and calls with its own parser,
-*software expectation* for the client's list format and *inferred* for
-the board's order. One execute is limited to 2^20 words, 2,048 ranges and 64 nested
-calls, the model's bounds; a list past any of them, or outside the pool,
-draws nothing.
+*software expectation*. The engine reads the list through the page list and
+follows its chain of ranges and calls with its own parser, *software
+expectation* for the client's list format and *inferred* for the board's
+order. One list may call lists 64 deep and run up to 2^20 segments, the
+engine's bounds, an *approximation*; a list past either, or outside the pool,
+stops.
 
-A list runs inside the store for the first millisecond of host time and
-then in slices on the board's own thread, paced by the virtual clock.
-Words written meanwhile to ``0x020400``, ``0x120400`` and ``0x130400``
-wait behind it in order. A draw or clear that itself runs longer than a
-millisecond of host time has the same effect on the words after it, until
-the thread has caught up or 4096 words wait, when the store runs them.
-Status, flag, enable, ``PP1SELECT``, XMAP and scheduler accesses act at
-once; flag writes and acknowledges also queue a
-copy so their final state follows the processor's order. Every other
-access waits until the work has finished. That a board runs a list after
-the store that started it is *inferred* from the drivers' waits; the
-slicing is the model's. Work still running is finished before the machine
-stops, so it never migrates. A register access from inside a graphics
+A list runs on the engine's worker, so the store that started it returns
+while the board still has work, and status reads busy meanwhile
+(:ref:`sgi-mgras-hq-commands`). Status, flag, enable and display-bus accesses
+act at once. Words written to ``0x020400``, ``0x120400`` and ``0x130400``
+queue behind the work, up to 65,536 operations, after which the store waits
+with the big lock released. Every other access waits until the work has
+finished. That a board runs a list after the store that started it is
+*inferred* from the drivers' waits. Work still running is finished before the
+machine stops, so it never migrates. A register access from inside a graphics
 head's own work, such as one board's DMA aimed at another's registers, is
 refused with a bus error and logged.
 
@@ -1179,7 +1427,7 @@ control write ends it, and bit 31 rewinds the read pointer. Data writes
 append while loading, up to 178,176 words, past which they are guest
 errors. Reads of ``0x05822c`` and ``0x058230`` return the stored words in
 pairs, ``0x05822c`` advancing the pair, an *approximation* that satisfies
-the kernel's check. The stored program is migrated.
+the kernel's check. The shell keeps the program and migrates it.
 
 The GE11 program IRIX 6.5.30 ships is a flat image of 712,704 bytes:
 59,392 records of 12 bytes. A program record holds one 72-bit
@@ -1189,126 +1437,89 @@ a property of the shipped file, a *software expectation*. The upload length the
 model accepts is the record count times three words. The instruction set
 is *unknown*.
 
-The model never executes the program. It reads the OpenGL client's
+The model never executes the program. The engine reads the OpenGL client's
 command words at the port and draws what OpenGL 1.2.1 says they produce,
 an *approximation* of the geometry engines' function and not of their
-program; ``sgi-mgras-gl.c`` lists the subset, and a command outside it is
-logged ``LOG_UNIMP`` and consumed by length. The subset takes ``glVertex``
-in its float, double, integer and short forms; the short forms,
-``0x59000004``, ``0x39000006`` and ``0x19000008``, carry two components a
-word from bit 31 down, a *software expectation* from the client library's
-emitters, read signed and unscaled, *inferred* as for the integer forms.
-Discreet Flame 7.0 on IRIX 6.5.13f draws its panels and outlines with
-``glVertex2s``. Load balancing between two
+program; it logs a command it does not support, through QEMU's log, and
+consumes it by length. The engine answers a query from the GL state its
+parser keeps (:ref:`sgi-mgras-hq-commands`). The client's vertex, colour,
+normal and index entry points carry a data conversion in bits 29:23 of the
+control word: bit 5 converts to float, bit 4 marks signed, bit 3 normalises,
+bits 2:0 give the source size (0 for 32 bits, 1 a byte, 2 a short, 4 a
+double) and bit 6 appends a fourth component of 1.0, *software expectation*
+from the client library's emitters. The engine applies the conversion before
+decoding the command. The short vertex forms ``0x59000004``, ``0x39000006``
+and ``0x19000008`` carry two components a word from bit 31 down, read signed
+and unscaled, *software expectation*, and Discreet Flame 7.0 on IRIX 6.5.13f
+draws its panels and outlines with ``glVertex2s``. Load balancing between two
 GEs is not modelled: the HQ4 "performs load balancing based on the
 filling of the GE11 command FIFOs"
-(:src:`octane-technical-report section 4`) and its rule is *unknown*.
-GE port accesses after a GL context has been loaded are logged
-``LOG_UNIMP`` once, since the model does not save GL state through them.
-The ``x-mesa-renderer`` property opts in to a host renderer for those
-draws; ordinary drawing is the model's own.
+(:src:`octane-technical-report section 4`) and its rule is *unknown*. The
+shell does not give the engine a fingerprint of the downloaded program, which
+Iris's own board does; whether any engine behaviour depends on it is
+*unknown*.
 
 .. _sgi-mgras-gpu:
 
 Host GPU drawing
-----------------
+================
 
-``x-gpu=on`` draws the flat, untextured triangles and the colour clears of
-the two colour banks on the host GPU, when the host has a Vulkan or D3D12
-adapter and QEMU was built with the GPU back end. It changes host drawing
-only: every stored word, format tag and alpha equals the model's own
-rasterizer's, which the ``gl-gpu-parity`` qtest checks on seeded scenes,
-and the migration stream is the same either way. It is off by default,
-excludes ``x-mesa-renderer``, and is rated *model capability, not
-hardware*. Draws under ``x-gpu-min-pixels`` (default 4096), draws that
-need depth, blending, a texture, a clip ID test or a covered part of the
-window, the overlay and the deep slots stay on the CPU.
-
-Each colour bank keeps a GPU copy of its words, tags and alpha, with an
-owner per row. Triangles queue per surface and are submitted in batches.
-A row the GPU drew is the GPU's only copy until the CPU reads or writes
-it. Every path that does, from any thread (the X server's pixel and span
-writes, a scalar draw's band workers, DMA transfers, scan-out, migration
-and the test getters), first submits the queued batch, waits for the GPU
-and downloads the row. So a pixel the guest or the display can see is
-never older than the draws the processor has issued.
-
-The status register (``0x020000``) also reads busy while the GPU has
-unfinished draws, so the kernel's raster-idle wait and ``glFinish`` do not
-return ahead of them. Like the CPU's work it reads busy for at most
-500 ms of continuous GPU work, because the kernel gives up on the idle bit
-after seconds and a software adapter can be that slow; a pixel access
-after that still waits for its rows. Flags, interrupts and graphics
-credits are raised as the model consumes or queues the commands, with or
-without ``x-gpu``, and none reports a pixel (:ref:`sgi-mgras-interrupts`).
-Whether the board raises them before its pipe has finished a draw is
-*unknown*, and the model does not wait for the GPU before raising them.
-
-The read-only properties ``x-gpu-ready``, ``x-gpu-busy``, ``x-gpu-draws``
-(submissions), ``x-gpu-switches`` and ``x-gpu-readback-bytes`` are host
-diagnostics and are not migrated. A lost GPU device stops the machine.
+``x-gpu=on`` gives the engine a GPU unit: it draws on a host Vulkan, D3D12 or
+Metal adapter and composes the scan-out there. It is off by default and the
+``x-`` prefix marks it experimental. ``SGI_GPU=software`` in the environment
+prefers a software adapter and ``SGI_GPU=off`` makes ``x-gpu=on`` fail at
+realize, as does an adapter that does not open. Without it every board draws on
+the CPU, on the engine's worker thread or, under ``x-engine-inline``, inside
+the access that queues the work.
 
 .. _sgi-mgras-raster:
 
 Raster engine
 =============
 
-The model keeps 512 raster registers, written by command-port and normal
-FIFO records. Executes it implements, with OpenBSD's names where it has
-them:
-
-- ``0x040`` and ``0x041``, the point and line executes: a point at, or a
-  line to, the execute's own value, with stipple;
-- ``0x047`` (``BLOCKXYENDI``): a rectangle fill from ``0x046``
-  (``BLOCKXYSTARTI``), coloured from registers ``0x176`` to ``0x178``
-  under ``FILLMODE`` ``0x110``, or a clip-ID or overlay fill by its plane
-  pointers and masks;
-- ``0x070`` and ``0x071`` (``CHAR_H``, ``CHAR_L``): a glyph row or eight
-  byte pixels by ``FILLMODE``;
-- ``0x141`` (``BKGRD_BA``): two pixels at a running cursor;
-- ``0x045`` (``IR_ALIAS``): nothing, unless the transfer control register
-  ``0x102`` selects a read through the data port.
-
-Logic operations, the colour masks and the inclusive clip box in
-``0x147``, ``0x148`` and ``0x14f`` apply to every paint. These meanings are
-*inferred* from what the IRIX 6.5.30 X server writes, not from
-hardware. Any other execute is logged ``LOG_UNIMP`` and
-leaves the pixels alone. Block copy has no known payload grammar and is
-not implemented. Register ``0x161`` (``PP1FILLMODE``, which carries the
-logic operation) resets to ``0x0c000000`` and ``0x163`` to all ones,
-each an *approximation*.
+The engine keeps the raster registers, numbered 0 to ``0x3ff``, written by
+command-port and normal-FIFO records, and a write that carries the execute
+mark runs the primitive the instruction register holds. OpenBSD's driver
+paints a block with a fixed sequence: the fill mode, the colour and the two
+corners, which only set the operation up, and then ``IR_ALIAS`` (``0x045``)
+with the execute mark, the one write that paints, a *software expectation*
+for the order and *inferred* for what each write does
+(:src:`gr4 c86de263648f devices/re4/2d-transactions.md`). The engine
+paints a fill on that write only. For a glyph row the same write arms the
+rectangle and the ``CHAR_H`` and ``CHAR_L`` executes that follow supply the
+row's bits, *inferred* from the driver's use. What the engine does not support
+it logs through QEMU's log.
 
 Register ``0x16d`` (``DRBPOINTERS``) names the draw buffer as two page
 fields, page A in bits 9:0, the page drawn and read, and page B in bits
 19:10, which the X driver sets equal to A for a single-buffered window,
-*software expectation*; how the board decodes the fields is *unknown*,
-and the model ignores bits 31:20, an *approximation*. The X server loads
-whole words from its video-format files: a
-board with one raster engine gets main ``0x90240`` and overlay
-``0x101c0``, a board with two, the MXI and EMXI, main ``0xc8240`` and
-overlay ``0x380e0``, *software expectation*. The model takes a paint as
-an overlay draw when page A is the board's overlay page, ``0x1c0`` or
-``0x0e0``, and ``COLORMASKMSBS`` enables bits 6:4, and as a clip-ID fill
-when page A is the main page ``0x240``; how the board decodes other page
-values is *unknown*. The IRIX 6.5.30 desktop on one-engine boards and the
-IRIX 6.5.13f 4Dwm menus on an MXI match this.
+*software expectation*; how the board decodes the fields is *unknown*. The
+X server loads whole words from its video-format files: a board with one
+raster engine gets main ``0x90240`` and overlay ``0x101c0``, a board with
+two, the MXI and EMXI, main ``0xc8240`` and overlay ``0x380e0``, *software
+expectation*. The engine takes what a draw writes to from the page pointer
+and the PP1 fill mode's draw-buffer field, which says whether the buffer is
+an overlay or a 36-bit one; how the board decodes other page values is
+*unknown*. The IRIX 6.5.30 desktop on one-engine boards and the IRIX 6.5.13f
+4Dwm menus on an MXI draw through this.
 
 The X server reads small boxes through the data port: after an
 ``IR_ALIAS`` execute with ``0x102`` = ``0xa``, each 8-byte unit is read as
 ``0x02d1c0`` then ``0x02c1c4``, two 4-byte pixels a unit, rows from the
 top, *software expectation* for the server's reads and *inferred* for the
-layout.
-The model advances on ``0x02d1c0`` and returns the latched half at
-``0x02c1c4``; other transfer modes read zero and log.
+layout. No capture holds the words the data port returns for a one-byte
+colour-index read, so what a board answers there is *unknown*; the engine
+returns the bytes in the high end of the first word and then zero, an
+*approximation*.
 
-The model's pixel memory is its own layout, an *approximation*: two banks
-of 32-bit words at the screen's size, a 24-bit depth plane, a per-pixel
-overlay index, a two-bit clip ID that the X server writes over GL windows,
-and a per-pixel format tag recording whether a pixel holds a colour index,
-a 24-bit colour or a 12-bit window's colour. On every board the model
-also keeps two more 32-bit colour planes, slots 2 and 3, for deep
-visuals. The real plane packing, interleave and clear values are
-*unknown*.
+The engine's pixel memory is its own layout, an *approximation*: the report
+builds the frame buffer from 36-bit buffers and 9-bit overlay buffers
+(:src:`octane-technical-report section 4.4.14`), and the engine keeps them as
+pages of 192 by 16 pixels of a 36-bit buffer or 768 by 16 of the overlay
+buffer, a buffer being a run of pages from a page pointer, each page in
+plain row order. How a real page spreads over the RDRAM chips, the plane
+packing, the interleave and the clear values are *unknown*
+(:src:`gr4 c86de263648f devices/mgras/visual-buffers.md`).
 
 Deep double-buffered visuals
 ----------------------------
@@ -1331,22 +1542,19 @@ visual from the visual, not the board, *software expectation*. Discreet
 Flint 7.7.2SE on an SI in ``1280x1024_60_32db`` sends draw-buffer word 4
 for its back buffer and the read tuples ``(0, 2, 0x404)`` and
 ``(2, 0, 0x405)``, the words the SSI client sends, *software expectation*.
-The model gives every board the same answer: bit 2 draws into slot 2, bit
-3 into slot 3, the deep tuples read bank 0 and slot 2, and a window ID
-whose XMAP buffer-select bit is set shows slot 2 where a deep draw wrote
-it, *inferred* from the client's words and the SSI swaps. The IRIX
-kernel's swap path takes no account of the RE count, *software
+The IRIX kernel's swap path takes no account of the RE count, *software
 expectation*.
 
 A real one-RE board in a ``32db`` format most likely keeps the deep
 visual's second buffer in the planes that hold depth and stencil in the
-plain format, *inferred* from page 0 being that bank. The model keeps
-slot 2 apart from depth on every board, an *approximation*. A test that
-would settle it: under ``32db``, overlap a deep double-buffered window
-and a 12-bit window with 24-bit depth and 8-bit stencil, clear depth in
-the second window, swap the first, and read back the first window's back
-buffer. Shared planes show the depth clear there; the model shows the
-deep window's own pixels.
+plain format, *inferred* from page 0 being that bank. The engine places each
+buffer by the page pointers the guest writes, so whether the second buffer
+shares planes with depth follows from those pointers, and a window whose XMAP
+buffer-select bit is set shows the second DIB page (:ref:`sgi-mgras-display`).
+A test that would settle the hardware question: under ``32db``, overlap a
+deep double-buffered window and a 12-bit window with 24-bit depth and 8-bit
+stencil, clear depth in the second window, swap the first, and read back the
+first window's back buffer. Shared planes show the depth clear there.
 
 .. _sgi-mgras-raster-arithmetic:
 
@@ -1355,8 +1563,8 @@ Raster arithmetic
 
 This section gives the register-level arithmetic of the raster path: what
 reaches the RE4 and the PP1 and what ends up stored. It says what the board
-is expected to do, not what the model does; the model's own rules are under
-:ref:`sgi-mgras-raster-model`. No IMPACT board has been measured, so no rule
+is expected to do, not what the model does; what the engine does with it is
+under :ref:`sgi-mgras-raster-model`. No IMPACT board has been measured, so no rule
 here rests on a hardware measurement. Most of it is a *software expectation*
 from the Octane IDE diagnostic, which draws primitives, reads them back and
 compares them with stored tables, or is *inferred* by fitting those tables.
@@ -1378,13 +1586,13 @@ mantissa holds the position as 24.8 fixed point: x = 0 goes out as
 as the position, and that the 0.5 in the bias is a pixel-centre offset, not a
 rounding offset, is *inferred*: no read of the board shows how it takes the
 word
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 1`). How the
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 1`). How the
 geometry engine's add rounds to the 1/256 grid is *unknown*: the diagnostic's
 add runs on the host.
 
 The diagnostic's triangle setup routine and its register-write helper
 (:src:`ip30-ide-6.4 0x208671f4, 0x2082ae2c`; worked values in
-:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Triangle setup"`)
+:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Triangle setup"`)
 write these registers:
 
 .. list-table::
@@ -1418,17 +1626,17 @@ them; the other orders take branches nobody decoded, *unknown*
 register values, *inferred*, and the low bits of a slope carry
 single-precision error from the host's arithmetic, so the formula does not
 give them, *unknown*
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Triangle setup"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Triangle setup"`).
 That the geometry engine divides in float from a reciprocal seed is *inferred*
 from gr4's reading of a shipped geometry-engine program, the reading the span
 walk and the depth registers below also rest on; the seed's accuracy is *unknown*
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 1`).
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 1`).
 
 A span walk then covers the triangle. Spans run down in -Y from the top
 vertex, starting at ``x = x0 + slope * (y0 - floor(y0))`` on the top
 scanline, with the first pixel ``ceil(x0)`` for a left-to-right span and
 ``floor(x0)`` for a right-to-left one, *inferred* from the same reading
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 2`). The stored red, green and blue triangles of the diagnostic (16 rows
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 2`). The stored red, green and blue triangles of the diagnostic (16 rows
 by 24 columns, 172 covered pixels each) fit one rule on all sixteen rows. A
 pixel is covered when its centre ``col + 0.5`` lies left of the right edge
 evaluated at the integer scanline ``y = row + 1``, the left vertical edge at
@@ -1438,7 +1646,7 @@ edge is not lit: the row where that edge sits at x = 11.5 holds 11 pixels, not
 12, *software expectation* from the stored image. Which of a left, top or
 bottom edge owns an exact-centre sample is *unknown*, because no stored row
 puts a centre on one
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "What the stored images show"`;
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "What the stored images show"`;
 the red table at :src:`ip30-ide-6.4 0x20953380`).
 
 Colour, alpha and dither
@@ -1450,21 +1658,21 @@ Colour and alpha are iterated in 12 bits, *established*
 ``16773120.0`` and 2^24 in the diagnostic's setup pool
 (:src:`ip30-ide-6.4 0x209321a0-0x209321b0`), *software expectation*. The
 colour is a plane in screen space, with no per-pixel 1/w, *inferred*
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 3`). The
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 3`). The
 registers are ``0x05c`` to ``0x05f`` (``color_red`` to ``color_alpha``) for the
 start, then an edge and a span delta for each channel in ``0x060`` to ``0x067``
 (``color_red_edge``, ``color_red_span`` and so on). The deltas are
 ``-trunc(dC/dy * 0xFFF000)`` and ``trunc(dC/dx * 0xFFF000)``, fitted to logged
 values, *inferred*
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Triangle setup"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Triangle setup"`).
 The stored triangles fit the plane evaluated exactly at ``x = col`` and
 ``y = row + 1``, with no half-pixel centring, to within 0.05 of a level on
 average and one level at worst, *inferred*
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "What the stored images show"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "What the stored images show"`).
 
 The colour store is an ordered dither, *inferred* by fitting the three stored
 colour triangles
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "What the stored images show"`);
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "What the stored images show"`);
 the dither's enable state is not decoded. From the 24-bit
 register sum at the pixel:
 
@@ -1494,7 +1702,7 @@ between bias and compare is not pinned. A constant 0.5 colour alternates
 between its two neighbouring levels by row, as the matrix predicts. Whether
 dither applies to the 12-bit and 4-4-4-4 pixel types is *unknown*: only 8-8-8-8
 tables were fitted
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 13`).
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 13`).
 
 Depth
 -----
@@ -1504,7 +1712,7 @@ Depth is iterated in 24 bits, *established*
 (``depth_hi`` and ``depth_lo`` at ``0x068`` and ``0x069``, with span and edge
 steps at ``0x06a`` to ``0x06d``) hold the value times ``0x1000`` as a 64-bit
 pair and step like a colour plane, *inferred* from a microcode reading
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 4`). The
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 4`). The
 rounding of the float-derived start and slopes to 24 bits, and of the per-pixel
 accumulation, is *unknown*: the diagnostic's depth-triangle tables are not
 decoded, so no stored image says anything about depth.
@@ -1517,21 +1725,19 @@ An integer line takes its two end points in ``0x040`` (``line_xy_start``) and
 half, *software expectation* from the diagnostic's line routine
 (:src:`ip30-ide-6.4 0x20897638`). The diagnostic starts the line with a
 separate trigger write, not by the register writes themselves, *software
-expectation*; the model's ``0x040`` and ``0x041``
-executes act on the write (:ref:`sgi-mgras-raster`), and how the two relate is
-*unknown*. The line is Bresenham with a rounding option in the master
+expectation*. The line is Bresenham with a rounding option in the master
 configuration (bit 4) and a skip-last-pixel option in fill mode (bit 10) that
 the X server sets for cap style, *software expectation*
-(:src:`gr4 8cb8350dfcf4 devices/mgras/raster-reference.md section 12`). So an
+(:src:`gr4 c86de263648f devices/mgras/raster-reference.md section 12`). So an
 integer line draws both end pixels unless fill mode bit 10 is set, *inferred*:
 the diagnostic's integer line, from (12, 0) to (12, 10) with that bit clear,
 stores 11 pixels
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Line draw"`).
 
 A float-endpoint line takes its first vertex as biased floats in ``0x00c`` and
 ``0x00d`` and its second in ``0x00e`` and ``0x00f``, *software expectation*
 from the line routine (:src:`ip30-ide-6.4 0x20897638`;
-:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`);
+:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Line draw"`);
 the public driver's name for ``0x00c`` is the line's x start
 (:src:`openbsd-sgi 2df91d80c104 sys/arch/sgi/dev/impactreg.h`, ``GLINE_XSTARTF``),
 which agrees, *software expectation*. The step registers ``0x010`` and ``0x011`` hold the
@@ -1543,7 +1749,7 @@ coordinates, so no negative step was seen: that the values are signed is
 ``0x00f``: the red and green lines leave the last row of their table empty, and
 the blue lines stop one pixel before their second vertex, *inferred* from the
 stored lines
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Line draw"`).
 
 A smooth line writes a weight table through ``0x15c`` (``device_addr``) and
 ``0x15d`` (``device_data``): the address ``0xb0000000``, then 64 weights
@@ -1556,7 +1762,7 @@ source alpha ``a``. In 12 bits, with ``a' = a + (a >> 7)``, colour is
 ``4095 * a' >> 8`` and alpha ``4095 * a' * a' >> 16``, each reduced with
 ``y = x - (x >> 8)`` and dithered as above, *inferred*: it reproduces all 27
 pixels of the stored smooth line
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Line draw"`).
 How the loader's index rounds between whole
 1/64 steps, what the second 64-entry block does, and the slope correction and
 end fade the report describes
@@ -1566,7 +1772,7 @@ end fade the report describes
 fill mode ``0x161`` bits 3 and 1:0 set, and it stays on for the stippled lines
 that follow, *inferred* from one stored pixel and the alpha triangle
 (:src:`ip30-ide-6.4 0x20897638`;
-:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "The alpha triangle, resolved"`);
+:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "The alpha triangle, resolved"`);
 the encoding of the destination nibble is not defined by any source. Antialiased
 points cover a 2 by 2 block of pixels and antialiased lines two pixels,
 *established* (:src:`octane-technical-report sections 4.4.3 and 4.4.4, pp. 4-13 and 4-14`); the
@@ -1591,7 +1797,7 @@ five dots each, since a line stops one pixel short of its second vertex, and the
 diagnostic's pattern holds that run from four starts: bit 31 read down, bit 10
 read down, bit 6 read up and bit 27 read up, of which gr4 lists the first and
 third. None is excluded, so the dot order is *inferred* with these open
-(:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Line draw"`).
+(:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Line draw"`).
 
 The IDE diagnostic as the acceptance standard
 ---------------------------------------------
@@ -1605,7 +1811,7 @@ wrapping 32-bit sum of the table's words, not a CRC, for every table checked;
 whether the board's signature register accumulates the same sum is *unknown*.
 The stored sums, all *software expectation*
 (:src:`ip30-ide-6.4 0x20953380`, the data base of the tables;
-:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "How a test passes or fails"`):
+:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "How a test passes or fails"`):
 
 .. list-table::
    :header-rows: 1
@@ -1651,7 +1857,7 @@ The stored sums, all *software expectation*
      - the primitive, the pattern and the state
 
 The three colour triangles are specified by the register values in
-:src:`gr4 8cb8350dfcf4 devices/mgras/ide-raster-tests.md section "Replay readiness"`,
+:src:`gr4 c86de263648f devices/mgras/ide-raster-tests.md section "Replay readiness"`,
 on the conditions the table lists.
 The depth, point, block, logic-operation, dither, character and texture scenes
 have stored sums but no decoded draw sequence or no located table, so they
@@ -1661,23 +1867,26 @@ A wrapping sum cannot see permuted pixels or errors that cancel, so the sums
 are a smoke check. The standard is a word-for-word comparison of every compared
 word against the table read in place from the image, under the diagnostic's
 mask. The tables are not in this tree. A model meets the standard for a scene
-only when no word differs. The dither's thresholds were fitted to the three
-colour tables together, so matching those three after choosing a matrix is not
-independent evidence; the lines and later scenes are the held-out checks.
+only when no word differs; the engine's own test reads the tables in place
+from the diagnostic image (:ref:`sgi-mgras-raster-model`). The dither's
+thresholds were fitted to the three colour tables together, so matching those
+three after choosing a matrix is not independent evidence; the lines and later
+scenes are the held-out checks.
 
 Maximum IMPACT and High IMPACT
 ------------------------------
 
 The Octane SI, with or without the texture option, carries one RE4 and two
 PP1; the SSI and the MXI carry two RE4 and four PP1, *established*
-(:src:`octane-technical-report Table 4.1`). The family sold the one-RE4 boards
-as High IMPACT and the two-RE4 boards as Maximum IMPACT
-(gr4's note, :src:`gr4 8cb8350dfcf4 devices/mgras/board-facts.md facts 1 and 4`). With two
+(:src:`octane-technical-report Table 4.1`). The family sold the textured one-RE4 boards
+as High IMPACT, the one-RE4 board without texture as Solid IMPACT and the
+two-RE4 boards as Maximum IMPACT
+(gr4's note, :src:`gr4 c86de263648f devices/mgras/board-facts.md facts 1 and 4`). With two
 RE4 one processes the even lines and the other the odd lines, *established*
 (:src:`octane-technical-report sections 4.2.3 and 4.3, pp. 4-8 and 4-12`), and
 column ``x`` goes to PP1 ``x & 1``, *inferred* from the diagnostic's pixel
 mapping
-(:src:`gr4 8cb8350dfcf4 devices/mgras/two-re.md section "Which engine draws which rows"`),
+(:src:`gr4 c86de263648f devices/mgras/two-re.md section "Which engine draws which rows"`),
 which gr4 read from the 6.5.30 build. The facts above describe one RE4 and one
 set of stored tables, and no table or fit separates a one-engine board from a
 two-engine one. Carrying them to Maximum IMPACT is *inferred* from the shared
@@ -1687,41 +1896,33 @@ from a two-RE4 board would settle it.
 
 .. _sgi-mgras-raster-model:
 
-What the model does
--------------------
+What the engine does
+--------------------
 
-The model draws OpenGL from the command words, not from these registers
-(:ref:`sgi-mgras-raster`). It keeps the triangle, slope, colour-plane and
-float-endpoint registers when they are written, and no execute listed under
-the raster engine reads them to draw a triangle, a float-endpoint line or a
-smooth line; any other execute is logged ``LOG_UNIMP``. Each of its rules is an
-*approximation* of the arithmetic above, and the word-for-word comparison
-against the diagnostic's tables would settle it:
+The engine draws a primitive from the raster registers by arithmetic fitted
+to the stored tables above, on its CPU raster unit. Its test replays the
+diagnostic's register streams for the red, green and blue triangles and the
+five lines and compares every word against the stored tables, read in place
+from the diagnostic image: 0 of 384 words differ for each triangle and 0 of
+238 for the lines, on every engine path the test covers. The stored tables are
+a *software expectation*, and the engine matching them is a statement about
+the engine, not the board. The test skips when no image is given, so a build
+without the image checks the scenes' stored sums and row counts only, a smoke
+check. The dither's thresholds were fitted to the three colour tables
+together, so those three words-for-word matches are not independent
+evidence; the lines are the held-out check.
 
-- window coordinates snap to 1/256 pixel rounded to nearest, against a
-  truncation or other rounding the geometry engine's add may apply, *unknown*;
-- attributes interpolate in double arithmetic and a pixel is sampled at its
-  centre, against 12.12 colour planes read at ``y = row + 1`` from unrounded
-  register values; how the geometry engine turns window coordinates into those
-  values is *unknown*;
-- a colour channel is stored rounded to the nearest of 256 levels with no
-  dither, against the dithered store above;
-- a shared edge's centres belong to the left and top edges, rows counted up
-  from the bottom, so an exact tie on a right edge is not lit, as the
-  diagnostic's image shows; left, top and bottom ties are *unknown*;
-- an aliased GL line follows the diamond-exit rule and leaves out its last
-  pixel; the integer ``0x040`` and ``0x041`` executes draw Bresenham lines
-  with both end pixels;
-- smoothed points and lines take a tent filter of weight ``1 - |d|`` in each
-  axis, scaled by ``sqrt(1 + slope^2)`` for lines, against the diagnostic's
-  weight ``255 - 4 k``;
-- line stipple reads the pattern from bit 31 down one bit per pixel from the
-  line's start vertex and ignores ``0x15b``, whose fields are *unknown*; that
-  is one of the readings of the diagnostic's dot order above.
-
-``tests/qtest/sgi-mgras-gl-draw-test.c`` checks the OpenGL rules and
-``tests/qtest/sgi-mgras-fifo-test.c`` the ``0x040`` and ``0x041`` executes and
-line stipple.
+The alpha and stipple triangles and the depth, point, block, logic-operation,
+dither, character and texture scenes have no decoded draw sequence or no
+located table, so no claim is made about them. Wherever the engine's
+arithmetic is not fitted to a stored table, as for depth, points, smooth line
+weights beyond the stored smooth line, antialiasing and the effects of blends
+and logic operations, its rules are each an *approximation* of the
+arithmetic above. The engine implements them for the GL commands and the
+raster registers the IRIX software sends; its other cargo tests (the
+stored-state, parity, conformance and quiesce tests, and the replays of
+captured register streams) pin the engine and are no evidence of the
+hardware.
 
 .. _sgi-mgras-tram:
 
@@ -1730,30 +1931,34 @@ Texture memory
 
 The textured boards add one TE1 and 4 MB of TRAM per raster engine
 (:src:`octane-technical-report Table 4.1, sections 4.2.4-4.2.5`),
-*established*. No
-texture window exists in the aperture: texture registers travel as
-raster register records on the command port, *software expectation*
-from the kernel and client. The IRIX kernel manages each TRAM path as 256
-blocks of 16 KiB, gives each GL context a run of blocks, and saves and
-restores another context's blocks as 64 rows of 64 32-bit words through
-the mapping port, *software expectation*.
+*established*. A board without TRAM textures in software: the OpenGL
+library uses hardware texturing on an Octane SI only with the texture option
+(:src:`gr4 c86de263648f devices/mgras/board-facts.md fact 7`, *established*).
+No texture window exists in the aperture: texture registers travel as raster
+register records on the command port, *software expectation* from the kernel
+and client. The IRIX kernel manages each TRAM path as 256 blocks of 16 KiB,
+gives each GL context a run of blocks, and saves and restores another
+context's blocks as 64 rows of 64 32-bit words through the mapping port,
+*software expectation*.
 
-The model keeps one 4 MiB TRAM image in that block shape, and three more
-for the other TRAM selects a one- or two-component texture can name. How
-the board lays texels into TRAM is *unknown*, so the layout inside a
-block is the model's own; what it guarantees is that its saves and
-restores invert each other. On MXI and EMXI one image serves both raster
-engines, an *approximation* of each path holding its own copy that only
-the IDE's per-path TRAM tests could see. A draw reads only blocks a load
-or restore has written since reset; elsewhere it draws untextured and
-logs. A board with no TRAM keeps no image and ignores texture state.
-Filtering, wrap and texture environments follow OpenGL 1.2.1, an
-*approximation*.
+The engine keeps the board's TRAM in that block shape. How the board lays
+texels into TRAM is *unknown*, so the layout inside a block is the engine's
+own, an *approximation*; what it guarantees is that a save and a restore
+invert each other. Its filtering, wrap, detail-texture and texture-environment
+arithmetic is its own as well, each an *approximation*.
 
 .. _sgi-mgras-display:
 
 Display and timing
 ==================
+
+The engine composes the picture from its pixel memory and the state of the
+display control bus: the window IDs, the XMAP modes, the colour maps, the DAC
+and the cursor. The shell asks it for the finished frame, 8 bits per
+component, when the engine has drawn or a bus register changed and the console
+next updates, and gives it to the scan-out unchanged. The size of the frame
+is the display's: the shell sets the console's mode again when the engine
+reports another.
 
 Display path
 ------------
@@ -1762,61 +1967,92 @@ Each pixel's window ID comes from the VC3's display-ID tables in its
 SRAM: register 4 points at the main planes' frame table and register 5
 at the overlay's; a frame table holds one word per line pointing at a run
 list of 16-bit entries, starting column in bits 15:5 and window ID in
-bits 4:0. The layout follows MAME's Newport VC2 model and matches every
-table the IRIX X server builds, *inferred*. The window ID indexes the
-XMAP main mode, whose bits 9:5 pick a 256-entry colour map. Low fields 1
-and 3 are index modes: every word under them resolves through the map,
-the low 8 bits for field 1 and 12 bits for field 3, whatever paint
-stored it. Under any other mode each pixel shows by the model's
-per-pixel format tag, an *approximation*, and a CI8-tagged pixel there
-shows its low 8 bits. The index modes override the tag because a 4-byte
-copy, such as the X server's move of a window holding a GL drawable,
-stores every pixel as direct colour. Both are *inferred* from the X
-server's mode words: ``0x601`` to ``0x6e1`` (field 1) for its 8-bit
-windows, ``0x403`` (field 3) for its 12-bit window, and fields of 4 and
-more for its direct-colour visuals; fields 0 and 2 are *unknown*. A
-nonzero overlay index covers the main planes when the window's overlay
-mode has bit 0 set, through the map in bits 7:3. A window ID whose bit
-is set in the XMAP buffer select under index 0 shows bank 1 instead of
-bank 0, an *approximation* of what the X server writes. The hardware
-rule is *unknown*.
+bits 4:0. A run list ends at column ``0x7ff`` and the frame table at
+``0xffff``. The layout follows MAME's Newport VC2 model and matches every
+table the IRIX X server builds, *inferred*.
 
-The CMAP selector at ``0x070c30`` names a map in bits 4:0 and a first
-entry in bits 15:8; each 32-bit write to ``0x070d18`` stores the next
-entry, wrapping in the map's 256, and a read returns the current one.
-The model reads an entry's colour from bits 31:8, red high, because every
-write the IRIX X server makes has a zero low byte, an *approximation*.
-The hardware's use of the low byte is *unknown*. The 8,192 entries are what the server addresses; the physical capacity is
-*unknown*.
+The window ID indexes the XMAP main mode. Bits 4:0 are a format and bits 9:5
+a block of 256 colour map entries. Format 1 shows the pixel as an 8-bit
+colour index, format 3 as a 12-bit one, formats 5 and 7 as pairs of 12-bit
+and 15-bit RGB pixels whose buffer-select bit chooses the half to show, and
+the RGB formats ``0x15`` and ``0x19`` as 24 and 36 bits of RGB, *inferred*
+from the 6.5.22 X server's mode words on an IP28 HighImpact board, not an
+Octane or an Origin, so that the same words hold here is a carry-over of
+components
+(:src:`gr4 c86de263648f devices/cmap/CMAP.h`). Format 3 as a 12-bit index is
+gr4's own reading, and ``0x19`` comes from a trace and not from a board
+capture; 4, 8, 19 and 23 are seen there with their role not decoded. The engine shows every format from 4 up as
+RGB through the low 24 bits of the pixel, which leaves the top bits of a 36-bit
+pixel unshown, and formats 0 and 2 as a 12-bit index, each an
+*approximation*. A nonzero
+overlay mode word covers the main planes where the overlay index is nonzero,
+through the map in bits 7:3, *inferred* from the X server's visuals. A window
+ID whose bit is set in the XMAP buffer select, index 0, shows its second
+buffer: the second DIB page, or the other half of a pixel pair, or for a
+colour index the high 12 bits of the word. The hardware rule is *unknown*.
+
+The colour maps hold 8 bits per component: the engine takes the low 24 bits
+of an entry, red in the top byte, and the X server's writes have a zero low
+byte. The CMAP selector at ``0x070c30`` names a map in bits 4:0 and a first
+entry in bits 15:8, and each 32-bit write to ``0x070d18`` stores the next
+entry. The engine advances the entry address through all 8,192 entries and
+wraps at the end, an *approximation*. The 8,192 entries are what the server
+addresses; the physical capacity, and the hardware's use of an entry's low
+byte, are *unknown*.
 
 The DAC is addressed by the halfword at ``0x071810`` with the register
 number in its high byte, and its data moves a byte at a time through
 ``0x071910``; a byte write to ``0x071811`` sets the number, *software
-expectation* from the stock IDE diagnostic and the X server. The model
-answers ID ``0x79`` at register ``0x0300`` and revision 1 at ``0x0b00``,
-the pair the diagnostic accepts without warning, and stores every other
-register; the part is unidentified. Each write to ``0x071890`` loads the
-high byte into the gamma table, red, green, blue, then the next row, and
-an address write restarts the load. Scanout ANDs each component with the
-pixel mask, register ``0x0400``, before the gamma table: the X server
-blanks the screen by writing 0 there and unblanks with ``0xff``, and the
-mask is *inferred* to work as a common RAMDAC's. Reset loads an identity
-gamma ramp and a mask of ``0xff``, each an *approximation*.
+expectation* from the stock IDE diagnostic and the X server. That diagnostic
+reads the halfword at ``0x071810`` back as written, *software expectation*,
+and the engine does the same. The model answers ID ``0x79`` at register
+``0x0300`` and revision 1 at ``0x0b00``, the pair the diagnostic accepts
+without warning, and stores every other
+register; the part is unidentified, and gr4's header names ``0x79`` the newer
+of two IDs, ``0x76`` being the older
+(:src:`gr4 c86de263648f devices/cmap/CMAP.h`). Each write to ``0x071890``
+loads one gamma component of 10 bits, red, green, blue, then the next row,
+and an address write restarts the load; a read of ``0x071890`` returns 0,
+an *approximation*. The X server blanks the screen by
+writing 0 to DAC register ``0x0400``, the pixel mask, and unblanks with
+``0xff``; the engine blanks the picture while the mask reads 0 and takes no
+other value into account, so a partial mask has no effect, an *approximation*
+of a common RAMDAC's mask. Reset loads an identity gamma ramp and a mask of
+``0xff``, each an *approximation*. The picture is 8 bits per component whatever
+the gamma RAM holds: the engine reduces each gamma entry to its top 8 bits,
+and whether the board's output path carries all 10 bits to the DAC is
+*unknown*.
 
-VC3 registers 2 and 3 position the 32x32 cursor at its top-left pixel
-plus 31, *inferred* from the X server's writes; register ``0x1d`` bit 1
-enables it and register ``0x1e`` bit 2 enables the display. Register 7
-loads and reads back the SRAM address.
-The model reports the position less 31, the glyph's top-left pixel, to the
-shared-memory display (:ref:`display-shm`) at the next retrace after
-either register is written, so that the two writes of one move are one
-report. With no retrace running there is no report. The VC3 has no hot spot register, so the pointer lands the hot
-spot's offset in the glyph away from a target, an *approximation*.
+VC3 registers 2 and 3 position the cursor at its top-left pixel plus 31, and
+register ``0x1d`` bits 0 and 1 enable it, *inferred* from the X server's
+writes and gr4's names (:ref:`sgi-mgras-dcb`). The glyph is two bit planes in
+the VC3 SRAM at the address in register 1, 32x32 or, with bit 3, 64x64, and
+its colours 1 to 3 are colour map entries at the XMAP configuration's cursor
+base. The engine draws the cursor into the picture, so a console that shows
+the shell's frame shows it. The engine reports no cursor position, so the
+shell follows the VC3's index-and-data word at ``0x072038``: a 32-bit write
+of register 2 or 3 stores its value, and the shell reports the two as the
+glyph's top-left pixel (the registers less 31) to the shared-memory display
+(:ref:`sgi-display-shm`) once at the next retrace, because the two
+coordinates are separate writes. The shell follows only that word, not the
+separate index and data ports, and reports even while the display is off, an
+*approximation*. The cursor registers are not migrated, so a load reports no
+position until the guest writes one.
+
+The size of the picture follows the VC3's tables: its height is the number of
+lines in the main window-ID frame table, and its width is chosen by that
+height from a table in the engine (480 lines 640 wide, 576 768, 600 800, 768
+1024, 864 1152, 492, 960 and 1024 1280, 1200 1600 and 1035 1920), and for
+another height from the timing tables, snapped to a standard width. That
+mapping is the engine's, an *approximation*, and its decode of the timing
+tables is loose for the blanking bits. Before the guest loads its tables, the
+picture is 1280x1024. Which video formats a given board supports
+is *unknown* (:ref:`sgi-mgras-products`).
 
 Retrace period
 --------------
 
-When the guest enables the display, the model derives the retrace period from
+When the guest enables the display, the engine derives the retrace period from
 VC3 register 0's frame table and the DAC PLL: one frame is the sum of each line
 sequence's durations (bits 14:8 of each first halfword) times its repeat count,
 in VC3 clocks at half the pixel clock. A line sequence is a run of entries: bit
@@ -1824,25 +2060,23 @@ in VC3 clocks at half the pixel clock. A line sequence is a run of entries: bit
 bit 7 set marks a one-halfword entry. With bit 7 clear the entry has a second
 halfword, which the walk always takes, and the line ends only when both
 halfwords have bit 15 set. Each part is *inferred* from the timing tables IRIX
-ships; the iris emulator's ``VC3::frame_clocks`` (on its ``discreet-integration``
-branch) walks the same format and corroborates it, though it is not independent
-evidence of the hardware. The pixel clock is ``33 MHz * (4 * (v +
+ships; the Iris emulator walks the same format and corroborates it, though it
+is not independent evidence of the hardware. The pixel clock is ``33 MHz * (4 * (v +
 2) + cntl[7:6]) / ((r + 2) * 2^cntl[5:4] * 2^cntl[2])`` from DAC registers
 ``0x0c``, ``0x0f`` and ``0x09``. For the stock 1280x1024 60 Hz timing this
 gives 894,600 clocks at 53.625 MHz, about 59.943 Hz. The walk, the clock ratio
 and the PLL relation are *inferred* from every timing table IRIX ships, MAME's
 VC2 model and the rates SGI's timing compiler records. ``0x072408`` bit 24
-selects another PLL reference that no shipped table uses; the model's 64 MHz
-for it is a placeholder, *unknown*.
+selects another PLL reference that no shipped table uses; its frequency is
+*unknown* and the engine does not model it.
 
 The ``1280x1024_60_2f`` timing, a field-sequential stereo format, ships on the
 IRIX 6.5.30 media: a frame table of 2133 lines, 1,791,720 clocks, with the PLL
-at ``r`` 2, ``v`` 4, ``cntl`` ``0x91``, the values our timing-file note gives
-for this format. The shipped file (``1280x1024_60_2f.sdb``, SHA-256 prefix
+at ``r`` 2, ``v`` 4 and ``cntl`` ``0x91``, *inferred*. The shipped file (``1280x1024_60_2f.sdb``, SHA-256 prefix
 ``86b511ee8c39``) records a nominal pixel clock of 107.248776 MHz, which gives
 29.929 Hz, *software expectation*. The programmed PLL gives 107.25 MHz and
 29.9293 Hz, *inferred*. The model's period is that rate, not NTSC's 30000/1001
-Hz. The model retraces once per pass of the table. Whether the VC3 signals one
+Hz. The shell retraces once per pass of the table. Whether the VC3 signals one
 retrace per pass or one per field is *unknown* for tables with two fields or
 two pictures (this one, and stereo formats): the only datum is Discreet Smoke
 5.0 on IRIX 6.5.13f, which loads this table, counts retraces as video frames and
@@ -1856,30 +2090,13 @@ counter, *inferred* as the period is. The scan-out pulses the device's
 ``sgi-vsync`` output at every retrace. Fields stay at one (*approximation*):
 nothing read says a VC3 table describes an interlaced frame.
 
-Deriving the period only at the enable write, restarting the phase only
-when the period changes, and running the stock period before any table is
-loaded or for a table that gives no frame or one under 1 ms are
-each an *approximation*. The last logs ``LOG_GUEST_ERROR`` once per reset. A
-real SI's retrace rate under the stock timing would settle the period.
-
-.. _sgi-mgras-video-overlay:
-
-Video overlay
--------------
-
-The Octane's video board composites up to three preview windows over the
-graphics screen on the video board itself, *inferred*. Each is a rectangle in
-the screen's 1280x1024 pixels and lines, top-left origin, *inferred*, holding
-the video input's frame, zoomed 2x to 7x or decimated 1/2 to 1/8 with signed
-offsets and a start line that choose the part shown, *inferred*. Its enable
-bit and the register encodings are *unknown*, so a model of the board supplies
-the rectangle, the enable, the source offset, the fraction and the frame
-through the scan-out's overlay interface (:ref:`sgi-video-io`) and the engine
-and this shell are not involved. The scan-out composites on the CPU and turns
-the head's GPU lend off while a window is on, an *approximation*, and samples
-the nearest video pixel, an *approximation* since the board's filter is
-*unknown*. A head with no video board attached
-resolves exactly as before.
+The engine reads the tables when the display-enable bit is written and when a
+state loads, and gives no frame before that, for a table that gives none or
+for one under 1 ms. The shell then runs the stock 1280x1024 period, and it
+restarts the retrace phase only when the period changes. Deriving the period
+only at the enable write and running the stock period in those cases are each
+an *approximation*. A real SI's retrace rate under the stock timing would
+settle the period.
 
 .. _sgi-mgras-dual-re:
 
@@ -1892,42 +2109,43 @@ processes even lines and the other odd lines
 (:src:`octane-technical-report section 4.2.3`), *established*, and the
 stock IDE diagnostic's pixel-to-memory mapping puts row ``y`` on RE
 ``y % 2`` and column ``x`` on PP1 ``x & 1``, *software expectation*.
+The engine keeps each raster engine's memory apart and stores row ``y`` in
+RE ``y % 2``, so the same page pointers name one buffer on both, an
+*approximation* of the memory's layout.
 
 ``PP1SELECT`` at ``0x071c08`` routes the XMAP registers: bit 0 set
 reaches every PP1, otherwise bits 2:1 name one, RE 0's two first. The
 IRIX kernel writes ``((re << 1) | pp) << 1`` before a per-PP1 sequence
-and 1 before writes every PP1 must take, *software expectation*. The
-model keeps one XMAP register file per PP1. A read with every PP1
-selected answers from PP1 0, a named PP1 the board lacks drops writes
-with ``LOG_GUEST_ERROR`` and reads 0, bits 7:3 are ignored, and
-``0x071f00`` and ``0x071f80`` are shared fixed values: each
-an *approximation*. Scanout reads PP1 0's tables, which software keeps
-alike on every PP1.
+and 1 before writes every PP1 must take, *software expectation*. The engine
+stores the value and keeps one XMAP register file for all four PP1s, which
+every selection reaches alike and which the scan-out reads, an
+*approximation* that differs from the hardware only for software that gives
+two PP1s different values; the kernel keeps them alike.
 
 The kernel selects one RE for direct reads through raster register
-``0x112`` bits 1:0, *software expectation*. The model reports that
-selection in ``0x02c578`` and answers ``0x02c574`` with 8 for either RE.
-IRIX draws and reads pixels through one stream and never addresses one
-RE, so the model keeps one set of planes for both and does not split
-rows, an *approximation* visible only to the IDE's memory tests. The
-second GE takes its program through the second slot and is never
-executed, like the first.
+``0x112`` bits 1:0, *software expectation*. The shell reports that
+selection in ``0x02c578`` and answers ``0x02c574`` with 8 for a selected RE
+the board has. IRIX draws and reads pixels through one stream and never
+addresses one RE. The second GE takes its program through the second slot and
+is never executed, like the first.
 
 .. _sgi-mgras-reset:
 
 Reset
 =====
 
-A cold reset clears both pixel banks, depth, overlay, clip IDs and format
-tags, the HQ and GE program stores, the raster registers, every GL
-context, TRAM, the VC3 registers and SRAM, the CMAP, the XMAP files, the
-DAC registers, all HQ registers, interrupt state and flags, the context
-handshake and any display-list work. It then sets the XMAP main modes to
-``0x7a4``, the DAC pixel mask to ``0xff``, an identity gamma ramp,
-``0x028004`` to the board's GE revision and ``0x011098`` to done, and the
-first retrace falls one stock period later. What a real board keeps
+A cold reset clears the shell's registers, interrupt state, flags, the
+context handshake, the GE program stores, the plain storage words and the
+mapping port, and returns the engine to power-on after quiescing it: its pixel
+memory, raster registers, GL contexts, TRAM, command queue, HQ registers, and
+the display control bus (the VC3 registers and SRAM, the colour maps, the XMAP
+registers and the DAC registers). It then sets the DAC pixel mask to ``0xff``
+and an identity gamma ramp, the XMAP main modes to 0, ``0x028004`` to the
+board's GE revision and ``0x011098`` to done, and the first retrace falls one
+stock period later. The display's timing generation moves on when a period was
+running, so the shell takes the stock period again. What a real board keeps
 across its cold, warm, link and HQ resets is *unknown*; these values are
-each an *approximation*.
+each an *approximation*. A reset leaves an attached option board attached.
 
 A pulse on the :term:`Crossbow` link the board sits on is a cold reset of
 the board too. Observed on an Octane MXI with IRIX 6.5.13f: a guest reboot
@@ -1959,18 +2177,19 @@ destination stays latched.
 Migration
 =========
 
-The device state is version 36 and loads only between identical builds.
-It carries the pixel planes, the HQ and GE programs, the context
-handshake, every GL context with its parser position, the raster and
-descriptor registers, the mapping port, the XMAP files of all four PP1s,
-VC3, CMAP and DAC state, and the retrace phase as the timer's expiry.
-Optional subsections carry the colour slots, alpha, the
-serial-number master, a raster record half-forwarded from the mapping
-port, the clip IDs, texture state and TRAM, the latter only once a block
-has been written. The retrace period is derived again from the migrated
-tables, and travels in its own subsection only when the guest changed
-them after its last display enable. Display-list work is finished before
-the machine stops, so none is in flight.
+The device state is version 38 and loads only between identical builds; a
+stream of an older version is refused. It
+carries the shell's fields (the identity properties, the HQ4 registers and
+the context handshake, the GE program stores, the frame in use for the retrace and the retrace phase as the timer's
+expiry) and the engine's state as one blob, with the engine's state version. A
+stream whose engine state version differs from the build's is refused. The
+shell quiesces the engine before it saves or loads, so no work is in flight;
+the engine's blob carries its pixel memory, raster registers, GL contexts,
+TRAM and the display bus registers. After a load the
+engine derives its own frame from the loaded tables and the shell keeps the
+frame the stream carried as the one running, so a period the guest changed
+after its last display enable survives. The attached option board's own
+state is its device's.
 
 .. _sgi-mgras-measurements:
 
@@ -1986,34 +2205,42 @@ IRIX's own decoding.
 Model limits
 ============
 
-- The GE program is stored and read back, never run. The model draws a
-  subset of OpenGL from the client's words; anything else is logged
-  ``LOG_UNIMP`` and consumed by length.
-- Block copy, 1600x1200 and other modes, video options, stereo scanout and
-  direct-colour XMAP visuals are not implemented.
-- A video board's preview windows are composited by the scan-out on the CPU,
-  which turns the GPU lend off while one is on
-  (:ref:`sgi-mgras-video-overlay`).
-- FIFO occupancy, bus status and DMA status always read idle, and HQ
-  status reads busy for at most 500 ms of work. The low-water source is
-  raised as soon as it is enabled.
-- Flags, interrupts and DMA complete inside the store that causes them;
-  only display lists and the words queued behind long draws run later.
-  Graphics credits return as each word is queued, so a processor is not
-  slowed by queued draws until 4096 words wait: the model's FIFO depth for
-  a draw stream.
-- The E-series boards render exactly as the first-generation ones.
-- The raster registers of :ref:`sgi-mgras-raster-arithmetic` are stored but
-  not executed as triangles, float-endpoint lines or smooth lines; the model
-  draws its OpenGL subset by its own rules, with no dither.
-- Both raster engines share one set of planes, and MXI and EMXI share one
-  TRAM image. TRAM layout is the model's own.
+- The GE program is stored and read back, never run. The engine draws the
+  OpenGL client's words by its own rules and logs what it does not support.
+  The shell gives it no fingerprint of the downloaded program.
+- The engine matches the diagnostic's stored scenes word for word for the
+  three triangles and the five lines only; the rest of its arithmetic is an
+  *approximation* (:ref:`sgi-mgras-raster-model`).
+- A video option board has the option window's byte interface and no more;
+  the shell models no video data path.
+- Block copy has no known payload grammar and no engine test exercises one,
+  so whether the engine runs it is *unknown*.
+- FIFO occupancy, bus status and DMA status always read 0. HQ status reads
+  busy while the engine has queued work.
+- Interrupts the kernel names for FIFO overflow, HQ program errors, DMA
+  address errors, privilege violations and DMA access errors are never
+  raised.
+- The E-series boards run the engine of the first-generation boards.
+  The SSI and ESSI run the Maximum engine, which has texture the board does
+  not report.
+- DMA stops at the end of the window of pages the kernel mapped. Whether a
+  transfer reaches another node's memory on a machine with more than one SN0
+  node is *unknown*; only single-node guests have run it
+  (:ref:`sgi-mgras-dma`).
+- The XMAP has one register file for all PP1s; ``PP1SELECT`` stores and does
+  not route (:ref:`sgi-mgras-dual-re`).
+- The pixel mask blanks the picture at 0 and does nothing else; the picture
+  is 8 bits per component whatever the gamma RAM holds.
+- The engine's pixel memory, TRAM layout and display-size table are its own
+  (:ref:`sgi-mgras-raster`, :ref:`sgi-mgras-tram`, :ref:`sgi-mgras-display`).
+- The shell follows the cursor registers through the VC3's index-and-data
+  word only (:ref:`sgi-mgras-display`).
 - Without ``board-record=on`` the serial-number master reads done with no
   chip, unlike a real board.
-- An access at a width the model does not accept, or at an offset it does
+- An access at a width the shell does not accept, or at an offset it does
   not decode, logs ``LOG_GUEST_ERROR``, reads zero, latches pending bit 1
-  and sends a widget-error packet if bit 1 is enabled. Unknown raster
-  executes, command classes and normal-FIFO packets log ``LOG_UNIMP``.
+  and sends a widget-error packet if bit 1 is enabled. What the engine does
+  not support is logged through QEMU's log (``LOG_UNIMP``).
 - Migration works only between identical builds.
 
 .. _sgi-mgras-tests:
@@ -2021,35 +2248,46 @@ Model limits
 Tests
 =====
 
-The register-contract qtests run on the default four-node ``origin2000``
-with the board in IO3:
+The shell's register-contract qtests run on the default four-node
+``origin2000`` with the board in IO3, with the engine inline so that a store
+has run by the next read, and need a build with the Rust library:
 
 - ``tests/qtest/sgi-mgras-board-test.c``: identity, version bytes and the
   ``hinv`` decode for all eight boards (``board-identity/*``), the
-  serial-number record, ``PP1SELECT`` routing and two-RE cases, XMAP, VC3
-  and DAC register files, the pixel mask, cursor position, status bits,
-  bring-up storage and reset of the context handshake.
-- ``sgi-mgras-fifo-test.c``: the context selection and image, command
-  framing, the normal FIFO's OpenBSD sequences, fills, lines, glyphs,
-  logic operations, clipping, CMAP and scanout, flags and FIFO thresholds.
+  serial-number record, the DAC (address and byte port, the ID and revision,
+  the pixel mask that blanks the scan-out, the gamma ramp and curve, the
+  cursor in the scan-out), the XMAP revision per board and its capacity,
+  the VC3 register file and SRAM, the option window (the probe byte with
+  no board and a board that keeps a byte for each slot), status bits,
+  bring-up storage, the VC3 registers read back after the IDE register test's
+  patterns, the DAC gamma load, the GE upload read-back, a threaded engine
+  store and poll, and reset of the context handshake.
 - ``sgi-mgras-irq-test.c``: pending, enable set and clear, the general,
-  retrace and widget-error packets, the swap source, the retrace period
-  and phase, and graphics credit return.
-- ``sgi-mgras-pixels-test.c``: mapping slots, page lists, image transfers
-  both ways, the data port, display lists including their slicing, status
-  bound and stop, and context eviction.
-- ``sgi-mgras-texture-test.c``: texture loads, formats, TRAM save and
-  restore and the MXI and EMXI shared-store cases.
-- ``sgi-mgras-gl-test.c`` and ``sgi-mgras-gl-draw-test.c``: the OpenGL
-  subset, queries and flag 17.
-- ``sgi-mgras-migration-test.c``, ``sgi-mgras-migration-gl-test.c`` and
-  ``sgi-mgras-migration-glstate-test.c``: migration of the retrace, FIFO
-  and GE state, GL contexts and pipeline state.
+  retrace and widget-error packets, the swap source, the retrace period and
+  phase, the VC3 tables, a short frame, a pair entry and graphics credit
+  return.
+- ``sgi-mgras-migration-test.c``: the retrace phase, a programmed and a
+  running period and the GE upload across a migration.
 - ``tests/qtest/octane-mgras-test.c``: the board in each Octane port on
   ``octane`` and ``octane2``, link reset, the board's reset by a link
-  reset, local DMA with 32-bit page lists and interrupt transport.
+  reset, the mapping set-up of local DMA with 32-bit page lists and
+  interrupt transport.
 - ``tests/qtest/sgi-replay-test.c`` replays recorded MMIO sessions from
-  ``tests/data/mgras/`` and checks the resulting pixels.
+  ``tests/data/mgras/`` through the engine and checks the values read back,
+  polling the flag register as a guest does, the displayed colour of an
+  engine-drawn pixel, and an image transfer whose page table names an XIO
+  widget, inline and on the worker thread.
+
+The engine's own tests are in ``rust/sgi-mgras``: its unit tests (raster,
+parser, texture and GPU equivalence); and the ``diagnostic`` test, which
+replays the IDE diagnostic's register streams and compares the stored tables
+word for word when ``IRIS_MGRAS_IDE`` names the diagnostic image;
+``conformance``, ``consumer``, ``parity``, ``state`` and ``quiesce``;
+``scanout`` and ``display_bus`` for the composed picture and the option call-out;
+``dma``, ``identity``, ``recordings`` and ``old_pixels`` for the DMA path, the
+identity bytes, the captured register streams and their pixel lines; and
+``ffi``, ``fuzz``, ``guest_input``, ``panics`` and ``jit_fallback`` for the call
+contract and the fallbacks.
 
 The functional tests ``tests/functional/mips64/test_mgras_desktop.py``
 and ``test_mgras_matrix_<product>.py``, one per board, boot IRIX 6.5.30 on
