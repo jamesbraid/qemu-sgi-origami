@@ -34,7 +34,7 @@ behaviour no source describes is an *approximation* or *unknown*, and the
 table at the end of each page lists each with what would settle it.
 
 - The chips repository (``github.com/jamesbraid/chips``) at commit
-  ``843604b241c3``: ``platforms/visws/README.md``,
+  ``dd9d4bb47164``: ``platforms/visws/README.md``,
   ``platforms/visws/boot-and-detection.md``,
   ``platforms/visws/interrupts.md``, ``platforms/visws/documents.md``,
   ``platforms/visws/boards-320-540.md``, ``devices/cobalt``,
@@ -57,8 +57,8 @@ Review. The chips HAL pages have had independent review
 hand-off (chips commits ``ce7405d8``, ``a0abb8ad`` and ``be15d5ab``) and the
 audio page (``15ebb063``). The PROM has never been run, and "Gaps in this
 trace" in ``software/visws/boot-path.md`` lists the routines not read. The
-chips HAL hot-path page (``software/visws/hal-hot-path.md``) has not been
-reviewed, and a fact that rests only on it says so.
+chips HAL hot-path page (``software/visws/hal-hot-path.md``) has had two
+independent reviews (chips commit ``7bf0cf82``).
 
 Firmware. PROM 1.1005 is the reference release for the model. Its flash
 image has SHA-256
@@ -255,12 +255,108 @@ The PROM also maps ``0xfe000000``, ``0xff004000``, ``0xff018000`` and
 word at ``0xff01c004`` selects the Lithium generation (*software
 expectation*, PROM 1.1005; :ref:`sgi-visws-lithium`). Where the PROM keeps its embedded legacy BIOS
 image and whether any of it is visible to an operating system is *unknown*.
-The model leaves those blocks unassigned. Any other physical address that
+The model leaves ``0xfe000000`` and ``0xff004000`` unassigned and maps the
+others (see "Machine wiring"). Any other physical address that
 nothing claims reads as all ones and drops writes (*approximation*, logged
 as unimplemented), and the model decodes no legacy VGA range, whose
 existence is *unknown*.
 
-RAM layout and the graphics reservation are in :ref:`sgi-visws-cobalt`.
+The graphics reservation is in :ref:`sgi-visws-cobalt`.
+
+.. _sgi-visws-ram:
+
+RAM
+---
+
+The machine gives the Cobalt device a RAM size that is a multiple of 128 MiB
+from 128 MiB to 2 GiB, at most 1 GiB on the 320 and 2 GiB on the 540
+(*established*, by the guides).
+
+- Linux assumes RAM is contiguous from 0 to the size its loader passes, less
+  the graphics reservation (*software expectation*).
+- The registry export of the 320 with 512 MiB shows RAM at ``0x00000000`` to
+  ``0x0fffffff`` and ``0x20000000`` to ``0x2fffffff`` with nothing between
+  (*observed*). With the PROM's probe spacing of 128 MiB per slot that is slots
+  0 and 1 and slots 4 and 5. The guides give the 320 two memory groups and the
+  540 four, each holding up to 512 MiB, which is four slots. That group n
+  starts at ``n * 512 MiB`` is *inferred* from the one observation, the slot
+  spacing and the group sizes.
+- The model places all RAM contiguously from 0, and so cannot produce a hole
+  (*approximation*). That matches the inferred hardware layout when every
+  populated group below the last is a full 512 MiB. It differs for a
+  configuration such as two groups of 256 MiB, the one real configuration
+  observed. Which layout the PROM expects, and the layout for any other memory
+  configuration, are *unknown*.
+- The PROM's self-test probes slot i, for i from 0 to 15, with four 32-byte
+  patterns at ``i * 128 MiB + 64 MiB`` in 16 MiB steps and a zero word at
+  ``0x00fffffc``, and reads them back (*inferred*, from a listing,
+  :ref:`sgi-visws-cobalt`). The model answers a write and read-back at the
+  probe addresses of every slot RAM covers, and an address no RAM covers
+  reads as all ones, so the probe finds that slot empty (*approximation*).
+- The PROM needs plain RAM at ``0`` to ``0xf60000``, ``0x110000`` to
+  ``0x11ffff``, ``0x50000`` and ``0xc0080``, present before the probe runs
+  (*software expectation*, PROM 1.1005).
+
+Machine wiring
+==============
+
+The machine contract the Cobalt and Lithium devices imply. The addresses,
+sizes and wiring in each row are the machine's choice where no source says
+otherwise, and are an *approximation* in that case.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 44 26
+
+   * - What
+     - Address or wiring
+     - Rating
+   * - Cobalt interrupt controller, processor block and memory controller
+     - ``0xc4000000``, ``0xc2000000`` and ``0xc6000000``, 4 KiB each
+     - *software expectation*; sizes *approximation*
+   * - Cobalt inputs 0 to 29 and the local APICs
+     - Inputs numbered by entry. The device sends its messages to the
+       local APIC region at ``0xfee00000`` through a memory link.
+     - *software expectation*
+   * - Lithium bridge windows A and B
+     - ``0xfc000000`` and ``0xfd000000``, 4 KiB each
+     - *software expectation*
+   * - PCI memory of bridges A and B
+     - ``0xf0000000`` and ``0xf4000000``, 64 MiB each, PCI side
+       ``0x80000000``. One 320's registry export gives them; the 540's are
+       the model's choice.
+     - *observed* for the 320, *approximation* for the 540
+   * - PCI I/O of bridges A and B
+     - Ports ``0x8000`` to ``0xffff`` for A and ``0`` to ``0x7fff`` for B
+     - *inferred*
+   * - PCI configuration ports
+     - ``0xcf8`` and ``0xcfc``, 4 ports each, reaching bus 0 and then bus 1
+     - *software expectation*
+   * - Lithium generation block
+     - ``0xff01c000``, 4 KiB, with the word at ``+4`` reading
+       ``0x366c3dfb``
+     - *software expectation*; the value *approximation*
+   * - Lithium audio pages
+     - ``0xff001000``, ``0xff00f000`` and ``0xff010000``, 4 KiB each, and a
+       16 KiB RAM window at ``0xff018000``
+     - *software expectation*
+   * - Lithium bus masters
+     - See RAM: the bridges reach RAM through a memory link, below 2 GiB
+     - *approximation*
+   * - Lithium outputs 0 to 15
+     - Connected to Cobalt inputs 0 to 15
+     - *software expectation*
+   * - Lithium inputs 0 to 15
+     - The primary IDE channel on input 4, the secondary on input 2 (320
+       only) and the 8259 pair on input 12. The PIIX4 IDE function raises no
+       PCI pin.
+     - *software expectation*, HAL
+   * - USB
+     - Bridge B, device 4, function 2, pin D, which reaches entry 7
+     - *software expectation*
+   * - Ethernet
+     - Bridge A, device 3, pin A, which reaches entry 3
+     - *software expectation*
 
 I/O ports
 =========
