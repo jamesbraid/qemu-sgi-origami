@@ -6,11 +6,11 @@
 Cobalt: system chip
 ===================
 
-Used in the SGI Visual Workstation 320 and 540.
+Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
 
 .. seealso::
 
-   I/O side: :ref:`sgi-visws-lithium`.
+   Platform page: :ref:`sgi-visws-board`. I/O side: :ref:`sgi-visws-lithium`.
 
 Cobalt is the system chip of the Visual Workstation 320 and 540. It sits
 between the Pentium II or III front-side bus, main memory and the Lithium
@@ -163,7 +163,7 @@ read after firmware start-up is not a reset value.
      - 32
      - write
      - Bit 0 resets the machine on early boards: the 320 below board
-       revision 12 and the 540 revision 0 (see the board page's reset section). The
+       revision 12 and the 540 revision 0 (see :ref:`sgi-visws-reset`). The
        PROM also sets bit 0 when the marker in its CMOS is absent, and
        the machine does not reset on the board it was read on. What that
        write does there is not known.
