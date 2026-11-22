@@ -415,6 +415,21 @@ static void divo_control(SGIDivoLincState *s, unsigned index, uint32_t val)
     }
 }
 
+/* A report trailing posted packets names an unread entry: keep our place. */
+static void divo_ring_consumed(SGIDivoLincState *s, uint64_t word)
+{
+    uint32_t next = ((uint32_t)word + 1) % RING_ENTRIES;
+    uint32_t valid = 0;
+
+    if (s->ring_set) {
+        pci_dma_read(PCI_DEVICE(s), s->ring_base + (hwaddr)next *
+                     RING_ENTRY_SIZE + RING_VALID, &valid, 4);
+    }
+    if (!valid) {
+        s->ring_next = next;
+    }
+}
+
 /* A command word the host sent by itself or in a block. */
 static void divo_exec_word(SGIDivoLincState *s, uint64_t word)
 {
@@ -518,7 +533,7 @@ static void divo_command(SGIDivoLincState *s, unsigned slot, uint64_t word)
         divo_post(s, PKT_CONSUMER, slot, 0);
         break;
     case OP_RING_CONSUMED:
-        s->ring_next = ((uint32_t)word + 1) % RING_ENTRIES;
+        divo_ring_consumed(s, word);
         break;
     case OP_READ_WORD:
         divo_post(s, PKT_SYNC_WORD, 0, 0);
