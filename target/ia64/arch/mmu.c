@@ -22,6 +22,7 @@
 #include "exec/tb-flush.h"
 #include "exec/target_page.h"
 #include "exec/tlb-flags.h"
+#include "hw/ia64/sapic.h"
 #include "trace.h"
 
 #define IA64_PTE_PPN_MASK 0x0003fffffffff000ULL
@@ -1134,6 +1135,19 @@ static void ia64_ptc_global_remote_work(CPUState *cs, run_on_cpu_data data)
 
     ia64_ptc_mark_global(cpu_env(cs), work, true);
     g_free(work);
+}
+
+void ia64_cpu_purge_tc(CPUState *cs, uint64_t va, uint64_t ps, uint32_t rid,
+                       bool alat)
+{
+    IA64PtcGlobalWork *work = g_new(IA64PtcGlobalWork, 1);
+
+    work->ps = ia64_page_size_from_shift(ps & IA64_ITIR_PS_MASK);
+    work->va = va & ~(work->ps - 1);
+    work->rid = rid;
+    work->global_alat = alat;
+    async_run_on_cpu(cs, ia64_ptc_global_remote_work,
+                     RUN_ON_CPU_HOST_PTR(work));
 }
 
 static void ia64_ptc_global_source_barrier(CPUState *cs, run_on_cpu_data data)
