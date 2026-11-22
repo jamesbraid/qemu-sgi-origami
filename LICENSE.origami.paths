@@ -1203,6 +1203,7 @@ tests/unit/test-sgi-host-memory.c
 tests/unit/test-sgi-initial-flash.c
 tests/unit/test-sgi-l1-settings.c
 tests/unit/test-sgi-memory.c
+tests/unit/test-sgi-net-port.c
 tests/unit/test-sgi-o2000-module-mgmt-real.c
 tests/unit/test-sgi-o2000-module-mgmt-stubs.c
 tests/unit/test-sgi-o2000-module-mgmt.c

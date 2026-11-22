@@ -11,4 +11,10 @@ ia64_ss.add(when: 'CONFIG_ALTIX350',
                             '../mips/sgi/machine-storage.c',
                             '../mips/sgi/sgi-machines.c'),
                       sgi_machines_embed_c])
+# The network port interface and the cable, shared with the MIPS SN machines
+# and built from their tree, as the files above are.
+ia64_ss.add(when: 'CONFIG_SGI_NET_PORT',
+            if_true: files('../mips/sgi/net-port.c'))
+ia64_ss.add(when: 'CONFIG_SGI_NET_CABLE',
+            if_true: files('../mips/sgi/net-cable.c'))
 hw_arch += {'ia64': ia64_ss}

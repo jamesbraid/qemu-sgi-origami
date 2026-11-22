@@ -48,6 +48,100 @@ void sgi_net_port_link_reset(Object *port, unsigned int index)
     }
 }
 
+bool sgi_net_port_neighbor(Object *port, unsigned int index,
+                           Object **peer_port, unsigned int *peer_index)
+{
+    SGINetPortClass *pc = SGI_NET_PORT_GET_CLASS(port);
+
+    return pc->neighbor && pc->neighbor(port, index, peer_port, peer_index);
+}
+
+typedef struct SGINetPortWalk {
+    GPtrArray *visited;
+    SGINetPortMatch match;
+    void *opaque;
+    unsigned int count;
+    Object **found;
+    unsigned int *found_index;
+} SGINetPortWalk;
+
+static void sgi_net_port_walk(SGINetPortWalk *walk, Object *from)
+{
+    unsigned int index;
+
+    for (index = 0; index < 32; index++) {
+        Object *peer;
+        unsigned int peer_index;
+
+        if (!sgi_net_port_neighbor(from, index, &peer, &peer_index) ||
+            g_ptr_array_find(walk->visited, peer, NULL)) {
+            continue;
+        }
+        g_ptr_array_add(walk->visited, peer);
+        if (walk->match(peer, peer_index, walk->opaque)) {
+            if (!walk->count++) {
+                if (walk->found) {
+                    *walk->found = peer;
+                }
+                if (walk->found_index) {
+                    *walk->found_index = peer_index;
+                }
+            }
+        }
+        if (sgi_net_port_forwards(peer, peer_index)) {
+            sgi_net_port_walk(walk, peer);
+        }
+    }
+}
+
+unsigned int sgi_net_port_find(Object *start, SGINetPortMatch match,
+                               void *opaque, Object **found,
+                               unsigned int *found_index)
+{
+    SGINetPortWalk walk = {
+        .visited = g_ptr_array_new(),
+        .match = match,
+        .opaque = opaque,
+        .found = found,
+        .found_index = found_index,
+    };
+    unsigned int count;
+
+    g_ptr_array_add(walk.visited, start);
+    sgi_net_port_walk(&walk, start);
+    count = walk.count;
+    g_ptr_array_free(walk.visited, true);
+    return count;
+}
+
+SGINetPacketResult sgi_net_port_forward(Object *port,
+                                        unsigned int arrival_index,
+                                        unsigned int exit_index,
+                                        SGINetPacket *packet, Error **errp)
+{
+    uint64_t remaining = packet->vector >> 4;
+    Object *peer_port;
+    unsigned int peer_index;
+
+    if (packet->hops == SGI_NET_PORT_MAX_HOPS ||
+        !sgi_net_packet_append_reply(packet, arrival_index)) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-net-port: refusing unsupported vector path\n");
+        return SGI_NET_PACKET_NONE;
+    }
+    if (!sgi_net_port_neighbor(port, exit_index, &peer_port, &peer_index)) {
+        return SGI_NET_PACKET_NONE;
+    }
+    if (remaining && !sgi_net_port_forwards(peer_port, peer_index)) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-net-port: refusing unsupported vector path\n");
+        return SGI_NET_PACKET_NONE;
+    }
+    packet->vector = remaining;
+    packet->hops++;
+    return sgi_net_port_receive(peer_port, peer_index, packet, errp);
+}
+
 bool sgi_net_port_negotiate_eight_bit(Object *port, unsigned int index,
                                       Object *peer_port,
                                       unsigned int peer_index)

@@ -7,6 +7,7 @@ config SGI_SHUB
     select SGI_XIO_LINK
     select SGI_XBOW
     select SGI_DMA_PLACEMENT
+    select SGI_NET_CABLE
 
 config ALTIX350
     bool
