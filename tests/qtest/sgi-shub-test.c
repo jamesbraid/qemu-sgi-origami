@@ -5,6 +5,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qemu/bswap.h"
 #include "qobject/qdict.h"
 
 #define LOCAL 0x8000000000ULL
@@ -1009,6 +1010,329 @@ static void test_remote_ipi(void)
     qtest_quit(qts);
 }
 
+/* SH1_PTC_0 and SH1_PTC_1: a pair of stores purges one page. */
+#define PTC_0 0x1101a0000ULL
+#define PTC_1 0x1101a0080ULL
+#define PTC_A 1ULL
+#define PTC_START (1ULL << 63)
+#define PIO_IDLE 0x3f00000000000000ULL
+/* The page the probe maps: va 0x30000 in region id 1, to RAM at 0x4000. */
+#define PROBE_VA 0x30000ULL
+
+/* Linux's two words: type A, log2 size, region id, start; address, start. */
+#define PTC0(ps, rid, alat) \
+    (PTC_START | (uint64_t)(rid) << 8 | (uint64_t)(ps) << 2 | (alat))
+#define PTC1(va) (PTC_START | (va))
+
+typedef struct PurgeSeen {
+    uint64_t mapped;    /* 0x42: the probe's second store reached the page */
+    uint64_t missed;    /* 1: that store took a data TLB miss */
+    uint64_t alat_lost; /* 0x42: chk.a found its ALAT entry gone */
+    uint64_t status;    /* the issuer's PIO write status afterwards */
+    unsigned refused;   /* accesses the SHubs refused */
+} PurgeSeen;
+
+/* Instruction encodings as in ia64-cpu-test.c (SDM vol. 3: A4, M1, M4, M42). */
+#define NOP (UINT64_C(1) << 27)
+#define SRLZ_D (UINT64_C(0x30) << 27)
+#define SRLZ_I (UINT64_C(0x31) << 27)
+#define RFI (UINT64_C(0x08) << 27)
+
+static void bundle(QTestState *s, uint64_t addr, unsigned template,
+                   uint64_t a, uint64_t b, uint64_t c)
+{
+    uint8_t bytes[16];
+
+    stq_le_p(bytes, template | (a << 5) | (b << 46));
+    stq_le_p(bytes + 8, (b >> 18) | (c << 23));
+    qtest_memwrite(s, addr, bytes, sizeof(bytes));
+}
+
+static uint64_t adds(unsigned dest, int imm, unsigned source)
+{
+    unsigned v = (unsigned)imm & 0x3fff;
+
+    return (UINT64_C(8) << 37) | (UINT64_C(2) << 34) |
+           ((uint64_t)(v >> 13) << 36) | ((uint64_t)((v >> 7) & 0x3f) << 27) |
+           ((uint64_t)source << 20) | ((uint64_t)(v & 0x7f) << 13) |
+           (dest << 6);
+}
+
+/* M1 loads: x6 3 is ld8, 0x0b ld8.a. */
+static uint64_t ld8_x(unsigned x6, unsigned dest, unsigned base)
+{
+    return (UINT64_C(4) << 37) | ((uint64_t)x6 << 30) |
+           ((uint64_t)base << 20) | (dest << 6);
+}
+
+static uint64_t st8(unsigned base, unsigned source)
+{
+    return (UINT64_C(4) << 37) | (UINT64_C(0x33) << 30) |
+           ((uint64_t)base << 20) | (source << 13);
+}
+
+static uint64_t to_cr(unsigned cr, unsigned source)
+{
+    return (UINT64_C(1) << 37) | (UINT64_C(0x2c) << 27) |
+           ((uint64_t)cr << 20) | (source << 13);
+}
+
+/* M42 mov rr[r3] = r2 (x6 0), itr.i (0x0f), itr.d (0x0e); M41 itc.d (0x2e). */
+static uint64_t m42(unsigned x6, unsigned r3, unsigned r2)
+{
+    return (UINT64_C(1) << 37) | ((uint64_t)x6 << 27) | ((uint64_t)r3 << 20) |
+           ((uint64_t)r2 << 13);
+}
+
+static uint64_t chk_a_nc(unsigned r1)
+{
+    return (UINT64_C(4) << 33) | (UINT64_C(4) << 13) | ((uint64_t)r1 << 6);
+}
+
+static uint64_t branch(int displacement)
+{
+    unsigned field = (displacement / 16) & 0x1fffff;
+
+    return (UINT64_C(4) << 37) | ((uint64_t)(field >> 20) << 36) |
+           ((uint64_t)(field & 0xfffff) << 13);
+}
+
+static void step(QTestState *s, uint64_t *at, uint64_t insn)
+{
+    bundle(s, *at, 1, insn, NOP, NOP);
+    *at += 16;
+}
+
+/* Load a 64-bit constant through a table slot and r5. */
+static void load_const(QTestState *s, uint64_t *at, unsigned reg,
+                       uint64_t slot, uint64_t value)
+{
+    qtest_writeq(s, slot, value);
+    step(s, at, adds(5, slot, 0));
+    step(s, at, ld8_x(3, reg, 5));
+}
+
+/* Run until the guest stores 0x42 at marker, then stop the machine. */
+static void run_to_marker(QTestState *s, uint64_t marker)
+{
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    while (qtest_readq(s, marker) != 0x42 &&
+           g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
+    }
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    g_assert_cmphex(qtest_readq(s, marker), ==, 0x42);
+}
+
+/*
+ * CPU @cpu maps PROBE_VA and loads an ALAT entry, the purge is stored, then
+ * marks 0x1000 (re-walked), 0x4000 (store reached it), 0x1018 (chk.a missed).
+ */
+static void purge_probe(const char *machine, unsigned cpu, uint64_t window,
+                        uint64_t ptc0, uint64_t ptc1, bool cable_down,
+                        PurgeSeen *seen)
+{
+    g_autofree char *idle = strstr(machine, "-smp 2") ?
+        g_strdup_printf("-device loader,addr=0x500,cpu-num=%u", !cpu) :
+        g_strdup("");
+    QTestState *s = qtest_initf("%s -accel tcg -S -d unimp -D %s "
+                                "-device loader,addr=0x2000,cpu-num=%u %s",
+                                machine, unimp_log_next(), cpu, idle);
+    uint64_t at = 0x2000;
+
+    /* The other processor, if any, spins in place. */
+    bundle(s, 0x500, 0x11, NOP, NOP, branch(0));
+
+    /* Region 0: id 1, 4 KiB pages; an identity 64 KiB translation for code. */
+    load_const(s, &at, 9, 0x1800, (1 << 8) | (12 << 2));
+    step(s, &at, m42(0, 0, 9));
+    step(s, &at, SRLZ_D);
+    load_const(s, &at, 10, 0x1808, 16 << 2);
+    step(s, &at, to_cr(21, 10));                /* cr.itir */
+    step(s, &at, to_cr(20, 0));                 /* cr.ifa = 0 */
+    step(s, &at, SRLZ_D);
+    load_const(s, &at, 11, 0x1810, (3 << 9) | 0x61);
+    step(s, &at, m42(0x0f, 0, 11));             /* itr.i[0] */
+    step(s, &at, SRLZ_I);
+    step(s, &at, m42(0x0e, 0, 11));             /* itr.d[0] */
+    step(s, &at, SRLZ_D);
+    load_const(s, &at, 14, 0x1830, 0x8000);
+    step(s, &at, to_cr(2, 14));                 /* cr.iva */
+    /* The probe page: itc.d of PROBE_VA to 0x4000, 4 KiB. */
+    load_const(s, &at, 12, 0x1850, PROBE_VA);
+    step(s, &at, to_cr(20, 12));
+    step(s, &at, adds(10, 12 << 2, 0));
+    step(s, &at, to_cr(21, 10));
+    step(s, &at, SRLZ_D);
+    load_const(s, &at, 11, 0x1858, 0x4000 | (2 << 9) | 0x61);
+    bundle(s, at, 0x0a, m42(0x2e, 0, 11), NOP, NOP);    /* itc.d */
+    at += 16;
+    step(s, &at, SRLZ_D);
+    /* rfi into virtual mode at 0x3000: ic, dt, rt, it and bn. */
+    load_const(s, &at, 15, 0x1838, (1ULL << 13) | (1ULL << 17) |
+               (1ULL << 27) | (1ULL << 36) | (1ULL << 44));
+    step(s, &at, to_cr(16, 15));
+    load_const(s, &at, 16, 0x1840, 0x3000);
+    step(s, &at, to_cr(19, 16));
+    step(s, &at, SRLZ_I);
+    bundle(s, at, 0x11, NOP, NOP, RFI);
+    qtest_writeq(s, 0x1848, PROBE_VA);
+    bundle(s, 0x3000, 1, adds(5, 0x1848, 0), adds(6, 0x1100, 0),
+           adds(15, 0x1018, 0));
+    bundle(s, 0x3010, 1, ld8_x(3, 10, 5), adds(13, 0x42, 0),
+           adds(14, 0x1010, 0));
+    bundle(s, 0x3020, 1, st8(10, 13), NOP, NOP);        /* through the page */
+    bundle(s, 0x3030, 1, ld8_x(0x0b, 11, 6), NOP, NOP); /* ld8.a r11 = [r6] */
+    bundle(s, 0x3040, 1, st8(14, 13), NOP, NOP);        /* ready: 0x1010 */
+    bundle(s, 0x3050, 0x11, NOP, NOP, branch(0));
+    /* Entered after the purge: check the ALAT, then store through the page. */
+    bundle(s, 0x3100, 1, chk_a_nc(11), NOP, NOP);       /* miss: 0x3140 */
+    bundle(s, 0x3110, 1, st8(10, 13), adds(14, 0x1008, 0), NOP);
+    bundle(s, 0x3120, 1, st8(14, 13), NOP, NOP);        /* done: 0x1008 */
+    bundle(s, 0x3130, 0x11, NOP, NOP, branch(0));
+    bundle(s, 0x3140, 1, st8(15, 13), NOP, NOP);
+    bundle(s, 0x3150, 0x11, NOP, NOP, branch(0x3110 - 0x3150));
+    /* The alternate data TLB miss (iva + 0x1000) records 1 and finishes. */
+    bundle(s, 0x9000, 1, adds(14, 0x1000, 0), adds(16, 1, 0),
+           adds(17, 0x42, 0));
+    bundle(s, 0x9010, 1, st8(14, 16), adds(15, 8, 14), NOP);
+    bundle(s, 0x9020, 1, st8(15, 17), NOP, NOP);
+    bundle(s, 0x9030, 0x11, NOP, NOP, branch(0));
+    run_to_marker(s, 0x1010);
+    g_assert_cmphex(qtest_readq(s, 0x4000), ==, 0x42);
+    qtest_writeq(s, 0x4000, 0);
+
+    if (cable_down) {
+        qtest_qmp_assert_success(s, "{'execute': 'qom-set', 'arguments': "
+            "{'path': '/machine/cable', 'property': 'down', 'value': true}}");
+    }
+    qtest_writeq(s, window + PTC_0, ptc0);
+    qtest_writeq(s, window + PTC_1, ptc1);
+    seen->status = pio_status(s, LOCAL);
+    bundle(s, 0x3050, 0x11, NOP, NOP, branch(0x3100 - 0x3050));
+    run_to_marker(s, 0x1008);
+    seen->mapped = qtest_readq(s, 0x4000);
+    seen->missed = qtest_readq(s, 0x1000);
+    seen->alat_lost = qtest_readq(s, 0x1018);
+    seen->refused = unimp_count();
+    qtest_quit(s);
+}
+
+/* Node 0 has processor 0 on slice 0, the peer processor 1, as above. */
+static void peer_purge(uint64_t ptc0, uint64_t ptc1, PurgeSeen *seen)
+{
+    purge_probe(PEER_CPU_MACHINE, 1, PEER_WINDOW(PEER_NASID), ptc0, ptc1,
+                false, seen);
+}
+
+/* A purge store from node 0 drops the translation a peer processor holds. */
+static void test_purge_store_drops_the_peers_translation(void)
+{
+    PurgeSeen seen;
+
+    peer_purge(PTC0(12, 1, 0), PTC1(PROBE_VA), &seen);
+    g_assert_cmphex(seen.mapped, ==, 0);
+    g_assert_cmphex(seen.missed, ==, 1);
+    g_assert_cmphex(seen.alat_lost, ==, 0);
+    g_assert_cmpuint(seen.refused, ==, 0);
+    /* Bits 7:2 are the log2 size: 128 KiB at 0x20000 covers the page. */
+    peer_purge(PTC0(17, 1, 0), PTC1(0x20000), &seen);
+    g_assert_cmphex(seen.mapped, ==, 0);
+    g_assert_cmphex(seen.missed, ==, 1);
+    g_assert_cmpuint(seen.refused, ==, 0);
+}
+
+/* The page, the region id and the target node all have to match. */
+static void test_purge_store_keeps_other_translations(void)
+{
+    PurgeSeen seen;
+
+    peer_purge(PTC0(12, 1, 0), PTC1(PROBE_VA + 0x1000), &seen);
+    g_assert_cmphex(seen.mapped, ==, 0x42);
+    g_assert_cmphex(seen.missed, ==, 0);
+    peer_purge(PTC0(12, 2, 0), PTC1(PROBE_VA), &seen);
+    g_assert_cmphex(seen.mapped, ==, 0x42);
+    g_assert_cmphex(seen.missed, ==, 0);
+    /* Node 0's own purge reaches node 0's processor, not the peer's. */
+    purge_probe(PEER_CPU_MACHINE, 1, PEER_WINDOW(0), PTC0(12, 1, 0),
+                PTC1(PROBE_VA), false, &seen);
+    g_assert_cmphex(seen.mapped, ==, 0x42);
+    g_assert_cmphex(seen.missed, ==, 0);
+    g_assert_cmpuint(seen.refused, ==, 0);
+}
+
+/* Bit 0 of the first word is the ALAT form: it empties the ALAT too. */
+static void test_purge_store_alat_bit(void)
+{
+    PurgeSeen seen;
+
+    peer_purge(PTC0(12, 1, PTC_A), PTC1(PROBE_VA + 0x1000), &seen);
+    g_assert_cmphex(seen.mapped, ==, 0x42);
+    g_assert_cmphex(seen.alat_lost, ==, 0x42);
+    g_assert_cmpuint(seen.refused, ==, 0);
+}
+
+/* A store to the node's own global or local window purges its processor. */
+static void test_purge_store_in_the_own_window(void)
+{
+    PurgeSeen seen;
+
+    purge_probe("-machine x-shub1-test,slice-cpus=0", 0, GLOBAL,
+                PTC0(12, 1, 0), PTC1(PROBE_VA), false, &seen);
+    g_assert_cmphex(seen.mapped, ==, 0);
+    g_assert_cmphex(seen.missed, ==, 1);
+    purge_probe("-machine x-shub1-test,slice-cpus=0", 0, LOCAL,
+                PTC0(12, 1, 0), PTC1(PROBE_VA), false, &seen);
+    g_assert_cmphex(seen.mapped, ==, 0);
+    g_assert_cmphex(seen.missed, ==, 1);
+    /* No processor linked to the node: nothing to purge, and it says so. */
+    purge_probe("-machine x-shub1-test", 0, GLOBAL, PTC0(12, 1, 0),
+                PTC1(PROBE_VA), false, &seen);
+    g_assert_cmphex(seen.mapped, ==, 0x42);
+    g_assert_cmpuint(unimp_count_of("no processor"), ==, 1);
+}
+
+/* The issuer's write status reads idle, with DEADLOCK clear, after a pair. */
+static void test_purge_store_completes_at_once(void)
+{
+    PurgeSeen seen;
+
+    peer_purge(PTC0(12, 1, 0), PTC1(PROBE_VA), &seen);
+    g_assert_cmphex(seen.status, ==, PIO_IDLE);
+    g_assert_cmpuint(seen.refused, ==, 0);
+}
+
+/* A purge store the cable cannot carry is the issuer's write error. */
+static void test_purge_store_over_a_down_cable_is_refused(void)
+{
+    PurgeSeen seen;
+
+    purge_probe(PEER_CPU_MACHINE, 1, PEER_WINDOW(PEER_NASID), PTC0(12, 1, 0),
+                PTC1(PROBE_VA), true, &seen);
+    g_assert_cmphex(seen.mapped, ==, 0x42);
+    g_assert_cmphex(seen.status & 7, ==, 5);
+    g_assert_cmpuint(seen.refused, ==, 2);
+}
+
+/* PTC_1 without a PTC_0 before it has no parameters: refused. */
+static void test_purge_second_word_alone_is_refused(void)
+{
+    QTestState *qts = start_with(PEER_CPU_MACHINE);
+
+    qtest_writeq(qts, PEER_WINDOW(PEER_NASID) + PTC_1, PTC1(PROBE_VA));
+    assert_unmodelled(qts);
+    g_assert_cmphex(pio_status(qts, LOCAL) & 7, ==, 4);
+    /* A pair then completes, and consumes its first word. */
+    qtest_writeq(qts, PEER_WINDOW(PEER_NASID) + PTC_0, PTC0(12, 1, 0));
+    qtest_writeq(qts, PEER_WINDOW(PEER_NASID) + PTC_1, PTC1(PROBE_VA));
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_writeq(qts, PEER_WINDOW(PEER_NASID) + PTC_1, PTC1(PROBE_VA));
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1079,6 +1403,19 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/remote/pic-interrupt",
                    test_remote_pic_interrupt);
     qtest_add_func("/sgi-shub/remote/ipi", test_remote_ipi);
+    qtest_add_func("/sgi-shub/purge/drops-the-peers-translation",
+                   test_purge_store_drops_the_peers_translation);
+    qtest_add_func("/sgi-shub/purge/keeps-other-translations",
+                   test_purge_store_keeps_other_translations);
+    qtest_add_func("/sgi-shub/purge/alat-bit", test_purge_store_alat_bit);
+    qtest_add_func("/sgi-shub/purge/own-window",
+                   test_purge_store_in_the_own_window);
+    qtest_add_func("/sgi-shub/purge/completes-at-once",
+                   test_purge_store_completes_at_once);
+    qtest_add_func("/sgi-shub/purge/down-cable-is-refused",
+                   test_purge_store_over_a_down_cable_is_refused);
+    qtest_add_func("/sgi-shub/purge/second-word-alone-is-refused",
+                   test_purge_second_word_alone_is_refused);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);

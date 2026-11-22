@@ -831,7 +831,7 @@ static void test_shub_unmodelled_is_refused(void)
         bool write;
     } cases[] = {
         { SHUB_IPI_INT, true },         /* send bit clear */
-        { SHUB_PTC, true },             /* purge effect unknown */
+        { SHUB_PTC + 0x80, true },      /* purge address, no first word */
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {

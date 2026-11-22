@@ -42,7 +42,7 @@ typedef struct ShubTestState {
     /* The peer has a processor, on slice 0; peer2 adds a third SHub on NI1. */
     bool peer_cpu;
     bool peer2;
-    MemoryRegion ram[2];
+    MemoryRegion ram[3];
     Notifier nasid_notifier;
     uint32_t nasid_notified;
     uint32_t nasid_seen;
@@ -203,6 +203,10 @@ static void shub_test_init(MachineState *machine)
     memory_region_init_ram(&st->ram[1], NULL, "shub-test.ram1",
                            TEST_RAM_SIZE, &error_fatal);
     memory_region_add_subregion(memory, TEST_PEER_RAM, &st->ram[1]);
+    /* Low RAM for guest probes: their constants fit an adds immediate. */
+    memory_region_init_ram(&st->ram[2], NULL, "shub-test.ram2",
+                           TEST_RAM_SIZE, &error_fatal);
+    memory_region_add_subregion(memory, 0, &st->ram[2]);
     object_property_set_link(OBJECT(dev), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);

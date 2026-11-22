@@ -97,6 +97,7 @@ enum {
     SHUB_SLOT_LOCAL_EN = SHUB_SLOT_LOCAL_CFG + 6,
     SHUB_SLOT_EVENT_OVF = SHUB_SLOT_LOCAL_EN + 6,
     SHUB_SLOT_PTC_PARMS,
+    SHUB_SLOT_PTC_0,            /* valid: a first word awaits its address */
     SHUB_SLOT_FSB_VGA_REMAP,
     SHUB_SLOT_PIO_ERR,          /* two: error bits 2:0 of each slice */
     SHUB_SLOT_LLP_RESET_EN = SHUB_SLOT_PIO_ERR + 2,  /* two ports */
