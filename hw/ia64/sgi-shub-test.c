@@ -27,17 +27,21 @@
 #define TEST_PEER_RAM \
     (((uint64_t)TEST_PEER_NASID << SGI_SHUB_NASID_SHIFT) | \
      SGI_SHUB_CACHEABLE_BASE)
-/* Where the SHub's packet face is mapped: a PIC's upstream address space. */
-#define TEST_PACKET_FACE (1ULL << 48)
+/* A PIC's upstream address: above the NASID space, so MMIO 2 misses it. */
+#define TEST_PACKET_FACE (1ULL << 50)
 
 typedef struct ShubTestState {
     MachineState parent_obj;
 
     char *slice_cpus;
     bool no_cpus;
-    /* A second SHub at the peer NASID, its port peer_port on NI0's cable. */
+    /* A second SHub at peer_nasid, its port peer_port on NI0's cable. */
     bool peer;
     uint32_t peer_port;
+    uint32_t peer_nasid;
+    /* The peer has a processor, on slice 0; peer2 adds a third SHub on NI1. */
+    bool peer_cpu;
+    bool peer2;
     MemoryRegion ram[2];
     Notifier nasid_notifier;
     uint32_t nasid_notified;
@@ -105,29 +109,60 @@ static void shub_test_set_peer(Object *obj, bool value, Error **errp)
     SHUB_TEST_MACHINE(obj)->peer = value;
 }
 
-/* The peer has no windows: only the network reaches its registers. */
+static bool shub_test_get_peer_cpu(Object *obj, Error **errp)
+{
+    return SHUB_TEST_MACHINE(obj)->peer_cpu;
+}
+
+static void shub_test_set_peer_cpu(Object *obj, bool value, Error **errp)
+{
+    SHUB_TEST_MACHINE(obj)->peer_cpu = value;
+}
+
+static bool shub_test_get_peer2(Object *obj, Error **errp)
+{
+    return SHUB_TEST_MACHINE(obj)->peer2;
+}
+
+static void shub_test_set_peer2(Object *obj, bool value, Error **errp)
+{
+    SHUB_TEST_MACHINE(obj)->peer2 = value;
+}
+
+/*
+ * A SHub joined to the first one's NI @port by a cable, at its own port
+ * @peer_port, with @cpu on slice 0 or none. It has no windows: only the
+ * network reaches its registers.
+ */
 static DeviceState *shub_test_add_peer(ShubTestState *st, DeviceState *dev,
-                                       MemoryRegion *memory)
+                                       MemoryRegion *memory, unsigned port,
+                                       unsigned peer_port, CPUState *cpu)
 {
     DeviceState *peer = qdev_new(TYPE_SGI_SHUB);
     DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
 
-    object_property_add_child(OBJECT(st), "peer-shub", OBJECT(peer));
-    qdev_prop_set_bit(peer, "no-cpus", true);
+    object_property_add_child(OBJECT(st), port ? "peer2-shub" : "peer-shub",
+                              OBJECT(peer));
+    if (cpu) {
+        object_property_set_link(OBJECT(peer), "slice0-cpu", OBJECT(cpu),
+                                 &error_abort);
+    } else {
+        qdev_prop_set_bit(peer, "no-cpus", true);
+    }
     qdev_prop_set_uint64(peer, "shub-id", SGI_SHUB_ID_DEFAULT |
-                         (uint64_t)TEST_PEER_NASID << SHUB_SHUB_ID_NASID_SHIFT);
+                         (uint64_t)st->peer_nasid << SHUB_SHUB_ID_NASID_SHIFT);
     qdev_prop_set_uint64(peer, "scratch2-reset", 0x0411006c);
     object_property_set_link(OBJECT(peer), "dma-memory", OBJECT(memory),
                              &error_abort);
     /* A link is set by path, so the cable needs its place in the tree. */
-    object_property_add_child(OBJECT(st), "cable", OBJECT(cable));
-    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, OBJECT(dev), 0);
-    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(peer),
-                          st->peer_port);
-    object_property_set_link(OBJECT(dev), "ni0-cable", OBJECT(cable),
-                             &error_abort);
+    object_property_add_child(OBJECT(st), port ? "cable1" : "cable",
+                              OBJECT(cable));
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, OBJECT(dev), port);
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(peer), peer_port);
+    object_property_set_link(OBJECT(dev), port ? "ni1-cable" : "ni0-cable",
+                             OBJECT(cable), &error_abort);
     object_property_set_link(OBJECT(peer),
-                             st->peer_port ? "ni1-cable" : "ni0-cable",
+                             peer_port ? "ni1-cable" : "ni0-cable",
                              OBJECT(cable), &error_abort);
     qdev_realize_and_unref(cable, NULL, &error_fatal);
     return peer;
@@ -140,19 +175,25 @@ static void shub_test_init(MachineState *machine)
     DeviceState *dev = qdev_new(TYPE_SGI_SHUB);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     DeviceState *uart = qdev_new(TYPE_SGI_SHUB_UART);
-    DeviceState *peer = NULL;
+    DeviceState *peer = NULL, *peer2 = NULL;
     CPUState *cpus[2];
+    /* With peer-cpu the last processor is the peer's: slice 0, id 0x0200. */
+    unsigned own = machine->smp.cpus - (st->peer_cpu ? 1 : 0);
 
     for (unsigned i = 0; i < machine->smp.cpus; i++) {
         /* Slice 2 per the SHub: the second processor's id is 0x0100. */
         cpus[i] = cpu_create(machine->cpu_type);
-        ia64_cpu_set_sapic_id(cpus[i], i << 8);
+        ia64_cpu_set_sapic_id(cpus[i], i < own ? i << 8 : 0x200);
     }
     object_property_add_child(OBJECT(st), "shub", OBJECT(dev));
-    shub_test_link_slices(st, dev, cpus, machine->smp.cpus);
+    shub_test_link_slices(st, dev, cpus, own);
     qdev_prop_set_bit(dev, "no-cpus", st->no_cpus);
     if (st->peer) {
-        peer = shub_test_add_peer(st, dev, memory);
+        peer = shub_test_add_peer(st, dev, memory, 0, st->peer_port,
+                                  own < machine->smp.cpus ? cpus[own] : NULL);
+    }
+    if (st->peer2) {
+        peer2 = shub_test_add_peer(st, dev, memory, 1, 0, NULL);
     }
     st->nasid_notifier.notify = shub_test_nasid_changed;
     sgi_shub_add_nasid_notifier(SGI_SHUB(dev), &st->nasid_notifier);
@@ -169,10 +210,15 @@ static void shub_test_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(peer), &error_fatal);
         sgi_shub_add_prom_flash(SGI_SHUB(peer), NULL, NULL, 0, &error_fatal);
     }
+    if (peer2) {
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(peer2), &error_fatal);
+    }
     memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MMR_BASE,
                                 sysbus_mmio_get_region(sbd, 0));
     memory_region_add_subregion(memory, SGI_SHUB_GLOBAL_MMR_BASE,
                                 sysbus_mmio_get_region(sbd, 1));
+    memory_region_add_subregion_overlap(memory, 0,
+                                        sysbus_mmio_get_region(sbd, 2), -2);
     qdev_prop_set_uint32(uart, "baudbase", 115200);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(uart), &error_fatal);
     sysbus_connect_irq(SYS_BUS_DEVICE(uart), 0,
@@ -189,7 +235,10 @@ static void shub_test_instance_init(Object *obj)
 {
     ShubTestState *st = SHUB_TEST_MACHINE(obj);
 
+    st->peer_nasid = TEST_PEER_NASID;
     object_property_add_uint32_ptr(obj, "peer-port", &st->peer_port,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "peer-nasid", &st->peer_nasid,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "nasid-notified", &st->nasid_notified,
                                    OBJ_PROP_FLAG_READ);
@@ -208,6 +257,10 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
                                    shub_test_set_no_cpus);
     object_class_property_add_bool(oc, "peer", shub_test_get_peer,
                                    shub_test_set_peer);
+    object_class_property_add_bool(oc, "peer-cpu", shub_test_get_peer_cpu,
+                                   shub_test_set_peer_cpu);
+    object_class_property_add_bool(oc, "peer2", shub_test_get_peer2,
+                                   shub_test_set_peer2);
     mc->init = shub_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;

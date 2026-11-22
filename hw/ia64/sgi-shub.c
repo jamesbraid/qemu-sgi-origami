@@ -118,6 +118,14 @@ typedef enum {
 #define SHUB_NI_LLP_LINKED 9ULL
 #define SHUB_NI_FLOW_QUALITY 0x10000ULL
 
+/* A physical address: NASID in bits 48:38, address space in 37:36. */
+#define SHUB_ADDR_NASID(a) \
+    (((a) >> SGI_SHUB_NASID_SHIFT) & SHUB_SHUB_ID_NASID_MASK)
+#define SHUB_ADDR_SPACE(a) (((a) >> 36) & 3)
+#define SHUB_SPACE_LOCAL 0
+#define SHUB_SPACE_MEMORY 3
+#define SHUB_GLOBAL_WINDOW_BIT (1ULL << 35)
+
 /* SH_FSB_VGA_REMAP, from the 2.4 header; not yet in the generated list. */
 #define SHUB_FSB_VGA_REMAP 0x120010180ULL
 
@@ -666,9 +674,16 @@ void sgi_shub_add_nasid_notifier(SGIShubState *s, Notifier *notifier)
     notifier_list_add(&s->nasid_notifiers, notifier);
 }
 
+/*
+ * Moves on when any NASID or cable changes; each SHub's map is stale by then.
+ * The qtests and the machine run one set of SHubs per process.
+ */
+static uint64_t shub_map_generation = 1;
+
 /* The NASID was written, reset or loaded: move the window, tell the board. */
 static void shub_global_remap(SGIShubState *s)
 {
+    shub_map_generation++;
     memory_region_set_address(&s->global_mmr, SGI_SHUB_GLOBAL_MMR_BASE +
                               ((uint64_t)sgi_shub_nasid(s) <<
                                SGI_SHUB_NASID_SHIFT));
@@ -777,6 +792,25 @@ static MemTxResult shub_blind(SGIShubState *s, hwaddr offset, unsigned size,
         *data = s->blind_cell[cell];
     }
     return MEMTX_OK;
+}
+
+/* Latch a PIO write error for @slice's bus; later ones only set "multiple". */
+static void shub_pio_write_error(SGIShubState *s, unsigned slice,
+                                 hwaddr offset)
+{
+    uint64_t *err = &s->slot[SHUB_SLOT_PIO_ERR + (slice >> 1)].value;
+
+    if (*err & SHUB_PIO_ERR_WRITE) {
+        *err |= SHUB_PIO_ERR_MULTI;
+        return;
+    }
+    /* The first error latches its address and command (a write, 0xea). */
+    *err = SHUB_PIO_ERR_WRITE | (offset & SHUB_PIO_ERR_ADDR_MASK);
+    s->blind_cell[shub_blind_find(SHUB_LB_ERROR_DETAIL_1)] =
+        SHUB_LB_ERROR_DETAIL_VALID | SHUB_LB_ERROR_CMD_WRITE;
+    s->blind_cell[shub_blind_find(SHUB_LB_ERROR_DETAIL_2)] = offset >> 3;
+    s->blind_cell[shub_blind_find(SHUB_PI_ERROR_DETAIL_1)] =
+        offset & SHUB_PI_ERROR_ADDR_MASK;
 }
 
 /* Whether network port @port has a peer across an up cable. */
@@ -1293,26 +1327,17 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         }
         s->slot[SHUB_SLOT_PIO_ERR + n].value &= ~value;
         return MEMTX_OK;
-    case K_PIO_ERR_HOLE: {
-        uint64_t *err = &s->slot[SHUB_SLOT_PIO_ERR +
-                                 (shub_issuing_slice() >> 1)].value;
-
+    case K_PIO_ERR_HOLE:
         /* No register here: the PROM's self-test expects the write to fail. */
         qemu_log_mask(LOG_UNIMP, "sgi-shub: store to the unnamed register at "
                       "0x%" HWADDR_PRIx " raises a PIO write error\n", offset);
-        if (*err & SHUB_PIO_ERR_WRITE) {
-            *err |= SHUB_PIO_ERR_MULTI;
-            return MEMTX_OK;
+        /* A store from the network fails at its issuer. */
+        if (s->origin) {
+            shub_pio_write_error(s->origin, s->origin_slice, offset);
+        } else {
+            shub_pio_write_error(s, shub_issuing_slice(), offset);
         }
-        /* The first error latches its address and command (a write, 0xea). */
-        *err = SHUB_PIO_ERR_WRITE | (offset & SHUB_PIO_ERR_ADDR_MASK);
-        s->blind_cell[shub_blind_find(SHUB_LB_ERROR_DETAIL_1)] =
-            SHUB_LB_ERROR_DETAIL_VALID | SHUB_LB_ERROR_CMD_WRITE;
-        s->blind_cell[shub_blind_find(SHUB_LB_ERROR_DETAIL_2)] = offset >> 3;
-        s->blind_cell[shub_blind_find(SHUB_PI_ERROR_DETAIL_1)] =
-            offset & SHUB_PI_ERROR_ADDR_MASK;
         return MEMTX_OK;
-    }
     case K_LED:
         s->led[n] = value;
         return MEMTX_OK;
@@ -1435,6 +1460,7 @@ static void shub_realize(DeviceState *dev, Error **errp)
         return;
     }
     address_space_init(&s->dma_as, s->dma_mr, "sgi-shub.dma");
+    address_space_init(&s->global_as, &s->global_view, "sgi-shub.global");
     if (s->shub_id_reset & ~(SHUB_ID_WRITABLE |
         (SHUB_SHUB_ID_REVISION_MASK << SHUB_SHUB_ID_REVISION_SHIFT))) {
         error_setg(errp, "shub-id sets bits the model cannot qualify");
@@ -1462,6 +1488,7 @@ static void shub_realize(DeviceState *dev, Error **errp)
 static const MemoryRegionOps shub_xio_ops;
 static const MemoryRegionOps shub_widget_ops;
 static const MemoryRegionOps shub_big_ops;
+static const MemoryRegionOps shub_remote_ops;
 
 static void shub_init(Object *obj)
 {
@@ -1472,6 +1499,10 @@ static void shub_init(Object *obj)
                           "sgi-shub.local-mmr", SGI_SHUB_MMR_SIZE);
     memory_region_init_io(&s->global_mmr, obj, &shub_ops, s,
                           "sgi-shub.global-mmr", SGI_SHUB_MMR_SIZE);
+    memory_region_init_io(&s->remote_mmr, obj, &shub_remote_ops, s,
+                          "sgi-shub.remote", SGI_SHUB_NASID_SPACE);
+    memory_region_init_alias(&s->global_view, obj, "sgi-shub.global-view",
+                             &s->global_mmr, 0, SGI_SHUB_MMR_SIZE);
     memory_region_init_io(&s->xio_packet, obj, &shub_xio_ops, s,
                           "sgi-shub.xio-packet", 1ULL << 48);
     for (unsigned link = 0; link < 16; link++) {
@@ -1503,6 +1534,7 @@ static void shub_init(Object *obj)
     qdev_init_gpio_in_named(DEVICE(obj), shub_uart_irq, "uart-irq", 1);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->local_mmr);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->global_mmr);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->remote_mmr);
 }
 
 static void shub_finalize(Object *obj)
@@ -1522,6 +1554,12 @@ static void shub_finalize(Object *obj)
     }
     if (s->dma_as.root) {
         address_space_destroy(&s->dma_as);
+    }
+    if (s->global_as.root) {
+        address_space_destroy(&s->global_as);
+    }
+    if (s->nasid_map) {
+        g_hash_table_destroy(s->nasid_map);
     }
 }
 
@@ -1586,6 +1624,148 @@ static const VMStateDescription shub_vmstate = {
     },
 };
 
+typedef struct ShubReach {
+    SGIShubState *shub;         /* the first SHub found with the NASID */
+    unsigned count;
+} ShubReach;
+
+static bool shub_map_collect(Object *port, unsigned index, void *opaque)
+{
+    SGIShubState *peer = (SGIShubState *)object_dynamic_cast(port,
+                                                             TYPE_SGI_SHUB);
+    GHashTable *map = opaque;
+    gpointer key;
+    ShubReach *reach;
+
+    if (!peer) {
+        return false;
+    }
+    key = GUINT_TO_POINTER(sgi_shub_nasid(peer));
+    reach = g_hash_table_lookup(map, key);
+    if (!reach) {
+        reach = g_new0(ShubReach, 1);
+        reach->shub = peer;
+        g_hash_table_insert(map, key, reach);
+    }
+    reach->count++;
+    return false;
+}
+
+/* The SHubs reachable over up cables with @nasid; the map is cached. */
+static const ShubReach *shub_reach(SGIShubState *s, unsigned nasid)
+{
+    if (!s->nasid_map) {
+        s->nasid_map = g_hash_table_new_full(g_direct_hash, g_direct_equal,
+                                             NULL, g_free);
+    }
+    if (s->nasid_map_generation != shub_map_generation) {
+        g_hash_table_remove_all(s->nasid_map);
+        sgi_net_port_find(OBJECT(s), shub_map_collect, s->nasid_map, NULL,
+                          NULL);
+        s->nasid_map_generation = shub_map_generation;
+    }
+    return g_hash_table_lookup(s->nasid_map, GUINT_TO_POINTER(nasid));
+}
+
+MemTxResult sgi_shub_global_rw(SGIShubState *s, SGIShubState *from,
+                               unsigned slice, hwaddr offset, uint64_t *value,
+                               unsigned size, bool write)
+{
+    SGIShubState *outer = s->origin;
+    unsigned outer_slice = s->origin_slice;
+    uint8_t buf[8];
+    MemTxResult res;
+
+    s->origin = from;
+    s->origin_slice = slice;
+    if (write) {
+        stn_le_p(buf, size, *value);
+        res = address_space_write(&s->global_as, offset,
+                                  MEMTXATTRS_UNSPECIFIED, buf, size);
+    } else {
+        res = address_space_read(&s->global_as, offset,
+                                 MEMTXATTRS_UNSPECIFIED, buf, size);
+        *value = ldn_le_p(buf, size);
+    }
+    s->origin = outer;
+    s->origin_slice = outer_slice;
+    return res;
+}
+
+/* Reach the SHub holding @nasid; with none or several, refuse and say so. */
+static MemTxResult shub_remote_global(SGIShubState *s, unsigned nasid,
+                                      hwaddr offset, uint64_t *value,
+                                      unsigned size, bool write,
+                                      unsigned slice)
+{
+    hwaddr a = SGI_SHUB_GLOBAL_MMR_BASE +
+               ((hwaddr)nasid << SGI_SHUB_NASID_SHIFT) + offset;
+    const ShubReach *reach = shub_reach(s, nasid);
+
+    if (!reach) {
+        return shub_refuse(a, size, write, *value,
+                           "no reachable node has this NASID",
+                           MEMTX_DECODE_ERROR);
+    }
+    if (reach->count > 1) {
+        return shub_unmodelled(a, size, write, *value,
+                               "several reachable nodes have this NASID");
+    }
+    return sgi_shub_global_rw(reach->shub, s, slice, offset, value, size,
+                              write);
+}
+
+/* An address nothing nearer answers: another node's window, or memory. */
+static MemTxResult shub_remote_rw(SGIShubState *s, hwaddr a, uint64_t *value,
+                                  unsigned size, bool write)
+{
+    if (SHUB_ADDR_SPACE(a) == SHUB_SPACE_MEMORY) {
+        /* The PROM's scrub stores land here; hardware's answer is unknown. */
+        if (!write) {
+            return shub_unmodelled(a, size, false, 0,
+                                   "no memory claim answers");
+        }
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: store to 0x%" HWADDR_PRIx
+                      " dropped: no memory claim (approximation)\n", a);
+        return MEMTX_OK;
+    }
+    if (SHUB_ADDR_SPACE(a) != SHUB_SPACE_LOCAL ||
+        !(a & SHUB_GLOBAL_WINDOW_BIT)) {
+        return shub_unmodelled(a, size, write, *value,
+                               "only a global window or memory is modelled");
+    }
+    return shub_remote_global(s, SHUB_ADDR_NASID(a),
+                              a & (SHUB_GLOBAL_WINDOW_BIT - 1), value, size,
+                              write, shub_issuing_slice());
+}
+
+static MemTxResult shub_remote_read(void *opaque, hwaddr addr, uint64_t *data,
+                                    unsigned size, MemTxAttrs attrs)
+{
+    *data = 0;
+    return shub_remote_rw(opaque, addr, data, size, false);
+}
+
+static MemTxResult shub_remote_write(void *opaque, hwaddr addr, uint64_t value,
+                                     unsigned size, MemTxAttrs attrs)
+{
+    MemTxResult res = shub_remote_rw(opaque, addr, &value, size, true);
+
+    /* A store that failed is a PIO write error at its issuer. */
+    if (res != MEMTX_OK) {
+        shub_pio_write_error(opaque, shub_issuing_slice(), addr);
+    }
+    return res;
+}
+
+static const MemoryRegionOps shub_remote_ops = {
+    .read_with_attrs = shub_remote_read,
+    .write_with_attrs = shub_remote_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 /*
  * A widget's packet to the SHub: 48 bits, bit 47 set for a register write at
  * (node << 36) + offset. Only the PIC's interrupt targets are modelled.
@@ -1645,13 +1825,14 @@ static MemTxResult shub_xio_write(void *opaque, hwaddr addr, uint64_t value,
         return shub_unmodelled(addr, size, true, value,
                                "packet is 64 bits wide");
     }
-    if (((addr >> 36) & 0x7ff) != nasid) {
-        return shub_unmodelled(addr, size, true, value,
-                               "packet for another node");
-    }
     if (offset != SHUB_II_INT && offset != SHUB_II_INT + SHUB_II_INT_STRIDE) {
         return shub_unmodelled(addr, size, true, value,
                                "packet is not an interrupt");
+    }
+    if (((addr >> 36) & 0x7ff) != nasid) {
+        /* It leaves by the network, as a store to the node's window. */
+        return shub_remote_global(s, (addr >> 36) & 0x7ff, offset, &value,
+                                  size, true, 0);
     }
     return shub_write(s, offset, value, size, attrs);
 }
@@ -1996,6 +2177,7 @@ static void shub_net_peer_changed(Object *port, unsigned index)
 {
     SGIShubState *s = SGI_SHUB(port);
 
+    shub_map_generation++;
     if (s->net_generation == sgi_net_port_flood_current()) {
         return;
     }

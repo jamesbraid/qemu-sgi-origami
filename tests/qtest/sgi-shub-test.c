@@ -47,11 +47,20 @@
 #define NO_REPLY 0xdeadbeefdeadbeefULL
 #define NASID_SHIFT 38
 #define PEER_NASID 2
+#define PIO_WRITE_STATUS 0x120070200ULL
+#define CAM_WORDS 0x120060100ULL
+#define LB_HOLE 0x110050608ULL
+#define PEER_WINDOW(nasid) (GLOBAL + ((uint64_t)(nasid) << NASID_SHIFT))
+/* The PROM's scrub store: 8 zero bytes in the memory space of NASID 0x400. */
+#define SCRUB_STORE 0x10033fffff600ULL
+/* A PIC's interrupt packet: bit 47 plus the target's NASID in 46:36. */
+#define PACKET_TO(nasid) \
+    (PACKET_FACE + (1ULL << 47) + ((uint64_t)(nasid) << 36))
 /* The fixture's RAM: node 0's, and a peer at NASID 2's cacheable address. */
 #define CACHEABLE 0x3000000000ULL
 #define PEER_RAM ((uint64_t)PEER_NASID << NASID_SHIFT | CACHEABLE)
 /* The SHub's packet face, as the fixture maps it. */
-#define PACKET_FACE (1ULL << 48)
+#define PACKET_FACE (1ULL << 50)
 
 static char *tmp_dir;
 static char *unimp_log;
@@ -80,7 +89,7 @@ static QTestState *start(void)
     return start_with("-machine x-shub1-test");
 }
 
-static unsigned unimp_count(void)
+static unsigned unimp_count_of(const char *needle)
 {
     g_autofree char *contents = NULL;
     const char *p;
@@ -89,10 +98,16 @@ static unsigned unimp_count(void)
     if (!g_file_get_contents(unimp_log, &contents, NULL, NULL)) {
         return 0;
     }
-    for (p = contents; (p = strstr(p, "unsupported")); p++) {
+    for (p = contents; (p = strstr(p, needle)); p++) {
         n++;
     }
     return n;
+}
+
+/* Refusals so far: each is logged as "unsupported". */
+static unsigned unimp_count(void)
+{
+    return unimp_count_of("unsupported");
 }
 
 /* A refused access is logged and the VM keeps running. */
@@ -812,6 +827,188 @@ static void test_vector_cable_down(void)
     qtest_quit(qts);
 }
 
+/* Node 0 has processor 0 on slice 0, the peer processor 1. */
+#define PEER_CPU_MACHINE \
+    "-machine x-shub1-test,peer=on,peer-cpu=on,slice-cpus=0 -smp 2"
+
+/* Give the peer a NASID the way the PROM does: a vector write of its ID. */
+static void peer_set_nasid(QTestState *qts, unsigned port, unsigned nasid)
+{
+    uint64_t value;
+
+    g_assert_true(vec_request(qts, port, ROUTE_END, SHUB_ID, true,
+                              0x30000000ULL | (uint64_t)nasid << 32, &value));
+}
+
+/* A remote access reaches the SHub holding the NASID, and follows a change. */
+static void test_remote_window_follows_nasid(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on,peer-nasid=0");
+
+    /* Until the peer is numbered nothing holds NASID 2. */
+    qtest_writeq(qts, PEER_WINDOW(2) + SCRATCH1, 0x1234);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0);
+    assert_unmodelled(qts);
+
+    peer_set_nasid(qts, 0, 2);
+    qtest_writeq(qts, PEER_WINDOW(2) + SCRATCH1, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SCRATCH1), ==, 0);
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+
+    /* A new NASID moves the answer: the old address is refused. */
+    peer_set_nasid(qts, 0, 4);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(4) + SCRATCH1), ==, 0x1234);
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_quit(qts);
+}
+
+/* Two reachable nodes with one NASID: refused, never a guess. */
+static void test_remote_window_refuses_a_shared_nasid(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on,peer2=on");
+
+    qtest_writeq(qts, PEER_WINDOW(2) + SCRATCH1, 0x1234);
+    g_assert_cmpuint(unimp_count_of("several reachable"), ==, 1);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0);
+    g_assert_cmpuint(unimp_count_of("several reachable"), ==, 2);
+    assert_unmodelled(qts);
+
+    /* Numbering the second one apart makes each answer for itself. */
+    peer_set_nasid(qts, 1, 4);
+    qtest_writeq(qts, PEER_WINDOW(2) + SCRATCH1, 0x22);
+    qtest_writeq(qts, PEER_WINDOW(4) + SCRATCH1, 0x44);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0x22);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(4) + SCRATCH1), ==, 0x44);
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_quit(qts);
+}
+
+/* A cable that is down fails the remote access, and up again restores it. */
+static void test_remote_window_needs_the_cable(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+
+    qtest_writeq(qts, PEER_WINDOW(2) + SCRATCH1, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0x1234);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cable', 'property': 'down', 'value': true}}");
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0);
+    assert_unmodelled(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cable', 'property': 'down', 'value': false}}");
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0x1234);
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_quit(qts);
+}
+
+static uint64_t pio_status(QTestState *qts, uint64_t window)
+{
+    return qtest_readq(qts, window + PIO_WRITE_STATUS);
+}
+
+/* The PROM's scrub stores to a NASID nobody has: kept out, loads refused. */
+static void test_remote_memory_store_is_dropped(void)
+{
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < 20; i++) {
+        qtest_writeq(qts, SCRUB_STORE + 8 * i, 0);
+    }
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    g_assert_cmpuint(unimp_count_of("dropped"), ==, 20);
+    /* Accepted, not refused: no write error at the issuer. */
+    g_assert_cmphex(pio_status(qts, LOCAL) & 7, ==, 0);
+    qtest_readq(qts, SCRUB_STORE);
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
+/* GET and AMO space of a node that exists are refused: nothing reaches it. */
+static void test_remote_get_and_amo_are_refused(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+    const uint64_t node = (uint64_t)PEER_NASID << NASID_SHIFT;
+
+    qtest_writeq(qts, PEER_WINDOW(PEER_NASID) + SCRATCH1, 0x1234);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    /* The offset names a live register: a stray decode would clear it. */
+    qtest_writeq(qts, node | 1ULL << 36 | SCRATCH1, 0);
+    assert_unmodelled(qts);
+    qtest_writeq(qts, node | 2ULL << 36 | SCRATCH1, 0);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(PEER_NASID) + SCRATCH1), ==,
+                    0x1234);
+    qtest_quit(qts);
+}
+
+/* A remote store the target refuses is a write error at the issuer. */
+static void test_remote_store_failure_latches_at_issuer(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+
+    g_assert_cmphex(pio_status(qts, LOCAL) & 7, ==, 0);
+    qtest_writeq(qts, PEER_WINDOW(2) + CAM_WORDS, 1);
+    assert_unmodelled(qts);
+    g_assert_cmphex(pio_status(qts, LOCAL) & 7, ==, 4);
+    g_assert_cmphex(pio_status(qts, PEER_WINDOW(2)) & 7, ==, 0);
+    qtest_quit(qts);
+
+    /* A store the target accepts as an error is the issuer's as well. */
+    qts = start_with("-machine x-shub1-test,peer=on");
+    qtest_writeq(qts, PEER_WINDOW(2) + LB_HOLE, 1);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    g_assert_cmphex(pio_status(qts, LOCAL) & 7, ==, 4);
+    g_assert_cmphex(pio_status(qts, PEER_WINDOW(2)) & 7, ==, 0);
+    qtest_quit(qts);
+}
+
+/* A PIC's interrupt for the peer's NASID reaches the peer's processor. */
+static void test_remote_pic_interrupt(void)
+{
+    QTestState *qts = start_with(PEER_CPU_MACHINE);
+
+    /* The packet is big-endian; CPU 1 is the peer's, CPU 0 is node 0's. */
+    qtest_writeq(qts, PACKET_TO(PEER_NASID) + II_INT0,
+                 GUINT64_SWAP_LE_BE(0x100 | 0x31));
+    wait_irr(qts, 1);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 1ULL << 0x31);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + EVENT) >> 29 & 3, ==, 1);
+    g_assert_cmphex(event_of(qts) >> 29 & 3, ==, 0);
+    qtest_writeq(qts, PACKET_TO(PEER_NASID) + II_INT1,
+                 GUINT64_SWAP_LE_BE(0x100 | 0x32));
+    for (unsigned i = 0; i < 500 && irr_of(qts, 1, 0) != 3ULL << 0x31; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 3ULL << 0x31);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + EVENT) >> 29 & 3, ==, 3);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    /* No node has NASID 4: the packet goes nowhere. */
+    qtest_writeq(qts, PACKET_TO(4) + II_INT0,
+                 GUINT64_SWAP_LE_BE(0x100 | 0x33));
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
+/* An IPI to the peer is a store to its window and rings its processor. */
+static void test_remote_ipi(void)
+{
+    QTestState *qts = start_with(PEER_CPU_MACHINE);
+    const uint64_t send = (1ULL << 63) | (0x31ULL << 52);
+
+    qtest_writeq(qts, PEER_WINDOW(2) + IPI_INT, send);
+    wait_irr(qts, 1);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 1ULL << 0x31);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 0);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -867,6 +1064,21 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/network/peer-scratch",
                    test_vector_writes_peer_scratch);
     qtest_add_func("/sgi-shub/network/cable-down", test_vector_cable_down);
+    qtest_add_func("/sgi-shub/remote/window-follows-nasid",
+                   test_remote_window_follows_nasid);
+    qtest_add_func("/sgi-shub/remote/shared-nasid-refused",
+                   test_remote_window_refuses_a_shared_nasid);
+    qtest_add_func("/sgi-shub/remote/needs-the-cable",
+                   test_remote_window_needs_the_cable);
+    qtest_add_func("/sgi-shub/remote/memory-store-dropped",
+                   test_remote_memory_store_is_dropped);
+    qtest_add_func("/sgi-shub/remote/get-and-amo-refused",
+                   test_remote_get_and_amo_are_refused);
+    qtest_add_func("/sgi-shub/remote/failure-latches-at-issuer",
+                   test_remote_store_failure_latches_at_issuer);
+    qtest_add_func("/sgi-shub/remote/pic-interrupt",
+                   test_remote_pic_interrupt);
+    qtest_add_func("/sgi-shub/remote/ipi", test_remote_ipi);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);
