@@ -539,6 +539,27 @@ static void test_no_cpus_has_no_targets(void)
     qtest_quit(qts);
 }
 
+/* The PROM's CAM scan: lookups of 0x20..0x3f, three words read back as 0. */
+static void test_pi_cam_lookup_reads_empty(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test");
+    const uint64_t cam = 0x120050300ULL, words = 0x120060100ULL;
+
+    for (unsigned i = 0x20; i < 0x40; i++) {
+        qtest_writeq(qts, LOCAL + cam, (1ULL << 63) | i);
+    }
+    for (unsigned w = 0; w < 3; w++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + words + w * 0x80), ==, 0);
+    }
+    /* A refused access would have logged: reads and lookups were accepted. */
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    qtest_writeq(qts, LOCAL + cam, 0x20);               /* no bit 63 */
+    assert_unmodelled(qts);
+    qtest_writeq(qts, LOCAL + words + 0x100, 1);
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
 static uint32_t fixture_count(QTestState *qts, const char *name)
 {
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
@@ -680,6 +701,8 @@ int main(int argc, char **argv)
                    test_slice_links_own_processors_only);
     qtest_add_func("/sgi-shub/slice-links/no-cpus-has-no-targets",
                    test_no_cpus_has_no_targets);
+    qtest_add_func("/sgi-shub/pi-cam/lookup-reads-empty",
+                   test_pi_cam_lookup_reads_empty);
     qtest_add_func("/sgi-shub/slice-links/pick-by-slice",
                    test_slice_links_pick_by_slice);
     qtest_add_func("/sgi-shub/nasid-notifier", test_nasid_notifier);

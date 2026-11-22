@@ -324,7 +324,15 @@ core as a bus error. Access is little endian.
        (address bits 32:3), as the header's fields say.
    * - ``pi_cam_control``
      - ``0x1_2005_0300``
-     - Accepts only ``0x8000_0000_0000_0010`` and ignores it.
+     - Accepts ``0x8000_0000_0000_0010`` and a lookup, bit 63 with a 7-bit
+       entry number (the PROM stores ``0x8000_0000_0000_0020`` to ``..3f``),
+       and ignores both. A lookup's effect is *unknown*; that it is one is
+       *inferred* from the PROM's use. Other values are refused.
+   * - CAM entry words (3, stride 0x80)
+     - ``0x1_2006_0100``
+     - Read 0, an empty CAM (*inferred*: the PROM repeats a lookup until two
+       passes agree, and an all-zero first pass is one pass). A write is
+       refused.
    * - ``md_dqlp_dir_privilege_vector``, ``md_dqrp_dir_privilege_vector``,
        ``SH_IPI_ACCESS``
      - ``0x1_0003_0300``, ``0x1_0005_0300``, ``0x1_1006_0480``
