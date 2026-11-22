@@ -244,7 +244,7 @@ class Origin3900Records(unittest.TestCase):
     def test_every_even_size_has_a_record_and_its_plan_matches_it(self):
         records = {p.stem: p for p in cx3900_plan.records(MODELS)}
         self.assertEqual(set(records),
-                         {f"origin3900-{n}cx" for n in (4, 6, 8)})
+                         {f"origin3900-{n}cx" for n in range(4, 33, 2)})
         for stem, path in records.items():
             with self.subTest(stem=stem):
                 text = cx3900_plan.plan_text(json.loads(path.read_text()))
