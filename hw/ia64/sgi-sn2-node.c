@@ -320,6 +320,9 @@ static void sn2_node_add_views(SGISN2NodeState *s)
     /* The device moves this window when the firmware sets its NASID. */
     memory_region_add_subregion_overlap(view, s->map->global_mmr,
         sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub), 1), 1);
+    /* What nothing nearer answers goes over the cables, at address = offset. */
+    memory_region_add_subregion_overlap(view, 0,
+        sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub), 2), -2);
     memory_region_init_io(&s->hole, OBJECT(s), &sn2_node_hole_ops, s,
                           "sgi-sn2-node.compat-hole", 7ULL << 32);
     memory_region_add_subregion_overlap(view, 1ULL << 32, &s->hole, -1);
@@ -398,6 +401,9 @@ static void sn2_node_init(Object *obj)
 
     object_initialize_child(obj, "shub", &s->shub, TYPE_SGI_SHUB);
     object_initialize_child(obj, "uart", &s->uart, TYPE_SGI_SHUB_UART);
+    /* The machine wires the SHub's two NUMAlink ports through the node. */
+    object_property_add_alias(obj, "ni0-cable", OBJECT(&s->shub), "ni0-cable");
+    object_property_add_alias(obj, "ni1-cable", OBJECT(&s->shub), "ni1-cable");
 }
 
 static void sn2_node_finalize(Object *obj)

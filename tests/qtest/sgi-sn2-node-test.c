@@ -21,6 +21,12 @@
 #define SLICE_PRESENT 0x120020080ULL
 #define BTE0 0x1c10000ULL
 #define BTE_NOTIFY 0x10
+#define SCRATCH1 0x1101d0080ULL
+#define PIO_WRITE_STATUS 0x120070200ULL
+#define PIO_WRITE_STATUS_ALIAS 0x120070208ULL
+/* Node @nasid's global register window, as node 0's view reaches it. */
+#define GLOBAL_WINDOW(nasid) \
+    (0x800000000ULL + ((uint64_t)(nasid) << NASID_SHIFT))
 
 #define PATTERN_SIZE 2048
 #define SRC_OFFSET 0x1000
@@ -327,6 +333,136 @@ static void test_l1_link_matches_the_slab(void)
     qtest_quit(qts);
 }
 
+static QTestState *start_cabled(const char *nasids, const char *cables)
+{
+    return qtest_initf("-machine x-sn2-node-test,nasids=%s,cables=%s", nasids,
+                       cables);
+}
+
+static void set_cable(QTestState *qts, unsigned cable, bool down)
+{
+    g_autofree char *path = g_strdup_printf("/machine/cable%u", cable);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': %s, 'property': 'down', 'value': %i}}", path, down);
+}
+
+/* The error bits of node 0's PIO write status; a refused store sets them. */
+static uint64_t pio_error(QTestState *qts)
+{
+    return shub_read(qts, 0, PIO_WRITE_STATUS) & 7;
+}
+
+static void clear_pio_error(QTestState *qts)
+{
+    qtest_writeq(qts, SHUB_WINDOW(0) + PIO_WRITE_STATUS_ALIAS, 7);
+    g_assert_cmphex(pio_error(qts), ==, 0);
+}
+
+/* Node 0's view reaches a cabled node's registers, and only while cabled. */
+static void test_remote_registers_need_the_cable(void)
+{
+    QTestState *qts = start_cabled("0:2:4", "0-1");
+
+    qtest_writeq(qts, GLOBAL_WINDOW(2) + SCRATCH1, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_WINDOW(2) + SCRATCH1), ==, 0x1234);
+    g_assert_cmphex(shub_read(qts, 1, SCRATCH1), ==, 0x1234);
+    g_assert_cmphex(shub_read(qts, 0, SCRATCH1), ==, 0);
+    g_assert_cmphex(pio_error(qts), ==, 0);
+
+    /* Node 2 holds NASID 4 but no cable reaches it. */
+    qtest_writeq(qts, GLOBAL_WINDOW(4) + SCRATCH1, 0x77);
+    g_assert_cmphex(pio_error(qts), !=, 0);
+    g_assert_cmphex(shub_read(qts, 2, SCRATCH1), ==, 0);
+    clear_pio_error(qts);
+
+    set_cable(qts, 0, true);
+    qtest_writeq(qts, GLOBAL_WINDOW(2) + SCRATCH1, 0x5678);
+    g_assert_cmphex(pio_error(qts), !=, 0);
+    g_assert_cmphex(shub_read(qts, 1, SCRATCH1), ==, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_WINDOW(2) + SCRATCH1), ==, 0);
+    set_cable(qts, 0, false);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_WINDOW(2) + SCRATCH1), ==, 0x1234);
+    qtest_quit(qts);
+}
+
+/* The remote region stays mapped when the far node's NASID moves. */
+static void test_remote_registers_follow_a_nasid_move(void)
+{
+    QTestState *qts = start_cabled("0:2", "0-1");
+    uint64_t id = shub_read(qts, 1, SHUB_ID);
+
+    qtest_writeq(qts, GLOBAL_WINDOW(2) + SCRATCH1, 0x1234);
+    qtest_writeq(qts, SHUB_WINDOW(1) + SHUB_ID, (id & ~(0x7ffULL << 32)) |
+                 6ULL << 32);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_WINDOW(6) + SCRATCH1), ==, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL_WINDOW(2) + SCRATCH1), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A claim goes when every cable of its node is down, and returns with one. */
+static void test_claim_follows_the_cable(void)
+{
+    QTestState *qts = start_cabled("0:2:4", "0-1");
+
+    put(qts, cacheable(2) + 0x40, 0x5a);
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0x5a));
+
+    set_cable(qts, 0, true);
+    put(qts, cacheable(2) + 0x1000, 0x6b);
+    /* The store is dropped, not refused. */
+    g_assert_cmphex(pio_error(qts), ==, 0);
+    g_assert_false(holds(qts, cacheable(2) + 0x40, 0x5a));
+    g_assert_false(holds(qts, cacheable(2) + 0x1000, 0x6b));
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x1000, 0));
+    /* Own memory is an overlay, and a node with no cable has no cut. */
+    put(qts, cacheable(0) + 0x40, 0xa1);
+    g_assert_true(holds(qts, RAM_WINDOW(0) + 0x40, 0xa1));
+    put(qts, cacheable(4) + 0x40, 0xc3);
+    g_assert_true(holds(qts, RAM_WINDOW(2) + 0x40, 0xc3));
+
+    set_cable(qts, 0, false);
+    g_assert_true(holds(qts, cacheable(2) + 0x40, 0x5a));
+    put(qts, cacheable(2) + 0x1000, 0x6b);
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x1000, 0x6b));
+    qtest_quit(qts);
+}
+
+/* A node on two cables stays claimed until both are down. */
+static void test_claim_needs_every_cable_down(void)
+{
+    QTestState *qts = start_cabled("0:2:4", "0-1:1-2");
+
+    put(qts, cacheable(2) + 0x40, 0x5a);
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0x5a));
+    set_cable(qts, 0, true);
+    /* Node 0's only cable is down; node 1 still has the one to node 2. */
+    g_assert_true(holds(qts, cacheable(2) + 0x40, 0x5a));
+    set_cable(qts, 1, true);
+    g_assert_false(holds(qts, cacheable(2) + 0x40, 0x5a));
+    g_assert_false(holds(qts, cacheable(4) + 0x40, 0x5a));
+    set_cable(qts, 0, false);
+    g_assert_true(holds(qts, cacheable(2) + 0x40, 0x5a));
+    g_assert_false(holds(qts, cacheable(4) + 0x40, 0x5a));
+    qtest_quit(qts);
+}
+
+/* Cables do not lift a NASID collision: neither claim, no register path. */
+static void test_collision_holds_with_cables(void)
+{
+    QTestState *qts = start_cabled("0:2:2", "0-1:1-2");
+
+    put(qts, cacheable(2) + 0x40, 0x5a);
+    g_assert_false(holds(qts, cacheable(2) + 0x40, 0x5a));
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0));
+    g_assert_true(holds(qts, RAM_WINDOW(2) + 0x40, 0));
+    qtest_writeq(qts, GLOBAL_WINDOW(2) + SCRATCH1, 0x1234);
+    g_assert_cmphex(pio_error(qts), !=, 0);
+    g_assert_cmphex(shub_read(qts, 1, SCRATCH1), ==, 0);
+    g_assert_cmphex(shub_read(qts, 2, SCRATCH1), ==, 0);
+    qtest_quit(qts);
+}
+
 /* Encodings from ia64-cpu-test: A4 adds, M4 st8, B1 br.cond. */
 #define NOP (UINT64_C(1) << 27)
 
@@ -418,5 +554,15 @@ int main(int argc, char **argv)
                    test_headless_nodes_have_no_slices);
     qtest_add_func("/sgi-sn2-node/views/processor-runs-from-its-view",
                    test_processor_runs_from_its_nodes_view);
+    qtest_add_func("/sgi-sn2-node/cables/remote-registers",
+                   test_remote_registers_need_the_cable);
+    qtest_add_func("/sgi-sn2-node/cables/remote-follows-a-nasid-move",
+                   test_remote_registers_follow_a_nasid_move);
+    qtest_add_func("/sgi-sn2-node/cables/claim-follows-the-cable",
+                   test_claim_follows_the_cable);
+    qtest_add_func("/sgi-sn2-node/cables/claim-needs-every-cable-down",
+                   test_claim_needs_every_cable_down);
+    qtest_add_func("/sgi-sn2-node/cables/collision-holds",
+                   test_collision_holds_with_cables);
     return g_test_run();
 }
