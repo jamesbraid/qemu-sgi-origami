@@ -20,6 +20,7 @@ PAGES = 'docs/system/mips/sgi'
 GUIDE = 'docs/devel/sgi-manual-pages.rst'
 # Pages outside PAGES that follow the same rating and prose rules.
 EXTRA_PAGES = ('docs/system/ia64/altix350.rst',
+               'docs/system/ia64/altix3000.rst',
                'docs/system/ia64/shub.rst',
                'docs/system/mips/magnum.rst')
 # Split so the licence check does not read this line as the file's own

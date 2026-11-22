@@ -1,15 +1,49 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""The fixed Altix 350 product runs on qemu-system-ia64, not qemu-system-mips64."""
+"""The Altix products run on qemu-system-ia64, not qemu-system-mips64."""
 import copy
+import functools
 import json
 import pathlib
+import shutil
 import sys
+import tempfile
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
+# The guide's drawn ring for each size, as module.port ends.
+RINGS = {
+    2: ["1.0-2.0", "1.1-2.1"],
+    3: ["1.0-3.1", "1.1-2.0", "2.1-3.0"],
+    4: ["1.0-2.0", "1.1-3.1", "2.1-4.1", "3.0-4.0"],
+    5: ["1.0-3.1", "1.1-2.0", "2.1-4.0", "3.0-5.1", "4.1-5.0"],
+    6: ["1.0-3.1", "1.1-2.0", "2.1-4.0", "3.0-5.1", "4.1-6.0", "5.0-6.1"],
+    7: ["1.0-3.1", "1.1-2.0", "2.1-4.0", "3.0-5.1", "4.1-6.0", "5.0-7.1",
+        "6.1-7.0"],
+    8: ["1.0-3.1", "1.1-2.0", "2.1-4.0", "3.0-5.1", "4.1-6.0", "5.0-7.1",
+        "6.1-8.0", "7.0-8.1"],
+}
+
+
+@functools.cache
+def shipped_catalogue():
+    return json.loads(render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
+
+
+@functools.cache
+def full_catalogue():
+    """The catalogue with every planned Altix target implemented: the shipped
+    one lists none of them, since no machine builds them."""
+    with tempfile.TemporaryDirectory() as directory:
+        copy_of = pathlib.Path(directory) / "models"
+        shutil.copytree(MODELS, copy_of)
+        for product in (copy_of / "layers/products").glob("altix*.yaml"):
+            product.write_text(product.read_text().replace(
+                "lifecycle: planned", "lifecycle: implemented"))
+        return json.loads(render_qemu_inputs(copy_of)[
+            "hw/mips/sgi/sgi-machines.json"])
 
 
 class IA64CatalogueTests(unittest.TestCase):
@@ -18,7 +52,21 @@ class IA64CatalogueTests(unittest.TestCase):
                                          model_schema=schema(MODELS))
 
     def catalogue(self):
-        return json.loads(render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
+        return shipped_catalogue()
+
+    def planned(self):
+        return full_catalogue()
+
+    def topology(self, catalogue, name):
+        return next(t for t in catalogue["topologies"] if t["name"] == name)
+
+    def wiring(self, topology, row):
+        """The row's cables as `module.port-module.port`, nodes counted
+        from 1 and each cable's lower end first."""
+        ends = lambda cable: sorted(
+            (e["index"] + 1, e["port"]) for e in cable["ends"])
+        return sorted("-".join(f"{n}.{p}" for n, p in ends(topology["cables"][i]))
+                      for i in row["cables"])
 
     def test_fixed_product(self):
         topology = compile_model(self.model())
@@ -31,7 +79,8 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_offerings(self):
         catalogue = self.catalogue()
-        offerings = [o for o in catalogue["offerings"] if o["product"] == "altix350"]
+        offerings = [o for o in catalogue["offerings"]
+                     if o["topology"] == "altix350"]
         self.assertEqual([(o["id"], o["smp"]) for o in offerings],
                          [("altix350.1", 1), ("altix350.2", 2)])
         for offering in offerings:
@@ -92,6 +141,209 @@ class IA64CatalogueTests(unittest.TestCase):
                 compile_model(model)
         model = copy.deepcopy(self.model())
         model["composition"]["population"]["memory_mib_per_node"] = [1024]
+        with self.assertRaises(CompileError):
+            compile_model(model)
+
+    def test_ring_offerings_follow_the_guide_figures(self):
+        catalogue = self.planned()
+        topology = self.topology(catalogue, "altix350-ring")
+        self.assertEqual(topology["product"], "altix350")
+        self.assertEqual([m["initial-module-number"]
+                          for m in topology["modules"]], list(range(1, 9)))
+        self.assertEqual(len(topology["nodes"]), 8)
+        self.assertEqual(topology["routers"], [])
+        self.assertEqual([m["nodes"] for m in topology["modules"]],
+                         [[i] for i in range(8)])
+        offerings = {o["nodes"]: o for o in catalogue["offerings"]
+                     if o["topology"] == "altix350-ring"}
+        self.assertEqual(sorted(offerings), list(RINGS))
+        for size, cables in RINGS.items():
+            with self.subTest(modules=size):
+                row = next(r for r in topology["node-populations"]
+                           if len(r["nodes"]) == size)
+                self.assertEqual(row["grade"], "established")
+                self.assertEqual(row["routers"], [])
+                self.assertEqual(self.wiring(topology, row), sorted(cables))
+                offering = offerings[size]
+                self.assertEqual(offering["id"],
+                                 "altix350-ring." + "-".join(["2"] * size))
+                self.assertEqual(offering["machine-options"],
+                                 f"altix350,topology=altix350-ring,nodes={size}")
+                self.assertEqual(offering["smp"], 2 * size)
+                self.assertEqual([s["name"] for s in offering["storage"]],
+                                 [f"node{i}-flash" for i in range(size)])
+                self.assertTrue(offering["firmware"]["per-node-flash"])
+                self.assertEqual(
+                    [(c["kind"], c["node"], c["argument"])
+                     for c in offering["consoles"]],
+                    [("console", 0, "-serial chardev:l1")] +
+                    [("system-controller", i, f"-serial chardev:l1_node{i}")
+                     for i in range(1, size)])
+                self.assertEqual(
+                    [l["name"] for l in offering["serial-lines"]],
+                    ["l1"] + [f"l1-node{i}" for i in range(1, size)])
+                # Each riser's ISP12160 takes two buses and its NIC the
+                # next station address.
+                self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
+                                 [f"scsi.{i}" for i in range(2 * size)])
+                self.assertEqual(
+                    [n["mac"]["offset"] for n in offering["networks"]],
+                    list(range(size)))
+                self.assertEqual([n["default"] for n in offering["networks"]],
+                                 [True] + [False] * (size - 1))
+
+    def test_single_module_offerings_keep_one_store_and_console(self):
+        for offering in self.catalogue()["offerings"]:
+            if offering["id"] in ("altix350.1", "altix350.2"):
+                self.assertEqual(len(offering["storage"]), 1)
+                self.assertFalse(offering["firmware"]["per-node-flash"])
+                self.assertEqual(len(offering["networks"]), 1)
+
+    def planes(self):
+        catalogue = self.planned()
+        return {name: (self.topology(catalogue, name), next(
+            o for o in catalogue["offerings"] if o["topology"] == name))
+            for name in ("altix350-single-plane", "altix350-dual-plane")}
+
+    def test_sixteen_module_layouts(self):
+        pairs = ["1.0-5.0", "2.0-6.0", "3.0-7.0", "4.0-8.0", "9.0-13.0",
+                 "10.0-14.0", "11.0-15.0", "12.0-16.0"]
+        for name, (topology, offering) in self.planes().items():
+            with self.subTest(layout=name):
+                self.assertEqual(len(topology["nodes"]), 16)
+                self.assertEqual(len(topology["modules"]), 16 + len(
+                    topology["routers"]))
+                [row] = topology["node-populations"]
+                self.assertEqual(row["nodes"], list(range(16)))
+                self.assertEqual(row["grade"], "inferred")
+                self.assertEqual(offering["nodes"], 16)
+                self.assertEqual(offering["smp"], 32)
+                self.assertEqual(offering["id"], name + "." + "-".join(["2"] * 16))
+                self.assertEqual(
+                    offering["machine-options"],
+                    f"altix350,topology={name},nodes=16")
+                self.assertEqual(len(offering["storage"]), 16)
+                self.assertEqual(len(offering["consoles"]), 16)
+                self.assertEqual(
+                    [r["part"] for r in topology["routers"]],
+                    [0x239] * len(topology["routers"]))
+                # The module pairs share NUMAlink 0 in both layouts.
+                node_cables = sorted(
+                    "-".join(f"{e['index'] + 1}.{e['port']}"
+                             for e in sorted(c["ends"],
+                                             key=lambda e: e["index"]))
+                    for c in topology["cables"]
+                    if all(e["kind"] == "node" for e in c["ends"]))
+                self.assertEqual(node_cables, sorted(pairs))
+
+    def test_router_connectors_run_a_to_h_in_module_order(self):
+        routers = {name: topology["routers"] for name, (topology, _o)
+                   in self.planes().items()}
+        self.assertEqual([len(r) for r in routers.values()], [1, 2])
+        for name, expected in (
+                ("altix350-single-plane", [[5, 6, 7, 8, 9, 10, 11, 12]]),
+                ("altix350-dual-plane", [[5, 6, 7, 8, 9, 10, 11, 12],
+                                         [1, 2, 3, 4, 13, 14, 15, 16]])):
+            topology = self.planes()[name][0]
+            for router, modules in enumerate(expected):
+                cables = sorted(
+                    (next(e["port"] for e in c["ends"] if e["kind"] == "router"),
+                     next(e["index"] + 1 for e in c["ends"]
+                          if e["kind"] == "node"),
+                     next(e["port"] for e in c["ends"] if e["kind"] == "node"))
+                    for c in topology["cables"]
+                    if any(e["kind"] == "router" and e["index"] == router
+                           for e in c["ends"]))
+                self.assertEqual(cables, [(port, module, 1) for port, module
+                                          in enumerate(modules, 1)])
+
+    def test_planned_targets_are_not_in_the_shipped_catalogue(self):
+        catalogue = self.catalogue()
+        planned = ("altix350-ring", "altix350-single-plane",
+                   "altix350-dual-plane", "altix3300")
+        self.assertFalse([o["id"] for o in catalogue["offerings"]
+                          if o["topology"] in planned])
+        self.assertFalse([t["name"] for t in catalogue["topologies"]
+                          if t["name"] in planned])
+        self.assertNotIn("altix3000", {o["product"]
+                                       for o in catalogue["offerings"]})
+
+    def test_altix3300_brick(self):
+        catalogue = self.planned()
+        topology = self.topology(catalogue, "altix3300")
+        self.assertEqual(topology["product"], "altix3000")
+        self.assertTrue(topology["machine-default"])
+        self.assertEqual([m["initial-module-number"]
+                          for m in topology["modules"]], [1, 2])
+        self.assertEqual([n["module-index"] for n in topology["nodes"]], [0, 0])
+        self.assertEqual([n["slot"] for n in topology["nodes"]], [0, 1])
+        self.assertEqual([m["nodes"] for m in topology["modules"]],
+                         [[0, 1], []])
+        # The internal link joins NI0 of both nodes; each node's XIO goes
+        # to its own host port of the IX-brick's PIC crossbar.
+        [cable] = topology["cables"]
+        self.assertEqual(cable["kind"], "midplane")
+        self.assertEqual([(e["kind"], e["index"], e["port"])
+                          for e in cable["ends"]],
+                         [("node", 0, 0), ("node", 1, 0)])
+        [crossbar] = topology["crossbars"]
+        self.assertEqual((crossbar["kind"], crossbar["module-index"]),
+                         ("pic", 1))
+        self.assertEqual(
+            [[(e["kind"], e["index"], e.get("port")) for e in c["ends"]]
+             for c in topology["xio-cables"]],
+            [[("node", 0, None), ("crossbar", 0, 0xa)],
+             [("node", 1, None), ("crossbar", 0, 0xb)]])
+        [row] = topology["node-populations"]
+        self.assertEqual((row["grade"], row["nodes"], row["cables"]),
+                         ("inferred", [0, 1], [0]))
+        [offering] = [o for o in catalogue["offerings"]
+                      if o["product"] == "altix3000"]
+        self.assertEqual(offering["id"], "altix3300.2-2")
+        self.assertEqual(offering["machine-options"],
+                         "altix3000,topology=altix3300,nodes=2")
+        self.assertEqual(offering["target"], "ia64")
+        self.assertEqual(offering["smp"], 4)
+        self.assertEqual([s["name"] for s in offering["storage"]],
+                         ["node0-flash", "node1-flash"])
+        # One L1 for the brick, one riser-less IO9 in the IX-brick.
+        self.assertEqual([c["kind"] for c in offering["consoles"]],
+                         ["console"])
+        self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
+                         ["scsi.0", "scsi.1"])
+        self.assertEqual(len(offering["networks"]), 1)
+
+    def test_a_row_may_not_reuse_a_port(self):
+        model = self.ring_model()
+        rows = model["composition"]["topology"]["node_populations"]
+        rows[0]["fabric_links"] = ["cable-1-0-2-0", "cable-1-0-3-1"]
+        with self.assertRaises(CompileError):
+            compile_model(model)
+
+    def ring_model(self):
+        return load_checked_system_model(MODELS / "altix350-ring.yaml",
+                                         model_schema=schema(MODELS))
+
+    def test_a_cable_no_row_lists_is_refused(self):
+        model = self.ring_model()
+        row = model["composition"]["topology"]["node_populations"][-1]
+        row["fabric_links"].remove("cable-7-0-8-1")
+        with self.assertRaisesRegex(CompileError, "cable-7-0-8-1.*no row"):
+            compile_model(model)
+
+    def test_a_router_must_be_the_eight_port_nl4_part(self):
+        model = load_checked_system_model(
+            MODELS / "altix350-single-plane.yaml", model_schema=schema(MODELS))
+        router = next(c for c in model["components"]
+                      if c["kind"] == "router-asic")
+        router["identity"]["part"] = "0x3017"
+        with self.assertRaises(CompileError):
+            compile_model(model)
+
+    def test_a_riser_must_be_the_fixed_population(self):
+        model = self.ring_model()
+        model["components"] = [c for c in model["components"]
+                               if c["id"] != "m3-ethernet"]
         with self.assertRaises(CompileError):
             compile_model(model)
 

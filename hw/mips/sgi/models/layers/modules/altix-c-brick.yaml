@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 3000 C-brick: two SHub 1 nodes joined by an internal NUMAlink link,
+# one L1, and one external NUMAlink and one XIO connector per node.
+layer_version: 1
+layer:
+  kind: module
+  id: altix-c-brick
+  requires: {architecture: ia64, assembly: ip41}
+  data:
+    components:
+    - id: chassis
+      name: Altix 3000 C-brick
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+      notes: The brick's L1 board type, and whether its board record names IP41, are inferred from the shipped L1 firmware; the catalogue carries no brick type.
+    - id: l1
+      name: L1 system controller
+      kind: system-controller
+      hardware_kind: l1
+      system_controller: {kind: l1}
+      parent: chassis
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sn2-l1.rst#sgi-sn2-l1]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+      notes: One L1 serves both nodes of the brick, one link each.
+    - id: node0-board
+      name: Altix 3000 node 0 board
+      kind: board
+      parent: chassis
+      hardware_kind: ip41
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node0-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node0-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node0-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node0-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node0-shub
+      name: SHub 1 node controller 0
+      kind: node-asic
+      parent: node0-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node0-xio
+      name: Node 0 XIO connector
+      kind: connector
+      parent: chassis
+      connector:
+        interface: XIO
+        location: rear panel
+        occupancy: opaque
+        notes: The node's XIO port. The brick at the far end owns the crossbar and its ports; the composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node0-link
+      name: Node 0 NUMAlink connector
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel
+        occupancy: opaque
+        notes: The node's one external NUMAlink connector. Nothing is cabled here in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-board
+      name: Altix 3000 node 1 board
+      kind: board
+      parent: chassis
+      hardware_kind: ip41
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node1-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node1-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-shub
+      name: SHub 1 node controller 1
+      kind: node-asic
+      parent: node1-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-xio
+      name: Node 1 XIO connector
+      kind: connector
+      parent: chassis
+      connector:
+        interface: XIO
+        location: rear panel
+        occupancy: opaque
+        notes: The node's XIO port. The brick at the far end owns the crossbar and its ports; the composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-link
+      name: Node 1 NUMAlink connector
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel
+        occupancy: opaque
+        notes: The node's one external NUMAlink connector. Nothing is cabled here in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    buses:
+    - id: internal-link
+      name: Internal NUMAlink 4 link between the two nodes
+      kind: fabric
+      master: node0-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+      notes: Port 0 of both nodes, the model's reading of the L1 firmware. That NI0 is the in-brick port is inferred.
+    - id: node0-link-cable
+      name: Node 0 external NUMAlink cable
+      kind: fabric
+      master: node0-shub
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: node0-xio-bus
+      name: Node 0 XIO
+      kind: xio
+      master: node0-shub
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node0-sysbus
+      name: Node 0 processor system interface
+      kind: sysad
+      master: node0-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-link-cable
+      name: Node 1 external NUMAlink cable
+      kind: fabric
+      master: node1-shub
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: node1-xio-bus
+      name: Node 1 XIO
+      kind: xio
+      master: node1-shub
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: node1-sysbus
+      name: Node 1 processor system interface
+      kind: sysad
+      master: node1-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    connections:
+    - {component: node0-shub, bus: internal-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-shub, bus: internal-link, role: endpoint, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node0-shub, bus: node0-link-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node0-link, bus: node0-link-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node0-xio, bus: node0-xio-bus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node0-cpu0, bus: node0-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node0-cpu1, bus: node0-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node0-shub, bus: node0-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-shub, bus: node1-link-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-link, bus: node1-link-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-xio, bus: node1-xio-bus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-cpu0, bus: node1-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-cpu1, bus: node1-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: node1-shub, bus: node1-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}

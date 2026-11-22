@@ -1051,6 +1051,99 @@ with no ``-bios``:
        -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=vm0/node0-flash.raw \
        -display none -serial stdio
 
+.. _altix350-multi-module:
+
+Multi-module topologies
+-----------------------
+
+The model inputs describe three more topologies of the ``altix350``
+product, each built of the module above joined by NUMAlink 4 cables, with
+the wiring recorded ahead of any machine that builds it. The ``altix350``
+machine builds one module and has no ``topology`` or ``nodes`` option, so a
+selection of these is refused when started.
+
+The shipped catalogue lists none of these topologies: each model input marks
+its target ``planned``, and the catalogue lists only what the tree builds. The
+change that makes a topology launchable moves it into the catalogue.
+
+A module adds its L1 and two NUMAlink 4 connectors to the single module. The
+connectors are the SHub's two network interfaces: port 0, NI0, is the left
+rear connector and port 1, NI1, the right (007-4660-001 Figure 1-27, printed
+page 48). Each module's riser takes the next ``-nic`` and the next station
+address, its ISP12160 the next two buses, and its L1 the next serial line. A
+module's processors are two and its memory is 2 GiB, as for the single module.
+A node's slab is its position in its module's node list, which is *inferred*.
+
+Rings
+~~~~~
+
+007-4660-001 draws one ring for each size from two to eight modules (Figures
+2-5 to 2-11, printed pages 75 to 80), calls them "some examples" and states no
+rule. ``n.p`` is module ``n``, port ``p``. Every figure uses each port once, so
+a ring needs no router and its SHubs pass requests through. Each wiring is
+*established* as the guide's drawn example, read from the figures in the chips
+repository's ``platforms/sn2/altix-350.md`` and not independently reviewed. The
+catalogue records each size's cables as drawn, because the two- and four-module
+layouts differ from the pattern of the others.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Modules
+     - Figure
+     - Cables
+   * - 2
+     - 2-5
+     - 1.0-2.0, 1.1-2.1
+   * - 3
+     - 2-6
+     - 1.0-3.1, 1.1-2.0, 2.1-3.0
+   * - 4
+     - 2-7
+     - 1.0-2.0, 1.1-3.1, 2.1-4.1, 3.0-4.0
+   * - 5
+     - 2-8
+     - 1.0-3.1, 1.1-2.0, 2.1-4.0, 3.0-5.1, 4.1-5.0
+   * - 6
+     - 2-9
+     - 1.0-3.1, 1.1-2.0, 2.1-4.0, 3.0-5.1, 4.1-6.0, 5.0-6.1
+   * - 7
+     - 2-10
+     - 1.0-3.1, 1.1-2.0, 2.1-4.0, 3.0-5.1, 4.1-6.0, 5.0-7.1, 6.1-7.0
+   * - 8
+     - 2-11
+     - 1.0-3.1, 1.1-2.0, 2.1-4.0, 3.0-5.1, 4.1-6.0, 5.0-7.1, 6.1-8.0, 7.0-8.1
+
+Whether the PROM's crawl discovers these wirings is *unknown*.
+
+Sixteen modules
+~~~~~~~~~~~~~~~
+
+The guide prints router cable tables for 16 modules only, so layouts of 8 to 15
+modules are neither recorded nor modelled. The two printed layouts use
+NUMAlink 4 routers of eight ports, connectors A to H being ports 1 to 8, and
+modules paired on NUMAlink 0: 1 with 5, 2 with 6, 3 with 7, 4 with 8, 9 with 13,
+10 with 14, 11 with 15 and 12 with 16. The router part is the one the PROM
+reads (``0x239``). That a router's pins make it an ordinary router is an
+*approximation*, since no source gives them for either plane.
+
+Single plane
+    One router, its connectors A to H on the NUMAlink 1 of modules 5 to 12.
+    Modules 1 to 4 and 13 to 16 reach it through their partner. The guide's
+    tables and figures give this order and its page 69 prose reverses the ports,
+    so the layout is *inferred* and the conflict is open.
+
+Dual plane
+    Router 1's connectors A to H go to modules 5 to 12 and router 2's to modules
+    1 to 4 and 13 to 16, all on NUMAlink 1. All sixteen connectors are in use
+    (Table 2-4, Figures 2-4 and 2-13, *established*), so that no cable joins the
+    two routers and the planes meet through the module pairs is *inferred*. The
+    pairs make cycles, so how the PROM's crawl and its loop detector treat
+    them is *unknown*.
+
+Memory is 2 GiB for each module, an *approximation* as for the single module,
+so the 16-module offerings need 32 GiB of host memory.
+
 Tests
 -----
 

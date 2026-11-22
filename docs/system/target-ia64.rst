@@ -34,4 +34,5 @@ host still see only system memory.
    :maxdepth: 1
 
    ia64/altix350
+   ia64/altix3000
    ia64/shub

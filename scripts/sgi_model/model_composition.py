@@ -1221,8 +1221,11 @@ def validate_unique_synthetic_serials(model: dict[str, Any]) -> None:
 def validate_initial_module_numbers(model: dict[str, Any]) -> None:
     machine = model.get("machine", {})
     emulation = machine.get("emulation", {})
+    # A planned Altix still numbers its modules: the catalogue compiles them.
+    planned_altix = (machine.get("generation") == "IA64" and
+                     machine.get("model_role") == "emulation-target")
     if (machine.get("model_role") != "emulation-target" or
-            emulation.get("lifecycle") != "implemented"):
+            emulation.get("lifecycle") != "implemented") and not planned_altix:
         if "initial_module_numbers" in emulation:
             raise ResolutionError(
                 "initial_module_numbers requires an implemented emulation target"

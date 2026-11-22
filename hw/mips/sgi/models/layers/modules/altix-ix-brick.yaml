@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 3000 IX-brick: a PIC crossbar with two host ports and the IO9 base I/O
+# card (IOC4, ISP12160 and BCM5701) on the bottom PIC. Its two XIO connectors
+# reach the two nodes of a C-brick.
+layer_version: 1
+layer:
+  kind: module
+  id: altix-ix-brick
+  requires: {architecture: ia64}
+  data:
+    components:
+    - id: brick
+      name: Altix 3000 IX-brick
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: pic-crossbar
+      name: Middle PIC crossbar
+      kind: crossbar
+      hardware_kind: pic
+      crossbar: {kind: pic}
+      identity: {widget_revision: 3}
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles]
+      parent: brick
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+      notes: The enclosure PIC's integrated crossbar. Its widget revision is the model's, from the one published PIC revision; the IX-brick's own is unknown.
+    - id: port-a
+      name: Host port A connector (XIO 10)
+      kind: connector
+      parent: pic-crossbar
+      connector:
+        interface: XIO
+        location: rear panel
+        occupancy: opaque
+        port: 0xa
+        notes: Node 0's XIO.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: port-b
+      name: Host port B connector (XIO 11)
+      kind: connector
+      parent: pic-crossbar
+      connector:
+        interface: XIO
+        location: rear panel
+        occupancy: opaque
+        port: 0xb
+        notes: Node 1's XIO.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: io9
+      name: IO9 base I/O card
+      kind: board
+      parent: brick
+      hardware_kind: io9
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: pic
+      name: Bottom PIC
+      kind: io-controller
+      parent: io9
+      hardware_kind: pic
+      datasheet_contracts:
+      - qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-identity
+      - qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: ioc4
+      name: IOC4
+      kind: io-controller
+      parent: pic
+      hardware_kind: ioc4
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/ioc4.rst#sgi-ioc4-identity]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: scsi
+      name: QLogic ISP12160
+      kind: storage-hba
+      parent: pic
+      hardware_kind: isp12160
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/qlogic-isp.rst]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    - id: ethernet
+      name: BCM5701
+      kind: io-controller
+      parent: pic
+      hardware_kind: bcm5701
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/bcm570x.rst#sgi-bcm570x-identity]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]
+    connections:
+    # The two host buses are the nodes' XIO buses, which the composition binds.
+    - {component: pic-crossbar, bus: host-port-a-xio, role: bridge-upstream, widget: 10, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: pic-crossbar, bus: host-port-b-xio, role: bridge-upstream, widget: 11, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: port-a, bus: host-port-a-xio, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}
+    - {component: port-b, bus: host-port-b-xio, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3300-catalogue"]}

@@ -46,8 +46,8 @@ from sgi_model.model_qemu import generate_qemu_inputs, render_qemu_inputs
 from sgi_model.model_validation import discover_model_paths, load_checked_system_models
 from sgi_model.system_model import _layer
 from sgi_model.registry import (
-    IMPLEMENTED_COMPOSITIONS, IMPLEMENTED_TOPOLOGIES, PRODUCT_NAMES,
-    REFERENCE_TOPOLOGIES,
+    IMPLEMENTED_COMPOSITIONS, IMPLEMENTED_TOPOLOGIES, PLANNED_PRODUCTS,
+    PRODUCT_NAMES, REFERENCE_TOPOLOGIES,
 )
 
 
@@ -131,7 +131,7 @@ class GeneratorTests(unittest.TestCase):
             set(IMPLEMENTED_TOPOLOGIES))
         self.assertEqual(
             {item["product"] for item in catalogue["offerings"]},
-            set(PRODUCT_NAMES))
+            set(PRODUCT_NAMES) - set(PLANNED_PRODUCTS))
         self.assertEqual(
             {item["topology"] for item in catalogue["offerings"]},
             set(IMPLEMENTED_TOPOLOGIES))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 267)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 79)
-        self.assertEqual(len(layers), 153)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 279)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 83)
+        self.assertEqual(len(layers), 161)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -675,10 +675,15 @@ class StorageTests(unittest.TestCase):
                         str(c) for c in offering["cpus-per-node"])
                     if len(same_total) > 1 else "")
                 if offering.get("launch-recipe") == "ia64":
-                    self.assertEqual(offering["machine-options"], "altix350")
+                    self.assertEqual(
+                        offering["machine-options"],
+                        "altix350" if offering["nodes"] == 1 else
+                        f"altix350,topology={offering['topology']},"
+                        f"nodes={offering['nodes']}")
                     self.assertEqual(offering["storage"], [{
-                        "name": "node0-flash", "size": 8388608,
-                        "read-only": False, "initial": "boot-prom"}])
+                        "name": f"node{node}-flash", "size": 8388608,
+                        "read-only": False, "initial": "boot-prom"}
+                        for node in range(offering["nodes"])])
                     self.assertEqual(offering["init-inputs"], [{
                         "name": "boot-prom", "kind": "altix350-prom",
                         "required": True}])
@@ -1513,7 +1518,8 @@ class FuelTests(unittest.TestCase):
         self.assertTrue(any(c["line"] == per_node for row in
                             catalogue["offerings"]
                             for c in row["consoles"]
-                            if c["argument"].endswith("l1_node1")))
+                            if row["product"] in ("origin300", "fuel")
+                            and c["argument"].endswith("l1_node1")))
 
     def test_no_offering_or_assembly_lists_cpu_properties(self):
         """Every board fits its processor's values itself, so the

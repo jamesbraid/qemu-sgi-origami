@@ -118,6 +118,9 @@ def _node(raw: dict) -> dict:
     if raw["asic_kind"] in ("CRIME", "SHUB", "RC4030"):
         return {
             "id": raw["id"], "asic-kind": _enum(raw["asic_kind"]),
+            # A SHub in a multi-node machine sits in a module.
+            **({"module-index": raw["module_index"], "slot": raw["slot"]}
+               if "module_index" in raw else {}),
             "cpu-slots": _kebab_keys(raw["cpu_slots"]),
             "bank-mib": raw["bank_mib"],
             "accepted-memory-mib": raw["accepted_memory_mib"],
@@ -571,7 +574,8 @@ def _scsi_node(topology: dict, board: dict) -> dict:
         "node_index"]}
 
 
-def _scsi_adapters_for(topology: dict) -> list[dict]:
+def _scsi_adapters_for(topology: dict,
+                       fitted: tuple[int, ...] = (0,)) -> list[dict]:
     """One `scsi-adapters` entry per SCSI host adapter any I/O board carries, in
     the same device order `_compile_io_board`/`_compile_bedrock_pci_function`
     already sort PCI functions into, which is the order a launcher fills them
@@ -587,11 +591,16 @@ def _scsi_adapters_for(topology: dict) -> list[dict]:
                  **({"boot-target": 1} if index == 0 else {})}
                 for index, last in enumerate((6, 15))]
     if topology["generation"] == "IA64":
-        # One adapter, one bus per channel; the PROM boots the first.
-        kind = topology["scsi_hbas"][0]
-        return [{"type": "scsi", "bus": f"scsi.{channel}",
+        # One adapter per fitted riser or base I/O card, one bus per
+        # channel; the PROM boots the first channel.
+        hosts = topology.get("scsi_hba_nodes", [0])
+        kinds = [kind for kind, host in zip(topology["scsi_hbas"], hosts)
+                 if host in fitted]
+        return [{"type": "scsi",
+                 "bus": f"scsi.{position * _SCSI_CHANNELS[kind] + channel}",
                  "targets": list(_SCSI_TARGETS[kind]) if not channel else [],
                  **({"boot-target": 1} if not channel else {})}
+                for position, kind in enumerate(kinds)
                 for channel in range(_SCSI_CHANNELS[kind])]
     if topology["generation"] == "JAZZ":
         # One adapter on its own bus, and the PROM boots the disk at id 0.
@@ -632,7 +641,18 @@ def _sn1_serial_line(node_index: int, line: int) -> int:
     return node_index * _SN1_SERIAL_LINES_PER_NODE + line
 
 
-def _consoles_for(topology: dict, harness: dict) -> list[dict]:
+def _ia64_l1_nodes(topology: dict, fitted: tuple[int, ...]) -> list[int]:
+    """The first fitted node of each module that has an L1: the node whose
+    serial line the L1 is."""
+    if "l1_modules" not in topology:
+        return [0]
+    return [on[0] for module in topology["l1_modules"]
+            if (on := [n for n in topology["modules"][module]["nodes"]
+                       if n in fitted])]
+
+
+def _consoles_for(topology: dict, harness: dict,
+                  fitted: tuple[int, ...] = (0,)) -> list[dict]:
     """Named serial endpoints exposed by the product's launch policy."""
     if topology["generation"] == "IP32":
         return [
@@ -642,8 +662,13 @@ def _consoles_for(topology: dict, harness: dict) -> list[dict]:
              "launcher-name": "mace-b"},
         ]
     if topology["generation"] == "IA64":
-        return [{"kind": "console", "node": 0,
-                 "argument": "-serial chardev:l1", "launcher-name": "l1"}]
+        return [{"kind": "console" if not position else "system-controller",
+                 "node": node,
+                 "argument": "-serial chardev:" + (
+                     f"l1_node{node}" if position else "l1"),
+                 "launcher-name": f"l1-node{node}" if position else "l1"}
+                for position, node in enumerate(
+                    _ia64_l1_nodes(topology, fitted))]
     if topology["generation"] == "JAZZ":
         return [
             {"kind": "console", "node": 0, "argument": "-serial chardev:jazz_a",
@@ -829,7 +854,8 @@ def _mac_text(value: int) -> str:
                     for shift in range(40, -8, -8))
 
 
-def _networks_for(topology: dict) -> list[dict]:
+def _networks_for(topology: dict,
+                  fitted: tuple[int, ...] = (0,)) -> list[dict]:
     """Every onboard Ethernet the topology's I/O boards carry, in the order
     QEMU builds them, which is the order its `-net nic` options bind in.
     Each takes the machine's `mac` property plus the number of onboard
@@ -851,16 +877,21 @@ def _networks_for(topology: dict) -> list[dict]:
                          "offset": 0,
                          "default-address": _mac_text(_BOARD_DEFAULT_MAC)}}]
     if topology["generation"] == "IA64":
-        # No source gives an Altix 350 station address: the shared
-        # identity rule's default stands in, so it is an approximation.
-        return [{"kind": "bcm5701-ethernet", "argument": "-netdev ...,id=net0",
+        # No source gives an Altix station address, so the shared identity
+        # rule's default stands in (approximated); each riser takes the next.
+        return [{"kind": "bcm5701-ethernet",
+                 "argument": f"-netdev ...,id=net{offset}",
                  "nic-model": "bcm570x", "nic-mac-option": "macaddr",
-                 "index": 0, "interface": "eth0", "default": True,
-                 "required": False,
+                 "index": offset, "interface": f"eth{offset}",
+                 "default": not offset, "required": False,
                  "mac": {"derived": True, "machine-property": "mac",
-                         "offset": 0,
-                         "default-address": _mac_text(_BOARD_DEFAULT_MAC),
-                         "default-provenance": "approximated"}}]
+                         "offset": offset,
+                         "default-address": _mac_text(
+                             _BOARD_DEFAULT_MAC + offset),
+                         "default-provenance": "approximated"}}
+                for offset, _host in enumerate(
+                    host for host in topology.get("nic_nodes", [0])
+                    if host in fitted)]
     if topology["generation"] == "JAZZ":
         # No identity chip or property: the launcher makes the address from
         # an emu-id and names it on the NIC. No interface name either.
@@ -1026,8 +1057,9 @@ def _storage_for(topology: dict, harness: dict, product: dict,
     """
     generation = topology["generation"]
     if generation == "IA64":
-        return [{"name": "node0-flash", "size": _IA64_FLASH_BYTES,
-                 "read-only": False, "initial": "boot-prom"}]
+        return [{"name": f"node{position}-flash", "size": _IA64_FLASH_BYTES,
+                 "read-only": False, "initial": "boot-prom"}
+                for position in range(len(fitted))]
     if generation == "JAZZ":
         # The ds1225y has no block node: it takes a file name as a global.
         return [{"name": "nvram0", "size": _JAZZ_NVRAM_BYTES,
@@ -1210,7 +1242,10 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
     the CPU total alone does not name one population, and the processor
     module where it is not the topology's default. The topology name fixes
     the board."""
-    if topology["generation"] in ("IA64", "JAZZ"):
+    if topology["generation"] == "IA64":
+        return (machine_name if nodes == 1 else
+                f"{machine_name},topology={topology['name']},nodes={nodes}")
+    if topology["generation"] == "JAZZ":
         return machine_name
     if topology["generation"] == "IP32":
         return (machine_name if processor is None
@@ -1574,7 +1609,11 @@ def _serial_lines_for(topology: dict, machine_name: str,
                 **({"property": prop} if prop is not None else {})}
 
     if generation == "IA64":
-        return [line("l1", "l1", "console", serial=0)]
+        return [line("l1", "l1", "console", serial=0)] + [
+            line(f"l1-node{node}", f"l1_node{node}", "system-controller",
+                 node=node, serial=position)
+            for position, node in enumerate(
+                _ia64_l1_nodes(topology, nodes)[1:], 1)]
     if generation == "JAZZ":
         return [line("jazz-a", "jazz_a", "console", serial=0),
                 line("jazz-b", "jazz_b", "second-port", serial=1)]
@@ -1811,7 +1850,6 @@ def _offerings_for(model: dict, topology: dict,
             f"'{configuration_name}' has heterogeneous per-node memory "
             f"{default_memory}; the catalogue's offerings need one default"
         )
-    scsi_adapters = _scsi_adapters_for(topology)
     launch_recipe = launch_harness.get("launch_recipe")
     if launch_recipe not in (None, "ip53-discovery", "ip32", "ia64", "jazz"):
         raise ValueError(f"unsupported offering launch recipe {launch_recipe!r}")
@@ -1837,12 +1875,6 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError(
             f"{machine_name} lists no supported guest; a launcher refuses a "
             "guest an offering does not name")
-    networks = _networks_for(topology)
-    # A topology without the product's netboot interface names its own.
-    netboot = harness["netboot_adapter"]
-    if (networks and netboot not in {item["kind"] for item in networks} and
-            "netboot_adapter" in model_harness):
-        netboot = model_harness["netboot_adapter"]
     firmware = {
         "kind": _BOOT_PROM_KINDS[topology["generation"]],
         "argument": ("rom-image=" if topology["generation"] == "IP32"
@@ -1878,8 +1910,15 @@ def _offerings_for(model: dict, topology: dict,
         consoles = (
             _ip53_console_records(topology, launch_harness, tuple(row["nodes"]))
             if launch_recipe == "ip53-discovery"
-            else _consoles_for(topology, harness)
+            else _consoles_for(topology, harness, tuple(row["nodes"]))
         )
+        scsi_adapters = _scsi_adapters_for(topology, tuple(row["nodes"]))
+        networks = _networks_for(topology, tuple(row["nodes"]))
+        # A topology without the product's netboot interface names its own.
+        netboot = harness["netboot_adapter"]
+        if (networks and netboot not in {item["kind"] for item in networks}
+                and "netboot_adapter" in model_harness):
+            netboot = model_harness["netboot_adapter"]
         for choice, cpu_population in (
                 (choice, cpu_population)
                 for choice in choices
@@ -1919,7 +1958,9 @@ def _offerings_for(model: dict, topology: dict,
                     "part": assembly["kind"], "clock-hz": assembly["clock_hz"],
                     "cache-mib": assembly["cache_mib"],
                 },
-                **({"firmware": firmware}
+                **({"firmware": {**firmware, "per-node-flash": firmware[
+                       "per-node-flash"] or (launch_recipe == "ia64" and
+                                             nodes > 1)}}
                    if launch_recipe in ("ip53-discovery", "ip32", "ia64",
                                         "jazz")
                    else {}),
