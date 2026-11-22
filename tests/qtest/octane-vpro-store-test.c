@@ -34,12 +34,21 @@
 #define MB_COUNT        12
 #define MB_DONE         20
 #define MB_TRAP         24
+#define MB_BAD          28
+#define MB_EXPECT       32
 
+#define R_S3            19
 #define R_S4            20
+#define R_T8            24
+#define LEVEL_BITS      0xff80u
 
-static void build_image(SN0Image *p)
+/*
+ * A store loop; with @poll a read of the level word follows each store, and
+ * MB_BAD counts a read whose bits outside the level differ from MB_EXPECT.
+ */
+static void build_image(SN0Image *p, bool poll)
 {
-    unsigned int at, wait, loop, done;
+    unsigned int at, wait, loop, done, ok;
 
     at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
     sn0_patch_branch(p, at, ENTRY);
@@ -56,7 +65,10 @@ static void build_image(SN0Image *p)
     sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
     sn0_emit_li64(p, SN0_R_K0, UNCACHED(MAILBOX));
     sn0_emit_li64(p, SN0_R_S1, UNCACHED(VPRO + FIFO));
+    sn0_emit_li64(p, SN0_R_T9, UNCACHED(VPRO + MEMORY_CONFIG));
     sn0_emit_li(p, SN0_R_S2, 0);
+    sn0_emit_li(p, R_S3, 0);
+    sn0_emit_li(p, R_T8, ~LEVEL_BITS);
     wait = p->pos;
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_GO);
     at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
@@ -64,8 +76,16 @@ static void build_image(SN0Image *p)
 
     /* One zero command word a store, until MB_STOP or MB_LIMIT. */
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, R_S4, MB_LIMIT);
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_V0, MB_EXPECT);
     loop = p->pos;
     sn0_emit_i(p, SN0_OPC_SW, SN0_R_S1, SN0_R_ZERO, 0);
+    if (poll) {
+        sn0_emit_i(p, SN0_OPC_LW, SN0_R_T9, SN0_R_T1, 0);
+        sn0_emit(p, mips_and(SN0_R_T1, SN0_R_T1, R_T8));
+        ok = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_V0);
+        sn0_emit_i(p, SN0_OPC_ADDIU, R_S3, R_S3, 1);
+        sn0_patch_branch(p, ok, p->pos);
+    }
     sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_S2, SN0_R_S2, 1);
     done = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_S2, R_S4);
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_T0, MB_STOP);
@@ -73,6 +93,7 @@ static void build_image(SN0Image *p)
     sn0_patch_branch(p, at, loop);
     sn0_patch_branch(p, done, p->pos);
     sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_S2, MB_COUNT);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, R_S3, MB_BAD);
     sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, 1);
     sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, MB_DONE);
     sn0_emit_park(p);
@@ -116,7 +137,7 @@ static void wait_word(QTestState *s, unsigned int word, const char *what)
 }
 
 /* The guest stores @limit words once released; the machine is not run yet. */
-static QTestState *start(uint32_t limit)
+static QTestState *start_with(uint32_t limit, bool poll)
 {
     g_autofree SN0Image *image = g_new0(SN0Image, 1);
     g_autofree char *path = NULL;
@@ -125,7 +146,7 @@ static QTestState *start(uint32_t limit)
     if (!qtest_has_accel("tcg")) {
         return NULL;
     }
-    build_image(image);
+    build_image(image, poll);
     path = sn0_image_write(image, "octane-vpro-store");
     s = qtest_initf("-M octane2 -m 256M -cpu %s -bios %s "
                     "-accel tcg,thread=multi -S "
@@ -135,7 +156,14 @@ static QTestState *start(uint32_t limit)
     /* Memory bank 0 present, as the HEART CPU test configures it. */
     qtest_writel(s, HEART_REGS + 0x20, 0x80070000);
     mailbox_set(s, MB_LIMIT, limit);
+    mailbox_set(s, MB_EXPECT, qtest_readl(s, VPRO + MEMORY_CONFIG) &
+                              ~LEVEL_BITS);
     return s;
+}
+
+static QTestState *start(uint32_t limit)
+{
+    return start_with(limit, false);
 }
 
 static void go(QTestState *s)
@@ -257,6 +285,23 @@ static void test_stores_beside_the_big_lock(void)
     qtest_quit(s);
 }
 
+/* A read of the level after each store answers with no big lock, and right. */
+static void test_level_polls_beside_stores(void)
+{
+    QTestState *s = start_with(5000, true);
+
+    if (!s) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    go(s);
+    finish(s, 5000);
+    g_assert_cmpuint(mailbox_get(s, MB_BAD), ==, 0);
+    g_assert_cmpuint(property(s, "x-test-fast-stores"), ==, 5000);
+    g_assert_cmpuint(property(s, "x-test-fast-polls"), >, 0);
+    qtest_quit(s);
+}
+
 /* VPRO_STORE_BENCH=N times N stores; VPRO_STORE_BUSY adds BQL reads. */
 static void test_store_bench(void)
 {
@@ -307,6 +352,8 @@ int main(int argc, char **argv)
                    test_a_full_ring_falls_back);
     qtest_add_func("/octane/vpro-store/beside-the-big-lock",
                    test_stores_beside_the_big_lock);
+    qtest_add_func("/octane/vpro-store/level-polls-beside-stores",
+                   test_level_polls_beside_stores);
     if (g_getenv("VPRO_STORE_BENCH")) {
         qtest_add_func("/octane/vpro-store/bench", test_store_bench);
     }
