@@ -32,6 +32,7 @@
 #include "cpu.h"
 #include "pc87307.h"
 #include "sgi-piix4.h"
+#include "sgi-arsenic.h"
 #include "sgi-cobalt.h"
 #include "sgi-lithium.h"
 
@@ -214,6 +215,7 @@ static void visws_init(MachineState *machine)
     DeviceState *cobalt = qdev_new(TYPE_SGI_COBALT);
     DeviceState *lithium = qdev_new(TYPE_SGI_LITHIUM);
     DeviceState *audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
+    DeviceState *arsenic = qdev_new(TYPE_SGI_ARSENIC);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
     SysBusDevice *lbd = SYS_BUS_DEVICE(lithium);
@@ -299,6 +301,16 @@ static void visws_init(MachineState *machine)
                     SGI_LITHIUM_AUDIO_WORDS_BASE);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WINDOW,
                     SGI_LITHIUM_AUDIO_WINDOW_BASE);
+
+    /* Only the register file of the display back end exists. */
+    object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(arsenic), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_REGS,
+                    SGI_ARSENIC_REGS_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_RETRACE,
+                    SGI_ARSENIC_RETRACE_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(arsenic), 0,
+                       qdev_get_gpio_in(cobalt, SGI_ARSENIC_RETRACE_LINE));
 
     bus_a = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_A);
     bus_b = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_B);
