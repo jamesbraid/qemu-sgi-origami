@@ -14,11 +14,16 @@
 #define TYPE_SGI_L1_USB_WINDOW "sgi-l1-usb-window"
 
 /*
- * Fit the bus devices on @bus; @signals, a signal link board end, is driven.
- * The scan chain is wired to @parallel_port's pp-out and pp-in lines.
+ * Fit the bus devices on @bus; @signals is driven. @pimm0 and @pimm1 are the
+ * modules' codes (15 for none), @identity numbers their records, and the scan
+ * chain is wired to @parallel_port.
  */
 void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
-                             DeviceState *parallel_port);
+                             DeviceState *parallel_port, uint8_t pimm0,
+                             uint8_t pimm1, unsigned identity);
+
+/* Whether @code is a processor module code the firmware takes as present. */
+bool sgi_l1_pimm_code_valid(uint8_t code);
 
 /* The I-brick's expanders and monitors, all on the controller's own bus. */
 void sgi_l1_ibrick_peers_fit(I2CBus *bus, DeviceState *parallel_port);

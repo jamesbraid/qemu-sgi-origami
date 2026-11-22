@@ -6,10 +6,14 @@
 L1 board: ColdFire controller board
 ===================================
 
-Used in no machine. The board is the controller of the Origin 3000
-C-, I- and R-bricks (:ref:`sgi-bricks`). It has its own processor, so
-it runs as a stand-alone machine of ``qemu-system-m68k`` and not inside a
-MIPS machine, and nothing connects it to a node.
+Used in the Origin 3200 and Onyx 3000 offerings that name the
+``l1-controller`` setting, when it is ``firmware`` (:doc:`l1`). The board is
+the controller of the Origin 3000 C-, I- and R-bricks (:ref:`sgi-bricks`). It
+has its own processor, so it runs as a stand-alone machine of
+``qemu-system-m68k`` and not inside a MIPS machine; the launcher starts one
+for each C-brick and for an I-brick with a single C-brick, and joins each C-brick
+board to the MIPS machine over the node link and the signal link. No R-brick
+or Cx-brick runs a board.
 
 .. seealso::
 
@@ -913,12 +917,27 @@ two. No change is ever reported, because the interrupt wiring is *unknown*.
      - ``0x4c``
      - ``0x40``
 
-The processor module presence expander reads ``0xff`` because every bit is an
-input and nothing drives it. The firmware reads that as both processor modules
-absent (*software expectation*). No processor module record or presence is
-fitted, and the model does not invent a module type; only the two module 0
-monitors the firmware polls anyway are fitted (below). The codes the firmware
-accepts for a present module and what each one means are *unknown*.
+The processor module presence expander reads ``0xff`` unless a module code is
+given: ``pimm0-psc`` and ``pimm1-psc`` (a code the firmware accepts, 0 to 8 or
+10; 15, the default, is none) put module 0's code in the low nibble and module
+1's in the high nibble, the layout the firmware reads (*software expectation*,
+from a static reading of the firmware that has not been independently
+reviewed). A fitted module also gets its power and supply-good expanders
+(wire ``0x44`` and ``0x42`` on segment 4 or 5), its two monitors with the
+processor supply at the code's nominal (1.9 V for codes 0, 2 and 8, 1.5 V for
+1, 1.6 V for 3 and 6, 1.2 V for 4 and 5, 1.25 V for 7, 1.325 V for 10) and the
+SRAM rail at 2.5 V, or 3.3 V for 0, 2 and 8, and the record EEPROM at wire
+``0xa8`` with the module's board record (name ``IP35PIMM``, which the firmware
+does not compare). The firmware's per-code clock and cache are: 0, 400 MHz
+4 MB; 1 and 6, 500 MHz 8 MB; 2, 400 MHz 8 MB; 3, 600 MHz; 4, 700 MHz; 5, 7 and
+10, 800 MHz; 8, 360 MHz 4 MB. Which retail processor each code is, and which of
+the duplicate codes a retail part used, is *unknown*, so the catalogue's
+choice (R12000 400 MHz 8 MB is 2, R14000 500 MHz is 1, 600 MHz is 3, R16000
+800 MHz is 5) is *inferred* from the clock and cache alone. The module's
+power-up registers (``0x19`` of the A monitor and the expander bits) are
+stored and read back. Two modules of different codes that are not both 1 or 6
+are refused by the firmware, not here. Without a code no module is fitted and
+only the two module 0 monitors the firmware polls anyway are (below).
 
 **Monitors.** The three node monitors, wire ``0x58``, ``0x5a`` and ``0x5c``
 on segment 2, are 256-register files of the voltage and temperature monitor
@@ -926,9 +945,21 @@ family the firmware's register numbers fit (DS1780, LM78, ADM9240;
 *inferred*). A write is an address byte, a register byte and a value; a read
 sets the register by a write phase, then a repeated start and one byte. The
 register pointer holds after a read and a write does not move it. Every
-register starts at zero, so each voltage and the temperature read as
-zero, as an unpowered part, an *approximation*; no environment value is
-invented and no conversion is modelled. Writes are stored and read back,
+register starts at zero except the voltage registers ``0x20`` to ``0x25`` of
+the first two monitors, which start at the counts that read each rail's
+nominal voltage at the firmware's volts per count (192, 106, 192, 192, 192
+and 106: 2.5, 1.5, 3.3, 5, 12 and 1.5 V). The counts are *inferred* from the
+firmware's per-channel scales, which are a *software expectation*, and the
+rails' nominal values are the firmware's own table. That a running brick
+reads nominal, whatever its supplies' enables say, is an *approximation*:
+without it ``env`` and ``power`` print every voltage as 0.000.
+A running brick's other readings are *approximation*: the temperature
+register reads 29, which the firmware's board bias of 4 (*software
+expectation*) shows as 25 C on a fitted module's monitors; the first two node
+monitors' fan count registers read 141, 337500 divided by that being the 2393
+RPM the firmware prints against a 2400 RPM nominal, whatever speed the fan
+control sets (the speed control is not modelled); the third node monitor,
+which the firmware never starts, measures nothing and reads zero. Writes are stored and read back,
 including the initialisation sequence the firmware sends, so a part's
 self-clearing bits are not modelled either. The alert response address is
 not fitted.
@@ -1029,7 +1060,16 @@ not present" and "VRM not OK" for every regulator at power up). The part is
 *inferred* and the pin levels are an *approximation*: what the pins mean is
 *unknown* beyond the table's masks. The monitors read zero as the C-brick's do,
 so ``env`` shows every supply "Wait Pwr" and one voltage with a meaningless
-negative value, an *approximation*. The I-brick has a front-panel display (*established*, owner's guide
+negative value, an *approximation*. The I-brick's monitors read the nominal counts of their rails (``POWER 0``
+and ``POWER 1``: 2.5, 3.3, 5 and 12 V, and ``POWER 1``'s -12 V input at count
+177, which the firmware's own conversion, 10.09 times the volts the count reads
+minus 37.24, shows as -12.05 V; its limit routine uses a different map under
+which count 177 is inside both limit pairs), 25 C on both temperature
+registers (the I-brick has no board bias), and a fan count of 141. ``POWER 2``
+is not started and reads zero. The conversions are a *software expectation*
+from a static reading of the firmware, not independently reviewed; which -12 V
+map matches the real divider, and the monitor part, are *unknown*. A running
+brick reading nominal is an *approximation*. The I-brick has a front-panel display (*established*, owner's guide
 007-4240-002 pp. 121-122), modelled as the C-brick's part at wire ``0xf0``
 described above; without it the firmware logged "Display reset error" and
 "Display write error" at start. There is no management USB
@@ -1310,10 +1350,10 @@ Model limits
   :ref:`sgi-l1-board-mbus-peers` lists, and with ``board-peers`` the devices
   :ref:`sgi-l1-board-cbrick-peers` lists, which answer the firmware's calls but
   report nothing about a brick.
-- The I-brick's L1 is not a firmware board here: the I-brick identity parts
-  are served for the stock firmware, but no I-brick board runs it, so there is
-  no C-brick to I-brick cable line. The C-to-C pairing on channel 0 at both
-  ends is *inferred*.
+- An I-brick board runs the stock firmware with its identity parts, expanders,
+  monitors and scan chain, and the catalogue cables it to its C-brick on
+  channels 1 and 0 (*inferred*, :doc:`l1`). The C-to-C pairing on channel 0 at
+  both ends is *inferred*.
 - The processor is QEMU's ``m5206`` core, with the instruction cache not
   modelled and the control-register ``MOVEC`` writes limited to the
   registers the core accepts.

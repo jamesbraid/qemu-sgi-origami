@@ -2859,6 +2859,11 @@
 # @nic-index: how many onboard Ethernets the machine numbers before
 #     the I-brick's, the offset of its station address; absent when 0
 #
+# @pimm0-psc: the code the C-brick's first processor module reads,
+#     from the part's clock and cache; absent for no module
+#
+# @pimm1-psc: the same for the second module
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelL1Board',
@@ -2870,7 +2875,9 @@
             'rack': 'uint32',
             'slot': 'uint32',
             '*identity-index': 'uint8',
-            '*nic-index': 'uint8' } }
+            '*nic-index': 'uint8',
+            '*pimm0-psc': 'uint8',
+            '*pimm1-psc': 'uint8' } }
 
 ##
 # @SGIModelSerialLine:

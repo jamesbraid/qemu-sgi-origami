@@ -1415,8 +1415,22 @@ def _l1_ibrick_host(topology: dict, controller: dict, owner: dict):
     return hosts.pop() if len(hosts) == 1 and None not in hosts else None
 
 
+# The module code the C-brick firmware reads for a part, inferred from clock
+# and cache alone: which retail part wore a duplicate code is not known.
+_PIMM_PSC = {("R12000", 400, 8): 2, ("R14000", 500, 8): 1,
+             ("R14000", 600, 8): 3, ("R16000", 800, 8): 5}
+
+
+def _pimm_psc(processor: dict | None):
+    if processor is None:
+        return None
+    return _PIMM_PSC.get((processor["kind"], processor["clock_hz"] // 10**6,
+                          processor["cache_mib"]))
+
+
 def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
-                       lines: list[dict]) -> list[dict]:
+                       lines: list[dict], processor=None,
+                       cpus=()) -> list[dict]:
     """A board line, a node link and a signal link for each C-brick L1
     whose model entry names a node board, where the machine takes one;
     a board line and a cable to its host for each I-brick L1 with one host;
@@ -1465,11 +1479,15 @@ def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
         suffix = "" if node == 0 else f"-node{node}"
         under = suffix.replace("-", "_")
         board = topology["controllers"][index]["l1"]["node_board"]
+        # A module for each pair of processors, all of the machine's part.
+        psc = _pimm_psc(processor)
+        modules = (cpus[node] + 1) // 2 if psc is not None else 0
         # Each C-brick's own serial: the PROM names a hub by it.
         links.append(board_line(
             f"l1-board{suffix}", index, node, "cbrick",
             {**{f"node-board-{key}": board[key]
                 for key in ("name", "part", "revision") if board[key]},
+             **{f"pimm{n}-psc": psc for n in range(min(modules, 2))},
              "identity-index": node}))
         for kind, key in (("l1-node-link", "node"), ("l1-signals", "signal")):
             link = line(f"{kind}{suffix}", f"{kind.replace('-', '_')}{under}",
@@ -1531,7 +1549,8 @@ def _l1_firmware_lines(topology: dict, nodes: tuple[int, ...], line,
 def _serial_lines_for(topology: dict, machine_name: str,
                       launch_recipe: str | None, consoles: list[dict],
                       tablet: bool, nodes: tuple[int, ...],
-                      l2_authored: bool = False) -> list[dict]:
+                      l2_authored: bool = False, processor=None,
+                      cpus=()) -> list[dict]:
     """Every serial line a launch backs, with its -serial position, as
     the machines read them: the console, the system controller's, the
     second IOC3 port (the tablet's, where a launch drives one), and the
@@ -1598,7 +1617,8 @@ def _serial_lines_for(topology: dict, machine_name: str,
                                   serial=_sn1_serial_line(node, 3)))
         if machine_name == "origin3000":
             lines += _l2_link_lines(topology, nodes, line, l2_authored)
-            lines += _l1_firmware_lines(topology, nodes, line, lines)
+            lines += _l1_firmware_lines(topology, nodes, line, lines,
+                                         processor, cpus)
         return lines
     # SN0: node n's block starts at 6n (IOC3 A and B, the system
     # controller's AUX, the bring-up UART, the two records).
@@ -1926,7 +1946,8 @@ def _offerings_for(model: dict, topology: dict,
                 "serial-lines": _serial_lines_for(
                     topology, machine_name, launch_recipe, consoles,
                     DEVICES[machine_name]["tablet"], tuple(row["nodes"]),
-                    l2_default is not None),
+                    l2_default is not None, assembly,
+                    tuple(cpu_population)),
             })
             offering = offerings[-1]
             settings, groups = offering_settings(

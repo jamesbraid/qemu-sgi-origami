@@ -19,6 +19,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/i2c/i2c-wire.h"
 #include "hw/m68k/sgi-l1-board-peers.h"
+#include "hw/misc/sgi-l1-identity.h"
 #include "migration/vmstate.h"
 #include "trace.h"
 
@@ -30,6 +31,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Expander, SGI_L1_EXPANDER)
 
 #define TYPE_SGI_L1_MONITOR "sgi-l1-monitor"
 OBJECT_DECLARE_SIMPLE_TYPE(EnvMonitor, SGI_L1_MONITOR)
+
+#define TYPE_SGI_L1_SEGMENT_ROM "sgi-l1-segment-rom"
+OBJECT_DECLARE_SIMPLE_TYPE(SegmentRom, SGI_L1_SEGMENT_ROM)
 
 #define TYPE_SGI_L1_BUS_SELECT "sgi-l1-bus-select"
 OBJECT_DECLARE_SIMPLE_TYPE(BusSelect, SGI_L1_BUS_SELECT)
@@ -76,6 +80,22 @@ struct EnvMonitor {
     SegmentTarget parent_obj;
 
     uint8_t regs[256];
+    uint8_t pointer;
+    bool have_pointer;
+    /* Registers 0x20 to 0x25 at reset, one byte each, low byte first. */
+    uint64_t rail_counts;
+    /* Registers 0x27 (temperature) and 0x28, 0x29 (fan counts) at reset. */
+    uint8_t temperature;
+    uint8_t fan_count;
+};
+
+/* A read-only record EEPROM behind a segment select: address, then data. */
+#define ROM_SIZE    256
+
+struct SegmentRom {
+    SegmentTarget parent_obj;
+
+    uint8_t data[ROM_SIZE];
     uint8_t pointer;
     bool have_pointer;
 };
@@ -297,8 +317,70 @@ static void monitor_reset_hold(Object *obj, ResetType type)
     EnvMonitor *m = SGI_L1_MONITOR(obj);
 
     memset(m->regs, 0, sizeof(m->regs));
+    for (int i = 0; i < 6; i++) {
+        m->regs[0x20 + i] = m->rail_counts >> (8 * i);
+    }
+    m->regs[0x27] = m->temperature;
+    m->regs[0x28] = m->regs[0x29] = m->fan_count;
     m->pointer = 0;
     m->have_pointer = false;
+}
+
+static int rom_event(I2CSlave *s, enum i2c_event event)
+{
+    SegmentRom *r = SGI_L1_SEGMENT_ROM(s);
+
+    /* A repeated START keeps the word address a read starts from. */
+    if (event == I2C_START_SEND || event == I2C_FINISH) {
+        r->have_pointer = false;
+    }
+    return segment_target_event(s, event);
+}
+
+static int rom_send(I2CSlave *s, uint8_t data)
+{
+    SegmentRom *r = SGI_L1_SEGMENT_ROM(s);
+
+    if (!r->have_pointer) {
+        r->pointer = data;
+        r->have_pointer = true;
+    } else {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "%s: write to a read-only record EEPROM ignored\n",
+                      object_get_typename(OBJECT(s)));
+    }
+    return 0;
+}
+
+static uint8_t rom_recv(I2CSlave *s)
+{
+    SegmentRom *r = SGI_L1_SEGMENT_ROM(s);
+
+    return r->data[r->pointer++];
+}
+
+static const VMStateDescription vmstate_rom = {
+    .name = TYPE_SGI_L1_SEGMENT_ROM,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_I2C_SLAVE(parent_obj.parent_obj, SegmentRom),
+        VMSTATE_UINT8(pointer, SegmentRom),
+        VMSTATE_BOOL(have_pointer, SegmentRom),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void rom_class_init(ObjectClass *oc, const void *data)
+{
+    I2CSlaveClass *sc = I2C_SLAVE_CLASS(oc);
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    sc->event = rom_event;
+    sc->send = rom_send;
+    sc->recv = rom_recv;
+    dc->desc = "SGI L1 board record EEPROM behind a bus segment";
+    dc->vmsd = &vmstate_rom;
 }
 
 static const VMStateDescription vmstate_monitor = {
@@ -314,6 +396,12 @@ static const VMStateDescription vmstate_monitor = {
     },
 };
 
+static const Property monitor_props[] = {
+    DEFINE_PROP_UINT64("rail-counts", EnvMonitor, rail_counts, 0),
+    DEFINE_PROP_UINT8("temperature", EnvMonitor, temperature, 0),
+    DEFINE_PROP_UINT8("fan-count", EnvMonitor, fan_count, 0),
+};
+
 static void monitor_class_init(ObjectClass *oc, const void *data)
 {
     I2CSlaveClass *sc = I2C_SLAVE_CLASS(oc);
@@ -324,6 +412,7 @@ static void monitor_class_init(ObjectClass *oc, const void *data)
     sc->recv = monitor_recv;
     dc->desc = "SGI L1 board voltage and temperature monitor";
     dc->vmsd = &vmstate_monitor;
+    device_class_set_props(dc, monitor_props);
     RESETTABLE_CLASS(oc)->phases.hold = monitor_reset_hold;
 }
 
@@ -833,6 +922,12 @@ static const TypeInfo peer_types[] = {
         .class_init    = monitor_class_init,
     },
     {
+        .name          = TYPE_SGI_L1_SEGMENT_ROM,
+        .parent        = TYPE_SGI_L1_SEGMENT_TARGET,
+        .instance_size = sizeof(SegmentRom),
+        .class_init    = rom_class_init,
+    },
+    {
         .name          = TYPE_SGI_L1_DISPLAY,
         .parent        = TYPE_SGI_L1_SEGMENT_TARGET,
         .instance_size = sizeof(Display),
@@ -894,12 +989,40 @@ static const struct {
     { 0x4c, 3, 0x40, "fan" },       /* fan control */
 };
 
+/*
+ * Rail, fan and temperature counts of a running brick: approximations, with
+ * the values worked out in the commit that added them.
+ */
+#define COUNTS(r0, r1, r2, r3, r4, r5) \
+    ((uint64_t)(r0) | (uint64_t)(r1) << 8 | (uint64_t)(r2) << 16 | \
+     (uint64_t)(r3) << 24 | (uint64_t)(r4) << 32 | (uint64_t)(r5) << 40)
+#define FAN_COUNT       141
+#define TEMP_CBRICK     (25 + 4)
+#define TEMP_IBRICK     25
+
 static const struct {
     uint8_t wire;
     uint8_t segment;
+    uint64_t rails;
 } monitors[] = {
-    { 0x58, 2 }, { 0x5a, 2 }, { 0x5c, 2 },  /* the node monitors */
-    { 0x5c, 4 }, { 0x5e, 4 },               /* processor module 0 A and B */
+    /* The node monitors; the third is not started and measures nothing. */
+    { 0x58, 2, COUNTS(192, 106, 192, 192, 192, 106) },
+    { 0x5a, 2, COUNTS(192, 106, 192, 192, 192, 106) },
+    { 0x5c, 2 },
+};
+
+/*
+ * A processor module's code: its supply in mV (the firmware's nominal) and
+ * whether its SRAM rail is 3.3 V (scaled by 4/3) rather than 2.5 V.
+ */
+static const struct {
+    int8_t code;
+    uint16_t vcpu_mv;
+    bool sram33;
+} pimm_codes[] = {
+    { 0, 1900, true }, { 1, 1500 }, { 2, 1900, true }, { 3, 1600 },
+    { 4, 1200 }, { 5, 1200 }, { 6, 1600 }, { 7, 1250 },
+    { 8, 1900, true }, { 10, 1325 },
 };
 
 /* The I-brick's table: every part is on segment 0. */
@@ -938,7 +1061,16 @@ static void sgi_l1_scan_tap_fit(DeviceState *parallel_port)
 
 void sgi_l1_ibrick_peers_fit(I2CBus *bus, DeviceState *parallel_port)
 {
-    static const uint8_t monitor_wires[] = { 0x58, 0x5a, 0x5c };
+    /* POWER 0 and 1 count their rails; -12 V is count 177, -12.05 V. */
+    static const struct {
+        uint8_t wire;
+        uint64_t rails;
+        uint8_t fan;
+    } ibrick_monitors[] = {
+        { 0x58, COUNTS(192, 0, 192, 192, 192, 0), FAN_COUNT },
+        { 0x5a, COUNTS(0, 0, 192, 192, 192, 177), FAN_COUNT },
+        { 0x5c },
+    };
     I2CSlave *d;
 
     sgi_l1_scan_tap_fit(parallel_port);
@@ -953,18 +1085,107 @@ void sgi_l1_ibrick_peers_fit(I2CBus *bus, DeviceState *parallel_port)
                                  ibrick_expanders[i].pins, &error_abort);
         i2c_slave_realize_and_unref(e, bus, &error_abort);
     }
-    for (int i = 0; i < ARRAY_SIZE(monitor_wires); i++) {
-        i2c_slave_realize_and_unref(
-            i2c_slave_new(TYPE_SGI_L1_MONITOR, monitor_wires[i] >> 1), bus,
-            &error_abort);
+    for (int i = 0; i < ARRAY_SIZE(ibrick_monitors); i++) {
+        I2CSlave *m = i2c_slave_new(TYPE_SGI_L1_MONITOR,
+                                    ibrick_monitors[i].wire >> 1);
+
+        qdev_prop_set_uint64(DEVICE(m), "rail-counts",
+                             ibrick_monitors[i].rails);
+        qdev_prop_set_uint8(DEVICE(m), "fan-count", ibrick_monitors[i].fan);
+        if (i < 2) {
+            qdev_prop_set_uint8(DEVICE(m), "temperature", TEMP_IBRICK);
+        }
+        i2c_slave_realize_and_unref(m, bus, &error_abort);
     }
     d = i2c_slave_new(TYPE_SGI_L1_DISPLAY, DISPLAY_ADDR7);
     qdev_set_id(DEVICE(d), g_strdup("l1-display"), &error_abort);
     i2c_slave_realize_and_unref(d, bus, &error_abort);
 }
 
+/* Whether @code is one the firmware takes for a present module. */
+bool sgi_l1_pimm_code_valid(uint8_t code)
+{
+    for (int i = 0; i < ARRAY_SIZE(pimm_codes); i++) {
+        if (pimm_codes[i].code == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The expanders, monitors and record EEPROM of processor module @n. */
+static void sgi_l1_pimm_fit(I2CBus *bus, BusSelect *sel, unsigned n,
+                            bool present, uint8_t code, unsigned identity)
+{
+    static const struct {
+        uint8_t wire;
+        uint8_t input_mask;
+        uint8_t pins;
+    } expanders[] = {
+        { 0x44, 0x36, 0x00 },   /* PIMM POWER */
+        { 0x42, 0x3c, 0xff },   /* PIMM VCC OK */
+    };
+    uint8_t segment = 4 + n;
+    uint64_t rails = 0;
+    uint8_t temp = TEMP_CBRICK;
+    I2CSlave *dev;
+
+    if (present) {
+        unsigned vcpu = 0, sram = 192;
+
+        for (int i = 0; i < ARRAY_SIZE(pimm_codes); i++) {
+            if (pimm_codes[i].code == code) {
+                vcpu = (pimm_codes[i].vcpu_mv * 10 + 70) / 141;
+                sram = pimm_codes[i].sram33 ? 190 : 192;
+            }
+        }
+        rails = COUNTS(sram, vcpu, 192, 192, 192, 106);
+    }
+    for (int i = 0; present && i < ARRAY_SIZE(expanders); i++) {
+        dev = i2c_slave_new(TYPE_SGI_L1_EXPANDER, expanders[i].wire >> 1);
+        qdev_prop_set_uint8(DEVICE(dev), "segment", segment);
+        qdev_prop_set_uint8(DEVICE(dev), "input-mask",
+                            expanders[i].input_mask);
+        /*
+         * A set status bit is a regulator fault; the supply-good bits are
+         * unnamed and stay high.
+         */
+        object_property_set_uint(OBJECT(dev), "input-pins",
+                                 expanders[i].pins, &error_abort);
+        object_property_set_link(OBJECT(dev), "bus-select", OBJECT(sel),
+                                 &error_abort);
+        i2c_slave_realize_and_unref(dev, bus, &error_abort);
+    }
+    /* Module 0's monitors are polled whether or not it is fitted. */
+    for (int i = 0; (present || n == 0) && i < 2; i++) {
+        dev = i2c_slave_new(TYPE_SGI_L1_MONITOR, 0x5c >> 1 | i);
+        qdev_prop_set_uint8(DEVICE(dev), "segment", segment);
+        qdev_prop_set_uint64(DEVICE(dev), "rail-counts", i ? 0 : rails);
+        qdev_prop_set_uint8(DEVICE(dev), "temperature", temp);
+        object_property_set_link(OBJECT(dev), "bus-select", OBJECT(sel),
+                                 &error_abort);
+        i2c_slave_realize_and_unref(dev, bus, &error_abort);
+    }
+    if (present) {
+        g_autoptr(GByteArray) chassis = sgi_l1_identity_chassis_area();
+        g_autoptr(GByteArray) board = sgi_l1_identity_board_area(
+            "IP35PIMM", "NOTOBSERVED0", "00", NULL, 'D', identity * 2 + n,
+            NULL, NULL);
+        g_autofree uint8_t *image = sgi_l1_identity_board_image(
+            chassis, board, ROM_SIZE, &error_abort);
+
+        dev = i2c_slave_new(TYPE_SGI_L1_SEGMENT_ROM, 0xa8 >> 1);
+        qdev_prop_set_uint8(DEVICE(dev), "segment", segment);
+        object_property_set_link(OBJECT(dev), "bus-select", OBJECT(sel),
+                                 &error_abort);
+        memcpy(SGI_L1_SEGMENT_ROM(dev)->data, image, ROM_SIZE);
+        i2c_slave_realize_and_unref(dev, bus, &error_abort);
+    }
+}
+
 void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
-                             DeviceState *parallel_port)
+                             DeviceState *parallel_port, uint8_t pimm0,
+                             uint8_t pimm1, unsigned identity)
 {
     I2CSlave *sel = i2c_slave_new(TYPE_SGI_L1_BUS_SELECT, SELECT_ADDR7);
     DeviceState *decode = NULL;
@@ -991,6 +1212,12 @@ void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
 
         qdev_prop_set_uint8(dev, "segment", expanders[i].segment);
         qdev_prop_set_uint8(dev, "input-mask", expanders[i].input_mask);
+        /* The processor module codes: PIMM 0 low, PIMM 1 high. */
+        if (expanders[i].wire == 0x4a && expanders[i].segment == 3) {
+            object_property_set_uint(OBJECT(e), "input-pins",
+                                     (pimm1 & 0xf) << 4 | (pimm0 & 0xf),
+                                     &error_abort);
+        }
         if (expanders[i].id) {
             qdev_set_id(dev, g_strdup(expanders[i].id), &error_abort);
             object_property_set_uint(OBJECT(e), "input-pins",
@@ -1009,9 +1236,19 @@ void sgi_l1_cbrick_peers_fit(I2CBus *bus, DeviceState *signals,
                                     monitors[i].wire >> 1);
 
         qdev_prop_set_uint8(DEVICE(m), "segment", monitors[i].segment);
+        qdev_prop_set_uint64(DEVICE(m), "rail-counts", monitors[i].rails);
+        if (monitors[i].rails) {
+            qdev_prop_set_uint8(DEVICE(m), "fan-count", FAN_COUNT);
+        }
         object_property_set_link(OBJECT(m), "bus-select", OBJECT(sel),
                                  &error_abort);
         i2c_slave_realize_and_unref(m, bus, &error_abort);
+    }
+    for (i = 0; i < 2; i++) {
+        uint8_t code = i ? pimm1 : pimm0;
+
+        sgi_l1_pimm_fit(bus, SGI_L1_BUS_SELECT(sel), i, code != 0xf, code,
+                        identity);
     }
     d = i2c_slave_new(TYPE_SGI_L1_DISPLAY, DISPLAY_ADDR7);
     qdev_set_id(DEVICE(d), g_strdup("l1-display"), &error_abort);

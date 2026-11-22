@@ -2319,11 +2319,16 @@ static void test_ibrick_monitors(void)
     quit_all(qts, &f);
 }
 
-/* The node monitors start at zero, keep writes, and the pointer never steps. */
+/* The node monitors start at nominal, keep writes; the pointer never steps. */
 static void test_peers_monitors(void)
 {
     static const uint8_t wire[] = { 0x58, 0x5a, 0x5c };
     static const uint8_t reg47[] = { 0xa0, 0x20, 0x00 };
+    /*
+     * 2.5, 1.5, 3.3, 5, 12 and 1.5 V at 0.013, 0.0141, 0.0172, 0.026, 0.0625
+     * and 0.0141 V per count.
+     */
+    static const uint8_t nominal[] = { 192, 106, 192, 192, 192, 106 };
     Flash f;
     QTestState *qts = board_start(&f, PEERS_CBRICK, "");
     uint8_t v, two[2];
@@ -2338,10 +2343,14 @@ static void test_peers_monitors(void)
 
     select_segment(qts, 0x78);
     for (i = 0; i < 3; i++) {
-        /* Voltages 0x20 to 0x25 and the temperature 0x27 read zero. */
+        /*
+         * The first two read each rail's nominal count in 0x20 to 0x25; the
+         * third, and the temperature 0x27 of all, read zero.
+         */
         for (r = 0x20; r <= 0x27; r++) {
             g_assert_true(mon_read(qts, wire[i], r, &v));
-            g_assert_cmphex(v, ==, 0);
+            g_assert_cmphex(v, ==, (i < 2 && r <= 0x25) ?
+                            nominal[r - 0x20] : 0);
         }
         /* The firmware's initialisation order. */
         g_assert_true(mon_write(qts, wire[i], 0x40, 0x80));
@@ -2527,6 +2536,107 @@ static void test_ibrick_display(void)
     g_assert_cmpstr(text, ==, "31 4f 4b 20 20 20 20 20 20 20 20 20 20");
     g_assert_true(byte_read(qts, 0xf1, &v));
     g_assert_false(answers(qts, 0xf2));
+    quit_all(qts, &f);
+}
+
+/* A C-brick board with processor module codes, the firmware's reads of them. */
+static void test_pimm_modules(void)
+{
+    static const struct {
+        const char *props;
+        uint8_t presence;   /* PIMM PSC expander: PIMM 1 high, PIMM 0 low */
+        uint8_t vcpu0;      /* PIMM 0 A monitor, register 0x21 */
+        bool pimm1;
+    } cases[] = {
+        { "", 0xff, 0, false },
+        { ",pimm0-psc=2,pimm1-psc=2", 0x22, 135, true },    /* 1.9 V */
+        { ",pimm0-psc=1,pimm1-psc=3", 0x31, 106, true },    /* 1.5 V */
+        { ",pimm0-psc=10", 0xfa, 94, false },               /* 1.325 V */
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *machine = g_strdup_printf("%s%s", PEERS_CBRICK,
+                                                   cases[i].props);
+        uint8_t v, id[16];
+        Flash f;
+        QTestState *qts = board_start(&f, machine, "");
+
+        select_segment(qts, 0xb8);
+        g_assert_true(byte_read(qts, 0x4b, &v));
+        g_assert_cmphex(v, ==, cases[i].presence);
+        /* Module 0 is fitted, so its A monitor has the count, 25 C. */
+        select_segment(qts, 0xd8);
+        g_assert_true(mon_read(qts, 0x5c, 0x21, &v));
+        g_assert_cmpuint(v, ==, cases[i].vcpu0);
+        g_assert_true(mon_read(qts, 0x5c, 0x27, &v));
+        g_assert_cmpuint(v, ==, 29);
+        /* Its record is at wire 0xa8 on that segment, and not otherwise. */
+        g_assert_true(eeprom_read(qts, 0xa8, id, sizeof(id)) ==
+                      (cases[i].presence != 0xff));
+        select_segment(qts, 0xe8);
+        g_assert_cmpint(answers(qts, 0xa8), ==, cases[i].pimm1);
+        quit_all(qts, &f);
+    }
+    expect_refused(PEERS_CBRICK ",pimm0-psc=9", NULL, "pimm0-psc is a code");
+    expect_refused(PEERS_IBRICK ",pimm0-psc=2", NULL, "pimm0-psc is a code");
+}
+
+/* The C-brick's temperature register is the shown value plus the bias 4. */
+static void test_cbrick_running_values(void)
+{
+    Flash f;
+    QTestState *qts = board_start(&f, PEERS_CBRICK ",pimm0-psc=2", "");
+    uint8_t v;
+
+    select_segment(qts, 0xd8);
+    for (uint8_t wire = 0x5c; wire <= 0x5e; wire += 2) {
+        g_assert_true(mon_read(qts, wire, 0x27, &v));
+        g_assert_cmpuint(v, ==, 25 + 4);
+    }
+    /* The fans read 337500 / count RPM, the first two monitors' counts. */
+    select_segment(qts, 0x78);
+    g_assert_true(mon_read(qts, 0x58, 0x28, &v));
+    g_assert_cmpuint(v, ==, 141);
+    g_assert_true(mon_read(qts, 0x5a, 0x29, &v));
+    g_assert_cmpuint(v, ==, 141);
+    /* The third node monitor measures nothing. */
+    g_assert_true(mon_read(qts, 0x5c, 0x28, &v));
+    g_assert_cmpuint(v, ==, 0);
+    quit_all(qts, &f);
+}
+
+/* The I-brick's rails read nominal, the -12 V at count 177 (-12.05 V). */
+static void test_ibrick_running_values(void)
+{
+    /* Volts per count, registers 0x20 to 0x25; -12 V is 10.09 v - 37.24. */
+    static const double scale[] = { 0.0130, 0.0141, 0.0172, 0.0260, 0.0625,
+                                    0.0141 };
+    Flash f;
+    QTestState *qts = board_start(&f, PEERS_IBRICK, "");
+    uint8_t v;
+    double volts;
+
+    g_assert_true(mon_read(qts, 0x58, 0x20, &v));
+    g_assert_cmpfloat_with_epsilon(v * scale[0], 2.5, 0.01);
+    g_assert_true(mon_read(qts, 0x58, 0x22, &v));
+    g_assert_cmpfloat_with_epsilon(v * scale[2], 3.3, 0.01);
+    g_assert_true(mon_read(qts, 0x58, 0x23, &v));
+    g_assert_cmpfloat_with_epsilon(v * scale[3], 5.0, 0.01);
+    g_assert_true(mon_read(qts, 0x58, 0x24, &v));
+    g_assert_cmpfloat_with_epsilon(v * scale[4], 12.0, 0.01);
+    g_assert_true(mon_read(qts, 0x5a, 0x24, &v));
+    g_assert_cmpfloat_with_epsilon(v * scale[4], 12.0, 0.01);
+    g_assert_true(mon_read(qts, 0x5a, 0x25, &v));
+    volts = 10.090909 * (v * scale[5]) - 37.236364;
+    g_assert_cmpfloat_with_epsilon(volts, -12.0, 0.1);
+    g_assert_cmpuint(v, ==, 177);
+    /* POWER 0 and 1 read 25 C with bias 0; POWER 2 measures nothing. */
+    g_assert_true(mon_read(qts, 0x58, 0x27, &v));
+    g_assert_cmpuint(v, ==, 25);
+    g_assert_true(mon_read(qts, 0x5a, 0x27, &v));
+    g_assert_cmpuint(v, ==, 25);
+    g_assert_true(mon_read(qts, 0x5c, 0x27, &v));
+    g_assert_cmpuint(v, ==, 0);
     quit_all(qts, &f);
 }
 
@@ -3719,6 +3829,11 @@ int main(int argc, char **argv)
                    test_peers_pimm0_monitors);
     qtest_add_func("sgi-l1-board/peers-display", test_peers_display);
     qtest_add_func("sgi-l1-board/ibrick-display", test_ibrick_display);
+    qtest_add_func("sgi-l1-board/pimm-modules", test_pimm_modules);
+    qtest_add_func("sgi-l1-board/cbrick-running-values",
+                   test_cbrick_running_values);
+    qtest_add_func("sgi-l1-board/ibrick-running-values",
+                   test_ibrick_running_values);
     qtest_add_func("sgi-l1-board/peers-usb", test_peers_usb);
 
 
