@@ -20,9 +20,15 @@ boot screens, and SGI's Windows drivers drive it for the desktop. This page
 covers the registers and behaviours those programs need, which is the
 "frame-buffer floor": what must be exact for the PROM, SGI's Windows NT 4.0
 display miniport and the two Windows 2000 display drivers to start and draw,
-and what may be approximated. The 3D rendering engine, the video input and
-output ports and a 2D blit engine are not covered here, and the model has none
-of them.
+and what may be approximated. The 3D rendering engine and the video input and
+output ports are not covered here, and the model has neither.
+
+No blit engine exists. The display back end takes no blit, and every GDI and
+DirectDraw operation in SGI's NT 4.0 display driver is a packet sequence for
+the rendering engine at ``0xc8000000``. That driver cannot draw one pixel
+without a model of the engine. The Windows 2000 frame buffer miniport and the
+boot video driver, like the PROM, run on the frame-buffer floor alone
+(*software expectation*, cobalt 2d-blit-video page, unreviewed).
 
 Linux names the block the display back end and SGI's software calls the chip
 Arsenic. Its registers match the O2's display back end offset for offset. That
@@ -42,7 +48,7 @@ Sources
 =======
 
 This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
-commit ``e7fa80617111``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
+commit ``1cc0cc99f375``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
 (the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
 ``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
 and ``devices/cobalt-graphics/README.md``. Those pages read SGI's NT 4.0 display
@@ -134,7 +140,8 @@ programs do (*software expectation*).
      - Hardware cursor: position, control, three colours, 64-dword glyph
      - *inferred*
    * - ``0x80000`` to ``0x80020``
-     - Video capture control words. No driver here touches them.
+     - Capture control words. Neither SGI's video input and output driver nor
+       any display driver touches them, so what they do is not known.
      - *unknown*
 
 The mode-word table at ``0x48000``, the 10-bit gamma map, the cursor and the
@@ -282,7 +289,13 @@ item says otherwise).
 - **Pixel byte order.** Red is in the top byte of a 32-bit pixel word in the NT
   table and the Windows 2000 drivers, and in the low byte in Linux. Which is right
   for the hardware, and the little-endian bit of the configuration word (``0x20``
-  of ``0x018``), are *unknown*.
+  of ``0x018``), are *unknown*. On the rendering-engine side SGI's NT display
+  driver uses colour format word ``0`` for 8 bits per pixel (an index),
+  ``0x12000000`` for 16 bits (red in bits 15:11, green 10:6, blue 5:1, the
+  spare bit at bit 0, so white is ``0xfffe``) and ``0x24000000`` for 32 bits
+  (``0xRRGGBBxx``, white ``0xffffff00``). That fixes the engine's own byte
+  order, and the order the display back end scans out stays *unknown*
+  (*software expectation*, cobalt 2d-blit-video page, unreviewed, review queued).
 - **I2C.** Bit 0 is data and bit 1 is clock in both registers. Writing a 1 pulls
   the line low and a 0 lets it float high, and a read returns 1 while the line is
   low (open drain). The CRT's DDC reader tries the three device write addresses
@@ -726,6 +739,6 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Cursor, capture block and the 10-bit gamma map
      - *approximation*, *unknown*
      - The O2 page's field tables tested on a real machine
-   * - 3D engine, video in and out, 2D blit engine
+   * - 3D engine and video in and out; no blit engine exists
      - not covered here
      - A later page

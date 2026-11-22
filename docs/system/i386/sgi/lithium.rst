@@ -336,9 +336,15 @@ The PROM maps further windows (*software expectation*, PROM 1.1005). Their roles
      - 8 MiB each
      - One window per bridge, A then B. Role not traced.
    * - ``0xf8000000``, ``0xf9000000``, ``0xfa000000``, ``0xfb000000``
-     - 16 MiB each
-     - Mapped. The video capture driver pairs them with control words in the
-       audio page (not covered here).
+     - ``0x80`` bytes mapped each, with a second 8-byte mapping each
+     - Four video port windows. SGI's video input and output driver maps
+       them, shares one 8-byte block at ``0xff001200`` between them, locks
+       user pages and passes physical addresses, so the ports DMA by
+       physical address. The decode extent, the address of each second
+       mapping and the ports' registers are *unknown*, and the ``0xff001200``
+       block lies inside the audio engine's first page, which may be a
+       coincidence of layout (*software expectation* for the addresses,
+       sizes and calls, cobalt 2d-blit-video page, unreviewed, review queued).
    * - ``0xff004000``
      - 3 pages
      - Lithium-side block. Not described.

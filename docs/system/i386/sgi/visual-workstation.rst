@@ -45,7 +45,7 @@ table at the end of each page lists each with what would settle it.
   NT 4.0 hardware abstraction layer revision 1.3 (the "HAL"), SGI's drivers
   and the system firmware (the "PROM") do.
 - The cobalt repository (``github.com/jamesbraid/cobalt``) at commit
-  ``e7fa80617111``: the graphics windows, and the hardware export of one
+  ``1cc0cc99f375``: the graphics windows, and the hardware export of one
   running 320 that ran PROM 1.1005 (the "registry export").
 - *Silicon Graphics 320 Visual Workstation Owner's Guide*, 007-3701-001,
   and *540 Owner's Guide*, 007-3882-001 (the "guides"), and SGI's release
@@ -230,10 +230,11 @@ Physical address map
      - 64 MiB
      - PCI memory of bridge B
      - *observed*
-   * - ``0xf8000000`` to ``0xfb000000``
-     - 16 MiB each
-     - Four video channel windows (not covered here)
-     - *software expectation*
+   * - ``0xf8000000``, ``0xf9000000``, ``0xfa000000``, ``0xfb000000``
+     - ``0x80`` bytes mapped each, with a second 8-byte mapping each
+     - Four video port windows (not covered here). The decode extent is
+       *unknown*.
+     - *software expectation*, cobalt 2d-blit-video page, unreviewed, review queued
    * - ``0xfc000000``
      - 4 KiB
      - Lithium bridge A window
