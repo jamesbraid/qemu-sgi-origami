@@ -42,7 +42,7 @@ Sources
 =======
 
 This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
-commit ``0b4e4332a36a``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
+commit ``5cd86ccac93e``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
 (the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
 ``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
 and ``devices/cobalt-graphics/README.md``. Those pages read SGI's NT 4.0 display
@@ -50,7 +50,8 @@ miniport and display driver, the Windows 2000 boot video driver and frame
 buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
 disassembly. The floor page's independent review is queued, so a fact that
 rests only on it is marked "floor, unreviewed". The chips repository pages named
-on the board page give the Cobalt side.
+on the board page give the Cobalt side, and its ``software/visws/prom-console-path.md``
+gives the PROM's self-test walk (not yet re-reviewed).
 
 Register map
 ============
@@ -152,12 +153,13 @@ says the HAL maps ``0xa0`` pages, which is more (*software expectation*, HAL).
 Linux reserves 16 MiB (*software expectation*). Which of those the hardware
 decodes is *unknown*, and no program uses an offset above ``0x80020``. The model decodes ``0x81000`` bytes (*approximation*).
 
-Every access the drivers make is a 32-bit load or store, except byte loads at
-``0x10003``, ``0x20004``, ``0x30008`` and ``0x40002``: the stop routines poll
-single bytes of the live words, and the mode set, the PROM and the HAL test the
-freeze bit with a byte load of ``0x10003``. The block must answer a byte read
-with the matching byte, not fault or read as zero (*software expectation*,
-floor, unreviewed). The model answers 32-bit accesses and those byte reads, and
+Every access the drivers make is a 32-bit load or store, except byte loads. The
+freeze bit is tested as a byte at ``0x10003`` by SGI's NT miniport, the Windows
+2000 frame buffer miniport, the HAL and the PROM. The live copies at ``0x30008``,
+``0x20004`` and ``0x40002`` are byte loads only in the NT miniport, the Windows
+2000 frame buffer miniport and the PROM. The Windows 2000 boot video driver and
+the HAL read them as dwords. The block must answer a byte read with the matching
+byte, not fault or read as zero (*software expectation*, floor, unreviewed). The model answers 32-bit accesses and those byte reads, and
 logs every other width as unimplemented and reads 0 (*approximation*).
 
 What must be exact
@@ -188,18 +190,27 @@ item says otherwise).
 - **Live copies follow shadows.** Bit 0 of ``0x30008`` follows the same bit of
   the control word at ``0x3000c``, bit 0 of ``0x20004`` follows ``0x20008``, and
   bit 16 of ``0x40000`` follows ``0x40004``. After a shadow bit is cleared the
-  live bit must clear within 200 ms, since every stop routine polls it 20,000
-  times with a 10-microsecond stall. After the PROM writes ``0x3000c`` with bit 0
+  live bit must clear within 200 ms for the programs that stall: the NT
+  miniport and both Windows 2000 drivers poll it up to 20,000 times with a
+  10-microsecond stall. The HAL's stop is one loop of at most 20,000 loads of the
+  three live words with no stall, a few milliseconds at most, and it is skipped
+  when the freeze bit reads set. The PROM's stop runs only when bits 29:28 of
+  ``0x000`` read 3 and the freeze bit is clear, and the PROM writes
+  ``0x20000000`` to ``0x000`` first, so a model that latches ``0x000`` never
+  reaches the PROM's inverted 100 ms wait. After the PROM writes ``0x3000c`` with bit 0
   set the live bit must read 1, or the PROM waits forever (no time-out). The
   hardware's own delay is *unknown*. The model makes the live bit follow the
   shadow within one frame period (*approximation*).
 - **Colour-map FIFO.** ``0x58000`` must read a low six bits above ``0x30``
   whenever software writes the colour map. The Windows 2000 boot video driver
-  waits for that before every entry, up to 1,000 tries of 10 microseconds, and
-  fails and prints a message for any other value, including ``0x40``. The NT
-  miniport waits before every 32nd entry for a low six bits of 0 or a value of
-  ``0x30`` or more, and the PROM waits while the low six bits are non-zero and at
-  most ``0x10``. A status of ``0x3f`` satisfies all of them. The model returns
+  waits for that before each of its 16 entries, up to 1,000 tries of 10
+  microseconds, and fails and prints a message for any other value, including
+  ``0x40``. The NT miniport and the Windows 2000 frame buffer miniport wait before
+  every 32nd entry for a low six bits of 0 or a value of ``0x30`` or more. The
+  PROM waits before each of its two zero words while the low six bits are
+  non-zero and at most ``0x10``. The HAL writes two words (``0xff00`` and
+  ``0xffffff00``) at ``0x50000`` with no wait. A status of ``0x3f`` satisfies
+  every reader. The model returns
   ``0x3f`` (*approximation*).
 - **Live scan line.** Bits 23:12 of ``0x10000`` are the current line, read live.
   Bit 31 reads back what software set by writing ``0x80000000`` and clears when
@@ -255,12 +266,26 @@ Nothing shipped reads the difference in any of these.
   read back by any shipped program.
 - **Colour map, gamma and the 10-bit gamma map.** The model stores and returns
   what was written. Their effect is display only.
-- **Hardware cursor.** Only the NT display driver programs it, and a
-  replacement driver can draw its pointer in software. The model stores the
-  position, control, colour and glyph words and does not draw the cursor
+- **Hardware cursor.** The NT display driver programs it, and a replacement
+  driver can draw its pointer in software. Every other writer only switches it
+  off: the Windows 2000 boot video driver, the frame buffer miniport and the HAL
+  write 0 to ``0x70004``, and the HAL's stop also clears bit 0 of it by
+  read-modify-write. The PROM writes the colours (``0x70008``, ``0x7000c``),
+  position 0 and the glyph at ``0x78000``, then control 0, in that order. The NT
+  display driver's order varies: parking writes the position then control,
+  showing writes control 1 then the position, and set-pointer writes the position
+  then control 1. A model that stores the words and honours bit 0 of control
+  satisfies all of them. The model stores the words and does not draw the cursor
   (*approximation*).
-- **Scan-line interrupt registers** (``0x10020``, ``0x10024``). Every shipped
-  writer parks them at ``0xffffff``. The model stores them and raises nothing.
+- **Scan-line interrupt registers** (``0x10020``, ``0x10024``). The drivers park
+  them at ``0xffffff``, but SGI's NT miniport then arms both: interrupt 0 to the
+  screen height less a computed allowance less one, and interrupt 1 to the height
+  plus one, plus two when the flat-panel timing flag ``0x1000`` is set. The
+  PROM's hand-over parks both and writes ``0x1fff`` to ``0x10020``. No shipped
+  handler for those two interrupts was found, and the retrace handler acts on
+  pin 24 only, so a model that raises just the once-per-frame retrace interrupt
+  satisfies every reader read (*inferred*). The model stores them and raises
+  nothing.
 - **The self-test's register walk.** It matters only to a model that is to pass
   the PROM's walk. A failed display test does not stop the boot.
 - **Configuration word.** The model accepts any value.
@@ -317,8 +342,9 @@ display writes (*software expectation*, PROM 1.1005):
        microseconds, then write 0 to ``0x50000`` and ``0x50004``.
    * - 10
      - Write the cursor colours ``0xffffff00`` (``0x70008``) and ``0xff000000``
-       (``0x7000c``), 0 to ``0x70000`` and ``0x70004``, copy a 128-byte glyph to
-       ``0x78000``, and zero ``0x78080`` to ``0x780fc``. The cursor stays off.
+       (``0x7000c``), then 0 to ``0x70000``, then copy a 128-byte glyph to
+       ``0x78000`` and zero ``0x78080`` to ``0x780fc``, and write 0 to
+       ``0x70004`` last. The cursor stays off.
 
 The timing step writes, in this order, with ``Ht`` and ``Vt`` the totals and
 ``hbs``, ``hbe``, ``hss``, ``hse``, ``vbs``, ``vbe``, ``vss``, ``vse`` the
@@ -449,11 +475,76 @@ The PROM's self-test reads ``0x014`` and expects ``0x666`` (*software
 expectation*, PROM 1.1005). Another word, ``0x01c``, starts a built-in self-test
 when written: the self-test writes 0, polls bit 31 for completion and reports a
 failure when bits 27:24 are non-zero, and reports a code of ``0x7777777`` if
-bit 31 never sets (*inferred*). A walk of about forty registers sets the masked
-bits, reads, clears them, reads, and tries ``0x55555555`` and ``0xaaaaaaaa``
-through the mask. A failed display test does not stop the boot. The model sets
-bit 31 of ``0x01c`` after any write and keeps bits 27:24 clear, and stores every
-bit of every register in the walk (*approximation*).
+bit 31 never sets (*inferred*). The self-test then walks the registers below bit by bit. Its routine reads the
+register, writes it with the mask bits set, reads the dword 4 bytes above (a dummy
+read), reads the register, writes it with the mask bits clear, repeats with
+``0x55555555`` and ``0xaaaaaaaa`` through the mask, and writes the original value
+back. Every register must hold the written bits under its mask, and the dummy
+read 4 bytes above each, including unlisted neighbours such as ``0x1001c`` and
+``0x8000c``, must answer without a fault or a change of state. A failed walk is a
+soft failure: the PROM stores a code, prints it and waits for Esc, and the display
+test never halts the self-test (*software expectation*, PROM 1.1005,
+prom-console-path page, not yet re-reviewed). The first check reads ``0x014`` and
+skips the walk if it is not ``0x666``. The 40 walked registers, address and mask:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 20 40
+
+   * - Register
+     - Mask
+     - Note
+   * - ``0x018``
+     - ``0xef``
+     - bit 4 not tested
+   * - ``0x10004`` to ``0x1004c`` in steps of 4
+     - ``0x00ffffff``
+     - except ``0x10018``, which uses ``0x7f``
+   * - ``0x20000``
+     - ``0x3fff``
+     -
+   * - ``0x20004``, ``0x20008``
+     - ``0xffffffe3``
+     - the live copy is written too
+   * - ``0x30000``
+     - ``0xffff``
+     -
+   * - ``0x30004``
+     - ``0xffff0000``
+     - height only
+   * - ``0x30008``, ``0x3000c``
+     - ``0xfffffe03``
+     - pointer and bits 1:0
+   * - ``0x40000``, ``0x40004``
+     - ``0xffffffff``
+     -
+   * - ``0x70000``
+     - ``0xffffffff``
+     - cursor position and control
+   * - ``0x70004``
+     - ``0x3``
+     -
+   * - ``0x70008``, ``0x7000c``
+     - ``0xffffff00``
+     - cursor colours
+   * - ``0x80000``, ``0x80004``
+     - ``0x00ffffff``
+     - capture words
+   * - ``0x80008``
+     - ``0x1f``
+     -
+   * - ``0x80010``, ``0x80014``, ``0x80018``, ``0x80020``
+     - ``0xffffffff``
+     -
+
+The built-in test at ``0x01c`` runs only in the extended boot mode, with about
+67 million loop iterations before the poll and up to 134 million reads. The model
+sets bit 31 of ``0x01c`` after any write and keeps bits 27:24 clear, and stores
+every bit under every mask above (*approximation*).
+
+The PROM image's strings "Enable VGA Mode", a boot-menu entry, and "Monitor, Mini
+DB15 VGA with DDC2B Control", a device name, touch no display register
+(*software expectation*, floor, unreviewed).
 
 The five boot-time writers
 ==========================
@@ -486,13 +577,14 @@ miniport" are the Windows 2000 boot video driver and frame buffer miniport, and
      - clear run, 40 ms, ``0x4101``, 40 ms, run, 1 s, ``0x4101``, 100 ms, then
        value, 40 ms, run, 200 ms
      - clear run, 20 ms, value with run, 20 ms
-     - as boot video, value written again after the tile registers
+     - as boot video, value written again after the tile registers, then an 11
+       ms stall
      - clear bits above 15, value with run in one write, no waits
      - value with run in one write, 11 ms
    * - ``0x018``
      - ``0xe5``, ``0xe7`` for sync on green, ``0x08`` added, bit 0 cleared with a
-       panel
-     - ``0xad``, ``0xac`` with a panel
+       panel and set again by mode flag ``0x2000``
+     - ``0xad``, ``0xac`` with a panel, then ``0x10004`` read and discarded
      - ``0xa5``, ``0xad`` with a panel
      - ``0xa7``, then ``\| 0x08``
      - ``0xa7``, ``0xaf`` with a panel
@@ -500,13 +592,13 @@ miniport" are the Windows 2000 boot video driver and frame buffer miniport, and
      - 4 for hsync flag, 1 for vsync flag
      - 5 if the hsync flag is set, else 0
      - 0
-     - from the mode record
+     - 0
      - not written
    * - DID, cursor and capture start positions
      - computed
      - ``0xffffffff``
      - computed
-     - computed
+     - DID and capture computed, cursor not written
      - computed
    * - ``0x30000``
      - whole columns, remainder in 32-byte units
@@ -530,8 +622,15 @@ miniport" are the Windows 2000 boot video driver and frame buffer miniport, and
      - waits for the live bit to clear
      - clear
      - clear
-     - clear
-     - waits for it to read **1**, and times out after 100 ms
+     - clear, no stall, skipped when frozen
+     - waits for it to read **1**, and times out after 100 ms, and only runs if
+       bits 29:28 of ``0x000`` read 3 and the freeze bit is clear
+   * - Colour map
+     - wait before every 32nd entry
+     - 16 entries, a wait before each
+     - wait before every 32nd entry
+     - two words, no wait
+     - two zero words, a wait before each
    * - ``0x48000`` words
      - not written
      - 32 words of 3
