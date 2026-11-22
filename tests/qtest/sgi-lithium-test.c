@@ -168,15 +168,36 @@ static void stored_registers(void)
         /* Nothing else is modelled: zero and a log line. */
         g_assert_cmphex(qtest_readl(qts, win + 0x4c), ==, 0);
         assert_logged();
-        qtest_writel(qts, win + 0x80, 1);
+        qtest_writel(qts, win + 0xe0, 1);
         assert_logged();
-        g_assert_cmphex(qtest_readl(qts, win + 0x80), ==, 0);
+        g_assert_cmphex(qtest_readl(qts, win + 0xe0), ==, 0);
         assert_logged();
     }
     /* The two bridges hold separate values. */
     g_assert_cmphex(qtest_readl(qts, WIN_A + R_ERR), ==, 0xffffffff);
     qtest_writel(qts, WIN_A + R_58, 0);
     g_assert_cmphex(qtest_readl(qts, WIN_B + R_58), ==, 0x81f);
+    qtest_quit(qts);
+}
+
+/* One word per PCI device number, 0x60 to 0xdc, and the enable bits above 7. */
+static void device_words(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned n = 0; n < 32; n++) {
+        qtest_writel(qts, WIN_B + R_DW(n), 0x01000000 * n + 0x24c2);
+    }
+    for (unsigned n = 0; n < 32; n++) {
+        g_assert_cmphex(qtest_readl(qts, WIN_B + R_DW(n)), ==,
+                        0x01000000 * n + 0x24c2);
+    }
+    g_assert_cmphex(qtest_readl(qts, WIN_A + R_DW(31)), ==, 0);
+    /* The self-test sets bits 13:8 of the enable word and restores it. */
+    qtest_writew(qts, WIN_A + R_IRQ_EN, 0x3f00);
+    g_assert_cmphex(qtest_readw(qts, WIN_A + R_IRQ_EN), ==, 0x3f00);
+    qtest_writel(qts, WIN_A + R_BUS, 0x3f00ff01);
+    g_assert_cmphex(qtest_readl(qts, WIN_A + R_BUS), ==, 0x3f00ff01);
     qtest_quit(qts);
 }
 
@@ -639,6 +660,7 @@ int main(int argc, char **argv)
     g_assert_nonnull(tmp_dir);
     qtest_add_func("/sgi-lithium/identity", identity);
     qtest_add_func("/sgi-lithium/stored-registers", stored_registers);
+    qtest_add_func("/sgi-lithium/device-words", device_words);
     qtest_add_func("/sgi-lithium/bus-numbers", bus_numbers);
     qtest_add_func("/sgi-lithium/config-access", config_access);
     qtest_add_func("/sgi-lithium/special-cycle", special_cycle);
