@@ -10,6 +10,7 @@
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 #include "qemu/log.h"
+#include "qemu/lockable.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
@@ -324,8 +325,11 @@ static void mgras_fault(SGIMgrasState *s, const char *why)
 
 static void mgras_check_fault(SGIMgrasState *s)
 {
-    const char *why = iris_engine_fault(s->engine);
+    g_autofree char *why = NULL;
 
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        why = g_strdup(iris_engine_fault(s->engine));
+    }
     if (why) {
         mgras_fault(s, why);
     }
@@ -427,6 +431,19 @@ static void mgras_error(SGIMgrasState *s, hwaddr addr, unsigned size,
 static void mgras_damage(SGIMgrasState *s, const IrisEngineDamage *d);
 static void mgras_frame_dirty(SGIMgrasState *s);
 
+static size_t mgras_drain_events(SGIMgrasState *s, IrisEngineEvent *ev,
+                                 size_t cap)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return iris_engine_drain_events(s->engine, ev, cap);
+}
+
+static uint64_t mgras_irq_levels(SGIMgrasState *s)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return iris_engine_irq_levels(s->engine);
+}
+
 /* Deliver what the engine queued, in order, under the big lock. */
 static void mgras_drain(SGIMgrasState *s)
 {
@@ -434,7 +451,7 @@ static void mgras_drain(SGIMgrasState *s)
     uint64_t dropped;
     size_t n;
 
-    while ((n = iris_engine_drain_events(s->engine, ev, ARRAY_SIZE(ev)))) {
+    while ((n = mgras_drain_events(s, ev, ARRAY_SIZE(ev)))) {
         for (size_t i = 0; i < n; i++) {
             const IrisEngineEvent *e = &ev[i];
 
@@ -444,7 +461,7 @@ static void mgras_drain(SGIMgrasState *s)
                  * The general line: a swap reached the HQ, latched until
                  * acked.
                  */
-                if (iris_engine_irq_levels(s->engine) & 1) {
+                if (mgras_irq_levels(s) & 1) {
                     s->pending |= MGRAS_PENDING_SWAP;
                     mgras_update_irq(s);
                 }
@@ -475,7 +492,9 @@ static void mgras_drain(SGIMgrasState *s)
             }
         }
     }
-    dropped = iris_engine_swaps_dropped(s->engine);
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        dropped = iris_engine_swaps_dropped(s->engine);
+    }
     if (dropped != s->swaps_dropped_seen) {
         s->swaps_dropped_seen = dropped;
         trace_sgi_mgras_swaps_dropped(dropped);
@@ -508,8 +527,12 @@ static bool mgras_engine_timing(SGIMgrasState *s, uint64_t *clocks,
                                 uint32_t *hz, uint32_t *lines)
 {
     IrisEngineHeadTiming t;
+    int r;
 
-    if (iris_engine_head_timing(s->engine, 0, &t) != 1) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        r = iris_engine_head_timing(s->engine, 0, &t);
+    }
+    if (r != 1) {
         *clocks = MGRAS_DEFAULT_FRAME_CLOCKS;
         *hz = MGRAS_DEFAULT_VC3_CLOCK_HZ;
         *lines = MGRAS_DEFAULT_LINES;
@@ -549,11 +572,16 @@ static void mgras_pump(SGIMgrasState *s)
         return;
     }
     s->in_pump = true;
-    if (s->engine_inline) {
-        iris_engine_run(s->engine, SIZE_MAX);
+    /* Inline work that DMAs at these registers is refused, not left to wait. */
+    sgi_head_work_enter_work();
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine_inline) {
+            iris_engine_run(s->engine, SIZE_MAX);
+        }
+        iris_engine_advance(s->engine,
+                            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), &pump);
     }
-    iris_engine_advance(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                        &pump);
+    sgi_head_work_leave();
     mgras_drain(s);
     mgras_sync_timing(s);
     if (pump.idle.state == IRIS_ENGINE_FAULTED) {
@@ -667,6 +695,7 @@ static bool mgras_wait(SGIMgrasState *s, MgrasWait *w)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
     unsigned progress = qatomic_read(&s->progress);
+    bool idle = false;
 
     if (!w->since || progress != w->seen) {
         w->since = now;
@@ -675,7 +704,11 @@ static bool mgras_wait(SGIMgrasState *s, MgrasWait *w)
         mgras_fault(s, "an access waited too long for the engine");
         return false;
     }
-    if (sgi_engine_wait_idle(s->engine, 0)) {
+    /* A look, not a wait: the engine's notify wakes the wait below. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        idle = sgi_engine_wait_idle(s->engine, 0);
+    }
+    if (idle) {
         return true;
     }
     if (bql_locked()) {
@@ -686,13 +719,27 @@ static bool mgras_wait(SGIMgrasState *s, MgrasWait *w)
     return !s->fault_reported;
 }
 
+static int mgras_try_write(SGIMgrasState *s, uint32_t off, unsigned bits,
+                           uint64_t val)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return iris_engine_write(s->engine, off, bits, val);
+}
+
+static int mgras_try_read(SGIMgrasState *s, uint32_t off, unsigned bits,
+                          uint64_t *v)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return iris_engine_read(s->engine, off, bits, v);
+}
+
 static void mgras_engine_write(SGIMgrasState *s, uint32_t off, unsigned bits,
                                uint64_t val)
 {
     MgrasWait waited = { 0 };
     int r;
 
-    while ((r = iris_engine_write(s->engine, off, bits, val)) ==
+    while ((r = mgras_try_write(s, off, bits, val)) ==
            IRIS_ENGINE_BUSY) {
         if (!mgras_wait(s, &waited)) {
             r = IRIS_ENGINE_FAULT;
@@ -711,7 +758,7 @@ static uint64_t mgras_engine_read(SGIMgrasState *s, uint32_t off,
     uint64_t v = 0;
     int r;
 
-    while ((r = iris_engine_read(s->engine, off, bits, &v)) ==
+    while ((r = mgras_try_read(s, off, bits, &v)) ==
            IRIS_ENGINE_BUSY) {
         if (!mgras_wait(s, &waited)) {
             r = IRIS_ENGINE_FAULT;
@@ -799,7 +846,9 @@ static void mgras_pre_update(void *opaque)
         return;
     }
     end = find_last_bit(s->scanout.dirty, s->scanout.mode.height) + 1;
-    scan = sgi_mgras_scan_begin(s->engine);
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        scan = sgi_mgras_scan_begin(s->engine);
+    }
     if (!scan) {
         /* An engine with a GPU unit has no scan source; x-gpu refuses it. */
         return;
@@ -857,11 +906,14 @@ static void mgras_resolve_row(void *opaque, unsigned y, uint32_t *dst)
 static void mgras_retrace(void *opaque)
 {
     SGIMgrasState *s = opaque;
-    uint32_t vc3 = sgi_mgras_vc3_control(s->engine);
+    uint32_t vc3;
     int32_t cx, cy;
 
-    /* The two coordinates are separate writes: report once a retrace. */
-    sgi_mgras_cursor_position(s->engine, &cx, &cy);
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        vc3 = sgi_mgras_vc3_control(s->engine);
+        /* The two coordinates are separate writes: report once a retrace. */
+        sgi_mgras_cursor_position(s->engine, &cx, &cy);
+    }
     if (cx != s->cursor_x || cy != s->cursor_y) {
         s->cursor_x = cx;
         s->cursor_y = cy;
@@ -1688,7 +1740,9 @@ static void mgras_reset_hold(Object *obj, ResetType type)
 {
     SGIMgrasClass *mc = SGI_MGRAS_GET_CLASS(obj);
     SGIMgrasState *s = SGI_MGRAS(obj);
+    g_autofree char *why = NULL;
     Error *err = NULL;
+    bool ok;
 
     if (mc->parent_phases.hold) {
         mc->parent_phases.hold(obj, type);
@@ -1696,19 +1750,26 @@ static void mgras_reset_hold(Object *obj, ResetType type)
     if (!s->engine) {
         return;
     }
-    if (!sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err) ||
-        iris_engine_reset(s->engine) != IRIS_ENGINE_OK) {
+    sgi_head_work_enter_work();
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        ok = sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err) &&
+             iris_engine_reset(s->engine) == IRIS_ENGINE_OK;
+        if (!ok) {
+            why = g_strdup(iris_engine_last_error(s->engine));
+        } else if (runstate_is_running()) {
+            iris_engine_resume(s->engine);
+        }
+    }
+    sgi_head_work_leave();
+    if (!ok) {
         /* A faulted engine is cleared by its reset; anything else is a bug. */
         if (err) {
             error_report_err(err);
         }
-        mgras_fault(s, iris_engine_last_error(s->engine) ?: "reset failed");
+        mgras_fault(s, why ?: "reset failed");
         return;
     }
     s->fault_reported = false;
-    if (runstate_is_running()) {
-        iris_engine_resume(s->engine);
-    }
     /* The swap reaching the HQ is the one HQ3 flag the general line carries. */
     mgras_engine_write(s, HQ3_INTERRUPT_ENABLE_SET, 32, HQ3_FLAG_CP0);
     mgras_pump(s);
@@ -1732,14 +1793,22 @@ static void mgras_vm_state(void *opaque, bool running, RunState state)
 {
     SGIMgrasState *s = opaque;
     Error *err = NULL;
+    bool ok;
 
     if (running) {
-        iris_engine_resume(s->engine);
+        WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+            iris_engine_resume(s->engine);
+        }
         mgras_pump(s);
         return;
     }
     /* A worker still drawing would write after migration's last RAM pass. */
-    if (!sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err)) {
+    sgi_head_work_enter_work();
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        ok = sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err);
+    }
+    sgi_head_work_leave();
+    if (!ok) {
         mgras_fault(s, error_get_pretty(err));
         error_free(err);
     }
@@ -1917,8 +1986,10 @@ static void mgras_unrealize(DeviceState *dev)
     }
     /* Stops the engine's threads: its notify hook is not called after. */
     if (s->engine) {
-        iris_engine_free(s->engine);
-        s->engine = NULL;
+        WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+            iris_engine_free(s->engine);
+            s->engine = NULL;
+        }
         qemu_cond_destroy(&s->wake);
     }
     if (s->bh) {
@@ -1951,9 +2022,15 @@ static int mgras_pre_save(void *opaque)
     SGIMgrasState *s = opaque;
     g_autoptr(GByteArray) blob = g_byte_array_new();
     Error *err = NULL;
+    bool ok;
 
-    if (!sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err) ||
-        !sgi_engine_save(s->engine, blob, &err)) {
+    sgi_head_work_enter_work();
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        ok = sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err) &&
+             sgi_engine_save(s->engine, blob, &err);
+    }
+    sgi_head_work_leave();
+    if (!ok) {
         error_report_err(err);
         return -EINVAL;
     }
@@ -1980,6 +2057,8 @@ static int mgras_post_load(void *opaque, int version_id)
     uint32_t hz;
     int ret = 0;
 
+    sgi_head_work_enter_work();
+    qemu_mutex_lock(&s->engine_lock);
     if (s->ge_active_slot >= 2 || s->ge_write_ptr[0] > s->ge_words[0] ||
         s->ge_write_ptr[1] > s->ge_words[1] ||
         s->context_words > MGRAS_CONTEXT_WORDS ||
@@ -1998,6 +2077,8 @@ static int mgras_post_load(void *opaque, int version_id)
         iris_engine_reset(s->engine);
         ret = -EINVAL;
     }
+    qemu_mutex_unlock(&s->engine_lock);
+    sgi_head_work_leave();
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
@@ -2154,6 +2235,8 @@ static void mgras_instance_init(Object *obj)
 {
     SGIMgrasState *s = SGI_MGRAS(obj);
 
+    /* Kept to finalize: a poll in flight may still take it after unrealize. */
+    qemu_mutex_init(&s->engine_lock);
     qdev_init_gpio_in_named(DEVICE(obj), mgras_link_reset, "link-reset", 1);
     object_property_add_uint32_ptr(obj, "x-test-pixel-x", &s->test_pixel_x,
                                    OBJ_PROP_FLAG_READWRITE);
@@ -2249,6 +2332,11 @@ static void mgras_class_init(ObjectClass *oc, const void *data)
     device_class_set_props(dc, mgras_properties);
 }
 
+static void mgras_instance_finalize(Object *obj)
+{
+    qemu_mutex_destroy(&SGI_MGRAS(obj)->engine_lock);
+}
+
 static const TypeInfo mgras_types[] = {
     {
         .name = TYPE_SGI_MGRAS,
@@ -2256,6 +2344,7 @@ static const TypeInfo mgras_types[] = {
         .instance_size = sizeof(SGIMgrasState),
         .class_size = sizeof(SGIMgrasClass),
         .instance_init = mgras_instance_init,
+        .instance_finalize = mgras_instance_finalize,
         .class_init = mgras_class_init,
     },
 };

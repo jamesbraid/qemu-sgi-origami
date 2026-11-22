@@ -130,6 +130,7 @@ struct SGIMgrasState {
     bool fault_reported;
     unsigned progress;          /* the engine's notifications, for a stall */
     QemuCond wake;
+    QemuMutex engine_lock;      /* around every engine call, after the BQL */
     bool irq_level;             /* the engine's general line, last seen */
     uint32_t engine_version;
     uint32_t saved_len;
