@@ -313,6 +313,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : []) +           \
   ['boot-serial-test'] + \
   (config_all_devices.has_key('CONFIG_PC87307_TEST_FIXTURE') ? ['pc87307-test'] : []) +     \
+  (config_all_devices.has_key('CONFIG_SGI_PIIX4_TEST_FIXTURE') ? ['sgi-piix4-test'] : []) +  \
   (config_all_devices.has_key('CONFIG_SGI_COBALT_TEST_FIXTURE') ? ['sgi-cobalt-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ISA_IPMI_KCS') ? ['ipmi-kcs-test'] : []) +            \
   (host_os == 'linux' and                                                                  \
