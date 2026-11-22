@@ -200,6 +200,55 @@ class CheckSgiTestResults(unittest.TestCase):
         with self.assertRaisesRegex(ResultError, 'skipped testcases'):
             read_report(self.junit)
 
+    def _write_tap(self, planned, reported, plan=True, extra=''):
+        """A Meson JUnit suite whose TAP output has `reported` ok lines."""
+        name = 'qemu.qtest+qtest-mips64 - qemu:qtest-mips64/launch-test'
+        cases = ''.join(f'<testcase name="{n} /launch/case{n}" '
+                        f'classname="{name}"/>'
+                        for n in range(1, reported + 1))
+        tap = ''.join(f'ok {n} /launch/case{n}\n'
+                      for n in range(1, reported + 1))
+        head = f'1..{planned}\n' if plan else ''
+        self.write_report(f'''<testsuites tests="{reported}" errors="0"
+            failures="0"><testsuite name="{name}" tests="{reported}"
+            errors="0" failures="0" skipped="0" time="900.1">{cases}
+            <system-out>TAP version 14
+{head}{tap}{extra}</system-out></testsuite></testsuites>''')
+
+    def test_accepts_a_run_that_reported_its_whole_plan(self):
+        self._write_tap(3, 3)
+        read_report(self.junit)
+        self._write_tap(3, 3, plan=False, extra='1..3\n')
+        read_report(self.junit)
+
+    def test_rejects_a_killed_run_short_of_its_plan(self):
+        # Meson's 900 s limit killed sgi-catalogue-launch-test after 188 of
+        # 201 cases, and its JUnit carried no failure.
+        self._write_tap(201, 3, extra='# Start of tezro-rack tests\n')
+        with self.assertRaisesRegex(ResultError, 'planned 201.*reported 3'):
+            read_report(self.junit)
+
+    def test_rejects_a_plan_larger_than_the_reported_cases(self):
+        self._write_tap(4, 3)
+        with self.assertRaisesRegex(ResultError, 'planned 4.*reported 3'):
+            read_report(self.junit)
+
+    def test_rejects_tap_output_without_a_plan(self):
+        self._write_tap(3, 3, plan=False)
+        with self.assertRaisesRegex(ResultError, 'no TAP plan'):
+            read_report(self.junit)
+
+    def test_leaves_non_tap_and_empty_plan_runs_alone(self):
+        self.write_report('''<testsuite name="qemu" tests="1">
+          <testcase name="native-test"/></testsuite>''')
+        read_report(self.junit)
+        self.write_report('''<testsuite name="s" tests="1">
+          <testcase name="1 a"/>
+          <system-out>TAP version 14
+1..0 # SKIP nothing to run
+</system-out></testsuite>''')
+        read_report(self.junit)
+
     def test_rejects_failure_and_error(self):
         for tag in ('failure', 'error'):
             with self.subTest(tag=tag):

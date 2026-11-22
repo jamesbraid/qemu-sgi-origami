@@ -103,6 +103,28 @@ def _skip_is_declared(case, unavailable):
     return bool(match) and match.group(1) in unavailable
 
 
+_TAP_PLAN = re.compile(r'^1\.\.(\d+)\b', re.MULTILINE)
+_TAP_LINE = re.compile(r'^(?:TAP version|ok |not ok )', re.MULTILINE)
+
+
+def _plan_problem(suite, reported):
+    """Describe a TAP suite that did not report what it planned.
+
+    Meson writes no failure for a test killed at its timeout.  1..0 is exempt.
+    """
+    out = '\n'.join(o.text or '' for o in suite.findall('system-out'))
+    if not _TAP_LINE.search(out):
+        return None
+    label = suite.get('name', '<unnamed testsuite>')
+    plan = _TAP_PLAN.search(out)
+    if not plan:
+        return f'{label} has no TAP plan'
+    planned = int(plan.group(1))
+    if planned and planned != reported:
+        return f'{label} planned {planned} but reported {reported}'
+    return None
+
+
 def read_report(path, unavailable=()):
     if not path.is_file():
         raise ResultError(f"JUnit report does not exist: {path}")
@@ -117,10 +139,14 @@ def read_report(path, unavailable=()):
     if not cases:
         raise ResultError(f"JUnit report contains no testcases: {path}")
 
+    incomplete = []
     for suite in root.iter('testsuite'):
         suite_cases = suite.findall('.//testcase')
         label = suite.get('name', '<unnamed testsuite>')
         _count_attribute(suite, 'tests', len(suite_cases), label)
+        problem = _plan_problem(suite, len(suite_cases))
+        if problem:
+            incomplete.append(problem)
         for kind, child in (('failures', 'failure'),
                             ('errors', 'error'), ('skipped', 'skipped')):
             actual = sum(len(case.findall(child)) for case in suite_cases)
@@ -164,6 +190,9 @@ def read_report(path, unavailable=()):
     if failures:
         raise ResultError(
             'JUnit report contains failed testcases: ' + ', '.join(failures))
+    if incomplete:
+        raise ResultError(
+            'JUnit report is incomplete: ' + '; '.join(incomplete))
     return JUnitReport(found, suites)
 
 
