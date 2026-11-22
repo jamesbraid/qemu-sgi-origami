@@ -9,7 +9,8 @@ Used in the Altix 350 machine, which attaches the device to the node's 16550
 through a Chardev. The device is the
 node's controller link: the node :term:`PROM` and the kernel's console driver talk to
 it through the node's 16550. One device serves one brick and has one link per
-node (:ref:`Links <sgi-sn2-l1-links>`); the Altix 350 has one.
+node (:ref:`Links <sgi-sn2-l1-links>`); the Altix 350 has one and a
+four-node brick four.
 
 .. seealso::
 
@@ -207,14 +208,15 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        link in slab order. The PROM tests the bit of its own processor in
        presence AND enable, indexed by its slab, and parks any processor whose
        bit is clear.
-     - Layout, and the same reply on both links for a C-brick: software
+     - Layout, and the same reply on every link for a C-brick: software
        expectation (sysco ``software/firmware/l1/cbrick-console-routing-1.62.1.md``
        at ``636cb83``; chips ``software/firmware/snprom/l1-requests.md`` at
        ``676d4eae``, not yet independently reviewed in this repository).
 
        Values: *inferred*. What a blank L1 reports is not known, because the
        real L1 reads the masks from the board. That the processor count is
-       the sum over the links is *inferred*.
+       the sum over the links is *inferred*. Ten integers for four links, six
+       for two: the extension past a C-brick's two links is *inferred*.
 
    * - ``0000`` reboot, to the controller task 3 (destination ``0x0ffff003``;
        one string, ``* rst`` or ``p <partition> rst``)
@@ -319,7 +321,7 @@ reads the console.
 Links
 -----
 
-The ``links`` property (1 or 2, default 1) sets how many node links the
+The ``links`` property (1 to 4, default 1) sets how many node links the
 brick's L1 opens. Each link is its own Chardev (``sgi_l1_sn2_link_at()``,
 ``sgi_l1_sn2_link()`` being link 0) with its own frame decoder and reply
 queue, so a full UART on one never holds up the other. The link a request
@@ -331,9 +333,13 @@ with the slab and answers per link (chips
 ``software/firmware/snprom/l1-requests.md`` at ``676d4eae`` and sysco
 ``software/firmware/l1/cbrick-console-routing-1.62.1.md`` at ``636cb83``, not
 yet independently reviewed in this repository). ``000e`` certainly reads the
-slab from the request's tag; ``0010`` does not, it is the same reply on both
-links (see its row). Other handlers that may read the slab were not read.
-Which physical node sits on which link is *unknown*.
+slab from the request's tag; ``0010`` does not, it is the same reply on every
+link (see its row). Other handlers that may read the slab were not read.
+Which physical node sits on which link is *unknown*. Three and four links
+extend the same rules to slabs 2 and 3, for a brick whose L1 serves four
+nodes (the Altix 3700 Bx2's CR-brick; chips ``platforms/sn2/altix-3700-bx2.md``
+at ``eb8c68aa``, unreviewed): *inferred*, because no L1 program for four nodes
+has been read.
 
 ``brick-type`` is the type ``0003`` and ``0013`` report. A C-brick reports
 ``0x35``; the L1 takes it from the ``IP41`` product name of its board
@@ -345,8 +351,9 @@ to ``c`` before it builds the module word, so the kernel sees ``c``
 value: nothing in the device ties them, although the L1 opens two links for
 type ``5`` and one for ``O`` (*software expectation*).
 
-Each link has its own ``cpus`` (``cpus`` for link 0, ``link1-cpus`` for link
-1) and ``dimms`` (``dimms``, ``link1-dimms``), and a node count shared by
+Each link has its own ``cpus`` (``cpus``, then ``link1-cpus`` to
+``link3-cpus``, default 1 each) and ``dimms`` (``dimms``, then ``link1-dimms``
+to ``link3-dimms``, default true each), and a node count shared by
 the brick. A link with no processor is a headless node. A node's answers
 here and its ``SH_SCRATCH2`` identity word must agree on rack, bay, slot and
 slab; the PROM's duplicate-node comparison masks the type byte out, so a
@@ -466,7 +473,8 @@ Integration and state
 
 A platform selects ``CONFIG_SGI_L1``, creates a ``sgi-l1-sn2`` device with
 the ``rack``, ``bay``, ``partition``, ``cpus``, ``dimms``, ``links``,
-``brick-type``, ``link1-cpus`` and ``link1-dimms`` properties and an optional
+``brick-type`` and per-link ``link1-cpus`` to ``link3-cpus`` and
+``link1-dimms`` to ``link3-dimms`` properties and an optional
 ``chardev`` for the console, realizes it, and connects each node's 16550 to
 the chardev the device creates for it (type ``chardev-sgi-l1-sn2``, returned by
 ``sgi_l1_sn2_link_at()``) through that UART's ``chardev`` property. The
@@ -482,7 +490,8 @@ operator mode. The device's own migration section (``sgi-l1-sn2``, version
 1) carries those fields for link 0 and the typed-ahead operator line. A
 subsection (``sgi-l1-sn2/links``) carries link 1 and the console target, and
 is sent only by a brick with more than one link, so a one-link stream is
-unchanged. The shared decoder
+unchanged. A second subsection (``sgi-l1-sn2/upper-links``) carries links 2
+and 3 and is sent only by a brick with more than two. The shared decoder
 checks the FCS at the closing flag, so a frame may continue across migration,
 including between the two bytes of an escape.
 
@@ -539,6 +548,17 @@ second link, including a headless slab; an unlisted request refused with its
 link in the log; console routing (output only in console mode, keys to slab 0
 when both print at index 4, retargeting, a frame dropped at the prompt still
 retargeting, Ctrl-T, reset); migration with a frame in flight and with a
-queued reply on link 1; that only a two-link stream carries the links
-subsection; independent reply queues; and a mailbox consumer that sends and
+queued reply on link 1; that only a brick of more than one link carries the
+links subsection; independent reply queues; and a mailbox consumer that sends and
 takes eight-byte words.
+
+A four-link brick checks that each link answers ``000e`` with its own slab,
+that ``0010`` is ten integers with per-link presence, that each link's
+``dimms`` reaches its own node, that keys follow the lowest slab at console
+index 4 over all four slabs, that a frame in flight on slab 3 and a reply
+queued for slab 2 survive migration (the ``upper-links`` subsection is sent),
+and that the ``version`` probe is answered on each link. Three links have no
+fourth link, and ``links`` of 5 or a ``link2-cpus`` of 3 on a brick with that
+link refuse to realize. Three links carry the ``upper-links`` subsection and
+migrate slab 2, and four links with every per-link property unset answer for
+one processor and DIMMs per node.
