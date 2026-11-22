@@ -671,6 +671,9 @@ sgi_qtests = \
    config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
     ['octane-mgras-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_MGRAS') and
+   config_all_devices.has_key('CONFIG_SGI_OCTANE') ?
+    ['octane-mgras-poll-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_ODYSSEY') ?
     ['octane-vpro-test'] : []) + \

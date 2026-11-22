@@ -956,6 +956,7 @@ tests/qtest/libqos/sgi-bridge-machine.c
 tests/qtest/memtx.h
 tests/qtest/galileo-test.c
 tests/qtest/octane-mgras-test.c
+tests/qtest/octane-mgras-poll-test.c
 tests/qtest/octane-pci-boards-test.c
 tests/qtest/octane-test.c
 tests/qtest/octane-vpro-test.c

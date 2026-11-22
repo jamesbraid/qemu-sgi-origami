@@ -1623,6 +1623,80 @@ static void test_threaded_engine_read_waits_for_work_only(void)
     qtest_quit(s);
 }
 
+#define REENTRY_ERROR   (READBACK_MAILBOX + 0x10)
+#define REENTRY_PAIRS   5000
+
+/*
+ * Processors 0 and 1 each take a count at READBACK_MAILBOX + 8 * number and
+ * make that many raster store-and-read pairs. A bus error sets REENTRY_ERROR.
+ */
+static void reentry_build(SN0Image *p)
+{
+    unsigned int at, loop, pair;
+
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+    sn0_patch_branch(p, at, READBACK_ENTRY);
+    sn0_emit_park(p);
+    for (unsigned int vec = SN0_VEC_TLB_REFILL; vec <= SN0_VEC_GENERAL;
+         vec += 0x80) {
+        p->pos = vec;
+        sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(REENTRY_ERROR));
+        sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_K1, 1);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_K1, 0);
+        sn0_emit_park(p);
+    }
+    p->pos = READBACK_ENTRY;
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_cpu_number(p, SN0_R_T2);
+    sn0_emit_sll(p, SN0_R_T2, SN0_R_T2, 3);
+    sn0_emit_li(p, SN0_R_S0, SN0_KSEG1(READBACK_MAILBOX));
+    sn0_emit_addu(p, SN0_R_S0, SN0_R_S0, SN0_R_T2);
+    sn0_emit_li64(p, SN0_R_S1, READBACK_REG);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T1, 0);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO);
+    sn0_patch_branch(p, at, loop);
+    pair = p->pos;
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_S1, SN0_R_T1, 0);
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_S1, SN0_R_T2, 0);
+    sn0_emit_i(p, 25, SN0_R_T1, SN0_R_T1, 0xffff);           /* daddiu -1 */
+    at = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T1, SN0_R_ZERO);
+    sn0_patch_branch(p, at, pair);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_ZERO, 0);
+    at = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_ZERO, SN0_R_ZERO);
+    sn0_patch_branch(p, at, loop);
+}
+
+/*
+ * A read that waits for the engine lets go of the big lock; the other
+ * processor's access then must not be refused as a bus error.
+ */
+static void test_threaded_engine_two_processors_wait(void)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    QTestState *s;
+    SgiWait w;
+
+    reentry_build(image);
+    path = sn0_image_write(image, "sn0-mgras-reentry");
+    s = qtest_initf("-M origin2000 -device sgi-mgras,slot=io3 "
+                    "-accel tcg,thread=multi -no-reboot -no-shutdown "
+                    "-bios %s", path);
+    unlink(path);
+    qtest_writeq(s, READBACK_MAILBOX, REENTRY_PAIRS);
+    qtest_writeq(s, READBACK_MAILBOX + 8, REENTRY_PAIRS);
+    sgi_wait_start(&w, "both processors' pairs");
+    while ((qtest_readq(s, READBACK_MAILBOX) ||
+            qtest_readq(s, READBACK_MAILBOX + 8)) &&
+           !qtest_readq(s, REENTRY_ERROR)) {
+        sgi_wait_pause(&w, 1000);
+    }
+    g_assert_cmpuint(qtest_readq(s, REENTRY_ERROR), ==, 0);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1660,6 +1734,9 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/threaded-engine-read-waits-for-work-only",
         test_threaded_engine_read_waits_for_work_only, false);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/threaded-engine-two-processors-wait",
+        test_threaded_engine_two_processors_wait, false);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/widget-reserved-halves-raz-wi",
         test_widget_reserved_halves_raz_wi, true);
