@@ -1058,6 +1058,97 @@ with no ``-bios``:
        -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=vm0/node0-flash.raw \
        -display none -serial stdio
 
+.. _altix350-sn2-node:
+
+The SN2 node
+------------
+
+``sgi-sn2-node`` builds one node: a SHub 1, up to two processors, a memory
+region the board gives it, the PROM flash and the junk-bus 16550. The PIC
+riser, the L1 and any cable belong to the board or brick and are not part of
+the node. That each node has a flash of its own is *inferred*: every node's
+processors fetch from their own SHub's reset window. A node takes its flash
+from a bound store, and node 0 also from a ``-drive if=pflash`` drive as the
+one-node machine does. The model gives a later node no such drive, an
+*approximation*: no source says how a drive would name it.
+
+Each node gives its processors one address view and its SHub one DMA view.
+The shared space (``SGISN2Fabric``) holds only what every node reaches the same
+way. Whether the hardware's decode makes the local windows and compatibility
+RAM answer for the issuing node is *inferred*, and it is why the views exist.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Address
+     - What the processors' view holds
+   * - ``0x8000000000``, 32 GiB
+     - the node's SHub local MMR window
+   * - ``0x800000000`` plus NASID at bit 38
+     - the node's SHub global MMR window, moved with its NASID
+   * - ``0x3000000000`` plus NASID at bit 38
+     - the node's own RAM, moved with its NASID
+   * - ``0x10000000000`` and ``0``
+     - the node's own RAM, local-memory and compatibility forms, fixed
+   * - ``0xffa00000``, 6 MiB
+     - the node's flash, read-only
+   * - above 4 GiB
+     - the compatibility hole, as on the one-node machine
+   * - everything else
+     - the shared space
+
+The NASID field is bits 48:38 and the cacheable space is address space 3
+(a *software expectation*, from SGI's Linux v5.3 SN2 header; the decode itself
+is *inferred*). The SHub's DMA view is the node's own RAM at the same
+cacheable address over its own alias of the shared space, so a block transfer or inbound DMA to
+the node's own memory never leaves the node (*inferred*: no source describes
+the SHub's DMA path). A transfer to another NASID reaches that node's claim.
+
+Memory claims
+~~~~~~~~~~~~~
+
+``SGISN2Fabric`` places one alias of each node's RAM in the shared space at its
+NASID's cacheable address (``0xb0_0000_0000`` for NASID 2 and
+``0x130_0000_0000`` for NASID 4) and moves it after every NASID write, reset and
+state load. Every SHub resets to NASID 0 (*approximation*), so a claim is
+enabled only while its NASID is unique among the nodes, a node without memory
+included: with two nodes on one NASID, both claims are off and only each node's
+own overlays answer (*approximation*). The claims are re-placed in each SHub's
+reset, not in a separate step after every SHub has reset. The last SHub to reset
+sees every NASID back at 0, so the state after a reset is the same. The PROM assigns
+NASIDs 0, 2 and 4 in sort order (*software expectation*, SAL 5.04). The claims
+give a processor reach into another node's RAM with no coherence directory, no
+remote latency and no use of the routing tables the PROM writes
+(*approximation*). The model has no NUMAlink cable on the node, so no claim is
+disabled for want of one.
+
+Identity
+~~~~~~~~
+
+A node's ``SH_SCRATCH2`` reset value carries rack, bay, slab and partition and
+ends in ``0x6c``, the byte the PROM requires (*software expectation*). Slab 1
+with rack 1, bay 1 and partition 0 is ``0x0411006c``. Node B of a two-node
+brick answering slab 1 is a *software expectation* of SAL 5.04, and that the L1
+tells the nodes apart by link is *inferred*. The node therefore takes its slab
+from one property and requires the L1 link it is given to carry the same number.
+A node with no processors lists no slice, so no interrupt is delivered to
+another node's processor (*inferred*).
+
+Tests
+~~~~~
+
+``tests/qtest/sgi-sn2-node-test.c`` runs on the ``x-sn2-node-test`` fixture:
+three nodes, one processor on node 0, each SHub given its reset NASID by the
+fixture. It checks that each claim holds its own node's RAM at NASIDs 0, 2 and
+4, that both claims go when two nodes share NASID 2 or when node 0 shares NASID
+0, that a block transfer into a node's own RAM lands while its claim is off,
+that a block transfer reaches another node's claim, that a NASID write and a
+reset move the claims, that a node without memory counts in the collision rule,
+that the flash reset window and the compatibility hole answer, that every node's ``SH_SCRATCH2`` ends in ``0x6c`` with
+its own slab and that an L1 link answers as that slab, that a node with no
+processors lists no slice, and that a processor runs from RAM that only its
+node's view holds.
+
 .. _altix350-multi-module:
 
 Multi-module topologies

@@ -158,6 +158,9 @@ hw/ia64/sgi-altix350.c
 hw/ia64/sgi-shub-test.c
 hw/ia64/sgi-shub-uart.c
 hw/ia64/sgi-shub.c
+hw/ia64/sgi-sn2-fabric.c
+hw/ia64/sgi-sn2-node-test.c
+hw/ia64/sgi-sn2-node.c
 hw/input/psitech-rad4-km.c
 hw/input/sgi-ioc3-kbc.c
 hw/input/wacom-iv.c
@@ -466,6 +469,8 @@ include/hw/ia64/sgi-shub-ii-regs.h
 include/hw/ia64/sgi-shub-regs.h
 include/hw/ia64/sgi-shub-uart.h
 include/hw/ia64/sgi-shub.h
+include/hw/ia64/sgi-sn2-fabric.h
+include/hw/ia64/sgi-sn2-node.h
 include/hw/input/psitech-rad4-km.h
 include/hw/input/sgi-ioc3-kbc.h
 include/hw/mips/r10k-coherence.h
@@ -1076,6 +1081,7 @@ tests/qtest/sgi-scanout-overlay-test.c
 tests/qtest/sgi-restart-le.h
 tests/qtest/sgi-scsi-inquiry-test.h
 tests/qtest/sgi-shub-test.c
+tests/qtest/sgi-sn2-node-test.c
 tests/qtest/sgi-sonic-hdsp-image.h
 tests/qtest/sgi-sonic-hdsp-test.c
 tests/qtest/sgi-synthetic-serial-test.c
