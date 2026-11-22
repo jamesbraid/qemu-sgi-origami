@@ -687,6 +687,9 @@ static void mgras_bh(void *opaque)
 {
     SGIMgrasState *s = opaque;
 
+    if (s->test_hold_bh) {
+        return;
+    }
     if (s->lend_resize) {
         /* A lent compose found a size the display does not have. */
         s->lend_resize = false;
@@ -1586,7 +1589,7 @@ static uint64_t mgras_engine_flags(SGIMgrasState *s)
     uint64_t v = mgras_engine_read(s, HQ3_SET_FLAGS, 32);
 
     return (v & ~(uint64_t)HQ3_FLAGS_INTERNAL) |
-           (s->flag_shadow & HQ3_FLAGS_INTERNAL);
+           (qatomic_read(&s->flag_shadow) & HQ3_FLAGS_INTERNAL);
 }
 
 /* The engine's offset for an access the front passes on, or -1. */
@@ -1884,9 +1887,9 @@ static void mgras_write(SGIMgrasState *s, hwaddr addr, uint64_t value,
         mgras_engine_write(s, addr == MGRAS_FLAGS_SET ? HQ3_SET_FLAGS :
                            HQ3_CLEAR_FLAGS, 32, v & ~HQ3_FLAGS_INTERNAL);
         if (addr == MGRAS_FLAGS_SET) {
-            s->flag_shadow |= v & HQ3_FLAGS_INTERNAL;
+            qatomic_or(&s->flag_shadow, v & HQ3_FLAGS_INTERNAL);
         } else {
-            s->flag_shadow &= ~(v & HQ3_FLAGS_INTERNAL);
+            qatomic_and(&s->flag_shadow, ~(v & HQ3_FLAGS_INTERNAL));
         }
         return;
     case MGRAS_RE_STATUS:
@@ -1952,12 +1955,77 @@ static void mgras_return_credit(SGIMgrasState *s)
     sgi_pi_gfx_return_credits(node, SGI_XIO_BOARD(s)->slot, 1);
 }
 
-static MemTxResult mgras_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
-                                   unsigned size, MemTxAttrs attrs)
+static void mgras_trace_read(uint64_t sequence, hwaddr addr, uint64_t value,
+                             unsigned size)
+{
+    trace_sgi_mgras_mmio(sequence, addr, value, size, false);
+    if (addr != MGRAS_COMMAND && addr != MGRAS_MAPPING) {
+        trace_sgi_mgras_control_mmio(sequence, addr, value, size, false);
+    }
+}
+
+/*
+ * Status and flag reads act at once (manual page), so they need no pump.
+ * An inline engine runs its work in the call and needs the BQL.
+ */
+static bool mgras_read_is_lockless(SGIMgrasState *s, hwaddr addr,
+                                   unsigned size)
+{
+    switch (addr) {
+    case MGRAS_STATUS:
+    case MGRAS_FIFOSTATUS:
+    case MGRAS_FLAGS_SET:
+    case MGRAS_FLAGS_CLEAR:
+    case MGRAS_GIOSTATUS:
+    case MGRAS_DMABUSY:
+        return !s->engine_inline && !mgras_bad_width(addr, size, false);
+    }
+    return false;
+}
+
+/*
+ * Answer such a read with no BQL, pump or clock read, else false. Events
+ * waiting before or after the read, or a refusal, send it to the BQL.
+ */
+static bool mgras_poll(SGIMgrasState *s, hwaddr addr, unsigned size,
+                       uint64_t *value)
+{
+    bool flags = addr == MGRAS_FLAGS_SET || addr == MGRAS_FLAGS_CLEAR;
+    int64_t off = flags ? HQ3_SET_FLAGS : mgras_forward(addr);
+    unsigned bits = flags ? 32 : size * 8;
+    uint64_t v = 0;
+    bool ok = false;
+    int r = IRIS_ENGINE_OK;
+
+    /* The handle is only touched in the lock: unrealize clears it there. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine && !iris_engine_events_pending(s->engine)) {
+            if (off >= 0) {
+                r = iris_engine_read(s->engine, off, bits, &v);
+            }
+            ok = r == IRIS_ENGINE_OK && !iris_engine_events_pending(s->engine);
+        }
+    }
+    if (r != IRIS_ENGINE_OK) {
+        qatomic_inc(&s->test_poll_refused);
+    }
+    if (!ok) {
+        return false;
+    }
+    if (flags) {
+        v = (v & ~(uint64_t)HQ3_FLAGS_INTERNAL) |
+            (qatomic_read(&s->flag_shadow) & HQ3_FLAGS_INTERNAL);
+    }
+    *value = v;
+    return true;
+}
+
+static MemTxResult mgras_mmio_read_locked(void *opaque, hwaddr addr,
+                                          uint64_t *data, unsigned size)
 {
     SGIMgrasState *s = opaque;
     uint64_t value;
-    uint64_t sequence = s->trace_sequence++;
+    uint64_t sequence = qatomic_fetch_inc(&s->trace_sequence);
     const char *why;
 
     if (!sgi_head_work_enter()) {
@@ -1977,12 +2045,35 @@ static MemTxResult mgras_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
         value = mgras_read(s, addr, size);
     }
     sgi_head_work_leave();
-    trace_sgi_mgras_mmio(sequence, addr, value, size, false);
-    if (addr != MGRAS_COMMAND && addr != MGRAS_MAPPING) {
-        trace_sgi_mgras_control_mmio(sequence, addr, value, size, false);
-    }
+    mgras_trace_read(sequence, addr, value, size);
     *data = value;
     return MEMTX_OK;
+}
+
+static MemTxResult mgras_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
+                                   unsigned size, MemTxAttrs attrs)
+{
+    SGIMgrasState *s = opaque;
+    bool done;
+
+    if (!bql_locked() && mgras_read_is_lockless(s, addr, size)) {
+        if (!sgi_head_work_enter()) {
+            *data = 0;
+            return MEMTX_ACCESS_ERROR;
+        }
+        done = mgras_poll(s, addr, size, data);
+        sgi_head_work_leave();
+        if (done) {
+            /* Only a test reads it, and a lost count under two vCPUs is fine. */
+            qatomic_set(&s->test_fast_polls,
+                        qatomic_read(&s->test_fast_polls) + 1);
+            mgras_trace_read(qatomic_fetch_inc(&s->trace_sequence), addr,
+                             *data, size);
+            return MEMTX_OK;
+        }
+    }
+    BQL_LOCK_GUARD();
+    return mgras_mmio_read_locked(opaque, addr, data, size);
 }
 
 static MemTxResult mgras_mmio_write(void *opaque, hwaddr addr,
@@ -1991,9 +2082,11 @@ static MemTxResult mgras_mmio_write(void *opaque, hwaddr addr,
 {
     SGIMgrasState *s = opaque;
     bool counted = sgi_pi_gfx_store_counted();
-    uint64_t sequence = s->trace_sequence++;
+    uint64_t sequence;
     const char *why;
 
+    BQL_LOCK_GUARD();
+    sequence = qatomic_fetch_inc(&s->trace_sequence);
     trace_sgi_mgras_mmio(sequence, addr, value, size, true);
     if (addr != MGRAS_COMMAND && addr != MGRAS_MAPPING) {
         trace_sgi_mgras_control_mmio(sequence, addr, value, size, true);
@@ -2058,7 +2151,7 @@ static void mgras_reset_enter(Object *obj, ResetType type)
     s->hq_vector_dest_upper = s->hq_vector_dest_lower = s->hq_vectors = 0;
     memset(s->plain, 0, sizeof(s->plain));
     s->mapping = 0;
-    s->flag_shadow = 0;
+    qatomic_set(&s->flag_shadow, 0);
     /* An idle master reads done; its reset value is unmeasured. */
     s->nic_control = MGRAS_NIC_DONE;
     s->error = s->error_addr = s->error_width = 0;
@@ -2202,6 +2295,8 @@ static bool mgras_build_widget(SGIXioBoardState *board, Error **errp)
     s->ge[1] = g_new0(uint32_t, SGI_MGRAS_GE_WORDS);
     memory_region_init_io(&s->regs, OBJECT(s), &mgras_ops, s,
                            "sgi-mgras.regs", SGI_MGRAS_MMIO_SIZE);
+    /* Polls skip the BQL; this also drops the guard, as a wait needs. */
+    memory_region_enable_lockless_io(&s->regs);
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->regs);
     address_space_init(&s->fabric_as, s->fabric, "sgi-mgras.fabric");
     board->cpu_face = &s->regs;
@@ -2748,6 +2843,10 @@ static void mgras_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
                         mgras_test_get_lent, NULL, NULL, NULL);
+    object_property_add_uint64_ptr(obj, "x-test-poll-refused",
+                                   &s->test_poll_refused, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-fast-polls",
+                                   &s->test_fast_polls, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-swaps", &s->swaps_seen,
@@ -2775,6 +2874,7 @@ static const Property mgras_properties[] = {
     DEFINE_PROP_BOOL("x-engine-inline", SGIMgrasState, engine_inline, false),
     DEFINE_PROP_BOOL("x-test-option-window", SGIMgrasState,
                      test_option_window, false),
+    DEFINE_PROP_BOOL("x-test-hold-bh", SGIMgrasState, test_hold_bh, false),
     DEFINE_PROP_LINK("fabric", SGIMgrasState, fabric, TYPE_MEMORY_REGION,
                      MemoryRegion *),
     /*

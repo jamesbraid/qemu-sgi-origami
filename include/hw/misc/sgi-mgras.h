@@ -215,6 +215,9 @@ struct SGIMgrasState {
     bool test_mark_in_compose;
     bool test_mark_after_wait;
     uint32_t test_compose_delay_ms; /* x-test-compose-delay-ms: slow compose */
+    bool test_hold_bh;          /* x-test-hold-bh: no pump from the BH */
+    uint64_t test_fast_polls;   /* polls answered without the BQL */
+    uint64_t test_poll_refused; /* polls the engine refused: lock missing */
 };
 
 /* Whether `name` is a board the "product" property accepts. */
