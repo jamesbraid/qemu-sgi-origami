@@ -6109,9 +6109,529 @@ static void test_unwired_pci_interrupt(void)
     qtest_quit(qts);
 }
 
+/*
+ * An IX-brick under two SHubs (NASID 0 and 2) on the ia64 x-ix-brick-test
+ * machine: the bottom PIC's interrupts leave by port 10, the top PIC's by 11.
+ */
+#define IX_GLOBAL(node) (0x800000000ULL + (((uint64_t)(node) * 2) << 38))
+#define IX_WIDGET(node, w) (IX_GLOBAL(node) + ((uint64_t)(w) << 24))
+#define IX_CFG(node, w, dev) (IX_WIDGET(node, w) + 0x20000 + (dev) * 0x1000)
+#define IX_EVENT 0x110010000ULL
+#define IX_II_INT0 0x110000000ULL
+#define IX_II_ACCESS 0x1c00118ULL
+#define IX_CACHEABLE 0x3000000000ULL
+/* A PIC interrupt destination: bit 47, the NASID in 46:36, SH_II_INT0. */
+#define IX_INT_TARGET(nasid) \
+    ((1ULL << 47) | ((uint64_t)(nasid) << 36) | IX_II_INT0)
+#define IX_BOTTOM 12
+#define IX_TOP 13
+#define IX_MIDDLE 15
+#define IX_ARGS "-machine x-ix-brick-test"
+
+static QTestState *ix_start(const char *extra)
+{
+    QTestState *qts = qtest_initf("%s %s", IX_ARGS, extra);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    return qts;
+}
+
+/* The first IRR word of processor N, from the all-processor register dump. */
+static uint64_t ix_irr(QTestState *qts, unsigned cpu)
+{
+    g_autofree char *regs = qtest_hmp(qts, "info registers -a");
+    g_autofree char *tag = g_strdup_printf("CPU#%u", cpu);
+    const char *line = strstr(regs, tag);
+
+    g_assert_nonnull(line);
+    line = strstr(line, "SAPIC IRR: ");
+    g_assert_nonnull(line);
+    return g_ascii_strtoull(line + strlen("SAPIC IRR: "), NULL, 16);
+}
+
+/* Each host port enters the crossbar by its own link, and both are alive. */
+static void test_ix_crossbar_host_ports(void)
+{
+    QTestState *qts = ix_start("");
+
+    for (unsigned node = 0; node < 2; node++) {
+        const uint64_t w0 = IX_WIDGET(node, 0);
+
+        /* The crossbar's identity: part 0xd100, whichever port asks. */
+        g_assert_cmphex((qtest_readl(qts, w0) >> 12) & 0xffff, ==, 0xd100);
+        /* Status bits 9:6 name the link the access came in by. */
+        g_assert_cmphex((qtest_readl(qts, w0 + 8) >> 6) & 0xf, ==, 10 + node);
+        /* Links 10 to 13 and 15 are present and alive; 14 is not. */
+        for (unsigned link = 10; link < 16; link++) {
+            uint64_t port = w0 + 0x100 + (link - 8) * 0x40;
+
+            g_assert_cmphex(qtest_readl(qts, port + 0x38) & 0x20, ==,
+                            link == 14 ? 0 : 0x20);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/* Both ports reach the same three PICs, each a PIC with two heads. */
+static void test_ix_host_ports_reach_the_same_pics(void)
+{
+    static const unsigned pics[] = { IX_BOTTOM, IX_TOP, IX_MIDDLE };
+    QTestState *qts = ix_start("");
+
+    for (unsigned node = 0; node < 2; node++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(pics); i++) {
+            const uint64_t w = IX_WIDGET(node, pics[i]);
+
+            g_assert_cmphex((qtest_readl(qts, w) >> 12) & 0xffff, ==, 0xd102);
+            g_assert_cmphex((qtest_readl(qts, w + PIC_HEAD_OFFSET) >> 12) &
+                            0xffff, ==, 0xd112);
+        }
+    }
+    /* A store through port 10 reads back through port 11, and the reverse. */
+    qtest_writeq(qts, IX_WIDGET(0, IX_TOP) + 0x20, 0x0f20f20f);
+    g_assert_cmphex(qtest_readq(qts, IX_WIDGET(1, IX_TOP) + 0x20), ==,
+                    0x0f20f20f);
+    g_assert_cmphex(qtest_readq(qts, IX_WIDGET(1, IX_BOTTOM) + 0x20), !=,
+                    0x0f20f20f);
+    qtest_writeq(qts, IX_WIDGET(1, IX_TOP) + 0x20, 0x0f00f20f);
+    g_assert_cmphex(qtest_readq(qts, IX_WIDGET(0, IX_TOP) + 0x20), ==,
+                    0x0f00f20f);
+    qtest_quit(qts);
+}
+
+/* The IO9's three functions, on the bottom PIC's bus 1, in either order. */
+static void ix_io9_enumerates(bool ethernet_first)
+{
+    QTestState *qts = qtest_initf(
+        "-machine x-ix-brick-test,io9-ethernet-first=%s "
+        "-nic user,model=bcm570x", ethernet_first ? "on" : "off");
+    unsigned scsi = ethernet_first ? 4 : 3;
+    unsigned ethernet = ethernet_first ? 3 : 4;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    for (unsigned node = 0; node < 2; node++) {
+        g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_BOTTOM, 1)), ==,
+                        0x100a10a9);
+        g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_BOTTOM, scsi)), ==,
+                        0x12161077);
+        g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_BOTTOM, ethernet)),
+                        ==, 0x164514e4);
+        g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_BOTTOM, 2)), ==,
+                        0xffffffff);
+        /* Bus 2 (head 1) and the other PICs hold no IO9. */
+        g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_BOTTOM, 1) +
+                                    PIC_HEAD_OFFSET), ==, 0xffffffff);
+        for (unsigned dev = 1; dev < 5; dev++) {
+            g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_TOP, dev)), ==,
+                            0xffffffff);
+            g_assert_cmphex(qtest_readl(qts, IX_CFG(node, IX_MIDDLE, dev)),
+                            ==, 0xffffffff);
+        }
+    }
+    qtest_quit(qts);
+}
+
+static void test_ix_io9_scsi_first(void)
+{
+    ix_io9_enumerates(false);
+}
+
+static void test_ix_io9_ethernet_first(void)
+{
+    ix_io9_enumerates(true);
+}
+
+/* Without a "-nic" the IO9's Ethernet slot is empty. */
+static void test_ix_io9_no_nic(void)
+{
+    QTestState *qts = ix_start("");
+
+    g_assert_cmphex(qtest_readl(qts, IX_CFG(0, IX_BOTTOM, 1)), ==, 0x100a10a9);
+    g_assert_cmphex(qtest_readl(qts, IX_CFG(0, IX_BOTTOM, 3)), ==, 0x12161077);
+    g_assert_cmphex(qtest_readl(qts, IX_CFG(0, IX_BOTTOM, 4)), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+static void ix_wait_irr(QTestState *qts, unsigned cpu, uint64_t expect)
+{
+    for (unsigned i = 0; i < 500 && ix_irr(qts, cpu) != expect; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(ix_irr(qts, cpu), ==, expect);
+}
+
+/* The IOC4's INTA reaches input 0 of the bottom PIC: a serial interrupt. */
+static void test_ix_io9_interrupt_reaches_pic(void)
+{
+    QTestState *qts = ix_start("");
+    const uint64_t w = IX_WIDGET(1, IX_BOTTOM);
+    const uint64_t bar = w + 0x200000 + 0x100000;
+
+    qtest_writel(qts, IX_CFG(1, IX_BOTTOM, 1) + 0x10, 0x100000);
+    qtest_writel(qts, IX_CFG(1, IX_BOTTOM, 1) + 4, 2);
+    g_assert_cmphex(qtest_readq(qts, w + 0x100) & 1, ==, 0);
+    /* Input 0 aimed at SHub 0, so the set packet reaches its processor. */
+    qtest_writeq(qts, w + 0x130, (0x37ULL << 48) | IX_INT_TARGET(0));
+    qtest_writeq(qts, w + 0x108, 1);
+    qtest_writel(qts, bar + 0x10, 0xffffffff);
+    qtest_writeb(qts, bar + 0x380 + (1 ^ 3), 0x02);
+    g_assert_cmphex(qtest_readq(qts, w + 0x100) & 1, ==, 1);
+    ix_wait_irr(qts, 0, 1ULL << 0x37);
+    g_assert_cmphex(ix_irr(qts, 1), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Force pin 0 of @pic's head 0 at @nasid's SHub, as the PROM aims one. */
+static void ix_force_interrupt(QTestState *qts, unsigned pic, unsigned nasid,
+                               unsigned vector)
+{
+    const uint64_t w = IX_WIDGET(0, pic);
+
+    qtest_writeq(qts, w + 0x130, ((uint64_t)vector << 48) |
+                 IX_INT_TARGET(nasid));
+    qtest_writeq(qts, w + 0x180, 1);
+    qtest_clock_step(qts, 2000);
+}
+
+static uint64_t ix_event_bits(QTestState *qts, unsigned node)
+{
+    return qtest_readq(qts, IX_GLOBAL(node) + IX_EVENT) >> 29 & 3;
+}
+
+/* The bottom PIC's interrupt leaves by port 10 and reaches SHub 0 alone. */
+static void test_ix_interrupt_port_a(void)
+{
+    QTestState *qts = ix_start("");
+
+    ix_force_interrupt(qts, IX_BOTTOM, 0, 0x34);
+    ix_wait_irr(qts, 0, 1ULL << 0x34);
+    g_assert_cmphex(ix_irr(qts, 1), ==, 0);
+    g_assert_cmphex(ix_event_bits(qts, 0), ==, 1);
+    g_assert_cmphex(ix_event_bits(qts, 1), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The top PIC's interrupt leaves by port 11 and reaches SHub 1 alone. */
+static void test_ix_interrupt_port_b(void)
+{
+    QTestState *qts = ix_start("");
+
+    ix_force_interrupt(qts, IX_TOP, 2, 0x35);
+    ix_wait_irr(qts, 1, 1ULL << 0x35);
+    g_assert_cmphex(ix_irr(qts, 0), ==, 0);
+    g_assert_cmphex(ix_event_bits(qts, 1), ==, 1);
+    g_assert_cmphex(ix_event_bits(qts, 0), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The port decides, not the target: a port 10 packet for NASID 2 is lost. */
+static void test_ix_interrupt_follows_the_port(void)
+{
+    QTestState *qts = ix_start("");
+
+    ix_force_interrupt(qts, IX_BOTTOM, 2, 0x36);
+    g_usleep(100000);
+    g_assert_cmphex(ix_irr(qts, 0), ==, 0);
+    g_assert_cmphex(ix_irr(qts, 1), ==, 0);
+    g_assert_cmphex(ix_event_bits(qts, 0), ==, 0);
+    g_assert_cmphex(ix_event_bits(qts, 1), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The PROM stores +0x38 twice: the field clear, then the value. */
+static void ix_set_host_field(QTestState *qts, uint64_t w, unsigned host,
+                              uint64_t address)
+{
+    qtest_writeq(qts, w + 0x38, address);
+    qtest_writeq(qts, w + 0x38, ((uint64_t)host << 48) | address);
+}
+
+/* The widget id in +0x38 bits 51:48 picks the host, whatever the board set. */
+static void test_ix_interrupt_host_field(void)
+{
+    QTestState *qts = ix_start("");
+    const uint64_t w = IX_WIDGET(0, IX_BOTTOM);
+
+    /* The bottom PIC's board default is port 10: 0xb sends it to SHub 1. */
+    ix_set_host_field(qts, w, 0xb, 0);
+    ix_force_interrupt(qts, IX_BOTTOM, 2, 0x39);
+    ix_wait_irr(qts, 1, 1ULL << 0x39);
+    g_assert_cmphex(ix_irr(qts, 0), ==, 0);
+    /* And 0xa back to SHub 0. */
+    ix_set_host_field(qts, w, 0xa, 0);
+    ix_force_interrupt(qts, IX_BOTTOM, 0, 0x3a);
+    ix_wait_irr(qts, 0, 1ULL << 0x3a);
+    /* A widget id that is no host port goes nowhere. */
+    ix_set_host_field(qts, w, 0xc, 0);
+    ix_force_interrupt(qts, IX_BOTTOM, 0, 0x3b);
+    g_usleep(100000);
+    g_assert_cmphex(ix_irr(qts, 0), ==, 1ULL << 0x3a);
+    qtest_quit(qts);
+}
+
+/* A clear field, or the gap between the two PROM stores, uses the property. */
+static void test_ix_interrupt_host_field_clear(void)
+{
+    QTestState *qts = ix_start("");
+    const uint64_t w = IX_WIDGET(0, IX_TOP);
+
+    /* The top PIC's board default is port 11, to SHub 1; 0xa goes to SHub 0. */
+    ix_set_host_field(qts, w, 0xa, 0);
+    ix_force_interrupt(qts, IX_TOP, 0, 0x30);
+    ix_wait_irr(qts, 0, 1ULL << 0x30);
+    /* The first store of the next call clears the field: the property. */
+    qtest_writeq(qts, w + 0x38, 0);
+    ix_force_interrupt(qts, IX_TOP, 2, 0x31);
+    ix_wait_irr(qts, 1, 1ULL << 0x31);
+    /* The second store sets it again. */
+    qtest_writeq(qts, w + 0x38, 0xaULL << 48);
+    ix_force_interrupt(qts, IX_TOP, 0, 0x32);
+    ix_wait_irr(qts, 0, (1ULL << 0x30) | (1ULL << 0x32));
+    /* Cleared for good, it stays on the property. */
+    qtest_writeq(qts, w + 0x38, 0);
+    ix_force_interrupt(qts, IX_TOP, 2, 0x33);
+    ix_wait_irr(qts, 1, (1ULL << 0x31) | (1ULL << 0x33));
+    qtest_quit(qts);
+}
+
+/* The error interrupt carries the same field: bits 47:0 are the address. */
+static void test_ix_error_interrupt_host_field(void)
+{
+    QTestState *qts = ix_start("");
+    const uint64_t w = IX_WIDGET(0, IX_BOTTOM);
+
+    ix_set_host_field(qts, w, 0xb, IX_INT_TARGET(2));
+    qtest_writeq(qts, w + 0x128, 0x3c);
+    /* Enable the invalid-address error, then take one: a 32-bit store. */
+    qtest_writeq(qts, w + 0x108, 1U << 24);
+    qtest_writel(qts, w + 0x78, 0xdeadbeef);
+    ix_wait_irr(qts, 1, 1ULL << 0x3c);
+    g_assert_cmphex(ix_irr(qts, 0), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The error address stops at bit 51: bits 51:48 are the host, 52 up is not. */
+static void test_ix_error_interrupt_address_limit(void)
+{
+    QTestState *qts = ix_start("");
+    const uint64_t w = IX_WIDGET(0, IX_BOTTOM);
+
+    qtest_writeq(qts, w + 0x128, 0x3c);
+    qtest_writeq(qts, w + 0x108, 1U << 24);
+    qtest_writeq(qts, w + 0x38, (1ULL << 52) | (0xbULL << 48) |
+                 IX_INT_TARGET(2));
+    qtest_writel(qts, w + 0x78, 0xdeadbeef);
+    g_usleep(100000);
+    g_assert_cmphex(ix_irr(qts, 1), ==, 0);
+    /* The same address without bit 52 is taken. */
+    ix_set_host_field(qts, w, 0xb, IX_INT_TARGET(2));
+    qtest_writel(qts, w + 0x78, 0xdeadbeef);
+    ix_wait_irr(qts, 1, 1ULL << 0x3c);
+    qtest_quit(qts);
+}
+
+static void ix_dma_prop(QTestState *qts, const char *name, uint64_t value)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine/peripheral/dma0', "
+                             "'property': %s, 'value': %" PRIu64 "}}",
+                             name, value);
+
+    g_assert(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+}
+
+/* The card writes @length seeded bytes at PCI address @address. */
+static void ix_dma_write(QTestState *qts, uint64_t address, unsigned length,
+                         unsigned seed)
+{
+    ix_dma_prop(qts, "test-address", address);
+    ix_dma_prop(qts, "test-length", length);
+    ix_dma_prop(qts, "test-seed", seed);
+    ix_dma_prop(qts, "test-command", 1);
+}
+
+/* A card on bus 1 of the bottom PIC reaches the SHub DIR_MAP's port names. */
+static void test_ix_dma_follows_the_host_port(void)
+{
+    QTestState *qts = qtest_initf(
+        "%s -device sgi-bridge-dma-test,bus=pic-bottom-head-0.0,addr=2,"
+        "id=dma0", IX_ARGS);
+    const uint64_t w = IX_WIDGET(0, IX_BOTTOM);
+    const uint64_t node1 = (2ULL << 38) | IX_CACHEABLE;
+    uint8_t buf[64], expect[64], zero[64] = { 0 };
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    /* Only SHub 1 lets widget 12 reach its memory. */
+    qtest_writeq(qts, IX_GLOBAL(1) + IX_II_ACCESS, 0xff01);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine/peripheral/dma0', "
+                             "'property': 'test-master-enable', "
+                             "'value': true}}");
+    for (unsigned i = 0; i < sizeof(expect); i++) {
+        expect[i] = 0x30 + i;
+    }
+    /* Port 11, NASID 2: the bytes land in node 1's memory. */
+    qtest_writeq(qts, w + 0x80, (11ULL << 20) | (2 << 5));
+    ix_dma_write(qts, 0x80010000ULL, sizeof(buf), 0x30);
+    qtest_memread(qts, node1 | 0x10000, buf, sizeof(buf));
+    g_assert_cmpmem(buf, sizeof(buf), expect, sizeof(expect));
+    /* Port 10 has no inbound access at SHub 0, whichever node it aims at. */
+    qtest_writeq(qts, w + 0x80, 10ULL << 20);
+    ix_dma_write(qts, 0x80010000ULL, sizeof(buf), 0x30);
+    qtest_memread(qts, IX_CACHEABLE | 0x10000, buf, sizeof(buf));
+    g_assert_cmpmem(buf, sizeof(buf), zero, sizeof(zero));
+    qtest_writeq(qts, w + 0x80, (10ULL << 20) | (2 << 5));
+    ix_dma_write(qts, 0x80020000ULL, sizeof(buf), 0x30);
+    qtest_memread(qts, node1 | 0x20000, buf, sizeof(buf));
+    g_assert_cmpmem(buf, sizeof(buf), zero, sizeof(zero));
+    /* Once SHub 0 allows it, port 10 reaches node 0 and also node 1. */
+    qtest_writeq(qts, IX_GLOBAL(0) + IX_II_ACCESS, 0xff01);
+    ix_dma_write(qts, 0x80020000ULL, sizeof(buf), 0x30);
+    qtest_memread(qts, node1 | 0x20000, buf, sizeof(buf));
+    g_assert_cmpmem(buf, sizeof(buf), expect, sizeof(expect));
+    qtest_writeq(qts, w + 0x80, 10ULL << 20);
+    ix_dma_write(qts, 0x80010000ULL, sizeof(buf), 0x30);
+    qtest_memread(qts, IX_CACHEABLE | 0x10000, buf, sizeof(buf));
+    g_assert_cmpmem(buf, sizeof(buf), expect, sizeof(expect));
+    qtest_quit(qts);
+}
+
+/* 64-bit direct DMA names its host port in bits 63:60 and swaps on bit 55. */
+static void test_ix_direct64_dma_follows_the_host_port(void)
+{
+    QTestState *qts = qtest_initf(
+        "%s -device sgi-bridge-dma-test,bus=pic-bottom-head-0.0,addr=2,"
+        "id=dma0", IX_ARGS);
+    const uint64_t node1 = (2ULL << 38) | IX_CACHEABLE;
+    const uint64_t port11 = (11ULL << 60) | (2ULL << 36);
+    uint8_t buf[8];
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writeq(qts, IX_GLOBAL(1) + IX_II_ACCESS, 0xff01);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine/peripheral/dma0', "
+                             "'property': 'test-master-enable', "
+                             "'value': true}}");
+    ix_dma_write(qts, port11 | 0x30000, sizeof(buf), 0x10);
+    qtest_memread(qts, node1 | 0x30000, buf, sizeof(buf));
+    for (unsigned i = 0; i < sizeof(buf); i++) {
+        g_assert_cmphex(buf[i], ==, 0x10 + i);
+    }
+    /* Swap set: each 32-bit data phase arrives reversed. */
+    ix_dma_write(qts, port11 | (1ULL << 55) | 0x40000, sizeof(buf), 0x10);
+    qtest_memread(qts, node1 | 0x40000, buf, sizeof(buf));
+    for (unsigned i = 0; i < sizeof(buf); i++) {
+        g_assert_cmphex(buf[i], ==, 0x10 + (i ^ 3));
+    }
+    /* Port 10 has no inbound access at SHub 0. */
+    ix_dma_write(qts, (10ULL << 60) | (2ULL << 36) | 0x50000, sizeof(buf),
+                 0x10);
+    qtest_memread(qts, node1 | 0x50000, buf, sizeof(buf));
+    for (unsigned i = 0; i < sizeof(buf); i++) {
+        g_assert_cmphex(buf[i], ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* What the PIC cannot take is refused when the machine @options builds it. */
+static void ix_refused_options(const char *options, const char *message)
+{
+    const char *binary = getenv("QTEST_QEMU_BINARY");
+    g_autofree char *err = NULL;
+    g_autofree char *command = NULL;
+    int status;
+
+    g_assert_nonnull(binary);
+    /* A machine that does start would run on: the timeout fails it fast. */
+    command = g_strdup_printf("timeout 60 %s %s -display none -S -accel qtest",
+                              binary, options);
+    g_assert_true(g_spawn_command_line_sync(command, NULL, &err, &status,
+                                            NULL));
+    g_assert_cmpint(status, !=, 0);
+    g_assert_nonnull(strstr(err, message));
+}
+
+static void ix_refused(const char *fault, const char *message)
+{
+    g_autofree char *options =
+        g_strdup_printf("-machine x-ix-brick-test,fault=%s", fault);
+
+    ix_refused_options(options, message);
+}
+
+/* The SHub profile joins the enclosure only when asked, and only it can. */
+static void test_ix_enclosure_policy(void)
+{
+    ix_refused("1", "requires an unused enclosure policy");
+    ix_refused("2", "enclosure=on needs the SHub profile");
+}
+
+/* In an enclosure the property is a host widget id: 10 and 11, no other. */
+static void test_ix_interrupt_widget_property(void)
+{
+    const char *global = "-machine x-ix-brick-test "
+                         "-global sgi-pic.enclosure-interrupt-widget=%u";
+
+    for (unsigned widget = 10; widget <= 11; widget++) {
+        g_autofree char *args = g_strdup_printf(global, widget);
+        QTestState *qts = qtest_initf("%s", args);
+
+        qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+        qtest_quit(qts);
+    }
+    for (unsigned widget = 0; widget <= 12; widget += 12) {
+        g_autofree char *args = g_strdup_printf(global, widget);
+
+        ix_refused_options(args, "enclosure-interrupt-widget is the host "
+                           "hub's widget id");
+    }
+}
+
+static void ix_register_tests(void)
+{
+    qtest_add_func("/sgi-pic/ix-brick/crossbar-host-ports",
+                   test_ix_crossbar_host_ports);
+    qtest_add_func("/sgi-pic/ix-brick/host-ports-reach-the-same-pics",
+                   test_ix_host_ports_reach_the_same_pics);
+    qtest_add_func("/sgi-pic/ix-brick/io9-scsi-first",
+                   test_ix_io9_scsi_first);
+    qtest_add_func("/sgi-pic/ix-brick/io9-ethernet-first",
+                   test_ix_io9_ethernet_first);
+    qtest_add_func("/sgi-pic/ix-brick/io9-no-nic", test_ix_io9_no_nic);
+    qtest_add_func("/sgi-pic/ix-brick/io9-interrupt-reaches-pic",
+                   test_ix_io9_interrupt_reaches_pic);
+    qtest_add_func("/sgi-pic/ix-brick/interrupt-port-a",
+                   test_ix_interrupt_port_a);
+    qtest_add_func("/sgi-pic/ix-brick/interrupt-port-b",
+                   test_ix_interrupt_port_b);
+    qtest_add_func("/sgi-pic/ix-brick/interrupt-host-field",
+                   test_ix_interrupt_host_field);
+    qtest_add_func("/sgi-pic/ix-brick/interrupt-host-field-clear",
+                   test_ix_interrupt_host_field_clear);
+    qtest_add_func("/sgi-pic/ix-brick/error-interrupt-host-field",
+                   test_ix_error_interrupt_host_field);
+    qtest_add_func("/sgi-pic/ix-brick/error-interrupt-address-limit",
+                   test_ix_error_interrupt_address_limit);
+    qtest_add_func("/sgi-pic/ix-brick/interrupt-follows-the-port",
+                   test_ix_interrupt_follows_the_port);
+    qtest_add_func("/sgi-pic/ix-brick/dma-follows-the-host-port",
+                   test_ix_dma_follows_the_host_port);
+    qtest_add_func("/sgi-pic/ix-brick/direct64-dma-follows-the-host-port",
+                   test_ix_direct64_dma_follows_the_host_port);
+    qtest_add_func("/sgi-pic/ix-brick/interrupt-widget-property",
+                   test_ix_interrupt_widget_property);
+    qtest_add_func("/sgi-pic/ix-brick/enclosure-policy",
+                   test_ix_enclosure_policy);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    if (g_str_equal(qtest_get_arch(), "ia64")) {
+        ix_register_tests();
+        return g_test_run();
+    }
     qtest_add_func("/sgi-pic/short-device-io-windows",
                    test_short_device_io_windows);
     qtest_add_func("/sgi-pic/short-device-io-attributes-boundaries",

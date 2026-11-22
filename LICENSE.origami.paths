@@ -983,6 +983,7 @@ tests/qtest/fixtures/sgi-dma-word-test.c
 tests/qtest/fixtures/sgi-heart-xtalk-test.c
 tests/qtest/fixtures/sgi-hub-test.c
 tests/qtest/fixtures/sgi-iommu-notifier-test.c
+tests/qtest/fixtures/sgi-ix-brick-test.c
 tests/qtest/fixtures/sgi-pi-gfx-test-head.c
 tests/qtest/fixtures/sgi-router-test.c
 tests/qtest/fixtures/sgi-xbow-transport-test.c

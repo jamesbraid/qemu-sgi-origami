@@ -14,6 +14,10 @@
 #include "hw/misc/sgi-xbow.h"
 #include "hw/misc/sgi-xio-port.h"
 #include "hw/misc/sgi-xio-widget.h"
+#include "hw/misc/sgi-ioc4.h"
+#include "hw/scsi/qlogic-isp.h"
+#include "hw/core/or-irq.h"
+#include "net/net.h"
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_device.h"
@@ -49,6 +53,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIPICHead, SGI_PIC_HEAD)
 #define PIC_SHORT_DEVICE_BASE 0x200
 #define PIC_INT_PCI_MASTER_TIMEOUT BIT_ULL(11)
 #define PIC_PXBOW_IDENTITY_REVISION 3
+#define PIC_HOST_B_WIDGET 11
 #define TYPE_SGI_PIC_IOMMU "sgi-pic-iommu"
 #define TYPE_SGI_PIC_FIXTURE "sgi-pic-fixture"
 #define TYPE_SGI_PIC_V1_TEST "sgi-pic-v1-test"
@@ -164,6 +169,14 @@ struct SGIPICHead {
     AddressSpace denied_as;
 };
 
+/* One crossbar port the enclosure's host cable meets: 10, or 11 if wired. */
+typedef struct SGIPICHostPort {
+    MemoryRegion face;
+    SGIXioPeer peer;
+    bool enabled;
+    bool connected;
+} SGIPICHostPort;
+
 struct SGIPICState {
     SysBusDevice parent_obj;
     SGIPICHead head[2];
@@ -218,17 +231,25 @@ struct SGIPICState {
      * packet enters the enclosure crossbar at this PIC's own port, through
      * an alias of that port's packet ingress, carrying the port as its
      * source. The middle PIC owns the crossbar (enclosure_crossbar) and
-     * hands the host port's traffic to the cabled Bedrock (host_peer).
+     * hands each host port's traffic to its cabled host.
      */
     bool enclosure_crossbar;
     bool enclosure_as_initialized;
-    bool host_connected;
     uint8_t enclosure_port;
     MemoryRegion *enclosure_ingress;
     MemoryRegion enclosure_out;
     AddressSpace enclosure_as;
-    MemoryRegion enclosure_host_face;
-    SGIXioPeer host_peer;
+    SGIPICHostPort host[2];
+    /* Host port B's views of the widgets, as port A's pxbow_* ones. */
+    MemoryRegion host_b_widget_zero;
+    MemoryRegion host_b_routed_widgets[SGI_XBOW_WIDGETS];
+    uint16_t host_b_routed_widgets_initialized;
+    /* Join the enclosure under the SHub profile (the other has it built in). */
+    bool enclosure;
+    /* The host widget id a PIC's interrupts go to until +0x38 sets one. */
+    uint8_t interrupt_widget;
+    /* IO9 device numbers: Ethernet 3 and SCSI 4 when set, else the reverse. */
+    bool io9_ethernet_first;
 };
 
 /* The profile is migrated as its number, so a new one goes last. */
@@ -274,6 +295,12 @@ static bool pic_uses_enclosure_profile(const SGIPICState *s)
 {
     return s->compatibility_profile ==
         SGI_MODEL_PIC_COMPATIBILITY_PROFILE_PIC_REV3_ENCLOSURE_EXPERIMENTAL;
+}
+
+/* The enclosure transport: its own profile, or the SHub profile's property. */
+static bool pic_in_enclosure(const SGIPICState *s)
+{
+    return pic_uses_enclosure_profile(s) || s->enclosure;
 }
 
 /*
@@ -422,36 +449,59 @@ static MemTxResult pic_send_typed(SGIPICState *pic, hwaddr address,
                                   void *buffer, size_t size, bool write,
                                   const SGIXioSource *source)
 {
-    MemTxResult result = sgi_xio_peer_packet_rw(&pic->peer, address, buffer,
-                                                size, write, source,
-                                                (SGIXioPacketAttrs) { 0 });
+    MemTxResult result;
 
+    if (pic_in_enclosure(pic)) {
+        return pic_enclosure_send(pic, address, buffer, size, write);
+    }
+    result = sgi_xio_peer_packet_rw(&pic->peer, address, buffer, size, write,
+                                    source, (SGIXioPacketAttrs) { 0 });
     pic->linked_packet_count++;
     pic->last_linked_result = result;
     return result;
 }
 
-static MemTxResult pic_send_interrupt(SGIPICState *pic, hwaddr address,
+/*
+ * The host's widget id, in bits 51:48 of the head's +0x38, is where the stock
+ * PROM aims every PIC of an IX-brick. Clear, the board's choice.
+ */
+static unsigned pic_interrupt_host(const SGIPICHead *head)
+{
+    unsigned field = (REG(head, 0x38) >> 48) & 0xf;
+
+    if (field && pic_uses_shub_profile(head->pic)) {
+        return field;
+    }
+    return head->pic->interrupt_widget;
+}
+
+static MemTxResult pic_send_interrupt(SGIPICHead *head, hwaddr address,
                                       void *buffer, size_t size,
                                       const SGIXioSource *source)
 {
+    SGIPICState *pic = head->pic;
+    unsigned host = pic_interrupt_host(head);
     SGIXioPortClass *pc;
     MemTxResult result;
 
-    if (pic_uses_enclosure_profile(pic)) {
+    if (pic_in_enclosure(pic)) {
         if (address >= (UINT64_C(1) << 48) ||
             size > (UINT64_C(1) << 48) - address) {
             pic->linked_packet_count++;
             pic->last_linked_result = MEMTX_DECODE_ERROR;
             return MEMTX_DECODE_ERROR;
         }
-        /*
-         * The destination entries carry no widget field, so the packet
-         * goes to the host port the cable meets, the only host there is.
-         */
-        return pic_enclosure_send(pic,
-                                  ((hwaddr)pic->pxbow_host_widget <<
-                                   SGI_XIO_PACKET_ADDRESS_BITS) | address,
+        /* An outer PIC cannot see the crossbar's ports: it checks the ids. */
+        if (host != pic->pxbow_host_widget && host != PIC_HOST_B_WIDGET) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sgi-pic: interrupt host widget 0x%x is no host "
+                          "port\n", host);
+            pic->linked_packet_count++;
+            pic->last_linked_result = MEMTX_DECODE_ERROR;
+            return MEMTX_DECODE_ERROR;
+        }
+        return pic_enclosure_send(pic, ((hwaddr)host <<
+                                        SGI_XIO_PACKET_ADDRESS_BITS) | address,
                                   buffer, size, true);
     }
     if (!source || !source->widget_known || source->widget > 15 ||
@@ -522,7 +572,7 @@ static MemTxResult pic_linked_rw(void *opaque, hwaddr addr, void *buffer,
     unsigned widget = (direct >> 20) & 0xf;
     hwaddr packet = widget * SGI_XIO_PACKET_SIZE + addr;
 
-    if (!pic_uses_enclosure_profile(pic)) {
+    if (!pic_in_enclosure(pic)) {
         return pic_send_typed(pic, packet, buffer, size, write, &source);
     }
     return pic_enclosure_dma(dma, packet, buffer, size, write);
@@ -702,7 +752,7 @@ static MemTxResult pic_direct64_send(void *opaque, hwaddr packet,
         .widget = REG(head, 0x20) & 0xf,
     };
 
-    if (pic_uses_enclosure_profile(head->pic)) {
+    if (pic_in_enclosure(head->pic)) {
         return pic_enclosure_dma(dma, packet, buffer, size, write);
     }
     return pic_send_typed(head->pic, packet, buffer, size, write, &source);
@@ -1442,7 +1492,7 @@ static bool pic_packet(SGIPICHead *s, unsigned pin, bool set)
         } else {
             stq_be_p(packet, word);
         }
-        result = pic_send_interrupt(s->pic, address, packet, sizeof(packet),
+        result = pic_send_interrupt(s, address, packet, sizeof(packet),
                                     &source);
     } else if (!s->pic->target[widget]) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -2049,7 +2099,7 @@ static void pic_cpu_write_be(void *opaque, hwaddr addr, uint64_t value,
                 MemTxResult result;
 
                 stq_be_p(packet, number | SGI_XIO_INTERRUPT_SET);
-                result = pic_send_interrupt(head->pic, destination, packet,
+                result = pic_send_interrupt(head, destination, packet,
                                             sizeof(packet), &source);
                 if (trace_event_get_state_backends(
                         TRACE_SGI_PIC_INTERRUPT_PACKET)) {
@@ -2676,15 +2726,18 @@ static bool pic_xio_enclosure_connect(SGIPICState *s, unsigned int index,
                    index);
         return false;
     }
-    if (index == s->pxbow_host_widget) {
-        if (DEVICE(s)->realized || s->host_connected || peer->switched ||
+    if (index == s->pxbow_host_widget ||
+        (s->host[1].enabled && index == PIC_HOST_B_WIDGET)) {
+        SGIPICHostPort *host = &s->host[index != s->pxbow_host_widget];
+
+        if (DEVICE(s)->realized || host->connected || peer->switched ||
             !peer->port) {
             error_setg(errp, "the PIC enclosure crossbar takes one host "
-                       "before it realizes");
+                       "per host port before it realizes");
             return false;
         }
-        s->host_peer = *peer;
-        s->host_connected = true;
+        host->peer = *peer;
+        host->connected = true;
         return true;
     }
     return sgi_xio_port_connect(OBJECT(&s->pxbow), index, peer, errp);
@@ -2696,7 +2749,7 @@ static bool pic_xio_connect(Object *port, unsigned int index,
     SGIPICState *s = SGI_PIC(port);
     SGIXioPortClass *pc;
 
-    if (pic_uses_enclosure_profile(s)) {
+    if (pic_in_enclosure(s)) {
         return pic_xio_enclosure_connect(s, index, peer, errp);
     }
     if (index || DEVICE(s)->realized ||
@@ -2897,22 +2950,22 @@ bool sgi_pic_join_pxbow(SGIPICState *s, SGIPICState *owner,
 }
 
 /*
- * What the host port's link delivers: each packet goes to the cabled
- * Bedrock as a typed packet from the crossbar port it entered by. A
+ * What a host port's link delivers: each packet goes to the cabled
+ * host as a typed packet from the crossbar port it entered by. A
  * packet with no source attached comes from the crossbar's own widget 0,
  * whose interrupt is the only traffic written into a face directly.
  */
-static MemTxResult pic_enclosure_host_rw(SGIPICState *s, hwaddr addr,
+static MemTxResult pic_enclosure_host_rw(SGIPICHostPort *host, hwaddr addr,
                                          void *buffer, size_t size,
                                          bool write, MemTxAttrs attrs)
 {
     SGIXioSource source = { .widget_known = true, .widget = 0 };
 
-    if (!s->host_connected) {
+    if (!host->connected) {
         return MEMTX_DECODE_ERROR;
     }
     sgi_xio_source_from_attrs(attrs, &source);
-    return sgi_xio_peer_packet_rw(&s->host_peer, addr, buffer, size, write,
+    return sgi_xio_peer_packet_rw(&host->peer, addr, buffer, size, write,
                                   &source, (SGIXioPacketAttrs) { 0 });
 }
 
@@ -2957,8 +3010,7 @@ bool sgi_pic_enable_enclosure_crossbar(SGIPICState *s, uint64_t span,
                     BIT(13 - SGI_XBOW_FIRST_WIDGET);
     uint16_t widgets;
 
-    if (DEVICE(s)->realized || s->pxbow_enabled ||
-        !pic_uses_enclosure_profile(s)) {
+    if (DEVICE(s)->realized || s->pxbow_enabled || !pic_in_enclosure(s)) {
         error_setg(errp, "PIC enclosure crossbar requires an unused "
                    "enclosure policy before realization");
         return false;
@@ -2992,13 +3044,14 @@ bool sgi_pic_enable_enclosure_crossbar(SGIPICState *s, uint64_t span,
                                   &s->cpu_widget, &s->widget, errp)) {
         return false;
     }
-    memory_region_init_io(&s->enclosure_host_face, OBJECT(s),
-                          &pic_enclosure_host_ops, s,
+    s->host[0].enabled = true;
+    memory_region_init_io(&s->host[0].face, OBJECT(s),
+                          &pic_enclosure_host_ops, &s->host[0],
                           "pic.enclosure-host",
                           SGI_XIO_WIDGETS * SGI_XIO_PACKET_SIZE);
-    s->enclosure_host_face.disable_reentrancy_guard = true;
+    s->host[0].face.disable_reentrancy_guard = true;
     if (!sgi_xbow_attach_endpoint(&s->pxbow, s->pxbow_host_widget, NULL,
-                                  &s->enclosure_host_face, errp)) {
+                                  &s->host[0].face, errp)) {
         return false;
     }
     memory_region_init_alias(
@@ -3022,6 +3075,147 @@ MemoryRegion *sgi_pic_enclosure_widget_view(SGIPICState *s,
     }
     return widget ? pic_pxbow_routed_widget(s, widget, errp) :
                     &s->pxbow_widget_zero;
+}
+
+/* Host port B: the IX-brick's second XIO connector, on crossbar port 11. */
+bool sgi_pic_enclosure_add_host_b(SGIPICState *s, Error **errp)
+{
+    SGIPICHostPort *host = &s->host[1];
+    DeviceState *xbow = DEVICE(&s->pxbow);
+    uint16_t links;
+
+    if (DEVICE(s)->realized || !s->enclosure_crossbar || host->enabled) {
+        error_setg(errp, "PIC enclosure host port B is added once, to an "
+                   "enclosure crossbar before realization");
+        return false;
+    }
+    memory_region_init_io(&host->face, OBJECT(s), &pic_enclosure_host_ops,
+                          host, "pic.enclosure-host-b",
+                          SGI_XIO_WIDGETS * SGI_XIO_PACKET_SIZE);
+    host->face.disable_reentrancy_guard = true;
+    if (!sgi_xbow_attach_endpoint(&s->pxbow, PIC_HOST_B_WIDGET, NULL,
+                                  &host->face, errp)) {
+        return false;
+    }
+    links = object_property_get_uint(OBJECT(xbow), "links-present",
+                                     &error_abort) | BIT(PIC_HOST_B_WIDGET);
+    qdev_prop_set_uint16(xbow, "links-present", links);
+    qdev_prop_set_uint16(xbow, "startup-links-alive", links);
+    qdev_prop_set_uint16(xbow, "link-reset-restore-alive", links);
+    memory_region_init_alias(&s->host_b_widget_zero, OBJECT(s),
+                             "pic.pxbow-widget-zero-b",
+                             sgi_xbow_ingress(&s->pxbow, PIC_HOST_B_WIDGET),
+                             0, s->pxbow.span);
+    host->enabled = true;
+    return true;
+}
+
+MemoryRegion *sgi_pic_enclosure_host_view(SGIPICState *s,
+                                          unsigned int host_widget,
+                                          unsigned int widget, Error **errp)
+{
+    if (host_widget == s->pxbow_host_widget) {
+        return sgi_pic_enclosure_widget_view(s, widget, errp);
+    }
+    if (!s->enclosure_crossbar || !s->host[1].enabled ||
+        host_widget != PIC_HOST_B_WIDGET || widget >= SGI_XBOW_WIDGETS) {
+        error_setg(errp, "PIC enclosure has no host port 0x%x widget 0x%x",
+                   host_widget, widget);
+        return NULL;
+    }
+    if (!widget) {
+        return &s->host_b_widget_zero;
+    }
+    if (!(s->host_b_routed_widgets_initialized & BIT(widget))) {
+        g_autofree char *name =
+            g_strdup_printf("pic.pxbow-routed-widget%u-b", widget);
+
+        memory_region_init_alias(
+            &s->host_b_routed_widgets[widget], OBJECT(s), name,
+            sgi_xbow_ingress(&s->pxbow, PIC_HOST_B_WIDGET),
+            (uint64_t)widget * s->pxbow.span, PIC_WIDGET_SIZE);
+        s->host_b_routed_widgets_initialized |= BIT(widget);
+    }
+    return &s->host_b_routed_widgets[widget];
+}
+
+/* The Altix 350 riser's INTx rule: INTA/INTC of device d reach input d - 1. */
+static void pic_wire_io9_intx(SGIPICState *pic)
+{
+    DeviceState *head = sgi_pic_head_device(pic, 0);
+
+    for (unsigned input = 0; input < 8; input++) {
+        unsigned dev = input < 4 ? input + 1 : input - 3;
+        unsigned first = input < 4 ? 0 : 1;
+        DeviceState *gate = qdev_new(TYPE_OR_IRQ);
+        g_autofree char *name = g_strdup_printf("io9-intx-or[%u]", input);
+
+        object_property_add_child(OBJECT(pic), name, OBJECT(gate));
+        object_unref(OBJECT(gate));
+        qdev_prop_set_uint16(gate, "num-lines", 2);
+        qdev_realize(gate, NULL, &error_abort);
+        qdev_connect_gpio_out(gate, 0, qdev_get_gpio_in(head, input));
+        for (unsigned k = 0; k < 2; k++) {
+            qdev_connect_gpio_out_named(head, "pci-intx",
+                                        dev * PCI_NUM_PINS + first + 2 * k,
+                                        qdev_get_gpio_in(gate, k));
+        }
+    }
+}
+
+PCIDevice *sgi_pic_add_io9(SGIPICState *pic, MemoryRegion *tod,
+                           const uint8_t *mac, Error **errp)
+{
+    PCIBus *bus = sgi_pic_pci_bus(pic, 0);
+    unsigned scsi = pic->io9_ethernet_first ? 4 : 3;
+    unsigned ethernet = pic->io9_ethernet_first ? 3 : 4;
+    PCIDevice *ioc4, *isp, *nic;
+    NICInfo *nd;
+
+    if (!qdev_is_realized(DEVICE(pic))) {
+        error_setg(errp, "the IO9 goes on a realized PIC");
+        return NULL;
+    }
+    ioc4 = pci_new(PCI_DEVFN(1, 0), TYPE_SGI_IOC4);
+    qdev_prop_set_bit(DEVICE(ioc4), "attach-compat", true);
+    if (tod) {
+        object_property_set_link(OBJECT(ioc4), "clock", OBJECT(tod),
+                                 &error_abort);
+    }
+    if (!pci_realize_and_unref(ioc4, bus, errp)) {
+        return NULL;
+    }
+    isp = pci_new(PCI_DEVFN(scsi, 0), TYPE_QLOGIC_ISP12160);
+    /* The EFI driver stores bit 3 and requires it to read back. */
+    qdev_prop_set_bit(DEVICE(isp), "cfg1-sxp-select", true);
+    if (!pci_realize_and_unref(isp, bus, errp)) {
+        return NULL;
+    }
+    /* The NIC exists only when a "-nic" names a bcm570x. */
+    if (mac && qemu_find_nic_info("bcm570x", false, NULL)) {
+        nic = pci_new(PCI_DEVFN(ethernet, 0), "bcm570x");
+        qdev_prop_set_string(DEVICE(nic), "model", "bcm5701");
+        /* The PIC is a PCI-X bus: the driver wants the PCI-X capability. */
+        qdev_prop_set_bit(DEVICE(nic), "pci-x", true);
+        /* tg3 learns of link changes from the status block. */
+        qdev_prop_set_bit(DEVICE(nic), "link-change-status", true);
+        /* Linux's tg3 needs a power-management capability to probe. */
+        qdev_prop_set_bit(DEVICE(nic), "pm-cap", true);
+        nd = qemu_find_nic_info("bcm570x", true, NULL);
+        if (nd && !nd->mac_generated && memcmp(nd->macaddr.a, mac, 6)) {
+            error_setg(errp, "-nic mac= conflicts with the machine's "
+                       "address; set the machine's mac= instead");
+            object_unref(OBJECT(nic));
+            return NULL;
+        }
+        qemu_configure_nic_device(DEVICE(nic), true, NULL);
+        qdev_prop_set_macaddr(DEVICE(nic), "mac", mac);
+        if (!pci_realize_and_unref(nic, bus, errp)) {
+            return NULL;
+        }
+    }
+    pic_wire_io9_intx(pic);
+    return ioc4;
 }
 
 bool sgi_pic_attach_pxbow_packet_endpoint(SGIPICState *s,
@@ -3201,6 +3395,17 @@ static void pic_realize(DeviceState *dev, Error **errp)
                    "pic-rev3-bedrock is only for qtest fixtures");
         return;
     }
+    if (s->enclosure && !pic_uses_shub_profile(s)) {
+        error_setg(errp, "PIC enclosure=on needs the SHub profile; the "
+                   "enclosure profile has it built in");
+        return;
+    }
+    if (pic_in_enclosure(s) && s->interrupt_widget != 10 &&
+        s->interrupt_widget != PIC_HOST_B_WIDGET) {
+        error_setg(errp, "PIC enclosure-interrupt-widget is the host hub's "
+                   "widget id, 10 or 11");
+        return;
+    }
     if ((pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s)) &&
         s->test_fixture) {
         error_setg(errp, "PIC runtime profile cannot enable test-fixture");
@@ -3210,16 +3415,18 @@ static void pic_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "PIC migration test state is available only in qtest");
         return;
     }
-    if (pic_uses_enclosure_profile(s)) {
+    if (pic_in_enclosure(s)) {
         if (!s->enclosure_ingress) {
             error_setg(errp, "PIC enclosure policy requires a crossbar port "
                        "before realization");
             return;
         }
-        if (s->enclosure_crossbar && !s->host_connected) {
-            error_setg(errp, "PIC enclosure crossbar requires its host link "
-                       "before realization");
-            return;
+        for (i = 0; s->enclosure_crossbar && i < 2; i++) {
+            if (s->host[i].enabled && !s->host[i].connected) {
+                error_setg(errp, "PIC enclosure crossbar requires its host "
+                           "link before realization");
+                return;
+            }
         }
     } else if (pic_uses_linked_transport(s) && !s->peer_connected) {
         error_setg(errp, "PIC linked transport requires a typed peer before "
@@ -3279,7 +3486,7 @@ static void pic_realize(DeviceState *dev, Error **errp)
         address_space_init(&s->widget_as, &s->widget, "pic.widget-inbound");
         s->widget_as_initialized = true;
     }
-    if (pic_uses_enclosure_profile(s)) {
+    if (pic_in_enclosure(s)) {
         memory_region_init_alias(&s->enclosure_out, OBJECT(s),
                                  "pic.enclosure-out", s->enclosure_ingress, 0,
                                  memory_region_size(s->enclosure_ingress));
@@ -3374,6 +3581,11 @@ static void pic_class_init(ObjectClass *klass, const void *data)
                           pxbow_pic_widget, 15),
         DEFINE_PROP_UINT8("pxbow-revision", SGIPICState,
                           pxbow_revision, 5),
+        DEFINE_PROP_BOOL("enclosure", SGIPICState, enclosure, false),
+        DEFINE_PROP_UINT8("enclosure-interrupt-widget", SGIPICState,
+                          interrupt_widget, 10),
+        DEFINE_PROP_BOOL("io9-ethernet-first", SGIPICState,
+                         io9_ethernet_first, false),
         DEFINE_PROP_UINT8("req64-slots-head0", SGIPICState,
                           req64_slots[0], 0),
         DEFINE_PROP_UINT8("req64-slots-head1", SGIPICState,

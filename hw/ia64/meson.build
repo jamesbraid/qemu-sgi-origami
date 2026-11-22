@@ -8,7 +8,8 @@ ia64_ss.add(when: 'CONFIG_SGI_SN2_NODE',
 ia64_ss.add(when: 'CONFIG_ALTIX350_TEST_FIXTURES',
             if_true: files('sgi-shub-test.c', 'sgi-sn2-node-test.c',
                            'sgi-nl4-router-test.c',
-                           '../../tests/qtest/fixtures/ia64-purge-test.c'))
+                           '../../tests/qtest/fixtures/ia64-purge-test.c',
+                           '../../tests/qtest/fixtures/sgi-ix-brick-test.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX350',
             if_true: [files('sgi-altix350.c',
                             '../mips/sgi/machine-storage.c',

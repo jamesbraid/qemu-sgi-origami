@@ -392,7 +392,14 @@ qtests_alpha = ['boot-serial-test'] + \
 
 qtests_avr = [ 'boot-serial-test' ]
 
-qtests_ia64 = ['ia64-cpu-test'] + \
+# One registration for the MIPS register tests and the IX-brick under SHubs.
+sgi_pic_qtests = \
+  ((config_all_devices.has_key('CONFIG_SGI_PIC') and
+    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
+    config_all_devices.has_key('CONFIG_PCI_BRIDGE')) or
+   config_all_devices.has_key('CONFIG_ALTIX350') ? ['sgi-pic-test'] : [])
+
+qtests_ia64 = ['ia64-cpu-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
    ['sgi-altix350-test', 'sgi-shub-test', 'sgi-sn2-node-test',
     'sgi-nl4-router-test'] : [])
@@ -791,10 +798,11 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_IOC4') and \
    config_all_devices.has_key('CONFIG_SGI_XBRIDGE') ? \
     ['sgi-ioc4-test'] : []) + \
+  sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_SGI_PIC') and
    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
    config_all_devices.has_key('CONFIG_PCI_BRIDGE') ?
-    ['sgi-pic-test', 'sgi-pic-little-endian-test'] : []) + \
+    ['sgi-pic-little-endian-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ATI_R300') and
    config_all_devices.has_key('CONFIG_SGI_PIC') and
    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
