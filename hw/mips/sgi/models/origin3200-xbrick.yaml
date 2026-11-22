@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Origin 3200 reference composition with an X-brick: the dual-C-brick
-# bundle, its I-brick on the first C-brick, and an X-brick on the second.
+# Origin 3200 composition with an X-brick on its second four-processor
+# C-brick.
 # Resolve before validation or generation.
 configuration_version: 1
-# A reference on the Origin 3200 rules: the emulator builds no X- or
-# P-brick yet.
-model_role: reference
 layers:
   - layers/architectures/sn1.yaml
   - layers/assemblies/ip35.yaml
-  - layers/products/origin3200.yaml
+  - layers/products/origin3200-xbrick.yaml
 connector_population:
   - component: c0-link-connector
     occupancy: cabled
@@ -24,6 +21,9 @@ connector_population:
     provenance: vendor-document
     sources: ["007-4240-002 printed pages 124 and 125: the LINK (NI) connector joins a C-brick to another C-brick when the system has no R-brick"]
 module_instances:
+  # module_role marks c0, the bottom C-brick that carries the console and
+  # the I-brick, as the console node. No source gives the two C-bricks'
+  # L1s a master and slave designation, and this asserts none.
   - model: layers/modules/c-brick.yaml
     prefix: c0-
     module_role: MASTER
@@ -55,14 +55,12 @@ module_instances:
     prefix: xbrick-
     parent: rack
     bus_bindings: {host-port-a-xio: c1-xio-ii}
-xio_cables:
-  - id: c1-to-xbrick
-    ends: [c1-xio-ii-connector, xbrick-port-a]
-    provenance: vendor-document
-    sources: ["007-4240-002 printed page 124: the XIO (II) connector joins a C-brick to an I-, P- or X-brick", "007-4240-002 printed page 125, Table 4-2: a C-brick has one XIO (II) connector"]
-    notes: >-
-      Each C-brick has one XIO (II) connector and the first carries the
-      I-brick, so the X-brick hangs off the second. Port A is this
-      composition's choice; which rear connector is port A is unknown.
-      The four XIO slots are left unresolved: no X-brick board has a
-      reviewed contract yet.
+links:
+  # The two C-brick L1s reach each other over the NUMAlink cable
+  # (108-0240-002 printed page 2-47).
+  - kind: l1-peer
+    source: c0-l1
+    target: c1-l1
+  - kind: l1-peer
+    source: c1-l1
+    target: c0-l1

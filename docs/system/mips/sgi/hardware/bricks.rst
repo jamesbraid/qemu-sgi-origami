@@ -77,7 +77,7 @@ which the compiler refuses to compile. Facts are rated as described in
      - Layer, built in the Onyx 3000
    * - X-brick
      - Legacy :term:`XIO` expansion (one XBridge)
-     - Layer, reference composition
+     - Layer, built in the Origin 3200 with an X-brick
    * - NUMAlink module
      - Eight-port router for Origin 300 base modules
      - Layer, reference composition
@@ -1772,28 +1772,44 @@ X-brick XIO slots
 The ``x-brick`` layer holds the one XBridge, ports A and B for compute
 nodes and one XIO slot on each of ports 8, 9, C and D, slots 1 to 4 in
 that order (*established*, :src:`108-0240-002 pp. 2-32, 2-33`,
-Figure 2-25). The figure draws nothing on the PCI ports E and F, so the
-layer declares no PCI bus. The slots stay unresolved in the catalogue:
-no XIO board is specified for them.
+Figure 2-25). The figure draws nothing on the PCI ports E and F and one
+vendor slide says PCI is not used in an X-brick. An XBridge answers at
+both PCI ports whether or not a card hangs on them, so the layer builds
+the two heads at widgets 14 and 15, as the V-brick layer does
+(*inferred*; a widget scan of a real X-brick would settle it). The slots
+carry no board: no board the brick supports has a reviewed model.
 
 An Origin 3200 C-brick has one ``XIO (II)`` connector (*established*,
 :src:`007-4240-002 p. 125`). With the I-brick on the first C-brick, an
-X-brick hangs off the second, and ``origin3200-xbrick`` is that
-composition. It cables the X-brick at port A as a choice
+X-brick hangs off the second, and ``-M origin3000,topology=origin3200-xbrick``
+is that composition. The owner's guide allows the X-brick in an
+Origin 3200 and places it between the I-brick and the top C-brick
+(:src:`007-4240-002 pp. 15, 149`, *established* as product description).
+The model cables it at port A and puts it in rack slot U11 as choices
 (*approximation*). Whether rear connector ``XIO 10`` or ``XIO 11`` is
 port A is *unknown*, because the two guides disagree. A source that ties a
-connector label to a port would settle it. The layer records the brick's
-L1 type letter as ``X`` (``0x58``, Linux ``ksys/l1.h``), which IRIX 6.5.30
-and the stock IP35 PROM 6.210 name an X-brick with module class ``x``,
-expecting a 400 MHz link, *software expectation*. Nothing is built from
-the letter. The XBridge revision and the widget numbers a C-brick sees
-for the slots are *unknown*; only an X-brick widget inventory would
-settle them.
+connector label to a port would settle it.
 
-The builder qtest does build this layout. It places Origin 2000 PCI
-carrier cards in slots 1, 2 and 4 as stand-ins (*approximation*), leaves
+The brick's L1 is the L1 model's X personality, which the ``vbrick``
+profile implements: it answers brick type ``X`` (``0x58``, Linux
+``ksys/l1.h``) and names its logic board ``XBRICK`` (*inferred*; no
+X-brick L1 is captured). The builder accepts a module's brick type ``X``
+only under that profile. IRIX 6.5.30 and the stock IP35 PROM 6.210 name
+a brick that answers ``X`` an ``Xbrick`` with module class ``x``,
+expecting a 400 MHz link (*software expectation*). The XBridge revision
+and the widget numbers a C-brick sees for the slots are *unknown*; only an
+X-brick widget inventory would settle them.
+
+The manual numbers the slots 1, 2, 3, 4 on ports 8, 9, C, D, while the
+software orders the same widgets 1, 3, 2, 4. The model keeps the manual's
+ports and fits no board, so whether a slot accepts a given board,
+including the ones the guides list for the X-brick, is *unproven* here.
+A separate builder qtest places Origin 2000 PCI carrier cards in slots 1,
+2 and 4 of a synthetic X-brick as stand-ins (*approximation*), leaves
 slot 3 empty, and reaches each card only from the C-brick cabled at the
-chip's host port.
+chip's host port. The product qtest checks the cabling, the L1 profile
+and that port A answers an XBridge at the X-brick's host port and nothing
+answers at its slot ports.
 
 .. _sgi-bricks-numalink-module:
 
@@ -1899,8 +1915,7 @@ X-brick layer (four slots on ports 8, 9, C and D, port B and the slots on
 the crossbar, no L1 type), the P-brick layer (three crossbars, the four
 Figure 2-24 links, two slots on each chip's buses), that each brick hangs
 off the second C-brick of its Origin 3200 composition, that the X-brick
-counts against the I/O-brick limit and that the X-brick composition does
-not compile.
+counts against the I/O-brick limit.
 
 ``scripts/tests/test_sgi_model_rack_numbers.py`` checks the ``rack_numbers``
 schema and each rule above on the Origin 3800 with its bricks moved into

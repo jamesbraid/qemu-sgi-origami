@@ -2123,14 +2123,14 @@ static bool sgi_machine_refuse_unbuilt_records(const SGIModelTopology *t,
         for (int64_t i = 0; owner && i < m->controller_index; i++) {
             owner = owner->next;
         }
-        /*
-         * A C-brick's type letter is built by the C-brick L1 profile,
-         * which answers it; any other catalogued letter has no profile.
-         */
+        /* Only the C-brick and X-brick letters have an L1 profile. */
         if (m->brick_type &&
-            !(!strcmp(m->brick_type, "C") && m->controller_index >= 0 &&
-              owner && owner->value->l1 && owner->value->l1->has_profile &&
-              owner->value->l1->profile == SGI_MODEL_L1_PROFILE_CBRICK)) {
+            !(m->controller_index >= 0 && owner && owner->value->l1 &&
+              owner->value->l1->has_profile &&
+              ((!strcmp(m->brick_type, "C") &&
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_CBRICK) ||
+               (!strcmp(m->brick_type, "X") &&
+                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_VBRICK)))) {
             error_setg(errp, "topology '%s' module '%s' names L1 brick type "
                        "'%s'; brick types from the catalogue are not built "
                        "yet", t->name, m->id, m->brick_type);

@@ -3254,8 +3254,7 @@ class Origin3000BrickTests(unittest.TestCase):
                     root / "origin300-two-chassis.yaml")
 
     def test_composition_may_keep_the_product_as_a_reference(self):
-        for path in (INPUTS / "origin3200-xbrick.yaml",
-                     INPUTS / "origin3200-pbrick.yaml"):
+        for path in (INPUTS / "origin3200-pbrick.yaml",):
             with self.subTest(path=path.name):
                 machine = self.resolve(path)["machine"]
                 self.assertEqual(machine["model_role"], "reference")
@@ -3268,7 +3267,7 @@ class Origin3000BrickTests(unittest.TestCase):
             shutil.copytree(INPUTS, root, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("*.json"))
             shutil.copy(INPUTS / "system-model.schema.json", root)
-            path = root / "origin3200-xbrick.yaml"
+            path = root / "origin3200-pbrick.yaml"
             path.write_text(path.read_text().replace(
                 "model_role: reference", "model_role: emulation-target"))
             with self.assertRaisesRegex(
@@ -3317,8 +3316,8 @@ class Origin3000BrickTests(unittest.TestCase):
         self.assertEqual(
             sorted(bid for bid, item in buses.items()
                    if item["master"] == "xbrick-xbridge-crossbar"),
-            ["xbrick-port-b-xio", "xbrick-slot-1-xio", "xbrick-slot-2-xio",
-             "xbrick-slot-3-xio", "xbrick-slot-4-xio"])
+            ["xbrick-heads-xio", "xbrick-port-b-xio", "xbrick-slot-1-xio",
+             "xbrick-slot-2-xio", "xbrick-slot-3-xio", "xbrick-slot-4-xio"])
         self.assertFalse([bid for bid, item in buses.items()
                           if item["kind"] == "pci"])
         self.assertEqual(components["xbrick-brick"]["brick_type"], "X")
@@ -3347,7 +3346,7 @@ class Origin3000BrickTests(unittest.TestCase):
             bus_bindings={"host-port-a-xio": "c0-xio-ii"}))
         with self.assertRaisesRegex(
                 _resolver.ResolutionError,
-                "product 'origin3200' allows at most 2 of i-brick, p-brick, "
+                "product 'origin3200-xbrick' allows at most 2 of i-brick, p-brick, "
                 "x-brick, got 3"):
             _resolver.resolve_system_model(self.ORIGIN3200_XBRICK,
                                            composition)
@@ -3425,12 +3424,12 @@ class Origin3000BrickTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError, "model_role 'reference'"):
             compile_model(model)
 
-    def test_origin3200_xbrick_never_compiles(self):
+    def test_origin3200_pbrick_never_compiles(self):
         from sgi_model.model_compile import CompileError, compile_model
         # The composition keeps the product as a reference: the emulator
-        # builds no P-brick or X-brick.
+        # builds no P-brick.
         with self.assertRaisesRegex(CompileError, "model_role 'reference'"):
-            compile_model(self.resolve(self.ORIGIN3200_XBRICK))
+            compile_model(self.resolve(self.ORIGIN3200_PBRICK))
 
 
 class Origin3900Tests(unittest.TestCase):
