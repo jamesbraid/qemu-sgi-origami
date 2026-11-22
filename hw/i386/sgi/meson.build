@@ -9,3 +9,5 @@ i386_ss.add(when: 'CONFIG_SGI_LITHIUM_TEST_FIXTURE',
 i386_ss.add(when: 'CONFIG_PC87307', if_true: files('pc87307.c'))
 i386_ss.add(when: 'CONFIG_PC87307_TEST_FIXTURE',
             if_true: files('pc87307-test.c'))
+i386_ss.add(when: 'CONFIG_SGI_VISWS',
+            if_true: files('visws.c'))

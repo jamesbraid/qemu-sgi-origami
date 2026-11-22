@@ -55,7 +55,8 @@ Review. The chips HAL pages have had independent review
 (``software/visws/nt-hal.md``, its Review section, and chips commit
 ``2ccd2f20``). So has the reading of PROM 1.1005 from reset to the loader
 hand-off (chips commits ``ce7405d8``, ``a0abb8ad`` and ``be15d5ab``) and the
-audio page (``15ebb063``). The PROM has never been run, and "Gaps in this
+audio page (``15ebb063``). The PROM was first run on the model after that
+review (see "Firmware start and hand-off"), and "Gaps in this
 trace" in ``software/visws/boot-path.md`` lists the routines not read. The
 chips HAL hot-path page (``software/visws/hal-hot-path.md``) has had two
 independent reviews (chips commit ``7bf0cf82``).
@@ -108,6 +109,12 @@ processors on the 320 and up to four on the 540 (*approximation*, because the
 guides state the counts and no source selects the model's processor type).
 The processor type must have the model-specific registers, the memory type
 range registers and a local APIC.
+
+The machine types are ``visws320`` (one or two Pentium II, up to 1 GiB,
+board type 0) and ``visws540`` (one to four Pentium III, up to 2 GiB, board
+type 1). RAM is a multiple of 128 MiB and defaults to 128 MiB. ``-bios`` takes
+the flash image. The machines have no display, video, IEEE 1394 or host audio:
+the PROM's console is the first serial port, ``-serial``.
 
 Topology
 ========
@@ -895,7 +902,12 @@ protected, and the update package's file adds a 512-byte text header that
 the tool skips (*software expectation*, PROM 1.0006). The model implements the
 commands above with a persistent erasable backing store of 512 KiB at
 ``0xfff80000`` and the autoselect words ``0x20`` and ``0xd5``
-(*approximation*). The model takes the raw 512 KiB image.
+(*approximation*). The model takes the raw 512 KiB image, from ``-bios``,
+whose writes are not kept, or from ``-drive if=pflash``, whose writes are.
+The PROM's default console is the display, which the model lacks. When the
+environment sector of a ``-bios`` image is erased, the machine fills it with
+a valid environment holding only ``console=d``, the first serial port
+(*approximation*).
 
 Firmware start and hand-off
 ===========================
@@ -956,8 +968,16 @@ The main module then reads the board identification, sizes memory, maps its
 windows, sets up Lithium, wakes the other processors and writes the
 processor table, scans PCI, installs its devices, checks the processors and
 memory, and brings up the display and console before its first message
-(*software expectation*, PROM 1.1005). Whether the PROM, given these devices,
-reaches its menus is *unknown*: no run has been made. Windows NT boots
+(*software expectation*, PROM 1.1005). On the model PROM 1.1005 runs
+its self-test and then its console on the first serial port, with the
+environment above (*observed*). It prints its diagnostic report, waits for
+Esc, then reports that it cannot load a boot file and offers its menu. The
+report fails the Cobalt display test, the DIMM speed check, the first-start
+configuration check and, in about two runs in three, the real-time clock
+check (*observed*). The display and the memory controller's counter pair are
+not modelled to the self-test's expectation, and the clock check reads the
+seconds twice a fixed delay apart, which the one-gigahertz time-stamp counter
+of the emulator shortens (*inferred*). Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. The graphics, audio, video input and output, IEEE
 1394 and analog video option are unsupported by this page's contract.
@@ -1211,9 +1231,16 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Behaviour
      - Rating
      - What would settle it
-   * - Whether the PROM reaches its menus on the model
-     - *unknown*
-     - A run, with a trace
+   * - The self-test's display, DIMM speed and clock checks fail on the model
+     - *observed*
+     - A display model, what the DIMM speed check compares, and a
+       time-stamp counter at the speed the PROM assumes
+   * - General-purpose input and output bytes at ``0xfb0`` and the upper
+       CMOS bank at ``0x72`` are a board stand-in; the stock PIIX4's SMBus
+       sits at ``0xf40``; its IDE channels are wired to Lithium before the
+       8259 pair exists
+     - *approximation*
+     - The PIIX4 model's own registers and its SMBus base from a PROM trace
    * - RAM contiguous from 0, with no way to make a hole, against the
        inferred groups at 512 MiB multiples
      - *approximation*

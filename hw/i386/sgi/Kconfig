@@ -38,3 +38,17 @@ config PC87307_TEST_FIXTURE
     default y
     depends on TEST_DEVICES && PC87307
     select I8257
+
+config SGI_VISWS
+    bool
+    default y
+    depends on I386
+    select APIC
+    select EEPRO100_PCI
+    select PC87307
+    select PCKBD
+    select PFLASH_CFI02
+    select PIIX
+    select PORT92
+    select SGI_COBALT
+    select SGI_LITHIUM
