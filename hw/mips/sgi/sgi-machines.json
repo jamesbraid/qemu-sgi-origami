@@ -107617,6 +107617,10 @@
       "routers": [
         {
           "chip-inputs": 0,
+          "disabled-ports": [
+            7,
+            8
+          ],
           "id": "rbrick0-router",
           "module-index": 4,
           "node-ports": [
@@ -107633,6 +107637,10 @@
         },
         {
           "chip-inputs": 0,
+          "disabled-ports": [
+            7,
+            8
+          ],
           "id": "rbrick1-router",
           "module-index": 5,
           "node-ports": [

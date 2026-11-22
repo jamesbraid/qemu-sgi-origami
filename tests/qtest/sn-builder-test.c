@@ -11426,6 +11426,50 @@ static void test_origin3400_two_routers_cables(void)
 }
 
 /*
+ * The Origin 3400's R-bricks ship with ports 7 and 8 switched off: each
+ * router carries both as disabled and takes a cable on none of them, while
+ * ports 1 to 6 stay open. An eight-port R-brick, as the Origin 3800 uses,
+ * disables nothing.
+ */
+static void test_origin3400_six_port_routers(void)
+{
+    g_autofree char *prom = zero_prom_file("sn-builder-six-port-prom-XXXXXX");
+    static const char *const routers[] = {
+        "/machine/module4/router", "/machine/module5/router",
+    };
+    QTestState *qts;
+
+    qts = qtest_initf("-M origin3000,topology=origin3400-two-routers "
+                      "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
+                      " -bios %s -nodefaults -display none", prom);
+    for (unsigned int r = 0; r < G_N_ELEMENTS(routers); r++) {
+        g_assert_cmphex(qom_get_uint(qts, routers[r], "disabled-ports"), ==,
+                        0xc0);
+        for (unsigned int port = 7; port <= 8; port++) {
+            g_autofree char *name = g_strdup_printf("port%u-cable", port);
+            g_autoptr(QDict) reply = qtest_qmp(qts,
+                "{'execute':'qom-set','arguments':{'path':%s,"
+                "'property':%s,'value':'/machine/router-link-1'}}",
+                routers[r], name);
+            g_autofree char *want = g_strdup_printf("port %u is disabled",
+                                                    port);
+
+            g_assert_true(qdict_haskey(reply, "error"));
+            g_assert_nonnull(strstr(qdict_get_str(
+                qdict_get_qdict(reply, "error"), "desc"), want));
+        }
+    }
+    qtest_quit(qts);
+    qts = qtest_initf("-M origin3000,topology=origin3400 -cpu R12000 "
+                      "-smp 16 " SGI_UNRESERVED_RAM("16384M")
+                      " -bios %s -nodefaults -display none", prom);
+    g_assert_cmphex(qom_get_uint(qts, "/machine/module4/router",
+                                 "disabled-ports"), ==, 0);
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/*
  * The two-partition Origin 3400 (the smallest partitioned topology): two
  * C-bricks on R-brick ports 2 and 3, each with its own I-brick. Each C-brick's
  * controller holds its own partition ID, the I-bricks hold none of their own,
@@ -16410,6 +16454,8 @@ int main(int argc, char **argv)
                    test_origin3200_xbrick);
     qtest_add_func("sn/builder/origin3200/pbrick",
                    test_origin3200_pbrick);
+    qtest_add_func("sn/builder/origin3400/six-port-routers",
+                   test_origin3400_six_port_routers);
     qtest_add_func("sn/builder/origin3900/memory-node",
                    test_origin3900_memory_node);
     qtest_add_func("sn/builder/origin3900/memory-node-ii-link",

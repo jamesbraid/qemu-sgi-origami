@@ -221,6 +221,7 @@ hw/mips/sgi/models/layers/modules/p-brick.yaml
 hw/mips/sgi/models/layers/modules/pci-carrier.yaml
 hw/mips/sgi/models/layers/modules/pci-shoehorn.yaml
 hw/mips/sgi/models/layers/modules/r-brick.yaml
+hw/mips/sgi/models/layers/modules/r-brick-six-port.yaml
 hw/mips/sgi/models/layers/modules/ip53-tezro-module.yaml
 hw/mips/sgi/models/layers/modules/x-brick.yaml
 hw/mips/sgi/models/layers/products/fuel.yaml

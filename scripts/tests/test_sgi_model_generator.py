@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "1429e022baf0f54f875eeac1ce25370ec5768e565336de6a1747b7fe91f80d9c"
+    "6b49bc92381d65b38f771e742e7faf29c15d7794f584f9c488a7146d4dfc2874"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 222)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 223)
         self.assertEqual(len(discover_model_paths(INPUTS)), 64)
-        self.assertEqual(len(layers), 135)
+        self.assertEqual(len(layers), 136)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -1735,6 +1735,22 @@ class FuelTests(unittest.TestCase):
             self.assertEqual(ends["router-link-%d" % port],
                              [("router", 0, port), ("router", 1, port)])
         self.assertEqual(len(router_ports), 16)
+
+    def test_origin3400_routers_disable_ports_7_and_8(self):
+        """Only the two-router Origin 3400 carries six-port R-bricks; every
+        other router keeps all eight ports on (datasheet: R-brick)."""
+        catalogue = json.loads(_rendered()[
+            "hw/mips/sgi/sgi-machines.json"])
+        for item in catalogue["topologies"]:
+            disabled = {router["id"]: router.get("disabled-ports")
+                        for router in item["routers"]}
+            with self.subTest(topology=item["name"]):
+                if item["name"] == "origin3400-two-routers":
+                    self.assertEqual(
+                        disabled, {"rbrick0-router": [7, 8],
+                                   "rbrick1-router": [7, 8]})
+                else:
+                    self.assertEqual(set(disabled.values()) - {None}, set())
 
     def test_later_node_ibricks_list_their_ioc3_lines_and_adapters(self):
         """An I-brick on node n lists its IOC3 port A and record on the

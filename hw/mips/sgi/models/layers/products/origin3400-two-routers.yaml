@@ -41,7 +41,7 @@ layer:
   composition_rules:
     counts:
       - {bricks: [c-brick], min: 1, max: 8}
-      - {bricks: [r-brick], min: 2, max: 2}
+      - {bricks: [r-brick, r-brick-six-port], min: 2, max: 2}
       - {bricks: [i-brick, p-brick, x-brick], max: 8, require: i-brick}
     provenance: vendor-document
     sources: [007-4311-002-3400, 007-4311-002-bundles]

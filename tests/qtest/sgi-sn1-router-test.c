@@ -1699,6 +1699,34 @@ static void test_role_refused(void)
                           "-device sgi-sn1-router,role=0x6"));
 }
 
+/*
+ * A six-port R-brick has ports 7 and 8 switched off: a cable can be fitted
+ * to the other six and to neither of those two.
+ */
+static void test_disabled_ports(void)
+{
+    QTestState *s = qtest_init("-M none -cpu R10000 "
+        "-device sgi-sn1-router,id=r,disabled-ports=0xc0 "
+        "-device sgi-sn1-router,id=peer "
+        "-device sgi-net-cable,id=c,end0=r,end0-index=6,"
+        "end1=peer,end1-index=6 "
+        "-device sgi-net-cable,id=d,end0=r,end0-index=7,"
+        "end1=peer,end1-index=7");
+    QDict *reply;
+
+    qtest_qmp_assert_success(s, "{'execute':'qom-set','arguments':{"
+        "'path':'/machine/peripheral/r','property':'port6-cable',"
+        "'value':'/machine/peripheral/c'}}");
+    reply = qtest_qmp(s, "{'execute':'qom-set','arguments':{"
+        "'path':'/machine/peripheral/r','property':'port7-cable',"
+        "'value':'/machine/peripheral/d'}}");
+    g_assert_true(qdict_haskey(reply, "error"));
+    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(reply, "error"),
+                                          "desc"), "port 7 is disabled"));
+    qobject_unref(reply);
+    qtest_quit(s);
+}
+
 static void test_routing(void)
 {
     QTestState *s = qtest_init(ARGS);
@@ -2808,6 +2836,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/sn1-router/role", test_role);
     qtest_add_func("/sgi/sn1-router/role-pins", test_role_pins);
     qtest_add_func("/sgi/sn1-router/role-refused", test_role_refused);
+    qtest_add_func("/sgi/sn1-router/disabled-ports", test_disabled_ports);
     qtest_add_func("/sgi/sn1-router/partition-fence-state",
                    test_partition_fence_state);
     qtest_add_func("/sgi/sn1-router/routing", test_routing);

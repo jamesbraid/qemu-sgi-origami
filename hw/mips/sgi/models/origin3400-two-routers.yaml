@@ -97,14 +97,14 @@ connector_population:
     sources: ["007-4311-002 printed pages 36 and 37: a C-brick is cabled only to router port 2, 3, 4 or 5"]
   - component: rbrick0-port-7
     occupancy: empty
-    reason: Two R-bricks are joined on ports 1 and 6 only.
+    reason: An Origin 3400 R-brick ships with ports 7 and 8 switched off.
     provenance: vendor-document
-    sources: ["007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks", "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"]
+    sources: ["108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks", "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"]
   - component: rbrick0-port-8
     occupancy: empty
-    reason: Two R-bricks are joined on ports 1 and 6 only.
+    reason: An Origin 3400 R-brick ships with ports 7 and 8 switched off.
     provenance: vendor-document
-    sources: ["007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks", "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"]
+    sources: ["108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks", "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"]
   - component: rbrick1-port-4
     occupancy: empty
     reason: This composition puts two C-bricks on each R-brick, on ports 2 and 3.
@@ -117,14 +117,14 @@ connector_population:
     sources: ["007-4311-002 printed pages 36 and 37: a C-brick is cabled only to router port 2, 3, 4 or 5"]
   - component: rbrick1-port-7
     occupancy: empty
-    reason: Two R-bricks are joined on ports 1 and 6 only.
+    reason: An Origin 3400 R-brick ships with ports 7 and 8 switched off.
     provenance: vendor-document
-    sources: ["007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks", "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"]
+    sources: ["108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks", "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"]
   - component: rbrick1-port-8
     occupancy: empty
-    reason: Two R-bricks are joined on ports 1 and 6 only.
+    reason: An Origin 3400 R-brick ships with ports 7 and 8 switched off.
     provenance: vendor-document
-    sources: ["007-4311-002 printed pages 36 and 37: ports 1, 6, 7 and 8 join R-bricks", "007-4311-002 printed page 56: the 32-processor interconnect draws two cables between its two R-bricks"]
+    sources: ["108-xxxx-PR2 printed page 2-30: router ports 7 and 8 are disabled in the Origin 3400 R-bricks", "108-0301-001 printed pages 3-1 and 3-2: R-bricks ship with six ports enabled"]
   # @end
   # @generated model-xio-empty
   - component: c1-xio-ii-connector
@@ -150,12 +150,12 @@ connector_population:
     sources: ["108-0240-002 printed pages 2-28 and 2-29: I-brick ports A and B go to compute nodes"]
 module_instances:
   # @generated model-router-instances
-  - model: layers/modules/r-brick.yaml
+  - model: layers/modules/r-brick-six-port.yaml
     prefix: rbrick0-
     parent: rack
     # The two router-to-router cables are product buses.
     omit_buses: [port-1-cable, port-6-cable]
-  - model: layers/modules/r-brick.yaml
+  - model: layers/modules/r-brick-six-port.yaml
     prefix: rbrick1-
     parent: rack
     # The two router-to-router cables are product buses.

@@ -618,6 +618,9 @@
 #     pins: 0xe a MetaRouter, 0xc a repeat router; absent means
 #     ordinary (0xf)
 #
+# @disabled-ports: ports switched off, which take no cable (a
+#     six-port R-brick's 7 and 8); absent means every port is on
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelRouter',
@@ -630,7 +633,8 @@
             'serial': 'uint64',
             '*synthetic-diagnostics': 'bool',
             '*node-ports': ['uint8'],
-            '*role': 'uint8' } }
+            '*role': 'uint8',
+            '*disabled-ports': ['uint8'] } }
 
 ##
 # @SGIModelIoPeer:

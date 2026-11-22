@@ -54,6 +54,8 @@ struct SGISN1RouterState {
     bool unpowered;
     bool reset_held;
     uint8_t revision;
+    /* Bit n-1 set: port n is switched off, as a six-port R-brick's 7 and 8. */
+    uint8_t disabled_ports;
     /* The role nibble an L1 would drive onto the router's role pins. */
     uint8_t role;
     uint8_t synthetic_diagnostics;
@@ -731,6 +733,10 @@ static void router_check_cable(const Object *obj, const char *name,
         error_setg(errp, "invalid router cable property");
         return;
     }
+    if (value && (s->disabled_ports >> (port - 1) & 1)) {
+        error_setg(errp, "router port %u is disabled", port);
+        return;
+    }
     if (s->cables_locked && value != OBJECT(s->cable[port - 1])) {
         error_setg(errp, "machine network attachments are fixed");
     }
@@ -762,6 +768,7 @@ static void router_init(Object *obj)
 static const Property router_properties[] = {
     DEFINE_PROP_UINT8("chip-revision", SGISN1RouterState, revision, 1),
     DEFINE_PROP_UINT8("role", SGISN1RouterState, role, 0xf),
+    DEFINE_PROP_UINT8("disabled-ports", SGISN1RouterState, disabled_ports, 0),
 };
 
 static void router_class_init(ObjectClass *oc, const void *data)
