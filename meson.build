@@ -3898,9 +3898,12 @@ if have_sgi_gpu
         meson.project_source_root() / 'subprojects/sgi-engines/crates' / crate
       # One thread for the GPU core: its .cargo/config.toml asks for it, so
       # that tests do not open several NVIDIA devices at once, but a variable
-      # already in the environment wins over cargo's [env].
-      test('rust-' + crate + '-tests', sgi_gpu_cargo,
-           args: ['test', '--release', '--locked', '--manifest-path',
+      # already in the environment wins over cargo's [env]. The shell lifts
+      # the core size limit, so a crashing test binary leaves a core.
+      test('rust-' + crate + '-tests', sh,
+           args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
+                  sgi_gpu_cargo.full_path(),
+                  'test', '--release', '--locked', '--manifest-path',
                   crate_dir / 'Cargo.toml',
                   '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
            env: {'RUST_TEST_THREADS': crate == 'sgi-gpu-core' ? '1' : '8'},
