@@ -19,7 +19,6 @@
 #include "hw/i386/x86.h"
 #include "hw/ide/pci.h"
 #include "hw/input/i8042.h"
-#include "hw/intc/i8259.h"
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_device.h"
 #include "hw/southbridge/piix.h"
@@ -32,14 +31,12 @@
 #include "qemu/datadir.h"
 #include "cpu.h"
 #include "pc87307.h"
+#include "sgi-piix4.h"
 #include "sgi-cobalt.h"
 #include "sgi-lithium.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
-
-#define TYPE_VISWS_STANDIN "visws-piix4-standin"
-OBJECT_DECLARE_SIMPLE_TYPE(VisWSStandInState, VISWS_STANDIN)
 
 #define FLASH_BASE 0xfff80000
 #define FLASH_SIZE (512 * KiB)
@@ -49,12 +46,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(VisWSStandInState, VISWS_STANDIN)
 #define RAM_STEP (128 * MiB)
 #define PIIX4_DEVFN PCI_DEVFN(4, 0)
 #define ETHERNET_DEVFN PCI_DEVFN(3, 0)
-#define GPIO_PORT 0xfb0
-#define CMOS_PORT 0x72
-#define PIIX4_XBCS 0xcb
-#define PIIX4_XBCS_UPPER_CMOS BIT(2)
-#define SMBUS_PORT 0xf40
 #define BOARD_REVISION 0x11
+#define BOARD_TYPE_GPI 18   /* GPI18 to GPI21 */
 
 #define ENTRY_IDE_SECONDARY 2
 #define ENTRY_IDE_PRIMARY 4
@@ -72,137 +65,10 @@ struct VisWSState {
     X86MachineState parent;
 
     MemoryRegion unassigned;
-    qemu_irq pic[ISA_NUM_IRQS];
+    MemoryRegion flash_top;
+    MemoryRegion flash_lower;
+    MemoryRegion flash_extended;
 };
-
-/*
- * Stand-in for what stock piix4-isa lacks: the general-purpose input and
- * output bytes at 0xfb0, which carry the board type, and the upper CMOS bank
- * at 0x72 and 0x73. It goes when the PIIX4 model has them.
- */
-struct VisWSStandInState {
-    SysBusDevice parent_obj;
-
-    MemoryRegion gpio_io;
-    MemoryRegion cmos_io;
-    PCIDevice *piix4;
-    uint8_t board_type;
-    uint8_t out[4];
-    uint8_t cmos_index;
-    uint8_t cmos[128];
-};
-
-static const uint8_t gpo_reset[4] = { 0xff, 0xbf, 0xff, 0x7f };
-
-static uint64_t gpio_read(void *opaque, hwaddr addr, unsigned size)
-{
-    VisWSStandInState *s = opaque;
-
-    if (addr < 4) {
-        return addr == 2 ? s->board_type << 2 : 0;
-    }
-    return s->out[addr - 4];
-}
-
-static void gpio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
-{
-    VisWSStandInState *s = opaque;
-
-    if (addr < 4) {
-        qemu_log_mask(LOG_GUEST_ERROR, "visws: write to general-purpose "
-                      "input byte %u\n", (unsigned)addr);
-        return;
-    }
-    s->out[addr - 4] = val;
-}
-
-static const MemoryRegionOps gpio_ops = {
-    .read = gpio_read,
-    .write = gpio_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .impl = { .min_access_size = 1, .max_access_size = 1 },
-};
-
-/* The bank answers only while the PIIX4's extended-bank enable is set. */
-static uint64_t cmos_read(void *opaque, hwaddr addr, unsigned size)
-{
-    VisWSStandInState *s = opaque;
-
-    if (!(s->piix4->config[PIIX4_XBCS] & PIIX4_XBCS_UPPER_CMOS)) {
-        return 0xff;
-    }
-    return addr ? s->cmos[s->cmos_index] : 0xff;
-}
-
-static void cmos_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
-{
-    VisWSStandInState *s = opaque;
-
-    if (!(s->piix4->config[PIIX4_XBCS] & PIIX4_XBCS_UPPER_CMOS)) {
-        return;
-    }
-    if (addr) {
-        s->cmos[s->cmos_index] = val;
-    } else {
-        s->cmos_index = val & 0x7f;
-    }
-}
-
-static const MemoryRegionOps cmos_ops = {
-    .read = cmos_read,
-    .write = cmos_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .impl = { .min_access_size = 1, .max_access_size = 1 },
-};
-
-static void standin_reset_hold(Object *obj, ResetType type)
-{
-    VisWSStandInState *s = VISWS_STANDIN(obj);
-
-    memcpy(s->out, gpo_reset, sizeof(gpo_reset));
-    s->cmos_index = 0;
-}
-
-static void standin_init(Object *obj)
-{
-    VisWSStandInState *s = VISWS_STANDIN(obj);
-
-    memory_region_init_io(&s->gpio_io, obj, &gpio_ops, s,
-                          "visws-piix4-gpio", 8);
-    memory_region_init_io(&s->cmos_io, obj, &cmos_ops, s,
-                          "visws-piix4-upper-cmos", 2);
-    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->gpio_io);
-    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cmos_io);
-}
-
-static const VMStateDescription standin_vmstate = {
-    .name = TYPE_VISWS_STANDIN,
-    .version_id = 1,
-    .minimum_version_id = 1,
-    .fields = (const VMStateField[]) {
-        VMSTATE_UINT8_ARRAY(out, VisWSStandInState, 4),
-        VMSTATE_UINT8(cmos_index, VisWSStandInState),
-        VMSTATE_UINT8_ARRAY(cmos, VisWSStandInState, 128),
-        VMSTATE_END_OF_LIST()
-    }
-};
-
-static const Property standin_properties[] = {
-    DEFINE_PROP_UINT8("board-type", VisWSStandInState, board_type, 0),
-    DEFINE_PROP_LINK("piix4", VisWSStandInState, piix4, TYPE_PCI_DEVICE,
-                     PCIDevice *),
-};
-
-static void standin_class_init(ObjectClass *oc, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(oc);
-    ResettableClass *rc = RESETTABLE_CLASS(oc);
-
-    dc->vmsd = &standin_vmstate;
-    device_class_set_props(dc, standin_properties);
-    dc->user_creatable = false;
-    rc->phases.hold = standin_reset_hold;
-}
 
 /* Memory nothing claims reads as ones and drops writes. */
 static uint64_t unassigned_read(void *opaque, hwaddr addr, unsigned size)
@@ -252,13 +118,6 @@ static void visws_seed_environment(uint8_t *flash)
     stl_le_p(env + ENV_SIZE - 8, -sum);
 }
 
-static void visws_isa_irq(void *opaque, int n, int level)
-{
-    VisWSState *s = opaque;
-
-    qemu_set_irq(s->pic[n], level);
-}
-
 static void visws_a20(void *opaque, int n, int level)
 {
     x86_cpu_set_a20(X86_CPU(first_cpu), level);
@@ -282,10 +141,39 @@ static void visws_check_limits(MachineState *machine)
     }
 }
 
+/* The top 64 KiB always shows; the PIIX4's decode lines add the rest. */
+static void visws_map_flash(VisWSState *s, MemoryRegion *flash)
+{
+    MemoryRegion *memory = get_system_memory();
+    Object *owner = OBJECT(s);
+
+    memory_region_init_alias(&s->flash_top, owner, "visws.flash.top", flash,
+                             0x70000, 64 * KiB);
+    memory_region_add_subregion(memory, FLASH_BASE + 0x70000, &s->flash_top);
+    memory_region_init_alias(&s->flash_lower, owner, "visws.flash.lower",
+                             flash, 0x60000, 64 * KiB);
+    memory_region_add_subregion(memory, FLASH_BASE + 0x60000,
+                                &s->flash_lower);
+    memory_region_init_alias(&s->flash_extended, owner,
+                             "visws.flash.extended", flash, 0, 0x60000);
+    memory_region_add_subregion(memory, FLASH_BASE, &s->flash_extended);
+}
+
+/* BIOSCS# decode lines of the PIIX4: the flash shows through as it grows. */
+static void visws_bios_decode(void *opaque, int line, int level)
+{
+    VisWSState *s = opaque;
+
+    if (line == SGI_PIIX4_BIOS_LOWER) {
+        memory_region_set_enabled(&s->flash_lower, level);
+    } else if (line == SGI_PIIX4_BIOS_EXTENDED) {
+        memory_region_set_enabled(&s->flash_extended, level);
+    }
+}
+
 /*
- * Stock PIIX4: the IDE channels are wired to Lithium, not the 8259, so the
- * ISA interrupts go through a forwarder until the pair exists. The PIIX4 also
- * takes over the bus's interrupt hooks; give them back to Lithium.
+ * The IDE channels go to Lithium, not the 8259, and the PIIX4 takes over the
+ * PCI bus's interrupt hooks, which Lithium gets back.
  */
 static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
                                       PCIBus *bus)
@@ -294,41 +182,38 @@ static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
     pci_set_irq_fn set_irq = bus->set_irq;
     void *opaque = bus->irq_opaque;
     int nirq = bus->nirq;
-    PCIDevice *piix4 = pci_new_multifunction(PIIX4_DEVFN,
-                                             TYPE_PIIX4_PCI_DEVICE);
+    PCIDevice *piix4 = pci_new_multifunction(PIIX4_DEVFN, TYPE_SGI_PIIX4);
+    PIIXState *piix = PIIX_PCI_DEVICE(piix4);
     DeviceState *dev = DEVICE(piix4);
-    qemu_irq *routes = qemu_allocate_irqs(visws_isa_irq, s, ISA_NUM_IRQS);
+    qemu_irq *decode = qemu_allocate_irqs(visws_bios_decode, s,
+                                          SGI_PIIX4_BIOS_LINES);
 
-    qdev_prop_set_bit(dev, "has-pic", false);
-    qdev_prop_set_uint32(dev, "smb_io_base", SMBUS_PORT);
-    for (unsigned i = 0; i < ISA_NUM_IRQS; i++) {
-        qemu_irq irq = routes[i];
-
-        if (i == 14) {
-            irq = qdev_get_gpio_in(lithium, ENTRY_IDE_PRIMARY);
-        } else if (i == 15) {
-            irq = vc->secondary_ide ?
-                  qdev_get_gpio_in(lithium, ENTRY_IDE_SECONDARY) : NULL;
-        }
-        qdev_connect_gpio_out_named(dev, "isa-irqs", i, irq);
+    object_property_set_uint(OBJECT(dev), "gpi-value",
+                             (uint32_t)vc->board_type << BOARD_TYPE_GPI,
+                             &error_abort);
+    for (unsigned i = 0; i < SGI_PIIX4_BIOS_LINES; i++) {
+        qdev_connect_gpio_out_named(dev, "bios-decode", i, decode[i]);
     }
-    g_free(routes);
+    g_free(decode);
     pci_realize_and_unref(piix4, bus, &error_fatal);
     pci_bus_irqs(bus, set_irq, opaque, nirq);
     pci_bus_set_route_irq_fn(bus, NULL);
+    qdev_connect_gpio_out_named(dev, "intr", 0,
+                                qdev_get_gpio_in(lithium, ENTRY_8259));
+    piix->ide.bus[0].irq = qdev_get_gpio_in(lithium, ENTRY_IDE_PRIMARY);
+    piix->ide.bus[1].irq = vc->secondary_ide ?
+        qdev_get_gpio_in(lithium, ENTRY_IDE_SECONDARY) : NULL;
     return piix4;
 }
 
 static void visws_init(MachineState *machine)
 {
     VisWSState *s = VISWS_MACHINE(machine);
-    VisWSClass *vc = VISWS_MACHINE_GET_CLASS(machine);
     MemoryRegion *memory = get_system_memory();
     MemoryRegion *io = get_system_io();
     DeviceState *cobalt = qdev_new(TYPE_SGI_COBALT);
     DeviceState *lithium = qdev_new(TYPE_SGI_LITHIUM);
     DeviceState *audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
-    DeviceState *standin = qdev_new(TYPE_VISWS_STANDIN);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
     SysBusDevice *lbd = SYS_BUS_DEVICE(lithium);
@@ -338,7 +223,6 @@ static void visws_init(MachineState *machine)
     ISABus *isa_bus;
     ISADevice *sio, *port92, *i8042;
     qemu_irq *a20_line;
-    qemu_irq *pic;
     NICInfo *nd;
     g_autofree char *firmware = NULL;
     g_autofree char *image = NULL;
@@ -424,11 +308,6 @@ static void visws_init(MachineState *machine)
     pci_ide_create_devs(PCI_DEVICE(
         object_resolve_path_component(OBJECT(piix4), "ide")));
 
-    /* The 8259 pair reaches Cobalt only through Lithium input 12. */
-    pic = i8259_init(isa_bus, qdev_get_gpio_in(lithium, ENTRY_8259));
-    memcpy(s->pic, pic, sizeof(s->pic));
-    g_free(pic);
-
     sio = isa_new(TYPE_PC87307);
     object_property_add_child(OBJECT(machine), "sio", OBJECT(sio));
     qdev_prop_set_uint8(DEVICE(sio), "gpio-value", BOARD_REVISION);
@@ -443,7 +322,8 @@ static void visws_init(MachineState *machine)
     }
     isa_realize_and_unref(sio, isa_bus, &error_fatal);
     for (unsigned i = 0; i < PC87307_NUM_IRQS; i++) {
-        qdev_connect_gpio_out(DEVICE(sio), i, s->pic[i]);
+        qdev_connect_gpio_out(DEVICE(sio), i,
+                              PIIX_PCI_DEVICE(piix4)->isa_irqs_in[i]);
     }
 
     i8042 = isa_create_simple(isa_bus, TYPE_I8042);
@@ -462,15 +342,6 @@ static void visws_init(MachineState *machine)
         pci_realize_and_unref(nic, bus_a, &error_fatal);
     }
 
-    object_property_add_child(OBJECT(machine), "standin", OBJECT(standin));
-    qdev_prop_set_uint8(standin, "board-type", vc->board_type);
-    object_property_set_link(OBJECT(standin), "piix4", OBJECT(piix4),
-                             &error_abort);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(standin), &error_fatal);
-    memory_region_add_subregion_overlap(io, GPIO_PORT,
-        sysbus_mmio_get_region(SYS_BUS_DEVICE(standin), 0), 1);
-    memory_region_add_subregion_overlap(io, CMOS_PORT,
-        sysbus_mmio_get_region(SYS_BUS_DEVICE(standin), 1), 1);
     if (flash_drive) {
         qdev_prop_set_drive(flash, "drive", blk_by_legacy_dinfo(flash_drive));
     }
@@ -491,7 +362,7 @@ static void visws_init(MachineState *machine)
     qdev_prop_set_string(flash, "name", "visws.flash");
     object_property_add_child(OBJECT(machine), "flash", OBJECT(flash));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(flash), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(flash), 0, FLASH_BASE);
+    visws_map_flash(s, sysbus_mmio_get_region(SYS_BUS_DEVICE(flash), 0));
     if (!flash_drive) {
         flash_ram = memory_region_get_ram_ptr(
             sysbus_mmio_get_region(SYS_BUS_DEVICE(flash), 0));
@@ -528,8 +399,6 @@ static void visws_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    compat_props_add(mc->compat_props, visws_compat,
-                     G_N_ELEMENTS(visws_compat));
     mc->init = visws_init;
     mc->reset = visws_reset;
     mc->default_ram_size = 128 * MiB;
@@ -542,6 +411,8 @@ static void visws320_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
     VisWSClass *vc = VISWS_MACHINE_CLASS(oc);
 
+    compat_props_add(mc->compat_props, visws_compat,
+                     G_N_ELEMENTS(visws_compat));
     mc->desc = "SGI Visual Workstation 320";
     mc->max_cpus = 2;
     mc->default_cpu_type = X86_CPU_TYPE_NAME("pentium2");
@@ -556,6 +427,8 @@ static void visws540_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
     VisWSClass *vc = VISWS_MACHINE_CLASS(oc);
 
+    compat_props_add(mc->compat_props, visws_compat,
+                     G_N_ELEMENTS(visws_compat));
     mc->desc = "SGI Visual Workstation 540";
     mc->max_cpus = 4;
     mc->default_cpu_type = X86_CPU_TYPE_NAME("pentium3");
@@ -567,12 +440,6 @@ static void visws540_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo visws_types[] = {
     {
-        .name = TYPE_VISWS_STANDIN,
-        .parent = TYPE_SYS_BUS_DEVICE,
-        .instance_size = sizeof(VisWSStandInState),
-        .instance_init = standin_init,
-        .class_init = standin_class_init,
-    }, {
         .name = TYPE_VISWS_MACHINE,
         .parent = TYPE_X86_MACHINE,
         .abstract = true,

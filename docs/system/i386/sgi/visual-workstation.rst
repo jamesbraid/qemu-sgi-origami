@@ -34,7 +34,7 @@ behaviour no source describes is an *approximation* or *unknown*, and the
 table at the end of each page lists each with what would settle it.
 
 - The chips repository (``github.com/jamesbraid/chips``) at commit
-  ``5cf553ef716d``: ``platforms/visws/README.md``,
+  ``3ab7a2bb1e16``: ``platforms/visws/README.md``,
   ``platforms/visws/boot-and-detection.md``,
   ``platforms/visws/interrupts.md``, ``platforms/visws/documents.md``,
   ``platforms/visws/boards-320-540.md``, ``devices/cobalt``,
@@ -45,7 +45,7 @@ table at the end of each page lists each with what would settle it.
   NT 4.0 hardware abstraction layer revision 1.3 (the "HAL"), SGI's drivers
   and the system firmware (the "PROM") do.
 - The cobalt repository (``github.com/jamesbraid/cobalt``) at commit
-  ``5cd86ccac93e``: the graphics windows, and the hardware export of one
+  ``e7fa80617111``: the graphics windows, and the hardware export of one
   running 320 that ran PROM 1.1005 (the "registry export").
 - *Silicon Graphics 320 Visual Workstation Owner's Guide*, 007-3701-001,
   and *540 Owner's Guide*, 007-3882-001 (the "guides"), and SGI's release
@@ -190,11 +190,11 @@ Physical address map
      - *software expectation*, PROM 1.1005
    * - ``0x000f8000``
      - 32 KiB
-     - Embedded legacy BIOS image ("Main BIOS v1.0"), which the PROM copies here
-       with plain stores when its V86 set-up runs. Option ROMs are copied to
-       ``0xc0100`` and up.
+     - Embedded legacy BIOS image, a full 32 KiB real-mode BIOS ("Main BIOS
+       v1.0 SGI", dated 01/01/99), which the PROM copies here with plain stores
+       when its V86 set-up runs. Option ROMs are copied to ``0xc0100`` and up.
      - *software expectation*, PROM 1.1005, prom-console-path page, not yet
-       re-reviewed
+       re-reviewed; the image identity, unreviewed listing
    * - ``0xc2000000``
      - not known
      - Cobalt processor block
@@ -217,7 +217,9 @@ Physical address map
      - *inferred*
    * - ``0xd0000000``
      - ``0x81000`` at least
-     - Display back end (:ref:`sgi-visws-arsenic`). The extent is unknown.
+     - Display back end (:ref:`sgi-visws-arsenic`). The PROM maps ``0x81``
+       pages and no software uses an offset above ``0x780fc``. The decode
+       extent is unknown.
      - *software expectation*
    * - ``0xf0000000``
      - 64 MiB
@@ -740,16 +742,40 @@ expectation*, PROM 1.1005):
 - After a failed self-test it loops on the console until a byte arrives on
   ``0x3f8``. An absent UART reads as data ready with ``0xff``, which the loop
   accepts, so it does not stop hard.
-- The PROM's display start-up runs the full display set-up only when the
-  console setting begins with ``g`` or ``G``, and any other value only freezes
-  the display (:ref:`sgi-visws-arsenic`). The setting's default is ``g``.
-  How the main module chooses the console from the setting is not
-  established: the routine is unread, so which values select the serial
-  console, and how, are *unknown*. A reading that a setting not beginning with
-  a lowercase ``d`` gives the display and keyboard is in one source and is not
-  confirmed.
-- A setting of 9600 baud sits beside the console default. Whether the main
-  module's serial driver uses it, and its line speed, are *unknown*.
+- Console selection (*software expectation*, PROM 1.1005, unreviewed listing). The main
+  module reads the ``console`` setting and stores ``g`` when it is unset. A
+  first character of exactly lowercase ``d`` makes the first serial port,
+  ``0x3f8`` on interrupt 4, both console output and input. Every other value,
+  including ``D``, ``G``, ``r`` and unset, selects the display and keyboard.
+  The second port, ``0x2f8`` on interrupt 3, is returned only for a setting
+  that begins with ``r`` on the routine that the ``d`` path and the failure
+  retry reach, so no ordinary setting selects it. The V86 set-up below skips
+  on ``d`` and ``D``, so ``D`` gives a display console and no BIOS.
+- The display start-up runs the full display set-up only for ``g`` or ``G``
+  and otherwise freezes the display (:ref:`sgi-visws-arsenic`). The two
+  routines are separate, so ``D`` or an unset value selects the display with
+  a frozen display. An erased or invalid environment sector loads a built-in
+  table in which ``console`` is ``g``, ``rbaud`` and ``dbaud`` are ``9600``,
+  ``AutoLoad`` is ``Yes`` and ``CountDown`` is ``5``; a valid sector keeps
+  its own values. A fresh flash therefore gives a display console, and a
+  serial console needs ``console=d`` in the environment.
+- The serial driver (*software expectation*, PROM 1.1005, unreviewed listing) treats
+  ``0x3f8`` and ``0x2f8`` as 16550 parts. It writes line control ``0x80``,
+  scratch ``0x18``, the divisor (12 for 9600 baud) low then high, line control
+  3 for 8 data bits, no parity and 1 stop bit, interrupt enable 0, modem
+  control 3 and FIFO control 7. It transmits by polling line status bit 5 and
+  uses no interrupts. The speed is always 9600: changing ``dbaud`` or
+  ``rbaud`` only resets it to 9600 and initialises again. A break (line status
+  bit 4) steps the speed through 110 to 115200 and initialises again; that this
+  is a speed hunt for a terminal is *inferred*. The monitor's banner, the
+  "Press Esc key to stop system boot" countdown, the command monitor and the
+  menus print through the console, and the screen escape strings only when it
+  is the display.
+- If opening the console fails twice, the PROM prints ``*** console = %s
+  ***``. Unless the setting already begins with ``d`` it then sets
+  ``NoAutoLoad``, prints "CONSOLE OPEN FAILED." and selects ``d``, the serial
+  port. If that fails too it prints "Cannot open any console!"
+  (*software expectation*, PROM 1.1005, unreviewed listing).
 
 The model provides an index and data pair that selects 9 logical devices,
 stores and reads back the base and activate registers for the GPIO and
@@ -854,7 +880,10 @@ jump to offset ``0xc000`` of the segment at ``0xffff0000``: flash offset
 ``0xe0000`` or ``0xf0000``. Which chip select decodes the flash at reset is
 *unknown*; the boot block writes PIIX4 ISA register ``0x4e`` only after code
 is already running from the flash, so the reset decode is the hardware
-default (*inferred*). The model decodes the flash at reset and always
+default (*inferred*). The model maps the top 64 KiB at reset and the rest of
+the 512 KiB as the PIIX4's BIOS decode lines turn on, which the firmware's
+write of ``0xf4`` to ``0x4e`` does (*inferred*, :ref:`sgi-visws-piix4`). It
+accepts writes to the flash whatever the PIIX4's write-enable bit says
 (*approximation*).
 
 A write to port ``0xcf9`` restarts the machine: Linux writes ``6``, which the
@@ -1022,14 +1051,25 @@ Esc, then reports that it cannot load a boot file and offers its menu. The
 report fails the Cobalt display test, the DIMM speed check, the first-start
 configuration check and, in about two runs in three, the real-time clock
 check (*observed*). The display and the memory controller's counter pair are
-not modelled to the self-test's expectation, and the clock check reads the
-seconds twice a fixed delay apart, which the one-gigahertz time-stamp counter
-of the emulator shortens (*inferred*). Windows NT boots
+not modelled to the self-test's expectation. The clock check compares the
+seconds and minutes a self-test saved with a second read in the main module,
+and prints "Real-time clock is not running!" when they are unchanged, so it
+passes only if a second boundary falls between the two reads and depends on
+the model's timing (*software expectation*, PROM 1.1005, review correction, not yet in the chips repository).
+Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
 cannot run it, and whether it needs ACPI is unverified (chips quotes a Server
 2003 article). The graphics, audio, video input and output, IEEE
 1394 and analog video option are unsupported by this page's contract.
+
+The report and the pause follow these rules (*software expectation*, PROM
+1.1005, review correction, not yet in the chips repository). The CMOS marker
+bytes ``0x7d`` = ``0xbb`` and ``0x7e`` = ``0x71`` select the factory autoboot
+mode, and the PROM consumes the marker when it uses it. In that mode the prompt
+reads "Type p for pause". In the other modes the report appears even when
+every row passes, and a soft failure waits for Esc. Extended CMOS byte ``0x8b``
+with bit 1 set makes the PROM enter its serial manager.
 
 The PROM's V86 set-up runs only if the console setting does not begin with
 ``d`` or ``D``, a BIOS-skip setting does not begin with ``y``, the board is
@@ -1052,11 +1092,22 @@ expectation*, PROM 1.1005, prom-console-path page, not yet re-reviewed), the PRO
 - starts the BIOS as a virtual-8086 task at ``F000:FFF0`` by a task switch after
   programming its local APIC (above), and returns by a task switch back.
 
-The PROM never calls an option ROM: the embedded BIOS does, scanning ``0xc0000``
-to ``0xe0000`` in 2 KiB steps for ``0xaa55``. Whether that scan finds the copy
-at ``0xc0100``, given its alignment, which port accesses the monitor traps or
-forwards, and whether a VGA text mode is ever shown are *unknown*. The BIOS
-image has no VGA ROM of its own. The PROM also writes an ACPI root pointer at ``0xf0020`` that
+The PROM never calls an option ROM: the embedded BIOS does. The image is a
+full 32 KiB real-mode BIOS, not a stub, copied to ``0xf8000`` to ``0xfffff``
+and not to ``0xf0000``. Its start-up code holds a conventional option-ROM
+scanner (``0xaa55``, a length in 512-byte units, a byte checksum, a far call
+to offset 3) that runs for the segments ``0xc000`` to ``0xc7ff`` and
+``0xe000`` to ``0xe07f`` and after a ROM copy loop, and a video-ROM test that
+looks for ``0xaa55`` at 2 KiB steps from segment ``0xc000`` to ``0xc7ff`` and,
+finding none, selects text mode 3 with no ROM. The boot block copies the
+first ``0x1f`` interrupt vectors from flash, which points INT 10h at
+``c000:0000`` and INT 13h and INT 19h at ``f000:c1fa``. The main module has no
+scan of ``0xc0000`` to ``0xdffff`` of its own: its ``0xaa55`` compares test
+disk boot sectors (*software expectation*, PROM 1.1005, unreviewed listing). Whether the
+V86 task reaches the BIOS's start-up path, what answers INT 10h, whether the
+scanner finds the copy at ``0xc0100``, which port accesses the monitor traps
+or forwards and whether a VGA text mode is ever shown are *unknown*. The PROM
+also writes an ACPI root pointer at ``0xf0020`` that
 points to a root table with one entry and one fixed description table, with no
 FACS, DSDT or MADT (*software expectation*, PROM 1.1005). Whether
 a Windows 2000 loader uses it is *unknown*. The model supplies RAM there and
@@ -1138,10 +1189,9 @@ power down does nothing and the IDE timing it writes differs. It also writes
 ``0x80002108`` to bridge B's ``+0xf8`` and a byte ``0x8a`` at ``+0xfd``, and
 skips the IDE register ``0x44`` = 0 write and a register ``0x48`` write. The
 model never presents that southbridge (*software expectation*, PROM 1.1005,
-unreviewed; the extra writes from the ARC review not yet in the chips
-repository).
+unreviewed ARC read, chips ``3ab7a2bb1e16``).
 
-The ARC review also reports, not yet in the chips repository, that the Cobalt
+The chips ARC section (``3ab7a2bb1e16``) also records that the Cobalt
 interrupt set-up writes every entry with ``vector | 0x18000`` and then clears
 the mask bit on every vector with a registered PROM handler, so those entries
 run unmasked until the main module masks all of them before the hand-off. It
@@ -1296,10 +1346,11 @@ a row cites a register block, its page has the register.
      - ``0x71108086``
      - The row fails soft
      - exact
-   * - PIIX4 function 0 bytes ``0x90``, ``0x95``, ``0xb2`` and ``0x93`` through
-       the bridge B window (address word ``0x80002000 | register``), each read
-       back after writing every pattern, with a read of bus 0 device 4
-       register 0 between
+   * - PIIX4 function 0 byte 0 of the aligned dwords at ``0x90``, ``0x94`` and
+       ``0xb0`` through the bridge B window (address word
+       ``0x80002000 | register``), each read back after writing all ones, then
+       zeros, then a walking bit, with a dummy read of ``0x08`` between
+       (review correction, not yet in the chips repository)
      - Writable and holding every value
      - The row fails soft
      - exact for the self-test
@@ -1344,7 +1395,10 @@ a row cites a register block, its page has the register.
        reads 0 after the ECC test. The register at ``0xc6000048`` reads with bit
        16 set.
      - Wrong bank codes give a wrong memory size. A non-zero ``+0x18`` marks a
-       slot bad. Without bit 16 the "DIMM Speed Check" row soft-fails.
+       slot bad. The "DIMM Speed Check" row applies no fold: without bit 16 it
+       soft-fails, and with bit 31 set as well it is fatal (``0xee`` on port
+       ``0x80``, then the serial manager). On revisions ``0xa0`` and ``0xa8``
+       the register is bank 0, so the row always fails there (review correction, not yet in the chips repository).
      - exact, and a model may preset them
    * - RAM at ``0`` to ``0xf60000``, ``0x110000`` to ``0x11ffff``,
        ``0x50000``, ``0xc0080``
@@ -1402,9 +1456,12 @@ a row cites a register block, its page has the register.
      - tolerated
    * - Real-time clock registers ``0x00``, ``0x02``, ``0x0a`` bit 7, ``0x0b``,
        ``0x0d``
-     - Clock running, update flag toggling about once a second
-     - "Not running" flag. The speed fallback and the HAL's calibration need
-       the toggle.
+     - Clock running, update flag toggling about once a second, a year from
+       1998 to 2040, and a second boundary between the self-test's save of the
+       seconds and minutes and the main module's re-read
+     - "Real-time clock is not running!", a counted soft failure that stops
+       at Esc, and a year outside the range sets one too (review correction, not yet in the chips repository). The speed
+       fallback and the HAL's calibration need the toggle.
      - exact for the HAL, tolerated for the PROM
    * - PIIX4 power management ``0xf80`` (16-bit), ``0xf84``, ``0xf8c``,
        ``0xfb0`` to ``0xfb7``
@@ -1440,9 +1497,11 @@ a row cites a register block, its page has the register.
      - The boot entry cannot be opened, "Invalid boot device"
      - exact for the chosen boot device
    * - Console setting
-     - ``g`` or ``G`` for the full display set-up
-     - Any other value only freezes the display
-     - tolerated
+     - Lowercase ``d`` for the first serial port, ``g`` or ``G`` for a display
+       with the full display set-up
+     - Any other value selects the display and keyboard, and a value other
+       than ``g`` or ``G`` freezes the display
+     - exact for a serial console
 
 Approximations and unknowns
 ===========================
@@ -1461,12 +1520,11 @@ would settle it. Chip behaviour is in the tables of the chip pages.
      - *observed*
      - A display model, what the DIMM speed check compares, and a
        time-stamp counter at the speed the PROM assumes
-   * - General-purpose input and output bytes at ``0xfb0`` and the upper
-       CMOS bank at ``0x72`` are a board stand-in; the stock PIIX4's SMBus
-       sits at ``0xf40``; its IDE channels are wired to Lithium before the
-       8259 pair exists
+   * - The IDE channels' interrupts go to Lithium by replacing the stock
+       PIIX4's outputs after it is created, and the machine hands the PCI
+       bus's interrupt hooks back to Lithium after the PIIX4 takes them
      - *approximation*
-     - The PIIX4 model's own registers and its SMBus base from a PROM trace
+     - The PIIX4 model wiring its own IDE interrupts
    * - RAM contiguous from 0, with no way to make a hole, against the
        inferred groups at 512 MiB multiples
      - *approximation*
@@ -1491,8 +1549,9 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Lithium-side blocks and the 8 MiB bridge windows the PROM maps
      - *unknown*
      - A reading of the PROM code that uses them
-   * - Whether the BIOS monitor shows a VGA mode, which of the BIOS's port
-       accesses it traps, and whether the BIOS finds the option ROM copy at
+   * - Whether the V86 task reaches the BIOS's start-up path, what answers
+       INT 10h, whether the BIOS shows a VGA mode, which of its port accesses
+       the monitor traps, and whether the scanner finds the option ROM copy at
        ``0xc0100``
      - *unknown*
      - Reading the V86 monitor and the BIOS's scan

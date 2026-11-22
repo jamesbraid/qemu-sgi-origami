@@ -105,6 +105,13 @@ static void sio_write(QTestState *qts, uint8_t index, uint8_t val)
     qtest_outb(qts, 0x2f, val);
 }
 
+/* XBCS, the PIIX4's BIOS chip select register: byte 2 of the dword at 0x4c. */
+static void xbcs(QTestState *qts, uint8_t val)
+{
+    qtest_outl(qts, 0xcf8, cfg(0, 4, 0, 0x4c));
+    qtest_outb(qts, 0xcfe, val);
+}
+
 /* The wires of all sixteen Cobalt entries, as a bit mask. */
 static unsigned lines(QTestState *qts)
 {
@@ -121,6 +128,13 @@ static void intercept_cobalt(QTestState *qts)
     qtest_irq_intercept_in(qts, COBALT);
     qtest_writew(qts, WIN_A + R_IRQ_EN, 0x00ff);
     qtest_writew(qts, WIN_B + R_IRQ_EN, 0x00ff);
+}
+
+/* The firmware puts the power management block, and so GPIREG, at 0xf80. */
+static void enable_pm(QTestState *qts)
+{
+    port_write(qts, cfg(0, 4, 3, 0x40), 0xf80);
+    port_write(qts, cfg(0, 4, 3, 0x80), 1);
 }
 
 static void identity(const void *data)
@@ -141,6 +155,8 @@ static void identity(const void *data)
                         0x71108086 + 0x10000 * fn);
     }
     g_assert_cmphex(sio_read(qts, 0x20), ==, 0xc0);
+    g_assert_cmphex(qtest_inb(qts, 0xfb2), ==, 0xff);
+    enable_pm(qts);
     g_assert_cmphex(qtest_inb(qts, 0xfb2), ==, p->board_type << 2);
     g_assert_cmphex(qtest_inb(qts, 0xfb1) & 0x80, ==, 0);
     /* 128 MiB of RAM from 0, filling one bank, and A20 open. */
@@ -177,13 +193,14 @@ static void gpio_and_cmos(const void *data)
 {
     QTestState *qts = start(data, "");
 
+    enable_pm(qts);
     /* The PIIX4's general-purpose output bytes are latches. */
     g_assert_cmphex(qtest_inb(qts, 0xfb5), ==, 0xbf);
     g_assert_cmphex(qtest_inb(qts, 0xfb7), ==, 0x7f);
     qtest_outb(qts, 0xfb7, 0x6f);
     g_assert_cmphex(qtest_inb(qts, 0xfb7), ==, 0x6f);
     qtest_outb(qts, 0xfb2, 0xff);
-    g_assert_true(log_has("general-purpose input"));
+    g_assert_true(log_has("write to read-only GPIREG"));
     /* The extended CMOS bank answers once register 0xcb bit 2 is set. */
     qtest_outb(qts, 0x72, 0x85);
     qtest_outb(qts, 0x73, 0x5a);
@@ -429,6 +446,17 @@ static void flash(const void *data)
     args = g_strdup_printf("-bios %s", path);
     qts = start(data, args);
 
+    /* Only the top 64 KiB shows until XBCS decodes the rest. */
+    g_assert_cmphex(qtest_readl(qts, FLASH + 0x1234), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readb(qts, FLASH + 0x60003), ==, 0xff);
+    xbcs(qts, 0x80);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x1234), ==, le16(image + 0x1234));
+    g_assert_cmphex(qtest_readb(qts, FLASH + 0x60003), ==, 0xff);
+    xbcs(qts, 0x40);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x1234), ==, 0xffff);
+    g_assert_cmphex(qtest_readb(qts, FLASH + 0x60003), ==, image[0x60003]);
+    xbcs(qts, 0xf4);
+
     /* Readable at once from the reset vector and the whole window. */
     g_assert_cmphex(qtest_readl(qts, 0xfffffff0), ==,
                     le32(image + FLASH_SIZE - 16));
@@ -472,6 +500,12 @@ static void flash(const void *data)
     g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
     qts = start(data, args);
     g_assert_cmphex(qtest_readb(qts, FLASH + ENV), ==, 'x');
+    /* A reset puts the decode back to the top 64 KiB. */
+    xbcs(qts, 0xf4);
+    g_assert_cmphex(qtest_readb(qts, FLASH + 0x1234), ==, image[0x1234]);
+    qtest_outb(qts, 0xcf9, 0x06);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(qtest_readb(qts, FLASH + 0x1234), ==, 0xff);
     qtest_quit(qts);
 
     /* No image: an erased flash that still answers autoselect. */
