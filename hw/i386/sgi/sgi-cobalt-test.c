@@ -32,11 +32,13 @@ static void cobalt_test_init(MachineState *machine)
     }
     memory_region_add_subregion(memory, 0, machine->ram);
     object_property_add_child(OBJECT(machine), "cobalt", OBJECT(dev));
+    qdev_prop_set_uint64(dev, "ram-size", machine->ram_size);
     object_property_set_link(OBJECT(dev), "apic-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, SGI_COBALT_MMIO_IC, SGI_COBALT_IC_BASE);
     sysbus_mmio_map(sbd, SGI_COBALT_MMIO_CPU, SGI_COBALT_CPU_BASE);
+    sysbus_mmio_map(sbd, SGI_COBALT_MMIO_MC, SGI_COBALT_MC_BASE);
 }
 
 static void cobalt_test_reset(MachineState *machine, ResetType type)

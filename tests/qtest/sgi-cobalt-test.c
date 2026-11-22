@@ -17,6 +17,14 @@
 #define CTL_RUN 0x4
 #define CTL_MASK 0x8
 #define STATUS_TIMER 0x2
+#define MC 0xc6000000ULL
+#define MC_ECC (MC + 0x00)
+#define MC_PERIOD (MC + 0x08)
+#define MC_COUNTER (MC + 0x10)
+#define MC_ERROR (MC + 0x18)
+#define MC_ADDRESS (MC + 0x28)
+#define MC_SYNDROME (MC + 0x30)
+#define BANK(i) (MC + 0x50 + 8 * (i))
 #define IC 0xc4000000ULL
 #define IC_ID (IC + 0xffc)
 #define LO(n) (IC + 0x10 * (n))
@@ -517,6 +525,162 @@ static void timer_migration(void)
     unlink(uri + 5);
 }
 
+static void mc_registers(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(qtest_readl(qts, MC_ECC), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_ERROR), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_ADDRESS), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_SYNDROME), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_PERIOD), ==, 0x00100000);
+
+    /* ECC and error status are plain storage; the model never errs. */
+    qtest_writel(qts, MC_ECC, 1);
+    g_assert_cmphex(qtest_readl(qts, MC_ECC), ==, 1);
+    qtest_writel(qts, MC_ERROR, 0x30001);
+    g_assert_cmphex(qtest_readl(qts, MC_ERROR), ==, 0x30001);
+    qtest_writel(qts, MC_ERROR, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_ERROR), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_ADDRESS), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_SYNDROME), ==, 0);
+
+    /* The rest are read only. */
+    qtest_writel(qts, MC_PERIOD, 1);
+    assert_logged();
+    qtest_writel(qts, MC_COUNTER, 1);
+    assert_logged();
+    qtest_writel(qts, MC_ADDRESS, 1);
+    assert_logged();
+    qtest_writel(qts, MC_SYNDROME, 1);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, MC_PERIOD), ==, 0x00100000);
+    g_assert_cmphex(qtest_readl(qts, MC_ADDRESS), ==, 0);
+
+    /* Other offsets and widths are not modelled, and neither is 0x48. */
+    g_assert_cmphex(qtest_readl(qts, MC + 0x20), ==, 0);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, MC + 0x48), ==, 0);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, BANK(16)), ==, 0);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, BANK(0) + 4), ==, 0);
+    assert_logged();
+    qtest_writel(qts, MC + 0x48, 3);
+    assert_logged();
+    g_assert_cmphex(qtest_readw(qts, MC_ECC), ==, 0);
+    assert_logged();
+    qtest_quit(qts);
+}
+
+static void mc_counter(void)
+{
+    QTestState *qts = start("");
+    uint32_t first = qtest_readl(qts, MC_COUNTER);
+
+    g_assert_cmpuint(first, <=, 0x00100000);
+    g_assert_cmpuint(first, >, 0);
+    /* Down at 100 MHz, and back to the period after reaching zero. */
+    qtest_clock_step(qts, 10);
+    g_assert_cmpuint(qtest_readl(qts, MC_COUNTER), ==, first - 1);
+    qtest_clock_step(qts, (int64_t)(first - 1) * 10);
+    g_assert_cmpuint(qtest_readl(qts, MC_COUNTER), ==, 0x00100000);
+    qtest_clock_step(qts, 10);
+    g_assert_cmpuint(qtest_readl(qts, MC_COUNTER), ==, 0x000fffff);
+    qtest_quit(qts);
+}
+
+static void mc_banks(void)
+{
+    static const struct {
+        const char *args;
+        unsigned populated;
+    } sizes[] = {
+        { "", 1 }, { "-m 256M", 2 }, { "-m 640M", 5 }, { "-m 2G", 16 },
+    };
+
+    for (unsigned s = 0; s < G_N_ELEMENTS(sizes); s++) {
+        QTestState *qts = start(sizes[s].args);
+
+        /* Reset presets a bank to 3 while RAM covers its 128 MiB slot. */
+        for (unsigned i = 0; i < 16; i++) {
+            g_assert_cmphex(qtest_readl(qts, BANK(i)), ==,
+                            i < sizes[s].populated ? 3 : 0);
+        }
+        qtest_quit(qts);
+    }
+}
+
+static void mc_bank_writes(void)
+{
+    QTestState *qts = start("");
+
+    /* Software overwrites the presets with its own probe results. */
+    qtest_writel(qts, BANK(0), 2);
+    qtest_writel(qts, BANK(5), 0xffffffff);
+    qtest_writel(qts, BANK(15), 1);
+    g_assert_cmphex(qtest_readl(qts, BANK(0)), ==, 2);
+    g_assert_cmphex(qtest_readl(qts, BANK(5)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, BANK(15)), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, BANK(1)), ==, 0);
+    qtest_writel(qts, MC_ECC, 1);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, BANK(0)), ==, 3);
+    g_assert_cmphex(qtest_readl(qts, BANK(5)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, BANK(15)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MC_ECC), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Memory the model cannot describe as 128 MiB banks refuses to start. */
+static void mc_bad_ram_size(void)
+{
+    static const char *sizes[] = { "64M", "192M", "2176M" };
+    const char *qemu = getenv("QTEST_QEMU_BINARY");
+
+    g_assert_nonnull(qemu);
+    for (unsigned i = 0; i < G_N_ELEMENTS(sizes); i++) {
+        g_autofree char *cmd = g_strdup_printf("%s -machine x-cobalt-test "
+            "-m %s -display none -nodefaults -accel qtest -S", qemu,
+            sizes[i]);
+        g_autofree char *err = NULL;
+        int status;
+
+        g_assert_true(g_spawn_command_line_sync(cmd, NULL, &err, &status,
+                                                NULL));
+        g_assert_cmpint(status, !=, 0);
+        g_assert_nonnull(strstr(err, "ram-size"));
+    }
+}
+
+static void mc_migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
+    QTestState *from = start("-m 256M");
+    QTestState *to = start("-m 256M -incoming defer");
+    uint32_t counter;
+
+    qtest_writel(from, MC_ECC, 1);
+    qtest_writel(from, MC_ERROR, 0x20000);
+    qtest_writel(from, BANK(1), 2);
+    qtest_clock_set(to, qtest_clock_step(from, 123450));
+    counter = qtest_readl(from, MC_COUNTER);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    g_assert_cmphex(qtest_readl(to, MC_ECC), ==, 1);
+    g_assert_cmphex(qtest_readl(to, MC_ERROR), ==, 0x20000);
+    g_assert_cmphex(qtest_readl(to, BANK(0)), ==, 3);
+    g_assert_cmphex(qtest_readl(to, BANK(1)), ==, 2);
+    g_assert_cmphex(qtest_readl(to, BANK(2)), ==, 0);
+    g_assert_cmpuint(qtest_readl(to, MC_COUNTER), ==, counter);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
 static void ic_migration(void)
 {
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
@@ -567,6 +731,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt/ic/reset", ic_reset);
     qtest_add_func("/sgi-cobalt/ic/unmodelled", ic_unmodelled);
     qtest_add_func("/sgi-cobalt/ic/migration", ic_migration);
+    qtest_add_func("/sgi-cobalt/mc/registers", mc_registers);
+    qtest_add_func("/sgi-cobalt/mc/counter", mc_counter);
+    qtest_add_func("/sgi-cobalt/mc/banks", mc_banks);
+    qtest_add_func("/sgi-cobalt/mc/bank-writes", mc_bank_writes);
+    qtest_add_func("/sgi-cobalt/mc/bad-ram-size", mc_bad_ram_size);
+    qtest_add_func("/sgi-cobalt/mc/migration", mc_migration);
     qtest_add_func("/sgi-cobalt/cpu/registers", cpu_block_registers);
     qtest_add_func("/sgi-cobalt/cpu/timer-count", timer_count);
     qtest_add_func("/sgi-cobalt/cpu/timer-pending", timer_pending);
