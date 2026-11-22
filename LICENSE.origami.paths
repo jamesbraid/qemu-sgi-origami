@@ -959,6 +959,7 @@ tests/qtest/octane-mgras-test.c
 tests/qtest/octane-mgras-poll-test.c
 tests/qtest/octane-pci-boards-test.c
 tests/qtest/octane-test.c
+tests/qtest/octane-vpro-store-test.c
 tests/qtest/octane-vpro-test.c
 tests/qtest/octane-xt-digvid-test.c
 tests/qtest/octane-xt-digvid-video-test.c

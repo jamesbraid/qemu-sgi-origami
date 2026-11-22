@@ -679,6 +679,9 @@ sgi_qtests = \
    config_all_devices.has_key('CONFIG_SGI_ODYSSEY') ?
     ['octane-vpro-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
+   config_all_devices.has_key('CONFIG_SGI_ODYSSEY') ?
+    ['octane-vpro-store-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
    config_all_devices.has_key('CONFIG_SGI_GPU_TEST') and
    host_os != 'windows' ? ['sgi-odyssey-lend-test'] : []) + \
