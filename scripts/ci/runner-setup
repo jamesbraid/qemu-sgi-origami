@@ -251,10 +251,11 @@ case "${1-}" in
     built=0
     bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src \
         -v qemu-ci-ccache:/ccache -e CCACHE_DIR=/ccache \
+        -e BUILD_ARGS="${BUILD_ARGS-}" \
         -e CCACHE_MAXSIZE=3G -e CC='ccache cc' -e CXX='ccache c++' \
         "$IMAGE_ID" \
         sh -euxc 'ccache --zero-stats
-                  python3 scripts/ci/sgi-check build
+                  python3 scripts/ci/sgi-check build ${BUILD_ARGS-}
                   ccache --show-stats' || built=$?
     scripts=0
     if [ -n "$scripts_pid" ]; then

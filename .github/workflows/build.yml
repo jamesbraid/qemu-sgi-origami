@@ -8,11 +8,11 @@
 # up to a time budget, and cross-compiles
 # the Windows release programs with MinGW. It runs no Linux,
 # PROM or IRIX boot and not the ROM suite. The full run, which the merge
-# queue dispatches before every land, adds every register test, those boots,
-# the SMP machine cases and the
-# source-built ROM suite. The two- and four-CPU Linux boots run only in the
-# nightly's Monday, Wednesday and Friday matrix workload. Guest assets are
-# checksum-verified.
+# queue dispatches before every land, adds every register test, the ia64
+# qtests (it alone builds ia64-softmmu), those boots, the SMP machine cases
+# and the source-built ROM suite. The two- and four-CPU Linux boots run only
+# in the nightly's Monday, Wednesday and Friday matrix workload. Guest assets
+# are checksum-verified.
 # scripts/ci/sgi-check holds the checks themselves, so a developer can run
 # them in the same image; scripts/ci/runner-setup holds the job-container
 # steps around them.
@@ -309,6 +309,8 @@ jobs:
       - name: configure and build QEMU, and run the script and model suites
         env:
           WITH_SCRIPTS: ${{ startsWith(matrix.part, 'functional') && '1' || '0' }}
+          # Every part builds the target, so each splits the same qtest list.
+          BUILD_ARGS: --ia64
         run: |
           echo "$PART: configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build

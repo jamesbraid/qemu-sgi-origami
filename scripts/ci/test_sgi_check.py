@@ -167,6 +167,55 @@ class RustDevices(unittest.TestCase):
             self.assertTrue((SOURCE / 'tests/qtest' / f'{stem}.c').is_file())
 
 
+class Ia64Target(unittest.TestCase):
+    def configure_args(self, ia64):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check, 'run') as run, \
+                mock.patch.object(sgi_check, 'check_rust_devices'):
+            sgi_check.build(argparse.Namespace(
+                build=Path(tmp) / 'b', online=False, ia64=ia64))
+            return run.call_args_list[0].args[0]
+
+    def test_only_the_full_build_adds_the_target(self):
+        self.assertIn('--target-list=mips64-softmmu',
+                      self.configure_args(False))
+        self.assertIn('--target-list=mips64-softmmu,ia64-softmmu',
+                      self.configure_args(True))
+
+    def test_full_qtest_fails_without_ia64_tests(self):
+        class Listing(FakeBuild):
+            def list_meson_tests(self, dest, *selection):
+                dest.write_text('qtest-mips64/a-test\n')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as caught:
+                sgi_check.full_qtest(Listing(Path(tmp), {}), 1, 1)
+        self.assertIn('ia64', str(caught.exception))
+
+    def test_full_qtest_runs_ia64_tests_but_not_the_excluded_ones(self):
+        class Listing(FakeBuild):
+            ran = None
+            selection = None
+
+            def list_meson_tests(self, dest, *selection):
+                self.selection = selection
+                dest.write_text('qtest-mips64/a-test\nqtest-ia64/qos-test\n'
+                                'qtest-ia64/qom-test\n'
+                                'qtest-ia64/ia64-cpu-test\n')
+
+            def meson_test(self, logbase, args, expect, **kw):
+                self.ran = list(args)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Listing(Path(tmp), {})
+            sgi_check.full_qtest(build, 1, 1)
+        self.assertIn('qemu:qtest-ia64', build.selection)
+        self.assertIn('qemu:qtest-mips64', build.selection)
+        self.assertEqual(sorted(build.ran), ['qtest-ia64/ia64-cpu-test',
+                                             'qtest-ia64/qom-test',
+                                             'qtest-mips64/a-test'])
+
+
 class QtestShards(unittest.TestCase):
     DURATIONS = {'a': 600, 'b': 300, 'c': 300, 'd': 100, 'e': 50}
 
