@@ -22,6 +22,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShubState, SGI_SHUB)
 #define SGI_SHUB_GLOBAL_MMR_BASE 0x800000000ULL
 #define SGI_SHUB_NASID_SHIFT 38
 
+/* The NASID space, bits 48:0: what the remote region (MMIO 2) spans. */
+#define SGI_SHUB_NASID_SPACE (1ULL << 49)
+
 /* Node memory in the cacheable address space: AS 3 at bit 36, NASID 0. */
 #define SGI_SHUB_CACHEABLE_BASE 0x3000000000ULL
 
@@ -118,6 +121,17 @@ struct SGIShubState {
 
     MemoryRegion local_mmr;
     MemoryRegion global_mmr;
+    /* What no higher layer answers: another node's window, or memory. */
+    MemoryRegion remote_mmr;
+    /* The global window from offset 0, for accesses from another SHub. */
+    MemoryRegion global_view;
+    AddressSpace global_as;
+    /* The issuer of the network access in progress, for the PIO error. */
+    SGIShubState *origin;
+    unsigned origin_slice;
+    /* NASID to reachable SHub, rebuilt when the generation moves on. */
+    GHashTable *nasid_map;
+    uint64_t nasid_map_generation;
     /* The crosstalk small windows of the global window, link 1 excepted. */
     MemoryRegion widget_window[16];
     MemoryRegion widget_view[16];
@@ -180,6 +194,15 @@ struct SGIShubState {
 
 /* The NASID in SH_SHUB_ID now. */
 unsigned sgi_shub_nasid(SGIShubState *s);
+
+/*
+ * An access into @s's global window from the network. @offset is relative to
+ * the window and @value is in host order. @from and @slice name the issuing
+ * SHub and its processor's slice, which take the effects the issuer owns.
+ */
+MemTxResult sgi_shub_global_rw(SGIShubState *s, SGIShubState *from,
+                               unsigned slice, hwaddr offset, uint64_t *value,
+                               unsigned size, bool write);
 
 /* @notifier runs with the SHub as data after a NASID write, reset or load. */
 void sgi_shub_add_nasid_notifier(SGIShubState *s, Notifier *notifier);

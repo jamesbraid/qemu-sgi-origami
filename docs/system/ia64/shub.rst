@@ -50,8 +50,9 @@ Sources
 Address map
 -----------
 
-The device exposes two 32 GiB regions with the same registers. A register's
-address is the window base plus the offset in the table.
+The device exposes two 32 GiB regions with the same registers, and a third
+region for other nodes (see Board connections). A register's address is the
+window base plus the offset in the table.
 
 ``0x80_0000_0000``
     The local MMR window: node field value 2 at NASID shift 38
@@ -88,6 +89,44 @@ Board connections
     target node's NASID in bits 48:38 of a cacheable address, so own memory
     works while NASIDs still collide and another node's memory is reached
     through the machine's claim on it.
+
+System bus MMIO 2, the remote region
+    Spans the NASID space (``SGI_SHUB_NASID_SPACE``, bits 48:0). The board maps
+    it at offset 0 of the processors' address space, at priority -2, so an
+    address equals its offset; it answers only what no higher layer does, and
+    it reaches other nodes through the cables. An address in
+    another node's global window (``0x8_0000_0000 + (NASID << 38) + offset``)
+    is looked up in the NASID map below and forwarded to the SHub that holds
+    it. With no reachable node holding the NASID, or two, the access is refused
+    and logged: the model never guesses between two. A down cable leaves its
+    far side unreachable, so its accesses are refused as hardware would fail
+    them. An address in the memory space (address space 3, bits 37:36) that no
+    memory claim answers takes a store, drops it and logs it, and refuses a
+    load. That is the PROM's scrub store to a NASID it never assigns (*software
+    expectation* for the store, *inferred* for the NASID). What hardware does
+    with it is *unknown*, so accepting it is an *approximation*. GET (address
+    space 1) and AMO (address space 2) are refused and logged. A refused store
+    latches a PIO write error on the issuing SHub, on the slice of the issuing
+    processor (*inferred*).
+
+The NASID map
+    Each SHub keeps its own map from NASID to the SHubs it can reach over up
+    cables, through the SHubs that forward (``sgi_net_port_find()``). It is
+    rebuilt on the next remote access after any SHub's NASID changes (write,
+    reset, state load) or a cable goes down or up, and never walked per access,
+    because the PROM polls remote registers millions of times. The generation
+    counter that triggers it is shared by every SHub in the process. The map is an
+    *approximation*: it is the SHub's own and applies no routing tables and no
+    coherence, and the PROM's table writes change nothing here.
+
+``sgi_shub_global_rw()``
+    Dispatches an access into this SHub's global window for another SHub: the
+    issuing SHub, its slice, the offset in the window, the size and the value.
+    The window's ordinary handlers run, so every register, the flash, the
+    junk bus and the widget windows answer as they do to a local processor. A
+    store to the unnamed register that raises a PIO write error latches it on
+    the issuing SHub's slice, not on the SHub that took the store (*inferred*:
+    the error belongs to the issuer's PIO).
 
 ``sgi_shub_nasid()`` returns the NASID now in ``shub_id``.
 ``sgi_shub_add_nasid_notifier()`` registers a notifier, called with the SHub
@@ -634,9 +673,12 @@ Ratings
   8 bytes wide; other widths are refused. The packet address carries the target node in bits 46:36, two
   bits below the processor's ``nasid << 38`` form, and bit 47 for a register
   write. Both are *inferred* from the Linux code that builds the address,
-  not from a hardware description, and the node must match the SHub's NASID
-  or the packet is refused. That refusal stays until a SHub can forward the
-  packet to another node. A write to the interrupt register with bit 8 clear (a
+  not from a hardware description. A packet for another node's NASID leaves
+  as a store to that node's ``SH_II_INT0`` or ``SH_II_INT1`` through the
+  remote path, and the target SHub delivers it to its own processor and
+  latches the event bit (*approximation*: no source describes the route a
+  packet takes, and a node nobody holds, or a down cable, refuses it). A write
+  to the interrupt register with bit 8 clear (a
   clear packet) is also refused: the layout of that half is *unknown*.
   A packet that targets memory is a PIC bus master's request. It reaches node
   RAM through the ``dma-memory`` link, at the cacheable address of the node
@@ -735,8 +777,10 @@ Model limits
   interrupts' (29 and 30) are set only by a write, so the error bits stay 0.
   The IPI enable register and
   the local interrupt destinations are stored but not acted on, because
-  how an enable bit maps to an event bit is *unknown*. The other-node
-  paths are not modelled and are refused. A comparator fires
+  how an enable bit maps to an event bit is *unknown*. An IPI to another
+  node is a store to its ``SH_IPI_INT`` through the remote path, and the
+  target SHub delivers it to its own processor (*approximation*, as for the
+  PIC packet above). A comparator fires
   only while the counter is enabled (*inferred*: the counter stands still
   otherwise) and when the counter reaches its value, at once if it already
   has when it is programmed (a later write of the counter, or a state
@@ -758,7 +802,8 @@ Model limits
   is not observable by the firmware.
 - **Processors.** One or two processors are supported, in slices 0 and 2. The
   slice-present word follows the slice links when set and the CPU ids
-  otherwise; the PIO write-error latch follows the CPU ids; the
+  otherwise; the PIO write-error latch follows the CPU ids, or the issuing
+  slice when the store came from another SHub; the
   lock and election behavior are modelled for the processors present.
 - **Memory test.** Every engine operation completes at once and passes. No
   DRAM is modelled, so a compare cannot fail, and no operation writes memory.
@@ -774,8 +819,8 @@ Model limits
   read returns the stored value and a length write of 0 leaves the engine
   idle. The header gives no reset values, so the reset of 0 is *inferred*.
 - **Not modelled.** Directory contents, the network
-  interface beyond the ports above (no routing tables are applied, no NASID
-  map, no registers of a peer outside the list above), the I/O interface, memory sizing through the L1 controller,
+  interface beyond the ports above (no routing tables are applied, no
+  registers of a peer outside the list above), the I/O interface, memory sizing through the L1 controller,
   SHub 2.
 
 Migration
@@ -793,9 +838,13 @@ Tests
 ``tests/qtest/sgi-shub-test.c`` runs on the ``x-shub1-test`` fixture machine
 and covers the junk-bus UART and its event bit, the comparator gate, the PROM
 flash, the XN and blind cells, two processors, the slice links, the NASID
-notifier, block transfers and inbound DMA into another node's memory, and
-event bits 29 and 30, and, with a second SHub on a cable, the link status,
-the vector engine, the chip word and a route that loops back. The state-load notification is untested: the IA-64
+notifier, block transfers and inbound DMA into another node's memory, event
+bits 29 and 30, and, with a peer SHub on a cable, the link status, the vector
+engine, the chip word, a route that loops back and the remote region: a window
+that follows the peer's NASID and is refused for none or two holders and with
+the cable down, the dropped scrub store, the write error at the issuer, and a
+PIC interrupt and an IPI reaching the peer's processor. The state-load
+notification is untested: the IA-64
 processor cannot migrate yet. The rest of the register
 behaviour is covered through the ``altix350`` machine by
 ``tests/qtest/sgi-altix350-test.c``: reset, storage, widths, the ID fields and
