@@ -98,12 +98,19 @@ static void odyssey_fault(SGIOdysseyState *s, const char *why)
     qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
 }
 
-static void odyssey_check_fault(SGIOdysseyState *s)
+/* @r is the failed call's answer: a refusal carries no fault text. */
+static void odyssey_check_fault(SGIOdysseyState *s, int r)
 {
-    const char *why = iris_engine_fault(s->engine);
+    g_autofree char *why = NULL;
 
+    /* The engine keeps its message only until the next call. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        why = g_strdup(iris_engine_fault(s->engine));
+    }
     if (why) {
         odyssey_fault(s, why);
+    } else if (r == IRIS_ENGINE_FAULT) {
+        odyssey_fault(s, "the engine refused an access");
     }
 }
 
@@ -142,13 +149,20 @@ static void odyssey_return_credits(SGIOdysseyState *s, uint32_t n)
     }
 }
 
+static size_t odyssey_drain_events(SGIOdysseyState *s, IrisEngineEvent *ev,
+                                   size_t max)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return iris_engine_drain_events(s->engine, ev, max);
+}
+
 /* Deliver what the engine queued, in order, under the big lock. */
 static void odyssey_drain(SGIOdysseyState *s)
 {
     IrisEngineEvent ev[32];
     size_t n;
 
-    while ((n = iris_engine_drain_events(s->engine, ev, ARRAY_SIZE(ev)))) {
+    while ((n = odyssey_drain_events(s, ev, ARRAY_SIZE(ev)))) {
         for (size_t i = 0; i < n; i++) {
             const IrisEngineEvent *e = &ev[i];
 
@@ -187,8 +201,12 @@ static void odyssey_publish_cursor(SGIOdysseyState *s)
     int32_t x, y;
     uint32_t shown;
 
-    if (sgi_odyssey_cursor(s->engine, &x, &y, &shown) != IRIS_ENGINE_OK ||
-        (x == s->cursor_x && y == s->cursor_y)) {
+    int r;
+
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        r = sgi_odyssey_cursor(s->engine, &x, &y, &shown);
+    }
+    if (r != IRIS_ENGINE_OK || (x == s->cursor_x && y == s->cursor_y)) {
         return;
     }
     s->cursor_x = x;
@@ -224,8 +242,12 @@ static void odyssey_set_mode(SGIOdysseyState *s, uint32_t w, uint32_t h)
 static void odyssey_follow_timing(SGIOdysseyState *s)
 {
     IrisEngineHeadTiming t;
+    int r;
 
-    if (iris_engine_head_timing(s->engine, 0, &t) != 1) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        r = iris_engine_head_timing(s->engine, 0, &t);
+    }
+    if (r != 1) {
         /* No retrace in the engine's mode: back to the default. */
         if (s->head_timed) {
             s->head_timed = false;
@@ -248,6 +270,19 @@ static void odyssey_follow_timing(SGIOdysseyState *s)
 
 static void odyssey_frame_changed(SGIOdysseyState *s);
 
+/* The engine's dirty runs, reported to QEMU after the device lock drops. */
+static void odyssey_sync_dirty(SGIOdysseyState *s)
+{
+    size_t n;
+
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        n = iris_engine_drain_dirty(s->engine, s->runs, s->runs_cap);
+    }
+    for (size_t i = 0; i < n; i++) {
+        memory_region_set_dirty(&s->vram, s->runs[i].offset, s->runs[i].len);
+    }
+}
+
 /*
  * The pump: hand the engine the machine's time, deliver what it produced
  * and arm the timer for its next deadline. Never waits. Dirty blocks of
@@ -256,24 +291,27 @@ static void odyssey_frame_changed(SGIOdysseyState *s);
 static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
 {
     IrisEnginePump pump;
-    uint64_t gen;
+    uint64_t gen, gen_now;
 
     if (!s->engine || s->in_pump) {
         return;
     }
     s->in_pump = true;
     sgi_head_work_enter_work();
-    gen = sgi_gpu_vpro_frame_generation(s->engine);
-    iris_engine_advance(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                        &pump);
-    if (sgi_gpu_vpro_frame_generation(s->engine) != gen) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        gen = sgi_gpu_vpro_frame_generation(s->engine);
+        iris_engine_advance(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                            &pump);
+        gen_now = sgi_gpu_vpro_frame_generation(s->engine);
+    }
+    if (gen_now != gen) {
         /* A retrace swap changed the picture with no store to say so. */
         odyssey_frame_changed(s);
     }
     odyssey_drain(s);
     odyssey_follow_timing(s);
     if (sync_dirty) {
-        sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
+        odyssey_sync_dirty(s);
     }
     odyssey_publish_cursor(s);
     if (pump.has_deadline) {
@@ -282,7 +320,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
         timer_del(s->pump_timer);
     }
     if (pump.idle.state == IRIS_ENGINE_FAULTED) {
-        odyssey_check_fault(s);
+        odyssey_check_fault(s, IRIS_ENGINE_FAULT);
     }
     sgi_head_work_leave();
     s->in_pump = false;
@@ -299,6 +337,13 @@ static void odyssey_notify(void *opaque)
 
 static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h);
 
+/* The lend reaches the engine too, so its calls take the device lock. */
+static bool odyssey_lend_size(SGIOdysseyState *s, uint32_t *w, uint32_t *h)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return sgi_gpu_engine_lend_size(s->engine_lend, w, h);
+}
+
 static void odyssey_bh(void *opaque)
 {
     SGIOdysseyState *s = opaque;
@@ -307,7 +352,7 @@ static void odyssey_bh(void *opaque)
     if (s->lend_resize) {
         /* A lent compose found a size the display does not have. */
         s->lend_resize = false;
-        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h)) {
+        if (odyssey_lend_size(s, &w, &h)) {
             s->lend_gen = 0;
             s->lend_dirty = true;
             odyssey_show_size(s, w, h);
@@ -335,6 +380,7 @@ static bool odyssey_wait(SGIOdysseyState *s, OdysseyWait *w)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
     unsigned progress = qatomic_read(&s->progress);
+    bool idle = false;
 
     if (!w->since || progress != w->seen) {
         w->since = now;
@@ -343,14 +389,13 @@ static bool odyssey_wait(SGIOdysseyState *s, OdysseyWait *w)
         odyssey_fault(s, "an access waited too long for the engine");
         return false;
     }
-    if (sgi_engine_wait_idle(s->engine, 0)) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        idle = sgi_engine_wait_idle(s->engine, 0);
+    }
+    if (idle) {
         return true;
     }
-    if (bql_locked()) {
-        qemu_cond_timedwait_bql(&s->wake, 2);
-    } else {
-        g_usleep(2000);
-    }
+    qemu_cond_timedwait_bql(&s->wake, 2);
     return !s->fault_reported;
 }
 
@@ -373,6 +418,24 @@ static void odyssey_frame_changed(SGIOdysseyState *s)
     }
 }
 
+static int odyssey_try_read(SGIOdysseyState *s, hwaddr addr, unsigned bits,
+                            uint64_t *value)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return iris_engine_read(s->engine, addr, bits, value);
+}
+
+static int odyssey_try_write(SGIOdysseyState *s, hwaddr addr, unsigned size,
+                             uint64_t value, bool charged)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    /* Sticky engine state, so again on each try: the lock drops between. */
+    iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, charged);
+    return iris_engine_write_at(s->engine,
+                                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), addr,
+                                size * 8, value);
+}
+
 static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
                                      uint64_t *data, unsigned size,
                                      MemTxAttrs attrs)
@@ -383,10 +446,12 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     OdysseyWait waited = { 0 };
     int r;
 
+    /* The FIFO pages arrive without it. */
+    BQL_LOCK_GUARD();
     sgi_head_work_enter_work();
     /* A status read sees finished work and the retrace that is due. */
     odyssey_pump(s, false);
-    while ((r = iris_engine_read(s->engine, addr, size * 8, &value)) ==
+    while ((r = odyssey_try_read(s, addr, size * 8, &value)) ==
            IRIS_ENGINE_BUSY) {
         if (!odyssey_wait(s, &waited)) {
             r = IRIS_ENGINE_FAULT;
@@ -395,10 +460,10 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     }
     if (r != IRIS_ENGINE_OK) {
         value = 0;
-        odyssey_check_fault(s);
+        odyssey_check_fault(s, r);
     }
     /* Numbered and timed when the answer is known, so a trace is in order. */
-    seq = s->trace_sequence++;
+    seq = qatomic_fetch_inc(&s->trace_sequence);
     vtime = odyssey_trace_vtime();
     trace_sgi_odyssey_mmio(seq, addr, size, value, false, vtime);
     *data = value;
@@ -418,15 +483,11 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     int r;
 
     sgi_head_work_enter_work();
-    trace_sgi_odyssey_mmio(s->trace_sequence++, addr, size, value, true,
-                           odyssey_trace_vtime());
+    trace_sgi_odyssey_mmio(qatomic_fetch_inc(&s->trace_sequence), addr, size,
+                           value, true, odyssey_trace_vtime());
     odyssey_frame_changed(s);
     for (;;) {
-        /* Sticky engine state, so again on each try: the lock drops between. */
-        iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, counted && fifo);
-        r = iris_engine_write_at(s->engine,
-                                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                                 addr, size * 8, value);
+        r = odyssey_try_write(s, addr, size, value, counted && fifo);
         if (r != IRIS_ENGINE_BUSY) {
             break;
         }
@@ -436,7 +497,7 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
         }
     }
     if (r != IRIS_ENGINE_OK) {
-        odyssey_check_fault(s);
+        odyssey_check_fault(s, r);
     }
     if (counted && !fifo) {
         odyssey_return_credits(s, 1);
@@ -502,6 +563,7 @@ static bool odyssey_busy(SGIOdysseyState *s)
 {
     IrisEngineIdle idle;
 
+    QEMU_LOCK_GUARD(&s->engine_lock);
     iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0,
                           &idle);
     return idle.state != IRIS_ENGINE_IDLE;
@@ -515,6 +577,12 @@ static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h)
         odyssey_set_mode(s, w, h);
     }
     sgi_scanout_invalidate_all(&s->scanout);
+}
+
+static int odyssey_scanout(SGIOdysseyState *s, uint32_t *w, uint32_t *h)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return sgi_odyssey_scanout(s->engine, s->frame, s->frame_cap, w, h);
 }
 
 /*
@@ -533,12 +601,12 @@ static void odyssey_pre_update(void *opaque)
         return;
     }
     sgi_head_work_enter_work();
-    r = sgi_odyssey_scanout(s->engine, s->frame, s->frame_cap, &w, &h);
+    r = odyssey_scanout(s, &w, &h);
     if (r == IRIS_ENGINE_ERROR && w && h && (uint64_t)w * h > s->frame_cap) {
         g_free(s->frame);
         s->frame_cap = (size_t)w * h;
         s->frame = g_new0(uint32_t, s->frame_cap);
-        r = sgi_odyssey_scanout(s->engine, s->frame, s->frame_cap, &w, &h);
+        r = odyssey_scanout(s, &w, &h);
     }
     if (r != IRIS_ENGINE_OK || !w || !h) {
         s->frame_dirty = false;
@@ -559,6 +627,8 @@ static void odyssey_pre_sample(void *opaque, bool cpu, bool gpu)
 {
     SGIOdysseyState *s = opaque;
     uint32_t w, h;
+    uint64_t generation;
+    bool sized;
 
     if (cpu || s->lend_verify) {
         odyssey_pre_update(s);
@@ -566,15 +636,17 @@ static void odyssey_pre_sample(void *opaque, bool cpu, bool gpu)
     if (!(gpu || s->lend_verify) || !s->lend_dirty || !s->engine) {
         return;
     }
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        sized = sgi_gpu_engine_lend_size(s->engine_lend, &w, &h);
+        generation = sgi_gpu_engine_lend_generation(s->engine_lend);
+    }
     /* Lent images are made at the engine's size, given without composing. */
-    if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
-        (w != s->frame_width || h != s->frame_height)) {
+    if (sized && (w != s->frame_width || h != s->frame_height)) {
         s->lend_gen = 0;
         odyssey_show_size(s, w, h);
     }
     /* No store or swap since the last compose and no work left: it stands. */
-    if (sgi_gpu_engine_lend_generation(s->engine_lend) == s->lend_gen &&
-        !s->lend_busy) {
+    if (generation == s->lend_gen && !s->lend_busy) {
         s->lend_dirty = false;
         return;
     }
@@ -594,12 +666,20 @@ static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
 {
     SGIOdysseyState *s = opaque;
     uint32_t w, h;
+    bool queued;
 
     sgi_head_work_enter_work();
     trace_sgi_odyssey_scanout("lend", s->frame_width, s->frame_height);
-    if (!sgi_gpu_engine_lend_compose(s->engine_lend, frame, &s->lend_gen, done,
-                                     done_opaque)) {
-        if (sgi_gpu_engine_lend_size(s->engine_lend, &w, &h) &&
+    /*
+     * The compose first waits for the board to drain, inside the lock; the
+     * wait for the GPU is on the lend's worker.
+     */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        queued = sgi_gpu_engine_lend_compose(s->engine_lend, frame,
+                                             &s->lend_gen, done, done_opaque);
+    }
+    if (!queued) {
+        if (odyssey_lend_size(s, &w, &h) &&
             (w != s->frame_width || h != s->frame_height)) {
             s->lend_resize = true;
             qemu_bh_schedule(s->bh);
@@ -661,8 +741,10 @@ static void odyssey_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
             s->wide_cap = s->frame_cap;
             s->wide_frame = g_new0(uint32_t, s->wide_cap);
         }
-        iris_engine_scanout10(s->engine, 0, s->wide_frame, s->frame_cap, &w,
-                              &h);
+        WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+            iris_engine_scanout10(s->engine, 0, s->wide_frame, s->frame_cap,
+                                  &w, &h);
+        }
         s->wide_stale = false;
         s->wide_frames++;
     }
@@ -705,19 +787,33 @@ static void odyssey_dma_read(void *opaque, uint64_t addr, const uint8_t *buf,
 static bool odyssey_read_back(SGIOdysseyState *s)
 {
     Error *err = NULL;
+    g_autofree char *why = NULL;
+    bool quiet;
 
-    if (!sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err)) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        quiet = sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err);
+        if (quiet && s->gpu_enabled &&
+            iris_engine_observe_all(s->engine) != IRIS_ENGINE_OK) {
+            why = g_strdup(iris_engine_last_error(s->engine) ?:
+                           "the GPU's drawing could not be read back");
+        }
+    }
+    if (!quiet) {
         odyssey_fault(s, error_get_pretty(err));
         error_free(err);
         return false;
     }
-    if (s->gpu_enabled &&
-        iris_engine_observe_all(s->engine) != IRIS_ENGINE_OK) {
-        odyssey_fault(s, iris_engine_last_error(s->engine) ?:
-                      "the GPU's drawing could not be read back");
+    if (why) {
+        odyssey_fault(s, why);
         return false;
     }
     return true;
+}
+
+static void odyssey_resume(SGIOdysseyState *s)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    iris_engine_resume(s->engine);
 }
 
 static void odyssey_vm_state(void *opaque, bool running, RunState state)
@@ -730,7 +826,7 @@ static void odyssey_vm_state(void *opaque, bool running, RunState state)
             qemu_system_vmstop_request_prepare();
             qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
         }
-        iris_engine_resume(s->engine);
+        odyssey_resume(s);
         odyssey_pump(s, false);
         return;
     }
@@ -748,7 +844,7 @@ static int odyssey_migration_notify(NotifierWithReturn *n, MigrationEvent *e,
     if (e->type == MIG_EVENT_SETUP && !runstate_is_running()) {
         odyssey_read_back(s);
         odyssey_pump(s, true);
-        iris_engine_resume(s->engine);
+        odyssey_resume(s);
     }
     return 0;
 }
@@ -799,9 +895,11 @@ static void odyssey_gpu_release(void *opaque)
         sgi_gpu_unwatch_engine(s->gpu, s->engine);
     }
     /* Stops the engine's threads: its notify hook is not called after. */
-    if (s->engine) {
-        iris_engine_free(s->engine);
-        s->engine = NULL;
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine) {
+            iris_engine_free(s->engine);
+            s->engine = NULL;
+        }
     }
     if (s->bh) {
         qemu_bh_cancel(s->bh);
@@ -818,6 +916,7 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     SGIOdysseyState *s = SGI_ODYSSEY(dev);
     IrisVproConfig cfg;
     IrisEngineHost host;
+    IrisEngine *engine;
     uint64_t bytes;
     Error *local_err = NULL;
 
@@ -872,10 +971,13 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     if (s->gpu_enabled) {
         /* On the process-wide device, so the frame can be lent from it. */
         s->gpu = sgi_gpu_open();
-        s->engine = s->gpu ? sgi_gpu_vpro_engine_new(&cfg, &host, s->gpu) :
-                    NULL;
+        engine = s->gpu ? sgi_gpu_vpro_engine_new(&cfg, &host, s->gpu) : NULL;
     } else {
-        s->engine = sgi_odyssey_new(&cfg, &host);
+        engine = sgi_odyssey_new(&cfg, &host);
+    }
+    /* A processor may reach the FIFO pages once the parent has mapped them. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        s->engine = engine;
     }
     if (!s->engine) {
         error_setg(errp, "sgi-odyssey: the engine could not be built (see "
@@ -970,23 +1072,30 @@ static void odyssey_reset_hold(Object *obj, ResetType type)
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
     Error *err = NULL;
+    g_autofree char *why = NULL;
+    bool ok;
 
     if (!s->engine) {
         return;
     }
-    if (!sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err) ||
-        iris_engine_reset(s->engine) != IRIS_ENGINE_OK) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        ok = sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err) &&
+             iris_engine_reset(s->engine) == IRIS_ENGINE_OK;
+        if (!ok) {
+            why = g_strdup(iris_engine_last_error(s->engine));
+        } else if (runstate_is_running()) {
+            iris_engine_resume(s->engine);
+        }
+    }
+    if (!ok) {
         /* A faulted engine is cleared by its reset; anything else is a bug. */
         if (err) {
             error_report_err(err);
         }
-        odyssey_fault(s, iris_engine_last_error(s->engine) ?: "reset failed");
+        odyssey_fault(s, why ?: "reset failed");
         return;
     }
     s->fault_reported = false;
-    if (runstate_is_running()) {
-        iris_engine_resume(s->engine);
-    }
     odyssey_pump(s, true);
     s->frame_dirty = s->lend_dirty = true;
     sgi_scanout_reset(&s->scanout);
@@ -1047,18 +1156,28 @@ static void odyssey_test_get_gpu_counter(Object *obj, Visitor *v,
     IrisVproGpuCounters c = { };
     uint64_t value = 0;
 
-    if (s->engine &&
-        sgi_odyssey_gpu_counters(s->engine, &c) == IRIS_ENGINE_OK) {
-        value = *(uint64_t *)((char *)&c + counter->offset);
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine &&
+            sgi_odyssey_gpu_counters(s->engine, &c) == IRIS_ENGINE_OK) {
+            value = *(uint64_t *)((char *)&c + counter->offset);
+        }
     }
     visit_type_uint64(v, name, &value, errp);
 }
 
 /*
+/* Host-only qtest: hold the engine's next slice open for ms; 0 lets it go. */
+/*
  * Host time spent in the device while timing is on: the shell's own (shared
  * with the other heads) and what the engine's threads ran, from the engine's
  * counter, which never stops, so it is taken from the moment timing went on.
  */
+static uint64_t odyssey_engine_now_ns(SGIOdysseyState *s)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return s->engine ? iris_engine_busy_ns(s->engine) : 0;
+}
+
 static bool odyssey_test_get_busy_timing(Object *obj, Error **errp)
 {
     return SGI_ODYSSEY(obj)->busy_on;
@@ -1067,7 +1186,7 @@ static bool odyssey_test_get_busy_timing(Object *obj, Error **errp)
 static void odyssey_test_set_busy_timing(Object *obj, bool value, Error **errp)
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
-    uint64_t now = s->engine ? iris_engine_busy_ns(s->engine) : 0;
+    uint64_t now = odyssey_engine_now_ns(s);
 
     if (value && !s->busy_on) {
         s->busy_base = now;
@@ -1082,8 +1201,8 @@ static uint64_t odyssey_engine_busy_ns(SGIOdysseyState *s)
 {
     uint64_t ns = s->busy_acc;
 
-    if (s->busy_on && s->engine) {
-        ns += iris_engine_busy_ns(s->engine) - s->busy_base;
+    if (s->busy_on) {
+        ns += odyssey_engine_now_ns(s) - s->busy_base;
     }
     return ns;
 }
@@ -1144,7 +1263,9 @@ static void odyssey_test_set_pixel(Object *obj, Visitor *v, const char *name,
 
         stq_he_p(word, (old & ~mask) | (((uint64_t)value << shift) & mask));
     }
-    iris_engine_cpu_wrote(s->engine, off, 4);
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        iris_engine_cpu_wrote(s->engine, off, 4);
+    }
     memory_region_set_dirty(&s->vram, off, 4);
     s->frame_dirty = true;
 }
@@ -1163,7 +1284,7 @@ static void odyssey_test_set_fence(Object *obj, Visitor *v, const char *name,
     if (on && !odyssey_read_back(s)) {
         error_setg(errp, "x-test-device-fence: the engine did not settle");
     }
-    iris_engine_resume(s->engine);
+    odyssey_resume(s);
     sgi_head_work_leave();
 }
 
@@ -1173,13 +1294,17 @@ static void odyssey_test_set_hold(Object *obj, Visitor *v, const char *name,
 {
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
     uint32_t ms;
+    int r = IRIS_ENGINE_ERROR;
 
     if (!visit_type_uint32(v, name, &ms, errp)) {
         return;
     }
-    if (!DEVICE(obj)->realized ||
-        (ms ? sgi_odyssey_hold_next_slice(s->engine, ms) :
-              sgi_odyssey_release_hold(s->engine)) != IRIS_ENGINE_OK) {
+    if (DEVICE(obj)->realized) {
+        QEMU_LOCK_GUARD(&s->engine_lock);
+        r = ms ? sgi_odyssey_hold_next_slice(s->engine, ms) :
+                 sgi_odyssey_release_hold(s->engine);
+    }
+    if (!DEVICE(obj)->realized || r != IRIS_ENGINE_OK) {
         error_setg(errp, "x-test-hold-slice-ms: the engine cannot hold a slice "
                    "(inline, or not realized)");
     }
@@ -1190,6 +1315,7 @@ static void odyssey_instance_init(Object *obj)
     SGIOdysseyState *s = SGI_ODYSSEY(obj);
 
     qemu_cond_init(&s->wake);
+    qemu_mutex_init(&s->engine_lock);
     qdev_init_gpio_in_named(DEVICE(obj), odyssey_link_reset, "link-reset", 1);
     memory_region_init_io(&s->regs, obj, &odyssey_ops, s, "sgi-odyssey.regs",
                           ODSY_APERTURE);
@@ -1288,9 +1414,13 @@ static int odyssey_pre_save(void *opaque)
     SGIOdysseyState *s = opaque;
     g_autoptr(GByteArray) blob = g_byte_array_new();
     Error *err = NULL;
+    bool ok;
 
-    if (!sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err) ||
-        !sgi_engine_save(s->engine, blob, &err)) {
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        ok = sgi_engine_quiesce(s->engine, ODSY_QUIESCE_NS, &err) &&
+             sgi_engine_save(s->engine, blob, &err);
+    }
+    if (!ok) {
         error_report_err(err);
         return -EINVAL;
     }
@@ -1314,6 +1444,7 @@ static int odyssey_post_load(void *opaque, int version_id)
     Error *err = NULL;
     int ret = 0;
 
+    qemu_mutex_lock(&s->engine_lock);
     if (s->engine_version != iris_engine_state_version(s->engine)) {
         error_report("sgi-odyssey: the stream's engine state is version %u, "
                      "this build's is %u", s->engine_version,
@@ -1326,6 +1457,7 @@ static int odyssey_post_load(void *opaque, int version_id)
         iris_engine_reset(s->engine);
         ret = -EINVAL;
     }
+    qemu_mutex_unlock(&s->engine_lock);
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
@@ -1376,6 +1508,11 @@ static void odyssey_class_init(ObjectClass *oc, const void *data)
     bc->build_widget = odyssey_build_widget;
 }
 
+static void odyssey_instance_finalize(Object *obj)
+{
+    qemu_mutex_destroy(&SGI_ODYSSEY(obj)->engine_lock);
+}
+
 static const TypeInfo odyssey_types[] = {
     {
         .name = TYPE_SGI_ODYSSEY,
@@ -1383,6 +1520,7 @@ static const TypeInfo odyssey_types[] = {
         .instance_size = sizeof(SGIOdysseyState),
         .class_size = sizeof(SGIOdysseyClass),
         .instance_init = odyssey_instance_init,
+        .instance_finalize = odyssey_instance_finalize,
         .class_init = odyssey_class_init,
     },
 };

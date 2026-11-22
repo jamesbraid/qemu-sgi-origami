@@ -104,6 +104,7 @@ struct SGIOdysseyState {
     /* Events the engine has raised, and what a waiting access sleeps on. */
     unsigned progress;
     QemuCond wake;
+    QemuMutex engine_lock;      /* around every engine call, after the BQL */
 
     /* Host-only qtest state. */
     uint8_t test_counted_stores;
