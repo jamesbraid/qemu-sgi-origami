@@ -26,8 +26,8 @@
 /* Encoded replies waiting for the node UART's receive FIFO. */
 #define L1_SN2_TX_SIZE 1024
 #define L1_SN2_COMMAND_SIZE 128
-/* A C-brick opens two links, one per node. */
-#define L1_SN2_MAX_LINKS 2
+/* A C-brick opens two links, one per node; a CR-brick four. */
+#define L1_SN2_MAX_LINKS 4
 
 #define TYPE_SGI_L1_SN2_LINK "chardev-sgi-l1-sn2"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIL1SN2Link, SGI_L1_SN2_LINK)
@@ -679,6 +679,53 @@ static const VMStateDescription vmstate_l1_sn2_links = {
     },
 };
 
+static bool l1_sn2_upper_links_needed(void *opaque)
+{
+    SGIL1SN2State *s = opaque;
+
+    return s->links > 2;
+}
+
+static int l1_sn2_upper_links_post_load(void *opaque, int version_id)
+{
+    SGIL1SN2State *s = opaque;
+
+    if (!l1_sn2_slab_valid(&s->slab[2]) || !l1_sn2_slab_valid(&s->slab[3])) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
+/* The name must not start with another subsection's: names match by prefix. */
+static const VMStateDescription vmstate_l1_sn2_upper_links = {
+    .name = "sgi-l1-sn2/upper-links",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = l1_sn2_upper_links_needed,
+    .post_load = l1_sn2_upper_links_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER_UNSAFE(slab[2].frame.data, SGIL1SN2State, 0,
+                              L1_SN2_FRAME_CAPACITY),
+        VMSTATE_UINT32(slab[2].frame.length, SGIL1SN2State),
+        VMSTATE_BOOL(slab[2].frame.in_frame, SGIL1SN2State),
+        VMSTATE_BOOL(slab[2].frame.escape, SGIL1SN2State),
+        VMSTATE_BOOL(slab[2].frame.overflow, SGIL1SN2State),
+        VMSTATE_UINT8(slab[2].port_field, SGIL1SN2State),
+        VMSTATE_UINT32(slab[2].tx_len, SGIL1SN2State),
+        VMSTATE_UINT8_ARRAY(slab[2].tx, SGIL1SN2State, L1_SN2_TX_SIZE),
+        VMSTATE_BUFFER_UNSAFE(slab[3].frame.data, SGIL1SN2State, 0,
+                              L1_SN2_FRAME_CAPACITY),
+        VMSTATE_UINT32(slab[3].frame.length, SGIL1SN2State),
+        VMSTATE_BOOL(slab[3].frame.in_frame, SGIL1SN2State),
+        VMSTATE_BOOL(slab[3].frame.escape, SGIL1SN2State),
+        VMSTATE_BOOL(slab[3].frame.overflow, SGIL1SN2State),
+        VMSTATE_UINT8(slab[3].port_field, SGIL1SN2State),
+        VMSTATE_UINT32(slab[3].tx_len, SGIL1SN2State),
+        VMSTATE_UINT8_ARRAY(slab[3].tx, SGIL1SN2State, L1_SN2_TX_SIZE),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_l1_sn2 = {
     .name = "sgi-l1-sn2",
     .version_id = 1,
@@ -701,6 +748,7 @@ static const VMStateDescription vmstate_l1_sn2 = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_l1_sn2_links,
+        &vmstate_l1_sn2_upper_links,
         NULL
     },
 };
@@ -727,7 +775,7 @@ static void l1_sn2_realize(DeviceState *dev, Error **errp)
     SGIL1SN2State *s = SGI_L1_SN2(dev);
 
     if (s->links < 1 || s->links > L1_SN2_MAX_LINKS) {
-        error_setg(errp, "sgi-l1-sn2 links must be 1 or %d", L1_SN2_MAX_LINKS);
+        error_setg(errp, "sgi-l1-sn2 links must be 1 to %d", L1_SN2_MAX_LINKS);
         return;
     }
     for (unsigned i = 0; i < s->links; i++) {
@@ -772,6 +820,10 @@ static const Property l1_sn2_properties[] = {
     DEFINE_PROP_BOOL("dimms", SGIL1SN2State, slab[0].dimms, true),
     DEFINE_PROP_UINT32("link1-cpus", SGIL1SN2State, slab[1].cpus, 1),
     DEFINE_PROP_BOOL("link1-dimms", SGIL1SN2State, slab[1].dimms, true),
+    DEFINE_PROP_UINT32("link2-cpus", SGIL1SN2State, slab[2].cpus, 1),
+    DEFINE_PROP_BOOL("link2-dimms", SGIL1SN2State, slab[2].dimms, true),
+    DEFINE_PROP_UINT32("link3-cpus", SGIL1SN2State, slab[3].cpus, 1),
+    DEFINE_PROP_BOOL("link3-dimms", SGIL1SN2State, slab[3].dimms, true),
     DEFINE_PROP_UINT32("rack", SGIL1SN2State, rack, 1),
     DEFINE_PROP_UINT32("bay", SGIL1SN2State, bay, 1),
     DEFINE_PROP_UINT32("partition", SGIL1SN2State, partition, 0),
