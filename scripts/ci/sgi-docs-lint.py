@@ -36,7 +36,8 @@ EXTRA_PAGES = ('docs/system/ia64/altix330.rst',
                'docs/system/i386/sgi/lithium.rst',
                'docs/system/i386/sgi/ns-pc87307.rst',
                'docs/system/i386/sgi/visual-workstation.rst',
-               'docs/system/i386/sgi/arsenic.rst')
+               'docs/system/i386/sgi/arsenic.rst',
+               'docs/system/i386/sgi/piix4.rst')
 # Split so the licence check does not read this line as the file's own
 # SPDX header naming a different licence.
 SPDX = '.. SPDX-' 'License-Identifier: BSD-3-Clause'
