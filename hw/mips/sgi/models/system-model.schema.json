@@ -1938,7 +1938,7 @@
           "$ref": "#/$defs/initialization-input"
         },
         "profile": {
-          "enum": ["cbrick", "ibrick", "nbrick", "vbrick", "g2brick"]
+          "enum": ["cbrick", "ibrick", "nbrick", "vbrick", "g2brick", "pbrick", "pxbrick", "ixbrick"]
         },
         "partition": {
           "type": "integer",

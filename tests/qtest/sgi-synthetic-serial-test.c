@@ -101,6 +101,7 @@ static const TopologyExtra topology_extras[] = {
     { "origin3200", "", .unmarked = true },
     { "origin3200-two-ibricks", "", .unmarked = true },
     { "origin3200-xbrick", "", .unmarked = true },
+    { "origin3200-with-pbrick", "", .unmarked = true },
     { "origin3400", "", .unmarked = true },
     { "origin3400-two-routers", "", .unmarked = true },
     { "origin3800", "", .unmarked = true },
