@@ -2012,7 +2012,13 @@ register; the part is unidentified, and gr4's header names ``0x79`` the newer
 of two IDs, ``0x76`` being the older
 (:src:`gr4 c86de263648f devices/cmap/CMAP.h`). Each write to ``0x071890``
 loads one gamma component of 10 bits, red, green, blue, then the next row,
-and an address write restarts the load; a read of ``0x071890`` returns 0,
+and an address write restarts the load; after row ``0xff`` the address
+returns to 0, not ``0x100``, *inferred* from the ADV7160/7162 family's data
+sheet (:src:`adv7160-7162-rev0 p. 24`), whose register map the board's
+software expects (:ref:`sgi-mgras-display`). A guest that loads all 256 rows
+and then names a register by a byte at ``0x071811``, which sets only the
+address's low byte, reaches that register only through this wrap. A read of
+``0x071890`` returns 0,
 an *approximation*. The X server blanks the screen by
 writing 0 to DAC register ``0x0400``, the pixel mask, and unblanks with
 ``0xff``; the engine blanks the picture while the mask reads 0 and takes no
@@ -2062,12 +2068,37 @@ bit 7 set marks a one-halfword entry. With bit 7 clear the entry has a second
 halfword, which the walk always takes, and the line ends only when both
 halfwords have bit 15 set. Each part is *inferred* from the timing tables IRIX
 ships; the Iris emulator walks the same format and corroborates it, though it
-is not independent evidence of the hardware. The pixel clock is ``33 MHz * (4 * (v +
-2) + cntl[7:6]) / ((r + 2) * 2^cntl[5:4] * 2^cntl[2])`` from DAC registers
-``0x0c``, ``0x0f`` and ``0x09``. For the stock 1280x1024 60 Hz timing this
-gives 894,600 clocks at 53.625 MHz, about 59.943 Hz. The walk, the clock ratio
-and the PLL relation are *inferred* from every timing table IRIX ships, MAME's
-VC2 model and the rates SGI's timing compiler records. ``0x072408`` bit 24
+is not independent evidence of the hardware. The data sheet of the
+ADV7160/7162 family gives the PLL as ``PLLREF * (1 + VSEL) * (4 * (v + 2) +
+S) / ((1 + RSEL) * (r + 2))``, divided by ``2^PSEL`` for the pixel clock,
+with ``r`` and ``v`` DAC registers ``0x0c`` and ``0x0f`` and the control
+register ``0x09`` holding RSEL in bit 1, VSEL in bit 2, PSEL in bits 5:4 and S
+in bits 7:6 (:src:`adv7160-7162-rev0 p. 18, 30`). The board's software
+expects that family's register map: the ID and revision the stock diagnostic
+accepts, ``0x79`` at register 3 and 1 at ``0x0b``, are the ADV7162's ID
+(:src:`adv7160-7162-rev0 p. 27`) and the revision Figure 34 gives
+(:src:`adv7160-7162-rev0 p. 23`), and the pixel mask at 4 and the PLL
+registers at ``0x09``, ``0x0c`` and ``0x0f`` sit where Figure 34 puts them.
+The model also answers the family's signature registers at ``0x10`` to
+``0x13``; what the board does there is *unknown*. The part itself is
+unidentified, so the relation is *inferred* for this board. The engine computes
+``33 MHz * (4 * (v + 2) + cntl[7:6]) / ((r + 2) * 2^cntl[5:4] * 2^cntl[2])``
+and ignores RSEL, which no shipped timing file sets. For the stock 1280x1024 60 Hz timing this
+gives 894,600 clocks at 53.625 MHz, about 59.943 Hz. The 33 MHz reference and
+the VC3 clock at half the pixel clock are *inferred* from the rates SGI's
+timing files record (:src:`gr4 5a20f9219306
+software/kernel/display-timing.md`), and so is the rate. With bit 2 set, as
+the 72 Hz formats have, the pixel clock is *unknown*. The data sheet's VSEL
+doubles the VCO, and the timing files disagree with each other: of the 19
+bit-2 files on an IRIX 6.5.30 disk, 15 record a rate that fits bit 2 halving
+the clock from a 33 MHz reference, while the four ``640x486_30i`` and
+``768x576_25i`` files fit a 32 MHz reference with no halving. The engine
+halves it, an *approximation* under which the period of those video formats
+is likely about twice too long, and posts a note when it derives such a
+timing. A retrace rate measured on a board running one of those formats, such
+as the kernel's retrace count over a timed interval, or a data sheet that
+defines bit 2 otherwise, would settle it. The walk is *inferred* from every
+timing table IRIX ships and MAME's VC2 model. ``0x072408`` bit 24
 selects another PLL reference that no shipped table uses; its frequency is
 *unknown* and the engine does not model it.
 
@@ -2077,13 +2108,17 @@ at ``r`` 2, ``v`` 4 and ``cntl`` ``0x91``, *inferred*. The shipped file (``1280x
 ``86b511ee8c39``) records a nominal pixel clock of 107.248776 MHz, which gives
 29.929 Hz, *software expectation*. The programmed PLL gives 107.25 MHz and
 29.9293 Hz, *inferred*. The model's period is that rate, not NTSC's 30000/1001
-Hz. The shell retraces once per pass of the table. Whether the VC3 signals one
-retrace per pass or one per field is *unknown* for tables with two fields or
-two pictures (this one, and stereo formats): the only datum is Discreet Smoke
-5.0 on IRIX 6.5.13f, which loads this table, counts retraces as video frames and
-plays at the right rate with one per pass, *software expectation*. It says
-nothing about a stereo format's retrace rate. For one-field tables one per
-frame is *inferred*.
+Hz. The shell retraces once per pass of the table, for this table, stereo
+formats and one-field tables alike, *inferred*: in every decoded IRIX timing
+file the line tables drive the VC3's vertical interrupt output once a frame,
+at the end of the last field (line 2127 of 2133, counting from 1, clock 824
+for this one), and the
+kernel's retrace handler reads no field parity
+(:src:`gr4 5a20f9219306 questions/mgras-retrace-field.md`). That this output
+is what reaches the host as the retrace interrupt is not shown by any source
+held. Discreet Smoke 5.0 on IRIX 6.5.13f loads this table, counts retraces as
+video frames and plays at the right rate with one per pass, *software
+expectation*.
 
 The frame's line count, the sum of the entries' repeat counts, goes to the
 scan-out beside the period (1065 for the stock table), for the beam's line

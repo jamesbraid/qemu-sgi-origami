@@ -2311,6 +2311,15 @@ web:
       # to a plain fetch on 2026-10-27, so the url was not re-verified.
       url: https://bitsavers.org/pdf/adaptec/asic/AIC-7870_Data_Book.pdf
       sha256: 7f7d155bd5f6290766a4c27bbb18082e879288a01005c349128ede091e1218a5
+  adv7160-7162-rev0:
+    title: "ADV7160/ADV7162 96-Bit, 220 MHz True-Color Video RAM-DAC, data sheet Rev. 0"
+    publisher: "Analog Devices"
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://www.analog.com/media/en/technical-documentation/data-sheets/adv7160_7162.pdf
+      sha256: c8fa1a6dfc222d72655b9a33298198eae8675add875e96690e719b0dec713c24
   atmel-at29c040a-0333i:
     title: "AT29C040A 4-Megabit (512K x 8) 5-volt Only 256 Byte Sector Flash, rev 0333I-FLASH-05/02"
     publisher: "Atmel"
