@@ -528,6 +528,11 @@ header, one ``FRAME`` for each buffer played. Without a sink the stream still
 completes and the frames are dropped. A guest run played a known picture and
 a 20-frame clip, one frame to a transfer, and the file held the pictures.
 
+Inferno 6.2.5's output thread sends its buffers to the second transfer
+manager, which plays on pipe 1, so its output reaches ``out-sink1``, not
+``out-sink`` (*inferred* from which sink received the frames, not from a
+pipe index the host sends).
+
 Video in is not modelled: a capture transfer completes nothing.
 
 Firmware stand-in
