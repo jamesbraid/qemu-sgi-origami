@@ -382,7 +382,8 @@ core as a bus error. Access is little endian.
      - ``0x1_2007_0200``
      - Reads ``0x3f00_0000_0000_0000`` (the idle count the kernel waits for)
        plus the error bits: bit 2 write error, bit 0 more than one, and the
-       first error's address in bits 49:3.
+       first error's address in bits 49:3. Bit 1 (``DEADLOCK``) always reads
+       0, also after a purge store.
    * - ``SH_PIO_WRITE_STATUS_0_ALIAS`` / ``SH_PIO_WRITE_STATUS_1_ALIAS`` (2, stride 0x80)
      - ``0x1_2007_0208``
      - Accepts 7 and ``0x3_ffff_ffff_fffd`` and clears those bits of the
@@ -427,9 +428,16 @@ core as a bus error. Access is little endian.
        has bit 13 set, the message in ``SH_LOCAL_INT5_CONFIG`` is delivered, which
        is vector ``0xe9`` for the PROM's value. That enable bit names the
        UART's event is only a guess: the PROM writes it, and nothing names it.
-   * - ``ptc``
-     - ``0x1_101a_0000``
-     - Refused. See Model limits.
+   * - ``SH_PTC_0`` / ``SH_PTC_1`` (2, stride 0x80)
+     - ``0x1_101a_0000``, ``0x1_101a_0080``
+     - Write-only, 8 bytes. A write to the first stores the parameter word:
+       bit 0 the ``ptc.ga`` flag, bits 7:2 the log2 page size, bits 31:8 the
+       region id. A write to the second, which must follow a first, takes
+       the virtual address and purges that page from the translation cache of
+       each processor linked to the node, with the ALAT as well when bit 0
+       was set. Bit 63 of either word is not tested. A second word with no
+       first is refused and the pair then needs a new first word. See Purge
+       stores under Ratings.
 
 Every other offset is refused, including the rest of the memory and
 directory configuration the PROM writes.
@@ -440,6 +448,30 @@ Ratings
 - The offsets, the PIO idle value, the PI CAM value, the alias clear value and
   the register widths are *software expectation*: the kernel's definitions,
   or what the PROM's code uses, read in the stock image.
+- Purge stores. The register offsets and the field positions (bit 0, bits
+  7:2, bits 31:8 of the first word; the address in the second) are *software
+  expectation*, except that bit 0 as the ``ptc.ga`` flag is *inferred*
+  (``target-ia64.rst`` says the same). They come from Linux's
+  ``sn2_global_tlb_purge`` and ``shub_mmr.h`` as chips
+  ``devices/shub/README.md`` reads them. Linux sends them to the
+  target's NASID through its global window, which here the remote region and
+  ``sgi_shub_global_rw()`` carry to the target SHub. That the pair purges
+  every processor of the node it reaches is *inferred*: Linux never checks.
+  That the second store does the work, and that a store to the node's own
+  window does the same, are *inferred* too (Linux uses ``ptc.ga`` for its own
+  node). The width of the region id field is an *approximation*: 24 bits, the
+  width of a region id. What bit 63 does in the first word (the header calls
+  it start) and what the start bit that Linux ORs into the second does for
+  regions 4 to 7 are *unknown*, and the model ignores both, so a region 0 to 3
+  address with bit 63 set is purged on its own region id. The region bits of
+  the address never select the page, because the processor model matches on
+  the region id. A processor not linked to the target SHub keeps its
+  translation. What the hardware does with ``DEADLOCK`` (bit 1 of the PIO
+  write status) is *unknown*, and the model never sets it. The purge reaches
+  the processor through ``ia64_cpu_purge_tc()``, which queues the work
+  (:ref:`ia64-device-tlb-purge`), so it lands when the processor next runs
+  queued work, not when the store completes (*approximation*, see Purge under
+  Model limits).
 - The election pair is stored as one word. A write to ``SH_SCRATCH1_ALIAS`` is
   visible at ``SH_SCRATCH1`` only if that reads 0, so the first writer wins.
   How the two registers relate in hardware is *unknown*; the first-writer
@@ -796,11 +828,21 @@ Model limits
   gates (*unknown*). Delivery types other than 0
   (PMI, NMI, INIT) are refused, because the processor model exports only
   the vector latch.
-- **Purge.** ``ptc`` is refused. What the hardware does on a purge store is
-  *unknown*, and a single node never needs it.
+- **Purge.** A purge store completes quietly: it takes no time, the issuer's
+  write status reads idle with ``DEADLOCK`` clear afterwards, and so Linux's
+  retry through ``ptc_deadlock.S`` never runs (*approximation*: no deadlock
+  is modelled, and what the chip does on one is *unknown*). A SHub with no
+  processor linked, or with ``no-cpus``, purges nothing and logs it under
+  ``-d unimp``: the unlinked every-processor rule that routes interrupts does
+  not apply, because a purge reaching a processor of another node would hide
+  a missing link. The guest's own ``ptc.g`` and ``ptc.ga`` instructions are
+  the processor model's: the code sends them to every other processor in the
+  machine, which ``docs/system/target-ia64.rst`` does not yet describe, and a
+  purge store reaches only the target SHub's linked processors.
 - **PIO write status.** PIO writes complete synchronously in QEMU, so the
   pending count always reads idle. This is an *approximation*, sound for a
-  model without posted writes and wrong for one that adds them.
+  model without posted writes and wrong for one that adds them. A purge
+  store counts as complete too (see Purge).
 - **Real-time clock.** The counter's value at reset is *unknown*, and the
   model starts it at 0. The PROM zeroes it before reading, so the start value
   is not observable by the firmware.
@@ -847,7 +889,21 @@ bits 29 and 30, and, with a peer SHub on a cable, the link status, the vector
 engine, the chip word, a route that loops back and the remote region: a window
 that follows the peer's NASID and is refused for none or two holders and with
 the cable down, the dropped scrub store, the write error at the issuer, and a
-PIC interrupt and an IPI reaching the peer's processor. The state-load
+PIC interrupt and an IPI reaching the peer's processor. Purge stores are
+tested with a guest: a probe on a processor maps a page with ``itc.d``, stores
+through it and loads an ALAT entry, the test then stores a purge pair through
+the target's global window, and the probe stores again and checks the ALAT. A
+pair from node 0 drops the peer's translation (and a 128 KiB size covers the
+page), another page, another region id or node 0's own window leave it, bit 0
+empties the ALAT, a store to the node's own global or local window purges its
+processor, a SHub with no linked processor purges nothing and says so, the
+issuer's write status reads idle with ``DEADLOCK`` clear, a pair over a down
+cable is refused as a write error and purges nothing, and a second word with no
+first is refused. The probe proves the page, size and region id decode and the
+ALAT bit for one 4 KiB page. It does not prove the 24-bit width of the region
+id, that a purge reaches both processors of a node (a node has one linked
+processor in these tests), the order of words from two issuers, or anything
+the hardware does on bit 63 or on a deadlock. The state-load
 notification is untested: the IA-64
 processor cannot migrate yet. The rest of the register
 behaviour is covered through the ``altix350`` machine by

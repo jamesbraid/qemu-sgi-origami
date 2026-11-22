@@ -94,6 +94,12 @@ typedef enum {
 #define SHUB_LB_ERROR_CMD_WRITE 0xea
 #define SHUB_PI_ERROR_ADDR_MASK 0x1fffffff8ULL
 #define SHUB_PIO_ALIAS_CLEAR_ALL 0x3fffffffffffdULL
+/* SH1_PTC_0: A in bit 0, log2 page size in 7:2, region id from bit 8. */
+#define SHUB_PTC_0_ALAT 1ULL
+#define SHUB_PTC_0_PS_SHIFT 2
+#define SHUB_PTC_0_PS_MASK 0x3fULL
+#define SHUB_PTC_0_RID_SHIFT 8
+#define SHUB_PTC_0_RID_MASK 0xffffffULL
 #define SHUB_MD_DIR_RESULT 0x100032000ULL
 #define SHUB_MD_DIR_RESULT_HIGH 0x100032800ULL
 #define SHUB_MD_DIR_RESULT_STRIDE 0x20000ULL
@@ -816,6 +822,40 @@ static void shub_pio_write_error(SGIShubState *s, unsigned slice,
         offset & SHUB_PI_ERROR_ADDR_MASK;
 }
 
+/* PTC_1 completes the pair PTC_0 began: purge the page on the linked CPUs. */
+static MemTxResult shub_ptc_store(SGIShubState *s, hwaddr offset, unsigned n,
+                                  uint64_t value)
+{
+    SGIShubSlot *first = &s->slot[SHUB_SLOT_PTC_0];
+    uint64_t ps, rid;
+    bool purged = false;
+
+    if (n == 0) {
+        first->value = value;
+        first->valid = true;
+        return MEMTX_OK;
+    }
+    if (!first->valid) {
+        return shub_unmodelled(offset, 8, true, value,
+                               "purge address without its first word");
+    }
+    first->valid = false;
+    ps = (first->value >> SHUB_PTC_0_PS_SHIFT) & SHUB_PTC_0_PS_MASK;
+    rid = (first->value >> SHUB_PTC_0_RID_SHIFT) & SHUB_PTC_0_RID_MASK;
+    for (unsigned i = 0; i < 4; i++) {
+        if (s->slice_cpu[i]) {
+            ia64_cpu_purge_tc(s->slice_cpu[i], value, ps, rid,
+                              first->value & SHUB_PTC_0_ALAT);
+            purged = true;
+        }
+    }
+    if (!purged) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: purge reaches no processor: none "
+                      "is linked to this node\n");
+    }
+    return MEMTX_OK;
+}
+
 /* Whether network port @port has a peer across an up cable. */
 static bool shub_ni_linked(SGIShubState *s, unsigned port)
 {
@@ -1381,8 +1421,7 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
         s->event |= SHUB_EVENT_OCCURRED_IPI_INT_INPLACE;
         return shub_deliver(s, offset, value);
     case K_PTC:
-        return shub_unmodelled(offset, size, true, value,
-                               "purge translation cache effect unknown");
+        return shub_ptc_store(s, offset, n, value);
     case K_EVENT:
         /* The PROM sets event bits by writing them; a one ORs in. */
         s->event |= value;
@@ -1434,6 +1473,7 @@ static void shub_reset_hold(Object *obj, ResetType type)
     for (int i = SHUB_SLOT_HIST; i < SHUB_SLOT_COUNT; i++) {
         s->slot[i].valid = true;
     }
+    s->slot[SHUB_SLOT_PTC_0].valid = false;
     /* A transfer needs its addresses written first, so the guards can refuse. */
     for (unsigned n = 0; n < 2; n++) {
         s->slot[SHUB_SLOT_BTE_SRC + n].valid = false;
