@@ -766,7 +766,7 @@ def package(args):
     build_qemu(name, arch, build, env, f'sgi-origami {label}', args.jobs)
 
     gpu = gpu_linked(build)
-    if name == 'windows' and not gpu:
+    if name in ('macos', 'windows') and not gpu:
         raise PackageError('the build did not link the GPU back end, which '
                            'needs rustc 1.94 or newer')
     stage_dir = work / 'stage'
