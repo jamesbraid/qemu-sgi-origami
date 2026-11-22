@@ -403,6 +403,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``adaptec-aic-7870-data-book``
    *AIC-7870 PCI Bus Master Single-Chip SCSI Host Adapter Data Book*. Adaptec. Part datasheet, cited by page. `<https://bitsavers.org/pdf/adaptec/asic/AIC-7870_Data_Book.pdf>`__ SHA-256 ``7f7d155bd5f6290766a4c27bbb18082e879288a01005c349128ede091e1218a5``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-adv7160-7162-rev0:
+
+``adv7160-7162-rev0``
+   *ADV7160/ADV7162 96-Bit, 220 MHz True-Color Video RAM-DAC, data sheet Rev. 0*. Analog Devices. Part datasheet, cited by page. `<https://www.analog.com/media/en/technical-documentation/data-sheets/adv7160_7162.pdf>`__ SHA-256 ``c8fa1a6dfc222d72655b9a33298198eae8675add875e96690e719b0dec713c24``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-alteon-tigon-pci-controller-rev-1-04:
 
 ``alteon-tigon-pci-controller-rev-1.04``
