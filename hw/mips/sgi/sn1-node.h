@@ -98,6 +98,9 @@ typedef struct SN1NodeState {
     uint8_t local_region;
     uint8_t initiator_region;
     uint8_t installed_bank_mask;
+    /* A fill the machine derived from -m; else the model node's banks. */
+    bool installed_banks_derived;
+    uint16_t installed_bank_mib[8];
     uint8_t io_board_widget;
     char *io_board_part;
     /* The IO-8's one-wire serial, from the machine's catalogue entry. */
@@ -418,6 +421,16 @@ PCIBus *sn1_node_xbridge_pci_bus(SN1NodeState *node, unsigned int widget);
 bool sn1_node_set_option_intx_map(SN1NodeState *node,
                                  const uint8_t map[SGI_PCI_INTX_MAP_SIZE],
                                  Error **errp);
+
+/*
+ * Fill an IP35 node's DIMM pairs for @mib: whole matching pairs, pair 0 and
+ * larger pairs first. False when no fill of four pairs gives @mib.
+ */
+bool sn1_ip35_dimm_fill(uint64_t mib, uint16_t banks[8]);
+
+/* Install @banks as the node's memory, before realization. */
+void sn1_node_set_installed_banks(SN1NodeState *node,
+                                  const uint16_t banks[8]);
 
 /*
  * Hand an IP35 node the XBridge its XIO cable reaches, before the node

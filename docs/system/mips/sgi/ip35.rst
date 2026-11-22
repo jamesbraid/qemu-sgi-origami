@@ -180,7 +180,8 @@ Memory
 ------
 
 Each topology fixes one memory population per node, and ``-m`` must name
-its total. The bank positions are model choices unless stated.
+its total (an Origin 3000 C-brick's choice is described below the table).
+The bank positions are model choices unless stated.
 
 .. list-table::
    :header-rows: 1
@@ -197,6 +198,24 @@ its total. The bank positions are model choices unless stated.
      - 256, 256 at banks 0 and 1
      - *observed* software bank numbers of a revision F Fuel
        (:src:`usenet-slrndfs77l`); the socket-to-bank wiring is *unknown*
+
+An Origin 3000 C-brick takes any total that eight DIMM positions make as
+up to four whole pairs of matching DIMMs, 512 MiB to 8 GiB a node, at
+``-m`` split evenly over its nodes; the other sizes are refused with the
+sizes it accepts. The pair sizes are 512 MiB (two 256 MiB DIMMs), 1 GiB
+(two 512 MiB) and 2 GiB (two 1 GiB, the premium DIMM); banks 2n and 2n+1
+share pair n and are fitted alike, so 7680 MiB, which would need a
+1.5 GiB pair, is refused. All *established* from the owner's guide and the
+internal configuration manual (:src:`108-0240-002 pp. 2-5, 2-6`,
+:src:`108-0266-001 pp. 29, 110`). Which pair a larger DIMM takes is
+*inferred*: pair 0 fills first (:src:`108-0266-001 p. 111`), and a total
+uses as few premium pairs as it can, then as many 1 GiB pairs, largest
+first. The fitted 4096 MiB is eight 512 MiB banks, as the Origin 3200
+inventory reports (*observed*). The Origin 3400 inventory reports a
+5120 MiB C-brick with two 1 GiB banks (*observed*); that they are banks 0
+and 1 is *inferred*, and 5120 MiB takes that fill here. The
+``Standard`` and ``Premium`` labels the inventory prints per bank are not
+modelled here.
 
 The Origin 300 has four DIMM slots as two pairs, 512 MB to 4 GB a
 chassis, and the pairs may differ (:src:`007-4365-002 p. 11`). The Fuel

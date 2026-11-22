@@ -21,6 +21,7 @@ same way, naming the missing fact, rather than inventing a value.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 from collections.abc import Callable
 
@@ -1615,8 +1616,38 @@ def _cpu_slots(cpus: list[dict], node_component: dict,
     return slots
 
 
+def dimm_pair_layouts(bank_sizes: list[int], pairs: int,
+                      banks_per_pair: int) -> dict[int, list[int]]:
+    """The pair sizes (largest first) each node total can be fitted with,
+    from at most @pairs DIMM pairs of @banks_per_pair banks of @bank_sizes.
+
+    Larger DIMMs are premium parts, so a total uses as few of the largest
+    pair as it can, then as many of the middle one (the fitted 512 MiB DIMM).
+    The preference is inferred; the manuals give only the pair rule.
+    """
+    sizes = sorted(bank_sizes, reverse=True)
+    layouts: dict[int, tuple] = {}
+    for counts in itertools.product(range(pairs + 1), repeat=len(sizes)):
+        if not 0 < sum(counts) <= pairs:
+            continue
+        total = sum(banks_per_pair * size * count for size, count in zip(sizes, counts))
+        if total not in layouts or (counts[0], -counts[1]) < (
+                layouts[total][0], -layouts[total][1]):
+            layouts[total] = counts
+    return {total: [size for size, count in zip(sizes, counts)
+                    for _ in range(count)]
+            for total, counts in sorted(layouts.items())}
+
+
 def _accepted_memory_mib(model: dict) -> list[int]:
     constraints = model["machine"].get("emulation", {}).get("emulator_constraints")
+    if isinstance(constraints, dict) and constraints.get(
+            "memory_fill") == "dimm-pairs":
+        limits = model["composition"]["limits"]
+        return list(dimm_pair_layouts(
+            limits["supported_bank_sizes_mib"],
+            limits["memory_banks_per_node"] // limits["banks_per_dimm_pair"],
+            limits["banks_per_dimm_pair"]))
     if not isinstance(constraints, dict) or "accepted_bank_sizes_mib" not in constraints:
         return []
     sizes = constraints["accepted_bank_sizes_mib"]

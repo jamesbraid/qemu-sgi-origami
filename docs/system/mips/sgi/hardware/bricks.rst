@@ -220,7 +220,9 @@ layer asserts no CPU clock or cache size. The processors are placed on the
 SysAD bus of processor interface 0 only, so the layer shows two of the four
 possible CPUs. The layer has the ``LINK (NI)`` connector, which a
 composition joins to another C-brick or to an R-brick port, and an L1
-component. It holds no memory fit. The widget part and manufacturer
+component. It holds no memory fit of its own: a product that opts in with
+``memory_fill: dimm-pairs`` has ``-m`` choose the fit
+(:ref:`sgi-ip35-memory`). The widget part and manufacturer
 are software expectations, not reads from a C-brick, so the Bedrock identity
 is an *approximation*.
 
@@ -242,12 +244,14 @@ the C-brick's.
 The eight DIMM slots form four pairs. Banks 2n and 2n+1 sit on pair n
 and both DIMMs of a pair match, so the two banks of a pair are fitted
 alike; pairs may differ (*established*,
-:src:`108-0240-002 pp. 2-5, 2-6`). The Origin 3200 catalogue entry fixes
-each C-brick at the fit a posted Origin 3200 inventory reports
+:src:`108-0240-002 pp. 2-5, 2-6`). The Origin 3200 catalogue entry fits
+each C-brick as a posted Origin 3200 inventory reports
 (*observed*, :src:`nekonomicon-16723604`): four 400 MHz R12000s with
 8 MB secondary caches on two PIMMs and 4096 MB in eight 512 MB banks.
-Resolution refuses any other processor or bank population for that
-product. How the shared builder joins a C-brick to an I/O brick's XBridge
+That is the default memory. ``-m`` picks any other total of whole DIMM
+pairs from 512 MiB to 8 GiB a C-brick except 7680 MiB (the pair fill is
+*inferred*, :ref:`sgi-ip35-memory`), and resolution refuses any other
+processor population or total for that product. How the shared builder joins a C-brick to an I/O brick's XBridge
 is on :ref:`sgi-ip35-brick-composition`.
 
 The entry is the ``origin3000`` machine, topology ``origin3200``. Its
@@ -276,7 +280,7 @@ Origin 3200 machine
 
 ``-M origin3000`` builds two C-bricks joined LINK (NI) to LINK (NI) and
 an I-brick on c0's ``XIO (II)`` connector at XBridge port A, with 8
-R12000s (``-cpu R12000 -smp 8``) and 8192 MB. The I-brick's XBridge is
+R12000s (``-cpu R12000 -smp 8``) and 8192 MB by default. The I-brick's XBridge is
 ``/machine/module2/xbridge``. Its heads E and F are widgets 14 and 15 of
 c0, and its IO7 is ``/machine/module2/io7`` on head F. The I-brick's L1
 is ``/machine/module2/l1``, the ``ibrick`` profile named 001i14, reached
@@ -583,7 +587,7 @@ Choices the sources do not settle, each an *approximation*:
   ports, and its L2 controller and USB hub traffic to the C-brick L1s
   are not modelled. The C-brick L1s are not peers of each other.
 * The C-bricks are fitted like the Origin 3200's: four 400 MHz R12000s
-  with 8 MB caches and 4096 MB. The C-brick layer carries both PIMMs
+  with 8 MB caches and 4096 MB by default. The C-brick layer carries both PIMMs
   unconditionally, so Figure 1-10's two-processor C-bricks are not
   expressible.
 * The N-brick's XBridge presents the revision the model's XBridge
@@ -666,7 +670,8 @@ ports, NASIDs, widget numbers or L1 type character, so the model chooses
 each, an *approximation*:
 
 * Each node board is fitted as an Origin 350 IP53 is: four 700 MHz
-  R16000s, here with 8 MB caches, and 2048 MB.
+  R16000s, here with 8 MB caches, and 2048 MB by default (``-m`` picks
+  1 to 8 GiB a node board in whole DIMM pairs, :ref:`sgi-ip53-memory`).
 * Node board *n* takes router port *n* + 2.
 * The L1 reports the C-brick's type character (:ref:`sgi-l1-cxbrick`).
 * Board *n*'s link reports the brick's slot plus *n* and a serial of its
@@ -759,7 +764,8 @@ Origin 3900 of four to 32 Cx-bricks
 -----------------------------------
 
 ``topology=origin3900-<n>cx`` builds *n* Cx-bricks for every even *n* from 4
-to 32 (64 to 512 processors, 4 *n* node boards, 2048 MB a board), each fitted
+to 32 (64 to 512 processors, 4 *n* node boards, 2048 MB a board by default,
+``-m`` as for one Cx-brick), each fitted
 as the one-Cx-brick ``origin3900-ip53`` is, with one I-brick on node board 0
 of the first Cx-brick. Each is generated from a plan file like the Origin
 3800 topologies. One I-brick stands in for the IX-brick each real partition
@@ -1388,7 +1394,9 @@ XIO 10 (*approximation*, a model choice), as the one-rack topologies do.
 Each C-brick holds 1024 MB in one pair of 512 MB DIMMs, two 512 MB banks
 (*approximation*): the bundles ship C-bricks without memory, and the stock
 PROM's memory test grows with installed memory, so the default total is 16
-GiB. ``-m 65536`` selects the 4096 MB fit the one-rack topologies use.
+GiB. ``-m 65536`` selects the 4096 MB fit the one-rack topologies use, and any
+other whole-pair total from 512 MiB a C-brick is accepted as on the Origin
+3200.
 
 One manual run of the stock PROM on the 1024 MB fit (*observed*: a single
 run, not repeated) found 20 objects (16 hubs and four routers) on 16 nodes

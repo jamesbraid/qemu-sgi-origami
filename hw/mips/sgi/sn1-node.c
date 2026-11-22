@@ -2858,6 +2858,55 @@ static void sn1_node_vm_changed(void *opaque, bool running, RunState state)
     }
 }
 
+bool sn1_ip35_dimm_fill(uint64_t mib, uint16_t banks[8])
+{
+    /* A pair of 256, 512 or 1024 MiB DIMMs holds 512, 1024 or 2048 MiB. */
+    static const unsigned pair_mib[] = { 2048, 1024, 512 };
+    unsigned big, mid, small, best_big = 5, best_mid = 0;
+    unsigned i;
+    bool found = false;
+
+    /* The largest DIMMs are premium parts: use as few as the total allows. */
+    for (big = 0; big <= 4; big++) {
+        for (mid = 0; big + mid <= 4; mid++) {
+            for (small = 0; big + mid + small <= 4; small++) {
+                if (big * pair_mib[0] + mid * pair_mib[1] +
+                    small * pair_mib[2] != mib || !(big + mid + small)) {
+                    continue;
+                }
+                if (!found || big < best_big ||
+                    (big == best_big && mid > best_mid)) {
+                    best_big = big;
+                    best_mid = mid;
+                    found = true;
+                }
+            }
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    memset(banks, 0, 8 * sizeof(banks[0]));
+    small = (mib - best_big * pair_mib[0] - best_mid * pair_mib[1]) /
+            pair_mib[2];
+    for (i = 0; i < best_big + best_mid + small; i++) {
+        banks[2 * i] = banks[2 * i + 1] =
+            i < best_big ? 1024 : i < best_big + best_mid ? 512 : 256;
+    }
+    return true;
+}
+
+void sn1_node_set_installed_banks(SN1NodeState *node,
+                                  const uint16_t banks[8])
+{
+    node->installed_bank_mask = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        node->installed_bank_mib[i] = banks[i];
+        node->installed_bank_mask |= banks[i] ? 1U << i : 0;
+    }
+    node->installed_banks_derived = true;
+}
+
 bool sn1_node_set_option_intx_map(SN1NodeState *node,
                                  const uint8_t map[SGI_PCI_INTX_MAP_SIZE],
                                  Error **errp)
@@ -3521,7 +3570,10 @@ static bool sn1_node_create_bedrock(SN1NodeState *node, MachineState *machine,
             g_autofree char *property =
                 g_strdup_printf("installed-bank%zu-mib", i);
 
-            qdev_prop_set_uint16(node->bedrock, property, bank_entry->value);
+            qdev_prop_set_uint16(node->bedrock, property,
+                                 node->installed_banks_derived ?
+                                 node->installed_bank_mib[i] :
+                                 bank_entry->value);
             bank_entry = bank_entry->next;
         }
     }

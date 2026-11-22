@@ -209,10 +209,9 @@ layer:
         display_description: SGI Origin 3800 (IP35), 64 processors, 16 C-bricks in two racks on four R-bricks and an I-brick in an I/O rack
         profile: origin3800-64p
         lifecycle: implemented
-        # Each C-brick runs the 1024 MB fit by default, or the 4096 MB fit
-        # the one-rack products ship.
+        # Any whole DIMM-pair fill of a C-brick (docs/system/mips/sgi/ip35.rst).
         emulator_constraints:
-          accepted_bank_sizes_mib: [1024, 4096]
+          memory_fill: dimm-pairs
         firmware_payload:
           argument: -bios
           path: firmware/6.5.30/ip35prom.payload.bin

@@ -423,6 +423,8 @@ def validate_population(product: dict[str, Any], assembly: dict[str, Any]) -> di
                 )
         limits["memory_banks_per_node"] = bank_limit
         limits["supported_bank_sizes_mib"] = copy.deepcopy(supported)
+        if pair:
+            limits["banks_per_dimm_pair"] = pair
 
     return limits
 

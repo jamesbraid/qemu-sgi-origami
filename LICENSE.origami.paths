@@ -654,8 +654,10 @@ scripts/tests/system-model-fixtures/widget-identities-on-pci.yaml
 scripts/tests/test_archive_source.py
 scripts/tests/test_check_sgi_test_results.py
 scripts/tests/test_ip53_runtime_export.py
+scripts/tests/test_sgi_model_cbrick_memory.py
 scripts/tests/test_sgi_model_citations.py
 scripts/tests/test_sgi_model_compiler_contract.py
+scripts/tests/test_sgi_model_cxbrick_memory.py
 scripts/tests/test_sgi_model_export_contract.py
 scripts/tests/test_sgi_model_generator.py
 scripts/tests/test_sgi_model_goldens.py
