@@ -536,21 +536,39 @@ static int64_t sgi_rad1_audio_status_deadline(SGIRad1AudioState *s,
  */
 static void sgi_rad1_audio_status_catch_up(SGIRad1AudioState *s)
 {
+    unsigned int slots = s->status_ring_slots;
     int64_t now;
+    bool ok;
 
     if (!s->status_running || s->fill_at_valid) {
         return;
     }
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (slots && sgi_rad1_audio_status_deadline(s, s->status_done + 1 + slots)
+        <= now) {
+        /* More than a ring behind: one slot as of now, schedule restarts. */
+        s->fill_at_ns = now;
+        s->fill_at_valid = true;
+        ok = sgi_rad1_audio_fill_slot(s, sgi_rad1_audio_status_ring_base(s) +
+                                      (uint64_t)s->status_ring_cursor *
+                                      SGI_RAD1_AUDIO_SLOT_STRIDE);
+        s->fill_at_valid = false;
+        if (!ok) {
+            s->status_running = false;
+            return;
+        }
+        s->status_ring_cursor = (s->status_ring_cursor + 1) % slots;
+        s->status_start_ns = now;
+        s->status_done = 0;
+        return;
+    }
     while (sgi_rad1_audio_status_deadline(s, s->status_done + 1) <= now) {
         uint64_t slot = sgi_rad1_audio_status_ring_base(s) +
                         (uint64_t)s->status_ring_cursor *
                         SGI_RAD1_AUDIO_SLOT_STRIDE;
-        bool ok;
 
-        /* Unbatched, a slot is read at the wake, as it always was. */
-        s->fill_at_ns = s->status_batch_ns ?
-            sgi_rad1_audio_status_deadline(s, s->status_done + 1) : now;
+        /* Each slot is read at its own deadline, not at the wake. */
+        s->fill_at_ns = sgi_rad1_audio_status_deadline(s, s->status_done + 1);
         s->fill_at_valid = true;
         ok = sgi_rad1_audio_fill_slot(s, slot);
         s->fill_at_valid = false;
@@ -559,17 +577,10 @@ static void sgi_rad1_audio_status_catch_up(SGIRad1AudioState *s)
             s->status_running = false;
             return;
         }
-        if (s->status_ring_slots) {
-            s->status_ring_cursor =
-                (s->status_ring_cursor + 1) % s->status_ring_slots;
+        if (slots) {
+            s->status_ring_cursor = (s->status_ring_cursor + 1) % slots;
         }
         s->status_done++;
-        if (now > sgi_rad1_audio_status_deadline(s, s->status_done +
-                                                 s->status_ring_slots)) {
-            /* More than a ring behind: start the schedule again. */
-            s->status_start_ns = now;
-            s->status_done = 0;
-        }
     }
 }
 
@@ -1162,7 +1173,10 @@ static void sgi_rad1_audio_chan_arm(SGIRad1AudioChannel *c)
                                 sgi_rad1_audio_chan_freq(c)));
 }
 
-/* Engine step: catch up, then re-arm. */
+/*
+ * Engine step: catch up, then re-arm. Owed status slots are written first,
+ * so each sees the channel as of its own deadline, not as of this tick.
+ */
 static void sgi_rad1_audio_chan_tick(void *opaque)
 {
     SGIRad1AudioChannel *c = opaque;
@@ -2609,6 +2623,7 @@ static int sgi_rad1_octane_pre_save(void *opaque)
 {
     SGIRad1AudioState *s = opaque;
 
+    sgi_rad1_audio_status_catch_up(s);
     sgi_rad1_audio_sync_all(s);
     sgi_rad1_octane_ust_update(s);
     s->octane_migration_ns =

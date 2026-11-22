@@ -690,6 +690,92 @@ static void test_status_batched_catch_up(void)
     rad_quit(&r);
 }
 
+/* A wake under a ring late writes every owed slot as of its own deadline. */
+static void test_status_stall_within_ring(void)
+{
+    enum { SLOTS = 8, OWED = 6 };
+    Rad r = rad_boot_with("sgi-rad1-pci,status-batch-ns=1500000", "");
+    uint64_t ring = guest_alloc(&alloc, SLOTS * SLOT_BYTES);
+    uint64_t aes = guest_alloc(&alloc, 4096);
+    uint8_t zero[SLOTS * SLOT_BYTES] = { 0 }, slot[SLOT_BYTES];
+    uint32_t prev_ust = 0, prev_off = 0;
+
+    qtest_memwrite(r.qts, ring, zero, sizeof(zero));
+    chan_start(&r, &AES_OUT, aes, 4096);
+    status_batched_start(&r, ring, SLOTS);
+    qtest_clock_step(r.qts, STATUS_INTERVAL_NS + 1000);
+    qtest_clock_step(r.qts, OWED * STATUS_INTERVAL_NS + 1000);
+
+    for (unsigned k = 1; k <= OWED + 1; k++) {
+        uint32_t u, o;
+
+        slot_read(&r, ring + k * SLOT_BYTES, slot);
+        g_assert_cmphex(word(slot, SLOT_DONE) & DONE_BIT, ==, DONE_BIT);
+        u = word(slot, SLOT_MIRROR + 0x30);
+        o = word(slot, AES_OUT.slot_ptr) - (uint32_t)aes;
+        if (k > 1) {
+            /* One 250 us step of 11 or 12 frames, not the whole stall. */
+            g_assert_true(((o - prev_off) & 4095) == 88 ||
+                          ((o - prev_off) & 4095) == 96);
+            g_assert_cmpint(llabs((int64_t)(u - prev_ust) -
+                                  STATUS_INTERVAL_NS / 800), <=, 1);
+        }
+        prev_ust = u;
+        prev_off = o;
+    }
+    rad_quit(&r);
+}
+
+/*
+ * A wake more than a ring late writes a slot as of the present: it jumps by
+ * the stall, and its pointer is the drain to its own UST.
+ */
+static void status_past_ring(int64_t batch_ns)
+{
+    enum { SLOTS = 8 };
+    char args[64];
+    uint64_t ring, aes;
+    uint8_t zero[SLOTS * SLOT_BYTES] = { 0 }, slot[SLOT_BYTES];
+    uint32_t ust[3], off[3];
+    Rad r;
+
+    snprintf(args, sizeof(args), "sgi-rad1-pci,status-batch-ns=%" PRId64,
+             batch_ns);
+    r = rad_boot_with(args, "");
+    ring = guest_alloc(&alloc, SLOTS * SLOT_BYTES);
+    aes = guest_alloc(&alloc, 4096);
+    qtest_memwrite(r.qts, ring, zero, sizeof(zero));
+    chan_start(&r, &AES_OUT, aes, 4096);
+    status_batched_start(&r, ring, SLOTS);
+    qtest_clock_step(r.qts, STATUS_INTERVAL_NS + 1000);
+    qtest_clock_step(r.qts, DIV_ROUND_UP(batch_ns, STATUS_INTERVAL_NS) *
+                     STATUS_INTERVAL_NS + 1000);
+
+    for (unsigned k = 1; k <= 2; k++) {
+        slot_read(&r, ring + k * SLOT_BYTES, slot);
+        g_assert_cmphex(word(slot, SLOT_DONE) & DONE_BIT, ==, DONE_BIT);
+        ust[k] = word(slot, SLOT_MIRROR + 0x30);
+        off[k] = word(slot, AES_OUT.slot_ptr) - (uint32_t)aes;
+    }
+    g_assert_cmpint((int64_t)(ust[2] - ust[1]), >,
+                    SLOTS * STATUS_INTERVAL_NS / 800);
+    g_assert_cmpint(llabs((int64_t)((off[2] - off[1]) & 4095) -
+                          (int64_t)(((uint64_t)(ust[2] - ust[1]) * 800 *
+                                     44100 / 1000000000 * 8) & 4095)),
+                    <=, 16);
+    rad_quit(&r);
+}
+
+static void test_status_stall_ring(void)
+{
+    status_past_ring(3000000);
+}
+
+static void test_status_stall_rings(void)
+{
+    status_past_ring(20000000);
+}
+
 /* The channel tick, not just position reads, follows the batch. */
 static void test_status_batched_tick(void)
 {
@@ -1119,6 +1205,12 @@ int main(int argc, char **argv)
                    test_status_batched_tick);
     qtest_add_func("/sgi-rad1-pci/status-batched-catch-up",
                    test_status_batched_catch_up);
+    qtest_add_func("/sgi-rad1-pci/status-stall-within-ring",
+                   test_status_stall_within_ring);
+    qtest_add_func("/sgi-rad1-pci/status-stall-ring",
+                   test_status_stall_ring);
+    qtest_add_func("/sgi-rad1-pci/status-stall-rings",
+                   test_status_stall_rings);
     qtest_add_func("/sgi-rad1-pci/positions", test_positions);
     qtest_add_func("/sgi-rad1-pci/subcode-positions", test_subcode_positions);
     qtest_add_func("/sgi-rad1-pci/audio-out-trace", test_audio_out_trace);

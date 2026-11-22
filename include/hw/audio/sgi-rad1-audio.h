@@ -566,11 +566,9 @@ typedef enum SGIRad1AudioGenlock {
  *
  * Completions run on an absolute schedule, deadline k at start + k * interval
  * clocks, so a late callback does not push later completions back. A callback
- * that runs late by less than a ring of slots leaves past-due deadlines
- * behind it, so the timer fires again at once and the missed completions
- * arrive back to back, all carrying the same pointer and 0x30 value; the
- * driver's walk takes them like any others. A callback more than a ring of
- * slots behind restarts the schedule from now instead of filling a whole lap.
+ * less than a ring late writes the past-due completions back to back, each
+ * with the pointers and 0x30 value of its own deadline. One more than a ring
+ * late writes one slot as of now and restarts the schedule.
  *
  * Two model policies are unspecified. A start word with a zero interval names
  * no period, so it stops the engine rather than running it. An interval below
