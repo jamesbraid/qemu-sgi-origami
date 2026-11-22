@@ -1103,6 +1103,8 @@ RAM answer for the issuing node is *inferred*, and it is why the views exist.
      - the compatibility hole, as on the one-node machine
    * - everything else
      - the shared space
+   * - anything nothing above answers
+     - the SHub's remote region, over the whole NASID space, at lowest priority
 
 The NASID field is bits 48:38 and the cacheable space is address space 3
 (a *software expectation*, from SGI's Linux v5.3 SN2 header; the decode itself
@@ -1140,8 +1142,33 @@ sees every NASID back at 0, so the state after a reset is the same. The PROM ass
 NASIDs 0, 2 and 4 in sort order (*software expectation*, SAL 5.04). The claims
 give a processor reach into another node's RAM with no coherence directory, no
 remote latency and no use of the routing tables the PROM writes
-(*approximation*). The model has no NUMAlink cable on the node, so no claim is
-disabled for want of one.
+(*approximation*).
+
+A claim is also off while every NUMAlink cable of its node is down
+(*approximation*). The fixture and a machine set ``ni0-cable`` and ``ni1-cable``
+on the node, which hands them to its SHub, and ``SGISN2Fabric`` listens for each
+cable going down or up. A node with a cable up keeps its claim, and so does a
+node with no cable at all, which is a lone node (*approximation*). The claim is
+a shared-space alias and not a routed access, so a claim of a node that still
+has a cable up answers an issuer that has none. The cut-off test reads the
+cable alone and ignores the per-port link enable, so a cable that is up but
+whose link the SHub has disabled keeps its claim while the register path is
+refused (a limitation). With the claim off, a store to the node's cacheable
+address is dropped, and logged under ``-d unimp``, and a load is refused
+(*approximation*, as in the SHub's remote region). The node cut off still
+reaches its own memory through its own overlays.
+
+Remote registers
+~~~~~~~~~~~~~~~~
+
+The node maps its SHub's remote region (system bus MMIO 2) at offset 0 of the
+processors' view, at priority -2, so an address equals its offset and the region
+answers only what no other window does. That keeps the path a register access
+to another node takes through the issuing SHub and the cables, so a down cable
+refuses what the hardware would fail (*inferred*: no source describes the
+path). The region does not move when a NASID changes: the SHub looks the NASID
+up in its own map. The node holds no routing state of its own. Its
+``ni0-cable`` and ``ni1-cable`` properties are the SHub's, set before realize.
 
 Identity
 ~~~~~~~~
@@ -1165,10 +1192,15 @@ fixture. It checks that each claim holds its own node's RAM at NASIDs 0, 2 and
 0, that a block transfer into a node's own RAM lands while its claim is off,
 that a block transfer reaches another node's claim, that a NASID write and a
 reset move the claims, that a node without memory counts in the collision rule,
-that the flash reset window and the compatibility hole answer, that every node's ``SH_SCRATCH2`` ends in ``0x6c`` with
-its own slab and that an L1 link answers as that slab, that a node with no
-processors lists no slice, and that a processor runs from RAM that only its
-node's view holds.
+that the flash reset window and the compatibility hole answer, that every
+node's ``SH_SCRATCH2`` ends in ``0x6c`` with its own slab and that an L1 link
+answers as that slab, that a node with no processors lists no slice, and that a
+processor runs from RAM that only its node's view holds. With
+``cables=0-1:1-2`` joining nodes by their next free port, it checks that node
+0's view reaches a cabled node's registers, that a refused store latches a PIO
+write error at node 0, that the remote region follows the far node's NASID,
+that a node's claim goes when its only cable goes down, comes back with it and
+stays while any cable is up, and that a collision of NASIDs holds with cables.
 
 .. _altix350-multi-module:
 

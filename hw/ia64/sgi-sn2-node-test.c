@@ -15,6 +15,7 @@
 #include "hw/ia64/sgi-sn2-fabric.h"
 #include "hw/ia64/sgi-sn2-node.h"
 #include "hw/misc/sgi-l1-sn2.h"
+#include "hw/mips/sgi/net-cable.h"
 #include "system/reset.h"
 
 #define TYPE_SN2_NODE_TEST_MACHINE MACHINE_TYPE_NAME("x-sn2-node-test")
@@ -33,6 +34,8 @@ typedef struct Sn2NodeTestState {
     char *cpus;
     /* "1" for a node with memory, "0" for one without. */
     char *rams;
+    /* ":"-separated "a-b": a cable from node a to b, on next free ports. */
+    char *cables;
     bool l1;
     MemoryRegion ram[TEST_MAX_NODES];
     MemoryRegion ram_window[TEST_MAX_NODES];
@@ -53,6 +56,34 @@ static unsigned sn2_test_number(char **list, unsigned index, const char *what)
     return value;
 }
 
+/* Join nodes @a and @b by one cable, each on its next free NUMAlink port. */
+static void sn2_test_add_cable(Object *machine, DeviceState **node,
+                               unsigned *ports, unsigned index, unsigned a,
+                               unsigned b)
+{
+    DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
+    g_autofree char *name = g_strdup_printf("cable%u", index);
+    unsigned end[2] = { a, b };
+
+    /* A link is set by path, so the cable needs its place in the tree. */
+    object_property_add_child(machine, name, OBJECT(cable));
+    for (unsigned i = 0; i < 2; i++) {
+        unsigned port = ports[end[i]]++;
+
+        if (port > 1) {
+            error_setg(&error_fatal, "x-sn2-node-test: node %u has no free "
+                       "port", end[i]);
+        }
+        sgi_net_cable_set_end(SGI_NET_CABLE(cable), i,
+                              OBJECT(sgi_sn2_node_shub(
+                                         SGI_SN2_NODE(node[end[i]]))), port);
+        object_property_set_link(OBJECT(node[end[i]]),
+                                 port ? "ni1-cable" : "ni0-cable",
+                                 OBJECT(cable), &error_abort);
+    }
+    qdev_realize_and_unref(cable, NULL, &error_fatal);
+}
+
 static void sn2_test_init(MachineState *machine)
 {
     Sn2NodeTestState *st = SN2_NODE_TEST_MACHINE(machine);
@@ -62,7 +93,10 @@ static void sn2_test_init(MachineState *machine)
                                       -1);
     g_auto(GStrv) cpus = NULL;
     g_auto(GStrv) rams = g_strsplit(st->rams ? st->rams : "1:1:1:1", ":", -1);
+    g_auto(GStrv) cables = g_strsplit(st->cables ? st->cables : "", ":", -1);
     unsigned nodes = g_strv_length(nasids), total = 0;
+    DeviceState *devs[TEST_MAX_NODES] = { };
+    unsigned ports[TEST_MAX_NODES] = { };
     DeviceState *l1 = NULL;
 
     if (nodes > TEST_MAX_NODES) {
@@ -84,10 +118,26 @@ static void sn2_test_init(MachineState *machine)
         qemu_register_resettable(OBJECT(l1));
     }
     for (unsigned k = 0; k < nodes; k++) {
-        DeviceState *dev = qdev_new(TYPE_SGI_SN2_NODE);
+        g_autofree char *name = g_strdup_printf("node%u", k);
+
+        devs[k] = qdev_new(TYPE_SGI_SN2_NODE);
+        object_property_add_child(OBJECT(machine), name, OBJECT(devs[k]));
+    }
+    /* Cables first: one not yet realized reads as down until the next reset. */
+    for (unsigned c = 0; st->cables && cables[c]; c++) {
+        g_auto(GStrv) ends = g_strsplit(cables[c], "-", -1);
+        unsigned a = sn2_test_number(ends, 0, "cables");
+        unsigned b = sn2_test_number(ends, 1, "cables");
+
+        if (a >= nodes || b >= nodes) {
+            error_setg(&error_fatal, "x-sn2-node-test: bad cables list");
+        }
+        sn2_test_add_cable(OBJECT(machine), devs, ports, c, a, b);
+    }
+    for (unsigned k = 0; k < nodes; k++) {
+        DeviceState *dev = devs[k];
         SGISN2NodeState *node = SGI_SN2_NODE(dev);
         SGIShubState *shub = sgi_sn2_node_shub(node);
-        g_autofree char *name = g_strdup_printf("node%u", k);
         g_autofree char *ram = g_strdup_printf("x-sn2-node-test.ram%u", k);
         unsigned nr_cpus = sn2_test_number(cpus, k, "cpus");
 
@@ -98,7 +148,6 @@ static void sn2_test_init(MachineState *machine)
             memory_region_init_ram(&st->ram[k], NULL, ram, TEST_RAM_SIZE,
                                    &error_fatal);
         }
-        object_property_add_child(OBJECT(machine), name, OBJECT(dev));
         qdev_prop_set_uint32(dev, "index", k);
         qdev_prop_set_uint32(dev, "nr-cpus", nr_cpus);
         qdev_prop_set_string(dev, "cpu-type", machine->cpu_type);
@@ -169,6 +218,19 @@ static void sn2_test_set_rams(Object *obj, const char *value, Error **errp)
     st->rams = g_strdup(value);
 }
 
+static char *sn2_test_get_cables(Object *obj, Error **errp)
+{
+    return g_strdup(SN2_NODE_TEST_MACHINE(obj)->cables);
+}
+
+static void sn2_test_set_cables(Object *obj, const char *value, Error **errp)
+{
+    Sn2NodeTestState *st = SN2_NODE_TEST_MACHINE(obj);
+
+    g_free(st->cables);
+    st->cables = g_strdup(value);
+}
+
 static char *sn2_test_get_cpus(Object *obj, Error **errp)
 {
     return g_strdup(SN2_NODE_TEST_MACHINE(obj)->cpus);
@@ -203,6 +265,8 @@ static void sn2_test_class_init(ObjectClass *oc, const void *data)
                                   sn2_test_set_cpus);
     object_class_property_add_str(oc, "rams", sn2_test_get_rams,
                                   sn2_test_set_rams);
+    object_class_property_add_str(oc, "cables", sn2_test_get_cables,
+                                  sn2_test_set_cables);
     object_class_property_add_bool(oc, "with-l1", sn2_test_get_l1,
                                    sn2_test_set_l1);
     mc->init = sn2_test_init;
