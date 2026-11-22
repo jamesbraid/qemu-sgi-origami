@@ -51,6 +51,15 @@ CONFIGURE_ARGS = [
     '--enable-rust',
 ]
 
+# The full run adds this target, so the pull-request check does not build it.
+IA64_TARGET = 'ia64-softmmu'
+
+# Generic qtests with no ia64 board or per-target table entry: they skip or
+# run no cases there, which the skip check fails.
+IA64_QTESTS_EXCLUDED = {
+    f'qtest-ia64/{name}' for name in (
+        'cdrom-test', 'machine-none-test', 'memory-buffer-test', 'qos-test')}
+
 # The qtests of those devices. A pull request that edits nothing under
 # tests/qtest still runs them, since they are the only check of the Rust code.
 # The GPU back end builds only with rustc 1.94 or newer, which configure
@@ -548,7 +557,9 @@ def build(args):
     path = args.build
     path.mkdir(parents=True, exist_ok=True)
     if not (path / 'build.ninja').exists():
-        run([SOURCE / 'configure', *CONFIGURE_ARGS], cwd=path)
+        configure = [f'{arg},{IA64_TARGET}' if arg.startswith('--target-list=')
+                     and args.ia64 else arg for arg in CONFIGURE_ARGS]
+        run([SOURCE / 'configure', *configure], cwd=path)
     # The image installs this group, so the check needs no network. Allow
     # PyPI only when asked, for hosts whose Python lacks it.
     ensure = [path / 'pyvenv/bin/python3',
@@ -1321,10 +1332,17 @@ def functional_preload(count):
 
 
 def full_qtest(build, index, count):
-    """Run one of count roughly equal shares of the MIPS64 qtests."""
+    """Run one of count roughly equal shares of the MIPS64 and IA-64 qtests."""
     every = build.path / 'full-qtest.all'
-    build.list_meson_tests(every, '--suite', 'qemu:qtest-mips64')
-    tests = every.read_text(encoding='utf-8').split()
+    build.list_meson_tests(every, '--suite', 'qemu:qtest-mips64',
+                           '--suite', 'qemu:qtest-ia64')
+    tests = [test for test in every.read_text(encoding='utf-8').split()
+             if test not in IA64_QTESTS_EXCLUDED]
+    # Every job must split the same list, and a build without the target
+    # would drop its tests without a failure.
+    if not any(test.startswith('qtest-ia64/') for test in tests):
+        sys.exit(f'no ia64 qtests registered; configure with the '
+                 f'{IA64_TARGET} target (sgi-check build --ia64)')
     shards, finishes = qtest_shards(
         tests, read_durations(QTEST_DURATIONS), count,
         functional_preload(count))
@@ -1539,6 +1557,9 @@ def main(argv=None):
     mode = modes.add_parser('build', help='configure as CI does and build')
     mode.add_argument('--online', action='store_true',
                       help='let mkvenv fetch the sgi-model group from PyPI')
+    mode.add_argument('--ia64', action='store_true',
+                      help=f'also build {IA64_TARGET}, which the full run '
+                           'needs')
     mode.set_defaults(func=build)
 
     mode = modes.add_parser(
