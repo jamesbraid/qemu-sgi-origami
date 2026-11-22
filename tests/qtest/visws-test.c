@@ -392,6 +392,40 @@ static void wiring_ide(const void *data)
     qtest_quit(qts);
 }
 
+/* The PROM asks a CD drive for all mode pages, and stops at an error. */
+static void atapi_mode_sense(const void *data)
+{
+    static const uint16_t packet[6] = { 0x005a, 0x003f, 0, 0, 0x00fe, 0 };
+    static const uint16_t expect[][2] = {
+        { 0, 0x3400 }, { 1, 0x0070 }, { 4, 0x0601 }, { 8, 0x0e0e },
+        { 16, 0x142a },
+    };
+    QTestState *qts = start(data, "-drive if=ide,index=0,media=cdrom,"
+                                  "file=null-co://,format=raw");
+    uint16_t reply[27];
+
+    qtest_outb(qts, 0x1f6, 0xa0);
+    qtest_outb(qts, 0x1f7, 0x08);   /* the PROM resets the drive first */
+    qtest_outb(qts, 0x1f4, 0xfe);
+    qtest_outb(qts, 0x1f5, 0);
+    qtest_outb(qts, 0x1f7, 0xa0);
+    g_assert_cmphex(qtest_inb(qts, 0x1f7) & 0x59, ==, 0x58);
+    for (unsigned i = 0; i < ARRAY_SIZE(packet); i++) {
+        qtest_outw(qts, 0x1f0, packet[i]);
+    }
+    /* A header and the three pages the model has: 54 bytes. */
+    g_assert_cmphex(qtest_inb(qts, 0x1f7) & 0x59, ==, 0x58);
+    g_assert_cmpuint(qtest_inb(qts, 0x1f4), ==, 54);
+    for (unsigned i = 0; i < ARRAY_SIZE(reply); i++) {
+        reply[i] = qtest_inw(qts, 0x1f0);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(expect); i++) {
+        g_assert_cmphex(reply[expect[i][0]], ==, expect[i][1]);
+    }
+    g_assert_cmphex(qtest_inb(qts, 0x1f7) & 0x59, ==, 0x50);
+    qtest_quit(qts);
+}
+
 static void reset(const void *data)
 {
     const uint16_t ports[][2] = { { 0xcf9, 0x06 }, { 0x64, 0xfe } };
@@ -525,6 +559,7 @@ int main(int argc, char **argv)
         { "gpio-and-cmos", gpio_and_cmos }, { "cpus", cpus },
         { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
         { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
+        { "atapi-mode-sense", atapi_mode_sense },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
     };
     int ret;
