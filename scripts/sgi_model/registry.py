@@ -29,6 +29,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "origin300-two-chassis", "origin200-gigachannel", "onyx2-rack",
     "origin3200",
     "origin3200-two-ibricks",
+    "origin3200-xbrick",
     "origin3400",
     "origin3400-two-routers",
     "origin3400-two-partitions",

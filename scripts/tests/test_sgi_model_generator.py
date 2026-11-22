@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "0abc9fc465697ba1c0e2001f88de4e77cc3cdb920a3fb87a97a61d3a72b3f686"
+    "5cb701a131d4fe192310c73d0e5f48dbf2575e6d0bc2db3aabaf6c0baad162fe"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 218)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 219)
         self.assertEqual(len(discover_model_paths(INPUTS)), 63)
-        self.assertEqual(len(layers), 132)
+        self.assertEqual(len(layers), 133)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -926,7 +926,8 @@ class StorageTests(unittest.TestCase):
                               if any("setting" in line
                                      for line in row["serial-lines"])}
         self.assertEqual(optional_offerings, {
-            "onyx3000", "origin3200", "origin3200-two-ibricks"}
+            "onyx3000", "origin3200", "origin3200-two-ibricks",
+            "origin3200-xbrick"}
             | L2_DEFAULT_ON | L2_DEFAULT_OFF)
 
     def test_firmware_l1_lines_and_setting(self):
@@ -950,7 +951,8 @@ class StorageTests(unittest.TestCase):
                      if item["name"] == "l1-controller"]
             with self.subTest(offering=row["id"]):
                 if row["topology"] not in ("onyx3000", "origin3200",
-                                           "origin3200-two-ibricks"):
+                                           "origin3200-two-ibricks",
+                                           "origin3200-xbrick"):
                     self.assertEqual((links, found), ([], []))
                     self.assertFalse([line for line in lines
                                       if line.get("setting") ==
@@ -1080,7 +1082,7 @@ class StorageTests(unittest.TestCase):
                     [("l1", 0), ("l1-node1", 1)] + [
                         (f"l1-ibrick{line['name'][len('l1-board-ibrick'):]}",
                          line["controller"]) for line in ibricks])
-        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(seen), 4)
         definition = next(item for item in catalogue["setting-definitions"]
                           if item["name"] == "l1-controller")
         self.assertEqual((definition["kind"], definition["target"],
@@ -1138,7 +1140,8 @@ class StorageTests(unittest.TestCase):
                                  "default-provenance": "approximated"}])
                 elif (row["topology"] in L2_DEFAULT_OFF
                       or row["topology"] in ("onyx3000", "origin3200",
-                                             "origin3200-two-ibricks")):
+                                             "origin3200-two-ibricks",
+                                             "origin3200-xbrick")):
                     self.assertEqual(
                         found, [{"name": "l2-controller", "required": False,
                                  "default": "off",
@@ -1545,6 +1548,7 @@ class FuelTests(unittest.TestCase):
                 continue
             if topology["name"] in ("origin3200", "origin3400", "onyx3000",
                                     "onyx3400-ir", "origin3200-two-ibricks",
+                                    "origin3200-xbrick",
                                     "origin3400-two-routers",
                                     "origin3400-two-partitions",
                                     "origin3800",
@@ -1874,7 +1878,8 @@ class FuelTests(unittest.TestCase):
             if row["topology"] in vpro:
                 want.append("gpu")
             if row["topology"] in ("onyx3000", "origin3200",
-                                   "origin3200-two-ibricks"):
+                                   "origin3200-two-ibricks",
+                                   "origin3200-xbrick"):
                 want.append("l1-controller")
             if "controller-brick-serial" in names:
                 # The Origin 300 expansion topologies add their controllers.

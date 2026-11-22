@@ -10890,6 +10890,20 @@ static const struct {
 #define ORIGIN3200_II_LINK_STATUS \
     (CBRICK_IO_SPACE + UINT64_C(0x1000000) + UINT64_C(0x400128))
 
+static char *zero_prom_file(const char *pattern)
+{
+    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
+    g_autoptr(GError) error = NULL;
+    char *prom = NULL;
+    int fd = g_file_open_tmp(pattern, &prom, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
+                    ORIGIN3200_PROM_SIZE);
+    g_assert_cmpint(close(fd), ==, 0);
+    return prom;
+}
+
 static QTestState *origin3200_start_with(char **prom, const char *extra)
 {
     g_autoptr(GError) error = NULL;
@@ -11447,20 +11461,6 @@ static void test_origin3400_two_partitions(void)
     g_assert_cmpuint(qom_get_uint(qts, io0, "partition"), ==, 0);
     qtest_quit(qts);
     g_unlink(prom);
-}
-
-static char *zero_prom_file(const char *pattern)
-{
-    g_autofree uint8_t *image = g_malloc0(ORIGIN3200_PROM_SIZE);
-    g_autoptr(GError) error = NULL;
-    char *prom = NULL;
-    int fd = g_file_open_tmp(pattern, &prom, &error);
-
-    g_assert_no_error(error);
-    g_assert_cmpint(write(fd, image, ORIGIN3200_PROM_SIZE), ==,
-                    ORIGIN3200_PROM_SIZE);
-    g_assert_cmpint(close(fd), ==, 0);
-    return prom;
 }
 
 /*
@@ -12935,6 +12935,48 @@ static uint64_t process_rss_kib(QTestState *qts)
     }
     line = strstr(text, "VmRSS:");
     return line ? g_ascii_strtoull(line + strlen("VmRSS:"), NULL, 10) : 0;
+}
+
+/*
+ * The Origin 3200 with an X-brick on the second C-brick: its XBridge sits at
+ * host port A of c1's II, c0's chip a different one (bricks.rst, xbrick).
+ */
+static void test_origin3200_xbrick(void)
+{
+    g_autofree char *prom = zero_prom_file("sn-builder-xbrick-prom-XXXXXX");
+    QTestState *qts;
+    uint32_t identity = 0;
+
+    qts = qtest_initf("-M origin3000,topology=origin3200-xbrick "
+                      "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
+                      "-display none -S", prom);
+    for (unsigned int node = 0; node < 2; node++) {
+        g_autofree char *l1 = g_strdup_printf("/machine/node%u/l1", node);
+        g_autofree char *io_peer = qom_get_str(qts, l1, "io-peer");
+        g_autofree char *module = g_strdup_printf("/machine/module%u/l1",
+                                                  node + 2);
+
+        g_assert_cmpstr(io_peer, ==, module);
+        g_assert_cmpstr(qom_get_str(qts, io_peer, "brick-type"), ==,
+                        node ? "vbrick" : "ibrick");
+    }
+    g_assert_cmpuint(qom_get_uint(qts, "/machine/module3/l1", "bay"), ==, 11);
+    /* Each host port A reaches its own brick's XBridge, and only it. */
+    g_assert_true(cbrick_bedrock_links(qts, "node0", 0xa));
+    g_assert_true(cbrick_bedrock_links(qts, "node1", 0xa));
+    g_assert_cmpstr(qom_child_type(qts, "/machine/module3", "xbridge"), ==,
+                    "sgi-xbridge");
+    g_assert_true(nasid_test_cpu_readl(qts, 4, CBRICK_WIDGET(0xa) + 4,
+                                       &identity));
+    g_assert_cmphex((identity >> 12) & 0xffff, ==, 0xd000);
+    for (unsigned int widget = 8; widget < 16; widget++) {
+        if (widget == 0xa || widget == 0xe || widget == 0xf) {
+            continue;
+        }
+        g_assert_false(cbrick_bedrock_links(qts, "node1", widget));
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
 }
 
 /*
@@ -16328,6 +16370,8 @@ int main(int argc, char **argv)
                    test_memory_node_serves_node0);
     qtest_add_func("sn/builder/origin3200/two-ibricks",
                    test_origin3200_two_ibricks);
+    qtest_add_func("sn/builder/origin3200/xbrick",
+                   test_origin3200_xbrick);
     qtest_add_func("sn/builder/origin3900/memory-node",
                    test_origin3900_memory_node);
     qtest_add_func("sn/builder/origin3900/memory-node-ii-link",

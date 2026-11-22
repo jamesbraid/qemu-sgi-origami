@@ -17,10 +17,26 @@ layer:
         # a software expectation, not a capture of a fitted brick.
         brick_type: X
         sources: ["108-0240-002 printed pages 2-32 and 2-33, Figure 2-25: one XBridge; ports A (10) and B (11) to compute nodes; four XIO slots on ports 8, 9, C and D", "linux-history:381ab1f53816 include/asm-ia64/sn/ksys/l1.h line 267: brick type X is 0x58"]
+      - id: l1
+        name: L1 system controller
+        kind: system-controller
+        hardware_kind: l1
+        system_controller: {kind: l1}
+        provenance: vendor-document
+        parent: brick
+        description: >-
+          The X-brick's L1, on its power board. It is modelled like the
+          I-brick's: it knows only the C-brick its XIO cable joins, and that
+          C-brick's L1 reaches it over the same cable. Its X personality
+          names the logic board XBRICK; the board records are synthetic
+          apart from that name, and the L1 address is unknown.
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/l1.rst]
+        sources: ["108-0240-002 printed page 2-40 and Table 2-2, page 2-42: the X-brick has an L1 on its power board"]
       - id: xbridge
         name: XBridge
         kind: pci-host-bridge
         hardware_kind: xbridge
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/xbridge.rst, qemu:docs/system/mips/sgi/hardware/bridge.rst]
         pci_host_bridge: {heads: 2}
         provenance: vendor-document
         parent: brick
@@ -33,10 +49,34 @@ layer:
         name: XBridge crossbar section
         kind: crossbar
         hardware_kind: xbridge
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/xbridge.rst]
         crossbar: {kind: xbridge}
+        identity:
+          widget_revision: 2
+          notes: >-
+            The revision the QEMU XBridge model presents, as for the
+            I-brick. The X-brick's fitted XBridge revision is unknown.
         provenance: vendor-document
         parent: xbridge
         sources: ["108-0240-002 printed pages 2-32 and 2-33, Figure 2-25: one XBridge; ports A (10) and B (11) to compute nodes; four XIO slots on ports 8, 9, C and D"]
+      # An XBridge answers at both PCI ports, E (14) and F (15), whether or
+      # not a card hangs on them (108-0240-002 printed pages 2-26 to 2-29).
+      # Figure 2-25 draws nothing on them and one slide says PCI is not used
+      # in the X-brick; that the real brick presents the heads is inferred.
+      - id: xbridge-bridge-e
+        name: XBridge bridge at port 0xe
+        kind: subfunction
+        provenance: vendor-document
+        parent: xbridge
+        description: The PCI head behind widget 14. Nothing is drawn on it in Figure 2-25.
+        sources: &xbrick-heads ["108-0240-002 printed pages 2-26 to 2-29: the XBridge's PCI ports E and F", "108-0240-002 printed page 2-33, Figure 2-25: no connection drawn to the PCI ports"]
+      - id: xbridge-bridge-f
+        name: XBridge bridge at port 0xf
+        kind: subfunction
+        provenance: vendor-document
+        parent: xbridge
+        description: The PCI head behind widget 15. Nothing is drawn on it in Figure 2-25.
+        sources: *xbrick-heads
       - id: port-a
         name: Crosstown2 port A connector
         kind: connector
@@ -95,6 +135,13 @@ layer:
         connector: {interface: XIO, location: slot 4, occupancy: opaque, port: 0xd}
         sources: ["108-0240-002 printed page 2-33, Figure 2-25: slot 4 on XBridge port D"]
     buses:
+      - id: heads-xio
+        name: XBridge crossbar to its PCI heads
+        kind: xio
+        master: xbridge-crossbar
+        provenance: vendor-document
+        sources: *xbrick-heads
+        notes: The crossbar's internal ports E (14) and F (15), one PCI head each, with no card on either.
       - id: port-b-xio
         name: XBridge Crosstown2 port B
         kind: xio
@@ -109,6 +156,8 @@ layer:
       - {id: slot-3-xio, name: "XBridge Crosstalk port C, slot 3", kind: xio, master: xbridge-crossbar, provenance: vendor-document, sources: ["108-0240-002 printed page 2-33, Figure 2-25: slot 3 on XBridge port C"]}
       - {id: slot-4-xio, name: "XBridge Crosstalk port D, slot 4", kind: xio, master: xbridge-crossbar, provenance: vendor-document, sources: ["108-0240-002 printed page 2-33, Figure 2-25: slot 4 on XBridge port D"]}
     connections:
+      - {component: xbridge-bridge-e, bus: heads-xio, role: bridge-upstream, widget: 14, provenance: vendor-document, sources: *xbrick-heads}
+      - {component: xbridge-bridge-f, bus: heads-xio, role: bridge-upstream, widget: 15, provenance: vendor-document, sources: *xbrick-heads}
       # host-port-a-xio is the attached C-brick's XIO bus, which the
       # composition binds with bus_bindings.
       - {component: xbridge-crossbar, bus: host-port-a-xio, role: bridge-upstream, widget: 10, provenance: vendor-document, sources: ["108-0240-002 printed pages 2-32 and 2-33, Figure 2-25: one XBridge; ports A (10) and B (11) to compute nodes; four XIO slots on ports 8, 9, C and D"], notes: "Host port A, widget 0xA (10 decimal)."}

@@ -42,6 +42,7 @@ CONFIGURATIONS = {
     "origin300-two-chassis": "origin300-two-chassis.yaml",
     "origin3200": "origin3200.yaml",
     "origin3200-two-ibricks": "origin3200-two-ibricks.yaml",
+    "origin3200-xbrick": "origin3200-xbrick.yaml",
     "origin3900": "origin3900.yaml",
     "origin3900-memory-node": "origin3900-memory-node.yaml",
     "origin3900-4cx": "origin3900-4cx.yaml",
