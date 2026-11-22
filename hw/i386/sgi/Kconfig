@@ -57,10 +57,10 @@ config SGI_VISWS
     depends on I386
     select APIC
     select EEPRO100_PCI
+    select PC
     select PC87307
     select PCKBD
     select PFLASH_CFI02
     select PIIX
-    select PORT92
     select SGI_COBALT
     select SGI_LITHIUM
