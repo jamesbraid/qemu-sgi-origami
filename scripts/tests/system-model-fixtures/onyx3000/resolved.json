@@ -1219,6 +1219,7 @@
       }
     ],
     "limits": {
+      "banks_per_dimm_pair": 2,
       "cpus_per_node": 4,
       "dimms_per_node": 8,
       "memory_banks_per_node": 8,
@@ -1809,9 +1810,7 @@
       },
       "display_description": "SGI Onyx 3000 (IP35), two C-bricks, an I-brick and a V-brick",
       "emulator_constraints": {
-        "accepted_bank_sizes_mib": [
-          4096
-        ]
+        "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
         "argument": "-bios",

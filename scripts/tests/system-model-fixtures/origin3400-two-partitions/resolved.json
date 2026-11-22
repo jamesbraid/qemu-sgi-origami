@@ -1584,6 +1584,7 @@
       }
     ],
     "limits": {
+      "banks_per_dimm_pair": 2,
       "cpus_per_node": 4,
       "dimms_per_node": 8,
       "memory_banks_per_node": 8,
@@ -2317,9 +2318,7 @@
       },
       "display_description": "SGI Origin 3400 (IP35), two partitions of one C-brick and an I-brick each, on an R-brick (model only; the product combination and partition IDs are approximations)",
       "emulator_constraints": {
-        "accepted_bank_sizes_mib": [
-          4096
-        ]
+        "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
         "argument": "-bios",

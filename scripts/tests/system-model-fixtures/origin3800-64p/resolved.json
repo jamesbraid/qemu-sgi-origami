@@ -6408,6 +6408,7 @@
       }
     ],
     "limits": {
+      "banks_per_dimm_pair": 2,
       "cpus_per_node": 4,
       "dimms_per_node": 8,
       "memory_banks_per_node": 8,
@@ -9330,10 +9331,7 @@
       },
       "display_description": "SGI Origin 3800 (IP35), 64 processors, 16 C-bricks in two racks on four R-bricks and an I-brick in an I/O rack",
       "emulator_constraints": {
-        "accepted_bank_sizes_mib": [
-          1024,
-          4096
-        ]
+        "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
         "argument": "-bios",

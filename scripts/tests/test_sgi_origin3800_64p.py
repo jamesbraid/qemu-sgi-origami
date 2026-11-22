@@ -22,6 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from sgi_model.model_compile import dimm_pair_layouts
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
 
@@ -34,6 +35,8 @@ ROUTER_LINKS = {
 }
 BAYS = [10, 13, 16, 21, 24, 29, 32, 35]
 ONE_RACK = ("origin3800", "origin3800-high-bandwidth")
+# Any whole-DIMM-pair fill of a C-brick, from 512 MiB to 8 GiB.
+ACCEPTED = list(dimm_pair_layouts([256, 512, 1024], 4, 2))
 
 
 def _kits() -> dict:
@@ -126,16 +129,16 @@ class Origin380064pTests(unittest.TestCase):
         self.assertEqual(offering["nodes"], 16)
         self.assertEqual(offering["smp"], 64)
         self.assertEqual(offering["memory-per-node-mib"],
-                         {"default": 1024, "accepted": [1024, 4096]})
+                         {"default": 1024, "accepted": ACCEPTED})
         self.assertEqual(offering["machine-options"],
                          "origin3000,topology=origin3800-64p,nodes=16")
 
-    def test_one_rack_topologies_keep_4096_only(self):
+    def test_one_rack_topologies_default_to_4096(self):
         for name in ONE_RACK:
             [offering] = [o for o in self.catalogue["offerings"]
                           if o["topology"] == name]
             self.assertEqual(offering["memory-per-node-mib"],
-                             {"default": 4096, "accepted": [4096]}, name)
+                             {"default": 4096, "accepted": ACCEPTED}, name)
             [topology] = [t for t in self.catalogue["topologies"]
                           if t["name"] == name]
             for module in topology["modules"]:

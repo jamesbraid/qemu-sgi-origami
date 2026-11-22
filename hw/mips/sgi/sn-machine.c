@@ -3309,6 +3309,37 @@ static const SGIModelNode *sgi_machine_refuse_memory_population(
     return NULL;
 }
 
+/*
+ * An IP35 node asked for a size other than its model's fit gets the DIMM
+ * pairs that make it; the model's own size keeps the model's banks.
+ */
+static bool sgi_machine_fit_ip35_banks(const SGIModelTopology *t,
+                                       const SGIModelNode *model_node,
+                                       SN1NodeState *node, uint64_t ram_size,
+                                       Error **errp)
+{
+    const uint64List *bank;
+    uint16_t banks[8];
+    uint64_t fit_mib = 0;
+
+    if (!t->ip35_firmware) {
+        return true;
+    }
+    for (bank = model_node->bank_mib; bank; bank = bank->next) {
+        fit_mib += bank->value;
+    }
+    if (ram_size / MiB == fit_mib) {
+        return true;
+    }
+    if (!sn1_ip35_dimm_fill(ram_size / MiB, banks)) {
+        error_setg(errp, "topology '%s': %" PRIu64 " MiB per node is not a "
+                   "whole number of DIMM pairs", t->name, ram_size / MiB);
+        return false;
+    }
+    sn1_node_set_installed_banks(node, banks);
+    return true;
+}
+
 /* "64, 128 or 256": a node's accepted memory sizes, for a refusal message. */
 static char *sgi_machine_accepted_memory(
     const SGIModelNode *node, const SGIModelProcessorOption *option)
@@ -10603,6 +10634,11 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                                     config->initiator_region);
                 qdev_prop_set_uint8(DEVICE(node), "installed-bank-mask",
                                     config->installed_bank_mask);
+                if (!sgi_machine_fit_ip35_banks(t, nodes[node_index], node,
+                                                node_ram_size[node_index],
+                                                errp)) {
+                    return false;
+                }
                 if (l1->has_profile) {
                     qdev_prop_set_string(DEVICE(node), "l1-brick-type",
                                          SGIModelL1Profile_str(l1->profile));

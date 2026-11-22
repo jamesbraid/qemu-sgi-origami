@@ -53242,6 +53242,7 @@
       }
     ],
     "limits": {
+      "banks_per_dimm_pair": 2,
       "cpus_per_node": 4,
       "dimms_per_node": 8,
       "memory_banks_per_node": 8,

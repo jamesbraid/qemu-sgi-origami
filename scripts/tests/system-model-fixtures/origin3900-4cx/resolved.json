@@ -5775,13 +5775,15 @@
       }
     ],
     "limits": {
+      "banks_per_dimm_pair": 2,
       "cpus_per_node": 4,
       "dimms_per_node": 8,
       "memory_banks_per_node": 8,
       "nodes": 16,
       "provenance": "derived",
       "sources": [
-        "007-4566-001 p.68-75, 114-119: 2U compute module; 2 or 4 R16000 600/700 (E), 800 and 1000 (O); 8 DIMM slots as four pairs, 512 MB or 1 GB DIMMs, 1-8 GB"
+        "007-4566-001 p.68-75, 114-119: 2U compute module; 2 or 4 R16000 600/700 (E), 800 and 1000 (O); 8 DIMM slots as four pairs, 512 MB or 1 GB DIMMs, 1-8 GB",
+        "007-4572-001 printed pages 4 and 13: the Cx-brick node board takes DDR DIMMs of 512 MB and 1 GB in matching bank pairs, the first pair in slots 0 and 1, 1 to 8 GB"
       ],
       "supported_bank_sizes_mib": [
         512,
@@ -8077,9 +8079,7 @@
       },
       "display_description": "SGI Origin 3900 (IP53), 4 Cx-bricks and an I-brick",
       "emulator_constraints": {
-        "accepted_bank_sizes_mib": [
-          2048
-        ]
+        "memory_fill": "dimm-pairs"
       },
       "firmware_payload": {
         "argument": "-bios",

@@ -203,9 +203,9 @@ layer:
         display_description: SGI Origin 3400 (IP35), two partitions of one C-brick and an I-brick each, on an R-brick (model only; the product combination and partition IDs are approximations)
         profile: origin3400-two-partitions
         lifecycle: implemented
-        # Each C-brick runs the selected fit's 4096 MB only.
+        # Any whole DIMM-pair fill of a C-brick (docs/system/mips/sgi/ip35.rst).
         emulator_constraints:
-          accepted_bank_sizes_mib: [4096]
+          memory_fill: dimm-pairs
         firmware_payload:
           argument: -bios
           path: firmware/6.5.30/ip35prom.payload.bin

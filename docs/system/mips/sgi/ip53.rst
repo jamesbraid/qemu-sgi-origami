@@ -262,6 +262,20 @@ processors (:src:`007-4566-001 p. 69`; :src:`007-4566-001 p. 114, 116`),
 *established*. Larger and unequal populations are not offered. The
 Bedrock's memory banks are described on :doc:`hardware/bedrock`.
 
+An Origin 3900 node board (``origin3900``, ``origin3900-memory-node`` and
+the ``-4cx`` to ``-32cx`` racks, with either board) takes any total that
+its eight DIMM positions make as up to four whole pairs of matching
+512 MB or 1 GB DIMMs: 1 GiB to 8 GiB a node board in 1 GiB steps, with
+``-m`` split evenly over the node boards. Other sizes are refused with the
+sizes accepted. That is *established* for the Cx-brick node board and its
+memory-only form (:src:`007-4572-001 pp. 4, 13`); the IP59 board takes
+the same DIMMs by its own inventories, and its sold kits are *unknown*.
+The first pair fills slots 0 and 1; that these are banks 0 and 1, as on
+the C-brick, is *inferred*. A total uses as few pairs of 1 GB DIMMs as it
+can, then as many pairs of 512 MB DIMMs (*inferred*, as in
+:ref:`sgi-ip35-memory`). The 2 GiB default keeps its two 1024 MiB banks.
+The Origin 350 products keep their one memory population.
+
 A fixed IP53 profile may give its nodes different bank totals
 (:ref:`sgi-sn-topology`). QOM bank values and address-map checks do not establish the stock PROM's memory
 configuration entries for such a layout, so an unequal-memory IP53

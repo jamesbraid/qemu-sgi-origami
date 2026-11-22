@@ -224,9 +224,9 @@ layer:
         display_description: SGI Origin 3900 (IP53), 12 Cx-bricks on 4 R-bricks and an I-brick (not booted)
         profile: origin3900-12cx
         lifecycle: implemented
-        # Each node board runs the selected fit's 2048 MiB only.
+        # Any whole DIMM-pair fill of a node board (docs/system/mips/sgi/ip35.rst).
         emulator_constraints:
-          accepted_bank_sizes_mib: [2048]
+          memory_fill: dimm-pairs
         firmware_payload:
           argument: -bios
           path: firmware/6.5.30/ip35prom.payload.bin

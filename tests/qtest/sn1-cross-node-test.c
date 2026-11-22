@@ -1307,6 +1307,138 @@ static void test_reset_page_is_node_zeros(void)
 }
 
 /*
+ * -m on a C-brick is filled from whole DIMM pairs: banks 2n and 2n+1 match,
+ * pair 0 fills first, the larger DIMMs only when the total needs them.
+ * With every pair enabled at the largest size code and no bank swap,
+ * software bank n answers exactly as far as its fitted size.
+ */
+#define MD_ALL_PAIRS_1GB UINT64_C(0x53535353)
+#define BANK_SPAN UINT64_C(0x40000000)
+
+typedef struct DimmFillCase {
+    unsigned per_node_mib;
+    unsigned bank_mib[8];
+} DimmFillCase;
+
+static const DimmFillCase dimm_fill_cases[] = {
+    { 512, { 256, 256 } },
+    { 1024, { 512, 512 } },
+    { 1536, { 512, 512, 256, 256 } },
+    { 2048, { 512, 512, 512, 512 } },
+    { 4096, { 512, 512, 512, 512, 512, 512, 512, 512 } },
+    { 5120, { 1024, 1024, 512, 512, 512, 512, 512, 512 } },
+    { 8192, { 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024 } },
+};
+
+/* @nodes: how many of the machine's nodes (four CPUs each) to read back. */
+static void check_dimm_fill(QTestState *qts, const DimmFillCase *fill,
+                            unsigned int nodes)
+{
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_ALL_PAIRS_1GB);
+    if (nodes > 1) {
+        peer_access(qts, MD_MEMORY_CONFIG, true, MD_ALL_PAIRS_1GB);
+    }
+    for (unsigned int cpu = 0; cpu < nodes * 4; cpu += 4) {
+        for (unsigned int bank = 0; bank < 8; bank++) {
+            uint64_t base = bank * BANK_SPAN;
+            uint64_t size = (uint64_t)fill->bank_mib[bank] << 20;
+
+            if (!size) {
+                assert_unreachable(qts, cpu, base);
+                continue;
+            }
+            cpu_read_ok(qts, cpu, base + size - 8);
+            if (size < BANK_SPAN) {
+                assert_unreachable(qts, cpu, base + size);
+            }
+        }
+    }
+}
+
+/* Plain -m is refused above RAM plus swap, so 16 GiB and up maps unreserved. */
+static char *dimm_fill_ram(unsigned int mib)
+{
+    return mib >= 16384 ? g_strdup_printf(SGI_UNRESERVED_RAM("%uM"), mib) :
+                          g_strdup_printf("-m %uM", mib);
+}
+
+static void test_cbrick_dimm_fill(const void *data)
+{
+    const DimmFillCase *fill = data;
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *ram = dimm_fill_ram(fill->per_node_mib * 2);
+    QTestState *qts = qtest_initf("-M origin3000,topology=origin3200 "
+                                  "-cpu R12000 -smp 8 %s -bios %s",
+                                  ram, quoted);
+
+    check_dimm_fill(qts, fill, 2);
+    qtest_quit(qts);
+}
+
+/*
+ * An Origin 3900 node board takes whole pairs of 512 MB or 1 GB DIMMs,
+ * 1 to 8 GiB: the same fill rule with no 256 MB DIMM. Node 0 is read back
+ * alone: the vector route to a peer is not wired in this brick.
+ */
+static const DimmFillCase cx_dimm_fill_cases[] = {
+    { 1024, { 512, 512 } },
+    /* The model's own size keeps its recorded two 1 GiB banks. */
+    { 2048, { 1024, 1024 } },
+    { 3072, { 512, 512, 512, 512, 512, 512 } },
+    { 5120, { 1024, 1024, 512, 512, 512, 512, 512, 512 } },
+    { 8192, { 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024 } },
+};
+
+static void test_cx_dimm_fill(const void *data)
+{
+    const DimmFillCase *fill = data;
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *ram = dimm_fill_ram(fill->per_node_mib * 4);
+    QTestState *qts = qtest_initf("-M origin3000,topology=origin3900-ip53,"
+                                  "nodes=4 -cpu R16000 -smp 16 %s -bios %s",
+                                  ram, quoted);
+
+    check_dimm_fill(qts, fill, 1);
+    qtest_quit(qts);
+}
+
+/* A node board takes no half-gigabyte total: its smallest pair is 1 GiB. */
+static void test_cx_half_gib_node_refused(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *binary = g_shell_quote(qtest_qemu_binary(NULL));
+    g_autofree char *command = g_strdup_printf(
+        "timeout 60 %s -M origin3000,topology=origin3900-ip53,nodes=4 "
+        "-cpu R16000 -smp 16 -m 2048M -bios %s -S -display none",
+        binary, quoted);
+    g_autofree char *err = NULL;
+    int status = 0;
+
+    g_assert_true(g_spawn_command_line_sync(command, NULL, &err, &status,
+                                            NULL));
+    g_assert_cmpint(WEXITSTATUS(status), ==, 1);
+    g_assert_nonnull(strstr(err, "does not accept 512 MiB per node"));
+}
+
+/* 7680 MiB would need a 1.5 GiB pair: no fill of four pairs makes it. */
+static void test_cbrick_unrepresentable_memory_refused(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *binary = g_shell_quote(qtest_qemu_binary(NULL));
+    g_autofree char *command = g_strdup_printf(
+        "timeout 60 %s -M origin3000,topology=origin3200 -cpu R12000 "
+        "-smp 8 -m 15360M -bios %s -S -display none",
+        binary, quoted);
+    g_autofree char *err = NULL;
+    int status = 0;
+
+    g_assert_true(g_spawn_command_line_sync(command, NULL, &err, &status,
+                                            NULL));
+    g_assert_cmpint(WEXITSTATUS(status), ==, 1);
+    g_assert_nonnull(strstr(err, "does not accept 7680 MiB per node"));
+}
+
+/*
  * On a routed machine the reset page at node field zero follows the
  * reader's route to number 0, like any other node-field-zero address: out
  * of reach it is a decode error, and once the NI route table names the
@@ -4998,6 +5130,24 @@ int main(int argc, char **argv)
                         &(const RouterResetCase){ TWO_ROUTER_ARGS, 2,
                                                   { 0, 6 } },
                         test_routers_reset_unprogrammed);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(dimm_fill_cases); i++) {
+        g_autofree char *name = g_strdup_printf(
+            "sn1/cross-node/cbrick-dimm-fill/%u",
+            dimm_fill_cases[i].per_node_mib);
+
+        qtest_add_data_func(name, &dimm_fill_cases[i], test_cbrick_dimm_fill);
+    }
+    qtest_add_func("sn1/cross-node/cbrick-unrepresentable-memory-refused",
+                   test_cbrick_unrepresentable_memory_refused);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cx_dimm_fill_cases); i++) {
+        g_autofree char *name = g_strdup_printf(
+            "sn1/cross-node/cx-dimm-fill/%u",
+            cx_dimm_fill_cases[i].per_node_mib);
+
+        qtest_add_data_func(name, &cx_dimm_fill_cases[i], test_cx_dimm_fill);
+    }
+    qtest_add_func("sn1/cross-node/cx-half-gib-node-refused",
+                   test_cx_half_gib_node_refused);
     qtest_add_func("sn1/cross-node/local-boot-view-is-the-readers",
                    test_local_boot_view_is_the_readers);
     qtest_add_func("sn1/cross-node/l1-uart-local-form-is-the-readers",
