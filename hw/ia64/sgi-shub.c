@@ -24,6 +24,9 @@
 #include "hw/ia64/sgi-shub-regs.h"
 #include "hw/ia64/sgi-shub-ii-regs.h"
 
+/* Event bits 29 and 30 (II_INT0, II_INT1); the generated header lacks them. */
+#define SHUB_EVENT_OCCURRED_II_INT0_SHIFT 29
+
 typedef enum {
     K_STORE,            /* plain 64-bit storage in a slot */
     K_ELECT_SET,        /* write-only side of the election word */
@@ -492,12 +495,22 @@ static unsigned shub_issuing_slice(void)
     return current_cpu ? shub_slice_of(current_cpu) : 0;
 }
 
-/* The processor a pid names; with one processor every pid names it (approx). */
-static CPUState *shub_cpu_for_pid(uint16_t pid)
+/* True once the board names this SHub's own processors. */
+static bool shub_has_slice_cpus(SGIShubState *s)
+{
+    return s->slice_cpu[0] || s->slice_cpu[1] || s->slice_cpu[2] ||
+           s->slice_cpu[3];
+}
+
+/* The CPU a pid names: pid bits 10:7 pick a linked slice, else any CPU. */
+static CPUState *shub_cpu_for_pid(SGIShubState *s, uint16_t pid)
 {
     CPUState *cs, *only = NULL;
-    unsigned count = 0;
+    unsigned count = 0, slice = (pid >> 7) & 0xf;
 
+    if (shub_has_slice_cpus(s)) {
+        return slice < 4 ? s->slice_cpu[slice] : NULL;
+    }
     CPU_FOREACH(cs) {
         if (ia64_cpu_sapic_id(cs) == pid) {
             return cs;
@@ -509,12 +522,12 @@ static CPUState *shub_cpu_for_pid(uint16_t pid)
 }
 
 /* Raise the message's vector on the processor its pid names. */
-static MemTxResult shub_deliver(hwaddr offset, uint64_t msg)
+static MemTxResult shub_deliver(SGIShubState *s, hwaddr offset, uint64_t msg)
 {
     unsigned type = (msg >> SHUB_IPI_INT_TYPE_SHIFT) & SHUB_IPI_INT_TYPE_MASK;
     unsigned vector = (msg >> SHUB_IPI_INT_IDX_SHIFT) & SHUB_IPI_INT_IDX_MASK;
-    CPUState *cs = shub_cpu_for_pid((msg >> SHUB_IPI_INT_PID_SHIFT) &
-                                    SHUB_IPI_INT_PID_MASK);
+    CPUState *cs = shub_cpu_for_pid(s, (msg >> SHUB_IPI_INT_PID_SHIFT) &
+                                       SHUB_IPI_INT_PID_MASK);
 
     if (type != 0) {
         return shub_unmodelled(offset, 8, true, msg,
@@ -575,7 +588,7 @@ static void shub_comparator_fire(void *opaque)
 
     /* Comparator n sets event bit 23 + n; 23 is the firmware's. */
     s->event |= 1ULL << (23 + n);
-    shub_deliver(SHUB_RTC0_INT_CONFIG + n * SHUB_RTC_INT_CONFIG_STRIDE,
+    shub_deliver(s, SHUB_RTC0_INT_CONFIG + n * SHUB_RTC_INT_CONFIG_STRIDE,
                  s->rtc_int_config[n]);
 }
 
@@ -587,7 +600,8 @@ static void shub_uart_latch(SGIShubState *s)
     s->event |= SHUB_EVENT_OCCURRED_UART_INT_INPLACE;
     if (!latched && (s->slot[SHUB_SLOT_LOCAL_EN + 5].value &
                      SHUB_UART_INT_ENABLE)) {
-        shub_deliver(SHUB_LOCAL_INT_CONFIG + 5 * SHUB_LOCAL_INT_CONFIG_STRIDE,
+        shub_deliver(s, SHUB_LOCAL_INT_CONFIG +
+                     5 * SHUB_LOCAL_INT_CONFIG_STRIDE,
                      s->slot[SHUB_SLOT_LOCAL_CFG + 5].value);
     }
 }
@@ -604,13 +618,23 @@ static void shub_uart_irq(void *opaque, int n, int level)
     }
 }
 
+unsigned sgi_shub_nasid(SGIShubState *s)
+{
+    return (s->shub_id >> SHUB_SHUB_ID_NASID_SHIFT) & SHUB_SHUB_ID_NASID_MASK;
+}
+
+void sgi_shub_add_nasid_notifier(SGIShubState *s, Notifier *notifier)
+{
+    notifier_list_add(&s->nasid_notifiers, notifier);
+}
+
+/* The NASID was written, reset or loaded: move the window, tell the board. */
 static void shub_global_remap(SGIShubState *s)
 {
-    uint64_t nasid = (s->shub_id >> SHUB_SHUB_ID_NASID_SHIFT) &
-                     SHUB_SHUB_ID_NASID_MASK;
-
     memory_region_set_address(&s->global_mmr, SGI_SHUB_GLOBAL_MMR_BASE +
-                              (nasid << SGI_SHUB_NASID_SHIFT));
+                              ((uint64_t)sgi_shub_nasid(s) <<
+                               SGI_SHUB_NASID_SHIFT));
+    notifier_list_notify(&s->nasid_notifiers, s);
 }
 
 /* Error, mask and alias words the PROM writes at set-up: stored, reset 0. */
@@ -825,6 +849,12 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         qemu_log_mask(LOG_UNIMP,
                       "sgi-shub: slice presence follows the CPU ids\n");
         *data = 0;
+        if (shub_has_slice_cpus(s)) {
+            for (unsigned i = 0; i < 4; i++) {
+                *data |= s->slice_cpu[i] ? 1ULL << (i / 2) : 0;
+            }
+            return MEMTX_OK;
+        }
         CPU_FOREACH(cs) {
             *data |= 1ULL << (shub_slice_of(cs) / 2);
         }
@@ -850,18 +880,16 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
     }
 }
 
-/* Translate a block-transfer address in this node's memory. */
+/* The cacheable address of a block-transfer address, in any node's memory. */
 static MemTxResult shub_bte_phys(SGIShubState *s, hwaddr offset, uint64_t addr,
                                  uint64_t *phys)
 {
-    uint64_t nasid = (s->shub_id >> SHUB_SHUB_ID_NASID_SHIFT) &
-                     SHUB_SHUB_ID_NASID_MASK;
-
-    if ((addr >> SGI_SHUB_NASID_SHIFT) != nasid || (addr & (3ULL << 36))) {
+    if ((addr >> 49) || (addr & (3ULL << 36))) {
         return shub_unmodelled(offset, 8, true, 0,
-                               "copy address outside this node's memory");
+                               "copy address is not a memory address");
     }
-    *phys = SGI_SHUB_CACHEABLE_BASE | (addr & ((1ULL << 36) - 1));
+    *phys = (addr & (SHUB_SHUB_ID_NASID_MASK << SGI_SHUB_NASID_SHIFT)) |
+            SGI_SHUB_CACHEABLE_BASE | (addr & ((1ULL << 36) - 1));
     return MEMTX_OK;
 }
 
@@ -989,15 +1017,17 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
             return shub_unmodelled(offset, size, true, value,
                                    "interrupt packet layout not known");
         }
-        cs = shub_cpu_for_pid((s->slot[SHUB_SLOT_II_INT_CFG + n].value >>
-                               SHUB_II_INT_CONFIG_PID_SHIFT) &
-                              SHUB_II_INT_CONFIG_PID_MASK);
+        cs = shub_cpu_for_pid(s, (s->slot[SHUB_SLOT_II_INT_CFG + n].value >>
+                                  SHUB_II_INT_CONFIG_PID_SHIFT) &
+                                 SHUB_II_INT_CONFIG_PID_MASK);
         if (!cs || ((value & 0xff) != 0 && (value & 0xff) != 2 &&
                     (value & 0xff) < 16)) {
             return shub_unmodelled(offset, size, true, value,
                                    "no processor or reserved vector");
         }
         ia64_sapic_set_irq(cs, value & 0xff);
+        /* Event bit 29 or 30 for INT0 or INT1 (inferred). */
+        s->event |= 1ULL << (SHUB_EVENT_OCCURRED_II_INT0_SHIFT + n);
         return MEMTX_OK;
     }
     case K_ELECT_SET:
@@ -1180,7 +1210,7 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
                                    "send bit clear");
         }
         s->event |= SHUB_EVENT_OCCURRED_IPI_INT_INPLACE;
-        return shub_deliver(offset, value);
+        return shub_deliver(s, offset, value);
     case K_PTC:
         return shub_unmodelled(offset, size, true, value,
                                "purge translation cache effect unknown");
@@ -1305,6 +1335,7 @@ static void shub_init(Object *obj)
 {
     SGIShubState *s = SGI_SHUB(obj);
 
+    notifier_list_init(&s->nasid_notifiers);
     memory_region_init_io(&s->local_mmr, obj, &shub_ops, s,
                           "sgi-shub.local-mmr", SGI_SHUB_MMR_SIZE);
     memory_region_init_io(&s->global_mmr, obj, &shub_ops, s,
@@ -1362,7 +1393,15 @@ static void shub_finalize(Object *obj)
     }
 }
 
+#define SHUB_SLICE_CPU(n) \
+    DEFINE_PROP_LINK("slice" #n "-cpu", SGIShubState, slice_cpu[n], \
+                     TYPE_CPU, CPUState *)
+
 static const Property shub_properties[] = {
+    SHUB_SLICE_CPU(0),
+    SHUB_SLICE_CPU(1),
+    SHUB_SLICE_CPU(2),
+    SHUB_SLICE_CPU(3),
     DEFINE_PROP_UINT64("shub-id", SGIShubState, shub_id_reset,
                        SGI_SHUB_ID_DEFAULT),
     DEFINE_PROP_UINT64("scratch2-reset", SGIShubState, scratch2_reset, 0),
@@ -1427,17 +1466,14 @@ static bool shub_inbound_widget_ok(uint64_t access, unsigned widget)
 static MemTxResult shub_inbound(SGIShubState *s, hwaddr addr, uint8_t *buf,
                                 unsigned size, bool write, MemTxAttrs attrs)
 {
-    uint64_t nasid = (s->shub_id >> SHUB_SHUB_ID_NASID_SHIFT) &
-                     SHUB_SHUB_ID_NASID_MASK;
     SGIXioSource source;
     uint64_t access = s->slot[SHUB_SLOT_II + 6].value;
-    hwaddr dest = SGI_SHUB_CACHEABLE_BASE | (addr & ((1ULL << 36) - 1));
+    /* The packet's node field sits two bits below the processor's. */
+    hwaddr dest = (((addr >> 36) & SHUB_SHUB_ID_NASID_MASK) <<
+                   SGI_SHUB_NASID_SHIFT) | SGI_SHUB_CACHEABLE_BASE |
+                  (addr & ((1ULL << 36) - 1));
     MemTxResult res;
 
-    if (((addr >> 36) & 0x7ff) != nasid) {
-        return shub_unmodelled(addr, size, write, 0,
-                               "packet for another node");
-    }
     if (sgi_xio_source_from_attrs(attrs, &source) &&
         !shub_inbound_widget_ok(access, source.widget)) {
         return shub_unmodelled(addr, size, write, 0,

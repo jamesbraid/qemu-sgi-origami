@@ -63,6 +63,28 @@ address is the window base plus the offset in the table.
     moves it when the firmware writes a new NASID to ``shub_id``. A reset
     returns it to the reset NASID.
 
+Board connections
+-----------------
+
+``slice0-cpu`` to ``slice3-cpu``
+    Links to the processor on each slice of this SHub. With none set, every
+    processor in the machine is a candidate, as on a lone node. With any set,
+    only the linked processors count: slice presence and interrupt delivery
+    come from them alone, so a second node's processors are never this SHub's.
+    A node with no processor cannot say so yet: it needs a way to mark that its
+    list is empty.
+
+``dma-memory``
+    The node's DMA view. Block transfers and inbound DMA address it with the
+    target node's NASID in bits 48:38 of a cacheable address, so own memory
+    works while NASIDs still collide and another node's memory is reached
+    through the machine's claim on it.
+
+``sgi_shub_nasid()`` returns the NASID now in ``shub_id``.
+``sgi_shub_add_nasid_notifier()`` registers a notifier, called with the SHub
+as its data after a write of ``shub_id``, after a reset and after a state
+load. It is called on any write, whether or not the NASID changed.
+
 Register map
 ------------
 
@@ -223,7 +245,10 @@ core as a bus error. Access is little endian.
        model raises the vector on the processor the pid in bits 19:4 of the
        matching ``ii_int_config`` names, or on processor id 0 (the first
        processor) until the PROM has written that register, which resets to 0
-       (an *approximation*: the packet names no processor). Any other layout is refused.
+       (an *approximation*: the packet names no processor). It sets event bit
+       29 (INT0) or 30 (INT1) (*inferred*, from the bits' names). With slice
+       links only a linked processor can be the target. Any other layout is
+       refused, and a refused packet sets no bit.
    * - ``ii_int_config``, ``ii_int_enable`` (2 each)
      - ``0x1_1000_0080`` and ``0180``; ``0200`` and ``0280``
      - Stored words, reset 0.
@@ -558,20 +583,24 @@ Ratings
   bits below the processor's ``nasid << 38`` form, and bit 47 for a register
   write. Both are *inferred* from the Linux code that builds the address,
   not from a hardware description, and the node must match the SHub's NASID
-  or the packet is refused. A write to the interrupt register with bit 8 clear (a
+  or the packet is refused. That refusal stays until a SHub can forward the
+  packet to another node. A write to the interrupt register with bit 8 clear (a
   clear packet) is also refused: the layout of that half is *unknown*.
   A packet that targets memory is a PIC bus master's request. It reaches node
-  RAM through the ``dma-memory`` link when it names the SHub's NASID and the
-  widget's inbound access bit is set, and is refused otherwise; the
-  crosstalk address translation has no reviewed source.
+  RAM through the ``dma-memory`` link, at the cacheable address of the node
+  its address names, when the widget's inbound access bit is set, and is
+  refused otherwise; the crosstalk address translation has no reviewed
+  source. Another node's request needs that node's memory to be reachable
+  through ``dma-memory``; if it is not, the request is refused.
 - The PIC behind window 15 is the shared PIC model. Its head registers that
   model does not implement (offsets such as ``+0x4000`` and ``+0x100000``)
   read 0 and accept writes, logging the access under the mirrored offset. The
   SHub window does not refuse them (*approximation*).
 - The PIC interrupt packet's layout (``0x100`` plus the vector) is *inferred*
   from the register layout, and that the write sets event bit 29 or 30 is
-  *unknown*, so no event bit is set. Each slice's target reaches the processor the
-  matching ``ii_int_config`` pid names: an *approximation*.
+  *inferred* from the bits' names, so the write latches it. Each slice's
+  target reaches the processor the matching ``ii_int_config`` pid names: an
+  *approximation*.
 - ``SH_CRB_MESSAGE_CONTROL`` resets to 6 (*software expectation*: the 2.4 header's
   init value, reviewed). Its fields are five attribute-mismatch checks, the
   coherence and speculation enables, a bogus-write suppression bit and the
@@ -620,9 +649,13 @@ Model limits
   compare value raises the configured vector and sets its event bit. The
   rest is an *approximation*. A message goes to the processor whose id
   equals its pid, and is refused if none does; with one processor every
-  pid names it. Event bits other than the comparators' (23 to 26),
-  the IPI's (28) and the UART's (20) are set only by a write, so the error
-  bits stay 0. The IPI enable register and
+  pid names it. With slice links the message goes to the linked processor
+  of the slice in pid bits 10:7 (*approximation*: whether the hardware also
+  compares the pid's NASID bits is *unknown*, and the model ignores them);
+  no linked processor on that slice refuses it. Event bits other than
+  the comparators' (23 to 26), the IPI's (28), the UART's (20) and the PIC
+  interrupts' (29 and 30) are set only by a write, so the error bits stay 0.
+  The IPI enable register and
   the local interrupt destinations are stored but not acted on, because
   how an enable bit maps to an event bit is *unknown*. The other-node
   paths are not modelled and are refused. A comparator fires
@@ -646,7 +679,8 @@ Model limits
   model starts it at 0. The PROM zeroes it before reading, so the start value
   is not observable by the firmware.
 - **Processors.** One or two processors are supported, in slices 0 and 2. The
-  slice-present word and the PIO write-error latch follow the CPU ids; the
+  slice-present word follows the slice links when set and the CPU ids
+  otherwise; the PIO write-error latch follows the CPU ids; the
   lock and election behavior are modelled for the processors present.
 - **Memory test.** Every engine operation completes at once and passes. No
   DRAM is modelled, so a compare cannot fail, and no operation writes memory.
@@ -655,6 +689,9 @@ Model limits
   only.
 - **Block transfers.** A zero fill writes zeros over the destination and a
   plain copy moves its data; both write 0 to the notification address when the notify bit is set.
+  A copy address carries its node's NASID in bits 48:38 and reaches that
+  node's memory through ``dma-memory`` (*inferred*: no source describes the
+  SHub's DMA path); an address in no reachable node's memory is refused.
   The accesses come from ``devices/shub_ii/README.md`` in the chips repository. A control
   read returns the stored value and a length write of 0 leaves the engine
   idle. The header gives no reset values, so the reset of 0 is *inferred*.
@@ -676,7 +713,10 @@ Tests
 
 ``tests/qtest/sgi-shub-test.c`` runs on the ``x-shub1-test`` fixture machine
 and covers the junk-bus UART and its event bit, the comparator gate, the PROM
-flash, the XN and blind cells and two processors. The rest of the register
+flash, the XN and blind cells, two processors, the slice links, the NASID
+notifier, block transfers and inbound DMA into another node's memory, and
+event bits 29 and 30. The state-load notification is untested: the IA-64
+processor cannot migrate yet. The rest of the register
 behaviour is covered through the ``altix350`` machine by
 ``tests/qtest/sgi-altix350-test.c``: reset, storage, widths, the ID fields and
 the global window following the NASID, the election and lock, the clock

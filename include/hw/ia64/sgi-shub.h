@@ -5,6 +5,7 @@
 
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
+#include "qemu/notify.h"
 #include "qemu/timer.h"
 #include "system/block-backend.h"
 #include "hw/misc/sgi-xio-port.h"
@@ -127,6 +128,10 @@ struct SGIShubState {
     /* Widget-originated packets: a PIC's interrupt writes (SHub 1). */
     MemoryRegion xio_packet;
 
+    /* Links: the processor on each slice; none set means every processor. */
+    CPUState *slice_cpu[4];
+    NotifierList nasid_notifiers;
+
     /* Property: the SHub ID register's reset value. */
     uint64_t shub_id_reset;
     uint64_t scratch2_reset;
@@ -162,6 +167,12 @@ struct SGIShubState {
     MemoryRegion prom_flash_fit_alias;
     MemoryRegion prom_flash_fit_alias_global;
 };
+
+/* The NASID in SH_SHUB_ID now. */
+unsigned sgi_shub_nasid(SGIShubState *s);
+
+/* @notifier runs with the SHub as data after a NASID write, reset or load. */
+void sgi_shub_add_nasid_notifier(SGIShubState *s, Notifier *notifier);
 
 /* Add the PROM flash. Without @blk it starts erased with @image at its top. */
 MemoryRegion *sgi_shub_prom_flash_array(SGIShubState *s);

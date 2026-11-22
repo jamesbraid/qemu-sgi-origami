@@ -1,9 +1,9 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * A machine with one SHub 1, one processor, a 16550 on the junk bus and
- * the PROM flash window, for
- * the device's qtests. It is a test fixture, not an SGI machine.
+ * A machine with one SHub 1, one or two processors, a 16550 on the junk bus,
+ * the PROM flash window and RAM for two nodes, for the device's qtests. It
+ * is a test fixture, not an SGI machine.
  */
 
 #include "qemu/osdep.h"
@@ -11,6 +11,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
+#include "qemu/notify.h"
 #include "system/address-spaces.h"
 #include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub.h"
@@ -18,17 +19,89 @@
 
 #define TYPE_SHUB_TEST_MACHINE MACHINE_TYPE_NAME("x-shub1-test")
 
+/* Node 0's RAM, and a peer's at NASID 2's cacheable address. */
+#define TEST_RAM_SIZE 0x100000
+#define TEST_PEER_NASID 2
+#define TEST_PEER_RAM \
+    (((uint64_t)TEST_PEER_NASID << SGI_SHUB_NASID_SHIFT) | \
+     SGI_SHUB_CACHEABLE_BASE)
+/* Where the SHub's packet face is mapped: a PIC's upstream address space. */
+#define TEST_PACKET_FACE (1ULL << 48)
+
+typedef struct ShubTestState {
+    MachineState parent_obj;
+
+    char *slice_cpus;
+    MemoryRegion ram[2];
+    Notifier nasid_notifier;
+    uint32_t nasid_notified;
+    uint32_t nasid_seen;
+} ShubTestState;
+
+OBJECT_DECLARE_SIMPLE_TYPE(ShubTestState, SHUB_TEST_MACHINE)
+
+static void shub_test_nasid_changed(Notifier *n, void *data)
+{
+    ShubTestState *st = container_of(n, ShubTestState, nasid_notifier);
+
+    st->nasid_notified++;
+    st->nasid_seen = sgi_shub_nasid(data);
+}
+
+/* "slice-cpus": one character per slice, a CPU index or '-' for none. */
+static void shub_test_link_slices(ShubTestState *st, DeviceState *dev,
+                                  CPUState **cpus, unsigned count)
+{
+    for (unsigned slice = 0; st->slice_cpus && st->slice_cpus[slice] &&
+         slice < 4; slice++) {
+        g_autofree char *name = g_strdup_printf("slice%u-cpu", slice);
+        unsigned cpu = st->slice_cpus[slice] - '0';
+
+        if (st->slice_cpus[slice] != '-') {
+            g_assert(cpu < count);
+            object_property_set_link(OBJECT(dev), name, OBJECT(cpus[cpu]),
+                                     &error_abort);
+        }
+    }
+}
+
+static char *shub_test_get_slice_cpus(Object *obj, Error **errp)
+{
+    return g_strdup(SHUB_TEST_MACHINE(obj)->slice_cpus);
+}
+
+static void shub_test_set_slice_cpus(Object *obj, const char *value,
+                                     Error **errp)
+{
+    ShubTestState *st = SHUB_TEST_MACHINE(obj);
+
+    g_free(st->slice_cpus);
+    st->slice_cpus = g_strdup(value);
+}
+
 static void shub_test_init(MachineState *machine)
 {
+    ShubTestState *st = SHUB_TEST_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
     DeviceState *dev = qdev_new(TYPE_SGI_SHUB);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     DeviceState *uart = qdev_new(TYPE_SGI_SHUB_UART);
+    CPUState *cpus[2];
 
     for (unsigned i = 0; i < machine->smp.cpus; i++) {
         /* Slice 2 per the SHub: the second processor's id is 0x0100. */
-        ia64_cpu_set_sapic_id(cpu_create(machine->cpu_type), i << 8);
+        cpus[i] = cpu_create(machine->cpu_type);
+        ia64_cpu_set_sapic_id(cpus[i], i << 8);
     }
+    shub_test_link_slices(st, dev, cpus, machine->smp.cpus);
+    st->nasid_notifier.notify = shub_test_nasid_changed;
+    sgi_shub_add_nasid_notifier(SGI_SHUB(dev), &st->nasid_notifier);
+    memory_region_init_ram(&st->ram[0], NULL, "shub-test.ram0",
+                           TEST_RAM_SIZE, &error_fatal);
+    memory_region_add_subregion(memory, SGI_SHUB_CACHEABLE_BASE, &st->ram[0]);
+    memory_region_init_ram(&st->ram[1], NULL, "shub-test.ram1",
+                           TEST_RAM_SIZE, &error_fatal);
+    memory_region_add_subregion(memory, TEST_PEER_RAM, &st->ram[1]);
     object_property_set_link(OBJECT(dev), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);
@@ -44,6 +117,18 @@ static void shub_test_init(MachineState *machine)
                           sysbus_mmio_get_region(SYS_BUS_DEVICE(uart), 0),
                           &error_fatal);
     sgi_shub_add_prom_flash(SGI_SHUB(dev), NULL, NULL, 0, &error_fatal);
+    memory_region_add_subregion(memory, TEST_PACKET_FACE,
+                                sgi_shub_xio_packet_face(SGI_SHUB(dev)));
+}
+
+static void shub_test_instance_init(Object *obj)
+{
+    ShubTestState *st = SHUB_TEST_MACHINE(obj);
+
+    object_property_add_uint32_ptr(obj, "nasid-notified", &st->nasid_notified,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "nasid-seen", &st->nasid_seen,
+                                   OBJ_PROP_FLAG_READ);
 }
 
 static void shub_test_class_init(ObjectClass *oc, const void *data)
@@ -51,6 +136,8 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
 
     mc->desc = "SGI SHub 1 test fixture";
+    object_class_property_add_str(oc, "slice-cpus", shub_test_get_slice_cpus,
+                                  shub_test_set_slice_cpus);
     mc->init = shub_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;
@@ -66,6 +153,8 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
 static const TypeInfo shub_test_type = {
     .name = TYPE_SHUB_TEST_MACHINE,
     .parent = TYPE_MACHINE,
+    .instance_size = sizeof(ShubTestState),
+    .instance_init = shub_test_instance_init,
     .class_init = shub_test_class_init,
 };
 
