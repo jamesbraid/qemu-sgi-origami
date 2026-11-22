@@ -21,6 +21,8 @@
 static DisplayShm *the_display;
 /* Console indices are scanned up to here, gaps included. */
 #define CONSOLE_SCAN 256
+/* Room for heads that realize later, such as a machine's default pipe (KONA: up to 8). */
+#define HEADS_SPARE 8
 
 bool dshm_producer_present;
 
@@ -2088,7 +2090,8 @@ void dshm_head_announce(DShmHead *h)
     }
     if (d->n_heads >= d->head_capacity) {
         warn_report("display-shm: more heads than the %u it has room for; "
-                    "%s is not published", d->head_capacity, h->label);
+                    "%s is not published (set a larger heads=)",
+                    d->head_capacity, h->label);
         qemu_bh_delete(h->bh);
         h->bh = NULL;
         h->d = NULL;
@@ -2413,7 +2416,7 @@ static void display_shm_done(Notifier *n, void *data)
         registered = NULL;
     }
     cap = d->head_capacity ? d->head_capacity :
-          ncons + d->n_pre + (d->x_test ? 4 : 0) + 1;
+          ncons + d->n_pre + (d->x_test ? 4 : 0) + HEADS_SPARE;
     cap = MIN(cap, DSHM_FEEDBACK_HEADS);
     d->head_capacity = cap;
     d->heads = g_new0(DShmHead *, cap);
