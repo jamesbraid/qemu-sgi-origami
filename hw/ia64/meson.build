@@ -3,10 +3,11 @@ ia64_ss = ss.source_set()
 ia64_ss.add(when: 'CONFIG_SGI_SHUB', if_true: files('sgi-shub.c', 'sgi-shub-uart.c'))
 ia64_ss.add(when: 'CONFIG_SGI_SN2_NODE',
             if_true: files('sgi-sn2-fabric.c', 'sgi-sn2-node.c'))
-# The x-shub1-test and x-sn2-node-test machines and the purge hook are qtest
-# fixtures, so they are built with them only.
+# The x-shub1-test, x-sn2-node-test and x-nl4-router-test machines and the
+# purge hook are qtest fixtures, so they are built with them only.
 ia64_ss.add(when: 'CONFIG_ALTIX350_TEST_FIXTURES',
             if_true: files('sgi-shub-test.c', 'sgi-sn2-node-test.c',
+                           'sgi-nl4-router-test.c',
                            '../../tests/qtest/fixtures/ia64-purge-test.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX350',
             if_true: [files('sgi-altix350.c',

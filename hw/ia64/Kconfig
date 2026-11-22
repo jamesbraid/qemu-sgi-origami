@@ -31,3 +31,4 @@ config ALTIX350_TEST_FIXTURES
     bool
     default y
     depends on TEST_DEVICES && ALTIX350
+    select SGI_NL4_ROUTER

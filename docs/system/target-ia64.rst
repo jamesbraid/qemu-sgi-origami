@@ -36,6 +36,7 @@ host still see only system memory.
    ia64/altix350
    ia64/altix3000
    ia64/shub
+   ia64/nl4-router
 
 .. _ia64-device-tlb-purge:
 
