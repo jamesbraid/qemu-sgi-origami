@@ -34,7 +34,7 @@ behaviour no source describes is an *approximation* or *unknown*, and the
 table at the end of each page lists each with what would settle it.
 
 - The chips repository (``github.com/jamesbraid/chips``) at commit
-  ``3ab7a2bb1e16``: ``platforms/visws/README.md``,
+  ``3bed10c1d586``: ``platforms/visws/README.md``,
   ``platforms/visws/boot-and-detection.md``,
   ``platforms/visws/interrupts.md``, ``platforms/visws/documents.md``,
   ``platforms/visws/boards-320-540.md``, ``devices/cobalt``,
@@ -1055,7 +1055,8 @@ not modelled to the self-test's expectation. The clock check compares the
 seconds and minutes a self-test saved with a second read in the main module,
 and prints "Real-time clock is not running!" when they are unchanged, so it
 passes only if a second boundary falls between the two reads and depends on
-the model's timing (*software expectation*, PROM 1.1005, review correction, not yet in the chips repository).
+the model's timing. A year outside 1998 to 2040 counts too (*software
+expectation*, PROM 1.1005, chips ``3bed10c1d586``).
 Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
@@ -1064,12 +1065,16 @@ cannot run it, and whether it needs ACPI is unverified (chips quotes a Server
 1394 and analog video option are unsupported by this page's contract.
 
 The report and the pause follow these rules (*software expectation*, PROM
-1.1005, review correction, not yet in the chips repository). The CMOS marker
-bytes ``0x7d`` = ``0xbb`` and ``0x7e`` = ``0x71`` select the factory autoboot
-mode, and the PROM consumes the marker when it uses it. In that mode the prompt
-reads "Type p for pause". In the other modes the report appears even when
-every row passes, and a soft failure waits for Esc. Extended CMOS byte ``0x8b``
-with bit 1 set makes the PROM enter its serial manager.
+1.1005, chips ``3bed10c1d586``). The CMOS marker bytes ``0x7d`` = ``0xbb`` and
+``0x7e`` = ``0x71`` select the factory autoboot mode. The PROM consumes the
+marker when it reads it, so the mode works once, and it prompts "Type 'p' for
+pause" and times out. Otherwise a soft failure waits for Esc. The report
+appears in the diagnostic and extended modes even when every row passes, and
+only the quick mode with no failure skips it, so a model that passes every row
+is unattended in the quick mode alone. An unattended boot also needs the
+self-test row ``0xe1`` to stay unrun, as it does: its flags carry no mode bit.
+On the path after a self-test reset, extended CMOS byte ``0x8b`` with bit 1 set
+makes the PROM store ``0xba`` in byte ``0x8c`` and enter its serial manager.
 
 The PROM's V86 set-up runs only if the console setting does not begin with
 ``d`` or ``D``, a BIOS-skip setting does not begin with ``y``, the board is
@@ -1189,9 +1194,9 @@ power down does nothing and the IDE timing it writes differs. It also writes
 ``0x80002108`` to bridge B's ``+0xf8`` and a byte ``0x8a`` at ``+0xfd``, and
 skips the IDE register ``0x44`` = 0 write and a register ``0x48`` write. The
 model never presents that southbridge (*software expectation*, PROM 1.1005,
-unreviewed ARC read, chips ``3ab7a2bb1e16``).
+unreviewed ARC read, chips ``3bed10c1d586``).
 
-The chips ARC section (``3ab7a2bb1e16``) also records that the Cobalt
+The chips ARC section (``3bed10c1d586``) also records that the Cobalt
 interrupt set-up writes every entry with ``vector | 0x18000`` and then clears
 the mask bit on every vector with a registered PROM handler, so those entries
 run unmasked until the main module masks all of them before the hand-off. It
@@ -1346,12 +1351,17 @@ a row cites a register block, its page has the register.
      - ``0x71108086``
      - The row fails soft
      - exact
-   * - PIIX4 function 0 byte 0 of the aligned dwords at ``0x90``, ``0x94`` and
-       ``0xb0`` through the bridge B window (address word
-       ``0x80002000 | register``), each read back after writing all ones, then
-       zeros, then a walking bit, with a dummy read of ``0x08`` between
-       (review correction, not yet in the chips repository)
-     - Writable and holding every value
+   * - PIIX4 function 0 bytes ``0x09`` (once, result discarded), then ``0x90``,
+       ``0x95``, ``0xb2`` and ``0x93`` through the bridge B window (address
+       word ``0x80002000 | register``, the register's low two bits included).
+       Each walk reads the dword and writes it back with one byte lane changed,
+       lane = register & 3, for all ones, all zeros and a bit walked from
+       ``0x01`` to ``0x80``, with a read of bus 0 device 4 register 0 between,
+       then restores the dword (chips ``3bed10c1d586``)
+     - Writable and holding every value in its lane. Whether the Lithium
+       configuration window honours the low address bits is *unknown*, and if
+       it drops them the walks fall on the dwords ``0x08``, ``0x90``,
+       ``0x94`` and ``0xb0``.
      - The row fails soft
      - exact for the self-test
    * - Lithium B ``+0x58`` (mask 3, dummy read ``+0x5c``), ``+0xf8`` (mask
@@ -1398,7 +1408,7 @@ a row cites a register block, its page has the register.
        slot bad. The "DIMM Speed Check" row applies no fold: without bit 16 it
        soft-fails, and with bit 31 set as well it is fatal (``0xee`` on port
        ``0x80``, then the serial manager). On revisions ``0xa0`` and ``0xa8``
-       the register is bank 0, so the row always fails there (review correction, not yet in the chips repository).
+       the register is bank 0, so the row always fails there (chips ``3bed10c1d586``).
      - exact, and a model may preset them
    * - RAM at ``0`` to ``0xf60000``, ``0x110000`` to ``0x11ffff``,
        ``0x50000``, ``0xc0080``
@@ -1460,7 +1470,7 @@ a row cites a register block, its page has the register.
        1998 to 2040, and a second boundary between the self-test's save of the
        seconds and minutes and the main module's re-read
      - "Real-time clock is not running!", a counted soft failure that stops
-       at Esc, and a year outside the range sets one too (review correction, not yet in the chips repository). The speed
+       at Esc, and a year outside the range sets one too (chips ``3bed10c1d586``). The speed
        fallback and the HAL's calibration need the toggle.
      - exact for the HAL, tolerated for the PROM
    * - PIIX4 power management ``0xf80`` (16-bit), ``0xf84``, ``0xf8c``,

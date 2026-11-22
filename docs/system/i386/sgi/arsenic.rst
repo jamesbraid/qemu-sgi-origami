@@ -42,7 +42,7 @@ Sources
 =======
 
 This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
-commit ``5cd86ccac93e``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
+commit ``e7fa80617111``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
 (the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
 ``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
 and ``devices/cobalt-graphics/README.md``. Those pages read SGI's NT 4.0 display
@@ -51,7 +51,8 @@ buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
 disassembly. The floor page's independent review is queued, so a fact that
 rests only on it is marked "floor, unreviewed". The chips repository pages named
 on the board page give the Cobalt side, and its ``software/visws/prom-console-path.md``
-gives the PROM's self-test walk (not yet re-reviewed).
+gives the PROM's self-test walk (not yet re-reviewed). Its ``software/visws/boot-path.md``
+gives the console selection (chips ``3bed10c1d586``; unreviewed listing).
 
 Register map
 ============
@@ -145,13 +146,51 @@ with the freeze bit and the live bits clear is acceptable.
 Extent and access widths
 ------------------------
 
-The NT 4.0 miniport claims ``0xd0000000`` to ``0xd008001f`` and maps
-``0x80020`` bytes, and the Windows 2000 drivers map the same ``0x80020``
-bytes. The NT display driver is given ``0x80100`` bytes and the PROM maps
-``0x81`` pages (*software expectation*, floor, unreviewed). The chips HAL page
-says the HAL maps ``0xa0`` pages, which is more (*software expectation*, HAL).
-Linux reserves 16 MiB (*software expectation*). Which of those the hardware
-decodes is *unknown*, and no program uses an offset above ``0x80020``. The model decodes ``0x81000`` bytes (*approximation*).
+The NT 4.0 miniport claims ``0xd0000000`` to ``0xd008001f``. Each piece of
+software maps the block as follows, from the disassembly (*software
+expectation*, unreviewed listing):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 38 28
+
+   * - Software
+     - Mapping
+     - Largest offset used
+   * - NT 4.0 HAL
+     - ``0xa0`` pages, uncached
+     - ``0x70004`` (cursor control)
+   * - NT 4.0 display miniport
+     - ``0x80020`` bytes
+     - ``0x68ffc`` (the 0x1000-byte gamma-table copy at ``0x68000``)
+   * - NT 4.0 display driver
+     - Nothing: it uses the miniport's mapping, returned in its information
+       reply
+     - ``0x780fc`` (cursor glyphs)
+   * - Windows 2000 boot video driver
+     - ``0x80020`` bytes
+     - ``0x70004``
+   * - Windows 2000 frame buffer miniport
+     - ``0x80020`` bytes for itself, and ``0x80100`` bytes only in the reply
+       that gives its display driver the ranges it may access
+     - ``0x70004``
+   * - SGI 5.2.4 Windows 2000 display miniport
+     - ``0x80020`` bytes
+     - not recorded
+   * - PROM 1.1005 main module
+     - ``0x81`` pages, ``0x81000`` bytes
+     - ``0x780fc``
+   * - Linux
+     - Reserves ``0x01000000`` bytes
+     - not recorded
+
+The ``0x80100`` bytes of the Windows 2000 frame buffer miniport are a reply to
+its display driver, not a mapping the NT display driver makes. The HAL's
+``0xa0`` pages are a mapping size, and its largest offset is ``0x70004``. Which
+extent the hardware decodes is *unknown*. Software uses no offset above
+``0x780fc``, and the PROM maps ``0x81000`` bytes, so a decode of at least
+``0x81000`` bytes serves every program here. The model decodes ``0x81000`` bytes
+(*approximation*).
 
 Every access the drivers make is a 32-bit load or store, except byte loads. The
 freeze bit is tested as a byte at ``0x10003`` by SGI's NT miniport, the Windows
@@ -297,10 +336,13 @@ The PROM's display start-up reads its console setting. A setting beginning with
 a lowercase or uppercase ``g`` runs the full sequence below. Any other value
 only stops the display and writes ``0x80000000`` to ``0x10000``, which freezes the
 timing counter. Every path first writes ``0x20000000`` to ``0x000`` (*software
-expectation*, PROM 1.1005). That the PROM's default console setting is ``g`` is
-*software expectation* too. Which value of the setting selects the serial console,
-and how, is not settled by the display set-up: the routine that chooses the
-console is not read in full, so the board page does not state a rule for it.
+expectation*, PROM 1.1005). The default console setting of an erased
+environment is ``g`` (*software expectation*, PROM 1.1005, unreviewed listing). The
+routine that chooses the console is a separate one: only a lowercase ``d``
+selects the serial port, and every other value, including ``D`` and an unset
+one, selects the display with a frozen display unless it begins with ``g`` or
+``G``. The board page gives the rule. The console selection and the serial
+driver make no Arsenic access.
 
 The sequence, with the same values and order in PROM 1.0006 and 1.1005 for the
 display writes (*software expectation*, PROM 1.1005):
@@ -684,9 +726,6 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Cursor, capture block and the 10-bit gamma map
      - *approximation*, *unknown*
      - The O2 page's field tables tested on a real machine
-   * - The PROM's console setting values and how the serial console is chosen
-     - *unknown*
-     - A full read of the PROM's console selection routine
    * - 3D engine, video in and out, 2D blit engine
      - not covered here
      - A later page

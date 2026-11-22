@@ -376,10 +376,13 @@ model refuses it. A read of PCI memory that nothing claims returns 0
 PCI-to-PCI bridges and resources are assigned by software. The PROM assigns
 every base address register and bridge window itself through ports ``0xcf8``
 and ``0xcfc`` before the operating system runs, bus 0 (bridge B) before bus 1
-(bridge A), with the PCI address the CPU address minus ``0x80000000`` and I/O
-from ``0x1000`` on bridge B and ``0x9000`` on bridge A; the board page lists the
-order (*software expectation*, PROM 1.1005, prom-console-path page, not yet
-re-reviewed). The HAL assigns the base address registers itself too. The model
+(bridge A). A memory base address register gets the window-relative offset
+minus ``0x80000000`` (the 32-bit result), so the first one is ``0x80100000``,
+and the CPU address is the offset plus ``0xf0000000`` for bridge A or
+``0xf4000000`` for bridge B; I/O
+starts at ``0x1000`` on bridge B and ``0x9000`` on bridge A. The board page lists
+the order (*software expectation*, PROM 1.1005, prom-console-path page, not yet
+re-reviewed; the address arithmetic, chips ``3bed10c1d586``). The HAL assigns the base address registers itself too. The model
 assigns none (*approximation*), so it relies on the PROM or the guest.
 
 Interrupt enables
