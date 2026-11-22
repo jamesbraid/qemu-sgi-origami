@@ -8,6 +8,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
@@ -30,10 +31,24 @@
 #define ID_ENABLE BIT(8)
 #define ID_FIELD 0x0f000000
 
+#define PB_REVISION 0x08
+#define PB_CONTROL 0x10
+#define PB_RESET 0x18
+#define PB_STATUS 0x20
+#define PB_RELOAD 0x30
+#define PB_COUNT 0x38
+#define COBALT_REVISION 0xa4
+#define CTL_RUN BIT(2)
+#define CTL_TIMER_MASK BIT(3)
+#define STATUS_TIMER BIT(1)
+#define TIMER_LINE 28
+#define TICK_NS 10      /* the timer counts at 100 MHz */
+
 struct SGICobaltState {
     SysBusDevice parent_obj;
 
     MemoryRegion ic_mr;
+    MemoryRegion cpu_mr;
     MemoryRegion *apic_mr;
     AddressSpace apic_as;
 
@@ -42,6 +57,15 @@ struct SGICobaltState {
     uint32_t id;
     uint32_t level;     /* the wires, by entry */
     uint32_t active;    /* entries already delivered while still on */
+
+    QEMUTimer *timer;
+    uint32_t control;
+    uint32_t reset_reg;
+    uint32_t reload;
+    uint32_t held;      /* the count while the timer is stopped */
+    uint32_t period;    /* the reload value of the count in progress */
+    int64_t load_ns;    /* when that count started */
+    bool pending;
 };
 
 static void cobalt_unimp(const char *what, hwaddr addr, unsigned size,
@@ -52,9 +76,12 @@ static void cobalt_unimp(const char *what, hwaddr addr, unsigned size,
                   write ? "write" : "read", size, addr);
 }
 
+/* The timer drives entry 28 while its interrupt is pending and unmasked. */
 static uint32_t cobalt_lines(SGICobaltState *s)
 {
-    return s->level;
+    bool timer = s->pending && !(s->control & CTL_TIMER_MASK);
+
+    return s->level | (timer ? BIT(TIMER_LINE) : 0);
 }
 
 /* One fixed, level-triggered message to the local APIC the entry names. */
@@ -71,6 +98,9 @@ static void cobalt_deliver(SGICobaltState *s, unsigned n)
 
     address_space_stl_le(&s->apic_as, addr, data, MEMTXATTRS_UNSPECIFIED,
                          NULL);
+    if (n == TIMER_LINE) {
+        s->pending = false;
+    }
 }
 
 static bool cobalt_entry_on(SGICobaltState *s, unsigned n)
@@ -152,6 +182,130 @@ static const MemoryRegionOps cobalt_ic_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
+static void cobalt_timer_arm(SGICobaltState *s)
+{
+    if (s->period) {
+        timer_mod(s->timer, s->load_ns + (int64_t)s->period * TICK_NS);
+    }
+}
+
+static uint32_t cobalt_timer_count(SGICobaltState *s)
+{
+    int64_t ticks;
+
+    if (!(s->control & CTL_RUN)) {
+        return s->held;
+    }
+    if (!s->period) {
+        return 0;
+    }
+    ticks = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->load_ns) / TICK_NS;
+    return s->period - ticks % s->period;
+}
+
+/* The count reloads on reaching zero and sets the pending bit. */
+static void cobalt_timer_expire(void *opaque)
+{
+    SGICobaltState *s = opaque;
+    int64_t span = (int64_t)s->period * TICK_NS;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    /* Whole periods missed while the clock jumped are one pending bit. */
+    s->load_ns += (now - s->load_ns) / span * span;
+    s->period = s->reload;
+    s->pending = true;
+    cobalt_timer_arm(s);
+    cobalt_ic_update(s);
+}
+
+static void cobalt_set_control(SGICobaltState *s, uint32_t val)
+{
+    bool was = s->control & CTL_RUN;
+    bool run = val & CTL_RUN;
+
+    if (was && !run) {
+        s->held = cobalt_timer_count(s);
+        timer_del(s->timer);
+    }
+    s->control = val;
+    if (!was && run) {
+        s->period = s->reload;
+        s->load_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        cobalt_timer_arm(s);
+    }
+}
+
+static uint64_t cobalt_cpu_read(void *opaque, hwaddr addr, unsigned size)
+{
+    SGICobaltState *s = opaque;
+
+    if (size == 4) {
+        switch (addr) {
+        case PB_REVISION:
+            return COBALT_REVISION;
+        case PB_CONTROL:
+            return s->control;
+        case PB_RESET:
+            return s->reset_reg;
+        case PB_STATUS:
+            return s->pending ? STATUS_TIMER : 0;
+        case PB_RELOAD:
+            return s->reload;
+        case PB_COUNT:
+            return cobalt_timer_count(s);
+        }
+    }
+    cobalt_unimp("processor block", addr, size, false);
+    return 0;
+}
+
+static void cobalt_cpu_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    SGICobaltState *s = opaque;
+
+    if (size == 4) {
+        switch (addr) {
+        case PB_REVISION:
+        case PB_COUNT:
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-cobalt: write to the "
+                          "read-only processor block register 0x%"
+                          HWADDR_PRIx "\n", addr);
+            return;
+        case PB_CONTROL:
+            cobalt_set_control(s, val);
+            break;
+        case PB_RESET:
+            /* A write of 1 resets the real machine; the model only keeps it. */
+            s->reset_reg = val;
+            return;
+        case PB_STATUS:
+            /* Only a 0 written to the timer bit has an effect. */
+            if (!(val & STATUS_TIMER)) {
+                s->pending = false;
+            }
+            break;
+        case PB_RELOAD:
+            s->reload = val;
+            return;
+        default:
+            cobalt_unimp("processor block", addr, size, true);
+            return;
+        }
+        cobalt_ic_update(s);
+        return;
+    }
+    cobalt_unimp("processor block", addr, size, true);
+}
+
+static const MemoryRegionOps cobalt_cpu_ops = {
+    .read = cobalt_cpu_read,
+    .write = cobalt_cpu_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static void cobalt_reset_hold(Object *obj, ResetType type)
 {
     SGICobaltState *s = SGI_COBALT(obj);
@@ -162,6 +316,14 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     }
     s->id = 0;
     s->active = 0;
+    timer_del(s->timer);
+    s->control = 0;
+    s->reset_reg = 0;
+    s->reload = 0;
+    s->held = 0;
+    s->period = 0;
+    s->load_ns = 0;
+    s->pending = false;
 }
 
 static void cobalt_init(Object *obj)
@@ -171,6 +333,9 @@ static void cobalt_init(Object *obj)
     memory_region_init_io(&s->ic_mr, obj, &cobalt_ic_ops, s,
                           "sgi-cobalt.ic", COBALT_BLOCK_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->ic_mr);
+    memory_region_init_io(&s->cpu_mr, obj, &cobalt_cpu_ops, s,
+                          "sgi-cobalt.cpu", COBALT_BLOCK_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cpu_mr);
     qdev_init_gpio_in(DEVICE(obj), cobalt_set_line, SGI_COBALT_LINES);
 }
 
@@ -183,12 +348,14 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         return;
     }
     address_space_init(&s->apic_as, s->apic_mr, "sgi-cobalt.apic");
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cobalt_timer_expire, s);
 }
 
 static void cobalt_finalize(Object *obj)
 {
     SGICobaltState *s = SGI_COBALT(obj);
 
+    timer_free(s->timer);
     if (s->apic_as.root) {
         address_space_destroy(&s->apic_as);
     }
@@ -209,6 +376,14 @@ static const VMStateDescription cobalt_vmstate = {
         VMSTATE_UINT32(id, SGICobaltState),
         VMSTATE_UINT32(level, SGICobaltState),
         VMSTATE_UINT32(active, SGICobaltState),
+        VMSTATE_TIMER_PTR(timer, SGICobaltState),
+        VMSTATE_UINT32(control, SGICobaltState),
+        VMSTATE_UINT32(reset_reg, SGICobaltState),
+        VMSTATE_UINT32(reload, SGICobaltState),
+        VMSTATE_UINT32(held, SGICobaltState),
+        VMSTATE_UINT32(period, SGICobaltState),
+        VMSTATE_INT64(load_ns, SGICobaltState),
+        VMSTATE_BOOL(pending, SGICobaltState),
         VMSTATE_END_OF_LIST()
     }
 };

@@ -11,6 +11,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGICobaltState, SGI_COBALT)
 
 /* sysbus MMIO region indices and the physical addresses the machine maps. */
 #define SGI_COBALT_MMIO_IC 0
+#define SGI_COBALT_MMIO_CPU 1
+#define SGI_COBALT_CPU_BASE 0xc2000000
 #define SGI_COBALT_IC_BASE 0xc4000000
 
 /* Interrupt controller entries, and so GPIO inputs, numbered 0 to 29. */
