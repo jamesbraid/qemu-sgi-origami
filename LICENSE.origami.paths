@@ -14,6 +14,7 @@ docs/devel/sgi-octane-smp-design.rst
 docs/devel/testing/sgi.rst
 docs/sphinx/sgidiagram.py
 docs/sphinx/sgiref.py
+docs/system/ia64/altix330.rst
 docs/system/ia64/altix350.rst
 docs/system/ia64/altix3000.rst
 docs/system/ia64/altix4700.rst
@@ -158,6 +159,7 @@ hw/display/sgi/x-gc.c
 hw/i2c/pcf8584.c
 hw/ia64/Kconfig
 hw/ia64/meson.build
+hw/ia64/sgi-altix330.c
 hw/ia64/sgi-altix350.c
 hw/ia64/sgi-nl4-router-test.c
 hw/ia64/sgi-shub-test.c
@@ -1032,6 +1034,7 @@ tests/qtest/qtest-irq-test.c
 tests/qtest/r10000-identity-test.c
 tests/qtest/rc4030-reset-test.c
 tests/qtest/scsi-tape-test.c
+tests/qtest/sgi-altix330-test.c
 tests/qtest/sgi-altix350-test.c
 tests/qtest/sgi-bic-board-interface-test.c
 tests/qtest/sgi-board-test.c

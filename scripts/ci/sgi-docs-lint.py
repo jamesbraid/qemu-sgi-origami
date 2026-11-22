@@ -19,7 +19,8 @@ SOURCE = Path(__file__).resolve().parents[2]
 PAGES = 'docs/system/mips/sgi'
 GUIDE = 'docs/devel/sgi-manual-pages.rst'
 # Pages outside PAGES that follow the same rating and prose rules.
-EXTRA_PAGES = ('docs/system/ia64/altix350.rst',
+EXTRA_PAGES = ('docs/system/ia64/altix330.rst',
+               'docs/system/ia64/altix350.rst',
                'docs/system/ia64/altix3000.rst',
                'docs/system/ia64/altix4700.rst',
                'docs/system/ia64/shub.rst',
@@ -647,11 +648,17 @@ def lint(root):
     return findings
 
 
+def missing_extra_pages(root):
+    # lint() skips an absent page, so a rename would otherwise pass unchecked.
+    return [f'{p}:1: listed in EXTRA_PAGES but missing'
+            for p in EXTRA_PAGES if not (root / p).exists()]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--root', type=Path, default=SOURCE)
     args = ap.parse_args(argv)
-    findings = lint(args.root)
+    findings = lint(args.root) + missing_extra_pages(args.root)
     for f in findings:
         print(f)
     return 1 if findings else 0

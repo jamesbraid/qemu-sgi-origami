@@ -33,6 +33,7 @@ host still see only system memory.
 .. toctree::
    :maxdepth: 1
 
+   ia64/altix330
    ia64/altix350
    ia64/altix3000
    ia64/altix4700
