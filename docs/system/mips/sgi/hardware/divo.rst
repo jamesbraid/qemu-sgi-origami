@@ -401,11 +401,17 @@ from the entry after its saved index and stops at the first invalid one
 path, as 32-bit little-endian words that a Bridge DMA window without byte
 swapping delivers as the host's word values (*inferred*), starting at entry 0
 after the ring is announced (*inferred*: the host's initial saved index is
-not stated). A packet whose slot is still valid is dropped and logged with
-``LOG_GUEST_ERROR``. A host that announces the ring again has zeroed it
-first, as at reset, so the model starts at entry 0 and does not clear
-entries itself (*inferred*: the host's ring is zeroed before every
-announcement).
+not stated). A packet whose slot is still valid is held, with the packets
+behind it, until the host reads the entry; the model looks every millisecond
+and logs the first hold with ``LOG_GUEST_ERROR`` (*inferred*: the host
+reports what it consumed, which is how a board knows its ring is full, and a
+lost completion leaves the host waiting on a semaphore that only a
+completion releases). The model holds up to 128 packets and drops later
+ones. A host that announces the ring again has zeroed it first, as at reset,
+so the model starts at entry 0, does not clear entries itself and discards
+every reply still waiting, held for a full ring or not (*inferred*: the
+host's ring is zeroed before every announcement, and those replies answered
+the old ring). A reset discards them too.
 
 Video out
 =========

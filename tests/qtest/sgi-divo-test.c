@@ -57,6 +57,9 @@
 #define ENTRY               0x80
 #define VALID               0x7c
 
+/* The file sink's path; its directory also holds a test's log files. */
+static char *sink_path;
+
 typedef struct QDivo {
     QOSGraphObject obj;
     QPCIDevice dev;
@@ -375,7 +378,7 @@ static void test_standin_unknown(void *obj, void *data, QGuestAllocator *alloc)
     g_assert(!entry_valid(&t, 2));
 }
 
-/* The next entry follows the host's report; an unconsumed entry is kept. */
+/* The next entry follows the host's report; an unread entry is kept. */
 static void test_ring_position(void *obj, void *data, QGuestAllocator *alloc)
 {
     Divo t;
@@ -389,8 +392,12 @@ static void test_ring_position(void *obj, void *data, QGuestAllocator *alloc)
     mb_send(&t, 2, op_word(OP_READ_WORD, 0));
     g_assert(entry_valid(&t, 10));
     g_assert_cmphex(entry_word(&t, 10, 0), ==, 0x01000000);
-    /* A valid entry is not overwritten; the reply is dropped. */
+    /* A valid entry is not overwritten; the reply waits for the host. */
     g_assert_cmphex(entry_word(&t, 11, 0), ==, 0);
+    g_assert(!entry_valid(&t, 12));
+    qtest_writel(t.qts, HUB_ALIAS(t.ring) + 11 * ENTRY + VALID, 0);
+    settle(&t);
+    g_assert_cmphex(entry_word(&t, 11, 0), ==, 0x10000);
     g_assert(!entry_valid(&t, 12));
 
     /* The ring wraps after 64 entries; entry 0 still holds an old packet. */
@@ -419,6 +426,163 @@ static void test_ring_late_report(void *obj, void *data,
     /* The packets already there are not overwritten. */
     g_assert_cmphex(entry_word(&t, 1, 1), ==, 1);
     g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+}
+
+/* A full ring holds packets back, in order, until the host reads entries. */
+static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    /* The announcement and 33 replies of two packets each are 67 packets. */
+    for (unsigned i = 1; i <= 33; i++) {
+        mb_send(&t, i % 32, op_word(OP_READ_WORD, 0));
+    }
+    for (unsigned i = 0; i < RING_ENTRIES; i++) {
+        g_assert(entry_valid(&t, i));
+    }
+    g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x01000000);
+    g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
+
+    for (unsigned i = 0; i < 3; i++) {
+        qtest_writel(t.qts, HUB_ALIAS(t.ring) + i * ENTRY + VALID, 0);
+    }
+    settle(&t);
+    settle(&t);
+    g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
+    g_assert_cmphex(entry_word(&t, 1, 1), ==, 1);
+    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+    g_assert(entry_valid(&t, 2));
+}
+
+/* The announcement and 33 replies of two packets each overfill the ring. */
+static void fill_ring(Divo *t)
+{
+    for (unsigned i = 1; i <= 33; i++) {
+        mb_send(t, i % 32, op_word(OP_READ_WORD, 0));
+    }
+}
+
+/*
+ * A host that never reads loses replies past the 128 the board holds: after
+ * the ring's 64 packets and the 128 held, the rest were dropped.
+ */
+static void test_ring_held_limit(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    unsigned total = RING_ENTRIES;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    for (unsigned i = 1; i <= 97; i++) {
+        mb_send(&t, i % 32, op_word(OP_READ_WORD, 0));
+    }
+    for (unsigned round = 0; round < 6; round++) {
+        unsigned n = 0;
+
+        for (unsigned i = 0; i < RING_ENTRIES; i++) {
+            qtest_writel(t.qts, HUB_ALIAS(t.ring) + i * ENTRY + VALID, 0);
+        }
+        settle(&t);
+        settle(&t);
+        for (unsigned i = 0; i < RING_ENTRIES; i++) {
+            n += entry_valid(&t, i);
+        }
+        total += n;
+    }
+    g_assert_cmpuint(total, ==, RING_ENTRIES + 128);
+}
+
+/* Packets held for a full ring are not carried into a new ring. */
+static void test_ring_held_reannounce(void *obj, void *data,
+                                      QGuestAllocator *alloc)
+{
+    Divo t;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    fill_ring(&t);
+    ring_setup(&t);
+    settle(&t);
+    settle(&t);
+    g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x01000000);
+    g_assert(!entry_valid(&t, 1));
+}
+
+/* The log of the machine so far; it is flushed after every message. */
+static char *log_start(Divo *t, const char *name)
+{
+    g_autofree char *dir = g_path_get_dirname(sink_path);
+    char *path = g_build_filename(dir, name, NULL);
+
+    g_free(qtest_hmp(t->qts, "logfile %s", path));
+    g_free(qtest_hmp(t->qts, "log guest_errors,unimp"));
+    return path;
+}
+
+static char *log_read(const char *path)
+{
+    char *text = NULL;
+
+    g_assert(g_file_get_contents(path, &text, NULL, NULL));
+    return text;
+}
+
+/* Words sent with no time to answer them: replies queue up, 2 for each. */
+static void flood(Divo *t, unsigned words)
+{
+    for (unsigned i = 0; i < words; i++) {
+        wr(t, MAILBOX + (i % 32) * 0x10000,
+           op_word(OP_READ_WORD, 0) >> 32);
+        wr(t, MAILBOX + (i % 32) * 0x10000 + 4, 0);
+    }
+}
+
+/*
+ * A reset drops the held packets and the board's note that its ring is full.
+ * The only trace of that note is the log: a reply refused because 128 are
+ * already waiting says why when the ring is full. Without it the board has no
+ * ring, and the reply says only that 128 are waiting.
+ */
+static void test_ring_held_reset(void *obj, void *data, QGuestAllocator *alloc)
+{
+    static const char *full = "waiting for the host to read its full ring";
+    Divo t;
+    g_autofree char *before = NULL, *after = NULL, *text = NULL;
+
+    divo_open(&t, obj, alloc);
+    before = log_start(&t, "before.log");
+    ring_setup(&t);
+    fill_ring(&t);
+    flood(&t, 80);
+    text = log_read(before);
+    g_assert_nonnull(strstr(text, "replies are already waiting"));
+    g_assert_nonnull(strstr(text, full));
+    g_free(g_steal_pointer(&text));
+
+    /* The reset cleared the BAR and the command register. */
+    qtest_system_reset(t.qts);
+    qpci_device_enable(t.dev);
+    t.dev->bars_mapped[0] = false;
+    t.bar = qpci_iomap(t.dev, 0, NULL);
+    after = log_start(&t, "after.log");
+    flood(&t, 80);
+    text = log_read(after);
+    g_assert_nonnull(strstr(text, "replies are already waiting"));
+    g_assert_null(strstr(text, full));
+    g_free(g_steal_pointer(&text));
+    unlink(before);
+    unlink(after);
+
+    /* No packet held for the old ring reaches a ring the host sets up now. */
+    settle(&t);
+    ring_setup(&t);
+    settle(&t);
+    settle(&t);
+    g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x01000000);
+    g_assert(!entry_valid(&t, 1));
 }
 
 /* A host that zeroes its ring and announces it again gets entry 0 back. */
@@ -560,8 +724,6 @@ static void test_narrow_mailbox(void *obj, void *data, QGuestAllocator *alloc)
 #define PAL_FRAME_NS        40000000
 #define NTSC_PAGES          43
 #define PAL_PAGES           51
-
-static char *sink_path;
 
 static uint64_t ctl_word(unsigned index, uint32_t val)
 {
@@ -1000,6 +1162,13 @@ static void divo_register_nodes(void)
                  NULL);
     qos_add_test("ring-position", "sgi-divo-linc", test_ring_position, NULL);
     qos_add_test("ring-late-report", "sgi-divo-linc", test_ring_late_report,
+                 NULL);
+    qos_add_test("ring-full", "sgi-divo-linc", test_ring_full, NULL);
+    qos_add_test("ring-held-limit", "sgi-divo-linc", test_ring_held_limit,
+                 NULL);
+    qos_add_test("ring-held-reannounce", "sgi-divo-linc",
+                 test_ring_held_reannounce, NULL);
+    qos_add_test("ring-held-reset", "sgi-divo-linc", test_ring_held_reset,
                  NULL);
     qos_add_test("ring-reannounce", "sgi-divo-linc", test_ring_reannounce,
                  NULL);

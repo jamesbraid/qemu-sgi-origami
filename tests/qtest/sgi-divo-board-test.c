@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * QTest for the DIVO XIO board: its two LINC functions on the device each
- * part number fixes, the part and revision on the Bridge's ID PROM record, and
- * the refusal of a product that is not modelled. The LINC's own register
- * contract is in sgi-divo-test.c. See docs/system/mips/sgi/hardware/divo.rst.
+ * part number fixes, the part and revision on the Bridge's ID PROM record, a
+ * migration, and the refusal of a product that is not modelled. The LINC's
+ * own register contract is in sgi-divo-test.c. See
+ * docs/system/mips/sgi/hardware/divo.rst.
  */
 
 #include "qemu/osdep.h"
@@ -11,6 +12,7 @@
 #include "qobject/qdict.h"
 #include "sgi-test.h"
 #include "sgi-launch.h"
+#include "sgi-migrate.h"
 
 static QTestState *board_start(const char *args)
 {
@@ -103,6 +105,37 @@ static void test_out_sinks(void)
     g_rmdir(dir);
 }
 
+/*
+ * A board migrates to an identical one: both LINCs' state, with the packet
+ * queue and the ring-full flag, loads from the stream. The queue is empty
+ * here; the held-packet cases are in sgi-divo-test.c, which runs one machine.
+ */
+static void test_migrate(void)
+{
+    const char *args = "-M onyx2 -display none -device sgi-divo,id=divo,"
+                       "slot=io2";
+    g_autofree char *dir = g_dir_make_tmp("sgi-divo-board-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    g_autofree char *dest = g_strdup_printf("%s -incoming defer", args);
+    QTestState *from = qtest_init(args);
+    QTestState *to = qtest_init(dest);
+    g_autofree char *part = NULL;
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    part = qom_str(to, "/machine/module0/divo/bridge", "board-part");
+    g_assert_cmpstr(part, ==, "030-1305-001");
+    g_assert_cmpuint(qom_u32(to, "/machine/module0/divo/linc1", "addr"), ==,
+                     2 << 3);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_remove(sock);
+    g_rmdir(dir);
+}
+
 /* The DIVO-DVC board is not modelled, and an unknown product is refused. */
 static void test_unknown_product(void)
 {
@@ -122,6 +155,7 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-divo-board/default", test_default);
     qtest_add_func("sgi-divo-board/1046", test_1046);
     qtest_add_func("sgi-divo-board/out-sinks", test_out_sinks);
+    qtest_add_func("sgi-divo-board/migrate", test_migrate);
     qtest_add_func("sgi-divo-board/unknown-product", test_unknown_product);
     return g_test_run();
 }

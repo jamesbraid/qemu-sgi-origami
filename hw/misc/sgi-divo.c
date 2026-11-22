@@ -99,10 +99,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define PKT_VIDEO_PACKER_DONE   0x20000000
 #define PKT_AUDIO_PACKER_DONE   0x40000000
 #define BLOCK_UNIT              128
-#define PENDING_MAX             32
+#define PENDING_MAX             128
 #define PKT_WORDS               7
 /* A real board answers after its firmware runs, never inside the store. */
 #define REPLY_DELAY_NS          100000
+/* How often a board with a full ring looks for the host to have made room. */
+#define RING_RETRY_NS           1000000
 
 typedef enum {
     FLASH_IDLE,
@@ -131,6 +133,7 @@ struct SGIDivoLincState {
     uint64_t ring_base;
     uint32_t ring_next;
     bool ring_set;
+    bool ring_stalled;
     QEMUTimer *reply_timer;
     uint32_t pending_count;
     uint32_t pending[PENDING_MAX][PKT_WORDS];
@@ -157,10 +160,10 @@ static void divo_update_irq(SGIDivoLincState *s)
 }
 
 /*
- * "Packet ring": one packet; the valid dword goes last. The dword at 0x78
- * is left as the host set it, as nothing says the board writes it.
+ * "Packet ring": one packet, valid dword last; 0x78 is left as the host set
+ * it. False if the entry is still unread: the caller keeps the packet.
  */
-static void divo_post_now(SGIDivoLincState *s, const uint32_t *w)
+static bool divo_post_now(SGIDivoLincState *s, const uint32_t *w)
 {
     PCIDevice *pdev = PCI_DEVICE(s);
     hwaddr entry = s->ring_base + (hwaddr)s->ring_next * RING_ENTRY_SIZE;
@@ -170,14 +173,22 @@ static void divo_post_now(SGIDivoLincState *s, const uint32_t *w)
     if (!s->ring_set) {
         qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: packet 0x%x before the "
                       "host announced the ring\n", w[0]);
-        return;
+        return true;
     }
-    if (pci_dma_read(pdev, entry + RING_VALID, &valid, 4) != MEMTX_OK ||
-        valid) {
-        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: ring entry %u is not free; "
-                      "packet 0x%x dropped\n", s->ring_next, w[0]);
-        return;
+    if (pci_dma_read(pdev, entry + RING_VALID, &valid, 4) != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: DMA from ring entry %u "
+                      "failed\n", s->ring_next);
+        return true;
     }
+    if (valid) {
+        if (!s->ring_stalled) {
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: ring entry %u is not "
+                          "free; packet 0x%x held\n", s->ring_next, w[0]);
+        }
+        s->ring_stalled = true;
+        return false;
+    }
+    s->ring_stalled = false;
     for (int i = 0; i < PKT_WORDS; i++) {
         stl_le_p(body + 4 * i, w[i]);
     }
@@ -186,30 +197,38 @@ static void divo_post_now(SGIDivoLincState *s, const uint32_t *w)
         pci_dma_write(pdev, entry + RING_VALID, &valid, 4) != MEMTX_OK) {
         qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: DMA to ring entry %u "
                       "failed\n", s->ring_next);
-        return;
+        return true;
     }
     s->ring_next = (s->ring_next + 1) % RING_ENTRIES;
     s->ctl_reg[CTL_STATUS / 4] |= STATUS_INT;
     divo_update_irq(s);
+    return true;
 }
 
 static void divo_reply_fire(void *opaque)
 {
     SGIDivoLincState *s = opaque;
-    uint32_t n = s->pending_count;
-    uint32_t i;
+    uint32_t i = 0;
 
-    s->pending_count = 0;
-    for (i = 0; i < n; i++) {
-        divo_post_now(s, s->pending[i]);
+    while (i < s->pending_count && divo_post_now(s, s->pending[i])) {
+        i++;
+    }
+    s->pending_count -= i;
+    memmove(s->pending, s->pending[i],
+            s->pending_count * sizeof(s->pending[0]));
+    if (s->pending_count) {
+        timer_mod(s->reply_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RING_RETRY_NS);
     }
 }
 
 static void divo_postn(SGIDivoLincState *s, const uint32_t *w)
 {
     if (s->pending_count == PENDING_MAX) {
-        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: reply 0x%x dropped, the "
-                      "host sent too many words at once\n", w[0]);
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: reply 0x%x dropped, %d "
+                      "replies are already waiting%s\n", w[0], PENDING_MAX,
+                      s->ring_stalled ? " for the host to read its full ring"
+                                      : "");
         return;
     }
     memcpy(s->pending[s->pending_count], w, sizeof(uint32_t) * PKT_WORDS);
@@ -530,6 +549,9 @@ static void divo_command(SGIDivoLincState *s, unsigned slot, uint64_t word)
         s->ring_base = divo_dma_address(word);
         s->ring_next = 0;
         s->ring_set = true;
+        s->ring_stalled = false;
+        /* Packets held for the old ring answered it. */
+        s->pending_count = 0;
         divo_post(s, PKT_CONSUMER, slot, 0);
         break;
     case OP_RING_CONSUMED:
@@ -813,6 +835,7 @@ static void divo_reset_hold(Object *obj, ResetType type)
     s->ring_base = 0;
     s->ring_next = 0;
     s->ring_set = false;
+    s->ring_stalled = false;
     s->pending_count = 0;
     timer_del(s->reply_timer);
     timer_del(s->frame_timer);
@@ -881,6 +904,7 @@ static const VMStateDescription vmstate_sgi_divo_linc = {
         VMSTATE_UINT64(ring_base, SGIDivoLincState),
         VMSTATE_UINT32(ring_next, SGIDivoLincState),
         VMSTATE_BOOL(ring_set, SGIDivoLincState),
+        VMSTATE_BOOL(ring_stalled, SGIDivoLincState),
         VMSTATE_TIMER_PTR(reply_timer, SGIDivoLincState),
         VMSTATE_UINT32(pending_count, SGIDivoLincState),
         VMSTATE_UINT32_2DARRAY(pending, SGIDivoLincState, PENDING_MAX,
