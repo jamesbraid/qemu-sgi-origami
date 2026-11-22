@@ -1,0 +1,330 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 4a34fe4..286f940 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -626,6 +626,9 @@ pub struct DspState {
+     /// In a memory callback, the running block's cycles before the accessing
+     /// instruction: the access is at `cycle_count + block_cycles`.
+     pub block_cycles: u32,
++    /// Cycles an inline DO may run in one block dispatch: it ends at a
++    /// pass boundary before a pass would take it past this.
++    pub loop_limit: i32,
+     /// Shadow word budget of the instruction currently executing, spilled
+     /// by JIT code immediately before calls that can post a core fault
+     /// (stack errors). Consumed as `InterruptPipeline::fault_budget` when
+@@ -697,6 +700,7 @@ impl DspState {
+             halt_requested: false,
+             exit_requested: false,
+             block_cycles: 0,
++            loop_limit: crate::emit::INLINE_LOOP_QUANTUM,
+             fault_budget_hint: INVALID_FAULT_BUDGET,
+             power_state: PowerState::Normal,
+             interrupts: InterruptPipeline::new(),
+diff --git a/crates/emu/src/emit/loops.rs b/crates/emu/src/emit/loops.rs
+index 50a375a..1ec9ba5 100644
+--- a/crates/emu/src/emit/loops.rs
++++ b/crates/emu/src/emit/loops.rs
+@@ -37,7 +37,15 @@ impl<'a> Emitter<'a> {
+     /// before the bail's exit - the run loop resumes through a block that
+     /// reads SR as materialized. Emitted in the bail arm only; the continue
+     /// path leaves it deferred for the loop exit.
+-    fn emit_loop_preemption_check(&mut self, resume_pc: u32, deferred_nz: Option<Value>) {
++    ///
++    /// `DspState::loop_limit`, which the run loop may lower towards its next
++    /// deadline, also ends the loop before a pass of `pass` cycles crosses it.
++    fn emit_loop_preemption_check(
++        &mut self,
++        resume_pc: u32,
++        deferred_nz: Option<Value>,
++        pass: Option<i64>,
++    ) {
+         self.flush_pending_cycles();
+         let total = self.builder.use_var(self.total_cycles);
+         let quantum = self
+@@ -48,6 +56,20 @@ impl<'a> Emitter<'a> {
+             .builder
+             .ins()
+             .icmp(IntCC::SignedGreaterThanOrEqual, total, quantum);
++        let limit = self.builder.ins().load(
++            types::I32,
++            Self::flags(),
++            self.state_ptr,
++            offset_of!(DspState, loop_limit) as i32,
++        );
++        let next = self.builder.ins().iadd_imm_s(total, pass.unwrap_or(0));
++        let cmp = if pass.is_some() {
++            IntCC::SignedGreaterThan
++        } else {
++            IntCC::SignedGreaterThanOrEqual
++        };
++        let past = self.builder.ins().icmp(cmp, next, limit);
++        let over = self.builder.ins().bor(over, past);
+         // A callback that raised an interrupt asks for the exit too: DO
+         // loops are interruptible (manual DO and REP pages).
+         let exit = self.builder.ins().load(
+@@ -455,6 +477,7 @@ impl<'a> Emitter<'a> {
+     /// uses the original `emit_rep_*` functions which set `loop_rep` for
+     /// step-by-step debugging via `postexecute_update_pc`.
+     pub(super) fn emit_rep_inline(&mut self, rep_inst: &Instruction, rep_pc: u32) {
++        self.inline_loops += 1;
+         // 1. Emit REP setup: save TEMP, compute LC
+         let old_lc = self.load_reg(reg::LC);
+         self.store_reg(reg::TEMP, old_lc);
+@@ -591,6 +614,7 @@ impl<'a> Emitter<'a> {
+     /// Only called from `emit_block()` after `is_do_body_inlineable` returns
+     /// true. The caller must advance `pc` past the entire loop (to `la + 1`).
+     pub(super) fn emit_do_inline(&mut self, do_inst: &Instruction, do_pc: u32, la: u32) {
++        self.inline_loops += 1;
+         // 1. DO setup: push stack, set LA/LC/LF.
+         let overhead_cycles: i64 = 5; // all DO/DOR variants: Table A-1
+         self.set_inst_len(2);
+@@ -667,6 +691,7 @@ impl<'a> Emitter<'a> {
+         self.eunz_current = false;
+         let body_start = do_pc + 2;
+         let mut body_pc = body_start;
++        let (body_loops, body_cycles) = (self.inline_loops, self.pending_cycles + self.cycles_flushed);
+         // Open forward skips: (merge target, merge block, conditional
+         // state), innermost last. `is_do_body_inlineable` validated the
+         // nesting, so every target lands on a top-level boundary at or
+@@ -763,7 +788,10 @@ impl<'a> Emitter<'a> {
+         self.emit_lc_decrement_and_branch(backedge, loop_exit);
+         self.builder.switch_to_block(backedge);
+         self.builder.seal_block(backedge);
+-        self.emit_loop_preemption_check(body_start, deferred_nz);
++        // A body with no loop of its own has a fixed most cycles a pass.
++        let pass = (self.inline_loops == body_loops)
++            .then(|| self.pending_cycles + self.cycles_flushed - body_cycles);
++        self.emit_loop_preemption_check(body_start, deferred_nz, pass);
+         self.builder.ins().jump(loop_header, &[]);
+ 
+         // 5. Pop loop scope and emit pre-loop block with targeted loads.
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 127a3f0..fdc7426 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -365,6 +365,8 @@ pub struct Emitter<'a> {
+     cycles_flushed: i64,
+     /// `pending_cycles + cycles_flushed` when the current instruction began.
+     inst_cycles: i64,
++    /// Inline REP and DO loops emitted.
++    inline_loops: u32,
+     /// Stack of deferred-load scopes. Bottom element = entry scope.
+     /// Loop scopes are pushed/popped on top.
+     scope_stack: Vec<DeferredScope>,
+@@ -535,6 +537,7 @@ impl<'a> Emitter<'a> {
+             pending_cycles: 0,
+             cycles_flushed: 0,
+             inst_cycles: 0,
++            inline_loops: 0,
+             scope_stack: vec![entry_scope],
+             instructions_block,
+             sm_needs_sat_var,
+@@ -573,6 +576,12 @@ impl<'a> Emitter<'a> {
+         self.read_ram
+     }
+ 
++    /// Most cycles one run of the code emitted so far can take: every
++    /// cycle charged on any path, summed. None once an inline loop is in.
++    pub fn cycle_bound(&self) -> Option<u32> {
++        (self.inline_loops == 0).then(|| (self.pending_cycles + self.cycles_flushed) as u32)
++    }
++
+     /// Compile for Sixteen-bit Compatibility mode (SR.SC set).
+     pub fn set_sc(&mut self, sc: bool) {
+         self.sc = sc;
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index d3bca5d..5689eea 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -47,6 +47,8 @@ struct CompiledBlock {
+     no_stores: bool,
+     /// The block loads from RAM.
+     reads_ram: bool,
++    /// Most cycles one dispatch can take; None when an inline loop is inside.
++    max_cycles: Option<u32>,
+ }
+ 
+ /// Code cache: flat array indexed by start_pc.
+@@ -345,7 +347,7 @@ pub struct JitStats {
+ /// A retained translation: the words it was compiled from, the function,
+ /// and whether the block ended at the instruction cap rather than at a
+ /// terminator.
+-type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool);
++type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>);
+ 
+ /// Whether PRAM still holds `words` starting at `start_pc`. Two translations
+ /// of a range are interchangeable exactly when its words are unchanged, so
+@@ -450,6 +452,13 @@ impl JitEngine {
+         (block.func, block.end_pc)
+     }
+ 
++    /// The bound `compile_block` records for the block at `start_pc`.
++    #[doc(hidden)]
++    pub fn block_cycle_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
++        self.compile_sc = state.sc_mode();
++        self.compile_block(start_pc, u32::MAX, 0, &state.map).max_cycles
++    }
++
+     /// Instruction cap for the blocks this engine compiles; the bench
+     /// that prices translation against block length sets it.
+     #[doc(hidden)]
+@@ -917,7 +926,7 @@ impl JitEngine {
+     ) -> CompiledBlock {
+         self.compile_sc = sc;
+         if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+-            for (words, func, ends_open, no_stores, reads_ram) in candidates {
++            for (words, func, ends_open, no_stores, reads_ram, max_cycles) in candidates {
+                 if pram_matches(map, start_pc, words) {
+                     self.stats.cache_hits += 1;
+                     return CompiledBlock {
+@@ -928,6 +937,7 @@ impl JitEngine {
+                         ends_open: *ends_open,
+                         no_stores: *no_stores,
+                         reads_ram: *reads_ram,
++                        max_cycles: *max_cycles,
+                     };
+                 }
+             }
+@@ -953,6 +963,7 @@ impl JitEngine {
+                 block.ends_open,
+                 block.no_stores,
+                 block.reads_ram,
++                block.max_cycles,
+             ));
+         self.translation_count += 1;
+         self.stats.retained = self.translation_count as u64;
+@@ -970,6 +981,7 @@ impl JitEngine {
+         let mut ends_open;
+         let mut no_stores;
+         let mut reads_ram;
++        let mut max_cycles;
+         let mut split = None;
+         let t_emit = std::time::Instant::now();
+         loop {
+@@ -991,6 +1003,7 @@ impl JitEngine {
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
+             no_stores = !emitter.stored();
+             reads_ram = emitter.read_ram();
++            max_cycles = emitter.cycle_bound();
+             // An access to a callback region is an interaction with the
+             // outside, so it starts a block: compile again, cut before the
+             // first such instruction that is not the block's first.
+@@ -1016,6 +1029,7 @@ impl JitEngine {
+             ends_open,
+             no_stores,
+             reads_ram,
++            max_cycles,
+         }
+     }
+ 
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+index bc8d93d..6026348 100644
+--- a/crates/emu/tests/blockdiff.rs
++++ b/crates/emu/tests/blockdiff.rs
+@@ -246,6 +246,21 @@ struct Outcome {
+ fn execute(
+     case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
+     blocks: bool,
++) -> Option<Outcome> {
++    execute_with(case, blocks, None)
++}
++
++fn execute_limited(
++    case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
++    limit: i32,
++) -> Option<Outcome> {
++    execute_with(case, true, Some(limit))
++}
++
++fn execute_with(
++    case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
++    blocks: bool,
++    limit: Option<i32>,
+ ) -> Option<Outcome> {
+     let (regs, p, x, y) = case;
+     let (mut p, mut x, mut y) = (p.clone(), x.clone(), y.clone());
+@@ -265,6 +280,9 @@ fn execute(
+     let mut s = DspState::new(map);
+     s.registers = *regs;
+     s.pc = 0;
++    if let Some(limit) = limit {
++        s.loop_limit = limit;
++    }
+     let mut jit = JitEngine::new(PRAM);
+     LOG.with(|l| l.borrow_mut().clear());
+     STATE.with(|p| p.set(&mut s));
+@@ -382,3 +400,72 @@ fn loop_access_clock_matches_step() {
+         assert_eq!(step.log, block.log, "{words:06x?}");
+     }
+ }
++
++fn ram_state(words: &[u32], p: &mut Vec<u32>, x: &mut Vec<u32>, y: &mut Vec<u32>) -> DspState {
++    p[..words.len()].copy_from_slice(words);
++    let map = MemoryMap {
++        x_regions: vec![region(0, RAM, RegionKind::Buffer { base: x.as_mut_ptr(), offset: 0 })],
++        y_regions: vec![region(0, RAM, RegionKind::Buffer { base: y.as_mut_ptr(), offset: 0 })],
++        p_regions: vec![region(0, PRAM as u32, RegionKind::Buffer { base: p.as_mut_ptr(), offset: 0 })],
++    };
++    let mut s = DspState::new(map);
++    for i in 0..8 {
++        s.registers[reg::M0 + i] = 0xFF_FFFF;
++    }
++    s.registers[reg::SR] = 0x0300;
++    s
++}
++
++/// A block's recorded bound covers every path through it, and an inline
++/// loop has none.
++#[test]
++fn cycle_bound_covers_the_block() {
++    let (mut p, mut x, mut y) = (vec![0u32; PRAM], vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
++    // mac with two moves, a forward skip over two adds, move with an
++    // absolute address (one more cycle), then a terminator.
++    let words = [0xF5DEF2, 0x0D1049, 0x000003, 0x200010, 0x200010, 0x56F000, 0x000010, 0x000087];
++    let s = ram_state(&words, &mut p, &mut x, &mut y);
++    let mut jit = JitEngine::new(PRAM);
++    let bound = jit.block_cycle_bound(&s, 0).unwrap();
++    for n in [0, 0x80_0000] {
++        let mut s = ram_state(&words, &mut p, &mut x, &mut y);
++        s.registers[reg::SR] |= n >> 20; // N set or clear: the skip both ways
++        let (f, _) = jit.compile_block_at(&s, 0);
++        let c = unsafe { f(&mut s) } as u32;
++        assert!(c <= bound, "{c} cycles against a bound of {bound}");
++    }
++    let looped = [0x060580, 0x000003, 0x200010, 0x000000, 0x000087];
++    let s = ram_state(&looped, &mut p, &mut x, &mut y);
++    assert_eq!(jit.block_cycle_bound(&s, 0), None);
++}
++
++/// A lowered `loop_limit` ends an inline DO at the last pass boundary
++/// before it, and the rest of the loop still ends where single steps do.
++#[test]
++fn loop_limit_ends_a_pass_before_it() {
++    // do #50,$3 / add x0,a / add x0,b / nop, then WAIT
++    let words = [0x063280, 0x000003, 0x200040, 0x200048, 0x000087];
++    let (mut p, mut x, mut y) = (vec![0u32; PRAM], vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
++    let mut s = ram_state(&words, &mut p, &mut x, &mut y);
++    s.loop_limit = 20;
++    let mut jit = JitEngine::new(PRAM);
++    let (f, _) = jit.compile_block_at(&s, 0);
++    let c = unsafe { f(&mut s) };
++    assert!(c <= 20 && c > 10, "the block ran {c} cycles");
++    assert_eq!(s.pc, 2, "it ends at the top of the body");
++
++    let mut regs = [0u32; reg::COUNT];
++    for i in 0..8 {
++        regs[reg::M0 + i] = 0xFF_FFFF;
++    }
++    regs[reg::SR] = 0x0300;
++    regs[reg::X0] = 0x12345;
++    let mut pw = vec![0u32; PRAM];
++    pw[..words.len()].copy_from_slice(&words);
++    let case = (regs, pw, vec![0; RAM as usize], vec![0; RAM as usize]);
++    let step = execute(&case, false).unwrap();
++    for limit in [8, 20, 4096] {
++        let block = execute_limited(&case, limit).unwrap();
++        assert_eq!((step.pc, step.cycles, &step.regs), (block.pc, block.cycles, &block.regs));
++    }
++}

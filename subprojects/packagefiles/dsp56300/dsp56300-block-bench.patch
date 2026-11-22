@@ -1,0 +1,382 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 0f32721..d3bca5d 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -437,6 +437,19 @@ impl JitEngine {
+         JITModule::new(builder)
+     }
+ 
++    /// Compile the block at `start_pc` as `run` would outside a DO loop and
++    /// return it with its end PC, so a test can run generated code alone.
++    #[doc(hidden)]
++    pub fn compile_block_at(
++        &mut self,
++        state: &DspState,
++        start_pc: u32,
++    ) -> (unsafe fn(*mut DspState) -> i32, u32) {
++        self.compile_sc = state.sc_mode();
++        let block = self.compile_block(start_pc, u32::MAX, 0, &state.map);
++        (block.func, block.end_pc)
++    }
++
+     /// Instruction cap for the blocks this engine compiles; the bench
+     /// that prices translation against block length sets it.
+     #[doc(hidden)]
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+new file mode 100644
+index 0000000..68d64bf
+--- /dev/null
++++ b/crates/emu/tests/blockdiff.rs
+@@ -0,0 +1,350 @@
++//! Block-versus-step differential: a straight-line program run as compiled
++//! blocks must leave the machine exactly as the same program run one
++//! instruction at a time, including the order of every callback access.
++//!
++//! Block code keeps registers in host registers, defers flags and folds
++//! cycle counts across instructions; the single-instruction path does none
++//! of that across instructions, so it is the reference here. The map has
++//! RAM, a callback window and a second RAM above it, and the address
++//! registers start in all of them under linear, modulo, multiple-wrap and
++//! bit-reverse M values.
++//!
++//!   cargo test --release --test blockdiff
++//!   BLOCKDIFF_ITERS=200000 BLOCKDIFF_SEED=7 cargo test --release --test blockdiff
++use std::cell::RefCell;
++
++use dsp56300_core::{Instruction, decode};
++use dsp56300_emu::core::{
++    DspState, MemoryMap, MemoryRegion, PowerState, RegionKind, mask_reg, reg,
++};
++use dsp56300_emu::jit::JitEngine;
++
++const PRAM: usize = 0x100;
++const RAM: u32 = 0x100;
++const EXT: u32 = 0x40_0000;
++const WAIT: u32 = 0x000087;
++
++struct Rng(u64);
++impl Rng {
++    fn next(&mut self) -> u64 {
++        let mut x = self.0;
++        x ^= x << 13;
++        x ^= x >> 7;
++        x ^= x << 17;
++        self.0 = x;
++        x
++    }
++    fn n(&mut self, m: u32) -> u32 {
++        (self.next() % m as u64) as u32
++    }
++}
++
++thread_local! {
++    static LOG: RefCell<Vec<(u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
++    static STATE: std::cell::Cell<*mut DspState> = const { std::cell::Cell::new(std::ptr::null_mut()) };
++}
++
++/// One access in eight asks the core to stop after the instruction, as a
++/// callback that raises an interrupt or halts does.
++fn maybe_halt(addr: u32) {
++    if addr.wrapping_mul(0x2545_F491) >> 29 == 0 {
++        let s = STATE.with(|s| s.get());
++        unsafe {
++            (*s).exit_requested = true;
++            (*s).halt_requested = true;
++        }
++    }
++}
++
++// The opaque pointer carries the space (1 = X, 2 = Y, 3 = P).
++unsafe extern "C" fn cb_read(o: *mut std::ffi::c_void, addr: u32) -> u32 {
++    LOG.with(|l| l.borrow_mut().push((o as u32, addr, u32::MAX)));
++    maybe_halt(addr);
++    addr.wrapping_mul(0x9E37_79B9) >> 8
++}
++unsafe extern "C" fn cb_write(o: *mut std::ffi::c_void, addr: u32, val: u32) {
++    LOG.with(|l| l.borrow_mut().push((o as u32, addr, val)));
++    maybe_halt(addr);
++}
++
++fn region(start: u32, end: u32, kind: RegionKind) -> MemoryRegion {
++    MemoryRegion { start, end, kind }
++}
++
++fn space(id: usize, ram: &mut [u32], ext: &mut [u32]) -> Vec<MemoryRegion> {
++    let cb = RegionKind::Callback {
++        opaque: id as *mut std::ffi::c_void,
++        read_fn: cb_read,
++        write_fn: cb_write,
++    };
++    let buf = |b: &mut [u32]| RegionKind::Buffer {
++        base: b.as_mut_ptr(),
++        offset: 0,
++    };
++    vec![
++        region(0, RAM, buf(ram)),
++        region(RAM, EXT, cb),
++        region(EXT, EXT + RAM, buf(ext)),
++        region(EXT + RAM, 0x100_0000, cb),
++    ]
++}
++
++/// Instructions that neither branch, loop, touch the stack or SR, nor end
++/// a block for another reason: what a block body is made of.
++fn straight_line(inst: &Instruction) -> bool {
++    use Instruction::*;
++    let ctl = |r: u8| {
++        matches!(
++            r as usize,
++            reg::SR | reg::SP | reg::SSH | reg::SSL | reg::LA | reg::LC | reg::OMR
++        ) || r as usize >= 0x30
++    };
++    match inst {
++        Parallel { .. } | AddImm { .. } | AddLong { .. } | SubImm { .. } | SubLong { .. }
++        | CmpImm { .. } | CmpLong { .. } | CmpU { .. } | AndImm { .. } | AndLong { .. }
++        | OrLong { .. } | OrImm { .. } | EorImm { .. } | EorLong { .. } | AslImm { .. }
++        | AsrImm { .. } | LslImm { .. } | LsrImm { .. } | AslReg { .. } | AsrReg { .. }
++        | LslReg { .. } | LsrReg { .. } | MulShift { .. } | MpyI { .. } | MpyrI { .. }
++        | MacI { .. } | MacrI { .. } | Dmac { .. } | MacSU { .. } | MpySU { .. } | Div { .. }
++        | Lua { .. } | Norm { .. } | Tcc { .. } | Nop | Dec { .. } | Inc { .. } | Clb { .. }
++        | Normf { .. } | Merge { .. } | ExtractReg { .. } | ExtractImm { .. }
++        | ExtractuReg { .. } | ExtractuImm { .. } | InsertReg { .. } | InsertImm { .. }
++        | BsetEa { .. } | BclrEa { .. } | BchgEa { .. } | BtstEa { .. } | BsetAa { .. }
++        | BclrAa { .. } | BchgAa { .. } | BtstAa { .. } => true,
++        MoveLongDisp { numreg, .. } | MoveShortDisp { numreg, .. } => !ctl(*numreg),
++        _ => false,
++    }
++}
++
++/// Words that hit the hot shapes more often than random words do.
++const POOL: &[u32] = &[
++    0xF5DEF2, 0xF5DEFA, 0xF5CEF2, 0xF5DEF0, 0xF5DE00, 0x01248F, 0x0124AF, 0x42DDF2, 0x0C1D08,
++    0xF5DE20, 0x5E5900, 0x585900, 0x5F5900, 0x56C900, 0x45DA00, 0x200063, 0x4AE200, 0x46E142,
++    0x54625A, 0xFA5E00, 0x4F6A00, 0x200013, 0x200050, 0x20001B, 0x21C400, 0x4EA000, 0x5EA000,
++];
++
++fn gen_word(rng: &mut Rng) -> u32 {
++    loop {
++        let w = if rng.n(3) == 0 {
++            POOL[rng.n(POOL.len() as u32) as usize]
++        } else {
++            rng.n(0x100_0000)
++        };
++        if straight_line(&decode::decode(w)) {
++            return w;
++        }
++    }
++}
++
++fn gen_m(rng: &mut Rng) -> u32 {
++    match rng.n(8) {
++        0..=3 => 0xFF_FFFF,
++        4 => rng.n(RAM),                 // modulo, 0 is bit-reverse
++        5 => 0x8000 | ((1 << rng.n(8)) - 1), // multiple wrap-around
++        6 => 0,
++        _ => rng.n(0x100_0000),
++    }
++}
++
++fn gen_case(rng: &mut Rng) -> ([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>) {
++    let mut p = vec![0u32; PRAM];
++    let len = 1 + rng.n(60) as usize;
++    let mut pc = 0;
++    while pc < len {
++        let w = gen_word(rng);
++        p[pc] = w;
++        if decode::instruction_length(&decode::decode(w)) == 2 {
++            p[pc + 1] = if rng.n(2) == 0 { rng.n(RAM) } else { rng.n(0x100_0000) };
++            pc += 1;
++        }
++        pc += 1;
++    }
++    p[pc] = WAIT;
++    let mut regs = [0u32; reg::COUNT];
++    for r in [
++        reg::A0,
++        reg::A1,
++        reg::A2,
++        reg::B0,
++        reg::B1,
++        reg::B2,
++        reg::X0,
++        reg::X1,
++        reg::Y0,
++        reg::Y1,
++    ] {
++        regs[r] = mask_reg(r, rng.n(0x100_0000));
++    }
++    for i in 0..8 {
++        regs[reg::R0 + i] = match rng.n(4) {
++            0 | 1 => rng.n(RAM),
++            2 => EXT + rng.n(RAM),
++            _ => rng.n(0x100_0000),
++        };
++        regs[reg::N0 + i] = match rng.n(3) {
++            0 => rng.n(8),
++            1 => 0xFF_FFF8 | rng.n(8),
++            _ => rng.n(0x100_0000),
++        };
++        regs[reg::M0 + i] = gen_m(rng);
++    }
++    // Accumulators near the 48- and 56-bit edges, so limiting, saturation
++    // and overflow happen.
++    for (hi, mid) in [(reg::A2, reg::A1), (reg::B2, reg::B1)] {
++        match rng.n(4) {
++            0 => {
++                regs[hi] = 0x7F + rng.n(2) * 0x81;
++                regs[mid] = 0xFF_0000 | rng.n(0x1_0000);
++            }
++            1 => {
++                regs[hi] = rng.n(2) * 0xFF;
++                regs[mid] = 0x7F_F000 + rng.n(0x2000);
++            }
++            _ => {}
++        }
++    }
++    // Mode bits: scaling, rounding, saturation, sometimes sixteen-bit. L is
++    // sticky, so it usually starts clear for its sets to show.
++    let mut sr = 0x0300 | (rng.n(0x100) & 0xFF);
++    if rng.n(4) != 0 {
++        sr &= !(1 << 6);
++    }
++    sr |= rng.n(4) << 10; // S1:S0
++    if rng.n(2) == 0 {
++        sr |= 1 << 20; // SM
++    }
++    if rng.n(4) == 0 {
++        sr |= 1 << 21; // RM
++    }
++    if rng.n(16) == 0 {
++        sr |= 1 << 13; // SC
++    }
++    regs[reg::SR] = sr;
++    regs[reg::OMR] = 0x0300;
++    let x = (0..RAM).map(|_| rng.n(0x100_0000)).collect();
++    let y = (0..RAM).map(|_| rng.n(0x100_0000)).collect();
++    (regs, p, x, y)
++}
++
++struct Outcome {
++    /// PC, cycle count and registers at each halt a callback asked for.
++    halts: Vec<Vec<u32>>,
++    pc: u32,
++    cycles: u32,
++    regs: Vec<u32>,
++    mem: Vec<u32>,
++    log: Vec<(u32, u32, u32)>,
++}
++
++fn execute(
++    case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
++    blocks: bool,
++) -> Option<Outcome> {
++    let (regs, p, x, y) = case;
++    let (mut p, mut x, mut y) = (p.clone(), x.clone(), y.clone());
++    let (mut ex, mut ey) = (vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
++    let map = MemoryMap {
++        x_regions: space(1, &mut x, &mut ex),
++        y_regions: space(2, &mut y, &mut ey),
++        p_regions: vec![region(
++            0,
++            PRAM as u32,
++            RegionKind::Buffer {
++                base: p.as_mut_ptr(),
++                offset: 0,
++            },
++        )],
++    };
++    let mut s = DspState::new(map);
++    s.registers = *regs;
++    s.pc = 0;
++    let mut jit = JitEngine::new(PRAM);
++    LOG.with(|l| l.borrow_mut().clear());
++    STATE.with(|p| p.set(&mut s));
++    let end = p.iter().position(|&w| w == WAIT).unwrap() as u32;
++    let mut halts = Vec::new();
++    let mut halted = |s: &mut DspState| {
++        if s.halt_requested {
++            let mut h = vec![s.pc, s.cycle_count];
++            h.extend_from_slice(&s.registers);
++            halts.push(h);
++            s.halt_requested = false;
++            s.exit_requested = false;
++        }
++    };
++    if blocks {
++        let mut guard = 0;
++        while s.power_state == PowerState::Normal {
++            s.run(&mut jit, 10_000);
++            halted(&mut s);
++            guard += 1;
++            if guard > 1000 {
++                return None;
++            }
++        }
++    } else {
++        while s.pc != end {
++            s.execute_one(&mut jit);
++            halted(&mut s);
++            if s.cycle_count > 100_000 {
++                return None;
++            }
++        }
++        s.execute_one(&mut jit); // the WAIT, as run() executes it
++    }
++    let mut mem = x.clone();
++    mem.extend(&y);
++    mem.extend(&ex);
++    mem.extend(&ey);
++    Some(Outcome {
++        halts,
++        pc: s.pc,
++        cycles: s.cycle_count,
++        regs: s.registers.to_vec(),
++        mem,
++        log: LOG.with(|l| l.borrow().clone()),
++    })
++}
++
++fn check(seed: u64, iters: u64) {
++    let mut rng = Rng(seed);
++    let mut ran = 0;
++    for i in 0..iters {
++        let case = gen_case(&mut rng);
++        let (Some(step), Some(block)) = (execute(&case, false), execute(&case, true)) else {
++            continue;
++        };
++        ran += 1;
++        let ctx = || {
++            let words: Vec<String> = case.1.iter().take_while(|&&w| w != WAIT).map(|w| format!("{w:06x}")).collect();
++            format!("seed {seed} case {i}: p {} regs {:06x?}", words.join(" "), &case.0[..])
++        };
++        assert_eq!(step.halts, block.halts, "state at callback halts, {}", ctx());
++        assert_eq!(step.pc, block.pc, "pc, {}", ctx());
++        assert_eq!(step.cycles, block.cycles, "cycles, {}", ctx());
++        for r in 0..reg::COUNT {
++            assert_eq!(
++                mask_reg(r, step.regs[r]),
++                mask_reg(r, block.regs[r]),
++                "register {r:#04x}, {}",
++                ctx()
++            );
++        }
++        assert!(step.mem == block.mem, "memory, {}", ctx());
++        assert_eq!(step.log, block.log, "callback accesses, {}", ctx());
++    }
++    assert!(ran * 10 >= iters * 9, "only {ran} of {iters} cases ran");
++}
++
++#[test]
++fn block_matches_step() {
++    let iters = std::env::var("BLOCKDIFF_ITERS")
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(500);
++    let seed = std::env::var("BLOCKDIFF_SEED")
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(0x0bd1_ff00);
++    check(seed, iters);
++}

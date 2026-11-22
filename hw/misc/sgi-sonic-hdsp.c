@@ -365,6 +365,24 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-level-updates", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_level_updates);
+    object_property_add_uint64_ptr(obj, "x-dsp-exact-clk",
+                                   &SGI_SONIC_HDSP(obj)->exact_target,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add(obj, "x-dsp-word-wakes", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_word_wakes);
+    object_property_add(obj, "x-dsp-park-timer-refused", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_park_timer_refused);
+    object_property_add(obj, "x-dsp-parks-all", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_parks_all);
+    object_property_add(obj, "x-dsp-wakes", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_wakes);
+    object_property_add(obj, "x-dsp-parks", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_parks);
     object_property_add(obj, "x-dsp-refills", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_refills);
@@ -521,6 +539,7 @@ static const Property hdsp_properties[] = {
                             ON_OFF_AUTO_AUTO),
     DEFINE_PROP_UINT64("x-dsp-skew-ns", SonicHDSPState, dsp_skew_ns, 20000),
     DEFINE_PROP_BOOL("x-dsp-sync", SonicHDSPState, dsp_sync, false),
+    DEFINE_PROP_BOOL("x-dsp-exact", SonicHDSPState, dsp_exact, false),
     DEFINE_PROP_ON_OFF_AUTO("x-iop-sync", SonicHDSPState, iop_sync_prop,
                             ON_OFF_AUTO_AUTO),
     DEFINE_PROP_LINK("box", SonicHDSPState, box, TYPE_SGI_SONIC_ADA8824,

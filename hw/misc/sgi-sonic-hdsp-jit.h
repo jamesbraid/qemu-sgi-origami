@@ -17,6 +17,18 @@ void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles);
 /* @refill is asked for more cycles when a run spends its budget. */
 void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
                               void *opaque);
+/* The core's cycle count, and why the last run returned (0 budget, 1 idle). */
+void sonic_dsp_jit_set_keep_idle(SonicDspJit *j, bool on);
+void sonic_dsp_jit_clear_idle(SonicDspJit *j);
+bool sonic_dsp_jit_idle_armed(SonicDspJit *j);
+uint32_t sonic_dsp_jit_idle_mark(SonicDspJit *j);
+bool sonic_dsp_jit_idle_reads_ram(SonicDspJit *j);
+void sonic_dsp_jit_set_idle_report(SonicDspJit *j, bool on);
+uint32_t sonic_dsp_jit_idle_period(SonicDspJit *j);
+void sonic_dsp_jit_set_step_below(SonicDspJit *j, int32_t cycles);
+void sonic_dsp_jit_set_idle_skip(SonicDspJit *j, bool on);
+uint32_t sonic_dsp_jit_cycles(SonicDspJit *j);
+uint32_t sonic_dsp_jit_exit_reason(SonicDspJit *j);
 void sonic_dsp_jit_irq_raise(SonicDspJit *j, uint32_t vector, unsigned ipl,
                              bool level);
 void sonic_dsp_jit_irq_lower(SonicDspJit *j, uint32_t vector);
