@@ -112,6 +112,7 @@ static DeviceState *shub_test_add_peer(ShubTestState *st, DeviceState *dev,
     DeviceState *peer = qdev_new(TYPE_SGI_SHUB);
     DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
 
+    object_property_add_child(OBJECT(st), "peer-shub", OBJECT(peer));
     qdev_prop_set_bit(peer, "no-cpus", true);
     qdev_prop_set_uint64(peer, "shub-id", SGI_SHUB_ID_DEFAULT |
                          (uint64_t)TEST_PEER_NASID << SHUB_SHUB_ID_NASID_SHIFT);
@@ -147,6 +148,7 @@ static void shub_test_init(MachineState *machine)
         cpus[i] = cpu_create(machine->cpu_type);
         ia64_cpu_set_sapic_id(cpus[i], i << 8);
     }
+    object_property_add_child(OBJECT(st), "shub", OBJECT(dev));
     shub_test_link_slices(st, dev, cpus, machine->smp.cpus);
     qdev_prop_set_bit(dev, "no-cpus", st->no_cpus);
     if (st->peer) {
@@ -165,6 +167,7 @@ static void shub_test_init(MachineState *machine)
     sysbus_realize_and_unref(sbd, &error_fatal);
     if (peer) {
         sysbus_realize_and_unref(SYS_BUS_DEVICE(peer), &error_fatal);
+        sgi_shub_add_prom_flash(SGI_SHUB(peer), NULL, NULL, 0, &error_fatal);
     }
     memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MMR_BASE,
                                 sysbus_mmio_get_region(sbd, 0));
