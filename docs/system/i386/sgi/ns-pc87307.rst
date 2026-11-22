@@ -1,0 +1,786 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-visws-pc87307:
+
+===========================================
+PC87307: Super I/O with UARTs, GPIO and PM
+===========================================
+
+Used in the SGI Visual Workstation 320 and 540, whose board page lists the
+chip as the NS87307.
+
+The National Semiconductor PC87307 (marked NS87307 in the board's
+documents) is a Super I/O: a keyboard and mouse controller, a real-time
+clock, a floppy controller, an IEEE 1284 parallel port, two UARTs, sixteen
+general-purpose I/O pins and a power-management block, all configured
+through one index and data port pair. On the Visual Workstation it sits
+on the PIIX4's ISA side (*inferred*, from its use of the usual ports). It carries the PROM's serial console (the first
+UART), the board revision byte (the GPIO block) and the function enable
+bit the firmware and Linux set before they read that byte. This page covers
+the configuration protocol, the logical devices and their configuration
+registers, the function blocks the board's software uses, and the model.
+The keyboard controller, the mouse controller and the real-time clock are
+listed but not modelled.
+
+The rating words are on :ref:`sgi-ratings`. Statements about "the model"
+describe the device model, not the hardware. Where the model differs from a
+source, both values are given and the model's is an *approximation*.
+
+Sources
+=======
+
+The datasheet is National Semiconductor, *PC87307/PC97307 Plug and Play
+Compatible and PC97 Compliant SuperI/O*, Preliminary, March 1998, 218
+pages. Its page numbers below are the printed ones, which equal the page
+numbers of the file. It gives *established* facts for the chip. The two
+parts it covers are functionally identical and differ in the identification
+register. The sibling datasheet *PC87317VUL/PC97317VUL SuperI/O Plug and
+Play Compatible with ACPI Compliant Controller/Extender*, Preliminary,
+February 1998, a different chip of the same family, is read only to resolve
+one ambiguity, and the page says where.
+
+How the Visual Workstation uses the chip comes from the board page and from
+the chips repository (``github.com/jamesbraid/chips``):
+``software/visws/boot-path.md``, ``software/visws/nt-hal.md`` and
+``software/visws/emulator-requirements.md``. They record what the system
+firmware (the "PROM", release 1.1005), Linux (kernels 2.2 to 3.14) and SGI's
+Windows NT 4.0 hardware abstraction layer (the "HAL") do to the chip. Those
+facts are *software expectation*. Which pins are wired, which functions the
+board uses, and the board's strap settings come from no source and are
+*unknown* unless a row says otherwise.
+
+Part naming. The datasheet's two parts are the PC87307 and the PC97307. The
+PC97307 differs in the identification value and has a stepping register.
+Which of the two the board carries is *unknown*. The board documents'
+"NS87307" is read as the PC87307, which is *inferred* from the shared
+number, and the model reports the PC87307's identification.
+
+Configuration
+=============
+
+Strapping and ports
+-------------------
+
+Two strap pins choose how the part wakes up. With the base address straps
+at ``11`` it is in Plug and Play motherboard mode: the index register is at
+port ``0x2e``, the data register at ``0x2f``, both read/write, and the part
+wakes up in the Config state, so no key sequence is needed (*established*,
+datasheet Table 2-1 and Section 2.1.1, p. 24). The other straps give
+``0x15c`` and ``0x15d``, or the full Plug and Play ISA mode with write-only
+ports ``0x279`` and ``0xa79`` (*established*, Table 2-1). The PROM and Linux
+write ports ``0x2e`` and ``0x2f`` directly with no key sequence, so the
+board uses the motherboard mode with these ports (*software expectation*,
+PROM 1.1005 and Linux). The model provides only that mode and these ports,
+and writing other base address bits to the second configuration register
+(index ``0x22``) has no effect on the decode (*approximation*).
+
+To write a configuration register, software writes its index to the index
+port and the value to the data port. Reading the index port returns the last
+index written, and reading the data port returns the register the index
+selects (*established*, Section 2.2.1, p. 25). Reserved bits keep their
+value, so software uses read-modify-write (*established*, p. 25). The model
+reads zero from an index no table below defines and ignores a write to it,
+and logs both as a guest error (*approximation*; the datasheet calls such
+registers reserved and gives no value).
+
+Every register is eight bits wide on an eight-bit bus (*established*). The
+ISA bridge splits a wider cycle into byte cycles, which the datasheet does
+not say. The model accepts a 16-bit access to the index and data pair, and to the
+power-management pair, and splits it into an index write then a data write,
+or an index read then a data read. It accepts only byte accesses to the
+GPIO block (*approximation*).
+
+Card-level registers
+--------------------
+
+All indexes below are *established* by the datasheet (Table 2-11, p. 30, and
+Section 2.4, pp. 34 to 36). The hard reset column is the value after the
+Master Reset pin pulses. The soft reset column is the value after the soft
+reset below.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 9 24 13 13 41
+
+   * - Index
+     - Register
+     - Hard reset
+     - Soft reset
+     - Notes
+   * - ``0x02``
+     - Config Control, write only
+     - n/a
+     - n/a
+     - Bit 0 soft-resets all logical devices and the configuration
+       registers that Table 2-11 gives a soft reset value. Bit 1 returns to
+       the Wait for Key state and bit 2 resets the card select number. Both
+       act on the Plug and Play ISA protocol only.
+   * - ``0x06``
+     - Card Select Number
+     - ``0x00``
+     - Plug and Play ISA
+     - Read/write. Used by the Plug and Play ISA protocol.
+   * - ``0x07``
+     - Logical Device Number
+     - ``0x00``
+     - Plug and Play ISA
+     - Read/write. Selects the logical device that the registers
+       ``0x30`` to ``0xff`` address.
+   * - ``0x20``
+     - SID
+     - ``0xc0``
+     - ``0xc0``
+     - Read only. Bits 7 to 5 are the chip identification and bits 4 to 0
+       the revision. The PC97307 reads ``0xcf``.
+   * - ``0x21``
+     - SuperI/O Configuration 1
+     - ``0x04``, ``0x06``, ``0x14`` or ``0x16``
+     - no effect
+     - Read/write. Bit 0 enables the zero wait state output, bit 1 selects
+       the chip select 0 pin, bit 2 selects PC-AT drive mode (reset 1),
+       bit 4 is the X-bus data buffer select (read only, from a strap), bit
+       5 locks bits 7 and 6, which are scratch bits. Bits 1 and 4 come from
+       straps.
+   * - ``0x22``
+     - SuperI/O Configuration 2
+     - ``0x00`` to ``0x03``
+     - no effect
+     - Read/write. Bits 1 and 0 reflect the base address straps. The
+       other bits select pin functions (GPIO17 or watchdog output, GPIO20
+       or an infrared line, GPIO21, GPIO22 or the power-on-reset output)
+       and, in bit 7, the active GPIO register bank.
+   * - ``0x23``, ``0x24``
+     - Chip select index and data
+     - ``0x00``
+     - no effect
+     - Read/write. The index selects one of the nine chip select
+       registers at second level indexes ``0x00`` to ``0x02``, ``0x04`` to
+       ``0x06`` and ``0x08`` to ``0x0a`` (Section 2.10, pp. 39 and 40),
+       and bits 7 to 4 of the index read zero.
+
+The Plug and Play registers at indexes ``0x00``, ``0x01``, ``0x03``,
+``0x04`` and ``0x05`` serve the Plug and Play ISA protocol (serial
+isolation, wake and resource data) and are *established* as such (Table
+2-5, p. 27).
+
+The model resets the identification to ``0xc0`` (*inferred*, from the part
+naming above), the first configuration register to ``0x06`` and the second
+to ``0x03`` (each an *approximation*: the first register's value depends on
+two straps whose board settings are *unknown*, and ``0x03`` is the value
+the ports above imply). The model implements the soft reset of the
+logical-device configuration registers and ignores the Plug and Play ISA
+protocol registers, logging a write to them (*approximation*). The chip
+select registers are stored and the chip select pins are not modelled
+(*approximation*; the board's use of them is *unknown*).
+
+Logical devices
+===============
+
+The part has nine logical devices. Software selects one by writing its
+number to index ``0x07`` and then reads and writes its configuration
+registers (*established*, Section 2.3.1, p. 27, and Tables 2-12 to 2-20, pp.
+30 to 34).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 24 33 35
+
+   * - Number
+     - Function
+     - Board use
+     - Rating
+   * - 0
+     - Keyboard controller
+     - Not known. The HAL selects it to steer IRQ 1, and the PROM activates
+       it.
+     - *established* for the part, *unknown* for the board
+   * - 1
+     - Mouse controller
+     - Not known. The HAL selects it to steer IRQ 12.
+     - *established* for the part, *unknown* for the board
+   * - 2
+     - Real-time clock and advanced power control
+     - Not known. The PROM activates it. The board's clock is described
+       on the board page.
+     - *established* for the part, *unknown* for the board
+   * - 3
+     - Floppy disk controller
+     - The PROM activates it, and floppy recovery uses a floppy controller.
+     - *software expectation*
+   * - 4
+     - Parallel port
+     - The PROM activates it.
+     - *software expectation*
+   * - 5
+     - Second UART (with infrared)
+     - ``0x2f8``, IRQ 3.
+     - *software expectation*, PROM 1.1005
+   * - 6
+     - First UART
+     - ``0x3f8``, IRQ 4. The PROM's console.
+     - *software expectation*, PROM 1.1005
+   * - 7
+     - General-purpose I/O
+     - Base ``0xfc0``. The board revision byte.
+     - *software expectation*, Linux and the PROM
+   * - 8
+     - Power management
+     - Base ``0xfc8``. Function enable register.
+     - *software expectation*, Linux and the PROM
+
+The numbers 0 to 8 are *established* (datasheet block diagram, p. 1) and
+the PROM's use of devices 5 and 6 as the second and first UART is a
+*software expectation* (PROM 1.1005, chips ``software/visws/boot-path.md``).
+That the PROM activates devices 0 to 8 in the 26 writes of its Super I/O
+step is a *software expectation* (PROM 1.1005). The HAL reaches devices 0,
+5, 6, 3, 4 and 1 for IRQs 1, 3, 4, 6, 7 and 12 (*software expectation*, HAL).
+Linux selects device 7 and device 8 only (*software expectation*).
+
+Common registers
+----------------
+
+Every logical device has the Plug and Play registers below, except where
+the table marks a row as absent (*established*, Tables 2-6 to 2-9, pp. 28
+and 29).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 28 62
+
+   * - Index
+     - Register
+     - Behaviour
+   * - ``0x30``
+     - Activate
+     - Bit 0 activates the device on the ISA bus. The device is active only
+       when its function enable bit in the power-management block is also
+       set (below). A hard reset clears it, except for the keyboard
+       controller, the real-time clock and the floppy controller, whose
+       value follows the CFG0 strap.
+   * - ``0x31``
+     - I/O range check
+     - Bit 0 chooses the byte the device drives (``0xaa`` or ``0x55``) and
+       bit 1 enables the check, which is valid only while the device is
+       inactive. Reads zero in bits 7 to 2.
+   * - ``0x60``, ``0x61``
+     - Base address, high and low byte
+     - The first I/O window. Low bits are read only, as each device row
+       below says.
+   * - ``0x62``, ``0x63``
+     - Base address, second window
+     - The keyboard controller's command window only.
+   * - ``0x70``
+     - Interrupt select
+     - Bits 3 to 0 select the IRQ line, 1 to 15, and 0 means none. The
+       part offers 13 lines: IRQ 1, 3 to 12, 14 and 15 (Section 12.1, p.
+       181).
+   * - ``0x71``
+     - Interrupt type
+     - Bit 0 is the type (0 edge, 1 level) and bit 1 the polarity (0 low,
+       an open-drain output, 1 high, a push-pull output). Which bits are
+       writable depends on the device.
+   * - ``0x74``, ``0x75``
+     - DMA channel select
+     - Bits 2 to 0 select a channel, and 4 means none.
+
+Reset values of each device (*established*, Tables 2-12 to 2-20, pp. 30 to
+34). A hyphen marks a register the device does not have.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 11 11 11 10 10 14 19
+
+   * - Device
+     - Base
+     - IRQ select
+     - Type
+     - DMA 0
+     - DMA 1
+     - Index ``0xf0``
+     - Activate at reset
+   * - 0 keyboard
+     - ``0x0060``, command ``0x0064``
+     - ``0x01``
+     - ``0x02``
+     - ``0x04`` (read only)
+     - ``0x04`` (read only)
+     - ``0x40``
+     - CFG0
+   * - 1 mouse
+     - -
+     - ``0x0c``
+     - ``0x02``
+     - ``0x04`` (read only)
+     - ``0x04`` (read only)
+     - -
+     - ``0x00``
+   * - 2 clock
+     - ``0x0070``
+     - ``0x08``
+     - ``0x00``
+     - ``0x04`` (read only)
+     - ``0x04`` (read only)
+     - -
+     - CFG0
+   * - 3 floppy
+     - ``0x03f2``
+     - ``0x06``
+     - ``0x03``
+     - ``0x02``
+     - ``0x04`` (read only)
+     - ``0x20`` (``0xf1``: ``0x00``)
+     - CFG0
+   * - 4 parallel
+     - ``0x0278``
+     - ``0x07``
+     - ``0x00``
+     - ``0x04``
+     - ``0x04`` (read only)
+     - ``0xf2``
+     - ``0x00``
+   * - 5 UART 2
+     - ``0x02f8``
+     - ``0x03``
+     - ``0x03``
+     - ``0x04``
+     - ``0x04``
+     - ``0x02``
+     - ``0x00``
+   * - 6 UART 1
+     - ``0x03f8``
+     - ``0x04``
+     - ``0x03``
+     - ``0x04`` (read only)
+     - ``0x04`` (read only)
+     - ``0x02``
+     - ``0x00``
+   * - 7 GPIO
+     - ``0x0000``
+     - -
+     - -
+     - ``0x04`` (read only)
+     - ``0x04`` (read only)
+     - -
+     - ``0x00``
+   * - 8 power
+     - ``0x0000``
+     - -
+     - -
+     - ``0x04`` (read only)
+     - ``0x04`` (read only)
+     - -
+     - ``0x00``
+
+The model wakes devices 0, 2 and 3 inactive, as if CFG0 were low
+(*approximation*; the board's strap is *unknown*).
+
+The low bits of each base address are read only and the decoder ignores
+them (*established*, Tables 2-12 to 2-20 and Section 2.2.2, p. 25): the
+keyboard data base ignores bit 2 and its command base reads bit 2 as 1;
+devices 2 and 8 ignore bit 0; the floppy base ignores bits 2 and 0; the
+parallel base ignores bits 1 and 0 and bits 15 to 10 read zero; the UART
+and GPIO bases ignore bits 2 to 0. The floppy controller's base ``0x03f2``
+therefore decodes the window of eight registers at ``0x3f0``, which is the
+usual PC place for it. The interrupt type register is read/write in
+bits 1 and 0 for the keyboard and mouse and in bit 1 only for the clock,
+floppy, parallel and UARTs. For the parallel port bit 0 is read only and
+follows the parallel mode (Section 2.7.1, p. 37).
+
+The datasheet gives the UART configuration register (index ``0xf0``) reset
+as ``0x02`` in Sections 2.8.1 and 2.9.1 (p. 38) and as ``0x00`` in the
+bitmap summary on page 42. The tables and the sections agree, and the model
+uses ``0x02`` (*established*, with the bitmap an inconsistency in the
+datasheet).
+
+The datasheet's device-specific registers: the keyboard clock source in bits
+7 and 6 of index ``0xf0`` (Section 2.5.1, p. 36); the floppy configuration
+(tri-state, density polarity, drive encode, Section 2.6.1) and drive
+identification (Section 2.6.2, p. 37); the parallel mode select in bits 7 to
+5, a configuration-in-port bit and the clock enable (Section 2.7.1, pp. 37
+and 38); the UART tri-state, power mode, busy, ring and bank select bits
+(Section 2.8.1, pp. 38). The model stores each of these registers and gives
+no bit any effect, logging a write that changes one (*approximation*; the
+board's use of any of these bits is *unknown*).
+
+Function enables
+----------------
+
+The power-management block holds two function enable registers, FER1 at its
+index ``0x00`` and FER2 at index ``0x01``. A device is active only while its
+Activate bit and its function enable bit are both set (*established*,
+Sections 9.2.3 and 9.2.4, p. 173). FER1 bit 0 enables the keyboard
+controller, bit 2 the clock, bit 3 the floppy controller, bit 4 the parallel
+port, bit 5 the second UART and bit 6 the first UART. FER2 bit 7 enables the
+GPIO ports and bits 2 to 0 the chip select outputs. The power-management
+device itself has no enable bit.
+
+Both registers reset to ``0xff`` (*established*, Table in Section 9.3, p.
+177, and the text of 9.2.3 and 9.2.4). The text of FER2 bit 7 on page 174
+marks the cleared state with "(Default)", which contradicts the register
+table and bitmap. The PC87317 datasheet, a sibling part, resets the same bit
+to 1 and marks the set state as the default (p. 219), so the model resets
+FER2 to ``0xff`` (*established* for the part with a datasheet inconsistency,
+*inferred* for bit 7 from the sibling). Linux sets bit 7 anyway, with a comment that it
+"enables access to the GPIO registers" (*software expectation*), and the
+PROM's sequence ends with the same write (*software expectation*, PROM
+1.1005), so neither depends on the reset value.
+
+Interrupts
+==========
+
+A logical device with an interrupt takes its IRQ line from index ``0x70``.
+Only the two UARTs may share a line (*established*, Section 12.1, p. 181).
+A line is tri-stated when no device maps to it, when the mapped device is
+inactive, or when the device floats it. The polarity bit sets the output
+buffer, and the datasheet says the input paths of the keyboard, mouse and
+parallel interrupts ignore it (p. 181).
+
+The HAL writes bits 0 and 1 of index ``0x71`` of devices 0, 5, 6, 3, 4 and 1
+to steer IRQs 1, 3, 4, 6, 7 and 12, and only on the no-8259 route table and
+the 540 revision 0 table. On a default board it never writes the register
+(*software expectation*, HAL). The only polarity change the sources state is
+the floppy's, used with the no-8259 table. Linux 2.2 writes index ``0x70`` on
+a 320 revision 5 board only (*software expectation*). The content of the PROM's other
+Super I/O writes is *unknown*, since the sources give only their count.
+
+The model routes the interrupts of the two UARTs, the floppy controller and
+the parallel port to sixteen output lines, one for each ISA IRQ number. A
+line is the OR of the devices mapped to it. A device drives its line only
+while active. For a UART or the floppy controller a low polarity inverts the
+level, so an idle device then holds the line high. The parallel port's line
+ignores the polarity bit. An inactive device or an unmapped line reads low
+(*approximation*; the datasheet says tri-state and the board's pull levels
+are *unknown*). An edge-typed device holds its line high for as long as the
+source is pending instead of pulsing it (*approximation*). The keyboard,
+mouse and clock drive no line (*approximation*). Selecting IRQ 0, 2 or 13
+leaves the device unmapped (*approximation*; the datasheet says IRQ 0 is not
+a valid selection and lists 13 lines without 2 and 13). The board decides
+where each output line goes.
+
+UARTs
+=====
+
+Devices 6 and 5 are 16550-compatible UARTs (*established*, Section 7.0, p.
+135). UART 1 supports the standard 16450 and 16550 modes. UART 2 adds the
+infrared modes and an extended mode (*established*). After reset a UART is in
+the 16450 or 16550 mode, banks 0 and 1 are the standard register set, and
+bank select enable (bit 7 of index ``0xf0``) is clear so extended banks are
+ignored (*established*, Sections 7.3 and 7.4.1, pp. 136 and 137, and Section
+2.8.1, p. 38).
+
+The PROM's use of them is on the board page: the self-test writes 9600 baud,
+8N1 text to ``0x3f8``, polls line status bit 5, runs a modem control loop-back
+test and, when the console setting selects serial, uses the first port as the
+console (*software expectation*, PROM 1.1005). The model provides the two as
+standard 16550 UARTs on the host's character devices. Their registers sit at
+the base each device's configuration says, ignoring the low three bits. A
+device that is inactive does not decode, so a read of its window is the bus's
+unclaimed value. The baud divisor does not pace the line, and the extended
+mode, the infrared modes, the DMA channels and the register banks above 1
+are not modelled (*approximation*). The board's use of the second UART is
+*unknown*.
+
+Floppy controller
+=================
+
+Device 3 is a PC8477-compatible floppy controller whose registers are the
+eight at the base: status A and B, digital output, tape drive, main status
+and data rate select, FIFO, and digital input and configuration control
+(*established*, Table 5-1, p. 70). After reset the FIFO and DMA are
+disabled (Section 5.2.7, p. 69). Its DMA channel is channel 2 after reset
+(Table 2-15, p. 32), and the chip is in the PC-AT drive mode (bit 2 of the
+first configuration register resets to 1, Section 2.4.3, p. 35).
+
+The PROM carries code to recover from a floppy (*software expectation*, PROM
+1.1005). What the board's drives are, and which of the controller's PS/2
+registers (status A and B) the software reads, are *unknown*. The model
+provides a standard ISA floppy controller whose registers sit at the
+configured base ignoring the low three bits, with its DMA channel fixed at 2
+(*approximation*). A write of any other channel to index ``0x74`` is stored and
+logged and does not move the channel (*approximation*). Status register A
+is not decoded, as in the standard ISA controller (*approximation*).
+
+Parallel port
+=============
+
+Device 4 is an IEEE 1284 parallel port with standard, enhanced and extended
+capability modes. After reset it is in ECP mode (*established*, Section
+6.1, p. 111, and Table 6-1, p. 112). Its decoded range depends on the mode
+(Table 2-4, p. 26). The base is ``0x0278`` after reset (*established*), which
+is not the PC's first parallel port at ``0x378``. Nothing in the sources
+shows the PROM or Linux writing the base, so which address the machine's
+parallel port answers at is *unknown*. The model resets the base to ``0x0278``
+as the datasheet does, and the board decides if it wants another reset
+(*approximation*).
+
+The model provides a standard ISA parallel port on a host character device.
+It decodes the configured base ignoring the low two bits and ignores the mode
+select bits of index ``0xf0``, so the decoded range does not change with the
+mode (*approximation*). The parallel port has no DMA in the model, though
+the part offers channels, and the board's use of the port is *unknown*.
+
+Keyboard, mouse and clock
+=========================
+
+Devices 0 to 2 hold the part's keyboard and mouse controller and its
+real-time clock with the advanced power control. The datasheet describes a
+keyboard controller at ``0x60`` and ``0x64`` and a clock at ``0x70`` and ``0x71``
+(*established*, Tables 2-12 and 2-14, pp. 30 and 31). The board page places a
+keyboard controller at ``0x64``, written by the HAL to reset the machine, and
+a clock at ``0x70`` to ``0x73`` with an extended bank that the PIIX4 provides
+(*software expectation*). Whether the chip's keyboard controller, mouse
+controller and clock are the ones the board uses, or the PIIX4's and a
+separate keyboard controller are, is *unknown*. The model implements neither
+function. It stores the configuration registers of devices 0 to 2 and the
+machine provides the keyboard controller and the clock at their usual ports
+(*approximation*).
+
+General-purpose I/O
+===================
+
+Device 7 holds two ports of eight pins, GPIO1 and GPIO2, in a block of eight
+registers at its base address, valid while the device is active and FER2
+bit 7 is set (*established*, Section 8.1, pp. 170 and 171). The bank select
+in bit 7 of the second configuration register chooses between two register
+banks.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 13 13 60
+
+   * - Offset
+     - Register
+     - Reset
+     - Behaviour
+   * - ``0x00``
+     - Port 1 data
+     - ``0xff``
+     - Read/write. A read returns the pin for an input bit and the latch
+       for an output bit. A write latches the value and drives output pins
+       only.
+   * - ``0x01``
+     - Port 1 direction
+     - ``0x00``
+     - 0 input, 1 output.
+   * - ``0x02``
+     - Port 1 output type
+     - ``0x00``
+     - 0 open-drain, 1 push-pull.
+   * - ``0x03``
+     - Port 1 pull-up
+     - ``0xff``
+     - 0 none, 1 internal pull-up.
+   * - ``0x04`` to ``0x07``
+     - Port 2 data, direction, output type, pull-up
+     - ``0xff``, ``0x00``, ``0x00``, ``0xff``
+     - As for port 1.
+   * - bank 1, ``0x00``
+     - Port 1 lock
+     - ``0x00``
+     - Bits 7 and 6 lock the direction, pull-up, type and (for outputs)
+       the data of GPIO17 and GPIO16. Only a hard reset clears them. Other
+       bank 1 offsets are reserved.
+
+The reset values and behaviour are *established* (Tables 8-1 and 8-2, pp. 170
+and 171). Reading an output pin returns the latched bit, and the written
+latch is initialised to ``0xff`` at reset (*established*, p. 170).
+
+The board revision is the low seven bits of the byte at base plus 0, which
+Linux and the PROM read after enabling the block (*software expectation*).
+Reading it needs the pins to be inputs, which they are after reset, and the
+value the byte reads is whatever the board wires to the pins. The registry
+export of one 320 reports ``0x11`` (*observed*, board page). Which pins are
+wired, and so the reads of port 2 and of bit 7 of port 1, is *unknown*.
+The sources name only the read of the data byte at offset 0, so any other
+access to the block is *unknown*.
+
+The model reads each input bit of port 1 from the board-set pin value (the
+``gpio-value`` property, ``0xff`` if the board sets nothing) and reads input
+bits of port 2 as 1, as if pulled up (*approximation*). It reads an output bit
+from the latch. It implements the lock, the two banks and the enable with the
+register set above. It does not drive the pins anywhere, and does not
+implement the chip select signals or the multiplexed pin functions
+(*approximation*).
+
+Power management
+================
+
+Device 8 holds an index register at its base and a data register at base plus
+1, with eight registers behind them (*established*, Section 9.2, pp. 172 to
+176). The device is accessible while active. The datasheet decodes it from
+address bits 15 to 1.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 14 13 63
+
+   * - Index
+     - Register
+     - Reset
+     - Behaviour
+   * - ``0x00``
+     - FER1
+     - ``0xff``
+     - Function enables, above.
+   * - ``0x01``
+     - FER2
+     - ``0xff``
+     - GPIO and chip select enables, above.
+   * - ``0x02``
+     - PMC1
+     - ``0x00``
+     - Tri-state controls for the floppy, parallel and UART pins.
+   * - ``0x03``
+     - PMC2
+     - strap
+     - Clock source, multiplier enable (bit 2) and the read-only valid
+       multiplier clock status (bit 7). Bits 2 to 0 follow the CFG3 and CFG2
+       straps.
+   * - ``0x04``
+     - PMC3
+     - ``0x0e``
+     - Parallel, UART 2 and UART 1 clock enables (bits 1 to 3) and the
+       read-only UART busy bits (7 and 6).
+   * - ``0x05``
+     - WDTO
+     - ``0x00``
+     - Watchdog time-out in minutes. Zero stops the watchdog.
+   * - ``0x06``
+     - WDCF
+     - ``0x00``
+     - Watchdog trigger events: keyboard, mouse, UART 1 and UART 2 interrupts.
+   * - ``0x07``
+     - WDST
+     - ``0x01``
+     - Read only. Bit 0 is the watchdog output, 1 when inactive.
+
+The index register's bits 7 to 3 read zero (Section 9.2.1, p. 172). The
+reset values and fields are *established* (Section 9.2, pp. 172 to 177).
+Linux and the PROM write only FER2 through this block, with bit 7 set
+(*software expectation*). Whether the watchdog output reaches anything on the
+board is *unknown*.
+
+The model resets the registers to the values above, with PMC2 at ``0x87``
+(*approximation*: the straps' board settings are *unknown* and ``0x87`` is
+the multiplier selected and stable). It implements FER1 and FER2, stores the
+other registers with no effect and never drives the watchdog output
+(*approximation*).
+
+Model
+=====
+
+The model is the QEMU device ``pc87307`` in ``hw/i386/sgi/pc87307.c``, an ISA
+device. It owns the configuration ports ``0x2e`` and ``0x2f``, the GPIO block
+and the power-management block, and it creates the two UARTs, the floppy
+controller and the parallel port as standard QEMU ISA devices on the ISA bus
+it sits on. The base address and enable registers of devices 3 to 8 move and
+enable those windows. The properties are:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 12 64
+
+   * - Property
+     - Default
+     - Meaning
+   * - ``gpio-value``
+     - ``0xff``
+     - Level the board puts on the port 1 pins.
+   * - ``uart1-chardev``, ``uart2-chardev``, ``parallel-chardev``
+     - none
+     - Host character devices for the first UART, the second UART and the
+       parallel port. An unset UART or port behaves as a disconnected
+       line.
+
+The device also has four named inputs, ``function-irq``, which its own UARTs,
+floppy controller and parallel port drive. The board does not connect them.
+The sixteen output lines are the device's unnamed GPIO outputs. Output *n*
+is ISA IRQ line *n* for *n* from 0 to 15, and the board connects them to the
+interrupt controllers it chooses. Floppy drives come from the machine's floppy
+drive options, as for the generic Super I/O devices.
+
+All the model's own state, which is the index, the selected device, every
+configuration register, the GPIO block, the power-management block and the
+pending interrupt of each function, is part of the device's migration state.
+After a load the model re-applies each device's base and enable and
+recomputes its output lines. A reset returns the registers to their hard
+reset values, and moves every window back (*approximation*: the datasheet
+gives the hard reset only for the Master Reset pin, and what the board's
+reset does to the part is *unknown*).
+
+Model limits
+============
+
+Each item below is an *approximation* or *unknown*, with what would settle it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 16 50
+
+   * - Behaviour
+     - Rating
+     - What would settle it
+   * - Board strap settings: the wake-up state of the keyboard, clock and
+       floppy (CFG0), the clock source, the first configuration register's
+       bits 1 and 4, the second configuration register
+     - *approximation*, *unknown*
+     - The board schematic, or a read of those registers on a real machine
+   * - Keyboard controller, mouse controller and clock of the chip against
+       the board's own
+     - *unknown*
+     - The board schematic, or a PROM trace of the activate writes and the
+       first accesses to ports ``0x60`` and ``0x70``
+   * - Index ``0xf0`` and ``0xf1`` registers, tri-state, power mode, DMA
+       select, I/O range check, chip selects and the Plug and Play ISA
+       protocol registers stored with no effect
+     - *approximation*
+     - A PROM trace of its Super I/O writes, which the sources give by count
+   * - Parallel port base after the PROM's writes, the decode range per mode
+     - *unknown*, *approximation*
+     - A PROM trace of its base writes, or a parallel port access on a
+       real machine
+   * - Floppy controller's DMA channel and PS/2 status register A
+     - *approximation*
+     - A floppy recovery trace
+   * - Which functions and pins are wired: UART 2, infrared, port 2 pins, bit
+       7 of port 1, the watchdog and chip select outputs, GPIO direction
+       and default values
+     - *unknown*
+     - The board schematic or a PROM trace of GPIO accesses
+   * - Interrupt wiring of each function, which of the 13 lines each uses,
+       the tri-state level of an unused line and the effect of the type bits
+     - *approximation*, *unknown*
+     - The board schematic, and a PROM or HAL trace of register ``0x70`` and
+       ``0x71`` writes on a no-8259 board
+   * - Edge-typed interrupts held instead of pulsed
+     - *approximation*
+     - A bus capture, or the datasheet's interrupt timing
+   * - 16-bit accesses split into byte cycles, and byte-only accesses to the
+       GPIO block
+     - *approximation*
+     - A real machine or the PIIX4 datasheet
+   * - Part identification: PC87307 or PC97307
+     - *inferred*
+     - A read of index ``0x20`` on a real machine
+   * - FER2 bit 7 reset value, from the sibling datasheet
+     - *inferred*
+     - A read of the register on a real machine
+   * - UART configuration register reset ``0x02`` against the bitmap's
+       ``0x00``
+     - *established*, *inferred*
+     - A read of index ``0xf0`` on a real machine
+   * - Reset of the part by the board reset and soft reset effects beyond
+       the configuration registers
+     - *approximation*, *unknown*
+     - The board schematic, or the datasheet's reset timing
+
+Tests
+=====
+
+``tests/qtest/pc87307-test.c`` runs against a test-only machine,
+``x-pc87307-test``, that holds the device on an ISA bus with a DMA controller.
+It checks the reset state of the configuration registers, the index and data
+protocol and the logical device select, the relocation and enabling of a UART
+observed through its own registers, the interrupt output lines (selection,
+polarity and sharing), the GPIO and power-management blocks, and a migration
+round trip.
