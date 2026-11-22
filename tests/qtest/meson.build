@@ -401,8 +401,8 @@ sgi_pic_qtests = \
 
 qtests_ia64 = ['ia64-cpu-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
-   ['sgi-altix350-test', 'sgi-shub-test', 'sgi-sn2-node-test',
-    'sgi-nl4-router-test'] : [])
+   ['sgi-altix350-test', 'sgi-shub-test', 'sgi-shub2-test',
+    'sgi-sn2-node-test', 'sgi-nl4-router-test'] : [])
 
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \

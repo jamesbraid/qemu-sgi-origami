@@ -20,6 +20,7 @@ docs/system/ia64/altix4700.rst
 docs/system/ia64/nl4-router.rst
 docs/system/ia64/shub.rst
 docs/system/mips/magnum.rst
+docs/system/ia64/shub2.rst
 docs/system/mips/sgi/hardware/galileo.rst
 docs/system/mips/sgi/hardware/scsi-cdrom.rst
 docs/system/mips/sgi/hardware/scsi-hd-inquiry.rst
@@ -161,6 +162,8 @@ hw/ia64/sgi-nl4-router-test.c
 hw/ia64/sgi-shub-test.c
 hw/ia64/sgi-shub-uart.c
 hw/ia64/sgi-shub.c
+hw/ia64/sgi-shub2-test.c
+hw/ia64/sgi-shub2.c
 hw/ia64/sgi-sn2-fabric.c
 hw/ia64/sgi-sn2-node-test.c
 hw/ia64/sgi-sn2-node.c
@@ -473,6 +476,7 @@ include/hw/ia64/sgi-shub-ii-regs.h
 include/hw/ia64/sgi-shub-regs.h
 include/hw/ia64/sgi-shub-uart.h
 include/hw/ia64/sgi-shub.h
+include/hw/ia64/sgi-shub2.h
 include/hw/ia64/sgi-sn2-fabric.h
 include/hw/ia64/sgi-sn2-node.h
 include/hw/input/psitech-rad4-km.h
@@ -1088,6 +1092,7 @@ tests/qtest/sgi-scanout-overlay-test.c
 tests/qtest/sgi-restart-le.h
 tests/qtest/sgi-scsi-inquiry-test.h
 tests/qtest/sgi-shub-test.c
+tests/qtest/sgi-shub2-test.c
 tests/qtest/sgi-sn2-node-test.c
 tests/qtest/sgi-sonic-hdsp-image.h
 tests/qtest/sgi-sonic-hdsp-test.c

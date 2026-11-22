@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* SGI SHub 2 node controller, local and global MMR windows. */
+#ifndef HW_IA64_SGI_SHUB2_H
+#define HW_IA64_SGI_SHUB2_H
+
+#include "hw/core/sysbus.h"
+#include "qom/object.h"
+#include "qemu/notify.h"
+
+#define TYPE_SGI_SHUB2 "sgi-shub2"
+OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
+
+/* Both windows span the 32-bit register offset space. */
+#define SGI_SHUB2_MMR_SIZE 0x100000000ULL
+
+/* Where the board maps the local window, and the global one at NASID 0. */
+#define SGI_SHUB2_LOCAL_MMR_BASE  0x200000000ULL
+#define SGI_SHUB2_GLOBAL_MMR_BASE 0x300000000ULL
+
+struct SGIShub2State {
+    SysBusDevice parent_obj;
+
+    MemoryRegion local_mmr;
+    MemoryRegion global_mmr;
+
+    /* Properties: the address mode and the node's processors. */
+    uint8_t address_mode;
+    CPUState *slice_cpu[2];
+
+    uint64_t node_word;
+    NotifierList nasid_notifiers;
+};
+
+/* The NASID in the node identification word now. */
+unsigned sgi_shub2_nasid(SGIShub2State *s);
+
+/* @notifier runs with the SHub as data after a NASID write, reset or load. */
+void sgi_shub2_add_nasid_notifier(SGIShub2State *s, Notifier *notifier);
+
+#endif

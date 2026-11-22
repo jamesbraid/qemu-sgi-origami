@@ -23,6 +23,7 @@ EXTRA_PAGES = ('docs/system/ia64/altix350.rst',
                'docs/system/ia64/altix3000.rst',
                'docs/system/ia64/altix4700.rst',
                'docs/system/ia64/shub.rst',
+               'docs/system/ia64/shub2.rst',
                'docs/system/ia64/nl4-router.rst',
                'docs/system/mips/magnum.rst')
 # Split so the licence check does not read this line as the file's own
