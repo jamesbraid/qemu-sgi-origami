@@ -10,3 +10,15 @@ config SGI_COBALT_TEST_FIXTURE
     default y
     depends on TEST_DEVICES && SGI_COBALT
     select APIC
+
+config SGI_LITHIUM
+    bool
+    default y
+    depends on I386
+    select PCI
+
+# The x-lithium-test machine is a qtest fixture, so it is built with them only.
+config SGI_LITHIUM_TEST_FIXTURE
+    bool
+    default y
+    depends on TEST_DEVICES && SGI_LITHIUM
