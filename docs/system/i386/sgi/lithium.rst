@@ -98,6 +98,7 @@ read after firmware start-up is not a reset value.
    * - ``0x40``
      - 32
      - When the revision is 0 the HAL puts the bus number in the top byte.
+       The model does not implement it and reads 0.
      - *software expectation*, HAL
    * - ``0x44``
      - 16
@@ -138,13 +139,15 @@ read after firmware start-up is not a reset value.
      - *software expectation*, HAL
 
 Whether registers exist at ``0x4a`` to ``0x54``, at ``0x5c`` and at ``0xe0`` to
-``0xf4``, and what they do, is *unknown*: no access to them was found. The
-model stores every written bit of the command word
+``0xf4``, and what they do, is *unknown*: that is the range chips shows no
+program accessing. The model's stored span is not the same: it stores every
+written bit of the command word
 (``0x04``), ``0x44`` to ``0x4b``, ``0x58`` to ``0x5b`` and ``0x60`` to
 ``0xdf`` and reads it back, so ``+0x48`` keeps what is written and no error
 ever sets it. It makes the status word (``0x06``) write one to clear, and
-reads 1 at ``0x08``. It logs a write to the identification words and
-accesses to every other offset as unimplemented and reads 0
+reads 1 at ``0x08``. It logs a write to the identification words, and logs
+every access to ``0x40``, ``0x4c`` to ``0x57``, ``0x5c`` to ``0x5f``, ``0xe0``
+onward and every other offset as unimplemented, with reads giving 0
 (*approximation*). Access widths other than those in the table are
 *unknown*; the model accepts 8, 16 and 32 bits at every offset of the 4 KiB
 window.
@@ -173,8 +176,8 @@ word at ``0x60 + 4 * device`` in the window of that bus, bridge B for bus 0
 and bridge A for the others (*software expectation*, PROM 1.1005). The
 meaning of bits 9:8 is *unknown*. The writes are the same in both
 releases. PROM 1.0002 and 1.0004 also read-modify-write ``+0x40`` of each
-window, which neither PROM 1.0005, 1.0006 nor 1.1005 does, so the model
-ignores it. The meanings of the bits are named only by the two settings:
+window, which neither PROM 1.0005, 1.0006 nor 1.1005 does. The model does not
+implement ``+0x40``: it logs an access as unimplemented and reads 0. The meanings of the bits are named only by the two settings:
 ``0x400`` is coherent DMA and ``0x20c2`` stream buffering (*inferred*), and
 the thirty-two words are likely per-device DMA controls (*inferred*, with no
 register source). The model stores every written bit and reads it back, as the PROM
@@ -185,10 +188,15 @@ expectation*, PROM 1.1005).
 The generation comes from the byte at ``+0x08`` of bridge B and a 32-bit word
 in a Lithium-side block at ``0xff01c004``. The generation is 1 when the byte
 is zero and otherwise 2, 3, 4 or 5 when the word is ``0x35c0194c``,
-``0x35f7357f``, ``0x363e4470`` or ``0x366c3dfb``, and any other value counts
-as a generation of 5 or later (*software expectation*, PROM 1.1005). The registry export reports "Serial I/O: 366c3dfb" in its
-revision text (*observed*), and that the word at ``0xff01c004`` has the same
-value is *inferred*. The model reads ``0x366c3dfb`` at ``0xff01c004``, a
+``0x35f7357f``, ``0x363e4470`` or ``0x366c3dfb``. Those four are Unix times
+of 30 July, 10 September, 2 November and 7 December 1998, so the word is a
+build stamp (*inferred*). A word above ``0x366c3dfb`` gives generation 6 and
+one below ``0x35c0194c`` that is none of the four gives ``-2``
+(``0xfffffffe``). The callers compare the result unsigned, so both count as
+generation 5 or later for the DMA bits (*software expectation*, PROM 1.1005,
+unreviewed ARC read). The registry export reports "Serial I/O: 366c3dfb" in
+its revision text (*observed*), and that the revision text prints the word at
+``0xff01c004`` is *software expectation* (PROM 1.1005, same pointer and offset). The model reads ``0x366c3dfb`` at ``0xff01c004``, a
 non-zero byte at ``+0x08`` and so generation 5 (*approximation*, the one value
 the export shows). What the word is and what the other bits do are *unknown*.
 The Lithium specification, or a capture of the bridges' registers before and
@@ -533,8 +541,11 @@ it.
      - *approximation*
      - The Lithium specification only, since a sample would read what the
        firmware wrote
-   * - Window extent, access widths, registers at ``0x4a`` to ``0x54``,
-       ``0x5c`` and ``0xe0`` to ``0xf4``
+   * - Window extent and access widths. The model stores ``0x04``, ``0x44``
+       to ``0x4b``, ``0x58`` to ``0x5b`` and ``0x60`` to ``0xdf`` and logs
+       the gaps ``0x4c`` to ``0x57``, ``0x5c`` to ``0x5f`` and ``0xe0``
+       onward. Chips shows ``0x4a`` to ``0x54``, ``0x5c`` and ``0xe0`` to
+       ``0xf4`` unaccessed, so whether those registers exist is unknown.
      - *approximation*, *unknown*
      - The specification
    * - Meaning of ``+0x40``, ``+0x48``, ``+0x58`` and ``+0x60`` to ``+0xdc``
