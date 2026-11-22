@@ -167,7 +167,8 @@ core as a bus error. Access is little endian.
    * - ``rtc``
      - ``0x1_101c_0000``
      - 55-bit counter running at the ``rtc_ctl`` period while its enable bit
-       is set, frozen otherwise. Writes set the counter.
+       is set, or while the clock source (bits 33:32) is not 1, the node's own
+       clock. It is frozen otherwise. Writes set the counter.
    * - ``SH_RTC0_INT_CONFIG`` and ``rtc_int_config`` (4, stride 0x100)
      - ``0x1_1000_1380``
      - Stores the value, reset 0. Bits outside the defined fields are refused.
@@ -750,9 +751,14 @@ Ratings
   and ignore any write. That is an *approximation*: their effects and roles
   are *unknown*, and the PROM never reads them.
 - The counter runs while ``rtc_ctl`` bit 0 is set (the header's
-  ``ENABLE_COUNTER``) and the mode and source bits change nothing
-  (*inferred*: the PROM writes bit 0 only on its second write, and no source
-  says what the source select does).
+  ``ENABLE_COUNTER``) in own-clock mode, source 1 in bits 33:32. With any
+  other source the node is a slave and counts at the same rate whatever bit 0
+  says. That is an *approximation* on *software expectation*: the master's
+  board walk puts the other nodes in slave mode (source 0 or 2), writes one
+  value to every counter and wants each to read higher after 5 us, and a node
+  that fails is disabled (*inferred*). The slaves' real rate and what the
+  source select does beyond that are *unknown*; the model counts them on its
+  own virtual clock. Other bits change nothing (*inferred*).
 - The vector engine registers and the request layout (start bit 62, busy bit
   63, address 34:3, NI port bit 1, type bit 0, the reply's valid bit 63 and
   the echoed ID and address) are a *software expectation*, read in the stock

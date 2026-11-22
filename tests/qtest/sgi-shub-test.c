@@ -631,6 +631,32 @@ static void test_lb_error_summary_reads_zero(void)
     qtest_quit(qts);
 }
 
+/* The board walk's check: a slave counts, an own-clock node needs enable. */
+static void test_rtc_slave_counts(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test");
+    const uint64_t t0 = 1000;
+
+    /* Own clock, enable clear: frozen, as the header's reset word. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 0x100000040ULL);
+    qtest_writeq(qts, LOCAL + RTC, t0);
+    qtest_clock_step(qts, 10000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, t0);
+    /* Slave of source 2, enable clear: counts at 50 ns a tick. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 0x200000040ULL);
+    qtest_writeq(qts, LOCAL + RTC, t0);
+    qtest_clock_step(qts, 10000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, t0 + 200);
+    /* Source 0 is a slave too; back to its own clock it freezes again. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 0x40);
+    qtest_clock_step(qts, 10000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, t0 + 400);
+    qtest_writeq(qts, LOCAL + RTC_CTL, 0x100000040ULL);
+    qtest_clock_step(qts, 10000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, t0 + 400);
+    qtest_quit(qts);
+}
+
 static uint32_t fixture_count(QTestState *qts, const char *name)
 {
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
@@ -1411,6 +1437,7 @@ int main(int argc, char **argv)
                    test_no_cpus_has_no_targets);
     qtest_add_func("/sgi-shub/lb-error-summary/reads-zero",
                    test_lb_error_summary_reads_zero);
+    qtest_add_func("/sgi-shub/rtc/slave-counts", test_rtc_slave_counts);
     qtest_add_func("/sgi-shub/pi-cam/lookup-reads-empty",
                    test_pi_cam_lookup_reads_empty);
     qtest_add_func("/sgi-shub/slice-links/pick-by-slice",
