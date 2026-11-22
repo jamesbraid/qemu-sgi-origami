@@ -15,7 +15,6 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/block/flash.h"
-#include "hw/i386/apic.h"
 #include "hw/i386/pc.h"
 #include "hw/i386/x86.h"
 #include "hw/ide/pci.h"
@@ -367,13 +366,7 @@ static void visws_init(MachineState *machine)
                           s, "visws.unassigned", 4 * GiB);
     memory_region_add_subregion_overlap(memory, 0, &s->unassigned, -1);
 
-    apic_set_max_apic_id(machine->smp.max_cpus);
-    for (unsigned i = 0; i < machine->smp.cpus; i++) {
-        Object *cpu = object_new(machine->cpu_type);
-
-        object_property_set_uint(cpu, "apic-id", i, &error_fatal);
-        qdev_realize_and_unref(DEVICE(cpu), NULL, &error_fatal);
-    }
+    x86_cpus_init(X86_MACHINE(machine), CPU_VERSION_LATEST);
 
     object_property_add_child(OBJECT(machine), "cobalt", OBJECT(cobalt));
     qdev_prop_set_uint64(cobalt, "ram-size", machine->ram_size);
