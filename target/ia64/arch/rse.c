@@ -2127,10 +2127,11 @@ static IA64ImageVerdict ia64_image_check(CPUIA64State *env, uint64_t image,
         return IA64_IMAGE_BAD_SIZE;
     }
     buf = g_malloc(size);
-    if (!ia64_exec_physical_read_mem(ia64_physical_address(image), buf, size) ||
-        !ia64_exec_physical_read_mem(cpu->pal_auth_key_addr, &key,
+    if (!ia64_exec_physical_read_mem(env, ia64_physical_address(image), buf,
+                                     size) ||
+        !ia64_exec_physical_read_mem(env, cpu->pal_auth_key_addr, &key,
                                      3 * IA64_DSA_P_BYTES) ||
-        !ia64_exec_physical_read_mem(cpu->pal_auth_key_addr +
+        !ia64_exec_physical_read_mem(env, cpu->pal_auth_key_addr +
                                          3 * IA64_DSA_P_BYTES, key.q,
                                      IA64_DSA_Q_BYTES) ||
         qcrypto_hash_bytes(QCRYPTO_HASH_ALGO_SHA1, (char *)buf + 16,
