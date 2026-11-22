@@ -16,6 +16,7 @@ docs/sphinx/sgidiagram.py
 docs/sphinx/sgiref.py
 docs/system/ia64/altix350.rst
 docs/system/ia64/altix3000.rst
+docs/system/ia64/nl4-router.rst
 docs/system/ia64/shub.rst
 docs/system/mips/magnum.rst
 docs/system/mips/sgi/hardware/galileo.rst
@@ -155,6 +156,7 @@ hw/i2c/pcf8584.c
 hw/ia64/Kconfig
 hw/ia64/meson.build
 hw/ia64/sgi-altix350.c
+hw/ia64/sgi-nl4-router-test.c
 hw/ia64/sgi-shub-test.c
 hw/ia64/sgi-shub-uart.c
 hw/ia64/sgi-shub.c
@@ -366,6 +368,7 @@ hw/mips/sgi/sn1-topology.c
 hw/mips/sgi/sn1-topology.h
 hw/mips/sgi/trace.h
 hw/mips/sgi/xio-baseio.c
+hw/misc/sgi-nl4-router.c
 hw/misc/sgi-xio-port.c
 hw/misc/sgi-xio-widget.c
 hw/misc/memory-transaction-test.c
@@ -495,6 +498,7 @@ include/hw/mips/sgi/sgi-storage.h
 include/hw/mips/sgi/sgi-synthetic-serial.h
 include/hw/mips/sgi/sn-machine.h
 include/hw/mips/sgi/sn-poll-sleep.h
+include/hw/misc/sgi-nl4-router.h
 include/hw/misc/sgi-xio-widget.h
 include/hw/misc/sgi-bedrock-flash.h
 include/hw/misc/sgi-bedrock-io.h
@@ -1063,6 +1067,7 @@ tests/qtest/sgi-mgras-test.h
 tests/qtest/sgi-migrate.h
 tests/qtest/sgi-migration-roundtrip-test.c
 tests/qtest/sgi-mips-emit.h
+tests/qtest/sgi-nl4-router-test.c
 tests/qtest/sgi-o2-rom-test.c
 tests/qtest/sgi-o2-test-groups.txt
 tests/qtest/sgi-o2-test.c
