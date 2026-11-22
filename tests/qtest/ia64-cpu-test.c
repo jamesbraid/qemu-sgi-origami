@@ -5642,7 +5642,7 @@ static QTestState *smp_start(void)
 
 static uint64_t ld8_acq(unsigned dest, unsigned base)
 {
-    return (UINT64_C(4) << 37) | (UINT64_C(0x23) << 30) |
+    return (UINT64_C(4) << 37) | (UINT64_C(0x17) << 30) |
            ((uint64_t)base << 20) | (dest << 6);
 }
 
@@ -5994,17 +5994,6 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
     step(s, &bt, adds(17, 1, 0));
     bundle(s, bt, 1, st8_rel(15, 17), NOP, NOP);
     bt += 16;
-    /* Wait on the ITC, which loads nothing: cpu 0's stores pile up unseen. */
-    qtest_writeq(s, 0x1900, 3200000);
-    step(s, &bt, adds(15, 0x1900, 0));
-    step(s, &bt, ld8(13, 15));
-    step(s, &bt, m_from_ar(12, 44));
-    step(s, &bt, add(13, 13, 12));
-    bundle(s, bt, 0x01, m_from_ar(12, 44), NOP, NOP);
-    bundle(s, bt + 16, 0x01, NOP,
-           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 12, 13, 0), NOP);
-    bundle(s, bt + 32, 0x11, NOP, NOP, branch(-32) | 6);
-    bt += 48;
     step(s, &bt, adds(15, 0x1208, 0));
     bundle(s, bt, 0x01, ld8_acq(12, 15), NOP, NOP);
     bundle(s, bt + 16, 0x01, NOP,
@@ -6023,8 +6012,11 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
            g_get_monotonic_time() < deadline) {
         g_usleep(1000);
     }
+    /* cpu 1's flag store syncs its ALAT after the flag shows; let it finish. */
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
     qtest_writeq(s, 0x1000, 0x77);              /* not a store by a CPU */
     qtest_writeq(s, 0x1200, 1);
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
     while (qtest_readq(s, 0x1018) != 0x42 &&
            g_get_monotonic_time() < deadline) {
         g_usleep(1000);
