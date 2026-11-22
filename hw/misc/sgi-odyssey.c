@@ -57,6 +57,8 @@
 #define ODSY_APERTURE 0x410000
 #define ODSY_FIFO_PAGE 0x1000
 #define ODSY_BACKEND_PORT 0x400000
+#define ODSY_COMMAND_STATUS 0x1064
+#define ODSY_MEMORY_CONFIG 0x106c
 #define ODSY_USER_CMD_FIFO 0x100000
 #define ODSY_CMD_FIFO 0x110000
 #define ODSY_BOOT_WIDTH 1280
@@ -436,6 +438,38 @@ static int odyssey_try_write(SGIOdysseyState *s, hwaddr addr, unsigned size,
                                 size * 8, value);
 }
 
+/*
+ * The command status and the level word are the queue's own counters: with
+ * no event waiting there is nothing to pump (odyssey.rst, "Shell and engine").
+ */
+static bool odyssey_poll(SGIOdysseyState *s, hwaddr addr, unsigned size,
+                         uint64_t *value)
+{
+    bool ok = false;
+    int r = IRIS_ENGINE_BUSY;
+
+    if (s->engine_inline || size != 4 ||
+        (addr != ODSY_COMMAND_STATUS && addr != ODSY_MEMORY_CONFIG)) {
+        return false;
+    }
+    sgi_head_work_enter_work();
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine && !iris_engine_events_pending(s->engine)) {
+            r = iris_engine_read(s->engine, addr, size * 8, value);
+            ok = r == IRIS_ENGINE_OK && !iris_engine_events_pending(s->engine);
+        }
+        if (ok) {
+            trace_sgi_odyssey_mmio(qatomic_fetch_inc(&s->trace_sequence), addr,
+                                   size, *value, false, odyssey_trace_vtime());
+        }
+    }
+    sgi_head_work_leave();
+    if (r == IRIS_ENGINE_FAULT) {
+        qatomic_inc(&s->test_refused);
+    }
+    return ok;
+}
+
 static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
                                      uint64_t *data, unsigned size,
                                      MemTxAttrs attrs)
@@ -446,7 +480,13 @@ static MemTxResult odyssey_mmio_read(void *opaque, hwaddr addr,
     OdysseyWait waited = { 0 };
     int r;
 
-    /* The FIFO pages arrive without it. */
+    if (!bql_locked() && odyssey_poll(s, addr, size, &value)) {
+        qatomic_set(&s->test_fast_polls,
+                    qatomic_read(&s->test_fast_polls) + 1);
+        *data = value;
+        return MEMTX_OK;
+    }
+    /* The regions arrive without it. */
     BQL_LOCK_GUARD();
     sgi_head_work_enter_work();
     /* A status read sees finished work and the retrace that is due. */
@@ -1046,9 +1086,10 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     }
     s->engine_version = iris_engine_state_version(s->engine);
     s->pump_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, odyssey_timer, s);
+    /* Also drops the guard: an access that waits lets the big lock go. */
+    memory_region_enable_lockless_io(&s->regs);
     for (unsigned i = 0; s->posted_fifo && i < ARRAY_SIZE(s->fifo_page); i++) {
         memory_region_enable_posted_writes(&s->fifo_page[i]);
-        /* Also drops the guard: a store that waits lets the big lock go. */
         memory_region_enable_lockless_io(&s->fifo_page[i]);
     }
 
@@ -1399,6 +1440,8 @@ static void odyssey_instance_init(Object *obj)
 
     object_property_add_uint64_ptr(obj, "x-test-fast-stores",
                                    &s->test_fast_stores, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-fast-polls",
+                                   &s->test_fast_polls, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-slow-stores",
                                    &s->test_slow_stores, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-refused",

@@ -112,7 +112,8 @@ struct SGIOdysseyState {
     uint8_t test_counted_stores;
     uint64_t test_fast_stores;  /* FIFO words queued without the BQL */
     uint64_t test_slow_stores;  /* FIFO words that took the BQL */
-    uint64_t test_refused;      /* stores the engine refused or faulted */
+    uint64_t test_fast_polls;   /* status reads answered without the BQL */
+    uint64_t test_refused;      /* accesses the engine refused or faulted */
     uint32_t test_pixel_x, test_pixel_y;
     /* The cursor position last reported to the shared-memory display. */
     int32_t cursor_x, cursor_y;
