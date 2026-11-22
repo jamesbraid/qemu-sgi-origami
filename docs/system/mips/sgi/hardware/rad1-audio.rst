@@ -525,8 +525,13 @@ Writes to ``0x5c``, *software expectation*:
 
 Continuous completions start at slot 1, the first the driver checks, and
 run on an absolute schedule: completion *k* is due *k* intervals after the
-start, so a late timer catches up back to back. A timer more than a ring
-behind restarts the schedule from the present. Each is an *approximation*.
+start, so a late timer catches up back to back, each slot written with the
+pointers, positions and UST counter of its own due time rather than the
+wake's (*inferred*: what a free-running engine would write). That catch-up
+is an *approximation* of a free-running engine. A timer more than a ring
+behind writes one slot as of the present and restarts the schedule from
+there; the manuals do not say what a free-running engine leaves in the ring
+when software falls that far behind, so that restart is an *approximation*.
 The driver needs completions about every 250 µs: its mixer refills the
 output only about ``0xcc`` words ahead of the last pointer it saw.
 The ``status-batch-ns`` property (default 0, every completion) wakes the
