@@ -20,6 +20,7 @@
 #include "net/util.h"
 #include "hw/core/qdev-properties.h"
 #include "system/system.h"
+#include "system/qtest.h"
 #include "chardev/char-fe.h"
 #include "hw/core/cpu.h"
 #include "hw/core/loader.h"
@@ -329,18 +330,24 @@ static void altix350_init(MachineState *machine)
     if (flash_node) {
         altix350_check_flash_node(s, flash_drive != NULL);
     } else {
-        if (!machine->firmware) {
-            error_setg(&error_fatal,
-                       "altix350: -bios must name the unmodified SHub 1 PROM");
-        }
-        filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
-        if (!filename) {
-            error_setg(&error_fatal, "altix350: cannot find -bios file '%s'",
-                       machine->firmware);
-        }
-        if (get_image_size(filename, NULL) != ALTIX350_FLASH_SIZE) {
-            error_setg(&error_fatal,
-                       "altix350: -bios requires a 6 MiB SHub 1 PROM image");
+        /*
+         * Only a qtest may start with no PROM. bound is 0: a pflash drive is
+         * not counted, so -bios beside -drive if=pflash keeps working.
+         */
+        sgi_storage_check_boot_prom(MACHINE_GET_CLASS(machine)->name,
+                                    !!machine->firmware, 0, 1, qtest_enabled(),
+                                    &error_fatal);
+        if (machine->firmware) {
+            filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
+            if (!filename) {
+                error_setg(&error_fatal,
+                           "altix350: cannot find -bios file '%s'",
+                           machine->firmware);
+            }
+            if (get_image_size(filename, NULL) != ALTIX350_FLASH_SIZE) {
+                error_setg(&error_fatal,
+                           "altix350: -bios requires a 6 MiB SHub 1 PROM image");
+            }
         }
     }
     if (!machine->cpu_type) {
