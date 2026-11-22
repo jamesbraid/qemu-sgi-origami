@@ -311,6 +311,28 @@ static void test_flash_erased(void)
     qtest_quit(qts);
 }
 
+static char *flash_name(QTestState *qts, const char *shub)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': %s, 'property': 'name'}}", shub);
+    char *name = g_strdup(qdict_get_str(reply, "return"));
+
+    qobject_unref(reply);
+    return name;
+}
+
+/* Two SHubs in one process each get a PROM flash, under distinct names. */
+static void test_flash_per_shub(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+    g_autofree char *own = flash_name(qts, "/machine/shub/prom-flash");
+    g_autofree char *peer = flash_name(qts, "/machine/peer-shub/prom-flash");
+
+    g_assert_cmpstr(own, !=, peer);
+    g_assert_cmphex(flash_rd(qts, 0), ==, 0xffff);
+    qtest_quit(qts);
+}
+
 /* Autoselect and the CFI query, as the PROM's probe issues them. */
 static void test_flash_probe(void)
 {
@@ -812,6 +834,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/junk-bus/other-offsets-are-refused",
                    test_other_junk_bus_offsets_are_refused);
     qtest_add_func("/sgi-shub/prom-flash/erased", test_flash_erased);
+    qtest_add_func("/sgi-shub/prom-flash/per-shub", test_flash_per_shub);
     qtest_add_func("/sgi-shub/prom-flash/probe", test_flash_probe);
     qtest_add_func("/sgi-shub/prom-flash/program-erase",
                    test_flash_program_erase);
