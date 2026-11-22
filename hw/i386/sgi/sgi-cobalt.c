@@ -8,6 +8,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
+#include "qemu/units.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
@@ -44,11 +45,24 @@
 #define TIMER_LINE 28
 #define TICK_NS 10      /* the timer counts at 100 MHz */
 
+#define MC_ECC 0x00
+#define MC_PERIOD 0x08
+#define MC_COUNTER 0x10
+#define MC_ERROR 0x18
+#define MC_ADDRESS 0x28
+#define MC_SYNDROME 0x30
+#define MC_BANK 0x50    /* revisions other than 0xa0 and 0xa8 */
+#define MC_BANKS 16
+#define MC_BANK_SPAN (128 * MiB)
+#define MC_PERIOD_TICKS 0x00100000
+#define MC_BANK_POPULATED 3
+
 struct SGICobaltState {
     SysBusDevice parent_obj;
 
     MemoryRegion ic_mr;
     MemoryRegion cpu_mr;
+    MemoryRegion mc_mr;
     MemoryRegion *apic_mr;
     AddressSpace apic_as;
 
@@ -66,6 +80,12 @@ struct SGICobaltState {
     uint32_t period;    /* the reload value of the count in progress */
     int64_t load_ns;    /* when that count started */
     bool pending;
+
+    uint64_t ram_size;
+    uint32_t mc_ecc;
+    uint32_t mc_error;
+    uint32_t bank[MC_BANKS];
+    int64_t mc_epoch_ns;    /* the counter's last reload */
 };
 
 static void cobalt_unimp(const char *what, hwaddr addr, unsigned size,
@@ -306,6 +326,91 @@ static const MemoryRegionOps cobalt_cpu_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
+/* The counter pair is only a delay for the firmware's memory self-test. */
+static uint32_t cobalt_mc_counter(SGICobaltState *s)
+{
+    int64_t ticks = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->mc_epoch_ns) /
+                    TICK_NS;
+
+    return MC_PERIOD_TICKS - ticks % MC_PERIOD_TICKS;
+}
+
+static bool cobalt_mc_bank(hwaddr addr, unsigned *i)
+{
+    if (addr < MC_BANK || addr >= MC_BANK + MC_BANKS * 8 || (addr & 7)) {
+        return false;
+    }
+    *i = (addr - MC_BANK) / 8;
+    return true;
+}
+
+static uint64_t cobalt_mc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    SGICobaltState *s = opaque;
+    unsigned i;
+
+    if (size == 4) {
+        switch (addr) {
+        case MC_ECC:
+            return s->mc_ecc;
+        case MC_PERIOD:
+            return MC_PERIOD_TICKS;
+        case MC_COUNTER:
+            return cobalt_mc_counter(s);
+        case MC_ERROR:
+            return s->mc_error;
+        case MC_ADDRESS:
+        case MC_SYNDROME:
+            /* The model never reports a memory error. */
+            return 0;
+        }
+        if (cobalt_mc_bank(addr, &i)) {
+            return s->bank[i];
+        }
+    }
+    cobalt_unimp("memory controller", addr, size, false);
+    return 0;
+}
+
+static void cobalt_mc_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    SGICobaltState *s = opaque;
+    unsigned i;
+
+    if (size == 4) {
+        switch (addr) {
+        case MC_ECC:
+            s->mc_ecc = val;
+            return;
+        case MC_ERROR:
+            s->mc_error = val;
+            return;
+        case MC_PERIOD:
+        case MC_COUNTER:
+        case MC_ADDRESS:
+        case MC_SYNDROME:
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-cobalt: write to the "
+                          "read-only memory controller register 0x%"
+                          HWADDR_PRIx "\n", addr);
+            return;
+        }
+        if (cobalt_mc_bank(addr, &i)) {
+            s->bank[i] = val;
+            return;
+        }
+    }
+    cobalt_unimp("memory controller", addr, size, true);
+}
+
+static const MemoryRegionOps cobalt_mc_ops = {
+    .read = cobalt_mc_read,
+    .write = cobalt_mc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static void cobalt_reset_hold(Object *obj, ResetType type)
 {
     SGICobaltState *s = SGI_COBALT(obj);
@@ -324,6 +429,13 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     s->period = 0;
     s->load_ns = 0;
     s->pending = false;
+    s->mc_ecc = 0;
+    s->mc_error = 0;
+    for (unsigned i = 0; i < MC_BANKS; i++) {
+        s->bank[i] = (uint64_t)i * MC_BANK_SPAN < s->ram_size ?
+                     MC_BANK_POPULATED : 0;
+    }
+    s->mc_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 }
 
 static void cobalt_init(Object *obj)
@@ -336,6 +448,9 @@ static void cobalt_init(Object *obj)
     memory_region_init_io(&s->cpu_mr, obj, &cobalt_cpu_ops, s,
                           "sgi-cobalt.cpu", COBALT_BLOCK_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cpu_mr);
+    memory_region_init_io(&s->mc_mr, obj, &cobalt_mc_ops, s,
+                          "sgi-cobalt.mc", COBALT_BLOCK_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mc_mr);
     qdev_init_gpio_in(DEVICE(obj), cobalt_set_line, SGI_COBALT_LINES);
 }
 
@@ -343,6 +458,12 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
 {
     SGICobaltState *s = SGI_COBALT(dev);
 
+    if (!s->ram_size || s->ram_size % MC_BANK_SPAN ||
+        s->ram_size > MC_BANKS * MC_BANK_SPAN) {
+        error_setg(errp, "sgi-cobalt: ram-size must be a multiple of "
+                   "128 MiB from 128 MiB to 2 GiB");
+        return;
+    }
     if (!s->apic_mr) {
         error_setg(errp, "sgi-cobalt: the apic-memory link is not set");
         return;
@@ -362,6 +483,7 @@ static void cobalt_finalize(Object *obj)
 }
 
 static const Property cobalt_properties[] = {
+    DEFINE_PROP_UINT64("ram-size", SGICobaltState, ram_size, 0),
     DEFINE_PROP_LINK("apic-memory", SGICobaltState, apic_mr,
                      TYPE_MEMORY_REGION, MemoryRegion *),
 };
@@ -384,6 +506,10 @@ static const VMStateDescription cobalt_vmstate = {
         VMSTATE_UINT32(period, SGICobaltState),
         VMSTATE_INT64(load_ns, SGICobaltState),
         VMSTATE_BOOL(pending, SGICobaltState),
+        VMSTATE_UINT32(mc_ecc, SGICobaltState),
+        VMSTATE_UINT32(mc_error, SGICobaltState),
+        VMSTATE_UINT32_ARRAY(bank, SGICobaltState, MC_BANKS),
+        VMSTATE_INT64(mc_epoch_ns, SGICobaltState),
         VMSTATE_END_OF_LIST()
     }
 };
