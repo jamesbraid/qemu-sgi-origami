@@ -1558,8 +1558,16 @@ static void shub_init(Object *obj)
                           "sgi-shub.global-mmr", SGI_SHUB_MMR_SIZE);
     memory_region_init_io(&s->remote_mmr, obj, &shub_remote_ops, s,
                           "sgi-shub.remote", SGI_SHUB_NASID_SPACE);
-    memory_region_init_alias(&s->global_view, obj, "sgi-shub.global-view",
+    /*
+     * An alias at 0 of the root's size is collapsed to its target, which then
+     * renders at its own address: the alias sits one window up instead.
+     */
+    memory_region_init(&s->global_view, obj, "sgi-shub.global-view",
+                       2 * SGI_SHUB_MMR_SIZE);
+    memory_region_init_alias(&s->global_alias, obj, "sgi-shub.global-alias",
                              &s->global_mmr, 0, SGI_SHUB_MMR_SIZE);
+    memory_region_add_subregion(&s->global_view, SGI_SHUB_MMR_SIZE,
+                                &s->global_alias);
     memory_region_init_io(&s->xio_packet, obj, &shub_xio_ops, s,
                           "sgi-shub.xio-packet", 1ULL << 48);
     for (unsigned link = 0; link < 16; link++) {
@@ -1737,10 +1745,10 @@ MemTxResult sgi_shub_global_rw(SGIShubState *s, SGIShubState *from,
     s->origin_slice = slice;
     if (write) {
         stn_le_p(buf, size, *value);
-        res = address_space_write(&s->global_as, offset,
+        res = address_space_write(&s->global_as, SGI_SHUB_MMR_SIZE + offset,
                                   MEMTXATTRS_UNSPECIFIED, buf, size);
     } else {
-        res = address_space_read(&s->global_as, offset,
+        res = address_space_read(&s->global_as, SGI_SHUB_MMR_SIZE + offset,
                                  MEMTXATTRS_UNSPECIFIED, buf, size);
         *value = ldn_le_p(buf, size);
     }

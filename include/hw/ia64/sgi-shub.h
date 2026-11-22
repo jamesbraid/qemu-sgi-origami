@@ -124,8 +124,9 @@ struct SGIShubState {
     MemoryRegion global_mmr;
     /* What no higher layer answers: another node's window, or memory. */
     MemoryRegion remote_mmr;
-    /* The global window from offset 0, for accesses from another SHub. */
+    /* The global window, one window up, for accesses from another SHub. */
     MemoryRegion global_view;
+    MemoryRegion global_alias;
     AddressSpace global_as;
     /* The issuer of the network access in progress, for the PIO error. */
     SGIShubState *origin;
