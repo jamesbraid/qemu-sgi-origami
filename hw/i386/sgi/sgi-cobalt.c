@@ -238,6 +238,14 @@ static void cobalt_timer_expire(void *opaque)
     cobalt_ic_update(s);
 }
 
+static void cobalt_timer_start(SGICobaltState *s)
+{
+    s->period = s->reload;
+    s->load_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    timer_del(s->timer);
+    cobalt_timer_arm(s);
+}
+
 static void cobalt_set_control(SGICobaltState *s, uint32_t val)
 {
     bool was = s->control & CTL_RUN;
@@ -249,9 +257,7 @@ static void cobalt_set_control(SGICobaltState *s, uint32_t val)
     }
     s->control = val;
     if (!was && run) {
-        s->period = s->reload;
-        s->load_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        cobalt_timer_arm(s);
+        cobalt_timer_start(s);
     }
 }
 
@@ -306,7 +312,11 @@ static void cobalt_cpu_write(void *opaque, hwaddr addr, uint64_t val,
             }
             break;
         case PB_RELOAD:
+            /* The calibration writes a running timer and expects it to take. */
             s->reload = val;
+            if (s->control & CTL_RUN) {
+                cobalt_timer_start(s);
+            }
             return;
         default:
             cobalt_unimp("processor block", addr, size, true);
