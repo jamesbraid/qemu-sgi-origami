@@ -77,6 +77,12 @@ Board connections
     that names a processor is refused, where without it the SHub would fall
     back to the machine's processors. Setting it with a slice link is an error.
 
+``ni0-cable``, ``ni1-cable``
+    Links to the ``sgi-net-cable`` on the NUMAlink ports NI0 and NI1. The SHub
+    implements the network port interface (``sgi-net-port``) with ports 0
+    and 1 and forwards. With neither set a lone node behaves as before: both
+    ports read down and a vector request gets no reply.
+
 ``dma-memory``
     The node's DMA view. Block transfers and inbound DMA address it with the
     target node's NASID in bits 48:38 of a cacheable address, so own memory
@@ -111,7 +117,9 @@ core as a bus error. Access is little endian.
    * - Identification word
      - ``0x1_0000_0000``
      - Read-only: part number ``0x4363`` in bits 27:12 and the ``shub_id``
-       revision in bits 31:28. Other bits read 0.
+       revision in bits 31:28. Other bits read 0. Read by a vector request
+       from the network, the NASID is also in bits 42:32 and the port the
+       request arrived on in bit 56.
    * - ``rtc_ctl``
      - ``0x1_1006_0280``
      - Stores the written word, reset ``0x1_0000_0000`` (the header's initial
@@ -296,6 +304,31 @@ core as a bus error. Access is little endian.
        route set-up reads each and writes it back with a bit XORed or ORed in.
        The header's masks (``0x7_0101_0101`` and ``0xffff``) are not applied
        and the words act on nothing.
+   * - ``SH_NI0_LLP_STAT`` / ``SH_NI1_LLP_STAT`` (2 ports, stride 0x2000)
+     - ``0x1_5000_0000``
+     - Reads 9 while the port has a peer across an up cable and 0 otherwise.
+       Read-only.
+   * - ``SH_NI0_LLP_ERR`` / ``SH_NI1_LLP_ERR`` (2 ports, stride 0x2000)
+     - ``0x1_5000_0048``
+     - Reads 0. A write of 0 is accepted and any other value is refused.
+   * - ``SH_XNNI0_LINK_0_FLOW`` to ``_3_FLOW`` and the NI1 set (4 words each, stride 16)
+     - ``0x1_5000_1040``, ``0x1_5000_3040``
+     - Read ``0x1_0000`` while the port is linked and 0 otherwise. Read-only.
+   * - ``SH_VEC_DATA``, ``SH_VEC_ROUTE``, ``SH_VEC_RDDATA``
+     - ``0x1_1006_6000``, ``0x1_1006_6100``, ``0x1_1007_4000``
+     - Stored words, reset 0. The route holds the nibbles after the first, 0
+       or ``0xf`` ending it. A reply to a read fills ``SH_VEC_RDDATA``.
+   * - ``SH_VEC_PARMS``
+     - ``0x1_1006_6080``
+     - Stores the written word without bit 62 (start) and bit 63 (busy). A
+       write with bit 62 set sends the request at once: address in bits 34:3,
+       the NI port in bit 1 (0 for NI0, 1 for NI1) and the type in bit 0 (0
+       read, 1 write). Busy always reads 0.
+   * - ``SH_VEC_STATUS``
+     - ``0x1_1007_4100``
+     - Reset 0. A reply sets bit 63, copies bits 45:35 and the address from
+       the request and holds the type in bit 0. No reply leaves it 0. A write of 0
+       clears it and any other value is refused.
    * - ``llp_reset_en`` (2 ports, stride 0x2000)
      - ``0x1_5000_0010``, ``0x1_5000_2010``
      - One-bit stored words, reset 1 (the header's INIT, *inferred*). The
@@ -457,10 +490,18 @@ Ratings
   refused.
 - The PROM reads the two network interface port status words at ``0x1_5000_0000``
   and ``0x1_5000_2000`` and counts a port as down unless the low nibble is 9
-  (*software expectation*, ``devices/shub/memory-init.md`` in the chips repository). They are stored cells that
-  reset to 0, so both ports report no link and the PROM skips neighbour
-  discovery (*approximation*: no network interface is modelled and the other
-  bits are *unknown*).
+  (*software expectation*, ``devices/shub/memory-init.md`` in the chips repository).
+  A port with no cable reads 0, so the PROM skips neighbour discovery on it
+  (*approximation*: the other bits are *unknown*). A linked port reads
+  exactly 9 (*approximation*, the other bits are *unknown*).
+- The PROM's neighbour probe reads each port's error word at ``+0x48`` and
+  wants bit 27 clear and the two counters constant, and reads the four flow
+  words at ``0x1_5000_1040 + 16 * i`` until bits 22:16 are non-zero
+  (*software expectation*, ``software/firmware/snprom/numalink-neighbours.md``
+  in the chips repository, revision 792d8f5). The error word reads 0 and
+  accepts a write of 0 (*approximation*: the write's effect is *unknown*).
+  The value ``0x1_0000`` of a flow word on a linked port is a stand-in
+  choice (*approximation*). The flow words refuse writes.
 - Before the memory test the PROM sets up each network port's link: it
   read-modify-writes the link configuration (``0x1_5000_0020`` plus
   ``0x2000`` per port, reset ``0x7fc6_ffd00``) and three flow-control words
@@ -633,6 +674,32 @@ Ratings
   ``ENABLE_COUNTER``) and the mode and source bits change nothing
   (*inferred*: the PROM writes bit 0 only on its second write, and no source
   says what the source select does).
+- The vector engine registers and the request layout (start bit 62, busy bit
+  63, address 34:3, NI port bit 1, type bit 0, the reply's valid bit 63 and
+  the echoed ID and address) are a *software expectation*, read in the stock
+  image (``devices/router_nl4/node-access.md`` in the chips repository,
+  revision 792d8f5). The first route nibble picks the port (the PROM stores it
+  minus one in the NI port field) and each later nibble names the exit port
+  at the next hop, 1 for NI0 and 2 for NI1 (*inferred*). That a 0 or ``0xf``
+  nibble ends a route is *inferred* from the PROM's ``0xf`` in nibble 8. A
+  request finishes inside the start write (*approximation*: the hardware's
+  latency is *unknown*). A request that nothing answers, a down cable or a
+  refused register leaves the status clear, so the PROM's poll times out;
+  what hardware returns for a refused register is *unknown*.
+- A SHub forwards a request that has nibbles left out of the port the next
+  nibble names, so a route can cross a peer and return to its issuer, which
+  answers its own identification word (*inferred*: the PROM's crawl depends
+  on it, ``software/firmware/snprom/numalink-neighbours.md``). That bit 56 of the word is the arrival
+  port is *inferred*; that the field exists is a *software expectation*.
+- A request that ends at a SHub reads or writes the identification word
+  (read-only), ``SH_SCRATCH1``, ``SH_SCRATCH2``, ``shub_id``, ``fw_word_1540``,
+  ``cpu_bits``, the word at ``0x1_5003_1580``, the two network port link
+  blocks, the five routing tables and the flow and age words at ``0x1_5003_03a0``
+  to ``0x1_5003_0620`` as the local registers behave (*software expectation*:
+  the registers a claimed neighbour must answer). Other registers are
+  refused. The CRB message control word at ``0x1_2000_0000``, which a local
+  store of the quiesce value turns into an exit, only stores the value
+  there (*approximation*: what a neighbour's quiesce does is *unknown*).
 - The identification word at ``0x1_0000_0000`` takes its revision from
   ``shub_id``. That is an *approximation*:
   no source ties the two, and the PROM stores both separately.
@@ -707,7 +774,8 @@ Model limits
   read returns the stored value and a length write of 0 leaves the engine
   idle. The header gives no reset values, so the reset of 0 is *inferred*.
 - **Not modelled.** Directory contents, the network
-  interface, the I/O interface, memory sizing through the L1 controller,
+  interface beyond the ports above (no routing tables are applied, no NASID
+  map, no registers of a peer outside the list above), the I/O interface, memory sizing through the L1 controller,
   SHub 2.
 
 Migration
@@ -726,7 +794,8 @@ Tests
 and covers the junk-bus UART and its event bit, the comparator gate, the PROM
 flash, the XN and blind cells, two processors, the slice links, the NASID
 notifier, block transfers and inbound DMA into another node's memory, and
-event bits 29 and 30. The state-load notification is untested: the IA-64
+event bits 29 and 30, and, with a second SHub on a cable, the link status,
+the vector engine, the chip word and a route that loops back. The state-load notification is untested: the IA-64
 processor cannot migrate yet. The rest of the register
 behaviour is covered through the ``altix350`` machine by
 ``tests/qtest/sgi-altix350-test.c``: reset, storage, widths, the ID fields and

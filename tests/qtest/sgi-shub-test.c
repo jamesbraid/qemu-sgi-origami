@@ -30,6 +30,21 @@
 #define II_INT1 0x110000100ULL
 #define II_INT0_CONFIG 0x110000080ULL
 #define BTE0 0x1c10000ULL
+#define SCRATCH1 0x1101d0080ULL
+#define CHIP_WORD 0x100000000ULL
+#define RTC_REG 0x1101c0000ULL
+#define VEC_DATA 0x110066000ULL
+#define VEC_PARMS 0x110066080ULL
+#define VEC_ROUTE 0x110066100ULL
+#define VEC_RDDATA 0x110074000ULL
+#define VEC_STATUS 0x110074100ULL
+#define VEC_START (1ULL << 62)
+#define VEC_BUSY (1ULL << 63)
+#define NI_LLP_STAT 0x150000000ULL
+#define NI_FLOW_0 0x150001040ULL
+#define NI_STRIDE 0x2000ULL
+#define ROUTE_END 0xf00000000ULL
+#define NO_REPLY 0xdeadbeefdeadbeefULL
 #define NASID_SHIFT 38
 #define PEER_NASID 2
 /* The fixture's RAM: node 0's, and a peer at NASID 2's cacheable address. */
@@ -667,6 +682,114 @@ static void test_lock_word_is_plain_storage(void)
     qtest_quit(qts);
 }
 
+/* Send a vector request out of NI port @port; true when a reply came. */
+static bool vec_request(QTestState *qts, unsigned port, uint64_t route,
+                        uint64_t addr, bool write, uint64_t data,
+                        uint64_t *value)
+{
+    /* Bit 63 is read-only busy: writing it must not stick. */
+    uint64_t parms = VEC_BUSY | VEC_START | 0x1c8ULL << 35 | addr | port << 1 |
+                     write;
+
+    qtest_writeq(qts, LOCAL + VEC_STATUS, 0);
+    qtest_writeq(qts, LOCAL + VEC_RDDATA, NO_REPLY);
+    qtest_writeq(qts, LOCAL + VEC_DATA, data);
+    qtest_writeq(qts, LOCAL + VEC_ROUTE, route);
+    qtest_writeq(qts, LOCAL + VEC_PARMS, parms);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + VEC_PARMS) & VEC_BUSY, ==, 0);
+    if (!(qtest_readq(qts, LOCAL + VEC_STATUS) >> 63)) {
+        return false;
+    }
+    g_assert_cmphex(qtest_readq(qts, LOCAL + VEC_STATUS), ==,
+                    1ULL << 63 | 0x1c8ULL << 35 | addr | write);
+    *value = qtest_readq(qts, LOCAL + VEC_RDDATA);
+    return true;
+}
+
+static unsigned ni_linked(QTestState *qts, unsigned port)
+{
+    return qtest_readq(qts, LOCAL + NI_LLP_STAT + port * NI_STRIDE) & 0xf;
+}
+
+/* Link status reads 9 on the cabled port only, with its quality words. */
+static void test_ni_link_status(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+
+    g_assert_cmphex(ni_linked(qts, 0), ==, 9);
+    g_assert_cmphex(ni_linked(qts, 1), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0 + 3 * 16), ==, 0x10000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0 + NI_STRIDE), ==, 0);
+    qtest_quit(qts);
+
+    qts = start();
+    g_assert_cmphex(ni_linked(qts, 0), ==, 0);
+    g_assert_cmphex(ni_linked(qts, 1), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + NI_FLOW_0), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The peer answers its chip word, with the port the request arrived on. */
+static void test_vector_reads_peer_chip_word(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on,peer-port=1");
+    uint64_t word;
+
+    g_assert_true(vec_request(qts, 0, ROUTE_END, CHIP_WORD, false, 0, &word));
+    g_assert_cmphex(word >> 12 & 0xffff, ==, 0x4363);
+    g_assert_cmphex(word >> 28 & 0xf, ==, 3);
+    g_assert_cmphex(word >> 32 & 0x7ff, ==, PEER_NASID);
+    g_assert_cmphex(word >> 56, ==, 1);
+    qtest_quit(qts);
+}
+
+/* A second nibble leaves the peer by NI1 and the issuer answers itself. */
+static void test_vector_loops_back(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on,peer-port=1");
+    uint64_t word;
+
+    g_assert_true(vec_request(qts, 0, 2, CHIP_WORD, false, 0, &word));
+    g_assert_cmphex(word >> 12 & 0xffff, ==, 0x4363);
+    g_assert_cmphex(word >> 32 & 0x7ff, ==, 0);
+    g_assert_cmphex(word >> 56, ==, 0);
+    /* A 0xf nibble ends the route as a 0 does. */
+    g_assert_true(vec_request(qts, 0, 0xf2, CHIP_WORD, false, 0, &word));
+    g_assert_cmphex(word >> 32 & 0x7ff, ==, 0);
+    /* Nibble 1 would leave the peer by its unwired NI0: nothing answers. */
+    g_assert_false(vec_request(qts, 0, 1, CHIP_WORD, false, 0, &word));
+    qtest_quit(qts);
+}
+
+/* A write lands in the peer's word, not the issuer's; unlisted ones refuse. */
+static void test_vector_writes_peer_scratch(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+    uint64_t value;
+
+    g_assert_true(vec_request(qts, 0, ROUTE_END, SCRATCH1, true, 0x1234,
+                              &value));
+    g_assert_true(vec_request(qts, 0, ROUTE_END, SCRATCH1, false, 0, &value));
+    g_assert_cmphex(value, ==, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SCRATCH1), ==, 0);
+    g_assert_false(vec_request(qts, 0, ROUTE_END, RTC_REG, false, 0, &value));
+    qtest_quit(qts);
+}
+
+/* A cable that is down answers nothing and the engine goes idle. */
+static void test_vector_cable_down(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+    uint64_t word;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cable', 'property': 'down', 'value': true}}");
+    g_assert_false(vec_request(qts, 0, ROUTE_END, CHIP_WORD, false, 0, &word));
+    g_assert_cmphex(qtest_readq(qts, LOCAL + VEC_RDDATA), ==, NO_REPLY);
+    g_assert_cmphex(ni_linked(qts, 0), !=, 9);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -714,6 +837,13 @@ int main(int argc, char **argv)
                    test_ii_int_latches_event_bits);
     qtest_add_func("/sgi-shub/lock-word-plain-storage",
                    test_lock_word_is_plain_storage);
+    qtest_add_func("/sgi-shub/network/link-status", test_ni_link_status);
+    qtest_add_func("/sgi-shub/network/peer-chip-word",
+                   test_vector_reads_peer_chip_word);
+    qtest_add_func("/sgi-shub/network/loop-back", test_vector_loops_back);
+    qtest_add_func("/sgi-shub/network/peer-scratch",
+                   test_vector_writes_peer_scratch);
+    qtest_add_func("/sgi-shub/network/cable-down", test_vector_cable_down);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);

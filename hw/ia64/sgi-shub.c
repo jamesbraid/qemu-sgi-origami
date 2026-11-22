@@ -21,6 +21,7 @@
 #include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub.h"
 #include "hw/misc/sgi-xio-port.h"
+#include "hw/mips/sgi-net-port.h"
 #include "hw/ia64/sgi-shub-regs.h"
 #include "hw/ia64/sgi-shub-ii-regs.h"
 
@@ -64,6 +65,11 @@ typedef enum {
     K_LLP_CSR,          /* II link control: the link reads up */
     K_CRB_MSG,          /* CRB message control; the quiesce store stops */
     K_II_INT,           /* a PIC interrupt packet's target */
+    K_VEC_PARMS,        /* vector request: a start bit sends it at once */
+    K_VEC_STATUS,       /* vector reply; a write of 0 clears it */
+    K_NI_STAT,          /* network port link status, per port */
+    K_NI_ERR,           /* network port link errors: reads 0, a write of 0 */
+    K_NI_FLOW,          /* a port's link-quality words; slot is the port */
 } ShubKind;
 
 /* The coherent request buffer's message control resets to 6 (notes). */
@@ -91,6 +97,26 @@ typedef enum {
 #define SHUB_MD_DIR_RESULT 0x100032000ULL
 #define SHUB_MD_DIR_RESULT_HIGH 0x100032800ULL
 #define SHUB_MD_DIR_RESULT_STRIDE 0x20000ULL
+
+/* The vector engine's registers: no public names in the generated header. */
+#define SHUB_VEC_DATA 0x110066000ULL
+#define SHUB_VEC_PARMS 0x110066080ULL
+#define SHUB_VEC_ROUTE 0x110066100ULL
+#define SHUB_VEC_RDDATA 0x110074000ULL
+#define SHUB_VEC_STATUS 0x110074100ULL
+#define SHUB_VEC_START (1ULL << 62)
+#define SHUB_VEC_BUSY (1ULL << 63)
+#define SHUB_VEC_VALID (1ULL << 63)
+#define SHUB_VEC_ADDR_MASK 0x7fffffff8ULL
+#define SHUB_VEC_PIO_ID_MASK (0x7ffULL << 35)
+/* The nibble that ends a route; a zero nibble ends it as well. */
+#define SHUB_VEC_ROUTE_END 0xf
+
+/* Network port link block: status 9 is up; the quality words read 0x10000. */
+#define SHUB_NI_BLOCK 0x150000000ULL
+#define SHUB_NI_STRIDE 0x2000ULL
+#define SHUB_NI_LLP_LINKED 9ULL
+#define SHUB_NI_FLOW_QUALITY 0x10000ULL
 
 /* SH_FSB_VGA_REMAP, from the 2.4 header; not yet in the generated list. */
 #define SHUB_FSB_VGA_REMAP 0x120010180ULL
@@ -204,6 +230,16 @@ static const ShubRegSpec shub_regs[] = {
     { K_PIO_ERR_HOLE, SHUB_LB_HOLE_0608, 1, 0, 0 },
     { K_WRITE_ONLY, 0x120050d80ULL, 1, 0, 0 },
     { K_STORE, 0x150000010ULL, 2, 0x2000, SHUB_SLOT_LLP_RESET_EN },
+    { K_NI_STAT, SHUB_NI_BLOCK, 2, SHUB_NI_STRIDE, 0 },
+    { K_NI_ERR, SHUB_NI_BLOCK + 0x48, 2, SHUB_NI_STRIDE, 0 },
+    { K_NI_FLOW, SHUB_NI_BLOCK + 0x1040, 4, 16, 0 },
+    { K_NI_FLOW, SHUB_NI_BLOCK + SHUB_NI_STRIDE + 0x1040, 4, 16, 1 },
+    /* The vector engine that sends a request out of a network port. */
+    { K_STORE, SHUB_VEC_DATA, 1, 0, SHUB_SLOT_VEC_DATA },
+    { K_STORE, SHUB_VEC_ROUTE, 1, 0, SHUB_SLOT_VEC_ROUTE },
+    { K_STORE, SHUB_VEC_RDDATA, 1, 0, SHUB_SLOT_VEC_RDDATA },
+    { K_VEC_PARMS, SHUB_VEC_PARMS, 1, 0, SHUB_SLOT_VEC_PARMS },
+    { K_VEC_STATUS, SHUB_VEC_STATUS, 1, 0, SHUB_SLOT_VEC_STATUS },
     { K_PI_CREDITS, 0x120060980ULL, 1, 0, 0 },
     { K_EVENT, SHUB_EVENT_OCCURRED, 1, 0, 0 },
     { K_EVENT_ALIAS, SHUB_EVENT_OCCURRED_ALIAS, 1, 0, 0 },
@@ -664,8 +700,7 @@ static const hwaddr shub_blind_cells[] = {
     0x110071400, 0x110071880, 0x110071900, 0x110071980, 0x120050080,
     0x120050500, 0x120050a80, 0x120060080, 0x120060480, 0x120060500,
     0x120060608, 0x120060688, 0x120060788, 0x120060580,
-    0x110030200, 0x150000000, 0x150002000, 0x150000048,
-    0x150002048,
+    0x110030200,
     /* Processor and profile interrupt pairs the NASID change walks. */
     0x110000c80, 0x110000d00, 0x110000d80, 0x110000e00, 0x110001080,
     0x110001100, 0x110001180, 0x110001200, 0x110000a80, 0x110000b00,
@@ -744,6 +779,15 @@ static MemTxResult shub_blind(SGIShubState *s, hwaddr offset, unsigned size,
     return MEMTX_OK;
 }
 
+/* Whether network port @port has a peer across an up cable. */
+static bool shub_ni_linked(SGIShubState *s, unsigned port)
+{
+    Object *peer;
+    unsigned peer_index;
+
+    return sgi_net_port_neighbor(OBJECT(s), port, &peer, &peer_index);
+}
+
 static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
                              unsigned size, MemTxAttrs attrs)
 {
@@ -777,7 +821,9 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
     case K_RTC_CTL:
     case K_MBIST_CTL:
     case K_BTE_LEN:
-    case K_BTE_CTL: {
+    case K_BTE_CTL:
+    case K_VEC_PARMS:
+    case K_VEC_STATUS: {
         SGIShubSlot *slot = &s->slot[spec->slot + n];
 
         if (!slot->valid) {
@@ -804,6 +850,17 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         qemu_log_mask(LOG_UNIMP,
                       "sgi-shub: link status bit 13 is an approximation\n");
         *data = s->slot[SHUB_SLOT_LLP_CSR].value | (1ULL << 13);
+        return MEMTX_OK;
+    case K_NI_STAT:
+        *data = shub_ni_linked(s, n) ? SHUB_NI_LLP_LINKED : 0;
+        return MEMTX_OK;
+    case K_NI_ERR:
+        *data = 0;
+        return MEMTX_OK;
+    case K_NI_FLOW:
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: the link-quality words are an "
+                      "approximation\n");
+        *data = shub_ni_linked(s, spec->slot) ? SHUB_NI_FLOW_QUALITY : 0;
         return MEMTX_OK;
     case K_CLK_SEL:
         /* Bits 1:0 pick the bus clock; 0 is the simplest supported one. */
@@ -981,6 +1038,50 @@ static MemTxResult shub_bte_copy(SGIShubState *s, hwaddr offset, unsigned n)
     return MEMTX_OK;
 }
 
+/*
+ * Send the request VEC_PARMS holds; it completes inside the start write. No
+ * reply leaves VEC_STATUS clear, so the PROM's poll times out.
+ */
+static void shub_vec_start(SGIShubState *s)
+{
+    uint64_t parms = s->slot[SHUB_SLOT_VEC_PARMS].value;
+    uint64_t route = s->slot[SHUB_SLOT_VEC_ROUTE].value;
+    unsigned port = (parms >> 1) & 1;
+    bool write = parms & 1;
+    SGINetPacket packet = {
+        .op = write ? SGI_NET_PACKET_WRITE : SGI_NET_PACKET_READ,
+        .addr = parms & SHUB_VEC_ADDR_MASK,
+        .data = s->slot[SHUB_SLOT_VEC_DATA].value,
+    };
+    SGINetPacketResult result;
+
+    /* The port picked the first hop; a 0 or 0xf nibble ends the rest. */
+    for (unsigned hop = 0; hop < SGI_NET_PORT_MAX_HOPS; hop++) {
+        unsigned nibble = (route >> (4 * hop)) & 0xf;
+
+        if (!nibble || nibble == SHUB_VEC_ROUTE_END) {
+            break;
+        }
+        packet.vector |= (uint64_t)nibble << (4 * hop);
+    }
+    /* sgi_net_port_forward() consumes the low nibble: the exit port's own. */
+    packet.vector = packet.vector << 4 | (port + 1);
+    result = sgi_net_port_forward(OBJECT(s), port, port, &packet,
+                                  &error_abort);
+    if (result != SGI_NET_PACKET_OK) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: vector request to 0x%" PRIx64
+                      " got no reply (%s)\n", packet.addr,
+                      result == SGI_NET_PACKET_ERROR ? "refused" :
+                      "nothing answered");
+        return;
+    }
+    s->slot[SHUB_SLOT_VEC_STATUS].value = SHUB_VEC_VALID |
+        (parms & SHUB_VEC_PIO_ID_MASK) | packet.addr | write;
+    if (!write) {
+        s->slot[SHUB_SLOT_VEC_RDDATA].value = packet.value;
+    }
+}
+
 static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
                               unsigned size, MemTxAttrs attrs)
 {
@@ -1006,6 +1107,25 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
     switch (spec->kind) {
     case K_LLP_CSR:
         s->slot[SHUB_SLOT_LLP_CSR].value = value;
+        return MEMTX_OK;
+    case K_VEC_PARMS:
+        s->slot[spec->slot].value = value & ~(SHUB_VEC_START | SHUB_VEC_BUSY);
+        if (value & SHUB_VEC_START) {
+            shub_vec_start(s);
+        }
+        return MEMTX_OK;
+    case K_VEC_STATUS:
+        if (value) {
+            return shub_unmodelled(offset, size, true, value,
+                                   "only a clear is known");
+        }
+        s->slot[spec->slot].value = 0;
+        return MEMTX_OK;
+    case K_NI_ERR:
+        if (value) {
+            return shub_unmodelled(offset, size, true, value,
+                                   "only a write of 0 is known");
+        }
         return MEMTX_OK;
     case K_CRB_MSG:
         /* The quiesce store means PAL reported a fault: report it. */
@@ -1420,6 +1540,10 @@ static const Property shub_properties[] = {
     DEFINE_PROP_UINT64("scratch2-reset", SGIShubState, scratch2_reset, 0),
     DEFINE_PROP_LINK("dma-memory", SGIShubState, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
+    DEFINE_PROP_LINK("ni0-cable", SGIShubState, ni_cable[0],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
+    DEFINE_PROP_LINK("ni1-cable", SGIShubState, ni_cable[1],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
 };
 
 static int shub_post_load(void *opaque, int version_id)
@@ -1784,11 +1908,116 @@ static MemTxResult shub_xio_packet_rw(Object *port, unsigned int index,
     return shub_xio_write(s, address, be64_to_cpu(value), size, attrs);
 }
 
+/* The registers the PROM's neighbour contract lists for a claimed node. */
+static bool shub_net_listed(hwaddr a)
+{
+    return a == SHUB_MD_REG_0000_0000 || a == SHUB_SCRATCH1 ||
+           a == SHUB_SCRATCH2 || a == SHUB_SHUB_ID ||
+           a == SHUB_FW_WORD_1540 || a == SHUB_CPU_BITS ||
+           a == 0x150031580ULL || a == SHUB_CRB_MESSAGE_CONTROL ||
+           /* The link blocks, the routing tables, the flow and age words. */
+           (a >= SHUB_NI_BLOCK && a < SHUB_NI_BLOCK + 2 * SHUB_NI_STRIDE) ||
+           (a >= 0x150020000ULL && a < 0x150025000ULL) ||
+           (a >= 0x1500303a0ULL && a < 0x150030620ULL);
+}
+
+/* Answer a terminal request from the registers; false is a refusal. */
+static bool shub_net_access(SGIShubState *s, unsigned port,
+                            SGINetPacket *packet)
+{
+    bool write = packet->op == SGI_NET_PACKET_WRITE;
+    hwaddr a = packet->addr;
+
+    if ((!write && packet->op != SGI_NET_PACKET_READ) || !shub_net_listed(a)) {
+        return false;
+    }
+    if (a == SHUB_MD_REG_0000_0000) {
+        /* Bit 56 is the port the request came in on (inferred). */
+        uint64_t revision = (s->shub_id >> SHUB_SHUB_ID_REVISION_SHIFT) &
+                            SHUB_SHUB_ID_REVISION_MASK;
+
+        packet->value = (SHUB_MD_REG_0000_0000_PART <<
+                         SHUB_MD_REG_0000_0000_PART_NUMBER_SHIFT) |
+            (revision << SHUB_MD_REG_0000_0000_REVISION_SHIFT) |
+            ((uint64_t)sgi_shub_nasid(s) << SHUB_SHUB_ID_NASID_SHIFT) |
+            ((uint64_t)port << 56);
+        return !write;
+    }
+    if (write && a == SHUB_CRB_MESSAGE_CONTROL) {
+        /* Locally this store is a fatal exit; a neighbour's is only kept. */
+        s->slot[SHUB_SLOT_CRB_MSG].value = packet->data;
+        return true;
+    }
+    return (write ? shub_write(s, a, packet->data, 8, MEMTXATTRS_UNSPECIFIED) :
+            shub_read(s, a, &packet->value, 8, MEMTXATTRS_UNSPECIFIED)) ==
+           MEMTX_OK;
+}
+
+static SGINetPacketResult shub_net_receive(Object *port, unsigned index,
+                                           SGINetPacket *packet, Error **errp)
+{
+    SGIShubState *s = SGI_SHUB(port);
+    unsigned exit = packet->vector & 0xf;
+
+    if (packet->vector) {
+        /* Nibble 1 leaves by NI0, 2 by NI1. */
+        if (exit != 1 && exit != 2) {
+            return SGI_NET_PACKET_NONE;
+        }
+        return sgi_net_port_forward(port, index, exit - 1, packet, errp);
+    }
+    packet->source = sgi_shub_nasid(s);
+    return shub_net_access(s, index, packet) ? SGI_NET_PACKET_OK :
+                                               SGI_NET_PACKET_ERROR;
+}
+
+static const char *shub_net_describe(Object *port, unsigned index)
+{
+    return index == 0 ? "the SHub's NI0 port" : "the SHub's NI1 port";
+}
+
+static bool shub_net_forwards(Object *port, unsigned index)
+{
+    return true;
+}
+
+static bool shub_net_neighbor(Object *port, unsigned index, Object **peer_port,
+                              unsigned *peer_index)
+{
+    SGIShubState *s = SGI_SHUB(port);
+
+    return index < 2 && s->ni_cable[index] &&
+           sgi_net_cable_neighbor(s->ni_cable[index], port, index, peer_port,
+                                  peer_index);
+}
+
+/* Nothing is cached here; pass the flood on, once, to the wired peers. */
+static void shub_net_peer_changed(Object *port, unsigned index)
+{
+    SGIShubState *s = SGI_SHUB(port);
+
+    if (s->net_generation == sgi_net_port_flood_current()) {
+        return;
+    }
+    s->net_generation = sgi_net_port_flood_current();
+    for (unsigned p = 0; p < 2; p++) {
+        Object *peer;
+        unsigned peer_index;
+
+        if (s->ni_cable[p] &&
+            sgi_net_cable_other_end(s->ni_cable[p], port, p, &peer,
+                                    &peer_index)) {
+            sgi_net_port_peer_changed(peer, peer_index);
+        }
+    }
+}
+
 static void shub_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
     ResettableClass *rc = RESETTABLE_CLASS(oc);
     SGIXioPortClass *pc = SGI_XIO_PORT_CLASS(oc);
+    SGINetPortClass *npc = SGI_NET_PORT_CLASS(oc);
 
     shub_decode_table_build();
     shub_blind_table_build();
@@ -1800,6 +2029,11 @@ static void shub_class_init(ObjectClass *oc, const void *data)
     pc->describe = shub_xio_describe;
     pc->packet_face = shub_xio_packet_face_get;
     pc->packet_rw = shub_xio_packet_rw;
+    npc->describe = shub_net_describe;
+    npc->forwards = shub_net_forwards;
+    npc->neighbor = shub_net_neighbor;
+    npc->peer_changed = shub_net_peer_changed;
+    npc->receive = shub_net_receive;
 }
 
 static const TypeInfo shub_type = {
@@ -1811,6 +2045,7 @@ static const TypeInfo shub_type = {
     .class_init = shub_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { TYPE_SGI_XIO_PORT },
+        { TYPE_SGI_NET_PORT },
         { }
     },
 };

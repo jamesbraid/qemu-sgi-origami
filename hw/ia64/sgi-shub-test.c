@@ -16,6 +16,8 @@
 #include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub.h"
 #include "hw/ia64/sgi-shub-uart.h"
+#include "hw/ia64/sgi-shub-regs.h"
+#include "hw/mips/sgi/net-cable.h"
 
 #define TYPE_SHUB_TEST_MACHINE MACHINE_TYPE_NAME("x-shub1-test")
 
@@ -33,6 +35,9 @@ typedef struct ShubTestState {
 
     char *slice_cpus;
     bool no_cpus;
+    /* A second SHub at the peer NASID, its port peer_port on NI0's cable. */
+    bool peer;
+    uint32_t peer_port;
     MemoryRegion ram[2];
     Notifier nasid_notifier;
     uint32_t nasid_notified;
@@ -90,6 +95,43 @@ static void shub_test_set_no_cpus(Object *obj, bool value, Error **errp)
     SHUB_TEST_MACHINE(obj)->no_cpus = value;
 }
 
+static bool shub_test_get_peer(Object *obj, Error **errp)
+{
+    return SHUB_TEST_MACHINE(obj)->peer;
+}
+
+static void shub_test_set_peer(Object *obj, bool value, Error **errp)
+{
+    SHUB_TEST_MACHINE(obj)->peer = value;
+}
+
+/* The peer has no windows: only the network reaches its registers. */
+static DeviceState *shub_test_add_peer(ShubTestState *st, DeviceState *dev,
+                                       MemoryRegion *memory)
+{
+    DeviceState *peer = qdev_new(TYPE_SGI_SHUB);
+    DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
+
+    qdev_prop_set_bit(peer, "no-cpus", true);
+    qdev_prop_set_uint64(peer, "shub-id", SGI_SHUB_ID_DEFAULT |
+                         (uint64_t)TEST_PEER_NASID << SHUB_SHUB_ID_NASID_SHIFT);
+    qdev_prop_set_uint64(peer, "scratch2-reset", 0x0411006c);
+    object_property_set_link(OBJECT(peer), "dma-memory", OBJECT(memory),
+                             &error_abort);
+    /* A link is set by path, so the cable needs its place in the tree. */
+    object_property_add_child(OBJECT(st), "cable", OBJECT(cable));
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, OBJECT(dev), 0);
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(peer),
+                          st->peer_port);
+    object_property_set_link(OBJECT(dev), "ni0-cable", OBJECT(cable),
+                             &error_abort);
+    object_property_set_link(OBJECT(peer),
+                             st->peer_port ? "ni1-cable" : "ni0-cable",
+                             OBJECT(cable), &error_abort);
+    qdev_realize_and_unref(cable, NULL, &error_fatal);
+    return peer;
+}
+
 static void shub_test_init(MachineState *machine)
 {
     ShubTestState *st = SHUB_TEST_MACHINE(machine);
@@ -97,6 +139,7 @@ static void shub_test_init(MachineState *machine)
     DeviceState *dev = qdev_new(TYPE_SGI_SHUB);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     DeviceState *uart = qdev_new(TYPE_SGI_SHUB_UART);
+    DeviceState *peer = NULL;
     CPUState *cpus[2];
 
     for (unsigned i = 0; i < machine->smp.cpus; i++) {
@@ -106,6 +149,9 @@ static void shub_test_init(MachineState *machine)
     }
     shub_test_link_slices(st, dev, cpus, machine->smp.cpus);
     qdev_prop_set_bit(dev, "no-cpus", st->no_cpus);
+    if (st->peer) {
+        peer = shub_test_add_peer(st, dev, memory);
+    }
     st->nasid_notifier.notify = shub_test_nasid_changed;
     sgi_shub_add_nasid_notifier(SGI_SHUB(dev), &st->nasid_notifier);
     memory_region_init_ram(&st->ram[0], NULL, "shub-test.ram0",
@@ -117,6 +163,9 @@ static void shub_test_init(MachineState *machine)
     object_property_set_link(OBJECT(dev), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);
+    if (peer) {
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(peer), &error_fatal);
+    }
     memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MMR_BASE,
                                 sysbus_mmio_get_region(sbd, 0));
     memory_region_add_subregion(memory, SGI_SHUB_GLOBAL_MMR_BASE,
@@ -137,6 +186,8 @@ static void shub_test_instance_init(Object *obj)
 {
     ShubTestState *st = SHUB_TEST_MACHINE(obj);
 
+    object_property_add_uint32_ptr(obj, "peer-port", &st->peer_port,
+                                   OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "nasid-notified", &st->nasid_notified,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(obj, "nasid-seen", &st->nasid_seen,
@@ -152,6 +203,8 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
                                   shub_test_set_slice_cpus);
     object_class_property_add_bool(oc, "no-cpus", shub_test_get_no_cpus,
                                    shub_test_set_no_cpus);
+    object_class_property_add_bool(oc, "peer", shub_test_get_peer,
+                                   shub_test_set_peer);
     mc->init = shub_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;

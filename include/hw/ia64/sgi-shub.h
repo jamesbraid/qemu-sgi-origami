@@ -9,6 +9,7 @@
 #include "qemu/timer.h"
 #include "system/block-backend.h"
 #include "hw/misc/sgi-xio-port.h"
+#include "hw/mips/sgi/net-cable.h"
 
 #define TYPE_SGI_SHUB "sgi-shub"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIShubState, SGI_SHUB)
@@ -40,7 +41,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShubState, SGI_SHUB)
 #define SGI_SHUB_PROM_FLASH_IMAGE 0x200000
 
 /* Error, mask and alias words the PROM only writes (see sgi-shub.c). */
-#define SGI_SHUB_BLIND_CELLS 186
+#define SGI_SHUB_BLIND_CELLS 182
 
 /* NASID 0, revision 3, as the PROM's reads need; see the manual page. */
 #define SGI_SHUB_ID_DEFAULT 0x30000000ULL
@@ -104,7 +105,12 @@ enum {
     SHUB_SLOT_II_INT_CFG,
     SHUB_SLOT_II_INT_EN = SHUB_SLOT_II_INT_CFG + 2,
     SHUB_SLOT_TOPO = SHUB_SLOT_II_INT_EN + 2,
-    SHUB_SLOT_COUNT = SHUB_SLOT_TOPO + 729,
+    SHUB_SLOT_VEC_DATA = SHUB_SLOT_TOPO + 729,
+    SHUB_SLOT_VEC_ROUTE,
+    SHUB_SLOT_VEC_RDDATA,
+    SHUB_SLOT_VEC_PARMS,
+    SHUB_SLOT_VEC_STATUS,
+    SHUB_SLOT_COUNT,
 };
 
 struct SGIShubState {
@@ -132,6 +138,9 @@ struct SGIShubState {
     CPUState *slice_cpu[4];
     bool no_cpus;               /* a node with no processor: empty list */
     NotifierList nasid_notifiers;
+    /* The cables on the two NUMAlink ports, NI0 and NI1; none set is down. */
+    SGINetCableState *ni_cable[2];
+    uint64_t net_generation;
 
     /* Property: the SHub ID register's reset value. */
     uint64_t shub_id_reset;
