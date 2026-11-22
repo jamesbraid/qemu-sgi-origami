@@ -22,3 +22,19 @@ config SGI_LITHIUM_TEST_FIXTURE
     bool
     default y
     depends on TEST_DEVICES && SGI_LITHIUM
+
+config PC87307
+    bool
+    default y
+    depends on I386
+    select ISA_BUS
+    select SERIAL_ISA
+    select FDC_ISA
+    select PARALLEL
+
+# The x-pc87307-test machine is a qtest fixture, so it is built with them only.
+config PC87307_TEST_FIXTURE
+    bool
+    default y
+    depends on TEST_DEVICES && PC87307
+    select I8257
