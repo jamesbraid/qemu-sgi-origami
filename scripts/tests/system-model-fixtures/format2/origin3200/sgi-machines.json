@@ -308,6 +308,8 @@
             "brick-type": "cbrick",
             "identity-index": 0,
             "node-board-name": "IP35",
+            "pimm0-psc": 2,
+            "pimm1-psc": 2,
             "rack": 1,
             "slot": 4
           },
@@ -345,6 +347,8 @@
             "brick-type": "cbrick",
             "identity-index": 1,
             "node-board-name": "IP35",
+            "pimm0-psc": 2,
+            "pimm1-psc": 2,
             "rack": 1,
             "slot": 7
           },
@@ -816,6 +820,8 @@
             "brick-type": "cbrick",
             "identity-index": 0,
             "node-board-name": "IP35",
+            "pimm0-psc": 1,
+            "pimm1-psc": 1,
             "rack": 1,
             "slot": 4
           },
@@ -853,6 +859,8 @@
             "brick-type": "cbrick",
             "identity-index": 1,
             "node-board-name": "IP35",
+            "pimm0-psc": 1,
+            "pimm1-psc": 1,
             "rack": 1,
             "slot": 7
           },
@@ -1318,6 +1326,8 @@
             "brick-type": "cbrick",
             "identity-index": 0,
             "node-board-name": "IP35",
+            "pimm0-psc": 3,
+            "pimm1-psc": 3,
             "rack": 1,
             "slot": 4
           },
@@ -1355,6 +1365,8 @@
             "brick-type": "cbrick",
             "identity-index": 1,
             "node-board-name": "IP35",
+            "pimm0-psc": 3,
+            "pimm1-psc": 3,
             "rack": 1,
             "slot": 7
           },
@@ -1820,6 +1832,8 @@
             "brick-type": "cbrick",
             "identity-index": 0,
             "node-board-name": "IP35",
+            "pimm0-psc": 5,
+            "pimm1-psc": 5,
             "rack": 1,
             "slot": 4
           },
@@ -1857,6 +1871,8 @@
             "brick-type": "cbrick",
             "identity-index": 1,
             "node-board-name": "IP35",
+            "pimm0-psc": 5,
+            "pimm1-psc": 5,
             "rack": 1,
             "slot": 7
           },

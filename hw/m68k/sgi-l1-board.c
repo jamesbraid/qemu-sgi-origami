@@ -92,6 +92,8 @@ struct L1BoardMachine {
     uint8_t identity_index;
     /* Onboard Ethernets the machine numbers before this brick's. */
     uint8_t nic_index;
+    /* The C-brick's processor module codes, 15 where none is fitted. */
+    uint8_t pimm_psc[2];
 };
 
 typedef struct L1Board {
@@ -260,6 +262,16 @@ static void l1_board_identity(L1BoardMachine *m, I2CBus *bus, Error **errp)
         error_setg(errp, "identity-index is 0 to 99");
         return;
     }
+    for (int i = 0; i < 2; i++) {
+        if (m->pimm_psc[i] != 15 &&
+            (!sgi_l1_pimm_code_valid(m->pimm_psc[i]) ||
+             !m->brick_type || strcmp(m->brick_type, "cbrick") ||
+             !m->board_peers)) {
+            error_setg(errp, "pimm%d-psc is a code the firmware takes (0 to "
+                       "8, 10), for a C-brick with board-peers", i);
+            return;
+        }
+    }
     if (!m->brick_type) {
         if (m->node_board_name || m->node_board_part ||
             m->node_board_revision || m->mac || m->identity.emu_id ||
@@ -407,6 +419,16 @@ static void l1_board_instance_init(Object *obj)
     object_property_set_description(obj, "nic-index",
         "Onboard Ethernets the machine numbers before this I-brick's, which "
         "its station address adds to the base address; 0 by default");
+    for (int i = 0; i < 2; i++) {
+        g_autofree char *name = g_strdup_printf("pimm%d-psc", i);
+
+        m->pimm_psc[i] = 15;
+        object_property_add_uint8_ptr(obj, name, &m->pimm_psc[i],
+                                      OBJ_PROP_FLAG_READWRITE);
+        object_property_set_description(obj, name,
+            "Code the C-brick's processor module reads, 15 (the default) "
+            "when none is fitted; the firmware takes 0 to 8 and 10");
+    }
     m->signal_epoch = 1;
     object_property_add_uint32_ptr(obj, "signal-epoch", &m->signal_epoch,
                                    OBJ_PROP_FLAG_READWRITE);
@@ -470,7 +492,9 @@ static void l1_board_init(MachineState *machine)
                        "board-peers needs brick-type=cbrick or ibrick");
         }
         sgi_l1_cbrick_peers_fit(mcf5206e_sim_mbus(b->sim),
-                                l1_board_signal_link(lm), sim_dev);
+                                l1_board_signal_link(lm), sim_dev,
+                                lm->pimm_psc[0], lm->pimm_psc[1],
+                                lm->identity_index);
     } else if (lm->signals) {
         error_setg(&error_fatal, "signals needs board-peers");
     }

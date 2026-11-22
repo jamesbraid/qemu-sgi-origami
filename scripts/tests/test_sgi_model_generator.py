@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "886b4d312954e4a2ebfc12c7c92ec5801aca4d4fda4fa9dbfdf29411899b4557"
+    "16953912f1901bf29eb2b882c342577592737763f17561748c30f4f20cfb075e"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1016,14 +1016,25 @@ class StorageTests(unittest.TestCase):
                     self.assertEqual(entry["name"], "IP35")
                     self.assertEqual(
                         {key: value for key, value in line["board"].items()
-                         if key not in ("rack", "slot",
-                                        "identity-index")}, {
+                         if key not in ("rack", "slot", "identity-index",
+                                        "pimm0-psc", "pimm1-psc")}, {
                         "brick-type": "cbrick", "board-peers": "on",
                         "node-board-name": entry["name"]})
                 # The behavioural L1's rack 1 and the module's number.
                 self.assertEqual(
                     [(line["board"]["rack"], line["board"]["slot"])
                      for line in cbricks], [(1, 4), (1, 7)])
+                # One module per two processors, each the part's code
+                # (400 MHz R12000 8 MB is 2, R14000 500 is 1).
+                psc = {"r12000-400mhz-8mb": 2, "r14000-500mhz-8mb": 1,
+                       "r14000-600mhz-8mb": 3, "r16000-800mhz-8mb": 5}[
+                    row["processor"]["id"]]
+                for line in cbricks:
+                    self.assertEqual(
+                        {k: v for k, v in line["board"].items()
+                         if k.startswith("pimm")},
+                        {f"pimm{n}-psc": psc for n in range(
+                            (row["cpus-per-node"][line["node"]] + 1) // 2)})
                 # Distinct node board serials, or the PROM merges the hubs.
                 self.assertEqual(
                     [line["board"]["identity-index"] for line in cbricks],

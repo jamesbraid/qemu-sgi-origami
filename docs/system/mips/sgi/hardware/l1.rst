@@ -1307,6 +1307,17 @@ console line name the ``l1-controller`` setting, ``behavioural`` by default
 (today's behaviour) or ``firmware``, which a launcher honours by running the
 board. The machine itself takes only the two options.
 
+With two firmware C-bricks, the machine sends a node's console text to
+that node's own board only: each node's link is one socket to its own
+controller. The stock firmware shows the console owner's text on the other
+C-brick's L1 console too, with its ``INFO: console subchannel changed``
+lines, so a whole IRIX session appears on both consoles; since the machine
+does not copy the text, the firmware carries it over the cable between the
+boards (*inferred* from that construction, not traced). Whether real L1s show
+a peer's console text the same way is *unknown*: the sheets say a console owner
+is chosen and that console data is routed between C-bricks, not what the
+other C-brick prints.
+
 .. _sgi-l1-signal-link:
 
 Signal link
@@ -1629,9 +1640,10 @@ exchange on the Bedrock UART.
 Model limits
 ============
 
-- The controller does not run L1 firmware. Its replies are a responder
-  built from the readings above; a reply or a version line does not mean
-  firmware ran.
+- The behavioural controller does not run L1 firmware. Its replies are a
+  responder built from the readings above; a reply or a version line does
+  not mean firmware ran. The firmware controller runs it on its own board
+  (:doc:`l1-board`).
 - No M-Bus, environmental monitoring, events other than the deferred
   power-down, JTAG scan, flash, management USB device or RS-422 wire
   protocol. The L2 link carries segments only; of what the L2 sends on its
