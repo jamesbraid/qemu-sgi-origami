@@ -1,0 +1,53 @@
+{
+ "cx_bricks": [
+  {"index": 0, "partner": 1, "rack": "001", "unit": 7},
+  {"index": 1, "partner": 0, "rack": "001", "unit": 11},
+  {"index": 2, "partner": 3, "rack": "002", "unit": 7},
+  {"index": 3, "partner": 2, "rack": "002", "unit": 11},
+  {"index": 4, "partner": 5, "rack": "003", "unit": 7},
+  {"index": 5, "partner": 4, "rack": "003", "unit": 11},
+  {"index": 6, "partner": 7, "rack": "004", "unit": 7},
+  {"index": 7, "partner": 6, "rack": "004", "unit": 11},
+  {"index": 8, "partner": 9, "rack": "001", "unit": 15},
+  {"index": 9, "partner": 8, "rack": "001", "unit": 19}
+ ],
+ "r_bricks": [
+  {"id": 0, "plane": null, "level": null, "role": 14, "rack": "002", "unit": 30},
+  {"id": 1, "plane": null, "level": null, "role": 14, "rack": "002", "unit": 32},
+  {"id": 2, "plane": null, "level": null, "role": 14, "rack": "002", "unit": 34},
+  {"id": 3, "plane": null, "level": null, "role": 14, "rack": "002", "unit": 36}
+ ],
+ "links": [
+  {"brick": "cx0", "port": 1, "connector": "A", "peer": "cx1", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx0", "port": 6, "connector": "F", "peer": "cx1", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx2", "port": 1, "connector": "A", "peer": "cx3", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx2", "port": 6, "connector": "F", "peer": "cx3", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx4", "port": 1, "connector": "A", "peer": "cx5", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx4", "port": 6, "connector": "F", "peer": "cx5", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx6", "port": 1, "connector": "A", "peer": "cx7", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx6", "port": 6, "connector": "F", "peer": "cx7", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx8", "port": 1, "connector": "A", "peer": "cx9", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx8", "port": 6, "connector": "F", "peer": "cx9", "peer_port": 6, "peer_connector": "F"},
+  {"brick": "cx0", "port": 7, "connector": "G", "peer": "rbrick2", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx0", "port": 8, "connector": "H", "peer": "rbrick3", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx1", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx1", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 1, "peer_connector": "A"},
+  {"brick": "cx2", "port": 7, "connector": "G", "peer": "rbrick2", "peer_port": 2, "peer_connector": "B"},
+  {"brick": "cx2", "port": 8, "connector": "H", "peer": "rbrick3", "peer_port": 2, "peer_connector": "B"},
+  {"brick": "cx3", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 2, "peer_connector": "B"},
+  {"brick": "cx3", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 2, "peer_connector": "B"},
+  {"brick": "cx4", "port": 7, "connector": "G", "peer": "rbrick2", "peer_port": 3, "peer_connector": "C"},
+  {"brick": "cx4", "port": 8, "connector": "H", "peer": "rbrick3", "peer_port": 3, "peer_connector": "C"},
+  {"brick": "cx5", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 3, "peer_connector": "C"},
+  {"brick": "cx5", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 3, "peer_connector": "C"},
+  {"brick": "cx6", "port": 7, "connector": "G", "peer": "rbrick2", "peer_port": 4, "peer_connector": "D"},
+  {"brick": "cx6", "port": 8, "connector": "H", "peer": "rbrick3", "peer_port": 4, "peer_connector": "D"},
+  {"brick": "cx7", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 4, "peer_connector": "D"},
+  {"brick": "cx7", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 4, "peer_connector": "D"},
+  {"brick": "cx8", "port": 7, "connector": "G", "peer": "rbrick2", "peer_port": 5, "peer_connector": "E"},
+  {"brick": "cx8", "port": 8, "connector": "H", "peer": "rbrick3", "peer_port": 5, "peer_connector": "E"},
+  {"brick": "cx9", "port": 7, "connector": "G", "peer": "rbrick0", "peer_port": 5, "peer_connector": "E"},
+  {"brick": "cx9", "port": 8, "connector": "H", "peer": "rbrick1", "peer_port": 5, "peer_connector": "E"}
+ ],
+ "model_choice": "R-brick port numbers, the units of R-bricks and the A-to-A, F-to-F pairing of Cx-bricks are not given by the manuals; the PROM accepts them"
+}

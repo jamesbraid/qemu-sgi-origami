@@ -124,6 +124,18 @@ static const TopologyExtra topology_extras[] = {
     { "origin3900-4cx", "", .unmarked = true },
     { "origin3900-6cx", "", .unmarked = true },
     { "origin3900-8cx", "", .unmarked = true },
+    { "origin3900-10cx", "", .unmarked = true },
+    { "origin3900-12cx", "", .unmarked = true },
+    { "origin3900-14cx", "", .unmarked = true },
+    { "origin3900-16cx", "", .unmarked = true },
+    { "origin3900-18cx", "", .unmarked = true },
+    { "origin3900-20cx", "", .unmarked = true },
+    { "origin3900-22cx", "", .unmarked = true },
+    { "origin3900-24cx", "", .unmarked = true },
+    { "origin3900-26cx", "", .unmarked = true },
+    { "origin3900-28cx", "", .unmarked = true },
+    { "origin3900-30cx", "", .unmarked = true },
+    { "origin3900-32cx", "", .unmarked = true },
     /* The Origin 3200's bricks again, with a V12 beside them. */
     { "onyx3000", "", .unmarked = true },
     /* Its only one-wire parts were the KONA pipe's, which the engine now owns. */

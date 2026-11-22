@@ -1,0 +1,2225 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Origin 3900 of 22 Cx-bricks, each with four IP53 node boards, on 20 R-bricks,
+# and an I-brick on the first Cx-brick's node board 0 XIO connector.
+layer_version: 1
+sources:
+  007-4426-001-scope: "007-4426-001 printed page xi: the guide covers Origin 3900 and Onyx 3900 systems, the systems that contain Cx-bricks"
+  007-4426-001-partition: "007-4426-001 printed page 3: a standalone partition includes at least one Cx-brick, one I- or IX-brick, a root disk and one console connection"
+  007-4426-001-one-brick: "007-4426-001 printed pages 6 and 18, Table 1-1 and Figure 2-1: a partition of one Cx-brick, with all four IP53 node boards on its own router"
+  007-4572-001-population: "007-4572-001 printed pages 3, 4 and 13: one to four IP53 node boards, each with zero or four processors, processors added in increments of four"
+  007-4572-001-io: "007-4572-001 printed pages 2 and 14: a Cx-brick attaches up to four I/O bricks; the I-, P-, X-, N-, IX- and PX-bricks are compatible"
+  007-4572-001-xio: "007-4572-001 printed page 10: XIO 0 to node 0"
+  007-4240-002-cbrick-ports: "007-4240-002 printed page 196 and 007-4311-002 printed page 36: C-bricks are cabled only to router ports 2, 3, 4 and 5"
+  108-0240-002-ports: "108-0240-002 printed pages 2-28 and 2-29: I-brick ports A and B go to compute nodes"
+  007-4653-001-sizes: "007-4653-001 printed page 46, Table 2-1: R-bricks needed by Cx-brick count, none up to four Cx-bricks, two at six and eight, four at ten to sixteen"
+  007-4653-001-rbrick-ports: "007-4653-001 printed page 100: the R-brick's rear ports are lettered A to H against 1 to 8 and connect it to R-bricks or Cx-bricks"
+  007-4572-001-ports: "007-4572-001 printed pages 4, 11 and 14: the external connectors are NUMAlink 1, 8, 7 and 6, ports A, H, G and F; A and F join one other Cx-brick and G and H go to separate R-bricks, or with four Cx-bricks all four go to Cx-bricks (007-4653-001 printed page 60)"
+  007-4426-001-figures: "007-4426-001 chapter 2, Figures 2-3, 2-11, 2-13, 2-21, 2-23, 2-37 and 2-39: the brick-level cabling of 4, 6, 8, 12, 16 and 32 Cx-bricks"
+  007-4653-001-nasid: "007-4653-001 printed page 62, Figure 3-5: the four boards take consecutive NASIDs in the order board 1, board 2, board 0, board 3"
+layer:
+  kind: product
+  id: origin3900-22cx
+  requires: {assembly: ip53}
+  topology:
+    min_nodes: 1
+    max_nodes: 88
+    node_cpu_counts: [0, 4]
+    # This composition fixes the selected fit, four R16000 processors on
+    # each of 88 node boards, so it is the only population an emulator
+    # built from it would accept.
+    supported_cpu_populations: [[4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]]
+    supported_processors:
+      - {part: r16000, clock_mhz: 700, cache_mib: 8}
+    supported_bank_mib_per_node:
+      - [1024, 1024, 0, 0, 0, 0, 0, 0]
+    provenance: vendor-document
+    sources: [007-4426-001-one-brick, 007-4572-001-population]
+  population:
+    nodes: 88
+    cpus_per_node: [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]
+    provenance: vendor-document
+    sources: [007-4426-001-one-brick, 007-4572-001-population]
+  cpu_selection:
+    default: {clock_mhz: 700, cache_mib: 8}
+    slots: [node0-cpu0, node0-cpu1, node0-cpu2, node0-cpu3, node1-cpu0, node1-cpu1, node1-cpu2, node1-cpu3, node2-cpu0, node2-cpu1, node2-cpu2, node2-cpu3, node3-cpu0, node3-cpu1, node3-cpu2, node3-cpu3]
+  memory_kits_per_node: [kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile]
+  composition_rules:
+    counts:
+      - {bricks: [cx-brick], min: 22, max: 22}
+      - {bricks: [r-brick], min: 20, max: 20}
+      - {bricks: [i-brick, p-brick, x-brick], max: 4, require: i-brick}
+    provenance: vendor-document
+    sources: [007-4426-001-partition, 007-4426-001-one-brick, 007-4572-001-io]
+  data:
+    machine:
+      name: Origin 3900 (22 Cx-bricks)
+      model_role: emulation-target
+      notes: >-
+        An Origin 3900 of 22 Cx-bricks, 88 IP53 node boards and 352
+        processors, on 20 R-bricks in two planes: pairs through ports A and F (1 and 6), each Cx-brick's port G to a level-2 R-brick of plane 0 and port H to one of plane 1, every group of four Cx-bricks sharing one level-2 R-brick per plane, and each level-2 R-brick joined to all four level-3 R-bricks of its plane.
+        The brick-level graph is inferred from the neighbouring drawn sizes (inferred);
+        the R-brick counts are established (Table 2-1 of the Origin 3900
+        guide). The router ports follow the rear panel letters: external
+        ports 1, 6, 7 and 8 are A, F, G and H. Which R-brick port each cable
+        takes is a model choice (approximation), the manuals give no port, and it
+        is observable: it fixes the NASID map the stock PROM numbers.
+        A replay of the stock PROM's number walk, run outside this tree,
+        numbers the graph as modelled, with every R-brick a MetaRouter (a
+        software expectation about the graph, not evidence of shipped cabling). Each Cx-brick is fitted as the
+        one-Cx-brick Origin 3900 is. One I-brick sits on node board 0 of
+        Cx-brick 0; a real partition has an IX-brick, one per partition,
+        which no layer models. No source fixes the Cx-brick's processor
+        clock, part, reset mode, node-board part, Bedrock revision, router
+        port per node board, NASID base, XIO widget numbers or memory. The
+        router answers the model's synthetic diagnostics, which no hardware
+        record settles. Racks follow the partitioning guide's layout; which unit holds which R-brick is a model choice. The L2 controller is not modelled.
+      emulation:
+        bedrock_nodes:
+          cx0-node0-bedrock: &cx-bedrock
+            # Product code 0 in bits 15:12 is a C-brick to OpenBSD and the
+            # stock PROM; a Cx-brick node board is the C-brick's equivalent
+            # ("one IP53 node board is equal to one C-brick", 007-4653-001
+            # printed page 52). The low nibble selects the PROM's
+            # configuration row; the Origin 350 fit needs the row its own
+            # board word selects.
+            board_id_word: 1
+            local_region: 0
+            initiator_region: 0
+            installed_bank_mask: {mode: fitted-banks}
+            provenance: derived
+            sources: ["openbsd-sgi:2df91d80c104 sys/arch/sgi/sgi/ip27.h lines 43 to 46: product code 0 is a C-brick", "007-4653-001 printed page 52: one IP53 node board is equal to one C-brick", "firmware:ip35-prom-6.210 CPU-configuration table"]
+            notes: >-
+              Approximation. No source gives a Cx-brick node board's board
+              word. The Origin 350 IP53's word is reused so that the PROM
+              selects the R16000 row; a register read on a real node board
+              would settle it.
+          cx0-node1-bedrock: *cx-bedrock
+          cx0-node2-bedrock: *cx-bedrock
+          cx0-node3-bedrock: *cx-bedrock
+          # @generated layer-bedrock-aliases
+          cx1-node0-bedrock: *cx-bedrock
+          cx1-node1-bedrock: *cx-bedrock
+          cx1-node2-bedrock: *cx-bedrock
+          cx1-node3-bedrock: *cx-bedrock
+          cx2-node0-bedrock: *cx-bedrock
+          cx2-node1-bedrock: *cx-bedrock
+          cx2-node2-bedrock: *cx-bedrock
+          cx2-node3-bedrock: *cx-bedrock
+          cx3-node0-bedrock: *cx-bedrock
+          cx3-node1-bedrock: *cx-bedrock
+          cx3-node2-bedrock: *cx-bedrock
+          cx3-node3-bedrock: *cx-bedrock
+          cx4-node0-bedrock: *cx-bedrock
+          cx4-node1-bedrock: *cx-bedrock
+          cx4-node2-bedrock: *cx-bedrock
+          cx4-node3-bedrock: *cx-bedrock
+          cx5-node0-bedrock: *cx-bedrock
+          cx5-node1-bedrock: *cx-bedrock
+          cx5-node2-bedrock: *cx-bedrock
+          cx5-node3-bedrock: *cx-bedrock
+          cx6-node0-bedrock: *cx-bedrock
+          cx6-node1-bedrock: *cx-bedrock
+          cx6-node2-bedrock: *cx-bedrock
+          cx6-node3-bedrock: *cx-bedrock
+          cx7-node0-bedrock: *cx-bedrock
+          cx7-node1-bedrock: *cx-bedrock
+          cx7-node2-bedrock: *cx-bedrock
+          cx7-node3-bedrock: *cx-bedrock
+          cx8-node0-bedrock: *cx-bedrock
+          cx8-node1-bedrock: *cx-bedrock
+          cx8-node2-bedrock: *cx-bedrock
+          cx8-node3-bedrock: *cx-bedrock
+          cx9-node0-bedrock: *cx-bedrock
+          cx9-node1-bedrock: *cx-bedrock
+          cx9-node2-bedrock: *cx-bedrock
+          cx9-node3-bedrock: *cx-bedrock
+          cx10-node0-bedrock: *cx-bedrock
+          cx10-node1-bedrock: *cx-bedrock
+          cx10-node2-bedrock: *cx-bedrock
+          cx10-node3-bedrock: *cx-bedrock
+          cx11-node0-bedrock: *cx-bedrock
+          cx11-node1-bedrock: *cx-bedrock
+          cx11-node2-bedrock: *cx-bedrock
+          cx11-node3-bedrock: *cx-bedrock
+          cx12-node0-bedrock: *cx-bedrock
+          cx12-node1-bedrock: *cx-bedrock
+          cx12-node2-bedrock: *cx-bedrock
+          cx12-node3-bedrock: *cx-bedrock
+          cx13-node0-bedrock: *cx-bedrock
+          cx13-node1-bedrock: *cx-bedrock
+          cx13-node2-bedrock: *cx-bedrock
+          cx13-node3-bedrock: *cx-bedrock
+          cx14-node0-bedrock: *cx-bedrock
+          cx14-node1-bedrock: *cx-bedrock
+          cx14-node2-bedrock: *cx-bedrock
+          cx14-node3-bedrock: *cx-bedrock
+          cx15-node0-bedrock: *cx-bedrock
+          cx15-node1-bedrock: *cx-bedrock
+          cx15-node2-bedrock: *cx-bedrock
+          cx15-node3-bedrock: *cx-bedrock
+          cx16-node0-bedrock: *cx-bedrock
+          cx16-node1-bedrock: *cx-bedrock
+          cx16-node2-bedrock: *cx-bedrock
+          cx16-node3-bedrock: *cx-bedrock
+          cx17-node0-bedrock: *cx-bedrock
+          cx17-node1-bedrock: *cx-bedrock
+          cx17-node2-bedrock: *cx-bedrock
+          cx17-node3-bedrock: *cx-bedrock
+          cx18-node0-bedrock: *cx-bedrock
+          cx18-node1-bedrock: *cx-bedrock
+          cx18-node2-bedrock: *cx-bedrock
+          cx18-node3-bedrock: *cx-bedrock
+          cx19-node0-bedrock: *cx-bedrock
+          cx19-node1-bedrock: *cx-bedrock
+          cx19-node2-bedrock: *cx-bedrock
+          cx19-node3-bedrock: *cx-bedrock
+          cx20-node0-bedrock: *cx-bedrock
+          cx20-node1-bedrock: *cx-bedrock
+          cx20-node2-bedrock: *cx-bedrock
+          cx20-node3-bedrock: *cx-bedrock
+          cx21-node0-bedrock: *cx-bedrock
+          cx21-node1-bedrock: *cx-bedrock
+          cx21-node2-bedrock: *cx-bedrock
+          cx21-node3-bedrock: *cx-bedrock
+          # @end
+        l1_controllers:
+          cx0-l1: &cx-l1
+            # The L1 firmware's Cx-brick letter, 6: the stock PROM adds each
+            # link's 0x000e position to the slot and prints the boards as c.
+            reported_type: 54
+            revision: {major: 1, minor: 44, patch: 0}
+            provenance: derived
+            sources: [qemu:docs/system/mips/sgi/hardware/l1.rst, "007-4653-001 printed pages 21 and 134: 001c07 is a Cx-brick in rack 001, slot 07"]
+            notes: >-
+              Approximation. The type byte is the Cx-brick personality
+              letter of the L1 1.44.0 firmware; what a fitted Cx-brick's
+              controller sends (the profile's unknown Cx-5) would settle it.
+              The firmware revision is the same approximation as
+              the C-bricks': the 1.44.0 of every brick image in the IRIX
+              6.5.30 L1 firmware.
+          # @generated layer-l1-aliases
+          cx1-l1: *cx-l1
+          cx2-l1: *cx-l1
+          cx3-l1: *cx-l1
+          cx4-l1: *cx-l1
+          cx5-l1: *cx-l1
+          cx6-l1: *cx-l1
+          cx7-l1: *cx-l1
+          cx8-l1: *cx-l1
+          cx9-l1: *cx-l1
+          cx10-l1: *cx-l1
+          cx11-l1: *cx-l1
+          cx12-l1: *cx-l1
+          cx13-l1: *cx-l1
+          cx14-l1: *cx-l1
+          cx15-l1: *cx-l1
+          cx16-l1: *cx-l1
+          cx17-l1: *cx-l1
+          cx18-l1: *cx-l1
+          cx19-l1: *cx-l1
+          cx20-l1: *cx-l1
+          cx21-l1: *cx-l1
+          # @end
+          ibrick-l1:
+            profile: ibrick
+            revision: {major: 1, minor: 44, patch: 0}
+            provenance: derived
+            sources: [qemu:docs/system/mips/sgi/hardware/l1.rst]
+            notes: >-
+              The I-brick profile of the L1 model, reached from the Cx-brick's
+              L1 over the XIO cable. Its firmware revision is an
+              approximation: no capture gives a fitted I-brick's, so it is the
+              1.44.0 of every brick image in the IRIX 6.5.30 L1 firmware, as
+              the C-brick profiles use.
+        io_boards:
+          ibrick-xbridge-bridge-f:
+            ioc3_subsystem_id: 65535
+            mac_source: none
+            provenance: derived
+            sources: [qemu:docs/system/mips/sgi/hardware/bricks.rst#sgi-sn-family-ibrick, hw/misc/tsb12lv22.c]
+            notes: >-
+              The IOC3 subsystem field is the unobserved placeholder, and no
+              source gives where the IO7's Ethernet address comes from. The
+              IEEE 1394 link controller's PHY is the model's lone
+              unconnected PHY, an approximation: the fitted PHY part is
+              unidentified, and no 1394 bus or CD-ROM is modelled.
+        system_timekeepers:
+          ibrick-xbridge-bridge-f:
+            kind: m48t35-compatible
+            year_base: 1968
+            initial_ip27_fixture: false
+            provenance: derived
+            sources: ["openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/dev/dsrtc.c lines 169 to 174"]
+            notes: >-
+              The IO7's time-of-day part is not identified; this is the
+              Origin 300's M48T35-compatible choice, an approximation. IP35
+              software uses the 1968 year convention.
+        # The IP35 flash configuration block's product values: machine type
+        # 0 and the 700 MHz, 8 MiB R16000 firmware word.
+        ip35_firmware:
+          machine_type: 0
+          cpu_mode_word: 0x549cad85
+          provenance: derived
+          sources: ["qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-serial-profiles  selected 6.210 flash payload and seed policy"]
+          notes: >-
+            Approximation. The stock IP35 PROM's configuration-table word for
+            700 MHz and 8 MB with cache tap 0xa, the tap the one Onyx 350
+            board (030-1812-002) with that tuple prints, so borrowed across
+            products; the table row carries machine type 2 where this block
+            stores 0. No Cx-brick flash block has been captured.
+        # The router answers the model's synthetic diagnostics, which no
+        # hardware record settles.
+        synthetic_router_diagnostics: true
+        machine_name: origin3000
+        display_description: SGI Origin 3900 (IP53), 22 Cx-bricks on 20 R-bricks and an I-brick (not booted)
+        profile: origin3900-22cx
+        lifecycle: implemented
+        # Each node board runs the selected fit's 2048 MiB only.
+        emulator_constraints:
+          accepted_bank_sizes_mib: [2048]
+        firmware_payload:
+          argument: -bios
+          path: firmware/6.5.30/ip35prom.payload.bin
+          size: "0x1686a8"
+          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
+          read_only: true
+          views:
+            - name: CPU reset view
+              address: "0x000_001fc00000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+            - name: local Hub-special boot view
+              address: "0x100_18000000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+            - name: bounded high local Hub-special boot view
+              address: "0x100_1fc00000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+            - name: node-zero remote Hub-special boot view
+              address: "0x100_38000000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+          second_selection:
+            address: "0x100_1a000000"
+            size: "0x0080_0000"
+          provenance: derived
+          sources: [qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier, qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-trampolines, qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-ip35-views]
+          notes: >-
+            The Origin 300's stock IP35 PROM 6.210 payload and views, carried
+            by each Cx-brick node board; the Origin 350 inventory reports the
+            same PROM revision. Emulator compatibility policy; no fitted flash part
+            or physical reset decoder is claimed.
+        rack_numbers:
+          - {component: rack-001, number: 1, reason: "007-4426-001 Figure 1-2: compute rack 001."}
+          - {component: rack-002, number: 2, reason: "007-4426-001 Figure 1-2: compute rack 002."}
+          - {component: rack-003, number: 3, reason: "007-4426-001 Figure 1-2: compute rack 003."}
+          - {component: rack-004, number: 4, reason: "007-4426-001 Figure 1-2: compute rack 004."}
+          - {component: rack-101, number: 101, reason: "007-4426-001 Figure 1-2: router rack 101."}
+          - {component: rack-102, number: 102, reason: "007-4426-001 Figure 1-2: router rack 102."}
+        router_roles:
+          # @generated layer-router-roles
+          - {component: rbrick0-router, role: 14, reason: "R-brick 0 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick1-router, role: 14, reason: "R-brick 1 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick2-router, role: 14, reason: "R-brick 2 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick3-router, role: 14, reason: "R-brick 3 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick4-router, role: 14, reason: "R-brick 4 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick5-router, role: 14, reason: "R-brick 5 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick8-router, role: 14, reason: "R-brick 8 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick9-router, role: 14, reason: "R-brick 9 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick10-router, role: 14, reason: "R-brick 10 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick11-router, role: 14, reason: "R-brick 11 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick12-router, role: 14, reason: "R-brick 12 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick13-router, role: 14, reason: "R-brick 13 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick16-router, role: 14, reason: "R-brick 16 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick17-router, role: 14, reason: "R-brick 17 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick18-router, role: 14, reason: "R-brick 18 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick19-router, role: 14, reason: "R-brick 19 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick20-router, role: 14, reason: "R-brick 20 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick21-router, role: 14, reason: "R-brick 21 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick22-router, role: 14, reason: "R-brick 22 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          - {component: rbrick23-router, role: 14, reason: "R-brick 23 is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."}
+          # @end
+        initial_module_numbers:
+          # @generated layer-cx-numbers
+          - {component: cx0-chassis, number: 7, reason: "Model choice: module number 7. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx1-chassis, number: 11, reason: "Model choice: module number 11. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx2-chassis, number: 7, reason: "Model choice: module number 7. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx3-chassis, number: 11, reason: "Model choice: module number 11. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx4-chassis, number: 7, reason: "Model choice: module number 7. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx5-chassis, number: 11, reason: "Model choice: module number 11. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx6-chassis, number: 7, reason: "Model choice: module number 7. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx7-chassis, number: 11, reason: "Model choice: module number 11. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx8-chassis, number: 15, reason: "Model choice: module number 15. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx9-chassis, number: 19, reason: "Model choice: module number 19. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx10-chassis, number: 15, reason: "Model choice: module number 15. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx11-chassis, number: 19, reason: "Model choice: module number 19. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx12-chassis, number: 15, reason: "Model choice: module number 15. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx13-chassis, number: 19, reason: "Model choice: module number 19. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx14-chassis, number: 15, reason: "Model choice: module number 15. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx15-chassis, number: 19, reason: "Model choice: module number 19. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx16-chassis, number: 23, reason: "Model choice: module number 23. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx17-chassis, number: 27, reason: "Model choice: module number 27. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx18-chassis, number: 23, reason: "Model choice: module number 23. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx19-chassis, number: 27, reason: "Model choice: module number 27. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx20-chassis, number: 23, reason: "Model choice: module number 23. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          - {component: cx21-chassis, number: 27, reason: "Model choice: module number 27. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."}
+          # @end
+          - {component: ibrick-brick, number: 3, reason: "Model choice: a distinct module number for the I-brick."}
+          # @generated layer-router-numbers
+          - {component: rbrick0-brick, number: 8, reason: "Model choice: module number 8; only distinctness is needed."}
+          - {component: rbrick1-brick, number: 10, reason: "Model choice: module number 10; only distinctness is needed."}
+          - {component: rbrick2-brick, number: 16, reason: "Model choice: module number 16; only distinctness is needed."}
+          - {component: rbrick3-brick, number: 18, reason: "Model choice: module number 18; only distinctness is needed."}
+          - {component: rbrick4-brick, number: 24, reason: "Model choice: module number 24; only distinctness is needed."}
+          - {component: rbrick5-brick, number: 26, reason: "Model choice: module number 26; only distinctness is needed."}
+          - {component: rbrick8-brick, number: 8, reason: "Model choice: module number 8; only distinctness is needed."}
+          - {component: rbrick9-brick, number: 10, reason: "Model choice: module number 10; only distinctness is needed."}
+          - {component: rbrick10-brick, number: 16, reason: "Model choice: module number 16; only distinctness is needed."}
+          - {component: rbrick11-brick, number: 18, reason: "Model choice: module number 18; only distinctness is needed."}
+          - {component: rbrick12-brick, number: 24, reason: "Model choice: module number 24; only distinctness is needed."}
+          - {component: rbrick13-brick, number: 26, reason: "Model choice: module number 26; only distinctness is needed."}
+          - {component: rbrick16-brick, number: 32, reason: "Model choice: module number 32; only distinctness is needed."}
+          - {component: rbrick17-brick, number: 34, reason: "Model choice: module number 34; only distinctness is needed."}
+          - {component: rbrick18-brick, number: 36, reason: "Model choice: module number 36; only distinctness is needed."}
+          - {component: rbrick19-brick, number: 38, reason: "Model choice: module number 38; only distinctness is needed."}
+          - {component: rbrick20-brick, number: 32, reason: "Model choice: module number 32; only distinctness is needed."}
+          - {component: rbrick21-brick, number: 34, reason: "Model choice: module number 34; only distinctness is needed."}
+          - {component: rbrick22-brick, number: 36, reason: "Model choice: module number 36; only distinctness is needed."}
+          - {component: rbrick23-brick, number: 38, reason: "Model choice: module number 38; only distinctness is needed."}
+          # @end
+        synthetic_identities:
+          # @generated layer-node-identities
+          - component: cx0-node0-bedrock
+            serial: "0x51454d554e00"
+            reason: Synthetic node identity N0; not hardware evidence.
+          - component: cx0-node1-bedrock
+            serial: "0x51454d554e01"
+            reason: Synthetic node identity N1; not hardware evidence.
+          - component: cx0-node2-bedrock
+            serial: "0x51454d554e02"
+            reason: Synthetic node identity N2; not hardware evidence.
+          - component: cx0-node3-bedrock
+            serial: "0x51454d554e03"
+            reason: Synthetic node identity N3; not hardware evidence.
+          - component: cx1-node0-bedrock
+            serial: "0x51454d554e04"
+            reason: Synthetic node identity N4; not hardware evidence.
+          - component: cx1-node1-bedrock
+            serial: "0x51454d554e05"
+            reason: Synthetic node identity N5; not hardware evidence.
+          - component: cx1-node2-bedrock
+            serial: "0x51454d554e06"
+            reason: Synthetic node identity N6; not hardware evidence.
+          - component: cx1-node3-bedrock
+            serial: "0x51454d554e07"
+            reason: Synthetic node identity N7; not hardware evidence.
+          - component: cx2-node0-bedrock
+            serial: "0x51454d554e08"
+            reason: Synthetic node identity N8; not hardware evidence.
+          - component: cx2-node1-bedrock
+            serial: "0x51454d554e09"
+            reason: Synthetic node identity N9; not hardware evidence.
+          - component: cx2-node2-bedrock
+            serial: "0x51454d554e0a"
+            reason: Synthetic node identity N10; not hardware evidence.
+          - component: cx2-node3-bedrock
+            serial: "0x51454d554e0b"
+            reason: Synthetic node identity N11; not hardware evidence.
+          - component: cx3-node0-bedrock
+            serial: "0x51454d554e0c"
+            reason: Synthetic node identity N12; not hardware evidence.
+          - component: cx3-node1-bedrock
+            serial: "0x51454d554e0d"
+            reason: Synthetic node identity N13; not hardware evidence.
+          - component: cx3-node2-bedrock
+            serial: "0x51454d554e0e"
+            reason: Synthetic node identity N14; not hardware evidence.
+          - component: cx3-node3-bedrock
+            serial: "0x51454d554e0f"
+            reason: Synthetic node identity N15; not hardware evidence.
+          - component: cx4-node0-bedrock
+            serial: "0x51454d554e10"
+            reason: Synthetic node identity N16; not hardware evidence.
+          - component: cx4-node1-bedrock
+            serial: "0x51454d554e11"
+            reason: Synthetic node identity N17; not hardware evidence.
+          - component: cx4-node2-bedrock
+            serial: "0x51454d554e12"
+            reason: Synthetic node identity N18; not hardware evidence.
+          - component: cx4-node3-bedrock
+            serial: "0x51454d554e13"
+            reason: Synthetic node identity N19; not hardware evidence.
+          - component: cx5-node0-bedrock
+            serial: "0x51454d554e14"
+            reason: Synthetic node identity N20; not hardware evidence.
+          - component: cx5-node1-bedrock
+            serial: "0x51454d554e15"
+            reason: Synthetic node identity N21; not hardware evidence.
+          - component: cx5-node2-bedrock
+            serial: "0x51454d554e16"
+            reason: Synthetic node identity N22; not hardware evidence.
+          - component: cx5-node3-bedrock
+            serial: "0x51454d554e17"
+            reason: Synthetic node identity N23; not hardware evidence.
+          - component: cx6-node0-bedrock
+            serial: "0x51454d554e18"
+            reason: Synthetic node identity N24; not hardware evidence.
+          - component: cx6-node1-bedrock
+            serial: "0x51454d554e19"
+            reason: Synthetic node identity N25; not hardware evidence.
+          - component: cx6-node2-bedrock
+            serial: "0x51454d554e1a"
+            reason: Synthetic node identity N26; not hardware evidence.
+          - component: cx6-node3-bedrock
+            serial: "0x51454d554e1b"
+            reason: Synthetic node identity N27; not hardware evidence.
+          - component: cx7-node0-bedrock
+            serial: "0x51454d554e1c"
+            reason: Synthetic node identity N28; not hardware evidence.
+          - component: cx7-node1-bedrock
+            serial: "0x51454d554e1d"
+            reason: Synthetic node identity N29; not hardware evidence.
+          - component: cx7-node2-bedrock
+            serial: "0x51454d554e1e"
+            reason: Synthetic node identity N30; not hardware evidence.
+          - component: cx7-node3-bedrock
+            serial: "0x51454d554e1f"
+            reason: Synthetic node identity N31; not hardware evidence.
+          - component: cx8-node0-bedrock
+            serial: "0x51454d554e20"
+            reason: Synthetic node identity N32; not hardware evidence.
+          - component: cx8-node1-bedrock
+            serial: "0x51454d554e21"
+            reason: Synthetic node identity N33; not hardware evidence.
+          - component: cx8-node2-bedrock
+            serial: "0x51454d554e22"
+            reason: Synthetic node identity N34; not hardware evidence.
+          - component: cx8-node3-bedrock
+            serial: "0x51454d554e23"
+            reason: Synthetic node identity N35; not hardware evidence.
+          - component: cx9-node0-bedrock
+            serial: "0x51454d554e24"
+            reason: Synthetic node identity N36; not hardware evidence.
+          - component: cx9-node1-bedrock
+            serial: "0x51454d554e25"
+            reason: Synthetic node identity N37; not hardware evidence.
+          - component: cx9-node2-bedrock
+            serial: "0x51454d554e26"
+            reason: Synthetic node identity N38; not hardware evidence.
+          - component: cx9-node3-bedrock
+            serial: "0x51454d554e27"
+            reason: Synthetic node identity N39; not hardware evidence.
+          - component: cx10-node0-bedrock
+            serial: "0x51454d554e28"
+            reason: Synthetic node identity N40; not hardware evidence.
+          - component: cx10-node1-bedrock
+            serial: "0x51454d554e29"
+            reason: Synthetic node identity N41; not hardware evidence.
+          - component: cx10-node2-bedrock
+            serial: "0x51454d554e2a"
+            reason: Synthetic node identity N42; not hardware evidence.
+          - component: cx10-node3-bedrock
+            serial: "0x51454d554e2b"
+            reason: Synthetic node identity N43; not hardware evidence.
+          - component: cx11-node0-bedrock
+            serial: "0x51454d554e2c"
+            reason: Synthetic node identity N44; not hardware evidence.
+          - component: cx11-node1-bedrock
+            serial: "0x51454d554e2d"
+            reason: Synthetic node identity N45; not hardware evidence.
+          - component: cx11-node2-bedrock
+            serial: "0x51454d554e2e"
+            reason: Synthetic node identity N46; not hardware evidence.
+          - component: cx11-node3-bedrock
+            serial: "0x51454d554e2f"
+            reason: Synthetic node identity N47; not hardware evidence.
+          - component: cx12-node0-bedrock
+            serial: "0x51454d554e30"
+            reason: Synthetic node identity N48; not hardware evidence.
+          - component: cx12-node1-bedrock
+            serial: "0x51454d554e31"
+            reason: Synthetic node identity N49; not hardware evidence.
+          - component: cx12-node2-bedrock
+            serial: "0x51454d554e32"
+            reason: Synthetic node identity N50; not hardware evidence.
+          - component: cx12-node3-bedrock
+            serial: "0x51454d554e33"
+            reason: Synthetic node identity N51; not hardware evidence.
+          - component: cx13-node0-bedrock
+            serial: "0x51454d554e34"
+            reason: Synthetic node identity N52; not hardware evidence.
+          - component: cx13-node1-bedrock
+            serial: "0x51454d554e35"
+            reason: Synthetic node identity N53; not hardware evidence.
+          - component: cx13-node2-bedrock
+            serial: "0x51454d554e36"
+            reason: Synthetic node identity N54; not hardware evidence.
+          - component: cx13-node3-bedrock
+            serial: "0x51454d554e37"
+            reason: Synthetic node identity N55; not hardware evidence.
+          - component: cx14-node0-bedrock
+            serial: "0x51454d554e38"
+            reason: Synthetic node identity N56; not hardware evidence.
+          - component: cx14-node1-bedrock
+            serial: "0x51454d554e39"
+            reason: Synthetic node identity N57; not hardware evidence.
+          - component: cx14-node2-bedrock
+            serial: "0x51454d554e3a"
+            reason: Synthetic node identity N58; not hardware evidence.
+          - component: cx14-node3-bedrock
+            serial: "0x51454d554e3b"
+            reason: Synthetic node identity N59; not hardware evidence.
+          - component: cx15-node0-bedrock
+            serial: "0x51454d554e3c"
+            reason: Synthetic node identity N60; not hardware evidence.
+          - component: cx15-node1-bedrock
+            serial: "0x51454d554e3d"
+            reason: Synthetic node identity N61; not hardware evidence.
+          - component: cx15-node2-bedrock
+            serial: "0x51454d554e3e"
+            reason: Synthetic node identity N62; not hardware evidence.
+          - component: cx15-node3-bedrock
+            serial: "0x51454d554e3f"
+            reason: Synthetic node identity N63; not hardware evidence.
+          - component: cx16-node0-bedrock
+            serial: "0x51454d554e40"
+            reason: Synthetic node identity N64; not hardware evidence.
+          - component: cx16-node1-bedrock
+            serial: "0x51454d554e41"
+            reason: Synthetic node identity N65; not hardware evidence.
+          - component: cx16-node2-bedrock
+            serial: "0x51454d554e42"
+            reason: Synthetic node identity N66; not hardware evidence.
+          - component: cx16-node3-bedrock
+            serial: "0x51454d554e43"
+            reason: Synthetic node identity N67; not hardware evidence.
+          - component: cx17-node0-bedrock
+            serial: "0x51454d554e44"
+            reason: Synthetic node identity N68; not hardware evidence.
+          - component: cx17-node1-bedrock
+            serial: "0x51454d554e45"
+            reason: Synthetic node identity N69; not hardware evidence.
+          - component: cx17-node2-bedrock
+            serial: "0x51454d554e46"
+            reason: Synthetic node identity N70; not hardware evidence.
+          - component: cx17-node3-bedrock
+            serial: "0x51454d554e47"
+            reason: Synthetic node identity N71; not hardware evidence.
+          - component: cx18-node0-bedrock
+            serial: "0x51454d554e48"
+            reason: Synthetic node identity N72; not hardware evidence.
+          - component: cx18-node1-bedrock
+            serial: "0x51454d554e49"
+            reason: Synthetic node identity N73; not hardware evidence.
+          - component: cx18-node2-bedrock
+            serial: "0x51454d554e4a"
+            reason: Synthetic node identity N74; not hardware evidence.
+          - component: cx18-node3-bedrock
+            serial: "0x51454d554e4b"
+            reason: Synthetic node identity N75; not hardware evidence.
+          - component: cx19-node0-bedrock
+            serial: "0x51454d554e4c"
+            reason: Synthetic node identity N76; not hardware evidence.
+          - component: cx19-node1-bedrock
+            serial: "0x51454d554e4d"
+            reason: Synthetic node identity N77; not hardware evidence.
+          - component: cx19-node2-bedrock
+            serial: "0x51454d554e4e"
+            reason: Synthetic node identity N78; not hardware evidence.
+          - component: cx19-node3-bedrock
+            serial: "0x51454d554e4f"
+            reason: Synthetic node identity N79; not hardware evidence.
+          - component: cx20-node0-bedrock
+            serial: "0x51454d554e50"
+            reason: Synthetic node identity N80; not hardware evidence.
+          - component: cx20-node1-bedrock
+            serial: "0x51454d554e51"
+            reason: Synthetic node identity N81; not hardware evidence.
+          - component: cx20-node2-bedrock
+            serial: "0x51454d554e52"
+            reason: Synthetic node identity N82; not hardware evidence.
+          - component: cx20-node3-bedrock
+            serial: "0x51454d554e53"
+            reason: Synthetic node identity N83; not hardware evidence.
+          - component: cx21-node0-bedrock
+            serial: "0x51454d554e54"
+            reason: Synthetic node identity N84; not hardware evidence.
+          - component: cx21-node1-bedrock
+            serial: "0x51454d554e55"
+            reason: Synthetic node identity N85; not hardware evidence.
+          - component: cx21-node2-bedrock
+            serial: "0x51454d554e56"
+            reason: Synthetic node identity N86; not hardware evidence.
+          - component: cx21-node3-bedrock
+            serial: "0x51454d554e57"
+            reason: Synthetic node identity N87; not hardware evidence.
+          # @end
+          - component: ibrick-xbridge
+            serial: "0x51454d555800"
+            reason: Synthetic I-brick XBridge identity; no physical barcode is claimed.
+          - component: ibrick-ioc3
+            serial: "0x5e7454d55000"
+            reason: Synthetic I-brick IOC3 identity; no physical barcode is claimed.
+          # @generated layer-cx-router-identities
+          - component: cx0-router
+            serial: "0x51454d555200"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx1-router
+            serial: "0x51454d555201"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx2-router
+            serial: "0x51454d555202"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx3-router
+            serial: "0x51454d555203"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx4-router
+            serial: "0x51454d555204"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx5-router
+            serial: "0x51454d555205"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx6-router
+            serial: "0x51454d555206"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx7-router
+            serial: "0x51454d555207"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx8-router
+            serial: "0x51454d555208"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx9-router
+            serial: "0x51454d555209"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx10-router
+            serial: "0x51454d55520a"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx11-router
+            serial: "0x51454d55520b"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx12-router
+            serial: "0x51454d55520c"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx13-router
+            serial: "0x51454d55520d"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx14-router
+            serial: "0x51454d55520e"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx15-router
+            serial: "0x51454d55520f"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx16-router
+            serial: "0x51454d555210"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx17-router
+            serial: "0x51454d555211"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx18-router
+            serial: "0x51454d555212"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx19-router
+            serial: "0x51454d555213"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx20-router
+            serial: "0x51454d555214"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: cx21-router
+            serial: "0x51454d555215"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          # @end
+          # @generated layer-r-router-identities
+          - component: rbrick0-router
+            serial: "0x51454d555240"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick1-router
+            serial: "0x51454d555241"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick2-router
+            serial: "0x51454d555242"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick3-router
+            serial: "0x51454d555243"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick4-router
+            serial: "0x51454d555244"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick5-router
+            serial: "0x51454d555245"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick8-router
+            serial: "0x51454d555246"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick9-router
+            serial: "0x51454d555247"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick10-router
+            serial: "0x51454d555248"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick11-router
+            serial: "0x51454d555249"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick12-router
+            serial: "0x51454d55524a"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick13-router
+            serial: "0x51454d55524b"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick16-router
+            serial: "0x51454d55524c"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick17-router
+            serial: "0x51454d55524d"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick18-router
+            serial: "0x51454d55524e"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick19-router
+            serial: "0x51454d55524f"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick20-router
+            serial: "0x51454d555250"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick21-router
+            serial: "0x51454d555251"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick22-router
+            serial: "0x51454d555252"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          - component: rbrick23-router
+            serial: "0x51454d555253"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+          # @end
+      harness:
+        console: l1-uart
+        prom_dialogue: ip35-l1-prompt
+        default_cpu_model: R16000
+        # The I-brick's Fibre Channel card's private loop: a boot disk
+        # there is a loop port, named by the launcher's port_wwn and wwn.
+        netboot_adapter: ioc3-ethernet
+        default_topology: origin3200
+        supported_guests: [irix]
+        install_media: [netboot]
+        provenance: derived
+        sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata]
+    evidence_policy: strict
+    components:
+      - id: rack-001
+        name: Origin 3900 compute rack 001
+        kind: chassis
+        provenance: vendor-document
+        description: A rack of the Origin 3900, laid out as the partitioning guide's Figure 1-2.
+        sources: [007-4426-001-figures]
+      - id: rack-002
+        name: Origin 3900 compute rack 002
+        kind: chassis
+        provenance: vendor-document
+        description: A rack of the Origin 3900, laid out as the partitioning guide's Figure 1-2.
+        sources: [007-4426-001-figures]
+      - id: rack-003
+        name: Origin 3900 compute rack 003
+        kind: chassis
+        provenance: vendor-document
+        description: A rack of the Origin 3900, laid out as the partitioning guide's Figure 1-2.
+        sources: [007-4426-001-figures]
+      - id: rack-004
+        name: Origin 3900 compute rack 004
+        kind: chassis
+        provenance: vendor-document
+        description: A rack of the Origin 3900, laid out as the partitioning guide's Figure 1-2.
+        sources: [007-4426-001-figures]
+      - id: rack-101
+        name: Origin 3900 router rack 101
+        kind: chassis
+        provenance: vendor-document
+        description: A rack of the Origin 3900, laid out as the partitioning guide's Figure 1-2.
+        sources: [007-4426-001-figures]
+      - id: rack-102
+        name: Origin 3900 router rack 102
+        kind: chassis
+        provenance: vendor-document
+        description: A rack of the Origin 3900, laid out as the partitioning guide's Figure 1-2.
+        sources: [007-4426-001-figures]
+    buses:
+      # @generated layer-link-buses
+      - id: cx-link-0-1-1
+        name: NUMAlink 3 cable, Cx-brick 0 port 1 to Cx-brick 1 port 1
+        kind: fabric
+        master: cx0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-0-1-6
+        name: NUMAlink 3 cable, Cx-brick 0 port 6 to Cx-brick 1 port 6
+        kind: fabric
+        master: cx0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-2-3-1
+        name: NUMAlink 3 cable, Cx-brick 2 port 1 to Cx-brick 3 port 1
+        kind: fabric
+        master: cx2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-2-3-6
+        name: NUMAlink 3 cable, Cx-brick 2 port 6 to Cx-brick 3 port 6
+        kind: fabric
+        master: cx2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-4-5-1
+        name: NUMAlink 3 cable, Cx-brick 4 port 1 to Cx-brick 5 port 1
+        kind: fabric
+        master: cx4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-4-5-6
+        name: NUMAlink 3 cable, Cx-brick 4 port 6 to Cx-brick 5 port 6
+        kind: fabric
+        master: cx4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-6-7-1
+        name: NUMAlink 3 cable, Cx-brick 6 port 1 to Cx-brick 7 port 1
+        kind: fabric
+        master: cx6-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-6-7-6
+        name: NUMAlink 3 cable, Cx-brick 6 port 6 to Cx-brick 7 port 6
+        kind: fabric
+        master: cx6-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-8-9-1
+        name: NUMAlink 3 cable, Cx-brick 8 port 1 to Cx-brick 9 port 1
+        kind: fabric
+        master: cx8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-8-9-6
+        name: NUMAlink 3 cable, Cx-brick 8 port 6 to Cx-brick 9 port 6
+        kind: fabric
+        master: cx8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-10-11-1
+        name: NUMAlink 3 cable, Cx-brick 10 port 1 to Cx-brick 11 port 1
+        kind: fabric
+        master: cx10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-10-11-6
+        name: NUMAlink 3 cable, Cx-brick 10 port 6 to Cx-brick 11 port 6
+        kind: fabric
+        master: cx10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-12-13-1
+        name: NUMAlink 3 cable, Cx-brick 12 port 1 to Cx-brick 13 port 1
+        kind: fabric
+        master: cx12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-12-13-6
+        name: NUMAlink 3 cable, Cx-brick 12 port 6 to Cx-brick 13 port 6
+        kind: fabric
+        master: cx12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-14-15-1
+        name: NUMAlink 3 cable, Cx-brick 14 port 1 to Cx-brick 15 port 1
+        kind: fabric
+        master: cx14-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-14-15-6
+        name: NUMAlink 3 cable, Cx-brick 14 port 6 to Cx-brick 15 port 6
+        kind: fabric
+        master: cx14-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-16-17-1
+        name: NUMAlink 3 cable, Cx-brick 16 port 1 to Cx-brick 17 port 1
+        kind: fabric
+        master: cx16-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-16-17-6
+        name: NUMAlink 3 cable, Cx-brick 16 port 6 to Cx-brick 17 port 6
+        kind: fabric
+        master: cx16-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-18-19-1
+        name: NUMAlink 3 cable, Cx-brick 18 port 1 to Cx-brick 19 port 1
+        kind: fabric
+        master: cx18-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-18-19-6
+        name: NUMAlink 3 cable, Cx-brick 18 port 6 to Cx-brick 19 port 6
+        kind: fabric
+        master: cx18-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-20-21-1
+        name: NUMAlink 3 cable, Cx-brick 20 port 1 to Cx-brick 21 port 1
+        kind: fabric
+        master: cx20-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-20-21-6
+        name: NUMAlink 3 cable, Cx-brick 20 port 6 to Cx-brick 21 port 6
+        kind: fabric
+        master: cx20-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-0-r0-7
+        name: NUMAlink 3 cable, Cx-brick 0 port 7 to R-brick 0 port 1
+        kind: fabric
+        master: cx0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-0-r8-8
+        name: NUMAlink 3 cable, Cx-brick 0 port 8 to R-brick 8 port 1
+        kind: fabric
+        master: cx0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-1-r0-7
+        name: NUMAlink 3 cable, Cx-brick 1 port 7 to R-brick 0 port 2
+        kind: fabric
+        master: cx1-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-1-r8-8
+        name: NUMAlink 3 cable, Cx-brick 1 port 8 to R-brick 8 port 2
+        kind: fabric
+        master: cx1-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-2-r0-7
+        name: NUMAlink 3 cable, Cx-brick 2 port 7 to R-brick 0 port 3
+        kind: fabric
+        master: cx2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-2-r8-8
+        name: NUMAlink 3 cable, Cx-brick 2 port 8 to R-brick 8 port 3
+        kind: fabric
+        master: cx2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-3-r0-7
+        name: NUMAlink 3 cable, Cx-brick 3 port 7 to R-brick 0 port 4
+        kind: fabric
+        master: cx3-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-3-r8-8
+        name: NUMAlink 3 cable, Cx-brick 3 port 8 to R-brick 8 port 4
+        kind: fabric
+        master: cx3-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-4-r1-7
+        name: NUMAlink 3 cable, Cx-brick 4 port 7 to R-brick 1 port 1
+        kind: fabric
+        master: cx4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-4-r9-8
+        name: NUMAlink 3 cable, Cx-brick 4 port 8 to R-brick 9 port 1
+        kind: fabric
+        master: cx4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-5-r1-7
+        name: NUMAlink 3 cable, Cx-brick 5 port 7 to R-brick 1 port 2
+        kind: fabric
+        master: cx5-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-5-r9-8
+        name: NUMAlink 3 cable, Cx-brick 5 port 8 to R-brick 9 port 2
+        kind: fabric
+        master: cx5-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-6-r1-7
+        name: NUMAlink 3 cable, Cx-brick 6 port 7 to R-brick 1 port 3
+        kind: fabric
+        master: cx6-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-6-r9-8
+        name: NUMAlink 3 cable, Cx-brick 6 port 8 to R-brick 9 port 3
+        kind: fabric
+        master: cx6-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-7-r1-7
+        name: NUMAlink 3 cable, Cx-brick 7 port 7 to R-brick 1 port 4
+        kind: fabric
+        master: cx7-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-7-r9-8
+        name: NUMAlink 3 cable, Cx-brick 7 port 8 to R-brick 9 port 4
+        kind: fabric
+        master: cx7-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-8-r2-7
+        name: NUMAlink 3 cable, Cx-brick 8 port 7 to R-brick 2 port 1
+        kind: fabric
+        master: cx8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-8-r10-8
+        name: NUMAlink 3 cable, Cx-brick 8 port 8 to R-brick 10 port 1
+        kind: fabric
+        master: cx8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-9-r2-7
+        name: NUMAlink 3 cable, Cx-brick 9 port 7 to R-brick 2 port 2
+        kind: fabric
+        master: cx9-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-9-r10-8
+        name: NUMAlink 3 cable, Cx-brick 9 port 8 to R-brick 10 port 2
+        kind: fabric
+        master: cx9-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-10-r2-7
+        name: NUMAlink 3 cable, Cx-brick 10 port 7 to R-brick 2 port 3
+        kind: fabric
+        master: cx10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-10-r10-8
+        name: NUMAlink 3 cable, Cx-brick 10 port 8 to R-brick 10 port 3
+        kind: fabric
+        master: cx10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-11-r2-7
+        name: NUMAlink 3 cable, Cx-brick 11 port 7 to R-brick 2 port 4
+        kind: fabric
+        master: cx11-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-11-r10-8
+        name: NUMAlink 3 cable, Cx-brick 11 port 8 to R-brick 10 port 4
+        kind: fabric
+        master: cx11-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-12-r3-7
+        name: NUMAlink 3 cable, Cx-brick 12 port 7 to R-brick 3 port 1
+        kind: fabric
+        master: cx12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-12-r11-8
+        name: NUMAlink 3 cable, Cx-brick 12 port 8 to R-brick 11 port 1
+        kind: fabric
+        master: cx12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-13-r3-7
+        name: NUMAlink 3 cable, Cx-brick 13 port 7 to R-brick 3 port 2
+        kind: fabric
+        master: cx13-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-13-r11-8
+        name: NUMAlink 3 cable, Cx-brick 13 port 8 to R-brick 11 port 2
+        kind: fabric
+        master: cx13-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-14-r3-7
+        name: NUMAlink 3 cable, Cx-brick 14 port 7 to R-brick 3 port 3
+        kind: fabric
+        master: cx14-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-14-r11-8
+        name: NUMAlink 3 cable, Cx-brick 14 port 8 to R-brick 11 port 3
+        kind: fabric
+        master: cx14-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-15-r3-7
+        name: NUMAlink 3 cable, Cx-brick 15 port 7 to R-brick 3 port 4
+        kind: fabric
+        master: cx15-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-15-r11-8
+        name: NUMAlink 3 cable, Cx-brick 15 port 8 to R-brick 11 port 4
+        kind: fabric
+        master: cx15-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-16-r4-7
+        name: NUMAlink 3 cable, Cx-brick 16 port 7 to R-brick 4 port 1
+        kind: fabric
+        master: cx16-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-16-r12-8
+        name: NUMAlink 3 cable, Cx-brick 16 port 8 to R-brick 12 port 1
+        kind: fabric
+        master: cx16-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-17-r4-7
+        name: NUMAlink 3 cable, Cx-brick 17 port 7 to R-brick 4 port 2
+        kind: fabric
+        master: cx17-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-17-r12-8
+        name: NUMAlink 3 cable, Cx-brick 17 port 8 to R-brick 12 port 2
+        kind: fabric
+        master: cx17-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-18-r4-7
+        name: NUMAlink 3 cable, Cx-brick 18 port 7 to R-brick 4 port 3
+        kind: fabric
+        master: cx18-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-18-r12-8
+        name: NUMAlink 3 cable, Cx-brick 18 port 8 to R-brick 12 port 3
+        kind: fabric
+        master: cx18-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-19-r4-7
+        name: NUMAlink 3 cable, Cx-brick 19 port 7 to R-brick 4 port 4
+        kind: fabric
+        master: cx19-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-19-r12-8
+        name: NUMAlink 3 cable, Cx-brick 19 port 8 to R-brick 12 port 4
+        kind: fabric
+        master: cx19-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-20-r5-7
+        name: NUMAlink 3 cable, Cx-brick 20 port 7 to R-brick 5 port 1
+        kind: fabric
+        master: cx20-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-20-r13-8
+        name: NUMAlink 3 cable, Cx-brick 20 port 8 to R-brick 13 port 1
+        kind: fabric
+        master: cx20-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-21-r5-7
+        name: NUMAlink 3 cable, Cx-brick 21 port 7 to R-brick 5 port 2
+        kind: fabric
+        master: cx21-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: cx-link-21-r13-8
+        name: NUMAlink 3 cable, Cx-brick 21 port 8 to R-brick 13 port 2
+        kind: fabric
+        master: cx21-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-0-16-5-1
+        name: NUMAlink 3 cable, R-brick 0 port 5 to R-brick 16 port 1
+        kind: fabric
+        master: rbrick0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-0-17-6-1
+        name: NUMAlink 3 cable, R-brick 0 port 6 to R-brick 17 port 1
+        kind: fabric
+        master: rbrick0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-0-18-7-1
+        name: NUMAlink 3 cable, R-brick 0 port 7 to R-brick 18 port 1
+        kind: fabric
+        master: rbrick0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-0-19-8-1
+        name: NUMAlink 3 cable, R-brick 0 port 8 to R-brick 19 port 1
+        kind: fabric
+        master: rbrick0-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-1-16-5-2
+        name: NUMAlink 3 cable, R-brick 1 port 5 to R-brick 16 port 2
+        kind: fabric
+        master: rbrick1-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-1-17-6-2
+        name: NUMAlink 3 cable, R-brick 1 port 6 to R-brick 17 port 2
+        kind: fabric
+        master: rbrick1-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-1-18-7-2
+        name: NUMAlink 3 cable, R-brick 1 port 7 to R-brick 18 port 2
+        kind: fabric
+        master: rbrick1-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-1-19-8-2
+        name: NUMAlink 3 cable, R-brick 1 port 8 to R-brick 19 port 2
+        kind: fabric
+        master: rbrick1-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-2-16-5-3
+        name: NUMAlink 3 cable, R-brick 2 port 5 to R-brick 16 port 3
+        kind: fabric
+        master: rbrick2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-2-17-6-3
+        name: NUMAlink 3 cable, R-brick 2 port 6 to R-brick 17 port 3
+        kind: fabric
+        master: rbrick2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-2-18-7-3
+        name: NUMAlink 3 cable, R-brick 2 port 7 to R-brick 18 port 3
+        kind: fabric
+        master: rbrick2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-2-19-8-3
+        name: NUMAlink 3 cable, R-brick 2 port 8 to R-brick 19 port 3
+        kind: fabric
+        master: rbrick2-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-3-16-5-4
+        name: NUMAlink 3 cable, R-brick 3 port 5 to R-brick 16 port 4
+        kind: fabric
+        master: rbrick3-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-3-17-6-4
+        name: NUMAlink 3 cable, R-brick 3 port 6 to R-brick 17 port 4
+        kind: fabric
+        master: rbrick3-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-3-18-7-4
+        name: NUMAlink 3 cable, R-brick 3 port 7 to R-brick 18 port 4
+        kind: fabric
+        master: rbrick3-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-3-19-8-4
+        name: NUMAlink 3 cable, R-brick 3 port 8 to R-brick 19 port 4
+        kind: fabric
+        master: rbrick3-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-4-16-5-5
+        name: NUMAlink 3 cable, R-brick 4 port 5 to R-brick 16 port 5
+        kind: fabric
+        master: rbrick4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-4-17-6-5
+        name: NUMAlink 3 cable, R-brick 4 port 6 to R-brick 17 port 5
+        kind: fabric
+        master: rbrick4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-4-18-7-5
+        name: NUMAlink 3 cable, R-brick 4 port 7 to R-brick 18 port 5
+        kind: fabric
+        master: rbrick4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-4-19-8-5
+        name: NUMAlink 3 cable, R-brick 4 port 8 to R-brick 19 port 5
+        kind: fabric
+        master: rbrick4-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-5-16-5-6
+        name: NUMAlink 3 cable, R-brick 5 port 5 to R-brick 16 port 6
+        kind: fabric
+        master: rbrick5-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-5-17-6-6
+        name: NUMAlink 3 cable, R-brick 5 port 6 to R-brick 17 port 6
+        kind: fabric
+        master: rbrick5-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-5-18-7-6
+        name: NUMAlink 3 cable, R-brick 5 port 7 to R-brick 18 port 6
+        kind: fabric
+        master: rbrick5-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-5-19-8-6
+        name: NUMAlink 3 cable, R-brick 5 port 8 to R-brick 19 port 6
+        kind: fabric
+        master: rbrick5-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-8-20-5-1
+        name: NUMAlink 3 cable, R-brick 8 port 5 to R-brick 20 port 1
+        kind: fabric
+        master: rbrick8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-8-21-6-1
+        name: NUMAlink 3 cable, R-brick 8 port 6 to R-brick 21 port 1
+        kind: fabric
+        master: rbrick8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-8-22-7-1
+        name: NUMAlink 3 cable, R-brick 8 port 7 to R-brick 22 port 1
+        kind: fabric
+        master: rbrick8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-8-23-8-1
+        name: NUMAlink 3 cable, R-brick 8 port 8 to R-brick 23 port 1
+        kind: fabric
+        master: rbrick8-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-9-20-5-2
+        name: NUMAlink 3 cable, R-brick 9 port 5 to R-brick 20 port 2
+        kind: fabric
+        master: rbrick9-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-9-21-6-2
+        name: NUMAlink 3 cable, R-brick 9 port 6 to R-brick 21 port 2
+        kind: fabric
+        master: rbrick9-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-9-22-7-2
+        name: NUMAlink 3 cable, R-brick 9 port 7 to R-brick 22 port 2
+        kind: fabric
+        master: rbrick9-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-9-23-8-2
+        name: NUMAlink 3 cable, R-brick 9 port 8 to R-brick 23 port 2
+        kind: fabric
+        master: rbrick9-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-10-20-5-3
+        name: NUMAlink 3 cable, R-brick 10 port 5 to R-brick 20 port 3
+        kind: fabric
+        master: rbrick10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-10-21-6-3
+        name: NUMAlink 3 cable, R-brick 10 port 6 to R-brick 21 port 3
+        kind: fabric
+        master: rbrick10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-10-22-7-3
+        name: NUMAlink 3 cable, R-brick 10 port 7 to R-brick 22 port 3
+        kind: fabric
+        master: rbrick10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-10-23-8-3
+        name: NUMAlink 3 cable, R-brick 10 port 8 to R-brick 23 port 3
+        kind: fabric
+        master: rbrick10-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-11-20-5-4
+        name: NUMAlink 3 cable, R-brick 11 port 5 to R-brick 20 port 4
+        kind: fabric
+        master: rbrick11-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-11-21-6-4
+        name: NUMAlink 3 cable, R-brick 11 port 6 to R-brick 21 port 4
+        kind: fabric
+        master: rbrick11-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-11-22-7-4
+        name: NUMAlink 3 cable, R-brick 11 port 7 to R-brick 22 port 4
+        kind: fabric
+        master: rbrick11-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-11-23-8-4
+        name: NUMAlink 3 cable, R-brick 11 port 8 to R-brick 23 port 4
+        kind: fabric
+        master: rbrick11-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-12-20-5-5
+        name: NUMAlink 3 cable, R-brick 12 port 5 to R-brick 20 port 5
+        kind: fabric
+        master: rbrick12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-12-21-6-5
+        name: NUMAlink 3 cable, R-brick 12 port 6 to R-brick 21 port 5
+        kind: fabric
+        master: rbrick12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-12-22-7-5
+        name: NUMAlink 3 cable, R-brick 12 port 7 to R-brick 22 port 5
+        kind: fabric
+        master: rbrick12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-12-23-8-5
+        name: NUMAlink 3 cable, R-brick 12 port 8 to R-brick 23 port 5
+        kind: fabric
+        master: rbrick12-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-13-20-5-6
+        name: NUMAlink 3 cable, R-brick 13 port 5 to R-brick 20 port 6
+        kind: fabric
+        master: rbrick13-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-13-21-6-6
+        name: NUMAlink 3 cable, R-brick 13 port 6 to R-brick 21 port 6
+        kind: fabric
+        master: rbrick13-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-13-22-7-6
+        name: NUMAlink 3 cable, R-brick 13 port 7 to R-brick 22 port 6
+        kind: fabric
+        master: rbrick13-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      - id: router-link-13-23-8-6
+        name: NUMAlink 3 cable, R-brick 13 port 8 to R-brick 23 port 6
+        kind: fabric
+        master: rbrick13-router
+        link: {kind: cable}
+        provenance: vendor-document
+        sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+        notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+      # @end
+    connections:
+      # @generated layer-link-connections
+      - {component: cx0-router, bus: cx-link-0-1-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-router, bus: cx-link-0-1-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-numalink-a, bus: cx-link-0-1-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-numalink-a, bus: cx-link-0-1-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-router, bus: cx-link-0-1-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-router, bus: cx-link-0-1-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-numalink-f, bus: cx-link-0-1-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-numalink-f, bus: cx-link-0-1-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-router, bus: cx-link-2-3-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-router, bus: cx-link-2-3-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-numalink-a, bus: cx-link-2-3-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-numalink-a, bus: cx-link-2-3-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-router, bus: cx-link-2-3-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-router, bus: cx-link-2-3-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-numalink-f, bus: cx-link-2-3-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-numalink-f, bus: cx-link-2-3-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-router, bus: cx-link-4-5-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-router, bus: cx-link-4-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-numalink-a, bus: cx-link-4-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-numalink-a, bus: cx-link-4-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-router, bus: cx-link-4-5-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-router, bus: cx-link-4-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-numalink-f, bus: cx-link-4-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-numalink-f, bus: cx-link-4-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-router, bus: cx-link-6-7-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-router, bus: cx-link-6-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-numalink-a, bus: cx-link-6-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-numalink-a, bus: cx-link-6-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-router, bus: cx-link-6-7-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-router, bus: cx-link-6-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-numalink-f, bus: cx-link-6-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-numalink-f, bus: cx-link-6-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-router, bus: cx-link-8-9-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-router, bus: cx-link-8-9-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-numalink-a, bus: cx-link-8-9-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-numalink-a, bus: cx-link-8-9-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-router, bus: cx-link-8-9-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-router, bus: cx-link-8-9-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-numalink-f, bus: cx-link-8-9-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-numalink-f, bus: cx-link-8-9-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-router, bus: cx-link-10-11-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-router, bus: cx-link-10-11-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-numalink-a, bus: cx-link-10-11-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-numalink-a, bus: cx-link-10-11-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-router, bus: cx-link-10-11-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-router, bus: cx-link-10-11-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-numalink-f, bus: cx-link-10-11-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-numalink-f, bus: cx-link-10-11-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-router, bus: cx-link-12-13-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-router, bus: cx-link-12-13-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-numalink-a, bus: cx-link-12-13-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-numalink-a, bus: cx-link-12-13-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-router, bus: cx-link-12-13-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-router, bus: cx-link-12-13-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-numalink-f, bus: cx-link-12-13-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-numalink-f, bus: cx-link-12-13-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-router, bus: cx-link-14-15-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-router, bus: cx-link-14-15-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-numalink-a, bus: cx-link-14-15-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-numalink-a, bus: cx-link-14-15-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-router, bus: cx-link-14-15-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-router, bus: cx-link-14-15-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-numalink-f, bus: cx-link-14-15-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-numalink-f, bus: cx-link-14-15-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-router, bus: cx-link-16-17-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-router, bus: cx-link-16-17-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-numalink-a, bus: cx-link-16-17-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-numalink-a, bus: cx-link-16-17-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-router, bus: cx-link-16-17-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-router, bus: cx-link-16-17-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-numalink-f, bus: cx-link-16-17-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-numalink-f, bus: cx-link-16-17-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-router, bus: cx-link-18-19-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-router, bus: cx-link-18-19-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-numalink-a, bus: cx-link-18-19-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-numalink-a, bus: cx-link-18-19-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-router, bus: cx-link-18-19-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-router, bus: cx-link-18-19-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-numalink-f, bus: cx-link-18-19-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-numalink-f, bus: cx-link-18-19-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-router, bus: cx-link-20-21-1, role: master, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-router, bus: cx-link-20-21-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-numalink-a, bus: cx-link-20-21-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-numalink-a, bus: cx-link-20-21-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-router, bus: cx-link-20-21-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-router, bus: cx-link-20-21-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-numalink-f, bus: cx-link-20-21-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-numalink-f, bus: cx-link-20-21-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-router, bus: cx-link-0-r0-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: cx-link-0-r0-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-numalink-g, bus: cx-link-0-r0-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-1, bus: cx-link-0-r0-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-router, bus: cx-link-0-r8-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: cx-link-0-r8-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx0-numalink-h, bus: cx-link-0-r8-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-1, bus: cx-link-0-r8-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-router, bus: cx-link-1-r0-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: cx-link-1-r0-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-numalink-g, bus: cx-link-1-r0-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-2, bus: cx-link-1-r0-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-router, bus: cx-link-1-r8-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: cx-link-1-r8-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx1-numalink-h, bus: cx-link-1-r8-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-2, bus: cx-link-1-r8-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-router, bus: cx-link-2-r0-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: cx-link-2-r0-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-numalink-g, bus: cx-link-2-r0-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-3, bus: cx-link-2-r0-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-router, bus: cx-link-2-r8-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: cx-link-2-r8-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx2-numalink-h, bus: cx-link-2-r8-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-3, bus: cx-link-2-r8-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-router, bus: cx-link-3-r0-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: cx-link-3-r0-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-numalink-g, bus: cx-link-3-r0-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-4, bus: cx-link-3-r0-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-router, bus: cx-link-3-r8-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: cx-link-3-r8-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx3-numalink-h, bus: cx-link-3-r8-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-4, bus: cx-link-3-r8-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-router, bus: cx-link-4-r1-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: cx-link-4-r1-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-numalink-g, bus: cx-link-4-r1-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-1, bus: cx-link-4-r1-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-router, bus: cx-link-4-r9-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: cx-link-4-r9-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx4-numalink-h, bus: cx-link-4-r9-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-1, bus: cx-link-4-r9-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-router, bus: cx-link-5-r1-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: cx-link-5-r1-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-numalink-g, bus: cx-link-5-r1-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-2, bus: cx-link-5-r1-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-router, bus: cx-link-5-r9-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: cx-link-5-r9-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx5-numalink-h, bus: cx-link-5-r9-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-2, bus: cx-link-5-r9-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-router, bus: cx-link-6-r1-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: cx-link-6-r1-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-numalink-g, bus: cx-link-6-r1-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-3, bus: cx-link-6-r1-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-router, bus: cx-link-6-r9-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: cx-link-6-r9-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx6-numalink-h, bus: cx-link-6-r9-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-3, bus: cx-link-6-r9-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-router, bus: cx-link-7-r1-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: cx-link-7-r1-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-numalink-g, bus: cx-link-7-r1-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-4, bus: cx-link-7-r1-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-router, bus: cx-link-7-r9-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: cx-link-7-r9-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx7-numalink-h, bus: cx-link-7-r9-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-4, bus: cx-link-7-r9-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-router, bus: cx-link-8-r2-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: cx-link-8-r2-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-numalink-g, bus: cx-link-8-r2-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-1, bus: cx-link-8-r2-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-router, bus: cx-link-8-r10-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: cx-link-8-r10-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx8-numalink-h, bus: cx-link-8-r10-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-1, bus: cx-link-8-r10-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-router, bus: cx-link-9-r2-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: cx-link-9-r2-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-numalink-g, bus: cx-link-9-r2-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-2, bus: cx-link-9-r2-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-router, bus: cx-link-9-r10-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: cx-link-9-r10-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx9-numalink-h, bus: cx-link-9-r10-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-2, bus: cx-link-9-r10-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-router, bus: cx-link-10-r2-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: cx-link-10-r2-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-numalink-g, bus: cx-link-10-r2-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-3, bus: cx-link-10-r2-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-router, bus: cx-link-10-r10-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: cx-link-10-r10-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx10-numalink-h, bus: cx-link-10-r10-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-3, bus: cx-link-10-r10-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-router, bus: cx-link-11-r2-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: cx-link-11-r2-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-numalink-g, bus: cx-link-11-r2-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-4, bus: cx-link-11-r2-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-router, bus: cx-link-11-r10-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: cx-link-11-r10-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx11-numalink-h, bus: cx-link-11-r10-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-4, bus: cx-link-11-r10-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-router, bus: cx-link-12-r3-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: cx-link-12-r3-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-numalink-g, bus: cx-link-12-r3-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-1, bus: cx-link-12-r3-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-router, bus: cx-link-12-r11-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: cx-link-12-r11-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx12-numalink-h, bus: cx-link-12-r11-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-1, bus: cx-link-12-r11-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-router, bus: cx-link-13-r3-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: cx-link-13-r3-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-numalink-g, bus: cx-link-13-r3-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-2, bus: cx-link-13-r3-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-router, bus: cx-link-13-r11-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: cx-link-13-r11-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx13-numalink-h, bus: cx-link-13-r11-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-2, bus: cx-link-13-r11-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-router, bus: cx-link-14-r3-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: cx-link-14-r3-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-numalink-g, bus: cx-link-14-r3-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-3, bus: cx-link-14-r3-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-router, bus: cx-link-14-r11-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: cx-link-14-r11-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx14-numalink-h, bus: cx-link-14-r11-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-3, bus: cx-link-14-r11-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-router, bus: cx-link-15-r3-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: cx-link-15-r3-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-numalink-g, bus: cx-link-15-r3-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-4, bus: cx-link-15-r3-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-router, bus: cx-link-15-r11-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: cx-link-15-r11-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx15-numalink-h, bus: cx-link-15-r11-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-4, bus: cx-link-15-r11-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-router, bus: cx-link-16-r4-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: cx-link-16-r4-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-numalink-g, bus: cx-link-16-r4-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-1, bus: cx-link-16-r4-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-router, bus: cx-link-16-r12-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: cx-link-16-r12-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx16-numalink-h, bus: cx-link-16-r12-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-1, bus: cx-link-16-r12-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-router, bus: cx-link-17-r4-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: cx-link-17-r4-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-numalink-g, bus: cx-link-17-r4-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-2, bus: cx-link-17-r4-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-router, bus: cx-link-17-r12-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: cx-link-17-r12-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx17-numalink-h, bus: cx-link-17-r12-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-2, bus: cx-link-17-r12-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-router, bus: cx-link-18-r4-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: cx-link-18-r4-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-numalink-g, bus: cx-link-18-r4-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-3, bus: cx-link-18-r4-7, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-router, bus: cx-link-18-r12-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: cx-link-18-r12-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx18-numalink-h, bus: cx-link-18-r12-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-3, bus: cx-link-18-r12-8, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-router, bus: cx-link-19-r4-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: cx-link-19-r4-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-numalink-g, bus: cx-link-19-r4-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-4, bus: cx-link-19-r4-7, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-router, bus: cx-link-19-r12-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: cx-link-19-r12-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx19-numalink-h, bus: cx-link-19-r12-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-4, bus: cx-link-19-r12-8, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-router, bus: cx-link-20-r5-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-router, bus: cx-link-20-r5-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-numalink-g, bus: cx-link-20-r5-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-port-1, bus: cx-link-20-r5-7, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-router, bus: cx-link-20-r13-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-router, bus: cx-link-20-r13-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx20-numalink-h, bus: cx-link-20-r13-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-port-1, bus: cx-link-20-r13-8, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-router, bus: cx-link-21-r5-7, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-router, bus: cx-link-21-r5-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-numalink-g, bus: cx-link-21-r5-7, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-port-2, bus: cx-link-21-r5-7, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-router, bus: cx-link-21-r13-8, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-router, bus: cx-link-21-r13-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: cx21-numalink-h, bus: cx-link-21-r13-8, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-port-2, bus: cx-link-21-r13-8, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: router-link-0-16-5-1, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-router, bus: router-link-0-16-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-5, bus: router-link-0-16-5-1, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-port-1, bus: router-link-0-16-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: router-link-0-17-6-1, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-router, bus: router-link-0-17-6-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-6, bus: router-link-0-17-6-1, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-port-1, bus: router-link-0-17-6-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: router-link-0-18-7-1, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-router, bus: router-link-0-18-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-7, bus: router-link-0-18-7-1, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-port-1, bus: router-link-0-18-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-router, bus: router-link-0-19-8-1, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-router, bus: router-link-0-19-8-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick0-port-8, bus: router-link-0-19-8-1, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-port-1, bus: router-link-0-19-8-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: router-link-1-16-5-2, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-router, bus: router-link-1-16-5-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-5, bus: router-link-1-16-5-2, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-port-2, bus: router-link-1-16-5-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: router-link-1-17-6-2, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-router, bus: router-link-1-17-6-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-6, bus: router-link-1-17-6-2, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-port-2, bus: router-link-1-17-6-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: router-link-1-18-7-2, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-router, bus: router-link-1-18-7-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-7, bus: router-link-1-18-7-2, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-port-2, bus: router-link-1-18-7-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-router, bus: router-link-1-19-8-2, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-router, bus: router-link-1-19-8-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick1-port-8, bus: router-link-1-19-8-2, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-port-2, bus: router-link-1-19-8-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: router-link-2-16-5-3, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-router, bus: router-link-2-16-5-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-5, bus: router-link-2-16-5-3, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-port-3, bus: router-link-2-16-5-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: router-link-2-17-6-3, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-router, bus: router-link-2-17-6-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-6, bus: router-link-2-17-6-3, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-port-3, bus: router-link-2-17-6-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: router-link-2-18-7-3, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-router, bus: router-link-2-18-7-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-7, bus: router-link-2-18-7-3, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-port-3, bus: router-link-2-18-7-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-router, bus: router-link-2-19-8-3, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-router, bus: router-link-2-19-8-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick2-port-8, bus: router-link-2-19-8-3, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-port-3, bus: router-link-2-19-8-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: router-link-3-16-5-4, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-router, bus: router-link-3-16-5-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-5, bus: router-link-3-16-5-4, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-port-4, bus: router-link-3-16-5-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: router-link-3-17-6-4, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-router, bus: router-link-3-17-6-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-6, bus: router-link-3-17-6-4, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-port-4, bus: router-link-3-17-6-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: router-link-3-18-7-4, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-router, bus: router-link-3-18-7-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-7, bus: router-link-3-18-7-4, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-port-4, bus: router-link-3-18-7-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-router, bus: router-link-3-19-8-4, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-router, bus: router-link-3-19-8-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick3-port-8, bus: router-link-3-19-8-4, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-port-4, bus: router-link-3-19-8-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: router-link-4-16-5-5, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-router, bus: router-link-4-16-5-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-5, bus: router-link-4-16-5-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-port-5, bus: router-link-4-16-5-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: router-link-4-17-6-5, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-router, bus: router-link-4-17-6-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-6, bus: router-link-4-17-6-5, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-port-5, bus: router-link-4-17-6-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: router-link-4-18-7-5, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-router, bus: router-link-4-18-7-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-7, bus: router-link-4-18-7-5, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-port-5, bus: router-link-4-18-7-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-router, bus: router-link-4-19-8-5, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-router, bus: router-link-4-19-8-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick4-port-8, bus: router-link-4-19-8-5, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-port-5, bus: router-link-4-19-8-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-router, bus: router-link-5-16-5-6, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-router, bus: router-link-5-16-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-port-5, bus: router-link-5-16-5-6, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick16-port-6, bus: router-link-5-16-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-router, bus: router-link-5-17-6-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-router, bus: router-link-5-17-6-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-port-6, bus: router-link-5-17-6-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick17-port-6, bus: router-link-5-17-6-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-router, bus: router-link-5-18-7-6, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-router, bus: router-link-5-18-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-port-7, bus: router-link-5-18-7-6, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick18-port-6, bus: router-link-5-18-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-router, bus: router-link-5-19-8-6, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-router, bus: router-link-5-19-8-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick5-port-8, bus: router-link-5-19-8-6, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick19-port-6, bus: router-link-5-19-8-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: router-link-8-20-5-1, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-router, bus: router-link-8-20-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-5, bus: router-link-8-20-5-1, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-port-1, bus: router-link-8-20-5-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: router-link-8-21-6-1, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-router, bus: router-link-8-21-6-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-6, bus: router-link-8-21-6-1, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-port-1, bus: router-link-8-21-6-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: router-link-8-22-7-1, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-router, bus: router-link-8-22-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-7, bus: router-link-8-22-7-1, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-port-1, bus: router-link-8-22-7-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-router, bus: router-link-8-23-8-1, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-router, bus: router-link-8-23-8-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick8-port-8, bus: router-link-8-23-8-1, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-port-1, bus: router-link-8-23-8-1, role: endpoint, fabric_port: 1, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: router-link-9-20-5-2, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-router, bus: router-link-9-20-5-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-5, bus: router-link-9-20-5-2, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-port-2, bus: router-link-9-20-5-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: router-link-9-21-6-2, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-router, bus: router-link-9-21-6-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-6, bus: router-link-9-21-6-2, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-port-2, bus: router-link-9-21-6-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: router-link-9-22-7-2, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-router, bus: router-link-9-22-7-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-7, bus: router-link-9-22-7-2, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-port-2, bus: router-link-9-22-7-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-router, bus: router-link-9-23-8-2, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-router, bus: router-link-9-23-8-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick9-port-8, bus: router-link-9-23-8-2, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-port-2, bus: router-link-9-23-8-2, role: endpoint, fabric_port: 2, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: router-link-10-20-5-3, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-router, bus: router-link-10-20-5-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-5, bus: router-link-10-20-5-3, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-port-3, bus: router-link-10-20-5-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: router-link-10-21-6-3, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-router, bus: router-link-10-21-6-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-6, bus: router-link-10-21-6-3, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-port-3, bus: router-link-10-21-6-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: router-link-10-22-7-3, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-router, bus: router-link-10-22-7-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-7, bus: router-link-10-22-7-3, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-port-3, bus: router-link-10-22-7-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-router, bus: router-link-10-23-8-3, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-router, bus: router-link-10-23-8-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick10-port-8, bus: router-link-10-23-8-3, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-port-3, bus: router-link-10-23-8-3, role: endpoint, fabric_port: 3, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: router-link-11-20-5-4, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-router, bus: router-link-11-20-5-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-5, bus: router-link-11-20-5-4, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-port-4, bus: router-link-11-20-5-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: router-link-11-21-6-4, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-router, bus: router-link-11-21-6-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-6, bus: router-link-11-21-6-4, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-port-4, bus: router-link-11-21-6-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: router-link-11-22-7-4, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-router, bus: router-link-11-22-7-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-7, bus: router-link-11-22-7-4, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-port-4, bus: router-link-11-22-7-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-router, bus: router-link-11-23-8-4, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-router, bus: router-link-11-23-8-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick11-port-8, bus: router-link-11-23-8-4, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-port-4, bus: router-link-11-23-8-4, role: endpoint, fabric_port: 4, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: router-link-12-20-5-5, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-router, bus: router-link-12-20-5-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-5, bus: router-link-12-20-5-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-port-5, bus: router-link-12-20-5-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: router-link-12-21-6-5, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-router, bus: router-link-12-21-6-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-6, bus: router-link-12-21-6-5, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-port-5, bus: router-link-12-21-6-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: router-link-12-22-7-5, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-router, bus: router-link-12-22-7-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-7, bus: router-link-12-22-7-5, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-port-5, bus: router-link-12-22-7-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-router, bus: router-link-12-23-8-5, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-router, bus: router-link-12-23-8-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick12-port-8, bus: router-link-12-23-8-5, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-port-5, bus: router-link-12-23-8-5, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-router, bus: router-link-13-20-5-6, role: master, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-router, bus: router-link-13-20-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-port-5, bus: router-link-13-20-5-6, role: endpoint, fabric_port: 5, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick20-port-6, bus: router-link-13-20-5-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-router, bus: router-link-13-21-6-6, role: master, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-router, bus: router-link-13-21-6-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-port-6, bus: router-link-13-21-6-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick21-port-6, bus: router-link-13-21-6-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-router, bus: router-link-13-22-7-6, role: master, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-router, bus: router-link-13-22-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-port-7, bus: router-link-13-22-7-6, role: endpoint, fabric_port: 7, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick22-port-6, bus: router-link-13-22-7-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-router, bus: router-link-13-23-8-6, role: master, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-router, bus: router-link-13-23-8-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick13-port-8, bus: router-link-13-23-8-6, role: endpoint, fabric_port: 8, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      - {component: rbrick23-port-6, bus: router-link-13-23-8-6, role: endpoint, fabric_port: 6, provenance: vendor-document, sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]}
+      # @end
+    xio_cables:
+      - id: cx0-to-ibrick
+        ends: [cx0-xio-0-connector, ibrick-port-a]
+        provenance: vendor-document
+        sources: [007-4572-001-xio, 007-4572-001-io]
+        notes: >-
+          Node board 0 and port A are this composition's choices; which XIO
+          connector and port a boot I-brick uses is unknown.

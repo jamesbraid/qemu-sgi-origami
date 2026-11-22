@@ -755,74 +755,105 @@ Limits:
 
 .. _sgi-sn-origin3900-cx-sizes:
 
-Origin 3900 of four, six and eight Cx-bricks
---------------------------------------------
+Origin 3900 of four to 32 Cx-bricks
+-----------------------------------
 
-``topology=origin3900-4cx``, ``origin3900-6cx`` and ``origin3900-8cx`` build
-4, 6 and 8 Cx-bricks (64, 96 and 128 processors, 16, 24 and 32 node boards),
-each fitted as the one-Cx-brick ``origin3900-ip53`` is, with one I-brick on
-node board 0's XIO connector of the first Cx-brick. Each is generated from a
-plan file like the Origin 3800 topologies. Memory is 2048 MB a node board,
-64 GiB at eight Cx-bricks.
+``topology=origin3900-<n>cx`` builds *n* Cx-bricks for every even *n* from 4
+to 32 (64 to 512 processors, 4 *n* node boards, 2048 MB a board), each fitted
+as the one-Cx-brick ``origin3900-ip53`` is, with one I-brick on node board 0
+of the first Cx-brick. Each is generated from a plan file like the Origin
+3800 topologies. One I-brick stands in for the IX-brick each real partition
+has (*established*, :src:`007-4426-001 p. 3`); the guide's placement of I/O
+bricks above the Cx-bricks is not modelled. At 8 or fewer Cx-bricks the
+bricks are in one unnumbered rack. From 10 they sit in numbered racks: the
+Cx-bricks in racks 001 to 004 in partitions of eight (bays 7 and 11 of
+each rack, then 15 and 19, and so on), and above 16 the R-bricks in router
+racks 101 and 102 (:src:`007-4426-001 Figure 1-2`). Which unit holds which
+R-brick is a model choice. The guide's Table 2-1 (:src:`007-4653-001 p. 46`)
+gives 2 racks at 8 Cx-bricks and 2 or 3 at 10 and 12, where the plans use one
+unnumbered rack at 8 and four racks at 10 and 12 (*approximation*).
 
-What the manuals fix:
+What the manuals fix (*established*):
 
 * The Cx-brick's external connectors are ports A, F, G and H, router ports
-  1, 6, 7 and 8, and node boards 0 to 3 take ports 2 to 5. The R-brick's rear
-  panel letters its ports A to H against 1 to 8 (*established*,
-  :src:`007-4572-001 pp. 4, 5, 11` and :src:`007-4653-001 p. 100`). That a
+  1, 6, 7 and 8, and node boards 0 to 3 take ports 2 to 5. The R-brick's
+  rear panel letters its ports A to H against 1 to 8
+  (:src:`007-4572-001 pp. 4, 5, 11` and :src:`007-4653-001 p. 100`). That a
   connector's number is its router's port number is *inferred*, and so is
   node board *n* on port *n* + 2, as in ``origin3900-ip53``.
-* Ports A and F join one other Cx-brick; G and H each go to a separate R-brick,
-  or with four Cx-bricks to other Cx-bricks (*established*,
-  :src:`007-4572-001 p. 14` and :src:`007-4653-001 p. 60`).
+* Ports A and F each connect to another Cx-brick, and G and H to R-bricks,
+  or with four Cx-bricks to other Cx-bricks (:src:`007-4572-001 p. 14` and
+  :src:`007-4653-001 p. 60`). That both go to the same partner, A to A and F
+  to F, is read from the partitioning guide's figures and is what the PROM
+  needs.
 * The system needs no R-brick up to four Cx-bricks, two at 6 and 8, four at
-  10 to 16 (*established*, :src:`007-4653-001 p. 46, Table 2-1`).
+  10 to 16 (:src:`007-4653-001 p. 46, Table 2-1`). The guide's R-bricks are
+  its MetaRouters (:src:`007-4653-001 pp. 46, 47`).
 
-What the topologies add, and how sure it is:
+The brick-level graph, by family. It is drawn in the partitioning guide's
+chapter 2 for 4, 6, 8, 12, 16 and 32 Cx-bricks (Figures 2-3, 2-11, 2-13,
+2-21, 2-23, 2-37 and 2-39; *established*) and is *inferred* from its
+neighbours at 10, 14 and 18 to 30:
 
-* Four Cx-bricks pair as 0 and 1, 2 and 3 on ports 1 and 6; port 7 joins 0 to
-  2 and 1 to 3, port 8 joins 0 to 3 and 1 to 2. Each Cx-brick then reaches
-  the other three. A stock PROM replay numbers and routes this graph, and
-  also the straight form that joins 0 to 2 and 1 to 3 on both ports
-  (*software expectation*). Which of the two shipped is *unknown*; the
-  crossed one is a choice (*approximation*).
-* Six and eight Cx-bricks use two R-bricks. Every Cx-brick's port 7 goes to
-  R-brick 0 and port 8 to R-brick 1, on R-brick port *n* + 1 for Cx-brick *n*,
-  so eight use all eight ports of both and six leave 7 and 8 empty. The
-  count is *established*, the wiring *inferred* from "G and H go to
-  different R-bricks". The replay accepts it whichever R-brick port a Cx
-  cable takes, so the port is a choice (*approximation*).
-* The 3900 guide's R-bricks are its MetaRouters (*established*,
-  :src:`007-4653-001 pp. 46, 47`: "metarouters (also referred to as
-  R-bricks)" and the Table 2-1 column). That they take the router role
-  ``0xe`` (see :ref:`sgi-sn1-router-role`) is *inferred*: the replay accepts
-  six and eight Cx-bricks on two R-bricks only with that role, and rejects
-  eight on ordinary or repeat routers (*software expectation*). The topology
-  plan refuses an R-brick that cables a Cx-brick without the role, a Cx-brick
-  router with any role, and a Cx-brick cable on any port but 1, 6, 7 or 8.
-  The Cx-brick routers stay ordinary. The R-brick's L1 holds the role and
-  writes it to the router at each release (:ref:`sgi-l1-router-role`).
-* Module numbers are the model's: Cx-bricks 1, 5, 9 and 13 and, from six,
-  33, 37, 41 and 45 for the second group, the I-brick 20 and the R-bricks
-  30 and 31. A Cx-brick's other three node boards take the three numbers
-  above its own, which is why the numbers are four apart. Racks and the L2
-  controller are not modelled.
+* 4: pairs 0-1 and 2-3 on ports 1 and 6; port 7 joins 0-2 and 1-3, port 8
+  joins 0-3 and 1-2. No R-brick.
+* 6 and 8: pairs on 1 and 6; every Cx-brick's port 7 goes to R-brick 0 and
+  port 8 to R-brick 1.
+* 10 to 16: pairs on 1 and 6; the even-numbered Cx-bricks put ports 7 and 8
+  on R-bricks 2 and 3, the odd-numbered on R-bricks 0 and 1.
+* 18 to 32: two planes. Every group of four Cx-bricks shares one level-2
+  R-brick in each plane (port 7 to the plane-0 one, port 8 to the plane-1
+  one), and each level-2 R-brick joins all four of its plane's level-3
+  R-bricks, which makes up to 24 R-bricks.
 
-Limits. The replay is a run of the stock PROM's router number walk, route
-calculation and deadlock check over graphs built for the purpose, outside
-QEMU. The qtests (``sn/builder/origin3900-4cx/cables`` and the 6 and 8
-forms) check what the replay result fixes at cable level: each router's
-cabled ports, every cable having the same object at both ends, the pairing
-and uplink ports and the roles. They do not run the PROM. Whether the PROM
-boots these machines is *unknown*, and one I-brick stands in for the
-IX-brick each real partition has. Ten to sixteen Cx-bricks on four R-bricks
-have one replay-accepted candidate (a 3800 256-processor graph with every Cx
-port 7 also cabled), but its port choice is a guess and no manual draws it,
-so it is not built; above 16 Cx-bricks the upper network is *unknown* and a
-doubled 3800 upper network fails the PROM's route calculation. A listing
-of a real 3900's router ports, an L2 ``config`` of a system of six or more
-Cx-bricks, or a 3900 cabling guide would settle these.
+The R-brick port each cable takes is a model choice (*approximation*), and
+the choice is observable: it fixes which router port each cable reaches and
+so the :term:`NASID` map the stock PROM builds. The R-brick's rear panel
+captions ports 1, 6, 7 and 8 "R to R" and ports 2 to 5 "R to R and C to R"
+(:src:`007-4653-001 p. 100`); the second four are the ports that carry the
+USB signals a C-brick needs (:src:`007-4311-002 p. 36`), so the captions bind
+C-bricks, and the same page names Cx-bricks under both. Table 2-1 forces Cx
+cables onto ports 1, 6, 7 and 8 at 6 to 16 Cx-bricks, which the plans do with
+the least number. At 18 to 32 the plans put Cx-bricks on ports 1 to 4 and
+the uplinks on 5 to 8, the reverse of the captions. Which layout the
+hardware uses is *unknown*; a replay of the stock PROM's number walk, outside
+QEMU, numbers both layouts alike.
+The port-level rules above 16 Cx-bricks (the level-2 and level-3 ports, and
+the MetaRouter role on every R-brick) are a *software expectation*: a replay
+of the stock PROM's number walk, route calculation and deadlock check, outside
+QEMU, accepts the graphs and rejects an A-to-F pairing above 128 processors,
+and an R-brick without the role. Every R-brick has the MetaRouter role,
+``0xe`` (see :ref:`sgi-sn1-router-role`); that mapping is *inferred*. The
+Cx-brick routers stay ordinary. The topology plan refuses an R-brick that
+cables a Cx-brick without the role, a Cx-brick router with any role, and a
+Cx-brick cable on any port but 1, 6, 7 or 8. The R-brick's L1 holds the
+role and writes it to the router at each release (:ref:`sgi-l1-router-role`).
+
+Unknown: the real R-brick port of each cable, which node board sits on
+which of the Cx ports 2 to 5, the rack unit and role of each R-brick, and
+the real NASID map. Odd counts of Cx-bricks, and counts above 32, are not
+built.
+
+Limits. The qtests (``sn/builder/origin3900-<n>cx/cables``) check what the
+replay result fixes at cable level: each router's cabled ports, every cable
+having the same object at both ends, the pairing and uplink ports, the
+roles, and the racks and bays of the Cx-bricks in a numbered rack. They do
+not run the PROM. A model run of stock PROM 6.210 on four, six and eight
+Cx-bricks, with 1024 MB a node board, found one system each (16, 24 and 32
+nodes, 64, 96 and 128 processors), passed its diagnostics and reached the
+System Maintenance Menu, and so did a run of ten (40 nodes, 160 processors).
+These are model runs, not hardware observations: the cable choices above are
+what they exercise. The runs of four to eight peaked between about 37 and
+51 GiB resident. A run of sixteen found its 64 nodes and elected a master,
+then printed ``metaid(13)==-1`` and made no further progress in a quarter of
+an hour. Twelve, fourteen and 18 to 32 Cx-bricks have not been run, and the
+catalogue marks them, and sixteen, as not booted. IRIX has not booted on any
+Origin 3900 above one Cx-brick. Sizes from 256 processors are built only at
+the thorough speed.
+
+A numbered rack claims a Cx-brick's own bay only, and the router window
+behind its fifth port answers the same rack and bay; see :ref:`the bay rules
+<sgi-sn-rack-numbers>`.
 
 .. _sgi-bricks-dbrick:
 
@@ -1648,9 +1679,10 @@ model checks these rules only when racks are numbered:
   :src:`007-4311-002 p. 93`. The third R-brick is the MetaRouter slot.
 
 Topologies that number no rack keep the module number rules above
-unchanged: unique across the whole system, 1 to 255. Only
-``origin3800-64p``, ``origin3800-128p`` and ``origin3800-256p`` number
-their racks, and the compiled catalogue carries no rack field for any other topology. A numbered topology's module records
+unchanged: unique across the whole system, 1 to 255. Only the Origin 3800
+topologies from ``origin3800-64p`` up and ``origin3900-10cx`` to
+``origin3900-32cx`` number their racks, and the compiled catalogue carries
+no rack field for any other topology. A numbered topology's module records
 carry ``rack``, an optional member of the catalogue's QAPI module record.
 The machine builder gives every SN1 L1
 its module's rack beside its bay: the C-brick, I-brick, R-brick, V-brick,

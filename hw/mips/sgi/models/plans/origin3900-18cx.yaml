@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Plan for the repeated per-brick text of origin3900-18cx.yaml and its layer.
+routers:
+  - {id: cx0, kind: cx, label: Cx-brick 0, parent: rack-001, rack: "001", unit: 7}
+  - {id: cx1, kind: cx, label: Cx-brick 1, parent: rack-001, rack: "001", unit: 11}
+  - {id: cx2, kind: cx, label: Cx-brick 2, parent: rack-002, rack: "002", unit: 7}
+  - {id: cx3, kind: cx, label: Cx-brick 3, parent: rack-002, rack: "002", unit: 11}
+  - {id: cx4, kind: cx, label: Cx-brick 4, parent: rack-003, rack: "003", unit: 7}
+  - {id: cx5, kind: cx, label: Cx-brick 5, parent: rack-003, rack: "003", unit: 11}
+  - {id: cx6, kind: cx, label: Cx-brick 6, parent: rack-004, rack: "004", unit: 7}
+  - {id: cx7, kind: cx, label: Cx-brick 7, parent: rack-004, rack: "004", unit: 11}
+  - {id: cx8, kind: cx, label: Cx-brick 8, parent: rack-001, rack: "001", unit: 15}
+  - {id: cx9, kind: cx, label: Cx-brick 9, parent: rack-001, rack: "001", unit: 19}
+  - {id: cx10, kind: cx, label: Cx-brick 10, parent: rack-002, rack: "002", unit: 15}
+  - {id: cx11, kind: cx, label: Cx-brick 11, parent: rack-002, rack: "002", unit: 19}
+  - {id: cx12, kind: cx, label: Cx-brick 12, parent: rack-003, rack: "003", unit: 15}
+  - {id: cx13, kind: cx, label: Cx-brick 13, parent: rack-003, rack: "003", unit: 19}
+  - {id: cx14, kind: cx, label: Cx-brick 14, parent: rack-004, rack: "004", unit: 15}
+  - {id: cx15, kind: cx, label: Cx-brick 15, parent: rack-004, rack: "004", unit: 19}
+  - {id: cx16, kind: cx, label: Cx-brick 16, parent: rack-001, rack: "001", unit: 23}
+  - {id: cx17, kind: cx, label: Cx-brick 17, parent: rack-001, rack: "001", unit: 27}
+  - {id: rbrick0, label: R-brick 0, parent: rack-101, rack: "101", unit: 8, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick1, label: R-brick 1, parent: rack-101, rack: "101", unit: 10, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick2, label: R-brick 2, parent: rack-101, rack: "101", unit: 16, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick3, label: R-brick 3, parent: rack-101, rack: "101", unit: 18, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick4, label: R-brick 4, parent: rack-101, rack: "101", unit: 24, role: 14, omit_buses: [port-1-cable, port-2-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick8, label: R-brick 8, parent: rack-102, rack: "102", unit: 8, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick9, label: R-brick 9, parent: rack-102, rack: "102", unit: 10, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick10, label: R-brick 10, parent: rack-102, rack: "102", unit: 16, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick11, label: R-brick 11, parent: rack-102, rack: "102", unit: 18, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick12, label: R-brick 12, parent: rack-102, rack: "102", unit: 24, role: 14, omit_buses: [port-1-cable, port-2-cable, port-5-cable, port-6-cable, port-7-cable, port-8-cable]}
+  - {id: rbrick16, label: R-brick 16, parent: rack-101, rack: "101", unit: 32, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick17, label: R-brick 17, parent: rack-101, rack: "101", unit: 34, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick18, label: R-brick 18, parent: rack-101, rack: "101", unit: 36, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick19, label: R-brick 19, parent: rack-101, rack: "101", unit: 38, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick20, label: R-brick 20, parent: rack-102, rack: "102", unit: 32, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick21, label: R-brick 21, parent: rack-102, rack: "102", unit: 34, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick22, label: R-brick 22, parent: rack-102, rack: "102", unit: 36, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+  - {id: rbrick23, label: R-brick 23, parent: rack-102, rack: "102", unit: 38, role: 14, omit_buses: [port-1-cable, port-2-cable, port-3-cable, port-4-cable, port-5-cable]}
+cbricks: []
+links:
+  - {id: cx-link-0-1-1, a: cx0, b: cx1, port: 1}
+  - {id: cx-link-0-1-6, a: cx0, b: cx1, port: 6}
+  - {id: cx-link-2-3-1, a: cx2, b: cx3, port: 1}
+  - {id: cx-link-2-3-6, a: cx2, b: cx3, port: 6}
+  - {id: cx-link-4-5-1, a: cx4, b: cx5, port: 1}
+  - {id: cx-link-4-5-6, a: cx4, b: cx5, port: 6}
+  - {id: cx-link-6-7-1, a: cx6, b: cx7, port: 1}
+  - {id: cx-link-6-7-6, a: cx6, b: cx7, port: 6}
+  - {id: cx-link-8-9-1, a: cx8, b: cx9, port: 1}
+  - {id: cx-link-8-9-6, a: cx8, b: cx9, port: 6}
+  - {id: cx-link-10-11-1, a: cx10, b: cx11, port: 1}
+  - {id: cx-link-10-11-6, a: cx10, b: cx11, port: 6}
+  - {id: cx-link-12-13-1, a: cx12, b: cx13, port: 1}
+  - {id: cx-link-12-13-6, a: cx12, b: cx13, port: 6}
+  - {id: cx-link-14-15-1, a: cx14, b: cx15, port: 1}
+  - {id: cx-link-14-15-6, a: cx14, b: cx15, port: 6}
+  - {id: cx-link-16-17-1, a: cx16, b: cx17, port: 1}
+  - {id: cx-link-16-17-6, a: cx16, b: cx17, port: 6}
+  - {id: cx-link-0-r0-7, a: cx0, b: rbrick0, a_port: 7, b_port: 1}
+  - {id: cx-link-0-r8-8, a: cx0, b: rbrick8, a_port: 8, b_port: 1}
+  - {id: cx-link-1-r0-7, a: cx1, b: rbrick0, a_port: 7, b_port: 2}
+  - {id: cx-link-1-r8-8, a: cx1, b: rbrick8, a_port: 8, b_port: 2}
+  - {id: cx-link-2-r0-7, a: cx2, b: rbrick0, a_port: 7, b_port: 3}
+  - {id: cx-link-2-r8-8, a: cx2, b: rbrick8, a_port: 8, b_port: 3}
+  - {id: cx-link-3-r0-7, a: cx3, b: rbrick0, a_port: 7, b_port: 4}
+  - {id: cx-link-3-r8-8, a: cx3, b: rbrick8, a_port: 8, b_port: 4}
+  - {id: cx-link-4-r1-7, a: cx4, b: rbrick1, a_port: 7, b_port: 1}
+  - {id: cx-link-4-r9-8, a: cx4, b: rbrick9, a_port: 8, b_port: 1}
+  - {id: cx-link-5-r1-7, a: cx5, b: rbrick1, a_port: 7, b_port: 2}
+  - {id: cx-link-5-r9-8, a: cx5, b: rbrick9, a_port: 8, b_port: 2}
+  - {id: cx-link-6-r1-7, a: cx6, b: rbrick1, a_port: 7, b_port: 3}
+  - {id: cx-link-6-r9-8, a: cx6, b: rbrick9, a_port: 8, b_port: 3}
+  - {id: cx-link-7-r1-7, a: cx7, b: rbrick1, a_port: 7, b_port: 4}
+  - {id: cx-link-7-r9-8, a: cx7, b: rbrick9, a_port: 8, b_port: 4}
+  - {id: cx-link-8-r2-7, a: cx8, b: rbrick2, a_port: 7, b_port: 1}
+  - {id: cx-link-8-r10-8, a: cx8, b: rbrick10, a_port: 8, b_port: 1}
+  - {id: cx-link-9-r2-7, a: cx9, b: rbrick2, a_port: 7, b_port: 2}
+  - {id: cx-link-9-r10-8, a: cx9, b: rbrick10, a_port: 8, b_port: 2}
+  - {id: cx-link-10-r2-7, a: cx10, b: rbrick2, a_port: 7, b_port: 3}
+  - {id: cx-link-10-r10-8, a: cx10, b: rbrick10, a_port: 8, b_port: 3}
+  - {id: cx-link-11-r2-7, a: cx11, b: rbrick2, a_port: 7, b_port: 4}
+  - {id: cx-link-11-r10-8, a: cx11, b: rbrick10, a_port: 8, b_port: 4}
+  - {id: cx-link-12-r3-7, a: cx12, b: rbrick3, a_port: 7, b_port: 1}
+  - {id: cx-link-12-r11-8, a: cx12, b: rbrick11, a_port: 8, b_port: 1}
+  - {id: cx-link-13-r3-7, a: cx13, b: rbrick3, a_port: 7, b_port: 2}
+  - {id: cx-link-13-r11-8, a: cx13, b: rbrick11, a_port: 8, b_port: 2}
+  - {id: cx-link-14-r3-7, a: cx14, b: rbrick3, a_port: 7, b_port: 3}
+  - {id: cx-link-14-r11-8, a: cx14, b: rbrick11, a_port: 8, b_port: 3}
+  - {id: cx-link-15-r3-7, a: cx15, b: rbrick3, a_port: 7, b_port: 4}
+  - {id: cx-link-15-r11-8, a: cx15, b: rbrick11, a_port: 8, b_port: 4}
+  - {id: cx-link-16-r4-7, a: cx16, b: rbrick4, a_port: 7, b_port: 1}
+  - {id: cx-link-16-r12-8, a: cx16, b: rbrick12, a_port: 8, b_port: 1}
+  - {id: cx-link-17-r4-7, a: cx17, b: rbrick4, a_port: 7, b_port: 2}
+  - {id: cx-link-17-r12-8, a: cx17, b: rbrick12, a_port: 8, b_port: 2}
+  - {id: router-link-0-16-5-1, a: rbrick0, b: rbrick16, a_port: 5, b_port: 1}
+  - {id: router-link-0-17-6-1, a: rbrick0, b: rbrick17, a_port: 6, b_port: 1}
+  - {id: router-link-0-18-7-1, a: rbrick0, b: rbrick18, a_port: 7, b_port: 1}
+  - {id: router-link-0-19-8-1, a: rbrick0, b: rbrick19, a_port: 8, b_port: 1}
+  - {id: router-link-1-16-5-2, a: rbrick1, b: rbrick16, a_port: 5, b_port: 2}
+  - {id: router-link-1-17-6-2, a: rbrick1, b: rbrick17, a_port: 6, b_port: 2}
+  - {id: router-link-1-18-7-2, a: rbrick1, b: rbrick18, a_port: 7, b_port: 2}
+  - {id: router-link-1-19-8-2, a: rbrick1, b: rbrick19, a_port: 8, b_port: 2}
+  - {id: router-link-2-16-5-3, a: rbrick2, b: rbrick16, a_port: 5, b_port: 3}
+  - {id: router-link-2-17-6-3, a: rbrick2, b: rbrick17, a_port: 6, b_port: 3}
+  - {id: router-link-2-18-7-3, a: rbrick2, b: rbrick18, a_port: 7, b_port: 3}
+  - {id: router-link-2-19-8-3, a: rbrick2, b: rbrick19, a_port: 8, b_port: 3}
+  - {id: router-link-3-16-5-4, a: rbrick3, b: rbrick16, a_port: 5, b_port: 4}
+  - {id: router-link-3-17-6-4, a: rbrick3, b: rbrick17, a_port: 6, b_port: 4}
+  - {id: router-link-3-18-7-4, a: rbrick3, b: rbrick18, a_port: 7, b_port: 4}
+  - {id: router-link-3-19-8-4, a: rbrick3, b: rbrick19, a_port: 8, b_port: 4}
+  - {id: router-link-4-16-5-5, a: rbrick4, b: rbrick16, a_port: 5, b_port: 5}
+  - {id: router-link-4-17-6-5, a: rbrick4, b: rbrick17, a_port: 6, b_port: 5}
+  - {id: router-link-4-18-7-5, a: rbrick4, b: rbrick18, a_port: 7, b_port: 5}
+  - {id: router-link-4-19-8-5, a: rbrick4, b: rbrick19, a_port: 8, b_port: 5}
+  - {id: router-link-8-20-5-1, a: rbrick8, b: rbrick20, a_port: 5, b_port: 1}
+  - {id: router-link-8-21-6-1, a: rbrick8, b: rbrick21, a_port: 6, b_port: 1}
+  - {id: router-link-8-22-7-1, a: rbrick8, b: rbrick22, a_port: 7, b_port: 1}
+  - {id: router-link-8-23-8-1, a: rbrick8, b: rbrick23, a_port: 8, b_port: 1}
+  - {id: router-link-9-20-5-2, a: rbrick9, b: rbrick20, a_port: 5, b_port: 2}
+  - {id: router-link-9-21-6-2, a: rbrick9, b: rbrick21, a_port: 6, b_port: 2}
+  - {id: router-link-9-22-7-2, a: rbrick9, b: rbrick22, a_port: 7, b_port: 2}
+  - {id: router-link-9-23-8-2, a: rbrick9, b: rbrick23, a_port: 8, b_port: 2}
+  - {id: router-link-10-20-5-3, a: rbrick10, b: rbrick20, a_port: 5, b_port: 3}
+  - {id: router-link-10-21-6-3, a: rbrick10, b: rbrick21, a_port: 6, b_port: 3}
+  - {id: router-link-10-22-7-3, a: rbrick10, b: rbrick22, a_port: 7, b_port: 3}
+  - {id: router-link-10-23-8-3, a: rbrick10, b: rbrick23, a_port: 8, b_port: 3}
+  - {id: router-link-11-20-5-4, a: rbrick11, b: rbrick20, a_port: 5, b_port: 4}
+  - {id: router-link-11-21-6-4, a: rbrick11, b: rbrick21, a_port: 6, b_port: 4}
+  - {id: router-link-11-22-7-4, a: rbrick11, b: rbrick22, a_port: 7, b_port: 4}
+  - {id: router-link-11-23-8-4, a: rbrick11, b: rbrick23, a_port: 8, b_port: 4}
+  - {id: router-link-12-20-5-5, a: rbrick12, b: rbrick20, a_port: 5, b_port: 5}
+  - {id: router-link-12-21-6-5, a: rbrick12, b: rbrick21, a_port: 6, b_port: 5}
+  - {id: router-link-12-22-7-5, a: rbrick12, b: rbrick22, a_port: 7, b_port: 5}
+  - {id: router-link-12-23-8-5, a: rbrick12, b: rbrick23, a_port: 8, b_port: 5}
+blocks:
+  model-link-ports:
+    kind: link-ports
+    reason: "{own} port {port} cabled to {other} port {other_port}; the brick pairs are inferred from the neighbouring drawn sizes, the R-brick port numbers are a model choice."
+    sources: ["007-4572-001 printed pages 4, 11 and 14: ports A and F both join one other Cx-brick", "007-4653-001 printed page 100: the R-brick's rear ports are lettered A to H against 1 to 8", "007-4653-001 printed pages 46 and 60: R-brick counts, and with four Cx-bricks all four ports go to Cx-bricks", "007-4426-001 Figures 2-11 to 2-37: which R-brick each Cx-brick cable reaches", "firmware:ip35-prom-6.210 router numbering: a replay of the stock PROM's number walk, run outside this tree, numbers every router of this graph (software expectation)"]
+  model-empty-ports:
+    kind: empty-ports
+    order: port
+    routers: [rbrick0, rbrick1, rbrick2, rbrick3, rbrick4, rbrick8, rbrick9, rbrick10, rbrick11, rbrick12, rbrick16, rbrick17, rbrick18, rbrick19, rbrick20, rbrick21, rbrick22, rbrick23]
+    groups:
+      - ports: [3, 4]
+        routers: [rbrick4, rbrick12]
+        reason: No Cx-brick or R-brick cable is drawn on these ports.
+        sources: ["007-4426-001 Figures 2-21 and 2-37: no further R-brick cable is drawn", "007-4653-001 printed page 46, Table 2-1: R-brick counts"]
+      - ports: [6, 7, 8]
+        routers: [rbrick16, rbrick17, rbrick18, rbrick19, rbrick20, rbrick21, rbrick22, rbrick23]
+        reason: No Cx-brick or R-brick cable is drawn on these ports.
+        sources: ["007-4426-001 Figures 2-21 and 2-37: no further R-brick cable is drawn", "007-4653-001 printed page 46, Table 2-1: R-brick counts"]
+  model-cx-xio-empty:
+    kind: cx-xio-empty
+    keep: [cx0-xio-0-connector]
+    reason: This composition fits one I/O brick, on node board 0 of the first Cx-brick.
+    sources: ["007-4572-001 printed pages 2 and 14: a Cx-brick attaches up to four I/O bricks"]
+  model-cx-instances:
+    kind: instances
+    model: layers/modules/cx-brick.yaml
+    prefixes: [cx1, cx2, cx3, cx4, cx5, cx6, cx7, cx8, cx9, cx10, cx11, cx12, cx13, cx14, cx15, cx16, cx17]
+    parent: rack
+    comment: The Cx-brick router-to-router cables are product buses.
+    omit_buses: [numalink-a-link, numalink-f-link, numalink-g-link, numalink-h-link]
+    alias: cx-basis
+  model-router-instances:
+    kind: instances
+    model: layers/modules/r-brick.yaml
+    prefixes: [rbrick0, rbrick1, rbrick2, rbrick3, rbrick4, rbrick8, rbrick9, rbrick10, rbrick11, rbrick12, rbrick16, rbrick17, rbrick18, rbrick19, rbrick20, rbrick21, rbrick22, rbrick23]
+    parent: rack
+    comment: The router-to-router cables are product buses.
+  layer-bedrock-aliases:
+    kind: aliases
+    of: cx-nodes
+    suffix: -bedrock
+    anchor: cx-bedrock
+    cx_from: 1
+  layer-l1-aliases:
+    kind: aliases
+    of: cx
+    suffix: -l1
+    anchor: cx-l1
+    cx_from: 1
+  layer-cx-numbers:
+    kind: chassis-numbers
+    of: routers
+    only: cx
+    suffix: -chassis
+    reason: "Model choice: module number {unit}. Only distinctness is needed, and a Cx-brick's other three boards take the three numbers above its own."
+  layer-router-numbers:
+    kind: chassis-numbers
+    of: routers
+    only: r
+    suffix: -brick
+    reason: "Model choice: module number {unit}; only distinctness is needed."
+  layer-router-roles:
+    kind: router-roles
+    reasons:
+      14: "{r} is a metarouter (the Origin 3900 guide's name for every R-brick), and the stock PROM accepts a Cx-brick graph only with the MetaRouter flag on every R-brick, level 3 included. Inferred."
+  layer-node-identities:
+    kind: identities
+    of: cx-nodes
+    suffix: -bedrock
+    serial_base: 0x51454d554e00
+    reason: Synthetic node identity N{i}; not hardware evidence.
+  layer-cx-router-identities:
+    kind: identities
+    of: routers
+    only: cx
+    suffix: -router
+    serial_base: 0x51454d555200
+    reason: Synthetic router descriptor identity; no physical barcode is claimed.
+  layer-r-router-identities:
+    kind: identities
+    of: routers
+    only: r
+    suffix: -router
+    serial_base: 0x51454d555240
+    reason: Synthetic router descriptor identity; no physical barcode is claimed.
+  layer-link-buses:
+    kind: link-buses
+    sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]
+    notes: The brick pairs are inferred from the neighbouring drawn sizes; the R-brick port numbers are a model choice.
+  layer-link-connections:
+    kind: link-connections
+    sources: [007-4572-001-ports, 007-4653-001-rbrick-ports, 007-4653-001-sizes]

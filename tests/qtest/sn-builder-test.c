@@ -12541,6 +12541,16 @@ static void origin3900_cx(unsigned int n)
         g_assert_cmpstr(cable, !=, "");
         g_assert_cmpstr(cable, ==, far);
     }
+    if (n > 8) {
+        /* Partitions of eight stripe over racks 1 to 4, at bays 4U apart. */
+        for (unsigned int i = 0; i < n; i++) {
+            g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
+                                                  cx_module(n, i));
+
+            expect_l1_location(qts, l1, 1 + (i % 8) / 2,
+                               7 + 8 * (i / 8) + 4 * (i % 2));
+        }
+    }
     /* The PROM keys hubs and routers by serial: one shared index merges. */
     for (unsigned int i = 0; i < n; i++) {
         g_autofree char *l1 = g_strdup_printf("/machine/module%u/l1",
@@ -16362,7 +16372,7 @@ int main(int argc, char **argv)
         qtest_add_func("sn/builder/origin3800-512p/racks",
                        test_origin3800_512p_racks);
     }
-    for (unsigned int n = 4; n <= 8; n += 2) {
+    for (unsigned int n = 4; n <= 32; n += 2) {
         g_autofree char *path = g_strdup_printf(
             "sn/builder/origin3900-%ucx/cables", n);
 

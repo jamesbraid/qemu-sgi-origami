@@ -32,7 +32,7 @@ CATALOGUE = ROOT / "hw/mips/sgi/sgi-machines.json"
 PAGES = ROOT / "docs/system/mips/sgi"
 SVG = "{http://www.w3.org/2000/svg}"
 # The most a single diagram may weigh, as the manual's guide promises: 30 KiB,
-# or 1.5 KiB a brick or node board where that is more, since each is drawn.
+# or 1.5 KiB a brick, or a node board and router together, where that is more.
 MAX_BYTES = 30 * 1024
 BYTES_PER_BRICK = 1536
 
@@ -537,7 +537,8 @@ class DiagramQuality(unittest.TestCase):
             with self.subTest(topology=name):
                 markup = td.svg(CAT, name)
                 drawn = max(len(TOPOLOGIES[name]["modules"]),
-                            len(TOPOLOGIES[name]["nodes"]))
+                            len(TOPOLOGIES[name]["nodes"]) +
+                            len(TOPOLOGIES[name]["routers"]))
                 limit = max(MAX_BYTES, BYTES_PER_BRICK * drawn)
                 self.assertLess(len(markup.encode()), limit)
                 parse(markup)
