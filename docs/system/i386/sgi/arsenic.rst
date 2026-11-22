@@ -1,0 +1,593 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-visws-arsenic:
+
+=================================================
+Arsenic: display back end, the frame-buffer floor
+=================================================
+
+Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
+
+.. seealso::
+
+   Platform page: :ref:`sgi-visws-board`. System side: :ref:`sgi-visws-cobalt`.
+   The O2's display back end has the same layout: :ref:`sgi-gbe`.
+
+Arsenic is the Visual Workstation's display back end: a register block at
+physical ``0xd0000000`` that scans a frame buffer in main memory out to the
+monitor or the flat panel. The PROM drives it for its text console, menus and
+boot screens, and SGI's Windows drivers drive it for the desktop. This page
+covers the registers and behaviours those programs need, which is the
+"frame-buffer floor": what must be exact for the PROM, SGI's Windows NT 4.0
+display miniport and the two Windows 2000 display drivers to start and draw,
+and what may be approximated. The 3D rendering engine, the video input and
+output ports and a 2D blit engine are not covered here, and the model has none
+of them.
+
+Linux names the block the display back end and SGI's software calls the chip
+Arsenic. Its registers match the O2's display back end offset for offset. That
+holds for every offset and field both Linux and SGI's drivers touch
+(*software expectation*). For the cursor, capture and 10-bit gamma blocks that
+no driver here touches, it is *inferred* from the identical layout. The
+O2 page's field tables are the best available description of them and were not
+tested on this machine.
+
+SGI never released an Arsenic specification, so the ratings are mostly
+*software expectation*, and no register has a known reset value. The rating
+words, the other sources with their commits, the firmware images and the
+meaning of "the model" are on the board page (:ref:`sgi-visws-sources`). The
+terms "PROM", "HAL" and "Linux" are defined there.
+
+Sources
+=======
+
+This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
+commit ``0b4e4332a36a``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
+(the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
+``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
+and ``devices/cobalt-graphics/README.md``. Those pages read SGI's NT 4.0 display
+miniport and display driver, the Windows 2000 boot video driver and frame
+buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
+disassembly. The floor page's independent review is queued, so a fact that
+rests only on it is marked "floor, unreviewed". The chips repository pages named
+on the board page give the Cobalt side.
+
+Register map
+============
+
+Offsets are from ``0xd0000000``. Names are plain descriptions of the offset.
+Every register is a 32-bit word. The meaning of each field is *inferred* from
+the O2's layout wherever this table says so, and the writes are what the
+programs do (*software expectation*).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 56 28
+
+   * - Offset
+     - What
+     - Rating
+   * - ``0x000``
+     - Control and status: chip revision in bits 3:0, a sense bit at 4, the
+       dot-clock select in bits 29:28
+     - *inferred*
+   * - ``0x004``
+     - Pixel clock PLL: ``M - 1`` in 7:0, ``N - 1`` in 13:8, ``P`` in 15:14,
+       run in bit 20. The output is 27 MHz times ``M`` over ``N``, divided by
+       ``2^P``.
+     - *inferred*
+   * - ``0x008``
+     - CRT I2C lines, bit 0 data and bit 1 clock
+     - *software expectation*
+   * - ``0x00c``
+     - System clock PLL. No driver here touches it.
+     - *unknown*
+   * - ``0x010``
+     - Flat-panel I2C lines, bit 0 data and bit 1 clock
+     - *inferred*
+   * - ``0x014``
+     - Identification word
+     - *inferred*
+   * - ``0x018``
+     - Configuration
+     - *inferred*
+   * - ``0x01c``
+     - Built-in self-test
+     - *inferred*
+   * - ``0x10000``
+     - Live scan position: x in 11:0, y in 23:12, freeze in bit 31
+     - *inferred*
+   * - ``0x10004`` to ``0x1004c``
+     - Timing words: totals, vertical and horizontal sync, blanking, flags
+       (``0x10018``), frame lock (``0x1001c``), two scan-line interrupt
+       positions (``0x10020``, ``0x10024``), flat-panel drive (``0x10028`` to
+       ``0x10030``), pixel-enable windows (``0x10034``, ``0x10038``),
+       colour-map windows (``0x1003c``, ``0x10040``) and the start positions of
+       the DID, cursor and video-capture fetches (``0x10044`` to ``0x1004c``)
+     - *inferred*
+   * - ``0x20000`` to ``0x20008``
+     - Overlay plane: width in tiles, live copy of the control word, control
+       word
+     - *inferred*
+   * - ``0x30000`` to ``0x3000c``
+     - Normal plane: width in tiles, height in pixels, live copy of the control
+       word, control word
+     - width and height *software expectation*, rest *inferred*
+   * - ``0x40000``, ``0x40004``
+     - Per-pixel window ID (DID) plane: live copy and control word
+     - *inferred*
+   * - ``0x48000`` to ``0x4807c``
+     - 32 per-window mode words
+     - *inferred*
+   * - ``0x50000``
+     - Colour map, one dword per entry, ``R << 24 | G << 16 | B << 8``
+     - *inferred*
+   * - ``0x58000``
+     - Colour-map FIFO status
+     - *inferred*
+   * - ``0x60000``, ``0x68000``
+     - Gamma map, 256 dwords, and 10-bit gamma map, 1024 dwords
+     - *inferred*
+   * - ``0x70000`` to ``0x78100``
+     - Hardware cursor: position, control, three colours, 64-dword glyph
+     - *inferred*
+   * - ``0x80000`` to ``0x80020``
+     - Video capture control words. No driver here touches them.
+     - *unknown*
+
+The mode-word table at ``0x48000``, the 10-bit gamma map, the cursor and the
+capture block are only stored. Reset values of every register are *unknown*:
+nothing reads a register before it writes it, except the identification word,
+the low nibble of ``0x000`` and the word at ``0x01c``, so any starting state
+with the freeze bit and the live bits clear is acceptable.
+
+Extent and access widths
+------------------------
+
+The NT 4.0 miniport claims ``0xd0000000`` to ``0xd008001f`` and maps
+``0x80020`` bytes, and the Windows 2000 drivers map the same ``0x80020``
+bytes. The NT display driver is given ``0x80100`` bytes and the PROM maps
+``0x81`` pages (*software expectation*, floor, unreviewed). The chips HAL page
+says the HAL maps ``0xa0`` pages, which is more (*software expectation*, HAL).
+Linux reserves 16 MiB (*software expectation*). Which of those the hardware
+decodes is *unknown*, and no program uses an offset above ``0x80020``. The model decodes ``0x81000`` bytes (*approximation*).
+
+Every access the drivers make is a 32-bit load or store, except byte loads at
+``0x10003``, ``0x20004``, ``0x30008`` and ``0x40002``: the stop routines poll
+single bytes of the live words, and the mode set, the PROM and the HAL test the
+freeze bit with a byte load of ``0x10003``. The block must answer a byte read
+with the matching byte, not fault or read as zero (*software expectation*,
+floor, unreviewed). The model answers 32-bit accesses and those byte reads, and
+logs every other width as unimplemented and reads 0 (*approximation*).
+
+What must be exact
+==================
+
+Each item below is read by a shipped program that branches on it, polls it or
+lays out memory by it (*software expectation*, floor, unreviewed, unless the
+item says otherwise).
+
+- **Identification.** ``0x014`` reads ``0x666`` as a 32-bit load (*software expectation*). SGI's NT 4.0
+  display miniport compares the whole dword. The two Windows 2000 drivers mask
+  it to the low 16 bits first, and the PROM's self-test compares the whole dword.
+  Every one of those display drivers refuses to attach, and the self-test fails,
+  on any other value, so a read of ``0x666`` is required by all of them.
+- **Chip revision.** The low nibble of ``0x000`` is read by the PROM as the chip
+  revision. The real 320 shows "Display Engine: 002" in the revision text its
+  firmware hands to Windows (*observed*). The model reads 2 there
+  (*approximation*).
+- **Dot-clock select.** Bit 25 of ``0x000`` must read 1 for the PROM to select
+  the internal dot clock: the PROM writes ``0x30000000`` last only if bit 25 read
+  set and no flat panel answered. That bit 25 reads 1 on the real chip is
+  *inferred*, and what it means is *unknown*. The model reads it as 1
+  (*approximation*).
+- **Cobalt revision check.** The NT miniport attaches only when the Cobalt
+  revision register's high nibble is ``0xa`` and its low nibble is neither 0 nor
+  8, so revisions ``0xa0`` and ``0xa8`` never get SGI's display driver. The
+  revision ``0xa4`` the model reads is accepted (:ref:`sgi-visws-cobalt`).
+- **Live copies follow shadows.** Bit 0 of ``0x30008`` follows the same bit of
+  the control word at ``0x3000c``, bit 0 of ``0x20004`` follows ``0x20008``, and
+  bit 16 of ``0x40000`` follows ``0x40004``. After a shadow bit is cleared the
+  live bit must clear within 200 ms, since every stop routine polls it 20,000
+  times with a 10-microsecond stall. After the PROM writes ``0x3000c`` with bit 0
+  set the live bit must read 1, or the PROM waits forever (no time-out). The
+  hardware's own delay is *unknown*. The model makes the live bit follow the
+  shadow within one frame period (*approximation*).
+- **Colour-map FIFO.** ``0x58000`` must read a low six bits above ``0x30``
+  whenever software writes the colour map. The Windows 2000 boot video driver
+  waits for that before every entry, up to 1,000 tries of 10 microseconds, and
+  fails and prints a message for any other value, including ``0x40``. The NT
+  miniport waits before every 32nd entry for a low six bits of 0 or a value of
+  ``0x30`` or more, and the PROM waits while the low six bits are non-zero and at
+  most ``0x10``. A status of ``0x3f`` satisfies all of them. The model returns
+  ``0x3f`` (*approximation*).
+- **Live scan line.** Bits 23:12 of ``0x10000`` are the current line, read live.
+  Bit 31 reads back what software set by writing ``0x80000000`` and clears when
+  software writes 0 (the PROM freezes the counter that way when the console is
+  not graphics). The NT driver treats a 48-line window starting at the screen
+  height less a fudge as vertical blank. The counter must be monotonic and wrap
+  at the vertical total in bits 23:12 of ``0x10004``, and the model advances it
+  at the mode's line rate (*approximation*).
+- **Retrace.** The register at ``0xca000000`` is read in the retrace handler: bit
+  1 set means a frame has ended. The handler then writes the bitwise complement of
+  what it read and does not read it again, which clears the bits only if a written
+  0 clears a bit and a written 1 leaves it, so the register is write-0-to-clear
+  (*inferred*). The interrupt is Cobalt line 24, latched, once per frame. The
+  model raises it at the end of each frame and clears bit 1 on the PROM's
+  acknowledge (*approximation*). What its other bits are is *unknown*.
+- **Tile geometry.** A tile is 512 bytes by 128 lines, 64 KB. The tile list is
+  an array of 16-bit entries, one per tile, each the number of a 64 KB tile
+  (the page frame number shifted right 4), from a 512-byte aligned list whose physical
+  address goes in bits 31:9 of the control word at ``0x3000c``. Bits 14:13 of
+  ``0x30000`` give the depth (0 for 8 bits, 1 for 16, 2 for 32). The widths in
+  ``0x30000`` are whole tile columns in bits 12:5 with the remainder in 32-byte
+  units in bits 4:0 (*software expectation*, NT, Linux and the O2's page agree).
+- **Linear mode.** Bit 1 of ``0x3000c`` selects a linear frame buffer whose
+  physical address shifted right 9 sits in the pointer field. Its line pitch is
+  the tile-column count rounded up, times 512 bytes. The PROM and the Windows 2000
+  boot video driver both lay the frame buffer out that way, and Linux and both
+  Windows 2000 drivers set bit 1; SGI's NT 4.0 miniport uses the tile list instead.
+  The hardware's reading of a width that is not a multiple of 512 bytes is
+  *unknown*.
+- **Pixel byte order.** Red is in the top byte of a 32-bit pixel word in the NT
+  table and the Windows 2000 drivers, and in the low byte in Linux. Which is right
+  for the hardware, and the little-endian bit of the configuration word (``0x20``
+  of ``0x018``), are *unknown*.
+- **I2C.** Bit 0 is data and bit 1 is clock in both registers. Writing a 1 pulls
+  the line low and a 0 lets it float high, and a read returns 1 while the line is
+  low (open drain). The CRT's DDC reader tries the three device write addresses
+  ``0xa2``, ``0xa6`` and ``0xa0``, three times each. The flat panel's status
+  device is at write address ``0x70`` and read address ``0x71`` through ``0x010``
+  (*software expectation*, floor, unreviewed). The model has no device on either
+  bus, so every read returns 0 on both lines (*approximation*).
+
+What may be approximated
+========================
+
+Nothing shipped reads the difference in any of these.
+
+- **The PLL.** The pixel-clock fields are write-only in effect. No lock bit is
+  read, and every wait is a plain delay. A model can derive the refresh rate from
+  the totals and the clock, or use the mode's nominal refresh.
+- **Scan-out pacing.** Only the line number, the vertical-blank window and the
+  retrace interrupt are observed. The exact horizontal timing, the sync and blank
+  windows and the start positions of the DID, cursor and capture fetches are not
+  read back by any shipped program.
+- **Colour map, gamma and the 10-bit gamma map.** The model stores and returns
+  what was written. Their effect is display only.
+- **Hardware cursor.** Only the NT display driver programs it, and a
+  replacement driver can draw its pointer in software. The model stores the
+  position, control, colour and glyph words and does not draw the cursor
+  (*approximation*).
+- **Scan-line interrupt registers** (``0x10020``, ``0x10024``). Every shipped
+  writer parks them at ``0xffffff``. The model stores them and raises nothing.
+- **The self-test's register walk.** It matters only to a model that is to pass
+  the PROM's walk. A failed display test does not stop the boot.
+- **Configuration word.** The model accepts any value.
+
+The PROM display set-up
+=======================
+
+The PROM's display start-up reads its console setting. A setting beginning with
+a lowercase or uppercase ``g`` runs the full sequence below. Any other value
+only stops the display and writes ``0x80000000`` to ``0x10000``, which freezes the
+timing counter. Every path first writes ``0x20000000`` to ``0x000`` (*software
+expectation*, PROM 1.1005). That the PROM's default console setting is ``g`` is
+*software expectation* too. Which value of the setting selects the serial console,
+and how, is not settled by the display set-up: the routine that chooses the
+console is not read in full, so the board page does not state a rule for it.
+
+The sequence, with the same values and order in PROM 1.0006 and 1.1005 for the
+display writes (*software expectation*, PROM 1.1005):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 92
+
+   * - Step
+     - Action
+   * - 1
+     - Write ``0x20000000`` to ``0x000``.
+   * - 2
+     - If ``0x000`` shows bits 29:28 both set and the counter is not frozen: clear
+       bit 0 of ``0x20008``, bit 0 of ``0x3000c`` and bit 16 of ``0x40004``, 1 ms
+       apart, then poll for the live bits (``0x30008`` bit 0, ``0x20004`` bit 0,
+       ``0x40000`` bit 16) to read **1**, up to 10,000 times 10 microseconds.
+       The poll waits for the opposite sense from SGI's drivers, so it times out
+       after 100 ms on a real stop and the boot goes on.
+   * - 3
+     - Probe the flat panel: read one byte from I2C device ``0x71`` through
+       ``0x010``, twice if the first try gets no answer.
+   * - 4
+     - After 10 microseconds, write the identity gamma ramp ``i * 0x01010100``
+       to ``0x60000`` to ``0x603fc``.
+   * - 5
+     - If the counter is frozen, write 0 to ``0x10000`` and wait 1 microsecond.
+   * - 6
+     - Write ``0xa7`` to ``0x018``. Only the panel case in step 26 changes it
+       later.
+   * - 7
+     - Write 3 to all 32 mode words at ``0x48000``, and zero-fill the console
+       frame buffer.
+   * - 8
+     - The timing step below, which writes every timing word.
+   * - 9
+     - For colour-map entries 0 and 1, wait while the low six bits of
+       ``0x58000`` are neither 0 nor above ``0x10``, up to 1,000 times 10
+       microseconds, then write 0 to ``0x50000`` and ``0x50004``.
+   * - 10
+     - Write the cursor colours ``0xffffff00`` (``0x70008``) and ``0xff000000``
+       (``0x7000c``), 0 to ``0x70000`` and ``0x70004``, copy a 128-byte glyph to
+       ``0x78000``, and zero ``0x78080`` to ``0x780fc``. The cursor stays off.
+
+The timing step writes, in this order, with ``Ht`` and ``Vt`` the totals and
+``hbs``, ``hbe``, ``hss``, ``hse``, ``vbs``, ``vbe``, ``vss``, ``vse`` the
+blanking and sync fields of the mode record:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 24 68
+
+   * - Order
+     - Offset
+     - Value
+   * - 1
+     - ``0x004``
+     - the old value with bits above 15 cleared, which clears run
+   * - 2
+     - ``0x10004``
+     - 0
+   * - 3, 4
+     - ``0x10008``, ``0x1000c``
+     - vertical and horizontal sync, ``start << 12 | end``
+   * - 5, 6
+     - ``0x10010``, ``0x10014``
+     - vertical blank, then horizontal blank with the start reduced by 5 and the
+       end by 3
+   * - 7, 8
+     - ``0x1003c``, ``0x10040``
+     - the colour-map windows
+   * - 9
+     - ``0x10028`` to ``0x10030``
+     - the flat-panel drive words, panel ids only (below)
+   * - 10 to 12
+     - ``0x10044``, ``0x10048``, ``0x1004c``
+     - the start positions of the DID, cursor and capture fetches
+   * - 13, 14
+     - ``0x30000``, ``0x30004``
+     - width in tile columns and remainder, height in bits 31:16
+   * - 15
+     - ``0x004``
+     - the PLL value with run set in the same write
+   * - 16
+     - none
+     - wait 11 ms
+   * - 17
+     - ``0x10038``, ``0x10034``
+     - both ``0xffffff``, pixel enables off
+   * - 18
+     - ``0x10004``
+     - ``Vt << 12 | Ht``
+   * - 19
+     - ``0x30000``
+     - the step 13 value with bit 15 set, then the plain value (a FIFO reset
+       pulse)
+   * - 20
+     - ``0x20000``
+     - ``0x2000`` then 0
+   * - 21
+     - ``0x3000c``
+     - the frame buffer's physical address ``| 3`` (linear and enable)
+   * - 22
+     - ``0x40004``
+     - 0
+   * - 23
+     - ``0x30008``
+     - poll bit 0 until it reads 1, 1 microsecond apart, no time-out
+   * - 24, 25
+     - ``0x10034``, ``0x10038``
+     - the real pixel-enable windows
+   * - 26
+     - ``0x000``
+     - with a flat panel, ``0x018 |= 8`` and ``0x000 |= 0x04000000`` and no
+       ``0x30000000``. Without one, if bit 25 read set, write ``0x30000000``.
+
+The PROM does not write ``0x00c``, ``0x008``, ``0x10018``, ``0x1001c`` or the
+capture block in this routine (*software expectation*, PROM 1.1005). A later
+routine writes ``0xffffff`` to ``0x10020`` and ``0x10024`` and the complement of
+the word at ``0xca000000`` back to it, which is the acknowledge SGI's retrace
+handler uses.
+
+Console frame buffer
+--------------------
+
+The console is 8 bits per pixel and linear. Its row stride is the width rounded
+up to a multiple of 512 bytes, so a 1024 by 768 console has a 1024-byte stride.
+It sits at physical ``0x2000000`` (32 MiB) in PROM 1.1005 and ``0xa00000`` in
+PROM 1.0006, 2 MiB mapped uncached (*software expectation*, PROM 1.1005;
+*inferred* for the uncached attribute). PROM 1.1005 has no memory descriptor for
+it in the fixed list, so the machine must treat the range as RAM that the PROM
+may overwrite (*software expectation*). The graphics reservation the Windows
+drivers take is separate and is covered with the memory controller in
+:ref:`sgi-visws-cobalt`; the board page maps the carve-out as ordinary RAM
+(:ref:`sgi-visws-board`).
+
+Mode and panel fallback
+-----------------------
+
+The PROM chooses its mode record from bits 7:5 of the panel status byte
+(*software expectation*, PROM 1.1005):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Panel id
+     - Mode record
+   * - 3
+     - 1024 by 768 at 60 Hz
+   * - 4
+     - 1280 by 1024 at 60 Hz
+   * - 5, the 1600SW panel
+     - 1600 by 1024 at 60 Hz, 1670 by 1080 total
+   * - anything else, or no answer
+     - 1024 by 768 at 75 Hz: pixel clock 78,750 kHz, 1312 by 800 total, ``M N P`` of
+       35, 6 and 1
+
+With no device on the I2C bus both lines read 0, there is no answer, and the
+PROM falls back to 1024 by 768 at 75 Hz with no flat panel. The NT miniport then
+falls back to its own mode table the same way (*software expectation*, floor,
+unreviewed). The model has no panel, so the PROM's console is 1024 by 768 at
+75 Hz (*approximation*). The mode tables, the 26 rows of PROM 1.1005 and the 27
+of the NT miniport, agree on clock, totals and ``M N P`` in 24 rows, and are in
+the cobalt repository's display page.
+
+Self-test
+---------
+
+The PROM's self-test reads ``0x014`` and expects ``0x666`` (*software
+expectation*, PROM 1.1005). Another word, ``0x01c``, starts a built-in self-test
+when written: the self-test writes 0, polls bit 31 for completion and reports a
+failure when bits 27:24 are non-zero, and reports a code of ``0x7777777`` if
+bit 31 never sets (*inferred*). A walk of about forty registers sets the masked
+bits, reads, clears them, reads, and tries ``0x55555555`` and ``0xaaaaaaaa``
+through the mask. A failed display test does not stop the boot. The model sets
+bit 31 of ``0x01c`` after any write and keeps bits 27:24 clear, and stores every
+bit of every register in the walk (*approximation*).
+
+The five boot-time writers
+==========================
+
+All the programs agree on every field layout. They differ in order, waits and
+which optional registers they touch, which is the evidence that the hardware
+accepts more than one order. A model that gives the same result for all of them
+has the right contract (*software expectation*, floor, unreviewed). In the table,
+"NT miniport" is SGI's NT 4.0 display miniport, "boot video" and "frame buffer
+miniport" are the Windows 2000 boot video driver and frame buffer miniport, and
+"HAL" is the NT 4.0 HAL's boot display.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 17 17 17 17 18
+
+   * - Step
+     - NT miniport
+     - Boot video
+     - Frame buffer miniport
+     - HAL
+     - PROM 1.1005
+   * - ``0x000``
+     - ``0x30000000`` last
+     - ``0x30000000`` first, never again
+     - ``0x30000000`` last
+     - not written, ``\|= 0x04000000`` with a panel
+     - ``0x20000000`` first, ``0x30000000`` last if bit 25 read set and no panel
+   * - PLL ``0x004``
+     - clear run, 40 ms, ``0x4101``, 40 ms, run, 1 s, ``0x4101``, 100 ms, then
+       value, 40 ms, run, 200 ms
+     - clear run, 20 ms, value with run, 20 ms
+     - as boot video, value written again after the tile registers
+     - clear bits above 15, value with run in one write, no waits
+     - value with run in one write, 11 ms
+   * - ``0x018``
+     - ``0xe5``, ``0xe7`` for sync on green, ``0x08`` added, bit 0 cleared with a
+       panel
+     - ``0xad``, ``0xac`` with a panel
+     - ``0xa5``, ``0xad`` with a panel
+     - ``0xa7``, then ``\| 0x08``
+     - ``0xa7``, ``0xaf`` with a panel
+   * - ``0x10018``
+     - 4 for hsync flag, 1 for vsync flag
+     - 5 if the hsync flag is set, else 0
+     - 0
+     - from the mode record
+     - not written
+   * - DID, cursor and capture start positions
+     - computed
+     - ``0xffffffff``
+     - computed
+     - computed
+     - computed
+   * - ``0x30000``
+     - whole columns, remainder in 32-byte units
+     - width rounded up to whole columns, remainder 0
+     - whole columns, remainder and depth
+     - a precomputed word
+     - whole columns, remainder
+   * - ``0x20000``
+     - full width then pulse
+     - 0
+     - full width, ``0x2000``, then 0
+     - 0 then pulsed
+     - ``0x2000`` then 0
+   * - ``0x3000c``
+     - tile list ``\| 1``
+     - base ``\| 3``
+     - tile list pointer ``\| 3``
+     - base ``\| 3``
+     - base ``\| 3``
+   * - Stop wait
+     - waits for the live bit to clear
+     - clear
+     - clear
+     - clear
+     - waits for it to read **1**, and times out after 100 ms
+   * - ``0x48000`` words
+     - not written
+     - 32 words of 3
+     - first word only: 3 at 8 bits per pixel, ``0x17`` at 32
+     - 32 words of 3
+     - 32 words of 3
+
+What the hardware does with each difference is *inferred*.
+
+Model limits
+============
+
+Each item below is an *approximation* or *unknown*, with what would settle it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 16 54
+
+   * - Behaviour
+     - Rating
+     - What would settle it
+   * - Reset values of every register
+     - *unknown*
+     - The specification, or a read-only sample from the PROM monitor after
+       power-on and before any operating system has run
+   * - Extent of the block, access widths
+     - *approximation*, *unknown*
+     - The specification, or the PROM's address decode table
+   * - Delay of the live copies after a shadow write, and the line rate
+     - *approximation*
+     - The specification, or a capture of a real machine's registers
+   * - Bit 25 and the low nibble of ``0x000``, and the revision the model reads
+     - *approximation*, *unknown*
+     - The specification, or a boot log from a real machine
+   * - Retrace register bits other than bit 1, and its write semantics
+     - *unknown*
+     - The specification
+   * - Pixel byte order and the little-endian configuration bit
+     - *unknown*
+     - A frame buffer capture from a real machine
+   * - Linear mode for a width that is not a multiple of 512 bytes
+     - *unknown*
+     - The specification
+   * - What a stop does to scan-out, and the stop-wait sense of the PROM
+     - *unknown*
+     - A capture of a real machine's stop
+   * - Flat panel, DDC, the second I2C device and the panel ids other than 3, 4
+       and 5
+     - *approximation*
+     - A flat-panel 320 or 540, or the specification
+   * - Cursor, capture block and the 10-bit gamma map
+     - *approximation*, *unknown*
+     - The O2 page's field tables tested on a real machine
+   * - The PROM's console setting values and how the serial console is chosen
+     - *unknown*
+     - A full read of the PROM's console selection routine
+   * - 3D engine, video in and out, 2D blit engine
+     - not covered here
+     - A later page
