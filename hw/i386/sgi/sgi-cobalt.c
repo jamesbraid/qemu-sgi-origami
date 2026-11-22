@@ -38,6 +38,10 @@
 #define PB_STATUS 0x20
 #define PB_RELOAD 0x30
 #define PB_COUNT 0x38
+#define PB_CACHEOP 0x40
+#define PB_CACHEOP_ADDR 0x48
+#define PB_CACHEOP_BUSY 0x50
+#define CACHEOP_START BIT(16)
 #define COBALT_REVISION 0xa4
 #define CTL_RUN BIT(2)
 #define CTL_TIMER_MASK BIT(3)
@@ -51,6 +55,8 @@
 #define MC_ERROR 0x18
 #define MC_ADDRESS 0x28
 #define MC_SYNDROME 0x30
+#define MC_SPEED 0x48   /* fixed on every revision, bit 16 reads 1 */
+#define MC_SPEED_VALUE BIT(16)
 #define MC_BANK 0x50    /* revisions other than 0xa0 and 0xa8 */
 #define MC_BANKS 16
 #define MC_BANK_SPAN (128 * MiB)
@@ -75,6 +81,8 @@ struct SGICobaltState {
     QEMUTimer *timer;
     uint32_t control;
     uint32_t reset_reg;
+    uint32_t cacheop;
+    uint32_t cacheop_addr;
     uint32_t reload;
     uint32_t held;      /* the count while the timer is stopped */
     uint32_t period;    /* the reload value of the count in progress */
@@ -265,10 +273,13 @@ static uint64_t cobalt_cpu_read(void *opaque, hwaddr addr, unsigned size)
 {
     SGICobaltState *s = opaque;
 
+    /* The PROM reads the revision a byte at a time. */
+    if (addr >= PB_REVISION && addr + size <= PB_REVISION + 4) {
+        return extract32(COBALT_REVISION, (addr - PB_REVISION) * 8,
+                         size * 8);
+    }
     if (size == 4) {
         switch (addr) {
-        case PB_REVISION:
-            return COBALT_REVISION;
         case PB_CONTROL:
             return s->control;
         case PB_RESET:
@@ -279,6 +290,12 @@ static uint64_t cobalt_cpu_read(void *opaque, hwaddr addr, unsigned size)
             return s->reload;
         case PB_COUNT:
             return cobalt_timer_count(s);
+        case PB_CACHEOP:
+            return s->cacheop;
+        case PB_CACHEOP_ADDR:
+            return s->cacheop_addr;
+        case PB_CACHEOP_BUSY:
+            return 0;
         }
     }
     cobalt_unimp("processor block", addr, size, false);
@@ -294,6 +311,7 @@ static void cobalt_cpu_write(void *opaque, hwaddr addr, uint64_t val,
         switch (addr) {
         case PB_REVISION:
         case PB_COUNT:
+        case PB_CACHEOP_BUSY:
             qemu_log_mask(LOG_GUEST_ERROR, "sgi-cobalt: write to the "
                           "read-only processor block register 0x%"
                           HWADDR_PRIx "\n", addr);
@@ -301,6 +319,13 @@ static void cobalt_cpu_write(void *opaque, hwaddr addr, uint64_t val,
         case PB_CONTROL:
             cobalt_set_control(s, val);
             break;
+        case PB_CACHEOP:
+            /* An operation does nothing and is over at once. */
+            s->cacheop = val & ~CACHEOP_START;
+            return;
+        case PB_CACHEOP_ADDR:
+            s->cacheop_addr = val;
+            return;
         case PB_RESET:
             /* A write of 1 resets the real machine; the model only keeps it. */
             s->reset_reg = val;
@@ -369,6 +394,8 @@ static uint64_t cobalt_mc_read(void *opaque, hwaddr addr, unsigned size)
             return cobalt_mc_counter(s);
         case MC_ERROR:
             return s->mc_error;
+        case MC_SPEED:
+            return MC_SPEED_VALUE;
         case MC_ADDRESS:
         case MC_SYNDROME:
             /* The model never reports a memory error. */
@@ -398,6 +425,7 @@ static void cobalt_mc_write(void *opaque, hwaddr addr, uint64_t val,
             return;
         case MC_PERIOD:
         case MC_COUNTER:
+        case MC_SPEED:
         case MC_ADDRESS:
         case MC_SYNDROME:
             qemu_log_mask(LOG_GUEST_ERROR, "sgi-cobalt: write to the "
@@ -434,6 +462,8 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     timer_del(s->timer);
     s->control = 0;
     s->reset_reg = 0;
+    s->cacheop = 0;
+    s->cacheop_addr = 0;
     s->reload = 0;
     s->held = 0;
     s->period = 0;
@@ -511,6 +541,8 @@ static const VMStateDescription cobalt_vmstate = {
         VMSTATE_TIMER_PTR(timer, SGICobaltState),
         VMSTATE_UINT32(control, SGICobaltState),
         VMSTATE_UINT32(reset_reg, SGICobaltState),
+        VMSTATE_UINT32(cacheop, SGICobaltState),
+        VMSTATE_UINT32(cacheop_addr, SGICobaltState),
         VMSTATE_UINT32(reload, SGICobaltState),
         VMSTATE_UINT32(held, SGICobaltState),
         VMSTATE_UINT32(period, SGICobaltState),

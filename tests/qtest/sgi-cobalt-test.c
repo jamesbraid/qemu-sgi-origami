@@ -14,6 +14,9 @@
 #define PB_STATUS (CPU + 0x20)
 #define PB_RELOAD (CPU + 0x30)
 #define PB_COUNT (CPU + 0x38)
+#define PB_CACHEOP (CPU + 0x40)
+#define PB_CACHEOP_ADDR (CPU + 0x48)
+#define PB_CACHEOP_BUSY (CPU + 0x50)
 #define CTL_RUN 0x4
 #define CTL_MASK 0x8
 #define STATUS_TIMER 0x2
@@ -24,6 +27,7 @@
 #define MC_ERROR (MC + 0x18)
 #define MC_ADDRESS (MC + 0x28)
 #define MC_SYNDROME (MC + 0x30)
+#define MC_SPEED (MC + 0x48)
 #define BANK(i) (MC + 0x50 + 8 * (i))
 #define IC 0xc4000000ULL
 #define IC_ID (IC + 0xffc)
@@ -369,10 +373,39 @@ static void cpu_block_registers(void)
     assert_logged();
     qtest_writel(qts, CPU, 1);
     assert_logged();
-    g_assert_cmphex(qtest_readb(qts, PB_REVISION), ==, 0);
-    assert_logged();
     g_assert_cmphex(qtest_readq(qts, PB_REVISION), ==, 0);
     assert_logged();
+    qtest_quit(qts);
+}
+
+/* The PROM reads the revision as a byte, and the HAL as a word. */
+static void revision_narrow_reads(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(qtest_readb(qts, PB_REVISION), ==, 0xa4);
+    g_assert_cmphex(qtest_readb(qts, PB_REVISION + 1), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, PB_REVISION + 3), ==, 0);
+    g_assert_cmphex(qtest_readw(qts, PB_REVISION), ==, 0xa4);
+    g_assert_cmphex(qtest_readw(qts, PB_REVISION + 2), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The HAL's cache flush: wait for bit 16, write the address, then the count. */
+static void cache_operation(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP) & 0x10000, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY) & 0x10000, ==, 0);
+    qtest_writel(qts, PB_CACHEOP_ADDR, 0x123460);
+    qtest_writel(qts, PB_CACHEOP, 0x10000 | 0x40000 | 0x80);
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_ADDR), ==, 0x123460);
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP), ==, 0x40080);
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY), ==, 0);
+    qtest_writel(qts, PB_CACHEOP_BUSY, 0x10000);
+    assert_logged();
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY), ==, 0);
     qtest_quit(qts);
 }
 
@@ -577,10 +610,10 @@ static void mc_registers(void)
     g_assert_cmphex(qtest_readl(qts, MC_PERIOD), ==, 0x00100000);
     g_assert_cmphex(qtest_readl(qts, MC_ADDRESS), ==, 0);
 
-    /* Other offsets and widths are not modelled, and neither is 0x48. */
+    /* The DIMM speed register passes the PROM's test with bit 16. */
+    g_assert_cmphex(qtest_readl(qts, MC_SPEED), ==, 0x10000);
+    /* Other offsets and widths are not modelled. */
     g_assert_cmphex(qtest_readl(qts, MC + 0x20), ==, 0);
-    assert_logged();
-    g_assert_cmphex(qtest_readl(qts, MC + 0x48), ==, 0);
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, BANK(16)), ==, 0);
     assert_logged();
@@ -607,6 +640,28 @@ static void mc_counter(void)
     g_assert_cmpuint(qtest_readl(qts, MC_COUNTER), ==, 0x00100000);
     qtest_clock_step(qts, 10);
     g_assert_cmpuint(qtest_readl(qts, MC_COUNTER), ==, 0x000fffff);
+    qtest_quit(qts);
+}
+
+/* The self-test compares the counter and half the period as signed words. */
+static void mc_counter_signed(void)
+{
+    QTestState *qts = start("");
+    int32_t half = (int32_t)qtest_readl(qts, MC_PERIOD) / 2;
+    bool below = false, above_after = false;
+
+    g_assert_cmpint(half, >, 0);
+    for (unsigned i = 0; i < 40; i++) {
+        int32_t count = (int32_t)qtest_readl(qts, MC_COUNTER);
+
+        g_assert_cmpint(count, >, 0);
+        g_assert_cmpint(count, <=, 2 * half);
+        below |= count <= half;
+        above_after |= below && count >= half;
+        qtest_clock_step(qts, 1000000);     /* 1 ms, 10 % of the period */
+    }
+    /* A wait for at-or-below, then at-or-above, finishes in one period. */
+    g_assert_true(above_after);
     qtest_quit(qts);
 }
 
@@ -738,6 +793,10 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     tmp_dir = g_dir_make_tmp("sgi-cobalt-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
+    qtest_add_func("/sgi-cobalt/cpu/revision-narrow-reads",
+                   revision_narrow_reads);
+    qtest_add_func("/sgi-cobalt/cpu/cache-operation", cache_operation);
+    qtest_add_func("/sgi-cobalt/mc/counter-signed", mc_counter_signed);
     qtest_add_func("/sgi-cobalt/ic/reset-state", ic_reset_state);
     qtest_add_func("/sgi-cobalt/ic/entry-words", ic_entry_words);
     qtest_add_func("/sgi-cobalt/ic/programming-order", ic_programming_order);

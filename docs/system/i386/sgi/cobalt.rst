@@ -71,7 +71,8 @@ its low nibble cleared, XOR ``0xa0``, so a revision outside ``0xa0`` to
 ``0xaf`` is a soft failure: the main module prints "FAILED" and waits for Esc
 (*software expectation*, PROM 1.1005, prom-console-path page, not yet
 re-reviewed). The PROM also reads the register as a byte. The model reads
-revision ``0xa4`` and implements no reduced revision (*approximation*).
+revision ``0xa4``, also as a byte or a half-word, and implements no reduced
+revision (*approximation*).
 
 Address windows
 ===============
@@ -561,8 +562,11 @@ anything reads them, and no source reads the others before writing them.
        revision and passes only if bit 16 reads 1. On a revision other than
        ``0xa0`` and ``0xa8`` it is not a bank register, since those start at
        ``0x50``, so it is a separate register whose other bits are unknown.
-       Otherwise the row soft-fails, the main module prints "FAILED" and the PROM
-       waits for Esc.
+       On ``0xa0`` and ``0xa8`` it is bank 0, whose value never has bit 16, so
+       the row always fails there. The row applies no fold: with bit 16 clear
+       it soft-fails, the main module prints "FAILED" and the PROM waits for
+       Esc, and with bit 31 set as well it is fatal, ``0xee`` on port ``0x80``
+       and then the serial manager (chips ``3bed10c1d586``).
      - *software expectation*, PROM 1.1005, prom-console-path page, not yet
        re-reviewed
    * - ``0x48 + 8 * i`` or ``0x50 + 8 * i``, i from 0 to 15
@@ -585,7 +589,9 @@ read 0 and neither line asserts. Which accesses cause an error, what the syndrom
 what ECC covers are *unknown*. The Cobalt specification, or a captured
 error read against the HAL's memory error code, would settle them.
 
-The model's ``0x08`` reads ``0x00100000``. Its ``0x10`` starts at reset and
+The model's ``0x48`` reads ``0x00010000``, which passes the PROM's DIMM
+speed row, and ignores writes (*approximation*, its other bits are
+*unknown*). The model's ``0x08`` reads ``0x00100000``. Its ``0x10`` starts at reset and
 counts down from that period at 100 MHz of guest time, reading
 ``0x00100000`` down to 1 and reloading, with 0 never seen, the same
 convention as the timer (*approximation*). The period, the counter's rate
@@ -610,14 +616,17 @@ PROM 1.1005, prom-console-path page, not yet re-reviewed):
    ``base + 16 MiB``, ``0xc3c3c3c3`` at ``base + 32 MiB`` and ``0x9abcdef0`` at
    ``base + 48 MiB``;
 2. writes one zero word at each of ``0x00fffffc``, ``0x01fffffc`` and
-   ``0x02fffffc``, in that order, and waits on the counter pair after each of
-   the seven writes;
+   ``0x02fffffc``, in that order, and waits on the counter pair after each of the seven
+   writes and after each of the four first-word read-backs in step 3 (chips
+   ``3bed10c1d586``); a counter pair that never moves hangs it;
 3. reads back the first word of each block and XORs them, and compares all eight
    words of the fourth block with ``0x9abcdef0``;
 4. stores a code in the bank register: 3 when nothing mismatches and the XOR is
    ``0x11111111``, 2 for no mismatch and another XOR, 0 for eight mismatches, and
    2 for one to seven mismatches, except that slot 0 is never 0 (it gets 2 for
-   eight mismatches and 3 for one to seven);
+   eight mismatches and 3 for one to seven), and with no mismatch it gets 3
+   whatever the XOR, so slot 0 gets 3 whenever it is not entirely absent (chips
+   ``3bed10c1d586``);
 5. stores each register at standard CMOS byte ``0x40 + i`` and a 16-bit mask of
    the slots whose value is 2 at extended CMOS ``0xb4`` to ``0xb7``. Any slot of
    2 makes the "RAM Sizing" row soft-fail.
