@@ -53,4 +53,18 @@ PCIBus *sgi_lithium_pci_bus(SGILithiumState *s, unsigned bridge);
 
 /* The "dma-memory" link property names the memory bus masters reach. */
 
+/* The audio engine is a second sysbus device. It raises no interrupt. */
+#define TYPE_SGI_LITHIUM_AUDIO "sgi-lithium-audio"
+OBJECT_DECLARE_SIMPLE_TYPE(SGILithiumAudioState, SGI_LITHIUM_AUDIO)
+
+#define SGI_LITHIUM_AUDIO_MMIO_REGS 0       /* 0xff001000, 4 KiB */
+#define SGI_LITHIUM_AUDIO_MMIO_SILENCE 1    /* 0xff00f000, 4 KiB */
+#define SGI_LITHIUM_AUDIO_MMIO_WORDS 2      /* 0xff010000, 4 KiB */
+#define SGI_LITHIUM_AUDIO_MMIO_WINDOW 3     /* 0xff018000, 16 KiB */
+
+#define SGI_LITHIUM_AUDIO_REGS_BASE 0xff001000
+#define SGI_LITHIUM_AUDIO_SILENCE_BASE 0xff00f000
+#define SGI_LITHIUM_AUDIO_WORDS_BASE 0xff010000
+#define SGI_LITHIUM_AUDIO_WINDOW_BASE 0xff018000
+
 #endif

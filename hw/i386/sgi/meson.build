@@ -2,6 +2,7 @@
 i386_ss.add(when: 'CONFIG_SGI_COBALT', if_true: files('sgi-cobalt.c'))
 i386_ss.add(when: 'CONFIG_SGI_COBALT_TEST_FIXTURE',
             if_true: files('sgi-cobalt-test.c'))
-i386_ss.add(when: 'CONFIG_SGI_LITHIUM', if_true: files('sgi-lithium.c'))
+i386_ss.add(when: 'CONFIG_SGI_LITHIUM',
+            if_true: files('sgi-lithium.c', 'sgi-lithium-audio.c'))
 i386_ss.add(when: 'CONFIG_SGI_LITHIUM_TEST_FIXTURE',
             if_true: files('sgi-lithium-test.c'))
