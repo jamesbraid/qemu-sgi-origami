@@ -174,3 +174,5 @@ config XEN_EMU
     bool
     default y
     depends on KVM && I386
+
+source sgi/Kconfig
