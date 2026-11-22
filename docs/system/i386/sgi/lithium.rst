@@ -6,11 +6,11 @@
 Lithium: I/O chip with two PCI bridges
 ===========================================
 
-Used in the SGI Visual Workstation 320 and 540.
+Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
 
 .. seealso::
 
-   System side: :ref:`sgi-visws-cobalt`.
+   Platform page: :ref:`sgi-visws-board`. System side: :ref:`sgi-visws-cobalt`.
 
 Lithium is the I/O chip of the Visual Workstation 320 and 540. It holds two
 PCI host bridges, A and B, each with a window of its own in physical
@@ -192,7 +192,7 @@ after the writes, would settle them.
 
 Before it hands over to the operating system, the PROM also disables the
 PIIX4's four PCI interrupt routing registers and clears its two edge and level
-control registers (see the board page).
+control registers (see :ref:`sgi-visws-board`).
 
 Bus numbering
 =============
@@ -234,7 +234,7 @@ All of this is *software expectation* (HAL, unreviewed; PROM 1.1005,
 unreviewed), but the lane rule is *inferred*. The PROM also writes bytes at
 ``+0xfc`` to ``+0xff``. The HAL reads a slot it has judged absent as all
 ones without touching the bus. The PROM uses this path for the PIIX4 in its
-boot block and self-test (see the board page), and its main module
+boot block and self-test (see :ref:`sgi-visws-board`), and its main module
 sends the stop-grant special cycle through it too: address ``0x8000ff00``
 (bus 0, device 31, function 7, register 0) at ``+0xf8`` and ``0x120002`` at
 ``+0xfc`` (*software expectation*, PROM 1.0006).
