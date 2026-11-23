@@ -1369,16 +1369,15 @@ for a host on XIO 10 and 0xb on XIO 11 is *inferred*. The PROM prefers the
 0xa link (at ``0xffaaf970``, a *software expectation*) and skips a widget
 scan unless the node's own widget id is 10, which makes 0xa the *inferred*
 default. A field of zero, including between the two writes, uses
-``enclosure-interrupt-widget``, a property of each PIC that is the host
-widget id (0xa by default, 0xb accepted; another value fails realize in an
-enclosure, and outside one the property is accepted and ignored). The SHub
-that owns the port takes the packet: its own interrupt path delivers it, or
-sends it on over the network when the :term:`NASID` is another node's. A widget id that is no host
-port logs ``LOG_GUEST_ERROR`` and drops the packet. The catalogue records no
-such port, so the machine that builds the brick sets the property for each
-PIC. A PIC's 32-bit direct DMA names its host port in the widget field of
-the direct-map register (:ref:`sgi-pic-direct32`), so two PICs can work
-through different hosts.
+``pxbow-host-widget``, the property that already names each PIC's host widget
+(0xa by default). The SHub that owns the port takes the packet: its own
+interrupt path delivers it, or sends it on over the network when the
+:term:`NASID` is another node's. A widget id that is no host port logs
+``LOG_GUEST_ERROR`` and drops the packet. The catalogue records no such port,
+so the test fixture sets ``pxbow-host-widget`` to 0xb on the PIC whose
+interrupts leave by host port B; the machine builder leaves it at 0xa. A PIC's 32-bit direct DMA names its
+host port in the widget field of the direct-map register
+(:ref:`sgi-pic-direct32`), so two PICs can work through different hosts.
 
 The IO9 is on head 0 of the bottom PIC, which the model takes as bus 1: the
 IX-brick's head-to-bus mapping is *unknown*, and head 0 drives the
