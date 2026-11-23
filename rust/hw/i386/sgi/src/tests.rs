@@ -480,9 +480,8 @@ fn an_icon_is_a_host_mask_anded_then_a_host_image_xored() {
     assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
 }
 
-/// GDI reads the screen into a host bitmap with one textured line a row, in
-/// pixel transfer mode, the rows end to end along the first row of the linear
-/// buffer. The line's end pixel belongs to the next row, not this one.
+/// GDI reads the screen into a host bitmap a textured line a row, rows end to
+/// end; the end pixel belongs to the next row.
 #[test]
 fn a_textured_line_reads_a_row_of_the_screen_into_a_linear_buffer() {
     const HOST: u64 = 0x90_0000;
@@ -494,6 +493,8 @@ fn a_textured_line_reads_a_row_of_the_screen_into_a_linear_buffer() {
             r.put(1, 4 + x, 20 + y, 0x10 * (y as u32 + 1) + x as u32);
         }
     }
+    // The texel past the last row's end, which a line that includes its end would copy.
+    r.put(1, 12, 22, 0x55);
     let mut p = vec![H_FORMAT, 0x8000_0000 | (11 << 19), H_MODE];
     p.push(mode::TEXTURE | mode::PIXEL_XFER);
     p.extend([
@@ -529,6 +530,72 @@ fn a_textured_line_reads_a_row_of_the_screen_into_a_linear_buffer() {
     assert_eq!(&got[..24], &want[..]);
     assert_eq!(got[24], 0);
     assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
+
+/// Lines in pixel transfer mode from the screen into the flat buffer 11.
+fn texel_lines(fmt: u32, tex: u32, lines: &[[i32; 4]]) -> Vec<u32> {
+    let mut p = vec![H_FORMAT, 0x8000_0000 | fmt | (11 << 19), H_MODE];
+    p.push(mode::TEXTURE | mode::PIXEL_XFER);
+    p.extend([
+        H_TEX,
+        tex | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0,
+        0,
+        H_PRIM,
+        0x2000_8000,
+    ]);
+    for [x0, x1, s0, s1] in lines {
+        p.extend([H_PORT_TEX, f(*x0), f(0), f(*s0), f(0)]);
+        p.extend([H_PORT_TEX, f(*x1), f(0), f(*s1), f(0)]);
+    }
+    p
+}
+
+fn unimp_count(r: &Rig) -> usize {
+    r.ram
+        .log
+        .iter()
+        .filter(|(k, _)| *k == LogKind::Unimp)
+        .count()
+}
+
+#[test]
+fn a_textured_line_of_an_unmodelled_format_is_logged_once() {
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, 0x90_0000 >> 12);
+    // A glyph mask is not a type a line reads.
+    r.run(&texel_lines(FMT8, 8 << 27, &[[0, 4, 0, 4], [0, 4, 0, 4]]));
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}
+
+#[test]
+fn a_textured_line_with_a_huge_texel_coordinate_draws_nothing_and_does_not_overflow() {
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, 0x90_0000 >> 12);
+    // Texel 2^30 + 128 at 32 bits wraps a 32-bit byte offset to 512, a pixel with data.
+    r.put(4, 128, 0, 0xdead_beef);
+    let line = [[0, 4, (1 << 30) + 128, (1 << 30) + 132]];
+    r.run(&texel_lines(FMT32, FMT32, &line));
+    assert!(r.ram.bytes[0x90_0000..0x90_0010].iter().all(|b| *b == 0));
+}
+
+#[test]
+fn a_textured_line_over_8192_pixels_is_logged_once_and_not_drawn() {
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, 0x90_0000 >> 12);
+    for x in 0..8u64 {
+        r.put(1, 4 + x, 0, 0x10 + x as u32);
+    }
+    r.run(&texel_lines(FMT8, FMT8, &[[0, 100_000, 4, 100_004]; 2]));
+    assert!(r.ram.bytes[0x90_0000..0x90_0010].iter().all(|b| *b == 0));
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
 }
 
 #[test]

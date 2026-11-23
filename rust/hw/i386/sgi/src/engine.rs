@@ -306,6 +306,12 @@ impl Engine {
         }
     }
 
+    fn skipped<M: Memory>(&mut self, mem: &mut M, s: draw::Skipped) {
+        if let Some((key, msg)) = s {
+            self.unimp(mem, key, msg);
+        }
+    }
+
     pub fn unimp<M: Memory>(&mut self, mem: &mut M, key: u32, msg: &str) {
         if self.unimp_seen.insert(key) {
             mem.log(LogKind::Unimp, msg);
@@ -693,13 +699,15 @@ impl Engine {
                 if self.st.nverts == 2 {
                     self.st.nverts = 0;
                     let [v0, v1] = [self.st.verts[0], self.st.verts[1]];
-                    draw::line(&self.st, mem, &v0, &v1);
+                    let skipped = draw::line(&self.st, mem, &v0, &v1);
+                    self.skipped(mem, skipped);
                 }
             }
             prim::LINE_STRIP => {
                 if self.st.have_last {
                     let last = self.st.last;
-                    draw::line(&self.st, mem, &last, &v);
+                    let skipped = draw::line(&self.st, mem, &last, &v);
+                    self.skipped(mem, skipped);
                 }
                 self.st.last = v;
                 self.st.have_last = true;
