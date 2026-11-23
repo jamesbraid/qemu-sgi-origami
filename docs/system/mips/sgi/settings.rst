@@ -111,6 +111,11 @@ offering's.
 
 Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``.
 
+``indigo``
+----------
+
+``indigo`` takes no settings.
+
 ``magnum``
 ----------
 

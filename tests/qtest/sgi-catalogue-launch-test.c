@@ -451,6 +451,15 @@ static void test_launch(const void *opaque)
             ",read-only=on" : ""));
         g_ptr_array_add(files, path);
     }
+    /* The Indigo's PROM is read-only, so no store holds it: -bios does. */
+    if (g_strcmp0(qdict_get_try_str(o, "launch-recipe"), "ip20") == 0) {
+        char *path = make_store("prom", qdict_get_int(
+            qdict_get_qdict(o, "firmware"), "size"));
+
+        g_ptr_array_add(args, g_strdup("-bios"));
+        g_ptr_array_add(args, g_strdup(path));
+        g_ptr_array_add(files, path);
+    }
     if (l->pipe) {
         char *device = first_pipe(graphics, nodes);
 

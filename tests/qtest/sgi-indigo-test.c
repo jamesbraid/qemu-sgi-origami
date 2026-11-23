@@ -1,0 +1,226 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* The Indigo's memory map and reset fetch, and refused launches. */
+#include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qobject/qnum.h"
+#include "qobject/qstring.h"
+#include "sgi-launch.h"
+
+#define PROM_BASE   UINT64_C(0x1fc00000)
+#define PROM_SIZE   524288
+#define RAM_BASE    UINT64_C(0x08000000)
+
+/* Reset code stores three words, then loads unmapped physical 0x00100000. */
+static const uint32_t reset_code[] = {
+    0x3c08a800,     /* lui   t0, 0xa800      kseg1 view of RAM_BASE */
+    0x3c09600d,     /* lui   t1, 0x600d */
+    0x3529f00d,     /* ori   t1, t1, 0xf00d */
+    0xad090000,     /* sw    t1, 0(t0) */
+    0x3c0aa000,     /* lui   t2, 0xa000      kseg1 view of physical 0 */
+    0x3c0bcafe,     /* lui   t3, 0xcafe */
+    0x356bbabe,     /* ori   t3, t3, 0xbabe */
+    0xad4b0010,     /* sw    t3, 0x10(t2) */
+    0x3c0ca010,     /* lui   t4, 0xa010 */
+    0x8d8d0000,     /* lw    t5, 0(t4)       bus error */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
+/* The general exception vector with BEV set: store a word and spin. */
+static const uint32_t vector_code[] = {
+    0x3c0ea800,     /* lui   t6, 0xa800 */
+    0x3c0fe0e0,     /* lui   t7, 0xe0e0 */
+    0x35efe0e0,     /* ori   t7, t7, 0xe0e0 */
+    0xadcf0020,     /* sw    t7, 0x20(t6) */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
+static char *write_prom(const char *dir, const char *name, uint64_t size)
+{
+    g_autofree uint8_t *image = g_malloc0(size);
+    char *path = g_build_filename(dir, name, NULL);
+
+    for (size_t i = 0; i < ARRAY_SIZE(reset_code); i++) {
+        stl_be_p(image + 4 * i, reset_code[i]);
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(vector_code); i++) {
+        stl_be_p(image + 0x380 + 4 * i, vector_code[i]);
+    }
+    stl_be_p(image + size - 4, 0x12345678);
+    g_assert_true(g_file_set_contents(path, (char *)image, size, NULL));
+    return path;
+}
+
+static void poll_word(QTestState *qts, uint64_t addr, uint32_t want)
+{
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+    while (qtest_readl(qts, addr) != want &&
+           g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, addr), ==, want);
+}
+
+static void test_map_and_reset_fetch(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
+    QTestState *qts;
+
+    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
+    g_assert_cmphex(qtest_readl(qts, PROM_BASE), ==, reset_code[0]);
+    g_assert_cmphex(qtest_readl(qts, PROM_BASE + PROM_SIZE - 4), ==,
+                    0x12345678);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    /* The fetch at 0xbfc00000 ran, stored to RAM and to its alias at 0. */
+    poll_word(qts, RAM_BASE, 0x600df00d);
+    poll_word(qts, 0x10, 0xcafebabe);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x10), ==, 0xcafebabe);
+    /* The unmapped load bus-errors into the vector, which stores a word. */
+    poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static void test_placeholders_log(void)
+{
+    static const struct {
+        const char *name;
+        uint64_t base;
+    } ranges[] = {
+        { "indigo.graphics-slot", 0x1f000000 },
+        { "indigo.gio-slot0", 0x1f400000 },
+        { "indigo.gio-slot1", 0x1f600000 },
+        { "indigo.mc", 0x1fa00000 },
+        { "indigo.hpc1-second", 0x1fb00000 },
+        { "indigo.hpc1", 0x1fb80000 },
+    };
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
+    g_autofree char *log = g_build_filename(dir, "log.txt", NULL);
+    g_autofree char *text = NULL;
+    QTestState *qts;
+
+    qts = qtest_initf("-M indigo -bios %s -accel tcg -S -d unimp -D %s",
+                      prom, log);
+    for (size_t i = 0; i < ARRAY_SIZE(ranges); i++) {
+        g_assert_cmphex(qtest_readl(qts, ranges[i].base), ==, 0);
+        qtest_writel(qts, ranges[i].base + 4, 1);
+    }
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    for (size_t i = 0; i < ARRAY_SIZE(ranges); i++) {
+        g_autofree char *read = g_strdup_printf(
+            "%s: unimplemented device read", ranges[i].name);
+        g_autofree char *write = g_strdup_printf(
+            "%s: unimplemented device write", ranges[i].name);
+
+        g_assert_nonnull(strstr(text, read));
+        g_assert_nonnull(strstr(text, write));
+    }
+    unlink(log);
+    unlink(prom);
+    rmdir(dir);
+}
+
+/* The machine's property @name as qom-get returns it, as a string. */
+static char *machine_prop(QTestState *qts, const char *name)
+{
+    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                            "{'path': '/machine', 'property': %s}}", name);
+    QObject *value = qdict_get(resp, "return");
+    char *text;
+
+    g_assert_nonnull(value);
+    if (qobject_type(value) == QTYPE_QSTRING) {
+        text = g_strdup(qstring_get_str(qobject_to(QString, value)));
+    } else {
+        text = g_strdup_printf("%" PRId64,
+                               qnum_get_int(qobject_to(QNum, value)));
+    }
+    qobject_unref(resp);
+    return text;
+}
+
+/* The standard identity inputs exist, are stored and read back. */
+static void test_identity_inputs(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
+    g_autofree char *got = NULL;
+    QTestState *qts;
+
+    qts = qtest_initf("-M indigo,emu-id=42 -bios %s -accel tcg -S", prom);
+    got = machine_prop(qts, "emu-id");
+    g_assert_cmpstr(got, ==, "42");
+    g_free(got);
+    got = machine_prop(qts, "hostids");
+    g_assert_cmpstr(got, ==, "69e102a0");
+    qtest_quit(qts);
+
+    qts = qtest_initf("-M indigo,hostid=69aabbcc,mac=08:00:69:aa:bb:cc "
+                      "-bios %s -accel tcg -S", prom);
+    g_free(got);
+    got = machine_prop(qts, "hostid");
+    g_assert_cmpstr(got, ==, "69aabbcc");
+    g_free(got);
+    got = machine_prop(qts, "mac");
+    g_assert_cmpstr(got, ==, "08:00:69:aa:bb:cc");
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static void test_refusals(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
+    g_autofree char *small = write_prom(dir, "small.bin", PROM_SIZE / 2);
+    const char *none[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *wrong[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", small,
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+    const char *emu_id[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo,emu-id=4096", "-bios", prom,
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+    const char *kernel[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-kernel",
+        prom, "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+    const char *memory[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-m", "48M",
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+
+    assert_qtest_launch_rejected(none, "indigo: no boot PROM: pass -bios");
+    assert_qtest_launch_rejected(wrong, "indigo: the boot PROM must be "
+                                 "524288 bytes");
+    assert_qtest_launch_rejected(emu_id, "emu-id must be 0 to 4095");
+    assert_qtest_launch_rejected(kernel, "indigo does not support -kernel");
+    assert_qtest_launch_rejected(memory, "indigo: memory must be one of "
+                                 "4, 8, 16, 32, 64, 128 MiB");
+    unlink(prom);
+    unlink(small);
+    rmdir(dir);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/sgi-indigo/map-and-reset-fetch",
+                   test_map_and_reset_fetch);
+    qtest_add_func("/sgi-indigo/placeholders-log", test_placeholders_log);
+    qtest_add_func("/sgi-indigo/identity-inputs", test_identity_inputs);
+    qtest_add_func("/sgi-indigo/refusals", test_refusals);
+    return g_test_run();
+}

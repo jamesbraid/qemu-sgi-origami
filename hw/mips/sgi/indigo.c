@@ -1,0 +1,221 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 James Braid */
+/*
+ * Indigo R4000 (IP20): one R4000, main memory and the stock boot PROM.
+ * The memory controller, HPC1, INT2 and the chips behind them are
+ * placeholders that log every guest access. Parts the catalogue lists come
+ * from it; the board is described in docs/system/mips/sgi/ip20.rst.
+ */
+#include "qemu/osdep.h"
+#include "qemu/datadir.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "hw/core/boards.h"
+#include "hw/core/clock.h"
+#include "hw/core/loader.h"
+#include "hw/misc/unimp.h"
+#include "system/address-spaces.h"
+#include "system/reset.h"
+#include "system/system.h"
+#include "target/mips/cpu.h"
+#include "hw/mips/sgi/sgi-board-mac.h"
+#include "hw/mips/sgi/sgi-machines.h"
+#include "net/util.h"
+
+#define INDIGO_RAM_BASE   0x08000000ULL
+/* The first 512 KiB of memory also answers at physical zero. */
+#define INDIGO_RAM_ALIAS  (512 * KiB)
+#define INDIGO_PROM_BASE  0x1fc00000ULL
+
+typedef struct IndigoMachineState {
+    MachineState parent;
+    MemoryRegion ram_alias;
+    MemoryRegion prom;
+    /* mac=, or NULL for the derived default; reaches no device yet. */
+    char *mac;
+    SGIBoardIdentityInputs identity;
+} IndigoMachineState;
+
+/* Chip address ranges with no model: name, base, size. */
+static const struct {
+    const char *name;
+    hwaddr base;
+    hwaddr size;
+} indigo_placeholders[] = {
+    { "indigo.graphics-slot", 0x1f000000, 4 * MiB },
+    { "indigo.gio-slot0", 0x1f400000, 2 * MiB },
+    { "indigo.gio-slot1", 0x1f600000, 4 * MiB },
+    { "indigo.mc", 0x1fa00000, 1 * MiB },
+    { "indigo.hpc1-second", 0x1fb00000, 512 * KiB },
+    { "indigo.hpc1", 0x1fb80000, 512 * KiB },
+};
+
+static const SGIModelNode *indigo_node(void)
+{
+    return sgi_model_find_topology("indigo")->nodes->value;
+}
+
+static void indigo_cpu_reset(void *opaque)
+{
+    cpu_reset(CPU(opaque));
+}
+
+/* IRIX takes the host id from the last four bytes of the station address. */
+static bool indigo_hostids(Object *obj, GArray *ids, Error **errp)
+{
+    IndigoMachineState *s = (IndigoMachineState *)obj;
+    g_autofree char *text = sgi_board_mac(s->mac, &s->identity.id, 0, errp);
+    uint8_t mac[6];
+    uint32_t id;
+
+    if (!text || net_parse_macaddr(mac, text) < 0) {
+        return false;
+    }
+    id = sgi_board_hostid_from_mac(mac);
+    g_array_append_val(ids, id);
+    return true;
+}
+
+static void indigo_instance_finalize(Object *obj)
+{
+    IndigoMachineState *s = (IndigoMachineState *)obj;
+
+    g_free(s->mac);
+    g_free(s->identity.serial);
+    g_free(s->identity.hostid);
+}
+
+static void indigo_load_prom(IndigoMachineState *s, uint64_t size)
+{
+    MachineState *machine = MACHINE(s);
+    g_autofree char *path = NULL;
+    int64_t length;
+
+    if (!machine->firmware) {
+        error_setg(&error_fatal, "indigo: no boot PROM: pass -bios");
+    }
+    path = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
+    if (!path) {
+        error_setg(&error_fatal, "indigo: cannot find the boot PROM '%s'",
+                   machine->firmware);
+    }
+    length = get_image_size(path, &error_fatal);
+    if (length != size) {
+        error_setg(&error_fatal, "indigo: the boot PROM must be %" PRIu64
+                   " bytes, '%s' is %" PRId64, size, machine->firmware,
+                   length);
+    }
+    memory_region_init_rom(&s->prom, NULL, "indigo.prom", size,
+                           &error_fatal);
+    if (load_image_mr(path, &s->prom) != size) {
+        error_setg(&error_fatal, "indigo: cannot read the boot PROM '%s'",
+                   path);
+    }
+    memory_region_add_subregion(get_system_memory(), INDIGO_PROM_BASE,
+                                &s->prom);
+}
+
+static void indigo_init(MachineState *machine)
+{
+    IndigoMachineState *s = (IndigoMachineState *)machine;
+    const SGIModelNode *node = indigo_node();
+    const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
+    MemoryRegion *system = get_system_memory();
+    uint64List *accepted;
+    MIPSCPU *cpu;
+    Clock *cpuclk;
+
+    if (machine->kernel_filename) {
+        error_setg(&error_fatal, "indigo does not support -kernel: boot "
+                   "through the PROM");
+    }
+    sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_ADDRESS, s->mac,
+                               &error_fatal);
+    for (accepted = node->accepted_memory_mib; accepted;
+         accepted = accepted->next) {
+        if (accepted->value * MiB == machine->ram_size) {
+            break;
+        }
+    }
+    if (!accepted) {
+        g_autoptr(GString) sizes = g_string_new(NULL);
+
+        for (accepted = node->accepted_memory_mib; accepted;
+             accepted = accepted->next) {
+            g_string_append_printf(sizes, "%s%" PRIu64,
+                                   sizes->len ? ", " : "", accepted->value);
+        }
+        error_setg(&error_fatal, "indigo: memory must be one of %s MiB",
+                   sizes->str);
+    }
+    indigo_load_prom(s, node->flash->size);
+
+    cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
+    clock_set_hz(cpuclk, processor->clock_hz);
+    cpu = mips_cpu_create_with_clock(machine->cpu_type, cpuclk, true);
+    cpu_mips_irq_init_cpu(cpu);
+    cpu_mips_clock_init(cpu);
+    qemu_register_reset(indigo_cpu_reset, cpu);
+
+    memory_region_add_subregion(system, INDIGO_RAM_BASE, machine->ram);
+    memory_region_init_alias(&s->ram_alias, OBJECT(machine),
+                             "indigo.ram-alias", machine->ram, 0,
+                             INDIGO_RAM_ALIAS);
+    memory_region_add_subregion(system, 0, &s->ram_alias);
+
+    for (size_t i = 0; i < ARRAY_SIZE(indigo_placeholders); i++) {
+        create_unimplemented_device(indigo_placeholders[i].name,
+                                    indigo_placeholders[i].base,
+                                    indigo_placeholders[i].size);
+    }
+}
+
+static uint64_t indigo_default_ram(const SGIModelNode *node)
+{
+    uint64_t total = 0;
+
+    for (const uint64List *bank = node->bank_mib; bank; bank = bank->next) {
+        total += bank->value * MiB;
+    }
+    return total;
+}
+
+static void indigo_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+    const SGIModelTopology *t = sgi_model_find_topology("indigo");
+    const SGIModelNode *node = t->nodes->value;
+    const char **cpu_types = g_new0(const char *, 2);
+
+    /* The catalogue's processor part is the one CPU type the board takes. */
+    cpu_types[0] = g_strconcat(node->cpu_slots->value->assembly->kind,
+                               MIPS_CPU_TYPE_SUFFIX, NULL);
+    mc->desc = t->description;
+    mc->init = indigo_init;
+    mc->valid_cpu_types = cpu_types;
+    mc->default_cpu_type = cpu_types[0];
+    mc->default_cpus = 1;
+    mc->max_cpus = 1;
+    mc->default_ram_size = indigo_default_ram(node);
+    mc->default_ram_id = "indigo.ram";
+    sgi_board_mac_class_add_property(oc, offsetof(IndigoMachineState, mac),
+        "Station address, kept with the identity inputs; it feeds no device");
+    sgi_board_identity_class_add_properties(oc,
+        offsetof(IndigoMachineState, identity), indigo_hostids);
+    mc->no_serial = true;
+    mc->no_parallel = true;
+    mc->no_floppy = true;
+    mc->no_cdrom = true;
+}
+
+static const TypeInfo indigo_machine_types[] = {
+    {
+        .name = MACHINE_TYPE_NAME("indigo"),
+        .parent = TYPE_MACHINE,
+        .instance_size = sizeof(IndigoMachineState),
+        .instance_finalize = indigo_instance_finalize,
+        .class_init = indigo_class_init,
+    },
+};
+
+DEFINE_TYPES(indigo_machine_types)

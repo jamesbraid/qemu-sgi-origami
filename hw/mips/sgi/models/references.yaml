@@ -88,6 +88,14 @@ documents:
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/2000/007-2392-003/pdf/007-2392-003.pdf
       sha256: 6565e36a749d12aa77b48f706430ee7acd30e803f772855ea0d6830421575879
+  007-2489-001:
+    title: "MIPS R4000 Microprocessor User's Manual"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: section
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/2000/007-2489-001/pdf/007-2489-001.pdf
   007-3439-002:
     title: "Origin and Onyx2 Theory of Operations Manual"
     publisher: Silicon Graphics
@@ -2320,6 +2328,14 @@ web:
     obtain:
       url: https://bukosek.si/hardware/collection/sgi-o2/o2-CRIME-spec.pdf
       sha256: 5420aa06a28f0a696e79512b03bf7cc9ebd5f0bbcd432ac2c79daaa9bf48c925
+  sgi-mc-1.15-spec:
+    title: "MC Chip Specification, revision 1.15"
+    publisher: Silicon Graphics
+    kind: asic-spec
+    locator: section
+    rights: obtain-only
+    obtain:
+      url: https://bukosek.si/hardware/collection/sgi-indy/specs/mc.pdf
   sgi-mace-2.0-spec:
     title: "MACE I/O ASIC Specification, chip revision 2.0, 1996-07-16"
     publisher: Silicon Graphics
@@ -2935,6 +2951,19 @@ firmware:
       image: payload
       sha256: ac81f501f01c6789e756ab1f5ec69fadb1e4c04225511d541340831686e04e70
       container_sha256: c355c542554a41b23b69dca4c201c566e8352e8f9fb870d2365c74cdd8ab0c0f
+  ip20-prom-4.0.5:
+    title: "IP20 PROM"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Indigo R4000 (IP20) system board, PROM part 070-8116-004"
+    version: "4.0.5"
+    banner: "SGI Version 4.0.5D Rev A IP20,  Aug 19, 1992"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "a chip dump of the board's PROM, 524288 bytes, big-endian as stored, published in the Nekochan PROM collection (2005-05-24)"
+      image: container
+      sha256: e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f
   ip32-prom-4.18:
     title: "IP32 PROM"
     publisher: Silicon Graphics
