@@ -763,8 +763,8 @@ static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
     sgi_head_work_enter_work();
     trace_sgi_odyssey_scanout("lend", s->frame_width, s->frame_height);
     /*
-     * The compose first waits for the board to drain, inside the lock; the
-     * wait for the GPU is on the lend's worker.
+     * Shows what the board has submitted, waiting for none of its queue; the
+     * engine moves the generation when the board goes idle.
      */
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         queued = sgi_gpu_engine_lend_compose(s->engine_lend, frame,
@@ -780,7 +780,8 @@ static bool odyssey_lend_compose(void *opaque, SgiGpuFrame *frame,
         return false;
     }
     s->lend_busy = odyssey_busy(s);
-    s->lend_dirty = s->lend_busy;
+    /* Current as composed; a later change marks it (odyssey_frame_changed). */
+    s->lend_dirty = false;
     sgi_head_work_leave();
     return true;
 }
