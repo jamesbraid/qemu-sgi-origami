@@ -14768,8 +14768,6 @@ static uint64_t enc_packets(QTestState *qts, const char *module,
  *   no packet sent; only a new rising edge sends one.
  * - IP35 PROM values: control and the Device registers reset to zero,
  *   and a four-byte write at +0x7c sets no status bit 24.
- * - Widget-register rule and CPU word view: a 32-bit control write is
- *   refused and leaves the register as it was.
  * - Identity: the aligned doubleword and base + 4 read the same value,
  *   with bit zero clear.
  */
@@ -14800,7 +14798,6 @@ static void test_enclosure_head_policy(const void *data)
             g_assert_cmphex(enc_readq(qts, base + ENC_INT_STATUS) &
                             (1u << 24), ==, 0);
             enc_writeq(qts, base + 0x20, 0x5);
-            enc_writel(qts, base + 0x24, 0xa);
             g_assert_cmphex(enc_readq(qts, base + 0x20), ==, 0x5);
         }
 
@@ -14953,6 +14950,32 @@ static void test_enclosure_direct64_dma(const void *data)
     g_unlink(prom);
 }
 
+/*
+ * Test 12: a 32-bit access at slot + 4 reaches the low half of a 64-bit
+ * register, on every head; the aligned 32-bit slot stays refused.
+ */
+static void test_enclosure_cpu_word_view(const void *data)
+{
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_cards(data, prom);
+
+    for (unsigned int pic = 0; pic < 3; pic++) {
+        for (unsigned int head = 0; head < 2; head++) {
+            uint64_t base = ENC_HEAD(enc_widgets[pic], head);
+
+            enc_writel(qts, base + 0x204, 0x1010);
+            g_assert_cmphex(enc_readq(qts, base + 0x200), ==, 0x1010);
+            g_assert_cmphex(enc_cpu_read(qts, base + 0x204, 4), ==, 0x1010);
+            g_assert_cmphex(enc_cpu_read(qts, base + 0x200, 4), ==, 0);
+            enc_writel(qts, base + 0x214, 0x1020);
+            g_assert_cmphex(enc_readq(qts, base + 0x210), ==, 0x1020);
+            g_assert_cmphex(enc_readq(qts, base + 0x200), ==, 0x1010);
+        }
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
 static QTestState *ixbrick_migration_start(const char *prom, bool previous)
 {
     g_autofree char *args = g_strdup_printf(
@@ -15028,6 +15051,7 @@ static const struct {
     { "cpu-pio-write-lanes", test_enclosure_cpu_pio_write_lanes },
     { "ioc4-processor-order", test_enclosure_ioc4_keeps_processor_order },
     { "direct64-dma", test_enclosure_direct64_dma },
+    { "cpu-word-view", test_enclosure_cpu_word_view },
 };
 
 static QTestState *nbrick_start(const char *prom, const char *extra)

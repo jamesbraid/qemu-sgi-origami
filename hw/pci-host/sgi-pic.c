@@ -268,7 +268,7 @@ static uint64_t pic_widget_control_mask(const SGIPICState *s)
  * The IX-brick and PX-brick policy: the base register layout at revision 3
  * with the DIR_MAP field rule, Bedrock-mode interrupt packets and the
  * enclosure transport, and none of the IP53 compatibility behaviours but
- * the processor byte lanes and 64-bit direct DMA.
+ * the processor byte lanes, 64-bit direct DMA and the CPU word view.
  */
 static bool pic_uses_enclosure_profile(const SGIPICState *s)
 {
@@ -290,6 +290,12 @@ static bool pic_corrects_cpu_pio_lanes(const SGIPICState *s)
  * profile, so Altix hosts are unchanged.
  */
 static bool pic_uses_direct64(const SGIPICState *s)
+{
+    return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
+}
+
+/* The processor's 32-bit word view of a 64-bit register, and its config path */
+static bool pic_has_cpu_word_view(const SGIPICState *s)
 {
     return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
 }
@@ -1979,11 +1985,11 @@ static MemTxResult pic_cpu_read_be(void *opaque, hwaddr addr, uint64_t *value,
         *value = pic_short_read(head, addr, size, true);
         return MEMTX_OK;
     }
-    if (pic_uses_runtime_profile(s) && addr >= 0x20000 && addr < 0x29000 &&
+    if (pic_has_cpu_word_view(s) && addr >= 0x20000 && addr < 0x29000 &&
         size <= 4) {
         return pic_read_result(head, addr, size, value);
     }
-    if (pic_uses_runtime_profile(s) && size == 4 && (addr & 7) == 4 &&
+    if (pic_has_cpu_word_view(s) && size == 4 && (addr & 7) == 4 &&
         !pic_short_window(addr, &(unsigned){ 0 }, &(hwaddr){ 0 },
                           &(hwaddr){ 0 })) {
         *value = pic_cpu_word_read(head, addr);
@@ -2058,12 +2064,12 @@ static void pic_cpu_write_be(void *opaque, hwaddr addr, uint64_t value,
         pic_short_write(head, addr, value, size, true);
         return;
     }
-    if (pic_uses_runtime_profile(s) && addr >= 0x20000 && addr < 0x29000 &&
+    if (pic_has_cpu_word_view(s) && addr >= 0x20000 && addr < 0x29000 &&
         size <= 4) {
         pic_write(head, addr, value, size);
         return;
     }
-    if (pic_uses_runtime_profile(s) && size == 4 && (addr & 7) == 4 &&
+    if (pic_has_cpu_word_view(s) && size == 4 && (addr & 7) == 4 &&
         !pic_short_window(addr, &(unsigned){ 0 }, &(hwaddr){ 0 },
                           &(hwaddr){ 0 })) {
         pic_cpu_word_write(head, addr, value);

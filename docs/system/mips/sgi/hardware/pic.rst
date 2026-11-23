@@ -176,8 +176,9 @@ The ``compatibility-profile`` property selects a profile:
   and the paragraphs after it).
 ``pic-rev3-enclosure-experimental``
   The IX-brick and PX-brick PICs behind the enclosure crossbar
-  (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule and
-  64-bit direct DMA below, and none of the other runtime-profile behaviours.
+  (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule, the
+  processor word view and 64-bit direct DMA below, and none of the other
+  runtime-profile behaviours.
 ``pic-rev3-bedrock``
   A synthetic register fixture for qtest, with ``test-fixture=on``. It
   refuses to realize outside qtest.
@@ -512,6 +513,19 @@ at the aligned slot, byte or halfword control accesses and misaligned
 accesses stay refused. The packet view never has this word view, except
 the identity read at ``+4``. How the Bedrock turns a 32-bit processor
 load into an XIO request is *unknown*.
+
+The enclosure profile answers them too, an *inferred* extension. The stock
+PROM sets the Device bases and runs its diagnostics with accesses of this
+kind (reads at ``+0x104`` and ``+0x204`` to ``+0x21c``, writes at
+``+0x114``, ``+0x34``, ``+0x3c``, ``+0x10c`` and ``+0x12c``). An IX-brick
+model that refused them left every base at zero, observed on the model,
+while the same PROM maps the :term:`IOC4` on the Origin 350 model, whose
+profile answers them. No source describes the enclosure PIC's processor
+path. The enclosure keeps the
+fixture rule for the timeout and interrupt destination slots (``+0x28``,
+``+0x30``, ``+0x38``): they are refused, as at 64 bits, so the PROM's
+accesses of those three, and its write at ``+0x7c``, are still refused
+there. The Device registers reset to zero there.
 
 .. _sgi-pic-buses:
 

@@ -4371,6 +4371,20 @@ static void test_shub_cpu_pio_lanes_unchanged(void)
     qtest_quit(qts);
 }
 
+/* The SHub profile keeps the processor word view it shares with the others. */
+static void test_shub_word_view_unchanged(void)
+{
+    QTestState *qts = qtest_init(SHUB_ARGS);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    pic_shub_map(qts);
+    qtest_sysbus_mmio_map(qts, PIC_CHILD, 0, CPU_BASE);
+    qtest_writel(qts, CPU_HEAD(0) + 0x204, 0x1010);
+    g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x200), ==, 0x1010);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x204), ==, 0x1010);
+    qtest_quit(qts);
+}
+
 /* The SHub profile's 64-bit direct DMA keeps its sense: bit 55 set reverses. */
 static void test_shub_direct64_sense_unchanged(void)
 {
@@ -6196,6 +6210,8 @@ int main(int argc, char **argv)
                    test_shub_force_delay_migration);
     qtest_add_func("/sgi-pic/shub/cpu-pio-lanes-unchanged",
                    test_shub_cpu_pio_lanes_unchanged);
+    qtest_add_func("/sgi-pic/shub/word-view-unchanged",
+                   test_shub_word_view_unchanged);
     qtest_add_func("/sgi-pic/shub/direct64-sense-unchanged",
                    test_shub_direct64_sense_unchanged);
     qtest_add_func("/sgi-pic/cpu-word-view-force", test_cpu_word_view_force);
