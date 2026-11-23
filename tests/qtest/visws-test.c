@@ -12,26 +12,24 @@
 #include "hw/core/registerfields.h"
 #include "../../hw/i386/sgi/sgi-piix4-regs.h"
 #include "../../hw/i386/sgi/pc87307-regs.h"
+#include "../../hw/i386/sgi/lithium.h"
+#include "../../hw/i386/sgi/cobalt_mc.h"
 
 #define COBALT "/machine/cobalt"
-/* The firmware's power management base; not in the generated file. */
-#define PIIX4_PM 0xf80
-/* The Super I/O ports the firmware picks; not in the generated file. */
-#define SIO_CFG 0x2e
-/* The generated Lithium and Super I/O headers both define CFG_DATA: include one. */
-#define LITHIUM_INT_ENABLE 0x46
-#define LITHIUM_BUS_NUMBER 0x44
-#define SIO_GPIO 0xfc0
-#define SIO_PM   0xfc8
-#define GPI     (PIIX4_PM + A_PIIX4_GPIREG)
-#define GPO     (PIIX4_PM + A_PIIX4_GPOREG)
-#define WIN_A 0xfc000000ULL
-#define WIN_B 0xfd000000ULL
-#define STAMP (0xff01c000ULL + 4)
-#define MEM_A 0xf0000000ULL
-#define MEM_B 0xf4000000ULL
-#define PCI_MEM_BASE 0x80000000
-#define BANK(i) (0xc6000050ULL + 8 * (i))
+#define SIO_CFG PC87307_CFG_INDEX_PORT
+#define SIO_GPIO PC87307_GPIO_BASE
+#define SIO_PM PC87307_PM_BASE
+#define GPI     (PIIX4_PM_BASE + A_PIIX4_GPIREG)
+#define GPO     (PIIX4_PM_BASE + A_PIIX4_GPOREG)
+#define WIN_A ((uint64_t)LITHIUM_PCI_A_PHYS)
+#define WIN_B ((uint64_t)LITHIUM_PCI_B_PHYS)
+#define STAMP ((uint64_t)LITHIUM_STAMP_PHYS + A_LITHIUM_BUILD_STAMP)
+#define MEM_A ((uint64_t)LITHIUM_BRIDGE_A_PCI_MEM_PHYS)
+#define MEM_B ((uint64_t)LITHIUM_BRIDGE_B_PCI_MEM_PHYS)
+#define PCI_MEM_BASE LITHIUM_PCI_MEM_BUS_BASE
+/* The generated header gives no physical base for the memory controller. */
+#define BANK(i) (0xc6000000ULL + A_COBALT_MC_BANK + \
+                 COBALT_MC_BANK_STRIDE * (i))
 #define FLASH 0xfff80000ULL
 #define FLASH_SIZE (512 * 1024)
 #define ENV 0x7a000
@@ -140,14 +138,14 @@ static unsigned lines(QTestState *qts)
 static void intercept_cobalt(QTestState *qts)
 {
     qtest_irq_intercept_in(qts, COBALT);
-    qtest_writew(qts, WIN_A + LITHIUM_INT_ENABLE, 0x00ff);
-    qtest_writew(qts, WIN_B + LITHIUM_INT_ENABLE, 0x00ff);
+    qtest_writew(qts, WIN_A + A_LITHIUM_INT_ENABLE, 0x00ff);
+    qtest_writew(qts, WIN_B + A_LITHIUM_INT_ENABLE, 0x00ff);
 }
 
 /* The firmware puts the power management block, and so GPIREG, at 0xf80. */
 static void enable_pm(QTestState *qts)
 {
-    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_PMBA), PIIX4_PM);
+    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_PMBA), PIIX4_PM_BASE);
     port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_PMREGMISC),
                R_PIIX4_F3_PMREGMISC_PMIOSE_MASK);
 }
@@ -158,12 +156,15 @@ static void identity(const void *data)
     QTestState *qts = start(p, "");
 
     g_assert_cmphex(qtest_readl(qts, 0xc2000008), ==, 0xa4);
-    g_assert_cmphex(qtest_readl(qts, WIN_A), ==, 0x100210a9);
-    g_assert_cmphex(qtest_readl(qts, WIN_B), ==, 0x100210a9);
-    g_assert_cmphex(qtest_readl(qts, STAMP), ==, 0x366c3dfb);
+    g_assert_cmphex(qtest_readl(qts, WIN_A), ==,
+                    LITHIUM_DEVICE_ID << 16 | LITHIUM_VENDOR_ID);
+    g_assert_cmphex(qtest_readl(qts, WIN_B), ==,
+                    LITHIUM_DEVICE_ID << 16 | LITHIUM_VENDOR_ID);
+    g_assert_cmphex(qtest_readl(qts, STAMP), ==,
+                    LITHIUM_BUILD_STAMP_GENERATION_5);
     /* Bridge B is bus 0 and bridge A bus 1. */
-    g_assert_cmphex(qtest_readb(qts, WIN_B + LITHIUM_BUS_NUMBER), ==, 0);
-    g_assert_cmphex(qtest_readb(qts, WIN_A + LITHIUM_BUS_NUMBER), ==, 1);
+    g_assert_cmphex(qtest_readb(qts, WIN_B + A_LITHIUM_BUS_NUMBER), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, WIN_A + A_LITHIUM_BUS_NUMBER), ==, 1);
     /* The PIIX4's four functions are on bus 0, device 4. */
     for (unsigned fn = 0; fn < 4; fn++) {
         g_assert_cmphex(port_read(qts, cfg(0, 4, fn, 0)), ==,
@@ -183,7 +184,7 @@ static void identity(const void *data)
     qtest_writel(qts, 0x8000000 - 4, 0x33333333);
     g_assert_cmphex(qtest_readl(qts, 0), ==, 0x11111111);
     g_assert_cmphex(qtest_readl(qts, 0x8000000 - 4), ==, 0x33333333);
-    g_assert_cmphex(qtest_readl(qts, BANK(0)), ==, 3);
+    g_assert_cmphex(qtest_readl(qts, BANK(0)), ==, COBALT_MC_BANK_FULL);
     g_assert_cmphex(qtest_readl(qts, BANK(1)), ==, 0);
     qtest_quit(qts);
 }
@@ -211,7 +212,7 @@ static void board_revision(const void *data)
      * The PROM puts the SMBus at 0xfd0. It is not 64-byte aligned, so it
      * must not cover the Super I/O's GPIO and power management ports.
      */
-    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBBA), 0xfd1);
+    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBBA), PIIX4_SMB_BASE | 1);
     port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBHSTCFG & ~3),
                0x09 << 8 * (A_PIIX4_F3_SMBHSTCFG & 3));
     g_assert_cmphex(qtest_inb(qts, SIO_GPIO + A_PC87307_P1_DATA) &
@@ -304,7 +305,8 @@ static void limits(void)
         /* The limits are accepted, and the banks follow the RAM size. */
         unsigned banks = p->max_ram_bytes / (128 << 20);
 
-        g_assert_cmphex(qtest_readl(qts, BANK(banks - 1)), ==, 3);
+        g_assert_cmphex(qtest_readl(qts, BANK(banks - 1)), ==,
+                        COBALT_MC_BANK_FULL);
         if (banks < 16) {
             g_assert_cmphex(qtest_readl(qts, BANK(banks)), ==, 0);
         }
@@ -621,7 +623,7 @@ static void flash(const void *data)
     /* A reset puts the decode back to the top 64 KiB. */
     xbcs(qts, 0xf4);
     g_assert_cmphex(qtest_readb(qts, FLASH + 0x1234), ==, image[0x1234]);
-    qtest_outb(qts, 0xcf9, 0x06);
+    qtest_outb(qts, PIIX4_RC_PORT, 0x06);
     qtest_qmp_eventwait(qts, "RESET");
     g_assert_cmphex(qtest_readb(qts, FLASH + 0x1234), ==, 0xff);
     qtest_quit(qts);
