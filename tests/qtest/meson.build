@@ -63,6 +63,8 @@ slow_qtests = {
   'sgi-mace-eth-test': 420,
   # 43.1 s in a CI run of the queue's first share, against the 60 s default.
   'sgi-l1-pbay-test': 150,
+  # 59 s run directly, at the 60 s default under load; about twice that.
+  'sgi-l1-cxbrick-test': 120,
   # Three times the slowest CI full-run duration of each.
   'display-shm-machine-test': 170,
   'octane-pci-boards-test': 130,

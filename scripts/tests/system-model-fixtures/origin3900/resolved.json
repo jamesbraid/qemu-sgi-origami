@@ -2493,9 +2493,9 @@
       },
       "l1_controllers": {
         "cx0-l1": {
-          "notes": "Approximation. The type byte is the C-brick's, because the printed letter is the same and the PROM needs a module class; the Cx-brick's real value (the profile's unknown Cx-5) would settle it. The firmware revision is the same approximation as the C-bricks': the 1.44.0 of every brick image in the IRIX 6.5.30 L1 firmware.",
+          "notes": "Approximation. The type byte is the Cx-brick personality letter of the L1 1.44.0 firmware; what a fitted Cx-brick's controller sends (the profile's unknown Cx-5) would settle it. The firmware revision is the same approximation as the C-bricks': the 1.44.0 of every brick image in the IRIX 6.5.30 L1 firmware.",
           "provenance": "derived",
-          "reported_type": 67,
+          "reported_type": 54,
           "revision": {
             "major": 1,
             "minor": 44,

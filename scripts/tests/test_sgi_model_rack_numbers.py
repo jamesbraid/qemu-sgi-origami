@@ -273,29 +273,22 @@ class RackNumberValidationTests(unittest.TestCase):
         _add_brick(model, "rbrick3-brick", "rbrick0-brick", "rack", 37)
         self.reject(model, "compute rack 1 holds 4 R-bricks")
 
-    def test_cx_brick_claims_its_router_bay(self):
-        # A Cx-brick at bay 10 also holds bay 14, so a module at 14 in the
-        # same rack collides, and one in another rack does not.
+    def test_a_numbered_rack_claims_a_cx_brick_board_bays(self):
+        # The guide puts Cx-bricks 4U apart, so a rack holds one at bay 7 and
+        # another at bay 11, and one may sit at bay 39. The PROM forms one
+        # module per node board at bays 7 to 10, so a brick at 9 clashes.
         model = _racked_origin3800()
-        _add_brick(model, "cx-brick", "c0-chassis", "rack-002", 5)
+        _add_brick(model, "cx-brick", "c0-chassis", "rack-002", 7)
         _component(model, "cx-brick")["name"] = "Cx-brick"
-        _set_bay(model, "cx-brick", 10)
-        _add_brick(model, "r2-brick", "rbrick0-brick", "rack-002", 14)
-        self.reject(model, "rack 2 bay 14")
-        _component(model, "r2-brick")["parent"] = "rack"
-        _resolver._validate_resolved_system_model(model)
-
-    def test_cx_router_bay_must_stay_in_range(self):
-        for bay in (36, 39):
-            with self.subTest(bay=bay):
-                model = _racked_origin3800()
-                _add_brick(model, "cx-brick", "c0-chassis", "rack-002", bay)
-                _component(model, "cx-brick")["name"] = "Cx-brick"
-                self.reject(model, "router bay")
-        model = _racked_origin3800()
-        _add_brick(model, "cx-brick", "c0-chassis", "rack-002", 30)
-        _component(model, "cx-brick")["name"] = "Cx-brick"
-        _resolver._validate_resolved_system_model(model)
+        _add_brick(model, "cx2-brick", "c0-chassis", "rack-002", 11)
+        _component(model, "cx2-brick")["name"] = "Cx-brick"
+        _add_brick(model, "cx3-brick", "c0-chassis", "rack-002", 39)
+        _component(model, "cx3-brick")["name"] = "Cx-brick"
+        _resolver._validate_resolved_system_model(copy.deepcopy(model))
+        _set_bay(model, "cx2-brick", 9)
+        self.reject(model, "repeated number 9")
+        _set_bay(model, "cx2-brick", 7)
+        self.reject(model, "rack 2 bay 7")
 
     def test_origin3800_module_needs_a_brick_letter(self):
         model = _racked_origin3800()
@@ -343,27 +336,28 @@ class RackNumberValidationTests(unittest.TestCase):
             "number"] = 255
         _resolver._validate_resolved_system_model(copy.deepcopy(model))
 
-    def test_unracked_cx_brick_claims_its_router_number(self):
-        # With no rack numbers the number is global: a Cx-brick at 200 also
-        # holds 204, which no other module may take.
+    def test_unracked_cx_brick_claims_its_board_numbers(self):
+        # With no rack numbers the number is global: a Cx-brick at 40 also
+        # holds 41 to 43 for its other boards; its router shares 40.
         model = _origin3800()
         _component(model, "c0-chassis")["name"] = "Cx-brick"
-        _set_bay(model, "c0-chassis", 200)
-        _set_bay(model, "c1-chassis", 204)
-        self.reject(model, "repeated number 204")
-        _set_bay(model, "c1-chassis", 205)
+        _set_bay(model, "c0-chassis", 40)
+        _set_bay(model, "c1-chassis", 43)
+        self.reject(model, "repeated number 43")
+        _set_bay(model, "c1-chassis", 44)
         _resolver._validate_resolved_system_model(copy.deepcopy(model))
-        # Two Cx-bricks four apart collide through the first one's router.
+        # Two Cx-bricks three apart collide through the first one's boards.
         _component(model, "c1-chassis")["name"] = "Cx-brick"
-        _set_bay(model, "c1-chassis", 196)
-        self.reject(model, "repeated number 200")
+        _set_bay(model, "c1-chassis", 37)
+        self.reject(model, "repeated number 40")
 
-    def test_unracked_cx_router_number_must_stay_in_range(self):
+    def test_unracked_cx_board_number_must_fit_the_module_id(self):
+        # The module identifier holds the bay in six bits.
         model = _origin3800()
         _component(model, "c0-chassis")["name"] = "Cx-brick"
-        _set_bay(model, "c0-chassis", 252)
-        self.reject(model, "router number 256")
-        _set_bay(model, "c0-chassis", 251)
+        _set_bay(model, "c0-chassis", 61)
+        self.reject(model, "claims bay 64, past 63")
+        _set_bay(model, "c0-chassis", 60)
         _resolver._validate_resolved_system_model(model)
 
     def test_unracked_sn1_keeps_its_bay_rules(self):

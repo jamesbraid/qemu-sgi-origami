@@ -1527,10 +1527,19 @@ model checks these rules only when racks are numbered:
 * The bay is 1 to 39, the range the Origin 300 L1 package's ``brick slot``
   command accepts (*established* for that package; which L1 package an
   Origin 3800 uses is *unknown*). A (rack, bay) pair is unique, so two
-  racks may both have a bay 10. A Cx-brick's router port takes its bay plus
-  four, so the pair is claimed at both bays, and a Cx-brick whose router
-  bay would pass 39 is rejected (*approximation*: the offset is the L1
-  model's board numbering, not a captured hardware fact).
+  racks may both have a bay 10. A Cx-brick has one L1 and the router is
+  managed through it (*established*, :src:`007-4572-001 pp. 5, 10`). Every
+  link of it, the router window behind its fifth port included, answers
+  ``0x0003`` with the brick's rack, its own bay and letter ``6``, and
+  ``0x000e`` with the link's position, 0 to 3 for the node boards and 4 for
+  the router (*inferred*: what a fitted Cx-brick's controller sends has not
+  been captured). For letter ``6`` the stock PROM adds the position's low
+  two bits to the bay and names position 4 the router, so a Cx-brick at bay
+  *b* holds modules *b* to *b* + 3 (software expectation, from the PROM
+  6.210 and 6.211 images). A link that does not answer leaves a negative
+  module identifier, and two such links count as one repeated module. The
+  model claims the four bays, which the guide's Cx-bricks 4U apart leave
+  free.
 * Every numbered rack holds a module and every module sits in a numbered
   rack. This is a rule of the model's schema (*approximation*).
 * For the Origin 3800, a compute rack (number below 100) holds only C- and
@@ -1556,10 +1565,11 @@ rack and bay, in an unnumbered topology as well (both are then in rack 1).
 That is a rule of the model, because two controllers at one location would
 answer one address (*inferred*). It is stricter than the check it replaces,
 which covered V-bricks only, for every topology; no shipped topology repeats
-a location, as the catalogue launch test shows. In an unnumbered topology a
-Cx-brick also claims its number plus four for its router port, as it does in
-a numbered rack, and the model compiler and the builder both refuse a
-collision there. Where the V-brick's graphics bay is reported to its host
+a location, as the catalogue launch test shows. A Cx-brick also claims its
+number plus one to three for its other node boards, which the stock PROM
+refuses to share with another module, in an unnumbered topology as in a
+numbered rack, and the model compiler refuses a collision there. Its
+router window shares the brick's own number. Where the V-brick's graphics bay is reported to its host
 C-brick's L1, the host's rack is used, so a V-brick in a different rack from
 its host is not modelled.
 
@@ -1827,8 +1837,9 @@ any numbered rack, an empty rack, an I-brick in a compute rack, a C-brick in
 an I/O rack, a brick with no letter and too many C-, R- or I/O bricks, and
 acceptance of two racks that share a bay. It also checks that the Origin
 2000 module number rules and the unnumbered SN1 rules are unchanged, that a
-Cx-brick claims its router bay and none passes bay 39 (unnumbered: its number
-plus four, and none passes 255), that a null
+Cx-brick claims only its own bay in a numbered rack, with Cx-bricks 4U apart
+and one at bay 39 accepted (unnumbered: its number plus four, and none passes
+255), that a null
 ``rack_numbers`` leaves the module number rules in force, that a module
 record carries ``rack`` only in a numbered topology, that the QAPI module
 record has the optional ``rack`` member that record uses and that no shipped
@@ -1844,7 +1855,7 @@ module's rack. The refusal cases ``racks-duplicate``,
 ``racks-unnumbered-duplicate`` and ``racks-router-duplicate`` check that
 one rack and bay on two L1s is refused. The Cx-brick fixtures ``-racked``
 and ``-racked-router`` check the Cx-brick's L1 and the router-profile L1
-behind its fifth port, at its bay plus four. The fixtures ``racks-ibrick``
+behind its fifth port, at the brick's own bay. The fixtures ``racks-ibrick``
 and ``racks-vbrick`` give the I/O brick module a controller of that profile
 in rack 3, and the expansion fixture's ``located`` property does the same
 for the Origin 300 PCI expansion's controller. The catalogue's Origin 3200

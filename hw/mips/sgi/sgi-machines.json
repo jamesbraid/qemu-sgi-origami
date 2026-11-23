@@ -256644,7 +256644,7 @@
               "cpu-mode-word": 1419554181,
               "hub-clock-hz": 200000000
             },
-            "reported-type": 67,
+            "reported-type": 54,
             "revision": {
               "major": 1,
               "minor": 44,
@@ -257199,7 +257199,7 @@
               "cpu-mode-word": 1419554181,
               "hub-clock-hz": 200000000
             },
-            "reported-type": 67,
+            "reported-type": 54,
             "revision": {
               "major": 1,
               "minor": 44,
@@ -257787,7 +257787,7 @@
               "processors": 4,
               "revision": "-C"
             },
-            "reported-type": 67,
+            "reported-type": 54,
             "revision": {
               "major": 1,
               "minor": 44,

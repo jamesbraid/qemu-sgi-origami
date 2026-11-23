@@ -96,18 +96,17 @@ layer:
           cx0-node3-bedrock: *cx-bedrock
         l1_controllers:
           cx0-l1:
-            # The printed module letter is c, as a C-brick's; the stock PROM
-            # maps the C-brick's type byte, 0x43, to the C-brick module
-            # class. The Cx-brick's real type byte is unknown.
-            reported_type: 67
+            # The L1 firmware's Cx-brick letter, 6: the stock PROM adds each
+            # link's 0x000e position to the slot and prints the boards as c.
+            reported_type: 54
             revision: {major: 1, minor: 44, patch: 0}
             provenance: derived
             sources: [qemu:docs/system/mips/sgi/hardware/l1.rst, "007-4653-001 printed pages 21 and 134: 001c07 is a Cx-brick in rack 001, slot 07"]
             notes: >-
-              Approximation. The type byte is the C-brick's, because the
-              printed letter is the same and the PROM needs a module class;
-              the Cx-brick's real value (the profile's unknown Cx-5) would
-              settle it. The firmware revision is the same approximation as
+              Approximation. The type byte is the Cx-brick personality
+              letter of the L1 1.44.0 firmware; what a fitted Cx-brick's
+              controller sends (the profile's unknown Cx-5) would settle it.
+              The firmware revision is the same approximation as
               the C-bricks': the 1.44.0 of every brick image in the IRIX
               6.5.30 L1 firmware.
           ibrick-l1:

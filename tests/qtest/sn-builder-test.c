@@ -10806,12 +10806,12 @@ static void test_cx_l1_takes_its_rack(void)
     expect_l1_location(qts, "/machine/module0/l1", 2, 10);
     cx_l1_stop(qts, files);
     /*
-     * The router window behind the brick's fifth port is a second L1 in
-     * the same rack, on the slot after the brick's four boards'.
+     * The router window behind the brick's fifth port keeps the brick's
+     * own rack and bay in a numbered rack, which has no bay to spare.
      */
     qts = cx_l1_start("-racked-router", files);
     expect_l1_location(qts, "/machine/module0/l1", 2, 10);
-    expect_l1_location(qts, "/machine/module0/router-l1", 2, 14);
+    expect_l1_location(qts, "/machine/module0/router-l1", 2, 10);
     cx_l1_stop(qts, files);
 }
 
@@ -12458,7 +12458,7 @@ static void test_origin3900_cx_brick(void)
         g_assert_cmpuint(qom_get_uint(qts, "/machine/module0/l1", "boards"),
                          ==, 0xf);
         g_assert_cmpuint(qom_get_uint(qts, "/machine/module0/l1",
-                                      "brick-type-code"), ==, 0x43);
+                                      "brick-type-code"), ==, 0x36);
         g_assert_cmpstr(io_profile, ==, "ibrick");
         /* The Cx-brick's L1 reports the catalogue's firmware revision. */
         assert_l1_revision(qts, "/machine/module0/l1", 1, 44, 0);
