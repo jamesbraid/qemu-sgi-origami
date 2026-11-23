@@ -672,6 +672,29 @@ frequency changed" and "Memory configuration changed" on the first boot after
 a cold start, with one processor as well as two, because the model's CMOS
 starts erased; the next boot in the same run reports none of them (*observed*).
 
+One thread for both processors costs guests that spin on each other.
+SGI's Linux 2.6.0-test2 SMP kernel (booted through the PROM and arclx2)
+hangs on the model in its MTRR rendezvous after "mtrr: corrected
+configuration." on both products (4 of 4 boots of the 540 and 2 of 2 of the
+320 with two processors). The master's final step clears a gate and returns, and
+the other processor still spins on that gate in the master's stack frame
+(read from the stopped model: its handler's data pointer lies in a frame that
+later calls reuse, and the gate word there is non-zero). Run in turns, the spinning
+processor's PAUSE hands the host thread to the master, which unwinds and
+reuses the frame before the other processor runs again. With one thread per
+processor (``-accel tcg,thread=multi``, one boot with the second
+processor found) the kernel passes that point. This is a race in the
+kernel that real parallel processors win (*inferred* from the kernel's
+code; a shorter ``rr-kick-period-ns`` of 1 ms passed in one boot and hung in
+another). The same runs show the kernel's APIC timer calibrating at twice
+the true rate (3961 MHz against 1980 MHz bus, 1000 MHz with threads) and
+"TSC skew" of 200 to 500 microseconds, because the processors take turns
+(*observed*, absent with threads, so not a Cobalt or time-stamp counter
+fault). The choice stays an *approximation*: threads lose the second
+processor in the PROM's wake-up wait, one thread loses guests that wait for
+each other. Linux needs ``thread=multi`` and a boot in which the PROM found
+both processors.
+
 The HAL's calibration rendezvous writes the time-stamp counter to zero on every
 processor (MSR ``0x10``), so the processors' counters must agree. Whether they
 agree on real hardware is *unknown* (*software expectation*, HAL, chips
