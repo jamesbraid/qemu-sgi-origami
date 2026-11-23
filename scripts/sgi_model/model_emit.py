@@ -19,8 +19,12 @@ import re
 
 from .model_compile import CompileError, compile_model
 from .registry import (
-    DEVICES, HOSTID_SOURCES, clock_record, ip53_runtime_profile,
+    DEVICES, HOSTID_SOURCES, PLANNED_PRODUCTS, clock_record,
+    ip53_runtime_profile,
 )
+
+# Exported before a recorded boot of a guest, so they may list none yet.
+_UNCLAIMED_PRODUCTS = ("altix330",)
 from .settings import SETTING_DEFINITIONS, offering_settings
 from .system_model import model_variant
 
@@ -1871,7 +1875,8 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError(
             "ip53-discovery requires an explicit L1 or IOC4 console policy"
         )
-    if not harness["supported_guests"]:
+    if (not harness["supported_guests"] and
+            machine_name not in PLANNED_PRODUCTS + _UNCLAIMED_PRODUCTS):
         raise ValueError(
             f"{machine_name} lists no supported guest; a launcher refuses a "
             "guest an offering does not name")
