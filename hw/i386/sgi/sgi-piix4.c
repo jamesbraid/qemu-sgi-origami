@@ -602,10 +602,8 @@ static const TypeInfo sgi_pm_info = {
 };
 
 /*
- * SGI's NT USB driver writes the frame list base once and then resets the
- * controller before every run, so a command-register reset must not clear it.
- * The stock reset is called directly from the register write, so the write is
- * wrapped by swapping the BAR's ops for a copy with a saving write.
+ * The stock reset runs inside the register write, so wrap the BAR's write to
+ * keep the frame list base NT's USB driver sets once (see the PIIX4 page).
  */
 static const MemoryRegionOps *stock_uhci_ops;
 static MemoryRegionOps sgi_uhci_ops;

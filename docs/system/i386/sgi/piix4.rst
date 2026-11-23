@@ -451,11 +451,14 @@ only the primary), the lines the HAL uses. The IDE function raises no PCI pin
 (*software expectation*). Function 3 has pin A (*established*, p. 120).
 The model's IDE function is the stock one. The USB function is the stock
 controller in a small subclass, in which a global or host controller reset
-leaves the frame list base register alone (*software expectation*: SGI's NT
-4.0 USB driver writes the base once, then resets the controller and starts the
-schedule without writing it again). Whether the part keeps the register is
-*unknown*: the datasheet's reset value is zero, and the driver's behaviour is
-the only evidence. A device reset still clears it.
+written to the command register leaves the frame list base register alone
+(*inferred*, an *approximation*: SGI's NT 4.0 USB driver writes the base once,
+then resets the controller and starts the schedule without writing it again).
+Whether the part keeps the register is *unknown*: the datasheet's reset value
+is zero, and the driver's behaviour is the only evidence. A guest that expects
+a reset to clear the base reads it back unchanged. A 32-bit write to the
+command register restores it as well, because the controller takes the access
+as two 16-bit ones, and a device reset still clears it; the qtest covers both.
 
 Port ``0x61`` is the stock PC speaker device on the stock timer. Bit 4 toggles
 on every read, where the PIIX4's refresh bit toggles with the refresh
