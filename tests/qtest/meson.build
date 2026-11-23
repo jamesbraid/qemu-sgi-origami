@@ -796,7 +796,7 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_BOARD_CDROM') ?
     ['sgi-cdrom-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_INDIGO') ?
-    ['sgi-indigo-test'] : []) + \
+    ['sgi-indigo-test', 'sgi-mc-test'] : []) + \
   sn0_router_qtests + \
   sn0_ohci_qtests + \
   sgi_bridge_card_qtests + \

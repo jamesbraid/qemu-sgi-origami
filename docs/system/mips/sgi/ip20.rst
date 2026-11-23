@@ -9,9 +9,10 @@ IP20: products
 The ``indigo`` machine (``hw/mips/sgi/indigo.c``) builds the R4000 Indigo
 board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
-controller, I/O controller, interrupt controller, serial, SCSI, network
-and clock chips are not modelled: their address ranges answer through
-logging placeholders, so the PROM runs until it first needs one of them.
+controller is modelled (:doc:`hardware/mc`). Its I/O controller, interrupt
+controller, serial, SCSI, network and clock chips are not: their address
+ranges answer through logging placeholders, so the PROM runs until it first
+needs one of them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -35,9 +36,9 @@ SGI and MIPS documents:
 Reverse-engineering notes, read for this page at commit
 ``f2d9873e4c63a49a7f96b83cd878c20c7ad31a4d`` of the chips repository:
 ``platforms/ip20/address-map.md`` (the map and the order in which the PROM
-programs the memory controller), ``platforms/ip20/prom-software.md`` (what
-the PROM does from reset) and ``devices/mc/README.md`` (the memory
-controller; unreviewed, so this page cites it and models nothing from it). Each fact
+programs the memory controller) and ``platforms/ip20/prom-software.md`` (what
+the PROM does from reset). The memory controller's own notes are read for
+:doc:`hardware/mc`. Each fact
 below keeps the rating those notes give it, restated in this page's terms.
 The notes' grade *established* from a vendor header or a PROM listing is a
 *software expectation* here, since neither measures the hardware.
@@ -105,9 +106,9 @@ SIMMs each, a bank being 4 MiB to 128 MiB (*established*,
 4, 8, 16, 32, 64 and 128 MiB, powers of two between the specification's
 limits (*inferred*), and defaults to 32 MiB, an *approximation*: no source
 read for this page gives a shipped default. Where several banks are fitted
-the controller places the largest first at ``0x08000000``; the model has no
-second bank, no second window and no bank registers, so it accepts no
-total above 128 MiB.
+the controller places the largest first at ``0x08000000``. The model's
+controller programs and decodes four bank registers, but only bank 0 holds
+RAM, so the machine accepts no total above 128 MiB (:ref:`sgi-mc-banks`).
 
 .. _sgi-ip20-identity:
 
@@ -163,7 +164,7 @@ Components and connections
    * - Memory controller
      - CPU bus, memory and GIO bus agent, with the DMA engine the PROM uses
        to clear memory
-     - no
+     - yes, :doc:`hardware/mc`
      - *established*
    * - First peripheral controller (HPC1)
      - PBUS host: SCSI and Ethernet DMA, the serial EEPROM, and the devices
@@ -192,8 +193,9 @@ Components and connections
      - no
      - *established*
 
-The model builds only the processor, its memory and the PROM. Every other
-chip is an address range that logs the guest's access (:ref:`sgi-ip20-model-limits`).
+The model builds the processor, the memory controller with its memory and the
+PROM. Every other chip is an address range that logs the guest's access
+(:ref:`sgi-ip20-model-limits`).
 
 .. _sgi-ip20-address-map:
 
@@ -210,9 +212,10 @@ add ``0x80000000`` and ``0xa0000000`` to any address below ``0x20000000``.
      - Contents
      - Rating
    * - ``0x00000000``-``0x0007ffff``
-     - the first 512 KiB of main memory again, for the exception vectors;
-       whether the alias reaches further is *unknown*
-     - *established*
+     - the first 512 KiB of main memory again, for the exception vectors; the
+       model maps it whether or not a bank is programmed, and whether the
+       alias reaches further is *unknown*
+     - *approximation*
    * - ``0x00080000``-``0x07ffffff``
      - EISA I/O and memory in the controller's map; the Indigo has no EISA
        bus, and what an access returns is *unknown*
@@ -281,9 +284,11 @@ From reset the PROM clears the error registers, programs the memory
 controller's control, timing and bank registers, sizes memory by probing
 each bank, clears memory with the controller's DMA engine and then tests
 and starts the I/O (*software expectation*, :src:`ip20-prom-4.0.5`
-``0xbfc003c0``-``0xbfc00bb8``). The model answers the memory controller
-and HPC1 ranges with placeholders that read zero and keep no write, so the
-PROM finds no register holding a value there.
+``0xbfc003c0``-``0xbfc00bb8``). The model's memory controller answers those
+stores and the counter the PROM waits on. The HPC1 range is a placeholder
+that reads zero and keeps no write, so on the model the PROM stops at its
+first test of an HPC1 register: it stores ``0x08000000`` to the register at
+offset ``0xac``, the placeholder reads zero back and the PROM spins.
 
 The machine takes the image as ``-bios``. The catalogue's firmware record
 names its size and SHA-256. The image is neither shipped with QEMU nor
@@ -301,11 +306,12 @@ Running
 Model limits
 ============
 
-- The model maps main memory at ``0x08000000``, its first 512 KiB again at
-  ``0x00000000``, the PROM at ``0x1fc00000`` and nothing else.
-- The graphics slot, both GIO slots, the memory controller registers, the
-  second HPC1 and the first HPC1 with its PBUS are each one logging
-  placeholder (``unimplemented-device``): a read returns zero, a write is
+- The model maps its RAM through the memory controller's bank registers, so
+  main memory is absent until the PROM programs a bank. It also maps the
+  first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``
+  and nothing else.
+- The graphics slot, both GIO slots, the second HPC1 and the first HPC1 with
+  its PBUS are each one logging placeholder (``unimplemented-device``): a read returns zero, a write is
   discarded and each access is logged with ``LOG_UNIMP``. No access is
   silently accepted. Each placeholder is an *approximation*: the real
   ranges answer with chip registers.
@@ -319,13 +325,14 @@ Tests
 
 ``tests/qtest/sgi-indigo-test.c`` starts the ``indigo`` machine on a small
 stand-in PROM and checks that the image is mapped at ``0x1fc00000``, that
-the processor fetches from ``0xbfc00000``, stores to main memory at
-``0x08000000`` and to its alias at ``0x00000000``, and that a load from an
+the processor fetches from ``0xbfc00000``, programs a memory bank, stores to
+main memory at ``0x08000000`` and to its alias at ``0x00000000``, and that a load from an
 unmapped address takes a bus error into the general exception vector. It
 checks that each placeholder range logs a read and a write, that the
 identity inputs exist and read back, and that the machine refuses a launch
 with no PROM, a PROM of another size, ``-kernel``, an ``emu-id`` above 4095
 or a memory size the catalogue does not list. It starts no stock PROM.
+:ref:`sgi-mc-tests` covers the memory controller.
 
 .. _sgi-ip20-unknowns:
 
@@ -335,7 +342,8 @@ Open questions
 - The processor clock and secondary-cache size of a shipped board, and the
   memory a stock board ships with.
 - Which memory controller revision the board carries (the notes find
-  boards with A, B and C parts; the model would use C).
+  boards with A, B and C parts; the model uses C). The controller's own
+  open questions are in :ref:`sgi-mc-unknowns`.
 - The real-time clock part: a DP8572A or a DP8573.
 - Whether the alias at physical zero reaches past 512 KiB.
 - What the EISA ranges and the part of the PROM window past 512 KiB answer
@@ -344,5 +352,5 @@ Open questions
   with a total above 256 MiB, where the notes report a failure.
 - Where the board keeps its station address and what its host id derives
   from (:ref:`sgi-ip20-identity`).
-- The registers of the memory controller, HPC1 and INT2, which the PROM
-  needs next. No reviewed page describes them.
+- The registers of HPC1 and INT2, which the PROM needs next. No reviewed page
+  describes them.

@@ -24,7 +24,7 @@ layer:
       kind: node-asic
       parent: ip20-board
       hardware_kind: mc
-      datasheet_contracts: [qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components]
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/mc.rst#sgi-mc]
       node_asic: {processor_interfaces: 1, cpus_per_interface: 1}
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
