@@ -382,6 +382,30 @@ static void upper_bank(void)
     qtest_quit(qts);
 }
 
+static void nmi_alias(void)
+{
+    QTestState *qts = start("");
+
+    cfg_write8(qts, 0, A_F0_RTCCFG, 0x25);
+    /* Bit 7 of the extended index follows the NMI disable of port 0x70. */
+    g_assert_cmphex(qtest_inb(qts, A_RTCEI), ==, 0xff);
+    qtest_outb(qts, A_RTCI, 0x10);
+    g_assert_cmphex(qtest_inb(qts, A_RTCEI), ==, 0x7f);
+    qtest_outb(qts, A_RTCEI, 0xff);
+    g_assert_cmphex(qtest_inb(qts, A_RTCEI), ==, 0x7f);
+    qtest_outb(qts, A_RTCI, 0x90);
+    g_assert_cmphex(qtest_inb(qts, A_RTCEI), ==, 0xff);
+    /* The clock behind port 0x70 still answers. */
+    qtest_outb(qts, A_RTCI, 0x10);
+    qtest_outb(qts, A_RTCD, 0x33);
+    qtest_outb(qts, A_RTCI, 0x10);
+    g_assert_cmphex(qtest_inb(qts, A_RTCD), ==, 0x33);
+    qtest_system_reset(qts);
+    cfg_write8(qts, 0, A_F0_RTCCFG, 0x25);
+    g_assert_cmphex(qtest_inb(qts, A_RTCEI), ==, 0xff);
+    qtest_quit(qts);
+}
+
 static void rtccfg_bits(void)
 {
     QTestState *qts = start("");
@@ -475,6 +499,7 @@ static void migration(void)
     upper_write(from, 0x21, 0x88);
     qtest_outb(from, A_RTCEI, 0x20);
     qtest_outb(from, GPO + 3, 0x6f);
+    qtest_outb(from, A_RTCI, 0x10);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
@@ -491,6 +516,7 @@ static void migration(void)
                     BIOS_LOWER | BIOS_EXTENDED | BIOS_WRITE);
     /* The index survives, and so does the bank behind its enable. */
     g_assert_cmphex(qtest_inb(to, A_RTCED), ==, 0x77);
+    g_assert_cmphex(qtest_inb(to, A_RTCEI), ==, 0x7f);
     g_assert_cmphex(upper_read(to, 0x21), ==, 0x88);
     cfg_write8(to, 0, A_F0_RTCCFG, 0x21);
     g_assert_cmphex(qtest_inb(to, A_RTCED), ==, UNCLAIMED);
@@ -514,6 +540,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-piix4/firmware-writes", firmware_writes);
     qtest_add_func("/sgi-piix4/gencfg", gencfg);
     qtest_add_func("/sgi-piix4/upper-bank", upper_bank);
+    qtest_add_func("/sgi-piix4/nmi-alias", nmi_alias);
     qtest_add_func("/sgi-piix4/rtccfg-bits", rtccfg_bits);
     qtest_add_func("/sgi-piix4/bios-decode", bios_decode);
     qtest_add_func("/sgi-piix4/backed-bank", backed_bank);

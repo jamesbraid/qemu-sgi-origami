@@ -61,11 +61,13 @@ typedef struct SgiPiix4State {
 
     MemoryRegion gpio_io;
     MemoryRegion upper_io;
+    MemoryRegion nmi_io;
     BlockBackend *blk;
     uint32_t gpi_value;
     uint32_t gpo;
     uint32_t bios_decode;
     bool upper_enabled;
+    bool nmi_disabled;
     uint8_t upper_index;
     uint8_t upper_ram[UPPER_RAM_SIZE];
     qemu_irq gpo_irq[SGI_PIIX4_GPO_LINES];
@@ -181,8 +183,15 @@ static uint64_t upper_read(void *opaque, hwaddr addr, unsigned size)
 {
     SgiPiix4State *s = opaque;
 
-    /* The index port is write-only; like the stock clock, read all ones. */
-    return addr == 0 ? 0xff : s->upper_ram[s->upper_index];
+    /*
+     * The index port is write-only; like the stock clock, read ones, but
+     * bit 7 is the NMI disable of port 0x70 (an approximation: the update
+     * does not say what a read returns).
+     */
+    if (addr == 0) {
+        return FIELD_DP8(R_RTCEI_ADDR_MASK, RTCEI, NMI_DIS, s->nmi_disabled);
+    }
+    return s->upper_ram[s->upper_index];
 }
 
 static void upper_write(void *opaque, hwaddr addr, uint64_t val,
@@ -201,6 +210,33 @@ static void upper_write(void *opaque, hwaddr addr, uint64_t val,
 static const MemoryRegionOps upper_ops = {
     .read = upper_read,
     .write = upper_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl = { .min_access_size = 1, .max_access_size = 1 },
+};
+
+/* The stock clock drops port 0x70's NMI disable bit, so watch the write. */
+static uint64_t nmi_read(void *opaque, hwaddr addr, unsigned size)
+{
+    SgiPiix4State *s = opaque;
+    uint64_t val = 0;
+
+    memory_region_dispatch_read(&s->parent_obj.rtc.io, addr, &val, MO_8,
+                                MEMTXATTRS_UNSPECIFIED);
+    return val;
+}
+
+static void nmi_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    SgiPiix4State *s = opaque;
+
+    s->nmi_disabled = FIELD_EX8(val, RTCI, NMI_DIS);
+    memory_region_dispatch_write(&s->parent_obj.rtc.io, addr, val, MO_8,
+                                 MEMTXATTRS_UNSPECIFIED);
+}
+
+static const MemoryRegionOps nmi_ops = {
+    .read = nmi_read,
+    .write = nmi_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .impl = { .min_access_size = 1, .max_access_size = 1 },
 };
@@ -293,6 +329,7 @@ static void sgi_piix4_reset_exit(Object *obj, ResetType type)
     dev->config[A_F0_RTCCFG] = RTCCFG_RESET;
     upper_enable(s, false);
     s->upper_index = 0;
+    s->nmi_disabled = true;
     pmc->config_write(pm, A_F3_PMBA, R_F3_PMBA_RTE_MASK, 4);
     pmc->config_write(pm, A_F3_SMBBA, R_F3_SMBBA_RTE_MASK, 4);
     pmc->config_write(pm, A_F3_SMBHSTCFG, 0, 1);
@@ -313,6 +350,9 @@ static int sgi_piix4_post_load(void *opaque, int version_id)
 {
     SgiPiix4State *s = opaque;
 
+    if (version_id < 2) {
+        s->nmi_disabled = true;
+    }
     upper_enable(s, s->upper_enabled);
     gpo_set(s, s->gpo, true);
     bios_decode_set(s, s->bios_decode, true);
@@ -328,13 +368,14 @@ static int sgi_piix4_post_load(void *opaque, int version_id)
  */
 static const VMStateDescription vmstate_sgi_piix4 = {
     .name = TYPE_SGI_PIIX4,
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = sgi_piix4_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(gpo, SgiPiix4State),
         VMSTATE_UINT32(bios_decode, SgiPiix4State),
         VMSTATE_BOOL(upper_enabled, SgiPiix4State),
+        VMSTATE_BOOL_V(nmi_disabled, SgiPiix4State, 2),
         VMSTATE_UINT8(upper_index, SgiPiix4State),
         VMSTATE_UINT8_ARRAY(upper_ram, SgiPiix4State, UPPER_RAM_SIZE),
         VMSTATE_END_OF_LIST()
@@ -399,6 +440,10 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
     memory_region_add_subregion(pci_address_space_io(dev), A_RTCEI,
                                 &s->upper_io);
     upper_enable(s, false);
+    memory_region_init_io(&s->nmi_io, OBJECT(s), &nmi_ops, s,
+                          "sgi-piix4-nmi", 1);
+    memory_region_add_subregion_overlap(pci_address_space_io(dev), A_RTCI,
+                                        &s->nmi_io, 1);
 
     dev->wmask[A_F0_XBCS + 1] = XBCS_WMASK_HI;
     pci_set_long(dev->wmask + A_F0_GENCFG, GENCFG_WMASK);
