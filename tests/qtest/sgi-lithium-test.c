@@ -5,6 +5,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "sgi-migrate.h"
 
 #define WIN_A 0xfc000000ULL
@@ -651,6 +652,18 @@ static void migration(void)
     unlink(uri + 5);
 }
 
+/* Introspecting the type makes a second instance beside the machine's own. */
+static void audio_second_instance(void)
+{
+    QTestState *qts = start("");
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-list-properties',"
+                           " 'arguments': {'typename': 'sgi-lithium-audio'}}");
+
+    g_assert_true(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -674,6 +687,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lithium/audio-codec-port", audio_codec_port);
     qtest_add_func("/sgi-lithium/audio-storage", audio_storage);
     qtest_add_func("/sgi-lithium/audio-window", audio_window);
+    qtest_add_func("/sgi-lithium/audio-second-instance", audio_second_instance);
     qtest_add_func("/sgi-lithium/migration", migration);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
