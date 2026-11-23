@@ -19,6 +19,13 @@
 #define NASID(n) ((uint64_t)(n) << 32)
 #define GLOBAL_OF(nasid, shift) (GLOBAL | (uint64_t)(nasid) << (shift))
 
+#define RTC_CTL 0x10060700ULL
+#define RTC 0x101c0000ULL
+#define ELECT 0x101d0080ULL
+#define ELECT_ALIAS 0x101d0088ULL
+/* The clock control the PROM writes: enabled, count 4, so 50 ns a tick. */
+#define RTC_CTL_PROM 0x100000041ULL
+
 /* MemTxResult values, as the fixture's probe reports them. */
 #define TX_OK 0
 #define TX_ERROR 1
@@ -318,6 +325,554 @@ static void test_rows_in_both_windows(void)
     qtest_quit(qts);
 }
 
+
+/* The tests below name every offset from the datasheet, not from the model. */
+typedef struct Group {
+    uint64_t base;
+    unsigned count;
+    unsigned step;
+} Group;
+
+#define ONE(o) { o, 1, 0 }
+
+static const uint64_t firmware_words[] = {
+    0x101d0100, 0x101d0280, 0x101d0300, 0x101d0380, 0x101d0c00,
+    0x101d0400, 0x101d0480, 0x50031570,
+    0x500315e0, 0x500315f0, 0x50031590, 0x500315b0,
+};
+
+/* Per port p = 0, 1: the words at base + 0x2000 * p or base + 0x200 * p. */
+static const Group port_words[] = {
+    { 0x50000020, 2, 0x2000 },
+    { 0x500304b0, 2, 0x200 }, { 0x500304c0, 2, 0x200 },
+    { 0x500304d0, 2, 0x200 }, { 0x500304e0, 2, 0x200 },
+    { 0x50030500, 2, 0x200 },
+    { 0x50001040, 4, 0x10 },
+};
+
+/* The 27 interrupt configuration and enable pairs. */
+static const uint64_t int_pairs[][2] = {
+    { 0x10000480, 0x10000500 }, { 0x10000580, 0x10000600 },
+    { 0x10000680, 0x10000700 }, { 0x10000780, 0x10000800 },
+    { 0x10000880, 0x10000900 }, { 0x10000980, 0x10000a00 },
+    { 0x10000a80, 0x10000b00 }, { 0x10000b80, 0x10000c00 },
+    { 0x10000c80, 0x10000d00 }, { 0x10000d80, 0x10000e00 },
+    { 0x10001780, 0x10001800 }, { 0x10001880, 0x10001900 },
+    { 0x10001980, 0x10001a00 }, { 0x10001a80, 0x10001b00 },
+    { 0x10000080, 0x10000200 }, { 0x10000180, 0x10000280 },
+    { 0x10000f80, 0x10001100 }, { 0x10001080, 0x10001180 },
+    { 0x10001b80, 0x10001c00 }, { 0x10001c80, 0x10001d00 },
+    { 0x10001d80, 0x10001e00 }, { 0x10001e80, 0x10001f00 },
+    { 0x10001280, 0x10001300 }, { 0x10001380, 0x10001400 },
+    { 0x10001480, 0x10001500 }, { 0x10001580, 0x10001600 },
+    { 0x10001680, 0x10001700 },
+};
+
+/* The offsets the firmware's initial register writes use, in table order. */
+static const Group init_writes[] = {
+    /* Three tables of four words */
+    ONE(0x500315c0), ONE(0x50031b50), ONE(0x500312c0), ONE(0x50031280),
+    ONE(0x500315d0), ONE(0x50031b40), ONE(0x500312d0), ONE(0x50031290),
+    ONE(0x50031700), ONE(0x50031710), ONE(0x50031800), ONE(0x50031810),
+    /* Three words and five lists */
+    ONE(0x50031110), ONE(0x50031360), ONE(0x50031370),
+    { 0x50031120, 6, 0x10 }, ONE(0x50031820), ONE(0x50031830),
+    ONE(0x50031b60), ONE(0x50031b70), { 0x50031a00, 4, 0x10 },
+    { 0x50031bc0, 4, 0x10 }, { 0x50031300, 6, 0x10 },
+    { 0x500317d0, 3, 0x10 }, ONE(0x500319e0), ONE(0x500319f0),
+    ONE(0x50031380), ONE(0x50031390), { 0x50031900, 8, 0x10 },
+    ONE(0x500319c0), ONE(0x500319d0),
+    /* The table of 96 pairs, less the two event offsets */
+    ONE(0x20060688), ONE(0x20060608), ONE(0x20060788), ONE(0xc0),
+    ONE(0x100), ONE(0xd0), { 0x50040508, 2, 0x20 }, { 0x50040608, 2, 0x20 },
+    { 0x50040518, 2, 0x20 }, { 0x50040618, 2, 0x20 }, { 0x50040208, 2, 0x20 },
+    { 0x50040218, 2, 0x20 }, { 0x50040308, 2, 0x20 }, { 0x50040408, 2, 0x20 },
+    { 0x50040418, 2, 0x20 }, { 0x50040008, 2, 0x20 }, ONE(0x10050688),
+    ONE(0x10050608), ONE(0x30000080), ONE(0x30000180),
+    ONE(0x10071000), ONE(0x10071380), ONE(0x10071300), ONE(0x10071400),
+    ONE(0x90), ONE(0x88), ONE(0xe0), ONE(0xa8), ONE(0xb0), ONE(0xf0),
+    ONE(0x98), ONE(0xa0), ONE(0xe8), ONE(0x10071180), ONE(0x10071200),
+    ONE(0x10071280), ONE(0x10071100), ONE(0x10071080), ONE(0x10071900),
+    ONE(0x10071980), ONE(0x10071880), ONE(0x10050280), ONE(0x10050300),
+    ONE(0x10050380), ONE(0x10050400), ONE(0x10050480), ONE(0x10050500),
+    ONE(0x10050700), ONE(0x30000200), { 0x50000048, 3, 8 },
+    { 0x50002048, 3, 8 }, ONE(0x50040060), ONE(0x50040070), ONE(0x50040080),
+    ONE(0x500400a0), ONE(0x500400b0), ONE(0x500400c0), ONE(0x500400d0),
+    ONE(0x500400f0), { 0x50040100, 8, 0x10 }, ONE(0x50040260),
+    ONE(0x50040270), ONE(0x50040360), ONE(0x50040460), ONE(0x50040470),
+    { 0x50040560, 4, 0x10 }, { 0x50040660, 4, 0x10 },
+    /* Eight pairs */
+    ONE(0x20050a80), ONE(0x20050080), ONE(0x20050500), ONE(0x20060080),
+    ONE(0x20060480), ONE(0x20052070), ONE(0x20052060), ONE(0x20052068),
+    /* Twenty-seven pairs */
+    ONE(0xd8), ONE(0x4a000), ONE(0x6a000), ONE(0x33020), ONE(0x33820),
+    ONE(0x53020), ONE(0x53820), ONE(0x33000), ONE(0x33800), ONE(0x53000),
+    ONE(0x53800), ONE(0x33040), ONE(0x33840), ONE(0x53040), ONE(0x53840),
+    ONE(0x50040040), ONE(0x50040240), ONE(0x50040250), ONE(0x50040340),
+    ONE(0x50040440), ONE(0x50040450), ONE(0x50040540), ONE(0x50040550),
+    ONE(0x50040640), ONE(0x50040650), ONE(0x10050580), ONE(0x30000280),
+};
+
+/* Written by firmware, refused to read until then, outside the init tables. */
+static const uint64_t until_written[] = {
+    0x10020000, 0x100d8, 0x10060c00, 0x10060c80, 0x10060d00, 0x10060d80,
+};
+
+/* A value for the n-th word, so a word that reads another's is caught. */
+static uint64_t pattern(unsigned n)
+{
+    return 0x0123456789abcdefULL ^ ((uint64_t)(n + 1) * 0x0101010101010101ULL);
+}
+
+typedef void (*OffsetFn)(QTestState *qts, uint64_t offset, unsigned n,
+                         void *data);
+
+static unsigned for_groups(QTestState *qts, const Group *groups,
+                           unsigned ngroups, OffsetFn fn, void *data)
+{
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < ngroups; i++) {
+        for (unsigned j = 0; j < groups[i].count; j++) {
+            fn(qts, groups[i].base + j * groups[i].step, n++, data);
+        }
+    }
+    return n;
+}
+
+static void assert_reads(QTestState *qts, uint64_t offset, uint64_t expected)
+{
+    g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), ==, TX_OK);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + offset), ==, expected);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + offset), ==, expected);
+}
+
+static void read_zero_cb(QTestState *qts, uint64_t offset, unsigned n, void *d)
+{
+    assert_reads(qts, offset, 0);
+}
+
+static void write_pattern_cb(QTestState *qts, uint64_t offset, unsigned n,
+                             void *d)
+{
+    qtest_writeq(qts, LOCAL + offset, pattern(n));
+}
+
+static void read_pattern_cb(QTestState *qts, uint64_t offset, unsigned n,
+                            void *d)
+{
+    assert_reads(qts, offset, pattern(n));
+}
+
+static void refused_read_cb(QTestState *qts, uint64_t offset, unsigned n,
+                            void *d)
+{
+    g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, false, GLOBAL + offset, 8, 0), ==, TX_ERROR);
+}
+
+static void as_groups(const uint64_t *offsets, unsigned count, Group *out)
+{
+    for (unsigned i = 0; i < count; i++) {
+        out[i] = (Group){ offsets[i], 1, 0 };
+    }
+}
+
+/* Plain storage: reads 0 from reset, keeps its own value, both windows. */
+static void test_storage_rows(void)
+{
+    Group words[ARRAY_SIZE(firmware_words) + 2 * ARRAY_SIZE(int_pairs) +
+                ARRAY_SIZE(port_words)];
+    QTestState *qts = start("");
+    unsigned count = ARRAY_SIZE(firmware_words);
+
+    as_groups(firmware_words, ARRAY_SIZE(firmware_words), words);
+    for (unsigned i = 0; i < ARRAY_SIZE(int_pairs); i++) {
+        as_groups(int_pairs[i], 2, &words[count]);
+        count += 2;
+    }
+    memcpy(&words[count], port_words, sizeof(port_words));
+    count += ARRAY_SIZE(port_words);
+
+    g_assert_cmpuint(for_groups(qts, words, count, read_zero_cb, NULL), ==,
+                     12 + 54 + 16);
+    for_groups(qts, words, count, write_pattern_cb, NULL);
+    for_groups(qts, words, count, read_pattern_cb, NULL);
+    g_assert_cmpuint(log_count("unsupported"), ==, 0);
+    qtest_system_reset(qts);
+    for_groups(qts, words, count, read_zero_cb, NULL);
+    qtest_quit(qts);
+}
+
+/* The PROM sets the low 10 bits of a port's word to 0x190, keeping the rest. */
+static void test_port_word_read_modify_write(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned p = 0; p < 2; p++) {
+        uint64_t addr = LOCAL + 0x50000020 + 0x2000 * p;
+        uint64_t old = 0xfedcba9876543210ULL + p;
+
+        qtest_writeq(qts, addr, old);
+        qtest_writeq(qts, addr, (qtest_readq(qts, addr) & ~0x3ffULL) | 0x190);
+        g_assert_cmphex(qtest_readq(qts, addr), ==, (old & ~0x3ffULL) | 0x190);
+    }
+    qtest_quit(qts);
+}
+
+/* Storage is 64 bits wide: a narrower access fails and changes nothing. */
+static void test_storage_width(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeq(qts, LOCAL + 0x101d0c00, pattern(0));
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x101d0c00, 4, 1), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x101d0c00, 4, 0), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x10020000, 4, 1), ==, TX_ERROR);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0x101d0c00), ==, pattern(0));
+    /* The refused write did not count as the first write. */
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10020000, 8, 0), ==, TX_ERROR);
+    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 3);
+    qtest_quit(qts);
+}
+
+/* A row nothing has written is refused; the write makes it plain storage. */
+static void check_until_written(QTestState *qts, const Group *groups,
+                                unsigned ngroups, unsigned expected)
+{
+    unsigned lines = log_count("register not written yet");
+    unsigned n = for_groups(qts, groups, ngroups, refused_read_cb, NULL);
+
+    g_assert_cmpuint(n, ==, expected);
+    g_assert_cmpuint(log_count("register not written yet"), ==,
+                     lines + 2 * n);
+    for_groups(qts, groups, ngroups, write_pattern_cb, NULL);
+    for_groups(qts, groups, ngroups, read_pattern_cb, NULL);
+    g_assert_cmpuint(log_count("register not written yet"), ==,
+                     lines + 2 * n);
+    qtest_system_reset(qts);
+    for_groups(qts, groups, ngroups, refused_read_cb, NULL);
+    g_assert_cmpuint(log_count("register not written yet"), ==,
+                     lines + 4 * n);
+}
+
+static void test_init_writes_refused_until_written(void)
+{
+    QTestState *qts = start("");
+
+    /* 187 writes in the firmware's tables, less the two event offsets. */
+    check_until_written(qts, init_writes, ARRAY_SIZE(init_writes), 185);
+    g_assert_cmpuint(log_count("unsupported"), ==, 4 * 185);
+    qtest_quit(qts);
+}
+
+static void test_other_rows_refused_until_written(void)
+{
+    Group words[ARRAY_SIZE(until_written)];
+    QTestState *qts = start("");
+
+    as_groups(until_written, ARRAY_SIZE(until_written), words);
+    check_until_written(qts, words, ARRAY_SIZE(words), ARRAY_SIZE(words));
+    qtest_quit(qts);
+}
+
+static bool in_groups(const Group *groups, unsigned ngroups, uint64_t offset)
+{
+    for (unsigned i = 0; i < ngroups; i++) {
+        for (unsigned j = 0; j < groups[i].count; j++) {
+            if (groups[i].base + j * groups[i].step == offset) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Alternate windows and directions so both decode paths see unlisted rows. */
+static unsigned check_listed(QTestState *qts, uint64_t offset, unsigned n)
+{
+    if (in_groups(init_writes, ARRAY_SIZE(init_writes), offset)) {
+        g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), !=,
+                         TX_DECODE_ERROR);
+        return 0;
+    }
+    if (n & 1) {
+        g_assert_cmpuint(probe(qts, true, GLOBAL + offset, 8, 1), ==,
+                         TX_DECODE_ERROR);
+    } else {
+        g_assert_cmpuint(probe(qts, false, LOCAL + offset, 8, 0), ==,
+                         TX_DECODE_ERROR);
+    }
+    return 1;
+}
+
+/* The lowest and highest listed offsets within [first, last]. */
+static void listed_span(uint64_t first, uint64_t last, uint64_t *lo,
+                        uint64_t *hi)
+{
+    *lo = last;
+    *hi = first;
+    for (unsigned i = 0; i < ARRAY_SIZE(init_writes); i++) {
+        for (unsigned j = 0; j < init_writes[i].count; j++) {
+            uint64_t o = init_writes[i].base + j * init_writes[i].step;
+
+            if (o >= first && o <= last) {
+                *lo = MIN(*lo, o);
+                *hi = MAX(*hi, o);
+            }
+        }
+    }
+}
+
+/*
+ * In the 0x5004_xxxx and 0x1007_1xxx blocks, from 0x100 below the lowest listed
+ * offset to 0x100 above the highest, only listed offsets are rows (a probe is
+ * two QMP calls, so the whole blocks take about a minute).
+ */
+static void test_unlisted_block_offsets(void)
+{
+    static const struct { uint64_t first, last; } blocks[] = {
+        { 0x50040000, 0x5004fff8 }, { 0x10071000, 0x10071ff8 },
+    };
+    QTestState *qts = start("");
+    unsigned unlisted = 0;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(blocks); i++) {
+        uint64_t lo, hi;
+
+        listed_span(blocks[i].first, blocks[i].last, &lo, &hi);
+        for (uint64_t o = lo - 0x100; o <= hi + 0x100; o += 8) {
+            unlisted += check_listed(qts, o, unlisted);
+        }
+    }
+    /* Outside the blocks, and the word before and after each range. */
+    unlisted += check_listed(qts, 0x50050000, unlisted);
+    for (unsigned i = 0; i < ARRAY_SIZE(init_writes); i++) {
+        const Group *g = &init_writes[i];
+
+        if (g->count > 1) {
+            unlisted += check_listed(qts, g->base - g->step, unlisted);
+            unlisted += check_listed(qts, g->base + g->count * g->step,
+                                     unlisted);
+        }
+    }
+    g_assert_cmpuint(log_count("register not modelled"), ==, unlisted);
+    qtest_quit(qts);
+}
+
+/* The first writer through the alias keeps the word; a direct write wins. */
+static void test_election(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + ELECT), ==, 0);
+    qtest_writeq(qts, LOCAL + ELECT_ALIAS, 3);
+    qtest_writeq(qts, GLOBAL + ELECT_ALIAS, 5);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + ELECT), ==, 3);
+    g_assert_cmpuint(probe(qts, true, LOCAL + ELECT_ALIAS, 8, 6), ==, TX_OK);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + ELECT), ==, 3);
+    qtest_writeq(qts, LOCAL + ELECT, 7);
+    qtest_writeq(qts, LOCAL + ELECT_ALIAS, 9);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + ELECT), ==, 7);
+    qtest_writeq(qts, LOCAL + ELECT, 0);
+    qtest_writeq(qts, LOCAL + ELECT_ALIAS, 4);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + ELECT), ==, 4);
+    g_assert_cmpuint(probe(qts, false, LOCAL + ELECT_ALIAS, 8, 0), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(probe(qts, false, GLOBAL + ELECT_ALIAS, 8, 0), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(log_count("unsupported read at 0x101d0088"), ==, 2);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + ELECT), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Take side: a read returns the old value and sets it. Release: write 0. */
+static void test_locks(void)
+{
+    static const uint64_t release[] = { 0x101d0180, 0x101d0200 };
+    QTestState *qts = start("");
+
+    for (unsigned i = 0; i < 2; i++) {
+        uint64_t take = release[i] + 8;
+        uint64_t other = release[1 - i] + 8;
+
+        g_assert_cmphex(qtest_readq(qts, LOCAL + take), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, GLOBAL + take), ==, 1);
+        /* The other lock is its own. */
+        g_assert_cmphex(qtest_readq(qts, LOCAL + other), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + other), ==, 1);
+        qtest_writeq(qts, LOCAL + release[i], 0);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + take), ==, 0);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + take), ==, 1);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + other), ==, 1);
+        qtest_writeq(qts, GLOBAL + release[1 - i], 0);
+        qtest_writeq(qts, LOCAL + release[i], 0);
+        g_assert_cmpuint(log_count("unsupported"), ==, 0);
+    }
+    /* Other values, reads of the release side and writes to the take side. */
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0x101d0188), ==, 0);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x101d0180, 8, 1), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x101d0180, 8, 2), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x101d0180, 8, 0), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x101d0188, 8, 0), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x101d0208, 8, 1), ==, TX_ERROR);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0x101d0188), ==, 1);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0x101d0188), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The clock control the PROM writes gives 20 ticks a microsecond. */
+static void test_rtc(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC_CTL), ==, 0);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 0);
+    /* The PROM's order: a source value, the counter to 0, then the start. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 1ULL << 32);
+    qtest_writeq(qts, LOCAL + RTC, 0);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 0);
+    qtest_writeq(qts, LOCAL + RTC_CTL, RTC_CTL_PROM);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC_CTL), ==, RTC_CTL_PROM);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 0);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 20000);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL + RTC), ==, 20000);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 40000);
+    g_assert_cmpuint(log_count("unsupported"), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The counter is writable, and a control write does not move it. */
+static void test_rtc_write_and_control(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeq(qts, LOCAL + RTC, 1000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 1000);
+    qtest_writeq(qts, LOCAL + RTC_CTL, RTC_CTL_PROM);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 1020);
+    /* A 10 ns tick (count 0), from the count already reached. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 1);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 1020);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 1120);
+    /* A 10.24 us tick, count bits 13:4 at their top. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 0x3ff1);
+    qtest_clock_step(qts, 10240);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 1121);
+    /* Clearing the enable bit stops it where it is. */
+    qtest_writeq(qts, LOCAL + RTC_CTL, 0x3ff0);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 1121);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC_CTL), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 0);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A counter write while the clock runs sets the count and keeps it running. */
+static void test_rtc_write_while_running(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeq(qts, LOCAL + RTC_CTL, RTC_CTL_PROM);
+    qtest_clock_step(qts, 1000000);
+    qtest_writeq(qts, LOCAL + RTC, 5000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 5000);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + RTC), ==, 25000);
+    qtest_quit(qts);
+}
+
+/* A 16-bit store to a port is accepted and traced; nothing else is. */
+static void test_progress_ports(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned n = 0; n < 4; n++) {
+        uint64_t port = 0xf0000000ULL + 0x10000 * n;
+        g_autofree char *line = g_strdup_printf(
+            "sgi-shub2: progress at 0x%" PRIx64 " value 0x%x", port, 0x30 + n);
+
+        g_assert_cmpuint(probe(qts, true, (n & 1 ? GLOBAL : LOCAL) + port, 2,
+                               0x30 + n), ==, TX_OK);
+        g_assert_cmpuint(log_count(line), ==, 1);
+        for (unsigned size = 1; size <= 8; size *= 2) {
+            g_assert_cmpuint(probe(qts, false, LOCAL + port, size, 0), ==,
+                             TX_ERROR);
+            if (size != 2) {
+                g_assert_cmpuint(probe(qts, true, LOCAL + port, size, 0x40),
+                                 ==, TX_ERROR);
+            }
+        }
+        g_assert_cmpuint(log_count("progress at"), ==, n + 1);
+    }
+    g_assert_cmpuint(log_count("progress stores are 16 bits wide"), ==, 4 * 3);
+    g_assert_cmpuint(log_count("unsupported read at 0xf0020000 size 2"), ==, 1);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0xf0040000ULL, 2, 1), ==,
+                     TX_DECODE_ERROR);
+    qtest_quit(qts);
+}
+
+/* The per-slice progress copy reads 0 and takes no write. */
+static void test_progress_copy(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned n = 0; n < 4; n++) {
+        uint64_t copy = 0x10030000ULL + 0x80 * n;
+
+        assert_reads(qts, copy, 0);
+        g_assert_cmpuint(probe(qts, true, LOCAL + copy, 8, 0x35), ==, TX_ERROR);
+        g_assert_cmpuint(probe(qts, true, GLOBAL + copy, 8, 0x35), ==,
+                         TX_ERROR);
+        assert_reads(qts, copy, 0);
+    }
+    g_assert_cmpuint(log_count("register is read-only"), ==, 8);
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10030200, 8, 0), ==,
+                     TX_DECODE_ERROR);
+    qtest_quit(qts);
+}
+
+/* The event clear words take a write, traced; a read is refused. */
+static void test_event_clear(void)
+{
+    static const uint64_t clear[] = { 0x10010008, 0x10010088 };
+    QTestState *qts = start("");
+
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *line = g_strdup_printf(
+            "sgi-shub2: event clear at 0x%" PRIx64 " value 0x180000000",
+            clear[i]);
+
+        g_assert_cmpuint(probe(qts, true, LOCAL + clear[i], 8, 0x180000000ULL),
+                         ==, TX_OK);
+        g_assert_cmpuint(log_count(line), ==, 1);
+        g_assert_cmpuint(probe(qts, false, LOCAL + clear[i], 8, 0), ==,
+                         TX_ERROR);
+        g_assert_cmpuint(probe(qts, false, GLOBAL + clear[i], 4, 0), ==,
+                         TX_ERROR);
+        g_assert_cmpuint(probe(qts, true, LOCAL + clear[i], 4, 1), ==,
+                         TX_ERROR);
+    }
+    g_assert_cmpuint(log_count("event clear at"), ==, 2);
+    /* The event words themselves are not rows. */
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10010000, 8, 0), ==,
+                     TX_DECODE_ERROR);
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10010080, 8, 0), ==,
+                     TX_DECODE_ERROR);
+    qtest_quit(qts);
+}
+
 /*
  * A machine the device refuses to realize exits with its message. One that
  * starts never exits, so a missing refusal is killed and fails the check.
@@ -386,6 +941,26 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/rows-in-both-windows",
                    test_rows_in_both_windows);
     qtest_add_func("/sgi-shub2/realize-refusals", test_realize_refusals);
+    qtest_add_func("/sgi-shub2/local/storage-rows", test_storage_rows);
+    qtest_add_func("/sgi-shub2/local/port-word-read-modify-write",
+                   test_port_word_read_modify_write);
+    qtest_add_func("/sgi-shub2/local/storage-width", test_storage_width);
+    qtest_add_func("/sgi-shub2/local/init-writes-refused-until-written",
+                   test_init_writes_refused_until_written);
+    qtest_add_func("/sgi-shub2/local/other-rows-refused-until-written",
+                   test_other_rows_refused_until_written);
+    qtest_add_func("/sgi-shub2/local/unlisted-block-offsets",
+                   test_unlisted_block_offsets);
+    qtest_add_func("/sgi-shub2/local/election", test_election);
+    qtest_add_func("/sgi-shub2/local/locks", test_locks);
+    qtest_add_func("/sgi-shub2/local/rtc", test_rtc);
+    qtest_add_func("/sgi-shub2/local/rtc-write-and-control",
+                   test_rtc_write_and_control);
+    qtest_add_func("/sgi-shub2/local/rtc-write-while-running",
+                   test_rtc_write_while_running);
+    qtest_add_func("/sgi-shub2/local/progress-ports", test_progress_ports);
+    qtest_add_func("/sgi-shub2/local/progress-copy", test_progress_copy);
+    qtest_add_func("/sgi-shub2/local/event-clear", test_event_clear);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);

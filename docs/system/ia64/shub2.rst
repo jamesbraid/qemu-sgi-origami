@@ -9,8 +9,9 @@ The ``sgi-shub2`` device is the node controller of the second chip generation
 of the Itanium 2 NUMAlink machines, the one in the Altix 4700 and Altix 450
 (the 4700's compute blades are SHub 2 based, *established*). No machine uses
 it. It exists as a device and as the ``x-shub2-test`` test fixture, and it
-models only the rows that identify the chip and the node. Every other offset
-is refused and logged, never answered. It is a separate device from the SHub 1
+models the rows that identify the chip and the node and the local registers
+the firmware uses before its first console message. Every other offset is
+refused and logged, never answered. It is a separate device from the SHub 1
 (:ref:`sgi-shub`): the two share no registers, no reset values and no ratings.
 
 Facts are rated *established*, *observed*, *software expectation*,
@@ -29,9 +30,18 @@ Sources
 - The SHub 2 model rows page (chips ``devices/shub/shub2-model-rows.md`` at
   ``2ae41273``, review pending), for the rows the first-stage firmware reads
   before its first console message.
+- The SHub 2 PROM's path from the memory test to the jump into EFI (chips
+  ``devices/shub/shub2-to-shell.md`` at ``43d1fe04``, review pending), for
+  the interrupt configuration pairs and the per-port words, and the
+  initial-write tables of ``devices/shub/shub2.md`` at ``43d1fe04`` (review
+  pending), for the registers the firmware only writes.
 - Linux v5.3 ``arch/ia64/include/asm/sn/addrs.h``, for the local and global
   window offsets ``SH2_LOCAL_MMR_OFFSET`` (``0x2_0000_0000``) and
-  ``SH2_GLOBAL_MMR_OFFSET`` (``0x3_0000_0000``).
+  ``SH2_GLOBAL_MMR_OFFSET`` (``0x3_0000_0000``), and ``shub_mmr.h`` for the
+  names ``SH2_RTC``, ``SH2_RTC1_INT_CONFIG``, ``SH2_RTC1_INT_ENABLE``,
+  ``SH2_EVENT_OCCURRED_ALIAS``, ``SH2_IPI_ACCESS0`` to ``3`` and
+  ``SH2_REAL_JUNK_BUS_LED0`` to ``3``. A register without a Linux name below
+  has a description and an offset only.
 
 Address map
 -----------
@@ -77,9 +87,12 @@ accepts, and on reset.
 Register map
 ------------
 
-Every row is 64 bits wide and little endian. Offsets are window offsets. The
-letters and numbers in parentheses (S2, B6 and so on) are rows of chips
-``devices/shub/shub2.md``, given as locators only.
+Every row is 64 bits wide and little endian, except the progress ports.
+Offsets are window offsets. The rows follow chips ``devices/shub/shub2.md`` at
+the commit under Sources.
+
+Identity rows
+~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
@@ -125,14 +138,201 @@ The sharing fields and the range check are stored and read back. The model
 does nothing with them. The revision field of the node identification word is
 read-only and reads 0.
 
+Local rows
+~~~~~~~~~~
+
+A *plain* row is 64-bit storage that reads 0 from reset and returns what was
+written. Its reset value is an *approximation* wherever it is listed so: no
+SHub 2 reset value is established. A row *refused until written* has no reset
+value at all and is described under Refusals.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 30 36 20
+
+   * - Offset
+     - What it is
+     - Model behavior
+     - Rating
+   * - ``0x1006_0700``
+     - RTC clock control: enable bit 0, count field 13:4, source field from
+       bit 32
+     - Plain. Setting the enable bit starts ``SH2_RTC``; the count field sets
+       its rate. The source field is stored and ignored.
+     - the writes are a *software expectation*; reset 0 is an *approximation*
+   * - ``0x101c_0000`` (``SH2_RTC``)
+     - Real-time counter
+     - Reads the held count, 0 from reset, while the enable bit is clear.
+       While it is set the count advances on ``QEMU_CLOCK_VIRTUAL`` by one
+       tick every ``10 * (count field + 1)`` ns, so the PROM's control value
+       ``0x1_0000_0041`` (count 4) gives 20 ticks a microsecond and 1 ms
+       reads 20000. A write sets the count. A write to the clock control
+       does not move the count.
+     - the rate the PROM assumes is a *software expectation*; the hardware
+       rate, the counter width and the value held while stopped are an
+       *approximation*
+   * - ``0x101d_0080``, ``0x101d_0088``
+     - Election word and its write alias
+     - One word, reset 0. A write to ``0x080`` sets it. A write to ``0x088``
+       sets it only while it reads 0, so the first writer wins. A read of
+       ``0x088`` is refused.
+     - the firmware's use is a *software expectation*; the first-writer rule
+       is an *approximation*, as in the SHub 1 model
+   * - ``0x101d_0100``
+     - L1 link mailbox word
+     - Plain.
+     - storage a *software expectation*; reset 0 an *approximation*
+   * - ``0x101d_0280``, ``0x101d_0300``, ``0x101d_0380``
+     - Three firmware words: claim bits, slice and barrier word, second word
+     - Plain.
+     - storage a *software expectation*; reset 0 an *approximation*
+   * - ``0x101d_0180``, ``0x101d_0188``
+     - Second firmware lock: release side and take side
+       (``devices/shub/shub2.md`` section 3)
+     - A read of the take side returns the old value and sets it to 1. The
+       release side takes a write of 0; any other value, a read, or a write
+       to the take side is refused. Reset 0.
+     - *approximation*, as the SHub 1 model's lock words: the chips page
+       says a plain register reading 0 satisfies the firmware, and read to
+       take on hardware is *unknown*
+   * - ``0x101d_0200``, ``0x101d_0208``
+     - Node lock: release side and take side
+     - As the lock above, and independent of it.
+     - *approximation*
+   * - ``0x101d_0c00``
+     - Firmware's address-table row pointer
+     - Plain, all 64 bits.
+     - *software expectation*
+   * - ``0xf000_0000`` + ``0x1_0000`` * n, n = 0 to 3
+       (``SH2_REAL_JUNK_BUS_LED0`` to ``3``)
+     - Progress code port; port n is ``cr.lid`` bits 24:23 of the writer
+     - A 16-bit store is accepted and logged as ``sgi-shub2: progress at
+       0x... value 0x...``. Other widths and every read are refused.
+     - *software expectation*
+   * - ``0x1003_0000`` + ``0x80`` * n, n = 0 to 3
+     - Per-slice copy of the progress code, which the firmware reads only to
+       keep the code across a lock wait (``devices/shub/shub2.md`` section 3,
+       progress write)
+     - Reads 0. Writes are refused.
+     - *approximation* (nothing branches on it)
+   * - ``0x1002_0000``, ``0x1_00d8``, ``0x1006_0c00`` + ``0x80`` * n, n = 0 to 3
+       (``SH2_IPI_ACCESS0`` to ``3``)
+     - Junk-bus timing, PIO request credit depth, IPI access words
+     - Refused until written, then plain.
+     - accepted writes a *software expectation*
+   * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
+       (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
+       ``0x1000_1480`` and ``0x1000_1500``)
+     - Interrupt configuration words and their enables
+     - Plain. No interrupt is raised from them.
+     - the stores a *software expectation*; reset 0 an *approximation*; the
+       field layout is *inferred*
+   * - ``0x1001_0008`` (``SH2_EVENT_OCCURRED_ALIAS``), ``0x1001_0088``
+     - Event clear, and the word ``0x80`` above it
+     - A write is accepted and logged as ``sgi-shub2: event clear at 0x...
+       value 0x...``. A read is refused.
+     - the writes a *software expectation*; what they clear is *inferred*
+   * - ``0x5003_15e0``, ``0x5003_15f0``, ``0x5003_1590``, ``0x5003_15b0``
+     - Per-slice words the processor lookup reads before any write
+     - Plain. Reading 0 sends the lookup to its fallback, the first present
+       processor.
+     - *approximation*; the fallback is a read code path
+   * - ``0x101d_0400``, ``0x101d_0480``, ``0x5003_1570``
+     - Words the firmware zeroes before the memory test
+       (``devices/shub/shub2-to-shell.md`` section 2)
+     - Plain.
+     - the accesses a *software expectation*; reset 0 an *approximation*
+   * - Per network port p = 0, 1: ``0x5000_0020`` + ``0x2000`` * p;
+       ``0x5003_04b0``, ``0x5003_04c0``, ``0x5003_04d0``, ``0x5003_04e0``,
+       ``0x5003_0500`` + ``0x200`` * p
+     - Port words the firmware read-modify-writes: the low 10 bits of the
+       first become ``0x190``; the masks of the others are unknown
+       (``devices/shub/shub2-to-shell.md`` section 2)
+     - Plain.
+     - the accesses a *software expectation*; reset 0 an *approximation*
+   * - ``0x5000_1040`` + ``0x10`` * k, k = 0 to 3
+     - Link-quality words the NUMAlink test polls for bits 22:16 not 0
+       (``devices/shub/shub2-to-shell.md`` section 4a)
+     - Plain; they read 0, which with the link words reads as link down.
+     - the accesses a *software expectation*; reset 0 an *approximation*
+   * - The initial-write offsets listed below, 185 in all
+     - Firmware words and registers the local master writes once at start
+     - Refused until written, then plain.
+     - accepted writes a *software expectation*; every offset was compared
+       with the image's tables by chips review
+
+The 27 interrupt pairs are, as configuration and enable offsets in the
+``0x1000_xxxx`` range: ``0480/0500``, ``0580/0600``, ``0680/0700``,
+``0780/0800``, ``0880/0900``, ``0980/0a00``, ``0a80/0b00``, ``0b80/0c00``,
+``0c80/0d00``, ``0d80/0e00``, ``1780/1800``, ``1880/1900``, ``1980/1a00``,
+``1a80/1b00``, ``0080/0200``, ``0180/0280``, ``0f80/1100``, ``1080/1180``,
+``1b80/1c00``, ``1c80/1d00``, ``1d80/1e00``, ``1e80/1f00``, ``1280/1300``,
+``1380/1400``, ``1480/1500``, ``1580/1600`` and ``1680/1700``.
+
+The initial-write offsets are the 187 writes of the firmware's tables, less
+the two event offsets above. In the local window:
+
+- ``0x88`` to ``0xb0`` step ``0x8``, ``0xc0``, ``0xd0`` to ``0xf0`` step
+  ``0x8``, ``0x100``
+- ``0x3_3000`` to ``0x3_3040``, ``0x3_3800`` to ``0x3_3840``,
+  ``0x5_3000`` to ``0x5_3040``, ``0x5_3800`` to ``0x5_3840``, all step
+  ``0x20``; ``0x4_a000``, ``0x6_a000``
+- ``0x1005_0280`` to ``0x1005_0580`` and ``0x1005_0608`` to ``0x1005_0688``,
+  step ``0x80``; ``0x1005_0700``
+- ``0x1007_1000`` to ``0x1007_1400`` and ``0x1007_1880`` to ``0x1007_1980``,
+  step ``0x80``
+- ``0x2005_0080``, ``0x2005_0500``, ``0x2005_0a80``, ``0x2005_2060`` to
+  ``0x2005_2070`` step ``0x8``, ``0x2006_0080``, ``0x2006_0480``,
+  ``0x2006_0608``, ``0x2006_0688``, ``0x2006_0788``
+- ``0x3000_0080``, ``0x3000_0180``, ``0x3000_0200``, ``0x3000_0280``
+- ``0x5000_0048`` to ``0x5000_0058`` and ``0x5000_2048`` to ``0x5000_2058``,
+  step ``0x8``
+- ``0x5003_1110`` to ``0x5003_1170``, ``0x5003_1280``, ``0x5003_1290``,
+  ``0x5003_12c0``, ``0x5003_12d0``, ``0x5003_1300`` to ``0x5003_1390``,
+  ``0x5003_15c0``, ``0x5003_15d0``, ``0x5003_1700``, ``0x5003_1710``,
+  ``0x5003_17d0`` to ``0x5003_17f0``, ``0x5003_1800`` to ``0x5003_1830``,
+  ``0x5003_1900`` to ``0x5003_1970``, ``0x5003_19c0`` to ``0x5003_19f0``,
+  ``0x5003_1a00`` to ``0x5003_1a30``, ``0x5003_1b40`` to ``0x5003_1b70``,
+  ``0x5003_1bc0`` to ``0x5003_1bf0``, all step ``0x10``
+- the ``0x5004_xxxx`` block: ``0x0008``, ``0x0028``, ``0x0040``, ``0x0060`` to
+  ``0x0080``, ``0x00a0`` to ``0x00d0``, ``0x00f0`` to ``0x0170``,
+  ``0x0208`` to ``0x0238``, ``0x0240`` to ``0x0270``, ``0x0308``, ``0x0328``,
+  ``0x0340``, ``0x0360``, ``0x0408`` to ``0x0438``, ``0x0440`` to ``0x0470``,
+  ``0x0508`` to ``0x0538``, ``0x0540`` to ``0x0590``, ``0x0608`` to
+  ``0x0638``, ``0x0640`` to ``0x0690``, all step ``0x10`` except the pairs
+  ``0x0308``/``0x0328`` and ``0x0340``/``0x0360`` (step ``0x20``)
+
+The values the firmware writes are not modelled: the registers are storage.
+Offsets below ``0x1_0000``, such as ``0xd8``, are literal offsets and not the
+memory configuration registers at ``0x1_0000`` and above.
+
+Deferred rows. These belong to later packages and are refused here unless
+this page lists them above: the L1 link words at ``0x1003_8000`` to
+``0x1003_8200``; the memory configuration, directory and self-test registers,
+including the memory engine's command word at ``0x2_0088`` (the firmware sets
+its bit 50); the credit register at ``0x1_00d8`` is storage here, and whether
+it reads back 2 after the firmware's write is a test of the package that
+reaches the jump into EFI; the L1-supplied low 16 bits of the debug word at
+``0x101d_0380``; ``0x2011_0008``, ``0x2000_0000`` and ``0x2001_0018``; the
+network link words at ``0x5000_0000`` and ``0x5000_0010``; the interrupt
+retarget write at ``0x1000_0400`` and the PMI writes at ``0x1000_0880`` and
+above beyond the pairs listed; the four-entry tables at ``0x1006_0000``,
+``0x1006_0280`` and ``0x1006_0480``; the ``0x5003_1240`` and ``0x5003_1580``
+words; the vector engine; ``SH2_IPI_INT``, ``SH2_EVENT_OCCURRED`` and the
+other Linux rows; and the purge. The offsets ``0xb8`` and ``0xc0`` are also
+the memory error summary and its alias (chips ``devices/shub/shub2.md`` at
+``43d1fe04``, section 4), but ``0xc0`` is an initial-write row here, refused
+until written, so the memory-test package must reclassify both.
+
 Refusals
 --------
 
 An access the model does not implement is logged and fails, as in the SHub 1
 model. The failure is ``MEMTX_DECODE_ERROR`` where no row is at the offset, and
 ``MEMTX_ERROR`` where a row is but the access is not one it takes: a width other
-than 8 bytes, a write to a read-only row, or a write that changes a bit the
-node identification word does not take. Each refusal logs one line under
+than 8 bytes (16 bits for a progress port), a write to a read-only row, a read
+of a write-only row, a value the row does not take, or a read of a row that is
+refused until written. Each refusal logs one line under
 ``-d unimp``, of the form ``sgi-shub2: unsupported write at 0x... size N value
 0x...: reason``. Nothing is stored, a refused read returns no made-up value,
 and the processor sees the same bus error as for any other refused access:
@@ -140,26 +340,47 @@ and the processor sees the same bus error as for any other refused access:
 processor checkstop for either code.
 This is instrumentation, not a claim about the chip's error response.
 
+*Refused until written.* The firmware writes the registers listed as such
+without ever reading them, and nothing says what they hold at reset, so the
+model has no value to give. Each keeps a valid flag, clear at reset: a read
+before the first accepted write is refused with ``register not written yet``,
+and after it the row returns what was written. A reset clears the flag
+again. A refused write does not set it. The refusal is a *software
+expectation* (no read is on the firmware's path) and the lack of a reset value
+is *unknown*.
+
 Reset and migration
 -------------------
 
 A reset sets the node identification word to 0, which returns the global window
-to its base address and runs the notifiers. The device state is saved with a
-``VMStateDescription`` holding that word, and a restore moves the global window
-to the saved NASID. The IA-64 processor cannot migrate, so no machine built on
+to its base address and runs the notifiers, and returns every plain row, the
+election word, the locks, the clock control and the counter to 0. It clears
+the valid flag of every row that is refused until written. Progress and event
+writes leave no state. The device state is saved with a
+``VMStateDescription`` holding the node identification word, every stored word
+and valid flag, the election word, the locks, the clock control and the
+counter's base time and count, and a restore moves the global window to the
+saved NASID. The IA-64 processor cannot migrate, so no machine built on
 this device can.
 
 Model limits
 ------------
 
 - **Approximation inputs.** The address mode, the processor-type word, the
-  chip revision, the node identification word's reset value and the slice
-  presence word are each an *approximation*. The model's value is stated in
+  chip revision, the node identification word's reset value, the slice
+  presence word, every reset value of a plain row, the lock and election
+  rules, the counter's rate, width and stopped value, and the progress copy
+  are each an *approximation*. The model's value is stated in
   the table; what the chip returns is *unknown*.
-- **Not modelled.** Every other register: scratch and lock words, the clock,
-  interrupts, the junk bus, memory and directory, the network interface, the
-  L1 link and the remote region. Each is refused. No remote region, DMA
-  memory link, chardev or cable exists on the device.
+- **Not modelled.** Every other register: the memory and directory
+  registers, the network interface link words, the L1 link, the vector
+  engine, the Linux interrupt, event and purge rows, and the remote region.
+  Each is refused. The interrupt pairs are storage and raise nothing, and the
+  initial-write registers have no effect. No remote region, DMA memory link,
+  chardev or cable exists on the device.
+- **No new properties.** The local rows add no property to the device.
+- **Progress and event writes** go to the ``-d unimp`` log, the only log
+  channel the device has, because ``hw/ia64`` has no trace events.
 
 Tests
 -----
@@ -180,4 +401,16 @@ reset returns both; slice presence for each link combination and for no
 links; that an unlisted offset fails with a decode error and a
 wrong width with a bus error, each logging one line; that both windows answer
 every row alike; and that the device refuses to realize with an address mode
-above 4. They do not prove any hardware value: they test the model against this page.
+above 4.
+
+The local rows are tested against offsets listed from the chips page, not
+read back from the model. Storage and initial-write rows read 0 or refuse a
+read until written, as their row says, keep their own value, answer through
+both windows and start again after a reset. Offsets within ``0x100`` of the
+listed ones in the ``0x5004_xxxx`` and ``0x1007_1xxx`` blocks fail with a
+decode error, so a range cannot grow unnoticed. The election word, the two
+locks, the clock (20000 after 1 ms with the PROM's control value, writes
+while stopped and while running, continuity across control writes), the
+progress ports and copy and the event clear words each have a test of the
+behaviour above. They do not prove any hardware value: they test the model
+against this page.

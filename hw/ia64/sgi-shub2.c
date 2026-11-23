@@ -1,14 +1,16 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * SGI SHub 2: the identity words the firmware reads first. Any other offset
- * is refused and logged, never answered.
+ * SGI SHub 2: the identity words and the local registers the firmware uses
+ * before its first console message. Any other offset is refused and logged,
+ * never answered.
  */
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
 #include "qemu/bitops.h"
+#include "qemu/timer.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
@@ -32,18 +34,176 @@
 /* The NASID sits at bit 40 - address-mode of the global window address. */
 #define SHUB2_NASID_SHIFT_BASE          40
 
+#define SHUB2_RTC_CTL                   0x10060700ULL
+#define SHUB2_RTC_CTL_ENABLE            BIT_ULL(0)
+/* The count field of the clock control gives the tick period in 10 ns. */
+#define SHUB2_RTC_PERIOD_NS(ctl)        (10 * (extract64(ctl, 4, 10) + 1))
+
+typedef enum {
+    K_CHIP,
+    K_SLICE,
+    K_ADDRESS_MODE,
+    K_PROCESSOR_TYPE,
+    K_NODE,
+    K_STORE,            /* plain 64-bit storage, reset 0 */
+    K_UNTIL_WRITTEN,    /* storage that is refused until it is written */
+    K_RTC_CTL,
+    K_RTC,
+    K_ELECT,            /* the election word */
+    K_ELECT_ALIAS,      /* its write alias: first writer wins */
+    K_LOCK_RELEASE,
+    K_LOCK_TAKE,
+    K_PROGRESS_PORT,    /* 16-bit stores, traced */
+    K_PROGRESS_COPY,
+    K_EVENT_CLEAR,      /* write-only, traced */
+} Shub2Kind;
+
+/* @count instances (0 is one) at @offset + n * @stride. */
 typedef struct Shub2Row {
     hwaddr offset;
-    bool writable;
+    Shub2Kind kind;
+    unsigned count;
+    hwaddr stride;
 } Shub2Row;
 
+#define ROW(o, k)           { o, k }
+#define ROWS(o, k, n, st)   { o, k, n, st }
+
 static const Shub2Row shub2_rows[] = {
-    { SHUB2_CHIP_WORD },
-    { SHUB2_SLICE_WORD },
-    { SHUB2_ADDRESS_MODE_WORD },
-    { SHUB2_PROCESSOR_TYPE_WORD },
-    { SHUB2_NODE_WORD, true },
+    ROW(SHUB2_CHIP_WORD, K_CHIP),
+    ROW(SHUB2_SLICE_WORD, K_SLICE),
+    ROW(SHUB2_ADDRESS_MODE_WORD, K_ADDRESS_MODE),
+    ROW(SHUB2_PROCESSOR_TYPE_WORD, K_PROCESSOR_TYPE),
+    ROW(SHUB2_NODE_WORD, K_NODE),
+
+    ROW(SHUB2_RTC_CTL, K_RTC_CTL),
+    ROW(0x101c0000, K_RTC),
+    ROW(0x101d0080, K_ELECT),
+    ROW(0x101d0088, K_ELECT_ALIAS),
+    ROWS(0x101d0180, K_LOCK_RELEASE, 2, 0x80),
+    ROWS(0x101d0188, K_LOCK_TAKE, 2, 0x80),
+    ROW(0x101d0100, K_STORE),
+    ROWS(0x101d0280, K_STORE, 3, 0x80),
+    ROW(0x101d0c00, K_STORE),
+    ROWS(0x101d0400, K_STORE, 2, 0x80),
+    ROWS(0xf0000000, K_PROGRESS_PORT, 4, 0x10000),
+    ROWS(0x10030000, K_PROGRESS_COPY, 4, 0x80),
+    ROWS(0x10010008, K_EVENT_CLEAR, 2, 0x80),
+
+    ROW(0x10020000, K_UNTIL_WRITTEN),
+    ROW(0x000100d8, K_UNTIL_WRITTEN),
+    ROWS(0x10060c00, K_UNTIL_WRITTEN, 4, 0x80),
+
+    /* The 27 interrupt configuration words, then their enables. */
+    ROWS(0x10000480, K_STORE, 10, 0x100),
+    ROWS(0x10001780, K_STORE, 4, 0x100),
+    ROWS(0x10000080, K_STORE, 2, 0x100),
+    ROWS(0x10000f80, K_STORE, 2, 0x100),
+    ROWS(0x10001b80, K_STORE, 4, 0x100),
+    ROWS(0x10001280, K_STORE, 5, 0x100),
+    ROWS(0x10000500, K_STORE, 10, 0x100),
+    ROWS(0x10001800, K_STORE, 4, 0x100),
+    ROWS(0x10000200, K_STORE, 2, 0x80),
+    ROWS(0x10001100, K_STORE, 2, 0x80),
+    ROWS(0x10001c00, K_STORE, 4, 0x100),
+    ROWS(0x10001300, K_STORE, 5, 0x100),
+
+    /* Per-slice words, words the firmware zeroes, and per-port words. */
+    ROWS(0x500315e0, K_STORE, 2, 0x10),
+    ROW(0x50031590, K_STORE),
+    ROW(0x500315b0, K_STORE),
+    ROW(0x50031570, K_STORE),
+    ROWS(0x50000020, K_STORE, 2, 0x2000),
+    ROWS(0x500304b0, K_STORE, 4, 0x10),
+    ROWS(0x500306b0, K_STORE, 4, 0x10),
+    ROWS(0x50030500, K_STORE, 2, 0x200),
+    ROWS(0x50001040, K_STORE, 4, 0x10),
+
+    /* Registers the firmware only writes: the offsets of its init tables. */
+    ROWS(0x88, K_UNTIL_WRITTEN, 6, 8),
+    ROW(0xc0, K_UNTIL_WRITTEN),
+    ROWS(0xd0, K_UNTIL_WRITTEN, 5, 8),
+    ROW(0x100, K_UNTIL_WRITTEN),
+    ROWS(0x33000, K_UNTIL_WRITTEN, 3, 0x20),
+    ROWS(0x33800, K_UNTIL_WRITTEN, 3, 0x20),
+    ROWS(0x53000, K_UNTIL_WRITTEN, 3, 0x20),
+    ROWS(0x53800, K_UNTIL_WRITTEN, 3, 0x20),
+    ROW(0x4a000, K_UNTIL_WRITTEN),
+    ROW(0x6a000, K_UNTIL_WRITTEN),
+    ROWS(0x10050280, K_UNTIL_WRITTEN, 7, 0x80),
+    ROWS(0x10050608, K_UNTIL_WRITTEN, 2, 0x80),
+    ROW(0x10050700, K_UNTIL_WRITTEN),
+    ROWS(0x10071000, K_UNTIL_WRITTEN, 9, 0x80),
+    ROWS(0x10071880, K_UNTIL_WRITTEN, 3, 0x80),
+    ROW(0x20050080, K_UNTIL_WRITTEN),
+    ROW(0x20050500, K_UNTIL_WRITTEN),
+    ROW(0x20050a80, K_UNTIL_WRITTEN),
+    ROWS(0x20052060, K_UNTIL_WRITTEN, 3, 8),
+    ROW(0x20060080, K_UNTIL_WRITTEN),
+    ROW(0x20060480, K_UNTIL_WRITTEN),
+    ROWS(0x20060608, K_UNTIL_WRITTEN, 2, 0x80),
+    ROW(0x20060788, K_UNTIL_WRITTEN),
+    ROWS(0x30000080, K_UNTIL_WRITTEN, 2, 0x100),
+    ROWS(0x30000200, K_UNTIL_WRITTEN, 2, 0x80),
+    ROWS(0x50000048, K_UNTIL_WRITTEN, 3, 8),
+    ROWS(0x50002048, K_UNTIL_WRITTEN, 3, 8),
+    ROWS(0x50031110, K_UNTIL_WRITTEN, 7, 0x10),
+    ROWS(0x50031280, K_UNTIL_WRITTEN, 2, 0x10),
+    ROWS(0x500312c0, K_UNTIL_WRITTEN, 2, 0x10),
+    ROWS(0x50031300, K_UNTIL_WRITTEN, 6, 0x10),
+    ROWS(0x50031360, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x500315c0, K_UNTIL_WRITTEN, 2, 0x10),
+    ROWS(0x50031700, K_UNTIL_WRITTEN, 2, 0x10),
+    ROWS(0x500317d0, K_UNTIL_WRITTEN, 3, 0x10),
+    ROWS(0x50031800, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50031900, K_UNTIL_WRITTEN, 8, 0x10),
+    ROWS(0x500319c0, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50031a00, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50031b40, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50031bc0, K_UNTIL_WRITTEN, 4, 0x10),
+    ROW(0x50040008, K_UNTIL_WRITTEN),
+    ROW(0x50040028, K_UNTIL_WRITTEN),
+    ROW(0x50040040, K_UNTIL_WRITTEN),
+    ROWS(0x50040060, K_UNTIL_WRITTEN, 3, 0x10),
+    ROWS(0x500400a0, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x500400f0, K_UNTIL_WRITTEN, 9, 0x10),
+    ROWS(0x50040208, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50040240, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50040308, K_UNTIL_WRITTEN, 2, 0x20),
+    ROWS(0x50040340, K_UNTIL_WRITTEN, 2, 0x20),
+    ROWS(0x50040408, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50040440, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50040508, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50040540, K_UNTIL_WRITTEN, 6, 0x10),
+    ROWS(0x50040608, K_UNTIL_WRITTEN, 4, 0x10),
+    ROWS(0x50040640, K_UNTIL_WRITTEN, 6, 0x10),
 };
+
+/* First storage slot of each row that has storage. */
+static unsigned shub2_slot_base[ARRAY_SIZE(shub2_rows)];
+
+static unsigned shub2_row_count(const Shub2Row *row)
+{
+    return row->count ? row->count : 1;
+}
+
+static bool shub2_has_slots(const Shub2Row *row)
+{
+    return row->kind == K_STORE || row->kind == K_UNTIL_WRITTEN;
+}
+
+static void shub2_assign_slots(void)
+{
+    unsigned next = 0;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(shub2_rows); i++) {
+        shub2_slot_base[i] = next;
+        if (shub2_has_slots(&shub2_rows[i])) {
+            next += shub2_row_count(&shub2_rows[i]);
+        }
+    }
+    g_assert(next == SGI_SHUB2_STORE_SLOTS);
+}
 
 /*
  * An access the model does not implement: log it and fail the transaction.
@@ -59,30 +219,75 @@ static MemTxResult shub2_refuse(hwaddr offset, unsigned size, bool write,
     return r;
 }
 
+/* An accepted write the log shows: a progress code or an event clear. */
+static void shub2_note(const char *what, hwaddr offset, uint64_t value)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-shub2: %s at 0x%" HWADDR_PRIx
+                  " value 0x%" PRIx64 "\n", what, offset, value);
+}
+
 /* No row at @offset is a decode error; a width or direction it lacks is not. */
 static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
-                                uint64_t value, const Shub2Row **row)
+                                uint64_t value, const Shub2Row **row,
+                                unsigned *slot, unsigned *n)
 {
     *row = NULL;
-    for (unsigned i = 0; i < ARRAY_SIZE(shub2_rows); i++) {
-        if (shub2_rows[i].offset == offset) {
-            *row = &shub2_rows[i];
-            break;
+    for (unsigned i = 0; i < ARRAY_SIZE(shub2_rows) && !*row; i++) {
+        const Shub2Row *r = &shub2_rows[i];
+        hwaddr d = offset - r->offset;
+
+        if (offset < r->offset) {
+            continue;
+        }
+        if (shub2_row_count(r) == 1 ? d == 0 :
+            (d % r->stride == 0 && d / r->stride < r->count)) {
+            *row = r;
+            *n = shub2_row_count(r) == 1 ? 0 : d / r->stride;
+            *slot = shub2_slot_base[i] + *n;
         }
     }
     if (!*row) {
         return shub2_refuse(offset, size, write, value,
                             "register not modelled", MEMTX_DECODE_ERROR);
     }
+    if ((*row)->kind == K_PROGRESS_PORT) {
+        if (!write) {
+            return shub2_refuse(offset, size, write, value,
+                                "register is not readable", MEMTX_ERROR);
+        }
+        return size == 2 ? MEMTX_OK :
+            shub2_refuse(offset, size, write, value,
+                         "progress stores are 16 bits wide", MEMTX_ERROR);
+    }
+    if (!write && ((*row)->kind == K_ELECT_ALIAS ||
+                   (*row)->kind == K_LOCK_RELEASE ||
+                   (*row)->kind == K_EVENT_CLEAR)) {
+        return shub2_refuse(offset, size, write, value,
+                            "register is not readable", MEMTX_ERROR);
+    }
     if (size != 8) {
         return shub2_refuse(offset, size, write, value,
                             "register is 64 bits wide", MEMTX_ERROR);
     }
-    if (write && !(*row)->writable) {
+    /* The identity kinds before K_NODE are read-only. */
+    if (write && ((*row)->kind <= K_PROCESSOR_TYPE ||
+                  (*row)->kind == K_PROGRESS_COPY ||
+                  (*row)->kind == K_LOCK_TAKE)) {
         return shub2_refuse(offset, size, write, value,
                             "register is read-only", MEMTX_ERROR);
     }
     return MEMTX_OK;
+}
+
+/* The counter, from the clock control's period while its enable bit is set. */
+static uint64_t shub2_rtc_count(SGIShub2State *s)
+{
+    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_base_ns;
+
+    if (!(s->rtc_ctl & SHUB2_RTC_CTL_ENABLE)) {
+        return s->rtc_base_count;
+    }
+    return s->rtc_base_count + ns / SHUB2_RTC_PERIOD_NS(s->rtc_ctl);
 }
 
 unsigned sgi_shub2_nasid(SGIShub2State *s)
@@ -111,27 +316,54 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
 {
     SGIShub2State *s = opaque;
     const Shub2Row *row = NULL;
-    MemTxResult r = shub2_decode(offset, size, false, 0, &row);
+    unsigned slot = 0, n = 0;
+    MemTxResult r = shub2_decode(offset, size, false, 0, &row, &slot, &n);
 
     *data = 0;
     if (r != MEMTX_OK) {
         return r;
     }
-    switch (row->offset) {
-    case SHUB2_CHIP_WORD:
+    switch (row->kind) {
+    case K_CHIP:
         *data = (uint64_t)SHUB2_CHIP_PART << SHUB2_CHIP_PART_SHIFT;
         break;
-    case SHUB2_SLICE_WORD:
+    case K_SLICE:
         *data = (s->slice_cpu[0] ? 1 : 0) | (s->slice_cpu[1] ? 2 : 0);
         break;
-    case SHUB2_ADDRESS_MODE_WORD:
+    case K_ADDRESS_MODE:
         *data = s->address_mode;
         break;
-    case SHUB2_NODE_WORD:
+    case K_NODE:
         *data = s->node_word;
         break;
-    case SHUB2_PROCESSOR_TYPE_WORD:
+    case K_UNTIL_WRITTEN:
+        if (!s->store_valid[slot]) {
+            return shub2_refuse(offset, size, false, 0,
+                                "register not written yet", MEMTX_ERROR);
+        }
+        /* fall through */
+    case K_STORE:
+        *data = s->store[slot];
         break;
+    case K_RTC_CTL:
+        *data = s->rtc_ctl;
+        break;
+    case K_RTC:
+        *data = shub2_rtc_count(s);
+        break;
+    case K_ELECT:
+        *data = s->election;
+        break;
+    case K_LOCK_TAKE:
+        /* A read takes the lock: it returns the old value and sets it. */
+        *data = s->lock[n];
+        s->lock[n] = 1;
+        break;
+    case K_PROCESSOR_TYPE:
+    case K_PROGRESS_COPY:
+        break;
+    default:
+        g_assert_not_reached();
     }
     return MEMTX_OK;
 }
@@ -141,20 +373,64 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
 {
     SGIShub2State *s = opaque;
     const Shub2Row *row = NULL;
-    MemTxResult r = shub2_decode(offset, size, true, value, &row);
+    unsigned slot = 0, n = 0;
+    MemTxResult r = shub2_decode(offset, size, true, value, &row, &slot, &n);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     if (r != MEMTX_OK) {
         return r;
     }
-    /* Only the node identification word is writable. */
-    g_assert(row->offset == SHUB2_NODE_WORD);
-    if ((value ^ s->node_word) & ~SHUB2_NODE_WORD_WRITABLE) {
-        return shub2_refuse(offset, size, true, value,
-                            "bits outside the NASID, sharing and range fields",
-                            MEMTX_ERROR);
+    switch (row->kind) {
+    case K_NODE:
+        if ((value ^ s->node_word) & ~SHUB2_NODE_WORD_WRITABLE) {
+            return shub2_refuse(offset, size, true, value,
+                                "bits outside the NASID, sharing and range "
+                                "fields", MEMTX_ERROR);
+        }
+        s->node_word = value;
+        shub2_global_remap(s);
+        break;
+    case K_STORE:
+    case K_UNTIL_WRITTEN:
+        s->store[slot] = value;
+        s->store_valid[slot] = true;
+        break;
+    case K_RTC_CTL:
+        /* Keep the count continuous across a period or enable change. */
+        s->rtc_base_count = shub2_rtc_count(s);
+        s->rtc_ctl = value;
+        s->rtc_base_ns = now;
+        break;
+    case K_RTC:
+        s->rtc_base_count = value;
+        s->rtc_base_ns = now;
+        break;
+    case K_ELECT:
+        s->election = value;
+        break;
+    case K_ELECT_ALIAS:
+        /* The alias takes a value only while the word reads 0. */
+        if (!s->election) {
+            s->election = value;
+        }
+        break;
+    case K_LOCK_RELEASE:
+        /* Only the release is known: a write of 0 frees the lock. */
+        if (value) {
+            return shub2_refuse(offset, size, true, value, "value not known",
+                                MEMTX_ERROR);
+        }
+        s->lock[n] = 0;
+        break;
+    case K_PROGRESS_PORT:
+        shub2_note("progress", offset, value);
+        break;
+    case K_EVENT_CLEAR:
+        shub2_note("event clear", offset, value);
+        break;
+    default:
+        g_assert_not_reached();
     }
-    s->node_word = value;
-    shub2_global_remap(s);
     return MEMTX_OK;
 }
 
@@ -172,6 +448,13 @@ static void shub2_reset_hold(Object *obj, ResetType type)
 
     s->node_word = 0;
     shub2_global_remap(s);
+    memset(s->store, 0, sizeof(s->store));
+    memset(s->store_valid, 0, sizeof(s->store_valid));
+    s->election = 0;
+    memset(s->lock, 0, sizeof(s->lock));
+    s->rtc_ctl = 0;
+    s->rtc_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->rtc_base_count = 0;
 }
 
 static void shub2_realize(DeviceState *dev, Error **errp)
@@ -216,11 +499,19 @@ static int shub2_post_load(void *opaque, int version_id)
 
 static const VMStateDescription shub2_vmstate = {
     .name = "sgi-shub2",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = shub2_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_word, SGIShub2State),
+        VMSTATE_UINT64_ARRAY_V(store, SGIShub2State, SGI_SHUB2_STORE_SLOTS, 2),
+        VMSTATE_BOOL_ARRAY_V(store_valid, SGIShub2State,
+                             SGI_SHUB2_STORE_SLOTS, 2),
+        VMSTATE_UINT64_V(election, SGIShub2State, 2),
+        VMSTATE_UINT64_ARRAY_V(lock, SGIShub2State, 2, 2),
+        VMSTATE_UINT64_V(rtc_ctl, SGIShub2State, 2),
+        VMSTATE_INT64_V(rtc_base_ns, SGIShub2State, 2),
+        VMSTATE_UINT64_V(rtc_base_count, SGIShub2State, 2),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -230,6 +521,7 @@ static void shub2_class_init(ObjectClass *oc, const void *data)
     DeviceClass *dc = DEVICE_CLASS(oc);
     ResettableClass *rc = RESETTABLE_CLASS(oc);
 
+    shub2_assign_slots();
     dc->desc = "SGI SHub 2 node controller (local and global MMR windows)";
     dc->realize = shub2_realize;
     dc->vmsd = &shub2_vmstate;
