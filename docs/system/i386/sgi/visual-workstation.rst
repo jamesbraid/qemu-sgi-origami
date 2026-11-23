@@ -639,11 +639,38 @@ enters protected mode, sets bit 1 of port ``0x92``, takes its local APIC
 identifier from the counter at ``0x504``, increments the count, writes its
 entry at ``0x1e02 + 20 * (count - 1)``, clears the fixed-range MTRRs only,
 releases the lock, sets the mailbox byte ``0x506`` to ``0xaa`` and halts. The
-wait is a spin and not a handshake, so a missing second processor leaves the
-count at 1 (*inferred*). Linux and the HAL start processors the usual way,
+wait is a spin and not a handshake, so on the model a missing second
+processor leaves the count at 1. Linux and the HAL start processors the usual way,
 with the warm-reset vector at ``0x467``, CMOS shutdown byte ``0x0f`` set to
 ``0x0a``, INIT and, if the first entry's version is non-zero, two start-up
 interrupts (*software expectation*).
+
+The wait is a fixed count of loop iterations: about 1.5 ms of host time on
+the 320 and 13 ms on the 540, measured on the model from an IPI trace. That is short beside a
+second vCPU thread's first run, which translates the start-up stub and the
+PROM's per-processor routines from cold, about 5 ms. With a thread per
+processor, PROM 1.1005 often sends INIT first and parks the second processor
+before it writes its entry, so the count reads 1, or reads 2 with an empty
+entry. The configuration check then reports "CPU count changed by 1" or, for
+the empty entry, "Illegal CPU jumper setting" and "Incompatible CPUs installed
+in system", and the PROM stops with an exception after Esc (model runs, one
+thread per processor: with two processors 4 of 8 boots of the 540 and 8 of 8
+of the 320 lacked the second processor). The verdict follows the
+table and not any register the model returns, since the same registers give
+a clean verdict when the entry is there (*inferred*; the chips PROM notes show
+the check comparing the table's per-processor words).
+
+Both products therefore run TCG on one thread (``-accel tcg,thread=single``,
+set from the machine's compat properties; *approximation*). The start-up IPI
+hands the host thread to the second processor, which finishes its stub before
+the boot processor goes on. A timer tick that preempts the second processor
+inside that run would still lose it; no such case showed in 16 boots of the
+540 and 16 of the 320 with two processors, 4 of the 540 with four and 3 of the
+320 with one (*observed*). ``-accel tcg,thread=multi`` brings the failure
+back. The Configuration row still reports "CPU count changed", "CPU core
+frequency changed" and "Memory configuration changed" on the first boot after
+a cold start, with one processor as well as two, because the model's CMOS
+starts erased; the next boot in the same run reports none of them (*observed*).
 
 The HAL's calibration rendezvous writes the time-stamp counter to zero on every
 processor (MSR ``0x10``), so the processors' counters must agree. Whether they
