@@ -302,6 +302,9 @@ static void memory_windows(void)
     /* Each bridge's memory is its own: the other bus has nothing there. */
     g_assert_cmphex(qtest_readl(qts, MEM_A), !=, EDU_ID);
     g_assert_cmphex(qtest_readl(qts, MEM_B + 0x100000), !=, EDU_ID);
+    /* Memory no device claims is a master abort and reads all ones. */
+    g_assert_cmphex(qtest_readl(qts, MEM_A + 0x2000000), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readb(qts, MEM_B + 0x3000000), ==, 0xff);
     qtest_writel(qts, MEM_A + 0x100000 + 4, 0x12345678);
     g_assert_cmphex(qtest_readl(qts, MEM_A + 0x100004), ==, ~0x12345678u);
     qtest_quit(qts);
