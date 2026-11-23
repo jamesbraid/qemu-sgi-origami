@@ -23,7 +23,7 @@ fork_unit_tests = [
   'test-sgi-gl-vmstate', 'test-sgi-kona-texture',
   'test-sgi-kona-mesa-provider',
   'test-sgi-renderer', 'test-sgi-renderer-gl',
-  'test-sgi-render-resource', 'test-sgi-egl-display',
+  'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
 ]
 
 tests = {
