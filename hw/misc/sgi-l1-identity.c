@@ -104,10 +104,9 @@ GByteArray *sgi_l1_identity_board_area(const char *name, const char *part,
     GByteArray *area = g_byte_array_new();
     uint8_t header[6] = { 0 };
     uint8_t fru_file = 0, eof = SGI_L1_IA_EOF, type_three = 0x03;
-    char serial[SGI_SYNTHETIC_TEXT_MIN_WIDTH + 1];
+    char serial[SGI_SYNTHETIC_BARCODE_SIZE];
 
-    sgi_synthetic_text_serial(serial, SGI_SYNTHETIC_TEXT_MIN_WIDTH, letter,
-                              index);
+    sgi_synthetic_text_serial_fit(serial, letter, index);
     g_byte_array_append(area, header, sizeof(header));
     if (cpu_context) {
         area->data[0] = 0x02;
