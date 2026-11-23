@@ -35,15 +35,14 @@ impl Desc {
             flat: b::page_type::get(word) != 0,
         })
     }
-
-    /// Bytes in one pixel row, the pitch when the buffer is addressed flat.
-    pub fn pitch(&self) -> u64 {
-        u64::from(self.tiles_per_row) * u64::from(self.row_bytes)
-    }
 }
 
+/// Bytes between rows of a flat buffer: the display driver splits a host
+/// buffer offset into `x = offset & 0x7ff`, `y = offset >> 11` (*inferred*).
+const FLAT_PITCH: u64 = 2048;
+
 /// A descriptor with the table it names tiles in. `flat` addresses the
-/// buffer as rows `pitch` bytes apart, one after the other through its tiles.
+/// buffer as rows `FLAT_PITCH` bytes apart, one after the other through its tiles.
 pub struct Surface<'a> {
     desc: Desc,
     tlb: &'a [u64; TLB_ENTRIES],
@@ -69,7 +68,7 @@ impl<'a> Surface<'a> {
     pub fn locate(&self, x: u32, y: u32) -> Option<(u64, u64)> {
         let d = &self.desc;
         if self.flat {
-            let offset = u64::from(y) * d.pitch() + u64::from(x);
+            let offset = u64::from(y) * FLAT_PITCH + u64::from(x);
             return self.locate_offset(offset);
         }
         let tx = x / d.row_bytes;
@@ -132,11 +131,12 @@ mod tests {
     #[test]
     fn flat_address_crosses_tiles() {
         let tlb = tlb_with(&[(0, 0x10), (1, 0x80)]);
-        // 4 KB tiles, 32 tiles of 128 bytes a row: one page a row.
+        // 4 KB tiles, rows 2 KB apart: two rows a page.
         let d = Desc::decode((32 << 14) | (1 << 9)).unwrap();
         let s = Surface::new(d, &tlb, false);
         assert_eq!(s.locate(5, 0), Some((0x10_005, 4091)));
-        assert_eq!(s.locate(5, 1), Some((0x80_005, 4091)));
+        assert_eq!(s.locate(5, 1), Some((0x10_805, 2043)));
+        assert_eq!(s.locate(5, 2), Some((0x80_005, 4091)));
     }
 
     #[test]

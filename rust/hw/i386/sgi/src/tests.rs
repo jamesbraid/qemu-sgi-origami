@@ -467,7 +467,7 @@ fn an_icon_is_a_host_mask_anded_then_a_host_image_xored() {
         [0u8, 0, 9, 8, 7, 6, 0, 0],
     );
     r.ram.bytes[HOST as usize..HOST as usize + 8].copy_from_slice(&mask);
-    r.ram.bytes[HOST as usize + 4096..HOST as usize + 4096 + 8].copy_from_slice(&image);
+    r.ram.bytes[HOST as usize + 2048..HOST as usize + 2048 + 8].copy_from_slice(&image);
     let host = 0x8000_0000 | (11 << 19);
     let mut p = setup(FMT8, mode::TEXTURE | mode::PIXEL_XFER | mode::LOGIC_OP);
     for (row, op) in [(0, 1u32), (1, 6)] {
@@ -513,7 +513,15 @@ fn a_textured_line_reads_a_row_of_the_screen_into_a_linear_buffer() {
             p.extend([H_PORT_TEX, f(x), f(0), f(s), f(20 + row)]);
         }
     }
+    // Rows of a flat buffer are 2 KB apart: (4, 1) is byte 2052.
+    p.extend([H_PORT_TEX, f(4), f(1), f(4), f(20)]);
+    p.extend([H_PORT_TEX, f(12), f(1), f(12), f(20)]);
     r.run(&p);
+    let at = HOST as usize + 2052;
+    assert_eq!(
+        &r.ram.bytes[at..at + 8],
+        &r.ram.bytes[HOST as usize..HOST as usize + 8]
+    );
     let got = &r.ram.bytes[HOST as usize..HOST as usize + 25];
     let want: Vec<u8> = (0..3u8)
         .flat_map(|y| (0..8).map(move |x| 0x10 * (y + 1) + x))
