@@ -497,8 +497,8 @@ static void usb_frame_list_survives_reset(const void *data)
 {
     QTestState *qts = start(data, "");
 
-    port_write(qts, cfg(0, 4, 2, A_F2_USBBA), 0x6101);
-    port_write(qts, cfg(0, 4, 2, A_F2_PCICMD), 0x0001);
+    port_write(qts, cfg(0, 4, 2, A_PIIX4_F2_USBBA), 0x6101);
+    port_write(qts, cfg(0, 4, 2, A_PIIX4_F2_PCICMD), 0x0001);
     qtest_outl(qts, 0x6108, 0x73f000);
     qtest_outw(qts, 0x6100, 0x84);      /* global reset */
     qtest_outw(qts, 0x6100, 0x80);
