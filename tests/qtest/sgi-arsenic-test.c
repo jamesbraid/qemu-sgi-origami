@@ -79,7 +79,8 @@ static void widths_and_extent(void)
     /* The byte loads that read a live bit or the freeze bit are answered. */
     wr(qts, 0x3000c, 3);
     g_assert_cmphex(qtest_readb(qts, BASE + 0x30008), ==, 1);
-    g_assert_cmphex(qtest_readb(qts, BASE + 0x20004), ==, 0);
+    wr(qts, 0x20008, 1);
+    g_assert_cmphex(qtest_readb(qts, BASE + 0x20004), ==, 1);
     wr(qts, 0x40004, 0x10000);
     g_assert_cmphex(qtest_readb(qts, BASE + 0x40002), ==, 1);
     wr(qts, 0x10000, 0x80000000);
@@ -140,9 +141,13 @@ static void scan_line(void)
     }
     g_assert_cmpuint(seen, ==, 3);
     /* The freeze bit holds the line and reads back until written clear. */
+    qtest_clock_step(qts, 37 * 16667 + 5000);
+    line = rd(qts, 0x10000) >> 12 & 0xfff;
+    g_assert_cmpuint(line, >, 0);
     wr(qts, 0x10000, 0x80000000);
     frozen = rd(qts, 0x10000);
     g_assert_cmphex(frozen >> 31, ==, 1);
+    g_assert_cmphex(frozen >> 12 & 0xfff, ==, line);
     qtest_clock_step(qts, 10 * MS);
     g_assert_cmphex(rd(qts, 0x10000), ==, frozen);
     wr(qts, 0x10000, 0);
