@@ -3,6 +3,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "sgi-hpc1-regs.h"
 #include "sgi-launch.h"
 #include "sgi-migrate.h"
@@ -18,6 +19,9 @@
 #define PIN_DI      HPC1_AUX_EEPROM_DI_INPLACE
 #define PIN_DO      HPC1_AUX_EEPROM_DO_INPLACE
 #define WORDS       (HPC1_NVRAM_SIZE / 2)
+/* The machine's station address, 08:00:69:e1:00:00 by default, is words 125 to 127. */
+#define STATION_WORD 125
+static const uint16_t station_words[] = { 0x0800, 0x69e1, 0x0000 };
 
 static char *tmpdir;
 
@@ -176,13 +180,14 @@ static void ee_command(QTestState *qts, uint16_t op)
     ee_drop_cs(qts, 0);
 }
 
-/* A write as the PROM does it; returns DO after the chip select cycle. */
-static unsigned ee_write_cycle(QTestState *qts, unsigned word, uint16_t value)
+/* A write-type instruction as the PROM issues it; returns DO afterwards. */
+static unsigned ee_cycle(QTestState *qts, uint16_t op, unsigned word,
+                         uint16_t value)
 {
     unsigned ready;
 
     ee_start(qts, 0);
-    ee_instruction(qts, 0, HPC1_EEPROM_OP_WRITE, word);
+    ee_instruction(qts, 0, op, word);
     ee_shift(qts, 0, value, 15, 0);
     pins(qts, PIN_CS | PIN_SK);
     g_assert_cmpuint(do_pin(qts), ==, 0);
@@ -193,11 +198,187 @@ static unsigned ee_write_cycle(QTestState *qts, unsigned word, uint16_t value)
     return ready;
 }
 
+static unsigned ee_write_cycle(QTestState *qts, unsigned word, uint16_t value)
+{
+    return ee_cycle(qts, HPC1_EEPROM_OP_WRITE, word, value);
+}
+
 static void ee_write(QTestState *qts, unsigned word, uint16_t value)
 {
     ee_command(qts, HPC1_EEPROM_OP_WRITE_ENABLE);
     g_assert_cmpuint(ee_write_cycle(qts, word, value), ==, 1);
     ee_command(qts, HPC1_EEPROM_OP_WRITE_DISABLE);
+}
+
+/* The store file nvram0 is the EEPROM: read whole, kept current per word. */
+static char *write_store(const char *name, const uint8_t *bytes)
+{
+    g_autofree uint8_t *zeros = g_malloc0(256);
+    char *path = g_build_filename(tmpdir, name, NULL);
+
+    g_assert_true(g_file_set_contents(path,
+                                      (const char *)(bytes ? bytes : zeros),
+                                      256, NULL));
+    return path;
+}
+
+static void read_store(const char *path, uint8_t *out)
+{
+    g_autofree char *data = NULL;
+    gsize len;
+
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, 256);
+    memcpy(out, data, 256);
+}
+
+static const char *store_args(const char *path, GString *out)
+{
+    g_string_append_printf(out,
+                           "-blockdev driver=file,node-name=nv,filename=%s",
+                           path);
+    return out->str;
+}
+
+static QTestState *start_store(const char *path, const char *machine)
+{
+    g_autofree char *prom = write_prom("spin.bin", spin_code,
+                                       ARRAY_SIZE(spin_code));
+    g_autoptr(GString) blockdev = g_string_new("");
+
+    return qtest_initf("-M indigo-r4000,nvram0=nv%s -bios %s %s", machine, prom,
+                       store_args(path, blockdev));
+}
+
+static char *qom_string(QTestState *qts, const char *path, const char *prop)
+{
+    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                            "{'path': %s, 'property': %s}}", path, prop);
+    char *value = g_strdup(qdict_get_str(resp, "return"));
+
+    qobject_unref(resp);
+    return value;
+}
+
+static void test_eeprom_store(void)
+{
+    static const uint8_t default_mac[6] = {
+        0x08, 0x00, 0x69, 0xe1, 0x00, 0x00
+    };
+    g_autofree char *path = write_store("store.bin", NULL);
+    uint8_t file[256];
+    QTestState *qts;
+
+    /* A new store is zeros: the file wins over the part's all-ones default. */
+    qts = start_store(path, "");
+    read_store(path, file);
+    g_assert_cmpint(memcmp(file + 250, default_mac, 6), ==, 0);
+    g_assert_cmpuint(ee_read(qts, 0), ==, 0);
+    g_assert_cmpuint(ee_read(qts, 1), ==, 0);
+    g_assert_cmphex(ee_read(qts, STATION_WORD), ==, 0x0800);
+
+    /* A programmed word reaches the file. */
+    ee_write(qts, 7, 0xbeef);
+    read_store(path, file);
+    g_assert_cmphex(file[14], ==, 0xbe);
+    g_assert_cmphex(file[15], ==, 0xef);
+    /* Write-all rewrites every word, the address bytes with them. */
+    ee_command(qts, HPC1_EEPROM_OP_WRITE_ENABLE);
+    g_assert_cmpuint(ee_cycle(qts, HPC1_EEPROM_OP_WRITE_ALL, 0, 0x5a5a), ==, 1);
+    ee_command(qts, HPC1_EEPROM_OP_WRITE_DISABLE);
+    read_store(path, file);
+    for (unsigned i = 0; i < 256; i++) {
+        g_assert_cmphex(file[i], ==, 0x5a);
+    }
+    /* What the PROM leaves after it finds the image invalid, via the pins. */
+    ee_command(qts, HPC1_EEPROM_OP_WRITE_ENABLE);
+    g_assert_cmpuint(ee_cycle(qts, HPC1_EEPROM_OP_WRITE_ALL, 0, 0), ==, 1);
+    g_assert_cmpuint(ee_write_cycle(qts, 0, 0xa306), ==, 1);
+    ee_command(qts, HPC1_EEPROM_OP_WRITE_DISABLE);
+    read_store(path, file);
+    g_assert_cmphex(file[0], ==, 0xa3);
+    g_assert_cmphex(file[1], ==, 0x06);
+    for (unsigned i = 2; i < 256; i++) {
+        g_assert_cmphex(file[i], ==, 0);
+    }
+    /* A reset keeps the contents, in the part and in the file. */
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    g_assert_cmphex(ee_read(qts, 0), ==, 0xa306);
+    qtest_quit(qts);
+
+    /* The next start reads the file back; its blank address is seeded again. */
+    qts = start_store(path, "");
+    g_assert_cmphex(ee_read(qts, 0), ==, 0xa306);
+    g_assert_cmphex(ee_read(qts, 1), ==, 0);
+    g_assert_cmphex(ee_read(qts, STATION_WORD), ==, 0x0800);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/* A store that holds an address keeps it; mac= may only agree with it. */
+static void test_eeprom_store_address(void)
+{
+    static const uint8_t held[6] = { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc };
+    g_autofree uint8_t *image = g_malloc0(256);
+    g_autofree char *prom = write_prom("spin.bin", spin_code,
+                                       ARRAY_SIZE(spin_code));
+    g_autofree char *path = NULL;
+    g_autofree char *mac = NULL;
+    g_autofree char *seeded = NULL;
+    g_autofree char *blockdev = NULL;
+    uint8_t before[256], after[256];
+    QTestState *qts;
+
+    memcpy(image, "\xa3\x06", 2);
+    memcpy(image + 250, held, 6);
+    path = write_store("held.bin", image);
+    read_store(path, before);
+
+    /* No mac=: the NIC and the machine take the file's address, which stays. */
+    qts = start_store(path, "");
+    mac = qom_string(qts, "/machine/enet", "mac");
+    g_assert_cmpstr(mac, ==, "08:00:69:aa:bb:cc");
+    g_free(mac);
+    mac = qom_string(qts, "/machine", "mac");
+    g_assert_cmpstr(mac, ==, "08:00:69:aa:bb:cc");
+    g_assert_cmphex(ee_read(qts, STATION_WORD + 1), ==, 0x69aa);
+    qtest_quit(qts);
+    read_store(path, after);
+    g_assert_cmpint(memcmp(before, after, 256), ==, 0);
+
+    /* The same address given as mac= is fine. */
+    qts = start_store(path, ",mac=08:00:69:aa:bb:cc");
+    qtest_quit(qts);
+
+    /* Another one is refused, and the file stays as it was. */
+    blockdev = g_strdup_printf("driver=file,node-name=nv,filename=%s", path);
+    {
+        const char *refused[] = {
+            qtest_qemu_binary(NULL), "-M",
+            "indigo-r4000,nvram0=nv,mac=08:00:69:11:22:33", "-bios", prom,
+            "-blockdev", blockdev, "-display", "none", "-S", "-qmp", "stdio",
+            NULL,
+        };
+
+        assert_qtest_launch_rejected(refused,
+            "conflicts with the station address 08:00:69:aa:bb:cc that "
+            "nvram0 holds");
+    }
+    read_store(path, after);
+    g_assert_cmpint(memcmp(before, after, 256), ==, 0);
+
+    /* A blank file takes an explicit mac= and keeps it. */
+    unlink(path);
+    g_free(path);
+    path = write_store("blank.bin", NULL);
+    qts = start_store(path, ",mac=08:00:69:11:22:33");
+    read_store(path, after);
+    seeded = g_strdup_printf("%02x:%02x:%02x:%02x:%02x:%02x", after[250],
+                             after[251], after[252], after[253], after[254],
+                             after[255]);
+    g_assert_cmpstr(seeded, ==, "08:00:69:11:22:33");
+    qtest_quit(qts);
+    unlink(path);
 }
 
 static void test_endian(void)
@@ -261,7 +442,10 @@ static void test_eeprom_blank(void)
 
     /* A blank part reads all ones, so the PROM finds its checksum wrong. */
     for (unsigned w = 0; w < WORDS; w++) {
-        g_assert_cmphex(ee_read(qts, w), ==, 0xffff);
+        bool station = w >= STATION_WORD && w < STATION_WORD + 3;
+
+        g_assert_cmphex(ee_read(qts, w), ==,
+                        station ? station_words[w - STATION_WORD] : 0xffff);
     }
     qtest_quit(qts);
 }
@@ -360,6 +544,7 @@ static void test_eeprom_model(void)
     uint32_t seed = 12345;
 
     memset(ref, 0xff, sizeof(ref));
+    memcpy(ref + STATION_WORD, station_words, sizeof(station_words));
     for (int i = 0; i < 60; i++) {
         unsigned word;
         uint16_t value;
@@ -547,6 +732,39 @@ static void test_migration(void)
     unlink(socket);
 }
 
+/* After a migration the destination's store holds what came across. */
+static void test_migration_store(void)
+{
+    g_autofree char *socket = g_build_filename(tmpdir, "hpc1.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *a = write_store("from.bin", NULL);
+    g_autofree char *b = write_store("to.bin", NULL);
+    QTestState *from = start_store(a, "");
+    g_autoptr(GString) blockdev = g_string_new("-incoming defer ");
+    g_autofree char *prom = write_prom("spin.bin", spin_code,
+                                       ARRAY_SIZE(spin_code));
+    QTestState *to;
+    uint8_t fa[256], fb[256];
+
+    ee_write(from, 9, 0x1111);
+    to = qtest_initf("-M indigo-r4000,nvram0=nv -bios %s -incoming defer "
+                     "-blockdev driver=file,node-name=nv,filename=%s", prom, b);
+    qtest_qmp_assert_success(to,
+        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_qmp_assert_success(to, "{'execute': 'cont'}");
+    g_assert_cmphex(ee_read(to, 9), ==, 0x1111);
+    read_store(a, fa);
+    read_store(b, fb);
+    g_assert_cmpint(memcmp(fa, fb, 256), ==, 0);
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(socket);
+    unlink(a);
+    unlink(b);
+}
+
 int main(int argc, char **argv)
 {
     static const char *scratch[] = {
@@ -563,11 +781,14 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hpc1/eeprom-write", test_eeprom_write);
     qtest_add_func("/sgi-hpc1/eeprom-ready", test_eeprom_ready);
     qtest_add_func("/sgi-hpc1/eeprom-model", test_eeprom_model);
+    qtest_add_func("/sgi-hpc1/eeprom-store", test_eeprom_store);
+    qtest_add_func("/sgi-hpc1/eeprom-store-address", test_eeprom_store_address);
     qtest_add_func("/sgi-hpc1/aux-pins", test_aux_pins);
     qtest_add_func("/sgi-hpc1/board-revision", test_board_revision);
     qtest_add_func("/sgi-hpc1/empty-slots", test_empty_slots);
     qtest_add_func("/sgi-hpc1/placeholders", test_placeholders);
     qtest_add_func("/sgi-hpc1/migration", test_migration);
+    qtest_add_func("/sgi-hpc1/migration-store", test_migration_store);
     ret = g_test_run();
     for (size_t i = 0; i < ARRAY_SIZE(scratch); i++) {
         g_autofree char *path = g_build_filename(tmpdir, scratch[i], NULL);

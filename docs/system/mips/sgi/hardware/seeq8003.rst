@@ -1,0 +1,285 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _seeq8003:
+
+==================================
+Seeq 8003: Ethernet controller
+==================================
+
+Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board.
+
+.. seealso::
+
+   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, whose
+   Ethernet channels move the chip's frames and whose window the chip sits
+   in (:ref:`sgi-hpc1-ethernet`), and :doc:`int2`, which takes the channel's
+   interrupt.
+
+The Seeq 8003 is an Ethernet data link controller: a transmit and a receive
+FIFO, an address filter and two status registers behind eight byte-wide
+registers. It has no DMA of its own. On the Indigo the HPC1 feeds the
+transmit FIFO and drains the receive FIFO from descriptor chains in memory,
+and copies the chip's status into its own registers. QEMU models the chip's
+registers and filter in a Rust crate, ``rust/hw/misc/seeq8003``, and
+wraps them in a C shell, ``hw/net/seeq8003.c``, which is the bus window
+and the network client; the ``indigo-r4000`` machine maps it over the first HPC1's
+window.
+
+.. _seeq8003-sources:
+
+Sources
+=======
+
+The chip's behaviour is from the Seeq 8003 EDLC data sheet MD400024/B,
+printed pages 4-1 to 4-8 of the 1990 Seeq data book, as the reverse-engineering
+notes quote it. Where the Indigo attaches the chip, how the stock :term:`PROM` and the
+kernel drive it and the netboot path are from the same notes, read at commit
+``d3f6e3be`` of the chips repository (``platforms/ip20/ethernet.md`` and
+``platforms/ip20/netboot.md``) and its
+``devices/seeq_8003`` page, and from the stock :term:`PROM` (:src:`ip20-prom-4.0.5`)
+and the IRIX 6.5 IP20 Ethernet driver they read. Their grade *established* from
+a shipped binary is a *software expectation* here, as on :doc:`hpc1`; their
+grade *established* from the data sheet stays *established*. The public NetBSD
+``sgimips`` driver, :src:`netbsd sys/arch/sgimips/hpc/if_sq.c`, agrees with
+them wherever both are read.
+
+The data sheet of the 80C03, the part the Indy's board uses, is not
+available, so everything about its additions rests on public driver headers
+and is *inferred*. Nothing has been measured on a board.
+
+.. _seeq8003-identity:
+
+Identity and placement
+======================
+
+Whether the Indigo carries an 8003 or an 80C03 is *unknown*: the firmware's
+component name is a fixed string that does not read the board
+(*software expectation*), and both software stacks handle both parts. The
+model implements the 80C03's additions on top of the 8003's registers, which
+works for software of either kind provided register 0 reads zero after reset
+(*inferred*).
+
+The chip's eight registers are at ``+0x100`` to ``+0x11c`` of the first
+HPC1's window, one per 32-bit slot with the byte in bits 7 to 0: register
+*n* is at ``+0x100 + 4n``, physical ``0x1fb80100`` to ``0x1fb8011c``
+(*software expectation*). The PROM and the kernel use word accesses, and
+NetBSD reaches the same byte at the slot's offset plus 3 (*software
+expectation*). The model accepts a byte, halfword or word access, serves the
+byte in bits 7 to 0 of the slot, and drops a store that does not reach
+those bits (*approximation*: no source says what the other lanes do).
+
+.. _seeq8003-registers:
+
+Registers
+=========
+
+A read and a write of the same register mean different things
+(*established*, data sheet p. 4-5):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Register
+     - Read
+     - Write
+     - Model
+   * - 0 to 5
+     - 80C03 counters and flags
+     - station address bytes 0 to 5 in bank 0, hash bytes in bank 1, the
+       80C03 registers in bank 2
+     - reads zero; writes by bank
+   * - 6
+     - receive status
+     - receive command: bits 7 and 6 the match mode, bits 5 to 0 the
+       interrupt enables
+     - stored
+   * - 7
+     - transmit status
+     - transmit command: bits 6 and 5 the bank, bits 3 to 0 the interrupt
+       enables
+     - stored
+
+The bank is bits 6 and 5 of the transmit command, and a write to registers 0
+to 5 goes to the station address in bank 0, the multicast hash bytes 0 to 5
+in bank 1, and in bank 2 to hash bytes 6 and 7 (registers 0 and 1), the
+inter-packet gap (register 2), the control byte (register 3) and the
+configuration byte (register 4) (*inferred*, from the NetBSD, Linux and
+OpenBSD headers and the IRIX driver's use). Bank 3 and register 5 in bank 2
+are not described by any source and the model drops the write and logs it
+with ``LOG_UNIMP``. The model stores the gap, control and configuration
+bytes and acts on none of them (*approximation*): the control byte's
+short-frame bit would matter only for a frame under 60 bytes, which the
+model never delivers (:ref:`seeq8003-receive`), and its hash-filter bit
+is covered below.
+
+Registers 0 to 5 read the 80C03's collision counters and flags. A frame sent
+on the model never collides, so they read zero (*approximation*), which is
+also what the IRIX driver and both PROMs expect of an 80C03 right after reset
+(*software expectation*). The stock PROM reads register 0 once after reset and
+branches on zero (*software expectation*, :src:`ip20-prom-4.0.5` reset
+routine at ``0xbfc10800``).
+
+.. _seeq8003-reset:
+
+Reset and the presence probe
+============================
+
+Reset clears both command registers and the transmit status register, clears
+bits 5 to 0 of the receive status and sets the old/new bit of both
+(*established*, data sheet p. 4-8). The station address registers are not
+listed among the cleared ones (*inferred*: the data sheet says nothing).
+Whether reset clears the control byte is *unknown*; the model clears it
+along with the gap and configuration bytes (*approximation*). The model's
+reset leaves the station and hash bytes alone. A reset therefore reads
+``0x80`` from both status registers (*established*).
+
+The HPC1's Ethernet control register resets the chip: bit 0 high holds it in
+reset. IRIX probes for the chip once per HPC slot by writing 1 to ``+0x3c``,
+waiting 10 microseconds, writing 0 and requiring the low byte of
+``+0x11c`` to read ``0x80`` (*software expectation*, and the same test in
+NetBSD's match routine); the stock PROM's reset writes 5 then 4, the
+kernel's 7 then 4 (*software expectation*). The model passes the probe and
+resets on the level of bit 0, so any of the three sequences resets it
+(*approximation*: the length of the pulse is not timed).
+
+.. _seeq8003-station:
+
+Station address
+===============
+
+The PROM reads the station address from the serial EEPROM, bytes 250 to 255,
+stores it in its interface block and refuses to attach (``ec0: bad ethernet
+address``) unless the first byte is ``0x08`` (*software expectation*). It then
+writes the six bytes to registers 0 to 5, byte 0 first, and the chip matches
+frames against those registers and not against the EEPROM
+(*software expectation*; *established* for the chip, data sheet p. 4-6). Byte
+0, bit 0 goes on the wire first.
+
+The machine's ``mac`` property, or the default derived from the identity
+inputs, is the station address, unless the EEPROM's store already holds one
+(:ref:`sgi-ip20-nvram`). At start-up the machine writes it to bytes 250
+to 255 of the HPC1's EEPROM image (:ref:`sgi-hpc1-ethernet`) where nothing
+holds an address, so the stock
+PROM reads it there and programs it into the chip; it also gives the network
+client the same address, which is what ``info network`` and a packet capture
+name (*approximation*: nothing on the board holds a second copy). A ``-nic``
+with a ``mac=`` that differs is refused at launch. A guest that programs
+another address into the chip receives frames for that address, because the
+chip's registers decide, and the EEPROM bytes the PROM reads are unchanged. A
+PROM whose EEPROM does not hold ``08`` first refuses the interface, which is
+what the hardware's software does too (*software expectation*).
+
+.. _seeq8003-filter:
+
+Address filter
+==============
+
+Bits 7 and 6 of the receive command set the match mode: 0 receiver off, 1 all
+frames, 2 the station address and broadcast, 3 those and all multicast
+(*established*, data sheet pp. 4-6, 4-7). The model implements the four modes
+and compares the destination against registers 0 to 5, byte 0 first. A
+frame with bit 0 of its first byte set is multicast, and one with all
+bytes set is broadcast.
+
+The multicast hash filter, the control byte's bit 3 with the hash bytes, is
+not modelled: the hash function is *unknown*, so mode 3 passes every
+multicast frame whether or not the bit is set (*approximation*; a superset of
+what hardware passes). IRIX sets the bit when it joins a multicast group
+(*software expectation*).
+
+.. _seeq8003-receive:
+
+Receive and transmit
+====================
+
+A frame that passes the filter gets the receive status of a good frame, end
+of frame and good (``0x30``), and the model loads it into the receive status
+register. It raises the chip's interrupt output when any condition the
+receive command enables is set, which the IRIX and PROM command (every bit of
+``0x3e``) does for a good frame (*established*, data sheet p. 4-6). The
+other status bits, overflow, CRC error, dribble error and short frame, never
+occur on the model (*approximation*).
+
+The HPC1 copies both status registers into its own channel registers and
+decides whether to interrupt the host (*inferred*, by analogy with the HPC3
+specification; no HPC1 specification is held). The model has the HPC1 read
+the status as soon as it is loaded, so a status register reads back with the
+old/new bit set (*approximation*). The model delivers a frame when the
+filter passes it whatever the good-frame enable says (*approximation*).
+
+Ethernet carries no frame shorter than 64 bytes with its check sequence, and
+host back ends do not pad, so the model pads a received frame under 60
+bytes with zeros to 60 before the filter sees its length (*approximation*;
+the PROM drops a runt, and ARP and BOOTP replies are shorter on some
+back ends). The chip does not deliver the check sequence (*established*,
+data sheet), so no frame carries one.
+
+A transmitted frame always succeeds: the model loads the success status,
+``0x08``, and raises the interrupt output when the transmit command enables
+it (*established*, data sheet pp. 4-5, 4-8). Collisions, underflow and carrier
+loss never occur (*approximation*). The model sends the frame to the network
+back end at once.
+
+.. _seeq8003-migration:
+
+Reset and migration
+===================
+
+Migration carries the registers: station, hash, commands, gap, control,
+configuration and both statuses, in version 1 of the device's state. The
+network back end and the link to the HPC1 are configuration. The pending
+interrupt and the channels are the HPC1's (:ref:`sgi-hpc1-ethernet`).
+
+.. _seeq8003-model-limits:
+
+Model limits
+============
+
+- No frame ever collides, overflows, fails its check sequence or is short,
+  and the counters and flags of the 80C03 read zero (*approximation*).
+- The multicast hash filter, the inter-packet gap and the configuration
+  byte are stored and not acted on (*approximation*). The control byte's bits
+  have no effect.
+- Time is not modelled: a transmitted frame is on the wire when the
+  channel's start bit is written, and a received frame is in memory when the
+  back end delivers it.
+- The model is the 80C03's register set; whether the board has an 8003 is
+  *unknown*.
+- Loopback, the encoder and decoder pins and the collision timing are not
+  modelled.
+
+.. _seeq8003-tests:
+
+Tests
+=====
+
+``tests/qtest/seeq8003-test.c`` starts the ``indigo-r4000`` machine on a
+stand-in PROM with a socket pair as the wire, so it chooses every byte in both
+directions. It checks the reset pulse and the probe, the byte lanes, each
+match mode against a unicast, broadcast, multicast and foreign frame, the bank
+that register writes go to, a received frame's layout in a descriptor with its
+status, count and completion, a runt padded to 60 bytes, a frame sent from a
+two-buffer chain and another from a one-buffer one, a little-endian
+descriptor, the interrupt line from the chip's enable and from a descriptor's
+flag, a frame with no active channel and one too large for its descriptor, the
+station address in the EEPROM and the refused ``-nic mac=``, and a migration
+with a frame already received. It also runs the IRIX driver's transmit ring of
+256 descriptors for 600 frames, reclaiming only a head whose bit 30 is still
+set, so the channel must leave transmit descriptors untouched
+(:ref:`sgi-hpc1-ethernet`); sends a chain with an empty frame; and feeds 2000
+received frames of every size through a re-armed ring.
+
+.. _seeq8003-unknowns:
+
+Open questions
+==============
+
+- Whether the Indigo carries an 8003 or an 80C03.
+- The 80C03's counter widths, its configuration byte's bits, the inter-packet
+  gap's encoding and the hash function; the control byte's value after reset,
+  which the 4.0.5G PROM runs with.
+- Whether a received frame passes when its status condition is not enabled.
+- What the two bytes the HPC1 writes before each received frame hold.
+- What the PROM does with INT2's Ethernet line, which of the serial
+  controllers' inputs carries the carrier signal that 4.0.5G samples before a
+  frame, and where the kernel's station-address variable is set.

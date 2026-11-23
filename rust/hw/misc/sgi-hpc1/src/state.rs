@@ -16,7 +16,14 @@ macro_rules! mask {
 
 /// One window of the controller, in bytes.
 pub const WINDOW: u64 = 0x8_0000;
-const WORDS: usize = regs::NVRAM_SIZE as usize / 2;
+pub const WORDS: usize = regs::NVRAM_SIZE as usize / 2;
+/// The EEPROM's words, four to an entry: the form `Regs` keeps them in.
+pub type Image = [u64; WORDS / 4];
+
+/// Word @addr of @image.
+pub fn image_word(image: &Image, addr: usize) -> u16 {
+    (image[addr / 4] >> (16 * (addr % 4))) as u16
+}
 
 const ENDIAN_STORED: u32 = mask!(endian: cpu_little, enet_little, scsi_little, par_little,
     dsp_little);
@@ -114,6 +121,45 @@ impl Regs {
     /// Whether the SCSI channel's descriptors are little-endian words.
     pub fn scsi_little(&self) -> bool {
         self.endian & mask!(endian: scsi_little) != 0
+    }
+
+    /// Whether the Ethernet channels' descriptors are little-endian words.
+    pub fn enet_little(&self) -> bool {
+        self.endian & mask!(endian: enet_little) != 0
+    }
+
+    /// Store the station address in the Ethernet address bytes, 250 to 255:
+    /// byte 250 is the high byte of word 125.
+    pub fn set_eaddr(&mut self, mac: &[u8; 6]) {
+        for (i, pair) in mac.chunks(2).enumerate() {
+            self.set_word(
+                regs::NVRAM_ENET_OFFSET as usize / 2 + i,
+                u16::from_be_bytes([pair[0], pair[1]]),
+            );
+        }
+    }
+
+    /// The EEPROM as it stands.
+    pub fn image(&self) -> Image {
+        self.eeprom
+    }
+
+    /// Replace every word from @bytes, 128 words with byte 2n the high byte
+    /// of word n, as the store file holds them.
+    pub fn load_nvram(&mut self, bytes: &[u8; 2 * WORDS]) {
+        for (i, pair) in bytes.chunks(2).enumerate() {
+            self.set_word(i, u16::from_be_bytes([pair[0], pair[1]]));
+        }
+    }
+
+    /// The station address the EEPROM holds, bytes 250 to 255.
+    pub fn eaddr(&self) -> [u8; 6] {
+        let mut mac = [0; 6];
+        for i in 0..3 {
+            let w = self.word(regs::NVRAM_ENET_OFFSET as usize / 2 + i);
+            mac[2 * i..2 * i + 2].copy_from_slice(&w.to_be_bytes());
+        }
+        mac
     }
 
     pub fn led(&self) -> bool {

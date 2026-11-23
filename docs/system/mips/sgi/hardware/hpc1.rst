@@ -18,12 +18,12 @@ parallel-port channels and the DSP audio block, decodes the peripheral
 windows behind it (the Ethernet and SCSI chips, the serial controllers, the
 real-time clock, the interrupt controller, the boot :term:`PROM` and the DSP
 memory) and holds the byte that bit-bangs the serial EEPROM. QEMU models the
-part of it that the stock PROM's first power-on tests need as ``sgi-hpc1``, a
-Rust sysbus device in ``rust/hw/misc/sgi-hpc1``: the endian and revision
-byte, the parallel channel's buffer pointer, the SCSI DMA channel, the
-auxiliary byte with the console LED and the EEPROM, and the board revision
-word. Everything else in its window is a logged placeholder. The
-``indigo-r4000`` machine maps the device
+part of it that the stock PROM's first power-on tests and its network boot need
+as ``sgi-hpc1``, a Rust sysbus device in ``rust/hw/misc/sgi-hpc1``: the endian
+and revision byte, the parallel channel's buffer pointer, the SCSI DMA
+channel, the Ethernet channels, the auxiliary byte with the console LED and
+the EEPROM, and the board revision word. Everything else in its window is a
+logged placeholder. The ``indigo-r4000`` machine maps the device
 at physical ``0x1fb80000`` and two empty copies at the other controller
 slots.
 
@@ -42,8 +42,8 @@ Sources
 
 The SCSI channel and the chip's two ports are from the reviewed pages of the
 chips repository, ``devices/hpc1`` at commits ``344122be`` (registers) and
-``7cb33444`` (page and questions) and ``devices/wd33c93`` at ``4dfe381e``;
-the rest of this page still follows the draft below.
+``7cb33444`` (page and questions) and ``devices/wd33c93`` at ``4dfe381e``,
+and the rest of this page follows the same reviewed notes, listed next.
 
 Reverse-engineering notes, read for this page at commit
 ``7cb33444f50b31a035524f484dbcd6f13eeedf4a`` of the chips repository:
@@ -92,9 +92,10 @@ does).
 
 INT2's 64 bytes at ``+0x1c0`` lie inside the window and belong to INT2, not
 to the HPC1 (*software expectation*, :doc:`int2`). The model maps its own
-INT2 device over the HPC1's window there, and the two Z85C30 controllers
-at ``+0xd00`` and ``+0xd10`` the same way (:doc:`z85c30`), and the
-real-time clock's 128 bytes at ``+0xe00`` (:doc:`dp8573a`).
+INT2 device over the HPC1's window there, the two Z85C30 controllers
+at ``+0xd00`` and ``+0xd10`` the same way (:doc:`z85c30`), the real-time
+clock's 128 bytes at ``+0xe00`` (:doc:`dp8573a`), and the Ethernet chip's
+eight registers at ``+0x100`` (:doc:`seeq8003`).
 
 .. _sgi-hpc1-registers:
 
@@ -113,15 +114,17 @@ a read returns zero and a write is dropped, and each is logged
      - Block
      - Model
      - Rating
-   * - ``0x00``
-     - word probed for a controller's presence
+   * - ``0x10``, ``0x20``, ``0x24``, ``0x2c``, ``0x34``, ``0x38``, ``0x3c``,
+       ``0x50``, ``0x54``
+     - Ethernet transmit and receive channels
+     - see :ref:`sgi-hpc1-ethernet`
+     - *software expectation*
+   * - ``0x00``, ``0x08``, ``0x0c``, ``0x14``-``0x1c``, ``0x28``,
+       ``0x40``-``0x4c``, ``0x58``, ``0x5c``
+     - the rest of the Ethernet block
      - placeholder
-     - *software expectation* for the probe, *unknown* for what it holds
-   * - ``0x08``-``0x5c``
-     - Ethernet transmit and receive channel
-     - placeholder
-     - *software expectation* for the offsets; *unknown* for what ten of
-       the registers do
+     - *software expectation* for the offsets; *unknown* for what the
+       registers do
    * - ``0x88``-``0x94``
      - SCSI channel byte count, current buffer pointer, next descriptor
        pointer and control
@@ -147,7 +150,7 @@ a read returns zero and a write is dropped, and each is logged
      - *software expectation*
    * - ``0x100``-``0x11c``
      - the Ethernet chip's eight registers
-     - placeholder
+     - the Seeq 8003's own device (:doc:`seeq8003`)
      - *software expectation*
    * - ``0x120``, ``0x124``
      - the SCSI chip's address and data ports
@@ -244,6 +247,140 @@ the drivers wait on, therefore reads zero. The strobe timing fields of
 ``+0xa8`` are *inferred* from the header alone and ``+0xbc`` is named by the
 public header only (*unknown*).
 
+.. _sgi-hpc1-ethernet:
+
+Ethernet channels
+=================
+
+The channels move frames between memory and the Seeq 8003
+(:doc:`seeq8003`), which sits at ``+0x100``. Their register offsets are the
+IRIX driver's register dump order (*software expectation*, chips commit
+``344122be``), and what the model does with each is below. A descriptor is
+three 32-bit words, which the endian word's Ethernet bit orders as big or
+little endian (*software expectation*): word 0 holds the flags and a 13-bit
+byte count (bit 31 end of packet, bit 30 posted by the driver, bit 15
+interrupt), word 1
+the buffer address in bits 27 to 0 with the end-of-chain flag in bit 31, and
+word 2 the next descriptor's address. The fourth word of the 20-byte
+descriptors the PROM and NetBSD use is software's.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset
+     - Register
+     - Model
+     - Rating
+   * - ``0x10``
+     - next transmit descriptor
+     - stored; advances to each descriptor's next pointer as it is used
+     - *software expectation*
+   * - ``0x20``, ``0x24``
+     - current and first transmit descriptor
+     - stored; ``0x20`` follows the descriptor last used and ``0x24`` the
+       first descriptor of the frame last started
+     - *software expectation*; the following is *inferred*
+   * - ``0x2c``
+     - receive interrupt delay
+     - stored, no delay
+     - *software expectation* for the register, *approximation* for the
+       delay
+   * - ``0x34``
+     - transmit status and start
+     - bit 22 starts the channel and reads one while it runs; bits 21 to 16
+       and 23 copy the chip's transmit status
+     - *software expectation*; the copy is *inferred*
+   * - ``0x38``
+     - receive status and start
+     - bit 14 starts the channel and reads one while it runs; bits 13 to 8
+       and 15 copy the chip's receive status
+     - *software expectation*; the copy is *inferred*
+   * - ``0x3c``
+     - control
+     - bit 0 resets the chip and the channels, bit 1 reads one while an
+       interrupt is pending and a write of one clears it, bit 2 is stored,
+       bit 3 reads one after a receive overflow and a write of one clears it
+     - *software expectation* for bits 0 and 1, *inferred* for bit 3,
+       *unknown* for bit 2
+   * - ``0x50``, ``0x54``
+     - next and current receive descriptor
+     - stored; ``0x54`` follows the descriptor last filled
+     - *software expectation*; the following is an *approximation*
+
+Writing bit 22 of ``+0x34`` starts the transmit channel at the descriptor
+``+0x10`` holds (*software expectation*). The channel reads descriptors,
+gathering their buffers into one frame, until it reaches one with end of
+packet set, which ends the frame (*software expectation*: NetBSD sets the flag
+on the last descriptor of each frame, :src:`netbsd
+sys/arch/sgimips/hpc/if_sq.c`). It hands the frame to the chip, sets
+``+0x20`` to the descriptor it is on, ``+0x24`` to the first descriptor of
+each frame as the frame starts, and loads ``+0x10`` with each descriptor's next
+pointer as it finishes. The channel stops after a descriptor that has the
+end-of-chain flag, sampled when the descriptor finishes, so ``+0x10`` ends as
+that descriptor's next pointer, and bit 22 reads zero (*inferred*). The model
+runs the whole chain inside the write that starts it (*software expectation*:
+the driver reads bit 22 once after posting and does nothing more if it is set,
+and starts the channel itself if it is clear, so the channel never restarts on
+its own).
+
+The channel never writes a transmit descriptor. The driver sets bit 30 when it
+posts a frame and clears it itself when it reclaims, and its reclaim walks from
+the oldest descriptor: a head with bit 30 clear makes it write ``+0x34`` as zero
+and free nothing. A model that cleared bit 30 or 31 of a descriptor it had
+sent would leave the IRIX driver with no free descriptors after 253 frames and
+no way to transmit again; the NetBSD driver likewise reclaims up to ``+0x10``
+and does not expect sent descriptors to be marked (*software expectation*,
+:src:`ip20-prom-4.0.5` ``0xbfc11044`` and ``0xbfc112e8`` and the IRIX 5.3, 6.2
+and 6.5 Ethernet driver object, as read in chips commit ``930b3b3c``,
+``platforms/ip20/ethernet.md``, and the corrected ``devices/hpc1``; the
+hardware rules are *inferred*). A chain that ends inside a frame sends nothing
+and stops the channel, and a frame longer than 4096 bytes does the same
+(*approximation*). Nothing in the sources has the channel look at bit 30, so
+a ring of end-of-chain-free descriptors would send for ever. The notes name
+no limit, so the model stops the channel, with a guest error in the log, when
+a frame takes more than 32 descriptors, and after 256 frames from one start;
+writing bit 22 again starts a fresh count (*approximation*).
+A descriptor that ends a frame of no bytes sends nothing and the channel goes
+on to the next one (*approximation*: the notes do not say what the hardware
+does with an empty frame). The model counts these frames against the limit
+above.
+
+A frame the receive channel drops, because the channel is stopped or the
+descriptor's count is too small for the frame and its three extra bytes, sets
+the overflow flag in the control register and leaves the ring where it is;
+the first 16 drops of each of the two kinds are logged as guest errors. The notes name no rule
+for a frame larger than the count of the descriptor it meets: the model
+drops it and does not spill into the next descriptor (*approximation*).
+
+Writing bit 14 of ``+0x38`` starts the receive channel at the descriptor
+``+0x50`` holds (*software expectation*). A frame the chip passes goes into
+the current descriptor's buffer as two zero bytes, the frame without its check
+sequence and one byte of the chip's receive status
+(*software expectation*: three readings of the drivers agree, and the PROM's
+count of ``0x5ed`` is 2 + 1514 + 1; the value of the two leading bytes is
+*unknown* and the model writes zero, an *approximation*). The channel leaves the unused
+count in the low 13 bits of word 0 and clears bits 31 and 30, which IRIX, the
+PROM and NetBSD each poll for completion (*software expectation* for the
+polling, *approximation* for clearing both: the hardware's
+rule is *unknown*). It moves ``+0x50`` to the descriptor's
+next pointer and stops after a descriptor with the end-of-chain flag. A frame
+that does not fit the count, or that arrives while the channel is stopped,
+is dropped and sets the overflow bit in ``+0x3c`` (*inferred*: IRIX reads bit
+3 in its interrupt path and writes ``0xc`` to clear it, *software
+expectation*).
+
+An interrupt is pending after a frame the chip raises its interrupt output
+for, and after a descriptor with bit 15 set is used. The model raises
+INT2's local source 3 while one is pending (*software expectation*, :doc:`int2`;
+the two causes are an *approximation*, because the HPC1's rule is *unknown*).
+Writing one to bit 1 of ``+0x3c`` clears it, and so does a reset (*software
+expectation*).
+
+A reset through ``+0x3c`` bit 0 stops both channels, clears the pending
+interrupt, the overflow flag and the copied statuses, and keeps the pointer
+registers (*inferred*). The model's channels run to the end of a chain in the
+instant of the write or the frame's arrival (*approximation*).
+
 .. _sgi-hpc1-aux:
 
 Auxiliary byte and serial EEPROM
@@ -333,7 +470,8 @@ the protect register survives power-off is *unknown*.
 The 128 words are the 256-byte NVRAM: byte ``2n`` is the high byte of word
 ``n`` (*software expectation*). The words start as all ones and keep what is
 written across a reset, as the real part would; they live in memory and are
-lost when QEMU exits (*approximation*). A blank part fails the PROM's NVRAM
+lost when QEMU exits, unless the machine binds a store that keeps them
+(:ref:`sgi-ip20-nvram`) (*approximation*). A blank part fails the PROM's NVRAM
 checksum, so the PROM reinitialises the NVRAM and writes it back
 (*software expectation*); the stock PROM does so on the model. The PROM takes
 a store as valid when byte 0 equals the checksum and byte 1 is 6. The
@@ -386,16 +524,37 @@ says so once, so a polling loop cannot fill the log. A write that sets bits
 a register does not have, and a write to the board revision word, are logged
 with ``LOG_GUEST_ERROR`` in the same way.
 
+.. _sgi-hpc1-lines:
+
+Output lines
+============
+
+The device's sysbus outputs, in order, are the model's own numbering and not
+the board's wiring: 0 holds the SCSI chip in reset, 1 is high while the SCSI
+channel runs, 2 holds the Ethernet chip in reset, 3 is high while the Ethernet
+transmit channel runs and 4 is the Ethernet channel's interrupt, which the
+machine connects to INT2 local 0 bit 3 (*software expectation*). The SCSI
+chip's interrupt does not pass through the HPC1.
+
 .. _sgi-hpc1-migration:
 
 Reset and migration
 ===================
 
-Reset clears the endian word, the buffer pointer, the auxiliary byte and the
-EEPROM's serial state and write enable, and keeps the EEPROM words.
-Migration carries all of them, including a cycle in progress, in version 1
-of the device's state. The ``present`` and ``board-rev`` properties are
-configuration and are not migrated.
+Reset clears the endian word, the buffer pointer, the Ethernet channels, the
+auxiliary byte and the EEPROM's serial state and write enable, and keeps the
+EEPROM words. Migration carries all of them, including a cycle in progress and
+a pending Ethernet interrupt, in version 1 of the device's state. The
+``present`` and ``board-rev`` properties are configuration and are not
+migrated.
+
+The machine can make the EEPROM persistent (:ref:`sgi-ip20-nvram`): it loads
+the 256 bytes of its store into the part, byte ``2n`` being the high byte of
+word ``n``, and gives the device a hook that is called for every word that
+changes, whether the guest programmed it, write-all rewrote it or the machine
+seeded the station address. The hook writes the two bytes to the file at
+once; the device itself never touches a file. After a migration the device
+calls the hook for every word so that the file agrees with the part.
 
 .. _sgi-hpc1-scsi:
 
@@ -468,12 +627,13 @@ the notes grade the rest *unknown*):
 Model limits
 ============
 
-- Only the SCSI channel moves data. The Ethernet and parallel channels, the
-  DSP interface and the DSP memory are placeholders, so the PROM's DSP and
-  Ethernet paths see zeros.
+- The Ethernet and SCSI channels move data. The parallel channel, the DSP
+  interface and the DSP memory are placeholders, so the PROM's DSP paths see
+  zeros. The Ethernet registers that nothing writes (the count, buffer and
+  FIFO registers) are placeholders too.
 - The chips behind the window other than the SCSI chip, the serial
-  controllers and the real-time clock are placeholders: the Ethernet chip and
-  the headphone converters. On the ``indigo-r4000`` machine the stock PROM's
+  controllers, the real-time clock and the Ethernet chip are placeholders: the
+  headphone converters. On the ``indigo-r4000`` machine the stock PROM's
   first accesses to them are at ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0x5f``
   and ``+0x5b``, and it then reaches the DSP memory at ``+0x60000``.
 - The stock PROM reads the EEPROM and writes it back on the model, but has
@@ -500,6 +660,10 @@ reference model of the part kept in the test, the LED and the pins of the
 auxiliary byte, the board revision word and its property, the bus error of
 a guarded access to an empty slot and not to the first controller, the
 once-only and capped placeholder log, and a migration in the middle of a
-read instruction. ``tests/qtest/sgi-wd33c93-test.c`` drives the SCSI
-channel's registers and descriptor chains. ``tests/qtest/sgi-indigo-r4000-test.c``
-checks the machine's other placeholders.
+read instruction, and a store file bound as ``nvram0``: its contents read in,
+programmed and write-all words persisted, a reset, the address rules and a
+migration. ``tests/qtest/sgi-wd33c93-test.c`` drives the SCSI
+channel's registers and descriptor chains. ``tests/qtest/seeq8003-test.c``
+drives the Ethernet channels (:ref:`seeq8003-tests`).
+``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
+placeholders.

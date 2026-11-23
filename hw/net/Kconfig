@@ -83,6 +83,13 @@ config SGI_IOC3_ETH
     select ICS1890
     select SGI_NET_RX_LATENCY
 
+# The Indigo's Ethernet controller; the HPC1 channels carry its frames.
+config SEEQ8003
+    bool
+    depends on HAVE_RUST
+    select SGI_HPC1
+    select X_SEEQ8003_RUST
+
 config TIGON
     bool
     default y if SGI_DEVICES

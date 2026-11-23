@@ -87,6 +87,7 @@ docs/system/mips/sgi/hardware/mc.rst
 docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/hpc1.rst
+docs/system/mips/sgi/hardware/seeq8003.rst
 docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/z85c30.rst
 docs/system/mips/sgi/hardware/dp8573a.rst
@@ -506,6 +507,7 @@ hw/net/bcm570x_phy.c
 hw/net/dp83840.c
 hw/net/ics1890.c
 hw/net/sgi-ioc3-eth.c
+hw/net/seeq8003.c
 hw/net/tigon.c
 hw/net/xframe.c
 hw/pci-bridge/ti-pci2050.c
@@ -634,6 +636,7 @@ include/hw/net/bcm570x_phy.h
 include/hw/net/dp83840.h
 include/hw/net/ics1890.h
 include/hw/net/sgi-ioc3-eth.h
+include/hw/net/seeq8003.h
 include/hw/net/tigon.h
 include/hw/net/xframe.h
 include/hw/pci-host/sgi-bridge.h
@@ -1473,6 +1476,7 @@ tests/qtest/sgi-mc-regs.h
 include/hw/misc/sgi-mc.h
 tests/qtest/sgi-hpc1-regs.h
 tests/qtest/sgi-hpc1-test.c
+tests/qtest/seeq8003-test.c
 tests/qtest/sgi-int2-regs.h
 tests/qtest/sgi-int2-test.c
 tests/qtest/dp8573a-test.c
@@ -1883,6 +1887,7 @@ scripts/sgi-regs-resets.py
 rust/hw/misc/sgi-hpc1/Cargo.toml
 rust/hw/misc/sgi-hpc1/meson.build
 rust/hw/misc/sgi-hpc1/src/device.rs
+rust/hw/misc/sgi-hpc1/src/enet_dma.rs
 rust/hw/misc/sgi-hpc1/src/lib.rs
 rust/hw/misc/sgi-hpc1/src/regs.rs
 rust/hw/misc/sgi-hpc1/src/state.rs
@@ -1915,6 +1920,9 @@ rust/sgi-lg1-engine/src/lib.rs
 rust/sgi-lg1-engine/src/state.rs
 rust/sgi-lg1-engine/src/tests.rs
 rust/sgi-lg1-engine/src/vc1.rs
+rust/hw/misc/seeq8003/Cargo.toml
+rust/hw/misc/seeq8003/meson.build
+rust/hw/misc/seeq8003/src/lib.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

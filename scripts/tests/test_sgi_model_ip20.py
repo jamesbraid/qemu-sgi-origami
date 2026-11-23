@@ -62,8 +62,14 @@ class IP20CatalogueTests(unittest.TestCase):
         self.assertEqual(offering["scsi-adapters"], [
             {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7],
              "boot-target": 1}])
+        # The Seeq 8003 takes the machine's address, which the PROM reads
+        # back from the EEPROM.
+        [network] = offering["networks"]
+        self.assertEqual((network["kind"], network["nic-model"]),
+                         ("seeq8003-ethernet", "seeq8003"))
+        self.assertEqual(network["mac"]["machine-property"], "mac")
         # Nothing the machine does not model is offered.
-        for field in ("networks", "resources", "settings", "setting-groups"):
+        for field in ("resources", "settings", "setting-groups"):
             self.assertEqual(offering[field], [])
 
     def test_fixed_inventory_and_population_are_required(self):
