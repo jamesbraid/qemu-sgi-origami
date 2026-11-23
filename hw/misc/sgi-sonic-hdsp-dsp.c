@@ -1347,8 +1347,7 @@ static void timer_write(SonicHDSPDSPState *s, unsigned n, unsigned reg,
         timer_line(t, s, n);
         if (n == 1 && s->index == 0 && !timer_tio_level(old) &&
             timer_tio_level(t->tcsr) && s->hub->dsp[3]) {
-            /* TIO1's rising edge is taken as IRQC's edge (inferred, see */
-            /* the page). */
+            /* TIO1's rising edge is IRQC's edge (inferred, see the page). */
             if (s->hub->dsp_exact) {
                 if (dsp_exact_sync(s)) {
                     dsp_sched_post(s->hub->dsp[3], dsp_exact_now(s),
@@ -2884,8 +2883,7 @@ static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
             qatomic_inc(&s->hub->dsp_park_timer_refused);
         } else if (why == SONIC_DSP_JIT_IDLE &&
                    dsp_exact_loop_read(s, s->read_periph2, s->periph_cc2)) {
-            /* A wake could not tell which of the two reads sees it first. */
-            qatomic_inc(&s->hub->dsp_park_periph_refused);
+            /* Not parked: a wake cannot tell which read sees it first. */
         } else if (why == SONIC_DSP_JIT_IDLE) {
             bool periph = dsp_exact_loop_read(s, s->read_periph, s->periph_cc);
             bool dma = dsp_dma_enabled(s);
@@ -3727,7 +3725,6 @@ static void dsp_advance_one(SonicHDSPDSPState *s, int64_t until)
     }
     if (dsp_off_thread(s) && a.t < until - DSP_MAX_CATCHUP_NS) {
         /* Other threads run 2 ms of a late core at most; no frame is lost. */
-        qatomic_inc(&h->dsp_catchup_caps);
         a.until = a.t + DSP_MAX_CATCHUP_NS;
     }
     a.next_frame = frame_time(h, s->frame_count + 1);

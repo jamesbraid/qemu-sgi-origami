@@ -365,9 +365,6 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-access-waits", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_access_waits);
-    object_property_add(obj, "x-dsp-catchup-caps", "uint64", NULL,
-                        hdsp_get_atomic_u64, NULL, NULL,
-                        &SGI_SONIC_HDSP(obj)->dsp_catchup_caps);
     object_property_add(obj, "x-dsp-level-updates", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_level_updates);
@@ -380,9 +377,6 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-park-timer-refused", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_park_timer_refused);
-    object_property_add(obj, "x-dsp-park-periph-refused", "uint64", NULL,
-                        hdsp_get_atomic_u64, NULL, NULL,
-                        &SGI_SONIC_HDSP(obj)->dsp_park_periph_refused);
     object_property_add(obj, "x-dsp-parks-all", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_parks_all);
