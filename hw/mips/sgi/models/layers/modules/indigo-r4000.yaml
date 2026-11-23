@@ -2,7 +2,7 @@
 layer_version: 1
 layer:
   kind: module
-  id: indigo-module
+  id: indigo-r4000-module
   requires: {architecture: ip20, assembly: ip20}
   data:
     components:

@@ -5,7 +5,7 @@
 Running the Indigo
 ==================
 
-The ``indigo`` machine builds one IP20 board with one R4000 processor,
+The ``indigo-r4000`` machine builds one IP20 board with one R4000 processor,
 main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
 (:doc:`ip20`). Every other chip of the board is a logging placeholder, so
 the PROM runs only until it first needs one. No test starts the
@@ -15,14 +15,14 @@ memory map (:ref:`sgi-running`).
 Selections
 ----------
 
-.. sgi-run:: machines indigo
+.. sgi-run:: machines indigo-r4000
 
-.. sgi-run:: facts indigo
+.. sgi-run:: facts indigo-r4000
 
 Inputs and devices
 ------------------
 
-.. sgi-run:: inputs indigo
+.. sgi-run:: inputs indigo-r4000
 
 The machine refuses to start without ``-bios``, and refuses an image that
 is not 524288 bytes.
@@ -35,9 +35,11 @@ Start the PROM
 
 With the PROM image ``ip20prom.bin``::
 
-    qemu-system-mips64 -M indigo -bios ip20prom.bin \
+    qemu-system-mips64 -M indigo-r4000 -bios ip20prom.bin \
         -display none -serial none -monitor none
 
-The catalogue names a console line, ``scc_a``, for the serial controller.
-The machine has no serial controller, so no ``-serial`` is read and the PROM
-prints nowhere.
+The catalogue lists the board's two serial connectors as lines:
+``serial-1``, the console, and ``serial-2``, a second port. A launch backs
+them with ``-serial chardev:serial_1`` and ``-serial chardev:serial_2``,
+in that order. The machine has no serial controller, so no ``-serial`` is
+read and the PROM prints nowhere.

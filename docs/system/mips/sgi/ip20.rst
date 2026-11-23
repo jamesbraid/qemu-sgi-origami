@@ -6,7 +6,7 @@
 IP20: products
 ===============
 
-The ``indigo`` machine (``hw/mips/sgi/indigo.c``) builds the R4000 Indigo
+The ``indigo-r4000`` machine (``hw/mips/sgi/indigo.c``) builds the R4000 Indigo
 board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
 controller is modelled (:doc:`hardware/mc`), and so are the interrupt
@@ -63,14 +63,20 @@ Products
      - Processor
      - Memory
      - Basis
-   * - ``indigo``
+   * - ``indigo-r4000``
      - one R4000, big-endian
      - one bank, 32 MiB by default; 4 MiB to 128 MiB
        (:ref:`sgi-ip20-memory`)
      - the board's address map and the PROM's reset path
 
-``indigo`` is the R4000 Indigo board only. The R3000 Indigo is a different
-board and is outside this page.
+``indigo-r4000`` is the R4000 Indigo board only. SGI's owner's guide names
+two machines, "IRIS Indigo R3000" and "IRIS Indigo R4000 family", whose SIMMs
+differ and cannot be exchanged (:src:`007-9065-050`
+printed pages 41 and 45, *established*), and the machine name carries the
+processor for that reason. The R3000 Indigo is a different board, IP12, with
+a different memory controller (:ref:`sgi-mc-ip12`). It is outside this page,
+not implemented, and its name ``indigo-r3000`` is reserved: the catalogue lists
+no such product, and a launch naming it is refused as an unknown machine.
 
 .. _sgi-ip20-processors:
 
@@ -138,7 +144,7 @@ One node, one processor, no choice of board variant.
 Topology diagrams
 -----------------
 
-.. sgi-diagram:: indigo
+.. sgi-diagram:: indigo-r4000
 
 The drawing comes from the catalogue, not from the hardware. The memory
 controller's link to the processor is *inferred* from the PROM's access
@@ -358,7 +364,7 @@ compare interrupt. Both are *unknown*.
 Tests
 =====
 
-``tests/qtest/sgi-indigo-test.c`` starts the ``indigo`` machine on a small
+``tests/qtest/sgi-indigo-r4000-test.c`` starts the ``indigo-r4000`` machine on a small
 stand-in PROM and checks that the image is mapped at ``0x1fc00000``, that
 the processor fetches from ``0xbfc00000``, programs a memory bank, stores to
 main memory at ``0x08000000`` and to its alias at ``0x00000000``, and that a load from an

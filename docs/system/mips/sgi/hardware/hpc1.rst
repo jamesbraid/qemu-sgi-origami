@@ -22,7 +22,7 @@ part of it that the stock PROM's first power-on tests need as ``sgi-hpc1``, a
 Rust sysbus device in ``rust/hw/misc/sgi-hpc1``: the endian and revision
 byte, the parallel channel's buffer pointer, the auxiliary byte with the
 console LED and the EEPROM, and the board revision word. Everything else in
-its window is a logged placeholder. The ``indigo`` machine maps the device
+its window is a logged placeholder. The ``indigo-r4000`` machine maps the device
 at physical ``0x1fb80000`` and two empty copies at the other controller
 slots.
 
@@ -378,7 +378,7 @@ Model limits
   Ethernet paths see zeros.
 - The chips behind the window are placeholders: the SCSI chip's ports, the
   Ethernet chip, the serial controllers and the real-time clock. On the
-  ``indigo`` machine the stock PROM's first accesses to them are at
+  ``indigo-r4000`` machine the stock PROM's first accesses to them are at
   ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0xd0b``, ``+0x94``, ``+0x122``,
   ``+0x126``, ``+0xd13``, ``+0xd2b``, ``+0x5b``, ``+0x5f``, ``+0xe57`` and
   ``+0xe5b``, and it then waits on the serial controller at ``+0xd13``,
@@ -395,7 +395,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-hpc1-test.c`` starts the ``indigo`` machine on a stand-in
+``tests/qtest/sgi-hpc1-test.c`` starts the ``indigo-r4000`` machine on a stand-in
 PROM and drives the device through memory accesses. It checks the endian
 word and its revision bits, the walking one the PROM writes to the buffer
 pointer and the logged refusals around it, a blank EEPROM read word by word,
@@ -406,5 +406,5 @@ reference model of the part kept in the test, the LED and the pins of the
 auxiliary byte, the board revision word and its property, the bus error of
 a guarded access to an empty slot and not to the first controller, the
 once-only and capped placeholder log, and a migration in the middle of a
-read instruction. ``tests/qtest/sgi-indigo-test.c`` checks the machine's
+read instruction. ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's
 other placeholders.

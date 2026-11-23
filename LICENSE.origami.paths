@@ -1453,7 +1453,7 @@ hw/mips/sgi/models/layers/products/magnum.yaml
 scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/indigo.c
-tests/qtest/sgi-indigo-test.c
+tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-mc-regs.h
 include/hw/misc/sgi-mc.h
@@ -1461,11 +1461,11 @@ tests/qtest/sgi-hpc1-regs.h
 tests/qtest/sgi-hpc1-test.c
 tests/qtest/sgi-int2-regs.h
 tests/qtest/sgi-int2-test.c
-hw/mips/sgi/models/indigo.yaml
+hw/mips/sgi/models/indigo-r4000.yaml
 hw/mips/sgi/models/layers/architectures/ip20.yaml
 hw/mips/sgi/models/layers/assemblies/ip20.yaml
-hw/mips/sgi/models/layers/modules/indigo.yaml
-hw/mips/sgi/models/layers/products/indigo.yaml
+hw/mips/sgi/models/layers/modules/indigo-r4000.yaml
+hw/mips/sgi/models/layers/products/indigo-r4000.yaml
 scripts/sgi_model/model_ip20.py
 scripts/tests/test_sgi_model_ip20.py
 hw/mips/sgi/crime-test.c

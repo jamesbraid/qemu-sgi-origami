@@ -96,6 +96,14 @@ documents:
     rights: published
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/2000/007-2489-001/pdf/007-2489-001.pdf
+  007-9065-050:
+    title: "IRIS Indigo Workstation Owner's Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/9000/007-9065-050/pdf/007-9065-050.pdf
   007-3439-002:
     title: "Origin and Onyx2 Theory of Operations Manual"
     publisher: Silicon Graphics

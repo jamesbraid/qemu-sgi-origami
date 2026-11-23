@@ -14,7 +14,7 @@ MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 
 class IP20CatalogueTests(unittest.TestCase):
     def model(self):
-        return load_checked_system_model(MODELS / "indigo.yaml",
+        return load_checked_system_model(MODELS / "indigo-r4000.yaml",
                                          model_schema=schema(MODELS))
 
     def test_fixed_product(self):
@@ -31,12 +31,12 @@ class IP20CatalogueTests(unittest.TestCase):
         catalogue = json.loads(
             render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
         offerings = [o for o in catalogue["offerings"]
-                     if o["product"] == "indigo"]
+                     if o["product"] == "indigo-r4000"]
         self.assertEqual([(o["id"], o["smp"]) for o in offerings],
-                         [("indigo.1", 1)])
+                         [("indigo-r4000.1", 1)])
         offering = offerings[0]
         self.assertEqual(offering["target"], "mips64")
-        self.assertEqual(offering["machine-options"], "indigo")
+        self.assertEqual(offering["machine-options"], "indigo-r4000")
         self.assertEqual(offering["default-cpu-model"], "R4000")
         self.assertEqual(offering["memory-per-node-mib"],
                          {"default": 32, "accepted": [4, 8, 16, 32, 64, 128]})
@@ -49,8 +49,10 @@ class IP20CatalogueTests(unittest.TestCase):
         self.assertEqual(offering["storage"], [])
         self.assertEqual(offering["init-inputs"], [])
         self.assertEqual(offering["serial-lines"], [
-            {"name": "scc-a", "chardev": "scc_a", "kind": "console",
-             "node": 0, "serial": 0}])
+            {"name": "serial-1", "chardev": "serial_1", "kind": "console",
+             "node": 0, "serial": 0},
+            {"name": "serial-2", "chardev": "serial_2",
+             "kind": "second-port", "node": 0, "serial": 1}])
         # Nothing the machine does not model is offered.
         for field in ("scsi-adapters", "networks", "resources", "settings",
                       "setting-groups"):

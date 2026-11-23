@@ -5,7 +5,7 @@ from .model_shared import num
 
 
 def compile_ip20(model: dict) -> dict:
-    if model["composition"]["product"] != "indigo":
+    if model["composition"]["product"] != "indigo-r4000":
         raise CompileError("unsupported IP20 product selection")
     required = {
         "ip20-board": "ip20", "cpu0": "r4000", "mc": "mc", "hpc1": "hpc1",

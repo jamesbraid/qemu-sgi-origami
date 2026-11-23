@@ -111,7 +111,7 @@ class SgiManualCommands(QemuBaseTest):
     def test_commands_generated_from_the_catalogue(self):
         problems = []
         for product in rd.products(self.catalogue):
-            if not self.is_ip32(product) and product != 'indigo':
+            if not self.is_ip32(product) and product != 'indigo-r4000':
                 problems += self.run_block(
                     f'generated launch of {product}',
                     rd.commands(rd.render('launch', product,

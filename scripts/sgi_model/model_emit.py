@@ -696,9 +696,13 @@ def _consoles_for(topology: dict, harness: dict,
              "argument": "-serial chardev:jazz_b", "launcher-name": "jazz-b"},
         ]
     if topology["generation"] == "IP20":
+        # The board's two serial connectors, labelled 1 and 2.
         return [{"kind": "console", "node": 0,
-                 "argument": "-serial chardev:scc_a",
-                 "launcher-name": "scc-a"}]
+                 "argument": "-serial chardev:serial_1",
+                 "launcher-name": "serial-1"},
+                {"kind": "second-port", "node": 0,
+                 "argument": "-serial chardev:serial_2",
+                 "launcher-name": "serial-2"}]
     if topology["generation"] == "IP30":
         return [
             {"kind": "console", "node": 0, "argument": "-serial chardev:ioc3_a"},
@@ -1654,7 +1658,8 @@ def _serial_lines_for(topology: dict, machine_name: str,
         return [line("jazz-a", "jazz_a", "console", serial=0),
                 line("jazz-b", "jazz_b", "second-port", serial=1)]
     if generation == "IP20":
-        return [line("scc-a", "scc_a", "console", serial=0)]
+        return [line("serial-1", "serial_1", "console", serial=0),
+                line("serial-2", "serial_2", "second-port", serial=1)]
     if generation == "IP32":
         return [line("mace-a", "mace_a", "console", serial=0),
                 line("mace-b", "mace_b", "second-port", serial=1)]

@@ -6,7 +6,7 @@
 MC: memory controller
 =====================
 
-Used in :ref:`sgi-ip20`: the R4000 Indigo (``indigo``). The R3000 Indigo does
+Used in :ref:`sgi-ip20`: the R4000 Indigo (``indigo-r4000``). The R3000 Indigo does
 not use it (:ref:`sgi-mc-ip12`).
 
 .. seealso::
@@ -421,9 +421,8 @@ The qtest reproduces the PROM's sizing probe against this decode and reads
 back the words the PROM expects: the probe word for each bank, the
 sized-but-unplaced word and the placed words ``0x7f207f40`` and
 ``0x7f807fa0`` (*software expectation*, :src:`ip20-prom-4.0.5` addresses
-``0xbfc00a24`` to ``0xbfc00ff0``). The stock PROM has not reached sizing on
-the ``indigo`` machine: it passes its HPC1 tests and then waits on the serial
-controller, which has no model. A model with
+``0xbfc00a24`` to ``0xbfc00ff0``). The stock PROM's own probe has not been
+traced on the ``indigo-r4000`` machine, so only the qtest covers this decode. A model with
 flat memory that never wraps would instead size every bank at 128 MiB with two
 sub-banks.
 
@@ -515,7 +514,7 @@ while the bit is set. Which processor interrupt each line reaches, and so
 this numbering, is *inferred* from the interrupt routing the Indigo software
 uses.
 
-The ``indigo`` machine feeds INT2's four outputs to input lines 0 to 3 and
+The ``indigo-r4000`` machine feeds INT2's four outputs to input lines 0 to 3 and
 connects output lines 0 to 3 to the processor's IP2 to IP5; lines 4 and 5 are
 left unconnected (:ref:`sgi-ip20-interrupt-wiring`).
 
@@ -586,12 +585,12 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-mc-test.c`` starts the ``indigo`` machine with its processor
+``tests/qtest/sgi-mc-test.c`` starts the ``indigo-r4000`` machine with its processor
 stopped and checks, from the values on this page, the reset values, both byte-order
 addresses, what each register stores, the refused accesses, the semaphores,
 the counters against stepped virtual time, the PROM's bank probe for every
 RAM size, the bank windows and overlap, the DMA fill, the interrupt lines and a
-migration round trip. ``tests/qtest/sgi-indigo-test.c`` runs a stand-in PROM
+migration round trip. ``tests/qtest/sgi-indigo-r4000-test.c`` runs a stand-in PROM
 that programs bank 0 and uses the RAM it maps. Neither test runs the stock PROM.
 
 .. _sgi-mc-unknowns:

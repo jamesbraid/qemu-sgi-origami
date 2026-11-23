@@ -66,7 +66,7 @@ static QTestState *start(const char *extra)
 {
     g_autofree char *prom = write_prom("spin.bin", spin_code,
                                        ARRAY_SIZE(spin_code));
-    QTestState *qts = qtest_initf("-M indigo -bios %s %s", prom, extra);
+    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s %s", prom, extra);
 
     qtest_irq_intercept_out_named(qts, PATH, "sysbus-irq");
     return qts;
@@ -325,7 +325,7 @@ static void test_refused_accesses(void)
 static uint32_t run_guest(const uint32_t *code, size_t words)
 {
     g_autofree char *prom = write_prom("guest.bin", code, words);
-    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg", prom);
+    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
     int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
     uint32_t marker = 0;
 

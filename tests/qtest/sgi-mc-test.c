@@ -36,7 +36,7 @@ static Mc *mc_start(unsigned ram_mib, const char *extra)
     m->log = g_build_filename(m->dir, "log.txt", NULL);
     g_assert_true(g_file_set_contents(m->prom, (char *)image, PROM_SIZE,
                                       NULL));
-    m->qts = qtest_initf("-M indigo -m %uM -bios %s "
+    m->qts = qtest_initf("-M indigo-r4000 -m %uM -bios %s "
                          "-d guest_errors,unimp,invalid_mem -D %s %s",
                          ram_mib, m->prom, m->log, extra);
     return m;
