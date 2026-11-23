@@ -10,7 +10,7 @@
 #define IA64_ALAT_STORE_LOG 1024
 
 #define IA64_ALAT_LOG_ANY 0            /* size 0: range unknown */
-#define IA64_ALAT_LOG_NONE UINT64_MAX  /* pa: the scope changed no memory */
+#define IA64_ALAT_LOG_NONE UINT64_MAX  /* ram_addr: no RAM changed */
 
 typedef struct IA64AlatLog {
     /*
@@ -18,25 +18,25 @@ typedef struct IA64AlatLog {
      * Odd denotes an in-progress store; even denotes a completed/canceled one.
      */
     uint64_t sequence;
-    /* Physical range of each recent store, indexed by sequence / 2. */
+    /* Backing RAM address of each recent store, indexed by sequence / 2. */
     struct {
-        uint64_t pa;
+        uint64_t ram_addr;
         uint32_t size;
     } slot[IA64_ALAT_STORE_LOG];
 } IA64AlatLog;
 
-/* A reader's ALAT: drop what a store of [pa, pa + size) hits. */
+/* A reader's ALAT: drop what a store of [ram, ram + size) hits. */
 typedef struct IA64AlatSink {
     void *opaque;
-    bool (*store)(void *opaque, uint64_t pa, uint64_t size);
+    bool (*store)(void *opaque, uint64_t ram, uint64_t size);
 } IA64AlatSink;
 
 /*
- * Open a store of @size bytes. @peers is false for a lone CPU, @probed whether
- * the nonfaulting probe mapped the page, @pa what it hit.
+ * Open a store: @peers is false for a lone CPU, @probed whether the probe
+ * mapped the page, @ram what it hit.
  */
 void ia64_alat_log_begin(IA64AlatLog *log, bool peers, bool probed,
-                         uint64_t pa, uint32_t size);
+                         uint64_t ram, uint32_t size);
 /* Close it; @changed is false if the store wrote nothing. */
 void ia64_alat_log_end(IA64AlatLog *log, bool changed);
 /*

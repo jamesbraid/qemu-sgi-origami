@@ -522,6 +522,7 @@ static inline uint8_t ia64_tlb_effective_perm(uint8_t ar, uint8_t pl,
 
 typedef struct IA64AlatEntry {
     uint64_t phys_addr;
+    uint64_t ram_addr;      /* backing RAM, or UINT64_MAX when not RAM */
     uint8_t size;
     uint8_t reg;
     bool fp;

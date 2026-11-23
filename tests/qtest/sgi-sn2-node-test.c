@@ -1,7 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  * SN2 node builder: memory claims, NASID collisions and the per-node views,
- * on a fixture of three nodes with one processor on node 0 only.
+ * on a fixture of three nodes with one processor on node 0 only; the ALAT
+ * cases use two nodes with a processor each.
  */
 
 #include "qemu/osdep.h"
@@ -488,6 +489,13 @@ static uint64_t adds(unsigned dest, int imm, unsigned source)
            (dest << 6);
 }
 
+/* M1 loads: x6 3 is ld8, 0x0b ld8.a, 0x27 ld8.c.nc. */
+static uint64_t ld8_x(unsigned x6, unsigned dest, unsigned base)
+{
+    return (UINT64_C(4) << 37) | ((uint64_t)x6 << 30) |
+           ((uint64_t)base << 20) | (dest << 6);
+}
+
 static uint64_t st8(unsigned base, unsigned source)
 {
     return (UINT64_C(4) << 37) | (UINT64_C(0x33) << 30) |
@@ -850,6 +858,92 @@ static void test_shub2_cr_lid_round_trips(void)
     qtest_quit(s);
 }
 
+/*
+ * Node 0 holds an entry for 0x1000, node 1 stores to [0x1800]; ld8.c.nc then
+ * gives 0x11 (kept), or 0x77 or 0x88 (reloaded: the host changed the dword).
+ */
+static uint64_t alat_remote_store(const char *nasids, uint64_t store_address)
+{
+    QTestState *s = qtest_initf("-machine x-sn2-node-test,nasids=%s,"
+                                "cpus=1:1 -smp 2 -accel tcg,thread=multi -S "
+                                "-device loader,addr=0x2000,cpu-num=0 "
+                                "-device loader,addr=0x4000,cpu-num=1",
+                                nasids);
+    int64_t deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+    uint64_t at = 0x2000;
+    uint64_t result;
+
+    qtest_writeq(s, RAM_WINDOW(0) + 0x1000, 0x11);
+    qtest_writeq(s, RAM_WINDOW(1) + 0x1800, store_address);
+    /* Node 0: ld8.a r11 = [0x1000], mark 0x1100, park at 0x2050. */
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, ld8_x(0x0b, 11, 14));
+    step(s, &at, adds(15, 0x1100, 0));
+    step(s, &at, adds(17, 1, 0));
+    step(s, &at, st8(15, 17));
+    bundle(s, 0x2050, 0x11, NOP, NOP, branch(0));
+    /* Reload, report r11 at 0x1010 and mark 0x1018. */
+    at = 0x2100;
+    step(s, &at, ld8_x(0x27, 11, 14));
+    step(s, &at, adds(15, 0x1010, 0));
+    step(s, &at, st8(15, 11));
+    step(s, &at, adds(15, 0x1018, 0));
+    step(s, &at, adds(17, 0x42, 0));
+    step(s, &at, st8(15, 17));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    /* Node 1, reached at RAM_WINDOW(1): park, then store 0x88, mark 0x1308. */
+    bundle(s, RAM_WINDOW(1) + 0x4000, 0x11, NOP, NOP, branch(0));
+    at = RAM_WINDOW(1) + 0x4100;
+    step(s, &at, adds(5, 0x1800, 0));
+    step(s, &at, ld8_x(3, 14, 5));
+    step(s, &at, adds(16, 0x88, 0));
+    step(s, &at, st8(14, 16));
+    step(s, &at, adds(15, 0x1308, 0));
+    step(s, &at, adds(17, 1, 0));
+    step(s, &at, st8(15, 17));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    while (qtest_readq(s, RAM_WINDOW(0) + 0x1100) != 1 &&
+           g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
+    }
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    g_assert_cmphex(qtest_readq(s, RAM_WINDOW(0) + 0x1100), ==, 1);
+    qtest_writeq(s, RAM_WINDOW(0) + 0x1000, 0x77);
+    bundle(s, RAM_WINDOW(1) + 0x4000, 0x11, NOP, NOP, branch(0x100));
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    while (qtest_readq(s, RAM_WINDOW(1) + 0x1308) != 1 &&
+           g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
+    }
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    g_assert_cmphex(qtest_readq(s, RAM_WINDOW(1) + 0x1308), ==, 1);
+    bundle(s, 0x2050, 0x11, NOP, NOP, branch(0x2100 - 0x2050));
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    while (qtest_readq(s, RAM_WINDOW(0) + 0x1018) != 0x42 &&
+           g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
+    }
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    g_assert_cmphex(qtest_readq(s, RAM_WINDOW(0) + 0x1018), ==, 0x42);
+    result = qtest_readq(s, RAM_WINDOW(0) + 0x1010);
+    qtest_quit(s);
+    return result;
+}
+
+/* A store to the other node's own RAM at the same view address misses us. */
+static void test_alat_ignores_a_store_to_other_ram_at_the_same_address(void)
+{
+    g_assert_cmphex(alat_remote_store("0:0", 0x1000), ==, 0x11);
+}
+
+/* Node 1 stores to node 0's RAM through the shared space: the entry goes. */
+static void test_alat_loses_an_entry_to_a_store_through_another_view(void)
+{
+    g_assert_cmphex(alat_remote_store("0:2", cacheable(0) + 0x1000), ==, 0x88);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -879,6 +973,10 @@ int main(int argc, char **argv)
                    test_headless_nodes_have_no_slices);
     qtest_add_func("/sgi-sn2-node/views/processor-runs-from-its-view",
                    test_processor_runs_from_its_nodes_view);
+    qtest_add_func("/sgi-sn2-node/alat/other-ram-at-the-same-address",
+                   test_alat_ignores_a_store_to_other_ram_at_the_same_address);
+    qtest_add_func("/sgi-sn2-node/alat/same-ram-through-another-view",
+                   test_alat_loses_an_entry_to_a_store_through_another_view);
     qtest_add_func("/sgi-sn2-node/cables/remote-registers",
                    test_remote_registers_need_the_cable);
     qtest_add_func("/sgi-sn2-node/cables/remote-follows-a-nasid-move",

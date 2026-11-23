@@ -15,20 +15,20 @@ typedef struct Reader {
     IA64AlatSink sink;
     uint64_t seen;
     struct {
-        uint64_t pa;
+        uint64_t ram;
         uint64_t size;
         bool valid;
     } entry[ENTRIES];
 } Reader;
 
-static bool reader_store(void *opaque, uint64_t pa, uint64_t size)
+static bool reader_store(void *opaque, uint64_t ram, uint64_t size)
 {
     Reader *r = opaque;
     bool hit = false;
 
     for (int i = 0; i < ENTRIES; i++) {
-        if (r->entry[i].valid && pa < r->entry[i].pa + r->entry[i].size &&
-            r->entry[i].pa < pa + size) {
+        if (r->entry[i].valid && ram < r->entry[i].ram + r->entry[i].size &&
+            r->entry[i].ram < ram + size) {
             r->entry[i].valid = false;
             hit = true;
         }
@@ -42,8 +42,8 @@ static void reader_init(Reader *r)
     memset(r, 0, sizeof(*r));
     r->sink.opaque = r;
     r->sink.store = reader_store;
-    r->entry[0].pa = 0x1000;
-    r->entry[1].pa = 0x40001000;
+    r->entry[0].ram = 0x1000;
+    r->entry[1].ram = 0x40001000;
     for (int i = 0; i < 2; i++) {
         r->entry[i].size = 8;
         r->entry[i].valid = true;
@@ -63,7 +63,7 @@ static IA64AlatLog *log_new(void)
 }
 
 /* A completed store removes the entries it overlaps and no others. */
-static void test_completed_store_hits_only_its_range(void)
+static void test_completed_store_hits_only_its_ram(void)
 {
     g_autofree IA64AlatLog *log = log_new();
     Reader r;
@@ -106,6 +106,21 @@ static void test_canceled_store_changes_nothing(void)
     reader_init(&r);
     ia64_alat_log_begin(log, true, true, 0x1000, 8);
     ia64_alat_log_end(log, false);
+    g_assert_false(replay(log, &r, &lost));
+    g_assert_false(lost);
+    g_assert_true(r.entry[0].valid);
+}
+
+/* A store to something that is not RAM is logged as changing no entry. */
+static void test_store_to_non_ram_changes_nothing(void)
+{
+    g_autofree IA64AlatLog *log = log_new();
+    Reader r;
+    bool lost;
+
+    reader_init(&r);
+    ia64_alat_log_begin(log, true, true, IA64_ALAT_LOG_NONE, 8);
+    ia64_alat_log_end(log, true);
     g_assert_false(replay(log, &r, &lost));
     g_assert_false(lost);
     g_assert_true(r.entry[0].valid);
@@ -157,12 +172,14 @@ static void test_log_holds_1023_stores_then_laps(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    g_test_add_func("/ia64-alat-log/completed-store-hits-only-its-pa",
-                    test_completed_store_hits_only_its_range);
+    g_test_add_func("/ia64-alat-log/completed-store-hits-only-its-ram",
+                    test_completed_store_hits_only_its_ram);
     g_test_add_func("/ia64-alat-log/store-in-flight-is-replayed-twice",
                     test_store_in_flight_is_replayed_twice);
     g_test_add_func("/ia64-alat-log/canceled-store-changes-nothing",
                     test_canceled_store_changes_nothing);
+    g_test_add_func("/ia64-alat-log/store-to-non-ram-changes-nothing",
+                    test_store_to_non_ram_changes_nothing);
     g_test_add_func("/ia64-alat-log/unknown-range-clears-the-reader",
                     test_unknown_range_clears_the_reader);
     g_test_add_func("/ia64-alat-log/log-holds-1023-stores-then-laps",
