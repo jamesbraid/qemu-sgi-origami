@@ -133,6 +133,10 @@ config SGI_XBRIDGE
     select SGI_XBRIDGE_XBOW
     select SGI_XIO_PORT
 
+config SGI_TIOCA
+    bool
+    select PCI
+
 config SGI_PIC
     bool
     default y if SGI_DEVICES

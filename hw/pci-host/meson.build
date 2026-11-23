@@ -38,6 +38,7 @@ pci_ss.add(when: 'CONFIG_SGI_XBRIDGE', if_true: files('sgi-xbridge.c'))
 pci_ss.add(when: 'CONFIG_SGI_DMA_PLACEMENT',
            if_true: files('sgi-dma-placement.c'))
 pci_ss.add(when: 'CONFIG_SGI_PIC', if_true: files('sgi-pic.c'))
+pci_ss.add(when: 'CONFIG_SGI_TIOCA', if_true: files('sgi-tioca.c'))
 
 # HPPA devices
 specific_ss.add(when: 'CONFIG_ASTRO', if_true: files('astro.c'))

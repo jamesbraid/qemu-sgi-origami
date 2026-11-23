@@ -21,6 +21,7 @@ docs/system/ia64/nl4-router.rst
 docs/system/ia64/shub.rst
 docs/system/mips/magnum.rst
 docs/system/ia64/shub2.rst
+docs/system/ia64/tioca.rst
 docs/system/mips/sgi/hardware/galileo.rst
 docs/system/mips/sgi/hardware/scsi-cdrom.rst
 docs/system/mips/sgi/hardware/scsi-hd-inquiry.rst
@@ -432,6 +433,7 @@ hw/pci-bridge/ti-pci2050.c
 hw/pci-host/sgi-bridge.c
 hw/pci-host/sgi-dma-placement.c
 hw/pci-host/sgi-pic.c
+hw/pci-host/sgi-tioca.c
 hw/pci-host/sgi-xbridge.c
 hw/rtc/ds1685.c
 hw/rtc/ds1742.c
@@ -554,6 +556,7 @@ include/hw/net/xframe.h
 include/hw/pci-host/sgi-bridge.h
 include/hw/pci-host/sgi-dma-placement.h
 include/hw/pci-host/sgi-pic.h
+include/hw/pci-host/sgi-tioca.h
 include/hw/pci-host/sgi-xbridge.h
 include/hw/rtc/ds1685.h
 include/hw/rtc/m48t35-ip27.h
@@ -1100,6 +1103,7 @@ tests/qtest/sgi-sonic-hdsp-image.h
 tests/qtest/sgi-sonic-hdsp-test.c
 tests/qtest/sgi-synthetic-serial-test.c
 tests/qtest/sgi-test.h
+tests/qtest/sgi-tioca-test.c
 tests/qtest/sgi-wait.h
 tests/qtest/sn-builder-fault-test.c
 tests/qtest/sn-builder-test.c
@@ -1265,6 +1269,7 @@ tests/qtest/sgi-register-reset-test.c
 hw/mips/sgi/mace-serial-dma.c
 hw/mips/sgi/mace-serial-dma.h
 tests/qtest/fixtures/sgi-serial-peer.c
+tests/qtest/fixtures/sgi-tioca-test-machine.c
 tests/qtest/sgi-mace-serial-dma-test.c
 tests/qtest/sgi-o2-platform-inputs-test.c
 hw/mips/sgi/mace-ps2.c
