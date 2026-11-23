@@ -906,7 +906,15 @@ def _networks_for(topology: dict,
                          "offset": 0,
                          "default-address": _mac_text(_BOARD_DEFAULT_MAC)}}]
     if topology["generation"] == "IP20":
-        return []
+        # The Seeq 8003 behind the HPC1; its address is the machine's mac,
+        # which the machine also writes to the EEPROM the PROM reads it from.
+        return [{"kind": "seeq8003-ethernet", "argument": "-netdev ...,id=net0",
+                 "nic-model": "seeq8003", "nic-mac-option": "macaddr",
+                 "index": 0, "interface": "ec0", "default": True,
+                 "required": False,
+                 "mac": {"derived": True, "machine-property": "mac",
+                         "offset": 0,
+                         "default-address": _mac_text(_BOARD_DEFAULT_MAC)}}]
     if topology["generation"] == "IA64":
         # No source gives an Altix station address, so the shared identity
         # rule's default stands in (approximated); each riser takes the next.

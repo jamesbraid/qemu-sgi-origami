@@ -11,12 +11,13 @@ board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
 controller is modelled (:doc:`hardware/mc`), and so are the interrupt
 controller and timer (:doc:`hardware/int2`) and the serial controllers
-(:doc:`hardware/z85c30`), the real-time clock (:doc:`hardware/dp8573a`), and
-the SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`).
-An Entry graphics board can be fitted (:doc:`hardware/lg1`). Its network chip
-and most of its I/O controller are not modelled: their address ranges answer
-through logging placeholders, so the PROM runs until it first needs one of
-them.
+(:doc:`hardware/z85c30`), the real-time clock (:doc:`hardware/dp8573a`), the
+SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`) and the
+Ethernet controller with the HPC1's Ethernet channels
+(:doc:`hardware/seeq8003`). An Entry graphics board can be fitted
+(:doc:`hardware/lg1`). Most of its I/O controller is not modelled: its
+address ranges answer through logging placeholders, so the PROM runs until it
+first needs one of them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -176,13 +177,13 @@ The machine takes ``emu-id``, ``serial``, ``hostid`` and ``mac`` with the
 meaning they have on the other machines whose system id comes from the
 station address (:ref:`sgi-identity`). ``emu-id`` from 0 to 4095 mints an id
 and an address in the emulator layout, and the other three override it.
-``hostids`` reads back the id derived from the address. The model stores
-the inputs and they reach no device or guest: the part that holds the
-address, the serial EEPROM, is not read from its store
-(:ref:`sgi-ip20-nvram`). Whether IRIX takes the host id from the address as
-on the later machines is *unknown* for this board. Using the address
-family's rule is an *approximation*, and the catalogue's host id source
-follows it.
+``hostids`` reads back the id derived from the address. The address is the
+Ethernet controller's station address: the model writes it to the serial
+EEPROM bytes the PROM reads it from (:ref:`seeq8003-station`). The other
+inputs reach no device or guest. Whether IRIX takes the host id from the
+address as on the later machines is *unknown* for this board. Using the
+address family's rule is an *approximation*, and the catalogue's host id
+source follows it.
 
 .. _sgi-ip20-nvram:
 
@@ -190,8 +191,10 @@ Serial EEPROM store
 -------------------
 
 The first HPC1 drives a serial EEPROM of 128 words of 16 bits, 256 bytes
-(*software expectation*, chips ``e644c3abfd7c57aedae77a3943d7c9e0559f973b``,
-a draft; the part is an FM93CS56 or compatible, and no datasheet is held).
+(*software expectation*, chips ``7cb33444`` and ``937cb803``; the
+part is an FM93CS56 or compatible, *inferred* from the instructions the PROM
+issues, and the FM93CS56's own data sheet, :src:`fairchild-fm93cs56-rev-c1`,
+is the source for the protocol, see :doc:`hardware/hpc1`).
 It holds the PROM's environment, including the ``console`` variable and the
 ``netaddr`` record, and the station address, the six-byte ``eaddr`` record
 at byte 250, which the PROM write-protects (*software expectation*,
@@ -202,15 +205,27 @@ address elsewhere in the EEPROM (*unknown*: the offsets are not read).
 
 The catalogue lists the part as the store ``nvram0``, exactly 256 bytes
 (*software expectation*), so a launch can keep the environment and the
-address across runs and ``emu-id`` and ``mac`` have a part to land in. The
-machine takes it as the property ``nvram0``, a block node or drive, refuses a
-node of another size, and gives it to the first HPC1 as that device's
-``drive`` property. A new store starts zero-filled, which fails the PROM's
-checksum like an erased part (*approximation*: an erased part reads all
-ones, which the HPC1 model uses when no store is bound). The HPC1 model has
-no ``drive`` property, so a bound store is neither read nor written: the
-machine warns, and the EEPROM stays in memory (*approximation*). The PROM itself is EPROM, not flash, and is no store: it
-comes in with ``-bios``.
+address across runs. The machine takes it as the property ``nvram0``, a block
+node or drive, and refuses a node of another size or a read-only one. The
+file is the EEPROM: it is read in whole when the machine starts, whatever it
+holds, and every word the guest programs, write-all included, is written
+back to it at once. A new store is zero-filled, which fails the PROM's
+checksum as an erased part would (*approximation*: an erased part reads all
+ones, which the HPC1 model uses when no store is bound). The PROM reinitialises
+an image whose checksum is wrong every time it starts, and the result is now
+kept, so the next start of the same store does not repeat the message. A
+reset keeps the contents. After an incoming migration the machine binds the
+store when it first runs and rewrites it from the EEPROM that came across.
+
+The station address (:ref:`seeq8003-station`) is seeded into bytes 250 to
+255 only where nothing holds one. With no store the machine writes it at
+every start. With a store, an address already in those bytes (anything but
+all zeros or all ones) stands: the Ethernet controller and the host id take
+it, and an explicit ``mac=`` must agree with it or the launch is refused,
+because the PROM does not change the address either. A blank store takes the
+machine's address, from ``mac=`` or derived from ``emu-id``, and keeps it. An
+incoming migration does not look at the file (*approximation*). The PROM
+itself is EPROM, not flash, and is no store: it comes in with ``-bios``.
 
 .. _sgi-ip20-clock:
 
@@ -222,9 +237,8 @@ against INT2's counter 2, which runs at 1 MHz, retries ten times, accepts a
 count of 20 to 400 ticks and otherwise prints "Can't determine CPU speed" and
 takes 75 MHz (*software expectation*, :src:`ip20-prom-4.0.5` addresses
 ``0xbfc2ca70`` and ``0xbfc2b884``). The real board takes about 20 ticks and
-the PROM prints the 50 MHz MasterClock (*software expectation*; draft
-reverse-engineering notes, chips ``25505d6d`` ``platforms/ip20/README.md``,
-pending review). The model counts instructions: with the virtual clock on the
+the PROM prints the 50 MHz MasterClock (*software expectation*; reviewed
+notes, chips ``c9614ee1`` ``platforms/ip20/README.md``). The model counts instructions: with the virtual clock on the
 host's time the loop takes 8 to 48 ticks from run to run, and the PROM does
 not get a stable count. With each instruction worth 2^N nanoseconds, measured on the
 stock PROM 4.0.5D, the loop takes 17 ticks at N of 4, 33 at 5 and 66 at 6, and
@@ -284,7 +298,7 @@ Components and connections
      - PBUS host: SCSI and Ethernet DMA, the serial EEPROM, and the devices
        listed below
      - in part, :doc:`hardware/hpc1`: the endian byte, the parallel buffer
-       pointer, the EEPROM and the board revision
+       pointer, the Ethernet channels, the EEPROM and the board revision
      - *software expectation*
    * - Interrupt controller (INT2) and timer
      - two local interrupt lines and two timer lines, forwarded to the
@@ -303,13 +317,14 @@ Components and connections
        the published sources naming two
      - yes, :doc:`hardware/dp8573a`, as the DP8573A
      - *unknown*
+   * - Ethernet controller
+     - Seeq 8003 behind the HPC1
+     - yes, :doc:`hardware/seeq8003`, with the network back end the ``-nic``
+       option names
+     - *software expectation*
    * - SCSI controller
      - a WD33C93 behind the HPC1 (:doc:`hardware/wd33c93`)
      - yes
-     - *software expectation*
-   * - Ethernet controller
-     - behind the HPC1
-     - no
      - *software expectation*
    * - GIO graphics slot and option slots
      - 32-bit GIO; graphics probed at the slot base
@@ -321,9 +336,10 @@ Components and connections
      - *software expectation*
 
 The model builds the processor, the memory controller with its memory, the
-first HPC1's core, INT2, two serial controllers, the real-time clock, the SCSI
-controller and the PROM. Every other chip is an address range that logs the
-guest's access (:ref:`sgi-ip20-model-limits`).
+first HPC1's core and its SCSI and Ethernet channels, INT2, two serial
+controllers, the real-time clock, the SCSI controller, the Ethernet controller
+and the PROM. Every other chip is an address range that logs the guest's
+access (:ref:`sgi-ip20-model-limits`).
 
 .. _sgi-ip20-address-map:
 
@@ -421,9 +437,15 @@ through (:doc:`hardware/hpc1`), so the PROM passes it. It then tests the
 serial controllers (:doc:`hardware/z85c30`) and prints on the console
 channel, its power-on test messages first, through the control port. On the
 model, with that channel attached, the PROM rewrites its blank NVRAM, passes
-its SCSI test and lists the disks and CD-ROM on the bus in ``hinv``, reports
-failed keyboard and mouse tests, waits at a prompt for a key, then offers its
-maintenance menu and :term:`Command Monitor` on the serial line.
+its SCSI test and lists the disks and CD-ROM on the bus in ``hinv``, prints
+"Cannot connect to keyboard -- check the cable." because no keyboard model
+exists, and then offers its maintenance menu and :term:`Command Monitor` on
+the serial line. Only a failed SCSI test, with no disk or CD-ROM attached,
+makes it report "Diagnostics failed." and wait at a prompt for a key. From
+the monitor ``boot -f dksc(0,4,8)sashARCS`` loads the standalone shell from
+an IRIX 4.0.5 CD-ROM at SCSI ID 4, which needs 512-byte blocks, and
+``boot -f bootp()server:file`` fetches a file over BOOTP and TFTP (observed
+by hand, not by a test).
 
 The PROM measures the processor's speed by timing a counted loop against
 INT2's timer. It accepts a count of 20 to 400 timer ticks and tries ten
@@ -497,12 +519,15 @@ Model limits
   first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``,
   the first HPC1 at ``0x1fb80000``, INT2 at ``0x1fb801c0``, two serial
   controllers at ``0x1fb80d00`` and ``0x1fb80d10``, the real-time clock at
-  ``0x1fb80e00`` and nothing else.
+  ``0x1fb80e00``, the Ethernet controller's registers at ``0x1fb80100`` and
+  nothing else.
 - The graphics window answers a read that no board claims with zero and
   drops a write, and the option slots take a write and bus-error a read
-  (:ref:`sgi-ip20-gio`). Neither logs.
-- The first HPC1 models four registers and logs the rest of its window as
-  placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
+  (:ref:`sgi-ip20-gio`). A dropped write is logged once for each address,
+  up to a cap, with ``-d unimp``.
+- The first HPC1 models the endian byte, the parallel pointer, the SCSI and
+  Ethernet channels, the auxiliary byte with the EEPROM and the board
+  revision, and logs the rest of its window as placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
   third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes, the
   two serial controllers' 32 and the clock's 128 lie inside the first
   HPC1's window and take precedence over it.
@@ -512,10 +537,10 @@ Model limits
 - INT2's four outputs reach the processor's IP2 to IP5 through the memory
   controller, and only while its interrupt-enable bit is set
   (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
-  graphics-DMA output and the serial controllers drive INT2 source lines and
-  nothing drives IP6, so only INT2's timer interrupts, that DMA interrupt and
-  the serial interrupt can reach the processor. No guest has booted on this
-  machine.
+  graphics-DMA output, the serial controllers, the SCSI chip and the HPC1's
+  Ethernet channel drive INT2 source lines and nothing drives IP6, so only
+  INT2's timer interrupts and those four sources can reach the processor. No
+  guest has booted on this machine.
 
 .. _sgi-ip20-interrupt-wiring:
 
@@ -533,7 +558,10 @@ local 1, IP4 to counter 0 and IP5 to counter 1) and *inferred* for the
 controller's line numbering. The controller's graphics-DMA output drives INT2
 local 0 bit 4 (*software expectation*). The two serial controllers'
 interrupt outputs, ORed, drive INT2 local 0 bit 5 (*software expectation*,
-:ref:`z85c30-interrupts`).
+:ref:`z85c30-interrupts`), the SCSI chip's interrupt drives bit 2
+(:doc:`hardware/wd33c93`) and the HPC1's Ethernet channel interrupt bit 3
+(:ref:`sgi-hpc1-lines`), as the kernel registers them (*software
+expectation*: vectors 2 and 3).
 
 The reviewed pages leave open which two further sources use the controller's
 lines 4 and 5 (they carry no INT2 output), and whether the controller or
@@ -560,8 +588,10 @@ set, and that the controller's bank word reads back. It starts no stock PROM.
 ``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`) and
 ``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`),
 ``tests/qtest/z85c30-test.c`` and ``tests/qtest/sgi-indigo-r4000-scc-test.c``
-the serial controllers (:doc:`hardware/z85c30`) and
-``tests/qtest/sgi-lg1-test.c`` the Entry board (:doc:`hardware/lg1`).
+the serial controllers (:doc:`hardware/z85c30`),
+``tests/qtest/seeq8003-test.c`` the Ethernet controller and the HPC1's
+channels (:ref:`seeq8003-tests`) and ``tests/qtest/sgi-lg1-test.c`` the
+Entry board (:doc:`hardware/lg1`).
 
 .. _sgi-ip20-unknowns:
 
@@ -581,8 +611,9 @@ Open questions
   on this board.
 - Which bank layouts of more than one bank boot, and the PROM's behaviour
   with a total above 256 MiB, where the notes report a failure.
-- What the host id derives from (:ref:`sgi-ip20-identity`), and where the
-  other boards of the family keep the station address.
+- What the host id derives from (:ref:`sgi-ip20-identity`). The board keeps
+  its station address in the serial EEPROM (:ref:`seeq8003-station`);
+  where the other boards of the family keep it is *unknown*.
 - Which serial controller channel is connector 2 of the two the owner's guide
   labels, and which are the keyboard and the mouse
   (:ref:`z85c30-console`).

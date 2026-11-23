@@ -119,6 +119,7 @@ I/O and system control
    hardware/z85c30
    hardware/dp8573a
    hardware/wd33c93
+   hardware/seeq8003
    hardware/baseio
    hardware/ioc3-boards
    hardware/mscsi

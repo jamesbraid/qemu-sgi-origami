@@ -16,3 +16,6 @@ config X_DP8573A_RUST
 
 config X_SGI_LG1_RUST
     bool
+
+config X_SEEQ8003_RUST
+    bool

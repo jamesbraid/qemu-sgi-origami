@@ -7,10 +7,13 @@ Running the Indigo
 
 The ``indigo-r4000`` machine builds one IP20 board with one R4000 processor,
 main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
-(:doc:`ip20`). Every other chip of the board is a logging placeholder, so
-the PROM runs only until it first needs one. No test starts the
-stock PROM; a qtest starts the machine on a stand-in image and checks the
-memory map (:ref:`sgi-running`).
+(:doc:`ip20`). It models the memory controller, INT2 and its timer, the first
+HPC1 with its serial controllers, real-time clock, SCSI controller and
+Ethernet controller, and an optional Entry graphics board; the rest of the
+board is logging placeholders. The stock PROM, run by hand, reaches its
+monitor and the standalone shell from a CD-ROM (:ref:`sgi-ip20-firmware`);
+no test starts it. Qtests start the machine on stand-in images
+(:ref:`sgi-running`).
 
 Selections
 ----------
@@ -27,8 +30,10 @@ Inputs and devices
 The machine refuses to start without ``-bios``, and refuses an image that
 is not 524288 bytes.
 
-``emu-id``, ``serial``, ``hostid`` and ``mac`` are accepted as on the other
-machines and kept without effect (:ref:`sgi-ip20-identity`).
+``emu-id``, ``serial`` and ``hostid`` are accepted as on the other machines
+and kept without effect. ``mac`` is the Ethernet controller's station
+address: it is written to the serial EEPROM, where the PROM reads it, and the
+host id derives from it (:ref:`sgi-ip20-identity`, :ref:`sgi-ip20-nvram`).
 
 Start the PROM
 --------------
@@ -43,8 +48,20 @@ The catalogue lists the board's two serial connectors as lines:
 them with ``-serial chardev:serial_1`` and ``-serial chardev:serial_2``,
 in that order, and with ``-serial none`` the PROM prints nowhere.
 
+Disks and a CD-ROM go on the SCSI controller's bus, ``scsi.0``. The PROM
+boots an IRIX 4.0.5 CD-ROM only with 512-byte blocks::
+
+    -drive file=disk.img,format=raw,if=none,id=d1 \
+    -device scsi-hd,bus=scsi.0,scsi-id=1,drive=d1 \
+    -drive file=irix.iso,format=raw,if=none,id=cd,readonly=on \
+    -device scsi-cd,bus=scsi.0,scsi-id=4,drive=cd,logical_block_size=512,physical_block_size=512
+
+``-device sgi-lg1`` fits an Entry graphics board (:doc:`hardware/lg1`), and
+``-nic user,model=seeq8003`` gives the Ethernet controller a network.
+
 To keep the serial EEPROM in a file, create it with
-``qemu-sgi-machine-init`` and bind it as ``nvram0``
+``qemu-sgi-machine-init`` and bind it as ``nvram0``. The file is the EEPROM:
+what the PROM programs into it stays for the next start
 (:ref:`sgi-ip20-nvram`)::
 
     qemu-sgi-machine-init --machine indigo-r4000 state

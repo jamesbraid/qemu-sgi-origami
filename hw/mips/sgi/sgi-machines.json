@@ -5990,7 +5990,24 @@
       },
       "needs-debug-leds-off": false,
       "netboot-adapter": "none",
-      "networks": [],
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ec0",
+          "kind": "seeq8003-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "seeq8003",
+          "required": false
+        }
+      ],
       "nodes": 1,
       "processor": {
         "cache-mib": 1,

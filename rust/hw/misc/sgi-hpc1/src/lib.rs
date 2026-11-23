@@ -4,6 +4,7 @@
 //! pointer, the serial EEPROM and the board revision; the rest is logged.
 
 pub mod device;
+pub mod enet_dma;
 pub mod regs;
 pub mod scsi_dma;
 pub mod state;

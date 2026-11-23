@@ -1,14 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
-/*
- * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
- * memory, the interrupt controller, the first HPC1 with its serial and SCSI
- * controllers, its real-time clock, the GIO graphics window with up to two
- * Entry boards and the stock boot PROM. The other chips behind the HPC1 are
- * placeholders that log every guest access.
- * Parts the catalogue lists come from it; the board is described in
- * docs/system/mips/sgi/ip20.rst.
- */
+/* Indigo R4000 (IP20), described in docs/system/mips/sgi/ip20.rst. */
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 #include "qemu/datadir.h"
@@ -16,6 +8,8 @@
 #include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "block/block.h"
+#include "system/block-backend.h"
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
 #include "hw/core/hotplug.h"
@@ -28,6 +22,7 @@
 #include "hw/display/sgi-lg1.h"
 #include "hw/misc/sgi-hpc1.h"
 #include "hw/misc/sgi-mc.h"
+#include "hw/net/seeq8003.h"
 #include "hw/scsi/wd33c93.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
@@ -39,6 +34,7 @@
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-storage.h"
+#include "net/net.h"
 #include "net/util.h"
 
 #define INDIGO_MC_BASE    0x1fa00000ULL
@@ -61,6 +57,9 @@
 /* The WD33C93's two byte ports, and its interrupt in INT2 local 0. */
 #define INDIGO_SCSI_OFFSET 0x120
 #define INDIGO_INT2_SCSI 2
+/* The Ethernet chip's eight registers, and its interrupt in INT2 local 0. */
+#define INDIGO_ENET_OFFSET 0x100
+#define INDIGO_INT2_ENET 3
 /* The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head. */
 #define INDIGO_GFX_BASE   0x1f000000ULL
 #define INDIGO_GFX_SIZE   (4 * MiB)
@@ -93,11 +92,17 @@ typedef struct IndigoMachineState {
     IndigoGioWindow gfx_window;
     IndigoGioWindow option_window;
     unsigned lg1_heads;
-    /* mac=, or NULL for the derived default; reaches no device yet. */
+    /* mac=, or NULL for the derived default. */
     char *mac;
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node or drive it binds. */
     GHashTable *storage;
+    /*
+     * nvram0's block backend, or NULL without a store (or before an
+     * incoming migration has finished).
+     */
+    BlockBackend *nvram;
+    DeviceState *nvram_hpc1;
 } IndigoMachineState;
 
 /* An unclaimed read in the graphics window gives 0; a write is dropped. */
@@ -178,27 +183,95 @@ static const SGIModelNode *indigo_node(void)
 }
 
 /* An HPC1 window at @base; an empty slot bus-errors, so software sees it. */
-static void indigo_create_hpc1(MachineState *machine, const char *name,
-                               hwaddr base, bool present, const char *nvram)
+static DeviceState *indigo_create_hpc1(MachineState *machine,
+                                       const char *name, hwaddr base,
+                                       bool present)
 {
     DeviceState *hpc1 = qdev_new("sgi-hpc1");
     SysBusDevice *sbd = SYS_BUS_DEVICE(hpc1);
 
     qdev_prop_set_bit(hpc1, "present", present);
-    if (nvram) {
-        /* The EEPROM is the first HPC1's; the device takes it as "drive". */
-        if (object_property_find(OBJECT(hpc1), "drive")) {
-            object_property_set_str(OBJECT(hpc1), "drive", nvram,
-                                    &error_fatal);
-        } else {
-            warn_report("indigo-r4000: nvram0 is bound but the HPC1 model "
-                        "has no drive property, so its EEPROM stays in "
-                        "memory");
-        }
-    }
     object_property_add_child(OBJECT(machine), name, OBJECT(hpc1));
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map_overlap(sbd, 0, base, -1);
+    return hpc1;
+}
+
+/* A word the guest programmed into the EEPROM goes to the store at once. */
+static void indigo_nvram_write(void *opaque, unsigned word, uint16_t value)
+{
+    uint8_t bytes[2] = { value >> 8, value };
+    int ret = blk_pwrite(opaque, 2 * word, sizeof(bytes), bytes, 0);
+
+    if (ret < 0) {
+        error_report_once("indigo-r4000: cannot write nvram0: %s",
+                          strerror(-ret));
+    }
+}
+
+/* nvram0 is the EEPROM: read in whole, every programmed word written back. */
+static BlockBackend *indigo_open_nvram(const char *node, DeviceState *hpc1)
+{
+    BlockDriverState *bs = bdrv_lookup_bs(node, node, &error_fatal);
+    BlockBackend *blk;
+
+    if (bdrv_is_read_only(bs)) {
+        error_setg(&error_fatal, "indigo-r4000: nvram0 needs a writable node");
+    }
+    blk = blk_new(qemu_get_aio_context(),
+                  BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE, BLK_PERM_ALL);
+    if (blk_insert_bs(blk, bs, &error_fatal) < 0 ||
+        blk_attach_dev(blk, hpc1) < 0) {
+        error_setg(&error_fatal, "indigo-r4000: cannot attach nvram0");
+    }
+    return blk;
+}
+
+/* After an incoming migration the node is inactive: bind it on first run. */
+static void indigo_nvram_late(void *opaque, bool running, RunState state)
+{
+    IndigoMachineState *s = opaque;
+
+    if (running && !s->nvram) {
+        s->nvram = indigo_open_nvram(sgi_storage_node(s->storage, "nvram0"),
+                                     s->nvram_hpc1);
+        sgi_hpc1_set_nvram_writer(s->nvram_hpc1, indigo_nvram_write, s->nvram);
+        sgi_hpc1_flush_nvram(s->nvram_hpc1);
+    }
+}
+
+static void indigo_bind_nvram(IndigoMachineState *s, DeviceState *hpc1)
+{
+    const char *node = sgi_storage_node(s->storage, "nvram0");
+    uint8_t image[256];
+    int ret;
+
+    if (!node) {
+        return;
+    }
+    if (runstate_check(RUN_STATE_INMIGRATE)) {
+        s->nvram_hpc1 = hpc1;
+        qemu_add_vm_change_state_handler(indigo_nvram_late, s);
+        return;
+    }
+    s->nvram = indigo_open_nvram(node, hpc1);
+    ret = blk_pread(s->nvram, 0, sizeof(image), image, 0);
+    if (ret < 0) {
+        error_setg_errno(&error_fatal, -ret,
+                         "indigo-r4000: cannot read nvram0");
+    }
+    sgi_hpc1_load_nvram(hpc1, image);
+    sgi_hpc1_set_nvram_writer(hpc1, indigo_nvram_write, s->nvram);
+}
+
+/* An EEPROM that never held an address reads all zeros or all ones. */
+static bool indigo_blank_address(const uint8_t *a)
+{
+    static const uint8_t zero[6], ones[6] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    };
+
+    return !memcmp(a, zero, 6) || !memcmp(a, ones, 6);
 }
 
 /*
@@ -282,6 +355,70 @@ static void indigo_create_scsi(MachineState *machine, DeviceState *int2)
     sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_SCSI_DMA_RUN,
                        qdev_get_gpio_in(chip, WD33C93_GPIO_DMA_RUN));
     wd33c93_set_dma(WD33C93(chip), sgi_hpc1_scsi_dma, hpc1);
+}
+
+/*
+ * The Ethernet controller over the first HPC1's window. The station address
+ * goes into the EEPROM, where the PROM reads it; the chip's own copy comes
+ * from the guest. A -nic mac= that differs from it is refused.
+ */
+static void indigo_create_enet(MachineState *machine, DeviceState *int2)
+{
+    IndigoMachineState *s = (IndigoMachineState *)machine;
+    DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
+                                                             "hpc1"));
+    DeviceState *nic = qdev_new(TYPE_SEEQ8003);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(nic);
+    g_autofree char *text = sgi_board_mac(s->mac, &s->identity.id, 0,
+                                          &error_fatal);
+    NICInfo *nd = qemu_find_nic_info(TYPE_SEEQ8003, true, NULL);
+    MACAddr address;
+    uint8_t stored[6];
+    bool seed = true;
+
+    net_parse_macaddr(address.a, text);
+    if (s->nvram) {
+        sgi_hpc1_get_eaddr(hpc1, stored);
+        if (!indigo_blank_address(stored)) {
+            /* The store's address stands: the PROM does not change it. */
+            if (s->mac && memcmp(stored, address.a, sizeof(stored))) {
+                error_setg(&error_fatal, "indigo-r4000: mac=%s conflicts "
+                           "with the station address %02x:%02x:%02x:%02x:"
+                           "%02x:%02x that nvram0 holds; drop mac= or use "
+                           "a new store", text, stored[0], stored[1],
+                           stored[2], stored[3], stored[4], stored[5]);
+            }
+            memcpy(address.a, stored, sizeof(stored));
+            g_free(s->mac);
+            s->mac = g_strdup_printf("%02x:%02x:%02x:%02x:%02x:%02x",
+                                     stored[0], stored[1], stored[2],
+                                     stored[3], stored[4], stored[5]);
+            g_free(text);
+            text = g_strdup(s->mac);
+            seed = false;
+        }
+    }
+    if (nd && !nd->mac_generated &&
+        memcmp(nd->macaddr.a, address.a, sizeof(address.a))) {
+        error_setg(&error_fatal, "indigo: -nic mac= conflicts with the "
+                   "machine's address %s; set the machine's mac= instead",
+                   text);
+    }
+    qemu_configure_nic_device(nic, true, NULL);
+    qdev_prop_set_macaddr(nic, "mac", address.a);
+    object_property_add_child(OBJECT(machine), "enet", OBJECT(nic));
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, INDIGO_HPC1_BASE + INDIGO_ENET_OFFSET);
+    seeq8003_set_hpc1(SEEQ8003(nic), hpc1);
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_ENET_RESET,
+                       qdev_get_gpio_in(nic, SEEQ8003_GPIO_RESET));
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_ENET_TX_RUN,
+                       qdev_get_gpio_in(nic, SEEQ8003_GPIO_TX_RUN));
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_ENET_IRQ,
+                       qdev_get_gpio_in(int2, INDIGO_INT2_ENET));
+    if (seed) {
+        sgi_hpc1_set_eaddr(hpc1, address.a);
+    }
 }
 
 static void indigo_cpu_reset(void *opaque)
@@ -443,16 +580,16 @@ static void indigo_init(MachineState *machine)
     memory_region_add_subregion(system, 0, &s->ram_alias);
 
     indigo_create_gio(s);
-    indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true,
-                       sgi_storage_node(s->storage, "nvram0"));
+    indigo_bind_nvram(s, indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE,
+                                            true));
     indigo_create_hpc1(machine, "hpc1-second", INDIGO_HPC1_SECOND_BASE,
-                       false, NULL);
-    indigo_create_hpc1(machine, "hpc1-third", INDIGO_HPC1_THIRD_BASE, false,
-                       NULL);
+                       false);
+    indigo_create_hpc1(machine, "hpc1-third", INDIGO_HPC1_THIRD_BASE, false);
     int2 = indigo_create_int2(machine, cpu, mc);
     indigo_create_scc(machine, int2);
     indigo_create_rtc(machine);
     indigo_create_scsi(machine, int2);
+    indigo_create_enet(machine, int2);
 }
 
 static uint64_t indigo_default_ram(const SGIModelNode *node)
@@ -485,7 +622,7 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = indigo_default_ram(node);
     mc->default_ram_id = "indigo.ram";
     sgi_board_mac_class_add_property(oc, offsetof(IndigoMachineState, mac),
-        "Station address, kept with the identity inputs; it feeds no device");
+        "Station address of the Ethernet controller, kept with the identity inputs");
     sgi_board_identity_class_add_properties(oc,
         offsetof(IndigoMachineState, identity), indigo_hostids);
     /* The catalogue's one writable store, the HPC1's serial EEPROM. */

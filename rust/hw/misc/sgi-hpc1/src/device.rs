@@ -20,8 +20,9 @@ use system::{
 use util::prelude::*;
 
 use crate::{
+    enet_dma::EnetDma,
     scsi_dma::ScsiDma,
-    state::{Note, Regs, WINDOW},
+    state::{image_word, Image, Note, Regs, WINDOW, WORDS},
 };
 
 ::trace::include_trace!("hw_misc");
@@ -46,6 +47,13 @@ const MEMTX_ERROR: MemTxResult = 1;
 /// The most distinct accesses logged, so a polling loop cannot fill the log.
 const LOG_LIMIT: usize = 256;
 
+/// The machine's hook for a word the guest programmed into the EEPROM.
+#[derive(Clone, Copy)]
+struct NvramSink {
+    write: unsafe extern "C" fn(*mut c_void, c_uint, u16),
+    opaque: *mut c_void,
+}
+
 /// Each refused access is logged once per word, direction and cause.
 #[derive(Default)]
 struct Logged {
@@ -63,6 +71,12 @@ pub struct Hpc1State {
     scsi: Migratable<BqlRefCell<ScsiDma>>,
     /// Sysbus interrupts: 0 holds the SCSI chip in reset, 1 says its DMA runs.
     scsi_out: [InterruptSource; 2],
+    /// Where programmed EEPROM words are persisted, once the machine says.
+    nvram: BqlCell<Option<NvramSink>>,
+    enet: Migratable<BqlRefCell<EnetDma>>,
+    /// Sysbus interrupts, after the SCSI two: 2 holds the Ethernet chip in
+    /// reset, 3 says its transmit channel runs, 4 is the channel's interrupt.
+    enet_out: [InterruptSource; 3],
     /// False for a slot with no controller in it.
     #[property(default = true)]
     present: bool,
@@ -108,6 +122,41 @@ impl Hpc1State {
         result
     }
 
+    /// Run @f on the Ethernet channels, then drive their lines from what changed.
+    fn enet_edit<R>(&self, f: impl FnOnce(&mut EnetDma) -> R) -> R {
+        let before = self.enet.borrow().lines();
+        let result = f(&mut self.enet.borrow_mut());
+        let after = self.enet.borrow().lines();
+        for (n, (was, now)) in [
+            (before.0, after.0),
+            (before.1, after.1),
+            (before.2, after.2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if was != now {
+                self.enet_out[n].set(now);
+            }
+        }
+        result
+    }
+
+    /// Hand every EEPROM word that differs from @before, or all of them for
+    /// None, to the machine.
+    fn persist(&self, before: Option<&Image>) {
+        let Some(sink) = self.nvram.get() else {
+            return;
+        };
+        let after = self.regs.borrow().image();
+        for addr in 0..WORDS {
+            if before.is_none_or(|b| image_word(b, addr) != image_word(&after, addr)) {
+                // SAFETY: the machine gave a hook that takes its own opaque.
+                unsafe { (sink.write)(sink.opaque, addr as c_uint, image_word(&after, addr)) }
+            }
+        }
+    }
+
     fn read(&self, off: hwaddr, size: u32) -> Option<u32> {
         if !self.present {
             trace::trace_sgi_hpc1_empty_slot(off, false);
@@ -115,6 +164,9 @@ impl Hpc1State {
         }
         if ScsiDma::handles(off) {
             return Some(self.scsi.borrow().read(off, size));
+        }
+        if EnetDma::handles(off) {
+            return Some(self.enet.borrow().read(off, size));
         }
         let (value, note) = self.regs.borrow().read(off, size, self.board_rev);
         trace::trace_sgi_hpc1_access(false, off, size, value);
@@ -135,13 +187,19 @@ impl Hpc1State {
             }
             return true;
         }
+        if EnetDma::handles(off) {
+            self.enet_edit(|d| d.write(off, size, value));
+            return true;
+        }
         let mut regs = self.regs.borrow_mut();
         let led = regs.led();
+        let before = regs.image();
         let note = regs.write(off, size, value);
         if regs.led() != led {
             trace::trace_sgi_hpc1_led(regs.led());
         }
         drop(regs);
+        self.persist(Some(&before));
         self.log("write", off, note);
         true
     }
@@ -163,11 +221,17 @@ impl Hpc1State {
         uninit_field_mut!(*this, logged).write(Default::default());
         uninit_field_mut!(*this, scsi).write(Default::default());
         uninit_field_mut!(*this, scsi_out).write(Default::default());
+        uninit_field_mut!(*this, nvram).write(Default::default());
+        uninit_field_mut!(*this, enet).write(Default::default());
+        uninit_field_mut!(*this, enet_out).write(Default::default());
     }
 
     fn post_init(&self) {
         self.init_mmio(&self.iomem);
         for irq in &self.scsi_out {
+            self.init_irq(irq);
+        }
+        for irq in &self.enet_out {
             self.init_irq(irq);
         }
     }
@@ -180,6 +244,18 @@ impl Hpc1State {
     fn reset_hold(&self, _type: ResetType) {
         self.regs.borrow_mut().reset();
         self.scsi_edit(ScsiDma::reset);
+        self.enet_edit(EnetDma::reset);
+    }
+
+    /// Drive the lines to what the loaded state says.
+    fn post_load(&self, _version_id: u8) -> Result<(), migration::Infallible> {
+        let (reset, run, int) = self.enet.borrow().lines();
+        for (out, level) in self.enet_out.iter().zip([reset, run, int]) {
+            out.set(level);
+        }
+        // The store must agree with the EEPROM that came across.
+        self.persist(None);
+        Ok(())
     }
 
     fn class_init(klass: &mut <Self as ObjectType>::Class) {
@@ -269,6 +345,130 @@ pub unsafe extern "C" fn sgi_hpc1_scsi_dma(
     moved as u32
 }
 
+/// Gather the next frame the transmit channel holds into `buf` and return its
+/// length; 0 when the channel has stopped.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `buf` to `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_enet_tx_fetch(
+    s: *const Hpc1State,
+    buf: *mut u8,
+    cap: u32,
+) -> u32 {
+    // SAFETY: the caller passes a valid device and buffer.
+    let (s, buf) = unsafe { (&*s, std::slice::from_raw_parts_mut(buf, cap as usize)) };
+    let little = s.regs.borrow().enet_little();
+    let (len, note) = s.enet_edit(|d| d.tx_fetch(little, buf));
+    if let Some(why) = note {
+        log_ln!(Log::GuestError, "sgi-hpc1: Ethernet DMA: {why}");
+    }
+    len as u32
+}
+
+/// Record the chip's status for the frame just sent.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_enet_tx_done(s: *const Hpc1State, status: u8, interrupt: bool) {
+    // SAFETY: the caller passes a valid device.
+    let s = unsafe { &*s };
+    s.enet_edit(|d| d.tx_done(status, interrupt));
+}
+
+/// Put a received frame and the chip's status into the receive chain; false
+/// when it was dropped.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `frame` to `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_enet_rx(
+    s: *const Hpc1State,
+    frame: *const u8,
+    len: u32,
+    status: u8,
+    interrupt: bool,
+) -> bool {
+    // SAFETY: the caller passes a valid device and frame.
+    let (s, frame) = unsafe { (&*s, std::slice::from_raw_parts(frame, len as usize)) };
+    let little = s.regs.borrow().enet_little();
+    let (taken, note) = s.enet_edit(|d| d.rx(little, frame, status, interrupt));
+    if let Some(why) = note {
+        log_ln!(Log::GuestError, "sgi-hpc1: Ethernet DMA: {why}");
+    }
+    taken
+}
+
+/// Put the station address in the EEPROM's Ethernet address bytes.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `mac` to six bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_set_eaddr(s: *const Hpc1State, mac: *const u8) {
+    // SAFETY: the caller passes a valid device and six bytes.
+    let (s, mac) = unsafe { (&*s, &*mac.cast::<[u8; 6]>()) };
+    let before = s.regs.borrow().image();
+    s.regs.borrow_mut().set_eaddr(mac);
+    s.persist(Some(&before));
+}
+
+/// Replace the EEPROM with the 256 bytes of the machine's store.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `bytes` to 256 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_load_nvram(s: *const Hpc1State, bytes: *const u8) {
+    // SAFETY: the caller passes a valid device and 256 bytes.
+    let (s, bytes) = unsafe { (&*s, &*bytes.cast::<[u8; 2 * WORDS]>()) };
+    s.regs.borrow_mut().load_nvram(bytes);
+}
+
+/// Give the EEPROM a hook that persists each word the guest programs.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `write` must accept `opaque` for as long as
+/// the device lives.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_set_nvram_writer(
+    s: *const Hpc1State,
+    write: unsafe extern "C" fn(*mut c_void, c_uint, u16),
+    opaque: *mut c_void,
+) {
+    // SAFETY: the caller passes a valid device.
+    let s = unsafe { &*s };
+    s.nvram.set(Some(NvramSink { write, opaque }));
+}
+
+/// Hand the persistence hook every EEPROM word.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_flush_nvram(s: *const Hpc1State) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.persist(None);
+}
+
+/// Read the station address out of the EEPROM's bytes 250 to 255.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `mac` to six writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_get_eaddr(s: *const Hpc1State, mac: *mut u8) {
+    // SAFETY: the caller passes a valid device and six bytes.
+    let (s, mac) = unsafe { (&*s, &mut *mac.cast::<[u8; 6]>()) };
+    *mac = s.regs.borrow().eaddr();
+}
+
 qom_isa!(Hpc1State: SysBusDevice, DeviceState, Object);
 
 unsafe impl ObjectType for Hpc1State {
@@ -292,7 +492,9 @@ const VMSTATE_SGI_HPC1: VMStateDescription<Hpc1State> =
         .fields(vmstate_fields! {
             vmstate_of!(Hpc1State, regs),
             vmstate_of!(Hpc1State, scsi),
+            vmstate_of!(Hpc1State, enet),
         })
+        .post_load(&Hpc1State::post_load)
         .build();
 
 impl DeviceImpl for Hpc1State {
