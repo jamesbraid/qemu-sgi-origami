@@ -1488,6 +1488,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``xbridge-asic-spec-0.5``
    *XBridge ASIC Specification, Revision 0.5 for Rev A silicon*. Silicon Graphics. Asic spec, cited by page. `<https://www.mrynet.com/FTP/Hardware/sgi/SGI-Xbridge_ASIC_Specification-Revision_0.5_for_Rev_A_Si-19980611.pdf>`__ SHA-256 ``a6a462d72148a3ce545a0ea3d82174f10b1a6cb5c9e42cc49506536193475d8d``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-zilog-z85c30-ps011708:
+
+``zilog-z85c30-ps011708``
+   *Z80C30/Z85C30 CMOS SCC Serial Communications Controller, product specification PS011708-0115*. Zilog. Part datasheet, cited by page. `<https://www.zilog.com/docs/serial/ps0117.pdf>`__ Archived copy: `<https://web.archive.org/web/2020id_/https://www.zilog.com/docs/serial/ps0117.pdf>`__ SHA-256 ``feb4b46341bf20cab3ce5e555b02b7c13e1c2422cb12a9ba2dbfa121d0a34faa``. Published; may be quoted.
+
 Firmware images
 ---------------
 

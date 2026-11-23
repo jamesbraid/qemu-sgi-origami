@@ -44,6 +44,14 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/int2.rst#sgi-int2]
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/hardware/int2.rst#sgi-int2"]
+    - id: scc
+      name: Z85C30 serial controllers
+      kind: io-controller
+      parent: ip20-board
+      hardware_kind: z85c30
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/z85c30.rst#z85c30]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/z85c30.rst#z85c30"]
     buses:
     - id: sysad
       name: Processor system interface

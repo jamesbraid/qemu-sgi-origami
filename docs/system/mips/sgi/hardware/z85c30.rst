@@ -1,0 +1,251 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _z85c30:
+
+=========================================
+Z85C30: serial communications controller
+=========================================
+
+Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board.
+
+.. seealso::
+
+   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which
+   decodes the window the controllers sit in, and :doc:`int2`, which takes
+   their interrupt.
+
+.. warning::
+
+   Draft contract, pending independent review of chips ``e644c3ab``. The
+   facts about where the controllers sit in the HPC1's window, which block
+   and channel is the console and which line carries the interrupt come from
+   that reverse-engineering page, a local commit that has not been pushed or
+   reviewed, so a reviewer must re-check each of them against it. What the
+   chip itself does comes from its published datasheet and does not depend on
+   that review.
+
+The Z85C30 is Zilog's CMOS serial communications controller: two
+independent serial channels, A and B, behind four byte-wide registers, one
+shared interrupt output and a baud rate generator in each channel. The
+Indigo has three of them behind the first HPC1. QEMU models each as an
+instance of ``escc``, the Z8530 family device already in the tree
+(``hw/char/escc.c``), wired by the ``indigo-r4000`` machine; it adds no device of
+its own. Only the asynchronous mode the stock :term:`PROM` uses is
+exercised.
+
+.. _z85c30-sources:
+
+Sources
+=======
+
+The chip's behaviour is from its datasheet, :src:`zilog-z85c30-ps011708`,
+cited by the document's own page numbers. Where the three controllers sit,
+which of them carries the console and which interrupt line they share come
+from the reverse-engineering notes read at commit
+``e644c3abfd7c57aedae77a3943d7c9e0559f973b`` of the chips repository
+(``devices/hpc1`` and ``questions/hpc1.md``), a draft that is not on the
+repository's trunk, and from ``platforms/ip20/interrupts.md`` and
+``platforms/ip20/prom-software.md`` on its trunk. They cite the IRIX 6.5
+IP20 kernel and drivers, a disassembly of the stock IP20 PROM, part
+070-8116-004 (:src:`ip20-prom-4.0.5`), and the public NetBSD ``sgimips``
+drivers. As on :doc:`hpc1`, their grade *established* from a shipped binary
+or header is a *software expectation* here.
+
+No Indigo document gives the controller's clock, its keyboard and mouse
+channels or its wiring beyond the notes. Nothing has been measured on a
+board.
+
+.. _z85c30-identity:
+
+Identity and placement
+======================
+
+Three Z85C30 controllers occupy the 16-byte blocks at ``+0xd00``, ``+0xd10``
+and ``+0xd20`` of the first HPC1's window, physical ``0x1fb80d00``,
+``0x1fb80d10`` and ``0x1fb80d20`` (*software expectation*). The fourth block,
+at ``+0xd30``, holds the headphone gain converters, not a controller
+(*software expectation*); it stays a placeholder of :doc:`hpc1`. The three
+controllers' windows lie over the HPC1's, so a controller's 16 bytes answer
+as the controller and the rest of the window as the HPC1.
+
+The chip has four registers, and each sits in its own 32-bit slot with the
+byte in bits 7 to 0, which a big-endian processor addresses at the slot's
+offset plus 3 (*software expectation*; the serial driver's port table and the
+PROM's own table list the twelve addresses ``+0xd03`` to ``+0xd2f`` in steps
+of four). Offsets are from the start of a block:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset
+     - Register
+     - Rating
+   * - ``0x03``
+     - channel B control: the pointer register, WR0 and RR0
+     - *software expectation*
+   * - ``0x07``
+     - channel B data
+     - *software expectation*
+   * - ``0x0b``
+     - channel A control
+     - *software expectation*
+   * - ``0x0f``
+     - channel A data
+     - *software expectation*
+
+The chip tells the channels apart with its A/B pin and data from control
+with its D/C pin :src:`zilog-z85c30-ps011708 p. 8, 9` (*established*). Address bit 3 of the
+block is the first and bit 2 the second (*inferred*: the register order
+above, from the notes, fixes them). The model decodes the same two bits and
+ignores bits 1 and 0, so any byte lane of a slot reaches its register
+(*approximation*: what the other three bytes of a slot do is *unknown*).
+
+The model's controllers are byte devices. A halfword or word access by the
+processor reaches one as a byte access per byte, each at its own address, so
+a word read of a control register repeats the read and the pointer reset four
+times and a word read of a data register takes the receive byte once for each
+byte (*approximation*: no source says what the board does, and the PROM and
+the drivers the notes cite use bytes).
+
+.. _z85c30-registers:
+
+Chip registers
+==============
+
+The data register of a channel is addressed directly. Every other register
+takes two accesses: a write to WR0 whose low three bits name the register,
+then the access to that register; the pointer then returns to WR0 or RR0
+:src:`zilog-z85c30-ps011708 p. 32` (*established*). WR9, the master
+interrupt and reset register, is shared by the two channels. Writing its
+top two bits resets channel B, channel A or the whole chip
+:src:`zilog-z85c30-ps011708 p. 37` (*established*). RR0 bit 2 is the
+transmit buffer empty flag and bit 0 the receive character available flag
+:src:`zilog-z85c30-ps011708 p. 39` (*established*). The baud rate generator
+divides its input by twice the time constant plus two, and the clock mode
+(1, 16, 32 or 64) then divides it again, so the time constant is the input
+frequency over twice the baud rate and clock mode, minus two
+:src:`zilog-z85c30-ps011708 p. 26` (*established*). The receive data FIFO is
+three bytes deep :src:`zilog-z85c30-ps011708 p. 26` (*established*).
+
+The stock PROM drives each channel as an asynchronous port. It resets the
+chip through WR9, selects 16 times clocking, 8 data bits and one stop bit,
+programs a time constant of 10 in WR12 and WR13, enables the baud rate
+generator, receiver and transmitter, and polls RR0 bit 2 before each byte it
+writes to the data register and RR0 bit 0 for each it reads (*software
+expectation*: the writes are those of running :src:`ip20-prom-4.0.5` on the
+model, and the notes put the first at address ``0xbfc008e8``). Its WR9
+writes only reset the chip or a channel and never set the master interrupt
+enable bit. It relies on RR0 bit 2 being set after the reset (*software
+expectation*): where the register read zero the PROM stopped at that poll.
+
+.. _z85c30-console:
+
+Console and the other channels
+==============================
+
+The board has two serial connectors, labelled 1 and 2, and a console
+terminal goes on connector 1 only (:src:`007-9065-050` printed pages 83 and
+84, *established*). The console is channel B of the second block: the PROM
+polls ``+0xd13`` and writes ``+0xd17``, and the public NetBSD drivers attach
+the console there (*software expectation*). The ``console`` variable ``d``
+selects it as the PROM's ``serial(0)`` (*software expectation*,
+:src:`ip20-prom-4.0.5`). That this channel is connector 1 is *inferred* from
+those two. The catalogue lists the connector as the console line
+``serial-1``, and the model connects the machine's first serial line to that
+channel.
+
+The channel behind connector 2 is *unknown*: no source names it. The
+catalogue lists a second line, ``serial-2``, and the model connects it to
+channel A of the console's own controller, so both connectors share one chip
+(*approximation*). Which channels are the keyboard and the mouse, on the
+separate keyboard connector, is *unknown* too: the notes grade the assignment
+*inferred* and name no channel. The model attaches nothing to the other four
+channels: a byte written to one is dropped, and a read returns no data. The
+stock PROM's keyboard and mouse test reports a failure on the model
+(*approximation*: a keyboard and a mouse need their own protocol, which no
+source here describes).
+
+.. _z85c30-interrupts:
+
+Interrupts
+==========
+
+Each controller has one interrupt output, which the chip raises while any
+enabled source in either channel is pending, and WR9's master interrupt
+enable bit must be set for the chip to request one
+:src:`zilog-z85c30-ps011708 p. 19` (*established*). The three outputs are
+ORed into bit 5 of INT2's first local interrupt register, the serial
+controllers' bit (*software expectation*, :doc:`int2`). The stock PROM
+enables the sources in WR1 but never sets the master interrupt enable, so
+the chip's line stays low (*software expectation*).
+
+The model's ``escc`` has two interrupt outputs per chip, one per channel,
+each carrying the combined state of both channels when that channel last
+changed. The ``indigo-r4000`` machine joins both to one input of an OR gate
+whose output is INT2's line, so the line follows the chip's single output.
+The model raises the line while a source is pending *without* testing the
+master interrupt enable, so with the bit clear the line can be high where
+the chip's would be low (*approximation*). Nothing in the PROM exercises the
+difference.
+
+.. _z85c30-clock:
+
+Clock and timing
+================
+
+The input clock of the baud rate generator is *unknown*: no source gives the
+controllers' clock. The model takes 3.6864 MHz (*approximation*). At that
+clock the time constant of 10 the PROM programs with 16 times clocking gives
+9600 baud by the formula above, which is the only evidence for the choice and
+settles nothing. The value reaches nothing a guest can see: it sets the line
+speed of a host serial-device backend and is not used for pacing.
+
+A byte written to the data register is passed to the chardev at once and
+the transmit buffer reads empty again immediately, where the hardware takes
+a character time at the programmed rate (*approximation*). The model's
+receive path holds one byte, where the chip's receive FIFO holds three
+(*approximation*): a second byte is not accepted until the first is read.
+
+.. _z85c30-migration:
+
+Reset and migration
+===================
+
+A reset of the machine clears the registers of every controller and sets the
+transmit buffer empty flag in both channels (the model). A WR9 reset command
+resets the channel or chip it names. Migration carries both channels' registers
+and pending interrupt state in the device's own state
+(``vmstate_escc``); the chardev connection is configuration and is not
+migrated.
+
+.. _z85c30-model-limits:
+
+Model limits
+============
+
+- Only asynchronous operation with the baud rate generator is exercised.
+  Synchronous modes, SDLC, CRC, the DPLL and the status FIFO are not
+  checked against the model; no source says the Indigo uses them.
+- The modem signals are not wired: no chardev line drives them.
+- The two outputs of the model's chip and the missing master interrupt
+  enable are described under :ref:`z85c30-interrupts`; the single
+  receive byte and instant transmission under :ref:`z85c30-clock`.
+- A halfword or word access repeats the register's side effects
+  (:ref:`z85c30-identity`).
+- What the keyboard and the mouse connect to is not known, nor which channel
+  is connector 2 (:ref:`z85c30-console`).
+
+Tests
+=====
+
+``tests/qtest/sgi-indigo-r4000-scc-test.c`` starts the ``indigo-r4000``
+machine on a stand-in PROM. It sends a byte through the machine's first
+serial line and reads it from the console channel, writes a byte to the
+channel and reads it from the line, and checks that no other channel reaches
+the line. It checks that the second serial line carries channel A of the
+console's controller and no other channel. It checks
+the twelve control registers of the three blocks, the interrupt reaching
+INT2's bit 5 from every channel and holding while either of two controllers
+asks, a word read split into byte reads, and the migration of a register and
+a pending receive. The stock PROM's run on the model is described in
+:ref:`sgi-ip20-firmware`.
