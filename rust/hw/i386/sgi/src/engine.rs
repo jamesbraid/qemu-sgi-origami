@@ -656,7 +656,7 @@ impl Engine {
                 s.tex_id = p.get(2).copied().unwrap_or(s.tex_id);
             }
             addr::TEX_ID => s.tex_id = p.first().copied().unwrap_or(0),
-            addr::CLIP_MASK => p1(&mut s.clip),
+            addr::WINDOW_PARAMS => p1(&mut s.clip),
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => draw::clear(&self.st, mem, p),

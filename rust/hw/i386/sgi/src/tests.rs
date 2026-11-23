@@ -276,9 +276,8 @@ fn a_rectangle_covers_the_same_pixels_in_any_vertex_order() {
     }
 }
 
-/// The fans an NT install draws for one pixel high strips with an end cut
-/// by one pixel. The fill rule is not known; the model takes a pixel whose
-/// centre is inside, and one on a left or top edge in, a right or bottom edge out.
+/// The fans an NT install draws for one pixel high strips with an end cut by
+/// one pixel. The fill rule is unknown; the model takes pixel centres.
 #[test]
 fn a_one_pixel_strip_with_a_cut_end_fills_by_pixel_centres() {
     let mut r = Rig::new();
@@ -461,10 +460,8 @@ fn aperture_write_values_are_traced_up_to_the_cap_for_each_run() {
     );
 }
 
-/// An icon drawn as GDI does: the mask `AND`ed in, then the image `XOR`ed in,
-/// each a host bitmap in a linear buffer copied to the screen under a logic
-/// operation. The result is the image where the icon is and the screen
-/// elsewhere.
+/// An icon as GDI draws it: a host mask `AND`ed in, then a host image `XOR`ed
+/// in, each copied from a linear buffer under a logic operation.
 #[test]
 fn an_icon_is_a_host_mask_anded_then_a_host_image_xored() {
     const HOST: u64 = 0x90_0000;
