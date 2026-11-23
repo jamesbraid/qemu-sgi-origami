@@ -1,0 +1,316 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-visws-rendering-engine:
+
+==============================================
+Rendering engine: packet queue and 2D drawing
+==============================================
+
+Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
+
+.. seealso::
+
+   Platform page: :ref:`sgi-visws-board`. System side: :ref:`sgi-visws-cobalt`.
+   Display back end: :ref:`sgi-visws-arsenic`.
+
+The rendering engine is the part of Cobalt that draws. It fetches commands
+from packets in main memory, writes pixels into buffers in main memory, and
+reports through two interrupt causes on line 25 of the Cobalt interrupt
+controller. SGI's Windows NT 4.0 display driver sends every GDI and
+DirectDraw operation to it, so that driver cannot draw one pixel without a
+model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
+the kernel driver maps, the queue the engine walks, the buffers it draws
+into and the 2D operations the display driver uses. The geometry front end,
+lighting, texture filtering, the 3D pixel pipe and video in and out are not
+modelled.
+
+No document describes this block and no public driver drives it, so every
+behaviour here is read from SGI's drivers and none is measured on a
+machine. The ratings are mostly *inferred*, and where the model chooses a
+behaviour the drivers do not settle, it is an *approximation* and listed
+under Model limits. The rating words, the other sources and the meaning of
+"the model" are on the board page (:ref:`sgi-visws-sources`).
+
+Sources
+=======
+
+This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``)
+at commit ``d3a35eacbe64``, files ``devices/cobalt-graphics/graphics-engine.md``,
+``packet-set.md``, ``draw-and-buffers.md``, ``2d-blit-video.md`` and
+``family-comparison.md`` and ``devices/rendering-engine/registers.toml``.
+Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
+(version 5.2.4) function by function. They are unreviewed; a fact that rests
+only on them is *inferred* at best, whatever the driver code establishes.
+
+Window
+======
+
+The window is ``0x19000`` bytes at ``0xc8000000`` (*inferred*). Every access
+the drivers make is 32 bits wide; the model accepts 32 and 64 bits and splits
+the second (*approximation*). Offsets are from the base.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 56 26
+
+   * - Offset
+     - What
+     - Rating
+   * - ``0x0000`` to ``0x7fff``
+     - No driver touches it. Reads return 0 and writes are logged.
+     - *unknown*
+   * - ``0x8000`` to ``0xbfff``
+     - Translation table, 2048 entries 8 bytes apart. An entry is the number
+       of the first 4 KB page of one tile, in its low 24 bits.
+     - *inferred*
+   * - ``0xc000`` to ``0xc1ff``
+     - Buffer descriptors, 64 entries 8 bytes apart, described below.
+     - *inferred*
+   * - ``0x10000``
+     - Start. A write sets the position in bits 31:12; with bit 11 set the
+       engine also starts at it. A read returns the position in bits 31:12.
+       The idle count in the low bits is kept and ignored.
+     - *inferred*
+   * - ``0x10008``
+     - Doorbell. A write with bit 10 set makes the engine look again at the
+       node it stopped at.
+     - *inferred*
+   * - ``0x10018``
+     - Interrupt cause. A zero written to a bit clears it and a one leaves
+       it, so the handler's write of 0 clears everything and the context
+       switch's write of ``0x7fffffff`` clears only bit 31.
+     - *inferred*
+   * - ``0x10020``
+     - Interrupt enable. The line is high while a cause in bits 30:29 is
+       also enabled.
+     - *inferred*
+   * - ``0x18138``, ``0x18140``
+     - Scissor minimum and maximum corners. Stored and read back, not applied.
+     - *inferred*, *approximation*
+   * - ``0x185c0``, ``0x185c8``, ``0x185d0``
+     - Chain registers and the current texture number. A chain packet writes
+       them, and a stop leaves them for the driver to read.
+     - *inferred*
+   * - ``0x18800``
+     - Dump offset. A write sets cause bit 31 at once.
+     - *inferred*, *approximation*
+   * - rest of ``0x18000`` to ``0x18fff``
+     - Plain storage.
+     - *approximation*
+
+Reset clears the tables and every register, parks the position at ``0xfffff``
+(no node) and sets the scissor to the "everything" value the driver starts a
+window with, ``0xf000f000`` and ``0x0fff0fff``. No reset value is known
+(*unknown*).
+
+Queue
+=====
+
+The engine fetches packets from a pool in main memory (*inferred*). A
+position is a number of 32-byte units into the pool, which is buffer
+descriptor 0, so every fetch goes through the translation table
+(*inferred*).
+
+A node is a 32-byte header unit followed by packets. Dword 2 of the header is
+the link word: bit 0 means the engine owns the node, bit 1 asks for an
+interrupt and bit 2 for a sync, bits 11:3 are the number of 32-byte units of
+packets after the header unit and bits 31:12 the position of the next node
+(*inferred*; the display driver and the OpenGL driver both write this word).
+The two drivers store the unit count differently, one less in one of them; the
+model takes it as the count of units after the header (*approximation*).
+
+Starting at a position, the model reads the link word. A node whose owner bit
+is clear is not run. Otherwise it runs the packets, clears the owner bit in
+dwords 0 and 2 of the header, which is what the driver waits for
+(*inferred*), moves to the next position and goes on. It stops after a node
+whose link word asks for an interrupt or a sync, setting cause bit 30, and
+when it reaches an unowned node after running at least one, setting cause
+bit 29 (*approximation*; what the two causes tell apart in hardware is
+*unknown*). It stops without a cause when it starts at an unowned node, so a
+driver that restarts an empty queue does not get an interrupt storm
+(*approximation*). The sync flag does nothing more than the interrupt flag
+(*approximation*).
+
+The work is done before the register write that starts it returns, so a node
+is complete as soon as it is queued. That satisfies the driver's wait for the
+owner bit and for the serial it reads from the chain registers, and a model
+that never cleared the bit would hang the driver (*inferred*). The engine
+does not run on its own clock (*approximation*).
+
+A chain packet (header ``0x97000020``, ``0x97000040`` or ``0x97000060``) stores
+its first two words in the chain registers and a third in the current texture
+number. The model does not jump on it; control follows the link words
+(*approximation*; what the chain packet does in hardware is *unknown*).
+
+Packets
+=======
+
+A packet is a header dword and payload dwords. Bits 31:21 are an address,
+bits 11:5 the count of payload dwords and bits 4:0 an instance. A header of 0 is
+skipped, which is how the zero padding of a node is read (*inferred*). A
+vertex packet's length comes from its instance bits, not from its count
+(*inferred*). A header with bits 31:30 set writes dwords to window
+positions in 8-byte units, which is how the driver loads the translation
+table and the descriptors (*inferred*). A packet the model does not
+implement is skipped by its count and logged once.
+
+Buffers
+=======
+
+A descriptor's bits 31:21 are the first translation-table slot of the buffer,
+20:14 the tiles in a row, 13 the width of a tile row (0 for 128 bytes, 1 for
+512), 12:10 the tile size as a power of four in 4 KB pages and 9 marks a buffer
+the engine reads flat (*inferred*). A buffer is a rectangle of tiles; tile
+``slot + row * tiles_per_row + column`` holds 512 bytes by 128 rows, or
+128 bytes by 32 to 2048 rows, laid out row by row (*inferred*; the order of
+bytes inside a tile is an *approximation*). A flat buffer, and any buffer
+whose format word has bit 31 set, is a run of rows ``tiles_per_row`` times
+the tile row apart, one after the other through its tiles (*inferred*).
+
+Pixels are 8, 16 or 32 bits from the depth field of a format word (*inferred*).
+At 16 bits red is in bits 15:11, green in 10:6 and blue in 5:1 and at 32 bits
+the colour is ``0xRRGGBBxx`` (*inferred*). Both are stored little-endian
+(*approximation*). The display driver sends a 16-bit colour spread to the
+32-bit layout and the engine narrows it (*inferred*).
+
+The front buffer is descriptor 2 and the display driver draws it by default
+(*inferred*). The display back end scans out the same tiles through its tile
+list (:ref:`sgi-visws-arsenic`); the model has no scan-out yet, so a drawn
+screen is visible only in memory (*approximation*).
+
+CPU window
+==========
+
+The display driver also stores into the screen from the CPU, with rows
+``0x2000`` bytes apart whatever the mode (*inferred*). The model backs a
+second region, 16 MiB, that reads and writes the front buffer through its
+tiles with that pitch (*approximation*). Where the machine decodes it is
+*unknown*, so the Visual Workstation machines do not map it.
+
+2D operations
+=============
+
+Every operation is a primitive mode word, vertices on the 2D vertex port, a
+mode word and the state the operation needs (*inferred*). Four vertices of a
+quad or strip give a rectangle that covers pixels from the left and top edge
+up to, not including, the right and bottom (*inferred*). Vertices add the
+window origin; a negative coordinate is cut off at the buffer's origin. The
+scissor, the clip rectangles and the clip IDs are not applied: the display
+driver draws exactly the rectangles it means to (*inferred*, *approximation*).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 54 18
+
+   * - Operation
+     - What the model does
+     - Rating
+   * - Rectangle clear
+     - Five words: a descriptor number, a byte mask, a value and the first
+       and last corners as ``y << 16 | column``, in columns of 32 bytes. The
+       bytes of each column whose mask bit is set take the value repeated as
+       a 32-bit word. It ignores the mode word and the origin.
+     - *inferred*
+   * - Solid fill, point, line
+     - The colour register's colour, through the logic operation when the
+       mode word enables it. A line is one pixel wide with both ends drawn.
+     - *inferred*, lines *approximation*
+   * - Stipple
+     - An 8 by 8 pattern for fills and a repeating pattern along a line, bit
+       0 leftmost; a clear bit takes the background colour when the opaque
+       bit is set and leaves the pixel otherwise.
+     - *inferred*, *approximation*
+   * - Screen copy
+     - The source is read as a texture of the same format, in texel units
+       with a bias of one half; it is read before anything is written, so
+       overlapping copies behave as a move whatever the direction bits say.
+     - *inferred*
+   * - Stretch
+     - Nearest texel, taking the source position at the left and top edge of
+       each destination pixel.
+     - *approximation*
+   * - Pattern fill
+     - The 8 by 8 brush is a texture read with coordinates scaled by the map
+       size and wrapped, so pixel ``(x, y)`` takes texel ``(x mod 8, y mod 8)``.
+     - *inferred*
+   * - Colour key
+     - A copy writes a pixel only when the source texel passes the colour
+       test, which the display driver sets to "not equal" the key. A 16-bit
+       texel is widened to 8-bit channels by bit replication first.
+     - *inferred*
+   * - Glyph blit
+     - An 8-bit mask texture, type 8, whose texels that pass the colour test
+       take the colour register's colour.
+     - *inferred*
+   * - Logic operations
+     - All 16 codes, numbered as the GL enumerants after clear, on pixels of
+       8, 16 and 32 bits.
+     - *inferred*
+
+Reset and migration
+===================
+
+Reset clears the engine and drops the interrupt line. The migration stream
+holds every register, both tables and the vertices of a primitive in
+progress. The engine never runs between guest accesses, so a stream never
+holds a half-run node.
+
+Model limits
+============
+
+Each item is an *approximation* or *unknown*, with what would settle it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 14 52
+
+   * - Behaviour
+     - Rating
+     - What would settle it
+   * - Where a node's packets start and how long they are
+     - *approximation*
+     - A capture of the packet words the NT driver queues, replayed against
+       the model
+   * - The two interrupt causes, and when the engine raises each
+     - *approximation*
+     - The specification, or the miniport's handling observed in a boot
+   * - What a chain packet does besides loading the chain registers
+     - *unknown*
+     - The specification
+   * - What the dump offset makes the engine save, and what restores it
+     - *unknown*
+     - The specification; the display driver's context is never dumped
+   * - What updates the word the driver polls in a node's header
+     - *approximation*
+     - A replay of an NT boot against the model
+   * - Whether work runs between guest accesses, and how long it takes
+     - *approximation*
+     - A measurement on a real machine
+   * - Pixel order inside a tile and the byte order of 16 and 32-bit pixels
+     - *approximation*
+     - A frame buffer capture from a real machine
+   * - Scissor, clip rectangles and clip IDs
+     - *approximation*
+     - A guest that depends on them
+   * - Stretch sampling position and stipple origin
+     - *approximation*
+     - Pixel captures of GDI stretches and brushes from a real machine
+   * - Reset values of every register
+     - *unknown*
+     - The specification, or a read-only sample after power-on
+   * - Where the CPU window is decoded
+     - *unknown*
+     - The PROM's address decode table, or a boot of the NT miniport
+   * - Anything in 3D: geometry, lighting, texturing beyond copies and
+       patterns, blending, depth and stencil, and video in and out
+     - not covered here
+     - A later page
+
+Tests
+=====
+
+The crate's own tests (``rust/hw/i386/sgi``) cover the arithmetic: every logic
+operation at three depths, rectangle coverage, clear masks, colour keys,
+pattern alignment, overlapping copies, tile addressing and the queue. The
+qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
+memory and checks the buffer, the interrupt line, reset and migration.

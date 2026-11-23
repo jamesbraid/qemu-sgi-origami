@@ -13,7 +13,8 @@ chip, :ref:`sgi-visws-arsenic`) and standard PC parts: an Intel PIIX4 and a Nati
 NS87307 Super I/O. The firmware is an ARC-style PROM, not a PC BIOS. This
 page covers the machine as a board: its address map, topology, interrupt
 wiring, board-level devices and what the PROM expects of them. The chips
-have their own pages, and the 3D engine is not covered here. How a machine is started, with ``-M <machine>``, belongs to the
+have their own pages, and so has the rendering engine
+(:ref:`sgi-visws-rendering-engine`). How a machine is started, with ``-M <machine>``, belongs to the
 running pages.
 
 .. seealso::
@@ -209,7 +210,7 @@ Physical address map
      - *software expectation*
    * - ``0xc8000000``
      - ``0x19000``
-     - Rendering engine window (not covered here)
+     - Rendering engine window (:ref:`sgi-visws-rendering-engine`)
      - *inferred*
    * - ``0xca000000``
      - 4 bytes

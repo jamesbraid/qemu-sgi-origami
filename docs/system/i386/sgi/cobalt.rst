@@ -16,8 +16,9 @@ Cobalt is the system chip of the Visual Workstation 320 and 540. It sits
 between the Pentium II or III front-side bus, main memory and the Lithium
 I/O chip, and it holds the machine's interrupt controller and system timer.
 The 3D rendering engine is part of the same chip, and the Arsenic display
-back end is a separate chip beside it. The engine is not covered here, and
-the display back end has its own page (:ref:`sgi-visws-arsenic`). This
+back end is a separate chip beside it. The engine has its own page
+(:ref:`sgi-visws-rendering-engine`), and so has the display back end
+(:ref:`sgi-visws-arsenic`). This
 page covers the processor block, the interrupt controller, the memory
 controller and the address-space fact that graphics memory is ordinary RAM.
 
@@ -99,7 +100,7 @@ Address windows
      - *software expectation*, HAL
    * - ``0xc8000000``
      - ``0x19000``
-     - Rendering engine window (not covered here)
+     - Rendering engine window (:ref:`sgi-visws-rendering-engine`)
      - *inferred*
    * - ``0xca000000``
      - 4 bytes
@@ -471,8 +472,8 @@ line's source; the board generation the model wires follows the table.
        connects no interrupt.
      - *software expectation*
    * - 24, 25
-     - Display retrace (:ref:`sgi-visws-arsenic`) and rendering engine (not covered
-       here). Linux names them
+     - Display retrace (:ref:`sgi-visws-arsenic`) and rendering engine
+       (:ref:`sgi-visws-rendering-engine`). Linux names them
        AS and RE and uses neither.
      - *software expectation*; the roles *inferred*
    * - 26, 27
