@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Register contract of the Arsenic display back end, on visws320.
+ * Register contract and scan-out of the Arsenic display back end, on
+ * visws320.
  */
 
 #include "qemu/osdep.h"
@@ -10,6 +11,9 @@
 #define RETRACE 0xca000000ULL
 #define COBALT "/machine/cobalt"
 #define MS 1000000LL
+#define FB 0x2000000ULL
+#define W 1024
+#define H 768
 
 static char *tmp_dir;
 static char *log_path;
@@ -223,6 +227,145 @@ static void register_walk(void)
     qtest_quit(qts);
 }
 
+/* The PROM's setup of a 1024 by 768 linear console, with a gamma ramp. */
+static void console_setup(QTestState *qts)
+{
+    for (unsigned i = 0; i < 32; i++) {
+        wr(qts, 0x48000 + 4 * i, 3);
+    }
+    for (unsigned i = 0; i < 256; i++) {
+        wr(qts, 0x60000 + 4 * i, i * 0x01010100);
+    }
+    wr(qts, 0x30000, 0x40);
+    wr(qts, 0x30004, 0x03000000);
+    wr(qts, 0x3000c, FB | 3);
+}
+
+/* QMP screendump of the console into a PPM; returns its RGB bytes. */
+static uint8_t *screendump(QTestState *qts, unsigned *w, unsigned *h,
+                           char **path)
+{
+    g_autofree char *contents = NULL;
+    gsize len;
+    unsigned max, hdr;
+    uint8_t *rgb;
+
+    g_free(*path);
+    *path = g_strdup_printf("%s/shot-%u.ppm", tmp_dir, serial++);
+    qtest_qmp_assert_success(qts, "{'execute': 'screendump', 'arguments': "
+                             "{'filename': %s}}", *path);
+    g_assert_true(g_file_get_contents(*path, &contents, &len, NULL));
+    g_assert_cmpint(sscanf(contents, "P6\n%u %u\n%u\n%n", w, h, &max, &hdr),
+                    ==, 3);
+    g_assert_cmpuint(len, ==, hdr + *w * *h * 3);
+    rgb = g_memdup2(contents + hdr, *w * *h * 3);
+    return rgb;
+}
+
+static uint32_t px(const uint8_t *rgb, unsigned w, unsigned x, unsigned y)
+{
+    const uint8_t *p = rgb + (y * w + x) * 3;
+
+    return p[0] << 16 | p[1] << 8 | p[2];
+}
+
+static void scan_out_linear(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *line = g_malloc0(W);
+    g_autofree uint8_t *rgb = NULL;
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, 0x50000 + 4 * 7, 0x10203000);
+    wr(qts, 0x50000 + 4 * 10, 0xff000000);
+    line[0] = 7;
+    line[W - 1] = 10;
+    qtest_memwrite(qts, FB + 5 * W, line, W);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmpuint(w, ==, W);
+    g_assert_cmpuint(h, ==, H);
+    g_assert_cmphex(px(rgb, w, 0, 5), ==, 0x102030);
+    g_assert_cmphex(px(rgb, w, W - 1, 5), ==, 0xff0000);
+    g_assert_cmphex(px(rgb, w, 1, 5), ==, 0);
+    g_assert_cmphex(px(rgb, w, 0, 4), ==, 0);
+
+    /* A colour-map write shows in the next frame, a gamma entry too. */
+    wr(qts, 0x50000 + 4 * 7, 0x01020300);
+    wr(qts, 0x60000 + 4 * 1, 0x80000000);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 0, 5), ==, 0x800203);
+
+    /* Turning the plane off blanks the console. */
+    wr(qts, 0x3000c, 0);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmpuint(w, !=, W);
+    unlink(path);
+    qtest_quit(qts);
+}
+
+static void scan_out_cursor(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *rgb = NULL;
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, 0x50000 + 4 * 7, 0x10203000);
+    wr(qts, 0x70008, 0xff000000);
+    wr(qts, 0x7000c, 0x00ff0000);
+    wr(qts, 0x70010, 0x0000ff00);
+    /* Row 0 of the glyph: colours 1, 2, 3 then transparent. */
+    wr(qts, 0x78000, 0x6c000000);
+    wr(qts, 0x70000, 20 << 16 | 100);
+    wr(qts, 0x70004, 1);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 100, 20), ==, 0xff0000);
+    g_assert_cmphex(px(rgb, w, 101, 20), ==, 0x00ff00);
+    g_assert_cmphex(px(rgb, w, 102, 20), ==, 0x0000ff);
+    g_assert_cmphex(px(rgb, w, 103, 20), ==, 0);
+    g_assert_cmphex(px(rgb, w, 100, 21), ==, 0);
+    /* The cursor off. */
+    wr(qts, 0x70004, 0);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 100, 20), ==, 0);
+    unlink(path);
+    qtest_quit(qts);
+}
+
+/* Tile numbers in the list are 64 KiB units, 512 bytes by 128 lines each. */
+static void scan_out_tiled(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *rgb = NULL;
+    uint16_t list[2 * 6];
+    uint8_t pix = 7;
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, 0x3000c, 0x1000000 | 1);
+    wr(qts, 0x50000 + 4 * 7, 0x10203000);
+    for (unsigned i = 0; i < ARRAY_SIZE(list); i++) {
+        /* Tile i sits at 0x3000000 + 64 KiB * i, backwards in the second
+         * column so that the order of the list shows. */
+        list[i] = GUINT16_TO_LE(0x300 + (i ^ 1));
+    }
+    qtest_memwrite(qts, 0x1000000, list, sizeof(list));
+    /* Column 1 of tile row 0 is list entry 1, which names tile 0. */
+    qtest_memwrite(qts, 0x3000000 + 3 * 512 + 4, &pix, 1);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 512 + 4, 3), ==, 0x102030);
+    g_assert_cmphex(px(rgb, w, 4, 3), ==, 0);
+    unlink(path);
+    qtest_quit(qts);
+}
+
 /* The retrace period follows the dot clock the guest programs. */
 static void dot_clock_frame(void)
 {
@@ -269,13 +412,18 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-line", scan_line);
     qtest_add_func("/sgi-arsenic/retrace", retrace);
     qtest_add_func("/sgi-arsenic/register-walk", register_walk);
+    qtest_add_func("/sgi-arsenic/scan-out-linear", scan_out_linear);
+    qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
+    qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
     qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
+        g_autofree char *shot = g_strdup_printf("%s/shot-%u.ppm", tmp_dir, i);
 
         unlink(log);
+        unlink(shot);
     }
     rmdir(tmp_dir);
     return ret;
