@@ -18,10 +18,13 @@
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_host.h"
 #include "migration/vmstate.h"
+#include "hw/core/registerfields.h"
 #include "sgi-lithium.h"
+#include "lithium.h"
 
 #define TYPE_SGI_LITHIUM_PCI_BUS "sgi-lithium-pci"
 
+/* Not in the generated file. */
 #define WINDOW_SIZE 0x1000
 #define PCI_MEM_BASE 0x80000000
 #define PCI_MEM_SIZE (64 * MiB)
@@ -29,17 +32,11 @@
 #define PCI_IO_SPLIT 0x8000
 #define DMA_LIMIT 0x80000000
 #define GENERATION_WORD 0x366c3dfb
-
-#define R_CMD 0x04
-#define R_STATUS 0x06
-#define R_REV 0x08
-#define R_BUS 0x44
-#define R_IRQ_EN 0x46
-#define R_CFG_ADDR 0xf8
-#define R_CFG_DATA 0xfc
-#define REG_SPAN 0xe0
 #define STATUS_MASTER_ABORT_HI 0x20     /* bit 13, in the high byte */
 #define CFG_ENABLE BIT(31)
+
+#define R_DW(n) (A_DMA_CTL + DMA_CTL_STRIDE * (n))
+#define REG_SPAN R_DW(DMA_CTL_COUNT)
 
 /* Interrupt pin to Cobalt entry, by device number; NO_LINE is not wired. */
 #define NO_LINE SGI_LITHIUM_LINES
@@ -122,7 +119,7 @@ static void lithium_update_lines(SGILithiumState *s)
                   pci_bus_get_irq_level(PCI_HOST_BRIDGE(a)->bus, n) ||
                   pci_bus_get_irq_level(PCI_HOST_BRIDGE(b)->bus, n);
 
-        if (on && extract8(owner->reg[R_IRQ_EN], n & 7, 1)) {
+        if (on && extract8(owner->reg[A_INT_ENABLE], n & 7, 1)) {
             level |= BIT(n);
         }
     }
@@ -172,7 +169,7 @@ static int lithium_bus_num(PCIBus *bus)
 {
     DeviceState *host = BUS(bus)->parent;
 
-    return host ? SGI_LITHIUM_BRIDGE(host)->reg[R_BUS] : 0;
+    return host ? SGI_LITHIUM_BRIDGE(host)->reg[A_BUS_NUMBER] : 0;
 }
 
 /* The bridge's own bus number is a register, so a root bus reads it. */
@@ -202,7 +199,7 @@ static void lithium_cfg_cycle(LithiumBridge *const *tries, unsigned ntries,
     PCIDevice *dev = NULL;
 
     for (unsigned i = 0; i < ntries; i++) {
-        if (!owner && tries[i]->reg[R_BUS] == nr) {
+        if (!owner && tries[i]->reg[A_BUS_NUMBER] == nr) {
             owner = tries[i];
         }
         dev = pci_find_device(PCI_HOST_BRIDGE(tries[i])->bus, nr, devfn);
@@ -228,7 +225,7 @@ static void lithium_cfg_cycle(LithiumBridge *const *tries, unsigned ntries,
         return;
     }
     if (owner) {
-        owner->reg[R_STATUS + 1] |= STATUS_MASTER_ABORT_HI;
+        owner->reg[A_BRIDGE_STATUS + 1] |= STATUS_MASTER_ABORT_HI;
     }
     if (!write) {
         *val = ~0;
@@ -237,40 +234,43 @@ static void lithium_cfg_cycle(LithiumBridge *const *tries, unsigned ntries,
 
 static bool bridge_plain(unsigned off)
 {
-    return (off >= R_CMD && off < R_REV) || (off >= R_BUS && off < 0x4c) ||
-           (off >= 0x58 && off < 0x5c) || (off >= 0x60 && off < REG_SPAN);
+    return (off >= A_BRIDGE_CMD && off < A_BRIDGE_REV) ||
+           (off >= A_BUS_NUMBER && off < A_ERR_STATUS + 4) ||
+           (off >= A_BRIDGE_58 && off < A_BRIDGE_58 + 4) ||
+           (off >= R_DW(0) && off < REG_SPAN);
 }
 
 static bool bridge_known(unsigned off)
 {
-    return off < 4 || off == R_REV || bridge_plain(off);
+    return off < 4 || off == A_BRIDGE_REV || bridge_plain(off);
 }
 
 static uint8_t bridge_read8(LithiumBridge *b, unsigned off)
 {
+    /* Vendor and device id; not in the generated file. */
     static const uint8_t id[4] = { 0xa9, 0x10, 0x02, 0x10 };
 
     if (off < 4) {
         return id[off];
     }
-    if (off == R_REV) {
-        return 1;
+    if (off == A_BRIDGE_REV) {
+        return 1;   /* An approximation; not in the generated file. */
     }
     return bridge_plain(off) ? b->reg[off] : 0;
 }
 
 static bool bridge_readonly(unsigned off)
 {
-    return off < 4 || off == R_REV;
+    return off < 4 || off == A_BRIDGE_REV;
 }
 
 static void bridge_write8(LithiumBridge *b, unsigned off, uint8_t val)
 {
-    if (off == R_STATUS || off == R_STATUS + 1) {
+    if (off == A_BRIDGE_STATUS || off == A_BRIDGE_STATUS + 1) {
         b->reg[off] &= ~val;            /* write one to clear */
     } else if (bridge_plain(off)) {
         b->reg[off] = val;
-        if (off == R_IRQ_EN || off == R_IRQ_EN + 1) {
+        if (off == A_INT_ENABLE || off == A_INT_ENABLE + 1) {
             lithium_update_lines(b->s);
         }
     }
@@ -281,7 +281,7 @@ static uint64_t window_read(void *opaque, hwaddr addr, unsigned size)
     LithiumBridge *b = opaque;
     uint64_t val = 0;
 
-    if (addr >= R_CFG_DATA && addr < R_CFG_DATA + 4) {
+    if (addr >= A_CFG_DATA && addr < A_CFG_DATA + 4) {
         uint32_t data = 0;
 
         if (b->cfg_addr & CFG_ENABLE) {
@@ -292,7 +292,7 @@ static uint64_t window_read(void *opaque, hwaddr addr, unsigned size)
         }
         return data & MAKE_64BIT_MASK(0, size * 8);
     }
-    if (addr >= R_CFG_ADDR && addr < R_CFG_ADDR + 4) {
+    if (addr >= A_CFG_ADDR && addr < A_CFG_ADDR + 4) {
         return extract32(b->cfg_addr, (addr & 3) * 8, size * 8);
     }
     for (unsigned i = 0; i < size; i++) {
@@ -310,7 +310,7 @@ static void window_write(void *opaque, hwaddr addr, uint64_t val,
 {
     LithiumBridge *b = opaque;
 
-    if (addr >= R_CFG_DATA && addr < R_CFG_DATA + 4) {
+    if (addr >= A_CFG_DATA && addr < A_CFG_DATA + 4) {
         uint32_t data = val;
 
         if (b->cfg_addr & CFG_ENABLE) {
@@ -319,7 +319,7 @@ static void window_write(void *opaque, hwaddr addr, uint64_t val,
         }
         return;
     }
-    if (addr >= R_CFG_ADDR && addr < R_CFG_ADDR + 4) {
+    if (addr >= A_CFG_ADDR && addr < A_CFG_ADDR + 4) {
         b->cfg_addr = deposit32(b->cfg_addr, (addr & 3) * 8, size * 8, val);
         return;
     }
@@ -402,8 +402,9 @@ static const MemoryRegionOps port_data_ops = {
 /* The word at +4 stamps the chip generation; nothing else is modelled. */
 static uint64_t generation_read(void *opaque, hwaddr addr, unsigned size)
 {
-    if (addr >= 4 && addr + size <= 8) {
-        return extract32(GENERATION_WORD, (addr - 4) * 8, size * 8);
+    if (addr >= A_BUILD_STAMP && addr + size <= A_BUILD_STAMP + 4) {
+        return extract32(GENERATION_WORD, (addr - A_BUILD_STAMP) * 8,
+                         size * 8);
     }
     lithium_unimp("generation block", addr, size, false);
     return 0;
@@ -446,8 +447,9 @@ static void bridge_reset_hold(Object *obj, ResetType type)
     LithiumBridge *b = SGI_LITHIUM_BRIDGE(obj);
 
     memset(b->reg, 0, sizeof(b->reg));
-    b->reg[R_BUS] = b->index == BRIDGE_A ? 1 : 0;
-    b->reg[R_BUS + 1] = 0xff;
+    /* Reset bus numbers are a model choice; not in the generated file. */
+    b->reg[A_BUS_NUMBER] = b->index == BRIDGE_A ? 1 : 0;
+    b->reg[A_BUS_NUMBER + 1] = 0xff;
     b->cfg_addr = 0;
     lithium_update_lines(b->s);
 }

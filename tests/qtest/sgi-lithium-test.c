@@ -7,29 +7,38 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
+#include "hw/core/registerfields.h"
+#include "../../hw/i386/sgi/lithium.h"
 
 #define WIN_A 0xfc000000ULL
 #define WIN_B 0xfd000000ULL
 #define MEM_A 0xf0000000ULL
 #define MEM_B 0xf4000000ULL
-#define GENERATION 0xff01c004ULL
+#define GENERATION (0xff01c000ULL + A_BUILD_STAMP)
 #define LITHIUM "/machine/lithium"
 #define AUDIO 0xff001000ULL
 #define SILENCE 0xff00f000ULL
 #define WORDS 0xff010000ULL
 #define WINDOW 0xff018000ULL
 
-#define R_CMD 0x04
-#define R_STATUS 0x06
-#define R_REV 0x08
-#define R_BUS 0x44
-#define R_IRQ_EN 0x46
-#define R_ERR 0x48
-#define R_58 0x58
-#define R_DW(n) (0x60 + 4 * (n))
-#define R_CFG_ADDR 0xf8
-#define R_CFG_DATA 0xfc
+#define R_CMD A_BRIDGE_CMD
+#define R_STATUS A_BRIDGE_STATUS
+#define R_REV A_BRIDGE_REV
+#define R_BUS A_BUS_NUMBER
+#define R_IRQ_EN A_INT_ENABLE
+#define R_ERR A_ERR_STATUS
+#define R_58 A_BRIDGE_58
+#define R_DW(n) (A_DMA_CTL + DMA_CTL_STRIDE * (n))
 #define MASTER_ABORT 0x2000
+
+#define A_MASK A_INTR_MASK
+#define A_CMD A_CODEC_COMMAND
+#define A_DATA A_CODEC_DATA
+#define A_IN_CTL A_COMM1_CTL
+#define A_OUT_CTL A_COMM2_CTL
+#define A_COPY(n) (A_DMA_POINTER_COPY + DMA_POINTER_COPY_STRIDE * (n))
+#define A_SILENCE A_SILENCE_WORD
+#define A_PAST_REGS (A_COMM2_CFG + 4)
 
 #define EDU_ID 0x010000ed
 #define EDU_VENDOR_DEVICE 0x11e81234
@@ -90,15 +99,15 @@ static uint32_t cfg(unsigned bus, unsigned dev, unsigned fn, unsigned reg)
 /* Configuration cycles through a bridge window and through the ports. */
 static uint32_t win_read(QTestState *qts, uint64_t win, uint32_t addr)
 {
-    qtest_writel(qts, win + R_CFG_ADDR, addr);
-    return qtest_readl(qts, win + R_CFG_DATA);
+    qtest_writel(qts, win + A_CFG_ADDR, addr);
+    return qtest_readl(qts, win + A_CFG_DATA);
 }
 
 static void win_write(QTestState *qts, uint64_t win, uint32_t addr,
                       uint32_t val)
 {
-    qtest_writel(qts, win + R_CFG_ADDR, addr);
-    qtest_writel(qts, win + R_CFG_DATA, val);
+    qtest_writel(qts, win + A_CFG_ADDR, addr);
+    qtest_writel(qts, win + A_CFG_DATA, val);
 }
 
 static uint32_t port_read(QTestState *qts, uint32_t addr)
@@ -167,11 +176,11 @@ static void stored_registers(void)
         qtest_writew(qts, win + R_STATUS, 0xf800);
         g_assert_cmphex(qtest_readw(qts, win + R_STATUS), ==, 0);
         /* Nothing else is modelled: zero and a log line. */
-        g_assert_cmphex(qtest_readl(qts, win + 0x4c), ==, 0);
+        g_assert_cmphex(qtest_readl(qts, win + R_ERR + 4), ==, 0);
         assert_logged();
-        qtest_writel(qts, win + 0xe0, 1);
+        qtest_writel(qts, win + R_DW(DMA_CTL_COUNT), 1);
         assert_logged();
-        g_assert_cmphex(qtest_readl(qts, win + 0xe0), ==, 0);
+        g_assert_cmphex(qtest_readl(qts, win + R_DW(DMA_CTL_COUNT)), ==, 0);
         assert_logged();
     }
     /* The two bridges hold separate values. */
@@ -186,14 +195,14 @@ static void device_words(void)
 {
     QTestState *qts = start("");
 
-    for (unsigned n = 0; n < 32; n++) {
+    for (unsigned n = 0; n < DMA_CTL_COUNT; n++) {
         qtest_writel(qts, WIN_B + R_DW(n), 0x01000000 * n + 0x24c2);
     }
-    for (unsigned n = 0; n < 32; n++) {
+    for (unsigned n = 0; n < DMA_CTL_COUNT; n++) {
         g_assert_cmphex(qtest_readl(qts, WIN_B + R_DW(n)), ==,
                         0x01000000 * n + 0x24c2);
     }
-    g_assert_cmphex(qtest_readl(qts, WIN_A + R_DW(31)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, WIN_A + R_DW(DMA_CTL_COUNT - 1)), ==, 0);
     /* The self-test sets bits 13:8 of the enable word and restores it. */
     qtest_writew(qts, WIN_A + R_IRQ_EN, 0x3f00);
     g_assert_cmphex(qtest_readw(qts, WIN_A + R_IRQ_EN), ==, 0x3f00);
@@ -241,20 +250,20 @@ static void config_access(void)
                             "-device edu,bus=pci.1,addr=3");
 
     /* Byte and halfword accesses pick their lane from the address. */
-    qtest_writel(qts, WIN_B + R_CFG_ADDR, cfg(0, 1, 0, 0));
-    g_assert_cmphex(qtest_readb(qts, WIN_B + R_CFG_DATA + 1), ==, 0x12);
-    g_assert_cmphex(qtest_readw(qts, WIN_B + R_CFG_DATA + 2), ==, 0x11e8);
-    g_assert_cmphex(qtest_readl(qts, WIN_B + R_CFG_ADDR), ==, cfg(0, 1, 0, 0));
+    qtest_writel(qts, WIN_B + A_CFG_ADDR, cfg(0, 1, 0, 0));
+    g_assert_cmphex(qtest_readb(qts, WIN_B + A_CFG_DATA + 1), ==, 0x12);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + A_CFG_DATA + 2), ==, 0x11e8);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + A_CFG_ADDR), ==, cfg(0, 1, 0, 0));
     /* A byte at +0xff or port 0xcff reaches the top byte of a register. */
-    qtest_writel(qts, WIN_B + R_CFG_ADDR, cfg(0, 1, 0, 0x10));
-    qtest_writeb(qts, WIN_B + R_CFG_DATA + 3, 0x80);
+    qtest_writel(qts, WIN_B + A_CFG_ADDR, cfg(0, 1, 0, 0x10));
+    qtest_writeb(qts, WIN_B + A_CFG_DATA + 3, 0x80);
     g_assert_cmphex(port_read(qts, cfg(0, 1, 0, 0x10)), ==, 0x80000000);
     qtest_outl(qts, 0xcf8, cfg(0, 1, 0, 0x10));
     qtest_outb(qts, 0xcff, 0x90);
-    g_assert_cmphex(qtest_readb(qts, WIN_B + R_CFG_DATA + 3), ==, 0x90);
+    g_assert_cmphex(qtest_readb(qts, WIN_B + A_CFG_DATA + 3), ==, 0x90);
     /* The enable bit is bit 31. */
-    qtest_writel(qts, WIN_B + R_CFG_ADDR, cfg(0, 1, 0, 0) & 0x7fffffff);
-    g_assert_cmphex(qtest_readl(qts, WIN_B + R_CFG_DATA), ==, 0xffffffff);
+    qtest_writel(qts, WIN_B + A_CFG_ADDR, cfg(0, 1, 0, 0) & 0x7fffffff);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + A_CFG_DATA), ==, 0xffffffff);
 
     /* A device that does not answer reads all ones and aborts. */
     g_assert_cmphex(win_read(qts, WIN_B, cfg(0, 2, 0, 0)), ==, 0xffffffff);
@@ -532,20 +541,20 @@ static void audio_codec_port(void)
 
     qtest_writew(qts, AUDIO, 0x4000);
     /* Status register 0 reads clear, so the start-up loop ends at once. */
-    qtest_writew(qts, AUDIO + 0x18, 0x80);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x1c), ==, 0);
+    qtest_writew(qts, AUDIO + A_CMD, 0x80);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0);
     /* A write: data first, then the register number. */
-    qtest_writew(qts, AUDIO + 0x1c, 0x0195);
-    qtest_writew(qts, AUDIO + 0x18, 26);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x18), ==, 0x8000 | 26);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x18), ==, 26);
+    qtest_writew(qts, AUDIO + A_DATA, 0x0195);
+    qtest_writew(qts, AUDIO + A_CMD, 26);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x8000 | 26);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 26);
     /* A read: the read flag and the number, then the data. */
-    qtest_writew(qts, AUDIO + 0x1c, 0);
-    qtest_writew(qts, AUDIO + 0x18, 0x80 | 26);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x1c), ==, 0x0195);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x18), ==, 0x80 | 26);
-    qtest_writew(qts, AUDIO + 0x18, 0x80 | 27);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x1c), ==, 0);
+    qtest_writew(qts, AUDIO + A_DATA, 0);
+    qtest_writew(qts, AUDIO + A_CMD, 0x80 | 26);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0x0195);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x80 | 26);
+    qtest_writew(qts, AUDIO + A_CMD, 0x80 | 27);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0);
     qtest_quit(qts);
 }
 
@@ -553,49 +562,49 @@ static void audio_storage(void)
 {
     QTestState *qts = start("");
 
-    for (unsigned off = 0x100; off < 0x118; off += 4) {
-        if (off != 0x104 && off != 0x110) {
+    for (unsigned off = A_COMM1_BASE; off < A_PAST_REGS; off += 4) {
+        if (off != A_IN_CTL && off != A_OUT_CTL) {
             qtest_writel(qts, AUDIO + off, 0x20000000 + off);
             g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==,
                             0x20000000 + off);
         }
     }
-    for (unsigned off = 0x300; off < 0x310; off += 4) {
+    for (unsigned off = A_AUDIO1_UST; off < A_AUDIO2_MSC + 4; off += 4) {
         qtest_writel(qts, AUDIO + off, 0x1000 + off);
         g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==, 0x1000 + off);
     }
-    qtest_writel(qts, AUDIO + 0x14, 0x8f);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x14), ==, 0x8f);
-    qtest_writel(qts, AUDIO + 0x200, 5);
-    qtest_writel(qts, AUDIO + 0x204, 6);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x200), ==, 5);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x204), ==, 6);
+    qtest_writel(qts, AUDIO + A_MASK, 0x8f);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_MASK), ==, 0x8f);
+    qtest_writel(qts, AUDIO + A_UST_LOW, 5);
+    qtest_writel(qts, AUDIO + A_UST_HIGH, 6);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_UST_LOW), ==, 5);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_UST_HIGH), ==, 6);
 
     /* The pointers are bytes; a whole-word control store zeroes them. */
-    qtest_writeb(qts, AUDIO + 0x104, 0x12);
-    qtest_writeb(qts, AUDIO + 0x105, 0x34);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + 0x104), ==, 0x3412);
-    qtest_writel(qts, AUDIO + 0x104, 0x5000abcd);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x104), ==, 0x50000000);
-    qtest_writeb(qts, AUDIO + 0x110, 0x56);
-    qtest_writel(qts, AUDIO + 0x110, 0x70000000);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x110), ==, 0x70000000);
+    qtest_writeb(qts, AUDIO + A_IN_CTL, 0x12);
+    qtest_writeb(qts, AUDIO + A_IN_CTL + 1, 0x34);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_IN_CTL), ==, 0x3412);
+    qtest_writel(qts, AUDIO + A_IN_CTL, 0x5000abcd);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_IN_CTL), ==, 0x50000000);
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 0x56);
+    qtest_writel(qts, AUDIO + A_OUT_CTL, 0x70000000);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_OUT_CTL), ==, 0x70000000);
     /* Enabling a channel moves no samples, and says so. */
-    qtest_writel(qts, AUDIO + 0x110, 0x78000000);
+    qtest_writel(qts, AUDIO + A_OUT_CTL, 0x78000000);
     assert_logged();
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x110), ==, 0x78000000);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_OUT_CTL), ==, 0x78000000);
 
-    qtest_writel(qts, SILENCE + 0x500, 0x80808080);
-    g_assert_cmphex(qtest_readl(qts, SILENCE + 0x500), ==, 0x80808080);
-    qtest_writel(qts, WORDS + 0x98, 0);
-    qtest_writel(qts, WORDS + 0x9c, 0x11);
-    g_assert_cmphex(qtest_readl(qts, WORDS + 0x9c), ==, 0x11);
+    qtest_writel(qts, SILENCE + A_SILENCE, 0x80808080);
+    g_assert_cmphex(qtest_readl(qts, SILENCE + A_SILENCE), ==, 0x80808080);
+    qtest_writel(qts, WORDS + A_COPY(0), 0);
+    qtest_writel(qts, WORDS + A_COPY(1), 0x11);
+    g_assert_cmphex(qtest_readl(qts, WORDS + A_COPY(1)), ==, 0x11);
     /* Everything else of the engine is refused and logged. */
     g_assert_cmphex(qtest_readl(qts, AUDIO + 0x20), ==, 0);
     assert_logged();
     qtest_writel(qts, AUDIO + 0x400, 1);
     assert_logged();
-    g_assert_cmphex(qtest_readl(qts, AUDIO + 0x118), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_PAST_REGS), ==, 0);
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, SILENCE), ==, 0);
     assert_logged();
@@ -630,10 +639,10 @@ static void migration(void)
     qtest_writew(from, WIN_A + R_BUS, 0xff07);
     qtest_writew(from, WIN_B + R_IRQ_EN, 0x00ff);
     qtest_writel(from, WIN_B + R_58, 0x81f);
-    qtest_writel(from, WIN_A + R_CFG_ADDR, cfg(7, 3, 0, 0));
+    qtest_writel(from, WIN_A + A_CFG_ADDR, cfg(7, 3, 0, 0));
     qtest_writew(from, AUDIO, 0x4000);
-    qtest_writew(from, AUDIO + 0x1c, 0x0195);
-    qtest_writew(from, AUDIO + 0x18, 26);
+    qtest_writew(from, AUDIO + A_DATA, 0x0195);
+    qtest_writew(from, AUDIO + A_CMD, 26);
     qtest_writel(from, WINDOW, 0xfeedface);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
@@ -643,12 +652,12 @@ static void migration(void)
     g_assert_cmphex(qtest_readw(to, WIN_A + R_BUS), ==, 0xff07);
     g_assert_cmphex(qtest_readw(to, WIN_B + R_IRQ_EN), ==, 0x00ff);
     g_assert_cmphex(qtest_readl(to, WIN_B + R_58), ==, 0x81f);
-    g_assert_cmphex(qtest_readl(to, WIN_A + R_CFG_DATA), ==,
+    g_assert_cmphex(qtest_readl(to, WIN_A + A_CFG_DATA), ==,
                     EDU_VENDOR_DEVICE);
     g_assert_cmphex(qtest_readw(to, AUDIO), ==, 0x4001);
-    g_assert_cmphex(qtest_readw(to, AUDIO + 0x18), ==, 0x8000 | 26);
-    qtest_writew(to, AUDIO + 0x18, 0x80 | 26);
-    g_assert_cmphex(qtest_readw(to, AUDIO + 0x1c), ==, 0x0195);
+    g_assert_cmphex(qtest_readw(to, AUDIO + A_CMD), ==, 0x8000 | 26);
+    qtest_writew(to, AUDIO + A_CMD, 0x80 | 26);
+    g_assert_cmphex(qtest_readw(to, AUDIO + A_DATA), ==, 0x0195);
     g_assert_cmphex(qtest_readl(to, WINDOW), ==, 0xfeedface);
     qtest_quit(from);
     qtest_quit(to);

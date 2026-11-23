@@ -12,26 +12,26 @@
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "migration/vmstate.h"
+#include "hw/core/registerfields.h"
 #include "hw/core/resettable.h"
 #include "sgi-lithium.h"
+#include "lithium.h"
 
+/* Not in the generated file. */
 #define AUDIO_PAGE 0x1000
 #define WINDOW_SIZE (16 * KiB)
-#define REGS_SPAN 0x310
-#define CODEC_REGS 128
 
-#define R_HOST 0x00
-#define R_CODEC_CMD 0x18
-#define R_CODEC_DATA 0x1c
-#define R_IN_CTL 0x104
-#define R_OUT_CTL 0x110
-#define HOST_LINK_ENABLE BIT(14)
-#define HOST_READY BIT(0)
-#define HOST_NO_BITS (BIT(1) | BIT(2))      /* codec absent, link failed */
-#define CODEC_READ BIT(7)
-#define CODEC_BUSY BIT(15)
-#define CTL_ENABLE BIT(27)
-#define CTL_POINTERS 0xffff
+#define REGS_SPAN (A_AUDIO2_MSC + 4)
+#define CODEC_REGS (1 << R_CODEC_COMMAND_ADDR_LENGTH)
+
+#define HOST_LINK_ENABLE R_HOST_CTL_LINK_ENABLE_MASK
+#define HOST_READY R_HOST_CTL_LINK_READY_MASK
+#define HOST_NO_BITS (R_HOST_CTL_LINK_CODEC_MASK | \
+                      R_HOST_CTL_LINK_FAILURE_MASK)
+#define CODEC_READ R_CODEC_COMMAND_DIR_MASK
+#define CODEC_BUSY R_CODEC_COMMAND_BUSY_MASK
+#define CTL_ENABLE R_COMM1_CTL_DMA_ENABLE_MASK
+#define CTL_POINTERS (R_COMM1_CTL_WPTR_MASK | R_COMM1_CTL_RPTR_MASK)
 
 struct SGILithiumAudioState {
     SysBusDevice parent_obj;
@@ -41,8 +41,9 @@ struct SGILithiumAudioState {
     MemoryRegion words_mr;
     MemoryRegion window_mr;
     uint8_t regs[REGS_SPAN];
-    uint8_t silence[4];     /* +0x500 of the second page */
-    uint8_t words[8];       /* +0x98 and +0x9c of the third page */
+    uint8_t silence[4];     /* silence_word, on the second page */
+    uint8_t words[DMA_POINTER_COPY_COUNT *
+                  DMA_POINTER_COPY_STRIDE];     /* third page */
     uint16_t codec[CODEC_REGS];
     bool busy;
 };
@@ -80,14 +81,16 @@ static bool word_known(hwaddr base, hwaddr addr, unsigned size, hwaddr len)
 /* The registers of the first page that the page rates, as byte ranges. */
 static bool regs_known(hwaddr off)
 {
-    return off < 4 || (off >= 0x10 && off < 0x20) ||
-           (off >= 0x100 && off < 0x118) || (off >= 0x200 && off < 0x208) ||
-           (off >= 0x300 && off < REGS_SPAN);
+    return off < A_HOST_CTL + 4 ||
+           (off >= A_INTR_STATUS && off < A_CODEC_DATA + 4) ||
+           (off >= A_COMM1_BASE && off < A_COMM2_CFG + 4) ||
+           (off >= A_UST_LOW && off < A_UST_HIGH + 4) ||
+           (off >= A_AUDIO1_UST && off < REGS_SPAN);
 }
 
 static uint32_t host_control(SGILithiumAudioState *s)
 {
-    uint32_t val = ldl_le_p(s->regs + R_HOST) & ~HOST_NO_BITS;
+    uint32_t val = ldl_le_p(s->regs + A_HOST_CTL) & ~HOST_NO_BITS;
 
     return val | (val & HOST_LINK_ENABLE ? HOST_READY : 0);
 }
@@ -106,12 +109,12 @@ static uint64_t regs_read(void *opaque, hwaddr addr, unsigned size)
         }
     }
     memcpy(bytes, s->regs + base, 4);
-    if (base == R_HOST) {
+    if (base == A_HOST_CTL) {
         stl_le_p(bytes, host_control(s));
-    } else if (base == R_CODEC_CMD && s->busy) {
+    } else if (base == A_CODEC_COMMAND && s->busy) {
         stw_le_p(bytes, lduw_le_p(bytes) | CODEC_BUSY);
     }
-    if (base >= R_CODEC_CMD && base <= R_CODEC_DATA) {
+    if (base >= A_CODEC_COMMAND && base <= A_CODEC_DATA) {
         s->busy = false;
     }
     word = ldl_le_p(bytes);
@@ -130,20 +133,21 @@ static void regs_write(void *opaque, hwaddr addr, uint64_t val,
         }
     }
     store_bytes(s->regs + addr, size, val);
-    if (addr >= R_CODEC_CMD && addr <= R_CODEC_DATA + 3) {
+    if (addr >= A_CODEC_COMMAND && addr <= A_CODEC_DATA + 3) {
         s->busy = false;
     }
-    if (addr <= R_CODEC_CMD && addr + size > R_CODEC_CMD) {
-        unsigned reg = s->regs[R_CODEC_CMD] & (CODEC_REGS - 1);
+    if (addr <= A_CODEC_COMMAND && addr + size > A_CODEC_COMMAND) {
+        unsigned reg = FIELD_EX8(s->regs[A_CODEC_COMMAND], CODEC_COMMAND,
+                                 ADDR);
 
-        if (s->regs[R_CODEC_CMD] & CODEC_READ) {
-            stw_le_p(s->regs + R_CODEC_DATA, s->codec[reg]);
+        if (s->regs[A_CODEC_COMMAND] & CODEC_READ) {
+            stw_le_p(s->regs + A_CODEC_DATA, s->codec[reg]);
         } else {
-            s->codec[reg] = lduw_le_p(s->regs + R_CODEC_DATA);
+            s->codec[reg] = lduw_le_p(s->regs + A_CODEC_DATA);
         }
         s->busy = true;
     }
-    if (size == 4 && (addr == R_IN_CTL || addr == R_OUT_CTL)) {
+    if (size == 4 && (addr == A_COMM1_CTL || addr == A_COMM2_CTL)) {
         /* A whole-word store of the control word sets both pointers to 0. */
         stl_le_p(s->regs + addr, (uint32_t)val & ~CTL_POINTERS);
         if (val & CTL_ENABLE) {
@@ -164,11 +168,11 @@ static uint64_t silence_read(void *opaque, hwaddr addr, unsigned size)
 {
     SGILithiumAudioState *s = opaque;
 
-    if (!word_known(0x500, addr, size, sizeof(s->silence))) {
+    if (!word_known(A_SILENCE_WORD, addr, size, sizeof(s->silence))) {
         audio_unimp("silence page", addr, size, false);
         return 0;
     }
-    return load_bytes(s->silence + addr - 0x500, size);
+    return load_bytes(s->silence + addr - A_SILENCE_WORD, size);
 }
 
 static void silence_write(void *opaque, hwaddr addr, uint64_t val,
@@ -176,22 +180,22 @@ static void silence_write(void *opaque, hwaddr addr, uint64_t val,
 {
     SGILithiumAudioState *s = opaque;
 
-    if (!word_known(0x500, addr, size, sizeof(s->silence))) {
+    if (!word_known(A_SILENCE_WORD, addr, size, sizeof(s->silence))) {
         audio_unimp("silence page", addr, size, true);
         return;
     }
-    store_bytes(s->silence + addr - 0x500, size, val);
+    store_bytes(s->silence + addr - A_SILENCE_WORD, size, val);
 }
 
 static uint64_t words_read(void *opaque, hwaddr addr, unsigned size)
 {
     SGILithiumAudioState *s = opaque;
 
-    if (!word_known(0x98, addr, size, sizeof(s->words))) {
+    if (!word_known(A_DMA_POINTER_COPY, addr, size, sizeof(s->words))) {
         audio_unimp("third page", addr, size, false);
         return 0;
     }
-    return load_bytes(s->words + addr - 0x98, size);
+    return load_bytes(s->words + addr - A_DMA_POINTER_COPY, size);
 }
 
 static void words_write(void *opaque, hwaddr addr, uint64_t val,
@@ -199,11 +203,11 @@ static void words_write(void *opaque, hwaddr addr, uint64_t val,
 {
     SGILithiumAudioState *s = opaque;
 
-    if (!word_known(0x98, addr, size, sizeof(s->words))) {
+    if (!word_known(A_DMA_POINTER_COPY, addr, size, sizeof(s->words))) {
         audio_unimp("third page", addr, size, true);
         return;
     }
-    store_bytes(s->words + addr - 0x98, size, val);
+    store_bytes(s->words + addr - A_DMA_POINTER_COPY, size, val);
 }
 
 static const MemoryRegionOps silence_ops = {
