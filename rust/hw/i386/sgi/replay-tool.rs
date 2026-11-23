@@ -2,7 +2,8 @@
 //! Replay a trace of the rendering engine, as -global sgi-cobalt-engine.trace
 //! writes it, against the engine model, and optionally save the front buffer.
 //!
-//! Build and run it from rust/hw/i386/sgi, with no cargo needed:
+//! scripts/sgi-cobalt-replay.py builds and runs it. By hand, from
+//! rust/hw/i386/sgi, with no cargo needed:
 //!
 //!   rustc --edition 2021 -O --crate-type rlib --crate-name sgi_cobalt_engine \
 //!       src/lib.rs -o /tmp/libsgi_cobalt_engine.rlib

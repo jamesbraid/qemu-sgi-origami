@@ -258,17 +258,61 @@ holds a half-run node.
 Trace and replay
 ================
 
-``-global sgi-cobalt-engine.trace=FILE`` writes a text trace of what the
-guest does to the engine. A ``W`` line is a guest write to the window, as
-hex offset and value. An ``N`` line is a node the engine walked: its
-position, its link word and the packet words after the header unit. An
-``S`` line is where the engine stopped and the cause bits then. A start
-or doorbell write is followed by its ``N`` lines and one ``S`` line. The
-tool ``rust/hw/i386/sgi/replay-tool.rs`` replays a trace against the model
-without a machine, reports where the replay stops somewhere the trace did
-not, lists what the model logged as unimplemented and can save the front
-buffer as an image. The aim is to capture the NT driver's streams from a
-boot and replay them against the decoder.
+The trace is how a guest's packet streams are captured and replayed against
+the model without a machine. Start the machine with the engine's trace
+property, here for a 320, and run the guest as usual:
+
+.. code-block:: shell
+
+   qemu-system-i386 -machine visws320 ... -d unimp,guest_errors -D engine.log \
+       -global sgi-cobalt-engine.trace=engine.trace
+
+The file is written as the guest runs and flushed every line. A ``W`` line
+is a guest write to the window, as hex offset and value. An ``N`` line is a
+node the engine walked: its position, its link word and the packet words
+after the header unit. An ``S`` line is where the engine stopped and the
+cause bits then. A start or doorbell write is followed by its ``N`` lines and
+one ``S`` line. The first line is a comment naming the format version.
+
+Replay a trace with ``scripts/sgi-cobalt-replay.py``, which builds the engine
+crate and ``rust/hw/i386/sgi/replay-tool.rs`` with ``rustc`` (the build image
+has it) and runs the tool:
+
+.. code-block:: shell
+
+   scripts/sgi-cobalt-replay.py build-replay engine.trace \
+       --ppm screen.ppm --size 1024x768 --bytes 1
+
+It prints the counts of writes, starts, nodes and mismatches, then every
+distinct thing the model logged, and saves the front buffer. What to look
+for when a stream fails:
+
+- ``unimplemented: packet at 0x... is not modelled`` names a packet the
+  driver sent that the model skips; the address is bits 31:21 of its
+  header, which ``packet-set`` in the cobalt repository lists. A
+  primitive type, a texture format or a quad that is not a rectangle is
+  logged the same way. These are the next things to implement.
+- ``guest error: node outside the packet pool``, ``packet runs past its
+  node``, ``draw outside the buffer's tiles`` and ``draw buffer descriptor is
+  not usable`` mean the driver's tables, descriptors or lengths do not fit
+  the layout the model assumes. Look in the trace for the ``W`` lines to
+  ``8000`` and ``c000`` just before, and for the ``N`` line's link word
+  against its word count: a node that is one unit short or long points at the
+  length reading under Model limits.
+- A guest that hangs shows in the live trace as a run of ``S`` lines with
+  the same position and no cause bits, each after a doorbell ``W 10008``: the
+  engine found an unowned node, so the driver and the model disagree on who
+  owns it or where the link word is. A guest that waits for an interrupt
+  shows a last ``S`` line with cause ``0``, or an interrupt flag the model
+  did not raise.
+- A mismatch line means the replay stopped somewhere the recorded run did not.
+  The trace holds what the model did when it was recorded, so a mismatch
+  shows that a change to the model altered the queue's behaviour, not that
+  the model differs from the hardware. Replaying old traces after every
+  change to the queue is its use.
+- The ``--ppm`` image of the front buffer shows what the packets drew. Pass
+  the mode's size and bytes a pixel; a stream that draws nothing, or only
+  part of the screen, usually has an ``unimplemented`` line before it.
 
 Model limits
 ============
@@ -304,6 +348,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Pixel order inside a tile and the byte order of 16 and 32-bit pixels
      - *approximation*
      - A frame buffer capture from a real machine
+   * - The half-texel bias a copy sends, at coordinates that are not whole
+       numbers
+     - *unknown*
+     - A guest that sends them; the display driver's copies use whole
+       numbers, where the bias makes no difference
    * - Scissor, clip rectangles and clip IDs
      - *approximation*
      - A guest that depends on them
