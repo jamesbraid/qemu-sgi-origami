@@ -388,12 +388,18 @@ static void wiring_ide(const void *data)
                                "file=null-co://,format=raw");
 
     intercept_cobalt(qts);
+    /* Bus-master I/O at 0x6000, inside bridge B's ports. */
+    port_write(qts, cfg(0, 4, 1, 0x20), 0x6001);
+    port_write(qts, cfg(0, 4, 1, 0x04), 0x0001);
     qtest_outb(qts, 0x1f7, 0xec);
     g_assert_cmphex(lines(qts), ==, 1 << 4);
+    g_assert_cmphex(qtest_inb(qts, 0x6002) & 4, ==, 4);
     qtest_inb(qts, 0x1f7);
     g_assert_cmphex(lines(qts), ==, 0);
+    g_assert_cmphex(qtest_inb(qts, 0x600a) & 4, ==, 0);
     qtest_outb(qts, 0x177, 0xec);
     g_assert_cmphex(lines(qts), ==, p->board_type ? 0 : 1 << 2);
+    g_assert_cmphex(qtest_inb(qts, 0x600a) & 4, ==, 4);
     qtest_inb(qts, 0x177);
     g_assert_cmphex(lines(qts), ==, 0);
     qtest_quit(qts);
