@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: module
+  id: indigo-module
+  requires: {architecture: ip20, assembly: ip20}
+  data:
+    components:
+    - id: ip20-board
+      name: IP20 system board
+      kind: board
+      hardware_kind: ip20
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+    - id: cpu0
+      name: R4000 processor
+      kind: cpu
+      parent: ip20-board
+      hardware_kind: r4000
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-processors"]
+    - id: mc
+      name: Memory controller
+      kind: node-asic
+      parent: ip20-board
+      hardware_kind: mc
+      datasheet_contracts: [qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 1}
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+    - id: hpc1
+      name: HPC1
+      kind: io-controller
+      parent: ip20-board
+      hardware_kind: hpc1
+      datasheet_contracts: [qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+    buses:
+    - id: sysad
+      name: Processor system interface
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+    connections:
+    - component: cpu0
+      bus: sysad
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+    - component: mc
+      bus: sysad
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]

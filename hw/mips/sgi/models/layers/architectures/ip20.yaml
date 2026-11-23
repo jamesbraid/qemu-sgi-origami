@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: architecture
+  id: ip20
+  contract: {generation: IP20, architecture_ip: IP20, kernel_ip: IP20}
+  data:
+    model_version: 1
+    evidence_policy: strict
+    space_selection:
+      mechanism: not-traced
+      notes: The machine builds a processor address space with memory, a PROM and logging placeholders.
+    processors:
+    - part: r4000
+      # Approximation: no source read states the clock or cache of a shipped board.
+      variants: [{clock_mhz: 100, cache_mib: 1}]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-processors"]
+    address_spaces:
+    - id: physical
+      name: IP20 physical address space
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-address-map"]

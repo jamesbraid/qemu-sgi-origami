@@ -116,7 +116,7 @@ def _flash(raw: dict) -> dict:
 
 
 def _node(raw: dict) -> dict:
-    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030"):
+    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030", "MC"):
         return {
             "id": raw["id"], "asic-kind": _enum(raw["asic_kind"]),
             # A SHub in a multi-node machine sits in a module.
@@ -565,6 +565,7 @@ _BOOT_PROM_KINDS = {
     "SN0": "ip27-prom", "SN1": "ip35-prom",
     "IP30": "ip30-prom", "IP32": "ip32-prom", "IA64": "snprom",
     "JAZZ": "arc-prom",
+    "IP20": "ip20-prom",
 }
 # The init-input kind that builds each generation's boot flash; the Altix
 # 350's differs from its firmware kind because its store holds variables too.
@@ -601,6 +602,8 @@ def _scsi_adapters_for(topology: dict,
                  "targets": list(range(1, last + 1)),
                  **({"boot-target": 1} if index == 0 else {})}
                 for index, last in enumerate((6, 15))]
+    if topology["generation"] == "IP20":
+        return []
     if topology["generation"] == "IA64":
         # One adapter per fitted riser or base I/O card, one bus per
         # channel; the PROM boots the first channel.
@@ -692,6 +695,10 @@ def _consoles_for(topology: dict, harness: dict,
             {"kind": "second-port", "node": 0,
              "argument": "-serial chardev:jazz_b", "launcher-name": "jazz-b"},
         ]
+    if topology["generation"] == "IP20":
+        return [{"kind": "console", "node": 0,
+                 "argument": "-serial chardev:scc_a",
+                 "launcher-name": "scc-a"}]
     if topology["generation"] == "IP30":
         return [
             {"kind": "console", "node": 0, "argument": "-serial chardev:ioc3_a"},
@@ -892,6 +899,8 @@ def _networks_for(topology: dict,
                  "mac": {"derived": True, "machine-property": "mac",
                          "offset": 0,
                          "default-address": _mac_text(_BOARD_DEFAULT_MAC)}}]
+    if topology["generation"] == "IP20":
+        return []
     if topology["generation"] == "IA64":
         # No source gives an Altix station address, so the shared identity
         # rule's default stands in (approximated); each riser takes the next.
@@ -1072,6 +1081,8 @@ def _storage_for(topology: dict, harness: dict, product: dict,
     Timekeeper image or zeroes.
     """
     generation = topology["generation"]
+    if generation == "IP20":
+        return []
     if generation == "IA64":
         # The SHub 2 flash layout is unread: the PROM comes from -bios only.
         if _shub2(topology):
@@ -1175,6 +1186,8 @@ def _init_inputs_for(topology: dict, storage: list[dict]) -> list[dict]:
         return []
     if _shub2(topology):
         return []
+    if topology["generation"] == "IP20":
+        return []
     inputs = [{"name": "boot-prom",
                "kind": _INIT_INPUT_KINDS[topology["generation"]],
                "required": True}]
@@ -1268,7 +1281,7 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
         return (machine_name if nodes == 1 and topology["name"] == machine_name
                 else f"{machine_name},topology={topology['name']},"
                      f"nodes={nodes}")
-    if topology["generation"] == "JAZZ":
+    if topology["generation"] in ("JAZZ", "IP20"):
         return machine_name
     if topology["generation"] == "IP32":
         return (machine_name if processor is None
@@ -1640,6 +1653,8 @@ def _serial_lines_for(topology: dict, machine_name: str,
     if generation == "JAZZ":
         return [line("jazz-a", "jazz_a", "console", serial=0),
                 line("jazz-b", "jazz_b", "second-port", serial=1)]
+    if generation == "IP20":
+        return [line("scc-a", "scc_a", "console", serial=0)]
     if generation == "IP32":
         return [line("mace-a", "mace_a", "console", serial=0),
                 line("mace-b", "mace_b", "second-port", serial=1)]
@@ -1874,7 +1889,8 @@ def _offerings_for(model: dict, topology: dict,
             f"{default_memory}; the catalogue's offerings need one default"
         )
     launch_recipe = launch_harness.get("launch_recipe")
-    if launch_recipe not in (None, "ip53-discovery", "ip32", "ia64", "jazz"):
+    if launch_recipe not in (None, "ip53-discovery", "ip32", "ia64", "jazz",
+                             "ip20"):
         raise ValueError(f"unsupported offering launch recipe {launch_recipe!r}")
     if (launch_recipe == "ip32") != (topology["generation"] == "IP32"):
         raise ValueError("IP32 requires its own launch recipe")
@@ -1882,6 +1898,8 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError("IA64 requires its own launch recipe")
     if (launch_recipe == "jazz") != (topology["generation"] == "JAZZ"):
         raise ValueError("JAZZ requires its own launch recipe")
+    if (launch_recipe == "ip20") != (topology["generation"] == "IP20"):
+        raise ValueError("IP20 requires its own launch recipe")
     if launch_recipe is None and (
             "console_records" in launch_harness or
             model_harness.get("console") == "ip53-ioc4" or
@@ -1993,7 +2011,7 @@ def _offerings_for(model: dict, topology: dict,
                        "per-node-flash"] or (launch_recipe == "ia64" and
                                              nodes > 1)}}
                    if launch_recipe in ("ip53-discovery", "ip32", "ia64",
-                                        "jazz")
+                                        "jazz", "ip20")
                    else {}),
                 "init-inputs": init_inputs,
                 "storage": storage,

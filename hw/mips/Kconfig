@@ -82,6 +82,13 @@ config SGI_O2
     select SGI_O2_GBE
     select SGI_O2_ROM
 
+config SGI_INDIGO
+    bool
+    select SGI_CATALOGUE
+    select UNIMP
+    default y
+    depends on MIPS64 && TARGET_BIG_ENDIAN
+
 config SGI_OCTANE
     bool
     select PFLASH_CFI01

@@ -108,6 +108,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-2392-003``
    *OpenGL on Silicon Graphics Systems*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/2000/007-2392-003/pdf/007-2392-003.pdf>`__ SHA-256 ``6565e36a749d12aa77b48f706430ee7acd30e803f772855ea0d6830421575879``. Published; may be quoted.
 
+.. _sgi-ref-007-2489-001:
+
+``007-2489-001``
+   *MIPS R4000 Microprocessor User's Manual*. Silicon Graphics. Manual, cited by section. `<https://techpubs.jurassic.nl/library/manuals/2000/007-2489-001/pdf/007-2489-001.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-007-2597-001:
 
 ``007-2597-001``
@@ -1118,6 +1123,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``sgi-mace-2.0-spec``
    *MACE I/O ASIC Specification, chip revision 2.0, 1996-07-16*. Silicon Graphics. Asic spec, cited by page. `<https://bukosek.si/hardware/collection/sgi-o2/o2-MACE-spec.pdf>`__ SHA-256 ``ecbb68807837ee71dffe6296331f6477f7b0990a4d459f9ec4e6e0d15cd748aa``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-sgi-mc-1-15-spec:
+
+``sgi-mc-1.15-spec``
+   *MC Chip Specification, revision 1.15*. Silicon Graphics. Asic spec, cited by section. `<https://bukosek.si/hardware/collection/sgi-indy/specs/mc.pdf>`__ Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-sgi-o2-plus-announcement:
 
 ``sgi-o2-plus-announcement``
@@ -1562,6 +1572,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``io6-prom-6.156``
    *IO6 base I/O PROM*. Silicon Graphics. Firmware, cited by address. For Origin 2000 and Onyx2 IO6 and IO6G BaseIO boards. Version 6.156. Banner ``SGI Version 6.156  built 11:26:28 AM Nov 18, 2003``. Found on IRIX 6.5.30 installation media. Hashed as the payload image. SHA-256 ``bf341a71821541233cb96459f6b99f6f4ecd2cf90f7e9321d918686ee6c25047``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip20-prom-4-0-5:
+
+``ip20-prom-4.0.5``
+   *IP20 PROM*. Silicon Graphics. Firmware, cited by address. For Indigo R4000 (IP20) system board, PROM part 070-8116-004. Version 4.0.5. Banner ``SGI Version 4.0.5D Rev A IP20,  Aug 19, 1992``. Found on a chip dump of the board's PROM, 524288 bytes, big-endian as stored, published in the Nekochan PROM collection (2005-05-24). Hashed as the container image. SHA-256 ``e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-ip27-prom-6-156:
 

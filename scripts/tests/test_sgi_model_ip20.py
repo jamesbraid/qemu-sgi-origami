@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""The fixed Indigo R4000 product starts the stock PROM through -bios."""
+import copy
+import json
+import pathlib
+import sys
+import unittest
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from sgi_model.model_compile import CompileError, compile_model
+from sgi_model.model_qemu import render_qemu_inputs
+from sgi_model.model_validation import load_checked_system_model, schema
+MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
+
+
+class IP20CatalogueTests(unittest.TestCase):
+    def model(self):
+        return load_checked_system_model(MODELS / "indigo.yaml",
+                                         model_schema=schema(MODELS))
+
+    def test_fixed_product(self):
+        topology = compile_model(self.model())
+        self.assertEqual(topology["generation"], "IP20")
+        node = topology["nodes"][0]
+        self.assertEqual(node["asic_kind"], "MC")
+        self.assertEqual(len(node["cpu_slots"]), 1)
+        self.assertEqual(node["cpu_slots"][0]["assembly"]["kind"], "R4000")
+        self.assertEqual(node["accepted_memory_mib"], [4, 8, 16, 32, 64, 128])
+        self.assertEqual(node["flash"]["size"], 524288)
+
+    def test_offering(self):
+        catalogue = json.loads(
+            render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
+        offerings = [o for o in catalogue["offerings"]
+                     if o["product"] == "indigo"]
+        self.assertEqual([(o["id"], o["smp"]) for o in offerings],
+                         [("indigo.1", 1)])
+        offering = offerings[0]
+        self.assertEqual(offering["target"], "mips64")
+        self.assertEqual(offering["machine-options"], "indigo")
+        self.assertEqual(offering["default-cpu-model"], "R4000")
+        self.assertEqual(offering["memory-per-node-mib"],
+                         {"default": 32, "accepted": [4, 8, 16, 32, 64, 128]})
+        self.assertEqual(offering["firmware"], {
+            "argument": "-bios", "kind": "ip20-prom", "per-node-flash": False,
+            "asset": "assets/firmware/ip20prom-4.0.5d/ip20prom.bin",
+            "size": 524288,
+            "sha256": "e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f"})
+        # The PROM is read-only, so no writable store or creation input.
+        self.assertEqual(offering["storage"], [])
+        self.assertEqual(offering["init-inputs"], [])
+        self.assertEqual(offering["serial-lines"], [
+            {"name": "scc-a", "chardev": "scc_a", "kind": "console",
+             "node": 0, "serial": 0}])
+        # Nothing the machine does not model is offered.
+        for field in ("scsi-adapters", "networks", "resources", "settings",
+                      "setting-groups"):
+            self.assertEqual(offering[field], [])
+
+    def test_fixed_inventory_and_population_are_required(self):
+        for identifier in ("mc", "hpc1", "cpu0"):
+            model = self.model()
+            model["components"] = [c for c in model["components"]
+                                   if c["id"] != identifier]
+            with self.subTest(component=identifier), self.assertRaises(CompileError):
+                compile_model(model)
+        model = copy.deepcopy(self.model())
+        model["composition"]["population"]["cpus_per_node"] = [2]
+        with self.assertRaises(CompileError):
+            compile_model(model)
+
+
+if __name__ == "__main__":
+    unittest.main()

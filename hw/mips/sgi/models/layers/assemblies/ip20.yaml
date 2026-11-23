@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: assembly
+  id: ip20
+  platform: ip20
+  requires: {architecture: ip20}
+  contract: {board_ip: IP20}
+  capacity:
+    cpu_slots_per_node: 1
+    dimm_slots_per_node: 16
+    memory_banks_per_node: 4
+    dimms_per_bank: 4
+    supported_bank_sizes_mib: [4, 8, 16, 32, 64, 128]
+    provenance: derived
+    sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-memory"]
+    notes: The model fits one bank; the others are not modelled.
+  memory_kits:
+  - id: bank-32
+    dimms: 4
+    dimm_mib: 8
+    banks: [32]
+    provenance: derived
+    sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-memory"]

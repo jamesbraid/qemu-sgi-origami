@@ -23,6 +23,7 @@ PRODUCT_MODELS = {
     "altix3000": "altix3300",
     "altix4700": "altix4700-iru",
     "prism": "prism-power",
+    "indigo": "indigo",
 }
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 # Products every one of whose offerings is planned: the model input compiles,
@@ -99,6 +100,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "altix350-single-plane",
     "altix350-dual-plane",
     "prism-power",
+    "indigo",
 )
 
 # The compositions that declare variants, by file name, each compiling to
@@ -173,6 +175,7 @@ HOSTID_SOURCES = {
     "altix330": "address", "altix350": "address", "altix3000": "address",
     "altix4700": "address", "prism": "address",
     "magnum": "none",
+    "indigo": "address",
 }
 
 # The user-facing devices a launch may attach, by QEMU machine name.
@@ -212,6 +215,7 @@ DEVICES = {
     "altix3000": {"usb": False, "tablet": False},
     "altix4700": {"usb": False, "tablet": False},
     "prism": {"usb": False, "tablet": False},
+    "indigo": {"usb": False, "tablet": False},
 }
 
 _ICOUNT_SHIFTS = list(range(11))
@@ -225,7 +229,8 @@ def clock_record(machine_name: str) -> dict:
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
     runs without counting only, so it lists no shift, and so do the
-    Altix 330, 3300, 4700 and the Prism. The Magnum lists none either but
+    Altix 330, 3300, 4700 and the Prism, and the Indigo, whose model has no
+    timer or clock to count. The Magnum lists none either but
     boots on either clock. The O2 without counting also turns on timer-cpu-time, which its
     identity chip needs on a loaded host."""
     if machine_name in ("altix330", "altix350", "altix3000", "altix4700",
@@ -236,6 +241,10 @@ def clock_record(machine_name: str) -> dict:
     if machine_name == "magnum":
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host", "vm"],
+                "vm-needs-icount": False}
+    if machine_name == "indigo":
+        return {"icount-shifts": [], "icount-off": True,
+                "default-rtc": "vm", "rtc": ["vm"],
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
         return {"default-icount-shift": 3, "icount-shifts": [3],

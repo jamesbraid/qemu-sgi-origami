@@ -101,6 +101,7 @@ docs/system/mips/sgi/hardware/hub.rst
 docs/system/mips/sgi/hardware/ics1890.rst
 docs/system/mips/sgi/hardware/ioc3-boards.rst
 docs/system/mips/sgi/hardware/ioc3.rst
+docs/system/mips/sgi/ip20.rst
 docs/system/mips/sgi/ip30.rst
 docs/system/mips/sgi/ip32.rst
 docs/system/mips/sgi/ip32-cpu-modules.rst
@@ -122,6 +123,7 @@ docs/system/mips/sgi/hardware/pci-expansion.rst
 docs/system/mips/sgi/prom-image.rst
 docs/system/mips/sgi/running.rst
 docs/system/mips/sgi/running-ip30.rst
+docs/system/mips/sgi/running-ip20.rst
 docs/system/mips/sgi/running-ip32.rst
 docs/system/mips/sgi/running-ip27.rst
 docs/system/mips/sgi/running-ip35.rst
@@ -1447,6 +1449,15 @@ hw/mips/sgi/models/layers/modules/magnum.yaml
 hw/mips/sgi/models/layers/products/magnum.yaml
 scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
+hw/mips/sgi/indigo.c
+tests/qtest/sgi-indigo-test.c
+hw/mips/sgi/models/indigo.yaml
+hw/mips/sgi/models/layers/architectures/ip20.yaml
+hw/mips/sgi/models/layers/assemblies/ip20.yaml
+hw/mips/sgi/models/layers/modules/indigo.yaml
+hw/mips/sgi/models/layers/products/indigo.yaml
+scripts/sgi_model/model_ip20.py
+scripts/tests/test_sgi_model_ip20.py
 hw/mips/sgi/crime-test.c
 hw/mips/sgi/crime-engine-rust.h
 hw/mips/sgi/crime-texture.h

@@ -45,10 +45,12 @@
 #
 # @rc4030: the Jazz machines' RC4030 system controller
 #
+# @mc: the IP20 memory controller
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelAsicKind',
-  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030'] }
+  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030', 'mc'] }
 
 ##
 # @SGIModelProcessor:
@@ -1653,10 +1655,12 @@
 #
 # @jazz: the Magnum's Jazz board (``qemu-system-mips64el``)
 #
+# @ip20: the Indigo R4000 board
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGeneration',
-  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz'] }
+  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz', 'ip20'] }
 
 ##
 # @SGIModelIp27FirmwareConfig:
@@ -2284,10 +2288,12 @@
 # @jazz: explicit ARC firmware and a persistent NVRAM; it runs on
 #     ``qemu-system-mips64el``
 #
+# @ip20: explicit Indigo R4000 firmware, taken as ``-bios``
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelLaunchRecipe',
-  'data': [ 'ip53-discovery', 'ip32', 'ia64', 'jazz' ] }
+  'data': [ 'ip53-discovery', 'ip32', 'ia64', 'jazz', 'ip20' ] }
 
 ##
 # @SGIModelFirmware:

@@ -48,6 +48,7 @@ each platform page covers its own products.
    :maxdepth: 1
 
    sn
+   ip20
    ip27
    ip30
    ip32

@@ -5924,6 +5924,96 @@
     },
     {
       "clock": {
+        "default-rtc": "vm",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "scc-serial",
+      "consoles": [
+        {
+          "argument": "-serial chardev:scc_a",
+          "kind": "console",
+          "launcher-name": "scc-a",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        1
+      ],
+      "default-cpu-model": "R4000",
+      "default-topology": "indigo",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        4
+      ],
+      "display-name": "Indigo R4000 functional profile",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/ip20prom-4.0.5d/ip20prom.bin",
+        "kind": "ip20-prom",
+        "per-node-flash": false,
+        "sha256": "e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f",
+        "size": 524288
+      },
+      "hostid-source": "address",
+      "id": "indigo.1",
+      "init-inputs": [],
+      "install-media": [],
+      "launch-recipe": "ip20",
+      "machine-options": "indigo",
+      "memory-per-node-mib": {
+        "accepted": [
+          4,
+          8,
+          16,
+          32,
+          64,
+          128
+        ],
+        "default": 32
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 1,
+        "clock-hz": 100000000,
+        "id": "r4000-100-1m",
+        "part": "R4000"
+      },
+      "product": "indigo",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [],
+      "serial-lines": [
+        {
+          "chardev": "scc_a",
+          "kind": "console",
+          "name": "scc-a",
+          "node": 0,
+          "serial": 0
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 1,
+      "storage": [],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "indigo"
+    },
+    {
+      "clock": {
         "default-rtc": "host",
         "icount-off": true,
         "icount-shifts": [],
@@ -116155,6 +116245,78 @@
           "widget": 13
         }
       ],
+      "xio-slots": []
+    },
+    {
+      "cables": [],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Indigo (IP20)",
+      "generation": "ip20",
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [],
+      "name": "indigo",
+      "node-populations": [
+        {
+          "cables": [],
+          "grade": "inferred",
+          "nodes": [
+            0
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                1
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            4,
+            8,
+            16,
+            32,
+            64,
+            128
+          ],
+          "asic-kind": "mc",
+          "bank-mib": [
+            32,
+            0,
+            0,
+            0
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 1,
+                "clock-hz": 100000000,
+                "id": "r4000-100-1m",
+                "kind": "R4000"
+              },
+              "interface": 0,
+              "slot": 0
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 524288
+          },
+          "id": "mc",
+          "slave-role": false
+        }
+      ],
+      "product": "indigo",
+      "routers": [],
+      "xio-attachments": [],
       "xio-slots": []
     },
     {

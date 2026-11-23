@@ -130,8 +130,8 @@ static void check_modules_partition_nodes(const SGIModelTopology *t)
 }
 
 /*
- * IP32, IA64 and Jazz records are standalone boards, not Scalable Nodes, except
- * an Altix of several modules, which lists them as modules and cables.
+ * IP20, IP32, IA64 and Jazz records are standalone boards, not Scalable Nodes,
+ * except an Altix of several modules, which lists them as modules and cables.
  */
 static void check_topology_ownership(const SGIModelTopology *t)
 {
@@ -139,7 +139,8 @@ static void check_topology_ownership(const SGIModelTopology *t)
 
     if (t->generation != SGI_MODEL_GENERATION_IP32 &&
         (t->generation != SGI_MODEL_GENERATION_IA64 || node_count(t) > 1) &&
-        t->generation != SGI_MODEL_GENERATION_JAZZ) {
+        t->generation != SGI_MODEL_GENERATION_JAZZ &&
+        t->generation != SGI_MODEL_GENERATION_IP20) {
         check_modules_partition_nodes(t);
         return;
     }
@@ -162,6 +163,9 @@ static void check_topology_ownership(const SGIModelTopology *t)
         break;
     case SGI_MODEL_GENERATION_IA64:
         g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_SHUB);
+        break;
+    case SGI_MODEL_GENERATION_IP20:
+        g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_MC);
         break;
     default:
         g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_RC4030);
@@ -216,6 +220,18 @@ static void check_rc4030_node_shape(const SGIModelNode *node)
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 1);
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 3);
     g_assert_cmpuint(node->accepted_memory_mib->next->value, ==, 128);
+}
+
+/* The Indigo board fits one R4000, one 32 MiB bank and a 512 KiB PROM. */
+static void check_mc_node_shape(const SGIModelNode *node)
+{
+    g_assert_null(node->identity);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 1);
+    g_assert_cmpuint(node->bank_mib->value, ==, 32);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 6);
+    g_assert_cmpuint(node->accepted_memory_mib->value, ==, 4);
+    g_assert_nonnull(node->flash);
+    g_assert_cmpuint(node->flash->size, ==, 524288);
 }
 
 /* An IP30 node fits one or two processors, one HEART CPU slot each. */
@@ -293,6 +309,12 @@ static void check_node_shapes(const SGIModelTopology *t)
         if (node->asic_kind == SGI_MODEL_ASIC_KIND_CRIME) {
             g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_IP32);
             check_crime_node_shape(node);
+            continue;
+        }
+
+        if (node->asic_kind == SGI_MODEL_ASIC_KIND_MC) {
+            g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_IP20);
+            check_mc_node_shape(node);
             continue;
         }
 

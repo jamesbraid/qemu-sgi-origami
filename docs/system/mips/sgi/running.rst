@@ -8,7 +8,7 @@ Running the SGI machines
 These pages say how to start each SGI machine this tree emulates: which
 ``-M`` selections exist, what files the reader must supply, which devices
 the machine fits and one command line that starts it. The platform pages
-(:doc:`ip30`, :doc:`ip32`, :doc:`ip27`, :doc:`ip35`, :doc:`ip53`) say
+(:doc:`ip20`, :doc:`ip30`, :doc:`ip32`, :doc:`ip27`, :doc:`ip35`, :doc:`ip53`) say
 what each machine is and how it was modelled. These pages say how to run
 it.
 
@@ -168,6 +168,7 @@ checks that the summary is right; the test is the authority.
 .. toctree::
    :maxdepth: 1
 
+   running-ip20
    running-ip30
    running-ip32
    running-ip27

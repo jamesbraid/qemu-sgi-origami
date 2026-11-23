@@ -131,6 +131,7 @@ SCRIPT_SUITES = MODEL_SUITES + [
     'scripts/tests/test_sgi_machines_embed.py',
     'scripts/tests/test_sgi_model_ia64.py',
     'scripts/tests/test_sgi_model_jazz.py',
+    'scripts/tests/test_sgi_model_ip20.py',
     'scripts/tests/test_check_sgi_test_results.py',
     'scripts/tests/test_archive_source.py',
     'scripts/ci/test_sgi_check.py',
