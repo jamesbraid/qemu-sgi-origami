@@ -573,6 +573,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``ebbes-parallelrechner-dissertation``
    *Beitraege zur Modellierung von Parallelrechnern (Alexander Ebbes, dissertation, 2000), appendix B.2.1, an Origin 200 hinv -vm*. Johannes Gutenberg University Mainz. Paper, cited by page. `<https://openscience.ub.uni-mainz.de/server/api/core/bitstreams/db59142b-2d6a-40f0-b9fe-c6f8518c52ef/content>`__ SHA-256 ``12415b6e03f143a398f02197cacb89badacc36e20d1065a52c3071b953daf6aa``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-fairchild-fm93cs56-rev-c1:
+
+``fairchild-fm93cs56-rev-c1``
+   *FM93CS56 (MICROWIRE Bus Interface) 2048-Bit Serial EEPROM with Data Protect and Sequential Read, Rev. C.1, July 2000*. Fairchild Semiconductor. Part datasheet, cited by page. `<https://github.com/techomancer/iris>`__ SHA-256 ``011cc1ad48649899c99d0999779167aa9a9fbcba0ff40243cdb08bfa32016eb9``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-galles-spider-1997:
 
 ``galles-spider-1997``

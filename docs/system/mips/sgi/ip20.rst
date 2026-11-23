@@ -174,11 +174,41 @@ meaning they have on the other machines whose system id comes from the
 station address (:ref:`sgi-identity`). ``emu-id`` from 0 to 4095 mints an id
 and an address in the emulator layout, and the other three override it.
 ``hostids`` reads back the id derived from the address. The model stores
-the inputs and they reach no device or guest: nothing models the part that
-holds an address. Which part of the Indigo holds its station address, and
-whether IRIX takes the host id from it as on the later machines, are
-*unknown* for this board. Using the address family's rule is an
-*approximation*, and the catalogue's host id source follows it.
+the inputs and they reach no device or guest: the part that holds the
+address, the serial EEPROM, is not read from its store
+(:ref:`sgi-ip20-nvram`). Whether IRIX takes the host id from the address as
+on the later machines is *unknown* for this board. Using the address
+family's rule is an *approximation*, and the catalogue's host id source
+follows it.
+
+.. _sgi-ip20-nvram:
+
+Serial EEPROM store
+-------------------
+
+The first HPC1 drives a serial EEPROM of 128 words of 16 bits, 256 bytes
+(*software expectation*, chips ``e644c3abfd7c57aedae77a3943d7c9e0559f973b``,
+a draft; the part is an FM93CS56 or compatible, and no datasheet is held).
+It holds the PROM's environment, including the ``console`` variable and the
+``netaddr`` record, and the station address, the six-byte ``eaddr`` record
+at byte 250, which the PROM write-protects (*software expectation*,
+:src:`ip20-prom-4.0.5` and the notes' ``platforms/ip20/prom-software.md``).
+Byte ``2n`` is the high byte of word ``n``, so the file holds the words in
+the order the PROM reads them. Other boards in the family keep the station
+address elsewhere in the EEPROM (*unknown*: the offsets are not read).
+
+The catalogue lists the part as the store ``nvram0``, exactly 256 bytes
+(*software expectation*), so a launch can keep the environment and the
+address across runs and ``emu-id`` and ``mac`` have a part to land in. The
+machine takes it as the property ``nvram0``, a block node or drive, refuses a
+node of another size, and gives it to the first HPC1 as that device's
+``drive`` property. A new store starts zero-filled, which fails the PROM's
+checksum like an erased part (*approximation*: an erased part reads all
+ones, which the HPC1 model uses when no store is bound). The HPC1 model has
+no ``drive`` property, so a bound store is neither read nor written: the
+machine warns, and the EEPROM stays in memory (*approximation*). The PROM itself is EPROM, not flash, and is no store: it
+comes in with ``-bios``.
+
 
 .. _sgi-ip20-topology:
 
@@ -456,8 +486,8 @@ Open questions
   on this board.
 - Which bank layouts of more than one bank boot, and the PROM's behaviour
   with a total above 256 MiB, where the notes report a failure.
-- Where the board keeps its station address and what its host id derives
-  from (:ref:`sgi-ip20-identity`).
+- What the host id derives from (:ref:`sgi-ip20-identity`), and where the
+  other boards of the family keep the station address.
 - Which serial controller channel is connector 2 of the two the owner's guide
   labels, and which are the keyboard and the mouse
   (:ref:`z85c30-console`).

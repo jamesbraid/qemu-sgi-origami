@@ -57,9 +57,10 @@ generated definitions, imported unmodified
 ``tests/qtest/sgi-hpc1-regs.h``). The notes name every reset value
 *unknown*, so the model's reset values are its own choice.
 
-No datasheet of the serial EEPROM is available. The part is an FM93CS56 or
-a compatible 2 Kbit part wired as 128 words of 16 bits (*software
-expectation*), and the protocol below is what the PROM drives and no more.
+The part is an FM93CS56 or a compatible 2 Kbit serial EEPROM wired as 128
+words of 16 bits (*software expectation*). The protocol below is what the
+PROM drives, and where it names the part's datasheet,
+:src:`fairchild-fm93cs56-rev-c1`, that is the source.
 
 .. _sgi-hpc1-identity:
 
@@ -291,12 +292,17 @@ the protect-register operations (*software expectation*).
      - as write, to every word
      - *inferred*: the header names it and no code issues it
 
-The output after a write reads one from the moment chip select next rises
-until the first clock edge, and the PROM polls it up to 200 times, 100
-microseconds apart (*software expectation*). The model programs at once, so
-the output is ready as soon as chip select rises again (*approximation*:
-the part's programming time is *unknown*). With chip select low the output
-reads zero (*approximation*: the part's output is high impedance).
+After a write, once chip select next rises the output shows the part's
+ready status, one when the programming is done, and keeps it until a start
+bit is clocked in or chip select falls (:src:`fairchild-fm93cs56-rev-c1
+p. 6, 8`, *established* for that part; that the Indigo's part does the same
+is *inferred*). The PROM raises chip select, clocks one zero bit and polls
+the output up to 200 times, 100 microseconds apart, so a zero clock must not
+end the status (*software expectation*). The model programs at once, so the
+output is ready as soon as chip select rises again, and a second rise with
+nothing programmed reads zero (*approximation*: the part's programming time
+is *unknown*). With chip select low the output reads zero
+(*approximation*: the part's output is high impedance).
 
 The model refuses every other instruction: an erase (``0xe000``), an
 erase-all, any instruction sent while the protect pin is high (the protect
@@ -312,8 +318,12 @@ The 128 words are the 256-byte NVRAM: byte ``2n`` is the high byte of word
 written across a reset, as the real part would; they live in memory and are
 lost when QEMU exits (*approximation*). A blank part fails the PROM's NVRAM
 checksum, so the PROM reinitialises the NVRAM and writes it back
-(*software expectation*, chips ``e644c3ab``); the model has not been run that
-far. The notes leave open whether the byte-order flip at start-up, which XORs
+(*software expectation*); the stock PROM does so on the model. The PROM takes
+a store as valid when byte 0 equals the checksum and byte 1 is 6. The
+checksum starts at ``0xa5`` and takes the low byte of word 0, then the high
+byte XOR the low byte of words 1 to 127, rotating the 8-bit value left by one
+after each word; word 0 ``0xa306`` with every other word zero is valid
+(*software expectation*). The notes leave open whether the byte-order flip at start-up, which XORs
 ``0x8400`` into word 0, is undone later, which the model cannot show
 (*unknown*).
 
@@ -384,14 +394,8 @@ Model limits
   ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0x94``, ``+0x122``, ``+0x126``,
   ``+0x5f``, ``+0x5b``, ``+0xe57`` and ``+0xe5b``, and it then reaches the
   DSP memory at ``+0x60000``.
-  Ethernet chip, the serial controllers and the real-time clock. On the
-  ``indigo`` machine the stock PROM's first accesses to them are at
-  ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0xd0b``, ``+0x94``, ``+0x122``,
-  ``+0x126``, ``+0xd13``, ``+0xd2b``, ``+0x5b``, ``+0x5f``, ``+0xe57`` and
-  ``+0xe5b``, and it then waits on the serial controller at ``+0xd13``,
-  which has no model.
-- The stock PROM has not reached the EEPROM or the board revision word on
-  the model, so both are checked by the qtest alone.
+- The stock PROM reads the EEPROM and writes it back on the model, but has
+  not reached the board revision word, which the qtest alone checks.
 - Everything the notes grade *unknown* stays a placeholder or a refusal: the
   reset values, the Ethernet registers nothing writes, the SCSI and parallel
   registers no code touches, the DSP interface's fields, the width of the
@@ -407,7 +411,7 @@ PROM and drives the device through memory accesses. It checks the endian
 word and its revision bits, the walking one the PROM writes to the buffer
 pointer and the logged refusals around it, a blank EEPROM read word by word,
 and writes with and without write enable, write disable and write all,
-driven pin by pin as the PROM drives them. It also checks the refused
+driven pin by pin as the PROM drives them, and the ready status it polls. It also checks the refused
 instructions and their log lines, a scripted run of 60 operations against a
 reference model of the part kept in the test, the LED and the pins of the
 auxiliary byte, the board revision word and its property, the bus error of

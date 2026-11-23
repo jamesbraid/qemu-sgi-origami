@@ -2049,6 +2049,10 @@ static void test_storage_board_rules(void)
         if (t->generation == SGI_MODEL_GENERATION_JAZZ) {
             g_string_append(expected, "nvram0 ");
         }
+        /* The Indigo's HPC1 serial EEPROM. */
+        if (t->generation == SGI_MODEL_GENERATION_IP20) {
+            g_string_append(expected, "nvram0 ");
+        }
         /* Module stores follow the nodes this offering fits. */
         fitted = sgi_model_resolve_population(t, offering->nodes,
                                               &error_abort);

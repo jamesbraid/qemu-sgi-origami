@@ -45,8 +45,10 @@ class IP20CatalogueTests(unittest.TestCase):
             "asset": "assets/firmware/ip20prom-4.0.5d/ip20prom.bin",
             "size": 524288,
             "sha256": "e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f"})
-        # The PROM is read-only, so no writable store or creation input.
-        self.assertEqual(offering["storage"], [])
+        # The PROM is EPROM, so the only store is the HPC1's 256-byte EEPROM.
+        self.assertEqual(offering["storage"], [
+            {"name": "nvram0", "size": 256, "read-only": False,
+             "initial": "zero"}])
         self.assertEqual(offering["init-inputs"], [])
         self.assertEqual(offering["serial-lines"], [
             {"name": "serial-1", "chardev": "serial_1", "kind": "console",

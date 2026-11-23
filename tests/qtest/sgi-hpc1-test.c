@@ -315,6 +315,37 @@ static void test_eeprom_write(void)
     g_assert_cmpuint(count(text, "write at 0x1bf: EepromOp(d000)"), ==, 1);
 }
 
+/* The PROM raises chip select, then clocks zeros while it polls for ready. */
+static void test_eeprom_ready(void)
+{
+    QTestState *qts = start("");
+
+    ee_command(qts, HPC1_EEPROM_OP_WRITE_ENABLE);
+    ee_start(qts, 0);
+    ee_instruction(qts, 0, HPC1_EEPROM_OP_WRITE, 5);
+    ee_shift(qts, 0, 0x1234, 15, 0);
+    pins(qts, PIN_CS | PIN_SK);
+    ee_drop_cs(qts, 0);
+    pins(qts, 0);
+    pins(qts, PIN_CS);
+    g_assert_cmpuint(do_pin(qts), ==, 1);
+    pins(qts, PIN_CS | PIN_SK);
+    g_assert_cmpuint(do_pin(qts), ==, 1);
+    pins(qts, PIN_CS);
+    pins(qts, PIN_CS | PIN_SK);
+    g_assert_cmpuint(do_pin(qts), ==, 1);
+    /* Only a start bit clears it. */
+    pins(qts, PIN_CS | PIN_DI);
+    pins(qts, PIN_CS | PIN_DI | PIN_SK);
+    g_assert_cmpuint(do_pin(qts), ==, 0);
+    /* Chip select cycled again reads busy: nothing is being programmed. */
+    ee_drop_cs(qts, 0);
+    pins(qts, 0);
+    pins(qts, PIN_CS);
+    g_assert_cmpuint(do_pin(qts), ==, 0);
+    qtest_quit(qts);
+}
+
 /* A reference 93C56 in C, run against the model with a scripted sequence. */
 static void test_eeprom_model(void)
 {
@@ -525,6 +556,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hpc1/parallel-pointer", test_parallel_pointer);
     qtest_add_func("/sgi-hpc1/eeprom-blank", test_eeprom_blank);
     qtest_add_func("/sgi-hpc1/eeprom-write", test_eeprom_write);
+    qtest_add_func("/sgi-hpc1/eeprom-ready", test_eeprom_ready);
     qtest_add_func("/sgi-hpc1/eeprom-model", test_eeprom_model);
     qtest_add_func("/sgi-hpc1/aux-pins", test_aux_pins);
     qtest_add_func("/sgi-hpc1/board-revision", test_board_revision);
