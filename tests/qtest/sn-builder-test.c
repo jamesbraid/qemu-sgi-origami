@@ -14842,6 +14842,151 @@ static void test_enclosure_head_policy(const void *data)
     g_unlink(prom);
 }
 
+static uint64_t enc_cpu_read(QTestState *qts, uint64_t address,
+                             unsigned int size)
+{
+    uint8_t bytes[8];
+
+    g_assert_true(qtest_memread_cpu(qts, ENC_CPU, address, bytes, size));
+    return ldn_be_p(bytes, size);
+}
+
+static void enc_cpu_write(QTestState *qts, uint64_t address, unsigned int size,
+                          uint32_t value)
+{
+    uint8_t bytes[4];
+
+    stn_be_p(bytes, size, value);
+    g_assert_true(qtest_memwrite_cpu(qts, ENC_CPU, address, bytes, size));
+}
+
+static QTestState *enc_start_lane_cards(const char *module, const char *prom)
+{
+    g_autofree char *bus = enc_bus(module, 0, 0);
+    g_autofree char *cards = enc_cards(module);
+    g_autofree char *extra = g_strdup_printf(
+        "-d guest_errors,unimp %s -device sgi-ioc4,bus=%s,addr=3,"
+        "clock-hz=66666667", cards, bus);
+
+    return enc_start(module, prom, extra);
+}
+
+static uint64_t enc_start_wide(QTestState *qts)
+{
+    enc_card_start(qts, 0xf, 0, 1);
+    enc_writel(qts, ENC_CFG(0xf, 0, 1) + PCI_BASE_ADDRESS_1,
+               ENC_BAR(1) + 0x100000);
+    return ENC_WINDOW(0xf, 0, 1) + 0x100000;
+}
+
+/*
+ * Test 7: the test card's constant is 0x0123456789abcdef, so a processor
+ * read names the PCI byte it reached: XOR 3 for a byte, XOR 2 for a halfword.
+ */
+static void test_enclosure_cpu_pio_lanes(const void *data)
+{
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_lane_cards(data, prom);
+    const uint64_t wide = enc_start_wide(qts);
+    const uint8_t expect[] = { 0x89, 0xab, 0xcd, 0xef };
+
+    for (unsigned int i = 0; i < ARRAY_SIZE(expect); i++) {
+        g_assert_cmphex(enc_cpu_read(qts, wide + i, 1), ==, expect[i]);
+    }
+    g_assert_cmphex(enc_cpu_read(qts, wide, 2), ==, 0x89ab);
+    g_assert_cmphex(enc_cpu_read(qts, wide, 4), ==, 0x89abcdef);
+    g_assert_cmphex(enc_cpu_read(qts, wide, 8), ==,
+                    UINT64_C(0x89abcdef01234567));
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/* Test 8: a byte write lands at XOR 3 and a halfword at XOR 2. */
+static void test_enclosure_cpu_pio_write_lanes(const void *data)
+{
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_lane_cards(data, prom);
+    const uint64_t wide = enc_start_wide(qts);
+
+    enc_cpu_write(qts, wide + 8, 1, 0xa5);
+    g_assert_cmphex(enc_cpu_read(qts, wide + 8, 4), ==, 0xa5000000);
+    enc_cpu_write(qts, wide + 0xa, 2, 0x1234);
+    g_assert_cmphex(enc_cpu_read(qts, wide + 8, 4), ==, 0xa5001234);
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/* Test 9: the self-ordered IOC4 keeps processor order: BAR 0 + 0x24 is 1. */
+static void test_enclosure_ioc4_keeps_processor_order(const void *data)
+{
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_lane_cards(data, prom);
+
+    enc_card_start(qts, 0xf, 0, 3);
+    g_assert_cmphex(enc_cpu_read(qts, ENC_WINDOW(0xf, 0, 3) + 0x24, 4), ==, 1);
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+static QTestState *ixbrick_migration_start(const char *prom, bool previous)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-M origin3000,topology=origin3200-with-ixbrick -cpu R12000 -smp 8 "
+        "-m 8192 -bios %s -nodefaults -display none -S%s", prom,
+        previous ? "" : " -incoming defer");
+
+    return previous ?
+        qtest_init_ext("QTEST_QEMU_BINARY_SRC", args, NULL, true) :
+        qtest_init(args);
+}
+
+/* Test 10: a stream from a binary older than the lane rule is refused. */
+static void test_ixbrick_pic_previous_binary_refused(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = NULL;
+    g_autofree char *socket = NULL;
+    g_autofree char *uri = NULL;
+    g_autofree char *prom = NULL;
+    QTestState *from, *to;
+
+    if (!g_test_subprocess()) {
+        g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC, 0);
+        g_test_trap_assert_passed();
+        g_test_trap_assert_stderr(
+            "*PIC migration CPU PIO policy does not match destination*");
+        return;
+    }
+    dir = g_dir_make_tmp("sn-builder-ixbrick-old-pic-XXXXXX", &error);
+    g_assert_no_error(error);
+    socket = g_build_filename(dir, "migration.sock", NULL);
+    uri = g_strdup_printf("unix:%s", socket);
+    prom = zero_prom_file("sn-builder-ixbrick-prom-XXXXXX");
+    from = ixbrick_migration_start(prom, true);
+    to = ixbrick_migration_start(prom, false);
+    qtest_set_expected_status(to, EXIT_FAILURE);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    {
+        int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+        while (qtest_probe_child(to)) {
+            g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+            g_usleep(1000);
+        }
+    }
+    if (qtest_probe_child(from)) {
+        qtest_qmp_assert_success(from, "{'execute':'quit'}");
+    }
+    qtest_quit(to);
+    qtest_quit(from);
+    g_unlink(socket);
+    g_unlink(prom);
+    g_rmdir(dir);
+}
+
 /* Both enclosures build the same way until the IX-brick's IO9 is fitted. */
 static const char *const enc_modules[] = { "pxbrick", "ixbrick" };
 
@@ -14855,6 +15000,9 @@ static const struct {
     { "dma-interrupts", test_enclosure_dma_and_interrupts },
     { "link-down", test_enclosure_link_down_and_misrouting },
     { "head-policy", test_enclosure_head_policy },
+    { "cpu-pio-lanes", test_enclosure_cpu_pio_lanes },
+    { "cpu-pio-write-lanes", test_enclosure_cpu_pio_write_lanes },
+    { "ioc4-processor-order", test_enclosure_ioc4_keeps_processor_order },
 };
 
 static QTestState *nbrick_start(const char *prom, const char *extra)
@@ -16118,6 +16266,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/ip53-pxbow-revision-4-mismatch",
                         "revision4", test_ip53_runtime_pxbow_migration);
     if (g_getenv("QTEST_QEMU_BINARY_SRC")) {
+        qtest_add_func("sn/builder/enclosure/ixbrick-pic-previous-binary",
+                       test_ixbrick_pic_previous_binary_refused);
         qtest_add_func("sn/builder/ip53-legacy-composition-migration",
                        test_ip53_legacy_composition_migration);
         qtest_add_data_func("sn/builder/ip53-prior-reset-policy-to-current",

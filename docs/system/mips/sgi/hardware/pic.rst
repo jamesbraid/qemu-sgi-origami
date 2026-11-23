@@ -174,6 +174,10 @@ The ``compatibility-profile`` property selects a profile:
   The Altix 350 host's runtime profile: the first profile's behaviour plus
   the SHub opt-ins described on the Bridge page (:ref:`sgi-bridge-config`
   and the paragraphs after it).
+``pic-rev3-enclosure-experimental``
+  The IX-brick and PX-brick PICs behind the enclosure crossbar
+  (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule below
+  and none of the other runtime-profile behaviours.
 ``pic-rev3-bedrock``
   A synthetic register fixture for qtest, with ``test-fixture=on``. It
   refuses to realize outside qtest.
@@ -629,11 +633,11 @@ writes to the IO9 SCSI controller arrive two bytes off their registers
 unless the same correction applies, a *software expectation* observed on
 the model.
 
-In the runtime profiles, with control bit 9 set as at reset, the model
-applies the rule to aligned 1-, 2- and
-4-byte processor accesses through the short windows and the large PCI
-memory windows, an *inferred* placement at the processor interface. With
-the swap bit clear:
+In the runtime profiles and the enclosure profile, with control bit 9 set
+as at reset, the model applies the rule to aligned 1-, 2- and 4-byte
+processor accesses through the short windows and the large PCI memory
+windows, an *inferred* placement at the processor interface. With the swap
+bit clear:
 
 .. list-table::
    :header-rows: 1
@@ -662,8 +666,9 @@ QOM property ``byte-lane-self-ordered``; the IOC4 model does, because the
 chip numbers its bytes big-endian across the PCI lanes, *inferred* from
 SGI's Linux IOC4 drivers. The model decides by finding which PCI
 function's BAR actually answers the address.
-An aligned eight-byte processor access in the runtime profiles, through
-a short window or a large PCI memory window, is two 32-bit cycles with the
+An aligned eight-byte processor access in the runtime profiles and the
+enclosure profile, through a short window or a large PCI memory window, is
+two 32-bit cycles with the
 more significant half at the lower PCI address, each word placed by the
 four-byte rule above. A failed first cycle ends the access, and a failed
 read returns zero. The half order is *inferred*: the vendor's published
@@ -675,6 +680,22 @@ phase. Unaligned eight-byte accesses, the packet view and the fixture
 profile use plain little-endian transfers with no address change, and
 ignore both swap bits. Which chip performs the physical correction is
 *unknown*.
+
+What the IRIX 6.5.30 IP35 kernel expects is a *software expectation*. It sets
+up every PIC it meets the same way: it asks for the brick type at one site
+and uses it only to choose bus names, slot limits and read-response buffer
+splits, and its Control write sets no swap bit (:src:`ip35-pic-6.5.30 0x42c,
+0x9d8 to 0xf10, 0xb70 to 0xbc0`). It reaches the IOC4 in plain processor
+order, with 32-bit loads and stores on BAR 0 and byte accesses on the UART,
+and polls bit 7 of BAR 0 + 0x20 with a 32-bit load (:src:`ip35-ioc4-serial-6.5.30
+0x93c to 0x984`). For other devices it places configuration bytes at address
+XOR 3 and halfwords at XOR 2 (:src:`ip35-pcibr-6.5.30 0xbb68`, its store
+routine). These are static readings of the shipped objects; nothing was run.
+They support the rule on a MIPS host, but the kernel cannot say which part
+reverses the lanes, so the placement at the processor interface stays the
+*inferred* one above. Which chip does it, whether the hardware behind an outer
+PIC behaves as behind the Origin 350 PIC, and whether the PROM's BaseIO monitor
+sets the swap bits are *unknown*. The SHub profile is unchanged.
 
 .. _sgi-pic-little-endian:
 
@@ -1226,8 +1247,9 @@ whose values differ from the destination. Identity reads are computed
 from the profile, so a stream cannot change them. The device loads
 PIC stream versions 1 to 9. An older stream lacks the newer policy
 fields, which load as their earlier defaults, and a destination whose
-policy differs refuses it. Only migration between identical builds is
-supported.
+policy differs refuses it. A stream from before the enclosure profile took
+the processor-lane rule is refused for that profile. Only migration between
+identical builds is supported.
 
 .. _sgi-pic-limits:
 
@@ -1287,7 +1309,9 @@ profile ignores the bit and that a reset sets it again.
 
 ``tests/qtest/sn-builder-test.c`` builds IP53 machines with one and two
 PICs and IO9 on either head, and checks reset, independent per-widget
-state and composition migration. The functional test
+state and composition migration. It also checks the processor byte lanes
+and the IOC4 behind the IX-brick and PX-brick enclosure, and refuses a
+stream from before they took the rule. The functional test
 ``tests/functional/mips64/test_irix_io9_tg_perf.py`` runs IRIX 6.5.30
 network traffic through the BCM5701 behind PIC head 0 on the
 ``origin350`` machine.

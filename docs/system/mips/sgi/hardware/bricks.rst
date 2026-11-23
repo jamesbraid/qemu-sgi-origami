@@ -1214,7 +1214,10 @@ All six heads run ``pic-rev3-enclosure-experimental``: the PIC register
 layout at revision 3, configuration device 0 reserved, the direct 32-bit
 DMA window and the ``DIR_MAP`` field rule, and none of the IP53
 compatibility behaviours (no held-input reassertion, no IP35 PROM reset
-values or masks, no 32-bit control writes, no direct64 decode). Head 0
+values or masks, no 32-bit control writes, no direct64 decode), except
+the processor byte-lane rule (:ref:`sgi-pic-pio-lanes`: the kernel's
+expectation of it is a *software expectation*, the model's placement
+*inferred*). Head 0
 drives the lower-numbered bus. INTA of configuration device *d* drives
 interrupt input *d* - 1; INTB to INTD reach no input and are logged. A
 failed DMA send is logged by the PIC from its own result.
