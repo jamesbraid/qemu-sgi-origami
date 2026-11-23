@@ -232,9 +232,11 @@ static void lithium_cfg_cycle(LithiumBridge *const *tries, unsigned ntries,
     }
 }
 
+/* +0x40 is a plain word that resets to 0; its real meaning is unknown. */
 static bool bridge_plain(unsigned off)
 {
     return (off >= A_BRIDGE_CMD && off < A_BRIDGE_REV) ||
+           (off >= A_BRIDGE_40 && off < A_BRIDGE_40 + 4) ||
            (off >= A_BUS_NUMBER && off < A_ERR_STATUS + 4) ||
            (off >= A_BRIDGE_58 && off < A_BRIDGE_58 + 4) ||
            (off >= R_DW(0) && off < REG_SPAN);
