@@ -52,6 +52,14 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/z85c30.rst#z85c30]
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/hardware/z85c30.rst#z85c30"]
+    - id: rtc
+      name: DP8573A real-time clock
+      kind: rtc
+      parent: ip20-board
+      hardware_kind: dp8573a
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/dp8573a.rst#dp8573a]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/dp8573a.rst#dp8573a"]
     buses:
     - id: sysad
       name: Processor system interface

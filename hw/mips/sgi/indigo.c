@@ -2,13 +2,14 @@
 /* Copyright (c) 2026 James Braid */
 /*
  * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
- * memory, the interrupt controller, the first HPC1, its serial controllers
- * and the stock boot PROM. The other chips behind the HPC1 are placeholders
- * that log every guest access.
+ * memory, the interrupt controller, the first HPC1, its serial controllers,
+ * its real-time clock and the stock boot PROM. The other chips behind the
+ * HPC1 are placeholders that log every guest access.
  * Parts the catalogue lists come from it; the board is described in
  * docs/system/mips/sgi/ip20.rst.
  */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
@@ -25,6 +26,7 @@
 #include "hw/misc/unimp.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
+#include "system/rtc.h"
 #include "system/runstate.h"
 #include "system/system.h"
 #include "target/mips/cpu.h"
@@ -43,6 +45,8 @@
 #define INDIGO_SCC_OFFSET 0xd00
 #define INDIGO_SCC_BLOCKS 3
 #define INDIGO_SCC_SIZE   0x10
+/* The clock's 32 registers, one byte to a 32-bit slot. */
+#define INDIGO_RTC_OFFSET 0xe00
 /* INT2 local 0 bit 5 takes the three blocks' interrupts, ORed. */
 #define INDIGO_INT2_SERIAL 5
 /* The part's clock is unknown; it only sets the host line speed. */
@@ -159,6 +163,20 @@ static void indigo_create_scc(MachineState *machine, DeviceState *int2)
         sysbus_connect_irq(sbd, 0, irq);
         sysbus_connect_irq(sbd, 1, irq);
     }
+}
+
+/* The real-time clock starts at -rtc and counts on the virtual clock. */
+static void indigo_create_rtc(MachineState *machine)
+{
+    DeviceState *rtc = qdev_new("dp8573a");
+    struct tm tm;
+
+    qemu_get_timedate(&tm, 0);
+    qdev_prop_set_uint64(rtc, "base-time", mktimegm(&tm));
+    object_property_add_child(OBJECT(machine), "rtc", OBJECT(rtc));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(rtc), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(rtc), 0,
+                    INDIGO_HPC1_BASE + INDIGO_RTC_OFFSET);
 }
 
 static void indigo_cpu_reset(void *opaque)
@@ -304,6 +322,7 @@ static void indigo_init(MachineState *machine)
                        NULL);
     int2 = indigo_create_int2(machine, cpu, mc);
     indigo_create_scc(machine, int2);
+    indigo_create_rtc(machine);
 }
 
 static uint64_t indigo_default_ram(const SGIModelNode *node)

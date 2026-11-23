@@ -89,6 +89,7 @@ docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/hpc1.rst
 docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/z85c30.rst
+docs/system/mips/sgi/hardware/dp8573a.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
@@ -1463,6 +1464,7 @@ tests/qtest/sgi-hpc1-regs.h
 tests/qtest/sgi-hpc1-test.c
 tests/qtest/sgi-int2-regs.h
 tests/qtest/sgi-int2-test.c
+tests/qtest/dp8573a-test.c
 hw/mips/sgi/models/indigo-r4000.yaml
 hw/mips/sgi/models/layers/architectures/ip20.yaml
 hw/mips/sgi/models/layers/assemblies/ip20.yaml
@@ -1880,6 +1882,11 @@ rust/hw/misc/sgi-int2/src/lib.rs
 rust/hw/misc/sgi-int2/src/regs.rs
 rust/hw/misc/sgi-int2/src/state.rs
 rust/hw/misc/sgi-int2/src/timer.rs
+rust/hw/misc/dp8573a/Cargo.toml
+rust/hw/misc/dp8573a/meson.build
+rust/hw/misc/dp8573a/src/device.rs
+rust/hw/misc/dp8573a/src/lib.rs
+rust/hw/misc/dp8573a/src/state.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

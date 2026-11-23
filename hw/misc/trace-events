@@ -669,3 +669,6 @@ sgi_hpc1_led(bool on) "console LED %d"
 sgi_int2_access(bool write, uint64_t offset, uint8_t value) "write=%d offset 0x%" PRIx64 " value 0x%02x"
 sgi_int2_output(unsigned line, bool level) "cpu line %u level %d"
 sgi_int2_timer_edge(unsigned counter) "counter %u output rose, interrupt latched"
+
+# dp8573a (rust/hw/misc/dp8573a)
+dp8573a_access(bool write, unsigned reg, uint32_t value) "write=%d register %u value 0x%02x"

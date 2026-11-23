@@ -11,9 +11,10 @@ board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
 controller is modelled (:doc:`hardware/mc`), and so are the interrupt
 controller and timer (:doc:`hardware/int2`) and the serial controllers
-(:doc:`hardware/z85c30`). Its SCSI, network and clock chips and most of
-its I/O controller are not: their address ranges answer through logging
-placeholders, so the PROM runs until it first needs one of them.
+(:doc:`hardware/z85c30`) and the real-time clock (:doc:`hardware/dp8573a`).
+Its SCSI and network chips and most of its I/O controller are not: their
+address ranges answer through logging placeholders, so the PROM runs until
+it first needs one of them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -297,7 +298,7 @@ Components and connections
    * - Real-time clock
      - a National Semiconductor DP857x part; which member is *unknown*,
        the published sources naming two
-     - no
+     - yes, :doc:`hardware/dp8573a`, as the DP8573A
      - *unknown*
    * - SCSI and Ethernet controllers
      - behind the HPC1
@@ -404,9 +405,18 @@ stores and the counter the PROM waits on. The model's HPC1 keeps the
 register at offset ``0xac`` that the PROM's first HPC1 test walks a bit
 through (:doc:`hardware/hpc1`), so the PROM passes it. It then tests the
 serial controllers (:doc:`hardware/z85c30`) and prints on the console
-channel. On the model, with that channel attached, the PROM reports failed
-SCSI, keyboard and clock tests, waits at a prompt for a key, then offers its
-maintenance menu and :term:`Command Monitor` on the serial line.
+channel. On the model, with that channel attached, the PROM rewrites its
+blank NVRAM, reports failed SCSI and keyboard and mouse tests, waits at a
+prompt for a key, then offers its maintenance menu and :term:`Command Monitor`
+on the serial line.
+
+The PROM measures the processor's speed by timing a counted loop against
+INT2's timer. It accepts a count of 20 to 400 timer ticks and tries ten
+times before it reports that it cannot determine the speed
+(*software expectation*, :src:`ip20-prom-4.0.5` addresses ``0xbfc2b884``
+and ``0xbfc2ca70``). When the virtual clock follows the host, the loop takes
+7 to 9 ticks on the model and the PROM reports the failure. With an
+instruction-counted clock at ``-icount shift=5`` it takes 33.
 
 The machine takes the image as ``-bios``. The catalogue's firmware record
 names its size and SHA-256. The image is neither shipped with QEMU nor
@@ -428,8 +438,8 @@ Model limits
   main memory is absent until the PROM programs a bank. It also maps the
   first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``,
   the first HPC1 at ``0x1fb80000``, INT2 at ``0x1fb801c0``, three serial
-  controllers at ``0x1fb80d00``, ``0x1fb80d10`` and ``0x1fb80d20`` and
-  nothing else.
+  controllers at ``0x1fb80d00``, ``0x1fb80d10`` and ``0x1fb80d20``, the
+  real-time clock at ``0x1fb80e00`` and nothing else.
 - The graphics slot and both GIO slots are each one logging placeholder
   (``unimplemented-device``): a read returns zero, a write is discarded and
   each access is logged with ``LOG_UNIMP``. No access is silently accepted.
@@ -437,9 +447,9 @@ Model limits
   registers.
 - The first HPC1 models four registers and logs the rest of its window as
   placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
-  third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes and the
-  three serial controllers' 48 lie inside the first HPC1's window and take
-  precedence over it.
+  third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes, the
+  three serial controllers' 48 and the clock's 128 lie inside the first
+  HPC1's window and take precedence over it.
 - The EISA ranges, the reserved ranges and the part of the PROM window past
   the image are unmapped, so an access bus-errors. A real board's answer
   there is *unknown*.
@@ -521,5 +531,5 @@ Open questions
 - What the memory controller's interrupt lines 4 and 5 carry, and which part
   raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
 - The registers behind the HPC1 whose absence fails the PROM's tests: the
-  SCSI chip's, the clock's and the keyboard and mouse channels'. No reviewed
-  page describes them.
+  SCSI chip's and the keyboard and mouse channels'. No reviewed page
+  describes them.

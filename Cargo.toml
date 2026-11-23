@@ -10,6 +10,7 @@ members = [
     "rust/hw/misc/sgi-mc",
     "rust/hw/misc/sgi-hpc1",
     "rust/hw/misc/sgi-int2",
+    "rust/hw/misc/dp8573a",
     "rust/hw/mips/sgi",
     "rust/hw/mips/sgi-crime",
     "rust/hw/mips/sgi-ps2",
