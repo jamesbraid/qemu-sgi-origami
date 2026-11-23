@@ -14,6 +14,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
+#include "hw/acpi/piix4.h"
 #include "hw/southbridge/piix.h"
 #include "migration/vmstate.h"
 #include "system/block-backend.h"
@@ -338,11 +339,8 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
     PCIDevice *pm;
     int64_t len;
 
-    if (!piix->has_acpi) {
-        error_setg(errp, "%s needs the power management function",
-                   TYPE_SGI_PIIX4);
-        return;
-    }
+    /* The power management function is ours: the stock one maps SMBBA wrong. */
+    piix->has_acpi = false;
     if (s->blk) {
         len = blk_getlength(s->blk);
         if (len < UPPER_RAM_SIZE) {
@@ -363,6 +361,15 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
     if (*errp) {
         return;
     }
+    object_initialize_child(OBJECT(s), "pm", &piix->pm, TYPE_SGI_PIIX4_PM);
+    qdev_prop_set_int32(DEVICE(&piix->pm), "addr", dev->devfn + 3);
+    qdev_prop_set_bit(DEVICE(&piix->pm), "smm-enabled", piix->smm_enabled);
+    if (!qdev_realize(DEVICE(&piix->pm), BUS(pci_get_bus(dev)), errp)) {
+        return;
+    }
+    qdev_connect_gpio_out(DEVICE(&piix->pm), 0, piix->isa_irqs_in[9]);
+    /* The SMBus block is 16 bytes (datasheet); the stock window is 64. */
+    memory_region_set_size(&piix->pm.smb.io, 16);
     pm = PCI_DEVICE(&piix->pm);
     /* The BMIDE status wrapper stays in the path; only its output moves. */
     for (unsigned i = 0; i < SGI_PIIX4_IDE_CHANNELS; i++) {
@@ -438,9 +445,62 @@ static const TypeInfo sgi_piix4_info = {
     .class_init = sgi_piix4_class_init,
 };
 
+/*
+ * The stock power management function keeps bits 15:6 of SMBBA, but the
+ * register holds 15:4 and the PROM writes 0xfd0, so the window landed on the
+ * Super I/O's ports at 0xfc0. Only the base calculation differs.
+ */
+static PCIConfigWriteFunc *parent_pm_config_write;
+static const VMStateDescription *parent_pm_vmsd;
+static VMStateDescription sgi_pm_vmstate;
+
+static void sgi_pm_fix_smbus(PIIX4PMState *pm)
+{
+    PCIDevice *d = PCI_DEVICE(pm);
+
+    pm->smb_io_base = pci_get_long(d->config + SMBBA_REG) & 0xfff0;
+    memory_region_set_address(&pm->smb.io, pm->smb_io_base);
+}
+
+static void sgi_pm_config_write(PCIDevice *d, uint32_t address, uint32_t val,
+                                int len)
+{
+    parent_pm_config_write(d, address, val, len);
+    /* The stock code moves the window again on a write of SMBHSTCFG too. */
+    sgi_pm_fix_smbus(PIIX4_PM(d));
+}
+
+static int sgi_pm_post_load(void *opaque, int version_id)
+{
+    int ret = parent_pm_vmsd->post_load(opaque, version_id);
+
+    sgi_pm_fix_smbus(opaque);
+    return ret;
+}
+
+static void sgi_pm_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(oc);
+
+    parent_pm_config_write = k->config_write;
+    k->config_write = sgi_pm_config_write;
+    parent_pm_vmsd = dc->vmsd;
+    sgi_pm_vmstate = *parent_pm_vmsd;
+    sgi_pm_vmstate.post_load = sgi_pm_post_load;
+    dc->vmsd = &sgi_pm_vmstate;
+}
+
+static const TypeInfo sgi_pm_info = {
+    .name = TYPE_SGI_PIIX4_PM,
+    .parent = TYPE_PIIX4_PM,
+    .class_init = sgi_pm_class_init,
+};
+
 static void sgi_piix4_register_types(void)
 {
     type_register_static(&sgi_piix4_info);
+    type_register_static(&sgi_pm_info);
 }
 
 type_init(sgi_piix4_register_types)
