@@ -8,10 +8,11 @@ TIOCA: AGP and PCI host bridge
 The TIOCA is the AGP and PCI host bridge on one corelet of a TIO, the I/O
 chip of the SGI Prism's graphics module. The ``sgi-tioca`` device
 (``hw/pci-host/sgi-tioca.c``) models its registers, the windows through which a
-processor reaches a PCI bus behind it, and that bus. A card's DMA goes to
-system memory and its interrupt pins are logged and dropped. No machine builds
-it: the device is tested on the ``x-tioca-test`` fixture, which gives it a
-``sgi-bridge-dma-test`` PCI card and no TIO. It is not user-creatable.
+processor reaches a PCI bus behind it, that bus, and the DMA and interrupt
+paths of the cards on it. No machine builds it: the device is tested on the
+``x-tioca-test`` fixture, which gives it 16 MiB of RAM for its ``dma-memory``
+link and a ``sgi-bridge-dma-test`` PCI card, and no TIO. It is not
+user-creatable.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as in the SGI pages of the manual.
@@ -150,20 +151,20 @@ every accepted register store, in order, with the offset and the value
      - *approximation*
    * - ``0x28``
      - ``ca_gart_aperature``
-     - storage
+     - storage, decoded by DMA as under GART
      - *software expectation*
    * - ``0x38``, ``0x40``
      - ``ca_inta_dest_addr``, ``ca_intb_dest_addr``
-     - storage
+     - storage, used by the pins as under Interrupts
      - *software expectation*
    * - ``0x48``
      - ``ca_err_int_dest_addr``
-     - storage
+     - storage; its vector is logged when an error interrupt is not delivered
      - *software expectation*
    * - ``0x50``, ``0x60``
      - ``ca_int_status``, ``ca_mult_error``
-     - storage
-     - *software expectation*
+     - storage; a GART fetch error sets bit 4 of ``ca_int_status``
+     - *software expectation*, *approximation* for the latch
    * - ``0x58``, ``0x68``
      - ``ca_int_status_alias``, ``ca_mult_error_alias``
      - a store clears the written bits of ``ca_int_status`` and
@@ -175,8 +176,8 @@ every accepted register store, in order, with the offset and the value
      - *inferred*
    * - ``0x200``
      - ``ca_gart_ptr_table``
-     - storage
-     - *software expectation* for the store
+     - storage; bit 0 enables translation
+     - *software expectation* for the store, *unknown* for the bit's meaning
    * - ``0x30``, ``0x70``, ``0x80`` to ``0xb8``, ``0xd8`` to ``0x118``,
        ``0x208`` to ``0x240``
      - ``ca_gfx_detach``, ``ca_first_error``, the CRM and PCI error words,
@@ -192,9 +193,16 @@ every accepted register store, in order, with the offset and the value
        expectation*). Who writes it is *unknown*
      - *approximation*
 
-The PROM's attach stores and Linux's later read-modify-writes are all plain
-stores (*software expectation*). The model checks none of them: every word
-reads back what was written.
+What the PROM leaves behind, and what Linux then does to it, are all plain
+stores and read-modify-writes (*software expectation*). The PROM sets
+``ca_int_mask`` to ``0xffff_ffff_ffdf_c01e`` and ``ca_control2`` field 52:40
+to ``0x1ff`` with 25:16 clear. Linux's nine GART stores then set bit 42 of
+``ca_control1``, set ``ca_control2`` bits 33:32 to 2, clear 35:34, write
+``0x10`` to both aliases, clear bit 4 of ``ca_int_mask`` and store
+``ca_gart_aperature`` and ``ca_gart_ptr_table`` last. The model checks none of
+it. It keeps the written values, so ``ca_int_mask`` ends at
+``0xffff_ffff_ffdf_c00e``, which is the proof that Linux's clear is a real
+change, and no stale bit of the PROM's ``ca_control2`` field survives.
 
 PCI configuration
 -----------------
@@ -219,28 +227,95 @@ The model has no BAR allocator. The PROM sizes each BAR, takes a block and
 writes the address back, and the model decodes what it wrote (*software
 expectation*).
 
+GART and DMA
+------------
+
+A card's DMA address selects one of four paths. The model has no translation
+cache: every access reads the table (*approximation*, which also makes the
+revision-A TLB flush unnecessary; nothing in a model can tell).
+
+- **Aperture.** With bit 0 of ``ca_gart_ptr_table`` set, an address inside the
+  aperture is looked up. The aperture size is ``(0x400 - field) * 4 MiB``, with
+  the field in ``ca_gart_aperature`` bits 21:12, and its base is bits 63:22
+  (*software expectation*, from the provider). Bit 1 selects 16 KiB pages and
+  clear selects 4 KiB. The provider's words are ``0x8020_0007`` for a 2 GiB
+  aperture of 16 KiB pages at ``0x8000_0000`` and ``0x8020_0005`` for 4 KiB
+  pages (*software expectation*). The table is at ``ca_gart_ptr_table`` with
+  bit 0 cleared, taken as a coretalk address, and entry *k* is the 8-byte
+  little-endian word *k* (*software expectation*). An entry is the coretalk
+  page address shifted right by 12 with bit 63 valid (*software expectation*).
+  The 2 GiB aperture holds the 1 GiB AGP window at ``0x8000_0000`` and the PCI
+  32-bit window at ``0xc000_0000``, which uses the table's second half.
+  Which of bits 0 and 2 of ``ca_gart_aperature`` gates which window is
+  *unknown*: the model stores them and ignores them.
+- **64-bit direct.** An address with 1 in bits 63:60 is the coretalk address in
+  bits 53:0 (*software expectation*). Another type is refused.
+- **Refused.** AGP 48-bit direct addresses (``0x4000_0000`` up to 48 bits) and
+  PCI 32-bit direct addresses (``0xc000_0000`` and above) outside the
+  aperture are refused and logged, as is everything else (*approximation*).
+  Linux does not use them. The header says an addressing flaw makes PCI
+  32-bit direct unusable, which supports that choice and is not a statement
+  that the chip refuses it. The 48-bit form depends on
+  ``ca_agp_dma_addr_extn``, whose field layout conflicts in the header.
+
+An entry with bit 63 clear refuses the access, logs it and latches bit 4 of
+``ca_int_status`` (``CA_GART_FETCH_ERR``). Linux's name for the bit is
+*software expectation*; that an invalid entry sets it is an *approximation*,
+and a store to ``ca_int_status_alias`` clears it. The error interrupt is not
+delivered: with bit 4 of ``ca_int_mask`` clear the model logs that vector 0x35,
+the one the PROM puts in ``ca_err_int_dest_addr`` and the one Linux's handler
+serves, would be raised (*approximation*; delivery is *unknown*).
+
+Prefetch bits and the TLB flush are stored without effect (*approximation*).
+
+``bypass-iommu`` is a property every PCI host bridge has. The PCI core honours
+it by giving cards ``address_space_memory`` in place of the bridge's address
+space, so DMA skips the GART and never reaches the ``dma-memory`` link. It is
+not a TIOCA feature, and no machine that builds a TIOCA sets it.
+
+Interrupts
+----------
+
+The bus has two interrupt inputs, INTA and INTB. A card's INTA and INTC reach
+the bridge's INTA, and its INTB and INTD reach INTB (*approximation*: no
+source routes the pins, and a machine that wires a card's INTA to the bridge's
+INTB needs a mapping the model does not offer yet). A pin going high stores an
+8-byte value at the coretalk address in bits 53:3 of the matching
+``ca_inta_dest_addr`` or ``ca_intb_dest_addr``, with the vector from bits 63:56
+in bits 63:56 of the value and the rest 0. A pin that stays high stores once.
+The PROM points that address at a TIO interrupt slot's trigger (*software
+expectation*); what the chip stores there is *unknown*, so the store is an
+*approximation*. INTA and INTB use their own registers and never the error
+one.
+
 Reset and migration
 -------------------
 
-Reset clears every register. The device saves its registers and the one-shot
-array log flag.
+Reset clears every register and the pin levels. The device saves its registers,
+the pin levels and the one-shot array log flag, and the qtest checks that a
+save and a load keep a held pin and the flag.
 
 Model limits
 ------------
 
-There is no TIO, so nothing reaches the corelet window but the fixture. A
-card's DMA goes to system memory and its interrupt pins are logged and
-dropped: the GART, the direct DMA forms and the interrupt stores come with the
-next change. The error interrupt, PCI parity and abort errors, the byte-swap
-bits, fast write, AGP calibration and the credit and buffer status words are
-not modelled. The ``ca_pcierr_type`` error form the PROM accepts for an absent
+There is no TIO, so nothing reaches the corelet window but the fixture and
+nothing delivers an interrupt vector to a processor: the store lands in the
+``dma-memory`` region. The error interrupt, PCI parity and abort errors, the
+byte-swap bits, fast write, AGP calibration and the credit and buffer status
+words are not modelled. The ``ca_pcierr_type`` error form the PROM accepts for an absent
 function is not raised. A card that raises PCI error cycles gets no error.
 
 Tests
 -----
 
-``tests/qtest/sgi-tioca-test.c`` runs on the ``x-tioca-test`` fixture with a
-``sgi-bridge-dma-test`` card behind the bridge. It covers the ID word, storage
-and reset of every word of the block, stores to unnamed and unlisted offsets,
-refusals and widths, the aliases, configuration cycles and absent functions,
-the PIO windows, and the internal arrays and their alignment.
+``tests/qtest/sgi-tioca-test.c`` runs on the ``x-tioca-test`` fixture with
+``sgi-bridge-dma-test`` cards behind the bridge. It covers the ID
+word, storage and reset of every word of the block, stores to unnamed and
+unlisted offsets, refusals and widths, the aliases, the PROM's attach stores
+followed by the nine Linux GART stores in order (checked on the register-store
+trace), the aperture decode for 16 KiB and 4 KiB pages, both windows and the
+size field, invalid entries and the error latch, the direct forms and
+refusals, configuration cycles and absent functions, the PIO windows, the
+internal arrays and their alignment, INTA and INTB delivery, a pin held high by
+two cards that stores once, and a save and load that keeps registers, a held
+pin and the log-once flag.

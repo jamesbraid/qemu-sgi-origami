@@ -14,8 +14,11 @@
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_device.h"
 #include "migration/vmstate.h"
+#include "qapi/error.h"
 #include "system/memory.h"
 #include "trace.h"
+
+#define TYPE_SGI_TIOCA_IOMMU "sgi-tioca-iommu"
 
 /* The corelet's widget space and the windows in it, as offsets into it. */
 #define TIOCA_WINDOW_SIZE   0x100000000ULL
@@ -36,10 +39,16 @@
 /* The struct tioca members the model acts on; the rest is storage. */
 #define CA_ID                   0x000
 #define CA_CONTROL1             0x008
+#define CA_GART_APERATURE       0x028
+#define CA_INTA_DEST_ADDR       0x038
+#define CA_INTB_DEST_ADDR       0x040
+#define CA_ERR_INT_DEST_ADDR    0x048
 #define CA_INT_STATUS           0x050
 #define CA_INT_STATUS_ALIAS     0x058
 #define CA_MULT_ERROR           0x060
 #define CA_MULT_ERROR_ALIAS     0x068
+#define CA_INT_MASK             0x078
+#define CA_GART_PTR_TABLE       0x200
 #define TIOCA_REG_WORDS         (TIOCA_REG_SIZE / 8)
 
 #define CA_PART_NUM             0xe020
@@ -49,6 +58,15 @@
 
 #define CA_SWAP_BITS            0x3f
 #define CA_PIO_ADDR_OFFSET      MAKE_64BIT_MASK(24, 8)
+#define CA_GART_PAGE_SIZE       BIT_ULL(1)
+#define CA_GART_AP_SIZE_SHFT    12
+#define CA_GART_AP_BASE         MAKE_64BIT_MASK(22, 42)
+#define CA_GART_FETCH_ERR       BIT_ULL(4)
+#define CA_GART_ENTRY_VALID     BIT_ULL(63)
+#define CA_INT_DEST_ADDR        MAKE_64BIT_MASK(3, 51)
+#define CA_INT_DEST_VECT_SHFT   56
+#define CA_CORETALK_BITS        54
+#define CA_DIRECT64_COHERENT    1
 
 #define PCI_IDSEL_BITS          0xff
 #define PCI_FUNC_SHIFT          8
@@ -56,7 +74,9 @@
 struct SGITIOCAState {
     PCIHostState parent_obj;
 
+    MemoryRegion *dma_mr;
     uint64_t reg[TIOCA_REG_WORDS];
+    bool intx[2];
     bool array_logged;
 
     MemoryRegion window;
@@ -71,6 +91,9 @@ struct SGITIOCAState {
     MemoryRegion pci_mem;
     MemoryRegion pci_io;
     AddressSpace pci_mem_as;
+    AddressSpace dma_mr_as;
+    IOMMUMemoryRegion iommu;
+    AddressSpace dma_as;
 };
 
 #define REG(s, off) ((s)->reg[(off) / 8])
@@ -323,11 +346,137 @@ static const MemoryRegionOps tioca_undecoded_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
-/* Nothing takes an interrupt yet: log the pin. */
+/* The error interrupt is latched and logged, never delivered. */
+static void tioca_gart_error(SGITIOCAState *s, hwaddr addr)
+{
+    REG(s, CA_INT_STATUS) |= CA_GART_FETCH_ERR;
+    qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: GART fetch error for DMA 0x%"
+                  HWADDR_PRIx ": entry invalid or unreadable, latched in "
+                  "ca_int_status\n", addr);
+    if (!(REG(s, CA_INT_MASK) & CA_GART_FETCH_ERR)) {
+        qemu_log_mask(LOG_UNIMP, "sgi-tioca: error interrupt vector 0x%02"
+                      PRIx64 " not delivered (approximation)\n",
+                      REG(s, CA_ERR_INT_DEST_ADDR) >> CA_INT_DEST_VECT_SHFT);
+    }
+}
+
+static IOMMUTLBEntry tioca_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
+                                     IOMMUAccessFlags flag, int iommu_idx)
+{
+    SGITIOCAState *s = container_of(iommu, SGITIOCAState, iommu);
+    IOMMUTLBEntry entry = {
+        .target_as = &s->dma_mr_as,
+        .iova = addr & ~0xfffULL,
+        .addr_mask = 0xfff,
+        .perm = IOMMU_NONE,
+    };
+    uint64_t ap = REG(s, CA_GART_APERATURE);
+    uint64_t base = ap & CA_GART_AP_BASE;
+    uint64_t size = (0x400 - ((ap >> CA_GART_AP_SIZE_SHFT) & 0x3ff)) << 22;
+    const char *why;
+
+    if (addr >> 60) {
+        if (addr >> 60 != CA_DIRECT64_COHERENT) {
+            why = "64-bit direct packet type other than coherent";
+            goto refuse;
+        }
+        entry.translated_addr = addr & ~entry.addr_mask &
+                                MAKE_64BIT_MASK(0, CA_CORETALK_BITS);
+        entry.perm = IOMMU_RW;
+        return entry;
+    }
+    if ((REG(s, CA_GART_PTR_TABLE) & 1) && addr >= base &&
+        addr - base < size) {
+        unsigned shift = ap & CA_GART_PAGE_SIZE ? 14 : 12;
+        uint64_t table = REG(s, CA_GART_PTR_TABLE) & ~1ULL;
+        MemTxResult res;
+        uint64_t gart;
+
+        gart = address_space_ldq_le(&s->dma_mr_as,
+                                    table + ((addr - base) >> shift) * 8,
+                                    MEMTXATTRS_UNSPECIFIED, &res);
+        if (res != MEMTX_OK || !(gart & CA_GART_ENTRY_VALID)) {
+            tioca_gart_error(s, addr);
+            return entry;
+        }
+        entry.addr_mask = (1ULL << shift) - 1;
+        entry.iova = addr & ~entry.addr_mask;
+        entry.translated_addr = ((gart & ~CA_GART_ENTRY_VALID) << 12) &
+                                MAKE_64BIT_MASK(0, CA_CORETALK_BITS) &
+                                ~entry.addr_mask;
+        entry.perm = IOMMU_RW;
+        return entry;
+    }
+    if (addr >= 0xc0000000ULL && addr <= UINT32_MAX) {
+        why = "PCI 32-bit direct DMA";
+    } else if (addr >= 0x40000000ULL && addr < (1ULL << 48)) {
+        why = "AGP 48-bit direct DMA";
+    } else {
+        why = "address outside every DMA window";
+    }
+refuse:
+    qemu_log_mask(LOG_UNIMP, "sgi-tioca: unsupported DMA at 0x%" HWADDR_PRIx
+                  ": %s\n", addr, why);
+    return entry;
+}
+
+static int tioca_notify_flags(IOMMUMemoryRegion *iommu,
+                              IOMMUNotifierFlag old_flags,
+                              IOMMUNotifierFlag new_flags, Error **errp)
+{
+    if (new_flags != IOMMU_NOTIFIER_NONE) {
+        error_setg(errp, "sgi-tioca does not support cached DMA mappings");
+        return -EINVAL;
+    }
+    return 0;
+}
+
+static void tioca_iommu_class_init(ObjectClass *klass, const void *data)
+{
+    IOMMUMemoryRegionClass *ic = IOMMU_MEMORY_REGION_CLASS(klass);
+
+    ic->translate = tioca_translate;
+    ic->notify_flag_changed = tioca_notify_flags;
+}
+
+static const TypeInfo tioca_iommu_info = {
+    .name = TYPE_SGI_TIOCA_IOMMU,
+    .parent = TYPE_IOMMU_MEMORY_REGION,
+    .class_init = tioca_iommu_class_init,
+};
+
+static AddressSpace *tioca_dma_as(PCIBus *bus, void *opaque, int devfn)
+{
+    SGITIOCAState *s = opaque;
+
+    return &s->dma_as;
+}
+
+static const PCIIOMMUOps tioca_iommu_ops = {
+    .get_address_space = tioca_dma_as,
+};
+
+/* A pin going high stores its vector, in bits 63:56, at the address. */
 static void tioca_set_irq(void *opaque, int pin, int level)
 {
-    qemu_log_mask(LOG_UNIMP, "sgi-tioca: INT%c level %d is not delivered\n",
-                  'A' + pin, level);
+    SGITIOCAState *s = opaque;
+    uint64_t dest = REG(s, pin ? CA_INTB_DEST_ADDR : CA_INTA_DEST_ADDR);
+    uint64_t where = dest & CA_INT_DEST_ADDR;
+    bool was = s->intx[pin];
+    uint8_t bytes[8];
+    MemTxResult res;
+
+    s->intx[pin] = level;
+    if (!level || was) {
+        return;
+    }
+    stq_le_p(bytes, dest & MAKE_64BIT_MASK(CA_INT_DEST_VECT_SHFT, 8));
+    res = address_space_write(&s->dma_mr_as, where, MEMTXATTRS_UNSPECIFIED,
+                              bytes, sizeof(bytes));
+    if (res != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: INT%c store to 0x%" PRIx64
+                      " failed\n", 'A' + pin, where);
+    }
 }
 
 static int tioca_map_irq(PCIDevice *dev, int pin)
@@ -340,6 +489,7 @@ static void tioca_reset_hold(Object *obj, ResetType type)
     SGITIOCAState *s = SGI_TIOCA(obj);
 
     memset(s->reg, 0, sizeof(s->reg));
+    s->intx[0] = s->intx[1] = false;
 }
 
 PCIBus *sgi_tioca_pci_bus(SGITIOCAState *s)
@@ -360,6 +510,11 @@ static void tioca_realize(DeviceState *dev, Error **errp)
     SGITIOCAState *s = SGI_TIOCA(dev);
     PCIHostState *phb = PCI_HOST_BRIDGE(dev);
 
+    if (!s->dma_mr) {
+        error_setg(errp, "sgi-tioca: the dma-memory link is not set");
+        return;
+    }
+    address_space_init(&s->dma_mr_as, s->dma_mr, "sgi-tioca.dma-memory");
     memory_region_init(&s->pci_mem, OBJECT(s), "sgi-tioca.pci-mem",
                        UINT64_MAX);
     memory_region_init(&s->pci_io, OBJECT(s), "sgi-tioca.pci-io",
@@ -392,13 +547,20 @@ static void tioca_realize(DeviceState *dev, Error **errp)
     phb->bus = pci_register_root_bus(dev, NULL, tioca_set_irq, tioca_map_irq,
                                      s, &s->pci_mem, &s->pci_io, 0, 2,
                                      TYPE_PCI_BUS);
+    memory_region_init_iommu(&s->iommu, sizeof(s->iommu),
+                             TYPE_SGI_TIOCA_IOMMU, OBJECT(s),
+                             "sgi-tioca.dma", UINT64_MAX);
+    address_space_init(&s->dma_as, MEMORY_REGION(&s->iommu), "sgi-tioca.dma");
+    pci_setup_iommu(phb->bus, &tioca_iommu_ops, s);
 }
 
 static void tioca_unrealize(DeviceState *dev)
 {
     SGITIOCAState *s = SGI_TIOCA(dev);
 
+    address_space_destroy(&s->dma_as);
     address_space_destroy(&s->pci_mem_as);
+    address_space_destroy(&s->dma_mr_as);
 }
 
 static const VMStateDescription vmstate_tioca = {
@@ -407,9 +569,15 @@ static const VMStateDescription vmstate_tioca = {
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64_ARRAY(reg, SGITIOCAState, TIOCA_REG_WORDS),
+        VMSTATE_BOOL_ARRAY(intx, SGITIOCAState, 2),
         VMSTATE_BOOL(array_logged, SGITIOCAState),
         VMSTATE_END_OF_LIST()
     }
+};
+
+static const Property tioca_properties[] = {
+    DEFINE_PROP_LINK("dma-memory", SGITIOCAState, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static void tioca_class_init(ObjectClass *klass, const void *data)
@@ -422,6 +590,7 @@ static void tioca_class_init(ObjectClass *klass, const void *data)
     dc->vmsd = &vmstate_tioca;
     dc->user_creatable = false;
     rc->phases.hold = tioca_reset_hold;
+    device_class_set_props(dc, tioca_properties);
 }
 
 static const TypeInfo tioca_info = {
@@ -433,6 +602,7 @@ static const TypeInfo tioca_info = {
 
 static void tioca_register_types(void)
 {
+    type_register_static(&tioca_iommu_info);
     type_register_static(&tioca_info);
 }
 
