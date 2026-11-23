@@ -506,6 +506,20 @@ effect and records no error. The IP27 PROM issues that store
 read there fails the transaction and logs ``LOG_UNIMP``. What the chip
 does at that address is *unknown*.
 
+The same PROM provokes the invalid-address error on purpose, so a boot
+with PROM 6.156 logs the ``LOG_UNIMP`` line above 14 times per Bridge, for
+the base I/O Bridge (``io1.0``) and for any board's (``divo.0``). With only
+that error enabled, it sets the host error field to 0 and then to 7
+through 0x13, stores ``0xdeadbeef`` at ``0x7c``, polls interrupt status for
+bit 24, polls the register at ``0x1800098`` of the node's local block for
+the field's bit, and clears the error with a store of 8 to the reset
+register (:src:`ip27-prom-6.156 0x1fc447bc`), a *software expectation*.
+That it is a self-test of the error path the specification describes is
+*inferred*. The boot goes on after it. The doubleword at ``0x78``, whose
+data half is ``0x7c``, is undefined: the register table has nothing
+between ``0x70`` and ``0x80`` (:src:`bridge-asic-spec-4.0 p. 17`,
+:src:`xbridge-asic-spec-0.5 p. 125`, Table 37), *established*.
+
 .. _sgi-bridge-control:
 
 Control register
