@@ -5,31 +5,45 @@
 
 use std::ffi::c_void;
 
-/// Words in the register block, `0x81000` bytes.
+// Generated from the cobalt repository at c53511e, copied unedited. Its unused
+// enum re-exports and ovr_width_tile field fail -D warnings and clippy.
+#[rustfmt::skip]
+#[allow(unused_imports, clippy::module_inception)]
+mod regs;
+
+use regs::{
+    cmap, crs_cmap, crs_ctl, crs_glyph, crs_pos, did_control, dotclock,
+    enums::{did_buffer_mode, did_pixel_type, frame_depth},
+    frm_control, frm_size_pixel, frm_size_tile, gmap, mode_regs, ovr_control, vt_xymax,
+};
+
+/// Words in the register block, `0x81000` bytes. Not in the generated file.
 pub const REG_WORDS: usize = word(0x81000);
 
 /// Index of the register word at a byte offset.
-const fn word(offset: usize) -> usize {
-    offset / 4
+const fn word(offset: u64) -> usize {
+    (offset / 4) as usize
 }
 
-const PLL: usize = word(0x004);
-const TOTALS: usize = word(0x10004);
-const OVERLAY_CTL: usize = word(0x20008);
-const NORMAL_SIZE: usize = word(0x30000);
-const NORMAL_HEIGHT: usize = word(0x30004);
-const NORMAL_CTL: usize = word(0x3000c);
-const DID_CTL: usize = word(0x40004);
-const MODE_WORDS: usize = word(0x48000);
-const CMAP: usize = word(0x50000);
-const CMAP_ENTRIES: usize = 6144;
-const GAMMA: usize = word(0x60000);
-const CURSOR: usize = word(0x70000);
-const GLYPH: usize = word(0x78000);
+const PLL: usize = word(dotclock::OFFSET);
+const TOTALS: usize = word(vt_xymax::OFFSET);
+const OVERLAY_CTL: usize = word(ovr_control::OFFSET);
+const NORMAL_SIZE: usize = word(frm_size_tile::OFFSET);
+const NORMAL_HEIGHT: usize = word(frm_size_pixel::OFFSET);
+const NORMAL_CTL: usize = word(frm_control::OFFSET);
+const DID_CTL: usize = word(did_control::OFFSET);
+const MODE_WORDS: usize = word(mode_regs::OFFSET);
+const CMAP: usize = word(cmap::OFFSET);
+const CMAP_ENTRIES: usize = cmap::COUNT as usize;
+const GAMMA: usize = word(gmap::OFFSET);
+const CRS_POS: usize = word(crs_pos::OFFSET);
+const CRS_CTL: usize = word(crs_ctl::OFFSET);
+const CRS_CMAP: usize = word(crs_cmap::OFFSET);
+const GLYPH: usize = word(crs_glyph::OFFSET);
 
 /// A tile is 512 bytes by 128 lines.
-const TILE_BYTES: usize = 512;
-const TILE_LINES: usize = 128;
+const TILE_BYTES: usize = regs::TILE_WIDTH_BYTES as usize;
+const TILE_LINES: usize = regs::TILE_HEIGHT_LINES as usize;
 /// Largest plane taken, in pixels each way.
 const MAX_DIM: usize = 4096;
 
@@ -46,7 +60,7 @@ pub const FLAG_DID: u32 = 2;
 /// 75 Hz as the PROM falls back to it.
 const DEFAULT_LINE_NS: u64 = 16667;
 const DEFAULT_LINES: u32 = 800;
-const BASE_CLOCK_HZ: u64 = 27_000_000;
+const BASE_CLOCK_HZ: u64 = regs::CLOCK_REF_KHZ as u64 * 1000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -112,26 +126,28 @@ struct Geometry {
 fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     let ctl = reg[NORMAL_CTL];
     let size = reg[NORMAL_SIZE];
+    let linear = frm_control::frm_linear::get(ctl) != 0;
+    let address = ctl & (frm_control::frm_tile_ptr::MASK << frm_control::frm_tile_ptr::SHIFT);
+    let depth = frm_size_tile::frm_depth::get(size);
     let mut mode = Mode {
-        linear: u32::from(ctl & 2 != 0),
-        address: ctl & !0x1ff,
-        bits: 8 << ((size >> 13) & 3),
+        linear: u32::from(linear),
+        address,
+        bits: 8 << depth,
         mode_word: reg[MODE_WORDS],
         ..Mode::default()
     };
-    if reg[OVERLAY_CTL] & 1 != 0 {
+    if ovr_control::ovr_dma_enable::get(reg[OVERLAY_CTL]) != 0 {
         mode.flags |= FLAG_OVERLAY;
     }
-    if reg[DID_CTL] & (1 << 16) != 0 {
+    if did_control::did_dma_enable::get(reg[DID_CTL]) != 0 {
         mode.flags |= FLAG_DID;
     }
-    if ctl & 1 == 0 {
+    if frm_control::frm_dma_enable::get(ctl) == 0 {
         return (MODE_OFF, mode, None);
     }
-    let depth = (size >> 13) & 3;
-    let whole = ((size >> 5) & 0xff) as usize;
-    let remainder = (size & 0x1f) as usize;
-    let height = (reg[NORMAL_HEIGHT] >> 16) as usize;
+    let whole = frm_size_tile::frm_width_tile::get(size) as usize;
+    let remainder = frm_size_tile::frm_rhs::get(size) as usize;
+    let height = frm_size_pixel::fb_height_pix::get(reg[NORMAL_HEIGHT]) as usize;
     let width_bytes = whole * TILE_BYTES + remainder * 32;
     let width = width_bytes >> depth;
     mode.width = width as u32;
@@ -142,11 +158,16 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     // No window-ID plane: every pixel takes the first mode word, which
     // gives both buffers (3) and the pixel type.
     let mode_word = mode.mode_word;
-    let format = match (depth, mode_word & 3, (mode_word >> 2) & 7) {
-        (0, 3, 0) => Format::Index,
-        (1, 3, 6) => Format::Rgba5,
-        (1, 3, 4) => Format::Argb5,
-        (2, 3, 5) => Format::Rgb8,
+    let format = match (
+        depth,
+        mode_regs::wid_buf::get(mode_word),
+        mode_regs::wid_typ::get(mode_word),
+    ) {
+        (frame_depth::BPP8, did_buffer_mode::BOTH, did_pixel_type::INDEX8) => Format::Index,
+        (frame_depth::BPP16, did_buffer_mode::BOTH, did_pixel_type::RGBA5) => Format::Rgba5,
+        (frame_depth::BPP16, did_buffer_mode::BOTH, did_pixel_type::ARGB5) => Format::Argb5,
+        (frame_depth::BPP32, did_buffer_mode::BOTH, did_pixel_type::RGB8) => Format::Rgb8,
+        // Depth 3 is not in the generated file.
         (3, ..) => return (MODE_BAD_DEPTH, mode, None),
         _ => return (MODE_BAD_WORD, mode, None),
     };
@@ -154,8 +175,8 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
         width,
         height,
         columns: whole + usize::from(remainder != 0),
-        linear: ctl & 2 != 0,
-        base: u64::from(ctl & !0x1ff),
+        linear,
+        base: u64::from(address),
         mode_word,
         format,
     };
@@ -166,17 +187,17 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
 /// or not set up.
 fn dot_clock(reg: &[u32]) -> Option<u64> {
     let pll = reg[PLL];
-    let m = u64::from(pll & 0xff) + 1;
-    let n = u64::from((pll >> 8) & 0x3f) + 1;
-    let p = (pll >> 14) & 3;
-    (pll & (1 << 20) != 0).then(|| (BASE_CLOCK_HZ * m / n) >> p)
+    let m = u64::from(dotclock::m::get(pll)) + 1;
+    let n = u64::from(dotclock::n::get(pll)) + 1;
+    let p = dotclock::p::get(pll);
+    (dotclock::run::get(pll) != 0).then(|| (BASE_CLOCK_HZ * m / n) >> p)
 }
 
 /// The line period and the lines in a frame.
 pub fn timing(reg: &[u32]) -> Timing {
     let totals = reg[TOTALS];
-    let columns = u64::from(totals & 0xfff);
-    let lines = (totals >> 12) & 0xfff;
+    let columns = u64::from(vt_xymax::vt_maxx::get(totals));
+    let lines = vt_xymax::vt_maxy::get(totals);
     let line_ns = match dot_clock(reg) {
         Some(hz) if columns != 0 && hz != 0 => (columns * 1_000_000_000 / hz).max(1),
         _ => DEFAULT_LINE_NS,
@@ -192,9 +213,9 @@ fn snapshot(reg: &[u32], mode_word: u32) -> Vec<u32> {
     let map = ((mode_word >> 5) & 31) as usize * 256;
     let mut snap = vec![mode_word];
     snap.extend_from_slice(&reg[CMAP + map..CMAP + map + 256]);
-    snap.extend_from_slice(&reg[GAMMA..GAMMA + 256]);
-    snap.extend_from_slice(&reg[CURSOR..CURSOR + 5]);
-    snap.extend_from_slice(&reg[GLYPH..GLYPH + 64]);
+    snap.extend_from_slice(&reg[GAMMA..GAMMA + gmap::COUNT as usize]);
+    snap.extend_from_slice(&reg[CRS_POS..CRS_CMAP + crs_cmap::COUNT as usize]);
+    snap.extend_from_slice(&reg[GLYPH..GLYPH + crs_glyph::COUNT as usize]);
     snap
 }
 
@@ -212,7 +233,7 @@ fn colours(reg: &[u32], mode_word: u32) -> Colours {
     let bypass = mode_word & (1 << 10) != 0;
     let entry = |i: usize| {
         if map + i < CMAP_ENTRIES {
-            reg[CMAP + map + i] >> 8
+            reg[CMAP + map + i] >> cmap::blue::SHIFT
         } else {
             0
         }
@@ -233,13 +254,15 @@ fn colours(reg: &[u32], mode_word: u32) -> Colours {
     };
     for i in 0..256 {
         let rgb = entry(i);
-        out.index[i] = gamma(rgb >> 16, 24) << 16 | gamma(rgb >> 8, 16) << 8 | gamma(rgb, 8);
+        out.index[i] = gamma(rgb >> 16, gmap::red::SHIFT) << 16
+            | gamma(rgb >> 8, gmap::green::SHIFT) << 8
+            | gamma(rgb, gmap::blue::SHIFT);
         // True-colour pixels go through the map one channel at a time when
         // the mode word selects one.
         let through = |shift: u32| if map != 0 { rgb >> shift } else { i as u32 };
-        out.red[i] = gamma(through(16), 24) << 16;
-        out.green[i] = gamma(through(8), 16) << 8;
-        out.blue[i] = gamma(through(0), 8);
+        out.red[i] = gamma(through(16), gmap::red::SHIFT) << 16;
+        out.green[i] = gamma(through(8), gmap::green::SHIFT) << 8;
+        out.blue[i] = gamma(through(0), gmap::blue::SHIFT);
     }
     out
 }
@@ -273,16 +296,16 @@ fn pixel(format: Format, c: &Colours, src: &[u8]) -> u32 {
 /// Draw the cursor over one row. Glyph value 0 is transparent, and the
 /// cursor does not go through the gamma map.
 fn cursor_row(reg: &[u32], y: usize, row: &mut [u32]) {
-    let ctl = reg[CURSOR + 1];
-    if ctl & 1 == 0 {
+    let ctl = reg[CRS_CTL];
+    if crs_ctl::show::get(ctl) == 0 {
         return;
     }
-    let pos = reg[CURSOR];
+    let pos = reg[CRS_POS];
     let cx = i32::from(pos as u16 as i16);
     let cy = i32::from((pos >> 16) as u16 as i16);
-    let colour = |index: usize| reg[CURSOR + 1 + index] >> 8;
+    let colour = |index: usize| reg[CRS_CMAP + index - 1] >> crs_cmap::blue::SHIFT;
     let y = y as i32;
-    if ctl & 2 != 0 {
+    if crs_ctl::bit1::get(ctl) != 0 {
         for (x, px) in row.iter_mut().enumerate() {
             if x as i32 == cx || y == cy {
                 *px = colour(1);
@@ -329,10 +352,10 @@ fn fetch_row(
             return false;
         }
         tiles.clear();
-        tiles.extend(
-            list.chunks_exact(2)
-                .map(|e| u64::from(u16::from_le_bytes([e[0], e[1]])) << 16),
-        );
+        tiles
+            .extend(list.chunks_exact(2).map(|e| {
+                u64::from(u16::from_le_bytes([e[0], e[1]])) * u64::from(regs::TILE_BYTES)
+            }));
         *tile_row = ty;
     }
     let line = (y % TILE_LINES * TILE_BYTES) as u64;
@@ -684,11 +707,11 @@ mod tests {
     fn cursor_overlays_the_glyph_and_skips_gamma() {
         let mut reg = block();
         reg[GAMMA + 9] = 0;
-        reg[CURSOR] = 2 << 16 | 4;
-        reg[CURSOR + 1] = 1;
-        reg[CURSOR + 2] = 0x1100_0000;
-        reg[CURSOR + 3] = 0x0000_2200;
-        reg[CURSOR + 4] = 0x0000_3300;
+        reg[CRS_POS] = 2 << 16 | 4;
+        reg[CRS_CTL] = 1;
+        reg[CRS_CMAP] = 0x1100_0000;
+        reg[CRS_CMAP + 1] = 0x0000_2200;
+        reg[CRS_CMAP + 2] = 0x0000_3300;
         // Glyph row 0: pixels 0 to 3 are 1, 2, 3, 0 from the left.
         reg[GLYPH] = 0b01_10_11_00 << 24;
         let mut row = vec![0x99u32; 16];
@@ -697,7 +720,7 @@ mod tests {
         cursor_row(&reg, 2, &mut row);
         assert_eq!(row[4..9], [0x11_0000, 0x22, 0x33, 0x99, 0x99]);
         assert_eq!(row[3], 0x99);
-        reg[CURSOR + 1] = 0;
+        reg[CRS_CTL] = 0;
         let mut off = vec![0x99u32; 16];
         cursor_row(&reg, 2, &mut off);
         assert_eq!(off, vec![0x99; 16]);
@@ -706,9 +729,9 @@ mod tests {
     #[test]
     fn crosshair_covers_a_row_and_a_column() {
         let mut reg = block();
-        reg[CURSOR] = 1 << 16 | 3;
-        reg[CURSOR + 1] = 3;
-        reg[CURSOR + 2] = 0x5500_0000;
+        reg[CRS_POS] = 1 << 16 | 3;
+        reg[CRS_CTL] = 3;
+        reg[CRS_CMAP] = 0x5500_0000;
         let mut row = vec![0u32; 8];
         cursor_row(&reg, 0, &mut row);
         assert_eq!(row.iter().filter(|p| **p != 0).count(), 1);
