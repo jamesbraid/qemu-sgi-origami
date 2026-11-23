@@ -23,8 +23,8 @@
 #define LITHIUM_BUS_NUMBER 0x44
 #define SIO_GPIO 0xfc0
 #define SIO_PM   0xfc8
-#define GPI     (PIIX4_PM + A_GPIREG)
-#define GPO     (PIIX4_PM + A_GPOREG)
+#define GPI     (PIIX4_PM + A_PIIX4_GPIREG)
+#define GPO     (PIIX4_PM + A_PIIX4_GPOREG)
 #define WIN_A 0xfc000000ULL
 #define WIN_B 0xfd000000ULL
 #define STAMP (0xff01c000ULL + 4)
@@ -122,8 +122,8 @@ static void sio_write(QTestState *qts, uint8_t index, uint8_t val)
 /* XBCS, the PIIX4's BIOS chip select register: a byte in its dword. */
 static void xbcs(QTestState *qts, uint8_t val)
 {
-    qtest_outl(qts, 0xcf8, cfg(0, 4, 0, A_F0_XBCS & ~3));
-    qtest_outb(qts, 0xcfc + (A_F0_XBCS & 3), val);
+    qtest_outl(qts, 0xcf8, cfg(0, 4, 0, A_PIIX4_F0_XBCS & ~3));
+    qtest_outb(qts, 0xcfc + (A_PIIX4_F0_XBCS & 3), val);
 }
 
 /* The wires of all sixteen Cobalt entries, as a bit mask. */
@@ -147,8 +147,9 @@ static void intercept_cobalt(QTestState *qts)
 /* The firmware puts the power management block, and so GPIREG, at 0xf80. */
 static void enable_pm(QTestState *qts)
 {
-    port_write(qts, cfg(0, 4, 3, A_F3_PMBA), PIIX4_PM);
-    port_write(qts, cfg(0, 4, 3, A_F3_PMREGMISC), R_F3_PMREGMISC_PMIOSE_MASK);
+    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_PMBA), PIIX4_PM);
+    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_PMREGMISC),
+               R_PIIX4_F3_PMREGMISC_PMIOSE_MASK);
 }
 
 static void identity(const void *data)
@@ -172,8 +173,9 @@ static void identity(const void *data)
     g_assert_cmphex(qtest_inb(qts, GPI + 2), ==, 0xff);
     enable_pm(qts);
     g_assert_cmphex(qtest_inb(qts, GPI + 2), ==,
-                    p->board_type << (R_GPIREG_BOARD_ID_SHIFT - 16));
-    g_assert_cmphex(qtest_inb(qts, GPI + 1) & (R_GPIREG_GPI15_MASK >> 8), ==,
+                    p->board_type << (R_PIIX4_GPIREG_BOARD_ID_SHIFT - 16));
+    g_assert_cmphex(qtest_inb(qts, GPI + 1) & (R_PIIX4_GPIREG_GPI15_MASK >> 8),
+                    ==,
                     0);
     /* 128 MiB of RAM from 0, filling one bank, and A20 open. */
     qtest_writel(qts, 0, 0x11111111);
@@ -208,9 +210,9 @@ static void board_revision(const void *data)
      * The PROM puts the SMBus at 0xfd0. It is not 64-byte aligned, so it
      * must not cover the Super I/O's GPIO and power management ports.
      */
-    port_write(qts, cfg(0, 4, 3, A_F3_SMBBA), 0xfd1);
-    port_write(qts, cfg(0, 4, 3, A_F3_SMBHSTCFG & ~3),
-               0x09 << 8 * (A_F3_SMBHSTCFG & 3));
+    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBBA), 0xfd1);
+    port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBHSTCFG & ~3),
+               0x09 << 8 * (A_PIIX4_F3_SMBHSTCFG & 3));
     g_assert_cmphex(qtest_inb(qts, SIO_GPIO + A_P1_DATA) &
                     R_P1_DATA_BOARD_REV_MASK, ==, 0x11);
     qtest_quit(qts);
@@ -229,17 +231,17 @@ static void gpio_and_cmos(const void *data)
     qtest_outb(qts, GPI + 2, 0xff);
     g_assert_true(log_has("write to read-only GPIREG"));
     /* The extended CMOS bank answers once register 0xcb bit 2 is set. */
-    qtest_outb(qts, A_RTCEI, 0x85);
-    qtest_outb(qts, A_RTCED, 0x5a);
-    g_assert_cmphex(qtest_inb(qts, A_RTCED), ==, 0xff);
-    port_write(qts, cfg(0, 4, 0, A_F0_RTCCFG & ~3),
-               0x25 << 8 * (A_F0_RTCCFG & 3));
-    qtest_outb(qts, A_RTCEI, 0x85);
-    qtest_outb(qts, A_RTCED, 0x5a);
-    qtest_outb(qts, A_RTCEI, 0x05);
-    g_assert_cmphex(qtest_inb(qts, A_RTCED), ==, 0x5a);
-    qtest_outb(qts, A_RTCI, 0x05);
-    g_assert_cmphex(qtest_inb(qts, A_RTCD), ==, 0);
+    qtest_outb(qts, A_PIIX4_RTCEI, 0x85);
+    qtest_outb(qts, A_PIIX4_RTCED, 0x5a);
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCED), ==, 0xff);
+    port_write(qts, cfg(0, 4, 0, A_PIIX4_F0_RTCCFG & ~3),
+               0x25 << 8 * (A_PIIX4_F0_RTCCFG & 3));
+    qtest_outb(qts, A_PIIX4_RTCEI, 0x85);
+    qtest_outb(qts, A_PIIX4_RTCED, 0x5a);
+    qtest_outb(qts, A_PIIX4_RTCEI, 0x05);
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCED), ==, 0x5a);
+    qtest_outb(qts, A_PIIX4_RTCI, 0x05);
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCD), ==, 0);
     qtest_quit(qts);
 }
 
@@ -369,8 +371,8 @@ static void wiring_ethernet(const void *data)
     qtest_writeb(qts, MEM_A + 1, 0x04);     /* acknowledge */
     g_assert_cmphex(lines(qts), ==, 0);
     /* The USB function uses pin D, which bridge B routes to entry 7. */
-    g_assert_cmphex(port_read(qts, cfg(0, 4, 2, A_F2_INTPN & ~3)) >>
-                    8 * (A_F2_INTPN & 3) & 0xff, ==, 4);
+    g_assert_cmphex(port_read(qts, cfg(0, 4, 2, A_PIIX4_F2_INTPN & ~3)) >>
+                    8 * (A_PIIX4_F2_INTPN & 3) & 0xff, ==, 4);
     qtest_quit(qts);
 }
 
@@ -411,20 +413,22 @@ static void wiring_ide(const void *data)
 
     intercept_cobalt(qts);
     /* Bus-master I/O at 0x6000, inside bridge B's ports. */
-    port_write(qts, cfg(0, 4, 1, A_F1_BMIBA), 0x6001);
-    port_write(qts, cfg(0, 4, 1, A_F1_PCICMD), R_F1_PCICMD_IOSE_MASK);
+    port_write(qts, cfg(0, 4, 1, A_PIIX4_F1_BMIBA), 0x6001);
+    port_write(qts, cfg(0, 4, 1, A_PIIX4_F1_PCICMD),
+               R_PIIX4_F1_PCICMD_IOSE_MASK);
     qtest_outb(qts, 0x1f7, 0xec);
     g_assert_cmphex(lines(qts), ==, 1 << 4);
-    g_assert_cmphex(qtest_inb(qts, 0x6000 + A_BM_STATUS) &
-                    R_BM_STATUS_IRQ_MASK, ==, R_BM_STATUS_IRQ_MASK);
+    g_assert_cmphex(qtest_inb(qts, 0x6000 + A_PIIX4_BM_STATUS) &
+                    R_PIIX4_BM_STATUS_IRQ_MASK, ==, R_PIIX4_BM_STATUS_IRQ_MASK);
     qtest_inb(qts, 0x1f7);
     g_assert_cmphex(lines(qts), ==, 0);
-    g_assert_cmphex(qtest_inb(qts, 0x6000 + A_BM_STATUS_SEC) &
-                    R_BM_STATUS_SEC_IRQ_MASK, ==, 0);
+    g_assert_cmphex(qtest_inb(qts, 0x6000 + A_PIIX4_BM_STATUS_SEC) &
+                    R_PIIX4_BM_STATUS_SEC_IRQ_MASK, ==, 0);
     qtest_outb(qts, 0x177, 0xec);
     g_assert_cmphex(lines(qts), ==, p->board_type ? 0 : 1 << 2);
-    g_assert_cmphex(qtest_inb(qts, 0x6000 + A_BM_STATUS_SEC) &
-                    R_BM_STATUS_SEC_IRQ_MASK, ==, R_BM_STATUS_SEC_IRQ_MASK);
+    g_assert_cmphex(qtest_inb(qts, 0x6000 + A_PIIX4_BM_STATUS_SEC) &
+                    R_PIIX4_BM_STATUS_SEC_IRQ_MASK, ==,
+                        R_PIIX4_BM_STATUS_SEC_IRQ_MASK);
     qtest_inb(qts, 0x177);
     g_assert_cmphex(lines(qts), ==, 0);
     qtest_quit(qts);
@@ -471,8 +475,8 @@ static void wiring_usb(const void *data)
     QDict *rsp;
 
     intercept_cobalt(qts);
-    port_write(qts, cfg(0, 4, 2, A_F2_USBBA), 0x6101);
-    port_write(qts, cfg(0, 4, 2, A_F2_PCICMD), 0x0001);
+    port_write(qts, cfg(0, 4, 2, A_PIIX4_F2_USBBA), 0x6101);
+    port_write(qts, cfg(0, 4, 2, A_PIIX4_F2_PCICMD), 0x0001);
     qtest_outw(qts, 0x6104, 0x2);       /* resume interrupt enable */
     qtest_outw(qts, 0x6100, 0x8);       /* global suspend */
     rsp = qtest_qmp(qts, "{'execute': 'device_add', 'arguments': "
@@ -504,7 +508,8 @@ static void usb_frame_list_survives_reset(const void *data)
 static void reset(const void *data)
 {
     const uint16_t ports[][2] = {
-        { A_RC, R_RC_RCPU_MASK | R_RC_SRST_MASK }, { 0x64, 0xfe }
+        { A_PIIX4_RC, R_PIIX4_RC_RCPU_MASK | R_PIIX4_RC_SRST_MASK }, { 0x64,
+            0xfe }
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(ports); i++) {
