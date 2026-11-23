@@ -5924,9 +5924,12 @@
     },
     {
       "clock": {
+        "default-icount-shift": 5,
         "default-rtc": "vm",
         "icount-off": true,
-        "icount-shifts": [],
+        "icount-shifts": [
+          5
+        ],
         "rtc": [
           "vm"
         ],
