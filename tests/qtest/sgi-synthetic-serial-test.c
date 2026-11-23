@@ -123,6 +123,7 @@ static const TopologyExtra topology_extras[] = {
     { "origin3900-ip53", "", .unmarked = true },
     { "origin3900-ip59", "", .unmarked = true },
     { "origin3900-memory-node", "", .unmarked = true },
+    { "origin3900-with-ixbrick", "", .unmarked = true },
     { "origin3900-4cx", "", .unmarked = true },
     { "origin3900-6cx", "", .unmarked = true },
     { "origin3900-8cx", "", .unmarked = true },

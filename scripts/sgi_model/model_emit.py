@@ -1838,6 +1838,11 @@ def _offerings_for(model: dict, topology: dict,
             f"{machine_name} lists no supported guest; a launcher refuses a "
             "guest an offering does not name")
     networks = _networks_for(topology)
+    # A topology without the product's netboot interface names its own.
+    netboot = harness["netboot_adapter"]
+    if (networks and netboot not in {item["kind"] for item in networks} and
+            "netboot_adapter" in model_harness):
+        netboot = model_harness["netboot_adapter"]
     firmware = {
         "kind": _BOOT_PROM_KINDS[topology["generation"]],
         "argument": ("rom-image=" if topology["generation"] == "IP32"
@@ -1929,7 +1934,7 @@ def _offerings_for(model: dict, topology: dict,
                 **({"launch-recipe": launch_recipe}
                    if launch_recipe is not None else {}),
                 "prom-dialogue": harness["prom_dialogue"],
-                "netboot-adapter": harness["netboot_adapter"],
+                "netboot-adapter": netboot,
                 **diagnostic,
                 "supported-guests": list(harness["supported_guests"]),
                 "install-media": list(harness["install_media"]),

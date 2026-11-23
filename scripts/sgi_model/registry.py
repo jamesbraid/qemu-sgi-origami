@@ -52,6 +52,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "origin3900-ip53",
     "origin3900-ip59",
     "origin3900-memory-node",
+    "origin3900-with-ixbrick",
     "origin3900-4cx",
     "origin3900-6cx",
     "origin3900-8cx",

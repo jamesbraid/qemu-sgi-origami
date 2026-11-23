@@ -1223,10 +1223,13 @@ Model limits:
 
 * Only single attachment is built: a cable to port 0xb, a cable from an
   Origin 350 compute module and a board on any other crossbar port are
-  refused.
+  refused. The refusal is keyed on the Origin 350 module's board kind; a
+  Cx-brick node board is an IP53 board of its own kind, cabled like an IP35
+  C-brick, and is accepted (:ref:`sgi-sn-origin3900-ixbrick`).
 * The middle PIC's own heads carry no device, and the model logs that
-  at build time. Only the Origin 3200 with an IX-brick fits the IX-brick's
-  IO9, on an outer PIC (:ref:`sgi-sn-origin3200-ixbrick`); the builder's
+  at build time. Only the IX-brick offerings fit the IX-brick's IO9, on an
+  outer PIC (:ref:`sgi-sn-origin3200-ixbrick`,
+  :ref:`sgi-sn-origin3900-ixbrick`); the builder's
   own enclosure leaves bus 1 slot 1 empty.
 * The catalogue offers each brick on a C-brick's XIO (II) connector in an
   Origin 3200: ``origin3200-with-pxbrick`` and ``origin3200-with-ixbrick``
@@ -1997,8 +2000,57 @@ slots, external SCSI, and which of XIO 10 and 11 an IP35 or IP53 uses
 (*unknown*). Whether the IX-brick's IO9 carries a timekeeper behind its
 IOC4 is also *unknown*: no source read says so, so the model fits none and
 the IOC4's byte-bus window at ``0x80000`` is left unserved. The module letter is unknown for the same reason as the
-PX-brick's, and the L1's ``=`` is a *software expectation*. An IX-brick per
-Origin 3900 partition is not modelled.
+PX-brick's, and the L1's ``=`` is a *software expectation*.
+
+.. _sgi-sn-origin3900-ixbrick:
+
+Origin 3900 with an IX-brick
+----------------------------
+
+``-M origin3000,topology=origin3900-with-ixbrick -cpu R16000`` is the
+``origin3900-ip53`` Cx-brick with an IX-brick in place of the I-brick, cabled
+from node board 0's XIO connector to the brick's port A. A standalone
+partition has at least one I- or IX-brick (*established*,
+:src:`007-4426-001 p. 3`), and the Cx-brick takes an IX-brick
+(*established*, :src:`007-4572-001 pp. 2, 14`); this one has the IX-brick
+alone. The enclosure, its IO9 parts and their PCI devices are those of
+:ref:`sgi-sn-origin3200-ixbrick`. Node board 0 and port A are choices, and
+which of XIO 10 and 11 a Cx-brick node board meets is *unknown*. The IOC4's
+serial ports take node 0's ``-serial`` lines 1 to 4, which the catalogue
+labels as the IOC3 ports it lists.
+
+A Cx-brick node board is an IP53 board, but it has no PIC of its own: its
+Bedrock takes the XIO cable as an IP35 C-brick's does, so the enclosure is
+built by the C-brick path and none of the Origin 350's IP53 runtime profile
+applies. The enclosure's interrupts go to the Bedrock of the board its cable
+comes from, as on a C-brick; no source covers a Cx-brick, so that is
+*inferred*. The Cx-brick's one L1 reaches the IX-brick's L1 as the I-brick's
+on ``origin3900-ip53``. The offering netboots through the IO9's Ethernet,
+the only interface it has.
+
+On the model, the stock PROM 6.210 reports 4 nodes, 16 CPUs, 8192 MB and 1
+router, reaches the menu, and ``hinv -v`` lists ``IXBRICK Bridge, Module
+001c07`` with an IOC4, its ATA function, a SCSI adapter at PCI id 3 and a
+GigE adapter at PCI id 4 on widget 12, and bridges at widgets 13 and 15.
+It does not pass its diagnostics. ``bridge_sanity`` reads zero at widgets
+12, 13 and 15, ``pcibus_sanity`` and ``serial_pio`` fail at widget 12, the
+ISP12160 fails its memory and DMA tests and the BCM5701 its buffer manager,
+so the PROM has no disk or network on the brick. The enclosure profile
+refuses the 4-byte register accesses of the PIC's processor word view,
+which the IP53 runtime profiles answer (:ref:`sgi-pic-word-view`), and the
+PROM's device-window writes are among them; that this is the cause is
+*inferred*. IRIX has not been started on this topology. As on the Origin
+3200 offering, the IO9 has no timekeeper, so the topology has no NVRAM
+store.
+
+Not modelled: a second I/O brick on one Cx-brick. The Cx-brick's L1 links
+one attached I/O brick, and with two the last one cabled is the one every
+node board's requests reach, a limit of the model seen in a run with both an
+I-brick and an IX-brick. How a Cx-brick L1 addresses its four I/O ports is
+*unknown* (:ref:`sgi-l1-cxbrick`).
+``sn/builder/origin3900/ixbrick`` checks the L1 link, the three parts at
+their device numbers with nothing at device 2, and that only node board 0's
+Bedrock reaches widgets 12, 13 and 15.
 
 The IOC4's four serial ports take the attached node's ``-serial`` lines 1
 to 4. The catalogue lists only the L1 for the IX-brick's node on this

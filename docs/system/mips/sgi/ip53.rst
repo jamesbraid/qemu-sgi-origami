@@ -262,7 +262,8 @@ processors (:src:`007-4566-001 p. 69`; :src:`007-4566-001 p. 114, 116`),
 *established*. Larger and unequal populations are not offered. The
 Bedrock's memory banks are described on :doc:`hardware/bedrock`.
 
-An Origin 3900 node board (``origin3900``, ``origin3900-memory-node`` and
+An Origin 3900 node board (``origin3900``, ``origin3900-memory-node``,
+``origin3900-with-ixbrick`` and
 the ``-4cx`` to ``-32cx`` racks, with either board) takes any total that
 its eight DIMM positions make as up to four whole pairs of matching
 512 MB or 1 GB DIMMs: 1 GiB to 8 GiB a node board in 1 GiB steps, with
@@ -839,7 +840,9 @@ selection exposing only the clock bytes of a 2 KiB part; no profile uses
 it. :doc:`hardware/timekeepers` describes both parts. The Origin 3900 IP53
 and IP59 topologies (``origin3900-ip53``, ``origin3900-ip59`` and
 ``origin3900-memory-node``) have no IOC4. Their I-brick IO7 carries an
-M48T35-compatible clock instead (:doc:`hardware/timekeepers`).
+M48T35-compatible clock instead (:doc:`hardware/timekeepers`). The IOC4 of
+``origin3900-with-ixbrick`` is on its IX-brick's IO9, which has no
+timekeeper (:ref:`sgi-sn-origin3900-ixbrick`).
 
 .. _sgi-ip53-io-profile:
 

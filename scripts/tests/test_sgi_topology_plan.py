@@ -27,7 +27,8 @@ UNPLANNED = {"origin3200", "origin3200-two-ibricks", "origin3200-dbrick",
              "origin3200-with-pxbrick",
              "origin3200-with-ixbrick",
              "onyx3000",
-             "origin3900", "origin3900-memory-node"}
+             "origin3900", "origin3900-memory-node",
+             "origin3900-with-ixbrick"}
 
 
 def _main(models):

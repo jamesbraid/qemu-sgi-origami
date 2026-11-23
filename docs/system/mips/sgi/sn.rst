@@ -97,8 +97,10 @@ Family summary
        :src:`007-4572-001 pp. 1, 3`)
      - NUMAlink 3 through the CX-brick's own router board
        (*established*, :src:`007-4572-001 pp. 4-5`)
-     - ``origin3900`` reference composition for the Origin 3900, never
-       compiled
+     - ``origin3900-ip53`` and ``origin3900-ip59`` for one Cx-brick,
+       ``origin3900-with-ixbrick`` for one with an IX-brick,
+       ``origin3900-<n>cx`` for four to 32, built by ``-M origin3000``
+       (:ref:`sgi-sn-origin3900-cx-sizes`); no Onyx 3900
    * - Origin 350, Onyx 350, Tezro, Onyx4
      - SN1, IP35 platform, IP53 board
      - NUMAlink 3 on one LINK connector, and a NUMAlink module for more

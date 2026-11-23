@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "da1601d26f8234f15f197888cda46cfd74b29fb4eae30c772ebbe1cc84e5dba7"
+    "aaebc1040605197e1abdd59cb9ae1362c883cf79174096fe377df55395550eee"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 265)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 78)
-        self.assertEqual(len(layers), 152)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 267)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 79)
+        self.assertEqual(len(layers), 153)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -762,7 +762,8 @@ class StorageTests(unittest.TestCase):
         """An IOC3 Timekeeper with no backing installs the fresh IP27
         image, so a new machine's NVRAM file starts from it too. A
         selected system Timekeeper turns that fixture off. The IP53
-        DS1744-compatible profiles start their backed image from zeroes."""
+        DS1744-compatible profiles start their backed image from zeroes.
+        An Origin 3900 whose one I/O brick is an IX-brick has none."""
         ds1744_products = {"origin350", "onyx350", "onyx4", "tezro"}
         for offering in self.catalogue["offerings"]:
             nvram = {item["initial"] for item in offering["storage"]
@@ -776,6 +777,8 @@ class StorageTests(unittest.TestCase):
                 or offering.get("launch-recipe") == "ip32"
                 else set()
                 if offering.get("launch-recipe") in ("ip53-discovery", "ia64")
+                # The IX-brick's IO9 has no timekeeper (bricks.rst).
+                or offering["topology"] == "origin3900-with-ixbrick"
                 else {"zero"})
             with self.subTest(options=offering["machine-options"]):
                 self.assertEqual(nvram, expected)
@@ -1588,8 +1591,10 @@ class FuelTests(unittest.TestCase):
                     "machine-type": 0,
                     "cpu-mode-word": 0x5414a785})
                 continue
-            if topology["name"] == "origin3900-memory-node":
-                # The same Cx-brick word: the empty board adds none.
+            if topology["name"] in ("origin3900-memory-node",
+                                    "origin3900-with-ixbrick"):
+                # The same Cx-brick word: the empty board and the I/O brick
+                # add none.
                 self.assertEqual(topology["ip35-firmware"], {
                     "machine-type": 0, "cpu-mode-word": 0x549cad85})
                 continue

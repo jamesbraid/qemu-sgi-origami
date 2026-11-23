@@ -13149,6 +13149,57 @@ static void test_origin3200_ixbrick(void)
 }
 
 /*
+ * The Origin 3900 with an IX-brick as its I/O brick, cabled to the Cx-brick's
+ * node board 0: an IP53 board of the Cx-brick kind hosts the PIC enclosure,
+ * which an Origin 350 compute module may not. The IO9's parts keep devices
+ * 1, 3 and 4, and only board 0's Bedrock reaches the enclosure's widgets.
+ */
+static void test_origin3900_ixbrick(void)
+{
+    g_autofree char *prom = zero_prom_file("sn-builder-3900-ixbrick-XXXXXX");
+    static const struct {
+        const char *kind;
+        const char *type;
+    } parts[] = {
+        { "d1-f0", "sgi-ioc4" },
+        { "d3-f0", "qlogic-isp12160" },
+        { "d4-f0", "bcm570x" },
+    };
+    QTestState *qts;
+
+    qts = qtest_initf("-M origin3000,topology=origin3900-with-ixbrick "
+                      "-cpu R16000 -smp 16 -m 8192 -bios %s -nodefaults "
+                      "-display none -S", prom);
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module1/l1", "brick-type"), ==,
+                    "ixbrick");
+    g_assert_cmpstr(qom_get_str(qts, "/machine/module0/l1", "io-peer"), ==,
+                    "/machine/module1/l1");
+    for (unsigned int i = 0; i < G_N_ELEMENTS(parts); i++) {
+        g_autofree char *name = g_strdup_printf("io9-ixbrick-wc-%s",
+                                                parts[i].kind);
+
+        g_assert_cmpstr(qom_child_type(qts, "/machine", name), ==,
+                        parts[i].type);
+    }
+    g_assert_null(qom_child_type(qts, "/machine", "io9-ixbrick-wc-d2-f0"));
+    g_assert_true(qtest_qom_get_bool(qts, "/machine/node0/bedrock",
+                                     "xio-peer"));
+    for (unsigned int w = 0xc; w <= 0xf; w++) {
+        if (w == 0xe) {
+            continue;
+        }
+        g_assert_true(cbrick_bedrock_links(qts, "node0", w));
+        for (unsigned int n = 1; n < 4; n++) {
+            g_autofree char *node = g_strdup_printf("node%u", n);
+
+            g_assert_false(cbrick_bedrock_links(qts, node, w));
+        }
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
+/*
  * Each router L1 is given its product's board record, which the stock PROM
  * reads at router initialisation and prints an EEPROM vector read error
  * without. The Origin 3400 R-brick takes the R-brick row, each of the two
@@ -16464,6 +16515,8 @@ int main(int argc, char **argv)
                    test_onyx3000_vbrick_l1_and_heads);
     qtest_add_func("sn/builder/origin3900/cx-brick",
                    test_origin3900_cx_brick);
+    qtest_add_func("sn/builder/origin3900/ixbrick",
+                   test_origin3900_ixbrick);
     qtest_add_func("sn/builder/origin3900/ip59-cx-brick",
                    test_origin3900_ip59_cx_brick);
     qtest_add_func("sn/builder/router-l1-board-records",

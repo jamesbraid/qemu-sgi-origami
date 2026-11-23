@@ -1,0 +1,363 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Origin 3900 with an IX-brick: one Cx-brick with four IP53 node boards, and
+# an IX-brick on node board 0's XIO connector, the IO9 on its lower PIC.
+layer_version: 1
+sources:
+  007-4426-001-scope: "007-4426-001 printed page xi: the guide covers Origin 3900 and Onyx 3900 systems, the systems that contain Cx-bricks"
+  007-4426-001-partition: "007-4426-001 printed page 3: a standalone partition includes at least one Cx-brick, one I- or IX-brick, a root disk and one console connection"
+  007-4426-001-one-brick: "007-4426-001 printed pages 6 and 18, Table 1-1 and Figure 2-1: a partition of one Cx-brick, with all four IP53 node boards on its own router"
+  007-4572-001-population: "007-4572-001 printed pages 3, 4 and 13: one to four IP53 node boards, each with zero or four processors, processors added in increments of four"
+  007-4572-001-io: "007-4572-001 printed pages 2 and 14: a Cx-brick attaches up to four I/O bricks; the I-, P-, X-, N-, IX- and PX-bricks are compatible"
+  007-4572-001-xio: "007-4572-001 printed page 10: XIO 0 to node 0"
+  007-4240-002-cbrick-ports: "007-4240-002 printed page 196 and 007-4311-002 printed page 36: C-bricks are cabled only to router ports 2, 3, 4 and 5"
+  ix-brick-note: "108-0240-002 printed pages 2-26 to 2-29, an XBridge-family chip's PCI heads, and the Origin 350 and Tezro IO9 inventories: the IO9 behind widget 12 bus 1 with the IOC4 at PCI device 1, the QLogic ISP12160 at device 3 and the Ethernet part at device 4"
+  007-4653-001-nasid: "007-4653-001 printed page 62, Figure 3-5: the four boards take consecutive NASIDs in the order board 1, board 2, board 0, board 3"
+layer:
+  kind: product
+  id: origin3900-with-ixbrick
+  requires: {assembly: ip53}
+  topology:
+    min_nodes: 1
+    max_nodes: 4
+    node_cpu_counts: [0, 4]
+    # This composition fixes the selected fit, four R16000 processors on
+    # each of four node boards, so it is the only population an emulator
+    # built from it would accept.
+    supported_cpu_populations: [[4, 4, 4, 4]]
+    supported_processors:
+      - {part: r16000, clock_mhz: 700, cache_mib: 8}
+    supported_bank_mib_per_node:
+      - [1024, 1024, 0, 0, 0, 0, 0, 0]
+    provenance: vendor-document
+    sources: [007-4426-001-one-brick, 007-4572-001-population]
+  population:
+    nodes: 4
+    cpus_per_node: [4, 4, 4, 4]
+    provenance: vendor-document
+    sources: [007-4426-001-one-brick, 007-4572-001-population]
+  cpu_selection:
+    default: {clock_mhz: 700, cache_mib: 8}
+    slots: [node0-cpu0, node0-cpu1, node0-cpu2, node0-cpu3, node1-cpu0, node1-cpu1, node1-cpu2, node1-cpu3, node2-cpu0, node2-cpu1, node2-cpu2, node2-cpu3, node3-cpu0, node3-cpu1, node3-cpu2, node3-cpu3]
+  memory_kits_per_node: [kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile, kit-2048-at-banks-0-1-origin350-profile]
+  composition_rules:
+    counts:
+      - {bricks: [cx-brick], min: 1, max: 1}
+      - {bricks: [r-brick], max: 0}
+      - {bricks: [i-brick, ix-brick, p-brick, px-brick, x-brick], max: 4, require: ix-brick}
+    provenance: vendor-document
+    sources: [007-4426-001-partition, 007-4426-001-one-brick, 007-4572-001-io]
+  data:
+    machine:
+      name: Origin 3900 (with an IX-brick)
+      model_role: emulation-target
+      notes: >-
+        The smallest Origin 3900 partition: one Cx-brick with all four IP53
+        node boards fitted, sixteen processors, and an IX-brick, the
+        partition's one I/O brick, on node board 0's XIO connector at its
+        crossbar port A. Node board 0 and port A are this composition's
+        choices; which rear connector is port A is unknown. The IX-brick
+        carries the IO9 on the lower PIC's first head (behind widget 12, bus
+        1): the IOC4 at PCI device 1, the QLogic ISP12160 SCSI part at
+        device 3 and the Ethernet part at device 4 (the IX-brick note,
+        reviewed), with device 2 reserved for the daughtercard and no
+        function there. Its interrupts reach node board 0's Bedrock, the host
+        of its crossbar, as on a C-brick; no source covers a Cx-brick, so
+        that is inferred. No source fixes the
+        Cx-brick's processor clock, part, reset mode, node-board part, Bedrock
+        revision, router port per node board, NASID base, XIO widget numbers
+        or memory. Each node board is fitted as the Origin 350's IP53 is (four
+        700 MHz R16000 processors with 8 MB secondary caches, its reset mode
+        and 2048 MB in banks 0 and 1), the Bedrock is the 200 MHz revision 2
+        every published inventory reports, and node board n takes router
+        port n+2; all are approximations the Cx-brick datasheet lists. The
+        boards are numbered NASID 0 to 3 by board number, where the
+        Origin 3900 guide orders them board 1, 2, 0, 3 from an unknown
+        base, so the model's NASIDs differ from the figure's. The Cx-brick's
+        L1 reports the C-brick's type character, an approximation the stock
+        PROM needs to name the module. The router answers the model's
+        synthetic diagnostics, which no hardware record settles. The rack's
+        L2 controller is not modelled.
+      emulation:
+        bedrock_nodes:
+          cx0-node0-bedrock: &cx-bedrock
+            # Product code 0 in bits 15:12 is a C-brick to OpenBSD and the
+            # stock PROM; a Cx-brick node board is the C-brick's equivalent
+            # ("one IP53 node board is equal to one C-brick", 007-4653-001
+            # printed page 52). The low nibble selects the PROM's
+            # configuration row; the Origin 350 fit needs the row its own
+            # board word selects.
+            board_id_word: 1
+            local_region: 0
+            initiator_region: 0
+            installed_bank_mask: {mode: fitted-banks}
+            provenance: derived
+            sources: ["openbsd-sgi:2df91d80c104 sys/arch/sgi/sgi/ip27.h lines 43 to 46: product code 0 is a C-brick", "007-4653-001 printed page 52: one IP53 node board is equal to one C-brick", "firmware:ip35-prom-6.210 CPU-configuration table"]
+            notes: >-
+              Approximation. No source gives a Cx-brick node board's board
+              word. The Origin 350 IP53's word is reused so that the PROM
+              selects the R16000 row; a register read on a real node board
+              would settle it.
+          cx0-node1-bedrock: *cx-bedrock
+          cx0-node2-bedrock: *cx-bedrock
+          cx0-node3-bedrock: *cx-bedrock
+        l1_controllers:
+          cx0-l1:
+            # The L1 firmware's Cx-brick letter, 6: the stock PROM adds each
+            # link's 0x000e position to the slot and prints the boards as c.
+            reported_type: 54
+            revision: {major: 1, minor: 44, patch: 0}
+            provenance: derived
+            sources: [qemu:docs/system/mips/sgi/hardware/l1.rst, "007-4653-001 printed pages 21 and 134: 001c07 is a Cx-brick in rack 001, slot 07"]
+            notes: >-
+              Approximation. The type byte is the Cx-brick personality
+              letter of the L1 1.44.0 firmware; what a fitted Cx-brick's
+              controller sends (the profile's unknown Cx-5) would settle it.
+              The firmware revision is the same approximation as
+              the C-bricks': the 1.44.0 of every brick image in the IRIX
+              6.5.30 L1 firmware.
+          ixbrick-l1:
+            profile: ixbrick
+            revision: {major: 1, minor: 44, patch: 0}
+            provenance: derived
+            sources: [qemu:docs/system/mips/sgi/hardware/l1-brick-profiles.rst]
+            notes: >-
+              The IX-brick profile of the L1 model, answering # (inferred; no
+              IX-brick L1 capture is held), reached from the Cx-brick's L1
+              over the XIO cable. Its firmware revision is the Cx-brick's
+              approximation.
+        # The IP35 flash configuration block's product values: machine type
+        # 0 and the 700 MHz, 8 MiB R16000 firmware word.
+        ip35_firmware:
+          machine_type: 0
+          cpu_mode_word: 0x549cad85
+          provenance: derived
+          sources: ["qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-serial-profiles  selected 6.210 flash payload and seed policy"]
+          notes: >-
+            Approximation. The stock IP35 PROM's configuration-table word for
+            700 MHz and 8 MB with cache tap 0xa, the tap the one Onyx 350
+            board (030-1812-002) with that tuple prints, so borrowed across
+            products; the table row carries machine type 2 where this block
+            stores 0. No Cx-brick flash block has been captured.
+        # The router answers the model's synthetic diagnostics, which no
+        # hardware record settles.
+        synthetic_router_diagnostics: true
+        machine_name: origin3000
+        display_description: SGI Origin 3900 (IP53), one Cx-brick and an IX-brick
+        profile: origin3900-with-ixbrick
+        lifecycle: implemented
+        # Any whole DIMM-pair fill of a node board (docs/system/mips/sgi/ip35.rst).
+        emulator_constraints:
+          memory_fill: dimm-pairs
+        firmware_payload:
+          argument: -bios
+          path: firmware/6.5.30/ip35prom.payload.bin
+          size: "0x1686a8"
+          sha256: 554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b
+          read_only: true
+          views:
+            - name: CPU reset view
+              address: "0x000_001fc00000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+            - name: local Hub-special boot view
+              address: "0x100_18000000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+            - name: bounded high local Hub-special boot view
+              address: "0x100_1fc00000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+            - name: node-zero remote Hub-special boot view
+              address: "0x100_38000000"
+              payload_offset: "0x0"
+              size: "0x1686a8"
+          second_selection:
+            address: "0x100_1a000000"
+            size: "0x0080_0000"
+          provenance: derived
+          sources: [qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-carrier, qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-trampolines, qemu:docs/system/mips/sgi/prom-image.rst#sgi-prom-image-ip35-views]
+          notes: >-
+            The Origin 300's stock IP35 PROM 6.210 payload and views, carried
+            by each Cx-brick node board; the Origin 350 inventory reports the
+            same PROM revision. Emulator compatibility policy; no fitted flash part
+            or physical reset decoder is claimed.
+        initial_module_numbers:
+          # The guide's example names a Cx-brick 001c07; no reviewed source
+          # places this system's bricks, so these numbers are model choices
+          # that only need to be distinct.
+          - {component: cx0-chassis, number: 7, reason: "Model choice: the slot the Origin 3900 guide's example names, 001c07."}
+          - {component: ixbrick-brick, number: 16, reason: "Model choice: a distinct slot for the IX-brick."}
+        synthetic_identities:
+          - component: cx0-node0-bedrock
+            serial: "0x51454d554e00"
+            reason: Synthetic node identity N0, carrying the "QEMU" marker; not hardware evidence.
+          - component: cx0-node1-bedrock
+            serial: "0x51454d554e01"
+            reason: Synthetic node identity N1, carrying the "QEMU" marker; not hardware evidence.
+          - component: cx0-node2-bedrock
+            serial: "0x51454d554e02"
+            reason: Synthetic node identity N2, carrying the "QEMU" marker; not hardware evidence.
+          - component: cx0-node3-bedrock
+            serial: "0x51454d554e03"
+            reason: Synthetic node identity N3, carrying the "QEMU" marker; not hardware evidence.
+          - component: ixbrick-wc-bridge
+            serial: "0x51454d555c02"
+            reason: Synthetic lower PIC identity; no physical barcode is claimed.
+          - component: ixbrick-wd-bridge
+            serial: "0x51454d555c03"
+            reason: Synthetic upper PIC identity; no physical barcode is claimed.
+          - component: cx0-router
+            serial: "0x51454d555200"
+            reason: Synthetic router descriptor identity; no physical barcode is claimed.
+      harness:
+        console: l1-uart
+        prom_dialogue: ip35-l1-prompt
+        default_cpu_model: R16000
+        netboot_adapter: bcm5701-ethernet
+        default_topology: origin3200
+        supported_guests: [irix]
+        install_media: [netboot]
+        provenance: derived
+        sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata]
+    evidence_policy: strict
+    components:
+      - id: rack
+        name: Origin 3900 rack
+        kind: chassis
+        provenance: vendor-document
+        description: The rack that holds the Cx-brick and its I/O brick.
+        sources: [007-4426-001-scope, 007-4426-001-one-brick]
+      - id: ixbrick-wc
+        name: IX-brick lower PIC board
+        kind: board
+        hardware_kind: pic-outer
+        identity:
+          part: "NOTOBSERVED0"
+          notes: No IX-brick board part is held.
+        provenance: derived
+        parent: ixbrick-brick
+        sources: [ix-brick-note]
+      - id: ixbrick-wc-bridge
+        name: IX-brick lower PIC
+        kind: pci-host-bridge
+        hardware_kind: bridge
+        pci_host_bridge: {heads: 2}
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-identity, qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles]
+        identity: {widget_revision: 5, widget_part: "0xc003", widget_mfg: "0x36"}
+        provenance: derived
+        parent: ixbrick-wc
+        sources: [ix-brick-note]
+      - id: ixbrick-wc-connector
+        name: IX-brick lower PIC link
+        kind: connector
+        provenance: vendor-document
+        parent: ixbrick-wc
+        connector: {interface: XIO, location: crossbar port C, occupancy: opaque}
+        sources: [ix-brick-note]
+      - id: ixbrick-wd
+        name: IX-brick upper PIC board
+        kind: board
+        hardware_kind: pic-outer
+        identity:
+          part: "NOTOBSERVED0"
+          notes: No IX-brick board part is held.
+        provenance: derived
+        parent: ixbrick-brick
+        sources: [ix-brick-note]
+      - id: ixbrick-wd-bridge
+        name: IX-brick upper PIC
+        kind: pci-host-bridge
+        hardware_kind: bridge
+        pci_host_bridge: {heads: 2}
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-identity, qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles]
+        identity: {widget_revision: 5, widget_part: "0xc003", widget_mfg: "0x36"}
+        provenance: derived
+        parent: ixbrick-wd
+        sources: [ix-brick-note]
+      - id: ixbrick-wd-connector
+        name: IX-brick upper PIC link
+        kind: connector
+        provenance: vendor-document
+        parent: ixbrick-wd
+        connector: {interface: XIO, location: crossbar port D, occupancy: opaque}
+        sources: [ix-brick-note]
+      - id: ixbrick-ioc4
+        name: IOC4
+        kind: io-controller
+        hardware_kind: ioc4
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/ioc4.rst#sgi-ioc4-identity]
+        parent: ixbrick-wc
+        identity: {pci_revision: 83}
+        ioc4: {clock_hz: 66666667, serial_dma_experimental: true}
+        provenance: derived
+        sources: [ix-brick-note]
+      - id: ixbrick-isp12160
+        name: QLogic ISP12160
+        kind: subfunction
+        hardware_kind: isp12160
+        parent: ixbrick-wc
+        identity: {pci_revision: 6}
+        provenance: derived
+        sources: [ix-brick-note]
+      - id: ixbrick-bcm5701
+        name: Broadcom BCM5701
+        kind: subfunction
+        hardware_kind: bcm5701
+        parent: ixbrick-wc
+        identity: {pci_revision: 0}
+        provenance: derived
+        sources: [ix-brick-note]
+    buses:
+      - id: ixbrick-io9-pci
+        name: IO9 PCI bus (bus 1)
+        kind: pci
+        master: ixbrick-wc-bridge
+        provenance: derived
+        sources: [ix-brick-note]
+    connections:
+      - component: ixbrick-wc-bridge
+        bus: ixbrick-port-c-xio
+        role: endpoint
+        widget: 12
+        controlled_by: cx0-node0-board
+        provenance: derived
+        sources: [ix-brick-note]
+      - component: ixbrick-wc-connector
+        bus: ixbrick-port-c-xio
+        role: endpoint
+        provenance: vendor-document
+        sources: [ix-brick-note]
+      - component: ixbrick-wd-bridge
+        bus: ixbrick-port-d-xio
+        role: endpoint
+        widget: 13
+        controlled_by: cx0-node0-board
+        provenance: derived
+        sources: [ix-brick-note]
+      - component: ixbrick-wd-connector
+        bus: ixbrick-port-d-xio
+        role: endpoint
+        provenance: vendor-document
+        sources: [ix-brick-note]
+      - {component: ixbrick-ioc4, bus: ixbrick-io9-pci, role: endpoint, pci_device: 1, pci_function: 0, intx_pin: inta, pic_input: 0, provenance: derived, sources: [ix-brick-note]}
+      - {component: ixbrick-isp12160, bus: ixbrick-io9-pci, role: endpoint, pci_device: 3, pci_function: 0, intx_pin: inta, pic_input: 2, provenance: derived, sources: [ix-brick-note]}
+      - {component: ixbrick-bcm5701, bus: ixbrick-io9-pci, role: endpoint, pci_device: 4, pci_function: 0, intx_pin: inta, pic_input: 3, provenance: derived, sources: [ix-brick-note]}
+    xio_cables:
+      - id: cx0-to-ixbrick
+        ends: [cx0-xio-0-connector, ixbrick-port-a]
+        provenance: derived
+        sources: [007-4572-001-xio, 007-4572-001-io]
+        notes: >-
+          Node board 0 and port A are this composition's choices: which rear
+          connector is port A is unknown (the cabling draft and the
+          architecture manual disagree).
+      - id: ixbrick-to-wc
+        ends: [ixbrick-link-c, ixbrick-wc-connector]
+        provenance: derived
+        sources: [ix-brick-note]
+        notes: The middle PIC's port C to the lower PIC.
+      - id: ixbrick-to-wd
+        ends: [ixbrick-link-d, ixbrick-wd-connector]
+        provenance: derived
+        sources: [ix-brick-note]
+        notes: The middle PIC's port D to the upper PIC.
