@@ -247,6 +247,25 @@ fn table_loads_in_a_node_are_not_traced_as_guest_writes() {
 }
 
 #[test]
+fn cpu_window_accesses_are_traced_as_runs_by_window_and_page() {
+    let mut r = Rig::build(true);
+    let before = r.ram.trace.as_ref().map_or(0, Vec::len);
+    for x in 0..4 {
+        r.e.aperture(&mut r.ram, 2, aperture_offset(x * 4, 1), &mut [0; 4], true);
+    }
+    // A second page, then a read of the first again.
+    r.e.aperture(&mut r.ram, 2, aperture_offset(0, 3), &mut [0; 2], true);
+    r.e.aperture(&mut r.ram, 2, aperture_offset(0, 1), &mut [0; 4], false);
+    // A register write ends the run.
+    r.e.write(&mut r.ram, ENABLE, 0);
+    let lines = r.ram.trace.as_ref().unwrap()[before..].to_vec();
+    assert_eq!(
+        lines,
+        ["A 2 2 W 4 16", "A 2 6 W 1 2", "A 2 2 R 1 4", "W 10020 0"]
+    );
+}
+
+#[test]
 fn fill_crosses_tiles() {
     let mut r = Rig::new();
     let mut p = setup(FMT32, 0);

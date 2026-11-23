@@ -6,7 +6,9 @@
 //! - `W offset value`: a guest write to the window;
 //! - `N position link word...`: a node the engine walked, with its link word
 //!   and the packet words that followed its header unit;
-//! - `S position cause`: where the engine stopped and the cause bits then.
+//! - `S position cause`: where the engine stopped and the cause bits then;
+//! - `A id page R|W count bytes`: a run of CPU window accesses to one 4 KB
+//!   page of window `id`, which a replay skips.
 //!
 //! Lines starting with `#` are comments. A write that starts the engine is
 //! followed by the `N` records it walked and one `S` record.
@@ -86,6 +88,8 @@ fn parse(text: &str) -> Result<Vec<Rec>, String> {
             None => {}
             Some(c) if c.starts_with('#') => {}
             Some("W") => out.push(Rec::Write(hex(it.next(), n)?, hex(it.next(), n)? as u32)),
+            // Aperture runs are counts, not accesses, so there is nothing to replay.
+            Some("A") => {}
             Some("S") => out.push(Rec::Stop(
                 hex(it.next(), n)? as u32,
                 hex(it.next(), n)? as u32,
