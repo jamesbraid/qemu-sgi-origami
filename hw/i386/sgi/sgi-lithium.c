@@ -170,9 +170,9 @@ static int lithium_map_irq_b(PCIDevice *dev, int pin)
 
 static int lithium_bus_num(PCIBus *bus)
 {
-    LithiumBridge *b = bus->irq_opaque;
+    DeviceState *host = BUS(bus)->parent;
 
-    return b ? b->reg[R_BUS] : 0;
+    return host ? SGI_LITHIUM_BRIDGE(host)->reg[R_BUS] : 0;
 }
 
 /* The bridge's own bus number is a register, so a root bus reads it. */
