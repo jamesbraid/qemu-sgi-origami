@@ -12,10 +12,16 @@ layer:
       notes: The machine builds a processor address space with memory, a PROM and logging placeholders.
     processors:
     - part: r4000
-      # Approximation: no source read states the clock or cache of a shipped board.
       variants: [{clock_mhz: 100, cache_mib: 1}]
-      provenance: derived
-      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-processors"]
+      provenance: observed-hardware
+      sources:
+      - "web:usenet-34875432 hinv of an R4000 Indigo: 100 MHz IP20, R4000 revision 2.2, 8 KB instruction and data caches, 1 MB secondary cache"
+      - "web:usenet-1996jun27 hinv of another: 100 MHz, R4000 revision 3.0, the same caches"
+      - "web:usenet-26213a hinv of a third: 100 MHz, revision 2.2, the same caches"
+      - "007-9065-050 printed page 173: the declared model is an R4000 50 MHz processor; 007-2489-001 printed page 229: PClock runs at twice MasterClock, so 50 MHz is the input and 100 MHz the processor"
+      - "web:usenet-3482cc09 hinv of a fourth R4000 Indigo that prints 50 MHz, the input clock"
+      - "chips 25505d6d platforms/ip20/README.md (draft, unreviewed): MasterClock 50 MHz, PClock 100 MHz, 1 MiB secondary cache"
+      - "qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-processors"
     address_spaces:
     - id: physical
       name: IP20 physical address space

@@ -990,6 +990,51 @@ web:
     obtain:
       url: null
       message_id: "<396673AA.968E9BCB@cartsys.com>"
+  usenet-26213a:
+    title: "comp.sys.sgi.admin, 1998-08-19, monitor/graphic resolution, Message-ID <Pine.SGI.3.96.980819173903.26213A-100000@kyzyl.gsfc.nasa.gov>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<Pine.SGI.3.96.980819173903.26213A-100000@kyzyl.gsfc.nasa.gov>"
+  usenet-34875432:
+    title: "comp.sys.sgi.admin, 1997-12-04, Problems installing Irix 6.2 on an R4000 Indigo, Message-ID <34875432.63DE@lmco.com>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<34875432.63DE@lmco.com>"
+  usenet-1996jun27:
+    title: "comp.sys.sgi.admin, 1996-06-27, How to add a few serial ports to a SGI R4000 Indigo?, Message-ID <1996Jun27.181652.20016@arl.mil>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<1996Jun27.181652.20016@arl.mil>"
+  usenet-3482cc09:
+    title: "comp.sys.sgi.admin, 1997-12-01, where can I get a system CD-ROM?, Message-ID <3482CC09.44020AA5@mail.bicos.de>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<3482CC09.44020AA5@mail.bicos.de>"
+  usenet-1049818078:
+    title: "comp.sys.sgi.admin, 2003-04-08, Re: Yet another silly question...., Message-ID <1049818078.1929@aruba.homeunix.intern>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<1049818078.1929@aruba.homeunix.intern>"
   usenet-3be33f04:
     title: "comp.sys.sgi.hardware, 2001-11-03, Q:R12k 270 upgrade in older Octane, Message-ID <3BE33F04.848B3CEE@odense.kollegienet.dk>"
     publisher: "Usenet"
@@ -2346,6 +2391,15 @@ web:
     obtain:
       url: https://bukosek.si/hardware/collection/sgi-o2/o2-CRIME-spec.pdf
       sha256: 5420aa06a28f0a696e79512b03bf7cc9ebd5f0bbcd432ac2c79daaa9bf48c925
+  sgi-hardware-developer-handbook-2.0:
+    title: "Hardware Developer's Handbook, release 2.0, May 1997"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://ftp.jurassic.nl/pub/irix/doc/devel/hardware_developer_handbook_2.0.pdf
+      sha256: 3da04c67414ac5794a1f04cb4a207e68919db25d10f518c9b599adb7a3805d8d
   sgi-mc-1.15-spec:
     title: "MC Chip Specification, revision 1.15"
     publisher: Silicon Graphics
