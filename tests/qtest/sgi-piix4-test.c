@@ -198,6 +198,20 @@ static void pm_base(void)
     qtest_quit(qts);
 }
 
+static void smbus_base(void)
+{
+    QTestState *qts = start("");
+
+    /* The PROM writes 0xfd0; bits 31:16 and 3:0 are read only. */
+    cfg_write32(qts, 3, A_F3_SMBBA, 0x0fd0);
+    g_assert_cmphex(cfg_read32(qts, 3, A_F3_SMBBA), ==, 0x0fd1);
+    cfg_write32(qts, 3, A_F3_SMBBA, 0xffffffff);
+    g_assert_cmphex(cfg_read32(qts, 3, A_F3_SMBBA), ==, 0x0000fff1);
+    qtest_system_reset(qts);
+    g_assert_cmphex(cfg_read32(qts, 3, A_F3_SMBBA), ==, 0x00000001);
+    qtest_quit(qts);
+}
+
 static void pm_interrupt_pin(void)
 {
     QTestState *qts = start("");
@@ -493,6 +507,7 @@ int main(int argc, char **argv)
     tmp_dir = g_dir_make_tmp("sgi-piix4-test-XXXXXX", NULL);
     qtest_add_func("/sgi-piix4/reset-state", reset_state);
     qtest_add_func("/sgi-piix4/pm-base", pm_base);
+    qtest_add_func("/sgi-piix4/smbus-base", smbus_base);
     qtest_add_func("/sgi-piix4/pm-interrupt-pin", pm_interrupt_pin);
     qtest_add_func("/sgi-piix4/gpi", gpi);
     qtest_add_func("/sgi-piix4/gpo", gpo);
