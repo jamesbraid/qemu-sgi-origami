@@ -171,7 +171,8 @@ static bool divo_post_now(SGIDivoLincState *s, const uint32_t *w)
     uint32_t valid;
 
     if (!s->ring_set) {
-        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: packet 0x%x before the "
+        /* The model's own reply with nowhere to go, not a guest mistake. */
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: packet 0x%x before the "
                       "host announced the ring\n", w[0]);
         return true;
     }
