@@ -514,15 +514,23 @@ none``). The picture is what the registers describe at that moment
   512 bytes apart from the address in 31:9. Otherwise 31:9 gives a list of
   16-bit tile numbers, one per tile, row by row. Tile ``n`` is at
   ``n << 16`` and holds 128 lines of 512 bytes, as the tile geometry above.
-- **Pixels.** Only 8 bits per pixel with the first mode word at ``0x48000``
-  set to buffer mode 3 and an 8-bit index is drawn. The index goes through the
-  colour map at ``0x50000`` (entry ``R << 24 | G << 16 | B << 8``, the map
-  selected by bits 9:5 of the mode word) and then the gamma map at ``0x60000``,
-  one entry per channel value, unless bit 10 of the mode word is set. The
+- **Pixels.** The depth in ``0x30000`` bits 14:13 and the type in bits 4:2 of
+  the first mode word at ``0x48000`` give the format, and the mode word's
+  buffer mode must be 3. 8 bits with type 0 is an index into the colour map
+  at ``0x50000`` (entry ``R << 24 | G << 16 | B << 8``, the map selected by
+  bits 9:5 of the mode word). 16 bits with type 6 is red in 15:11, green in
+  10:6 and blue in 5:1, and with type 4 red in 14:10, green in 9:5 and blue
+  in 4:0. 32 bits with type 5 is red in 31:24, green in 23:16 and blue in
+  15:8. Words are read little-endian from memory. A true-colour pixel goes
+  through the colour map a channel at a time when the mode word selects a map
+  other than the first. Every colour then goes through the gamma map at
+  ``0x60000``, one entry per channel value, unless bit 10 of the mode word is
+  set. The 16 and 32-bit formats are the O2 page's types with the engine's
+  channel positions, because the byte order the display reads is *unknown*
+  (above), so they are an *approximation*. Any other combination, and the
+  10-bit and 12-bit types, show a "not modelled" screen and are logged. The
   window ID plane and the overlay plane are not drawn, and every pixel takes
-  the first mode word; a guest that enables either is logged. Other depths
-  show a "not modelled" screen and are logged, because the byte order of the
-  16 and 32-bit formats is *unknown* (above).
+  the first mode word; a guest that enables either is logged.
 - **Cursor.** While bit 0 of ``0x70004`` is set the 32 by 32 glyph at
   ``0x78000`` is drawn over the picture with its top-left corner at the signed
   16-bit position in ``0x70000`` (x in 15:0, y in 31:16): two bits a pixel,
@@ -532,6 +540,10 @@ none``). The picture is what the registers describe at that moment
   cursor bypasses the gamma map. The placement is the O2 page's, without its
   timing corrections (*inferred*, *approximation*).
 - **Off.** With the plane off the console shows a "Display off" screen.
+- **Trace.** The ``sgi_arsenic_plane`` trace event decodes the plane on every
+  write of ``0x30000``, ``0x30004`` and ``0x3000c``: the size, the pixel
+  format, whether it is linear, and the frame buffer address or the tile list
+  address.
 - **Frame period.** The retrace interrupt and the line counter run at the
   dot clock in ``0x004`` (27 MHz times ``M`` over ``N`` divided by ``2^P``
   while run is set) and the totals in ``0x10004``. Until the guest sets both
