@@ -28,6 +28,8 @@ typedef struct SGICobaltEngineMemory {
     bool (*write)(void *opaque, uint64_t addr, const uint8_t *buf, size_t len);
     /* kind 0 is unimplemented behaviour, 1 a guest error */
     void (*log)(void *opaque, int kind, const char *msg);
+    /* one line of the trace, or NULL when none is wanted */
+    void (*trace)(void *opaque, const char *line);
 } SGICobaltEngineMemory;
 
 #define SGI_COBALT_ENGINE_STATE_WORDS 5303

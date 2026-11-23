@@ -31,6 +31,8 @@ struct SGICobaltEngineState {
     qemu_irq irq;
     void *engine;
     SGICobaltEngineMemory memory;
+    char *trace_path;
+    FILE *trace_fp;
     uint32_t state[SGI_COBALT_ENGINE_STATE_WORDS];
 };
 
@@ -55,6 +57,14 @@ static bool engine_mem_write(void *opaque, uint64_t addr, const uint8_t *buf,
 static void engine_mem_log(void *opaque, int kind, const char *msg)
 {
     qemu_log_mask(kind ? LOG_GUEST_ERROR : LOG_UNIMP, "%s\n", msg);
+}
+
+static void engine_mem_trace(void *opaque, const char *line)
+{
+    SGICobaltEngineState *s = opaque;
+
+    fprintf(s->trace_fp, "%s\n", line);
+    fflush(s->trace_fp);
 }
 
 static void engine_update_irq(SGICobaltEngineState *s)
@@ -163,6 +173,17 @@ static void engine_realize(DeviceState *dev, Error **errp)
         .write = engine_mem_write,
         .log = engine_mem_log,
     };
+    if (s->trace_path) {
+        s->trace_fp = fopen(s->trace_path, "w");
+        if (!s->trace_fp) {
+            error_setg_errno(errp, errno, "sgi-cobalt-engine: cannot open %s",
+                             s->trace_path);
+            address_space_destroy(&s->dma_as);
+            return;
+        }
+        fprintf(s->trace_fp, "# sgi-cobalt-engine trace 1\n");
+        s->memory.trace = engine_mem_trace;
+    }
     s->engine = sgi_cobalt_engine_new();
 }
 
@@ -172,6 +193,10 @@ static void engine_unrealize(DeviceState *dev)
 
     sgi_cobalt_engine_free(s->engine);
     s->engine = NULL;
+    if (s->trace_fp) {
+        fclose(s->trace_fp);
+        s->trace_fp = NULL;
+    }
     address_space_destroy(&s->dma_as);
 }
 
@@ -206,6 +231,8 @@ static const VMStateDescription engine_vmstate = {
 };
 
 static const Property engine_properties[] = {
+    /* A file that gets every guest write, node and stop, for the replay tool. */
+    DEFINE_PROP_STRING("trace", SGICobaltEngineState, trace_path),
     DEFINE_PROP_LINK("dma-memory", SGICobaltEngineState, dma_mr,
                      TYPE_MEMORY_REGION, MemoryRegion *),
 };

@@ -9,6 +9,7 @@ mod engine;
 mod mem;
 mod pixel;
 mod regs;
+pub mod replay;
 mod surface;
 
 #[cfg(test)]

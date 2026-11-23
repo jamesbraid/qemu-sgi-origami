@@ -15,4 +15,10 @@ pub trait Memory {
     /// Write `data` at physical address `addr`; false on a fault.
     fn write(&mut self, addr: u64, data: &[u8]) -> bool;
     fn log(&mut self, kind: LogKind, msg: &str);
+    /// Whether the machine wants a trace: one line for each guest write to
+    /// the window, each node walked and each stop.
+    fn tracing(&self) -> bool {
+        false
+    }
+    fn trace(&mut self, _line: &str) {}
 }

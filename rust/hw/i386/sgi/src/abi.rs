@@ -15,6 +15,8 @@ pub struct CMemory {
     pub write: unsafe extern "C" fn(*mut c_void, u64, *const u8, usize) -> bool,
     /// Kind 0 is unimplemented behaviour, 1 a guest error.
     pub log: unsafe extern "C" fn(*mut c_void, c_int, *const c_char),
+    /// One line of the trace; null when no trace is wanted.
+    pub trace: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
 }
 
 struct Machine<'a>(&'a CMemory);
@@ -35,6 +37,18 @@ impl Memory for Machine<'_> {
         let msg = CString::new(msg.replace('\0', " ")).unwrap_or_default();
         // SAFETY: as above.
         unsafe { (self.0.log)(self.0.opaque, kind, msg.as_ptr()) }
+    }
+
+    fn tracing(&self) -> bool {
+        self.0.trace.is_some()
+    }
+
+    fn trace(&mut self, line: &str) {
+        let line = CString::new(line.replace('\0', " ")).unwrap_or_default();
+        if let Some(trace) = self.0.trace {
+            // SAFETY: as above.
+            unsafe { trace(self.0.opaque, line.as_ptr()) }
+        }
     }
 }
 
