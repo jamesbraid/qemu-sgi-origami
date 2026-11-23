@@ -574,30 +574,56 @@ impl Engine {
         }
     }
 
-    /// The CPU's linear view of the front buffer: rows `CPU_WINDOW_PITCH`
-    /// bytes apart, through the front buffer's tiles.
-    pub fn cpu_window<M: Memory>(
-        &self,
+    /// The CPU's view of a buffer through its 16 MiB aperture window: rows
+    /// `APERTURE_PITCH` bytes apart whatever the buffer's own row length,
+    /// converted to its tiles. The packet pool, id 0, is a flat run of bytes.
+    /// Returns false, and logs once, where the buffer does not back the access.
+    pub fn aperture<M: Memory>(
+        &mut self,
         mem: &mut M,
+        id: usize,
         offset: u64,
         buf: &mut [u8],
         write: bool,
     ) -> bool {
-        let Some(desc) = Desc::decode(self.st.desc[FRONT_BUFFER_ID] as u32) else {
+        let ok = self.aperture_access(mem, id, offset, buf, write);
+        if !ok {
+            let msg = format!(
+                "sgi-cobalt-engine: aperture window {id} at {offset:#x} is not backed by its buffer"
+            );
+            self.unimp(mem, 0x4_0000 + id as u32, &msg);
+        }
+        ok
+    }
+
+    fn aperture_access<M: Memory>(
+        &self,
+        mem: &mut M,
+        id: usize,
+        offset: u64,
+        buf: &mut [u8],
+        write: bool,
+    ) -> bool {
+        let Some(desc) = self.st.desc.get(id).and_then(|d| Desc::decode(*d as u32)) else {
             return false;
         };
         let surf = Surface::new(desc, &self.st.tlb, false);
         let mut done = 0;
         while done < buf.len() {
             let at = offset + done as u64;
-            let (y, x) = (at / CPU_WINDOW_PITCH, at % CPU_WINDOW_PITCH);
-            let Some((addr, run)) = u32::try_from(y).ok().and_then(|y| surf.locate(x as u32, y))
-            else {
+            let (y, x) = (at / APERTURE_PITCH, at % APERTURE_PITCH);
+            let found = if id == 0 {
+                surf.locate_offset(at)
+            } else {
+                u32::try_from(y).ok().and_then(|y| surf.locate(x as u32, y))
+            };
+            let Some((addr, run)) = found else {
                 return false;
             };
-            let n = (buf.len() - done)
-                .min(run as usize)
-                .min((CPU_WINDOW_PITCH - x) as usize);
+            let mut n = (buf.len() - done).min(run as usize);
+            if id != 0 {
+                n = n.min((APERTURE_PITCH - x) as usize);
+            }
             let ok = if write {
                 mem.write(addr, &buf[done..done + n])
             } else {

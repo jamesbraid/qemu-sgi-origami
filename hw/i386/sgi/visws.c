@@ -320,6 +320,17 @@ static void visws_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_REGS,
                     SGI_COBALT_ENGINE_REGS_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_POOL,
+                    SGI_COBALT_ENGINE_APERTURE_BASE(0));
+    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_FRONT,
+                    SGI_COBALT_ENGINE_APERTURE_BASE(2));
+    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_OVERLAY,
+                    SGI_COBALT_ENGINE_APERTURE_BASE(5));
+    sysbus_mmio_map(SYS_BUS_DEVICE(engine),
+                    SGI_COBALT_ENGINE_MMIO_OVERLAY_BACK,
+                    SGI_COBALT_ENGINE_APERTURE_BASE(6));
+    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_POOL_FLUSH,
+                    SGI_COBALT_ENGINE_POOL_FLUSH_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(engine), 0,
                        qdev_get_gpio_in(cobalt, SGI_COBALT_ENGINE_LINE));
 

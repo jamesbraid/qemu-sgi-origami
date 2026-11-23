@@ -9,10 +9,17 @@
 #define SGI_COBALT_ENGINE_MMIO_REGS 0
 #define SGI_COBALT_ENGINE_REGS_BASE 0xc8000000
 /*
- * The CPU's linear view of the front buffer. Where the machine decodes it is
- * not known, so the visws machine leaves it unmapped.
+ * The CPU's windows onto the buffers with descriptor ids 0 (the packet pool),
+ * 2 (the front buffer), 5 (the overlay) and 6 (its back buffer), each 16 MiB
+ * at 0x80000000 + (id << 24), and the pool's second view at 0xc0000000.
  */
-#define SGI_COBALT_ENGINE_MMIO_CPU_WINDOW 1
+#define SGI_COBALT_ENGINE_MMIO_POOL 1
+#define SGI_COBALT_ENGINE_MMIO_FRONT 2
+#define SGI_COBALT_ENGINE_MMIO_OVERLAY 3
+#define SGI_COBALT_ENGINE_MMIO_OVERLAY_BACK 4
+#define SGI_COBALT_ENGINE_MMIO_POOL_FLUSH 5
+#define SGI_COBALT_ENGINE_APERTURE_BASE(id) (0x80000000u + ((id) << 24))
+#define SGI_COBALT_ENGINE_POOL_FLUSH_BASE 0xc0000000u
 
 /* The sysbus interrupt is the engine interrupt, Cobalt entry 25. */
 #define SGI_COBALT_ENGINE_LINE 25

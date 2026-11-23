@@ -35,7 +35,7 @@ Sources
 =======
 
 This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``)
-at commit ``d3a35eacbe64``, files ``devices/cobalt-graphics/graphics-engine.md``,
+at commit ``ee1570510247``, files ``devices/cobalt-graphics/graphics-engine.md``,
 ``packet-set.md``, ``draw-and-buffers.md``, ``2d-blit-video.md`` and
 ``family-comparison.md`` and ``devices/rendering-engine/registers.toml``.
 Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
@@ -178,14 +178,30 @@ The front buffer is descriptor 2 and the display driver draws it by default
 list (:ref:`sgi-visws-arsenic`); the model has no scan-out yet, so a drawn
 screen is visible only in memory (*approximation*).
 
-CPU window
-==========
+Aperture windows
+================
 
-The display driver also stores into the screen from the CPU, with rows
-``0x2000`` bytes apart whatever the mode (*inferred*). The model backs a
-second region, 16 MiB, that reads and writes the front buffer through its
-tiles with that pitch (*approximation*). Where the machine decodes it is
-*unknown*, so the Visual Workstation machines do not map it.
+The NT miniport reaches buffers through four more physical windows of
+16 MiB each, at ``0x80000000`` plus the descriptor id shifted left 24:
+id 0 the packet pool at ``0x80000000``, id 2 the front buffer at
+``0x82000000``, id 5 the 8-bit overlay at ``0x85000000`` and id 6 the
+overlay's back buffer at ``0x86000000`` (*software expectation*, the addresses
+in the miniport; the engine start-up fails if a mapping fails). Text-mode
+Setup and the display driver's CPU paths draw through the id 2 window
+(*software expectation*).
+
+A window address is the id in bits 29:24, a line in bits 23:13 and a byte of
+the line in bits 12:0, so every line is ``0x2000`` bytes whatever the buffer's
+row length (*software expectation*). That the engine converts the line and byte to the
+buffer's tiles, with the descriptor's slot and row length and the
+translation table, is *inferred*; the model does so, rows of 512 bytes in
+tiles of 128 lines at the usual descriptor. The pool is a flat run of bytes
+at its window. A second window at ``0xc0000000`` reaches the same pool
+memory (*inferred*); what it does differently is *unknown*. Accesses may be 8, 16 or 32 bits,
+little-endian (*approximation*). A byte the buffer does not back, such as
+one past its last tile column, reads 0 and ignores writes, and the log says
+so once for each window (*approximation*). Which block decodes the
+windows is *unknown*: the miniport touches no memory-controller register.
 
 2D operations
 =============
@@ -362,9 +378,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Reset values of every register
      - *unknown*
      - The specification, or a read-only sample after power-on
-   * - Where the CPU window is decoded
+   * - Which chip decodes the aperture windows, what the second pool
+       window does differently, and what a read past a buffer's row length
+       returns
      - *unknown*
-     - The PROM's address decode table, or a boot of the NT miniport
+     - The specification, or a read of the windows on a real machine
    * - Anything in 3D: geometry, lighting, texturing beyond copies and
        patterns, blending, depth and stencil, and video in and out
      - not covered here
