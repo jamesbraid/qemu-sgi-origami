@@ -16,6 +16,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/audio/pcspk.h"
 #include "hw/block/flash.h"
+#include "hw/i386/apic_internal.h"
 #include "hw/i386/pc.h"
 #include "hw/i386/x86.h"
 #include "hw/core/registerfields.h"
@@ -55,6 +56,7 @@ OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
 #define PIIX4_DEVFN PCI_DEVFN(4, 0)
 #define ETHERNET_DEVFN PCI_DEVFN(3, 0)
 #define BOARD_REVISION 0x11
+#define APIC_ICR_LOW 0x300
 
 #define ENTRY_IDE_SECONDARY 2
 #define ENTRY_IDE_PRIMARY 4
@@ -75,6 +77,7 @@ struct VisWSState {
     MemoryRegion flash_top;
     MemoryRegion flash_lower;
     MemoryRegion flash_extended;
+    MemoryRegion icr;
 };
 
 /* Memory nothing claims reads as ones and drops writes. */
@@ -91,6 +94,36 @@ static void unassigned_write(void *opaque, hwaddr addr, uint64_t val,
     qemu_log_mask(LOG_UNIMP, "visws: write of %u bytes at unclaimed "
                   "0x%" HWADDR_PRIx "\n", size, addr);
 }
+
+/*
+ * On one TCG thread a start-up IPI does not end the sender's turn, so the
+ * woken processor waits for a kick while the sender's bounded wait runs out.
+ */
+static uint64_t icr_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint64_t val = 0;
+
+    memory_region_dispatch_read(opaque, APIC_ICR_LOW + addr, &val,
+                                size_memop(size), MEMTXATTRS_UNSPECIFIED);
+    return val;
+}
+
+static void icr_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    memory_region_dispatch_write(opaque, APIC_ICR_LOW + addr, val,
+                                 size_memop(size), MEMTXATTRS_UNSPECIFIED);
+    if (current_cpu && !addr && extract32(val, 8, 3) == APIC_DM_SIPI) {
+        cpu_exit(current_cpu);
+    }
+}
+
+static const MemoryRegionOps icr_ops = {
+    .read = icr_read,
+    .write = icr_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
 
 static const MemoryRegionOps unassigned_ops = {
     .read = unassigned_read,
@@ -261,6 +294,12 @@ static void visws_init(MachineState *machine)
     memory_region_add_subregion_overlap(memory, 0, &s->unassigned, -1);
 
     x86_cpus_init(X86_MACHINE(machine), CPU_VERSION_LATEST);
+    memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops,
+                          &X86_CPU(first_cpu)->apic_state->io_memory,
+                          "visws.apic-icr", 0x10);
+    memory_region_add_subregion_overlap(memory,
+                                        APIC_DEFAULT_ADDRESS + APIC_ICR_LOW,
+                                        &s->icr, 0x1001);
 
     object_property_add_child(OBJECT(machine), "cobalt", OBJECT(cobalt));
     qdev_prop_set_uint64(cobalt, "ram-size", machine->ram_size);
@@ -440,6 +479,8 @@ static void visws_reset(MachineState *machine, ResetType type)
 static GlobalProperty visws_compat[] = {
     /* The PROM's fixed wake-up spin outruns a cold vCPU thread: take turns. */
     { ACCEL_CLASS_NAME("tcg"), "thread", "single" },
+    /* A turn ended by the kick timer can cut a woken processor's start-up. */
+    { ACCEL_CLASS_NAME("tcg"), "rr-kick-period-ns", "1000000000" },
     { "PIIX4_PM", "memory-hotplug-support", "off" },
     { "PIIX4_PM", "acpi-pci-hotplug-with-bridge-support", "off" },
     { "PIIX4_PM", "acpi-root-pci-hotplug", "off" },
