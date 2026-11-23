@@ -146,40 +146,43 @@ static void test_mc_int2_wiring(void)
     rmdir(dir);
 }
 
-static void test_placeholders_log(void)
+/* The graphics window reads 0; an empty option slot bus-errors a read. */
+static const uint32_t gio_code[] = {
+    0x3c18bfa0,     /* lui   t8, 0xbfa0      kseg1 view of the controller */
+    0x3c193f20,     /* lui   t9, 0x3f20      bank 0: valid, 128 MiB */
+    0xaf1900c4,     /* sw    t9, 0xc4(t8)    memory configuration 0 */
+    0x3c08a800,     /* lui   t0, 0xa800      kseg1 view of RAM_BASE */
+    0x3c0cbf06,     /* lui   t4, 0xbf06 */
+    0x358ca07c,     /* ori   t4, t4, 0xa07c  the GR2 probe address */
+    0x3c0ddead,     /* lui   t5, 0xdead */
+    0x8d8d0000,     /* lw    t5, 0(t4)       completes with 0 */
+    0xad8d0000,     /* sw    t5, 0(t4) */
+    0xad0d0030,     /* sw    t5, 0x30(t0)    the value read */
+    0x3c0e600d,     /* lui   t6, 0x600d */
+    0x35cef00d,     /* ori   t6, t6, 0xf00d */
+    0xad0e0034,     /* sw    t6, 0x34(t0)    the window did not fault */
+    0x3c0cbf40,     /* lui   t4, 0xbf40      the first option slot */
+    0xad8d0000,     /* sw    t5, 0(t4)       accepted */
+    0xad0e0038,     /* sw    t6, 0x38(t0)    the write did not fault */
+    0x8d8d0000,     /* lw    t5, 0(t4)       bus error */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
+static void test_gio_windows(void)
 {
-    static const struct {
-        const char *name;
-        uint64_t base;
-    } ranges[] = {
-        { "indigo.graphics-slot", 0x1f000000 },
-        { "indigo.gio-slot0", 0x1f400000 },
-        { "indigo.gio-slot1", 0x1f600000 },
-    };
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
-    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
-    g_autofree char *log = g_build_filename(dir, "log.txt", NULL);
-    g_autofree char *text = NULL;
+    g_autofree char *prom = write_code_prom(dir, "gio.bin", PROM_SIZE,
+                                            gio_code, ARRAY_SIZE(gio_code));
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S -d unimp -D %s",
-                      prom, log);
-    for (size_t i = 0; i < ARRAY_SIZE(ranges); i++) {
-        g_assert_cmphex(qtest_readl(qts, ranges[i].base), ==, 0);
-        qtest_writel(qts, ranges[i].base + 4, 1);
-    }
+    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S", prom);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x30), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x34), ==, 0x600df00d);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x38), ==, 0x600df00d);
     qtest_quit(qts);
-    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    for (size_t i = 0; i < ARRAY_SIZE(ranges); i++) {
-        g_autofree char *read = g_strdup_printf(
-            "%s: unimplemented device read", ranges[i].name);
-        g_autofree char *write = g_strdup_printf(
-            "%s: unimplemented device write", ranges[i].name);
-
-        g_assert_nonnull(strstr(text, read));
-        g_assert_nonnull(strstr(text, write));
-    }
-    unlink(log);
     unlink(prom);
     rmdir(dir);
 }
@@ -350,7 +353,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r4000/map-and-reset-fetch",
                    test_map_and_reset_fetch);
     qtest_add_func("/sgi-indigo-r4000/mc-int2-wiring", test_mc_int2_wiring);
-    qtest_add_func("/sgi-indigo-r4000/placeholders-log", test_placeholders_log);
+    qtest_add_func("/sgi-indigo-r4000/gio-windows", test_gio_windows);
     qtest_add_func("/sgi-indigo-r4000/hpc1-slots", test_hpc1_slots);
     qtest_add_func("/sgi-indigo-r4000/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-indigo-r4000/nvram-store", test_nvram_store);

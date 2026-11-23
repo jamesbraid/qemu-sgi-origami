@@ -91,6 +91,7 @@ docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/z85c30.rst
 docs/system/mips/sgi/hardware/dp8573a.rst
 docs/system/mips/sgi/hardware/wd33c93.rst
+docs/system/mips/sgi/hardware/lg1.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
@@ -215,6 +216,7 @@ hw/display/sgi/renderer.c
 hw/display/sgi/scanout-test-tap.c
 hw/display/sgi/scanout.c
 hw/display/sgi/sgi-ram.c
+hw/display/sgi-lg1-scanout.c
 hw/display/sgi/trace-events
 hw/display/sgi/trace.h
 hw/display/sgi/video-file.c
@@ -545,6 +547,7 @@ include/hw/display/sgi/rasterizer.h
 include/hw/display/sgi/scanout-overlay.h
 include/hw/display/sgi/scanout.h
 include/hw/display/sgi/sgi-ram.h
+include/hw/display/sgi-lg1.h
 include/hw/display/sgi/video-io.h
 include/hw/display/sgi/video-port.h
 include/hw/display/sgi/video-source.h
@@ -1459,6 +1462,7 @@ hw/mips/sgi/indigo.c
 tests/qtest/sgi-indigo-r4000-scc-test.c
 tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
+tests/qtest/sgi-lg1-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-wd33c93-test.c
 hw/scsi/wd33c93.c
@@ -1899,6 +1903,18 @@ rust/hw/char/z85c30/meson.build
 rust/hw/char/z85c30/src/device.rs
 rust/hw/char/z85c30/src/lib.rs
 rust/hw/char/z85c30/src/state.rs
+rust/hw/misc/sgi-lg1/Cargo.toml
+rust/hw/misc/sgi-lg1/meson.build
+rust/hw/misc/sgi-lg1/src/device.rs
+rust/hw/misc/sgi-lg1/src/lib.rs
+rust/sgi-lg1-engine/Cargo.toml
+rust/sgi-lg1-engine/meson.build
+rust/sgi-lg1-engine/src/colour.rs
+rust/sgi-lg1-engine/src/draw.rs
+rust/sgi-lg1-engine/src/lib.rs
+rust/sgi-lg1-engine/src/state.rs
+rust/sgi-lg1-engine/src/tests.rs
+rust/sgi-lg1-engine/src/vc1.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

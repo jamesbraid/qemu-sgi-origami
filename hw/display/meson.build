@@ -32,6 +32,7 @@ system_ss.add(when: 'CONFIG_PSITECH_RAD4',
               if_true: [files('psitech-rad4.c'), sgi_gpu_dep])
 system_ss.add(when: 'CONFIG_SGI_O2_GBE',
               if_true: files('sgi/gbe.c', 'sgi/1600sw-flat-panel-adapter.c'))
+system_ss.add(when: 'CONFIG_SGI_LG1', if_true: files('sgi-lg1-scanout.c'))
 system_ss.add(when: 'CONFIG_SGI_DISPLAY',
               if_true: files('sgi/board-memory.c', 'sgi/command-fetch.c',
                              'sgi/head-guard.c', 'sgi/head-work.c',

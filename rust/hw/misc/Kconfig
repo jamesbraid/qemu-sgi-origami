@@ -13,3 +13,6 @@ config X_SGI_INT2_RUST
 
 config X_DP8573A_RUST
     bool
+
+config X_SGI_LG1_RUST
+    bool

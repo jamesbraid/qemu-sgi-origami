@@ -396,6 +396,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi-lg1"
+version = "0.1.0"
+dependencies = [
+ "bql",
+ "common",
+ "hwcore",
+ "migration",
+ "qom",
+ "sgi-lg1-engine",
+ "system",
+ "trace",
+ "util",
+]
+
+[[package]]
+name = "sgi-lg1-engine"
+version = "0.1.0"
+
+[[package]]
 name = "sgi-mc"
 version = "0.1.0"
 dependencies = [

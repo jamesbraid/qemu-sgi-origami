@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "sgi-lg1-engine"
+version = "0.1.0"
+description = "REX1 drawing, colour map, VC1 and scan-out of the Indigo Entry graphics board"
+publish = false
+
+edition.workspace = true
+homepage.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

@@ -13,9 +13,10 @@ controller is modelled (:doc:`hardware/mc`), and so are the interrupt
 controller and timer (:doc:`hardware/int2`) and the serial controllers
 (:doc:`hardware/z85c30`), the real-time clock (:doc:`hardware/dp8573a`), and
 the SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`).
-Its network chip and most of its I/O controller are not: their address
-ranges answer through logging placeholders, so the PROM runs until it first
-needs one of them.
+An Entry graphics board can be fitted (:doc:`hardware/lg1`). Its network chip
+and most of its I/O controller are not modelled: their address ranges answer
+through logging placeholders, so the PROM runs until it first needs one of
+them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -310,14 +311,19 @@ Components and connections
      - behind the HPC1
      - no
      - *software expectation*
-   * - GIO slots and the graphics slot
+   * - GIO graphics slot and option slots
      - 32-bit GIO; graphics probed at the slot base
-     - no
+     - the windows (:ref:`sgi-ip20-gio`); no option card
      - *established*
+   * - Entry graphics board (LG1)
+     - REX1, VC1 and colour map in the graphics slot; optional
+     - yes, :doc:`hardware/lg1`, a ``-device``
+     - *software expectation*
 
 The model builds the processor, the memory controller with its memory, the
-first HPC1's core, INT2, two serial controllers and the PROM. Every other chip is an address range
-that logs the guest's access (:ref:`sgi-ip20-model-limits`).
+first HPC1's core, INT2, two serial controllers, the real-time clock, the SCSI
+controller and the PROM. Every other chip is an address range that logs the
+guest's access (:ref:`sgi-ip20-model-limits`).
 
 .. _sgi-ip20-address-map:
 
@@ -349,10 +355,12 @@ add ``0x80000000`` and ``0xa0000000`` to any address below ``0x20000000``.
      - reserved: a read bus-errors, a write raises the GIO error
      - *established* for the map, *inferred* for the write
    * - ``0x1f000000``-``0x1f3fffff``
-     - graphics slot, 4 MiB
+     - graphics slot, 4 MiB; Entry boards at ``0x1f3f0000`` and
+       ``0x1f3f8000`` (:ref:`sgi-ip20-gio`)
      - *established*
    * - ``0x1f400000``-``0x1f9fffff``
-     - GIO slot 0 (2 MiB) then GIO slot 1 (4 MiB)
+     - GIO slot 0 (2 MiB) then GIO slot 1 (4 MiB); no card is modelled
+       (:ref:`sgi-ip20-gio`)
      - *established*
    * - ``0x1fa00000``-``0x1fafffff``
      - memory controller registers; each register is at two addresses four
@@ -429,6 +437,49 @@ The machine takes the image as ``-bios``. The catalogue's firmware record
 names its size and SHA-256. The image is neither shipped with QEMU nor
 accepted in any other size.
 
+.. _sgi-ip20-gio:
+
+Graphics slot and GIO slots
+===========================
+
+The graphics slot is the 4 MiB at ``0x1f000000`` and the two option slots
+are the 2 MiB at ``0x1f400000`` and the 4 MiB at ``0x1f600000``
+(*established*, chips ``platforms/ip20/gio.md`` at commit
+``c9614ee17234e7b44cb5b707ed3f7e9c7243ea6f``, citing the memory controller's
+map). Graphics boards have no product identification word. The PROM probes
+for a GR2 board by reading ``0x1f06a07c`` and looking for ``0xdeadbeef``
+and, only if that finds nothing, for an Entry board at ``0x1f3f0000`` and
+``0x1f3f8000`` (:ref:`sgi-lg1-probe`), with plain loads and no handler for a
+bus error (*software expectation*, PROM 4.0.5D ``0xbfc0f6a8``,
+``0xbfc0e6f0`` and ``0xbfc10320``). A board that finds none is a designed
+outcome: the PROM reports no graphics and goes on to the serial console
+(*software expectation*).
+
+Because an Entry board's machine reads the GR2 address on every boot and
+survives, a read in the graphics window that no board answers completes
+with data and no bus error on real boards (*inferred*; whether the memory
+controller latches a GIO error for it is *unknown*). The model answers every
+such read with zero, which is neither ``0xdeadbeef`` nor the Entry probe's
+value, and drops every such write (*approximation*). It does not latch a
+GIO error or raise the memory controller's interrupt for them.
+
+A read of an empty option slot is a GIO time-out: the controller records the
+failure in its GIO error status and address and raises a data bus error on
+the processor; a write raises only the controller's interrupt
+(*established* for the status bit by the controller's specification;
+*inferred* for the bus error on a read and the lack of one on a write).
+IRIX and NetBSD probe with a read that must fault, so the model bus-errors
+every read of ``0x1f400000``-``0x1f9fffff`` and drops every write
+(*software expectation*). The memory controller model sets neither the
+status bit (``gio_err_stat`` bit 10) nor ``gio_err_addr`` for these reads,
+and raises no interrupt (:doc:`hardware/mc`); the HPC1 windows at
+``0x1f980000`` and ``0x1fb00000`` map over the slots and bus-error on their
+own. Latching the status and address when a read times out, raising the
+error interrupt, and clearing the status on any write (which it already
+does) is the part the controller model would take on; until then a guest that
+reads an option slot sees a bus error with no status behind it
+(*approximation*).
+
 .. _sgi-ip20-launch:
 
 Running
@@ -447,11 +498,9 @@ Model limits
   the first HPC1 at ``0x1fb80000``, INT2 at ``0x1fb801c0``, two serial
   controllers at ``0x1fb80d00`` and ``0x1fb80d10``, the real-time clock at
   ``0x1fb80e00`` and nothing else.
-- The graphics slot and both GIO slots are each one logging placeholder
-  (``unimplemented-device``): a read returns zero, a write is discarded and
-  each access is logged with ``LOG_UNIMP``. No access is silently accepted.
-  Each placeholder is an *approximation*: the real ranges answer with chip
-  registers.
+- The graphics window answers a read that no board claims with zero and
+  drops a write, and the option slots take a write and bus-error a read
+  (:ref:`sgi-ip20-gio`). Neither logs.
 - The first HPC1 models four registers and logs the rest of its window as
   placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
   third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes, the
@@ -500,17 +549,19 @@ stand-in PROM and checks that the image is mapped at ``0x1fc00000``, that
 the processor fetches from ``0xbfc00000``, programs a memory bank, stores to
 main memory at ``0x08000000`` and to its alias at ``0x00000000``, and that a load from an
 unmapped address takes a bus error into the general exception vector. It
-checks that each placeholder range logs a read and a write, that the
-identity inputs exist and read back, and that the machine refuses a launch
+checks that a read and a write in the graphics window complete, that a
+write to an empty option slot completes and a read of it takes a bus error,
+that the identity inputs exist and read back, and that the machine refuses a launch
 with no PROM, a PROM of another size, ``-kernel``, an ``emu-id`` above 4095
 or a memory size the catalogue does not list. It also checks that a raised INT2
 source takes IP2 only once the memory controller's interrupt-enable bit is
 set, and that the controller's bank word reads back. It starts no stock PROM.
 :ref:`sgi-mc-tests` covers the memory controller,
 ``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`) and
-``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`) and
+``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`),
 ``tests/qtest/z85c30-test.c`` and ``tests/qtest/sgi-indigo-r4000-scc-test.c``
-the serial controllers (:doc:`hardware/z85c30`).
+the serial controllers (:doc:`hardware/z85c30`) and
+``tests/qtest/sgi-lg1-test.c`` the Entry board (:doc:`hardware/lg1`).
 
 .. _sgi-ip20-unknowns:
 
