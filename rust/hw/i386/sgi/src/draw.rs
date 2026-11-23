@@ -136,6 +136,50 @@ fn clipped(r: &Rect) -> Option<Rect> {
     (c.x1 > c.x0 && c.y1 > c.y0).then_some(c)
 }
 
+fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
+    let r = Rect {
+        x0: a.x0.max(b.x0),
+        y0: a.y0.max(b.y0),
+        x1: a.x1.min(b.x1),
+        y1: a.y1.min(b.y1),
+    };
+    (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+}
+
+/// A corner word's x and y, signed.
+fn corner(w: u32) -> (i32, i32) {
+    (
+        i32::from(fb_addr::x::get(w) as i16),
+        i32::from(fb_addr::y::get(w) as i16),
+    )
+}
+
+/// The parts of `r` the window parameters let through. The valid mask has
+/// one bit for each of five rectangles, from bit 27; with none set nothing
+/// is cut. The maximum corner is inclusive.
+fn visible(st: &State, r: &Rect) -> Vec<Rect> {
+    let Some(r) = clipped(r) else {
+        return Vec::new();
+    };
+    let valid: Vec<usize> = (0..5).filter(|j| st.clip[0] >> (27 + j) & 1 != 0).collect();
+    if valid.is_empty() {
+        return vec![r];
+    }
+    valid
+        .into_iter()
+        .filter_map(|j| {
+            let (min, max) = (corner(st.clip[1 + 2 * j]), corner(st.clip[2 + 2 * j]));
+            let c = Rect {
+                x0: min.0,
+                y0: min.1,
+                x1: max.0 + 1,
+                y1: max.1 + 1,
+            };
+            intersect(&r, &c)
+        })
+        .collect()
+}
+
 /// The rectangle clear: 32-byte columns, a byte mask for each column and the
 /// value repeated through it. Corners are `y << 16 | column`, inclusive.
 pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
@@ -183,6 +227,15 @@ fn combine(op: Option<u32>, depth: Depth, src: u32, dst: u32) -> u32 {
 
 fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
     let Some(d) = dest(st, mem) else { return };
+    let one = Rect {
+        x0: x,
+        y0: y,
+        x1: x + 1,
+        y1: y + 1,
+    };
+    if visible(st, &one).is_empty() {
+        return;
+    }
     let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
         return;
     };
@@ -257,9 +310,9 @@ pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
     }
 }
 
-/// A solid fill, with the 8 by 8 polygon stipple when it is on.
+/// A solid fill, with the 8 by 8 polygon stipple when it is on, of the part
+/// of `r` the window parameters let through.
 fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect) {
-    let Some(r) = clipped(r) else { return };
     let Some(d) = dest(st, mem) else { return };
     let op = logic_op(st);
     let fg = colour_to_pixel(st.colour, d.depth);
@@ -268,32 +321,35 @@ fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect) {
     let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
     let pattern = u64::from(st.poly_stipple[0]) | u64::from(st.poly_stipple[1]) << 32;
     let bpp = d.depth.bytes();
-    let mut row = vec![0u8; r.width() * bpp];
-    for y in r.y0..r.y1 {
-        let at = r.x0 as u32 * bpp as u32;
-        // Reading first is needed for a logic operation or a stipple that
-        // leaves pixels alone.
-        if (op.is_some() || (stipple && !opaque))
-            && !read_span(mem, &d.surf, at, y as u32, &mut row)
-        {
-            return fault(mem);
-        }
-        for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-            let src = if stipple {
-                let bit = pattern >> (8 * (y & 7) + ((r.x0 + i as i32) & 7)) & 1 != 0;
-                match (bit, opaque) {
-                    (true, _) => fg,
-                    (false, true) => bg,
-                    (false, false) => continue,
-                }
-            } else {
-                fg
-            };
-            d.depth
-                .store(combine(op, d.depth, src, d.depth.load(px)), px);
-        }
-        if !write_span(mem, &d.surf, at, y as u32, &row) {
-            return fault(mem);
+    for part in visible(st, r) {
+        let mut row = vec![0u8; part.width() * bpp];
+        for y in part.y0..part.y1 {
+            let at = part.x0 as u32 * bpp as u32;
+            // Reading first is needed for a logic operation or a stipple that
+            // leaves pixels alone.
+            if (op.is_some() || (stipple && !opaque))
+                && !read_span(mem, &d.surf, at, y as u32, &mut row)
+            {
+                return fault(mem);
+            }
+            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
+                let x = part.x0 + i as i32;
+                let src = if stipple {
+                    let bit = pattern >> (8 * (y & 7) + (x & 7)) & 1 != 0;
+                    match (bit, opaque) {
+                        (true, _) => fg,
+                        (false, true) => bg,
+                        (false, false) => continue,
+                    }
+                } else {
+                    fg
+                };
+                d.depth
+                    .store(combine(op, d.depth, src, d.depth.load(px)), px);
+            }
+            if !write_span(mem, &d.surf, at, y as u32, &row) {
+                return fault(mem);
+            }
         }
     }
 }
@@ -401,37 +457,38 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
             });
         }
     }
-    let Some(c) = clipped(r) else { return };
     let op = logic_op(st);
     let keyed = st.mode & mode::COLOUR_TEST != 0;
     let fg = colour_to_pixel(st.colour, d.depth);
     let bpp = d.depth.bytes();
-    let mut row = vec![0u8; c.width() * bpp];
-    for y in c.y0..c.y1 {
-        let at = c.x0 as u32 * bpp as u32;
-        if !read_span(mem, &d.surf, at, y as u32, &mut row) {
-            return fault(mem);
-        }
-        for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-            let k = (y - r.y0) as usize * r.width() + (c.x0 - r.x0) as usize + i;
-            let Some(t) = texels[k] else { continue };
-            if keyed {
-                let m = test_mask(color_test_mode::en_comp::get(st.key[0]));
-                let word = pixel_to_test_word(t, sdepth);
-                if !compare(
-                    color_test_mode::func::get(st.key[0]),
-                    word & m,
-                    st.key[1] & m,
-                ) {
-                    continue;
-                }
+    for c in visible(st, r) {
+        let mut row = vec![0u8; c.width() * bpp];
+        for y in c.y0..c.y1 {
+            let at = c.x0 as u32 * bpp as u32;
+            if !read_span(mem, &d.surf, at, y as u32, &mut row) {
+                return fault(mem);
             }
-            let src = if glyph { fg } else { t };
-            d.depth
-                .store(combine(op, d.depth, src, d.depth.load(px)), px);
-        }
-        if !write_span(mem, &d.surf, at, y as u32, &row) {
-            return fault(mem);
+            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
+                let k = (y - r.y0) as usize * r.width() + (c.x0 - r.x0) as usize + i;
+                let Some(t) = texels[k] else { continue };
+                if keyed {
+                    let m = test_mask(color_test_mode::en_comp::get(st.key[0]));
+                    let word = pixel_to_test_word(t, sdepth);
+                    if !compare(
+                        color_test_mode::func::get(st.key[0]),
+                        word & m,
+                        st.key[1] & m,
+                    ) {
+                        continue;
+                    }
+                }
+                let src = if glyph { fg } else { t };
+                d.depth
+                    .store(combine(op, d.depth, src, d.depth.load(px)), px);
+            }
+            if !write_span(mem, &d.surf, at, y as u32, &row) {
+                return fault(mem);
+            }
         }
     }
 }

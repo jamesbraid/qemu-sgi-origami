@@ -24,6 +24,7 @@ const H_CLEAR: u32 = 0x99ce_00a0;
 const H_TEX: u32 = 0x93cc_0080;
 const H_BIAS: u32 = 0x0423_0040;
 const H_KEY: u32 = 0x924a_5040;
+const H_CLIP: u32 = 0x9825_0160;
 const H_ORIGIN: u32 = 0x9845_b020;
 const H_CHAIN: u32 = 0x9700_0040;
 const H_STIPPLE: u32 = 0x04a4_2040;
@@ -232,6 +233,98 @@ fn rectangles_are_cut_at_the_buffer_origin() {
     // Source texels 2 to 5 of row 3 go to x -1 to 2: the first is lost.
     let row: Vec<u32> = (0..4).map(|x| r.get(1, x, 20)).collect();
     assert_eq!(row, [52, 53, 54, 0]);
+}
+
+fn row_of(r: &Rig, y: u64, xs: std::ops::Range<u64>) -> Vec<u64> {
+    xs.filter(|x| r.get(1, *x, y) != 0).collect()
+}
+
+#[test]
+fn the_window_clip_cuts_a_fill_that_runs_off_the_screen() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    // One valid rectangle, x 8 to 20 and y 2 to 3, the maximum included.
+    p.extend([H_CLIP, 0x0800_0000, 2 << 16 | 8, 3 << 16 | 20]);
+    p.extend(vec![0; 8]);
+    p.extend([H_COLOUR, 1]);
+    p.extend(rect(0xa000_0000, 4, 0, 1500, 6));
+    r.run(&p);
+    for y in 0..6 {
+        let want: Vec<u64> = if (2..4).contains(&y) {
+            (8..21).collect()
+        } else {
+            vec![]
+        };
+        assert_eq!(row_of(&r, y, 0..30), want, "row {y}");
+    }
+    assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
+
+#[test]
+fn the_clip_is_in_buffer_coordinates_after_the_origin_and_covers_points_lines_and_copies() {
+    let mut r = Rig::new();
+    fill_gradient(&mut r, 1, 8, 4);
+    let mut p = setup(FMT8, 0);
+    // Origin (0, 10); the clip names buffer rows 12 and 13 and columns 0 to 5.
+    p.extend([
+        H_ORIGIN,
+        10 << 16,
+        H_CLIP,
+        0x0800_0000,
+        12 << 16,
+        13 << 16 | 5,
+    ]);
+    p.extend(vec![0; 8]);
+    p.extend([
+        H_COLOUR,
+        2,
+        H_PRIM,
+        0x8000,
+        H_PORT,
+        f(1),
+        f(2),
+        H_PORT,
+        f(9),
+        f(2),
+    ]);
+    p.extend([H_PORT, f(1), f(5)]);
+    p.extend([H_PRIM, 0x2000_8000, H_PORT, f(0), f(3), H_PORT, f(12), f(3)]);
+    r.run(&p);
+    // The point inside, and the line cut at column 5; the others are out.
+    assert_eq!(row_of(&r, 12, 0..12), vec![1]);
+    assert_eq!(row_of(&r, 13, 0..14), (0..6).collect::<Vec<_>>());
+    assert!(row_of(&r, 15, 0..12).is_empty());
+    // A copy to rows 12 to 15 through the same clip.
+    let mut q = copy_setup(FMT8, 0);
+    q.extend([H_ORIGIN, 0]);
+    q.extend(copy(0x8000_0000, 8, 4, (0, 0), (0, 12)));
+    r.run(&q);
+    assert_eq!(r.get(1, 5, 13), 16 + 6);
+    assert_eq!(r.get(1, 6, 13), 0);
+    assert_eq!(r.get(1, 0, 14), 0);
+}
+
+#[test]
+fn an_empty_valid_mask_cuts_nothing_and_rectangles_union() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 1, H_CLIP, 0, 0, 0]);
+    p.extend(vec![0; 8]);
+    p.extend(rect(0xa000_0000, 0, 0, 20, 1));
+    // Two rectangles, columns 2 to 3 and 10 to 11.
+    p.extend([
+        H_CLIP,
+        0x1800_0000,
+        1 << 16 | 2,
+        1 << 16 | 3,
+        1 << 16 | 10,
+        1 << 16 | 11,
+    ]);
+    p.extend(vec![0; 6]);
+    p.extend(rect(0xa000_0000, 0, 1, 20, 2));
+    r.run(&p);
+    assert_eq!(row_of(&r, 0, 0..24), (0..20).collect::<Vec<_>>());
+    assert_eq!(row_of(&r, 1, 0..24), vec![2, 3, 10, 11]);
 }
 
 #[test]

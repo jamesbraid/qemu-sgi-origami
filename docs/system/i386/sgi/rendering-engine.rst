@@ -246,9 +246,17 @@ Every operation is a primitive mode word, vertices on the 2D vertex port, a
 mode word and the state the operation needs (*inferred*). Four vertices of a
 quad or strip give a rectangle that covers pixels from the left and top edge
 up to, not including, the right and bottom (*inferred*). Vertices add the
-window origin; a negative coordinate is cut off at the buffer's origin. The
-scissor, the clip rectangles and the clip IDs are not applied: the display
-driver draws exactly the rectangles it means to (*inferred*, *approximation*).
+window origin; a negative coordinate is cut off at the buffer's origin.
+
+The window parameters cut every drawing operation but the clear: their valid
+mask has one bit for each of five rectangles from bit 27, each a minimum and
+an inclusive maximum corner as ``y << 16 | x``, in buffer coordinates after
+the window origin, and a pixel is drawn if it is in any valid rectangle. With
+no bit set nothing is cut (*inferred*). An earlier reading had the display
+driver drawing exactly the rectangles it means to, so that the clip never
+mattered; an NT 4.0 install trace shows fills that run to x 2048 under a clip
+of 248 to 513, which only the engine's clip can cut (*inferred*). The scissor
+and the clip IDs are not applied (*approximation*).
 
 .. list-table::
    :header-rows: 1
@@ -404,7 +412,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A guest that sends them; the display driver's copies use whole
        numbers, where the bias makes no difference
-   * - Scissor, clip rectangles and clip IDs
+   * - Scissor and clip IDs
      - *approximation*
      - A guest that depends on them
    * - Stretch sampling position and stipple origin
