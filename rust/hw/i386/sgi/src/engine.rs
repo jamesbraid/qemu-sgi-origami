@@ -1,0 +1,557 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The window registers, the packet queue and the packet decoder.
+
+use std::collections::HashSet;
+
+use crate::mem::{LogKind, Memory};
+use crate::regs::*;
+use crate::surface::{unit_offset, Desc, Surface};
+
+/// Nodes one start or doorbell may walk before the engine gives up on a
+/// ring that never reaches an unowned node.
+const MAX_NODES: u32 = 1 << 16;
+
+/// Everything the engine keeps; a snapshot is exactly this.
+#[derive(Clone, PartialEq, Eq)]
+pub struct State {
+    pub tlb: Box<[u64; TLB_ENTRIES]>,
+    pub desc: [u64; DESC_ENTRIES],
+    /// Registers of the window at 0x18000 that nothing else models.
+    pub file: [u32; 1024],
+    pub exec_pos: u32,
+    pub exec_low: u32,
+    pub cause: u32,
+    pub enable: u32,
+    pub scissor: [u32; 2],
+    pub chain_next: u32,
+    pub chain_this: u32,
+    pub tex_id: u32,
+    pub dump: u32,
+    pub xform: u32,
+    pub prim: u32,
+    pub colour: u32,
+    pub background: u32,
+    pub mode: u32,
+    pub colour_fmt: u32,
+    pub tex_param: [u32; 4],
+    pub tex_env: [u32; 2],
+    pub key: [u32; 2],
+    pub logic: u32,
+    pub bias: [u32; 2],
+    pub poly_stipple: [u32; 2],
+    pub line_pattern: u32,
+    pub line_repeat: u32,
+    pub origin: u32,
+    pub clip_mask: u32,
+    /// The vertices of the primitive being assembled, x y s t as float bits.
+    pub verts: [[u32; 4]; 4],
+    pub nverts: u32,
+    /// The last vertex of a line strip, kept across packets.
+    pub last: [u32; 4],
+    pub have_last: bool,
+}
+
+/// Words a snapshot takes.
+pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 55;
+
+impl State {
+    fn new() -> State {
+        State {
+            tlb: Box::new([0; TLB_ENTRIES]),
+            desc: [0; DESC_ENTRIES],
+            file: [0; 1024],
+            exec_pos: POS_NONE,
+            exec_low: 0,
+            cause: 0,
+            enable: 0,
+            // Everything, the value the kernel driver starts a window with.
+            scissor: [0xf000_f000, 0x0fff_0fff],
+            chain_next: 0,
+            chain_this: 0,
+            tex_id: 0,
+            dump: 0,
+            xform: 0,
+            prim: 0,
+            colour: 0,
+            background: 0,
+            mode: 0,
+            colour_fmt: 0,
+            tex_param: [0; 4],
+            tex_env: [0; 2],
+            key: [0; 2],
+            logic: 0,
+            bias: [0; 2],
+            poly_stipple: [0; 2],
+            line_pattern: 0,
+            line_repeat: 0,
+            origin: 0,
+            clip_mask: 0,
+            verts: [[0; 4]; 4],
+            nverts: 0,
+            last: [0; 4],
+            have_last: false,
+        }
+    }
+
+    fn scalars(&mut self) -> Vec<&mut u32> {
+        let mut v: Vec<&mut u32> = vec![
+            &mut self.exec_pos,
+            &mut self.exec_low,
+            &mut self.cause,
+            &mut self.enable,
+            &mut self.chain_next,
+            &mut self.chain_this,
+            &mut self.tex_id,
+            &mut self.dump,
+            &mut self.xform,
+            &mut self.prim,
+            &mut self.colour,
+            &mut self.background,
+            &mut self.mode,
+            &mut self.colour_fmt,
+            &mut self.logic,
+            &mut self.line_pattern,
+            &mut self.line_repeat,
+            &mut self.origin,
+            &mut self.clip_mask,
+            &mut self.nverts,
+        ];
+        v.extend(self.scissor.iter_mut());
+        v.extend(self.tex_param.iter_mut());
+        v.extend(self.tex_env.iter_mut());
+        v.extend(self.key.iter_mut());
+        v.extend(self.bias.iter_mut());
+        v.extend(self.poly_stipple.iter_mut());
+        v
+    }
+}
+
+pub struct Engine {
+    pub st: State,
+    unimp_seen: HashSet<u32>,
+}
+
+impl Default for Engine {
+    fn default() -> Engine {
+        Engine::new()
+    }
+}
+
+fn le32(b: &[u8]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+impl Engine {
+    pub fn new() -> Engine {
+        Engine {
+            st: State::new(),
+            unimp_seen: HashSet::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.st = State::new();
+        self.unimp_seen.clear();
+    }
+
+    /// Cause bits that reach the interrupt line.
+    pub fn irq_level(&self) -> bool {
+        self.st.cause & self.st.enable & CAUSE_LINE_MASK != 0
+    }
+
+    /// Snapshot: the tables, then every other word, scalars last.
+    pub fn export(&mut self, out: &mut [u32]) {
+        assert_eq!(out.len(), STATE_WORDS);
+        let mut it = out.iter_mut();
+        let mut put = |v: u32| *it.next().unwrap() = v;
+        for e in self.st.tlb.iter() {
+            put(*e as u32);
+            put((*e >> 32) as u32);
+        }
+        for e in &self.st.desc {
+            put(*e as u32);
+            put((*e >> 32) as u32);
+        }
+        for w in &self.st.file {
+            put(*w);
+        }
+        for v in &self.st.verts {
+            for w in v {
+                put(*w);
+            }
+        }
+        for w in &self.st.last {
+            put(*w);
+        }
+        put(u32::from(self.st.have_last));
+        for w in self.st.scalars() {
+            put(*w);
+        }
+    }
+
+    pub fn import(&mut self, words: &[u32]) {
+        assert_eq!(words.len(), STATE_WORDS);
+        let mut it = words.iter();
+        let mut get = || *it.next().unwrap();
+        for e in self.st.tlb.iter_mut() {
+            *e = u64::from(get());
+            *e |= u64::from(get()) << 32;
+        }
+        for e in &mut self.st.desc {
+            *e = u64::from(get());
+            *e |= u64::from(get()) << 32;
+        }
+        for w in &mut self.st.file {
+            *w = get();
+        }
+        for v in &mut self.st.verts {
+            for w in v {
+                *w = get();
+            }
+        }
+        for w in &mut self.st.last {
+            *w = get();
+        }
+        self.st.have_last = get() != 0;
+        for w in self.st.scalars() {
+            *w = get();
+        }
+    }
+
+    pub fn unimp<M: Memory>(&mut self, mem: &mut M, key: u32, msg: &str) {
+        if self.unimp_seen.insert(key) {
+            mem.log(LogKind::Unimp, msg);
+        }
+    }
+
+    pub fn read(&self, off: u64) -> u32 {
+        let s = &self.st;
+        match off {
+            o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
+                let e = s.tlb[((o - TLB_BASE) / ENTRY_STRIDE) as usize];
+                (e >> (32 * ((o >> 2) & 1))) as u32
+            }
+            o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
+                let e = s.desc[((o - DESC_BASE) / ENTRY_STRIDE) as usize];
+                (e >> (32 * ((o >> 2) & 1))) as u32
+            }
+            EXEC => s.exec_pos << EXEC_POS_SHIFT,
+            CAUSE => s.cause,
+            ENABLE => s.enable,
+            SCISSOR_MIN => s.scissor[0],
+            SCISSOR_MAX => s.scissor[1],
+            CHAIN_NEXT => s.chain_next,
+            CHAIN_THIS => s.chain_this,
+            TEX_ID => s.tex_id,
+            CTX_DUMP => s.dump,
+            o if (FILE_BASE..WINDOW_SIZE).contains(&o) => s.file[((o - FILE_BASE) / 4) as usize],
+            _ => 0,
+        }
+    }
+
+    pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
+        match off {
+            o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
+                let e = &mut self.st.tlb[((o - TLB_BASE) / ENTRY_STRIDE) as usize];
+                set_half(e, o, v);
+            }
+            o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
+                let e = &mut self.st.desc[((o - DESC_BASE) / ENTRY_STRIDE) as usize];
+                set_half(e, o, v);
+            }
+            EXEC => {
+                self.st.exec_pos = v >> EXEC_POS_SHIFT;
+                self.st.exec_low = v & 0xfff;
+                if v & EXEC_START != 0 {
+                    self.run(mem);
+                }
+            }
+            DOORBELL => {
+                if v & DOORBELL_KICK != 0 {
+                    self.run(mem);
+                }
+            }
+            // A zero written to a bit clears it; a one leaves it.
+            CAUSE => self.st.cause &= v,
+            ENABLE => self.st.enable = v,
+            SCISSOR_MIN => self.st.scissor[0] = v,
+            SCISSOR_MAX => self.st.scissor[1] = v,
+            CHAIN_NEXT => self.st.chain_next = v,
+            CHAIN_THIS => self.st.chain_this = v,
+            TEX_ID => self.st.tex_id = v,
+            CTX_DUMP => {
+                self.st.dump = v;
+                self.st.cause |= CAUSE_DUMP_DONE;
+            }
+            o if (FILE_BASE..WINDOW_SIZE).contains(&o) => {
+                self.st.file[((o - FILE_BASE) / 4) as usize] = v;
+            }
+            o => {
+                let msg = format!("sgi-cobalt-engine: write of {v:#x} at {o:#x} is not modelled");
+                self.unimp(mem, 0x1_0000 + (o >> 2) as u32, &msg);
+            }
+        }
+    }
+
+    fn pool_surface(&self) -> Option<Surface<'_>> {
+        Some(Surface::new(
+            Desc::decode(self.st.desc[0] as u32)?,
+            &self.st.tlb,
+            true,
+        ))
+    }
+
+    fn pool_read<M: Memory>(&self, mem: &mut M, mut off: u64, buf: &mut [u8]) -> bool {
+        let Some(pool) = self.pool_surface() else {
+            return false;
+        };
+        let mut done = 0;
+        while done < buf.len() {
+            let Some((addr, run)) = pool.locate_offset(off) else {
+                return false;
+            };
+            let n = buf.len().min(done + run as usize) - done;
+            if !mem.read(addr, &mut buf[done..done + n]) {
+                return false;
+            }
+            done += n;
+            off += n as u64;
+        }
+        true
+    }
+
+    fn pool_write<M: Memory>(&self, mem: &mut M, off: u64, data: &[u8]) -> bool {
+        let Some((addr, run)) = self.pool_surface().and_then(|pool| pool.locate_offset(off)) else {
+            return false;
+        };
+        // A header word never straddles a tile.
+        run as usize >= data.len() && mem.write(addr, data)
+    }
+
+    /// Hand a finished node back to the driver: the engine clears the owner
+    /// bit of the link word and of the first dword.
+    fn release<M: Memory>(&self, mem: &mut M, base: u64) {
+        for at in [0, NODE_LINK_OFFSET] {
+            let mut w = [0u8; 4];
+            if self.pool_read(mem, base + at, &mut w) && w[0] & 1 != 0 {
+                w[0] &= !1;
+                self.pool_write(mem, base + at, &w);
+            }
+        }
+    }
+
+    /// Walk the nodes from the current position until one is not owned or
+    /// one asks to stop; the work is done before the register write that
+    /// started it returns.
+    fn run<M: Memory>(&mut self, mem: &mut M) {
+        let mut executed = false;
+        for _ in 0..MAX_NODES {
+            if self.st.exec_pos == POS_NONE {
+                return;
+            }
+            let base = unit_offset(self.st.exec_pos);
+            let mut w = [0u8; 4];
+            if !self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) {
+                mem.log(
+                    LogKind::GuestError,
+                    "sgi-cobalt-engine: node outside the packet pool",
+                );
+                return;
+            }
+            let link = le32(&w);
+            if link & LINK_OWNED == 0 {
+                if executed {
+                    self.st.cause |= CAUSE_IDLE;
+                }
+                return;
+            }
+            let units = ((link >> 3) & 0x1ff) as usize;
+            let mut data = vec![0u8; units * UNIT as usize];
+            if !self.pool_read(mem, base + NODE_DATA_OFFSET, &mut data) {
+                mem.log(
+                    LogKind::GuestError,
+                    "sgi-cobalt-engine: node data outside the packet pool",
+                );
+                return;
+            }
+            let words: Vec<u32> = data.chunks_exact(4).map(le32).collect();
+            self.exec_packets(mem, &words);
+            self.release(mem, base);
+            executed = true;
+            self.st.exec_pos = link >> 12;
+            if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
+                self.st.cause |= CAUSE_PACKET;
+                return;
+            }
+        }
+        mem.log(
+            LogKind::GuestError,
+            "sgi-cobalt-engine: packet ring never ends",
+        );
+    }
+
+    fn exec_packets<M: Memory>(&mut self, mem: &mut M, w: &[u32]) {
+        let mut i = 0;
+        while i < w.len() {
+            let h = w[i];
+            i += 1;
+            if h == 0 {
+                continue;
+            }
+            let a = h >> 21;
+            let inst = h & 0x1f;
+            let len = if a >= 0x600 {
+                (h & 0xffff) as usize
+            } else if a == addr::PORT_A || a == addr::PORT_B {
+                vertex_len(a, inst)
+            } else {
+                ((h >> 5) & 0x7f) as usize
+            };
+            if i + len > w.len() {
+                mem.log(
+                    LogKind::GuestError,
+                    "sgi-cobalt-engine: packet runs past its node",
+                );
+                return;
+            }
+            let p = &w[i..i + len];
+            i += len;
+            if a >= 0x600 {
+                self.table_load(mem, (h >> 16) & 0x3fff, p);
+            } else {
+                self.packet(mem, a, inst, p);
+            }
+        }
+    }
+
+    /// A direct write of table entries or descriptors: payload dword `k`
+    /// goes to window position `pos + k`, eight bytes apart.
+    fn table_load<M: Memory>(&mut self, mem: &mut M, pos: u32, p: &[u32]) {
+        for (k, v) in p.iter().enumerate() {
+            let off = (u64::from(pos) + k as u64) * ENTRY_STRIDE;
+            if off < EXEC {
+                self.write(mem, off, *v);
+            } else {
+                self.unimp(
+                    mem,
+                    0x2_0000,
+                    "sgi-cobalt-engine: direct write above the tables",
+                );
+            }
+        }
+    }
+
+    fn packet<M: Memory>(&mut self, mem: &mut M, a: u32, _inst: u32, p: &[u32]) {
+        let s = &mut self.st;
+        let p1 = |dst: &mut [u32]| {
+            for (d, v) in dst.iter_mut().zip(p) {
+                *d = *v;
+            }
+        };
+        match a {
+            addr::DRAW_FLAGS => {
+                s.xform = p.first().copied().unwrap_or(0);
+                if s.xform & 0xc000_0000 != 0 {
+                    self.unimp(mem, a, "sgi-cobalt-engine: 3D transform is not modelled");
+                }
+            }
+            addr::BIAS => p1(&mut s.bias),
+            addr::LINE_REPEAT => s.line_repeat = p.first().copied().unwrap_or(0),
+            addr::LINE_PATTERN => s.line_pattern = p.first().copied().unwrap_or(0),
+            addr::POLY_STIPPLE => p1(&mut s.poly_stipple),
+            addr::PRIM_MODE => {
+                s.prim = p.first().copied().unwrap_or(0);
+                s.nverts = 0;
+                s.have_last = false;
+            }
+            addr::COLOUR => s.colour = p.first().copied().unwrap_or(0),
+            addr::MODE => s.mode = p.first().copied().unwrap_or(0),
+            addr::SCISSOR => p1(&mut s.scissor),
+            addr::COLOUR_FORMAT => s.colour_fmt = p.first().copied().unwrap_or(0),
+            addr::BACKGROUND => s.background = p.first().copied().unwrap_or(0),
+            addr::TEX_ENV => p1(&mut s.tex_env),
+            addr::COLOUR_TEST => p1(&mut s.key),
+            addr::LOGIC_OP => s.logic = p.first().copied().unwrap_or(0),
+            addr::TEX_PARAM => p1(&mut s.tex_param),
+            addr::CHAIN => {
+                s.chain_next = p.first().copied().unwrap_or(s.chain_next);
+                s.chain_this = p.get(1).copied().unwrap_or(s.chain_this);
+                s.tex_id = p.get(2).copied().unwrap_or(s.tex_id);
+            }
+            addr::TEX_ID => s.tex_id = p.first().copied().unwrap_or(0),
+            addr::CLIP_MASK => s.clip_mask = p.first().copied().unwrap_or(0),
+            addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
+            addr::CLIP_ID | addr::FLUSH => {}
+            _ => {
+                let msg = format!("sgi-cobalt-engine: packet at {a:#x} is not modelled");
+                self.unimp(mem, a, &msg);
+            }
+        }
+    }
+
+    /// The CPU's linear view of the front buffer: rows `CPU_WINDOW_PITCH`
+    /// bytes apart, through the front buffer's tiles.
+    pub fn cpu_window<M: Memory>(
+        &self,
+        mem: &mut M,
+        offset: u64,
+        buf: &mut [u8],
+        write: bool,
+    ) -> bool {
+        let Some(desc) = Desc::decode(self.st.desc[FRONT_BUFFER_ID] as u32) else {
+            return false;
+        };
+        let surf = Surface::new(desc, &self.st.tlb, false);
+        let mut done = 0;
+        while done < buf.len() {
+            let at = offset + done as u64;
+            let (y, x) = (at / CPU_WINDOW_PITCH, at % CPU_WINDOW_PITCH);
+            let Some((addr, run)) = u32::try_from(y).ok().and_then(|y| surf.locate(x as u32, y))
+            else {
+                return false;
+            };
+            let n = (buf.len() - done)
+                .min(run as usize)
+                .min((CPU_WINDOW_PITCH - x) as usize);
+            let ok = if write {
+                mem.write(addr, &buf[done..done + n])
+            } else {
+                mem.read(addr, &mut buf[done..done + n])
+            };
+            if !ok {
+                return false;
+            }
+            done += n;
+        }
+        true
+    }
+}
+
+fn set_half(e: &mut u64, off: u64, v: u32) {
+    if off & 4 == 0 {
+        *e = (*e & !0xffff_ffff) | u64::from(v);
+    } else {
+        *e = (*e & 0xffff_ffff) | (u64::from(v) << 32);
+    }
+}
+
+/// Payload dwords of a vertex packet: the header's count does not give it.
+fn vertex_len(a: u32, inst: u32) -> usize {
+    let mut n = 2;
+    if a == addr::PORT_B {
+        n += 1;
+    }
+    if inst & 2 != 0 {
+        n += 4;
+    }
+    if inst & 4 != 0 {
+        n += 3;
+    }
+    if inst & 16 != 0 {
+        n += 1;
+    }
+    if inst & 8 != 0 {
+        n += 2;
+    }
+    n
+}

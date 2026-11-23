@@ -483,11 +483,11 @@ static void unclaimed(const void *data)
     /* PCI memory nothing claims is a master abort on both bridges. */
     g_assert_cmphex(qtest_readl(qts, 0xf2000000), ==, 0xffffffff);
     g_assert_cmphex(qtest_readl(qts, 0xf6000000), ==, 0xffffffff);
-    /* The 3D engine and video are not modelled. */
+    /* The video ports are not modelled. */
     g_assert_cmphex(qtest_readw(qts, 0xfe000000), ==, 0xffff);
-    qtest_writel(qts, 0xc8000000, 0x12345678);
-    g_assert_cmphex(qtest_readl(qts, 0xc8000000), ==, 0xffffffff);
-    g_assert_true(log_has("write of 4 bytes at unclaimed 0xc8000000"));
+    qtest_writel(qts, 0xf8000000, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, 0xf8000000), ==, 0xffffffff);
+    g_assert_true(log_has("write of 4 bytes at unclaimed 0xf8000000"));
     qtest_quit(qts);
 }
 

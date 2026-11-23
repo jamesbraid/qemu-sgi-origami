@@ -58,6 +58,12 @@ config SGI_ARSENIC
     default y
     depends on I386
 
+# The engine's core is Rust.
+config SGI_COBALT_ENGINE
+    bool
+    default y
+    depends on I386 && HAVE_RUST
+
 config SGI_VISWS
     bool
     default y
@@ -70,5 +76,6 @@ config SGI_VISWS
     select PFLASH_CFI02
     select SGI_ARSENIC
     select SGI_COBALT
+    select SGI_COBALT_ENGINE
     select SGI_LITHIUM
     select SGI_PIIX4

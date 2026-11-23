@@ -1,0 +1,251 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * The rendering engine's shell on visws320: registers, the packet queue in
+ * guest memory, the interrupt line, reset and migration. The drawing is
+ * tested in the crate's own tests.
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "sgi-migrate.h"
+
+#define ENGINE 0xc8000000ULL
+#define COBALT "/machine/cobalt"
+#define LINE 25
+#define TLB(i) (0x8000 + 8 * (i))
+#define DESC(i) (0xc000 + 8 * (i))
+#define EXEC 0x10000
+#define DOORBELL 0x10008
+#define CAUSE 0x10018
+#define ENABLE 0x10020
+#define CHAIN_NEXT 0x185c0
+#define CHAIN_THIS 0x185c8
+#define CTX_DUMP 0x18800
+
+#define POOL 0x1000000ULL
+#define SCREEN 0x2000000ULL
+#define CAUSE_DUMP 0x80000000u
+#define CAUSE_PACKET 0x40000000u
+#define CAUSE_IDLE 0x20000000u
+#define LINK_OWNED 1
+#define LINK_INTERRUPT 2
+
+static char *tmp_dir;
+static char *log_path;
+static unsigned serial;
+
+static QTestState *start(const char *args)
+{
+    g_free(log_path);
+    log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
+    return qtest_initf("-machine visws320 -nic none -d unimp,guest_errors "
+                       "-D %s %s", log_path, args);
+}
+
+static bool log_has(const char *text)
+{
+    for (unsigned i = 0; i < 50; i++) {
+        g_autofree char *contents = NULL;
+
+        if (g_file_get_contents(log_path, &contents, NULL, NULL) &&
+            strstr(contents, text)) {
+            return true;
+        }
+        g_usleep(100000);
+    }
+    return false;
+}
+
+static uint32_t rd(QTestState *qts, uint32_t off)
+{
+    return qtest_readl(qts, ENGINE + off);
+}
+
+static void wr(QTestState *qts, uint32_t off, uint32_t val)
+{
+    qtest_writel(qts, ENGINE + off, val);
+}
+
+/* A one-tile packet pool and a screen of 3 by 8 tiles of 64 KB. */
+static void buffers(QTestState *qts)
+{
+    wr(qts, DESC(0), 0x5200);
+    wr(qts, TLB(0), POOL >> 12);
+    wr(qts, DESC(2), (16 << 21) | (3 << 14) | (1 << 13) | (2 << 10));
+    for (unsigned i = 0; i < 24; i++) {
+        wr(qts, TLB(16 + i), (SCREEN >> 12) + 16 * i);
+    }
+    wr(qts, ENABLE, CAUSE_PACKET | CAUSE_IDLE);
+}
+
+/* Node at unit position pos, 4 KB from the next one. */
+static void node(QTestState *qts, uint32_t pos, const uint32_t *words,
+                 size_t n, uint32_t flags)
+{
+    uint64_t base = POOL + (uint64_t)pos * 32;
+    uint32_t link = LINK_OWNED | flags | (((n * 4 + 31) / 32) << 3) |
+                    ((pos + 128) << 12);
+
+    for (size_t i = 0; i < n; i++) {
+        qtest_writel(qts, base + 0x20 + 4 * i, words[i]);
+    }
+    qtest_writel(qts, base + 8, link);
+}
+
+static void go(QTestState *qts, uint32_t pos)
+{
+    wr(qts, EXEC, (pos << 12) | 0x800);
+}
+
+/* A packet that sets the colour register, which is all a node needs. */
+static size_t simple(uint32_t *p, unsigned colour)
+{
+    p[0] = 0x18e84020;
+    p[1] = colour;
+    return 2;
+}
+
+static void registers(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(rd(qts, EXEC), ==, 0xfffff000);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_cmphex(rd(qts, ENABLE), ==, 0);
+    /* An entry takes two 32-bit halves or one 64-bit access. */
+    qtest_writeq(qts, ENGINE + TLB(5), 0x1122334455667788ULL);
+    g_assert_cmphex(rd(qts, TLB(5)), ==, 0x55667788);
+    g_assert_cmphex(rd(qts, TLB(5) + 4), ==, 0x11223344);
+    wr(qts, DESC(63), 0x5200);
+    g_assert_cmphex(rd(qts, DESC(63)), ==, 0x5200);
+    /* A zero written to a cause bit clears it, a one leaves it. */
+    wr(qts, CTX_DUMP, 0x1234);
+    g_assert_cmphex(rd(qts, CTX_DUMP), ==, 0x1234);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_DUMP);
+    wr(qts, CAUSE, ~CAUSE_DUMP);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    wr(qts, 0x18100, 0xcafe);
+    g_assert_cmphex(rd(qts, 0x18100), ==, 0xcafe);
+    wr(qts, 0x20, 1);
+    g_assert_true(log_has("write of 0x1 at 0x20 is not modelled"));
+    qtest_quit(qts);
+}
+
+static void interrupt_and_chain(void)
+{
+    QTestState *qts = start("");
+    const uint32_t first[] = { 0x97000040, 0x00080abc, 0x00001abc };
+    uint32_t p[32];
+    size_t n = simple(p, 1);
+
+    qtest_irq_intercept_in(qts, COBALT);
+    buffers(qts);
+    node(qts, 0, first, ARRAY_SIZE(first), 0);
+    node(qts, 128, p, n, LINK_INTERRUPT);
+    node(qts, 256, p, n, 0);
+    go(qts, 0);
+    /* The second node asked for an interrupt, and the engine stopped there. */
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
+    g_assert_true(qtest_get_irq(qts, LINE));
+    g_assert_cmphex(rd(qts, EXEC), ==, 256 << 12);
+    g_assert_cmphex(rd(qts, CHAIN_NEXT), ==, 0x00080abc);
+    g_assert_cmphex(rd(qts, CHAIN_THIS), ==, 0x00001abc);
+    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32 + 8) & LINK_OWNED, ==, 1);
+    /* The line follows the enable. */
+    wr(qts, ENABLE, 0);
+    g_assert_false(qtest_get_irq(qts, LINE));
+    wr(qts, ENABLE, CAUSE_PACKET);
+    g_assert_true(qtest_get_irq(qts, LINE));
+    wr(qts, CAUSE, 0);
+    g_assert_false(qtest_get_irq(qts, LINE));
+    /* The doorbell runs the node it stopped before. */
+    wr(qts, DOORBELL, 0x400);
+    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32 + 8) & LINK_OWNED, ==, 0);
+    qtest_quit(qts);
+}
+
+static void bad_pool(void)
+{
+    QTestState *qts = start("");
+
+    buffers(qts);
+    /* The pool's tile 3 is past the end of memory. */
+    wr(qts, TLB(3), 0xffffff);
+    go(qts, 3 * 0x8000);
+    g_assert_true(log_has("node outside the packet pool"));
+    qtest_quit(qts);
+}
+
+static void reset(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = simple(p, 9);
+
+    qtest_irq_intercept_in(qts, COBALT);
+    buffers(qts);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    g_assert_true(qtest_get_irq(qts, LINE));
+    qtest_system_reset(qts);
+    g_assert_false(qtest_get_irq(qts, LINE));
+    g_assert_cmphex(rd(qts, EXEC), ==, 0xfffff000);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_cmphex(rd(qts, ENABLE), ==, 0);
+    g_assert_cmphex(rd(qts, TLB(16)), ==, 0);
+    g_assert_cmphex(rd(qts, DESC(2)), ==, 0);
+    qtest_quit(qts);
+}
+
+static void migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+    uint32_t p[32];
+    size_t n = simple(p, 3);
+
+    qtest_irq_intercept_in(to, COBALT);
+    buffers(from);
+    node(from, 0, p, n, LINK_INTERRUPT);
+    go(from, 0);
+    wr(from, CTX_DUMP, 0x4321);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_PACKET | CAUSE_DUMP);
+    g_assert_true(qtest_get_irq(to, LINE));
+    g_assert_cmphex(rd(to, EXEC), ==, 128 << 12);
+    g_assert_cmphex(rd(to, CTX_DUMP), ==, 0x4321);
+    g_assert_cmphex(rd(to, DESC(2)), ==, rd(from, DESC(2)));
+    g_assert_cmphex(rd(to, TLB(20)), ==, rd(from, TLB(20)));
+    g_assert_cmphex(rd(to, ENABLE), ==, CAUSE_PACKET | CAUSE_IDLE);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+int main(int argc, char **argv)
+{
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+    qtest_add_func("/sgi-cobalt-engine/registers", registers);
+    qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
+                   interrupt_and_chain);
+    qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
+    qtest_add_func("/sgi-cobalt-engine/reset", reset);
+    qtest_add_func("/sgi-cobalt-engine/migration", migration);
+    ret = g_test_run();
+    for (unsigned i = 0; i < serial; i++) {
+        g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
+
+        unlink(log);
+    }
+    rmdir(tmp_dir);
+    return ret;
+}
