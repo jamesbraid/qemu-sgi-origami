@@ -332,8 +332,9 @@ Reset and migration
 
 Reset clears the engine and drops the interrupt line. The migration stream
 holds every register, both tables and the vertices of a primitive in
-progress. The engine never runs between guest accesses, so a stream never
-holds a half-run node.
+progress, and the window parameters. The engine never runs between guest
+accesses, so a stream never holds a half-run node. The stream is version 2;
+the first layout, without the window parameters, is refused.
 
 Trace and replay
 ================

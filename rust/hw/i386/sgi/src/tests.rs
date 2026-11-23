@@ -1235,6 +1235,8 @@ fn state_survives_export_and_import() {
         0xa000_0000,
     ]);
     p.extend([H_PORT, f(1), f(1), H_STIPPLE, 1, 0xabcd]);
+    p.extend([H_CLIP, 0x0800_0000, 2 << 16 | 8, 3 << 16 | 20]);
+    p.extend([0; 8]);
     r.run(&p);
     r.e.write(&mut r.ram, DESC_BASE + 8 * 63, 0xdead_beef);
     let mut words = vec![0xfeed_f00d_u32; STATE_WORDS];
@@ -1245,6 +1247,7 @@ fn state_survives_export_and_import() {
     let mut other = Engine::new();
     other.import(&words);
     assert!(other.st == r.e.st);
+    assert_eq!(other.st.clip[..3], [0x0800_0000, 2 << 16 | 8, 3 << 16 | 20]);
 }
 
 /// Byte `(x, y)` of a buffer through its aperture window.
