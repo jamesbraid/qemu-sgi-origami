@@ -326,6 +326,16 @@ writer that is waiting for room (*software expectation*). The model sends
 one after every word except opcode ``0x0b``, whose own packet would
 set off an endless exchange (*approximation*).
 
+The host sends ``0x0c`` and ``0x0a`` before it announces the ring
+(*software expectation*), and the stand-in answers each with that packet.
+With no ring to write to, the model drops it and logs ``LOG_UNIMP``
+("packet 0x1000000 before the host announced the ring") when its 100
+microsecond reply timer runs out first; otherwise the announcement discards
+it unlogged, so a boot may log it, depending on the timer. Nothing in the
+host code read for this page uses such a packet. What a real board does with
+a word it would answer before it has a ring is *unknown*; the drop is
+*inferred*, since the board has no address to write to.
+
 Status block
 ============
 
