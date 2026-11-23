@@ -20,8 +20,9 @@ boot screens, and SGI's Windows drivers drive it for the desktop. This page
 covers the registers and behaviours those programs need, which is the
 "frame-buffer floor": what must be exact for the PROM, SGI's Windows NT 4.0
 display miniport and the two Windows 2000 display drivers to start and draw,
-and what may be approximated. The 3D rendering engine and the video input and
-output ports are not covered here, and the model has neither.
+and what may be approximated. The rendering engine has its own page
+(:ref:`sgi-visws-rendering-engine`). The video input and output ports are not
+covered here, and the model has neither.
 
 No blit engine exists. The display back end takes no blit, and every GDI and
 DirectDraw operation in SGI's NT 4.0 display driver is a packet sequence for
