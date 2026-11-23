@@ -593,9 +593,12 @@ skips the walk if it is not ``0x666``. The 40 walked registers, address and mask
      -
 
 The built-in test at ``0x01c`` runs only in the extended boot mode, with about
-67 million loop iterations before the poll and up to 134 million reads. The model
-sets bit 31 of ``0x01c`` after any write and keeps bits 27:24 clear, and stores
-every bit under every mask above (*approximation*).
+67 million loop iterations before the poll and up to 134 million reads. The PROM
+needs bit 31 to read set and bits 27:24 to read clear when it polls
+(*software expectation*, PROM 1.1005). The model returns bit 31 set and bits
+27:24 clear on every read of ``0x01c``, whether or not the test was started,
+and stores every bit under every mask above (*approximation*). No source says
+when the hardware sets the bit, or whether it reads set outside a test.
 
 The PROM image's strings "Enable VGA Mode", a boot-menu entry, and "Monitor, Mini
 DB15 VGA with DDC2B Control", a device name, touch no display register
