@@ -117,6 +117,7 @@ I/O and system control
    hardware/mace
    hardware/hpc1
    hardware/z85c30
+   hardware/dp8573a
    hardware/baseio
    hardware/ioc3-boards
    hardware/mscsi

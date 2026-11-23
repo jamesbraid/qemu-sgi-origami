@@ -86,6 +86,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dp8573a"
+version = "0.1.0"
+dependencies = [
+ "bql",
+ "common",
+ "hwcore",
+ "migration",
+ "qom",
+ "system",
+ "trace",
+ "util",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

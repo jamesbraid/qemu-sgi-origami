@@ -1,0 +1,341 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _dp8573a:
+
+===============================
+DP8573A: real-time clock
+===============================
+
+Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board.
+
+.. seealso::
+
+   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which
+   decodes the window the clock sits in.
+
+.. note::
+
+   The reverse-engineering page this one follows, at chips ``baf3172b``,
+   compares the 4.0.5D and 4.0.5G images and the kernel object routine by
+   routine. Nothing was measured on a board, so the page holds no fact about
+   the hardware beyond the datasheet's. Where the notes and the datasheet
+   differ, the page follows the datasheet and says so.
+
+The DP8573A is National Semiconductor's real-time clock with battery-backed
+RAM: BCD counters from hundredths of a second to years, compare RAM for an
+alarm, time save RAM for a rollover-free read, three interrupt sources and
+a few free RAM bytes. The Indigo keeps its time of day in it. QEMU models it
+as ``dp8573a``, a Rust sysbus device in ``rust/hw/misc/dp8573a``,
+mapped by the ``indigo-r4000`` machine over the first HPC1's window at physical
+``0x1fb80e00``. It counts on the virtual clock and starts at the date of the
+machine's ``-rtc`` option.
+
+.. _dp8573a-sources:
+
+Sources
+=======
+
+The chip's behaviour is from its datasheet, :src:`national-rtc-handbook-1993`,
+the DP8573A section, cited by the handbook's own page numbers. How the Indigo
+uses it is from the reverse-engineering notes read at commit
+``baf3172b6d61ad468bf0180b8d03ca4af875cd44`` of the chips repository
+(``devices/dp8573a`` with its review section, and ``questions/ip20-rtc.md``),
+which cite the shipped IP20 :term:`PROM`, part 070-8116-004
+(:src:`ip20-prom-4.0.5`), the IRIX 6.5 IP20 kernel and the public NetBSD
+``sgimips`` drivers. As on :doc:`hpc1`, their
+grade *established* from a shipped binary or header is a *software
+expectation* here. The model's register numbers and masks are written from
+the datasheet's address table and register descriptions.
+
+The notes read the software contract as the DP8573A's, and the handbook's
+DP8572A section differs from it in a second RAM page, two Julian-day counters
+and crystal select bits that no Indigo software touches (*software
+expectation*). Which part is on the board is *unknown*: no held file names
+it. The model implements the DP8573A.
+
+.. _dp8573a-identity:
+
+Identity and placement
+======================
+
+The clock occupies 32 four-byte slots from ``0x1fb80e00``, inside the first
+HPC1's window, and chip register ``n`` is the low byte of slot ``n``, at
+``0x1fb80e00 + 4n + 3`` for a big-endian processor (*software expectation*).
+The PROM and the kernel read and write a register with a word access at the
+slot and use its low byte; the PROM's start-up RAM test uses byte accesses at
+``4n + 3`` (*software expectation*). Every shipped reader ignores the other
+24 bits of a word read, and one shipped sequence writes a word read back
+(*software expectation*).
+
+The model answers an access of one, two or four bytes that ends at the
+slot's low byte, as one access to register ``n``. A read returns the register
+in its low byte and zero above (*approximation*: what the upper bits read is
+*unknown*) and a write takes the low byte. An access that does not cover that
+byte reaches no register, reads zero and is logged as a guest error
+(*approximation*: no source says what the board does).
+
+.. _dp8573a-registers:
+
+Register map
+============
+
+Five address bits select a register, and bit 6 of the main status register
+selects which of two blocks answers at registers 1 to 4 (:src:`national-rtc-handbook-1993
+p. 2-80`, *established*). "Absent" means the part has no register there: the
+model reads zero, drops the write and logs it once for each slot and
+direction (*approximation*: the part's answer is *unknown*).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Register
+     - Block 0
+     - Block 1
+     - Power-up
+     - Rating
+   * - 0
+     - main status
+     - main status
+     - bits 7 to 4 clear
+     - *established*
+   * - 1, 2
+     - absent
+     - real time mode, output mode
+     - see below
+     - *established*
+   * - 3, 4
+     - periodic flag, time save control
+     - interrupt control 0 and 1
+     - see below
+     - *established*
+   * - 5 to 11
+     - hundredths, seconds, minutes, hours, day of month, month, year
+     - the same
+     - the date of ``-rtc``
+     - *established* for the counters, *software expectation* for the year
+   * - 12
+     - RAM
+     - the same
+     - zero
+     - *established*
+   * - 13
+     - two RAM bits
+     - the same
+     - zero
+     - *unknown* for what the datasheet's two bits do
+   * - 14
+     - day of week
+     - the same
+     - the weekday
+     - *established*
+   * - 15 to 18
+     - absent
+     - absent
+     -
+     - *established*
+   * - 19 to 24
+     - compare RAM: seconds, minutes, hours, day of month, month, day of week
+     - the same
+     - zero
+     - *established*
+   * - 25 to 29
+     - time save RAM: seconds, minutes, hours, day of month, month
+     - the same
+     - zero
+     - *established*
+   * - 30, 31
+     - RAM; RAM, which doubles as the test register
+     - the same
+     - zero
+     - *established*
+
+The datasheet gives the power-up contents of everything but the oscillator
+failure flag and the start bit as random, so the model's zero is an
+*approximation*. The year, the weekday and the leap field are described under
+:ref:`dp8573a-counters`.
+
+.. _dp8573a-status:
+
+Main status and the periodic flags
+==================================
+
+Bit 0 of main status is the interrupt status, bit 1 the power-fail status,
+bit 2 the periodic interrupt flag, bit 3 the alarm flag, bit 6 the register
+select, and bits 7, 5 and 4 are RAM (:src:`national-rtc-handbook-1993
+p. 2-81`, *established*). Bits 2 and 3 clear when a one is written to them,
+and bits 1 and 0 take no write.
+
+The periodic flag register holds six flags, one for each rollover of
+minutes, tens of seconds, seconds, 100 ms, 10 ms and 1 ms. They set at each
+rollover whether or not an interrupt is enabled, and a read of the register
+clears them (:src:`national-rtc-handbook-1993 p. 2-81`, *established*). The
+text of the interrupt section adds that a write clears them too
+(:src:`national-rtc-handbook-1993 p. 2-77`, *established*), and the model does
+both. Bit 6 reads the oscillator failure flag, which the chip sets at its
+first power-up and an oscillator failure and which starting the clock clears;
+a write to it chooses battery-backed or single-supply operation and the model
+keeps the bit (*established*, :src:`national-rtc-handbook-1993 p. 2-81`).
+Bit 7 is the test-mode enable, which the model keeps and ignores
+(*approximation*: the test mode is not modelled).
+
+A periodic event sets the periodic flag in main status, and with it the
+interrupt status, only when its enable bit is set in interrupt control 0
+(:src:`national-rtc-handbook-1993 p. 2-77`, *established*). The notes' page
+says the flag sets whether or not the interrupt is enabled; the datasheet
+says that of the power-fail and alarm flags only, and the model follows the
+datasheet. Software writes interrupt control 1 as ``0x80`` and never writes
+interrupt control 0 (*software expectation*), so the periodic flag never sets
+under it.
+
+.. _dp8573a-counters:
+
+Counters, start and stop
+========================
+
+The counters hold BCD and count 10 ms ticks while the start bit, bit 3 of
+real time mode, is set: hundredths into seconds at 100, seconds and minutes at
+60, hours at 24, or at 12 with an AM/PM bit in bit 7 when bit 2 of the mode register is set, and the
+day of week from 7 to 1. The day of month and month roll to 1. The leap field,
+mode bits 1 and 0, counts the years since a leap year, increments on 31
+December, and February has 29 days while it reads zero. The year counter has
+two digits. The day of week is not derived from the date
+(:src:`national-rtc-handbook-1993 p. 2-75, 2-82`, *established*). With the
+start bit clear the counters hold and take writes; setting it restarts the
+prescaler, so the first tick comes 10 ms later (*established*). Setting it
+also clears the oscillator failure flag (*established*). A write to a counter
+while the clock runs takes effect at once (*established*).
+
+Bit 2 set selects 12-hour mode (*established*, :src:`national-rtc-handbook-1993
+p. 2-82`); IRIX and the PROM never set it (*software expectation*), and
+NetBSD's header comment that reads the other way round is contradicted by its
+own driver. IRIX and the PROM keep the year as years since 1970 and the leap field as the
+calendar year modulo 4 (*software expectation*, :src:`ip20-prom-4.0.5`
+addresses ``0xbfc2c73c`` to ``0xbfc2c7e8``), and they write the mode register
+as ``0x18`` with that field, bit 4 being the interrupt-in-standby bit. The
+clock counts as running to them when either of bits 3 and 4 is set
+(*software expectation*). The day-of-week numbering is not given anywhere;
+the model numbers Sunday as 1 (*approximation*). The contents of a counter
+that does not hold valid BCD are *unknown*; the model counts it as the digits
+read, modulo the counter's range (*approximation*).
+
+The model keeps no tick: it works out how many 10 ms ticks and 1 ms periods
+have passed on the virtual clock at each access and carries them through the
+counters. If the virtual clock has gone back, as after loading a snapshot,
+counting resumes from the counters as they stand.
+
+.. _dp8573a-time-save:
+
+Time save
+=========
+
+While bit 7 of time save control is set, the five time save bytes follow
+seconds, minutes, hours, day of month and month, and a write that clears the
+bit freezes them. Only the bits the counters use are copied
+(:src:`national-rtc-handbook-1993 p. 2-76`, *established*). IRIX and the PROM
+read the clock by writing ``0x80`` and then ``0`` to the register and reading
+the frozen bytes and the year counter; the PROM first writes zero to the five
+bytes (*software expectation*, :src:`ip20-prom-4.0.5` addresses
+``0xbfc2c73c``). The model copies the bits listed in the datasheet and
+nothing else, and does not reset the bit when power fails
+(*approximation*: the power-fail path is not modelled).
+
+.. _dp8573a-interrupt:
+
+Interrupts, alarm and power fail
+================================
+
+The chip raises an open-drain interrupt output and a second output that can
+carry the interrupt (:src:`national-rtc-handbook-1993 p. 2-77`,
+*established*). Whether either reaches INT2 on the Indigo is *unknown*: the
+power-fail enable the software writes would fit INT2's AC-failure input, and
+no handler for a clock interrupt is known (*inferred*). The model has no
+interrupt output, so a periodic interrupt sets main status and goes nowhere
+(*approximation*). The alarm compare is not modelled: the compare enables and
+RAM are stored, the alarm flag never sets, and nothing writes the enables in
+a way that would arm it (*approximation*, *software expectation*). The PFAIL
+input is taken as good power: the power-fail status reads zero
+(*approximation*).
+
+.. _dp8573a-prom:
+
+How the stock PROM uses the clock
+=================================
+
+The shipped read routines set bit 6 of main status with a read-modify-write
+and leave it set; the write routines store ``0x40``; every sequence opens by
+writing zero to main status (*software expectation*). The PROM's start-up RAM
+test saves the hours and day-of-month compare RAM
+bytes, writes ``0xa5`` and ``0x5a``, reads them back and restores them
+(*software expectation*, :src:`ip20-prom-4.0.5` address ``0xbfc029f8``). Its
+time-of-day routine reads the clock as above. If the mode register has
+neither bit 3 nor bit 4 set it prints that it is initialising the clock and
+writes 1970-01-01 00:00:00, then reads again. Otherwise it runs a motion
+test once: it writes zero to main status, reads the hundredths byte, and
+reads it again up to a million times until it differs. A second failure
+prints that it cannot set the clock (*software expectation*,
+:src:`ip20-prom-4.0.5` addresses ``0xbfc2c390``, ``0xbfc2c580``,
+``0xbfc2c878``). The 4.0.5G image's routines are instruction for instruction
+the same, and neither image counts failures, so a clock that does not move
+repeats both messages on every call (*software expectation*). The PROM therefore needs a hundredths counter that changes by
+itself, a seconds counter that follows it, a working register select and a
+time save latch, and registers that read back what the PROM wrote
+(*software expectation*). The model counts on the virtual clock, so the
+motion test passes whether that clock follows the host or, under ``-icount``,
+the processor's instruction count.
+
+.. _dp8573a-power-up:
+
+Power-up state
+==============
+
+The data sheet says a chip applied for the first time comes up with the
+oscillator failure flag set, the start bit clear and everything else random
+(:src:`national-rtc-handbook-1993 p. 2-81`, *established*). A board whose
+battery holds the clock keeps its time. The model starts as a clock that was
+set and kept: running, with the counters at the date of ``-rtc`` (on the
+``indigo-r4000`` machine the virtual clock, from the catalogue), mode ``0x18``
+with the leap field, interrupt control 1 at ``0x80``, and every other register
+zero (*approximation*: the board's state at power-up is *unknown*). The
+``battery-flat`` property starts it as a chip applied for the first time, with
+every counter zero. Neither survives QEMU's exit: the registers and the RAM
+are lost, since the machine has no store for them (*approximation*). A system
+reset leaves the clock as it is, as the part has no reset input.
+
+.. _dp8573a-migration:
+
+Migration
+=========
+
+Migration carries every register, the periodic flags, the oscillator failure
+flag and the counting state in the device's own state. The device brings the
+counters up to date before it saves them. The ``base-time`` and
+``battery-flat`` properties are configuration and are not migrated.
+
+.. _dp8573a-model-limits:
+
+Model limits
+============
+
+- The alarm compare, the test mode, the power-fail input and its time save,
+  the interrupt outputs and the crystal choice of the DP8572A are not
+  modelled (:ref:`dp8573a-interrupt`).
+- The time is not kept across QEMU's exit, and the board's power-up contents
+  are not known (:ref:`dp8573a-power-up`).
+- The IRIX kernel's checks of the clock against a fixed floor and the file
+  system time, and its bad-clock flag in the hours compare RAM, are not
+  modelled beyond the byte holding what is written.
+
+Tests
+=====
+
+``tests/qtest/dp8573a-test.c`` starts the ``indigo-r4000`` machine on a
+stand-in PROM with the clock fixed by ``-rtc`` and steps the virtual clock by
+hand. It checks the byte lane and the logged misses and absent slots, the
+PROM's compare RAM test, the two register blocks and the main status bits,
+the date at power-up, the counting of 10 ms ticks and the carry through every
+counter after a long gap, rollovers at year, February in a leap and a
+non-leap year, 30-day months and the two-digit year, the 12-hour mode, start
+and stop and the restart phase, the time save latch and its follow mode, the
+periodic flags and the main status flag with its write-to-clear, the chip
+applied for the first time with the PROM's own read and epoch-write
+sequences and its motion test, and a migration of a running clock.

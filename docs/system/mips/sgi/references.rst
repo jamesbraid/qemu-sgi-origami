@@ -793,6 +793,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``national-dp83840a-datasheet``
    *DP83840A 10/100 Mb/s Ethernet Physical Layer (DP83840AVCE), National Semiconductor datasheet*. National Semiconductor. Part datasheet, cited by section. `<https://theretroweb.com/chip/documentation/dp83840avce-67a4e1341449e807271366.pdf>`__ Archived copy: `<https://web.archive.org/web/20260810031326id_/https://theretroweb.com/chip/documentation/dp83840avce-67a4e1341449e807271366.pdf>`__ SHA-256 ``1306520677afdcc5ca93b9a3516683ad19ac080746c832ad32231a4b69655c31``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-national-rtc-handbook-1993:
+
+``national-rtc-handbook-1993``
+   *Real Time Clock Handbook, 1993 (DP8570A, DP8571A, DP8572A, DP8573A)*. National Semiconductor. Part datasheet, cited by page. `<https://bitsavers.org/components/national/_dataBooks/1993_Real_Time_Clock_Handbook.pdf>`__ SHA-256 ``4168c6564f67616c43437fd9d8dd1a0ce0f47455815fe4838d7fd384b934a0c4``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-ncr-53c90a-53c90b-datasheet-1991:
 
 ``ncr-53c90a-53c90b-datasheet-1991``

@@ -87,7 +87,8 @@ does).
 INT2's 64 bytes at ``+0x1c0`` lie inside the window and belong to INT2, not
 to the HPC1 (*software expectation*, :doc:`int2`). The model maps its own
 INT2 device over the HPC1's window there, and the three Z85C30 controllers
-at ``+0xd00``, ``+0xd10`` and ``+0xd20`` the same way (:doc:`z85c30`).
+at ``+0xd00``, ``+0xd10`` and ``+0xd20`` the same way (:doc:`z85c30`), and the
+real-time clock's 128 bytes at ``+0xe00`` (:doc:`dp8573a`).
 
 .. _sgi-hpc1-registers:
 
@@ -166,7 +167,7 @@ a read returns zero and a write is dropped, and each is logged
      - *software expectation*
    * - ``0xe00``-``0xe7f``
      - real-time clock, one byte per slot
-     - placeholder
+     - the clock's own device (:doc:`dp8573a`)
      - *software expectation*
    * - ``0x50000``
      - board revision word
@@ -389,11 +390,10 @@ Model limits
   interface and the DSP memory are placeholders, so the PROM's SCSI, DSP and
   Ethernet paths see zeros.
 - The chips behind the window are placeholders: the SCSI chip's ports, the
-  Ethernet chip, the headphone converters and the real-time clock. On the
-  ``indigo-r4000`` machine the stock PROM's first accesses to them are at
-  ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0x94``, ``+0x122``, ``+0x126``,
-  ``+0x5f``, ``+0x5b``, ``+0xe57`` and ``+0xe5b``, and it then reaches the
-  DSP memory at ``+0x60000``.
+  Ethernet chip and the headphone converters. On the ``indigo-r4000`` machine the
+  stock PROM's first accesses to them are at ``+0x1b0``, ``+0xd33``,
+  ``+0xd37``, ``+0x94``, ``+0x122``, ``+0x126``, ``+0x5f`` and ``+0x5b``, and
+  it then reaches the DSP memory at ``+0x60000``.
 - The stock PROM reads the EEPROM and writes it back on the model, but has
   not reached the board revision word, which the qtest alone checks.
 - Everything the notes grade *unknown* stays a placeholder or a refusal: the

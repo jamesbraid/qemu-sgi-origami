@@ -793,6 +793,15 @@ web:
     obtain:
       url: https://github.com/techomancer/iris
       sha256: 011cc1ad48649899c99d0999779167aa9a9fbcba0ff40243cdb08bfa32016eb9
+  national-rtc-handbook-1993:
+    title: "Real Time Clock Handbook, 1993 (DP8570A, DP8571A, DP8572A, DP8573A)"
+    publisher: "National Semiconductor"
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://bitsavers.org/components/national/_dataBooks/1993_Real_Time_Clock_Handbook.pdf
+      sha256: 4168c6564f67616c43437fd9d8dd1a0ce0f47455815fe4838d7fd384b934a0c4
   maxim-ds2502-datasheet:
     title: "DS2502 1Kb Add-Only Memory, data sheet 19-5075"
     publisher: "Maxim Integrated"

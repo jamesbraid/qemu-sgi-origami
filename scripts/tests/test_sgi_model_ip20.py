@@ -65,7 +65,7 @@ class IP20CatalogueTests(unittest.TestCase):
             self.assertEqual(offering[field], [])
 
     def test_fixed_inventory_and_population_are_required(self):
-        for identifier in ("mc", "hpc1", "int2", "scc", "cpu0"):
+        for identifier in ("mc", "hpc1", "int2", "scc", "rtc", "cpu0"):
             model = self.model()
             model["components"] = [c for c in model["components"]
                                    if c["id"] != identifier]

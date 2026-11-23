@@ -565,3 +565,9 @@ config SGI_INT2
     default y if SGI_DEVICES
     depends on HAVE_RUST
     select X_SGI_INT2_RUST
+
+config DP8573A
+    bool
+    default y if SGI_DEVICES
+    depends on HAVE_RUST
+    select X_DP8573A_RUST
