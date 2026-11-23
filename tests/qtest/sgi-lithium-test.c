@@ -655,7 +655,7 @@ static void migration(void)
     unlink(uri + 5);
 }
 
-/* Both bridges can hold the same bus number: the ports try bus 0's bridge, B, first. */
+/* Equal bus numbers on both bridges: a port cycle tries bridge B first. */
 static void port_bus_order(void)
 {
     QTestState *qts = start("-device edu,bus=pci.0,addr=1 "

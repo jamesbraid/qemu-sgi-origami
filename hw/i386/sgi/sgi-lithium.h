@@ -42,13 +42,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGILithiumState, SGI_LITHIUM)
 #define SGI_LITHIUM_BRIDGE_B 1
 PCIBus *sgi_lithium_pci_bus(SGILithiumState *s, unsigned bridge);
 
-/*
- * GPIO outputs, unnamed, numbered by Cobalt interrupt controller entry: 0 to
- * 15, the entries a bridge can raise. Connect output n to Cobalt input n.
- * GPIO inputs, unnamed and numbered the same way, carry sources that are not
- * PCI functions (the IDE channels, the 8259 pair); the bridge enable bit for
- * the entry gates them like a PCI source.
- */
+/* GPIO outputs and inputs are numbered by Cobalt entry; inputs are non-PCI. */
 #define SGI_LITHIUM_LINES 16
 
 /* The "dma-memory" link property names the memory bus masters reach. */

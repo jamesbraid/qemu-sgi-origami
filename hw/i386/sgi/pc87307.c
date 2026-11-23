@@ -4,13 +4,10 @@
  * National Semiconductor PC87307 Super I/O, in the Plug and Play motherboard
  * mode with the configuration ports at 0x2e and 0x2f.
  *
- * Modelled: the configuration registers of the nine logical devices, two
- * UARTs, the floppy controller and the parallel port (standard QEMU ISA
- * devices that the base address and activate registers move and enable), the
- * GPIO block, the power-management block and the interrupt routing of the
- * four functions to ISA IRQ outputs. The keyboard and mouse controller, the
- * real-time clock, the chip selects, the watchdog and the Plug and Play ISA
- * protocol are stored or ignored. See docs/system/i386/sgi/ns-pc87307.rst.
+ * Modelled: the nine logical devices' configuration, two UARTs, the floppy
+ * controller and the parallel port (stock ISA devices that it moves and
+ * enables), the GPIO and power-management blocks and interrupt routing.
+ * Everything else is stored or ignored. See ns-pc87307.rst in docs/system/i386/sgi.
  */
 
 #include "qemu/osdep.h"
