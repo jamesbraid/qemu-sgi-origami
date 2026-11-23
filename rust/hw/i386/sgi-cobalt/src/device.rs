@@ -22,7 +22,18 @@ use system::{
 };
 use util::prelude::*;
 
-const LINES: usize = 30;
+use crate::{
+    cobalt::{
+        apic_hi, apic_id, apic_lo, cpu_cacheop_addr, cpu_cacheop_busy, cpu_cacheop_ctl, cpu_ctrl,
+        cpu_reset, cpu_rev, cpu_stat, cpu_timecur, cpu_timeval, APIC_CPU, APIC_LINES, TIME_HZ,
+    },
+    cobalt_mc::{
+        bank, delay_counter, delay_period, dimm_speed_check, ecc_control, error_address,
+        error_status, error_syndrome, BANK_ABSENT, BANK_FULL, BANK_SPAN,
+    },
+};
+
+const LINES: usize = APIC_LINES as usize;
 const APIC_BASE: u64 = 0xfee0_0000;
 const BLOCK_SIZE: u64 = 0x1000;
 
@@ -31,51 +42,43 @@ const MSI_ADDR_DEST_MODE_SHIFT: u32 = 2;
 const MSI_ADDR_DEST_ID_SHIFT: u32 = 12;
 const MSI_DATA_TRIGGER_SHIFT: u32 = 15;
 
-/// Entry n is the words at 0x10 * n and 0x10 * n + 4.
-const IC_ID: u64 = 0xffc;
-const IC_VECTOR: u32 = 0xff;
-const IC_MODE: u32 = 0x700;
-const IC_LOGICAL: u32 = 1 << 11;
-const IC_LEVEL: u32 = 1 << 15;
-const IC_MASK: u32 = 1 << 16;
-const IC_KEPT: u32 = IC_VECTOR | IC_MODE | IC_LOGICAL | IC_LEVEL | IC_MASK;
-const IC_DEST_SHIFT: u32 = 24;
-const ID_ENABLE: u32 = 1 << 8;
-const ID_FIELD: u32 = 0x0f00_0000;
+/// A generated field in place, like the C headers' `_INPLACE`.
+const fn inplace(mask: u32, shift: u32) -> u32 {
+    mask << shift
+}
 
-const PB_REVISION: u64 = 0x08;
-const PB_CONTROL: u64 = 0x10;
-const PB_RESET: u64 = 0x18;
-const PB_STATUS: u64 = 0x20;
-const PB_RELOAD: u64 = 0x30;
-const PB_COUNT: u64 = 0x38;
-const PB_CACHEOP: u64 = 0x40;
-const PB_CACHEOP_ADDR: u64 = 0x48;
-const PB_CACHEOP_BUSY: u64 = 0x50;
+const IC_VECTOR: u32 = inplace(apic_lo::vector::MASK, apic_lo::vector::SHIFT);
+const IC_MODE: u32 = inplace(apic_lo::delivery_mode::MASK, apic_lo::delivery_mode::SHIFT);
+const IC_LOGICAL: u32 = inplace(apic_lo::dest_mode::MASK, apic_lo::dest_mode::SHIFT);
+const IC_LEVEL: u32 = inplace(apic_lo::level::MASK, apic_lo::level::SHIFT);
+const IC_MASK: u32 = inplace(apic_lo::mask::MASK, apic_lo::mask::SHIFT);
+// The remote-IRR and bit 17 are not kept.
+const IC_KEPT: u32 = IC_VECTOR | IC_MODE | IC_LOGICAL | IC_LEVEL | IC_MASK;
+const ID_ENABLE: u32 = inplace(apic_id::enable::MASK, apic_id::enable::SHIFT);
+const ID_FIELD: u32 = inplace(apic_id::id::MASK, apic_id::id::SHIFT);
+
+// Not in the generated file: the start bit of the cache-operation request.
 const CACHEOP_START: u32 = 1 << 16;
 const REVISION: u32 = 0xa4;
-const CTL_RUN: u32 = 1 << 2;
-const CTL_TIMER_MASK: u32 = 1 << 3;
-const STATUS_TIMER: u32 = 1 << 1;
-const TIMER_LINE: usize = 28;
-/// The timer counts at 100 MHz.
-const TICK_NS: i64 = 10;
+const CTL_RUN: u32 = inplace(cpu_ctrl::timer_run::MASK, cpu_ctrl::timer_run::SHIFT);
+const CTL_TIMER_MASK: u32 = inplace(cpu_ctrl::timer_mask::MASK, cpu_ctrl::timer_mask::SHIFT);
+const STATUS_TIMER: u32 = inplace(cpu_stat::timer_intr::MASK, cpu_stat::timer_intr::SHIFT);
+const TIMER_LINE: usize = APIC_CPU as usize;
+const TICK_NS: i64 = 1_000_000_000 / TIME_HZ as i64;
 
-const MC_ECC: u64 = 0x00;
-const MC_PERIOD: u64 = 0x08;
-const MC_COUNTER: u64 = 0x10;
-const MC_ERROR: u64 = 0x18;
-const MC_ADDRESS: u64 = 0x28;
-const MC_SYNDROME: u64 = 0x30;
-/// Fixed on every revision, bit 16 reads 1.
-const MC_SPEED: u64 = 0x48;
-const MC_SPEED_VALUE: u64 = 1 << 16;
-/// Revisions other than 0xa0 and 0xa8.
-const MC_BANK: u64 = 0x50;
-const MC_BANKS: usize = 16;
-const MC_BANK_SPAN: u64 = 128 << 20;
+/// Bit 16 reads 1 on every revision.
+const MC_SPEED_VALUE: u64 = inplace(
+    dimm_speed_check::speed_ok::MASK,
+    dimm_speed_check::speed_ok::SHIFT,
+) as u64;
+const MC_BANKS: usize = bank::COUNT as usize;
+const MC_BANK_SPAN: u64 = BANK_SPAN as u64;
 const MC_PERIOD_TICKS: i64 = 0x0010_0000;
-const MC_BANK_POPULATED: u32 = 3;
+
+/// The entry an interrupt controller address falls in, and the offset in it.
+fn ic_entry(addr: hwaddr) -> (usize, u64) {
+    ((addr / apic_lo::STRIDE) as usize, addr % apic_lo::STRIDE)
+}
 
 fn unimp(what: &str, addr: u64, size: u32, write: bool) {
     log_mask_ln!(
@@ -215,7 +218,7 @@ impl CobaltState {
 
     /// One fixed, level-triggered message to the local APIC the entry names.
     fn deliver(&self, n: usize) {
-        let dest = self.hi[n].get() >> IC_DEST_SHIFT;
+        let dest = apic_hi::dest::get(self.hi[n].get());
         let lo = self.lo[n].get();
         // Destination 0 is the boot processor whatever the mode bit says.
         let logical = dest != 0 && lo & IC_LOGICAL != 0;
@@ -260,38 +263,36 @@ impl CobaltState {
     }
 
     fn ic_read(&self, addr: hwaddr, size: u32) -> u64 {
-        let n = (addr >> 4) as usize;
+        let (n, word) = ic_entry(addr);
 
-        if size == 4 && addr == IC_ID {
+        if size == 4 && addr == apic_id::OFFSET {
             return u64::from(self.id.get());
         }
-        if size == 4 && n < LINES && addr & 0xb == 0 {
-            let word = if addr & 4 != 0 {
-                &self.hi[n]
-            } else {
-                &self.lo[n]
-            };
-            return u64::from(word.get());
+        if size == 4 && n < LINES {
+            match word {
+                apic_lo::OFFSET => return u64::from(self.lo[n].get()),
+                apic_hi::OFFSET => return u64::from(self.hi[n].get()),
+                _ => {}
+            }
         }
         // The firmware tests a byte of an entry's high word.
-        if size == 1 && n < LINES && addr & 0xc == 4 {
-            return u64::from(self.hi[n].get().extract((addr as u32 & 3) * 8, 8));
+        if size == 1 && n < LINES && (apic_hi::OFFSET..apic_hi::OFFSET + 4).contains(&word) {
+            let byte = (word - apic_hi::OFFSET) as u32;
+            return u64::from(self.hi[n].get().extract(byte * 8, 8));
         }
         unimp("interrupt controller", addr, size, false);
         0
     }
 
     fn ic_write(&self, addr: hwaddr, val: u64, size: u32) {
-        let n = (addr >> 4) as usize;
+        let (n, word) = ic_entry(addr);
 
-        if size == 4 && addr == IC_ID {
+        if size == 4 && addr == apic_id::OFFSET {
             self.id.set(val as u32 & (ID_ENABLE | ID_FIELD));
-        } else if size == 4 && n < LINES && addr & 0xb == 0 {
-            if addr & 4 != 0 {
-                self.hi[n].set(val as u32);
-            } else {
-                self.lo[n].set(val as u32 & IC_KEPT);
-            }
+        } else if size == 4 && n < LINES && word == apic_lo::OFFSET {
+            self.lo[n].set(val as u32 & IC_KEPT);
+        } else if size == 4 && n < LINES && word == apic_hi::OFFSET {
+            self.hi[n].set(val as u32);
         } else {
             unimp("interrupt controller", addr, size, true);
             return;
@@ -360,26 +361,26 @@ impl CobaltState {
 
     fn cpu_read(&self, addr: hwaddr, size: u32) -> u64 {
         // The PROM reads the revision a byte at a time.
-        if addr >= PB_REVISION && addr + u64::from(size) <= PB_REVISION + 4 {
-            let shift = (addr - PB_REVISION) as u32 * 8;
+        if addr >= cpu_rev::OFFSET && addr + u64::from(size) <= cpu_rev::OFFSET + 4 {
+            let shift = (addr - cpu_rev::OFFSET) as u32 * 8;
             return u64::from(REVISION.extract(shift, size * 8));
         }
         if size == 4 {
             match addr {
-                PB_CONTROL => return u64::from(self.control.get()),
-                PB_RESET => return u64::from(self.reset_reg.get()),
-                PB_STATUS => {
+                cpu_ctrl::OFFSET => return u64::from(self.control.get()),
+                cpu_reset::OFFSET => return u64::from(self.reset_reg.get()),
+                cpu_stat::OFFSET => {
                     return if self.pending.get() {
                         u64::from(STATUS_TIMER)
                     } else {
                         0
                     }
                 }
-                PB_RELOAD => return u64::from(self.reload.get()),
-                PB_COUNT => return u64::from(self.timer_count()),
-                PB_CACHEOP => return u64::from(self.cacheop.get()),
-                PB_CACHEOP_ADDR => return u64::from(self.cacheop_addr.get()),
-                PB_CACHEOP_BUSY => return 0,
+                cpu_timeval::OFFSET => return u64::from(self.reload.get()),
+                cpu_timecur::OFFSET => return u64::from(self.timer_count()),
+                cpu_cacheop_ctl::OFFSET => return u64::from(self.cacheop.get()),
+                cpu_cacheop_addr::OFFSET => return u64::from(self.cacheop_addr.get()),
+                cpu_cacheop_busy::OFFSET => return 0,
                 _ => {}
             }
         }
@@ -395,34 +396,34 @@ impl CobaltState {
         let val = val as u32;
 
         match addr {
-            PB_REVISION | PB_COUNT | PB_CACHEOP_BUSY => {
+            cpu_rev::OFFSET | cpu_timecur::OFFSET | cpu_cacheop_busy::OFFSET => {
                 read_only("processor block", addr);
                 return;
             }
-            PB_CONTROL => self.set_control(val),
+            cpu_ctrl::OFFSET => self.set_control(val),
             // An operation does nothing and is over at once.
-            PB_CACHEOP => {
+            cpu_cacheop_ctl::OFFSET => {
                 self.cacheop.set(val & !CACHEOP_START);
                 return;
             }
-            PB_CACHEOP_ADDR => {
+            cpu_cacheop_addr::OFFSET => {
                 self.cacheop_addr.set(val);
                 return;
             }
             // A write of 1 resets the real machine; the model only keeps it.
-            PB_RESET => {
+            cpu_reset::OFFSET => {
                 self.reset_reg.set(val);
                 return;
             }
             // Only a 0 written to the timer bit has an effect.
-            PB_STATUS => {
+            cpu_stat::OFFSET => {
                 if val & STATUS_TIMER == 0 {
                     self.pending.set(false);
                     self.timer_line.set(false);
                 }
             }
             // The calibration writes a running timer and expects it to take.
-            PB_RELOAD => {
+            cpu_timeval::OFFSET => {
                 self.reload.set(val);
                 if self.control.get() & CTL_RUN != 0 {
                     self.timer_start();
@@ -445,21 +446,22 @@ impl CobaltState {
     }
 
     fn mc_bank(addr: hwaddr) -> Option<usize> {
-        let off = addr.checked_sub(MC_BANK)?;
+        let off = addr.checked_sub(bank::OFFSET)?;
 
-        (off < MC_BANKS as u64 * 8 && off & 7 == 0).then_some((off / 8) as usize)
+        (off < u64::from(bank::COUNT) * bank::STRIDE && off % bank::STRIDE == 0)
+            .then_some((off / bank::STRIDE) as usize)
     }
 
     fn mc_read(&self, addr: hwaddr, size: u32) -> u64 {
         if size == 4 {
             match addr {
-                MC_ECC => return u64::from(self.mc_ecc.get()),
-                MC_PERIOD => return MC_PERIOD_TICKS as u64,
-                MC_COUNTER => return u64::from(self.mc_counter()),
-                MC_ERROR => return u64::from(self.mc_error.get()),
-                MC_SPEED => return MC_SPEED_VALUE,
+                ecc_control::OFFSET => return u64::from(self.mc_ecc.get()),
+                delay_period::OFFSET => return MC_PERIOD_TICKS as u64,
+                delay_counter::OFFSET => return u64::from(self.mc_counter()),
+                error_status::OFFSET => return u64::from(self.mc_error.get()),
+                dimm_speed_check::OFFSET => return MC_SPEED_VALUE,
                 // The model never reports a memory error.
-                MC_ADDRESS | MC_SYNDROME => return 0,
+                error_address::OFFSET | error_syndrome::OFFSET => return 0,
                 _ => {}
             }
             if let Some(i) = Self::mc_bank(addr) {
@@ -473,15 +475,19 @@ impl CobaltState {
     fn mc_write(&self, addr: hwaddr, val: u64, size: u32) {
         if size == 4 {
             match addr {
-                MC_ECC => {
+                ecc_control::OFFSET => {
                     self.mc_ecc.set(val as u32);
                     return;
                 }
-                MC_ERROR => {
+                error_status::OFFSET => {
                     self.mc_error.set(val as u32);
                     return;
                 }
-                MC_PERIOD | MC_COUNTER | MC_SPEED | MC_ADDRESS | MC_SYNDROME => {
+                delay_period::OFFSET
+                | delay_counter::OFFSET
+                | dimm_speed_check::OFFSET
+                | error_address::OFFSET
+                | error_syndrome::OFFSET => {
                     read_only("memory controller", addr);
                     return;
                 }
@@ -606,9 +612,9 @@ impl CobaltState {
         self.timer_line.set(false);
         self.mc_ecc.set(0);
         self.mc_error.set(0);
-        for (i, bank) in self.bank.iter().enumerate() {
+        for (i, slot) in self.bank.iter().enumerate() {
             let populated = i as u64 * MC_BANK_SPAN < self.ram_size;
-            bank.set(if populated { MC_BANK_POPULATED } else { 0 });
+            slot.set(if populated { BANK_FULL } else { BANK_ABSENT });
         }
         self.mc_epoch_ns.set(now_ns());
     }
