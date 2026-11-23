@@ -18,7 +18,7 @@
  * - the clock: the machine's virtual clock, handed to the engine's pump,
  *   whose next deadline arms a timer;
  * - the processor interface's credits for counted stores, returned when the
- *   engine retires the store;
+ *   engine takes the store into its queue;
  * - quiescence at VM stop, reset and migration;
  * - the display: the engine's composed frame given to SGIScanout, which owns
  *   the console and display-shm.
@@ -72,8 +72,6 @@
 #define ODSY_PIXEL_CLOCK_HZ 107964476u
 /* The largest plane the scan-out can show. */
 #define ODSY_FRAME_PIXELS (1920 * 1200)
-/* The engine's credit source for stores the processor interface counted. */
-#define ODSY_CREDIT_SOURCE 1
 /* An access that sees no event from the engine this long stops the machine. */
 #define ODSY_STALL_NS (30 * NANOSECONDS_PER_SECOND)
 /* How long a VM stop, reset or save waits for the engine to finish. */
@@ -171,9 +169,6 @@ static void odyssey_drain(SGIOdysseyState *s)
             switch (e->kind) {
             case IRIS_ENGINE_EVENT_INTERRUPT:
                 odyssey_send_packet(s, &e->data.packet);
-                break;
-            case IRIS_ENGINE_EVENT_CREDITS:
-                odyssey_return_credits(s, e->data.credits.retired);
                 break;
             case IRIS_ENGINE_EVENT_BUS_FAULT:
                 qemu_log_mask(LOG_GUEST_ERROR, "sgi-odyssey: DMA %s at "
@@ -428,11 +423,9 @@ static int odyssey_try_read(SGIOdysseyState *s, hwaddr addr, unsigned bits,
 }
 
 static int odyssey_try_write(SGIOdysseyState *s, hwaddr addr, unsigned size,
-                             uint64_t value, bool charged)
+                             uint64_t value)
 {
     QEMU_LOCK_GUARD(&s->engine_lock);
-    /* Sticky engine state, so again on each try: the lock drops between. */
-    iris_engine_set_source(s->engine, ODSY_CREDIT_SOURCE, charged);
     return iris_engine_write_at(s->engine,
                                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), addr,
                                 size * 8, value);
@@ -582,7 +575,7 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
                            value, true, odyssey_trace_vtime());
     odyssey_frame_changed(s);
     for (;;) {
-        r = odyssey_try_write(s, addr, size, value, counted && fifo);
+        r = odyssey_try_write(s, addr, size, value);
         if (r != IRIS_ENGINE_BUSY) {
             break;
         }
@@ -597,14 +590,15 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     if (r != IRIS_ENGINE_OK) {
         odyssey_check_fault(s, r);
     }
-    if (counted && !fifo) {
+    /* The board credits a word as its FIFO takes it, not as it runs. */
+    if (counted && r == IRIS_ENGINE_OK) {
         odyssey_return_credits(s, 1);
     }
     if (addr == ODSY_BACKEND_PORT) {
         odyssey_publish_cursor(s);
     }
     /* Inline, the store ran in the call: what it raised goes out now. */
-    if (s->engine_inline || (counted && fifo)) {
+    if (s->engine_inline) {
         odyssey_pump(s, false);
     }
     sgi_head_work_leave();
