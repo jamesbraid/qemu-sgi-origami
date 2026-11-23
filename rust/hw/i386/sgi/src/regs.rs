@@ -102,5 +102,5 @@ pub const TYPE_GLYPH: u32 = 8;
 
 /// The descriptor the display driver draws the screen with.
 pub const FRONT_BUFFER_ID: usize = 2;
-/// Row pitch of the CPU's linear view of the front buffer.
-pub const CPU_WINDOW_PITCH: u64 = 0x2000;
+/// The CPU's windows onto buffers: 16 MiB each, rows this many bytes apart.
+pub const APERTURE_PITCH: u64 = 0x2000;

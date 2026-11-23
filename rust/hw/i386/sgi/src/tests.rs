@@ -841,28 +841,81 @@ fn state_survives_export_and_import() {
     assert!(other.st == r.e.st);
 }
 
+/// Byte `(x, y)` of a buffer through its aperture window.
+fn aperture_offset(x: u64, y: u64) -> u64 {
+    y * APERTURE_PITCH + x
+}
+
 #[test]
-fn the_cpu_window_reads_and_writes_the_front_buffer_linearly() {
+fn an_aperture_write_lands_where_the_tiled_layout_says() {
     let mut r = Rig::new();
-    // Row pitch 0x2000: byte 5 of row 130 is in the second tile row.
-    let at = 130 * CPU_WINDOW_PITCH + 515;
-    let mut ok = r.e.cpu_window(&mut r.ram, at, &mut [1, 2, 3], true);
-    assert!(ok);
+    // Byte 5 of row 130 is in the second tile row; the rows are 0x2000 apart.
+    let at = aperture_offset(515, 130);
+    assert!(r.e.aperture(&mut r.ram, 2, at, &mut [1, 2, 3], true));
     assert_eq!(r.get(1, 515, 130), 1);
     assert_eq!(r.get(1, 517, 130), 3);
     // A run that crosses a tile column boundary.
-    ok =
-        r.e.cpu_window(&mut r.ram, 130 * CPU_WINDOW_PITCH + 510, &mut [7; 4], true);
-    assert!(ok);
+    assert!(r
+        .e
+        .aperture(&mut r.ram, 2, aperture_offset(510, 130), &mut [7; 4], true));
     assert_eq!(r.get(1, 511, 130), 7);
     assert_eq!(r.get(1, 512, 130), 7);
+    // A read sees what the engine's own tiles hold.
+    r.put(1, 100, 0, 0x5a);
     let mut back = [0u8; 4];
     assert!(r
         .e
-        .cpu_window(&mut r.ram, 130 * CPU_WINDOW_PITCH + 510, &mut back, false));
+        .aperture(&mut r.ram, 2, aperture_offset(510, 130), &mut back, false));
     assert_eq!(back, [7; 4]);
-    // Past the three tile columns of the descriptor there is nothing.
-    assert!(!r.e.cpu_window(&mut r.ram, 3 * 512, &mut [0], true));
+    assert!(r.e.aperture(
+        &mut r.ram,
+        2,
+        aperture_offset(100, 0),
+        &mut back[..1],
+        false
+    ));
+    assert_eq!(back[0], 0x5a);
+}
+
+#[test]
+fn an_aperture_takes_pixels_of_every_width_little_endian() {
+    let mut r = Rig::new();
+    for (depth, v) in [(2usize, 0xfffe_u32), (4, 0xf0e1_d2c3)] {
+        let at = aperture_offset(depth as u64 * 40, 3);
+        let mut b = v.to_le_bytes();
+        assert!(r.e.aperture(&mut r.ram, 2, at, &mut b[..depth], true));
+        assert_eq!(r.get(depth, 40, 3), v & (u32::MAX >> (32 - 8 * depth)));
+    }
+}
+
+#[test]
+fn the_pool_window_is_a_flat_run_of_the_pool() {
+    let mut r = Rig::new();
+    // Descriptor 0 is the pool, so id 0 is the offset into it, not a raster.
+    assert!(r.e.aperture(&mut r.ram, 0, 0x4_2010, &mut [9], true));
+    assert_eq!(r.ram.bytes[POOL as usize + 0x4_2010], 9);
+}
+
+#[test]
+fn an_aperture_past_its_buffer_is_not_backed_and_logged_once() {
+    let mut r = Rig::new();
+    // The screen has three tile columns of 512 bytes; id 5 has no descriptor.
+    for id in [2usize, 5] {
+        let at = if id == 2 {
+            aperture_offset(3 * 512, 0)
+        } else {
+            0
+        };
+        assert!(!r.e.aperture(&mut r.ram, id, at, &mut [0], true));
+        assert!(!r.e.aperture(&mut r.ram, id, at, &mut [0], false));
+    }
+    let n = r
+        .ram
+        .log
+        .iter()
+        .filter(|(k, _)| *k == LogKind::Unimp)
+        .count();
+    assert_eq!(n, 2);
 }
 
 /// The trace of an 8-bit fill and the front buffer it drew, as a PPM of 8 by

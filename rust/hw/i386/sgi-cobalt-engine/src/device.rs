@@ -25,7 +25,7 @@ use system::{
 use util::prelude::*;
 
 const REGS_SIZE: u64 = 0x19000;
-const CPU_WINDOW_SIZE: u64 = 16 << 20;
+const APERTURE_SIZE: u64 = 16 << 20;
 /// The `MemTxResult` of a transaction that worked; the bindings do not
 /// export it.
 const MEMTX_OK: MemTxResult = 0;
@@ -132,7 +132,13 @@ impl Memory for Guest<'_> {
 pub struct EngineState {
     parent_obj: ParentField<SysBusDevice>,
     regs_mr: MemoryRegion,
-    window_mr: MemoryRegion,
+    /// Windows onto the packet pool, the front buffer and the overlay and
+    /// its back buffer, then the pool's second view.
+    pool_mr: MemoryRegion,
+    front_mr: MemoryRegion,
+    overlay_mr: MemoryRegion,
+    overlay_back_mr: MemoryRegion,
+    pool_flush_mr: MemoryRegion,
     dma_mr: DmaLink,
     dma_as: DmaSpace,
     trace_path: TracePath,
@@ -189,32 +195,16 @@ impl EngineState {
         self.update_irq();
     }
 
-    fn window_read(&self, addr: hwaddr, size: u32) -> u64 {
+    /// The buffer with descriptor `ID`, as the CPU sees it.
+    fn aperture_read<const ID: usize>(&self, addr: hwaddr, size: u32) -> u64 {
         let mut buf = [0u8; 8];
-        let ok = self
-            .run(|e, guest| e.cpu_window(guest, addr, &mut buf[..size as usize], false))
-            .unwrap_or(false);
-        if !ok {
-            log_mask_ln!(
-                Log::GuestError,
-                "sgi-cobalt-engine: read of the CPU window at {addr:#x} is not backed by a buffer"
-            );
-            return 0;
-        }
+        self.run(|e, guest| e.aperture(guest, ID, addr, &mut buf[..size as usize], false));
         u64::from_le_bytes(buf)
     }
 
-    fn window_write(&self, addr: hwaddr, val: u64, size: u32) {
+    fn aperture_write<const ID: usize>(&self, addr: hwaddr, val: u64, size: u32) {
         let mut buf = val.to_le_bytes();
-        let ok = self
-            .run(|e, guest| e.cpu_window(guest, addr, &mut buf[..size as usize], true))
-            .unwrap_or(false);
-        if !ok {
-            log_mask_ln!(
-                Log::GuestError,
-                "sgi-cobalt-engine: write of the CPU window at {addr:#x} is not backed by a buffer"
-            );
-        }
+        self.run(|e, guest| e.aperture(guest, ID, addr, &mut buf[..size as usize], true));
     }
 
     unsafe fn init(mut this: ParentInit<Self>) {
@@ -226,16 +216,23 @@ impl EngineState {
                 .valid_sizes(4, 8)
                 .impl_sizes(4, 4)
                 .build();
-        static WINDOW_OPS: MemoryRegionOps<EngineState> =
-            MemoryRegionOpsBuilder::<EngineState>::new()
-                .read(&EngineState::window_read)
-                .write(&EngineState::window_write)
-                .little_endian()
-                .valid_sizes(1, 8)
-                .valid_unaligned()
-                .impl_sizes(1, 8)
-                .impl_unaligned()
-                .build();
+        macro_rules! aperture_ops {
+            ($id:literal) => {
+                MemoryRegionOpsBuilder::<EngineState>::new()
+                    .read(&EngineState::aperture_read::<$id>)
+                    .write(&EngineState::aperture_write::<$id>)
+                    .little_endian()
+                    .valid_sizes(1, 8)
+                    .valid_unaligned()
+                    .impl_sizes(1, 8)
+                    .impl_unaligned()
+                    .build()
+            };
+        }
+        static POOL_OPS: MemoryRegionOps<EngineState> = aperture_ops!(0);
+        static FRONT_OPS: MemoryRegionOps<EngineState> = aperture_ops!(2);
+        static OVERLAY_OPS: MemoryRegionOps<EngineState> = aperture_ops!(5);
+        static OVERLAY_BACK_OPS: MemoryRegionOps<EngineState> = aperture_ops!(6);
 
         MemoryRegion::init_io(
             &mut uninit_field_mut!(*this, regs_mr),
@@ -244,16 +241,44 @@ impl EngineState {
             REGS_SIZE,
         );
         MemoryRegion::init_io(
-            &mut uninit_field_mut!(*this, window_mr),
-            &WINDOW_OPS,
-            "sgi-cobalt-engine.cpu-window",
-            CPU_WINDOW_SIZE,
+            &mut uninit_field_mut!(*this, pool_mr),
+            &POOL_OPS,
+            "sgi-cobalt-engine.pool",
+            APERTURE_SIZE,
+        );
+        MemoryRegion::init_io(
+            &mut uninit_field_mut!(*this, front_mr),
+            &FRONT_OPS,
+            "sgi-cobalt-engine.front",
+            APERTURE_SIZE,
+        );
+        MemoryRegion::init_io(
+            &mut uninit_field_mut!(*this, overlay_mr),
+            &OVERLAY_OPS,
+            "sgi-cobalt-engine.overlay",
+            APERTURE_SIZE,
+        );
+        MemoryRegion::init_io(
+            &mut uninit_field_mut!(*this, overlay_back_mr),
+            &OVERLAY_BACK_OPS,
+            "sgi-cobalt-engine.overlay-back",
+            APERTURE_SIZE,
+        );
+        MemoryRegion::init_io(
+            &mut uninit_field_mut!(*this, pool_flush_mr),
+            &POOL_OPS,
+            "sgi-cobalt-engine.pool-flush",
+            APERTURE_SIZE,
         );
     }
 
     fn post_init(&self) {
         self.init_mmio(&self.regs_mr);
-        self.init_mmio(&self.window_mr);
+        self.init_mmio(&self.pool_mr);
+        self.init_mmio(&self.front_mr);
+        self.init_mmio(&self.overlay_mr);
+        self.init_mmio(&self.overlay_back_mr);
+        self.init_mmio(&self.pool_flush_mr);
         self.init_irq(&self.irq);
     }
 

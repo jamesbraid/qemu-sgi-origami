@@ -29,6 +29,8 @@
 #define CAUSE_IDLE 0x20000000u
 #define LINK_OWNED 1
 #define LINK_INTERRUPT 2
+#define APERTURE(id) (0x80000000ULL + ((uint64_t)(id) << 24))
+#define POOL_FLUSH 0xc0000000ULL
 
 static char *tmp_dir;
 static char *log_path;
@@ -242,6 +244,98 @@ static void interrupt_and_chain(void)
     qtest_quit(qts);
 }
 
+static bool log_lacks(const char *text)
+{
+    g_autofree char *contents = NULL;
+
+    return g_file_get_contents(log_path, &contents, NULL, NULL) &&
+           !strstr(contents, text);
+}
+
+/*
+ * The writes one start-up of the NT miniport makes to the window, in its
+ * order: 64 descriptors and 2048 table entries for the pool, 16 table
+ * entries, descriptor 0 and three control words, then 2016 table entries and
+ * descriptor 2 when it maps the screen. 4149 in all, and none is logged.
+ */
+static void driver_init(void)
+{
+    QTestState *qts = start("");
+    unsigned writes = 0;
+
+    qtest_irq_intercept_in(qts, COBALT);
+    for (unsigned i = 0; i < 64; i++) {
+        wr(qts, DESC(i), 0x5200);
+        writes++;
+    }
+    for (unsigned i = 0; i < 2048; i++) {
+        wr(qts, TLB(i), POOL >> 12);
+        writes++;
+    }
+    for (unsigned i = 0; i < 16; i++) {
+        wr(qts, TLB(i), (POOL >> 12) + 256 * i);
+        writes++;
+    }
+    wr(qts, DESC(0), 0x5200);
+    wr(qts, EXEC, 0xfffff040);
+    wr(qts, CAUSE, 0);
+    wr(qts, ENABLE, 0x60000000);
+    writes += 4;
+    wr(qts, DESC(2), (32 << 21) | (3 << 14) | (1 << 13) | (2 << 10));
+    for (unsigned i = 32; i < 2048; i++) {
+        wr(qts, TLB(i), i < 56 ? (SCREEN >> 12) + 16 * (i - 32) : POOL >> 12);
+        writes++;
+    }
+    writes++;
+    g_assert_cmpuint(writes, ==, 4149);
+    g_assert_cmphex(rd(qts, EXEC), ==, 0xfffff000);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_false(qtest_get_irq(qts, LINE));
+    qtest_quit(qts);
+    g_assert_true(log_lacks("sgi-cobalt-engine"));
+}
+
+/* The four 16 MiB windows, and the pool's second view, onto the buffers. */
+static void apertures(void)
+{
+    QTestState *qts = start("");
+    uint8_t pixels[4];
+
+    buffers(qts);
+    /* A byte, a half word and a word at pixel (515, 130) of the screen. */
+    qtest_writeb(qts, APERTURE(2) + (130 << 13) + 515, 0x11);
+    qtest_writew(qts, APERTURE(2) + (130 << 13) + 516, 0x3322);
+    qtest_writel(qts, APERTURE(2) + (131 << 13) + 510, 0x77665544);
+    g_assert_cmphex(byte_at(qts, screen_at(515, 130)), ==, 0x11);
+    g_assert_cmphex(byte_at(qts, screen_at(516, 130)), ==, 0x22);
+    g_assert_cmphex(byte_at(qts, screen_at(517, 130)), ==, 0x33);
+    /* The word crosses a tile column: bytes 510 and 511, then 512 and 513. */
+    g_assert_cmphex(byte_at(qts, screen_at(510, 131)), ==, 0x44);
+    g_assert_cmphex(byte_at(qts, screen_at(512, 131)), ==, 0x66);
+    /* What the engine's tiles hold is what a read sees. */
+    qtest_memwrite(qts, screen_at(100, 3), "\xa1\xa2\xa3\xa4", 4);
+    g_assert_cmphex(qtest_readl(qts, APERTURE(2) + (3 << 13) + 100), ==,
+                    0xa4a3a2a1);
+    qtest_memread(qts, screen_at(515, 130), pixels, 3);
+    g_assert_cmphex(qtest_readw(qts, APERTURE(2) + (130 << 13) + 515), ==,
+                    pixels[0] | pixels[1] << 8);
+    /* The pool is flat, and its second view is the same memory. */
+    qtest_writel(qts, APERTURE(0) + 0x42010, 0xcafe0001);
+    g_assert_cmphex(qtest_readl(qts, POOL + 0x42010), ==, 0xcafe0001);
+    g_assert_cmphex(qtest_readl(qts, POOL_FLUSH + 0x42010), ==, 0xcafe0001);
+    qtest_writel(qts, POOL_FLUSH + 0x42014, 0xcafe0002);
+    g_assert_cmphex(qtest_readl(qts, APERTURE(0) + 0x42014), ==, 0xcafe0002);
+    /* Past the screen's three tile columns, and on a buffer with no
+     * descriptor, nothing is backed: reads give 0 and the log says so once. */
+    qtest_writel(qts, APERTURE(2) + 3 * 512, 1);
+    g_assert_cmphex(qtest_readl(qts, APERTURE(2) + 3 * 512), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, APERTURE(5)), ==, 0);
+    qtest_writel(qts, APERTURE(6), 1);
+    g_assert_true(log_has("aperture window 2 at 0x600 is not backed"));
+    g_assert_true(log_has("aperture window 5 at 0x0 is not backed"));
+    qtest_quit(qts);
+}
+
 static void trace_file(void)
 {
     g_autofree char *path = g_strdup_printf("%s/trace", tmp_dir);
@@ -337,6 +431,8 @@ int main(int argc, char **argv)
     tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
     qtest_add_func("/sgi-cobalt-engine/registers", registers);
+    qtest_add_func("/sgi-cobalt-engine/driver-init", driver_init);
+    qtest_add_func("/sgi-cobalt-engine/apertures", apertures);
     qtest_add_func("/sgi-cobalt-engine/fill-by-dma", fill_by_dma);
     qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
