@@ -74,6 +74,7 @@ struct LithiumBridge {
     MemoryRegion *dma_mr;
     MemoryRegion window;
     MemoryRegion pci_mem;
+    MemoryRegion pci_abort;
     MemoryRegion cpu_mem;
     MemoryRegion pci_io;
     MemoryRegion cpu_io;
@@ -420,6 +421,26 @@ static const MemoryRegionOps generation_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
+/* PCI memory no device claims is a master abort: reads return all ones. */
+static uint64_t abort_read(void *opaque, hwaddr addr, unsigned size)
+{
+    lithium_unimp("unclaimed PCI memory", addr, size, false);
+    return MAKE_64BIT_MASK(0, size * 8);
+}
+
+static void abort_write(void *opaque, hwaddr addr, uint64_t val,
+                        unsigned size)
+{
+    lithium_unimp("unclaimed PCI memory", addr, size, true);
+}
+
+static const MemoryRegionOps abort_ops = {
+    .read = abort_read,
+    .write = abort_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+};
+
 static void bridge_reset_hold(Object *obj, ResetType type)
 {
     LithiumBridge *b = SGI_LITHIUM_BRIDGE(obj);
@@ -439,6 +460,9 @@ static void bridge_init(Object *obj)
                           "sgi-lithium-bridge.window", WINDOW_SIZE);
     memory_region_init(&b->pci_mem, obj, "sgi-lithium-bridge.pci-mem",
                        4 * GiB);
+    memory_region_init_io(&b->pci_abort, obj, &abort_ops, b,
+                          "sgi-lithium-bridge.master-abort", 4 * GiB);
+    memory_region_add_subregion_overlap(&b->pci_mem, 0, &b->pci_abort, -1);
     memory_region_init_alias(&b->cpu_mem, obj, "sgi-lithium-bridge.cpu-mem",
                              &b->pci_mem, PCI_MEM_BASE, PCI_MEM_SIZE);
     memory_region_init(&b->pci_io, obj, "sgi-lithium-bridge.pci-io",
