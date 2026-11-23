@@ -1533,6 +1533,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``ip35-prom-6.210``
    *IP35 PROM*. Silicon Graphics. Firmware, cited by address. For Origin 300, Origin 350, Onyx 350, Fuel and Tezro IP35-family node boards. Version 6.210. Banner ``SGI Version 6.210  built 02:33:51 PM Aug 26, 2004``. Found on IRIX 6.5.30 installation media, /usr/cpu/firmware/ip35prom.img. Hashed as the payload image. SHA-256 ``554924380189a03a512156af2faa38344902f251b49fd5c80c253c23ecaff27b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-ip35-ql-6-5-30:
+
+``ip35-ql-6.5.30``
+   *IRIX QLogic SCSI driver object for IP35*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 ISP12160 SCSI driver on the IP35 family. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's QLogic driver object; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``6d95ec4c32d288ce31a4ab38142db0154c22189736df282ae2ae393e7e22e23a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-irix-pcibr-6-5-30:
 
 ``irix-pcibr-6.5.30``

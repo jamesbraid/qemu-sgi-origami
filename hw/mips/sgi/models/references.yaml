@@ -2933,3 +2933,15 @@ firmware:
       distribution: "IRIX 6.5.30 installation media, the IP35 kernel's PIC driver object; addresses are offsets into the object's text section"
       image: container
       sha256: 4ccc69e42c0fde78fe7d49e2c67a1095131022d33d24fa48caf131238ca9f188
+  ip35-ql-6.5.30:
+    title: "IRIX QLogic SCSI driver object for IP35"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "IRIX 6.5.30 ISP12160 SCSI driver on the IP35 family"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30 installation media, the IP35 kernel's QLogic driver object; addresses are offsets into the object's text section"
+      image: container
+      sha256: 6d95ec4c32d288ce31a4ab38142db0154c22189736df282ae2ae393e7e22e23a

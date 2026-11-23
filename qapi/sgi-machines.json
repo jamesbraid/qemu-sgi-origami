@@ -1213,10 +1213,10 @@
 #
 # @pic-rev3-enclosure-experimental:
 #     IX-brick and PX-brick software policy: the PIC register layout
-#     at revision 3 and the processor byte-lane rule, with none of
-#     the other IP53 compatibility behaviours, and packets carried
-#     through the enclosure's crossbar rather than a direct Bedrock
-#     peer.  Hardware remains unknown.
+#     at revision 3, the processor byte-lane rule and 64-bit direct
+#     DMA, with none of the other IP53 compatibility behaviours, and
+#     packets carried through the enclosure's crossbar rather than
+#     a direct Bedrock peer.  Hardware remains unknown.
 #
 # @pic-rev3-shub-compat:
 #     Altix 350 compatibility policy: the IP53 compatibility policy

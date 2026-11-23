@@ -1214,10 +1214,10 @@ All six heads run ``pic-rev3-enclosure-experimental``: the PIC register
 layout at revision 3, configuration device 0 reserved, the direct 32-bit
 DMA window and the ``DIR_MAP`` field rule, and none of the IP53
 compatibility behaviours (no held-input reassertion, no IP35 PROM reset
-values or masks, no 32-bit control writes, no direct64 decode), except
-the processor byte-lane rule (:ref:`sgi-pic-pio-lanes`: the kernel's
-expectation of it is a *software expectation*, the model's placement
-*inferred*). Head 0
+values or masks, no 32-bit control writes), except the processor
+byte-lane rule (:ref:`sgi-pic-pio-lanes`: the kernel's expectation of it is
+a *software expectation*, the model's placement *inferred*) and 64-bit
+direct DMA (:ref:`sgi-pic-direct64`). Head 0
 drives the lower-numbered bus. INTA of configuration device *d* drives
 interrupt input *d* - 1; INTB to INTD reach no input and are logged. A
 failed DMA send is logged by the PIC from its own result.
@@ -1988,12 +1988,14 @@ those boards, and the brick's L1 takes the Ethernet station address the way
 an I-brick's does. The PROM 6.210 reaches the menu with ``ALL DIAGS
 PASSED``; ``hinv -v`` lists ``IXBRICK Bridge, Module 001c07`` with an IOC4,
 its ATA function, a SCSI adapter at PCI id 3 and a GigE adapter at PCI id
-4 on widget 12, and bridges at widgets 13 and 15. IRIX 6.5.30 gets past the
-IOC4 serial reset, then stalls (*observed*, a model run, not hardware): the
-kernel's first mailbox command to the ISP12160 loads its RAM from a 64-bit
-direct DMA address, which the enclosure profile does not decode, so the
-command fails with host interface error ``0x4002`` and the boot goes idle
-before the root disk is mounted.
+4 on widget 12, and bridges at widgets 13 and 15. A model run of IRIX 6.5.30
+got past the IOC4 serial reset and stalled at the kernel's first mailbox
+command to the ISP12160, which loads the card's RAM through a 64-bit direct
+DMA address (*observed*, not hardware): the enclosure profile did not decode
+it then, so the command failed with host interface error ``0x4002`` and the
+boot went idle before the root disk. The profile decodes it now
+(:ref:`sgi-pic-direct64`); no IRIX run has been made since, so how far it
+boots is *unknown*.
 
 The enclosure's PCI functions are built on the outer PIC's own head by a
 new path, since the IP53 PIC-host path takes only an Origin 350 or Tezro
