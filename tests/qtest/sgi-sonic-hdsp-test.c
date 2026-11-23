@@ -31,7 +31,7 @@
  * on the JIT. SONIC_HDSP_EXACT=1 sets x-dsp-exact (with the JIT) on every
  * card, and SONIC_HDSP_WORKERS=n x-dsp-workers there. SONIC_HDSP_THREADS=1
  * gives every core a thread, parked, with x-dsp-sync running the cores from
- * a slice timer.
+ * a slice timer. tests/qtest/meson.build runs the binary in several modes.
  */
 static bool live_threads;   /* the threads/live copies: real threads */
 static QTestState *hdsp_initf(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
@@ -3136,6 +3136,53 @@ static void test_exact_overrun_once(void)
 }
 
 /*
+ * A reset meets a run suspended mid-access. DSP 0's timer drives DMA into
+ * shared RAM, and a DMA write the refill hook fires past the slice's target
+ * waits for DSP 1, polling below it, so slices end with DSP 0 suspended
+ * inside a block. The reset must end that run before it frees the JIT's
+ * code (the crate aborts otherwise); DSP 0 then runs a new program.
+ */
+static void test_exact_reset_waiting(void)
+{
+    const uint32_t prog[] = { MOVEP_IPP(X_DTXS), 0xc0ffee, JMP(0x102) };
+
+    if (!have_jit()) {
+        return;
+    }
+    for (unsigned rep = 0; rep < 6; rep++) {
+        Card c = card_start(FW_PROXY, ",x-dsp-exact=on,x-dsp-idle-skip=off");
+        uint32_t a[0x30] = { 0 }, poll[0x10] = { 0 }, out[4];
+        unsigned i = 0, j = exact_wait_word(poll, 0, SHARED_FLAG);
+
+        PUT_QQ(a, i, X_TLR0, 0);
+        PUT_QQ(a, i, X_TCPR0, 5);
+        PUT_PP(a, i, X_DSR_CH(0), DATA_AT);
+        PUT_PP(a, i, X_DDR_CH(0), 0xfff020);
+        PUT_PP(a, i, X_DCO_CH(0), 0xffff);
+        PUT_PP(a, i, X_DCR_CH(0), DCR(DRS_TIMER0, DAM_NONE_NONE, SP_X, SP_X));
+        PUT_QQ(a, i, X_TCSR0, 0x201);                   /* TE, TRM */
+        a[i] = JMP(0x100 + i);
+        i++;
+        a[DATA_AT - 0x100] = 0x123456;
+        card_boot(&c);
+        dsp_release(&c, 0);
+        dsp_release(&c, 1);
+        dsp_boot(&c, 1, 0x100, poll, j);
+        dsp_boot(&c, 0, 0x100, a, DATA_AT - 0x100 + 1);
+        qtest_clock_step(c.qts, 2 * 1000 * 1000 + rep * 100 * 1000);
+        wrb(&c, 0x6000000 + GLUE_RESET_BYTE,
+            rdb(&c, 0x6000000 + GLUE_RESET_BYTE) | 1);
+        qtest_clock_step(c.qts, 50 * 1000);
+        dsp_release(&c, 0);
+        dsp_boot(&c, 0, 0x100, prog, ARRAY_SIZE(prog));
+        qtest_clock_step(c.qts, 1000 * 1000);
+        g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
+        g_assert_cmphex(out[0], ==, 0xc0ffee);
+        card_quit(&c);
+    }
+}
+
+/*
  * ESSI0's port C pin PC1 as a GPIO input reads high (the monitor's frame
  * loop waits for it); made an output it reads what was written.
  */
@@ -5556,6 +5603,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/exact/uncounted-timer",
                    test_exact_uncounted_timer);
     qtest_add_func("/sgi-sonic-hdsp/exact/host-read", test_exact_host_read);
+    qtest_add_func("/sgi-sonic-hdsp/exact/reset-waiting",
+                   test_exact_reset_waiting);
     qtest_add_data_func("/sgi-sonic-hdsp/threads/refills",
                         THREADS ",x-dsp-sync=on", test_dsp_refills);
     add_dsp("dsp/essi0-pc1", test_dsp_essi0_pc1);

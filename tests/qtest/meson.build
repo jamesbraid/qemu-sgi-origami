@@ -89,9 +89,13 @@ slow_qtests = {
   # 45.6 s alone at load average 118, 2026-10-24 (30 s on a quiet host);
   # three times the loaded figure, rounded up.
   'sgi-machine-storage-test': 150,
-  # 117 cases, each starting its own emulator: 241 s alone at load average
-  # 150 (258 s at 140, 2026-11-19); three times the slower figure, rounded up.
-  'sgi-sonic-hdsp-test': 780,
+  # 153 cases, each starting its own emulator, the 25 exact ones included:
+  # 342 s at load average 330 with the three modes below beside it, and
+  # those 438-440 s (2026-11-23); three times each figure, rounded up.
+  'sgi-sonic-hdsp-test': 1030,
+  'sgi-sonic-hdsp-test-jit': 1320,
+  'sgi-sonic-hdsp-test-exact': 1320,
+  'sgi-sonic-hdsp-test-exact-workers': 1320,
   'sgi-mgras-board-test': 670,
   'sgi-mgras-fifo-test': 190,
   'sgi-mgras-gl-draw-test': 760,
@@ -1283,5 +1287,31 @@ foreach dir : target_dirs
          priority: test == 'sgi-replay-test' ? 1100 :
                    slow_qtests.get(test, 60),
          suite: groups.keys().length() > 0 ? [] : test_suites)
+
+    # The Sonic HDSP cases again on the JIT, under x-dsp-exact and with its
+    # helper threads: the plain run takes the default interpreter. Slow, so
+    # the quick setup leaves them to the full run.
+    if target_base == 'mips64' and test == 'sgi-sonic-hdsp-test' and \
+       dsp56300_jit.found()
+      foreach variant, venv : {
+          'jit': {'SONIC_HDSP_ENGINE': 'jit'},
+          'exact': {'SONIC_HDSP_ENGINE': 'jit', 'SONIC_HDSP_EXACT': '1'},
+          'exact-workers': {'SONIC_HDSP_ENGINE': 'jit', 'SONIC_HDSP_EXACT': '1',
+                            'SONIC_HDSP_WORKERS': '2'}}
+        variant_env = qtest_env
+        foreach k, v : venv
+          variant_env.set(k, v)
+        endforeach
+        test('qtest-@0@/@1@-@2@'.format(target_base, test, variant),
+             qtest_executables[test],
+             depends: [test_deps, qtest_emulator, emulator_modules],
+             env: variant_env,
+             args: test_args,
+             protocol: 'tap',
+             timeout: slow_qtests.get(test + '-' + variant),
+             priority: slow_qtests.get(test + '-' + variant),
+             suite: test_suites + ['slow'])
+      endforeach
+    endif
   endforeach
 endforeach
