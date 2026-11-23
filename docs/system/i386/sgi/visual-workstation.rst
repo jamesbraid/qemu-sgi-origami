@@ -1074,7 +1074,17 @@ outside 1998 to 2040 counts too (*software expectation*, PROM 1.1005, chips
 ``3bed10c1d586``). With the stock environment, ``console=g``, the PROM takes
 the display: it programs Arsenic for 1024 by 768 at 75 Hz, draws its screen
 at ``0x2000000``, prints nothing on the serial port and waits for a keyboard
-key at its Esc prompt without running the embedded BIOS (*observed*).
+key at its Esc prompt without running the embedded BIOS on the model. To get
+that console, boot the stock image from ``-drive if=pflash`` (``-bios`` fills
+an erased environment with ``console=d``). The PROM reads its keyboard from
+USB: a trace of the PS/2 controller's data and command accesses over that
+run was empty, and Esc reached it only through ``-device usb-kbd`` on the PIIX4's
+USB controller. With it, Esc clears the report, a dialog says
+"Failed to start system: Unable to load bootfile", and the next key shows the
+"Silicon Graphics 320 Visual Workstation" welcome menu. Keys after that, and
+``-device usb-mouse``, changed nothing on the screen in the runs made: the
+mouse sat behind a hub that the PROM never gave an address (*observed*, cause
+*unknown*).
 Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
