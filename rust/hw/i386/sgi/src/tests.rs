@@ -14,11 +14,26 @@ const TEXTURE: u64 = 0x80_0000;
 // Packet headers the display driver writes.
 const H_PRIM: u32 = 0x1800_2020;
 const H_PORT: u32 = 0x18a3_3060;
+const H_PORT_TEX: u32 = 0x18a3_3068;
 const H_COLOUR: u32 = 0x18e8_4020;
+const H_BACKGROUND: u32 = 0x91ca_1020;
 const H_MODE: u32 = 0x8000_3020;
+const H_FORMAT: u32 = 0x91aa_0020;
+const H_LOGIC: u32 = 0x92ca_9020;
+const H_CLEAR: u32 = 0x99ce_00a0;
+const H_TEX: u32 = 0x93cc_0080;
+const H_BIAS: u32 = 0x0423_0040;
+const H_KEY: u32 = 0x924a_5040;
 const H_ORIGIN: u32 = 0x9845_b020;
 const H_CHAIN: u32 = 0x9700_0040;
 const H_STIPPLE: u32 = 0x04a4_2040;
+const H_LINE_REPEAT: u32 = 0x0464_0020;
+const H_LINE_PATTERN: u32 = 0x0484_1020;
+
+const FMT8: u32 = 0;
+const FMT16: u32 = 0x1200_0000;
+const FMT32: u32 = 0x2400_0000;
+const FRONT: u32 = 2 << 19;
 
 struct Ram {
     bytes: Vec<u8>,
@@ -99,6 +114,11 @@ impl Rig {
         (SCREEN + tile * 0x10000 + (y % 128) * 512 + x % 512) as usize
     }
 
+    fn put(&mut self, depth: usize, x: u64, y: u64, v: u32) {
+        let a = Self::screen_at(x * depth as u64, y);
+        self.ram.bytes[a..a + depth].copy_from_slice(&v.to_le_bytes()[..depth]);
+    }
+
     fn get(&self, depth: usize, x: u64, y: u64) -> u32 {
         let a = Self::screen_at(x * depth as u64, y);
         let mut b = [0u8; 4];
@@ -137,6 +157,516 @@ impl Rig {
         let at = POOL as usize + pos as usize * 32 + 8;
         self.ram.bytes[at] & 1 != 0
     }
+}
+
+/// A rectangle as four port A vertices under the given primitive word.
+fn rect(prim: u32, l: i32, t: i32, r: i32, b: i32) -> Vec<u32> {
+    let mut p = vec![H_PRIM, prim];
+    for (x, y) in [(l, t), (r, t), (r, b), (l, b)] {
+        p.extend([H_PORT, f(x), f(y)]);
+    }
+    p
+}
+
+fn setup(fmt: u32, mode: u32) -> Vec<u32> {
+    vec![H_FORMAT, fmt | FRONT, H_MODE, mode]
+}
+
+#[test]
+fn quad_covers_left_top_inclusive_right_bottom_exclusive() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 0x77]);
+    p.extend(rect(0xa000_0000, 5, 7, 8, 9));
+    r.run(&p);
+    for y in 6..10 {
+        for x in 4..9 {
+            let inside = (5..8).contains(&x) && (7..9).contains(&y);
+            assert_eq!(r.get(1, x, y), if inside { 0x77 } else { 0 }, "{x},{y}");
+        }
+    }
+}
+
+#[test]
+fn rectangles_are_cut_at_the_buffer_origin() {
+    let mut r = Rig::new();
+    fill_gradient(&mut r, 1, 8, 8);
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 0x66]);
+    p.extend(rect(0xa000_0000, -3, -2, 2, 1));
+    // A copy that starts left of the buffer still lines the texels up.
+    p.extend(setup(FMT8, mode::TEXTURE | mode::PIXEL_XFER));
+    p.extend([
+        H_TEX,
+        FMT8 | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0.5f32.to_bits(),
+        0.5f32.to_bits(),
+    ]);
+    p.extend(copy(0x8000_0000, 4, 1, (2, 3), (-1, 20)));
+    r.run(&p);
+    assert_eq!(
+        [r.get(1, 0, 0), r.get(1, 1, 0), r.get(1, 2, 0)],
+        [0x66, 0x66, 3]
+    );
+    assert_eq!(r.get(1, 0, 1), 17);
+    // Source texels 2 to 5 of row 3 go to x -1 to 2: the first is lost.
+    let row: Vec<u32> = (0..4).map(|x| r.get(1, x, 20)).collect();
+    assert_eq!(row, [52, 53, 54, 0]);
+}
+
+#[test]
+fn fill_crosses_tiles() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT32, 0);
+    // Pixels 126..130 span the 512-byte tile edge; rows 127 and 128 the
+    // tile row edge.
+    p.extend([H_COLOUR, 0xaabb_cc00]);
+    p.extend(rect(0xa000_0000, 126, 127, 130, 129));
+    r.run(&p);
+    for (x, y) in [(126, 127), (129, 127), (126, 128), (129, 128)] {
+        assert_eq!(r.get(4, x, y), 0xaabb_cc00);
+    }
+    assert_eq!(r.get(4, 125, 127), 0);
+    assert_eq!(r.get(4, 130, 128), 0);
+}
+
+#[test]
+fn colours_reach_memory_as_each_depth_lays_them_out() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT16, 0);
+    // White, spread as the driver spreads a 16-bit colour.
+    p.extend([H_COLOUR, 0xf8f8_f800]);
+    p.extend(rect(0xa000_0000, 0, 0, 2, 1));
+    r.run(&p);
+    assert_eq!(r.get(2, 0, 0), 0xfffe);
+    assert_eq!(r.get(2, 1, 0), 0xfffe);
+    assert_eq!(r.get(2, 2, 0), 0);
+}
+
+/// The 16 operations as the formulas a reader of the table would write.
+fn expect_rop(op: u32, s: u32, d: u32) -> u32 {
+    match op {
+        0 => 0,
+        1 => s & d,
+        2 => s & !d,
+        3 => s,
+        4 => !s & d,
+        5 => d,
+        6 => s ^ d,
+        7 => s | d,
+        8 => !(s | d),
+        9 => !(s ^ d),
+        10 => !d,
+        11 => s | !d,
+        12 => !s,
+        13 => !s | d,
+        14 => !(s & d),
+        _ => u32::MAX,
+    }
+}
+
+#[test]
+fn every_rop_at_three_depths() {
+    for (depth, fmt, mask, src, dst) in [
+        (1usize, FMT8, 0xffu32, 0xc3u32, 0x5a),
+        (2, FMT16, 0xffff, 0xf800_0000, 0x0000_07c0),
+        (4, FMT32, u32::MAX, 0x1234_5600, 0x89ab_cd00),
+    ] {
+        for op in 0..16u32 {
+            let mut r = Rig::new();
+            let pixel_dst = match depth {
+                2 => 0x07c0,
+                _ => dst,
+            };
+            let pixel_src = match depth {
+                2 => 0xf800,
+                _ => src,
+            };
+            for x in 0..2 {
+                r.put(depth, x, 0, pixel_dst);
+            }
+            let mut p = setup(fmt, mode::LOGIC_OP);
+            p.extend([H_LOGIC, op << 28, H_COLOUR, src]);
+            p.extend(rect(0xa000_0000, 0, 0, 2, 1));
+            r.run(&p);
+            let want = expect_rop(op, pixel_src, pixel_dst) & mask;
+            assert_eq!(r.get(depth, 0, 0), want, "depth {depth} op {op}");
+            assert_eq!(r.get(depth, 1, 0), want, "depth {depth} op {op}");
+            assert_eq!(r.get(depth, 2, 0), 0, "depth {depth} op {op} outside");
+        }
+    }
+}
+
+#[test]
+fn clear_masks_replication_and_edges() {
+    let mut r = Rig::new();
+    // 8 bits: columns 1 to 3 of row 2. Left edge keeps bytes from 5 up, the
+    // right edge bytes below 3, the middle all of them.
+    r.run(&[
+        H_CLEAR,
+        2,
+        !0u32 << 5,
+        0x4242_4242,
+        2 << 16 | 1,
+        2 << 16 | 1,
+        H_CLEAR,
+        2,
+        u32::MAX,
+        0x4242_4242,
+        2 << 16 | 2,
+        2 << 16 | 2,
+        H_CLEAR,
+        2,
+        !(u32::MAX << 3),
+        0x4242_4242,
+        2 << 16 | 3,
+        2 << 16 | 3,
+    ]);
+    for x in 0..4 * 32u64 {
+        let set = match x / 32 {
+            1 => x % 32 >= 5,
+            2 => true,
+            3 => x % 32 < 3,
+            _ => false,
+        };
+        assert_eq!(r.get(1, x, 2), if set { 0x42 } else { 0 }, "x {x}");
+    }
+    assert_eq!(r.get(1, 40, 1), 0);
+    assert_eq!(r.get(1, 40, 3), 0);
+}
+
+#[test]
+fn clear_repeats_a_16_bit_value_and_keeps_bytes_the_mask_spares() {
+    let mut r = Rig::new();
+    for x in 0..32 {
+        r.put(1, x, 0, 0xee);
+    }
+    // Only the odd bytes are written: the high byte of each 16-bit pixel.
+    r.run(&[H_CLEAR, 2, 0xaaaa_aaaa, 0x1234_1234, 0, 0]);
+    for x in 0..32u64 {
+        let want = if x % 2 == 1 { 0x12 } else { 0xee };
+        assert_eq!(r.get(1, x, 0), want, "byte {x}");
+    }
+}
+
+#[test]
+fn clear_spans_tile_rows_and_columns() {
+    let mut r = Rig::new();
+    // Columns 15 to 16 straddle the first tile column edge (16 columns of
+    // 32 bytes make 512); rows 127 to 128 the tile row edge.
+    r.run(&[
+        H_CLEAR,
+        2,
+        u32::MAX,
+        0x0909_0909,
+        127 << 16 | 15,
+        128 << 16 | 16,
+    ]);
+    for (x, y) in [(480, 127), (543, 127), (480, 128), (543, 128)] {
+        assert_eq!(r.get(1, x, y), 9, "{x},{y}");
+    }
+    assert_eq!(r.get(1, 479, 127), 0);
+    assert_eq!(r.get(1, 544, 128), 0);
+}
+
+fn copy_setup(fmt: u32, extra_mode: u32) -> Vec<u32> {
+    let mut p = setup(fmt, mode::TEXTURE | mode::PIXEL_XFER | extra_mode);
+    p.extend([
+        H_TEX,
+        fmt | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        f32::to_bits(0.5),
+        f32::to_bits(0.5),
+    ]);
+    p
+}
+
+/// A copy of `w` by `h` pixels from `(sx, sy)` to `(dx, dy)`.
+fn copy(prim: u32, w: i32, h: i32, s: (i32, i32), d: (i32, i32)) -> Vec<u32> {
+    let mut p = vec![H_PRIM, prim];
+    for (ox, oy) in [(0, 0), (w, 0), (w, h), (0, h)] {
+        p.extend([
+            H_PORT_TEX,
+            f(d.0 + ox),
+            f(d.1 + oy),
+            f(s.0 + ox),
+            f(s.1 + oy),
+        ]);
+    }
+    p
+}
+
+fn fill_gradient(r: &mut Rig, depth: usize, w: u64, h: u64) {
+    for y in 0..h {
+        for x in 0..w {
+            r.put(depth, x, y, (y * 16 + x + 1) as u32);
+        }
+    }
+}
+
+#[test]
+fn copy_moves_pixels() {
+    let mut r = Rig::new();
+    fill_gradient(&mut r, 1, 8, 8);
+    let mut p = copy_setup(FMT8, 0);
+    p.extend(copy(0x8000_0000, 4, 3, (1, 2), (100, 50)));
+    r.run(&p);
+    for y in 0..3 {
+        for x in 0..4 {
+            assert_eq!(r.get(1, 100 + x, 50 + y), r.get(1, 1 + x, 2 + y), "{x},{y}");
+        }
+    }
+    assert_eq!(r.get(1, 104, 50), 0);
+    assert_eq!(r.get(1, 100, 53), 0);
+}
+
+#[test]
+fn overlapping_copies_behave_as_memmove() {
+    for (dx, dy) in [(3i32, 2i32), (-3, -2), (3, -2), (-3, 2), (5, 0), (0, -4)] {
+        let mut r = Rig::new();
+        fill_gradient(&mut r, 1, 16, 16);
+        let before: Vec<Vec<u32>> = (0..16)
+            .map(|y| (0..16).map(|x| r.get(1, x, y)).collect())
+            .collect();
+        let mut p = copy_setup(FMT8, 0);
+        p.extend(copy(0x8000_0500, 6, 6, (5, 5), (5 + dx, 5 + dy)));
+        r.run(&p);
+        for y in 0..6i32 {
+            for x in 0..6i32 {
+                let got = r.get(1, (5 + dx + x) as u64, (5 + dy + y) as u64);
+                assert_eq!(
+                    got,
+                    before[(5 + y) as usize][(5 + x) as usize],
+                    "{dx},{dy} {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn copy_with_a_rop_combines_source_and_destination() {
+    let mut r = Rig::new();
+    for x in 0..4 {
+        r.put(1, x, 0, 0xf0);
+        r.put(1, x, 5, 0x3c);
+    }
+    let mut p = copy_setup(FMT8, mode::LOGIC_OP);
+    p.extend([H_LOGIC, 6 << 28]);
+    p.extend(copy(0x8000_0000, 4, 1, (0, 0), (0, 5)));
+    r.run(&p);
+    assert_eq!(r.get(1, 0, 5), 0xf0 ^ 0x3c);
+    assert_eq!(r.get(1, 3, 5), 0xf0 ^ 0x3c);
+}
+
+#[test]
+fn colour_key_skips_pixels_equal_to_the_key() {
+    let mut r = Rig::new();
+    // Source row: red, key colour, red, key colour at 16 bits.
+    let (red, key) = (0xf800u32, 0x0840u32);
+    for (x, v) in [(0, red), (1, key), (2, red), (3, key)] {
+        r.put(2, x, 0, v);
+    }
+    for x in 0..4 {
+        r.put(2, x, 3, 0x07c0);
+    }
+    let mut p = copy_setup(FMT16, mode::COLOUR_TEST);
+    // Not-equal on the three colour channels; the key spread to 8 bits.
+    p.extend([H_KEY, 0x7a00_0000, 0x0808_0000]);
+    p.extend(copy(0x8000_0000, 4, 1, (0, 0), (0, 3)));
+    r.run(&p);
+    assert_eq!(r.get(2, 0, 3), red);
+    assert_eq!(r.get(2, 1, 3), 0x07c0);
+    assert_eq!(r.get(2, 2, 3), red);
+    assert_eq!(r.get(2, 3, 3), 0x07c0);
+}
+
+#[test]
+fn stretch_picks_the_nearest_texel() {
+    let mut r = Rig::new();
+    for x in 0..4 {
+        r.put(1, x, 0, 10 + x as u32);
+    }
+    let mut p = setup(FMT8, mode::TEXTURE | mode::PIXEL_XFER);
+    p.extend([H_TEX, FMT8 | FRONT, 0, 0, 0, H_BIAS, 0, 0]);
+    // Source 4 by 1 stretched to 8 by 2 at (20, 4).
+    p.extend([H_PRIM, 0x8000_0000]);
+    for (x, y, s, t) in [(20, 4, 0, 0), (28, 4, 4, 0), (28, 6, 4, 1), (20, 6, 0, 1)] {
+        p.extend([H_PORT_TEX, f(x), f(y), f(s), f(t)]);
+    }
+    r.run(&p);
+    for y in 4..6 {
+        for x in 0..8u64 {
+            assert_eq!(r.get(1, 20 + x, y), 10 + (x / 2) as u32, "{x},{y}");
+        }
+    }
+}
+
+#[test]
+fn pattern_fill_aligns_to_the_destination() {
+    let mut r = Rig::new();
+    // An 8 by 8 brush in the texture buffer: texel (x, y) is 16 y + x + 1.
+    for y in 0..8u64 {
+        for x in 0..8u64 {
+            r.ram.bytes[TEXTURE as usize + (y * 128 + x) as usize] = (y * 16 + x + 1) as u8;
+        }
+    }
+    let mut p = setup(FMT8, mode::TEXTURE);
+    // Texture 12, an 8 by 8 map, coordinates (2x + 1) / 16.
+    p.extend([H_TEX, FMT8 | (12 << 19), 0x33_0000, 0, 0, H_BIAS, 0, 0]);
+    p.extend([H_PRIM, 0x8000_0000]);
+    let (l, t, rr, b) = (13, 21, 22, 25);
+    for (x, y) in [(l, t), (rr, t), (rr, b), (l, b)] {
+        let s = (2 * x + 1) as f32 / 16.0;
+        let tt = (2 * y + 1) as f32 / 16.0;
+        p.extend([H_PORT_TEX, f(x), f(y), s.to_bits(), tt.to_bits()]);
+    }
+    r.run(&p);
+    for y in t..b {
+        for x in l..rr {
+            let want = ((y & 7) * 16 + (x & 7) + 1) as u32;
+            assert_eq!(r.get(1, x as u64, y as u64), want, "{x},{y}");
+        }
+    }
+    assert_eq!(r.get(1, (l - 1) as u64, t as u64), 0);
+}
+
+#[test]
+fn origin_shifts_the_vertices() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    p.extend([H_ORIGIN, 10 << 16 | 20, H_COLOUR, 0x33]);
+    p.extend(rect(0xa000_0000, 1, 2, 3, 4));
+    r.run(&p);
+    assert_eq!(r.get(1, 21, 12), 0x33);
+    assert_eq!(r.get(1, 22, 13), 0x33);
+    assert_eq!(r.get(1, 23, 13), 0);
+    assert_eq!(r.get(1, 1, 2), 0);
+}
+
+#[test]
+fn glyph_blit_writes_the_colour_where_the_mask_is_not_ff() {
+    let mut r = Rig::new();
+    // An 8-bit glyph mask on the screen: 0 where the glyph is, 0xff off it.
+    for (x, v) in [(0u64, 0u32), (1, 0xff), (2, 0), (3, 0xff)] {
+        r.put(1, x, 0, v);
+    }
+    for x in 0..4 {
+        r.put(2, x, 3, 0x1111);
+    }
+    let mut p = setup(FMT16, mode::TEXTURE | mode::PIXEL_XFER | mode::COLOUR_TEST);
+    p.extend([H_COLOUR, 0xf800_0000]);
+    // A glyph mask is texture type 8, one byte a texel, read from the screen
+    // descriptor; the test is "not equal to 0xff" on the index.
+    p.extend([
+        H_TEX,
+        (8 << 27) | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0.5f32.to_bits(),
+        0.5f32.to_bits(),
+    ]);
+    p.extend([H_KEY, 0x8a00_0000, 0xff]);
+    p.extend(copy(0x8000_0000, 4, 1, (0, 0), (0, 3)));
+    r.run(&p);
+    assert_eq!(r.get(2, 0, 3), 0xf800);
+    assert_eq!(r.get(2, 1, 3), 0x1111);
+    assert_eq!(r.get(2, 2, 3), 0xf800);
+    assert_eq!(r.get(2, 3, 3), 0x1111);
+}
+
+#[test]
+fn stippled_fill() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, mode::POLY_STIPPLE | mode::OPAQUE_STIPPLE);
+    // Rows alternate: even rows 0b01010101, odd rows 0b10101010.
+    p.extend([
+        H_COLOUR,
+        5,
+        H_BACKGROUND,
+        9,
+        H_STIPPLE,
+        0x5555_5555,
+        0xaaaa_aaaa,
+    ]);
+    p.extend(rect(0xa000_0000, 0, 0, 4, 2));
+    r.run(&p);
+    // Row 0 comes from the first byte, bit 0 leftmost.
+    assert_eq!(
+        [
+            r.get(1, 0, 0),
+            r.get(1, 1, 0),
+            r.get(1, 2, 0),
+            r.get(1, 3, 0)
+        ],
+        [5, 9, 5, 9]
+    );
+}
+
+#[test]
+fn stippled_line() {
+    // A horizontal line of 8 pixels from phase 2.
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, mode::LINE_STIPPLE);
+    p.extend([
+        H_COLOUR,
+        7,
+        H_LINE_PATTERN,
+        0b1111_0000,
+        H_LINE_REPEAT,
+        0x1f00 | 2,
+    ]);
+    p.extend([
+        H_PRIM,
+        0x2000_8000,
+        H_PORT,
+        f(10),
+        f(1),
+        H_PORT,
+        f(17),
+        f(1),
+    ]);
+    r.run(&p);
+    // Pixel k shows bit 2 + k: bits 4 to 7 are set, so pixels 2 to 5.
+    for k in 0..8u64 {
+        assert_eq!(
+            r.get(1, 10 + k, 1),
+            if (2..6).contains(&k) { 7 } else { 0 },
+            "{k}"
+        );
+    }
+}
+
+#[test]
+fn points_and_diagonal_lines() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 3, H_PRIM, 0x8000, H_PORT, f(4), f(4)]);
+    p.extend([
+        H_PRIM,
+        0x2000_8000,
+        H_PORT,
+        f(10),
+        f(10),
+        H_PORT,
+        f(13),
+        f(13),
+    ]);
+    r.run(&p);
+    assert_eq!(r.get(1, 4, 4), 3);
+    for k in 0..4 {
+        assert_eq!(r.get(1, 10 + k, 10 + k), 3);
+    }
+    assert_eq!(r.get(1, 14, 14), 0);
 }
 
 #[test]
@@ -273,7 +803,7 @@ fn a_node_outside_the_pool_is_a_guest_error() {
 #[test]
 fn state_survives_export_and_import() {
     let mut r = Rig::new();
-    let mut p = vec![H_MODE, 0x100_0000];
+    let mut p = setup(FMT32, mode::LOGIC_OP);
     p.extend([
         H_COLOUR,
         0x1234_5600,
