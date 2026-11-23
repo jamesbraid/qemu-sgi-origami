@@ -808,13 +808,40 @@ Ratings
   port is *inferred*; that the field exists is a *software expectation*.
 - A request that ends at a SHub reads or writes the identification word
   (read-only), ``SH_SCRATCH1``, ``SH_SCRATCH2``, ``shub_id``, ``fw_word_1540``,
-  ``cpu_bits``, the word at ``0x1_5003_1580``, the two network port link
+  ``cpu_bits``, the tree-barrier words, the two network port link
   blocks, the five routing tables and the flow and age words at ``0x1_5003_03a0``
   to ``0x1_5003_0620`` as the local registers behave (*software expectation*:
   the registers a claimed neighbour must answer). Other registers are
-  refused. The CRB message control word at ``0x1_2000_0000``, which a local
-  store of the quiesce value turns into an exit, only stores the value
-  there (*approximation*: what a neighbour's quiesce does is *unknown*).
+  refused, and the refusal is logged (``-d unimp``). The tree-barrier words
+  are ``0x1_5003_13f0`` and ``0x1_5003_13d0``, the slots a node writes in its
+  peer or parent by vector request, ``0x1_5003_1570``, the slot its peer
+  writes in it, and ``0x1_5003_1580``, the counter the PROM polls. The roles
+  are read from who writes and who polls; the observed fact is a vector write
+  of 1 then 0. ``13f0`` and ``1570`` are a *software expectation* (the stock
+  PROM's tree barrier writes them into the peer in a two-module ring boot
+  trace); ``13d0`` is *inferred* (the SHub reset notes,
+  ``devices/shub/prom-reset.md`` in the chips repository, list it as a
+  tree-barrier word; no traced boot touched it). They are plain storage: the
+  model has no barrier logic and the PROM implements the barrier by polling.
+  With them listed, two uninstrumented two-module ring boots reached
+  ``Shell>`` on node 0 in 66 s with no tree-barrier timeout, and node 1
+  printed neither the router-not-replying line nor the global-barrier wait
+  and logged no refusal. Node 1's console ends after local I/O discovery:
+  in the SHub 1 PROM image (chips ``7107d637``,
+  ``software/firmware/snprom/smp-and-timers.md``) every processor but one
+  boot processor machine-wide parks in a slave loop and only the partition
+  master gets the EFI console, a *software expectation* for the code with
+  the machine-wide scope *inferred*. What a non-master node prints is
+  *unknown*. The failed board-information read in the local I/O discovery
+  line is non-fatal in that image (*software expectation*,
+  ``software/firmware/snprom/l1-requests.md``), and its peer wait is bounded
+  at 300 s with a non-fatal timeout
+  (``software/firmware/snprom/numalink-neighbours.md``). These facts are
+  from the SHub 1 image: how two SHub 2 nodes behave is *unknown*. Two boots
+  is not the five the acceptance asks for.
+- The CRB message control word at ``0x1_2000_0000``, which a local store of
+  the quiesce value turns into an exit, only stores the value there
+  (*approximation*: what a neighbour's quiesce does is *unknown*).
 - Every 4096th read of ``SH_RTC`` logs (``-d unimp``) its value, the period
   field of ``SH_GC_SRC_CTRL`` and whether the last two reads of
   ``fw_word_1540`` both saw bit 6 set, the PROM's lock spin. It changes

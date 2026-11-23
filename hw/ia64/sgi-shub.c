@@ -2219,6 +2219,9 @@ static bool shub_net_listed(hwaddr a)
            a == SHUB_SCRATCH2 || a == SHUB_SHUB_ID ||
            a == SHUB_FW_WORD_1540 || a == SHUB_CPU_BITS ||
            a == 0x150031580ULL || a == SHUB_CRB_MESSAGE_CONTROL ||
+           /* Tree-barrier slots a peer's PROM writes: 13f0, 13d0, 1570. */
+           a == 0x1500313f0ULL || a == 0x1500313d0ULL ||
+           a == 0x150031570ULL ||
            /* The link blocks, the routing tables, the flow and age words. */
            (a >= SHUB_NI_BLOCK && a < SHUB_NI_BLOCK + 2 * SHUB_NI_STRIDE) ||
            (a >= 0x150020000ULL && a < 0x150025000ULL) ||
