@@ -235,6 +235,18 @@ fn rectangles_are_cut_at_the_buffer_origin() {
 }
 
 #[test]
+fn table_loads_in_a_node_are_not_traced_as_guest_writes() {
+    let mut r = Rig::build(true);
+    let before = r.ram.trace.as_ref().map_or(0, Vec::len);
+    r.run(&[0xc000_0000 | ((0x1000 + 100) << 16) | 2, 0x1111, 0x2222]);
+    assert_eq!(r.e.read(TLB_BASE + 100 * 8), 0x1111);
+    let lines = &r.ram.trace.as_ref().unwrap()[before..];
+    // The start write, the node and the stop, and no write to a table entry.
+    let kinds: Vec<&str> = lines.iter().map(|l| &l[..1]).collect();
+    assert_eq!(kinds, ["W", "N", "S"], "{lines:?}");
+}
+
+#[test]
 fn fill_crosses_tiles() {
     let mut r = Rig::new();
     let mut p = setup(FMT32, 0);
