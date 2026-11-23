@@ -6,38 +6,41 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "sgi-migrate.h"
+#include "hw/core/registerfields.h"
+#include "../../hw/i386/sgi/cobalt.h"
+#include "../../hw/i386/sgi/cobalt_mc.h"
 
 #define CPU 0xc2000000ULL
-#define PB_REVISION (CPU + 0x08)
-#define PB_CONTROL (CPU + 0x10)
-#define PB_RESET (CPU + 0x18)
-#define PB_STATUS (CPU + 0x20)
-#define PB_RELOAD (CPU + 0x30)
-#define PB_COUNT (CPU + 0x38)
-#define PB_CACHEOP (CPU + 0x40)
-#define PB_CACHEOP_ADDR (CPU + 0x48)
-#define PB_CACHEOP_BUSY (CPU + 0x50)
-#define CTL_RUN 0x4
-#define CTL_MASK 0x8
-#define STATUS_TIMER 0x2
+#define PB_REVISION (CPU + A_CPU_REV)
+#define PB_CONTROL (CPU + A_CPU_CTRL)
+#define PB_RESET (CPU + A_CPU_RESET)
+#define PB_STATUS (CPU + A_CPU_STAT)
+#define PB_RELOAD (CPU + A_CPU_TIMEVAL)
+#define PB_COUNT (CPU + A_CPU_TIMECUR)
+#define PB_CACHEOP (CPU + A_CPU_CACHEOP_CTL)
+#define PB_CACHEOP_ADDR (CPU + A_CPU_CACHEOP_ADDR)
+#define PB_CACHEOP_BUSY (CPU + A_CPU_CACHEOP_BUSY)
+#define CTL_RUN R_CPU_CTRL_TIMER_RUN_MASK
+#define CTL_MASK R_CPU_CTRL_TIMER_MASK_MASK
+#define STATUS_TIMER R_CPU_STAT_TIMER_INTR_MASK
 #define MC 0xc6000000ULL
-#define MC_ECC (MC + 0x00)
-#define MC_PERIOD (MC + 0x08)
-#define MC_COUNTER (MC + 0x10)
-#define MC_ERROR (MC + 0x18)
-#define MC_ADDRESS (MC + 0x28)
-#define MC_SYNDROME (MC + 0x30)
-#define MC_SPEED (MC + 0x48)
-#define BANK(i) (MC + 0x50 + 8 * (i))
+#define MC_ECC (MC + A_ECC_CONTROL)
+#define MC_PERIOD (MC + A_DELAY_PERIOD)
+#define MC_COUNTER (MC + A_DELAY_COUNTER)
+#define MC_ERROR (MC + A_ERROR_STATUS)
+#define MC_ADDRESS (MC + A_ERROR_ADDRESS)
+#define MC_SYNDROME (MC + A_ERROR_SYNDROME)
+#define MC_SPEED (MC + A_DIMM_SPEED_CHECK)
+#define BANK(i) (MC + A_BANK + BANK_STRIDE * (i))
 #define IC 0xc4000000ULL
-#define IC_ID (IC + 0xffc)
-#define LO(n) (IC + 0x10 * (n))
-#define HI(n) (LO(n) + 4)
-#define MASKED 0x10000
-#define LEVEL 0x8000
-#define LOGICAL 0x800
-#define ID_ENABLE 0x100
-#define ID_FIELD 0x0f000000
+#define IC_ID (IC + A_APIC_ID)
+#define LO(n) (IC + A_APIC_LO + APIC_LO_STRIDE * (n))
+#define HI(n) (IC + A_APIC_HI + APIC_HI_STRIDE * (n))
+#define MASKED R_APIC_LO_MASK_MASK
+#define LEVEL R_APIC_LO_LEVEL_MASK
+#define LOGICAL R_APIC_LO_DEST_MODE_MASK
+#define ID_ENABLE R_APIC_ID_ENABLE_MASK
+#define ID_FIELD R_APIC_ID_ID_MASK
 #define COBALT "/machine/cobalt"
 
 static char *tmp_dir;
@@ -118,7 +121,7 @@ static void ic_reset_state(void)
 {
     QTestState *qts = start("");
 
-    for (unsigned n = 0; n < 30; n++) {
+    for (unsigned n = 0; n < APIC_LO_COUNT; n++) {
         g_assert_cmphex(qtest_readl(qts, LO(n)), ==, MASKED);
         g_assert_cmphex(qtest_readl(qts, HI(n)), ==, 0);
     }
@@ -325,9 +328,9 @@ static void ic_unmodelled(void)
     /* The words between entries, and the entries after the last. */
     g_assert_cmphex(qtest_readl(qts, LO(0) + 8), ==, 0);
     assert_logged();
-    g_assert_cmphex(qtest_readl(qts, LO(30)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, LO(APIC_LO_COUNT)), ==, 0);
     assert_logged();
-    qtest_writel(qts, LO(30), 0xffffffff);
+    qtest_writel(qts, LO(APIC_LO_COUNT), 0xffffffff);
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, IC_ID - 4), ==, 0);
     assert_logged();
@@ -624,7 +627,7 @@ static void mc_registers(void)
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, BANK(0) + 4), ==, 0);
     assert_logged();
-    qtest_writel(qts, MC + 0x48, 3);
+    qtest_writel(qts, MC_SPEED, 3);
     assert_logged();
     g_assert_cmphex(qtest_readw(qts, MC_ECC), ==, 0);
     assert_logged();
