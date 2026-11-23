@@ -2,41 +2,43 @@
 //! Window offsets, bit fields and packet addresses of the rendering engine,
 //! as docs/system/i386/sgi/rendering-engine.rst rates them.
 
+use crate::rendering_engine as g;
+
 pub const WINDOW_SIZE: u64 = 0x19000;
 
-pub const TLB_BASE: u64 = 0x8000;
-pub const TLB_ENTRIES: usize = 2048;
-pub const DESC_BASE: u64 = 0xc000;
-pub const DESC_ENTRIES: usize = 64;
+pub const TLB_BASE: u64 = g::tlb_entry::OFFSET;
+pub const TLB_ENTRIES: usize = g::tlb_entry::COUNT as usize;
+pub const DESC_BASE: u64 = g::tlb_desc::OFFSET;
+pub const DESC_ENTRIES: usize = g::tlb_desc::COUNT as usize;
 /// Table entries and descriptors are 8 bytes apart; only the low dword is
 /// ever written.
-pub const ENTRY_STRIDE: u64 = 8;
+pub const ENTRY_STRIDE: u64 = g::tlb_entry::STRIDE;
 
-pub const EXEC: u64 = 0x10000;
-pub const DOORBELL: u64 = 0x10008;
-pub const CAUSE: u64 = 0x10018;
-pub const ENABLE: u64 = 0x10020;
-pub const SCISSOR_MIN: u64 = 0x18138;
-pub const SCISSOR_MAX: u64 = 0x18140;
-pub const CHAIN_NEXT: u64 = 0x185c0;
-pub const CHAIN_THIS: u64 = 0x185c8;
-pub const TEX_ID: u64 = 0x185d0;
-pub const CTX_DUMP: u64 = 0x18800;
+pub const EXEC: u64 = g::exec_ctl::OFFSET;
+pub const DOORBELL: u64 = g::doorbell::OFFSET;
+pub const CAUSE: u64 = g::int_cause::OFFSET;
+pub const ENABLE: u64 = g::int_enable::OFFSET;
+pub const SCISSOR_MIN: u64 = g::scissor_min::OFFSET;
+pub const SCISSOR_MAX: u64 = g::scissor_max::OFFSET;
+pub const CHAIN_NEXT: u64 = g::chain_next::OFFSET;
+pub const CHAIN_THIS: u64 = g::chain_this::OFFSET;
+pub const TEX_ID: u64 = g::tex_id::OFFSET;
+pub const CTX_DUMP: u64 = g::ctx_dump::OFFSET;
 /// The rest of the register file window, kept as plain storage.
 pub const FILE_BASE: u64 = 0x18000;
 
-pub const EXEC_START: u32 = 1 << 11;
-pub const EXEC_POS_SHIFT: u32 = 12;
+pub const EXEC_START: u32 = 1 << g::exec_ctl::start::SHIFT;
+pub const EXEC_POS_SHIFT: u32 = g::exec_ctl::pkt_pos::SHIFT;
 /// What start-up writes to say "no node": it is not a start.
 pub const POS_NONE: u32 = 0xfffff;
-pub const DOORBELL_KICK: u32 = 1 << 10;
+pub const DOORBELL_KICK: u32 = 1 << g::doorbell::kick::SHIFT;
 
 /// Set once the outgoing context's dump is done.
-pub const CAUSE_DUMP_DONE: u32 = 1 << 31;
+pub const CAUSE_DUMP_DONE: u32 = 1 << g::int_cause::ctx_wait::SHIFT;
 /// A node that asked for an interrupt has completed.
-pub const CAUSE_PACKET: u32 = 1 << 30;
+pub const CAUSE_PACKET: u32 = 1 << g::int_cause::cause_30::SHIFT;
 /// The engine ran out of owned nodes.
-pub const CAUSE_IDLE: u32 = 1 << 29;
+pub const CAUSE_IDLE: u32 = 1 << g::int_cause::cause_29::SHIFT;
 pub const CAUSE_LINE_MASK: u32 = CAUSE_PACKET | CAUSE_IDLE;
 
 /// A node is a 32-byte header unit, whose first dword is the link word, and
@@ -44,9 +46,9 @@ pub const CAUSE_LINE_MASK: u32 = CAUSE_PACKET | CAUSE_IDLE;
 pub const NODE_LINK_OFFSET: u64 = 0;
 pub const NODE_DATA_OFFSET: u64 = 0x20;
 pub const UNIT: u64 = 32;
-pub const LINK_OWNED: u32 = 1;
-pub const LINK_INTERRUPT: u32 = 1 << 1;
-pub const LINK_SYNC: u32 = 1 << 2;
+pub const LINK_OWNED: u32 = 1 << g::link_word::ready::SHIFT;
+pub const LINK_INTERRUPT: u32 = 1 << g::link_word::intr::SHIFT;
+pub const LINK_SYNC: u32 = 1 << g::link_word::sync::SHIFT;
 
 /// Packet addresses: header bits 31:21.
 pub mod addr {
@@ -77,15 +79,17 @@ pub mod addr {
     pub const CLEAR_BANK2: u32 = 0x4f3;
 }
 
-/// Pixel-pipe mode word.
+/// Pixel-pipe flag word.
 pub mod mode {
-    pub const LOGIC_OP: u32 = 1 << 24;
-    pub const COLOUR_TEST: u32 = 1 << 22;
-    pub const PIXEL_XFER: u32 = 1 << 19;
-    pub const TEXTURE: u32 = 1 << 18;
-    pub const OPAQUE_STIPPLE: u32 = 1 << 15;
-    pub const POLY_STIPPLE: u32 = 1 << 14;
-    pub const LINE_STIPPLE: u32 = 1 << 13;
+    use crate::rendering_engine::draw_mode as f;
+
+    pub const LOGIC_OP: u32 = 1 << f::en_logic_op::SHIFT;
+    pub const COLOUR_TEST: u32 = 1 << f::en_color_test::SHIFT;
+    pub const PIXEL_XFER: u32 = 1 << f::en_pixel_xfer::SHIFT;
+    pub const TEXTURE: u32 = 1 << f::en_texture::SHIFT;
+    pub const OPAQUE_STIPPLE: u32 = 1 << f::en_opaq_stipple::SHIFT;
+    pub const POLY_STIPPLE: u32 = 1 << f::en_poly_stipple::SHIFT;
+    pub const LINE_STIPPLE: u32 = 1 << f::en_line_stipple::SHIFT;
 }
 
 /// Primitive types, bits 31:29 of the primitive mode word.
@@ -97,8 +101,6 @@ pub mod prim {
     pub const FAN: u32 = 5;
 }
 
-/// Colour, depth and texture format words.
-pub const FORMAT_LINEAR: u32 = 1 << 31;
 pub const TYPE_GLYPH: u32 = 8;
 
 /// The descriptor the display driver draws the screen with.

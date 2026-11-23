@@ -2,6 +2,7 @@
 //! Buffer descriptors and the translation table: where a pixel lives.
 
 use crate::regs::{TLB_ENTRIES, UNIT};
+use crate::rendering_engine::tlb_desc as b;
 
 const PAGE: u64 = 4096;
 
@@ -18,16 +19,20 @@ pub struct Desc {
 
 impl Desc {
     pub fn decode(word: u32) -> Option<Desc> {
-        let pages_log4 = (word >> 10) & 7;
+        let pages_log4 = b::page_size::get(word);
         if pages_log4 > 4 {
             return None;
         }
         Some(Desc {
-            first_slot: word >> 21,
-            tiles_per_row: (word >> 14) & 0x7f,
-            row_bytes: if word & (1 << 13) != 0 { 512 } else { 128 },
+            first_slot: b::offset::get(word),
+            tiles_per_row: b::tiles_per_row::get(word),
+            row_bytes: if b::tile_width::get(word) != 0 {
+                512
+            } else {
+                128
+            },
             tile_bytes: u32::try_from(PAGE << (2 * pages_log4)).ok()?,
-            flat: word & (1 << 9) != 0,
+            flat: b::page_type::get(word) != 0,
         })
     }
 

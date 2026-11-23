@@ -35,12 +35,16 @@ Sources
 =======
 
 This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``)
-at commit ``ee1570510247``, files ``devices/cobalt-graphics/graphics-engine.md``,
+at commit ``43aab73``, files ``devices/cobalt-graphics/graphics-engine.md``,
 ``packet-set.md``, ``draw-and-buffers.md``, ``2d-blit-video.md`` and
 ``family-comparison.md`` and ``devices/rendering-engine/registers.toml``.
 Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
 (version 5.2.4) function by function. They are unreviewed; a fact that rests
 only on them is *inferred* at best, whatever the driver code establishes.
+The register and field names are those of the cobalt repository's generated
+definitions, copied into ``rust/hw/i386/sgi/src/rendering_engine.rs`` at that
+commit; the link word is its ``node_link`` word, the pixel-pipe mode word its
+``pixel_pipe_flags`` and a buffer descriptor its ``tlb_desc``.
 
 Window
 ======
@@ -60,39 +64,40 @@ the second (*approximation*). Offsets are from the base.
      - No driver touches it. Reads return 0 and writes are logged.
      - *unknown*
    * - ``0x8000`` to ``0xbfff``
-     - Translation table, 2048 entries 8 bytes apart. An entry is the number
+     - ``tlb_entry``, the translation table, 2048 entries 8 bytes apart. An entry is the number
        of the first 4 KB page of one tile, in its low 24 bits.
      - *inferred*
    * - ``0xc000`` to ``0xc1ff``
-     - Buffer descriptors, 64 entries 8 bytes apart, described below.
+     - ``tlb_desc``, the buffer descriptors, 64 entries 8 bytes apart, described below.
      - *inferred*
    * - ``0x10000``
-     - Start. A write sets the position in bits 31:12; with bit 11 set the
+     - ``exec_ctl``, the start. A write sets the position in bits 31:12; with bit 11 set the
        engine also starts at it. A read returns the position in bits 31:12.
        The idle count in the low bits is kept and ignored.
      - *inferred*
    * - ``0x10008``
-     - Doorbell. A write with bit 10 set makes the engine look again at the
+     - ``doorbell``. A write with bit 10 set makes the engine look again at the
        node it stopped at.
      - *inferred*
    * - ``0x10018``
-     - Interrupt cause. A zero written to a bit clears it and a one leaves
+     - ``int_cause``, the interrupt cause. A zero written to a bit clears it and a one leaves
        it, so the handler's write of 0 clears everything and the context
        switch's write of ``0x7fffffff`` clears only bit 31.
      - *inferred*
    * - ``0x10020``
-     - Interrupt enable. The line is high while a cause in bits 30:29 is
+     - ``int_enable``, the interrupt enable. The line is high while a cause in bits 30:29 is
        also enabled.
      - *inferred*
    * - ``0x18138``, ``0x18140``
-     - Scissor minimum and maximum corners. Stored and read back, not applied.
+     - ``scissor_min`` and ``scissor_max``, the corners. Stored and read back, not applied.
      - *inferred*, *approximation*
    * - ``0x185c0``, ``0x185c8``, ``0x185d0``
-     - Chain registers and the current texture number. A chain packet writes
+     - ``chain_next``, ``chain_this`` and ``tex_id``, the chain
+       registers and the current texture number. A chain packet writes
        them, and a stop leaves them for the driver to read.
      - *inferred*
    * - ``0x18800``
-     - Dump offset. A write saves the state into the node it names and sets
+     - ``ctx_dump``, the dump offset. A write saves the state into the node it names and sets
        cause bit 31 (see Context switch).
      - *inferred*, *approximation*
    * - rest of ``0x18000`` to ``0x18fff``
