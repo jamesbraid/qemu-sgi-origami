@@ -1,6 +1,12 @@
 config ESCC
     bool
 
+config Z85C30
+    bool
+    default y if SGI_DEVICES
+    depends on HAVE_RUST
+    select X_Z85C30_RUST
+
 config HTIF
     bool
 

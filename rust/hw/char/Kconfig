@@ -1,2 +1,5 @@
 config X_PL011_RUST
     bool
+
+config X_Z85C30_RUST
+    bool

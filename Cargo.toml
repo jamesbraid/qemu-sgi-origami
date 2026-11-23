@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "rust/hw/char/pl011",
+    "rust/hw/char/z85c30",
     "rust/hw/i386/sgi-arsenic",
     "rust/hw/i386/sgi-cobalt-chip",
     "rust/hw/i386/sgi-lithium-audio",
