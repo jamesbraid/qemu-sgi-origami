@@ -1,4 +1,5 @@
 # devices Kconfig
 source char/Kconfig
+source i386/Kconfig
 source misc/Kconfig
 source timer/Kconfig

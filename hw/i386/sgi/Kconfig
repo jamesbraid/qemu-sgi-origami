@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
+# The Cobalt model is written in Rust only.
 config SGI_COBALT
     bool
     default y
-    depends on I386
+    depends on I386 && HAVE_RUST
+    select X_SGI_COBALT_RUST
 
 # The x-cobalt-test machine is a qtest fixture, so it is built with them only.
 config SGI_COBALT_TEST_FIXTURE
@@ -59,7 +61,7 @@ config SGI_ARSENIC
 config SGI_VISWS
     bool
     default y
-    depends on I386
+    depends on I386 && HAVE_RUST
     select APIC
     select EEPRO100_PCI
     select PC
