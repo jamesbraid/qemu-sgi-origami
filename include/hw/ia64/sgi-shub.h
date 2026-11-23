@@ -210,6 +210,13 @@ MemTxResult sgi_shub_global_rw(SGIShubState *s, SGIShubState *from,
                                unsigned slice, hwaddr offset, uint64_t *value,
                                unsigned size, bool write);
 
+/*
+ * Raise @vector on the processor @pid names, as an IPI to this SHub does.
+ * False, and logged, when no linked processor has the pid or the vector is
+ * reserved.
+ */
+bool sgi_shub_deliver_vector(SGIShubState *s, unsigned pid, uint8_t vector);
+
 /* @notifier runs with the SHub as data after a NASID write, reset or load. */
 void sgi_shub_add_nasid_notifier(SGIShubState *s, Notifier *notifier);
 

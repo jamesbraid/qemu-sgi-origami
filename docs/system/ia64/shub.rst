@@ -96,8 +96,17 @@ System bus MMIO 2, the remote region
     address equals its offset; it answers only what no higher layer does, and
     it reaches other nodes through the cables. An address in
     another node's global window (``0x8_0000_0000 + (NASID << 38) + offset``)
-    is looked up in the NASID map below and forwarded to the SHub that holds
-    it. With no reachable node holding the NASID, or two, the access is refused
+    is looked up in the NASID map below and forwarded to the target that holds
+    it. An even NASID names a SHub and an odd one a TIO (*software
+    expectation*: the PROM treats an odd NASID as a TIO; that its numbering
+    produces them is not shown). So an even NASID reaches only a SHub and an
+    odd one only a target that is not a SHub, and the other pairing is refused
+    and logged (*approximation*: what hardware does is *unknown*). An odd
+    NASID is also reached with bit 35 clear, at ``NASID << 38 | offset``,
+    where the PROM reads a TIO's corelet windows (*software expectation*);
+    that access is forwarded with its offset's bit 35 clear. For an even NASID
+    a bit-35-clear address is refused and logged, as before. With no
+    reachable node holding the NASID, or two, the access is refused
     and logged: the model never guesses between two. A down cable leaves its
     far side unreachable, so its accesses are refused as hardware would fail
     them. An address in the memory space (address space 3, bits 37:36) that no
@@ -110,12 +119,15 @@ System bus MMIO 2, the remote region
     processor (*inferred*).
 
 The NASID map
-    Each SHub keeps its own map from NASID to the SHubs it can reach over up
-    cables, through the SHubs that forward (``sgi_net_port_find()``). It is
-    rebuilt on the next remote access after any SHub's NASID changes (write,
-    reset, state load) or a cable goes down or up, and never walked per access,
-    because the PROM polls remote registers millions of times. The generation
-    counter that triggers it is shared by every SHub in the process. The map is an
+    Each SHub keeps its own map from NASID to the targets it can reach over up
+    cables, through the ports that forward (``sgi_net_port_find()``). A target
+    is any peer that implements ``sgi-sn2-nasid-target``, keyed by its
+    ``nasid()``. It is rebuilt on the next remote access after any target's
+    NASID changes (a SHub's write, reset or state load, or a call to
+    ``sgi_sn2_nasid_changed()``) or a cable goes down or up, and never walked
+    per access, because the PROM polls remote registers millions of times. The generation
+    counter that triggers it is shared by every SHub and target in the
+    process. The map is an
     *approximation*: it is the SHub's own and applies no routing tables and no
     coherence, and the PROM's table writes change nothing here.
 
@@ -127,6 +139,24 @@ The NASID map
     store to the unnamed register that raises a PIO write error latches it on
     the issuing SHub's slice, not on the SHub that took the store (*inferred*:
     the error belongs to the issuer's PIO).
+
+``sgi-sn2-nasid-target``
+    A QOM interface for anything a NASID names. ``nasid()`` gives the NASID
+    now held, and ``access()`` takes an access from a SHub: the issuer, its
+    slice, the address-space-0 node offset (bit 35 set for the global window,
+    clear for widget space), the value, the size and the direction. This SHub
+    implements it: with bit 35 set it calls ``sgi_shub_global_rw()``, and with
+    bit 35 clear it refuses and logs, as it always has. A device on a NUMAlink
+    cable, such as a TIO, implements it and ``sgi-net-port``.
+    ``sgi_sn2_nasid_changed()`` moves the shared generation counter, for a
+    target whose NASID changes. This is the SHub 1 form; the Prism design
+    gives the generation-neutral form separately.
+
+``sgi_shub_deliver_vector()``
+    Raises a vector on the processor a pid names, as an IPI to this SHub does:
+    the linked processor of the slice in pid bits 10:7, the pid's NASID bits
+    ignored (*approximation*, as for the IPI). With no such processor or a
+    reserved vector it logs and returns false.
 
 ``sgi_shub_nasid()`` returns the NASID now in ``shub_id``.
 ``sgi_shub_add_nasid_notifier()`` registers a notifier, called with the SHub
@@ -798,6 +828,21 @@ Ratings
   review noted, not needed on a single node.
 - The local window answers for the node; the PROM also writes the ID through
   the node's own global window, which the device follows.
+- NASID targets. That an odd NASID names a TIO and an even one a SHub, and
+  that the PROM reaches a TIO's corelet windows with bit 35 clear at
+  ``NASID << 38 | n << 28``, are each a *software expectation* from a reading of
+  the stock image (chips ``devices/tio/prom-access-shub1.md`` at
+  ``66230170``, unreviewed). That a TIO hangs off a SHub's NUMAlink port and
+  is found by walking the cables is *inferred*: nothing attaches a TIO over
+  XIO, and the Prism design takes the cable. That hardware routes a
+  bit-35-clear access by the NASID alone, and what it does with one to a
+  SHub's NASID, are *unknown*; the model refuses the latter to keep the
+  access visible. Refusing an even NASID held by a non-SHub and an odd one
+  held by a SHub is an *approximation*. Delivering a vector by pid picks the
+  processor as the IPI does and is an *approximation* for the same reason.
+  Not modelled: no TIO device exists yet, only a test fixture implements the
+  interface; the vector-route access path to a target, forwarding through a
+  target's second port, and a target's own routing tables.
 
 Model limits
 ------------
@@ -900,7 +945,14 @@ bits 29 and 30, and, with a peer SHub on a cable, the link status, the vector
 engine, the chip word, a route that loops back and the remote region: a window
 that follows the peer's NASID and is refused for none or two holders and with
 the cable down, the dropped scrub store, the write error at the issuer, and a
-PIC interrupt and an IPI reaching the peer's processor. Purge stores are
+PIC interrupt and an IPI reaching the peer's processor. A fixture target at
+an odd NASID on a cable from a NUMAlink port is reached by a global-window
+access and by a bit-35-clear widget-space access, each with the offset the
+target should see. An even NASID reaches only a SHub (a target at an even
+NASID and a SHub at an odd one are refused, as is a bit-35-clear access to a
+SHub), the cable down refuses the target, a new NASID on the target moves the
+answer, and a delivered vector reaches only the processor its pid names.
+Purge stores are
 tested with a guest: a probe on a processor maps a page with ``itc.d``, stores
 through it and loads an ALAT entry, the test then stores a purge pair through
 the target's global window, and the probe stores again and checks the ALAT. A

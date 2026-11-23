@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 ia64_ss = ss.source_set()
-ia64_ss.add(when: 'CONFIG_SGI_SHUB', if_true: files('sgi-shub.c', 'sgi-shub-uart.c'))
+ia64_ss.add(when: 'CONFIG_SGI_SHUB',
+            if_true: files('sgi-shub.c', 'sgi-shub-uart.c',
+                           'sgi-sn2-nasid-target.c'))
 ia64_ss.add(when: 'CONFIG_SGI_SHUB2', if_true: files('sgi-shub2.c'))
 ia64_ss.add(when: 'CONFIG_SGI_SN2_NODE',
             if_true: files('sgi-sn2-fabric.c', 'sgi-sn2-node.c'))

@@ -1400,6 +1400,173 @@ static void test_purge_second_word_alone_is_refused(void)
     qtest_quit(qts);
 }
 
+/* A target at an odd NASID sits on node 0's NI1; it records what reaches it. */
+#define TARGET_MACHINE "-machine x-shub1-test,nasid-target=on"
+#define TARGET_NASID 3
+#define TARGET_PATTERN 0x7a7a000000000000ULL
+#define GLOBAL_BIT (1ULL << 35)
+/* A widget-space address: bit 35 clear, corelet n's window at n << 28. */
+#define WIDGET_SPACE(nasid, corelet) \
+    (((uint64_t)(nasid) << NASID_SHIFT) | ((uint64_t)(corelet) << 28))
+
+static uint64_t target_prop(QTestState *qts, const char *name)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': '/machine/target', 'property': %s}}",
+                             name);
+    uint64_t value = qdict_get_int(reply, "return");
+
+    qobject_unref(reply);
+    return value;
+}
+
+static void target_set(QTestState *qts, const char *name, uint64_t value)
+{
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/target', 'property': %s, 'value': %" PRIu64 "}}",
+        name, value);
+}
+
+/* A global-window access leaves with bit 35 set, node 0 as its issuer. */
+static void test_target_global_window(void)
+{
+    QTestState *qts = start_with(TARGET_MACHINE);
+    const uint64_t offset = GLOBAL_BIT + CHIP_WORD;
+
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(TARGET_NASID) + CHIP_WORD), ==,
+                    TARGET_PATTERN ^ offset);
+    g_assert_cmpuint(target_prop(qts, "accesses"), ==, 1);
+    g_assert_cmphex(target_prop(qts, "last-offset"), ==, offset);
+    g_assert_cmpuint(target_prop(qts, "last-write"), ==, 0);
+    g_assert_cmpuint(target_prop(qts, "last-size"), ==, 8);
+    g_assert_cmpuint(target_prop(qts, "last-from-nasid"), ==, 0);
+    qtest_writeq(qts, PEER_WINDOW(TARGET_NASID) + SCRATCH1, 0x1234);
+    g_assert_cmphex(target_prop(qts, "last-value"), ==, 0x1234);
+    g_assert_cmphex(target_prop(qts, "last-offset"), ==, GLOBAL_BIT + SCRATCH1);
+    g_assert_cmpuint(target_prop(qts, "last-write"), ==, 1);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The corelet windows are widget space: bit 35 clear reaches the target. */
+static void test_target_widget_space(void)
+{
+    QTestState *qts = start_with(TARGET_MACHINE);
+
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(TARGET_NASID, 2) + 0x18), ==,
+                    TARGET_PATTERN ^ ((2ULL << 28) + 0x18));
+    g_assert_cmphex(target_prop(qts, "last-offset"), ==, (2ULL << 28) + 0x18);
+    g_assert_cmpuint(target_prop(qts, "last-write"), ==, 0);
+    qtest_writeq(qts, WIDGET_SPACE(TARGET_NASID, 1) + 0x58, 0xf00d);
+    g_assert_cmphex(target_prop(qts, "last-offset"), ==, (1ULL << 28) + 0x58);
+    g_assert_cmphex(target_prop(qts, "last-value"), ==, 0xf00d);
+    g_assert_cmpuint(target_prop(qts, "accesses"), ==, 2);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    qtest_quit(qts);
+}
+
+/* An even NASID is a SHub and an odd one is not; each refuses the other. */
+static void test_target_kind_follows_the_nasid_parity(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on,peer-nasid=6");
+
+    /* A SHub at an even NASID: the global window answers, widget space not. */
+    qtest_writeq(qts, PEER_WINDOW(6) + SCRATCH1, 0x66);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(6, 0) + SCRATCH1), ==, 0);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(6) + SCRATCH1), ==, 0x66);
+    qtest_quit(qts);
+
+    /* A target at an even NASID is not reached by either form. */
+    qts = start_with("-machine x-shub1-test,nasid-target=on,target-nasid=4");
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(4) + CHIP_WORD), ==, 0);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(4, 2) + 0x18), ==, 0);
+    assert_unmodelled(qts);
+    g_assert_cmpuint(target_prop(qts, "accesses"), ==, 0);
+    qtest_quit(qts);
+
+    /* A SHub at an odd NASID is not reached either. */
+    qts = start_with("-machine x-shub1-test,peer=on,peer-nasid=5");
+    qtest_writeq(qts, PEER_WINDOW(5) + SCRATCH1, 0x55);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(5, 0) + SCRATCH1), ==, 0);
+    assert_unmodelled(qts);
+    qtest_quit(qts);
+}
+
+/* A cable that is down refuses both forms; up again restores them. */
+static void test_target_needs_the_cable(void)
+{
+    QTestState *qts = start_with(TARGET_MACHINE);
+
+    /* Reached once, so the NASID map is built before the cable goes down. */
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(TARGET_NASID) + CHIP_WORD), ==,
+                    TARGET_PATTERN ^ (GLOBAL_BIT + CHIP_WORD));
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cable1', 'property': 'down', 'value': true}}");
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(TARGET_NASID) + CHIP_WORD), ==,
+                    0);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(TARGET_NASID, 2)), ==, 0);
+    assert_unmodelled(qts);
+    g_assert_cmpuint(target_prop(qts, "accesses"), ==, 1);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cable1', 'property': 'down', 'value': false}}");
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(TARGET_NASID) + CHIP_WORD), ==,
+                    TARGET_PATTERN ^ (GLOBAL_BIT + CHIP_WORD));
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(TARGET_NASID, 2)), ==,
+                    TARGET_PATTERN ^ (2ULL << 28));
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_quit(qts);
+}
+
+/* A new NASID on the target moves the answer, as a SHub's does. */
+static void test_target_follows_its_nasid(void)
+{
+    QTestState *qts = start_with(TARGET_MACHINE);
+
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(3) + CHIP_WORD), !=, 0);
+    target_set(qts, "nasid", 5);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(3) + CHIP_WORD), ==, 0);
+    assert_unmodelled(qts);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(5) + CHIP_WORD), ==,
+                    TARGET_PATTERN ^ (GLOBAL_BIT + CHIP_WORD));
+    g_assert_cmphex(qtest_readq(qts, WIDGET_SPACE(5, 1)), ==,
+                    TARGET_PATTERN ^ (1ULL << 28));
+    g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_quit(qts);
+}
+
+/* A delivered vector reaches the processor its pid names, and no other. */
+static void test_target_delivers_to_the_pid_named_processor(void)
+{
+    QTestState *qts = start_with(TARGET_MACHINE ",slice-cpus=01 -smp 2");
+
+    /* Slice 1's pid, then slice 0's. */
+    target_set(qts, "deliver", 0x80 << 8 | 0x31);
+    g_assert_cmpuint(target_prop(qts, "delivery-ok"), ==, 1);
+    wait_irr(qts, 1);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 1ULL << 0x31);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 0);
+    target_set(qts, "deliver", 0x0 << 8 | 0x32);
+    wait_irr(qts, 0);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 1ULL << 0x32);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 1ULL << 0x31);
+    g_assert_cmpuint(unimp_count(), ==, 0);
+
+    /* No processor on slice 3, and vector 5 is reserved: refused, logged. */
+    target_set(qts, "deliver", 0x180 << 8 | 0x33);
+    g_assert_cmpuint(target_prop(qts, "delivery-ok"), ==, 0);
+    target_set(qts, "deliver", 0x80 << 8 | 5);
+    g_assert_cmpuint(target_prop(qts, "delivery-ok"), ==, 0);
+    g_assert_cmpuint(unimp_count_of("not delivered"), ==, 2);
+    g_assert_cmphex(irr_of(qts, 0, 0), ==, 1ULL << 0x32);
+    g_assert_cmphex(irr_of(qts, 1, 0), ==, 1ULL << 0x31);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1488,6 +1655,16 @@ int main(int argc, char **argv)
                    test_purge_store_over_a_down_cable_is_refused);
     qtest_add_func("/sgi-shub/purge/second-word-alone-is-refused",
                    test_purge_second_word_alone_is_refused);
+    qtest_add_func("/sgi-shub/target/global-window", test_target_global_window);
+    qtest_add_func("/sgi-shub/target/widget-space", test_target_widget_space);
+    qtest_add_func("/sgi-shub/target/kind-follows-nasid-parity",
+                   test_target_kind_follows_the_nasid_parity);
+    qtest_add_func("/sgi-shub/target/needs-the-cable",
+                   test_target_needs_the_cable);
+    qtest_add_func("/sgi-shub/target/follows-its-nasid",
+                   test_target_follows_its_nasid);
+    qtest_add_func("/sgi-shub/target/delivers-to-the-named-processor",
+                   test_target_delivers_to_the_pid_named_processor);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);
