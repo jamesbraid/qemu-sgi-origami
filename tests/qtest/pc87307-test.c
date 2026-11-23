@@ -5,28 +5,33 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "hw/core/registerfields.h"
 #include "sgi-migrate.h"
+#include "../../hw/i386/sgi/pc87307-regs.h"
 
-#define CFG_INDEX 0x2e
-#define CFG_DATA  0x2f
+/* The strapped configuration port pair; not in the generated file. */
+#define CFG_BASE  0x2e
+#define CFG_INDEX (CFG_BASE + A_CFG_INDEX)
+#define CFG_DATA  (CFG_BASE + A_CFG_DATA)
 #define SIO "/machine/sio"
 #define UNCLAIMED 0xff
 
 enum { KBC, MOUSE, RTC, FDC, PARALLEL, UART2, UART1, GPIO, PM };
 
-#define R_LDN  0x07
-#define R_SID  0x20
-#define R_SIOC1 0x21
-#define R_SIOC2 0x22
-#define R_ACT  0x30
-#define R_B0H  0x60
-#define R_B0L  0x61
-#define R_B1L  0x63
-#define R_IRQ  0x70
-#define R_TYPE 0x71
-#define R_DMA0 0x74
-#define R_F0   0xf0
+/* Every logical device has these; ld0's names stand for all. */
+#define R_ACT  A_LD0_ACTIVATE
+#define R_B0H  A_LD0_BASE_MSB
+#define R_B0L  A_LD0_BASE_LSB
+#define R_B1L  A_LD0_CMD_BASE_LSB
+#define R_IRQ  A_LD0_IRQ
+#define R_TYPE A_LD0_IRQ_TYPE
+#define R_DMA0 A_LD0_DMA0
+#define R_F0   A_LD0_CONFIG
+#define ACTIVE R_LD0_ACTIVATE_ACTIVE_MASK
+#define LEVEL  R_LD0_IRQ_TYPE_LEVEL_MASK
+#define POLARITY R_LD0_IRQ_TYPE_POLARITY_MASK
 
+/* The bases the firmware picks; not in the generated file. */
 #define PM_BASE   0xfc8
 #define GPIO_BASE 0xfc0
 
@@ -56,13 +61,13 @@ static uint8_t cfg_read(QTestState *qts, uint8_t index)
 
 static void ld_write(QTestState *qts, int ld, uint8_t index, uint8_t val)
 {
-    cfg_write(qts, R_LDN, ld);
+    cfg_write(qts, A_LDN, ld);
     cfg_write(qts, index, val);
 }
 
 static uint8_t ld_read(QTestState *qts, int ld, uint8_t index)
 {
-    cfg_write(qts, R_LDN, ld);
+    cfg_write(qts, A_LDN, ld);
     return cfg_read(qts, index);
 }
 
@@ -74,24 +79,24 @@ static void ld_base(QTestState *qts, int ld, uint16_t base)
 
 static void pm_write(QTestState *qts, uint8_t index, uint8_t val)
 {
-    qtest_outb(qts, PM_BASE, index);
-    qtest_outb(qts, PM_BASE + 1, val);
+    qtest_outb(qts, PM_BASE + A_PM_INDEX, index);
+    qtest_outb(qts, PM_BASE + A_PM_DATA, val);
 }
 
 static uint8_t pm_read(QTestState *qts, uint8_t index)
 {
-    qtest_outb(qts, PM_BASE, index);
-    return qtest_inb(qts, PM_BASE + 1);
+    qtest_outb(qts, PM_BASE + A_PM_INDEX, index);
+    return qtest_inb(qts, PM_BASE + A_PM_DATA);
 }
 
 /* Linux's sequence for the board: GPIO at 0xfc0, power management at 0xfc8. */
 static void enable_gpio(QTestState *qts)
 {
     ld_base(qts, PM, PM_BASE);
-    ld_write(qts, PM, R_ACT, 1);
+    ld_write(qts, PM, R_ACT, ACTIVE);
     ld_base(qts, GPIO, GPIO_BASE);
-    ld_write(qts, GPIO, R_ACT, 1);
-    pm_write(qts, 1, pm_read(qts, 1) | 0x80);
+    ld_write(qts, GPIO, R_ACT, ACTIVE);
+    pm_write(qts, A_FER2, pm_read(qts, A_FER2) | R_FER2_GPIO_MASK);
 }
 
 static unsigned log_count(void)
@@ -111,10 +116,10 @@ static void reset_state(void)
 {
     QTestState *qts = start("");
 
-    g_assert_cmphex(cfg_read(qts, R_SID), ==, 0xc0);
-    g_assert_cmphex(cfg_read(qts, R_SIOC1), ==, 0x06);
-    g_assert_cmphex(cfg_read(qts, R_SIOC2), ==, 0x03);
-    g_assert_cmphex(cfg_read(qts, R_LDN), ==, 0);
+    g_assert_cmphex(cfg_read(qts, A_SID), ==, 0xc0);
+    g_assert_cmphex(cfg_read(qts, A_SIOC1), ==, 0x06);
+    g_assert_cmphex(cfg_read(qts, A_SIOC2), ==, 0x03);
+    g_assert_cmphex(cfg_read(qts, A_LDN), ==, 0);
     /* Base, interrupt select, type, DMA 0 and the index 0xf0 register. */
     static const struct {
         int ld;
@@ -148,7 +153,7 @@ static void reset_state(void)
     g_assert_cmphex(qtest_inb(qts, 0x3fd), ==, UNCLAIMED);
     g_assert_cmphex(qtest_inb(qts, 0x2fd), ==, UNCLAIMED);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, UNCLAIMED);
-    g_assert_cmphex(qtest_inb(qts, PM_BASE + 1), ==, UNCLAIMED);
+    g_assert_cmphex(qtest_inb(qts, PM_BASE + A_PM_DATA), ==, UNCLAIMED);
     qtest_quit(qts);
 }
 
@@ -158,16 +163,16 @@ static void config_protocol(void)
 
     qtest_outb(qts, CFG_INDEX, 0x5a);
     g_assert_cmphex(qtest_inb(qts, CFG_INDEX), ==, 0x5a);
-    cfg_write(qts, R_LDN, UART1);
-    g_assert_cmphex(cfg_read(qts, R_LDN), ==, UART1);
+    cfg_write(qts, A_LDN, UART1);
+    g_assert_cmphex(cfg_read(qts, A_LDN), ==, UART1);
     /* A 16-bit access is an index byte then a data byte. */
-    qtest_outw(qts, CFG_INDEX, UART2 << 8 | R_LDN);
-    g_assert_cmphex(cfg_read(qts, R_LDN), ==, UART2);
-    g_assert_cmphex(qtest_inw(qts, CFG_INDEX), ==, UART2 << 8 | R_LDN);
+    qtest_outw(qts, CFG_INDEX, UART2 << 8 | A_LDN);
+    g_assert_cmphex(cfg_read(qts, A_LDN), ==, UART2);
+    g_assert_cmphex(qtest_inw(qts, CFG_INDEX), ==, UART2 << 8 | A_LDN);
 
     /* Read-only bits keep their reset value. */
-    cfg_write(qts, R_SID, 0x00);
-    g_assert_cmphex(cfg_read(qts, R_SID), ==, 0xc0);
+    cfg_write(qts, A_SID, 0x00);
+    g_assert_cmphex(cfg_read(qts, A_SID), ==, 0xc0);
     ld_write(qts, UART1, R_B0L, 0xff);
     g_assert_cmphex(ld_read(qts, UART1, R_B0L), ==, 0xf8);
     ld_write(qts, KBC, R_B0L, 0x00);
@@ -186,12 +191,12 @@ static void config_protocol(void)
     g_assert_cmphex(ld_read(qts, UART1, R_IRQ), ==, 0x0f);
 
     /* The lock bit freezes the scratch bits, and only reset clears it. */
-    cfg_write(qts, R_SIOC1, 0xc6);
-    g_assert_cmphex(cfg_read(qts, R_SIOC1), ==, 0xc6);
-    cfg_write(qts, R_SIOC1, 0xe6);
-    g_assert_cmphex(cfg_read(qts, R_SIOC1), ==, 0xe6);
-    cfg_write(qts, R_SIOC1, 0x06);
-    g_assert_cmphex(cfg_read(qts, R_SIOC1), ==, 0xe6);
+    cfg_write(qts, A_SIOC1, 0xc6);
+    g_assert_cmphex(cfg_read(qts, A_SIOC1), ==, 0xc6);
+    cfg_write(qts, A_SIOC1, 0xe6);
+    g_assert_cmphex(cfg_read(qts, A_SIOC1), ==, 0xe6);
+    cfg_write(qts, A_SIOC1, 0x06);
+    g_assert_cmphex(cfg_read(qts, A_SIOC1), ==, 0xe6);
     qtest_quit(qts);
 }
 
@@ -200,15 +205,15 @@ static void soft_reset(void)
     QTestState *qts = start("");
 
     ld_write(qts, UART1, R_IRQ, 5);
-    ld_write(qts, UART1, R_ACT, 1);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
     ld_write(qts, UART1, R_F0, 0x82);
-    cfg_write(qts, R_SIOC1, 0x07);
-    cfg_write(qts, 0x02, 1);
+    cfg_write(qts, A_SIOC1, 0x07);
+    cfg_write(qts, A_CFG_CONTROL, R_CFG_CONTROL_RESET_MASK);
     g_assert_cmphex(ld_read(qts, UART1, R_IRQ), ==, 4);
     g_assert_cmphex(ld_read(qts, UART1, R_ACT), ==, 0);
     /* The soft reset leaves the device registers at index 0xf0. */
     g_assert_cmphex(ld_read(qts, UART1, R_F0), ==, 0x82);
-    g_assert_cmphex(cfg_read(qts, R_SIOC1), ==, 0x07);
+    g_assert_cmphex(cfg_read(qts, A_SIOC1), ==, 0x07);
     qtest_quit(qts);
 }
 
@@ -216,7 +221,7 @@ static void uart_relocation(void)
 {
     QTestState *qts = start("");
 
-    ld_write(qts, UART1, R_ACT, 1);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
     /* Line status: transmitter empty. */
     g_assert_cmphex(qtest_inb(qts, 0x3fd), ==, 0x60);
     ld_base(qts, UART1, 0x03e8);
@@ -230,7 +235,7 @@ static void uart_relocation(void)
     g_assert_cmphex(qtest_inb(qts, 0x3ef), ==, 0x5a);
     ld_write(qts, UART1, R_ACT, 0);
     g_assert_cmphex(qtest_inb(qts, 0x3ed), ==, UNCLAIMED);
-    ld_write(qts, UART1, R_ACT, 1);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
     g_assert_cmphex(qtest_inb(qts, 0x3ef), ==, 0x5a);
     qtest_quit(qts);
 }
@@ -243,7 +248,7 @@ static void uart_transmit(void)
     QTestState *qts = start(args);
     g_autofree char *contents = NULL;
 
-    ld_write(qts, UART1, R_ACT, 1);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
     qtest_outb(qts, 0x3f8, 'A');
     for (int i = 0; i < 100; i++) {
         g_free(contents);
@@ -263,21 +268,21 @@ static void function_enable(void)
     QTestState *qts = start("");
 
     ld_base(qts, PM, PM_BASE);
-    ld_write(qts, PM, R_ACT, 1);
-    g_assert_cmphex(pm_read(qts, 0), ==, 0xff);
-    g_assert_cmphex(pm_read(qts, 1), ==, 0xff);
-    ld_write(qts, UART1, R_ACT, 1);
-    ld_write(qts, UART2, R_ACT, 1);
+    ld_write(qts, PM, R_ACT, ACTIVE);
+    g_assert_cmphex(pm_read(qts, A_FER1), ==, 0xff);
+    g_assert_cmphex(pm_read(qts, A_FER2), ==, 0xff);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
+    ld_write(qts, UART2, R_ACT, ACTIVE);
     g_assert_cmphex(qtest_inb(qts, 0x3fd), ==, 0x60);
     g_assert_cmphex(qtest_inb(qts, 0x2fd), ==, 0x60);
     /* FER1 bit 6 is UART 1 and bit 5 is UART 2. The Activate bit stays. */
-    pm_write(qts, 0, 0xbf);
+    pm_write(qts, A_FER1, 0xff & ~R_FER1_UART1_MASK);
     g_assert_cmphex(qtest_inb(qts, 0x3fd), ==, UNCLAIMED);
     g_assert_cmphex(qtest_inb(qts, 0x2fd), ==, 0x60);
     g_assert_cmphex(ld_read(qts, UART1, R_ACT), ==, 1);
-    pm_write(qts, 0, 0xff);
+    pm_write(qts, A_FER1, 0xff);
     g_assert_cmphex(qtest_inb(qts, 0x3fd), ==, 0x60);
-    pm_write(qts, 0, 0xdf);
+    pm_write(qts, A_FER1, 0xff & ~R_FER1_UART2_MASK);
     g_assert_cmphex(qtest_inb(qts, 0x2fd), ==, UNCLAIMED);
     qtest_quit(qts);
 }
@@ -288,7 +293,7 @@ static void floppy_and_parallel(void)
 
     /* Main status register: ready for a command (0x80) once active. */
     g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, UNCLAIMED);
-    ld_write(qts, FDC, R_ACT, 1);
+    ld_write(qts, FDC, R_ACT, ACTIVE);
     g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, 0x80);
     ld_base(qts, FDC, 0x0370);
     g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, UNCLAIMED);
@@ -298,7 +303,7 @@ static void floppy_and_parallel(void)
 
     /* The parallel control register: reads back what was written. */
     g_assert_cmphex(qtest_inb(qts, 0x27a), ==, UNCLAIMED);
-    ld_write(qts, PARALLEL, R_ACT, 1);
+    ld_write(qts, PARALLEL, R_ACT, ACTIVE);
     qtest_outb(qts, 0x27a, 0x0c);
     g_assert_cmphex(qtest_inb(qts, 0x27a) & 0x0f, ==, 0x0c);
     ld_base(qts, PARALLEL, 0x0378);
@@ -313,8 +318,8 @@ static void irq_lines(void)
     QTestState *qts = start("");
 
     qtest_irq_intercept_out(qts, SIO);
-    ld_write(qts, UART1, R_ACT, 1);
-    ld_write(qts, UART2, R_ACT, 1);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
+    ld_write(qts, UART2, R_ACT, ACTIVE);
     g_assert_false(qtest_get_irq(qts, 4));
 
     /* UART 1 on IRQ 4, high polarity: the line follows the interrupt. */
@@ -324,11 +329,11 @@ static void irq_lines(void)
     g_assert_false(qtest_get_irq(qts, 4));
 
     /* Low polarity inverts it: idle is high. */
-    ld_write(qts, UART1, R_TYPE, 0x01);
+    ld_write(qts, UART1, R_TYPE, LEVEL);
     g_assert_true(qtest_get_irq(qts, 4));
     qtest_outb(qts, 0x3f9, 0x02);
     g_assert_false(qtest_get_irq(qts, 4));
-    ld_write(qts, UART1, R_TYPE, 0x03);
+    ld_write(qts, UART1, R_TYPE, LEVEL | POLARITY);
     g_assert_true(qtest_get_irq(qts, 4));
 
     /* Remapping moves the line. */
@@ -357,7 +362,7 @@ static void irq_lines(void)
     g_assert_true(qtest_get_irq(qts, 5));
     ld_write(qts, UART1, R_ACT, 0);
     g_assert_false(qtest_get_irq(qts, 5));
-    ld_write(qts, UART1, R_ACT, 1);
+    ld_write(qts, UART1, R_ACT, ACTIVE);
     g_assert_true(qtest_get_irq(qts, 5));
     qtest_quit(qts);
 }
@@ -368,12 +373,12 @@ static void parallel_irq(void)
     QTestState *qts = start("");
 
     qtest_irq_intercept_out(qts, SIO);
-    ld_write(qts, PARALLEL, R_ACT, 1);
+    ld_write(qts, PARALLEL, R_ACT, ACTIVE);
     g_assert_false(qtest_get_irq(qts, 7));
     qtest_outb(qts, 0x27a, 0x1c);
     qtest_outb(qts, 0x27a, 0x1c);
     g_assert_true(qtest_get_irq(qts, 7));
-    ld_write(qts, PARALLEL, R_TYPE, 0x02);
+    ld_write(qts, PARALLEL, R_TYPE, POLARITY);
     g_assert_true(qtest_get_irq(qts, 7));
     ld_write(qts, PARALLEL, R_TYPE, 0x00);
     qtest_inb(qts, 0x279);
@@ -386,7 +391,7 @@ static void floppy_irq(void)
     QTestState *qts = start("");
 
     qtest_irq_intercept_out(qts, SIO);
-    ld_write(qts, FDC, R_ACT, 1);
+    ld_write(qts, FDC, R_ACT, ACTIVE);
     g_assert_false(qtest_get_irq(qts, 6));
     /* Leaving reset raises the floppy controller's interrupt. */
     qtest_outb(qts, 0x3f2, 0x00);
@@ -403,38 +408,38 @@ static void gpio(void)
     enable_gpio(qts);
     /* The pins read as inputs: the board revision byte. */
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x11);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 1), ==, 0x00);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 2), ==, 0x00);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 3), ==, 0xff);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 4), ==, 0xff);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 7), ==, 0xff);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P1_DIR), ==, 0x00);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P1_OTYPE), ==, 0x00);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P1_PULLUP), ==, 0xff);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P2_DATA), ==, 0xff);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P2_PULLUP), ==, 0xff);
     /* Writing an input only sets the latch. */
     qtest_outb(qts, GPIO_BASE, 0x00);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x11);
     /* An output reads its latch; the other pins still read the board. */
-    qtest_outb(qts, GPIO_BASE + 1, 0x01);
+    qtest_outb(qts, GPIO_BASE + A_P1_DIR, 0x01);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x10);
-    qtest_outb(qts, GPIO_BASE + 1, 0x00);
+    qtest_outb(qts, GPIO_BASE + A_P1_DIR, 0x00);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x11);
     /* The unused eight pins of port 2 read as pulled up. */
-    qtest_outb(qts, GPIO_BASE + 4, 0x00);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 4), ==, 0xff);
-    qtest_outb(qts, GPIO_BASE + 5, 0x80);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 4), ==, 0x7f);
+    qtest_outb(qts, GPIO_BASE + A_P2_DATA, 0x00);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P2_DATA), ==, 0xff);
+    qtest_outb(qts, GPIO_BASE + A_P2_DIR, 0x80);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P2_DATA), ==, 0x7f);
 
     /* Bank 1 holds the lock register, which only a reset clears. */
-    cfg_write(qts, R_SIOC2, 0x83);
+    cfg_write(qts, A_SIOC2, R_SIOC2_GPIO_BANK_MASK | 0x03);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x00);
     qtest_outb(qts, GPIO_BASE, 0xc0);
     qtest_outb(qts, GPIO_BASE, 0x00);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0xc0);
-    cfg_write(qts, R_SIOC2, 0x03);
-    qtest_outb(qts, GPIO_BASE + 1, 0xff);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 1), ==, 0x3f);
-    qtest_outb(qts, GPIO_BASE + 3, 0x00);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 3), ==, 0xc0);
-    qtest_outb(qts, GPIO_BASE + 5, 0x00);
-    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + 5), ==, 0x00);
+    cfg_write(qts, A_SIOC2, 0x03);
+    qtest_outb(qts, GPIO_BASE + A_P1_DIR, 0xff);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P1_DIR), ==, 0x3f);
+    qtest_outb(qts, GPIO_BASE + A_P1_PULLUP, 0x00);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P1_PULLUP), ==, 0xc0);
+    qtest_outb(qts, GPIO_BASE + A_P2_DIR, 0x00);
+    g_assert_cmphex(qtest_inb(qts, GPIO_BASE + A_P2_DIR), ==, 0x00);
     qtest_quit(qts);
 }
 
@@ -443,27 +448,27 @@ static void power_management(void)
     QTestState *qts = start("-global pc87307.gpio-value=0x11");
 
     enable_gpio(qts);
-    g_assert_cmphex(pm_read(qts, 0), ==, 0xff);
-    g_assert_cmphex(pm_read(qts, 1), ==, 0xff);
-    g_assert_cmphex(pm_read(qts, 2), ==, 0x00);
-    g_assert_cmphex(pm_read(qts, 3), ==, 0x87);
-    g_assert_cmphex(pm_read(qts, 4), ==, 0x0e);
-    g_assert_cmphex(pm_read(qts, 5), ==, 0x00);
-    g_assert_cmphex(pm_read(qts, 6), ==, 0x00);
-    g_assert_cmphex(pm_read(qts, 7), ==, 0x01);
+    g_assert_cmphex(pm_read(qts, A_FER1), ==, 0xff);
+    g_assert_cmphex(pm_read(qts, A_FER2), ==, 0xff);
+    g_assert_cmphex(pm_read(qts, A_PMC1), ==, 0x00);
+    g_assert_cmphex(pm_read(qts, A_PMC2), ==, 0x87);
+    g_assert_cmphex(pm_read(qts, A_PMC3), ==, 0x0e);
+    g_assert_cmphex(pm_read(qts, A_WDTO), ==, 0x00);
+    g_assert_cmphex(pm_read(qts, A_WDCF), ==, 0x00);
+    g_assert_cmphex(pm_read(qts, A_WDST), ==, 0x01);
     /* The index register keeps three bits, and the status is read only. */
-    qtest_outb(qts, PM_BASE, 0xff);
-    g_assert_cmphex(qtest_inb(qts, PM_BASE), ==, 0x07);
-    pm_write(qts, 7, 0x00);
-    g_assert_cmphex(pm_read(qts, 7), ==, 0x01);
-    pm_write(qts, 4, 0xff);
-    g_assert_cmphex(pm_read(qts, 4), ==, 0x0e);
+    qtest_outb(qts, PM_BASE + A_PM_INDEX, 0xff);
+    g_assert_cmphex(qtest_inb(qts, PM_BASE + A_PM_INDEX), ==, 0x07);
+    pm_write(qts, A_WDST, 0x00);
+    g_assert_cmphex(pm_read(qts, A_WDST), ==, 0x01);
+    pm_write(qts, A_PMC3, 0xff);
+    g_assert_cmphex(pm_read(qts, A_PMC3), ==, 0x0e);
 
     /* FER2 bit 7 gates the GPIO window. */
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x11);
-    pm_write(qts, 1, 0x7f);
+    pm_write(qts, A_FER2, 0xff & ~R_FER2_GPIO_MASK);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, UNCLAIMED);
-    pm_write(qts, 1, 0xff);
+    pm_write(qts, A_FER2, 0xff);
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, 0x11);
 
     /* The base is relocatable and ignores bit 0. */
@@ -471,7 +476,7 @@ static void power_management(void)
     g_assert_cmphex(qtest_inb(qts, GPIO_BASE), ==, UNCLAIMED);
     g_assert_cmphex(qtest_inb(qts, 0x0ff0), ==, 0x11);
     ld_base(qts, PM, 0x0ff9);
-    g_assert_cmphex(qtest_inb(qts, PM_BASE + 1), ==, UNCLAIMED);
+    g_assert_cmphex(qtest_inb(qts, PM_BASE + A_PM_DATA), ==, UNCLAIMED);
     qtest_outb(qts, 0x0ff8, 2);
     g_assert_cmphex(qtest_inb(qts, 0x0ff9), ==, 0x00);
     ld_write(qts, PM, R_ACT, 0);
@@ -484,11 +489,11 @@ static void unmodelled_logged(void)
     QTestState *qts = start("");
     unsigned before = log_count();
 
-    cfg_write(qts, 0x03, 1);
+    cfg_write(qts, A_PNP_WAKE, 1);
     g_assert_cmpuint(log_count(), ==, before + 1);
     cfg_write(qts, 0x25, 1);
     g_assert_cmpuint(log_count(), ==, before + 2);
-    ld_write(qts, 9, R_ACT, 1);
+    ld_write(qts, 9, R_ACT, ACTIVE);
     g_assert_cmpuint(log_count(), ==, before + 3);
     /* A device with no interrupt has no interrupt select register. */
     ld_write(qts, GPIO, R_IRQ, 4);
@@ -510,25 +515,25 @@ static void migration(void)
     enable_gpio(from);
     ld_base(from, UART1, 0x03e8);
     ld_write(from, UART1, R_IRQ, 5);
-    ld_write(from, UART1, R_ACT, 1);
+    ld_write(from, UART1, R_ACT, ACTIVE);
     qtest_outb(from, 0x3ef, 0x5a);
     qtest_outb(from, 0x3e9, 0x02);
-    qtest_outb(from, GPIO_BASE + 1, 0x01);
+    qtest_outb(from, GPIO_BASE + A_P1_DIR, 0x01);
     qtest_outb(from, GPIO_BASE, 0x00);
-    cfg_write(from, R_LDN, FDC);
+    cfg_write(from, A_LDN, FDC);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
     sgi_migrate_resume(to);
 
-    g_assert_cmphex(cfg_read(to, R_LDN), ==, FDC);
+    g_assert_cmphex(cfg_read(to, A_LDN), ==, FDC);
     g_assert_cmphex(ld_read(to, UART1, R_IRQ), ==, 5);
     g_assert_cmphex(ld_read(to, UART1, R_B0L), ==, 0xe8);
     g_assert_cmphex(qtest_inb(to, 0x3ef), ==, 0x5a);
     g_assert_cmphex(qtest_inb(to, 0x3fd), ==, UNCLAIMED);
     g_assert_true(qtest_get_irq(to, 5));
     g_assert_cmphex(qtest_inb(to, GPIO_BASE), ==, 0x10);
-    g_assert_cmphex(pm_read(to, 1), ==, 0xff);
+    g_assert_cmphex(pm_read(to, A_FER2), ==, 0xff);
     qtest_outb(to, 0x3e9, 0x00);
     g_assert_false(qtest_get_irq(to, 5));
     qtest_quit(from);
