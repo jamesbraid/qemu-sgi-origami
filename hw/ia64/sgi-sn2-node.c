@@ -1,9 +1,9 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * An SN2 node: one SHub, its processors, memory, boot flash and junk-bus
- * UART, and the address views its processors and its SHub's DMA see. What a
- * board or brick adds (PIC riser, L1, cables, claims) is the machine's.
+ * An SN2 node: one SHub of either generation, its processors, memory and
+ * boot flash, and the address views its processors and its SHub's DMA see.
+ * What a board or brick adds (PIC riser, L1, claims) is the machine's.
  */
 
 #include "qemu/osdep.h"
@@ -20,15 +20,16 @@
 #include "system/block-backend.h"
 #include "system/blockdev.h"
 
-#define SN2_NODE_FLASH_BASE 0xffa00000ULL
-#define SN2_NODE_FLASH_SIZE (6 * MiB)
 /* The node's 16550 is device 4 on the SHub junk bus (offset 0x7fed40000). */
 #define SN2_NODE_UART_JUNK_BUS_DEVICE 4
 #define SN2_NODE_MAX_CPUS 2
+/* The SHub 2 decode, for address mode V: shift 40 - V, 10 + V NASID bits. */
+#define SN2_SHUB2_MAX_ADDRESS_MODE 4
 
 /* The constants of one SHub generation's address decode. */
 typedef struct SGISN2AddressMap {
     unsigned nasid_shift;
+    unsigned nasid_bits;
     hwaddr local_mmr;
     hwaddr global_mmr;
     hwaddr cacheable;
@@ -37,10 +38,27 @@ typedef struct SGISN2AddressMap {
 
 static const SGISN2AddressMap sn2_shub1_map = {
     .nasid_shift = SGI_SHUB_NASID_SHIFT,
+    /* The NASID is bits 48:38. */
+    .nasid_bits = 11,
     .local_mmr = SGI_SHUB_LOCAL_MMR_BASE,
     .global_mmr = SGI_SHUB_GLOBAL_MMR_BASE,
     .cacheable = SGI_SHUB_CACHEABLE_BASE,
     .local_memory = SGI_SHUB_LOCAL_MEMORY_BASE,
+};
+
+/* What differs between the generations besides the address map. */
+typedef struct SGISN2Generation {
+    const char *shub_type;
+    /* Processor i: slice i * slice_step, sapic-id i << sapic_shift. */
+    unsigned slice_step;
+    unsigned sapic_shift;
+    hwaddr flash_base;
+    uint64_t flash_size;
+} SGISN2Generation;
+
+static const SGISN2Generation sn2_generations[] = {
+    { TYPE_SGI_SHUB, 2, 8, 0xffa00000ULL, 6 * MiB },
+    { TYPE_SGI_SHUB2, 1, 7, 0xff400000ULL, 12 * MiB },
 };
 
 struct SGISN2NodeState {
@@ -59,13 +77,19 @@ struct SGISN2NodeState {
     SGIL1SN2State *l1;
     uint32_t l1_link;
     char *flash_node;
+    /* SHub 2 only: the address mode V, which sets the NASID shift. */
+    uint8_t address_mode;
+    SGINetCableState *ni_cable[2];
 
+    /* Realize drops the generation the node does not build. */
     SGIShubState shub;
+    SGIShub2State shub2;
     SGIShubUartState uart;
     CPUState *cpu[SN2_NODE_MAX_CPUS];
     void *prom_image;
     size_t prom_image_len;
     const SGISN2AddressMap *map;
+    SGISN2AddressMap shub2_map;
 
     /* The processors' root and the SHub's DMA root, each over the fabric. */
     MemoryRegion cpu_view;
@@ -81,9 +105,58 @@ struct SGISN2NodeState {
     Notifier nasid_notifier;
 };
 
+static const SGISN2Generation *sn2_node_generation(const SGISN2NodeState *s)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(sn2_generations); i++) {
+        if (!s->shub_type ? i == 0 :
+            !strcmp(s->shub_type, sn2_generations[i].shub_type)) {
+            return &sn2_generations[i];
+        }
+    }
+    return NULL;
+}
+
+static bool sn2_node_is_shub2(const SGISN2NodeState *s)
+{
+    return s->shub_type && !strcmp(s->shub_type, TYPE_SGI_SHUB2);
+}
+
+static SysBusDevice *sn2_node_hub(SGISN2NodeState *s)
+{
+    return SYS_BUS_DEVICE(sn2_node_is_shub2(s) ? (void *)&s->shub2 :
+                                                 (void *)&s->shub);
+}
+
 SGIShubState *sgi_sn2_node_shub(SGISN2NodeState *node)
 {
-    return &node->shub;
+    return sn2_node_is_shub2(node) ? NULL : &node->shub;
+}
+
+unsigned sgi_sn2_node_nasid(SGISN2NodeState *node)
+{
+    return sn2_node_is_shub2(node) ? sgi_shub2_nasid(&node->shub2) :
+                                     sgi_shub_nasid(&node->shub);
+}
+
+void sgi_sn2_node_add_nasid_notifier(SGISN2NodeState *node,
+                                     Notifier *notifier)
+{
+    if (sn2_node_is_shub2(node)) {
+        sgi_shub2_add_nasid_notifier(&node->shub2, notifier);
+    } else {
+        sgi_shub_add_nasid_notifier(&node->shub, notifier);
+    }
+}
+
+SGINetCableState *sgi_sn2_node_ni_cable(SGISN2NodeState *node, unsigned port)
+{
+    g_assert(port < ARRAY_SIZE(node->ni_cable));
+    return node->ni_cable[port];
+}
+
+bool sgi_sn2_node_nasid_in_range(SGISN2NodeState *node)
+{
+    return sgi_sn2_node_nasid(node) < (1U << node->map->nasid_bits);
 }
 
 MemoryRegion *sgi_sn2_node_view(SGISN2NodeState *node)
@@ -154,14 +227,19 @@ static const MemoryRegionOps sn2_node_hole_ops = {
     },
 };
 
-/* Own memory in both views follows the SHub's NASID, as the claim does. */
+/*
+ * Own memory in both views follows the SHub's NASID, as the claim does. Only
+ * the processors' alias is off while the NASID has more bits than V gives it.
+ */
 static void sn2_node_place_ram(SGISN2NodeState *s)
 {
-    hwaddr addr = sgi_sn2_node_memory_address(s, sgi_shub_nasid(&s->shub));
+    hwaddr addr = sgi_sn2_node_memory_address(s, sgi_sn2_node_nasid(s));
+    bool valid = sgi_sn2_node_nasid_in_range(s);
 
     memory_region_transaction_begin();
     memory_region_set_address(&s->cpu_ram_cacheable, addr);
     memory_region_set_address(&s->dma_ram_cacheable, addr);
+    memory_region_set_enabled(&s->cpu_ram_cacheable, valid);
     memory_region_transaction_commit();
 }
 
@@ -172,9 +250,25 @@ static void sn2_node_nasid_changed(Notifier *n, void *data)
 
 static bool sn2_node_check(SGISN2NodeState *s, Error **errp)
 {
-    if (s->shub_type && strcmp(s->shub_type, TYPE_SGI_SHUB)) {
+    if (!sn2_node_generation(s)) {
         error_setg(errp, "sgi-sn2-node: shub-type %s is not supported",
                    s->shub_type);
+        return false;
+    }
+    if (!sn2_node_is_shub2(s)) {
+        if (s->address_mode) {
+            error_setg(errp, "sgi-sn2-node: address-mode is for sgi-shub2");
+            return false;
+        }
+    } else if (s->address_mode > SN2_SHUB2_MAX_ADDRESS_MODE) {
+        error_setg(errp, "sgi-sn2-node: address-mode %u is above %d",
+                   s->address_mode, SN2_SHUB2_MAX_ADDRESS_MODE);
+        return false;
+    } else if (s->l1) {
+        error_setg(errp, "sgi-sn2-node: an sgi-shub2 node has no L1 link yet");
+        return false;
+    } else if (s->flash_node) {
+        error_setg(errp, "sgi-sn2-node: an sgi-shub2 node has no flash store");
         return false;
     }
     if (!s->fabric) {
@@ -257,35 +351,86 @@ static bool sn2_node_add_flash(SGISN2NodeState *s, Error **errp)
     array = memory_region_get_ram_ptr(sgi_shub_prom_flash_array(&s->shub));
     memory_region_init_ram_ptr(&s->flash_reset, OBJECT(s),
                                "sgi-sn2-node.flash.reset",
-                               SN2_NODE_FLASH_SIZE,
+                               sn2_node_generation(s)->flash_size,
                                array + SGI_SHUB_PROM_FLASH_IMAGE);
     memory_region_set_readonly(&s->flash_reset, true);
-    memory_region_add_subregion_overlap(&s->cpu_view, SN2_NODE_FLASH_BASE,
+    memory_region_add_subregion_overlap(&s->cpu_view,
+                                        sn2_node_generation(s)->flash_base,
+                                        &s->flash_reset, 1);
+    return true;
+}
+
+static MemTxResult sn2_node_reset_rom_write(void *opaque, hwaddr addr,
+                                            uint64_t data, unsigned size,
+                                            MemTxAttrs attrs)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-sn2-node: write of %u bytes at offset 0x%"
+                  HWADDR_PRIx " of the reset window refused: the SHub 2 has "
+                  "no writable flash\n", size, addr);
+    return MEMTX_ERROR;
+}
+
+static const MemoryRegionOps sn2_node_reset_rom_ops = {
+    .write_with_attrs = sn2_node_reset_rom_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
+/* A SHub 2 has no flash device yet: the window is the image, erased past it. */
+static bool sn2_node_add_reset_rom(SGISN2NodeState *s, Error **errp)
+{
+    const SGISN2Generation *gen = sn2_node_generation(s);
+    g_autofree char *name = g_strdup_printf("sgi-sn2-node%u.flash.reset",
+                                            s->index);
+    uint8_t *rom;
+
+    if (s->prom_image_len > gen->flash_size) {
+        error_setg(errp, "sgi-sn2-node: the firmware image does not fit the "
+                   "%" PRIu64 " MiB reset window", gen->flash_size / MiB);
+        return false;
+    }
+    if (!memory_region_init_rom_device(&s->flash_reset, OBJECT(s),
+                                       &sn2_node_reset_rom_ops, s, name,
+                                       gen->flash_size, errp)) {
+        return false;
+    }
+    rom = memory_region_get_ram_ptr(&s->flash_reset);
+    memset(rom, 0xff, gen->flash_size);
+    if (s->prom_image_len) {
+        memcpy(rom, s->prom_image, s->prom_image_len);
+    }
+    memory_region_add_subregion_overlap(&s->cpu_view, gen->flash_base,
                                         &s->flash_reset, 1);
     return true;
 }
 
 static void sn2_node_add_cpus(SGISN2NodeState *s)
 {
+    const SGISN2Generation *gen = sn2_node_generation(s);
+    Object *hub = OBJECT(sn2_node_hub(s));
+
     for (unsigned i = 0; i < s->nr_cpus; i++) {
         Object *obj = object_new(s->cpu_type);
         g_autofree char *name = g_strdup_printf("cpu%u", i);
-        g_autofree char *link = g_strdup_printf("slice%u-cpu", i * 2);
+        g_autofree char *link = g_strdup_printf("slice%u-cpu",
+                                                i * gen->slice_step);
 
         /* The generic PAL_A's DSA key block, read by br.ia's image check. */
         object_property_set_uint(obj, "pal-auth-key-addr", 0xffffa1d0,
                                  &error_abort);
-        /* Id 0x0100 is the second front-side bus: slice 2. */
-        object_property_set_uint(obj, "sapic-id", i << 8, &error_abort);
+        /* The slice is in id bits 8:7: SHub 1's second bus is 0x0100. */
+        object_property_set_uint(obj, "sapic-id", i << gen->sapic_shift,
+                                 &error_abort);
         object_property_set_link(obj, "memory", OBJECT(&s->cpu_view),
                                  &error_abort);
         object_property_add_child(OBJECT(s), name, obj);
         s->cpu[i] = CPU(obj);
-        /* Slices 0 and 2 on SHub 1. */
-        object_property_set_link(OBJECT(&s->shub), link, obj, &error_abort);
+        object_property_set_link(hub, link, obj, &error_abort);
         object_unref(obj);
     }
-    qdev_prop_set_bit(DEVICE(&s->shub), "no-cpus", !s->nr_cpus);
+    if (!sn2_node_is_shub2(s)) {
+        qdev_prop_set_bit(DEVICE(hub), "no-cpus", !s->nr_cpus);
+    }
 }
 
 static bool sn2_node_add_uart(SGISN2NodeState *s, Error **errp)
@@ -313,16 +458,19 @@ static void sn2_node_add_views(SGISN2NodeState *s)
 {
     MemoryRegion *view = &s->cpu_view;
     g_autofree char *name = NULL;
+    SysBusDevice *hub = sn2_node_hub(s);
     uint64_t size = s->ram ? memory_region_size(s->ram) : 0;
 
     memory_region_add_subregion_overlap(view, s->map->local_mmr,
-        sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub), 0), 1);
+        sysbus_mmio_get_region(hub, 0), 1);
     /* The device moves this window when the firmware sets its NASID. */
     memory_region_add_subregion_overlap(view, s->map->global_mmr,
-        sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub), 1), 1);
-    /* What nothing nearer answers goes over the cables, at address = offset. */
-    memory_region_add_subregion_overlap(view, 0,
-        sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->shub), 2), -2);
+        sysbus_mmio_get_region(hub, 1), 1);
+    if (!sn2_node_is_shub2(s)) {
+        /* Over the cables what nothing nearer answers, at address = offset. */
+        memory_region_add_subregion_overlap(view, 0,
+            sysbus_mmio_get_region(hub, 2), -2);
+    }
     memory_region_init_io(&s->hole, OBJECT(s), &sn2_node_hole_ops, s,
                           "sgi-sn2-node.compat-hole", 7ULL << 32);
     memory_region_add_subregion_overlap(view, 1ULL << 32, &s->hole, -1);
@@ -341,11 +489,13 @@ static void sn2_node_add_views(SGISN2NodeState *s)
     memory_region_init_alias(&s->cpu_ram_compat, OBJECT(s),
                              "sgi-sn2-node.ram.compat", s->ram, 0, size);
     memory_region_add_subregion_overlap(view, 0, &s->cpu_ram_compat, 1);
-    /* AS 0, space id 4: local memory whatever the NASID; SAL's copy uses it. */
-    memory_region_init_alias(&s->cpu_ram_local, OBJECT(s),
-                             "sgi-sn2-node.ram.local", s->ram, 0, size);
-    memory_region_add_subregion_overlap(view, s->map->local_memory,
-                                        &s->cpu_ram_local, 1);
+    if (s->map->local_memory) {
+        /* AS 0, space id 4: local memory whatever the NASID; SAL copies it. */
+        memory_region_init_alias(&s->cpu_ram_local, OBJECT(s),
+                                 "sgi-sn2-node.ram.local", s->ram, 0, size);
+        memory_region_add_subregion_overlap(view, s->map->local_memory,
+                                            &s->cpu_ram_local, 1);
+    }
     memory_region_init_alias(&s->cpu_ram_cacheable, OBJECT(s),
                              "sgi-sn2-node.ram.cacheable", s->ram, 0, size);
     memory_region_add_subregion_overlap(view, s->map->cacheable,
@@ -357,6 +507,52 @@ static void sn2_node_add_views(SGISN2NodeState *s)
                                         &s->dma_ram_cacheable, 1);
 }
 
+/* The SHub 1 gets its inputs and realizes; its UART and flash follow. */
+static bool sn2_node_realize_shub1(SGISN2NodeState *s, Error **errp)
+{
+    s->map = &sn2_shub1_map;
+    object_property_set_link(OBJECT(&s->shub), "dma-memory",
+                             OBJECT(&s->dma_view), &error_abort);
+    for (unsigned i = 0; i < ARRAY_SIZE(s->ni_cable); i++) {
+        g_autofree char *link = g_strdup_printf("ni%u-cable", i);
+
+        if (s->ni_cable[i]) {
+            object_property_set_link(OBJECT(&s->shub), link,
+                                     OBJECT(s->ni_cable[i]), &error_abort);
+        }
+    }
+    qdev_prop_set_uint64(DEVICE(&s->shub), "scratch2-reset",
+                         sgi_l1_sn2_identity_word_slab(s->rack, s->bay,
+                                                       s->slab, s->partition));
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->shub), errp)) {
+        return false;
+    }
+    sn2_node_add_views(s);
+    return sn2_node_add_uart(s, errp) && sn2_node_add_flash(s, errp);
+}
+
+/* The SHub 2's decode is the node's: derived from the address mode V. */
+static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
+{
+    unsigned v = s->address_mode;
+    DeviceState *hub = DEVICE(&s->shub2);
+
+    s->shub2_map = (SGISN2AddressMap) {
+        .nasid_shift = 40 - v,
+        .nasid_bits = 10 + v,
+        .local_mmr = SGI_SHUB2_LOCAL_MMR_BASE,
+        .global_mmr = SGI_SHUB2_GLOBAL_MMR_BASE,
+        .cacheable = 3ULL << (38 - v),
+    };
+    s->map = &s->shub2_map;
+    qdev_prop_set_uint8(hub, "address-mode", v);
+    if (!sysbus_realize(SYS_BUS_DEVICE(hub), errp)) {
+        return false;
+    }
+    sn2_node_add_views(s);
+    return sn2_node_add_reset_rom(s, errp);
+}
+
 static void sn2_node_realize(DeviceState *dev, Error **errp)
 {
     SGISN2NodeState *s = SGI_SN2_NODE(dev);
@@ -366,25 +562,23 @@ static void sn2_node_realize(DeviceState *dev, Error **errp)
     if (!sn2_node_check(s, errp)) {
         return;
     }
-    s->map = &sn2_shub1_map;
+    /* The machine checks every device is realized: drop the ones not built. */
+    if (sn2_node_is_shub2(s)) {
+        object_unparent(OBJECT(&s->shub));
+        object_unparent(OBJECT(&s->uart));
+    } else {
+        object_unparent(OBJECT(&s->shub2));
+    }
     memory_region_init(&s->cpu_view, OBJECT(s), cpu_view, UINT64_MAX);
     memory_region_init(&s->dma_view, OBJECT(s), dma_view, UINT64_MAX);
     sn2_node_add_cpus(s);
-    object_property_set_link(OBJECT(&s->shub), "dma-memory",
-                             OBJECT(&s->dma_view), &error_abort);
-    qdev_prop_set_uint64(DEVICE(&s->shub), "scratch2-reset",
-                         sgi_l1_sn2_identity_word_slab(s->rack, s->bay,
-                                                       s->slab, s->partition));
-    if (!sysbus_realize(SYS_BUS_DEVICE(&s->shub), errp)) {
-        return;
-    }
-    sn2_node_add_views(s);
-    if (!sn2_node_add_uart(s, errp) || !sn2_node_add_flash(s, errp)) {
+    if (!(sn2_node_is_shub2(s) ? sn2_node_realize_shub2(s, errp) :
+                                 sn2_node_realize_shub1(s, errp))) {
         return;
     }
     if (s->ram) {
         s->nasid_notifier.notify = sn2_node_nasid_changed;
-        sgi_shub_add_nasid_notifier(&s->shub, &s->nasid_notifier);
+        sgi_sn2_node_add_nasid_notifier(s, &s->nasid_notifier);
         sn2_node_place_ram(s);
     }
     /* The CPU's architectural reset path enters the shipped PAL. */
@@ -400,10 +594,8 @@ static void sn2_node_init(Object *obj)
     SGISN2NodeState *s = SGI_SN2_NODE(obj);
 
     object_initialize_child(obj, "shub", &s->shub, TYPE_SGI_SHUB);
+    object_initialize_child(obj, "shub2", &s->shub2, TYPE_SGI_SHUB2);
     object_initialize_child(obj, "uart", &s->uart, TYPE_SGI_SHUB_UART);
-    /* The machine wires the SHub's two NUMAlink ports through the node. */
-    object_property_add_alias(obj, "ni0-cable", OBJECT(&s->shub), "ni0-cable");
-    object_property_add_alias(obj, "ni1-cable", OBJECT(&s->shub), "ni1-cable");
 }
 
 static void sn2_node_finalize(Object *obj)
@@ -428,6 +620,12 @@ static const Property sn2_node_properties[] = {
                      SGIL1SN2State *),
     DEFINE_PROP_UINT32("l1-link", SGISN2NodeState, l1_link, 0),
     DEFINE_PROP_STRING("flash-node", SGISN2NodeState, flash_node),
+    DEFINE_PROP_UINT8("address-mode", SGISN2NodeState, address_mode, 0),
+    /* The machine wires the SHub's two NUMAlink ports through the node. */
+    DEFINE_PROP_LINK("ni0-cable", SGISN2NodeState, ni_cable[0],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
+    DEFINE_PROP_LINK("ni1-cable", SGISN2NodeState, ni_cable[1],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
 };
 
 static void sn2_node_class_init(ObjectClass *oc, const void *data)

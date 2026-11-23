@@ -7,6 +7,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qemu/bswap.h"
+#include "qobject/qdict.h"
 
 #define NASID_SHIFT 38
 #define CACHEABLE 0x3000000000ULL
@@ -525,6 +526,330 @@ static void test_processor_runs_from_its_nodes_view(void)
     qtest_quit(s);
 }
 
+/* SHub 2 nodes. Offsets are local-window offsets, as the fixture maps them. */
+#define SHUB2_NODE_WORD 0x10060f00ULL
+#define SHUB2_SLICE_PRESENT 0x20020010ULL
+#define SHUB2_ADDRESS_MODE_WORD 0x20110000ULL
+#define SHUB2_LOCAL 0x200000000ULL
+#define SHUB2_GLOBAL 0x300000000ULL
+#define RESET_WINDOW2 0xff400000ULL
+#define RESET_WINDOW2_SIZE 0xc00000ULL
+/* Word at offset o of the fixture's SHub 2 image. */
+#define IMAGE_WORD(o) (0x5348423200000000ULL | (o))
+
+/* Address mode V: NASID shift 40 - V, cacheable space at 3 << (38 - V). */
+static uint64_t cacheable2(unsigned v, unsigned nasid)
+{
+    return (uint64_t)nasid << (40 - v) | 3ULL << (38 - v);
+}
+
+static QTestState *start2(unsigned v, const char *extra)
+{
+    return qtest_initf("-machine x-sn2-node-test,shub-type=sgi-shub2,"
+                       "address-mode=%u%s%s", v, extra[0] ? "," : "", extra);
+}
+
+static void set_nasid2(QTestState *qts, unsigned node, unsigned nasid)
+{
+    qtest_writeq(qts, SHUB_WINDOW(node) + SHUB2_NODE_WORD,
+                 (uint64_t)nasid << 32);
+    g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(node) + SHUB2_NODE_WORD) >>
+                    32, ==, nasid);
+}
+
+/* Two SHub 2 nodes on a cable: the claims follow the cable, as on SHub 1. */
+static void test_shub2_nodes_on_a_cable(void)
+{
+    QTestState *qts = start2(0, "cables=0-1");
+
+    set_nasid2(qts, 1, 2);
+    set_nasid2(qts, 2, 4);
+    put(qts, cacheable2(0, 2) + 0x40, 0x5a);
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0x5a));
+
+    set_cable(qts, 0, true);
+    put(qts, cacheable2(0, 2) + 0x1000, 0x6b);
+    g_assert_false(holds(qts, cacheable2(0, 2) + 0x40, 0x5a));
+    g_assert_true(holds(qts, RAM_WINDOW(1) + 0x1000, 0));
+    /* Node 2 has no cable, so it is a lone node and stays claimed. */
+    put(qts, cacheable2(0, 4) + 0x40, 0xc3);
+    g_assert_true(holds(qts, RAM_WINDOW(2) + 0x40, 0xc3));
+
+    set_cable(qts, 0, false);
+    g_assert_true(holds(qts, cacheable2(0, 2) + 0x40, 0x5a));
+    qtest_quit(qts);
+}
+
+/* Each address mode puts a claim, and a node's own memory, at its shift. */
+static void test_shub2_claims_follow_the_address_mode(void)
+{
+    static const unsigned modes[] = { 0, 2, 4 };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(modes); i++) {
+        unsigned v = modes[i];
+        QTestState *qts = start2(v, "");
+
+        /* The node's windows reach a SHub that reads back its V. */
+        g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + SHUB2_ADDRESS_MODE_WORD),
+                        ==, v);
+        g_assert_cmphex(qtest_readq(qts, SHUB2_GLOBAL +
+                                    SHUB2_ADDRESS_MODE_WORD), ==, v);
+        set_nasid2(qts, 1, 2);
+        put(qts, cacheable2(v, 2) + 0x40, 0x5a);
+        g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0x5a));
+        /* No other mode's address reaches it. */
+        for (unsigned j = 0; j < ARRAY_SIZE(modes); j++) {
+            if (modes[j] != v) {
+                put(qts, cacheable2(modes[j], 2) + 0x4000, 0x77);
+                g_assert_true(holds(qts, RAM_WINDOW(1) + 0x4000, 0));
+            }
+        }
+        /* Node 0's own memory follows its NASID at the same shift. */
+        put(qts, RAM_WINDOW(0) + 0x40, 0xa1);
+        set_nasid2(qts, 0, 6);
+        g_assert_cmphex(qtest_readq(qts, SHUB2_GLOBAL | 6ULL << (40 - v) |
+                                    SHUB2_ADDRESS_MODE_WORD), ==, v);
+        g_assert_true(holds(qts, cacheable2(v, 6) + 0x40, 0xa1));
+        g_assert_true(holds(qts, cacheable2(v, 0) + 0x40, 0));
+        qtest_quit(qts);
+    }
+}
+
+/* A NASID beyond the mode's bits is not claimed or aliased for the CPUs. */
+static void test_shub2_nasid_range(void)
+{
+    static const struct { unsigned v, in, out; } cases[] = {
+        { 0, 0x3fe, 0x400 }, { 2, 0xffe, 0x1000 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        unsigned v = cases[i].v;
+        QTestState *qts = start2(v, "");
+
+        set_nasid2(qts, 1, cases[i].in);
+        put(qts, cacheable2(v, cases[i].in) + 0x40, 0x5a);
+        g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0x5a));
+        set_nasid2(qts, 1, cases[i].out);
+        put(qts, cacheable2(v, cases[i].out) + 0x40, 0x6b);
+        g_assert_true(holds(qts, RAM_WINDOW(1) + 0x40, 0x5a));
+        g_assert_false(holds(qts, cacheable2(v, cases[i].out) + 0x40, 0x6b));
+        /* Node 0's own memory is not placed there either. */
+        put(qts, RAM_WINDOW(0) + 0x40, 0xa1);
+        set_nasid2(qts, 0, cases[i].in);
+        g_assert_true(holds(qts, cacheable2(v, cases[i].in) + 0x40, 0xa1));
+        set_nasid2(qts, 0, cases[i].out);
+        g_assert_false(holds(qts, cacheable2(v, cases[i].out) + 0x40, 0xa1));
+        qtest_quit(qts);
+    }
+}
+
+/* A machine the node refuses exits with its message; one that starts dies. */
+static void check_start_fails(const char *args, const char *message)
+{
+    g_autofree char *machine = g_strdup_printf("x-sn2-node-test,%s", args);
+    const char *argv[] = {
+        qtest_qemu_binary(NULL), "-M", machine, "-display", "none", "-S",
+        "-accel", "qtest", "-qtest", "null",
+        "-run-with", "exit-with-parent=on", NULL
+    };
+    g_autofree char *error_output = NULL;
+    GPid pid;
+    int err_fd, status = 0;
+    bool exited = false;
+    GIOChannel *err;
+
+    g_assert_true(g_spawn_async_with_pipes(NULL, (char **)argv, NULL,
+                                           G_SPAWN_DO_NOT_REAP_CHILD, NULL,
+                                           NULL, &pid, NULL, NULL, &err_fd,
+                                           NULL));
+    for (unsigned i = 0; i < 200 && !exited; i++) {
+        exited = waitpid(pid, &status, WNOHANG) == pid;
+        if (!exited) {
+            g_usleep(100000);
+        }
+    }
+    if (!exited) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    err = g_io_channel_unix_new(err_fd);
+    g_io_channel_set_close_on_unref(err, true);
+    g_io_channel_read_to_end(err, &error_output, NULL, NULL);
+    g_io_channel_unref(err);
+    g_assert_true(exited);
+    g_assert_false(g_spawn_check_exit_status(status, NULL));
+    g_assert_nonnull(strstr(error_output, message));
+    g_spawn_close_pid(pid);
+}
+
+static void test_shub2_realize_refusals(void)
+{
+    check_start_fails("shub-type=sgi-shub2,address-mode=5",
+                      "sgi-sn2-node: address-mode 5 is above 4");
+    check_start_fails("address-mode=2",
+                      "address-mode is for sgi-shub2");
+    check_start_fails("shub-type=sgi-shub2,with-l1=on",
+                      "an sgi-shub2 node has no L1 link yet");
+    check_start_fails("shub-type=sgi-shub3", "shub-type sgi-shub3 is not "
+                      "supported");
+    check_start_fails("shub-type=sgi-shub2,image-size=13631488",
+                      "does not fit the 12 MiB reset window");
+}
+
+/* The 12 MiB image answers at 0xff400000, read-only; below it nothing. */
+static void test_shub2_reset_window(void)
+{
+    g_autofree char *log = NULL;
+    g_autofree char *contents = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("sgi-sn2-node-XXXXXX", &log, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = qtest_initf("-machine x-sn2-node-test,shub-type=sgi-shub2 -d unimp "
+                      "-D %s", log);
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2), ==, IMAGE_WORD(0));
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + 0x600000), ==,
+                    IMAGE_WORD(0x600000));
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + RESET_WINDOW2_SIZE - 8),
+                    ==, IMAGE_WORD(RESET_WINDOW2_SIZE - 8));
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 - 8), ==, 0);
+    qtest_writeq(qts, RESET_WINDOW2 + 0x1000, 0x1234);
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + 0x1000), ==,
+                    IMAGE_WORD(0x1000));
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+    g_assert_nonnull(strstr(contents, "reset window"));
+    unlink(log);
+}
+
+/* A 4 KiB image sits at the window's start; the rest reads erased. */
+static void test_shub2_short_image_is_erased_past_its_end(void)
+{
+    QTestState *qts = qtest_init("-machine x-sn2-node-test,"
+                                 "shub-type=sgi-shub2,image-size=4096");
+
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2), ==, IMAGE_WORD(0));
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + 0xff8), ==,
+                    IMAGE_WORD(0xff8));
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + 0x1000), ==, ~0ULL);
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + 0x600000), ==, ~0ULL);
+    g_assert_cmphex(qtest_readq(qts, RESET_WINDOW2 + RESET_WINDOW2_SIZE - 8),
+                    ==, ~0ULL);
+    qtest_quit(qts);
+}
+
+static uint64_t sapic_id(QTestState *qts, const char *cpu)
+{
+    g_autofree char *path = g_strdup_printf("/machine/node0/%s", cpu);
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': %s, 'property': 'sapic-id'}}", path);
+    uint64_t id = qdict_get_int(reply, "return");
+
+    qobject_unref(reply);
+    return id;
+}
+
+/* A SHub 2 node's slices are 0 and 1; the second is sapic id 0x0080. */
+static void test_shub2_second_processor(void)
+{
+    QTestState *qts = qtest_init("-machine x-sn2-node-test,"
+                                 "shub-type=sgi-shub2,cpus=2:1:0 -smp 3");
+
+    g_assert_cmphex(sapic_id(qts, "cpu0"), ==, 0);
+    g_assert_cmphex(sapic_id(qts, "cpu1"), ==, 0x0080);
+    g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(0) + SHUB2_SLICE_PRESENT), ==,
+                    3);
+    g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(1) + SHUB2_SLICE_PRESENT), ==,
+                    1);
+    g_assert_cmphex(qtest_readq(qts, SHUB_WINDOW(2) + SHUB2_SLICE_PRESENT), ==,
+                    0);
+    qtest_quit(qts);
+}
+
+/* A SHub 1 node's second processor is slice 2, sapic id 0x0100. */
+static void test_shub1_second_processor(void)
+{
+    QTestState *qts = qtest_init("-machine x-sn2-node-test,cpus=2:0:0 -smp 2");
+
+    g_assert_cmphex(sapic_id(qts, "cpu1"), ==, 0x0100);
+    qtest_quit(qts);
+}
+
+static uint64_t from_cr(unsigned dest, unsigned cr)
+{
+    return (UINT64_C(1) << 37) | (UINT64_C(0x24) << 27) |
+           ((uint64_t)cr << 20) | (dest << 6);
+}
+
+static uint64_t to_cr(unsigned cr, unsigned source)
+{
+    return (UINT64_C(1) << 37) | (UINT64_C(0x2c) << 27) |
+           ((uint64_t)cr << 20) | (source << 13);
+}
+
+static uint64_t add(unsigned dest, unsigned a, unsigned b)
+{
+    return (UINT64_C(8) << 37) | ((uint64_t)b << 20) | (a << 13) |
+           (dest << 6);
+}
+
+static void step(QTestState *s, uint64_t *at, uint64_t insn)
+{
+    bundle(s, *at, 1, insn, NOP, NOP);
+    *at += 16;
+}
+
+/* The node id change's cr.lid bits 31:16 for @slice and @nasid. */
+static uint64_t node_id_lid(unsigned slice, unsigned nasid)
+{
+    return (uint64_t)((slice << 7) | ((nasid >> 1) & 0x7f) |
+                      (((nasid >> 8) & 0x3f) << 10)) << 16;
+}
+
+/* The program's code for cr.lid = @value << 16, read back into @dest. */
+static void lid_round_trip(QTestState *s, uint64_t *at, unsigned dest,
+                           unsigned value)
+{
+    step(s, at, adds(9, value, 0));
+    for (unsigned i = 0; i < 16; i++) {
+        step(s, at, add(9, 9, 9));
+    }
+    step(s, at, to_cr(64, 9));
+    step(s, at, from_cr(dest, 64));
+}
+
+/* The node id change's cr.lid write must read back, or the firmware stops. */
+static void test_shub2_cr_lid_round_trips(void)
+{
+    QTestState *s = qtest_init("-machine x-sn2-node-test,shub-type=sgi-shub2 "
+                               "-accel tcg -S "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    uint64_t at = 0x2000;
+
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, from_cr(10, 64));              /* cr.lid at reset */
+    lid_round_trip(s, &at, 11, node_id_lid(0, 0x2f4) >> 16);
+    lid_round_trip(s, &at, 12, node_id_lid(1, 0x2f4) >> 16);
+    bundle(s, at, 1, st8(14, 10), adds(15, 8, 14), NOP);
+    bundle(s, at + 16, 1, st8(15, 11), adds(15, 16, 14), NOP);
+    bundle(s, at + 32, 1, st8(15, 12), adds(15, 24, 14), adds(16, 0x42, 0));
+    bundle(s, at + 48, 1, st8(15, 16), NOP, NOP);
+    bundle(s, at + 64, 0x11, NOP, NOP, branch(0));
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    while (qtest_readq(s, 0x1018) != 0x42 &&
+           g_get_monotonic_time() < deadline) {
+        g_usleep(1000);
+    }
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    g_assert_cmphex(qtest_readq(s, 0x1018), ==, 0x42);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+    g_assert_cmphex(qtest_readq(s, 0x1008), ==, node_id_lid(0, 0x2f4));
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, node_id_lid(1, 0x2f4));
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -564,5 +889,21 @@ int main(int argc, char **argv)
                    test_claim_needs_every_cable_down);
     qtest_add_func("/sgi-sn2-node/cables/collision-holds",
                    test_collision_holds_with_cables);
+    qtest_add_func("/sgi-sn2-node/shub2/nodes-on-a-cable",
+                   test_shub2_nodes_on_a_cable);
+    qtest_add_func("/sgi-sn2-node/shub2/claims-follow-the-address-mode",
+                   test_shub2_claims_follow_the_address_mode);
+    qtest_add_func("/sgi-sn2-node/shub2/nasid-range", test_shub2_nasid_range);
+    qtest_add_func("/sgi-sn2-node/shub2/realize-refusals",
+                   test_shub2_realize_refusals);
+    qtest_add_func("/sgi-sn2-node/shub2/reset-window", test_shub2_reset_window);
+    qtest_add_func("/sgi-sn2-node/shub2/short-image",
+                   test_shub2_short_image_is_erased_past_its_end);
+    qtest_add_func("/sgi-sn2-node/shub2/second-processor",
+                   test_shub2_second_processor);
+    qtest_add_func("/sgi-sn2-node/shub1/second-processor",
+                   test_shub1_second_processor);
+    qtest_add_func("/sgi-sn2-node/shub2/cr-lid-round-trips",
+                   test_shub2_cr_lid_round_trips);
     return g_test_run();
 }

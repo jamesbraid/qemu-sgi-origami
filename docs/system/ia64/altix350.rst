@@ -1070,10 +1070,12 @@ with no ``-bios``:
 The SN2 node
 ------------
 
-``sgi-sn2-node`` builds one node: a SHub 1, up to two processors, a memory
-region the board gives it, the PROM flash and the junk-bus 16550. The PIC
-riser, the L1 and any cable belong to the board or brick and are not part of
-the node. That each node has a flash of its own is *inferred*: every node's
+``sgi-sn2-node`` builds one node: a SHub, up to two processors, a memory
+region the board gives it, and the PROM flash and, for a SHub 1, the junk-bus
+16550. Its ``shub-type`` picks the generation: ``sgi-shub`` (the default) or
+``sgi-shub2``, described :ref:`below <sn2-node-shub2>`. The PIC riser, the L1
+and any cable belong to the board or brick and are not part of the node.
+That each node has a flash of its own is *inferred*: every node's
 processors fetch from their own SHub's reset window. A node takes its flash
 from a bound store, and node 0 also from a ``-drive if=pflash`` drive as the
 one-node machine does. The model gives a later node no such drive, an
@@ -1168,7 +1170,109 @@ to another node takes through the issuing SHub and the cables, so a down cable
 refuses what the hardware would fail (*inferred*: no source describes the
 path). The region does not move when a NASID changes: the SHub looks the NASID
 up in its own map. The node holds no routing state of its own. Its
-``ni0-cable`` and ``ni1-cable`` properties are the SHub's, set before realize.
+``ni0-cable`` and ``ni1-cable`` properties are set before realize; the node
+hands them to a SHub 1 and the fabric reads them through the node. The model
+builds no remote region for a SHub 2 yet.
+
+.. _sn2-node-shub2:
+
+SHub 2 nodes
+~~~~~~~~~~~~
+
+With ``shub-type`` ``sgi-shub2`` the node builds an :ref:`sgi-shub2` and takes
+the address map from the address mode V, the property ``address-mode``, 0 to 4,
+default 0. The NASID shift is ``40 - V``, the NASID has ``10 + V`` bits and
+node memory is cacheable at ``NASID << (40 - V) | 3 << (38 - V)`` (*software
+expectation*: the first-stage firmware and Linux form these; chips
+``devices/shub/shub2.md`` section 1). The firmware adds a node offset of
+``0x100_0000`` to that form to reach the data it keeps in node memory
+(*software expectation*, the same section); the model's alias maps RAM offset 0
+at the cacheable base, so with more than 16 MiB of RAM the offset lands on the
+same RAM byte. What V is on a real chip is *unknown*, so the default is an
+*approximation*. The local window is at ``0x2_0000_0000`` and the global
+window, which the SHub moves with its NASID, at ``0x3_0000_0000 | NASID <<
+(40 - V)`` (*software expectation*, Linux ``SH2_LOCAL_MMR_OFFSET`` and
+``SH2_GLOBAL_MMR_OFFSET``). The node derives the shift from ``address-mode``
+and has no property of its own for it; ``address-mode`` is an error on a SHub 1
+node. The SHub 1's local-memory form has no SHub 2 source and is not mapped.
+
+A NASID with more bits than V gives (1024 or more at V 0) is not a node
+number the address mode can name. What is known about it:
+
+- The PROM forms addresses as ``NASID << (40 - V)`` with no mask, and its
+  node-id write keeps a fixed 14-bit NASID whatever V is (both *software
+  expectation*: chips ``devices/shub/shub2.md@314cb1ac``, section 1 and the
+  field notes of section 2). At V 0 a 14-bit NASID shifted by 40 reaches bit
+  53, above the NASID field (*inferred*: arithmetic).
+- The PROM's alias of a node's own memory at physical ``0x100_0000``, bit 63
+  clear, takes no NASID (*software expectation*: chips
+  ``devices/shub/shub2.md@314cb1ac``, section 1, the memory window).
+- The PROM does not check V (*software expectation*: chips
+  ``devices/shub/shub2.md@314cb1ac``, section 1). No source read shows a NASID
+  range check in the SHub 2 PROM, but the node-id register has a
+  ``RANGE_CHECK`` bit (bit 55) that the firmware sets in its interconnect
+  phase, outside the reset path (*software expectation*:
+  ``devices/shub/shub2.md@314cb1ac``, section 2), and what the firmware does
+  with an out-of-range NASID is *unknown*. The pages on the L1's node-count
+  request describe the SHub 1 PROM, and 4 nodes and 16 processors are the
+  bounds it checks the node and CPU counts against (*software expectation*:
+  chips ``software/firmware/snprom/l1-requests.md@809eb279`` and
+  ``software/firmware/snprom/smp-and-timers.md@56167238``), and that PROM's
+  node-id read accepts any value (*software expectation*: chips
+  ``devices/shub/prom-reset.md@08c8955d``, row A30). The SHub 2 image's own
+  limits are *unknown*.
+- Whether the chip masks, refuses, wraps or aliases such a NASID is *unknown*.
+  So is whether the PROM's alias at ``0x100_0000`` still works with it, and
+  whether the SHub 2 still claims DMA for that memory (no page covers that
+  block).
+
+The model turns off the node's claim and the processors' cacheable-space alias
+of its own memory while the SHub holds such a NASID. The model's own alias of
+that memory at physical 0 (RAM offset equals address, so it covers
+``0x100_0000`` when the node's RAM is larger than 16 MiB; where the model puts
+it is an *approximation*, the source shows only the use at ``0x100_0000``) and
+the SHub's DMA view stay on (*approximation*, on the facts above). The limit is
+that the chip's behaviour is a guess. The ``nasid-range`` test pins the claim
+and the cacheable alias at V 0 and 2; no test reaches the DMA view.
+
+The processors are slices 0 and 1 (*inferred*) and the second one's
+``sapic-id`` is ``0x0080``. The firmware takes the slice from ``cr.lid`` bits
+24:23 (*software expectation*: chips ``devices/shub/shub2.md@314cb1ac``,
+section 3), and the ``sapic-id`` is an *approximation*, because how the
+starting identity reaches the firmware is not read. A processor of a SHub 2
+node keeps a write of ``cr.lid`` bits 31:16 (*approximation*: the requirement
+comes from the SHub 1 PROM's node-id change and no SHub 2 source was read for
+it; reading the SHub 2 PROM's node-id change would settle it).
+
+The reset window is 12 MiB at ``0xff40_0000``, holding the image
+given before realize, placed at its start and erased (``0xff``) past its end
+(*software expectation* for the address and size, read from the image; where a
+shorter image sits and the erased tail are an *approximation*, since real
+images fill the window and the ``short-image`` test pins the model's choice).
+The model makes the window read-only and refuses and logs a write
+(*approximation*: no source shows the access type). It builds no flash device
+on the SHub 2 (*unknown*: no source read shows one).
+
+Where the node departs from the design:
+
+- The ``ni0-cable`` and ``ni1-cable`` links are properties of the node, passed
+  to a SHub 1 at realize, because an alias cannot point at two device types.
+  The SHub 1 behaves as before. The model builds no NUMAlink port on the SHub 2
+  yet (*unknown*: no source read shows one); its network package must pass the
+  cables on to it.
+- The test fixture ends a cable on a stand-in port, since the model's SHub 2 is
+  not a network port yet. The cable tests prove the claims through cables the
+  node holds, not any SHub 2 port (*approximation*).
+- A NASID beyond V's bits turns off the claim and the cacheable alias, as the
+  node's own check (*approximation*, as above).
+- A SHub 2 node with an ``l1`` link or a ``flash-node`` fails to realize, since
+  the model builds neither (*unknown*: no source read shows either on a
+  SHub 2). The L1 word-link package lifts the ``l1`` refusal.
+- Realize drops the hub and UART children the node does not build, a workaround
+  for the machine's check that every device is realized.
+- The node's build selects ``SGI_SHUB2`` in Kconfig, since it embeds the SHub 2.
+- The node derives the NASID shift from ``address-mode``; it has no property of
+  its own.
 
 Identity
 ~~~~~~~~
@@ -1201,6 +1305,15 @@ processor runs from RAM that only its node's view holds. With
 write error at node 0, that the remote region follows the far node's NASID,
 that a node's claim goes when its only cable goes down, comes back with it and
 stays while any cable is up, and that a collision of NASIDs holds with cables.
+On ``shub-type=sgi-shub2`` it checks that two SHub 2 nodes on a cable keep the
+claim rules, that claims and a node's own memory sit at the address each V
+gives (0, 2 and 4), that a NASID beyond V's bits is not claimed or aliased for
+the processors, that an ``address-mode`` above 4 or on a SHub 1, an ``l1``, an
+unknown ``shub-type`` and an image longer than the window fail to realize, that
+the reset window answers at ``0xff40_0000`` and refuses writes, that a shorter
+image sits at its start with the rest erased, that the second processor is
+slice 1 at ``sapic-id`` ``0x0080`` (and a SHub 1's at ``0x0100``), and that a
+processor reads back the ``cr.lid`` bits 31:16 it was given.
 
 .. _altix350-multi-module:
 
