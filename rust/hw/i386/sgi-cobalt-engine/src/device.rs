@@ -10,7 +10,7 @@ use std::{
 
 use bql::prelude::*;
 use common::{prelude::*, Opaque, Zeroable};
-use hwcore::{bindings::Property, prelude::*, DevicePropertiesImpl};
+use hwcore::{bindings::Property, prelude::*, DevicePropertiesImpl, QDevProp};
 use migration::{self, prelude::*};
 use qom::prelude::*;
 use sgi_cobalt_engine::{fault::Fault, Engine, LogKind, Memory, STATE_WORDS, WINDOW_SIZE};
@@ -141,6 +141,7 @@ pub struct EngineState {
     dma_mr: DmaLink,
     dma_as: DmaSpace,
     trace_path: TracePath,
+    aperture_values: u32,
     irq: InterruptSource,
 
     // `None` is the zero the allocation leaves; realize fills them in.
@@ -298,7 +299,9 @@ impl EngineState {
             *self.trace.borrow_mut() = Some(Box::new(file));
         }
         self.dma_as.init(dma);
-        *self.engine.borrow_mut() = Some(Box::new(Engine::new()));
+        let mut engine = Box::new(Engine::new());
+        engine.aperture_values = self.aperture_values;
+        *self.engine.borrow_mut() = Some(engine);
         Ok(())
     }
 
@@ -359,6 +362,13 @@ unsafe impl DevicePropertiesImpl for EngineState {
             info: addr_of!(hwcore::bindings::qdev_prop_link),
             offset: offset_of!(EngineState, dma_mr) as isize,
             link_type: <MemoryRegion as ObjectType>::TYPE_NAME.as_ptr(),
+            ..Zeroable::ZERO
+        },
+        // How many writes of each CPU window run the trace shows the value of.
+        Property {
+            name: c"trace-aperture-values".as_ptr(),
+            info: <u32 as QDevProp>::BASE_INFO,
+            offset: offset_of!(EngineState, aperture_values) as isize,
             ..Zeroable::ZERO
         },
         // A file that gets every guest write, node and stop, for the replay tool.

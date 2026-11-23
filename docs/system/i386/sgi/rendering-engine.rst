@@ -345,7 +345,12 @@ the bytes they moved. Accesses to one page in one direction are one line, and
 any other line ends the run, so a run still open when QEMU exits is lost. The
 replay skips ``A`` lines. They show whether a guest draws through the windows:
 runs on window 2 are writes to the screen by the CPU, as against the packets in
-the ``N`` lines. The first line is a comment naming the format version.
+the ``N`` lines. ``-global sgi-cobalt-engine.trace-aperture-values=N`` adds to
+each write run the offset in the page and the value of its first N writes,
+as ``offset:value`` in hex with the most significant byte first, one digit
+pair for each byte written, for example ``A 2 3 W 128 128 0:ff 1:00``.
+That shows the colours and widths a driver writes. Reads show no values.
+The first line is a comment naming the format version.
 
 Replay a trace with ``scripts/sgi-cobalt-replay.py``, which builds the engine
 crate and ``rust/hw/i386/sgi/replay-tool.rs`` with ``rustc`` (the build image

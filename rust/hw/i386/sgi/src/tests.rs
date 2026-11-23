@@ -413,6 +413,38 @@ fn cpu_window_accesses_are_traced_as_runs_by_window_and_page() {
     );
 }
 
+#[test]
+fn aperture_write_values_are_traced_up_to_the_cap_for_each_run() {
+    let mut r = Rig::build(true);
+    r.e.aperture_values = 3;
+    let before = r.ram.trace.as_ref().map_or(0, Vec::len);
+    let at = aperture_offset(0x10, 1);
+    for (i, b) in [0xffu8, 0x00, 0x7f, 0x80].into_iter().enumerate() {
+        r.e.aperture(&mut r.ram, 2, at + i as u64, &mut [b], true);
+    }
+    // A word, then a read in the next run, which shows no values.
+    r.e.aperture(
+        &mut r.ram,
+        2,
+        aperture_offset(0x20, 3),
+        &mut [1, 2, 3, 4],
+        true,
+    );
+    r.e.aperture(&mut r.ram, 2, aperture_offset(0x20, 3), &mut [0; 4], false);
+    r.e.write(&mut r.ram, ENABLE, 0);
+    let lines = r.ram.trace.as_ref().unwrap()[before..].to_vec();
+    // The offset is within the page and a value is shown most significant byte first.
+    assert_eq!(
+        lines,
+        [
+            "A 2 2 W 4 4 10:ff 11:00 12:7f",
+            "A 2 6 W 1 4 20:04030201",
+            "A 2 6 R 1 4",
+            "W 10020 0"
+        ]
+    );
+}
+
 /// An icon drawn as GDI does: the mask `AND`ed in, then the image `XOR`ed in,
 /// each a host bitmap in a linear buffer copied to the screen under a logic
 /// operation. The result is the image where the icon is and the screen
