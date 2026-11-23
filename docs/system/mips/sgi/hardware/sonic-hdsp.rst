@@ -2182,8 +2182,8 @@ kept up with the clock on its own thread; interpreter cores did not.
   The access then raises the horizon and waits up to 0.5 ms of host time
   for the core's own thread; only after that does the accessing thread run
   the core, and then at most 2 ms of it; the rest stays with the thread and no
-  frame is dropped (``x-dsp-catchup-caps`` counts the cut accesses; no qtest
-  reaches the cap, as it needs a core thread 2 ms behind on demand).
+  frame is dropped. No qtest reaches the cap, as it needs a core thread 2 ms
+  behind on demand.
   When the cores are ahead instead, the i960 is charged the lead of the
   furthest running core (above). DMA channel 2's FIFO wait does the same for all
   four cores. ``x-dsp-inline-cycles`` counts the core cycles run by a
@@ -2293,9 +2293,8 @@ slice's end, so no access falls past it and no core waits across slices.
 An exact tie at one clock is not tested.
 ``x-dsp-wakes``
 counts parked cores woken, ``x-dsp-word-wakes`` those woken by a write that
-changed a word they watch, ``x-dsp-parks`` the parks and
-``x-dsp-park-periph-refused`` the loops not parked for reading two
-peripheral registers. Each DSP's ``x-blocks`` counts the compiled blocks it
+changed a word they watch and ``x-dsp-parks`` the parks. A loop that reads
+two peripheral registers is not parked. Each DSP's ``x-blocks`` counts the compiled blocks it
 ran. ``x-dsp-idle-skip=off`` (test only) makes the JIT run every pass of a
 poll loop, the reference ``exact/poll-skip`` compares a parked core with.
 
@@ -2774,7 +2773,9 @@ two held.
    * - ``dsp-threads``
      - ``auto`` (default), ``on`` or ``off``: run each DSP core on its own
        host thread (:ref:`sgi-sonic-hdsp-dsp-threads`). ``auto`` turns it on
-       unless icount, record/replay or qtest is in use.
+       unless icount, record/replay or qtest is in use. Threads block
+       migration and snapshots, so the default card cannot be migrated or
+       snapshotted: give ``dsp-threads=off`` for that.
    * - ``box``
      - Link to a ``sonic-ada8824``. Optional. Without one the scan finds
        no box.
@@ -2820,6 +2821,11 @@ descriptions, embedded in the device's (``VMSTATE_I960`` and
 contents are in the stream. The flash backing file is not: a destination
 must give the same ``flash-image``. That the virtual clock slice timer
 restarts at the same guest time is the model's own design.
+
+Only a card with ``dsp-threads=off`` and ``dsp-engine=interp`` migrates or
+takes a snapshot. The default ``dsp-threads=auto`` runs threads outside
+qtest, icount and record/replay, and threads and the JIT each add a
+migration blocker, so ``migrate`` and ``savevm`` refuse the default card.
 
 .. _sgi-sonic-hdsp-limits:
 

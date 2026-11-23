@@ -265,11 +265,9 @@ struct SonicHDSPState {
     uint32_t dsp_late;          /* slices in a row that ended at the bound */
     uint64_t dsp_bound_fallbacks;   /* slices that ran on, unbounded */
     uint64_t dsp_access_waits;  /* accesses that waited for a core's thread */
-    uint64_t dsp_catchup_caps;  /* inline catch-ups cut at the 2 ms cap */
     uint64_t dsp_level_updates; /* interrupt level recomputes, all cores */
     uint64_t dsp_word_wakes;    /* ... of them by a write that changed a word */
     uint64_t dsp_park_timer_refused; /* idle exits refused for a timer read */
-    uint64_t dsp_park_periph_refused; /* ... two peripheral registers read */
     uint64_t dsp_parks_all;     /* parks on any change: over 8 words read */
     uint64_t dsp_wakes;         /* x-dsp-exact: parked cores woken */
     uint64_t dsp_parks;         /* x-dsp-exact: pollers parked */

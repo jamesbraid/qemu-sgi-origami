@@ -726,6 +726,30 @@ static void test_migration_threads_blocked(void)
                            "dsp-threads does not support migration");
 }
 
+/*
+ * The default card (dsp-threads=auto) runs threads outside qtest, so it
+ * cannot migrate or snapshot: both refuse with the blocker, and the card
+ * goes on answering.
+ */
+static void test_threads_snapshot_blocked(void)
+{
+    Card c = card_start(0, ",dsp-engine=interp,dsp-threads=on");
+    QDict *rsp;
+    g_autofree char *out = NULL;
+
+    card_boot(&c);
+    rsp = qtest_qmp(c.qts, "{ 'execute': 'migrate', 'arguments': "
+                    "{ 'uri': 'unix:/nonexistent/migrate.sock' } }");
+    g_assert_nonnull(strstr(qdict_get_try_str(qdict_get_qdict(rsp, "error"),
+                                              "desc"),
+                            "dsp-threads does not support migration"));
+    qobject_unref(rsp);
+    out = qtest_hmp(c.qts, "savevm hdsp");
+    g_assert_nonnull(strstr(out, "dsp-threads does not support migration"));
+    g_assert_cmphex(message(&c, 0x40), ==, 0x41);
+    card_quit(&c);
+}
+
 static void test_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-hdsp-migrate-XXXXXX", NULL);
@@ -1440,7 +1464,7 @@ static void test_dsp_hi32_flags(void)
 static void test_dsp_essi_link(void)
 {
     Card c = card_start(FW_PROXY, ",x-essi1-chain=on");
-    uint32_t tx[0x24] = { 0 }, rx[0x24] = { 0 }, out[8];
+    uint32_t tx[0x24] = { 0 }, rx[8 + DATA_AT - 0x100] = { 0 }, out[8];
     unsigned i;
 
     i = 0;
@@ -5405,6 +5429,8 @@ int main(int argc, char **argv)
         qtest_add_func("/sgi-sonic-hdsp/threads/migration-blocked",
                        test_migration_threads_blocked);
     }
+    qtest_add_func("/sgi-sonic-hdsp/threads/snapshot-blocked",
+                   test_threads_snapshot_blocked);
     if (!engine_is_jit() && !getenv("SONIC_HDSP_THREADS")) {
         qtest_add_func("/sgi-sonic-hdsp/migration", test_migration);
         qtest_add_func("/sgi-sonic-hdsp/migration-dirty-dram",
