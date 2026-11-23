@@ -1576,8 +1576,52 @@ Three facts the model does have:
        - 8 bytes: four 16-bit big-endian words, each a sample in its lower
          10 bits with zeros above
 
-  The component-reversed variants (names ending ``3214``) and the 4:4:4 and
-  4:4:2:4 packings are not modelled.
+     * - ``444_8``
+       - ``DM_PACKING_8`` with 4:4:4 sampling
+       - 6 bytes: R, G, B, R, G, B; three bytes per pixel, no padding, rows
+         back to back
+
+  The component-reversed variants (names ending ``3214``) and the other 4:4:4
+  and 4:4:2:4 packings are not modelled. The model also takes ``444_8`` and
+  ``444_10`` (below) on the input path.
+- The 4:4:4 packing and how the model learns it. The packing constant
+  ``0x1001b108`` with sampling ``0x4440`` is the 4:4:4, 8-bit, natural-order
+  packing: R, G, B in byte order, three bytes per pixel, so a 720 by 486
+  frame is 1,049,760 bytes (*established* from the HD I/O guide's figure for
+  it, :src:`007-3968-002 58`, and the DM2 guide's Table 5-4; that the DM2 uses
+  the same layout is *inferred*). The board's output colour converter turns
+  it into the 4:2:2 the jack carries (*inferred*: the library's output format is
+  4:2:2 and the converter is the only stage that can change sampling), so
+  the model's frame, console and sink stay 4:2:2. The
+  packing comes from the packer and unpacker FPGA images, picked by name, and
+  the only register write that follows it is the converter's 8-bit flag, which
+  is also set for the 4:2:2 8-bit packing (*inferred*), so neither a register
+  nor the image size tells the model which one the guest chose. The model
+  takes it from ``x-packing=444_8``, an *approximation* (the loaded image is
+  *unknown* to it). The shipped playback program asks for this packing by
+  default (*observed*, below); which packing Flame asks for is under
+  ``444_10``.
+- The 10-bit RGB packing, ``444_10``. The owner's guide lists
+  ``DM_PACKING_10_10_10_2`` with 4:2:2:4 and 4:4:4:4 sampling and none with
+  4:4:4 (Table 1-2, :src:`007-4317-001 5` and :src:`007-4317-001 6`,
+  *established*). Flame 9.5.1 asks for it, with 4:4:4 image sampling, for
+  10-bit frames, except that on the board class it treats as the Octane2 it
+  does so only when neither of two tests holds, and otherwise asks for
+  ``444_8`` (*software expectation*, :src:`flame-9.5.1 0x1159e600`,
+  :src:`dm2-video-io-flame-9.5.1 0xc092d80`, in libDlVideoDeviceMl.so; the class and the second test
+  are *unknown*, not run on hardware). The HD I/O guide's figure C-12 draws
+  ``VL_PACKING_4444_10_10_10_2`` as the layout of ``GL_RGBA`` with
+  ``GL_UNSIGNED_INT_10_10_10_2_EXT`` (:src:`007-3968-002 70`, *established*
+  for that board), and the DM2 guide's Table 5-4 maps it to
+  ``DM_PACKING_10_10_10_2`` with 4:4:4:4 sampling (:src:`007-4317-001 74`).
+  That the DM2 uses that word for a 4:4:4 request, with the alpha bits
+  unused, is *inferred*. The model reads ``444_10`` as one big-endian 32-bit
+  word a pixel: red in bits 31:22, green in 21:12, blue in 11:2 and the two
+  alpha bits in 1:0, ignored on read and written clear, and converts as
+  ``444_8`` does at 10 bits, an *approximation*. A 720 by 486 frame is
+  1,399,680 bytes. Whether the board takes the values as full range or with
+  headroom, and which sampling it pairs with the packing, are *unknown*; a
+  capture of the packer's output would settle them.
 - The raster. Message ``0x22``'s active width and two field heights
   (:ref:`sgi-xt-digvid-vbob`, bytes 6 and 7, 10 and 11, 14 and 15) are the
   active raster of the path, :src:`dm2-library-1.1.3 0x40fbf0`, *software
@@ -1593,23 +1637,49 @@ bytes, 1,051,920. Given ``ML_SAMPLING_422`` with a CbYCr colour space
 matching the video's (709) it sizes it at 720 by 487 by 2 bytes, 701,280,
 which is this section's 8-bit packing at the 244 plus 243 lines of message
 ``0x22``; the library refuses 4:2:2 memory with an RGB colour space, and
-refuses a colour model that differs from the video's, so the board's colour
-converters are not asked to convert in those runs. The program's own test
+refuses a colour model that differs from the video's, so those runs do not ask the colour
+converters to convert. The program's own test
 pattern then shows as clean bars on the console, and the first bytes a
 capture saves for a white line are ``80 eb`` (Cb, Y), the CbYCrY order. The
 default RGB run reaches the model as 3-byte pixels that the 4:2:2 reading
-shows wrongly; that packing and the converter are not modelled.
+shows wrongly; ``x-packing=444_8`` reads them as RGB. For that run the
+RGB to 4:2:2 conversion is the model's choice for its console and sink, not
+the board's converter.
+
+A Flame run's 720 by 486 ``444_8`` output (*observed* in the model, not on
+hardware; the Flame release and the program's request were not traced, so
+no source entry backs it) programs the first start address as the last-but-one line, 484 rows
+of 2,160 bytes in, the second as the last line, one row on, a 243-line field
+and a 540-word line size, with the buffer mapped from offset 0. That reads as a
+bottom-up frame, as SGI images are. When the first start is the frame's
+second-to-last line and the second is the next one, and the packing is
+``444_8``, the model reads the frame
+from offset 0 and flips it so the first stored line is the last video line.
+Which field is first in time, and whether the board reads each field upward
+by two lines or the frame as a flip, are *unknown*; the flip is an
+*approximation* that gives an upright picture.
 
 The model's choices, each an *approximation*: the frame starts at the first
 start address and is that many lines of packed rows, one after another, in
 the order the guest stored them, so an interlaced frame is woven; the second
-start address is not consulted; the first stored line belongs to the earlier
+start address is not consulted, except for the bottom-up case above; the first stored line belongs to the earlier
 field, which the Y4M file marks top field first, because which field is
 first in time is *unknown* (:ref:`sgi-xt-digvid-pipes`); rows past the end of
 the mapped run are black. The default packing is ``8``, the 4:2:2 8-bit
 packing the guide calls the most commonly used and the one the runs above
-need; the packing SGI's programs choose by default is the RGB one just
-described, which is not modelled.
+need; the packing SGI's programs and Flame choose by default is the RGB one
+just described, which a guest must select with ``x-packing=444_8``.
+
+For ``444_8`` and ``444_10`` the model converts each pixel's RGB components
+(bytes, or the three 10-bit fields), taken as full-range, to limited-range
+ITU-R BT.601 Y, and a pixel pair's chroma from the average of the pair's RGB
+(a box filter, so chroma is mid-sited between the pair). The converter's
+coefficients, offsets, range and filter taps (its colour-space choice among
+601, 709 and 240M, and head or full range, depends on a Flame setting not
+known here) are *unknown* in value, so this is an *approximation*: the guide
+names the converters and the programmable layout but the numbers are not
+settled by the sources read. The 7-tap filter the library loads into the
+converter is not used.
 
 The frame is read when its slot completes, converted to the console's
 colours (limited-range YCbCr, ITU-R BT.601 up to 720 samples wide and
@@ -2730,12 +2800,19 @@ an *approximation*; the last column says what would settle it.
        start address's page is checked against the map RAM; an output
        frame is read from the first start address as rows of the
        ``x-packing`` property's packing (default 8-bit 4:2:2), woven, as
-       many rows as the mapped run holds, and shown and written to the
-       sink; an input slot's buffer takes a linked source's next frame in
-       the same packing, else keeps its content
-     - ``x-packing``: no register shows the packing; the driver's
+       many rows as the mapped run holds (``444_8`` and ``444_10`` converted to
+       4:2:2), and
+       shown and written to the sink; an input slot's buffer takes a linked
+       source's next frame in the same packing, else keeps its content
+     - ``x-packing``: no register shows the packing (``444_8`` and
+       ``444_10`` converted with BT.601, an approximation; the ``444_10`` word
+       layout and its sampling pair); the driver's
        raster block against a capture of a frame in memory; the second
-       start address and the line order against a capture
+       start address and the line order against a capture, which would
+       also settle the ``444_8`` bottom-up detection (starts at the last two
+       lines, read as a flip) against the board's read order; the qtest's
+       flat-grey rows cannot tell a flip of the frame from a per-field upward
+       read
    * - Field period
      - derived from the latest timing record (line period from the
        samples per line and the luma clock, frame period from the lines per
@@ -2965,7 +3042,8 @@ The page states these as unsupported, each *unknown* or outside scope:
 - Execution of the FPGA images, the video formatters, the colour
   converters, the lookup tables and the LVDS link; the packers and
   unpackers are only the output packings of :ref:`sgi-xt-digvid-payload`.
-- 4:4:4 and key (alpha) packings, the reversed component orders, board
+- The 4:4:4 packings other than ``444_8`` and ``444_10``, key (alpha)
+  packings, the reversed component orders, board
   audio, and the timecode a source carries (counted by the source, never
   handed to the board).
 - The VBOB's firmware, its flashing protocol and its other front-panel

@@ -57,6 +57,7 @@ enum { P8, P10, P10L, P10R, PACKINGS };
 static const char *const packing_name[] = { "8", "10", "10in16l", "10in16r" };
 
 static QTestState *qts;
+static uint64_t slot_host = SLOT0_HOST;
 static char *flash_path;
 static unsigned ring_idx[2];
 
@@ -143,18 +144,25 @@ static void start(const char *dm2, const char *extra)
     attach();
 }
 
-/* One frame: the bytes in slot 1 (start 0x1000), armed, then its fields. */
-static void play(const uint8_t *mem, size_t len, unsigned fields)
+/* One frame: the bytes at @off in slot 1, start @start, armed, then fields. */
+static void play_at(const uint8_t *mem, size_t len, uint32_t off,
+                    uint32_t start, unsigned fields)
 {
-    qtest_memwrite(qts, SLOT0_HOST + 0x1000, mem, len);
+    qtest_memwrite(qts, slot_host + off, mem, len);
     wr(RING_RESET_OUT, 0);
     ring_idx[0] = 0;
-    wr(START_OUT, 0x1000);
+    wr(START_OUT, start);
     wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
     for (unsigned i = 0; i < fields; i++) {
         qtest_clock_step(qts, FIELD_NS);
         g_assert_cmphex(ring_pop(0) & 0x80, ==, 0x80);
     }
+}
+
+/* One frame: the bytes in slot 1 (start 0x1000), armed, then its fields. */
+static void play(const uint8_t *mem, size_t len, unsigned fields)
+{
+    play_at(mem, len, 0x1000, 0x1000, fields);
 }
 
 /* ---- Frames: samples in, packed memory out, and the file they become ---- */
@@ -429,6 +437,229 @@ static void test_mismatched_packing(void)
     g_assert_cmpint(memcmp(rgb8, rgb10, sizeof(rgb8)), !=, 0);
     qtest_quit(qts);
     frame_free(f);
+}
+
+/* Pixel (x, y) of the RGB frame the guest stores. */
+static void rgb_at(unsigned x, unsigned y, double c[3])
+{
+    c[0] = (x * 7 + y * 3) & 255;
+    c[1] = (x * 5 + y * 11 + 40) & 255;
+    c[2] = (x * 13 + y * 2 + 90) & 255;
+}
+
+/* ITU-R BT.601, full-range RGB to limited-range Y, Cb, Cr. */
+static void bt601(const double c[3], double o[3])
+{
+    double l = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+
+    o[0] = 16 + 219 / 255.0 * l;
+    o[1] = 128 + 224 / 255.0 * 0.5 * (c[2] - l) / (1 - 0.114);
+    o[2] = 128 + 224 / 255.0 * 0.5 * (c[0] - l) / (1 - 0.299);
+}
+
+/* Sample i of a Y4M frame: a byte, or 16 bits little endian. */
+static int sample(const uint8_t *p, unsigned i, unsigned step)
+{
+    return step == 1 ? p[i] : p[2 * i] | (p[2 * i + 1] << 8);
+}
+
+/*
+ * An RGB packing, a 720 by 486 frame: 444_8 (what Flame 9.0 asks for, 3
+ * bytes a pixel, 1,049,760 in all) or 444_10 (a 32-bit word a pixel, the
+ * 10_10_10_2 layout), reaches the sink as 4:2:2 Y4M of the same depth. The
+ * BT.601 conversion pinned here is a model choice (an approximation), not the
+ * board's.
+ */
+static void rgb_output(const char *packing, unsigned depth)
+{
+    enum { RW = 720, RH = 486, PAGES = 86 };
+    unsigned bpp = depth == 8 ? 3 : 4, step = depth == 8 ? 1 : 2;
+    unsigned scale = depth == 8 ? 1 : 4, tol = depth == 8 ? 1 : 2;
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s", path);
+    g_autofree char *props = g_strdup_printf("out-sink=rec,x-packing=%s",
+                                             packing);
+    g_autofree uint8_t *mem = g_malloc0(RW * RH * bpp);
+    g_autofree char *data = NULL;
+    g_autofree char *header = g_strdup_printf(
+        "YUV4MPEG2 W720 H486 F30000:1001 It A0:0 C422%s\n",
+        depth == 8 ? "" : "p10");
+    const uint8_t *p;
+    gsize len;
+
+    for (unsigned y = 0; y < RH; y++) {
+        for (unsigned x = 0; x < RW; x++) {
+            double c[3];
+
+            rgb_at(x, y, c);
+            if (depth == 8) {
+                for (int k = 0; k < 3; k++) {
+                    mem[3 * (y * RW + x) + k] = c[k];
+                }
+            } else {
+                stl_be_p(mem + 4 * (y * RW + x),
+                         ((unsigned)c[0] * 4 << 22) |
+                         ((unsigned)c[1] * 4 << 12) |
+                         ((unsigned)c[2] * 4 << 2));
+            }
+        }
+    }
+    g_assert_cmpuint(RW * RH * 3, ==, 1049760);
+    start(props, cmd);
+    slot_host = RAM + 0x1000000;
+    for (unsigned i = 0; i < PAGES; i++) {
+        wr(MAP(0x1400 + i), MAP_VALID_ENTRY(slot_host + i * 0x4000));
+    }
+    send_record(RW, RH / 2);
+    play(mem, RW * RH * bpp, 2);
+    sink_wait(1);
+    slot_host = SLOT0_HOST;
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, strlen(header) + 6 + RW * RH * 2 * step);
+    g_assert_cmpmem(data, strlen(header), header, strlen(header));
+    p = (const uint8_t *)data + strlen(header) + 6;
+    for (unsigned y = 0; y < RH; y++) {
+        for (unsigned x = 0; x < RW; x++) {
+            double c[3], o[3];
+
+            rgb_at(x, y, c);
+            bt601(c, o);
+            g_assert_cmpint(abs(sample(p, y * RW + x, step) -
+                                (int)lround(o[0] * scale)), <=, tol);
+        }
+        for (unsigned i = 0; i < RW / 2; i++) {
+            double c[3], a[3], b[3];
+            unsigned cb = RW * RH + y * RW / 2 + i;
+            unsigned cr = cb + RW * RH / 2;
+
+            rgb_at(2 * i, y, c);
+            bt601(c, a);
+            rgb_at(2 * i + 1, y, c);
+            bt601(c, b);
+            g_assert_cmpint(abs(sample(p, cb, step) -
+                                (int)lround((a[1] + b[1]) / 2 * scale)),
+                            <=, tol);
+            g_assert_cmpint(abs(sample(p, cr, step) -
+                                (int)lround((a[2] + b[2]) / 2 * scale)),
+                            <=, tol);
+        }
+    }
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+static void test_rgb_444_8(void)
+{
+    rgb_output("444_8", 8);
+}
+
+static void test_rgb_444_10(void)
+{
+    rgb_output("444_10", 10);
+}
+
+/*
+ * A 16 by 16 frame whose memory row m is flat grey 16 + 8 * m, starts at its
+ * last-but-one line and a second start @start2_adj bytes past the last line's
+ * start. Returns the Y of video lines 0 and 1 from the sink. Flat rows cannot
+ * tell a flip of the frame from a per-field upward read.
+ */
+static void starts_frame(const char *packing, bool rgb, int start2_adj,
+                         uint8_t y[2])
+{
+    enum { BW = 16, BH = 16 };
+    bool ten = !strcmp(packing, "444_10");
+    unsigned row = ten ? BW * 4 : rgb ? BW * 3 : BW * 2;
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s", path);
+    g_autofree char *props = g_strdup_printf("out-sink=rec,x-packing=%s",
+                                             packing);
+    g_autofree uint8_t *mem = g_malloc(row * BH);
+    g_autofree char *data = NULL;
+    const char *header = ten ? "YUV4MPEG2 W16 H16 F30000:1001 It A0:0 C422p10\n"
+                             : "YUV4MPEG2 W16 H16 F30000:1001 It A0:0 C422\n";
+    unsigned step = ten ? 2 : 1;
+    const uint8_t *p;
+    gsize len;
+
+    for (unsigned m = 0; m < BH; m++) {
+        uint32_t g = (16 + 8 * m) * 4;
+
+        for (unsigned i = 0; i < row; i += ten ? 4 : 1) {
+            if (ten) {
+                stl_be_p(mem + m * row + i, (g << 22) | (g << 12) | (g << 2));
+            } else {
+                mem[m * row + i] = rgb || i % 2 ? 16 + 8 * m : 128;
+            }
+        }
+    }
+    start(props, cmd);
+    send_record(BW, BH / 2);
+    wr(GIF(0x24), (BH - 1) * row + start2_adj);
+    play_at(mem, row * BH, 0, (BH - 2) * row, 2);
+    sink_wait(1);
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, strlen(header) + 6 + BW * BH * 2 * step);
+    p = (const uint8_t *)data + strlen(header) + 6;
+    y[0] = sample(p, 0, step) / (ten ? 4 : 1);
+    y[1] = sample(p, BW, step) / (ten ? 4 : 1);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+static int grey_y(unsigned g)
+{
+    double c[3] = { g, g, g }, o[3];
+
+    bt601(c, o);
+    return channel(o[0]);
+}
+
+/*
+ * Flame's 444_8 frame is bottom-up: the two starts are its last two lines.
+ * The model reads it as a vertical flip, an approximation; the other starts
+ * and the 4:2:2 packing read forward.
+ */
+static void test_rgb_bottom_up(void)
+{
+    uint8_t y[2];
+
+    starts_frame("444_8", true, 0, y);
+    g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 15)), <=, 1);
+    g_assert_cmpint(abs(y[1] - grey_y(16 + 8 * 14)), <=, 1);
+}
+
+static void test_rgb_10_bottom_up(void)
+{
+    uint8_t y[2];
+
+    starts_frame("444_10", true, 0, y);
+    g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 15)), <=, 1);
+    g_assert_cmpint(abs(y[1] - grey_y(16 + 8 * 14)), <=, 1);
+}
+
+static void test_no_flip_other_second_start(void)
+{
+    uint8_t y[2];
+
+    starts_frame("444_8", true, 48, y);
+    g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 14)), <=, 1);
+    g_assert_cmpint(abs(y[1] - grey_y(16 + 8 * 15)), <=, 1);
+}
+
+static void test_no_flip_422(void)
+{
+    uint8_t y[2];
+
+    starts_frame("8", false, 0, y);
+    g_assert_cmpint(y[0], ==, 16 + 8 * 14);
+    g_assert_cmpint(y[1], ==, 16 + 8 * 15);
 }
 
 /*
@@ -930,6 +1161,76 @@ static void test_source_pattern(void)
     qtest_quit(qts);
     g_unlink(path);
     g_rmdir(dir);
+}
+
+/*
+ * The input pipe in an RGB packing: a flat SD frame of one 4:2:2 colour
+ * arrives as RGB pixels of standard BT.601, limited range, in the packing's
+ * depth. That conversion is the model's choice (an approximation), the
+ * inverse of the output rule.
+ */
+static void source_rgb(const char *packing, unsigned depth)
+{
+    enum { PAGES = 86 };
+    unsigned bpp = depth == 8 ? 3 : 4, scale = depth == 8 ? 1 : 4;
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
+    g_autofree uint8_t *got = NULL;
+    Frame *f = frame_new(SD_W, SD_H, 8, 0);
+    GString *file = y4m_header(f);
+    double l, want[3];
+
+    for (unsigned i = 0; i < SD_W * SD_H; i++) {
+        f->y[i] = 126;
+    }
+    for (unsigned i = 0; i < SD_W * SD_H / 2; i++) {
+        f->cb[i] = 90;
+        f->cr[i] = 190;
+    }
+    y4m_frame(file, f);
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    start_source(path, "", dm2, "");
+    wait_queued(1);
+    for (unsigned i = 0; i < PAGES; i++) {
+        wr(MAP(0x1000000 / 0x4000 + i),
+           MAP_VALID_ENTRY(IN_HOST + i * 0x4000ULL));
+    }
+    capture(true);
+    got = guest_read(IN_HOST, SD_W * SD_H * bpp);
+    l = 255.0 / 219 * (126 - 16);
+    want[0] = l + 255.0 / 224 * 1.402 * (190 - 128);
+    want[1] = l - 255.0 / 224 * 0.344136 * (90 - 128) -
+              255.0 / 224 * 0.714136 * (190 - 128);
+    want[2] = l + 255.0 / 224 * 1.772 * (90 - 128);
+    for (unsigned i = 0; i < SD_W * SD_H; i++) {
+        for (int k = 0; k < 3; k++) {
+            int v = depth == 8 ? got[3 * i + k] :
+                    (ldl_be_p(got + 4 * i) >> (22 - 10 * k)) & 0x3ff;
+
+            g_assert_cmpint(abs(v - channel(want[k]) * (int)scale), <=,
+                            2 * scale);
+        }
+        if (depth == 10) {
+            /* The alpha bits are clear. */
+            g_assert_cmpuint(ldl_be_p(got + 4 * i) & 3, ==, 0);
+        }
+    }
+    qtest_quit(qts);
+    g_string_free(file, true);
+    frame_free(f);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+static void test_source_rgb_444_8(void)
+{
+    source_rgb("444_8", 8);
+}
+
+static void test_source_rgb_444_10(void)
+{
+    source_rgb("444_10", 10);
 }
 
 /*
@@ -1531,6 +1832,15 @@ int main(int argc, char **argv)
     g_assert_cmpint(write(fd, erased, sizeof(erased)), ==, sizeof(erased));
     close(fd);
     qtest_add_func("/octane2/xt-digvid-video/packings", test_packings);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-444-8", test_rgb_444_8);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-444-10", test_rgb_444_10);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-bottom-up",
+                   test_rgb_bottom_up);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-10-bottom-up",
+                   test_rgb_10_bottom_up);
+    qtest_add_func("/octane2/xt-digvid-video/no-flip-other-second-start",
+                   test_no_flip_other_second_start);
+    qtest_add_func("/octane2/xt-digvid-video/no-flip-422", test_no_flip_422);
     qtest_add_func("/octane2/xt-digvid-video/mismatched-packing",
                    test_mismatched_packing);
     qtest_add_func("/octane2/xt-digvid-video/sink-exact-frames",
@@ -1555,6 +1865,10 @@ int main(int argc, char **argv)
                    test_no_timing_no_frame);
     qtest_add_func("/octane2/xt-digvid-video/source-pattern",
                    test_source_pattern);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-8",
+                   test_source_rgb_444_8);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-10",
+                   test_source_rgb_444_10);
     qtest_add_func("/octane2/xt-digvid-video/source-to-sink-lockstep",
                    test_source_to_sink_lockstep);
     qtest_add_func("/octane2/xt-digvid-video/source-repeats-when-behind",

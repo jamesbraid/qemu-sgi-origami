@@ -1318,6 +1318,16 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``dm2-ust-test-1.1.3``
    *DMediaPro DM2 UST and MSC check program*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, video confidence test's timestamp checker. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed with the video option's diagnostics; addresses are virtual addresses in the program. Hashed as the container image. SHA-256 ``4526fcdfee9c0b8fc5c2938a03f9cd86b4bff1ce1a149830849dc31a0539abbb``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-dm2-video-io-flame-9-5-1:
+
+``dm2-video-io-flame-9.5.1``
+   *Discreet Flame 9.5.1 video I/O libraries*. Autodesk. Firmware, cited by address. For Discreet Flame 9.5.1 for IRIX 6.5 on IP30, video I/O package DLviodso22 (OpenML device layer for the DM2). Version 9.5.1. Found on the Flame 9.5.1 installation media's video I/O package, installed under the program's DlVIO directory; addresses are virtual addresses in the named library. Hashed as the container image. SHA-256 ``cf03a7de20a51700f44d76ec467641c4ffc5c6f5f1e50c95039a5e0b88eb4a3a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-flame-9-5-1:
+
+``flame-9.5.1``
+   *Discreet Flame 9.5.1 program*. Autodesk. Firmware, cited by address. For Discreet Flame 9.5.1 for IRIX 6.5 on IP30, the Flame program of the technology demonstration release. Version 9.5.1. Found on the Flame 9.5.1 installation media; addresses are virtual addresses in the extracted program, an n32 big-endian executable. Hashed as the container image. SHA-256 ``215db2ce6c3c94c0933e6e02f0ead27c1ade6d69137c6b4a6a7b00776dd2ce6a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-io6-prom-6-156:
 
 ``io6-prom-6.156``

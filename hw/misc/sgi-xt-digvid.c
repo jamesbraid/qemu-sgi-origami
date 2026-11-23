@@ -1274,23 +1274,37 @@ static bool dm2_out_format(DM2State *s, SGIVideoFormat *fmt)
 static void dm2_out_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = SLOT_WINDOW_OUT + slot * SLOT_WINDOW;
-    uint32_t addr = base + (s->gif[GIF_IDX(0x80001c)] & START_MASK);
+    uint32_t start = s->gif[GIF_IDX(0x80001c)] & START_MASK;
+    uint32_t addr = base + start;
     SGIVideoFormat fmt;
     SGIVideoFrame *f;
     g_autofree uint8_t *buf = NULL;
     size_t row;
     unsigned rows;
+    bool bottom_up;
 
     if (!dm2_out_format(s, &fmt)) {
         return;
     }
     row = sgi_video_packed_row_bytes(s->packing, fmt.width);
+    /* Flame's RGB frame is bottom-up: the starts are its last two lines. */
+    bottom_up = (s->packing == SGI_PACK_444_8 ||
+                 s->packing == SGI_PACK_444_10) && fmt.height > 2 &&
+                start == (fmt.height - 2) * row &&
+                (s->gif[GIF_IDX(0x800024)] & START_MASK) == start + row;
+    if (bottom_up) {
+        addr = base;
+    }
     rows = MIN(fmt.height, dm2_mapped_run(s, addr, base + SLOT_WINDOW) / row);
     buf = g_malloc(row * MAX(rows, 1));
     f = sgi_video_frame_new(&fmt);
     if (dm2_move(s, addr, buf, row * rows, false)) {
-        for (unsigned y = 0; y < rows; y++) {
-            sgi_video_unpack_row(s->packing, buf + y * row, f, y);
+        for (unsigned y = 0; y < fmt.height; y++) {
+            unsigned src = bottom_up ? fmt.height - 1 - y : y;
+
+            if (src < rows) {
+                sgi_video_unpack_row(s->packing, buf + src * row, f, y);
+            }
         }
     }
     if (s->scanout.mode.width != fmt.width ||
@@ -2548,8 +2562,8 @@ static void dm2_set_packing(Object *obj, const char *value, Error **errp)
     int p = sgi_video_packing_parse(value);
 
     if (p < 0) {
-        error_setg(errp, "x-packing takes 8, 10, 10in16l or 10in16r; "
-                   "got '%s'", value);
+        error_setg(errp, "x-packing takes 8, 10, 10in16l, 10in16r, 444_8 or "
+                   "444_10; got '%s'", value);
         return;
     }
     SGI_XT_DIGVID(obj)->packing = p;
@@ -2822,8 +2836,9 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
                                   dm2_set_packing);
     object_class_property_set_description(oc, "x-packing",
         "How the output pipe's frames are packed in memory: 8 (Cb Y Cr Y "
-        "bytes), 10, 10in16l or 10in16r, 4:2:2 each; the image the driver "
-        "loads is not visible to the model");
+        "bytes), 10, 10in16l or 10in16r, 4:2:2 each, or 444_8 (R G B "
+        "bytes) or 444_10 (R, G, B and 2 bits in a 32-bit word); the "
+        "image the driver loads is not visible to the model");
     object_class_property_add(oc, "x-vbob-present", "uint8", NULL,
                               dm2_get_present,
                               dm2_set_present, NULL, NULL);

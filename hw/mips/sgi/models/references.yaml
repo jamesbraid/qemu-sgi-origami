@@ -2292,6 +2292,30 @@ firmware:
       distribution: "the Flame 7.6 OCT2 media's video board product, installed in the dmSDK module directory; addresses are virtual addresses in the linked library"
       image: container
       sha256: 5c8422f3937ae98f19da52408ec2ef85a5da815948bec02d0a1c5efe296c0480
+  flame-9.5.1:
+    title: "Discreet Flame 9.5.1 program"
+    publisher: Autodesk
+    kind: firmware
+    product: "Discreet Flame 9.5.1 for IRIX 6.5 on IP30, the Flame program of the technology demonstration release"
+    version: "9.5.1"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Flame 9.5.1 installation media; addresses are virtual addresses in the extracted program, an n32 big-endian executable"
+      image: container
+      sha256: 215db2ce6c3c94c0933e6e02f0ead27c1ade6d69137c6b4a6a7b00776dd2ce6a
+  dm2-video-io-flame-9.5.1:
+    title: "Discreet Flame 9.5.1 video I/O libraries"
+    publisher: Autodesk
+    kind: firmware
+    product: "Discreet Flame 9.5.1 for IRIX 6.5 on IP30, video I/O package DLviodso22 (OpenML device layer for the DM2)"
+    version: "9.5.1"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Flame 9.5.1 installation media's video I/O package, installed under the program's DlVIO directory; addresses are virtual addresses in the named library"
+      image: container
+      sha256: cf03a7de20a51700f44d76ec467641c4ffc5c6f5f1e50c95039a5e0b88eb4a3a
   dlwacom-3.03:
     title: "Discreet dlwacom tablet driver object"
     publisher: Discreet Logic

@@ -140,4 +140,6 @@ ahead and only clears the ended state (a pipe whose writer has closed ends
 again at once). ``repeated`` is not reset.
 
 The DM2 reads and writes its frames in the packing named by ``x-packing``
-(``8``, ``10``, ``10in16l`` or ``10in16r``); see :ref:`sgi-xt-digvid-payload` for why that is a property.
+(``8``, ``10``, ``10in16l``, ``10in16r`` or the RGB packings ``444_8`` and
+``444_10``); see
+:ref:`sgi-xt-digvid-payload` for why that is a property.
