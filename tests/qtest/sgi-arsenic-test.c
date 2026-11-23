@@ -366,6 +366,29 @@ static void scan_out_tiled(void)
     qtest_quit(qts);
 }
 
+/* A tile list entry that names memory nothing backs shows black, logged. */
+static void scan_out_not_ram(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *rgb = NULL;
+    uint16_t list[2 * 6] = { GUINT16_TO_LE(0x8000), GUINT16_TO_LE(0x300) };
+    uint8_t pix = 7;
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, 0x3000c, 0x1000000 | 1);
+    wr(qts, 0x50000 + 4 * 7, 0x10203000);
+    qtest_memwrite(qts, 0x1000000, list, sizeof(list));
+    qtest_memwrite(qts, 0x3000000, &pix, 1);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 0, 0), ==, 0);
+    g_assert_cmphex(px(rgb, w, 512, 0), ==, 0x102030);
+    g_assert_true(log_has("0x80000000 is not RAM"));
+    unlink(path);
+    qtest_quit(qts);
+}
+
 /* A 32 bit plane of 256 by 4 pixels, 0xRRGGBBxx, and a 640 by 480 tiled one. */
 static void scan_out_depths(void)
 {
@@ -453,6 +476,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-out-linear", scan_out_linear);
     qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
     qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
+    qtest_add_func("/sgi-arsenic/scan-out-not-ram", scan_out_not_ram);
     qtest_add_func("/sgi-arsenic/scan-out-depths", scan_out_depths);
     qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);

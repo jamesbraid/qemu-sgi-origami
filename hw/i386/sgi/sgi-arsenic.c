@@ -16,6 +16,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
+#include "qemu/rcu.h"
 #include "system/memory.h"
 #include "ui/console.h"
 #include "ui/surface.h"
@@ -59,6 +60,7 @@ struct SGIArsenicState {
     QemuConsole *con;
     void *scanout;
     uint32_t shown;
+    bool bad_fetch;
     qemu_irq irq;
     QEMUTimer *frame_timer;
     uint32_t reg[BLOCK_SIZE / 4];
@@ -262,9 +264,22 @@ static bool arsenic_read_ram(void *opaque, uint64_t addr, uint8_t *buf,
                              size_t len)
 {
     SGIArsenicState *s = opaque;
+    hwaddr l = len, off;
+    MemoryRegion *mr;
+    bool ok;
 
-    return address_space_read(&s->dma_as, addr, MEMTXATTRS_UNSPECIFIED, buf,
-                              len) == MEMTX_OK;
+    /* Only RAM is scanned: an address nothing claims shows as black. */
+    RCU_READ_LOCK_GUARD();
+    mr = address_space_translate(&s->dma_as, addr, &off, &l, false,
+                                 MEMTXATTRS_UNSPECIFIED);
+    ok = memory_region_is_ram(mr) && l == len;
+    if (!ok && !s->bad_fetch) {
+        s->bad_fetch = true;
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-arsenic: scan-out of 0x%"
+                      HWADDR_PRIx " is not RAM\n", (hwaddr)addr);
+    }
+    return ok && address_space_read(&s->dma_as, addr, MEMTXATTRS_UNSPECIFIED,
+                                    buf, len) == MEMTX_OK;
 }
 
 static void arsenic_blank(SGIArsenicState *s, const char *why)
