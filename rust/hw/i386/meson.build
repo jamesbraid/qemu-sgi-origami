@@ -2,3 +2,4 @@
 subdir('sgi-arsenic')
 subdir('sgi-cobalt')
 subdir('sgi')
+subdir('sgi-cobalt-engine')
