@@ -74,23 +74,25 @@ Family summary
      - two C-bricks joined LINK to LINK by NUMAlink 3, no R-brick
        (*established*, :src:`007-4240-002 pp. 124-125`;
        :src:`007-4311-002 p. 87`)
-     - ``origin3200`` catalogue entry, built by ``-M origin3000``
-       (:ref:`sgi-sn-origin3200`)
+     - ``origin3200`` catalogue entry and its X-, P-, PX- and IX-brick
+       variants, built by ``-M origin3000`` (:ref:`sgi-sn-origin3200`)
    * - Origin 3400
      - SN1, IP35 platform, C-bricks
      - NUMAlink 3 through R-bricks (*established*,
        :src:`007-4311-002 pp. 76-78`)
-     - none
+     - ``origin3400``, ``origin3400-two-routers`` and
+       ``origin3400-two-partitions``, built by ``-M origin3000``
    * - Origin 3800
      - SN1, IP35 platform, C-bricks
      - NUMAlink 3 through R-bricks (*established*,
        :src:`007-4311-002 pp. 79-80`)
-     - none
+     - ``origin3800`` and ``origin3800-<n>p`` for 64 to 512 processors,
+       built by ``-M origin3000`` (:ref:`topologies <sgi-sn-origin3800>`)
    * - Onyx 3000
      - SN1, IP35 platform, C-bricks with G-brick or V-brick graphics
        (*established*, :src:`007-4264-002 pp. 8, 10`)
      - as the Origin 3000 servers
-     - none
+     - ``onyx3000`` and ``onyx3400-ir``, built by ``-M origin3000``
    * - Origin 3900, Onyx 3900
      - SN1, CX-brick with one to four IP53 node boards
        (*established*, :src:`007-4426-001 p. xi`;

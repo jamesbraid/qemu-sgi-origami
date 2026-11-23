@@ -296,8 +296,9 @@ Supported devices
 - TI PCI2050 bridge and the ICE1724 audio behind it, on the Tezro tower's
   IO9 head: :doc:`hardware/ti-pci2050`, :doc:`hardware/sgi-dm8`
 - DS1744 timekeeper: :doc:`hardware/timekeepers`
-- Origin 3000 :term:`bricks <brick>`, as reference compositions only, including the
-  IP53 module layers: :doc:`hardware/bricks`
+- Origin 3000 :term:`bricks <brick>`, including the Cx-brick the Origin 3900
+  offerings build and the IP53 module layers (reference compositions):
+  :doc:`hardware/bricks`
 - R16000 processor: :doc:`hardware/r10000`
 - VPro graphics: :doc:`hardware/odyssey` and :doc:`hardware/graphics`
 
@@ -915,8 +916,9 @@ its default. The first column below names a topology without its
      - 8 GiB
      - ``ip59`` only
    * - ``origin3900``
-     - ``origin3000``, one Cx-brick
-     - 2 GiB per node board
+     - ``origin3000``, one Cx-brick, or four to 32 as ``origin3900-<n>cx``
+       (:ref:`sgi-sn-origin3900-cx-sizes`)
+     - 2 GiB per node board by default
      - ``ip53`` (default), ``ip59``
 
 The L1 serves the node board from its record, as on IP53. A
