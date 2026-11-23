@@ -11,6 +11,8 @@
 #define PROM_BASE   UINT64_C(0x1fc00000)
 #define PROM_SIZE   524288
 #define RAM_BASE    UINT64_C(0x08000000)
+#define MC_BASE     UINT64_C(0x1fa00000)
+#define INT2_BASE   UINT64_C(0x1fb801c0)
 
 /* Map 128 MiB at 0x08000000, store three words, load an unmapped address. */
 static const uint32_t reset_code[] = {
@@ -31,6 +33,22 @@ static const uint32_t reset_code[] = {
     0x00000000,     /* nop */
 };
 
+/* Map bank 0, enable IP2, store a marker and spin for the interrupt. */
+static const uint32_t irq_code[] = {
+    0x3c18bfa0,     /* lui   t8, 0xbfa0      kseg1 view of the controller */
+    0x3c193f20,     /* lui   t9, 0x3f20      bank 0: valid, 128 MiB */
+    0xaf1900c4,     /* sw    t9, 0xc4(t8)    memory configuration 0 */
+    0x3c08a800,     /* lui   t0, 0xa800      kseg1 view of RAM_BASE */
+    0x3c090040,     /* lui   t1, 0x0040 */
+    0x35290401,     /* ori   t1, t1, 0x0401  Status: BEV, IM2, IE */
+    0x40896000,     /* mtc0  t1, $12 */
+    0x3c0a600d,     /* lui   t2, 0x600d */
+    0x354af00d,     /* ori   t2, t2, 0xf00d */
+    0xad0a0000,     /* sw    t2, 0(t0) */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
 /* The general exception vector with BEV set: store a word and spin. */
 static const uint32_t vector_code[] = {
     0x3c0ea800,     /* lui   t6, 0xa800 */
@@ -41,13 +59,15 @@ static const uint32_t vector_code[] = {
     0x00000000,     /* nop */
 };
 
-static char *write_prom(const char *dir, const char *name, uint64_t size)
+static char *write_code_prom(const char *dir, const char *name,
+                             uint64_t size, const uint32_t *code,
+                             size_t words)
 {
     g_autofree uint8_t *image = g_malloc0(size);
     char *path = g_build_filename(dir, name, NULL);
 
-    for (size_t i = 0; i < ARRAY_SIZE(reset_code); i++) {
-        stl_be_p(image + 4 * i, reset_code[i]);
+    for (size_t i = 0; i < words; i++) {
+        stl_be_p(image + 4 * i, code[i]);
     }
     for (size_t i = 0; i < ARRAY_SIZE(vector_code); i++) {
         stl_be_p(image + 0x380 + 4 * i, vector_code[i]);
@@ -55,6 +75,12 @@ static char *write_prom(const char *dir, const char *name, uint64_t size)
     stl_be_p(image + size - 4, 0x12345678);
     g_assert_true(g_file_set_contents(path, (char *)image, size, NULL));
     return path;
+}
+
+static char *write_prom(const char *dir, const char *name, uint64_t size)
+{
+    return write_code_prom(dir, name, size, reset_code,
+                           ARRAY_SIZE(reset_code));
 }
 
 static void poll_word(QTestState *qts, uint64_t addr, uint32_t want)
@@ -84,6 +110,35 @@ static void test_map_and_reset_fetch(void)
     poll_word(qts, 0x10, 0xcafebabe);
     g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x10), ==, 0xcafebabe);
     /* The unmapped load bus-errors into the vector, which stores a word. */
+    poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+/*
+ * INT2's output reaches the processor through the MC: held back while the
+ * MC's interrupt-enable bit is clear, taken as IP2 once it is set.
+ */
+static void test_mc_int2_wiring(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *prom = write_code_prom(dir, "irq.bin", PROM_SIZE,
+                                            irq_code, ARRAY_SIZE(irq_code));
+    QTestState *qts;
+
+    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
+    /* Local 0 bit 0 asserted and unmasked, before the processor runs. */
+    qtest_writeb(qts, INT2_BASE + 0x07, 0x01);
+    qtest_set_irq_in(qts, "/machine/int2", NULL, 0, 1);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    poll_word(qts, RAM_BASE, 0x600df00d);
+    /* The bank word the program stored reads back through the MC. */
+    g_assert_cmphex(qtest_readl(qts, MC_BASE + 0xc4), ==, 0x3f200000);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x20), ==, 0);
+
+    /* cpuctrl0: the reset value with the interrupt-enable bit (13) set. */
+    qtest_writel(qts, MC_BASE + 0x04, 0x00100012 | 0x2000);
     poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
     qtest_quit(qts);
     unlink(prom);
@@ -221,6 +276,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/sgi-indigo/map-and-reset-fetch",
                    test_map_and_reset_fetch);
+    qtest_add_func("/sgi-indigo/mc-int2-wiring", test_mc_int2_wiring);
     qtest_add_func("/sgi-indigo/placeholders-log", test_placeholders_log);
     qtest_add_func("/sgi-indigo/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-indigo/refusals", test_refusals);

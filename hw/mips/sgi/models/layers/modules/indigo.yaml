@@ -36,6 +36,14 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components]
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+    - id: int2
+      name: INT2 interrupt controller and timer
+      kind: io-controller
+      parent: ip20-board
+      hardware_kind: int2
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/int2.rst#sgi-int2]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/int2.rst#sgi-int2"]
     buses:
     - id: sysad
       name: Processor system interface

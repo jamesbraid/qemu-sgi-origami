@@ -86,6 +86,7 @@ docs/system/mips/sgi/hardware/bic.rst
 docs/system/mips/sgi/hardware/mc.rst
 docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
+docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
@@ -1455,6 +1456,8 @@ tests/qtest/sgi-indigo-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-mc-regs.h
 include/hw/misc/sgi-mc.h
+tests/qtest/sgi-int2-regs.h
+tests/qtest/sgi-int2-test.c
 hw/mips/sgi/models/indigo.yaml
 hw/mips/sgi/models/layers/architectures/ip20.yaml
 hw/mips/sgi/models/layers/assemblies/ip20.yaml
@@ -1859,6 +1862,13 @@ rust/hw/misc/sgi-mc/src/lib.rs
 rust/hw/misc/sgi-mc/src/regs.rs
 rust/hw/misc/sgi-mc/src/resets.rs
 scripts/sgi-regs-resets.py
+rust/hw/misc/sgi-int2/Cargo.toml
+rust/hw/misc/sgi-int2/meson.build
+rust/hw/misc/sgi-int2/src/device.rs
+rust/hw/misc/sgi-int2/src/lib.rs
+rust/hw/misc/sgi-int2/src/regs.rs
+rust/hw/misc/sgi-int2/src/state.rs
+rust/hw/misc/sgi-int2/src/timer.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "sgi-int2"
+version = "0.1.0"
+description = "SGI Indigo INT2 interrupt controller and 8254 timer block"
+publish = false
+
+edition.workspace = true
+homepage.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+common = { path = "../../../common" }
+util = { path = "../../../util" }
+migration = { path = "../../../migration" }
+bql = { path = "../../../bql" }
+qom = { path = "../../../qom" }
+system = { path = "../../../system" }
+hwcore = { path = "../../../hw/core" }
+trace = { path = "../../../trace" }
+
+[lints]
+workspace = true

@@ -86,6 +86,7 @@ config SGI_INDIGO
     bool
     select SGI_CATALOGUE
     select SGI_MC
+    select SGI_INT2
     select UNIMP
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN && HAVE_RUST
