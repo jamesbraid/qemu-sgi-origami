@@ -457,6 +457,16 @@ schedule without writing it again). Whether the part keeps the register is
 *unknown*: the datasheet's reset value is zero, and the driver's behaviour is
 the only evidence. A device reset still clears it.
 
+Port ``0x61`` is the stock PC speaker device on the stock timer. Bit 4 toggles
+on every read, where the PIIX4's refresh bit toggles with the refresh
+request, and the NMI status bits and the speaker are not modelled
+(*approximation*). The evidence is the firmware's embedded BIOS, which
+polls bit 4 in a loop and never gets past it with the bit stuck
+(*software expectation*, system firmware 1.1005), not the datasheet. A guest
+that times anything with the bit sees reads, not time. The device is in the
+machine's migration stream, so a snapshot saved before it was added does not
+load.
+
 Port ``0x92`` and A20 belong to the board: the boot processor never writes the port,
 and the application processors set bit 1 (*software expectation*). The
 datasheet's bit 1, FAST_A20, forces A20M# negated when 1, as the update's
