@@ -2,9 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  * SGI Visual Workstation 320 and 540.
  *
- * The board is described in docs/system/i386/sgi/visual-workstation.rst. Not
- * modelled: the Arsenic display and 3D engine, video, IEEE 1394 and host
- * audio, so the PROM console is the first serial port.
+ * See docs/system/i386/sgi/visual-workstation.rst. The 3D engine, video, IEEE
+ * 1394 and host audio are not modelled, and the display is a register stub.
  */
 
 #include "qemu/osdep.h"

@@ -364,7 +364,7 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
         return;
     }
     pm = PCI_DEVICE(&piix->pm);
-    /* The bus-master wrapper keeps setting BMIDE status; only its output moves. */
+    /* The BMIDE status wrapper stays in the path; only its output moves. */
     for (unsigned i = 0; i < SGI_PIIX4_IDE_CHANNELS; i++) {
         qemu_init_irq_child(OBJECT(s), "ide-fwd[*]", &s->ide_fwd[i],
                             ide_forward, s, i);
