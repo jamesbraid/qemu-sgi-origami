@@ -14,6 +14,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "memtx.h"
+#include "sgi-migrate.h"
 
 #define BOARD       (0x10000000ULL + (10ULL << 24))
 #define RAM         0x20000000ULL
@@ -27,6 +28,8 @@
 #define RING_RESET_OUT  GIF(0x74)
 #define TX(k)           GIF(0x3804 + 8 * (k))
 #define DOORBELL        GIF(0x38ec)
+#define RX(k)           GIF(0x3884 + 8 * (k))
+#define RX_RELEASE      GIF(0x38f4)
 #define MAP(i)          (0x100000 + 4 * (i))
 #define XG_DEST_UPPER   0x34
 #define XG_DEST_LOWER   0x3c
@@ -34,11 +37,20 @@
 #define XG_CONTROL      0x24
 
 #define RING0_HOST      (RAM + 0x100000)
+#define RING1_HOST      (RAM + 0x104000)
+#define IN_HOST         (RAM + 0x600000)
+#define OUT_HOST        (RAM + 0x800000)
+#define CTL_IN          GIF(0x3c)
+#define START_IN        GIF(0x44)
+#define RING_RESET_IN   GIF(0x64)
 #define SLOT0_HOST      (RAM + 0x108000)
 #define IRQ_SINK        (RAM + 0x110000)
 #define MAP_VALID_ENTRY(host)   (0x20000000u | (uint32_t)(((host) >> 14) << 2))
 #define F_VALID         0x1u
 #define F_TX            0x40000u
+#define F_INPUT_OFF     0x4u
+#define F_RX            0x80000u
+#define F_DONE(k)       (0x100u << (k))
 #define FIELD_NS        16683333    /* 525 timing, 1001/60000 s */
 
 enum { P8, P10, P10L, P10R, PACKINGS };
@@ -46,7 +58,7 @@ static const char *const packing_name[] = { "8", "10", "10in16l", "10in16r" };
 
 static QTestState *qts;
 static char *flash_path;
-static unsigned ring_idx;
+static unsigned ring_idx[2];
 
 static void wr(uint32_t off, uint32_t value)
 {
@@ -69,16 +81,26 @@ static uint32_t ram_l(uint64_t addr)
     return ldl_be_p(b);
 }
 
-static uint32_t ring_pop(void)
+static uint32_t ring_pop(unsigned pipe)
 {
-    uint64_t at = RING0_HOST + ring_idx * 0x80 + 4;
+    uint64_t at = (pipe ? RING1_HOST : RING0_HOST) + ring_idx[pipe] * 0x80 + 4;
     uint32_t flags = ram_l(at);
 
     if (flags & F_VALID) {
         ram_set_l(at, flags & ~F_VALID);
-        ring_idx = (ring_idx + 1) % 16;
+        ring_idx[pipe] = (ring_idx[pipe] + 1) % 16;
     }
     return flags;
+}
+
+static void send_record_bytes(const uint8_t m[24])
+{
+    for (unsigned k = 0; k < 12; k++) {
+        wr(TX(k), (m[2 * k] << 8) | m[2 * k + 1]);
+    }
+    wr(DOORBELL, 1);
+    /* The VBOB acknowledges a set message in the output ring. */
+    g_assert_cmphex(ring_pop(0), ==, F_VALID | F_TX);
 }
 
 /* The 525 timing record of a W by H raster, W a multiple of two. */
@@ -89,12 +111,24 @@ static void send_record(unsigned w, unsigned field_h)
         field_h >> 8, field_h, 0x01, 0x0a, field_h >> 8, field_h, 16, 17, 1,
     };
 
-    for (unsigned k = 0; k < 12; k++) {
-        wr(TX(k), (m[2 * k] << 8) | m[2 * k + 1]);
-    }
-    wr(DOORBELL, 1);
-    /* The VBOB acknowledges a set message in the output ring. */
-    g_assert_cmphex(ring_pop(), ==, F_VALID | F_TX);
+    send_record_bytes(m);
+}
+
+/* The driver's attach, again after a machine reset has cleared the board. */
+static void attach(void)
+{
+    ring_idx[0] = ring_idx[1] = 0;
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-gif-loaded','value':true}}", PATH);
+    /* Interrupt destination, vectors, ring and slot. */
+    wr(XG_DEST_UPPER, 8u << 16);
+    wr(XG_DEST_LOWER, IRQ_SINK);
+    wr(XG_VECTORS, 0x41 | (0x42u << 9) | (0x43u << 18) | 0x20100);
+    wr(XG_CONTROL, 0x4200 | 10 | (8u << 22) | (1u << 17));
+    wr(0x108000, MAP_VALID_ENTRY(RING0_HOST));
+    wr(0x109000, MAP_VALID_ENTRY(RING1_HOST));
+    wr(MAP(0x1400), MAP_VALID_ENTRY(SLOT0_HOST));
 }
 
 static void start(const char *dm2, const char *extra)
@@ -105,18 +139,8 @@ static void start(const char *dm2, const char *extra)
                       " -bios %s -S -display none -vga none %s "
                       "-device sgi-xt-digvid,slot=widget-10,id=dm2%s%s",
                       quoted, extra, *dm2 ? "," : "", dm2);
-    ring_idx = 0;
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'x-test-gif-loaded','value':true}}", PATH);
-    /* The driver's attach: interrupt destination, vectors, ring and slot. */
-    wr(XG_DEST_UPPER, 8u << 16);
-    wr(XG_DEST_LOWER, IRQ_SINK);
-    wr(XG_VECTORS, 0x41 | (0x42u << 9) | (0x43u << 18) | 0x20100);
-    wr(XG_CONTROL, 0x4200 | 10 | (8u << 22) | (1u << 17));
-    wr(0x108000, MAP_VALID_ENTRY(RING0_HOST));
-    wr(MAP(0x1400), MAP_VALID_ENTRY(SLOT0_HOST));
+    attach();
 }
 
 /* One frame: the bytes in slot 1 (start 0x1000), armed, then its fields. */
@@ -124,12 +148,12 @@ static void play(const uint8_t *mem, size_t len, unsigned fields)
 {
     qtest_memwrite(qts, SLOT0_HOST + 0x1000, mem, len);
     wr(RING_RESET_OUT, 0);
-    ring_idx = 0;
+    ring_idx[0] = 0;
     wr(START_OUT, 0x1000);
     wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
     for (unsigned i = 0; i < fields; i++) {
         qtest_clock_step(qts, FIELD_NS);
-        g_assert_cmphex(ring_pop() & 0x80, ==, 0x80);
+        g_assert_cmphex(ring_pop(0) & 0x80, ==, 0x80);
     }
 }
 
@@ -742,6 +766,15 @@ static void test_sink_lockstep_stuck(void)
     g_rmdir(dir);
 }
 
+/* qom-tests reads timecode-now on a source that has no rate yet. */
+static void test_source_bare_timecode_now(void)
+{
+    QTestState *bare = qtest_init("-machine none");
+
+    qtest_qom_tests(bare);
+    qtest_quit(bare);
+}
+
 /* No timing record from the VBOB, no raster: nothing is played out. */
 static void test_no_timing_no_frame(void)
 {
@@ -757,6 +790,732 @@ static void test_no_timing_no_frame(void)
     g_assert_cmpuint(sink_get("frames"), ==, 0);
     qtest_quit(qts);
     g_unlink(path);
+    g_rmdir(dir);
+}
+
+/* ---- The file source ---- */
+
+enum { SD_W = 720, SD_H = 486, SD_PAGES = 43 };
+
+/* Map SD_PAGES pages from a slot's board address to a run of host pages. */
+static void map_run(uint32_t board, uint64_t host)
+{
+    for (unsigned i = 0; i < SD_PAGES; i++) {
+        wr(MAP((board >> 14) + i), MAP_VALID_ENTRY(host + i * 0x4000ULL));
+    }
+}
+
+/* Input slot 1 and output slot 1, both at offset 0, one SD frame each. */
+static void map_sd(void)
+{
+    map_run(0x1000000, IN_HOST);
+    map_run(0x5000000, OUT_HOST);
+}
+
+/* Arm input slot 1 (the first time, start and ring too) and run its frame. */
+static void capture(bool first)
+{
+    if (first) {
+        wr(RING_RESET_IN, 0);
+        ring_idx[1] = 0;
+        wr(START_IN, 0);
+    }
+    wr(CTL_IN, (1u << 1) | 0xa040 | 0x10000);
+    qtest_clock_step(qts, FIELD_NS);
+    qtest_clock_step(qts, FIELD_NS);
+}
+
+static uint8_t *guest_read(uint64_t host, size_t len)
+{
+    uint8_t *b = g_malloc(len);
+
+    qtest_memread(qts, host, b, len);
+    return b;
+}
+
+static uint64_t prop_get(const char *path, const char *prop)
+{
+    QDict *r = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                         "{'path':%s,'property':%s}}", path, prop);
+    uint64_t v = qdict_get_int(r, "return");
+
+    qobject_unref(r);
+    return v;
+}
+
+/*
+ * Wait for the reader thread to queue n frames, so a realtime run starts
+ * from a source that is ahead and its first capture is not a race.
+ */
+static void wait_queued(unsigned n)
+{
+    for (int i = 0; i < 4000 &&
+         prop_get("/machine/peripheral/src", "queued") != n; i++) {
+        g_usleep(2000);
+    }
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "queued"), ==, n);
+}
+
+static char *src_timecode(void)
+{
+    QDict *r = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                         "{'path':'/machine/peripheral/src',"
+                         "'property':'timecode-now'}}");
+    char *tc = g_strdup(qdict_get_str(r, "return"));
+
+    qobject_unref(r);
+    return tc;
+}
+
+/* A Y4M file of n SD 8-bit frames, the first starting at seed. */
+static void write_clip(const char *path, unsigned n, unsigned seed)
+{
+    Frame *f0 = frame_new(SD_W, SD_H, 8, seed);
+    GString *file = y4m_header(f0);
+
+    for (unsigned i = 0; i < n; i++) {
+        Frame *f = frame_new(SD_W, SD_H, 8, seed + i);
+
+        y4m_frame(file, f);
+        frame_free(f);
+    }
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    g_string_free(file, true);
+    frame_free(f0);
+}
+
+static void start_source(const char *path, const char *extra,
+                         const char *dm2_extra, const char *machine_extra)
+{
+    /* The timecode's ';' would end a shell command. */
+    g_autofree char *spec = g_strdup_printf(
+        "sgi-video-file-source,id=src,path=%s%s", path, extra);
+    g_autofree char *quoted = g_shell_quote(spec);
+    g_autofree char *dev = g_strdup_printf("-device %s", quoted);
+    g_autofree char *props = g_strdup_printf("in-source=src%s", dm2_extra);
+    g_autofree char *all = g_strdup_printf("%s %s", dev, machine_extra);
+
+    start(props, all);
+    map_sd();
+}
+
+/*
+ * A file's frames arrive in the armed input buffer, in order and byte for
+ * byte in the packing. (The VBOB's view of the file is in source-timing.)
+ */
+static void test_source_pattern(void)
+{
+    enum { FRAMES = 3 };
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+
+    write_clip(path, FRAMES, 5);
+    start_source(path, "", "", "");
+    wait_queued(FRAMES);
+    for (unsigned n = 0; n < FRAMES; n++) {
+        Frame *f = frame_new(SD_W, SD_H, 8, 5 + n);
+        g_autofree uint8_t *want = NULL, *got = NULL;
+        size_t len;
+
+        capture(n == 0);
+        want = frame_pack(f, P8, &len);
+        got = guest_read(IN_HOST, len);
+        g_assert_cmpmem(got, len, want, len);
+        g_assert_cmphex(ring_pop(1) & F_DONE(1), ==, 0);
+        g_assert_cmphex(ring_pop(1) & F_DONE(1), ==, F_DONE(1));
+        frame_free(f);
+    }
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, FRAMES);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "repeated"), ==, 0);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * In lockstep, a source into the input and the same buffers played out to a
+ * sink write the input file back: the output Y4M equals the input. (Lockstep
+ * follows -icount by default, which a qtest cannot combine with its clock.)
+ */
+static void test_source_to_sink_lockstep(void)
+{
+    enum { FRAMES = 12 };
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *sink = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s,lockstep=on", out);
+    g_autofree char *want = NULL, *got = NULL;
+
+    write_clip(path, FRAMES, 9);
+    start_source(path, ",lockstep=on", ",out-sink=rec", sink);
+    send_record(SD_W, SD_H / 2);
+    for (unsigned n = 0; n < FRAMES; n++) {
+        g_autofree uint8_t *buf = NULL;
+        size_t bytes = SD_W * SD_H * 2;
+
+        capture(n == 0);
+        buf = guest_read(IN_HOST, bytes);
+        qtest_memwrite(qts, OUT_HOST, buf, bytes);
+        wr(RING_RESET_OUT, 0);
+        ring_idx[0] = 0;
+        wr(START_OUT, 0);
+        wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
+        qtest_clock_step(qts, FIELD_NS);
+        qtest_clock_step(qts, FIELD_NS);
+    }
+    g_assert_cmpuint(sink_get("frames"), ==, FRAMES);
+    sink_wait(FRAMES);
+    g_assert_cmpuint(sink_get("dropped"), ==, 0);
+    got = file_sha(out);
+    want = file_sha(path);
+    g_assert_cmpstr(got, ==, want);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_unlink(out);
+    g_rmdir(dir);
+}
+
+static void fifo_write(int fd, const void *buf, size_t len)
+{
+    g_assert_cmpint(write(fd, buf, len), ==, len);
+}
+
+static void fifo_frame(int fd, unsigned seed)
+{
+    Frame *f = frame_new(SD_W, SD_H, 8, seed);
+    GString *g = g_string_new(NULL);
+    gsize done = 0;
+
+    y4m_frame(g, f);
+    /* The pipe holds 64 KiB; a blocked write waits for the reader. */
+    while (done < g->len) {
+        ssize_t n = write(fd, g->str + done, g->len - done);
+
+        if (n > 0) {
+            done += n;
+        } else {
+            g_usleep(1000);
+        }
+    }
+    g_string_free(g, true);
+    frame_free(f);
+}
+
+/*
+ * A source that cannot keep up repeats the last frame and counts it, and
+ * does not drop or skip: the next frame it gets is the next in the file.
+ */
+static void test_source_repeats_when_behind(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.fifo", NULL);
+    Frame *f0 = frame_new(SD_W, SD_H, 8, 1);
+    GString *h = y4m_header(f0);
+    g_autofree uint8_t *got = NULL, *want = NULL;
+    size_t len;
+    int fd;
+
+    g_assert_cmpint(mkfifo(path, 0600), ==, 0);
+    fd = open(path, O_RDWR | O_NONBLOCK);
+    g_assert_cmpint(fd, >=, 0);
+    fifo_write(fd, h->str, h->len);
+    start_source(path, "", "", "");
+    /* The reader drains what the pipe cannot hold, so these do not block. */
+    fifo_frame(fd, 1);
+    fifo_frame(fd, 2);
+    wait_queued(2);
+    /* Two frames queued, then nothing: 2 delivered, 3 repeated. */
+    for (unsigned n = 0; n < 5; n++) {
+        capture(n == 0);
+    }
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 2);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "repeated"), ==, 3);
+    {
+        Frame *f2 = frame_new(SD_W, SD_H, 8, 2);
+
+        want = frame_pack(f2, P8, &len);
+        frame_free(f2);
+    }
+    got = guest_read(IN_HOST, len);
+    g_assert_cmpmem(got, len, want, len);
+    /* A frame that arrives late is the next one, not a skip ahead. */
+    fifo_frame(fd, 3);
+    wait_queued(1);
+    capture(false);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 3);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "repeated"), ==, 3);
+    qtest_quit(qts);
+    close(fd);
+    g_string_free(h, true);
+    frame_free(f0);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * Without loop the signal is lost after the last frame, as a tape that runs
+ * out; with loop the file starts again, and the timecode counts frames with
+ * drop-frame numbering across the minute.
+ */
+static void test_source_end_loop_timecode(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    uint32_t seen = 0;
+
+    write_clip(path, 2, 20);
+    start_source(path, "", "", "");
+    wait_queued(2);
+    for (unsigned n = 0; n < 4; n++) {
+        capture(n == 0);
+        for (int i = 0; i < 4; i++) {
+            seen |= ring_pop(1);
+        }
+    }
+    g_assert_cmphex(seen & F_INPUT_OFF, ==, F_INPUT_OFF);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 2);
+    qtest_quit(qts);
+
+    start_source(path, ",loop=on,timecode=00:00:59;28", "", "");
+    wait_queued(4);
+    seen = 0;
+    for (unsigned n = 0; n < 5; n++) {
+        Frame *f = frame_new(SD_W, SD_H, 8, 20 + n % 2);
+        g_autofree uint8_t *want = NULL, *got = NULL;
+        size_t len;
+
+        capture(n == 0);
+        for (int i = 0; i < 4; i++) {
+            seen |= ring_pop(1);
+        }
+        want = frame_pack(f, P8, &len);
+        got = guest_read(IN_HOST, len);
+        g_assert_cmpmem(got, len, want, len);
+        frame_free(f);
+    }
+    g_assert_cmphex(seen & F_INPUT_OFF, ==, 0);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 5);
+    {
+        g_autofree char *tc = src_timecode();
+
+        /* 59;28, 59;29, then the minute drops frames 0 and 1. */
+        g_assert_cmpstr(tc, ==, "00:01:00;04");
+    }
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * A file that stops short or has a corrupt frame marker gives the frames
+ * before the damage, then the signal is lost: the board does not retry or
+ * wedge. (The model logs the damage; the test checks the behaviour.)
+ */
+static void test_source_damaged_file(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *whole = NULL;
+    gsize len, h, fs = 6 + SD_W * SD_H * 2;
+
+    write_clip(path, 3, 40);
+    g_assert_true(g_file_get_contents(path, &whole, &len, NULL));
+    h = len - 3 * fs;
+    for (unsigned mode = 0; mode < 2; mode++) {
+        uint32_t seen = 0;
+
+        if (mode == 0) {
+            /* Short: the third frame ends in the middle. */
+            g_assert_true(g_file_set_contents(path, whole, len - fs / 2,
+                                              NULL));
+        } else {
+            /* Corrupt: the second frame's marker. */
+            g_autofree char *bad = g_memdup2(whole, len);
+
+            bad[h + fs + 4] = 'X';
+            g_assert_true(g_file_set_contents(path, bad, len, NULL));
+        }
+        start_source(path, "", "", "");
+        wait_queued(mode == 0 ? 2 : 1);
+        for (unsigned n = 0; n < 5; n++) {
+            capture(n == 0);
+            for (int i = 0; i < 4; i++) {
+                seen |= ring_pop(1);
+            }
+        }
+        g_assert_cmphex(seen & F_INPUT_OFF, ==, F_INPUT_OFF);
+        g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==,
+                         mode == 0 ? 2 : 1);
+        qtest_quit(qts);
+    }
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * In lockstep a source with no frame to give does not hang the board: it
+ * waits a bounded time, then repeats.
+ */
+static void test_source_lockstep_starved(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.fifo", NULL);
+    Frame *f0 = frame_new(SD_W, SD_H, 8, 1);
+    GString *h = y4m_header(f0);
+    int fd;
+
+    g_assert_cmpint(mkfifo(path, 0600), ==, 0);
+    fd = open(path, O_RDWR | O_NONBLOCK);
+    g_assert_cmpint(fd, >=, 0);
+    fifo_write(fd, h->str, h->len);
+    start_source(path, ",lockstep=on", "", "");
+    capture(true);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 0);
+    g_assert_cmphex(ring_pop(1) & F_DONE(1), ==, 0);
+    g_assert_cmphex(ring_pop(1) & F_DONE(1), ==, F_DONE(1));
+    qtest_quit(qts);
+    close(fd);
+    g_string_free(h, true);
+    frame_free(f0);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * A restored run seeks the source back to the frame it had reached. Lockstep:
+ * a realtime source whose reader is behind, as after the seek, gives nothing.
+ */
+static void test_source_migration(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s/migrate.bin", dir);
+    g_autofree char *quoted = g_shell_quote(flash_path);
+    g_autofree char *dest = NULL;
+    g_autofree uint8_t *want = NULL, *got = NULL;
+    Frame *f = frame_new(SD_W, SD_H, 8, 33 + 3);
+    size_t len;
+    QTestState *from;
+
+    write_clip(path, 6, 33);
+    start_source(path, ",loop=on,lockstep=on", "", "");
+    for (unsigned n = 0; n < 3; n++) {
+        capture(n == 0);
+    }
+    from = qts;
+    sgi_migrate_stopped(from, uri);
+    qtest_quit(from);
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+                           OCTANE2_CPU " -bios %s -S -display none -vga none "
+                           "-device sgi-video-file-source,id=src,path=%s,"
+                           "loop=on,lockstep=on -device "
+                           "sgi-xt-digvid,slot=widget-10,"
+                           "id=dm2,in-source=src -incoming %s",
+                           quoted, path, uri);
+    qts = qtest_init(dest);
+    sgi_migrate_resume(qts);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 3);
+    /* The next completed input slot is the fourth frame of the file. */
+    capture(false);
+    want = frame_pack(f, P8, &len);
+    got = guest_read(IN_HOST, len);
+    g_assert_cmpmem(got, len, want, len);
+    qtest_quit(qts);
+    frame_free(f);
+    g_unlink(path);
+    {
+        g_autofree char *mig = g_strdup_printf("%s/migrate.bin", dir);
+
+        g_unlink(mig);
+    }
+    g_rmdir(dir);
+}
+
+/*
+ * A restored run seeks a FIFO source, which holds no frame yet: the seek
+ * must not wait for a writer.
+ */
+static void test_source_migration_fifo(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.fifo", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s/migrate.bin", dir);
+    g_autofree char *mig = g_strdup_printf("%s/migrate.bin", dir);
+    g_autofree char *quoted = g_shell_quote(flash_path);
+    g_autofree char *dest = NULL;
+    Frame *f0 = frame_new(SD_W, SD_H, 8, 1);
+    GString *h = y4m_header(f0);
+    QTestState *from;
+    int fd;
+
+    g_assert_cmpint(mkfifo(path, 0600), ==, 0);
+    fd = open(path, O_RDWR | O_NONBLOCK);
+    g_assert_cmpint(fd, >=, 0);
+    fifo_write(fd, h->str, h->len);
+    start_source(path, "", "", "");
+    from = qts;
+    sgi_migrate_stopped(from, uri);
+    qtest_quit(from);
+    fifo_write(fd, h->str, h->len);
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+                           OCTANE2_CPU " -bios %s -S -display none -vga none "
+                           "-device sgi-video-file-source,id=src,path=%s "
+                           "-device sgi-xt-digvid,slot=widget-10,"
+                           "id=dm2,in-source=src -incoming %s",
+                           quoted, path, uri);
+    qts = qtest_init(dest);
+    sgi_migrate_resume(qts);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 0);
+    qtest_quit(qts);
+    close(fd);
+    g_string_free(h, true);
+    frame_free(f0);
+    g_unlink(path);
+    g_unlink(mig);
+    g_rmdir(dir);
+}
+
+/*
+ * A machine reset puts a file source back at its first frame, as a deck
+ * rewinds, and the timecode with it; the guest then sees the clip again.
+ */
+static void test_source_reset_rewinds(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree uint8_t *want = NULL, *got = NULL;
+    Frame *f = frame_new(SD_W, SD_H, 8, 5);
+    g_autofree char *tc = NULL;
+    size_t len;
+
+    write_clip(path, 3, 5);
+    start_source(path, ",timecode=00:00:10:00", "", "");
+    wait_queued(3);
+    capture(true);
+    capture(false);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 2);
+    tc = src_timecode();
+    g_assert_cmpstr(tc, ==, "00:00:10:01");
+    g_free(tc);
+
+    qtest_system_reset(qts);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 0);
+    tc = src_timecode();
+    g_assert_cmpstr(tc, ==, "00:00:10:00");
+    wait_queued(3);
+    /* The reset cleared the board, not the ring pages in guest memory. */
+    qtest_memset(qts, RING0_HOST, 0, 0x1000);
+    qtest_memset(qts, RING1_HOST, 0, 0x1000);
+    attach();
+    map_sd();
+    capture(true);
+    want = frame_pack(f, P8, &len);
+    got = guest_read(IN_HOST, len);
+    g_assert_cmpmem(got, len, want, len);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 1);
+    qtest_quit(qts);
+    frame_free(f);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/* A Y4M header line of exactly n bytes before its newline, then a frame. */
+static void write_padded_header(const char *path, unsigned n)
+{
+    Frame *f = frame_new(SD_W, SD_H, 8, 1);
+    GString *file = g_string_new("YUV4MPEG2 W720 H486 F30000:1001 It A0:0 "
+                                 "C422 X");
+
+    while (file->len < n) {
+        g_string_append_c(file, 'a');
+    }
+    g_assert_cmpuint(file->len, ==, n);
+    g_string_append_c(file, '\n');
+    y4m_frame(file, f);
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    g_string_free(file, true);
+    frame_free(f);
+}
+
+/*
+ * A header line has 1023 bytes before its newline at most. A longer one is
+ * refused, not cut short, which would leave the frames starting in the wrong
+ * place; the longest allowed one is read. A device with no bus cannot be
+ * added to a running machine, so the refusal is read from a start that fails.
+ */
+static void test_source_long_header(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *ok = g_build_filename(dir, "ok.y4m", NULL);
+    g_autofree char *bad = g_build_filename(dir, "bad.y4m", NULL);
+    g_autofree char *spec = g_strdup_printf(
+        "sgi-video-file-source,id=bad,path=%s", bad);
+    const char *argv[] = { qtest_qemu_binary(NULL), "-machine", "none",
+                           "-display", "none", "-nodefaults", "-S",
+                           "-device", spec, NULL };
+    g_autofree char *err = NULL;
+    QTestState *q;
+    int status = 0;
+
+    write_padded_header(ok, 1023);
+    write_padded_header(bad, 1024);
+    q = qtest_initf("-machine none -device "
+                    "sgi-video-file-source,id=ok,path=%s", ok);
+    qtest_quit(q);
+    g_assert_true(g_spawn_sync(NULL, (char **)argv, NULL,
+                               G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL,
+                               &err, &status, NULL));
+    g_assert_true(WIFEXITED(status) && WEXITSTATUS(status) != 0);
+    g_assert_nonnull(strstr(err, "no end"));
+    g_unlink(ok);
+    g_unlink(bad);
+    g_rmdir(dir);
+}
+
+/* The VBOB's input-signal reply: the timing code of each of its six slots. */
+static void vbob_input_timings(uint8_t codes[6])
+{
+    uint8_t m[24] = { 2, 0, 0x27 };
+    uint8_t f[24];
+
+    send_record_bytes(m);
+    g_assert_cmphex(ring_pop(0), ==, F_VALID | F_RX);
+    for (unsigned k = 0; k < 12; k++) {
+        uint32_t w = qtest_readl(qts, BOARD + RX(k));
+
+        f[2 * k] = w >> 8;
+        f[2 * k + 1] = w;
+    }
+    wr(RX_RELEASE, 1);
+    g_assert_cmpuint(f[2], ==, 0xa7);
+    memcpy(codes, f + 4, 6);
+}
+
+/* A one-frame 8-bit Y4M of a w by h raster, rate "num:den", interlace i. */
+static void write_raster(const char *path, unsigned w, unsigned h,
+                         const char *rate, char i)
+{
+    Frame *f = frame_new(w, h, 8, 1);
+    GString *file = g_string_new(NULL);
+
+    g_string_printf(file, "YUV4MPEG2 W%u H%u F%s I%c A0:0 C422\n", w, h,
+                    rate, i);
+    y4m_frame(file, f);
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    g_string_free(file, true);
+    frame_free(f);
+}
+
+/*
+ * A source's raster is the input signal: the VBOB reports the timing code of
+ * the module's table row for it in the HD or the SD slot, and the input pipe
+ * runs fields at the file's field period, one or two to a frame. A raster
+ * the table does not list gives no signal. The expectations are the page's
+ * table, written out here.
+ */
+static void test_source_timing(void)
+{
+    typedef struct TimingCase {
+        unsigned w, h;
+        const char *rate;
+        char ilace;
+        unsigned slot, code;    /* slot 6 is none */
+        int64_t field_ns;
+        unsigned fields;
+    } TimingCase;
+    static const TimingCase cases[] = {
+        { 720, 576, "25:1", 't', 2, 4, 20000000, 2 },
+        { 1280, 720, "60000:1001", 'p', 0, 5, 16683333, 1 },
+        { 1920, 1080, "30000:1001", 't', 0, 7, 16683333, 2 },
+        { 1920, 1080, "24:1", 'p', 0, 12, 41666666, 1 },
+        { 720, 486, "25:1", 't', 6, 1, 0, 0 },
+        { 640, 480, "30000:1001", 't', 6, 1, 0, 0 },
+    };
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+
+    for (unsigned c = 0; c < ARRAY_SIZE(cases); c++) {
+        const TimingCase *k = &cases[c];
+        uint8_t codes[6];
+
+        write_raster(path, k->w, k->h, k->rate, k->ilace);
+        start_source(path, "", "", "");
+        wait_queued(1);
+        vbob_input_timings(codes);
+        for (unsigned i = 0; i < 6; i++) {
+            g_assert_cmpuint(codes[i], ==, i == k->slot ? k->code : 1);
+        }
+        if (k->fields) {
+            uint32_t want = F_VALID | (k->fields == 1 ? F_DONE(1) : 0);
+
+            /* One field period short, no field yet; just past it, one. */
+            wr(RING_RESET_IN, 0);
+            ring_idx[1] = 0;
+            wr(START_IN, 0);
+            wr(CTL_IN, (1u << 1) | 0xa040 | 0x10000);
+            qtest_clock_step(qts, k->field_ns - 1000000);
+            g_assert_cmphex(ring_pop(1) & F_VALID, ==, 0);
+            qtest_clock_step(qts, 1001000);
+            g_assert_cmphex(ring_pop(1) & (F_VALID | F_DONE(1)), ==, want);
+            if (k->fields == 2) {
+                qtest_clock_step(qts, k->field_ns);
+                g_assert_cmphex(ring_pop(1) & F_DONE(1), ==, F_DONE(1));
+            }
+        }
+        qtest_quit(qts);
+    }
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * A machine saved with a source linked is refused by one without it, rather
+ * than loading with the position dropped.
+ */
+static void test_source_restore_needs_source(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *mig = g_build_filename(dir, "migrate.bin", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", mig);
+    g_autofree char *quoted = g_shell_quote(flash_path);
+    g_autofree char *dest = NULL;
+    QTestState *from;
+    QDict *r;
+
+    write_clip(path, 3, 33);
+    start_source(path, "", "", "");
+    from = qts;
+    sgi_migrate_stopped(from, uri);
+    qtest_quit(from);
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+                           OCTANE2_CPU " -bios %s -S -display none -vga none "
+                           "-device sgi-xt-digvid,slot=widget-10,id=dm2 "
+                           "-incoming defer", quoted);
+    qts = qtest_init(dest);
+    /* The default on a failed load is to exit; stay up to read the state. */
+    qtest_qmp_assert_success(qts, "{'execute':'migrate-incoming',"
+                             "'arguments':{'uri':%s,'exit-on-error':false}}",
+                             uri);
+    for (int i = 0; i < 4000; i++) {
+        g_autofree char *status = NULL;
+
+        r = qtest_qmp_assert_success_ref(qts, "{'execute':'query-migrate'}");
+        status = g_strdup(qdict_get_str(r, "status"));
+        qobject_unref(r);
+        if (!strcmp(status, "failed")) {
+            break;
+        }
+        g_assert_cmpstr(status, !=, "completed");
+        g_usleep(2000);
+    }
+    r = qtest_qmp_assert_success_ref(qts, "{'execute':'query-migrate'}");
+    g_assert_cmpstr(qdict_get_str(r, "status"), ==, "failed");
+    qobject_unref(r);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_unlink(mig);
     g_rmdir(dir);
 }
 
@@ -790,8 +1549,34 @@ int main(int argc, char **argv)
                    test_sink_write_failure);
     qtest_add_func("/octane2/xt-digvid-video/sink-lockstep-stuck",
                    test_sink_lockstep_stuck);
+    qtest_add_func("/octane2/xt-digvid-video/source-bare-timecode-now",
+                   test_source_bare_timecode_now);
     qtest_add_func("/octane2/xt-digvid-video/no-timing-no-frame",
                    test_no_timing_no_frame);
+    qtest_add_func("/octane2/xt-digvid-video/source-pattern",
+                   test_source_pattern);
+    qtest_add_func("/octane2/xt-digvid-video/source-to-sink-lockstep",
+                   test_source_to_sink_lockstep);
+    qtest_add_func("/octane2/xt-digvid-video/source-repeats-when-behind",
+                   test_source_repeats_when_behind);
+    qtest_add_func("/octane2/xt-digvid-video/source-end-loop-timecode",
+                   test_source_end_loop_timecode);
+    qtest_add_func("/octane2/xt-digvid-video/source-damaged-file",
+                   test_source_damaged_file);
+    qtest_add_func("/octane2/xt-digvid-video/source-lockstep-starved",
+                   test_source_lockstep_starved);
+    qtest_add_func("/octane2/xt-digvid-video/source-reset-rewinds",
+                   test_source_reset_rewinds);
+    qtest_add_func("/octane2/xt-digvid-video/source-long-header",
+                   test_source_long_header);
+    qtest_add_func("/octane2/xt-digvid-video/source-timing",
+                   test_source_timing);
+    qtest_add_func("/octane2/xt-digvid-video/source-restore-needs-source",
+                   test_source_restore_needs_source);
+    qtest_add_func("/octane2/xt-digvid-video/source-migration-fifo",
+                   test_source_migration_fifo);
+    qtest_add_func("/octane2/xt-digvid-video/source-migration",
+                   test_source_migration);
     result = g_test_run();
     g_assert_cmpint(unlink(flash_path), ==, 0);
     g_free(flash_path);
