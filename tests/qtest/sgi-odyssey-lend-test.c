@@ -332,6 +332,49 @@ static void test_stores_beside_lent_frames(void)
     finish(sock);
 }
 
+/*
+ * A lent compose waits for none of the board's queue: a changed picture reaches
+ * the viewer while a slice is held, and the board going idle brings one more.
+ */
+static void test_lent_frame_beside_a_held_slice(void)
+{
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    sock = start();
+    v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
+                               .storage1 = V_GPU_CLASS });
+    g_assert_true(next_frame(v, &f));
+    if (v_region(v, f.region)->storage != V_GPU_CLASS) {
+        v_close(v);
+        finish(sock);
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
+        return;
+    }
+    v_release(v, &f);
+    qom_set("x-test-hold-slice-ms", 4000);
+    /* A command word opens the held slice. */
+    qtest_writel(qts, VPRO_SHORT + ODSY_FIFO, 0);
+    for (unsigned i = 0; i < 3; i++) {
+        set_pixel(9 + i, 200, 0x2a55aa55 + (i << 12));
+        g_assert_true(next_frame_within(v, &f, 1000));
+        v_release(v, &f);
+    }
+    /* The board goes idle: the pump asks for the rest of the picture. */
+    qom_set("x-test-hold-slice-ms", 0);
+    /* A request at once binds to the last sample; the pump has no marker */
+    g_usleep(G_USEC_PER_SEC / 4);
+    g_assert_true(next_frame_within(v, &f, 3000));
+    v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
 /* QEMU exits through the GPU release; a viewer's frame outlives it. */
 static void test_quit_releases_gpu(void)
 {
@@ -869,6 +912,8 @@ int main(int argc, char **argv)
                    test_swap_on_idle_engine);
     qtest_add_func("sgi-odyssey-lend/stores-beside-lent-frames",
                    test_stores_beside_lent_frames);
+    qtest_add_func("sgi-odyssey-lend/lent-frame-beside-a-held-slice",
+                   test_lent_frame_beside_a_held_slice);
     if (g_getenv("SGI_ODYSSEY_LEND_BENCH")) {
         qtest_add_func("sgi-odyssey-lend/bench", test_bench);
     }
