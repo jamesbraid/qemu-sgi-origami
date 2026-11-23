@@ -1456,6 +1456,7 @@ scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/indigo.c
 tests/qtest/sgi-indigo-r4000-scc-test.c
+tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-mc-regs.h
@@ -1887,6 +1888,11 @@ rust/hw/misc/dp8573a/meson.build
 rust/hw/misc/dp8573a/src/device.rs
 rust/hw/misc/dp8573a/src/lib.rs
 rust/hw/misc/dp8573a/src/state.rs
+rust/hw/char/z85c30/Cargo.toml
+rust/hw/char/z85c30/meson.build
+rust/hw/char/z85c30/src/device.rs
+rust/hw/char/z85c30/src/lib.rs
+rust/hw/char/z85c30/src/state.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

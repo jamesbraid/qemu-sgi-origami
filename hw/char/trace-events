@@ -36,6 +36,10 @@ grlib_apbuart_event(int event) "event:%d"
 grlib_apbuart_writel_unknown(uint64_t addr, uint32_t value) "addr 0x%"PRIx64" value 0x%x"
 grlib_apbuart_readl_unknown(uint64_t addr) "addr 0x%"PRIx64
 
+# z85c30 (rust/hw/char/z85c30)
+z85c30_access(bool write, uint64_t offset, uint8_t value) "write=%d offset 0x%" PRIx64 " value 0x%02x"
+z85c30_irq(bool level) "interrupt output %d"
+
 # escc.c
 escc_hard_reset(void) "hard reset"
 escc_soft_reset_chn(char channel) "soft reset channel %c"

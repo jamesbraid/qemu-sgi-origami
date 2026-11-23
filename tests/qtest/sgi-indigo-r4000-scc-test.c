@@ -1,22 +1,18 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The Indigo's three Z85C30 serial controllers on a stand-in PROM (the
- * stock one is not shipped): the console channel through the machine's
- * first serial line, the second port through its second, the register
- * offsets, the interrupt into INT2, a word access and migration.
+ * The Indigo's Z85C30 serial controllers on a stand-in PROM: serial lines,
+ * the INT2 interrupt and the third controller's absence (chip: z85c30-test).
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
-#include "sgi-migrate.h"
 #include "sgi-wait.h"
 
 #define HPC1        UINT64_C(0x1fb80000)
 #define INT2_STATUS (HPC1 + 0x1c3)
 #define SERIAL_BIT  0x20
 #define PROM_SIZE   524288
-#define RAM_BASE    UINT64_C(0x08000000)
-#define BLOCKS      3
+#define BLOCKS      2
 #define CHANNEL_A   1
 
 /* Registers of a block, one 32-bit slot each, byte lane +3. */
@@ -59,12 +55,6 @@ static void put(QTestState *qts, int block, int channel, int reg, int value)
 {
     qtest_writeb(qts, ctrl(block, channel), reg);
     qtest_writeb(qts, ctrl(block, channel), value);
-}
-
-static uint8_t get(QTestState *qts, int block, int channel, int reg)
-{
-    qtest_writeb(qts, ctrl(block, channel), reg);
-    return qtest_readb(qts, ctrl(block, channel));
 }
 
 /* Asynchronous 8-bit transmit and receive enabled, as the PROM sets up. */
@@ -111,30 +101,6 @@ static void test_console_transmit(void)
     qtest_quit(qts);
 }
 
-/* The second serial line is channel A of the console's block. */
-static void test_second_port(void)
-{
-    g_autofree char *path = g_build_filename(tmpdir, "second.out", NULL);
-    g_autofree char *extra = g_strdup_printf(
-        "-S -chardev file,id=s1,path=%s -serial chardev:s1", path);
-    g_autofree char *text = NULL;
-    int sock;
-    QTestState *qts = start(extra, &sock);
-
-    for (int block = 0; block < BLOCKS; block++) {
-        for (int channel = 0; channel < 2; channel++) {
-            open_channel(qts, block, channel);
-            qtest_writeb(qts, data(block, channel),
-                         block == 1 && channel == CHANNEL_A ? 'Q' : '!');
-        }
-    }
-    qtest_quit(qts);
-    close(sock);
-    /* The other five channels, console included, stay off this line. */
-    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
-    g_assert_cmpstr(text, ==, "Q");
-}
-
 static void test_console_receive(void)
 {
     int sock;
@@ -155,32 +121,52 @@ static void test_console_receive(void)
     qtest_quit(qts);
 }
 
-/* Twelve control registers hold twelve different time constants. */
-static void test_register_offsets(void)
+/* -serial 1 is channel A of the console's chip, and nothing else. */
+static void test_second_serial(void)
+{
+    g_autofree char *path = g_build_filename(tmpdir, "serial2.txt", NULL);
+    g_autofree char *extra = g_strdup_printf("-S -serial file:%s", path);
+    QTestState *qts;
+    int sock;
+    SgiWait w;
+    g_autofree char *text = NULL;
+
+    qts = start(extra, &sock);
+    open_channel(qts, 0, CHANNEL_A);
+    qtest_writeb(qts, data(0, CHANNEL_A), '!');
+    open_channel(qts, 1, CHANNEL_A);
+    qtest_writeb(qts, data(1, CHANNEL_A), 'W');
+    sgi_wait_start(&w, "second serial line");
+    while (!g_file_get_contents(path, &text, NULL, NULL) || !*text) {
+        g_clear_pointer(&text, g_free);
+        sgi_wait_pause(&w, 1000);
+    }
+    g_assert_cmpstr(text, ==, "W");
+    close(sock);
+    qtest_quit(qts);
+}
+
+/* The third controller is not fitted: its block answers as the HPC1 does. */
+static void test_third_controller(void)
 {
     QTestState *qts = start("-S", NULL);
+    const uint64_t third = HPC1 + 0xd23;
 
-    for (int i = 0; i < BLOCKS * 2; i++) {
-        put(qts, i / 2, i % 2, 12, 0x10 + i);
-    }
-    for (int i = 0; i < BLOCKS * 2; i++) {
-        g_assert_cmphex(get(qts, i / 2, i % 2, 12), ==, 0x10 + i);
-    }
-    /* The byte lane is the slot's offset 3; the model ignores bits 1:0. */
-    qtest_writeb(qts, ctrl(2, CHANNEL_A) - 3, 12);
-    g_assert_cmphex(qtest_readb(qts, ctrl(2, CHANNEL_A)), ==, 0x15);
+    qtest_writeb(qts, third, 0x0c);
+    qtest_writeb(qts, third, 0x5a);
+    g_assert_cmphex(qtest_readb(qts, third), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, third + 4), ==, 0);
     qtest_quit(qts);
 }
 
 /*
  * Local loopback gives every channel a receive interrupt without a chardev.
- * The controllers' lines are ORed into INT2 local 0 bit 5. The model raises
- * it with WR9's master interrupt enable clear, as the page's approximation
- * says.
+ * The chips' lines are ORed into INT2 local 0 bit 5.
  */
 static void loop_byte(QTestState *qts, int block, int channel)
 {
     put(qts, block, channel, 1, 0x10);
+    put(qts, block, channel, 9, 0x08);
     put(qts, block, channel, 14, 0x10);
     open_channel(qts, block, channel);
     qtest_writeb(qts, data(block, channel), 'k');
@@ -198,100 +184,29 @@ static void test_interrupt(void)
         g_assert_cmphex(qtest_readb(qts, data(i / 2, i % 2)), ==, 'k');
         g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==, 0);
     }
-    /* The line holds while either of two controllers still asks. */
+    /* The line holds while either of two chips still asks. */
     loop_byte(qts, 0, 0);
-    loop_byte(qts, 2, CHANNEL_A);
+    loop_byte(qts, 1, CHANNEL_A);
     qtest_readb(qts, data(0, 0));
     g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==,
                     SERIAL_BIT);
-    qtest_readb(qts, data(2, CHANNEL_A));
+    qtest_readb(qts, data(1, CHANNEL_A));
     g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==, 0);
     qtest_quit(qts);
 }
 
-/*
- * The processor's word read of a controller reaches it as four byte reads
- * (the page's approximation), so the pointer set for RR12 serves only the
- * first byte and the three after it read RR0.
- */
-static void test_wide_access(void)
-{
-    const uint32_t code[] = {
-        0x3c18bfa0,     /* lui   t8, 0xbfa0      the memory controller */
-        0x3c193f20,     /* lui   t9, 0x3f20      bank 0: valid, 128 MiB */
-        0xaf1900c4,     /* sw    t9, 0xc4(t8)    memory configuration 0 */
-        0x3c08bfb8,     /* lui   t0, 0xbfb8      the first HPC1 */
-        0x2409000c,     /* addiu t1, zero, 12    WR0: point to register 12 */
-        0xa1090d13,     /* sb    t1, 0xd13(t0)   block 1 channel B control */
-        0x240a005a,     /* addiu t2, zero, 0x5a */
-        0xa10a0d13,     /* sb    t2, 0xd13(t0)   WR12 = 0x5a */
-        0xa1090d13,     /* sb    t1, 0xd13(t0)   point to register 12 again */
-        0x8d0b0d10,     /* lw    t3, 0xd10(t0)   one word read */
-        0x3c0ca800,     /* lui   t4, 0xa800      kseg1 view of RAM_BASE */
-        0xad8b0004,     /* sw    t3, 4(t4) */
-        0x3c0d600d,     /* lui   t5, 0x600d */
-        0x35adf00d,     /* ori   t5, t5, 0xf00d */
-        0xad8d0000,     /* sw    t5, 0(t4)       done marker */
-        0x1000ffff,     /* b     . */
-        0x00000000,     /* nop */
-    };
-    g_autofree char *prom = write_prom("guest.bin", code, ARRAY_SIZE(code));
-    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
-    SgiWait w;
-
-    sgi_wait_start(&w, "guest marker");
-    while (qtest_readl(qts, RAM_BASE) != 0x600df00d) {
-        sgi_wait_pause(&w, 1000);
-    }
-    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 4), ==, 0x5a040404);
-    qtest_quit(qts);
-}
-
-static void test_migration(void)
-{
-    g_autofree char *socket = g_build_filename(tmpdir, "scc.sock", NULL);
-    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = start("", NULL);
-    QTestState *to = start("-incoming defer", NULL);
-
-    put(from, 2, CHANNEL_A, 12, 0x5a);
-    loop_byte(from, 0, 0);
-    qtest_qmp_assert_success(to,
-        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
-    sgi_migrate_stopped(from, uri);
-    sgi_wait_migration(to, "completed");
-    qtest_qmp_assert_success(to, "{'execute': 'cont'}");
-
-    g_assert_cmphex(get(to, 2, CHANNEL_A, 12), ==, 0x5a);
-    /* The pending receive and the line it holds in INT2 came across. */
-    g_assert_cmphex(qtest_readb(to, ctrl(0, 0)) & 1, ==, 1);
-    g_assert_cmphex(qtest_readb(to, INT2_STATUS) & SERIAL_BIT, ==,
-                    SERIAL_BIT);
-    g_assert_cmphex(qtest_readb(to, data(0, 0)), ==, 'k');
-    g_assert_cmphex(qtest_readb(to, INT2_STATUS) & SERIAL_BIT, ==, 0);
-    qtest_quit(to);
-    qtest_quit(from);
-    unlink(socket);
-}
-
 int main(int argc, char **argv)
 {
-    static const char *scratch[] = { "spin.bin", "guest.bin", "scc.sock",
-                                     "second.out" };
+    static const char *scratch[] = { "spin.bin", "serial2.txt" };
     int ret;
 
     g_test_init(&argc, &argv, NULL);
     tmpdir = g_dir_make_tmp("sgi-indigo-r4000-scc-XXXXXX", NULL);
-    qtest_add_func("/sgi-indigo-r4000-scc/console-transmit",
-                   test_console_transmit);
-    qtest_add_func("/sgi-indigo-r4000-scc/console-receive",
-                   test_console_receive);
-    qtest_add_func("/sgi-indigo-r4000-scc/second-port", test_second_port);
-    qtest_add_func("/sgi-indigo-r4000-scc/register-offsets",
-                   test_register_offsets);
+    qtest_add_func("/sgi-indigo-r4000-scc/console-transmit", test_console_transmit);
+    qtest_add_func("/sgi-indigo-r4000-scc/console-receive", test_console_receive);
+    qtest_add_func("/sgi-indigo-r4000-scc/second-serial", test_second_serial);
+    qtest_add_func("/sgi-indigo-r4000-scc/third-controller", test_third_controller);
     qtest_add_func("/sgi-indigo-r4000-scc/interrupt", test_interrupt);
-    qtest_add_func("/sgi-indigo-r4000-scc/wide-access", test_wide_access);
-    qtest_add_func("/sgi-indigo-r4000-scc/migration", test_migration);
     ret = g_test_run();
     for (size_t i = 0; i < ARRAY_SIZE(scratch); i++) {
         g_autofree char *path = g_build_filename(tmpdir, scratch[i], NULL);

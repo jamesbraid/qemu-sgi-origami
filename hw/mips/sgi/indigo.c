@@ -16,7 +16,6 @@
 #include "qapi/error.h"
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
-#include "hw/char/escc.h"
 #include "hw/core/loader.h"
 #include "hw/core/irq.h"
 #include "hw/core/or-irq.h"
@@ -41,16 +40,17 @@
 #define INDIGO_PROM_BASE  0x1fc00000ULL
 #define INDIGO_INT2_BASE  0x1fb801c0ULL
 #define INDIGO_HPC1_BASE  0x1fb80000ULL
-/* Three Z85C30 blocks of 16 bytes, one register to a 32-bit slot. */
+/*
+ * Two Z85C30 blocks of 16 bytes, one register to a 32-bit slot; the third
+ * block is not fitted and stays the HPC1's placeholder.
+ */
 #define INDIGO_SCC_OFFSET 0xd00
-#define INDIGO_SCC_BLOCKS 3
+#define INDIGO_SCC_BLOCKS 2
 #define INDIGO_SCC_SIZE   0x10
 /* The clock's 32 registers, one byte to a 32-bit slot. */
 #define INDIGO_RTC_OFFSET 0xe00
-/* INT2 local 0 bit 5 takes the three blocks' interrupts, ORed. */
+/* INT2 local 0 bit 5 takes the blocks' interrupts, ORed. */
 #define INDIGO_INT2_SERIAL 5
-/* The part's clock is unknown; it only sets the host line speed. */
-#define INDIGO_SCC_PCLK   3686400
 /* The second and third HPC1 slots, empty on this model. */
 #define INDIGO_HPC1_SECOND_BASE 0x1fb00000ULL
 #define INDIGO_HPC1_THIRD_BASE  0x1f980000ULL
@@ -134,8 +134,6 @@ static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
 static void indigo_create_scc(MachineState *machine, DeviceState *int2)
 {
     DeviceState *gate = qdev_new(TYPE_OR_IRQ);
-    Chardev *console = serial_hd(0);
-    Chardev *second = serial_hd(1);
 
     qdev_prop_set_uint16(gate, "num-lines", INDIGO_SCC_BLOCKS);
     object_property_add_child(OBJECT(machine), "scc-irq", OBJECT(gate));
@@ -143,25 +141,18 @@ static void indigo_create_scc(MachineState *machine, DeviceState *int2)
     qdev_connect_gpio_out(gate, 0, qdev_get_gpio_in(int2, INDIGO_INT2_SERIAL));
     for (int i = 0; i < INDIGO_SCC_BLOCKS; i++) {
         g_autofree char *name = g_strdup_printf("scc%d", i);
-        DeviceState *scc = qdev_new(TYPE_ESCC);
+        DeviceState *scc = qdev_new("z85c30");
         SysBusDevice *sbd = SYS_BUS_DEVICE(scc);
-        qemu_irq irq = qdev_get_gpio_in(gate, i);
 
-        qdev_prop_set_uint32(scc, "it_shift", 2);
-        qdev_prop_set_uint32(scc, "frequency", INDIGO_SCC_PCLK);
-        if (i == 1 && console) {
-            qdev_prop_set_chr(scc, "chrB", console);
-        }
-        if (i == 1 && second) {
-            qdev_prop_set_chr(scc, "chrA", second);
+        if (i == 1) {
+            qdev_prop_set_chr(scc, "chrB", serial_hd(0));
+            qdev_prop_set_chr(scc, "chrA", serial_hd(1));
         }
         object_property_add_child(OBJECT(machine), name, OBJECT(scc));
         sysbus_realize_and_unref(sbd, &error_fatal);
         sysbus_mmio_map(sbd, 0, INDIGO_HPC1_BASE + INDIGO_SCC_OFFSET +
                                 i * INDIGO_SCC_SIZE);
-        /* Each channel's line carries both channels' state: join them. */
-        sysbus_connect_irq(sbd, 0, irq);
-        sysbus_connect_irq(sbd, 1, irq);
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(gate, i));
     }
 }
 

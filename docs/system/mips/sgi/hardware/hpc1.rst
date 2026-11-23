@@ -86,8 +86,8 @@ does).
 
 INT2's 64 bytes at ``+0x1c0`` lie inside the window and belong to INT2, not
 to the HPC1 (*software expectation*, :doc:`int2`). The model maps its own
-INT2 device over the HPC1's window there, and the three Z85C30 controllers
-at ``+0xd00``, ``+0xd10`` and ``+0xd20`` the same way (:doc:`z85c30`), and the
+INT2 device over the HPC1's window there, and the two Z85C30 controllers
+at ``+0xd00`` and ``+0xd10`` the same way (:doc:`z85c30`), and the
 real-time clock's 128 bytes at ``+0xe00`` (:doc:`dp8573a`).
 
 .. _sgi-hpc1-registers:
@@ -162,8 +162,8 @@ a read returns zero and a write is dropped, and each is logged
    * - ``0xd00``-``0xd3f``
      - four serial-controller blocks, the fourth also holding the
        headphone gain converters
-     - the first three are the Z85C30 controllers' own devices
-       (:doc:`z85c30`); the fourth is a placeholder
+     - the first two are the Z85C30 controllers' own devices
+       (:doc:`z85c30`); the third and fourth are placeholders
      - *software expectation*
    * - ``0xe00``-``0xe7f``
      - real-time clock, one byte per slot

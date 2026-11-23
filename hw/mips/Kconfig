@@ -84,13 +84,13 @@ config SGI_O2
 
 config SGI_INDIGO
     bool
-    select ESCC
     select OR_IRQ
     select SGI_CATALOGUE
     select SGI_MC
     select SGI_HPC1
     select SGI_INT2
     select DP8573A
+    select Z85C30
     select UNIMP
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN && HAVE_RUST
