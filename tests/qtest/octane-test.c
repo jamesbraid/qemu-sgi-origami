@@ -4000,6 +4000,9 @@ static void test_rad_clock_midstream(void)
 {
     QTestState *qts = octane_start();
 
+    octane_rad_clock_map(qts);
+    octane_rad_digital_out_program(qts, false, 0xa000c000, 0xfffff018);
+    qtest_writel(qts, RAD_BAR0 + 0x54, 0x40000001);
     octane_rad_clock_start(qts, true, true);
     qtest_clock_step(qts, 100000000);
 
@@ -4010,6 +4013,7 @@ static void test_rad_clock_midstream(void)
                        RAD_CG_IN_SELECT);
     qtest_clock_step(qts, 250000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 4410 + 2000);
+    g_assert_cmpuint(qtest_readl(qts, RAD_BAR0 + 0x24) >> 18, ==, 4410 + 2000);
     g_assert_cmpuint(octane_rad_in_frames(qts), ==, 4410 + 4000);
 
     /* The ring pointer follows the frames moved, not the clock's start. */
@@ -4048,7 +4052,10 @@ static void test_rad_clock_reset(void)
     qtest_quit(qts);
 }
 
-/* A running channel keeps its generator's rate across migration. */
+/*
+ * A running channel keeps its generator's rate across migration, and the AES3
+ * output the analog output's.
+ */
 static void test_rad_clock_migration(void)
 {
     g_autoptr(GError) error = NULL;
@@ -4065,6 +4072,8 @@ static void test_rad_clock_migration(void)
                        RAD_CG_OUT_SELECT);
     octane_rad_cg_load(from, RAD_CG_IN_MUX, 0x605, 0x0000ffff,
                        RAD_CG_IN_SELECT);
+    octane_rad_digital_out_program(from, false, 0xa000c000, 0xfffff018);
+    qtest_writel(from, RAD_BAR0 + 0x54, 0x40000001);
     octane_rad_clock_start(from, true, true);
     qtest_clock_step(from, 100000000);
     qtest_qmp_assert_success(from, "{'execute':'stop'}");
@@ -4078,6 +4087,7 @@ static void test_rad_clock_migration(void)
     g_assert_cmpuint(octane_rad_in_frames(to), ==, 3200);
     qtest_clock_step(to, 100000000);
     g_assert_cmpuint(octane_rad_out_frames(to), ==, 1600);
+    g_assert_cmpuint(qtest_readl(to, RAD_BAR0 + 0x24) >> 18, ==, 1600);
     g_assert_cmpuint(octane_rad_in_frames(to), ==, 6400);
     qtest_quit(from);
     qtest_quit(to);
@@ -5527,6 +5537,82 @@ static void test_rad_output_mute(void)
     for (unsigned i = 0; i < 1764; i++) {
         octane_rad_ramp_check(wav, i, i >= 441 && i < 1323);
     }
+    g_assert_cmpint(g_unlink(path), ==, 0);
+}
+
+/* Write `n` analog frames from ring frame `at`, wrapping: a tone or silence. */
+static void octane_rad_ring_put(QTestState *qts, unsigned at, unsigned n,
+                                bool tone)
+{
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t frame = RAM + 0xa000 + (at + i) % 512 * 8;
+
+        qtest_writel(qts, frame, tone ? 0x100000 : 0);
+        qtest_writel(qts, frame + 4, tone ? 0xf00000 : 0);
+    }
+}
+
+/*
+ * IRIX 6.5.13f's mixer, as observed under Smoke 5.0: every millisecond it
+ * writes as many frames into the analog ring as the AES3 output has moved,
+ * and zeroes what the analog output has played. With the outputs on one
+ * clock the 2 ms lead holds and the host hears no silence; a digital output
+ * running slower lets the analog read overtake the writes.
+ */
+static void test_rad_digital_paces_refill(void)
+{
+    g_autofree char *path = NULL;
+    g_autofree char *wav = NULL;
+    QTestState *qts;
+    gsize length;
+    int fd = g_file_open_tmp("octane-rad-refill-XXXXXX.wav", &path, NULL);
+    unsigned played = 0, moved = 0, write = 96, frames, first, holes = 0;
+    uint32_t adat;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = octane_rad_wav_start(path, 48000, "");
+    octane_rad_clock_map(qts);
+    octane_rad_cg_load(qts, RAD_CG_OUT_MUX, 0x20000603, 0x0000ffff, 0);
+    octane_rad_ring_put(qts, 0, write, true);
+    octane_rad_digital_out_program(qts, false, 0xa000b000, 0xfffff018);
+    octane_rad_digital_out_program(qts, true, 0xa000c000, 0xffffc028);
+    octane_rad_output_program(qts, 0xa000a000);
+    qtest_writel(qts, RAD_BAR0 + 0x54, 0x40000001);
+    qtest_writel(qts, RAD_BAR0 + 0x50, 0x60000001);
+    qtest_writel(qts, RAD_BAR0 + 0x58, 0x20000001);
+    for (unsigned ms = 0; ms < 100; ms++) {
+        unsigned out, aes;
+
+        qtest_clock_step(qts, 1000000);
+        out = octane_rad_out_frames(qts);
+        aes = qtest_readl(qts, RAD_BAR0 + 0x24) >> 18;
+        octane_rad_ring_put(qts, played, out - played, false);
+        octane_rad_ring_put(qts, write, aes - moved, true);
+        write += aes - moved;
+        played = out;
+        moved = aes;
+    }
+    adat = qtest_readl(qts, RAD_BAR0 + 0x1c) >> 18;
+    /* Long enough for the host to take the tail. */
+    qtest_writel(qts, RAD_BAR0 + 0x58, 0x20000000);
+    qtest_clock_step(qts, 60000000);
+    qtest_quit(qts);
+
+    /* From the first tone frame, 4800 frames are all tone. */
+    g_assert_true(g_file_get_contents(path, &wav, &length, NULL));
+    frames = octane_rad_wav_frames(wav, length);
+    for (first = 0; first < frames && !lduw_le_p(wav + 44 + first * 4);
+         first++) {
+    }
+    g_assert_cmpuint(frames, >=, first + 4800);
+    for (unsigned i = first; i < first + 4800; i++) {
+        holes += lduw_le_p(wav + 44 + i * 4) != 0x1000;
+    }
+    g_assert_cmpuint(holes, ==, 0);
+    g_assert_cmpuint(played, ==, 4800);
+    g_assert_cmpuint(moved, ==, 4800);
+    g_assert_cmpuint(adat, ==, 4800);
     g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
@@ -7304,6 +7390,8 @@ int main(int argc, char **argv)
                         GUINT_TO_POINTER(15), test_rad_link_programmed);
     qtest_add_func("/octane/rad-link-bad", test_rad_link_bad);
     qtest_add_func("/octane/rad-output-mute", test_rad_output_mute);
+    qtest_add_func("/octane/rad-digital-paces-refill",
+                   test_rad_digital_paces_refill);
     qtest_add_func("/octane/rad-output-mute-release",
                    test_rad_output_mute_release);
     qtest_add_func("/octane/rad-clock-select", test_rad_clock_select);

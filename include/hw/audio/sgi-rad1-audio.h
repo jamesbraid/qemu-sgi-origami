@@ -642,7 +642,8 @@ typedef enum SGIRad1AudioGenlock {
  * Rates, approximations:
  * - The AES3 and ADAT outputs follow master clock +0x498 by default, as the
  *   analog pair does, so they use the analog output's measured 44.1 kHz.
- *   Their own clock generators' rates have not been read.
+ *   On the Octane they run at the analog output's generator rate. Their own
+ *   clock generators' rates have not been read.
  * - The ADAT input follows the ADAT clock, whose rate is 48 kHz from creation
  *   and never written in the driver.
  * - The AES3 input follows the AES3 clock, which takes the rate of the locked
