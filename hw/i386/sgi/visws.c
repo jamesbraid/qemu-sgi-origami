@@ -16,6 +16,7 @@
 #include "hw/block/flash.h"
 #include "hw/i386/pc.h"
 #include "hw/i386/x86.h"
+#include "hw/core/registerfields.h"
 #include "hw/ide/pci.h"
 #include "hw/input/i8042.h"
 #include "hw/pci/pci_bus.h"
@@ -31,6 +32,7 @@
 #include "cpu.h"
 #include "pc87307.h"
 #include "sgi-piix4.h"
+#include "sgi-piix4-regs.h"
 #include "sgi-arsenic.h"
 #include "sgi-cobalt.h"
 #include "sgi-cobalt-engine.h"
@@ -48,7 +50,6 @@ OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
 #define PIIX4_DEVFN PCI_DEVFN(4, 0)
 #define ETHERNET_DEVFN PCI_DEVFN(3, 0)
 #define BOARD_REVISION 0x11
-#define BOARD_TYPE_GPI 18   /* GPI18 to GPI21 */
 
 #define ENTRY_IDE_SECONDARY 2
 #define ENTRY_IDE_PRIMARY 4
@@ -187,7 +188,7 @@ static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
                                           SGI_PIIX4_BIOS_LINES);
 
     object_property_set_uint(OBJECT(dev), "gpi-value",
-                             (uint32_t)vc->board_type << BOARD_TYPE_GPI,
+                             FIELD_DP32(0, GPIREG, BOARD_ID, vc->board_type),
                              &error_abort);
     for (unsigned i = 0; i < SGI_PIIX4_BIOS_LINES; i++) {
         qdev_connect_gpio_out_named(dev, "bios-decode", i, decode[i]);

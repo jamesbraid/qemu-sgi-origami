@@ -16,42 +16,45 @@
 #include "hw/core/resettable.h"
 #include "hw/acpi/piix4.h"
 #include "hw/southbridge/piix.h"
+#include "hw/core/registerfields.h"
 #include "migration/vmstate.h"
 #include "system/block-backend.h"
 #include "sgi-piix4.h"
+#include "sgi-piix4-regs.h"
 
-/* Function 0 configuration registers. */
-#define XBCS_REG        0x4e
-#define GENCFG_REG      0xb0
-#define RTCCFG_REG      0xcb
-
-/* Function 3 configuration registers. */
-#define PMBA_REG        0x40
-#define SMBBA_REG       0x90
-#define SMBHSTCFG_REG   0xd2
-
+/* Not in the generated file: reset values and write masks. */
 #define RTCCFG_RESET    0x21
-#define RTCCFG_UPPER    BIT(2)
-#define RTCCFG_LOCKS    (BIT(3) | BIT(4))
-
-/* Writable bits: reserved and strap-status bits read 0. */
-#define XBCS_WMASK_HI   0x07
 #define GENCFG_WMASK    0xfbffdf73u
-#define RTCCFG_WMASK    0x3d
-
-/* XBCS bits with no effect on the model besides the BIOS decode. */
-#define XBCS_UNMODELLED 0x0538u
-/* GENCFG bits with no effect: PnP decode, alternate access, IDE pins. */
-#define GENCFG_UNMODELLED 0x1870u
-
-/* GPIREG and GPOREG, in the power management block. */
-#define GPIO_OFFSET     0x30
-#define GPI_PINS        0x003fffffu
-#define GPO_MASK        0x7fffffffu
 #define GPO_RESET       0x7fffbfffu
 
-#define UPPER_RAM_SIZE  128
-#define UPPER_PORT      0x72
+/* Writable bits: reserved and strap-status bits read 0. */
+#define XBCS_WMASK_HI   ((R_F0_XBCS_MC_LOC_MASK | R_F0_XBCS_BIOS_1MEG_MASK | \
+                          R_F0_XBCS_APIC_CS_MASK) >> 8)
+#define RTCCFG_WMASK    (R_F0_RTCCFG_POS_DECODE_MASK |                       \
+                         R_F0_RTCCFG_LOCK_UPPER_MASK |                       \
+                         R_F0_RTCCFG_LOCK_LOWER_MASK |                       \
+                         R_F0_RTCCFG_UPPER_EN_MASK | R_F0_RTCCFG_RTC_EN_MASK)
+#define RTCCFG_LOCKS    (R_F0_RTCCFG_LOCK_UPPER_MASK | \
+                         R_F0_RTCCFG_LOCK_LOWER_MASK)
+
+/* XBCS bits with no effect on the model besides the BIOS decode. */
+#define XBCS_UNMODELLED (R_F0_XBCS_MC_LOC_MASK | R_F0_XBCS_APIC_CS_MASK |   \
+                         R_F0_XBCS_COPROC_ERR_MASK | R_F0_XBCS_MOUSE_MASK |  \
+                         R_F0_XBCS_PORT61_ALIAS_MASK)
+/* GENCFG bits with no effect: PnP decode, alternate access, IDE pins. */
+#define GENCFG_UNMODELLED (R_F0_GENCFG_SEC_IDE_TRISTATE_MASK |               \
+                           R_F0_GENCFG_PRI_IDE_TRISTATE_MASK |               \
+                           R_F0_GENCFG_PNP_DECODE_MASK |                     \
+                           R_F0_GENCFG_ALT_ACCESS_MASK |                     \
+                           R_F0_GENCFG_IDE_SPLIT_MASK)
+
+/* GPIREG and GPOREG, in the power management block. */
+#define GPI_PINS        MAKE_64BIT_MASK(0, R_GPIREG_BOARD_ID_SHIFT + \
+                                           R_GPIREG_BOARD_ID_LENGTH)
+#define GPO_MASK        MAKE_64BIT_MASK(0, R_GPOREG_GPO30_SHIFT + 1)
+#define GPO_BYTE0       (A_GPOREG - A_GPIREG)
+
+#define UPPER_RAM_SIZE  (R_RTCEI_ADDR_MASK + 1)
 
 typedef struct SgiPiix4State {
     PIIXState parent_obj;
@@ -88,19 +91,25 @@ static const struct {
     bool xbcs;
     bool set;
 } gpi_select[] = {
-    { 0, 0, false, false },
-    { 2, 8, false, false }, { 3, 9, false, false }, { 4, 10, false, false },
-    { 5, 8, true, false },
-    { 6, 14, false, false }, { 7, 16, false, false },
-    { 8, 23, false, true }, { 9, 24, false, true }, { 10, 25, false, true },
-    { 11, 15, false, true }, { 12, 27, false, true },
+    { R_GPIREG_GPI0_SHIFT, R_F0_GENCFG_ISA_MODE_SHIFT, false, false },
+    { R_GPIREG_GPI2_SHIFT, R_F0_GENCFG_REQA_SEL_SHIFT, false, false },
+    { R_GPIREG_GPI3_SHIFT, R_F0_GENCFG_REQB_SEL_SHIFT, false, false },
+    { R_GPIREG_GPI4_SHIFT, R_F0_GENCFG_REQC_SEL_SHIFT, false, false },
+    { R_GPIREG_GPI5_SHIFT, R_F0_XBCS_APIC_CS_SHIFT, true, false },
+    { R_GPIREG_GPI6_SHIFT, R_F0_GENCFG_IRQ8_SEL_SHIFT, false, false },
+    { R_GPIREG_GPI7_SHIFT, R_F0_GENCFG_SERIRQ_SEL_SHIFT, false, false },
+    { R_GPIREG_GPI8_SHIFT, R_F0_GENCFG_THRM_GPI8_SHIFT, false, true },
+    { R_GPIREG_GPI9_SHIFT, R_F0_GENCFG_BATLOW_GPI9_SHIFT, false, true },
+    { R_GPIREG_GPI10_SHIFT, R_F0_GENCFG_LID_GPI10_SHIFT, false, true },
+    { R_GPIREG_GPI11_SHIFT, R_F0_GENCFG_SMBALERT_SEL_SHIFT, false, true },
+    { R_GPIREG_GPI12_SHIFT, R_F0_GENCFG_RI_GPI12_SHIFT, false, true },
 };
 
 static uint32_t gpi_read(SgiPiix4State *s)
 {
     uint8_t *config = PCI_DEVICE(s)->config;
-    uint32_t gencfg = pci_get_long(config + GENCFG_REG);
-    uint16_t xbcs = pci_get_word(config + XBCS_REG);
+    uint32_t gencfg = pci_get_long(config + A_F0_GENCFG);
+    uint16_t xbcs = pci_get_word(config + A_F0_XBCS);
     uint32_t pins = GPI_PINS;
 
     for (int i = 0; i < ARRAY_SIZE(gpi_select); i++) {
@@ -137,19 +146,20 @@ static uint64_t gpio_read(void *opaque, hwaddr addr, unsigned size)
                       "sgi-piix4-isa: read of the unlisted byte after GPIREG\n");
         return 0;
     }
-    return extract32(s->gpo, (addr - 4) * 8, 8);
+    return extract32(s->gpo, (addr - GPO_BYTE0) * 8, 8);
 }
 
 static void gpio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     SgiPiix4State *s = opaque;
 
-    if (addr < 4) {
+    if (addr < GPO_BYTE0) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-piix4-isa: write to read-only GPIREG\n");
         return;
     }
-    gpo_set(s, deposit32(s->gpo, (addr - 4) * 8, 8, val) & GPO_MASK, false);
+    gpo_set(s, deposit32(s->gpo, (addr - GPO_BYTE0) * 8, 8, val) & GPO_MASK,
+            false);
 }
 
 /* The registers take byte accesses only; a wider one splits into bytes. */
@@ -181,7 +191,7 @@ static void upper_write(void *opaque, hwaddr addr, uint64_t val,
     SgiPiix4State *s = opaque;
 
     if (addr == 0) {
-        s->upper_index = val & 0x7f;
+        s->upper_index = val & R_RTCEI_ADDR_MASK;
         return;
     }
     s->upper_ram[s->upper_index] = val;
@@ -203,10 +213,10 @@ static void upper_enable(SgiPiix4State *s, bool enable)
 
 static uint32_t bios_decode_of(uint16_t xbcs)
 {
-    return extract32(xbcs, 6, 1) << SGI_PIIX4_BIOS_LOWER |
-           extract32(xbcs, 7, 1) << SGI_PIIX4_BIOS_EXTENDED |
-           extract32(xbcs, 9, 1) << SGI_PIIX4_BIOS_1M |
-           extract32(xbcs, 2, 1) << SGI_PIIX4_BIOS_WRITE;
+    return FIELD_EX16(xbcs, F0_XBCS, LOWER_BIOS) << SGI_PIIX4_BIOS_LOWER |
+           FIELD_EX16(xbcs, F0_XBCS, EXT_BIOS) << SGI_PIIX4_BIOS_EXTENDED |
+           FIELD_EX16(xbcs, F0_XBCS, BIOS_1MEG) << SGI_PIIX4_BIOS_1M |
+           FIELD_EX16(xbcs, F0_XBCS, BIOSCS_WP) << SGI_PIIX4_BIOS_WRITE;
 }
 
 static void bios_decode_set(SgiPiix4State *s, uint32_t val, bool force)
@@ -227,14 +237,14 @@ static void sgi_piix4_config_write(PCIDevice *dev, uint32_t addr,
     SgiPiix4State *s = SGI_PIIX4(dev);
     SgiPiix4Class *c = SGI_PIIX4_GET_CLASS(s);
     uint8_t *config = dev->config;
-    uint16_t xbcs = pci_get_word(config + XBCS_REG);
-    uint32_t gencfg = pci_get_long(config + GENCFG_REG);
-    uint8_t rtccfg = config[RTCCFG_REG];
+    uint16_t xbcs = pci_get_word(config + A_F0_XBCS);
+    uint32_t gencfg = pci_get_long(config + A_F0_GENCFG);
+    uint8_t rtccfg = config[A_F0_RTCCFG];
 
     c->parent_config_write(dev, addr, val, len);
 
-    if (ranges_overlap(addr, len, XBCS_REG, 2)) {
-        uint16_t now = pci_get_word(config + XBCS_REG);
+    if (ranges_overlap(addr, len, A_F0_XBCS, 2)) {
+        uint16_t now = pci_get_word(config + A_F0_XBCS);
 
         if (now & ~xbcs & XBCS_UNMODELLED) {
             qemu_log_mask(LOG_UNIMP, "sgi-piix4-isa: XBCS 0x%04x has no "
@@ -242,24 +252,25 @@ static void sgi_piix4_config_write(PCIDevice *dev, uint32_t addr,
         }
         bios_decode_set(s, bios_decode_of(now), false);
     }
-    if (ranges_overlap(addr, len, GENCFG_REG, 4)) {
-        uint32_t now = pci_get_long(config + GENCFG_REG);
+    if (ranges_overlap(addr, len, A_F0_GENCFG, 4)) {
+        uint32_t now = pci_get_long(config + A_F0_GENCFG);
 
         if (now & ~gencfg & GENCFG_UNMODELLED) {
             qemu_log_mask(LOG_UNIMP, "sgi-piix4-isa: GENCFG 0x%08x has no "
                           "effect\n", now & ~gencfg & GENCFG_UNMODELLED);
         }
     }
-    if (ranges_overlap(addr, len, RTCCFG_REG, 1)) {
-        if (!(config[RTCCFG_REG] & BIT(0)) && (rtccfg & BIT(0))) {
+    if (ranges_overlap(addr, len, A_F0_RTCCFG, 1)) {
+        if (!(config[A_F0_RTCCFG] & R_F0_RTCCFG_RTC_EN_MASK) &&
+            (rtccfg & R_F0_RTCCFG_RTC_EN_MASK)) {
             qemu_log_mask(LOG_UNIMP, "sgi-piix4-isa: RTCCFG bit 0 clear "
                           "leaves ports 0x70 and 0x71 decoded\n");
         }
-        if (config[RTCCFG_REG] & ~rtccfg & RTCCFG_LOCKS) {
+        if (config[A_F0_RTCCFG] & ~rtccfg & RTCCFG_LOCKS) {
             qemu_log_mask(LOG_UNIMP, "sgi-piix4-isa: RTCCFG lock bits have "
                           "no effect\n");
         }
-        upper_enable(s, config[RTCCFG_REG] & RTCCFG_UPPER);
+        upper_enable(s, config[A_F0_RTCCFG] & R_F0_RTCCFG_UPPER_EN_MASK);
     }
 }
 
@@ -278,15 +289,15 @@ static void sgi_piix4_reset_exit(Object *obj, ResetType type)
     if (c->parent_phases.exit) {
         c->parent_phases.exit(obj, type);
     }
-    pci_set_long(dev->config + GENCFG_REG, 0);
-    dev->config[RTCCFG_REG] = RTCCFG_RESET;
+    pci_set_long(dev->config + A_F0_GENCFG, 0);
+    dev->config[A_F0_RTCCFG] = RTCCFG_RESET;
     upper_enable(s, false);
     s->upper_index = 0;
-    pmc->config_write(pm, PMBA_REG, 1, 4);
-    pmc->config_write(pm, SMBBA_REG, 1, 4);
-    pmc->config_write(pm, SMBHSTCFG_REG, 0, 1);
+    pmc->config_write(pm, A_F3_PMBA, R_F3_PMBA_RTE_MASK, 4);
+    pmc->config_write(pm, A_F3_SMBBA, R_F3_SMBBA_RTE_MASK, 4);
+    pmc->config_write(pm, A_F3_SMBHSTCFG, 0, 1);
     gpo_set(s, GPO_RESET, true);
-    bios_decode_set(s, bios_decode_of(pci_get_word(dev->config + XBCS_REG)),
+    bios_decode_set(s, bios_decode_of(pci_get_word(dev->config + A_F0_XBCS)),
                     true);
 }
 
@@ -379,23 +390,23 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
     }
 
     /* No public API places a register in the stock block, so check it fits. */
-    assert(memory_region_size(&piix->pm.io) >= GPIO_OFFSET + 8);
+    assert(memory_region_size(&piix->pm.io) >= A_GPIREG + 8);
     memory_region_init_io(&s->gpio_io, OBJECT(s), &gpio_ops, s,
                           "sgi-piix4-gpio", 8);
-    memory_region_add_subregion(&piix->pm.io, GPIO_OFFSET, &s->gpio_io);
+    memory_region_add_subregion(&piix->pm.io, A_GPIREG, &s->gpio_io);
     memory_region_init_io(&s->upper_io, OBJECT(s), &upper_ops, s,
                           "sgi-piix4-rtc-upper", 2);
-    memory_region_add_subregion(pci_address_space_io(dev), UPPER_PORT,
+    memory_region_add_subregion(pci_address_space_io(dev), A_RTCEI,
                                 &s->upper_io);
     upper_enable(s, false);
 
-    dev->wmask[XBCS_REG + 1] = XBCS_WMASK_HI;
-    pci_set_long(dev->wmask + GENCFG_REG, GENCFG_WMASK);
-    dev->wmask[RTCCFG_REG] = RTCCFG_WMASK;
+    dev->wmask[A_F0_XBCS + 1] = XBCS_WMASK_HI;
+    pci_set_long(dev->wmask + A_F0_GENCFG, GENCFG_WMASK);
+    dev->wmask[A_F0_RTCCFG] = RTCCFG_WMASK;
     /* PMBA: bits 15:6 only; bit 0 stays at its reset value 1. */
-    pm->wmask[PMBA_REG] = 0xc0;
-    pm->wmask[PMBA_REG + 2] = 0;
-    pm->wmask[PMBA_REG + 3] = 0;
+    pm->wmask[A_F3_PMBA] = R_F3_PMBA_BASE_MASK & 0xff;
+    pm->wmask[A_F3_PMBA + 2] = 0;
+    pm->wmask[A_F3_PMBA + 3] = 0;
 
     vmstate_register_any(VMSTATE_IF(dev), &vmstate_sgi_piix4, s);
 }
@@ -458,7 +469,8 @@ static void sgi_pm_fix_smbus(PIIX4PMState *pm)
 {
     PCIDevice *d = PCI_DEVICE(pm);
 
-    pm->smb_io_base = pci_get_long(d->config + SMBBA_REG) & 0xfff0;
+    pm->smb_io_base = pci_get_long(d->config + A_F3_SMBBA) &
+                      R_F3_SMBBA_BASE_MASK;
     memory_region_set_address(&pm->smb.io, pm->smb_io_base);
 }
 
