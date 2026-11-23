@@ -163,30 +163,30 @@ fn corner(w: u32) -> (i32, i32) {
     )
 }
 
-/// The parts of `r` the window parameters let through. The valid mask has
-/// one bit for each of five rectangles, from bit 27; with none set nothing
-/// is cut. The maximum corner is inclusive.
-fn visible(st: &State, r: &Rect) -> Vec<Rect> {
-    let Some(r) = clipped(r) else {
-        return Vec::new();
-    };
-    let valid: Vec<usize> = (0..5).filter(|j| st.clip[0] >> (27 + j) & 1 != 0).collect();
-    if valid.is_empty() {
-        return vec![r];
-    }
-    valid
-        .into_iter()
-        .filter_map(|j| {
-            let (min, max) = (corner(st.clip[1 + 2 * j]), corner(st.clip[2 + 2 * j]));
-            let c = Rect {
+/// The parts of `r` the window parameters let through: one for each valid
+/// rectangle (five from bit 27, maximum corner inclusive), or `r` if none is.
+fn visible<'a>(st: &'a State, r: &Rect) -> impl Iterator<Item = Rect> + 'a {
+    let r = clipped(r);
+    let any = st.clip[0] >> 27 != 0;
+    (0..if any { 5 } else { 1 }).filter_map(move |j| {
+        let r = r?;
+        if !any {
+            return Some(r);
+        }
+        if st.clip[0] >> (27 + j) & 1 == 0 {
+            return None;
+        }
+        let (min, max) = (corner(st.clip[1 + 2 * j]), corner(st.clip[2 + 2 * j]));
+        intersect(
+            &r,
+            &Rect {
                 x0: min.0,
                 y0: min.1,
                 x1: max.0 + 1,
                 y1: max.1 + 1,
-            };
-            intersect(&r, &c)
-        })
-        .collect()
+            },
+        )
+    })
 }
 
 /// The rectangle clear: 32-byte columns, a byte mask for each column and the
@@ -242,7 +242,7 @@ fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
         x1: x + 1,
         y1: y + 1,
     };
-    if visible(st, &one).is_empty() {
+    if visible(st, &one).next().is_none() {
         return;
     }
     let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
