@@ -519,8 +519,6 @@ static inline uint8_t ia64_tlb_effective_perm(uint8_t ar, uint8_t pl,
 
 /* ---- ALAT (Advanced Load Address Table) ---- */
 #define IA64_ALAT_ENTRIES    32
-/* Completed stores a CPU remembers for others; more behind means clear all. */
-#define IA64_ALAT_STORE_LOG 1024
 
 typedef struct IA64AlatEntry {
     uint64_t phys_addr;
@@ -762,6 +760,7 @@ static inline void ia64_tlb_entry_translate(const IA64TlbEntry *entry,
 }
 
 #include "internals.h"
+#include "arch/alat-log.h"
 
 /* ---- CPU architectural state ---- */
 typedef struct CPUArchState {
@@ -1425,16 +1424,7 @@ struct ArchCPU {
     uint32_t package_cpus;
     uint64_t semantic_profile_id;
     uint32_t semantic_profile_abi;
-    /*
-     * Single-writer store sequence, retained across CPU resets and not migrated.
-     * Odd denotes an in-progress store; even denotes a completed/canceled one.
-     */
-    uint64_t alat_write_sequence;
-    /* Physical range of each recent store, indexed by sequence / 2. */
-    struct {
-        uint64_t pa;
-        uint32_t size;
-    } alat_store_log[IA64_ALAT_STORE_LOG];
+    IA64AlatLog alat_log;
 };
 
 typedef enum IA64CPUModel {
