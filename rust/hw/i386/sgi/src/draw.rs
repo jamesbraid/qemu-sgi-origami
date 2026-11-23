@@ -5,7 +5,10 @@
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::pixel::{colour_to_pixel, compare, pixel_to_test_word, rop, test_mask, Depth};
-use crate::regs::{mode, FORMAT_LINEAR, TYPE_GLYPH};
+use crate::regs::{mode, TYPE_GLYPH};
+use crate::rendering_engine::{
+    color_format, color_test_mode, fb_addr, logic_op, texgen_format, texgen_mode,
+};
 use crate::surface::{Desc, Surface};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,8 +42,9 @@ fn surface(st: &State, id: usize, flat: bool) -> Option<Surface<'_>> {
 
 fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
     let f = st.colour_fmt;
-    let found = Depth::from_field((f >> 25) & 3).and_then(|depth| {
-        let surf = surface(st, ((f >> 19) & 0x3f) as usize, f & FORMAT_LINEAR != 0)?;
+    let found = Depth::from_field(color_format::buf_depth::get(f)).and_then(|depth| {
+        let id = color_format::desc_id::get(f) as usize;
+        let surf = surface(st, id, color_format::linear::get(f) != 0)?;
         Some(Dest { surf, depth })
     });
     if found.is_none() {
@@ -143,14 +147,15 @@ pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
         fault(mem);
         return;
     };
-    let (c0, c1) = (min & 0xffff, max & 0xffff);
-    if c1 < c0 || max >> 16 < min >> 16 {
+    let (c0, c1) = (fb_addr::x::get(min), fb_addr::x::get(max));
+    let (y0, y1) = (fb_addr::y::get(min), fb_addr::y::get(max));
+    if c1 < c0 || y1 < y0 {
         return;
     }
     let columns = (c1 - c0 + 1) as usize;
     let pattern = value.to_le_bytes();
     let mut row = vec![0u8; columns * 32];
-    for y in (min >> 16)..=(max >> 16) {
+    for y in y0..=y1 {
         if mask != u32::MAX && !read_span(mem, &surf, c0 * 32, y, &mut row) {
             fault(mem);
             return;
@@ -168,7 +173,7 @@ pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
 }
 
 fn logic_op(st: &State) -> Option<u32> {
-    (st.mode & mode::LOGIC_OP != 0).then_some(st.logic >> 28)
+    (st.mode & mode::LOGIC_OP != 0).then_some(logic_op::op::get(st.logic))
 }
 
 /// Combine a source pixel with what is there.
@@ -327,9 +332,9 @@ fn edges(st: &State, r: &Rect, q: &[Vertex; 4]) -> Option<([f32; 2], [f32; 2])> 
 fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let Some(d) = dest(st, mem) else { return };
     let f = st.tex_param[0];
-    let kind = (f >> 27) & 0xf;
+    let kind = texgen_format::tex_type::get(f);
     let glyph = kind == TYPE_GLYPH;
-    let Some(sdepth) = Depth::from_field((f >> 25) & 3) else {
+    let Some(sdepth) = Depth::from_field(texgen_format::buf_depth::get(f)) else {
         return;
     };
     if (sdepth != d.depth && !glyph) || !matches!(kind, 0 | 2 | 4 | TYPE_GLYPH) {
@@ -339,7 +344,11 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
         );
         return;
     }
-    let Some(source) = surface(st, ((f >> 19) & 0x3f) as usize, f & FORMAT_LINEAR != 0) else {
+    let Some(source) = surface(
+        st,
+        texgen_format::desc_id::get(f) as usize,
+        texgen_format::linear::get(f) != 0,
+    ) else {
         return fault(mem);
     };
     let Some((s_edge, t_edge)) = edges(st, r, q) else {
@@ -349,8 +358,8 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let (fx, fy) = (axis(s_edge[0], s_edge[1], w), axis(t_edge[0], t_edge[1], h));
     let xfer = st.mode & mode::PIXEL_XFER != 0;
     let (mw, mh) = (
-        1i32 << ((st.tex_param[1] >> 16) & 0xf),
-        1i32 << ((st.tex_param[1] >> 20) & 0xf),
+        1i32 << texgen_mode::map_width::get(st.tex_param[1]),
+        1i32 << texgen_mode::map_height::get(st.tex_param[1]),
     );
     let bias = [f32::from_bits(st.bias[0]), f32::from_bits(st.bias[1])];
     let texel = |u: f32, v: f32| {
@@ -407,9 +416,13 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
             let k = (y - r.y0) as usize * r.width() + (c.x0 - r.x0) as usize + i;
             let Some(t) = texels[k] else { continue };
             if keyed {
-                let m = test_mask(st.key[0] >> 28);
+                let m = test_mask(color_test_mode::en_comp::get(st.key[0]));
                 let word = pixel_to_test_word(t, sdepth);
-                if !compare((st.key[0] >> 25) & 7, word & m, st.key[1] & m) {
+                if !compare(
+                    color_test_mode::func::get(st.key[0]),
+                    word & m,
+                    st.key[1] & m,
+                ) {
                     continue;
                 }
             }

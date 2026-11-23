@@ -9,6 +9,7 @@ pub mod fault;
 mod mem;
 mod pixel;
 mod regs;
+mod rendering_engine;
 pub mod replay;
 mod surface;
 

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use crate::draw;
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
+use crate::rendering_engine::{link_word, prim_mode};
 use crate::surface::{unit_offset, Desc, Surface};
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
@@ -423,7 +424,7 @@ impl Engine {
                 }
                 return;
             }
-            let units = ((link >> 3) & 0x1ff) as usize;
+            let units = link_word::size::get(link) as usize;
             let mut data = vec![0u8; units * UNIT as usize];
             if !self.pool_read(mem, base + NODE_DATA_OFFSET, &mut data) {
                 mem.log(
@@ -440,11 +441,11 @@ impl Engine {
                 }
                 mem.trace(&line);
             }
-            self.link_next = link >> 12;
+            self.link_next = link_word::next::get(link);
             self.exec_packets(mem, &words);
             self.release(mem, base);
             executed = true;
-            self.st.exec_pos = link >> 12;
+            self.st.exec_pos = link_word::next::get(link);
             if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
                 self.st.cause |= CAUSE_PACKET;
                 return;
@@ -586,7 +587,7 @@ impl Engine {
             (0, 0)
         };
         let v = [x, y, s, t];
-        let ty = self.st.prim >> 29;
+        let ty = prim_mode::prim_type::get(self.st.prim);
         match ty {
             prim::POINT => draw::point(&self.st, mem, &v),
             prim::LINE => {
