@@ -10,17 +10,17 @@
 
 /* Log the range before publishing the odd sequence, so others know it. */
 void ia64_alat_log_begin(IA64AlatLog *log, bool peers, bool probed,
-                         uint64_t pa, uint32_t size)
+                         uint64_t ram, uint32_t size)
 {
     uint64_t sequence = qatomic_read(&log->sequence);
     unsigned slot = (sequence / 2) % IA64_ALAT_STORE_LOG;
 
     g_assert(!(sequence & 1));
     if (!peers || !size || !probed) {
-        pa = 0;
+        ram = 0;
         size = IA64_ALAT_LOG_ANY;
     }
-    qatomic_set(&log->slot[slot].pa, pa);
+    qatomic_set(&log->slot[slot].ram_addr, ram);
     qatomic_set(&log->slot[slot].size, size);
     /* The log slot is visible before the odd sequence that names it, */
     smp_wmb();
@@ -37,7 +37,7 @@ void ia64_alat_log_end(IA64AlatLog *log, bool changed)
 
     g_assert(sequence & 1);
     if (!changed) {
-        qatomic_set(&log->slot[slot].pa, IA64_ALAT_LOG_NONE);
+        qatomic_set(&log->slot[slot].ram_addr, IA64_ALAT_LOG_NONE);
         qatomic_set(&log->slot[slot].size, 1);
     }
     /* Publish completion only after the RAM store is visible. */
@@ -64,13 +64,13 @@ bool ia64_alat_log_replay(const IA64AlatLog *log, uint64_t *seen_p,
     }
     for (k = 0; !clear && k < count; k++) {
         unsigned slot = ((seen / 2) + k) % IA64_ALAT_STORE_LOG;
-        uint64_t pa = qatomic_read(&log->slot[slot].pa);
+        uint64_t ram = qatomic_read(&log->slot[slot].ram_addr);
         uint32_t size = qatomic_read(&log->slot[slot].size);
 
         if (size == IA64_ALAT_LOG_ANY) {
             clear = true;
-        } else if (pa != IA64_ALAT_LOG_NONE &&
-                   sink->store(sink->opaque, pa, size)) {
+        } else if (ram != IA64_ALAT_LOG_NONE &&
+                   sink->store(sink->opaque, ram, size)) {
             *lost = true;
         }
     }

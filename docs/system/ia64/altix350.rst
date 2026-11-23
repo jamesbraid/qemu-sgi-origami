@@ -381,22 +381,56 @@ ALAT
 The PAL's CPU test (PAL_B 5.73, test at ``0xffef9160``) allocates 32 entries
 with ``ld8.a``, checks them with ``chk.a.nc`` and ``ld.c``, and expects stores,
 ``invala`` and ``invala.e`` to remove them. The CPU keeps a table of 32
-entries keyed by register and physical range. A lookup fails when a store
-overlaps the entry, ``invala`` or ``invala.e`` removed it, or another vCPU
-stored to the entry's physical range since it was made; with one vCPU only the
-first three apply. Each vCPU logs the physical range of its last 1024 stores,
-before the store, and another vCPU drops only the entries those stores overlap.
-A store whose range is unknown, a log that lapped before it was read, drops the
-whole table, which the SDM allows. A lookup that always failed would be allowed by the SDM (Vol. 1,
-4.4.5.3) but not by the PAL's test. The CPU is unmigratable, so entries are never carried. A store is compared
-with an entry on bits 19:0 of the physical address, so a store a multiple of
-1 MiB away also removes it (*established*, Itanium 2 reference manual 5.1).
-The manual's cross-check that a store within two cycles of a check compares
-only 12 bits depends on cycle counts and is not modelled. A new entry takes
-the entry of the same register, else the first invalid one (*established*,
-5.1.1), else a valid one chosen round robin. The manual calls the last step
-"approximately FIFO" with pointers tied to the two memory ports and gives no
-advance rule, so the single round-robin pointer is an *approximation*.
+entries keyed by register, physical range and the RAM the range is in. A
+lookup fails when a store overlaps the entry, ``invala`` or ``invala.e``
+removed it, or another vCPU stored to the entry's memory since it was made;
+with one vCPU only the first three apply. Each vCPU logs the RAM address of
+its last 1024 stores, before the store, and another vCPU drops only the entries
+those stores overlap. A store whose range is unknown, or a log that lapped
+before it was read, drops the whole table, which the SDM allows. A lookup that
+always failed would be allowed by the SDM (Vol. 1, 4.4.5.3) but not by the
+PAL's test. The CPU is unmigratable, so entries are never carried.
+
+A store by the same vCPU is compared with an entry on bits 19:0 of the
+physical address, so a store a multiple of 1 MiB away also removes it
+(*established*, Itanium 2 reference manual 5.1). A store by another vCPU is
+compared by the RAM it hit, at full width, because a view-relative physical
+address means nothing to another node's vCPU: before the firmware numbers the
+nodes they share a NASID and each puts its own RAM at the same view address
+(in the model's boots). That other processors' stores to the same
+memory remove an overlapping entry, and that an implementation may remove any
+entry at any time, is *established* (SDM Vol. 1, 4.4.5.3.2, p. 1:67). The
+full-width compare is an *approximation*: the model makes fewer false
+conflicts than the 20-bit compare allows (Itanium 2 reference manual Table 5-1:
+false conflicts are possible), which no guest can rely on. Whether silicon
+compares stores snooped from another processor on 20 bits is *inferred* not to
+be so: the manual describes the local store pipeline, and the snoop path is
+*unknown*. A store by another vCPU to something other than RAM changes no
+entry (*approximation*: no entry holds a device register's line), and an entry
+not on RAM is lost to any other vCPU's RAM store. The RAM address of a store
+is the host pointer's; where a plugin's memory callbacks hide the pointer the
+CPU's view is asked instead, which is *inferred* to give the same address: no
+qtest loads a plugin, and one run with memory callbacks would settle it. A
+store that crosses a page is logged as the bytes after its first byte in RAM
+(*approximation*): if the second page is on RAM that is not next to the first,
+or on a device, and the store completes, a peer's entry on that page is kept.
+A guest store across two such pages would show it. The cost per store of this
+log has not been measured. The
+manual's cross-check that a store within two cycles of a check compares only
+12 bits depends on cycle counts and is not modelled. A new
+entry takes the entry of the same register, else the first invalid one
+(*established*, 5.1.1), else a valid one chosen round robin. The manual calls
+the last step "approximately FIFO" with pointers tied to the two memory ports
+and gives no advance rule, so the single round-robin pointer is an
+*approximation*.
+
+``fc`` removes a line from the issuing vCPU's ALAT only: it never reaches the
+ALAT of another vCPU. The SDM has ``fc`` broadcast throughout the coherence
+domain, so other processors lose the line (Vol. 3, ``fc``), and lists a
+cache-line removal other processors can see among the events that invalidate
+entries (Vol. 1, 4.4.5.3.2, item 3). The model's omission is therefore a missed
+invalidation (*established* from the SDM); whether the PAL or any guest we run
+depends on it is *unknown*. It is not modelled until a guest needs it.
 
 Itanium 2 performance monitor registers
 ---------------------------------------
@@ -635,6 +669,14 @@ reset, and survive reset. They read back exactly as written, as the PAL's
 self-test needs. On this machine the firmware reads them as the NASID in bits
 22:16 and 31:27 and the slice in bits 26:23 (*software expectation* from the SAL's
 use and the SDM's id/eid split), and only slices 0 and 2 occur.
+
+On a machine of several nodes the model gives every node's ``cr.lid`` the same
+values, since the firmware has not yet numbered the nodes (in the
+model's boots). An interrupt addressed by ``cr.lid`` is delivered to the first
+CPU with that value, which is on node 0 (``ia64_cpu_by_sapic_id``), whichever
+node sent it. Whether any firmware or guest sends one in that window is
+*unknown*, and so is what silicon does; this was not traced and is not
+modelled.
 
 CPUID register 3 reads family 0x1f, model 1, revision 5 and four further
 registers (Itanium 2 reference manual Tables 12-1 and 12-2: 6 MB-class
