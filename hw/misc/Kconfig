@@ -571,3 +571,10 @@ config DP8573A
     default y if SGI_DEVICES
     depends on HAVE_RUST
     select X_DP8573A_RUST
+
+config SGI_LG1
+    bool
+    default y if SGI_DEVICES
+    depends on HAVE_RUST
+    select SGI_DISPLAY
+    select X_SGI_LG1_RUST

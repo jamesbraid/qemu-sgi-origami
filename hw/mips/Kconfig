@@ -93,6 +93,7 @@ config SGI_INDIGO
     select Z85C30
     select SGI_BOARD_CDROM
     select WD33C93
+    select SGI_LG1
     select UNIMP
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN && HAVE_RUST

@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef HW_DISPLAY_SGI_LG1_H
+#define HW_DISPLAY_SGI_LG1_H
+
+#include "hw/core/qdev.h"
+
+#define TYPE_SGI_LG1 "sgi-lg1"
+
+/* The console of an Indigo Entry board: 1024 by 768 lines of 0x00RRGGBB. */
+typedef struct SGILg1Scanout SGILg1Scanout;
+typedef void (*SGILg1ResolveFn)(void *opaque, unsigned line, uint32_t *dst);
+
+/* Called by rust/hw/misc/sgi-lg1 when it realizes. */
+SGILg1Scanout *sgi_lg1_scanout_new(DeviceState *dev, SGILg1ResolveFn resolve,
+                                   void *opaque);
+void sgi_lg1_scanout_invalidate(SGILg1Scanout *l, int first, int count);
+
+#endif

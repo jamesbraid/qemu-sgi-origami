@@ -3,27 +3,31 @@
 /*
  * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
  * memory, the interrupt controller, the first HPC1 with its serial and SCSI
- * controllers, its real-time clock and the stock boot PROM. The other chips
- * behind the HPC1 are placeholders that log every guest access.
+ * controllers, its real-time clock, the GIO graphics window with up to two
+ * Entry boards and the stock boot PROM. The other chips behind the HPC1 are
+ * placeholders that log every guest access.
  * Parts the catalogue lists come from it; the board is described in
  * docs/system/mips/sgi/ip20.rst.
  */
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
 #include "qemu/datadir.h"
+#include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
+#include "hw/core/hotplug.h"
 #include "hw/core/loader.h"
 #include "hw/core/irq.h"
 #include "hw/core/or-irq.h"
 #include "hw/core/qdev.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/display/sgi-lg1.h"
 #include "hw/misc/sgi-hpc1.h"
 #include "hw/misc/sgi-mc.h"
-#include "hw/misc/unimp.h"
 #include "hw/scsi/wd33c93.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
@@ -57,14 +61,38 @@
 /* The WD33C93's two byte ports, and its interrupt in INT2 local 0. */
 #define INDIGO_SCSI_OFFSET 0x120
 #define INDIGO_INT2_SCSI 2
+/* The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head. */
+#define INDIGO_GFX_BASE   0x1f000000ULL
+#define INDIGO_GFX_SIZE   (4 * MiB)
+#define INDIGO_LG1_BASE   0x1f3f0000ULL
+#define INDIGO_LG1_SIZE   0x8000ULL
+#define INDIGO_LG1_HEADS  2
+/* The empty option slots, 0x1f400000 up to the HPC1 windows' bases. */
+#define INDIGO_OPTION_BASE 0x1f400000ULL
+#define INDIGO_OPTION_SIZE (6 * MiB)
+/* Writes logged for each GIO window before it goes quiet. */
+#define INDIGO_GIO_LOG_CAP 64
 /* The second and third HPC1 slots, empty on this model. */
 #define INDIGO_HPC1_SECOND_BASE 0x1fb00000ULL
 #define INDIGO_HPC1_THIRD_BASE  0x1f980000ULL
+
+/* A GIO window that drops writes: each address is logged once, up to a cap. */
+typedef struct IndigoGioWindow {
+    const char *what;
+    hwaddr base;
+    unsigned logged;
+    GHashTable *seen;
+} IndigoGioWindow;
 
 typedef struct IndigoMachineState {
     MachineState parent;
     MemoryRegion ram_alias;
     MemoryRegion prom;
+    MemoryRegion gio_graphics;
+    MemoryRegion gio_options;
+    IndigoGioWindow gfx_window;
+    IndigoGioWindow option_window;
+    unsigned lg1_heads;
     /* mac=, or NULL for the derived default; reaches no device yet. */
     char *mac;
     SGIBoardIdentityInputs identity;
@@ -72,16 +100,77 @@ typedef struct IndigoMachineState {
     GHashTable *storage;
 } IndigoMachineState;
 
-/* Chip address ranges with no model: name, base, size. */
-static const struct {
-    const char *name;
-    hwaddr base;
-    hwaddr size;
-} indigo_placeholders[] = {
-    { "indigo.graphics-slot", 0x1f000000, 4 * MiB },
-    { "indigo.gio-slot0", 0x1f400000, 2 * MiB },
-    { "indigo.gio-slot1", 0x1f600000, 4 * MiB },
+/* An unclaimed read in the graphics window gives 0; a write is dropped. */
+static uint64_t indigo_gio_zero_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static void indigo_gio_drop_write(void *opaque, hwaddr addr, uint64_t data,
+                                  unsigned size)
+{
+    IndigoGioWindow *w = opaque;
+    hwaddr at = w->base + addr;
+
+    if (w->logged > INDIGO_GIO_LOG_CAP ||
+        !g_hash_table_add(w->seen, GUINT_TO_POINTER((guint)(at >> 2)))) {
+        return;
+    }
+    if (++w->logged > INDIGO_GIO_LOG_CAP) {
+        qemu_log_mask(LOG_UNIMP, "indigo-r4000: further dropped writes to the "
+                      "%s are not logged\n", w->what);
+        return;
+    }
+    qemu_log_mask(LOG_UNIMP, "indigo-r4000: write of 0x%" PRIx64 " to the %s "
+                  "at 0x%" HWADDR_PRIx " dropped\n", data, w->what, at);
+}
+
+/* An empty option slot times out on a read: a bus error on the CPU. */
+static MemTxResult indigo_gio_empty_read(void *opaque, hwaddr addr,
+                                         uint64_t *data, unsigned size,
+                                         MemTxAttrs attrs)
+{
+    return MEMTX_ERROR;
+}
+
+static const MemoryRegionOps indigo_gio_window_ops = {
+    .read = indigo_gio_zero_read,
+    .write = indigo_gio_drop_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
 };
+
+static const MemoryRegionOps indigo_gio_empty_ops = {
+    .read_with_attrs = indigo_gio_empty_read,
+    .write = indigo_gio_drop_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+};
+
+/* Below the boards and the HPC1 windows, which map over them. */
+static void indigo_create_gio(IndigoMachineState *s)
+{
+    MemoryRegion *system = get_system_memory();
+
+    s->gfx_window = (IndigoGioWindow) {
+        .what = "graphics window", .base = INDIGO_GFX_BASE,
+        .seen = g_hash_table_new(NULL, NULL),
+    };
+    s->option_window = (IndigoGioWindow) {
+        .what = "option slots", .base = INDIGO_OPTION_BASE,
+        .seen = g_hash_table_new(NULL, NULL),
+    };
+    memory_region_init_io(&s->gio_graphics, OBJECT(s), &indigo_gio_window_ops,
+                          &s->gfx_window, "indigo.gio-graphics",
+                          INDIGO_GFX_SIZE);
+    memory_region_add_subregion_overlap(system, INDIGO_GFX_BASE,
+                                        &s->gio_graphics, -1000);
+    memory_region_init_io(&s->gio_options, OBJECT(s), &indigo_gio_empty_ops,
+                          &s->option_window, "indigo.gio-options",
+                          INDIGO_OPTION_SIZE);
+    memory_region_add_subregion_overlap(system, INDIGO_OPTION_BASE,
+                                        &s->gio_options, -1000);
+}
 
 static const SGIModelNode *indigo_node(void)
 {
@@ -224,6 +313,34 @@ static bool indigo_hostids(Object *obj, GArray *ids, Error **errp)
     return true;
 }
 
+/* An Entry board is a -device and takes the next head of the window. */
+static const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
+                                                        DeviceState *dev)
+{
+    return object_dynamic_cast(OBJECT(dev), TYPE_SGI_LG1) ?
+           HOTPLUG_HANDLER(machine) : NULL;
+}
+
+static void indigo_pre_plug(const HotplugHandler *hotplug_dev,
+                            DeviceState *dev, Error **errp)
+{
+    IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
+
+    if (s->lg1_heads == INDIGO_LG1_HEADS) {
+        error_setg(errp, "indigo: the graphics window takes at most %d "
+                   "Entry boards", INDIGO_LG1_HEADS);
+    }
+}
+
+static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                        Error **errp)
+{
+    IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
+
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0,
+                    INDIGO_LG1_BASE + s->lg1_heads++ * INDIGO_LG1_SIZE);
+}
+
 static void indigo_instance_finalize(Object *obj)
 {
     IndigoMachineState *s = (IndigoMachineState *)obj;
@@ -325,11 +442,7 @@ static void indigo_init(MachineState *machine)
                              INDIGO_RAM_ALIAS);
     memory_region_add_subregion(system, 0, &s->ram_alias);
 
-    for (size_t i = 0; i < ARRAY_SIZE(indigo_placeholders); i++) {
-        create_unimplemented_device(indigo_placeholders[i].name,
-                                    indigo_placeholders[i].base,
-                                    indigo_placeholders[i].size);
-    }
+    indigo_create_gio(s);
     indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true,
                        sgi_storage_node(s->storage, "nvram0"));
     indigo_create_hpc1(machine, "hpc1-second", INDIGO_HPC1_SECOND_BASE,
@@ -355,6 +468,7 @@ static uint64_t indigo_default_ram(const SGIModelNode *node)
 static void indigo_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
     const SGIModelTopology *t = sgi_model_find_topology("indigo-r4000");
     const SGIModelNode *node = t->nodes->value;
     const char **cpu_types = g_new0(const char *, 2);
@@ -391,6 +505,10 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = true;
     mc->no_floppy = true;
     mc->no_cdrom = true;
+    mc->get_hotplug_handler = indigo_get_hotplug_handler;
+    hc->pre_plug = indigo_pre_plug;
+    hc->plug = indigo_plug;
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
 }
 
 static const TypeInfo indigo_machine_types[] = {
@@ -400,6 +518,10 @@ static const TypeInfo indigo_machine_types[] = {
         .instance_size = sizeof(IndigoMachineState),
         .instance_finalize = indigo_instance_finalize,
         .class_init = indigo_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_HOTPLUG_HANDLER },
+            { }
+        },
     },
 };
 

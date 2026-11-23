@@ -183,6 +183,7 @@ Graphics
    hardware/kona
    hardware/gbe
    hardware/1600sw-flat-panel-adapter
+   hardware/lg1
    hardware/vice
    hardware/xt-digvid
    hardware/dm3

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "sgi-lg1"
+version = "0.1.0"
+description = "SGI Entry (LG1) graphics board of the Indigo"
+publish = false
+
+edition.workspace = true
+homepage.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+common = { path = "../../../common" }
+util = { path = "../../../util" }
+migration = { path = "../../../migration" }
+bql = { path = "../../../bql" }
+qom = { path = "../../../qom" }
+system = { path = "../../../system" }
+hwcore = { path = "../../../hw/core" }
+trace = { path = "../../../trace" }
+sgi-lg1-engine = { path = "../../../sgi-lg1-engine" }
+
+[lints]
+workspace = true
