@@ -440,6 +440,82 @@ static void test_swap_command_needs_enable(void)
     g_assert_cmphex(mgras_hub_read(HUB_PI_INT_PEND0) & bit, ==, 0);
 }
 
+/* Every swap word traces, acknowledged or not, with no drops. */
+static void test_swap_trace_has_host_time(void)
+{
+    enum { SWAPS = 3 };
+    g_autofree char *dir = g_dir_make_tmp("sn0-mgras-swap-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "trace", NULL);
+    g_autofree char *text = NULL;
+    g_auto(GStrv) lines = NULL;
+    unsigned long long virt[SWAPS] = { 0 }, host[SWAPS] = { 0 };
+    unsigned swaps = 0;
+    QTestState *q = qtest_initf(MACHINE_ARGS
+                                " -trace enable=sgi_mgras_swap* -D %s", log);
+
+    mgras_enter_context(q);
+    for (int i = 0; i < SWAPS; i++) {
+        qtest_writel(q, REG_CONTEXT_COMMAND, MGRAS_SWAP_TOKEN);
+        qtest_clock_step(q, 5000000);
+        /* A status read pumps the engine, which takes the new time. */
+        qtest_readl(q, REG_PENDING);
+    }
+    g_assert_cmphex(qtest_readl(q, REG_PENDING) & MGRAS_PENDING_SWAP, ==,
+                    MGRAS_PENDING_SWAP);
+    /* qom-get reads what the trace shows. */
+    g_assert_cmpuint(mgras_qom_get_uint(q, "x-test-swaps"), ==, SWAPS);
+    g_assert_cmpuint(mgras_qom_get_uint(q, "x-test-swaps-dropped"), ==, 0);
+    qtest_quit(q);
+
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_null(strstr(text, "sgi_mgras_swaps_dropped"));
+    lines = g_strsplit(text, "\n", -1);
+    for (unsigned i = 0; lines[i]; i++) {
+        unsigned long long retrace;
+        const char *at = strstr(lines[i], "sgi_mgras_swap ");
+
+        if (at) {
+            g_assert_cmpuint(swaps, <, SWAPS);
+            g_assert_cmpint(sscanf(at, "sgi_mgras_swap swap word consumed at "
+                                   "virtual %llu ns, retrace %llu, host %llu "
+                                   "ns", &virt[swaps], &retrace,
+                                   &host[swaps]), ==, 3);
+            swaps++;
+        }
+    }
+    g_assert_cmpuint(swaps, ==, SWAPS);
+    for (int i = 1; i < SWAPS; i++) {
+        g_assert_cmpuint(virt[i], >, virt[i - 1]);
+        g_assert_cmpuint(host[i], >, host[i - 1]);
+    }
+    g_assert_cmpuint(host[0], >, 0);
+    g_assert_cmpint(g_unlink(log), ==, 0);
+}
+
+/* Swaps drained together trace one line each: two tokens in one store. */
+static void test_swap_trace_one_line_per_swap(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-mgras-swap-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "trace", NULL);
+    g_autofree char *text = NULL;
+    QTestState *q = qtest_initf(MACHINE_ARGS
+                                " -trace enable=sgi_mgras_swap* -D %s", log);
+    unsigned swaps = 0;
+    const char *at;
+
+    mgras_enter_context(q);
+    qtest_writeq(q, REG_CONTEXT_COMMAND,
+                 ((uint64_t)MGRAS_SWAP_TOKEN << 32) | MGRAS_SWAP_TOKEN);
+    qtest_quit(q);
+
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    for (at = text; (at = strstr(at, "sgi_mgras_swap ")); at++) {
+        swaps++;
+    }
+    g_assert_cmpuint(swaps, ==, 2);
+    g_assert_cmpint(g_unlink(log), ==, 0);
+}
+
 /*
  * The kernel writes 0x400 to 0x011040 with a plain store before a swap, and
  * nothing in the general interrupt handler, the swap-completion routine or the
@@ -814,6 +890,12 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/swap-command-needs-enable",
         test_swap_command_needs_enable, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/swap-trace-has-host-time",
+        test_swap_trace_has_host_time, false);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/swap-trace-one-line-per-swap",
+        test_swap_trace_one_line_per_swap, false);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/swap-keeps-context-switch-enable",
         test_swap_keeps_context_switch_enable, true);
