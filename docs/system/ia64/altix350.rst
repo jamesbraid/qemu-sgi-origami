@@ -1282,7 +1282,7 @@ ends in ``0x6c``, the byte the PROM requires (*software expectation*). Slab 1
 with rack 1, bay 1 and partition 0 is ``0x0411006c``. Node B of a two-node
 brick answering slab 1 is a *software expectation* of SAL 5.04, and that the L1
 tells the nodes apart by link is *inferred*. The node therefore takes its slab
-from one property and requires the L1 link it is given to carry the same number.
+from one property and uses the L1 link of the same number.
 A node with no processors lists no slice, so no interrupt is delivered to
 another node's processor (*inferred*).
 

@@ -75,7 +75,6 @@ struct SGISN2NodeState {
     uint32_t slab;
     uint32_t partition;
     SGIL1SN2State *l1;
-    uint32_t l1_link;
     char *flash_node;
     /* SHub 2 only: the address mode V, which sets the NASID shift. */
     uint8_t address_mode;
@@ -291,12 +290,10 @@ static bool sn2_node_check(SGISN2NodeState *s, Error **errp)
                    "word", s->slab);
         return false;
     }
-    /* The L1 answers each link as its own slab; the PROM compares both. */
-    if (s->l1 && (s->slab != s->l1_link ||
-                  !sgi_l1_sn2_link_at(s->l1, s->l1_link))) {
-        error_setg(errp, "sgi-sn2-node: slab %u needs L1 link %u, which "
-                   "the L1 lacks or numbers differently", s->slab,
-                   s->l1_link);
+    /* The L1 answers link N as slab N. */
+    if (s->l1 && !sgi_l1_sn2_link_at(s->l1, s->slab)) {
+        error_setg(errp, "sgi-sn2-node: the L1 has no link for slab %u",
+                   s->slab);
         return false;
     }
     return true;
@@ -440,7 +437,7 @@ static bool sn2_node_add_uart(SGISN2NodeState *s, Error **errp)
     qdev_prop_set_uint32(uart, "baudbase", 115200);
     if (s->l1) {
         qdev_prop_set_chr(uart, "chardev",
-                          sgi_l1_sn2_link_at(s->l1, s->l1_link));
+                          sgi_l1_sn2_link_at(s->l1, s->slab));
     }
     if (!sysbus_realize(SYS_BUS_DEVICE(uart), errp)) {
         return false;
@@ -618,7 +615,6 @@ static const Property sn2_node_properties[] = {
     DEFINE_PROP_UINT32("partition", SGISN2NodeState, partition, 0),
     DEFINE_PROP_LINK("l1", SGISN2NodeState, l1, TYPE_SGI_L1_SN2,
                      SGIL1SN2State *),
-    DEFINE_PROP_UINT32("l1-link", SGISN2NodeState, l1_link, 0),
     DEFINE_PROP_STRING("flash-node", SGISN2NodeState, flash_node),
     DEFINE_PROP_UINT8("address-mode", SGISN2NodeState, address_mode, 0),
     /* The machine wires the SHub's two NUMAlink ports through the node. */

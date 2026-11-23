@@ -206,7 +206,6 @@ static void sn2_test_init(MachineState *machine)
         if (l1 && k < 2) {
             object_property_set_link(OBJECT(dev), "l1", OBJECT(l1),
                                      &error_abort);
-            qdev_prop_set_uint32(dev, "l1-link", k);
         }
         if (sn2_test_shub2(st)) {
             /* A SHub 2 resets to NASID 0; a test writes the node word. */
