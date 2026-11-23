@@ -324,7 +324,13 @@ is a guest write to the window, as hex offset and value. An ``N`` line is a
 node the engine walked: its position, its link word and the packet words
 after the header unit. An ``S`` line is where the engine stopped and the
 cause bits then. A start or doorbell write is followed by its ``N`` lines and
-one ``S`` line. The first line is a comment naming the format version.
+one ``S`` line. An ``A`` line is a run of CPU window accesses: the window id,
+the 4 KB page of the window as hex, ``R`` or ``W``, the number of accesses and
+the bytes they moved. Accesses to one page in one direction are one line, and
+any other line ends the run, so a run still open when QEMU exits is lost. The
+replay skips ``A`` lines. They show whether a guest draws through the windows:
+runs on window 2 are writes to the screen by the CPU, as against the packets in
+the ``N`` lines. The first line is a comment naming the format version.
 
 Replay a trace with ``scripts/sgi-cobalt-replay.py``, which builds the engine
 crate and ``rust/hw/i386/sgi/replay-tool.rs`` with ``rustc`` (the build image

@@ -128,11 +128,23 @@ impl State {
     }
 }
 
+/// Consecutive accesses to one 4 KB page of one window, in one direction.
+#[derive(PartialEq, Eq)]
+struct ApertureRun {
+    id: usize,
+    page: u64,
+    write: bool,
+    count: u32,
+    bytes: u64,
+}
+
 pub struct Engine {
     pub st: State,
     unimp_seen: HashSet<u32>,
     /// The next position of the node being run, to check chain packets against.
     link_next: u32,
+    /// The aperture accesses since the last trace line, as one run.
+    aperture_run: Option<ApertureRun>,
 }
 
 impl Default for Engine {
@@ -151,6 +163,7 @@ impl Engine {
             st: State::new(),
             unimp_seen: HashSet::new(),
             link_next: 0,
+            aperture_run: None,
         }
     }
 
@@ -223,6 +236,50 @@ impl Engine {
         }
     }
 
+    /// A trace line; the aperture run before it is written first.
+    fn trace<M: Memory>(&mut self, mem: &mut M, line: &str) {
+        self.flush_trace(mem);
+        mem.trace(line);
+    }
+
+    /// Write out the aperture run in progress.
+    pub fn flush_trace<M: Memory>(&mut self, mem: &mut M) {
+        if let Some(r) = self.aperture_run.take() {
+            let dir = if r.write { 'W' } else { 'R' };
+            mem.trace(&format!(
+                "A {} {:x} {dir} {} {}",
+                r.id, r.page, r.count, r.bytes
+            ));
+        }
+    }
+
+    fn trace_aperture<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        id: usize,
+        offset: u64,
+        len: usize,
+        write: bool,
+    ) {
+        let page = offset >> 12;
+        match self.aperture_run.as_mut() {
+            Some(r) if (r.id, r.page, r.write) == (id, page, write) => {
+                r.count += 1;
+                r.bytes += len as u64;
+            }
+            _ => {
+                self.flush_trace(mem);
+                self.aperture_run = Some(ApertureRun {
+                    id,
+                    page,
+                    write,
+                    count: 1,
+                    bytes: len as u64,
+                });
+            }
+        }
+    }
+
     pub fn unimp<M: Memory>(&mut self, mem: &mut M, key: u32, msg: &str) {
         if self.unimp_seen.insert(key) {
             mem.log(LogKind::Unimp, msg);
@@ -257,7 +314,7 @@ impl Engine {
     /// A write from the guest.
     pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         if mem.tracing() {
-            mem.trace(&format!("W {off:x} {v:x}"));
+            self.trace(mem, &format!("W {off:x} {v:x}"));
         }
         self.write_reg(mem, off, v);
     }
@@ -359,7 +416,8 @@ impl Engine {
     fn run<M: Memory>(&mut self, mem: &mut M) {
         self.walk(mem);
         if mem.tracing() {
-            mem.trace(&format!("S {:x} {:x}", self.st.exec_pos, self.st.cause));
+            let line = format!("S {:x} {:x}", self.st.exec_pos, self.st.cause);
+            self.trace(mem, &line);
         }
     }
 
@@ -439,7 +497,7 @@ impl Engine {
                 for word in &words {
                     line.push_str(&format!(" {word:x}"));
                 }
-                mem.trace(&line);
+                self.trace(mem, &line);
             }
             self.link_next = link_word::next::get(link);
             self.exec_packets(mem, &words);
@@ -637,6 +695,9 @@ impl Engine {
         buf: &mut [u8],
         write: bool,
     ) -> bool {
+        if mem.tracing() {
+            self.trace_aperture(mem, id, offset, buf.len(), write);
+        }
         let ok = self.aperture_access(mem, id, offset, buf, write);
         if !ok {
             let msg = format!(

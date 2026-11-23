@@ -349,6 +349,9 @@ static void trace_file(void)
     buffers(qts);
     node(qts, 0, p, n, 0);
     go(qts, 0);
+    /* A CPU window write is a run, written out by the next register write. */
+    qtest_writel(qts, APERTURE(2) + 8, 0x11223344);
+    wr(qts, ENABLE, 0);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
     /* The guest's writes, the node it queued and where the engine stopped. */
@@ -357,6 +360,7 @@ static void trace_file(void)
     g_assert_nonnull(strstr(text, "\nN 0 80019 91aa0020 100000 80003020 0 "
                                   "18e84020 21 "));
     g_assert_nonnull(strstr(text, "\nS 80 20000000\n"));
+    g_assert_nonnull(strstr(text, "\nA 2 0 W 1 4\nW 10020 0\n"));
     unlink(path);
 }
 

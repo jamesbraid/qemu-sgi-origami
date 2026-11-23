@@ -304,7 +304,10 @@ impl EngineState {
 
     fn reset_hold(&self, _type: ResetType) {
         // A reset does not revive a stopped engine.
-        self.run(|e, _| e.reset());
+        self.run(|e, guest| {
+            e.flush_trace(guest);
+            e.reset();
+        });
         self.update_irq();
     }
 
