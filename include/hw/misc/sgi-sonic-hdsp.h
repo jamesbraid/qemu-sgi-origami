@@ -64,11 +64,13 @@ typedef struct SonicDspEssi {
     uint32_t in_word;           /* chained peer's word, when in_valid */
     uint32_t in_valid;
     /* Network mode runs slot by slot; re-armed after a load (not migrated). */
-    int64_t slot_next;          /* when the next slot starts, DSP time */
+    int64_t slot_next;          /* when the next slot starts: ns, or clocks */
+    uint64_t slot_rem;          /* x-dsp-exact: and slot_rem / slot_den more */
     uint32_t slot_idx;
     uint32_t slot_armed;
     /* essi_slot_ns's last answer and the inputs it was for; not migrated. */
     int64_t slot_ns;
+    uint64_t slot_q, slot_r, slot_den;  /* in clocks: q + r / den */
     uint32_t slot_ns_key[4];
 } SonicDspEssi;
 
@@ -88,6 +90,13 @@ typedef enum SonicDspBoot {
     SONIC_DSP_BOOT_ADDR,        /* then a start address */
     SONIC_DSP_BOOT_DATA,        /* then that many program words */
 } SonicDspBoot;
+
+/* x-dsp-workers: what a core on one thread does to a core on another. */
+#define SONIC_DSP_MAIL_DEPTH    8
+typedef struct SonicDspMail {
+    uint64_t at;                /* the clock it happens at */
+    uint16_t word;              /* a wake: the changed word; else ~0 */
+} SonicDspMail;
 
 /* A DSP's host-port function on the secondary bus. */
 struct SonicHDSPDSPState {
@@ -133,9 +142,12 @@ struct SonicHDSPDSPState {
     /* x-dsp-exact: the core's position in clocks; not migrated (JIT only). */
     uint64_t clk_pos;           /* clocks run, or the target while stopped */
     uint64_t timer_clk;         /* position the timers are counted to */
+    uint64_t frame_clk;         /* next frame sync: frame_clk + */
+    uint64_t frame_rem;         /* frame_rem / sample_rate clocks */
     uint64_t run_pos0;          /* position when the current run began */
     uint32_t run_cc0;           /* the JIT's cycle count then */
     bool exact_running;         /* inside run(): peers must not re-enter */
+    bool in_access;             /* in a JIT call out: its clock is exact */
     bool exact_timer_read;      /* a run read a timer: its time shows */
     bool exact_post;            /* in the peripherals after a stretch */
     uint64_t exact_at;          /* time of the event being delivered, or 0 */
@@ -143,11 +155,25 @@ struct SonicHDSPDSPState {
     uint32_t watch_cc[8];       /* each one's last read, in core cycles */
     uint32_t timer_read_cc;     /* ... of its last timer read, and */
     uint32_t periph_cc;         /* ... of its last peripheral read */
+    uint32_t periph_cc2;        /* ... of the last read of another one */
+    uint32_t periph_addr;       /* the register of its last peripheral read */
+    uint32_t park_off;          /* clocks into a parked pass of that read */
     uint8_t nwatch;
     bool watch_all;             /* read more than eight: any change wakes it */
     bool read_periph;           /* the run read a peripheral register */
+    bool read_periph2;          /* ... and before that another one */
     bool park_events;           /* its own events must wake it */
-    bool exact_busy;            /* waking: peers must not catch it up */
+    struct Coroutine *sched_co; /* the core's run, suspended at accesses */
+    uint64_t sched_want;        /* clock of the access it waits to make */
+    bool sched_wait;            /* suspended before a shared access */
+    bool sched_quit;            /* reset: leave the run and end */
+    bool sched_entered;         /* its coroutine is running on some thread */
+    /* What peers on other worker threads read: bound << 1 | parked. */
+    uint64_t sched_pub;
+    uint64_t seen_stamp;        /* (clock, core) its run last resumed at */
+    QemuSpin mail_lock;         /* sched_pub's parked bit, and the mail */
+    SonicDspMail mail[SONIC_DSP_MAIL_DEPTH];    /* peers' wakes and edges */
+    uint32_t mail_n;
     bool exact_ev_init;         /* frame count and slots placed on the clock */
     uint64_t exact_goal;        /* clock the current run is to reach */
     bool exact_parked;          /* waiting in an idle poll, no events */
@@ -218,7 +244,16 @@ struct SonicHDSPState {
     uint64_t dsp_skew_ns;
     bool dsp_sync;
     bool dsp_exact;             /* x-dsp-exact: order shared accesses */
+    bool dsp_idle_skip;         /* off: the JIT runs every pass of a poll */
     uint64_t exact_target;      /* clocks every core is to have reached */
+    uint32_t dsp_workers;       /* x-dsp-workers: threads running the cores */
+    struct SonicDspWorker *workers;
+    uint32_t slice_seq;         /* bumped to start the helpers on a slice */
+    uint32_t workers_busy;      /* helpers still in the slice */
+    bool workers_quit;
+    bool xint_deferred;         /* a helper changed the i960's inputs */
+    uint64_t sched_gen;         /* bumped when a peer lowers a core's bound */
+    uint64_t io_wmax;           /* stamp of the last changing write */
     SonicAda8824State *box;
 
     /* One host thread per DSP core (sgi-sonic-hdsp-dsp.c). */
@@ -233,11 +268,13 @@ struct SonicHDSPState {
     uint64_t dsp_catchup_caps;  /* inline catch-ups cut at the 2 ms cap */
     uint64_t dsp_level_updates; /* interrupt level recomputes, all cores */
     uint64_t dsp_word_wakes;    /* ... of them by a write that changed a word */
-    uint64_t dsp_park_timer_refused; /* idle exits refused: a timer read in the loop */
-    uint64_t dsp_parks_all;     /* parks on any change: the loop read over eight words */
+    uint64_t dsp_park_timer_refused; /* idle exits refused for a timer read */
+    uint64_t dsp_park_periph_refused; /* ... two peripheral registers read */
+    uint64_t dsp_parks_all;     /* parks on any change: over 8 words read */
     uint64_t dsp_wakes;         /* x-dsp-exact: parked cores woken */
     uint64_t dsp_parks;         /* x-dsp-exact: pollers parked */
     uint64_t dsp_refills;       /* times the JIT asked for more stretches */
+    uint64_t dsp_steps;         /* x-dsp-exact: instructions run one by one */
     uint64_t iop_max_lead_ns;   /* most the i960 got past the slowest core */
     int64_t dsp_horizon;        /* the cores run up to this clock reading */
     VMChangeStateEntry *vmse;
@@ -253,6 +290,7 @@ struct SonicHDSPState {
     /* The four DSPs' shared memory, X and Y at SONIC_DSP_IO_BASE. */
     uint32_t io_ram[SONIC_DSP_IO_WORDS];
     uint8_t io_watch[0x800];    /* x-dsp-exact: cores parked on each word */
+    uint64_t io_wlast[0x800];   /* (clock << 2 | core) of its last change */
     uint8_t io_watch_all;       /* cores parked on any change */
 
     /* dsp-threads: the i960's own thread, which owns card_lock. */
@@ -275,9 +313,16 @@ struct SonicHDSPState {
     I960State cpu;
     QEMUTimer *iop_timer;
     int64_t iop_last_ns;
+    /*
+     * Card time is virtual time less card_lag: what a slice could not run
+     * within x-card-max-step-ns waits for the next one, i960 and DSPs alike.
+     */
+    uint64_t card_lag;
+    uint64_t card_step_ns;
     /* While the i960 runs a slice: where it started, for local time. */
     int64_t iop_slice_ns;
     uint64_t iop_slice_cycles;
+    int64_t iop_end_ns;             /* the i960's time at its last slice end */
     bool iop_in_slice;
     bool dma_running;               /* inside dma_run, not saved */
     MemoryRegion dram;
@@ -353,6 +398,7 @@ void sonic_hdsp_iop_realize(SonicHDSPState *h, Error **errp);
 void sonic_hdsp_iop_reset(SonicHDSPState *h);
 void sonic_hdsp_iop_unrealize(SonicHDSPState *h);
 void sonic_hdsp_iop_kick(SonicHDSPState *h);
+void sonic_hdsp_iop_catch_up(SonicHDSPState *h);
 void sonic_hdsp_iop_thread_start(SonicHDSPState *h);
 void sonic_hdsp_iop_thread_stop(SonicHDSPState *h);
 void sonic_hdsp_card_lock(SonicHDSPState *h);
@@ -363,6 +409,8 @@ void sonic_hdsp_xint_changed(SonicHDSPState *h);
 bool sonic_hdsp_dram_access(SonicHDSPState *h, uint32_t addr, uint32_t *val,
                             unsigned size, bool write);
 int64_t sonic_hdsp_local_ns(SonicHDSPState *h);
+int64_t sonic_hdsp_card_ns(SonicHDSPState *h);
+int64_t sonic_hdsp_card_step(SonicHDSPState *h, int64_t last, int64_t now);
 void sonic_hdsp_dsp_sync(SonicHDSPState *h);
 void sonic_hdsp_dsp_wait_present(SonicHDSPState *h, SonicHDSPDSPState *only);
 bool sonic_hdsp_dsp_bound(SonicHDSPState *h, int64_t t);

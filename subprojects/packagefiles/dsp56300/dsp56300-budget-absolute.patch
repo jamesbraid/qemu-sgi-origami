@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -404,6 +404,15 @@
+ void dsp56300_set_step_below(Dsp56300Jit *dsp, int32_t cycles);
+ 
+ /**
++ * The embedder counts its time from the cycle count: `dsp56300_run` and
++ * the refill hook set the budget instead of adding it to the last overrun.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_budget_absolute(Dsp56300Jit *dsp, bool on);
++
++/**
+  * Cycles of one pass of the idle loop `dsp56300_run` last skipped.
+  *
+  * # Safety
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -268,6 +268,7 @@
+     let refill = dsp.state.refill;
+     let idle_skip = dsp.state.idle_skip;
+     let step_below = dsp.state.step_below;
++    let budget_absolute = dsp.state.budget_absolute;
+     let idle_report = dsp.state.idle_report;
+     let keep_idle = dsp.state.keep_idle;
+     dsp.state = DspState::new(map);
+@@ -276,6 +277,7 @@
+     dsp.state.refill = refill;
+     dsp.state.idle_skip = idle_skip;
+     dsp.state.step_below = step_below;
++    dsp.state.budget_absolute = budget_absolute;
+     dsp.jit.invalidate_cache();
+ }
+ 
+@@ -465,6 +467,17 @@
+     dsp.state.step_below = cycles;
+ }
+ 
++/// The embedder counts its time from the cycle count: `dsp56300_run` and
++/// the refill hook set the budget instead of adding it to the last overrun.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_budget_absolute(dsp: *mut DspJit, on: bool) {
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.budget_absolute = on;
++}
++
+ /// Cycles of one pass of the idle loop `dsp56300_run` last skipped.
+ ///
+ /// # Safety
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -615,6 +615,9 @@
+     /// time instead of running a block, so it ends within an instruction of
+     /// the deadline. Zero: blocks always.
+     pub step_below: i32,
++    /// `run()` and the refill hook set the budget instead of adding it to
++    /// the overrun: the embedder counts its time from `cycle_count`.
++    pub budget_absolute: bool,
+     /// Bit n: interrupt source n was taken since the embedder last cleared it.
+     pub interrupts_taken: [u64; 2],
+     /// External halt request (set by peripheral callback, checked by run loop)
+@@ -690,6 +693,7 @@
+             idle_ram_reads: false,
+             idle_ram: false,
+             step_below: 0,
++            budget_absolute: false,
+             interrupts_taken: [0; 2],
+             halt_requested: false,
+             exit_requested: false,
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1157,7 +1157,7 @@
+     /// inside blocks. Non-inlineable DO loops use block-boundary compilation:
+     /// blocks end at LA+1 and the run loop handles loop-back/exit.
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+-        self.cycle_budget += cycles;
++        self.give_budget(cycles);
+         loop {
+             self.run_budget(jit);
+             // The embedder may have more to do at this point: it runs its
+@@ -1170,7 +1170,17 @@
+             if more <= 0 {
+                 break;
+             }
+-            self.cycle_budget += more;
++            self.give_budget(more);
++        }
++    }
++
++    /// An embedder that counts its time from `cycle_count` has the overrun
++    /// in its clock already; adding the new budget to it charges it twice.
++    fn give_budget(&mut self, cycles: i32) {
++        if self.budget_absolute {
++            self.cycle_budget = cycles;
++        } else {
++            self.cycle_budget += cycles;
+         }
+     }
+ 

@@ -192,7 +192,11 @@ enum {
  * host builds a list of three-word entries in DRAM (an operation, a local
  * address and a value), then sets PROXY_GO. Operation 1 stores the value at
  * the address, 2 loads the address into the value word, 0 ends the list.
- * The image clears PROXY_GO when it has run the list.
+ * The image clears PROXY_GO when it has run the list. PX_XMIT is the
+ * module's transmit wait (sonic-hdsp.rst, the -537 row): read HSTR at the
+ * address at most twice for HTRQ, then write the value to the data port 8
+ * bytes on; if both reads show HTRQ clear, set the value word to PX_REFUSED
+ * and end the list, dropping the rest as the module's block writer does.
  */
 #define PROXY_GO        0xa0002f00u
 #define PROXY_LIST      0xa0003000u
@@ -200,7 +204,9 @@ enum {
 enum {
     PX_END = 0, PX_WRITE = 1, PX_READ = 2,
     PX_WRITE_B = 3, PX_WRITE_S = 4, PX_READ_B = 5, PX_READ_S = 6,
+    PX_XMIT = 7,
 };
+#define PX_REFUSED      0xdead0537u
 
 /* The boot code's SISR: S_AD16 and S_AD22 to S_AD25 hidden (0x03c1). */
 #define SISR_BOOT_ROM   0x03c1
@@ -510,7 +516,8 @@ static inline void build_image(uint8_t *flash, const Image *img)
     patch_cobr(&a, skip_post, a.pc);
 
     if (flags & FW_PROXY) {
-        uint32_t skip_px, next, end_px, skip_w, skip_r;
+        uint32_t skip_px, next, end_px, skip_w, skip_r, skip_x, refused;
+        uint32_t ready[2];
         static const struct { unsigned op, mop; bool store; } narrow[] = {
             { PX_WRITE_B, M_STOB, true }, { PX_WRITE_S, M_STOS, true },
             { PX_READ_B, M_LDOB, false }, { PX_READ_S, M_LDOS, false },
@@ -543,9 +550,23 @@ static inline void build_image(uint8_t *flash, const Image *img)
             }
             patch_cobr(&a, skip_n, a.pc);
         }
+        skip_x = cobr_here(&a, C_CMPOBNE, PX_XMIT, true, G(3));
+        for (unsigned i = 0; i < 2; i++) {
+            emit(&a, mema(M_LD, G(6), G(4), 0));        /* HSTR */
+            emit(&a, reg3(OP_AND, 2, true, G(6), G(7)));    /* HTRQ */
+            ready[i] = cobr_here(&a, C_CMPOBNE, 0, true, G(7));
+        }
+        ldc(&a, G(6), PX_REFUSED);
+        emit(&a, mema(M_ST, G(6), G(2), 8));
+        refused = cobr_here(&a, C_CMPOBE, 0, true, G(7));   /* always */
+        patch_cobr(&a, ready[0], a.pc);
+        patch_cobr(&a, ready[1], a.pc);
+        emit(&a, mema(M_ST, G(5), G(4), 8));            /* the data port */
+        patch_cobr(&a, skip_x, a.pc);
         emit(&a, reg3(OP_ADDO, 12, true, G(2), G(2)));
         branch_to(&a, next);
         patch_cobr(&a, end_px, a.pc);
+        patch_cobr(&a, refused, a.pc);
         st32(&a, PROXY_GO, 0);
         patch_cobr(&a, skip_px, a.pc);
     }

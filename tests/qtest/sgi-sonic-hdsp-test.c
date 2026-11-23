@@ -18,6 +18,7 @@
 #include "libqos/pci.h"
 #include "libqos/pci-sgi-bridge.h"
 #include "libqtest.h"
+#include "prereq.h"
 #include "hw/pci/pci_regs.h"
 #include "qobject/qdict.h"
 #include "qobject/qstring.h"
@@ -26,9 +27,11 @@
 
 /*
  * SONIC_HDSP_ENGINE=jit or interp runs every card on that DSP engine; unset
- * leaves the property at its default. SONIC_HDSP_EXACT=1 sets x-dsp-exact
- * (with the JIT) on every card. SONIC_HDSP_THREADS=1 gives every core
- * a thread, parked, with x-dsp-sync running the cores from a slice timer.
+ * leaves the property at its default. A card that names x-dsp-exact runs
+ * on the JIT. SONIC_HDSP_EXACT=1 sets x-dsp-exact (with the JIT) on every
+ * card, and SONIC_HDSP_WORKERS=n x-dsp-workers there. SONIC_HDSP_THREADS=1
+ * gives every core a thread, parked, with x-dsp-sync running the cores from
+ * a slice timer.
  */
 static bool live_threads;   /* the threads/live copies: real threads */
 static QTestState *hdsp_initf(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
@@ -57,11 +60,19 @@ static QTestState *hdsp_initf(const char *fmt, ...)
     }
     if (getenv("SONIC_HDSP_EXACT") && !live_threads &&
         !strstr(args, "dsp-threads") && !strstr(args, "essi1-chain")) {
+        const char *workers = strstr(args, "x-dsp-exact=off") ? NULL :
+                              getenv("SONIC_HDSP_WORKERS");
         char *both = g_strdup_printf("-global sgi-sonic-hdsp.x-dsp-exact=on "
-                                     "%s", args);
+                                     "%s%s%s%s", workers ?
+                                     "-global sgi-sonic-hdsp.x-dsp-workers=" :
+                                     "", workers ?: "", workers ? " " : "",
+                                     args);
 
         g_free(args);
         args = both;
+    }
+    if (strstr(args, "x-dsp-exact")) {
+        engine = "jit";             /* x-dsp-exact needs it, on and off alike */
     }
     if (engine) {
         char *both = g_strdup_printf("-global sgi-sonic-hdsp.dsp-engine=%s %s",
@@ -89,6 +100,7 @@ typedef struct Card {
     uint64_t barsize;
     char *flash;
     bool async;         /* x-iop-sync=off: the i960 runs on host time too */
+    int64_t px_step_ns; /* px_wait's clock step; 0 is 100 us */
 } Card;
 
 static QGuestAllocator alloc;
@@ -675,6 +687,17 @@ static bool engine_is_jit(void)
     return engine && !strcmp(engine, "jit");
 }
 
+/* The x-dsp-exact cases pick the JIT themselves: run them where it is built. */
+static bool have_jit(void)
+{
+#ifdef CONFIG_DSP56300_JIT
+    return true;
+#else
+    qtest_prereq_missing("DSP_JIT", "x-dsp-exact is a JIT mode");
+    return false;
+#endif
+}
+
 /* The JIT keeps its registers outside vmstate, so a card on it blocks this. */
 static void test_migration_blocked(const char *extra, const char *why)
 {
@@ -870,8 +893,13 @@ static unsigned px_hp_read(Proxy *p, unsigned n, uint32_t off)
     return px_read(p, SEC_WINDOW + DSP_BASE(n) + off);
 }
 
-/* Run the list on the i960 and fetch the loaded values. */
-static void px_run(Card *c, Proxy *p)
+/* A data word sent with the module's two-read HTRQ wait. */
+static unsigned px_hp_xmit(Proxy *p, unsigned n, uint32_t val)
+{
+    return px_add(p, PX_XMIT, SEC_WINDOW + DSP_BASE(n) + HP_HSTR, val);
+}
+
+static void px_load(Card *c, Proxy *p)
 {
     for (unsigned i = 0; i < p->n; i++) {
         wr(c, PX_LIST_OFF + 12 * i, p->op[i]);
@@ -879,10 +907,16 @@ static void px_run(Card *c, Proxy *p)
         wr(c, PX_LIST_OFF + 12 * i + 8, p->val[i]);
     }
     wr(c, PX_LIST_OFF + 12 * p->n, PX_END);
-    wr(c, PX_GO_OFF, 1);
-    for (unsigned i = 0; i < (c->async ? 20000 : 200) && rd(c, PX_GO_OFF);
-         i++) {
-        qtest_clock_step(c->qts, 100 * 1000);
+}
+
+/* Wait for the i960 to finish a started list and fetch the loaded values. */
+static void px_wait(Card *c, Proxy *p)
+{
+    int64_t step = c->px_step_ns ? c->px_step_ns : 100 * 1000;
+
+    for (unsigned i = 0; i < (c->async ? 20000 : 20 * 1000 * 1000 / step) &&
+         rd(c, PX_GO_OFF); i++) {
+        qtest_clock_step(c->qts, step);
         if (c->async) {
             g_usleep(100);
         }
@@ -890,11 +924,19 @@ static void px_run(Card *c, Proxy *p)
     g_assert_cmpuint(rd(c, PX_GO_OFF), ==, 0);
     for (unsigned i = 0; i < p->n; i++) {
         if (p->op[i] == PX_READ || p->op[i] == PX_READ_B ||
-            p->op[i] == PX_READ_S) {
+            p->op[i] == PX_READ_S || p->op[i] == PX_XMIT) {
             p->val[i] = rd(c, PX_LIST_OFF + 12 * i + 8);
         }
     }
     p->n = 0;
+}
+
+/* Run the list on the i960 and fetch the loaded values. */
+static void px_run(Card *c, Proxy *p)
+{
+    px_load(c, p);
+    wr(c, PX_GO_OFF, 1);
+    px_wait(c, p);
 }
 
 static uint32_t hp_read(Card *c, unsigned n, uint32_t off)
@@ -1051,6 +1093,7 @@ static unsigned dsp_words(Card *c, unsigned n, uint32_t *out, unsigned max)
 #define JSR_LONG        0x0bf080u       /* jsr to the next word */
 #define ANDI_MR(m)      (0x0000b8u | ((m) << 8))
 #define REG_A1          0x0c
+#define REG_B0          0x09
 /* MOVEP X:qq,D and D,X:qq: the six-bit qq splits around bit 5. */
 #define QQ_BITS(a)      (((((a) - 0xffff80u) & 0x20) << 1) | \
                          (((a) - 0xffff80u) & 0x1f))
@@ -1308,6 +1351,51 @@ static void test_dsp_level_edges(void)
     }
     qtest_clock_step(c.qts, 500 * 1000);
     g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 0);
+    card_quit(&c);
+}
+
+/*
+ * A request the core has had pending but masked through many dispatches is
+ * taken at the same instruction after the mask drops: the timer 0 compare
+ * at level 0 sets during a DO loop under the reset mask, and the handler
+ * sends how many INC A ran after the ANDI that unmasked it.
+ */
+static void test_dsp_unmask_latency(void)
+{
+    Card c = card_start(FW_PROXY, "");
+    uint32_t prog[0x90] = { 0 }, out[4];
+    unsigned i = 0x40 - 0x20;
+
+    prog[0] = JMP(0x40);
+    prog[0x24 - 0x20] = JSR(0x80);
+    PUT_PP(prog, i, X_IPRP, 0x100);             /* timers at level 0 */
+    PUT_QQ(prog, i, X_TLR0, 0);
+    PUT_QQ(prog, i, X_TCPR0, 10);
+    PUT_QQ(prog, i, X_TCSR0, 0x5);              /* TE, TCIE */
+    prog[i++] = 0x200013;                       /* clr a */
+    prog[i] = 0x06d087;                         /* do #2000,L */
+    prog[i + 1] = 0x20 + i + 3;
+    i += 2;
+    prog[i++] = 0x000000;                       /* nop */
+    prog[i++] = 0x000000;                       /* L: nop */
+    prog[i++] = ANDI_MR(0xfc);
+    for (unsigned n = 0; n < 16; n++) {
+        prog[i++] = 0x000008;                   /* inc a */
+    }
+    prog[i] = JMP(0x20 + i);
+    i++;
+    g_assert_cmpuint(i, <=, 0x80 - 0x20);
+    i = 0x80 - 0x20;
+    prog[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    prog[i++] = DSP_RTI;
+
+    card_boot(&c);
+    dsp_release(&c, 1);
+    dsp_boot(&c, 1, 0x20, prog, i);
+    qtest_clock_step(c.qts, 1000 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
+    g_test_message("INC A after the unmask: %u", out[0]);
+    g_assert_cmpuint(out[0], ==, 0);
     card_quit(&c);
 }
 
@@ -1621,8 +1709,7 @@ static void test_exact_flag_time(void)
 {
     uint32_t first, second, swapped, loose;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     first = exact_flag_run(",x-dsp-exact=on", 0, 1);
@@ -1652,8 +1739,7 @@ static void test_exact_irqc_time(void)
     uint32_t d0[0x30] = { 0 }, d3[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_start(FW_PROXY, ",x-dsp-exact=on");
@@ -1686,6 +1772,150 @@ static void test_exact_irqc_time(void)
     g_assert_cmpuint(out[0], >=, 1024 - 8);
     g_assert_cmpuint(out[0], <=, 1024 + 60);
     card_quit(&c);
+}
+
+/* Likewise when DSP 0 raises the edge after DSP 1's write unparks it. */
+static void test_exact_irqc_woken(void)
+{
+    Card c;
+    uint32_t d0[0x30] = { 0 }, d1[0x30] = { 0 }, d3[0x30] = { 0 };
+    uint32_t st[0x20] = { 0 }, out[4], woke;
+    unsigned i = 0, j = 0, l = 0, k;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    k = exact_starter(st);
+    i = exact_wait_word(d0, i, SHARED_GO);
+    i = exact_prologue(d0, i);
+    i = exact_wait_word(d0, i, SHARED_FLAG);
+    d0[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    d0[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    PUT_QQ(d0, i, X_TCSR1, 0x000800);
+    PUT_QQ(d0, i, X_TCSR1, 0x002800);
+    d0[i++] = DSP_WAIT;
+    l = exact_wait_word(d1, l, SHARED_GO);
+    l = exact_prologue(d1, l);
+    l = exact_wait_count(d1, l, 10);
+    l = exact_set_word(d1, l, SHARED_FLAG, 1);
+    d1[l++] = DSP_WAIT;
+    PUT_PP(d3, j, X_IPRC, 0x17f);
+    d3[j++] = ANDI_MR(0xfc);
+    j = exact_wait_word(d3, j, SHARED_GO);
+    j = exact_prologue(d3, j);
+    d3[j++] = DSP_WAIT;
+    d3[j++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    d3[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    d3[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 0, 0x100, d0, i);
+    dsp_boot(&c, 1, 0x100, d1, l);
+    dsp_boot(&c, 3, 0x100, d3, j);
+    dsp_boot(&c, 2, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 3, out, 4), ==, 1);
+    woke = out[0];
+    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
+    g_test_message("DSP 0 acted at count %u, DSP 3 woke at %u (parks %" PRIu64
+                   ")", out[0], woke, hdsp_u64(&c, "x-dsp-parks"));
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks"), >, 0);
+    g_assert_cmpuint(woke, >=, out[0]);
+    g_assert_cmpuint(woke, <=, out[0] + 10);
+    card_quit(&c);
+}
+
+/*
+ * When DSP 3's own write wakes a parked DSP 0, DSP 3 runs on to the end of
+ * its stretch before the edge DSP 0 then raises on TIO1 reaches DSP 3's IRQC
+ * (an approximation). DSP 3 reads its timer, sets the word DSP 0 polls and
+ * spins busily with IRQC enabled (a loop that changes nothing would park, and
+ * a parked core is woken on time); DSP 0 wakes, reads its timer and raises
+ * the edge; DSP 3's handler reads its timer. @delay cycles of nops before
+ * the write move it across the 100 us slice, which is 4000 counts at 80 MHz.
+ * Returns how many counts after DSP 0 acted DSP 3's handler ran.
+ */
+static int exact_dsp3_wake_run(unsigned delay)
+{
+    Card c;
+    uint32_t d0[0x30] = { 0 }, d3[0x100] = { 0 }, st[0x20] = { 0 };
+    uint32_t o0[4], o3[4];
+    unsigned i = 0, j = 0, k;
+
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    k = exact_starter(st);
+    i = exact_wait_word(d0, i, SHARED_GO);
+    i = exact_prologue(d0, i);
+    i = exact_wait_word(d0, i, SHARED_FLAG);
+    d0[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    d0[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    PUT_QQ(d0, i, X_TCSR1, 0x000800);
+    PUT_QQ(d0, i, X_TCSR1, 0x002800);
+    d0[i++] = DSP_WAIT;
+    /* The IRQC vector (P:$14) calls the handler at $1c0. */
+    d3[j++] = 0x54f400;                             /* move #jsr,a1 */
+    d3[j++] = 0x0bf080;
+    d3[j++] = 0x07708c;                             /* movem a1,p:$14 */
+    d3[j++] = 0x14;
+    d3[j++] = 0x54f400;
+    d3[j++] = 0x1c0;
+    d3[j++] = 0x07708c;                             /* movem a1,p:$15 */
+    d3[j++] = 0x15;
+    PUT_PP(d3, j, X_IPRC, 0x17f);
+    d3[j++] = ANDI_MR(0xfc);
+    j = exact_wait_word(d3, j, SHARED_GO);
+    j = exact_prologue(d3, j);
+    j = exact_wait_count(d3, j, 10);
+    while (delay) {
+        unsigned n = MIN(delay, 4095);
+
+        d3[j++] = 0x0600a0 | ((n & 0xff) << 8) | (n >> 8);      /* rep #n */
+        d3[j++] = 0;                                            /* nop */
+        delay -= n;
+    }
+    j = exact_set_word(d3, j, SHARED_FLAG, 1);
+    d3[j++] = 0x000008;                             /* inc a */
+    d3[j] = JMP(0x100 + j - 1);                     /* busy spin: not parked */
+    j++;
+    g_assert_cmpuint(j, <, 0xc0);
+    j = 0xc0;
+    d3[j++] = MOVEQQ_RD(REG_A1, X_TCR0);            /* the handler, at $1c0 */
+    d3[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    d3[j++] = 0x000004;                             /* rti */
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 0, 0x100, d0, i);
+    dsp_boot(&c, 3, 0x100, d3, j);
+    dsp_boot(&c, 2, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 0, o0, 4), ==, 1);
+    g_assert_cmpuint(dsp_words(&c, 3, o3, 4), >=, 1);
+    card_quit(&c);
+    return (int)o3[0] - (int)o0[0];
+}
+
+static void test_exact_dsp3_wake(void)
+{
+    int late, worst = 0;
+
+    if (!have_jit()) {
+        return;
+    }
+    for (unsigned step = 0; step < 12; step++) {
+        late = exact_dsp3_wake_run(step * 1365);
+        g_test_message("write after %u cycles: DSP 3's handler ran %d counts "
+                       "after DSP 0 acted", step * 1365, late);
+        worst = MAX(worst, late);
+    }
+    g_test_message("worst lateness %d counts", worst);
+    g_assert_cmpint(worst, <=, 833 + 80);          /* one frame period */
 }
 
 /*
@@ -1735,8 +1965,7 @@ static uint32_t exact_order_run(const char *extra)
 
 static void test_exact_write_order(void)
 {
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     g_assert_cmphex(exact_order_run(",x-dsp-exact=on"), ==, 0x111111);
@@ -1745,10 +1974,10 @@ static void test_exact_write_order(void)
 
 /*
  * Host words arrive at their own times: the core reads its timer for each,
- * and the counts differ by the time between the writes plus the proxy's
- * own PCI accesses (800 counts for 20 us at the 80 MHz default, 799
- * measured). The old scheduler gives the same; this pins exact mode, it
- * does not discriminate it.
+ * and the counts differ by the time between the host's writes, 20 us plus
+ * one 1 us step of px_wait (840 counts at the 80 MHz default). An i960 that
+ * ran up to a slice (100 us) ahead of the clock saw a request up to that
+ * late: 4803 counts. Without x-dsp-exact the same holds.
  */
 static uint32_t exact_host_gap(const char *extra, uint32_t *second)
 {
@@ -1769,6 +1998,7 @@ static uint32_t exact_host_gap(const char *extra, uint32_t *second)
     dsp_release(&c, 0);
     dsp_boot(&c, 0, 0x100, prog, i);
     qtest_clock_step(c.qts, 100 * 1000);
+    c.px_step_ns = 1000;
     hp_write(&c, 0, HP_DATA, 1);
     qtest_clock_step(c.qts, 20 * 1000);
     hp_write(&c, 0, HP_DATA, 2);
@@ -1784,17 +2014,18 @@ static void test_exact_host_event(void)
 {
     uint32_t a, b, gap;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     a = exact_host_gap(",x-dsp-exact=on", &b);
     gap = b - a;
     g_test_message("host words at %u and %u, gap %u", a, b, gap);
-    g_assert_cmpuint(gap, >=, 790);
-    g_assert_cmpuint(gap, <=, 1100);
+    g_assert_cmpuint(gap, >=, 800);
+    g_assert_cmpuint(gap, <=, 800 + 300);
     a = exact_host_gap(",x-dsp-exact=off", &b);
     g_test_message("without: gap %u", b - a);
+    g_assert_cmpuint(b - a, >=, 800);
+    g_assert_cmpuint(b - a, <=, 800 + 300);
 }
 
 /*
@@ -1808,8 +2039,7 @@ static void test_exact_parked_timer_dma(void)
     uint32_t prog[0x30] = { 0 }, out[8];
     unsigned i = 0;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_start(FW_PROXY, ",x-dsp-exact=on");
@@ -1852,8 +2082,7 @@ static void test_exact_watch_set(void)
     unsigned i = 0, j = 0, k = exact_starter(st);
     uint64_t wakes;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_start(FW_PROXY, ",x-dsp-exact=on");
@@ -1903,8 +2132,7 @@ static void test_exact_two_word_poll(void)
     uint32_t pl[0x40] = { 0 }, wr[0x100] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = exact_starter(st), l;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_start(FW_PROXY, ",x-dsp-exact=on");
@@ -1957,8 +2185,7 @@ static void test_exact_park_after_setup(void)
     uint32_t pl[0x80] = { 0 }, wr[0x40] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = 0;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_start(FW_PROXY, ",x-dsp-exact=on");
@@ -2016,8 +2243,7 @@ static void test_exact_irqc_parked(void)
     uint32_t d0[0x30] = { 0 }, d3[0x100] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_start(FW_PROXY, ",x-dsp-exact=on");
@@ -2061,6 +2287,827 @@ static void test_exact_irqc_parked(void)
     g_test_message("a parked DSP 3 took the edge at count %u", out[0]);
     g_assert_cmpuint(out[0], >=, 1024 - 8);
     g_assert_cmpuint(out[0], <=, 1024 + 80);
+    card_quit(&c);
+}
+
+/*
+ * Card time is never skipped. With a 20 us step against 100 us slices the
+ * card cannot keep up with virtual time: what it does not run becomes lag,
+ * and the DSPs' clock still equals card time, which is virtual time less the
+ * lag. Dropping the excess instead would leave the DSPs behind with no lag.
+ */
+static void card_lag_run(const char *extra, uint64_t *lag, double *dsp_ms)
+{
+    Card c = card_start(FW_PROXY, extra);
+    const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    uint64_t l0, k0, k1;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, busy, ARRAY_SIZE(busy));
+    qtest_clock_step(c.qts, 1000 * 1000);
+    l0 = hdsp_u64(&c, "x-card-lag-ns");
+    k0 = hdsp_u64(&c, "x-dsp-exact-clk");
+    qtest_clock_step(c.qts, 10 * 1000 * 1000);
+    *lag = hdsp_u64(&c, "x-card-lag-ns") - l0;
+    k1 = hdsp_u64(&c, "x-dsp-exact-clk");
+    *dsp_ms = (k1 - k0) / 80000.0;                  /* 80 MHz */
+    card_quit(&c);
+}
+
+static void test_card_lag(void)
+{
+    uint64_t lag;
+    double dsp_ms;
+
+    if (!have_jit()) {
+        return;
+    }
+    card_lag_run(",x-dsp-exact=on", &lag, &dsp_ms);
+    g_test_message("default step: lag %" PRIu64 " ns, DSPs ran %.3f ms",
+                   lag, dsp_ms);
+    g_assert_cmpuint(lag, ==, 0);
+    g_assert_cmpfloat(fabs(dsp_ms - 10.0), <, 0.2);
+    card_lag_run(",x-dsp-exact=on,x-card-max-step-ns=20000", &lag, &dsp_ms);
+    g_test_message("20 us step: lag %" PRIu64 " ns, DSPs ran %.3f ms",
+                   lag, dsp_ms);
+    g_assert_cmpuint(lag, >, 5 * 1000 * 1000);
+    g_assert_cmpfloat(fabs(dsp_ms + lag / 1e6 - 10.0), <, 0.2);
+}
+
+/*
+ * A core woken by a write made while a peer waits at a later access is not
+ * left behind that access. DSP 0 parks polling W1 and then reads W2; DSP 3
+ * sets W1 at count 1024 and DSP 2 sets W2 about 64 counts later. DSP 2 runs
+ * first, so its wait for DSP 3 is where DSP 0 wakes: DSP 0 must still read
+ * W2 before DSP 2's write, for several gaps between the two writes.
+ */
+static void exact_wake_behind_run(unsigned rep)
+{
+    Card c;
+    uint32_t c0[0x20] = { 0 }, a2[0x20] = { 0 }, b3[0x20] = { 0 };
+    uint32_t st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, l = 0, k;
+
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    k = exact_starter(st);
+    i = exact_wait_word(c0, i, SHARED_GO);
+    i = exact_prologue(c0, i);
+    i = exact_wait_word(c0, i, 0xfff030);
+    c0[i++] = 0x5cf000;                             /* move y:W2,a1 */
+    c0[i++] = 0xfff031;
+    c0[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    c0[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    c0[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    c0[i++] = DSP_WAIT;
+    j = exact_wait_word(a2, j, SHARED_GO);
+    j = exact_prologue(a2, j);
+    j = exact_wait_count(a2, j, 10);
+    a2[j++] = 0x0600a0 | ((rep & 0xff) << 8) | (rep >> 8);   /* rep #rep */
+    a2[j++] = 0;
+    j = exact_set_word(a2, j, 0xfff031, 0x222222);
+    a2[j++] = DSP_WAIT;
+    l = exact_wait_word(b3, l, SHARED_GO);
+    l = exact_prologue(b3, l);
+    l = exact_wait_count(b3, l, 10);
+    l = exact_set_word(b3, l, 0xfff030, 1);
+    b3[l++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 0, 0x100, c0, i);
+    dsp_boot(&c, 2, 0x100, a2, j);
+    dsp_boot(&c, 3, 0x100, b3, l);
+    dsp_boot(&c, 1, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 2);
+    g_test_message("W2 written %u clocks later: DSP 0 read 0x%06x at count "
+                   "%u, parks %" PRIu64 ", word wakes %" PRIu64, rep,
+                   out[0], out[1],
+                   hdsp_u64(&c, "x-dsp-parks"),
+                   hdsp_u64(&c, "x-dsp-word-wakes"));
+    g_assert_cmpuint(out[1], <, 1024 + 60);
+    g_assert_cmphex(out[0], ==, 0);
+    card_quit(&c);
+}
+
+static void test_exact_wake_behind_waiter(void)
+{
+    if (!have_jit()) {
+        return;
+    }
+    for (unsigned rep = 128; rep < 1700; rep += 300) {
+        exact_wake_behind_run(rep);
+    }
+}
+
+/*
+ * A woken poller resumes in the first pass whose read follows the write.
+ * Core 1 reads the flag at the start of a pass about 400 clocks long; core 0
+ * sets it at count 1024. Resuming in the pass that began before the write
+ * reads the flag up to a pass early, as low as count 824.
+ */
+static uint32_t exact_wake_pass_run(unsigned rep)
+{
+    Card c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint32_t a[0x20] = { 0 }, b[0x20] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st), l;
+
+    i = exact_wait_word(a, i, SHARED_GO);
+    i = exact_prologue(a, i);
+    i = exact_wait_count(a, i, 10);
+    i = exact_set_word(a, i, SHARED_FLAG, 1);
+    a[i++] = DSP_WAIT;
+    j = exact_wait_word(b, j, SHARED_GO);
+    j = exact_prologue(b, j);
+    l = j;
+    b[j++] = 0x5cf000;                              /* L: move y:flag,a1 */
+    b[j++] = SHARED_FLAG;
+    b[j] = 0x0acc20;                                /* jset #0,a1,done */
+    b[j + 1] = 0x100 + j + 5;
+    j += 2;
+    b[j++] = 0x0600a0 | ((rep & 0xff) << 8) | (rep >> 8);   /* rep #rep */
+    b[j++] = 0;                                     /* nop */
+    b[j++] = 0x0c0000 | (0x100 + l);                /* jmp L */
+    b[j++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    b[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    b[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 0, 0x100, a, i);
+    dsp_boot(&c, 1, 0x100, b, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
+    exact_parks = hdsp_u64(&c, "x-dsp-parks");
+    card_quit(&c);
+    return out[0];
+}
+
+static void test_exact_wake_pass(void)
+{
+    if (!have_jit()) {
+        return;
+    }
+    /* Pass lengths that put the write at different points in a pass. */
+    for (unsigned rep = 397; rep <= 405; rep += 4) {
+        uint32_t seen = exact_wake_pass_run(rep);
+
+        g_test_message("pass of %u: flag seen at count %u, %" PRIu64
+                       " parks", rep, seen, exact_parks);
+        g_assert_cmpuint(exact_parks, >, 0);
+        g_assert_cmpuint(seen, >=, 1024 - 8);
+        g_assert_cmpuint(seen, <=, 1024 + rep / 2 + 40);
+    }
+}
+
+/*
+ * A parked poller's own slots fire without waking it: DSP 2 runs ESSI0 in
+ * network mode, ten slots a frame and no interrupts, while it polls a word
+ * DSP 0 sets after about 0.8 ms. It still sees the write, and the wakes stay
+ * a handful rather than one a slot (about 400 in that time).
+ */
+static void test_exact_slots_while_parked(void)
+{
+    Card c;
+    uint32_t pl[0x30] = { 0 }, wr[0x30] = { 0 }, out[4];
+    unsigned i = 0, j = 0;
+    uint64_t wakes;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    PUT_QQ(pl, i, X_CRA0, 0x180000 | (9 << 12));    /* ten slots a frame */
+    PUT_QQ(pl, i, X_TSMA0, 0xffff);
+    PUT_QQ(pl, i, X_CRB0, 0x012000);                /* TE0, network */
+    i = exact_wait_word(pl, i, SHARED_FLAG);
+    pl[i++] = MOVEP_IPP(X_DTXS);
+    pl[i++] = 0xd0d0d0;
+    pl[i++] = DSP_WAIT;
+    j = exact_prologue(wr, j);
+    j = exact_wait_count(wr, j, 15);
+    j = exact_set_word(wr, j, SHARED_FLAG, 1);
+    wr[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_release(&c, 2);
+    dsp_boot(&c, 2, 0x100, pl, i);
+    dsp_boot(&c, 0, 0x100, wr, j);
+    qtest_clock_step(c.qts, 1500 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
+    g_assert_cmphex(out[0], ==, 0xd0d0d0);
+    wakes = hdsp_u64(&c, "x-dsp-wakes");
+    g_test_message("wakes %" PRIu64 ", parks %" PRIu64, wakes,
+                   hdsp_u64(&c, "x-dsp-parks"));
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks"), >, 0);
+    g_assert_cmpuint(wakes, <, 10);
+    card_quit(&c);
+}
+
+/*
+ * A register-addressed read at the end of a long block is ordered at its own
+ * clock, not the block's start: core 1 reads the flag through R0 after a
+ * REP of 2400 clocks, past core 0's write at count 1024.
+ */
+static void test_exact_access_clock(void)
+{
+    Card c;
+    uint32_t a[0x20] = { 0 }, b[0x20] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    k = exact_starter(st);
+    i = exact_wait_word(a, i, SHARED_GO);
+    i = exact_prologue(a, i);
+    i = exact_wait_count(a, i, 10);
+    i = exact_set_word(a, i, SHARED_FLAG, 1);
+    a[i++] = DSP_WAIT;
+    j = exact_wait_word(b, j, SHARED_GO);
+    b[j++] = 0x60f400;                              /* move #flag,r0 */
+    b[j++] = SHARED_FLAG;
+    j = exact_prologue(b, j);
+    b[j++] = 0x0660a9;                              /* rep #2400 */
+    b[j++] = 0;                                     /* nop */
+    b[j++] = 0x5ce000;                              /* move y:(r0),a1 */
+    b[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    b[j++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    b[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    b[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 0, 0x100, a, i);
+    dsp_boot(&c, 1, 0x100, b, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 2);
+    g_test_message("core 1 read 0x%06x, then count %u", out[0], out[1]);
+    g_assert_cmpuint(out[1], >, 1024 + 100);
+    g_assert_cmphex(out[0], ==, 1);
+    card_quit(&c);
+}
+
+/*
+ * A stretch that ends at a frame sync steps only the instructions of the
+ * one block that does not fit before it: a loop of eleven-clock blocks
+ * steps under eleven instructions a frame, 96 frames in 2 ms.
+ */
+static void test_exact_fit_steps(void)
+{
+    Card c;
+    uint32_t prog[16];
+    unsigned i = 0;
+    uint64_t steps;
+
+    if (!have_jit()) {
+        return;
+    }
+    while (i < 8) {
+        prog[i++] = 0x000008;                       /* inc a */
+    }
+    prog[i++] = JMP(0x100);
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    steps = hdsp_u64(&c, "x-dsp-steps");
+    qtest_clock_step(c.qts, 2 * 1000 * 1000);
+    steps = hdsp_u64(&c, "x-dsp-steps") - steps;
+    g_test_message("steps in 2 ms: %" PRIu64, steps);
+    g_assert_cmpuint(steps, <=, 96 * 11);
+    card_quit(&c);
+}
+
+static uint64_t dsp_u64(Card *c, unsigned n, const char *prop)
+{
+    g_autofree char *path = g_strdup_printf("/machine/peripheral/hdsp/dsp[%u]",
+                                            n);
+    QDict *r = qtest_qmp(c->qts, "{ 'execute': 'qom-get', 'arguments': "
+                         "{ 'path': %s, 'property': %s } }", path, prop);
+    uint64_t v;
+
+    g_assert_true(qdict_haskey(r, "return"));
+    v = qdict_get_int(r, "return");
+    qobject_unref(r);
+    return v;
+}
+
+/*
+ * A run that ends at its goal, not at an event, also ends at the first
+ * instruction boundary at or past it: a loop of 48-clock blocks never
+ * passes the card's clock by a block.
+ */
+static void test_exact_goal_fit(void)
+{
+    Card c;
+    uint32_t prog[64];
+    unsigned i = 0;
+    uint64_t most = 0;
+
+    if (!have_jit()) {
+        return;
+    }
+    while (i < 48) {
+        prog[i++] = 0x000008;                       /* inc a */
+    }
+    prog[i++] = JMP(0x100);
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    for (unsigned n = 0; n < 40; n++) {
+        qtest_clock_step(c.qts, 37 * 1000);
+        most = MAX(most, dsp_u64(&c, 0, "x-exact-clk") -
+                         hdsp_u64(&c, "x-dsp-exact-clk"));
+    }
+    g_test_message("most a run passed its goal: %" PRIu64 " clocks", most);
+    g_assert_cmpuint(most, <, 4);
+    card_quit(&c);
+}
+
+/*
+ * Four cores trade timer counts through the shared RAM at different paces,
+ * DSP 0 drives IRQC edges into DSP 3's loop, then three park until DSP 0 is
+ * done: what each saw, and each core's clock mid-run, are the same on one,
+ * two and four worker threads.
+ */
+#define SHARED_GO2      0xfff011u
+
+#define WORKER_SAMPLES  8
+
+static void exact_workers_run(unsigned workers, uint32_t out[4][4],
+                              uint64_t clk[WORKER_SAMPLES][4])
+{
+    g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,"
+                                             "x-dsp-workers=%u", workers);
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t prog[4][0x40] = { { 0 } };
+    unsigned len[4];
+
+    for (unsigned n = 0; n < 4; n++) {
+        uint32_t *p = prog[n], loop, pace = 17 + 13 * n;
+        unsigned i = 0;
+
+        if (n == 3) {
+            PUT_PP(p, i, X_IPRC, 0x17f);            /* IRQC, edge */
+            p[i++] = ANDI_MR(0xfc);
+            i = exact_prologue(p, i);
+            i = exact_wait_count(p, i, 12);
+            i = exact_set_word(p, i, SHARED_GO, 1);
+        } else {
+            i = exact_wait_word(p, i, SHARED_GO);
+            i = exact_prologue(p, i);
+        }
+        loop = 0x100 + i;
+        p[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+        p[i++] = 0x5c7000;                          /* move a1,y:own */
+        p[i++] = 0xfff040 + n;
+        p[i++] = 0x5cf000;                          /* move y:next,a1 */
+        p[i++] = 0xfff040 + (n + 1) % 4;
+        p[i++] = 0x5c7000;                          /* move a1,y:seen */
+        p[i++] = 0xfff048 + n;
+        p[i++] = 0x0600a0 | (pace << 8);            /* rep #pace */
+        p[i++] = 0;                                 /* nop */
+        if (n == 0) {
+            PUT_QQ(p, i, X_TCSR1, 0x000800);        /* TIO1 low, then high: */
+            PUT_QQ(p, i, X_TCSR1, 0x002800);        /* an edge into IRQC */
+        }
+        p[i++] = JCLR_QQ(13, X_TCR0);
+        p[i++] = loop;
+        if (n == 0) {
+            i = exact_set_word(p, i, SHARED_GO2, 1);
+        } else {
+            i = exact_wait_word(p, i, SHARED_GO2);
+        }
+        p[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+        p[i++] = MOVEP_WR(REG_A1, X_DTXS);
+        p[i++] = 0x5cf000;
+        p[i++] = 0xfff048 + (n + 2) % 4;
+        p[i++] = MOVEP_WR(REG_A1, X_DTXS);
+        p[i++] = 0x5cf000;
+        p[i++] = 0xfff040 + (n + 3) % 4;
+        p[i++] = MOVEP_WR(REG_A1, X_DTXS);
+        p[i++] = DSP_WAIT;
+        g_assert_cmpuint(i, <=, 0x40);
+        len[n] = i;
+    }
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_boot(&c, n, 0x100, prog[n], len[n]);
+    }
+    for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
+        qtest_clock_step(c.qts, 30 * 1000);
+        for (unsigned n = 0; n < 4; n++) {
+            clk[k][n] = dsp_u64(&c, n, "x-exact-clk");
+        }
+    }
+    qtest_clock_step(c.qts, 400 * 1000);
+    for (unsigned n = 0; n < 4; n++) {
+        g_assert_cmpuint(dsp_words(&c, n, out[n], 4), ==, 3);
+    }
+    g_test_message("%u workers: parks %" PRIu64 ", wakes %" PRIu64, workers,
+                   hdsp_u64(&c, "x-dsp-parks"), hdsp_u64(&c, "x-dsp-wakes"));
+    card_quit(&c);
+}
+
+static void test_exact_workers(void)
+{
+    uint32_t one[4][4] = { { 0 } }, more[4][4] = { { 0 } };
+    uint64_t clk1[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4];
+
+    if (!have_jit()) {
+        return;
+    }
+    exact_workers_run(1, one, clk1);
+    for (unsigned n = 0; n < 4; n++) {
+        g_test_message("DSP %u: clocks %" PRIu64 " .. %" PRIu64 ", saw %06x "
+                       "%06x %06x", n, clk1[0][n], clk1[WORKER_SAMPLES - 1][n],
+                       one[n][0], one[n][1], one[n][2]);
+    }
+    for (unsigned w = 2; w <= 4; w += 2) {
+        for (unsigned rep = 0; rep < 3; rep++) {
+            exact_workers_run(w, more, clk);
+            for (unsigned n = 0; n < 4; n++) {
+                for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
+                    g_assert_cmpuint(clk[k][n], ==, clk1[k][n]);
+                }
+                for (unsigned k = 0; k < 3; k++) {
+                    g_assert_cmphex(more[n][k], ==, one[n][k]);
+                }
+            }
+        }
+    }
+}
+
+/*
+ * A core polling DSR with a host command pending under its mask, as the
+ * Smoke splash leaves DSPs 1 and 3, parks and wakes in the pass whose read
+ * follows the host's HF0: its timer count when it leaves the loop is the
+ * one it reads when the JIT runs every pass, for host writes at six phases
+ * of the pass. 14 NOPs ahead of the read put it late in the pass, so a wake
+ * at the pass's start would be a pass late at most of them. With no DMA
+ * channel enabled only the host's writes change DSR: frame syncs do not wake.
+ */
+static void exact_poll_run(const char *extra, int64_t delay_ns,
+                           uint32_t *count, uint64_t *blocks, uint64_t *wakes)
+{
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t prog[0xa0] = { 0 }, out[4];
+    unsigned i = 0x10, loop;
+
+    prog[0] = JMP(0x100);
+    prog[0xf4 - 0xf0] = JSR(0x180);             /* HV 0x7a */
+    i = exact_prologue(prog, i);
+    PUT_PP(prog, i, X_IPRP, 1);
+    PUT_PP(prog, i, X_DCTR, 0x100001);          /* HCIE */
+    loop = i;
+    i += 14;                                    /* nop */
+    prog[i++] = JCLR_PP(3, X_DSR);              /* HF0 */
+    prog[i++] = 0xf0 + loop;
+    prog[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    prog[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    prog[i++] = ANDI_MR(0xfc);
+    prog[i] = DSP_WAIT;
+    prog[i + 1] = JMP(0xf0 + i);
+    g_assert_cmpuint(i + 2, <=, 0x90);
+    i = 0x90;
+    PUT_PP(prog, i, X_DTXS, 0xbeef);
+    prog[i++] = DSP_RTI;
+
+    card_boot(&c);
+    dsp_release(&c, 1);
+    dsp_boot(&c, 1, 0xf0, prog, i);
+    qtest_clock_step(c.qts, 300 * 1000);
+    hp_write(&c, 1, HP_HCVR, 0xf5);
+    qtest_clock_step(c.qts, delay_ns);
+    hp_write(&c, 1, HP_HCTR, 0x900 | 0x08);
+    qtest_clock_step(c.qts, 500 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 2);
+    g_assert_cmphex(out[1], ==, 0xbeef);
+    *count = out[0];
+    *blocks = dsp_u64(&c, 1, "x-blocks");
+    *wakes = hdsp_u64(&c, "x-dsp-wakes");
+    card_quit(&c);
+}
+
+static void test_exact_poll_skip(void)
+{
+    uint32_t count[2];
+    uint64_t blocks[2], wakes[2];
+
+    if (!have_jit()) {
+        return;
+    }
+    for (unsigned k = 0; k < 6; k++) {
+        int64_t delay = 300 * 1000 + 37 * k;
+
+        exact_poll_run(",x-dsp-exact=on", delay, &count[0], &blocks[0],
+                       &wakes[0]);
+        exact_poll_run(",x-dsp-exact=on,x-dsp-idle-skip=off", delay,
+                       &count[1], &blocks[1], &wakes[1]);
+        g_test_message("timer count %u, %" PRIu64 " blocks, %" PRIu64
+                       " wakes; every pass: %u, %" PRIu64, count[0], blocks[0],
+                       wakes[0], count[1], blocks[1]);
+        g_assert_cmpuint(count[0], ==, count[1]);
+        g_assert_cmpuint(blocks[0] * 10, <, blocks[1]);
+        g_assert_cmpuint(wakes[0], <, 10);      /* frame syncs: about 30 */
+    }
+}
+
+/*
+ * Host reads of HCTR, HSTR and HCVR change nothing the core sees: a core
+ * polling DSR stays parked through 600 of them, as the i960 polls DSP 3
+ * after the Smoke splash, and leaves the loop with the timer count of the
+ * reference that runs every pass. Each read used to wake it.
+ */
+static void exact_host_read_run(const char *extra, uint32_t *count,
+                                uint64_t *wakes)
+{
+    Card c = card_start(FW_PROXY, extra);
+    Proxy *px = g_new0(Proxy, 1);
+    uint32_t prog[0x40] = { 0 }, out[4];
+    unsigned i = exact_prologue(prog, 0);
+
+    prog[i] = JCLR_PP(3, X_DSR);                /* HF0 */
+    prog[i + 1] = 0x100 + i;
+    i += 2;
+    prog[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    prog[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    prog[i++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 1);
+    dsp_boot(&c, 1, 0x100, prog, i);
+    qtest_clock_step(c.qts, 300 * 1000);
+    for (unsigned n = 0; n < 600; n++) {
+        px_hp_read(px, 1, HP_HCTR + 4 * (n % 3));
+    }
+    px_hp_write(px, 1, HP_HCTR, 0x900 | 0x08);
+    px_run(&c, px);
+    qtest_clock_step(c.qts, 100 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
+    *count = out[0];
+    *wakes = hdsp_u64(&c, "x-dsp-wakes");
+    g_free(px);
+    card_quit(&c);
+}
+
+static void test_exact_host_read(void)
+{
+    uint32_t count[2];
+    uint64_t wakes[2];
+
+    if (!have_jit()) {
+        return;
+    }
+    exact_host_read_run(",x-dsp-exact=on", &count[0], &wakes[0]);
+    exact_host_read_run(",x-dsp-exact=on,x-dsp-idle-skip=off", &count[1],
+                        &wakes[1]);
+    g_test_message("timer count %u, %" PRIu64 " wakes; every pass: %u",
+                   count[0], wakes[0], count[1]);
+    g_assert_cmpuint(count[0], ==, count[1]);
+    g_assert_cmpuint(wakes[0], <, 10);
+}
+
+/*
+ * The module streams an image a word at a time, giving up when two HSTR
+ * reads in a row show HTRQ clear (-537). A loader core takes each word
+ * within a few clocks, so no word is refused. Host writes to DRAM, as
+ * Smoke's are, start i960 slices at one instant @delay_ns into the stream,
+ * after a slice has already run the i960 and the core 100 us past it.
+ */
+#define XMIT_WORDS      700
+
+static void xmit_stream_run(const char *extra, int64_t delay_ns)
+{
+    Card c = card_start(FW_PROXY, extra);
+    Proxy *px = g_new0(Proxy, 1);
+    uint32_t prog[] = {
+        0x200013,                               /* clr a */
+        0x20001b,                               /* clr b */
+        JCLR_PP(2, X_DSR), 0x102,               /* SRRQ */
+        MOVEP_RD(REG_A1, X_DRXR),
+        0x000009,                               /* inc b: counts in b0 */
+        0x200003,                               /* tst a */
+        0x0e2102,                               /* jne $102 */
+        MOVEP_WR(REG_B0, X_DTXS),
+        DSP_WAIT,
+    };
+    uint32_t out[4];
+    int refused = -1;
+    unsigned k;
+
+    card_boot(&c);
+    dsp_release(&c, 1);
+    dsp_boot(&c, 1, 0x100, prog, ARRAY_SIZE(prog));
+    for (k = 0; k <= XMIT_WORDS; k++) {
+        px_hp_xmit(px, 1, k < XMIT_WORDS ? k + 1 : 0);
+    }
+    px_load(&c, px);
+    wr(&c, PX_GO_OFF, 1);
+    if (delay_ns) {
+        qtest_clock_step(c.qts, delay_ns);
+    }
+    for (k = 0; k < 40; k++) {
+        wr(&c, 0x1000, k);                      /* each starts a slice */
+    }
+    px_wait(&c, px);
+    for (k = 0; k <= XMIT_WORDS; k++) {
+        if (px->val[k] == PX_REFUSED) {
+            refused = k;
+            break;
+        }
+    }
+    qtest_clock_step(c.qts, 100 * 1000);
+    g_test_message("options '%s', delay %" PRId64 " ns: refused word %d",
+                   extra, delay_ns, refused);
+    g_assert_cmpint(refused, ==, -1);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
+    g_assert_cmpuint(out[0], ==, XMIT_WORDS + 1);
+    g_free(px);
+    card_quit(&c);
+}
+
+static void test_dsp_xmit_stream(void)
+{
+    for (unsigned k = 0; k < 3; k++) {
+        xmit_stream_run("", k * 70 * 1000);
+#ifdef CONFIG_DSP56300_JIT
+        xmit_stream_run(",x-dsp-exact=on", k * 70 * 1000);
+#endif
+    }
+}
+
+/*
+ * A timer the model does not count raises no event: Smoke leaves DSP 2's
+ * timer 0 enabled in a reserved mode on the prescaler clock. A core polling
+ * DSR with it so parks until the host's HF0; a deadline taken from such a
+ * timer woke it every 70 clocks.
+ */
+static void test_exact_uncounted_timer(void)
+{
+    Card c;
+    uint32_t prog[0x40] = { 0 }, out[4];
+    unsigned i = 0;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    PUT_QQ(prog, i, X_TLR0, 0);
+    PUT_QQ(prog, i, X_TCPR0, 35);
+    PUT_QQ(prog, i, X_TCSR0, 0xcfff8f);         /* TE, mode 8, PCE */
+    prog[i] = JCLR_PP(3, X_DSR);                /* HF0 */
+    prog[i + 1] = 0x100 + i;
+    i += 2;
+    PUT_PP(prog, i, X_DTXS, 0xbeef);
+    prog[i++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 1);
+    dsp_boot(&c, 1, 0x100, prog, i);
+    qtest_clock_step(c.qts, 1000 * 1000);
+    hp_write(&c, 1, HP_HCTR, 0x900 | 0x08);
+    qtest_clock_step(c.qts, 100 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
+    g_assert_cmphex(out[0], ==, 0xbeef);
+    g_test_message("wakes %" PRIu64 ", refills %" PRIu64,
+                   hdsp_u64(&c, "x-dsp-wakes"), hdsp_u64(&c, "x-dsp-refills"));
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-wakes"), <, 10);
+    card_quit(&c);
+}
+
+/*
+ * Network slots keep the sample clock exactly: DSP 2 receives two blocks of
+ * 14400 slots at three slots a frame (0.1 s each at 48 kHz) and reads its
+ * timer after each; the second took 8000000 clocks, 4000000 counts.
+ */
+static void test_exact_slot_clock(void)
+{
+    Card c;
+    uint32_t prog[0x40] = { 0 }, out[4];
+    unsigned i = 0;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    i = exact_prologue(prog, i);
+    PUT_QQ(prog, i, X_CRA0, 0x180000 | (2 << 12));
+    PUT_QQ(prog, i, X_RSMA0, 0xffff);
+    for (unsigned n = 0; n < 2; n++) {
+        PUT_PP(prog, i, X_DSR_CH(1), X_RX0);
+        PUT_PP(prog, i, X_DDR_CH(1), 0x400);
+        PUT_PP(prog, i, X_DCO_CH(1), 14400 - 1);
+        PUT_PP(prog, i, X_DCR_CH(1),
+               DCR(DRS_ESSI0_RX, DAM_NONE_NONE, SP_X, SP_X));
+        if (!n) {
+            PUT_QQ(prog, i, X_CRB0, 0x022000);      /* RE, network */
+        }
+        prog[i] = JCLR_PP(1, X_DSTR);
+        prog[i + 1] = 0x100 + i;
+        i += 2;
+        prog[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+        prog[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    }
+    prog[i++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 2);
+    dsp_boot(&c, 2, 0x100, prog, i);
+    qtest_clock_step(c.qts, 300 * 1000 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
+    g_test_message("block ends at counts %u and %u: %d from 4000000",
+                   out[0], out[1], (int)(out[1] - out[0] - 4000000));
+    g_assert_cmpint(abs((int)(out[1] - out[0] - 4000000)), <=, 4);
+    card_quit(&c);
+}
+
+/*
+ * Timer-driven DMA lands inside a REP at its own times: core 0's REP of
+ * 3000 reads X:$21 every pass, and timer 0's compares about 1000 and 2000
+ * clocks in copy X:$30, then X:$31, there; the last pass reads the second.
+ */
+static void test_exact_rep_event(void)
+{
+    Card c;
+    uint32_t prog[0x30] = { 0 }, out[4];
+    unsigned i = 0;
+    uint64_t steps;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    prog[i++] = 0x54f400;                           /* move #$111111,a1 */
+    prog[i++] = 0x111111;
+    prog[i++] = 0x543000;                           /* move a1,x:$30 */
+    prog[i++] = 0x54f400;                           /* move #$222222,a1 */
+    prog[i++] = 0x222222;
+    prog[i++] = 0x543100;                           /* move a1,x:$31 */
+    PUT_QQ(prog, i, X_TLR0, 0);
+    PUT_QQ(prog, i, X_TCPR0, 499);
+    PUT_PP(prog, i, X_DSR_CH(0), 0x30);
+    PUT_PP(prog, i, X_DDR_CH(0), 0x21);
+    PUT_PP(prog, i, X_DCO_CH(0), 1);
+    PUT_PP(prog, i, X_DCR_CH(0), DCR(DRS_TIMER0, DAM_NONE_INC, SP_X, SP_X));
+    PUT_QQ(prog, i, X_TCSR0, 0x201);
+    prog[i++] = 0x06b8ab;                           /* rep #3000 */
+    prog[i++] = 0x54a100;                           /* move x:$21,a1 */
+    prog[i++] = MOVEP_WR(REG_A1, X_DTXS);
+    prog[i++] = DSP_WAIT;
+
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    steps = hdsp_u64(&c, "x-dsp-steps");
+    qtest_clock_step(c.qts, 400 * 1000);
+    steps = hdsp_u64(&c, "x-dsp-steps") - steps;
+    g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
+    g_test_message("read 0x%06x, %" PRIu64 " steps", out[0], steps);
+    g_assert_cmphex(out[0], ==, 0x222222);
+    g_assert_cmpuint(steps, <, 100);                /* resumed compiled */
+    card_quit(&c);
+}
+
+/*
+ * A core whose REP block (3000 clocks) runs past a frame sync is not owed
+ * that overrun twice: each stretch makes progress, so 2 ms take about one
+ * refill per frame sync and slice (96 + 20), not hundreds that run nothing.
+ */
+static void test_exact_overrun_once(void)
+{
+    Card c;
+    uint32_t prog[] = { 0x06b8ab, 0x000008, JMP(0x100) }; /* REP #3000, INC A */
+    uint64_t refills;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, ARRAY_SIZE(prog));
+    refills = hdsp_u64(&c, "x-dsp-refills");
+    qtest_clock_step(c.qts, 2 * 1000 * 1000);
+    refills = hdsp_u64(&c, "x-dsp-refills") - refills;
+    g_test_message("refills in 2 ms: %" PRIu64, refills);
+    g_assert_cmpuint(refills, <=, 2 * (96 + 20));
     card_quit(&c);
 }
 
@@ -4373,6 +5420,7 @@ int main(int argc, char **argv)
     add_dsp("dsp/host-command-masked", test_dsp_host_command_masked);
     add_dsp("dsp/hi32-flags", test_dsp_hi32_flags);
     add_dsp("dsp/level-edges", test_dsp_level_edges);
+    add_dsp("dsp/unmask-latency", test_dsp_unmask_latency);
     /* A core up to the skew ahead can overrun the one-word ESSI1 chain. */
     qtest_add_func("/sgi-sonic-hdsp/dsp/essi-link", test_dsp_essi_link);
     add_dsp("dsp/essi1-idle-unlinked", test_dsp_essi1_idle_unlinked);
@@ -4439,6 +5487,7 @@ int main(int argc, char **argv)
     add_dsp("dsp/timer-overflow", test_timer_overflow);
     add_dsp("dsp/timer-dma-period", test_timer_dma_period);
     qtest_add_func("/sgi-sonic-hdsp/dsp/default-clock", test_dsp_default_clock);
+    qtest_add_func("/sgi-sonic-hdsp/dsp/xmit-stream", test_dsp_xmit_stream);
     add_dsp("dsp/host-command-priority-off",
             test_dsp_host_command_priority_off);
     add_dsp("dsp/boot-zero-count", test_dsp_boot_zero_count);
@@ -4449,6 +5498,8 @@ int main(int argc, char **argv)
     add_dsp("dsp/timer-irq-taken", test_dsp_timer_irq_taken);
     qtest_add_func("/sgi-sonic-hdsp/exact/flag-time", test_exact_flag_time);
     qtest_add_func("/sgi-sonic-hdsp/exact/irqc-time", test_exact_irqc_time);
+    qtest_add_func("/sgi-sonic-hdsp/exact/irqc-woken", test_exact_irqc_woken);
+    qtest_add_func("/sgi-sonic-hdsp/exact/dsp3-wake", test_exact_dsp3_wake);
     qtest_add_func("/sgi-sonic-hdsp/exact/write-order", test_exact_write_order);
     qtest_add_func("/sgi-sonic-hdsp/exact/host-event", test_exact_host_event);
     qtest_add_func("/sgi-sonic-hdsp/exact/watch-set", test_exact_watch_set);
@@ -4460,6 +5511,25 @@ int main(int argc, char **argv)
                    test_exact_two_word_poll);
     qtest_add_func("/sgi-sonic-hdsp/exact/parked-timer-dma",
                    test_exact_parked_timer_dma);
+    qtest_add_func("/sgi-sonic-hdsp/exact/slots-while-parked",
+                   test_exact_slots_while_parked);
+    qtest_add_func("/sgi-sonic-hdsp/exact/wake-pass", test_exact_wake_pass);
+    qtest_add_func("/sgi-sonic-hdsp/exact/card-lag", test_card_lag);
+    qtest_add_func("/sgi-sonic-hdsp/exact/overrun-once",
+                   test_exact_overrun_once);
+    qtest_add_func("/sgi-sonic-hdsp/exact/wake-behind-waiter",
+                   test_exact_wake_behind_waiter);
+    qtest_add_func("/sgi-sonic-hdsp/exact/access-clock",
+                   test_exact_access_clock);
+    qtest_add_func("/sgi-sonic-hdsp/exact/fit-steps", test_exact_fit_steps);
+    qtest_add_func("/sgi-sonic-hdsp/exact/rep-event", test_exact_rep_event);
+    qtest_add_func("/sgi-sonic-hdsp/exact/goal-fit", test_exact_goal_fit);
+    qtest_add_func("/sgi-sonic-hdsp/exact/workers", test_exact_workers);
+    qtest_add_func("/sgi-sonic-hdsp/exact/slot-clock", test_exact_slot_clock);
+    qtest_add_func("/sgi-sonic-hdsp/exact/poll-skip", test_exact_poll_skip);
+    qtest_add_func("/sgi-sonic-hdsp/exact/uncounted-timer",
+                   test_exact_uncounted_timer);
+    qtest_add_func("/sgi-sonic-hdsp/exact/host-read", test_exact_host_read);
     qtest_add_data_func("/sgi-sonic-hdsp/threads/refills",
                         THREADS ",x-dsp-sync=on", test_dsp_refills);
     add_dsp("dsp/essi0-pc1", test_dsp_essi0_pc1);
