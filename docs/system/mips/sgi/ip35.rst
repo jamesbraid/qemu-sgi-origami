@@ -279,9 +279,9 @@ Supported devices
 - BIC on the Origin 300 PCI expansion module: :doc:`hardware/bic`
 - SN1 router: :doc:`hardware/sn1-router`
 - Origin 300 PCI expansion module: :doc:`hardware/pci-expansion`
-- Origin 3000 :term:`bricks <brick>` and the :term:`NUMAlink` module, as reference compositions
-  only, including the I-brick's TSB12LV22 (:doc:`hardware/tsb12lv22`):
-  :doc:`hardware/bricks`
+- Origin 3000 :term:`bricks <brick>`, built by ``-M origin3000``, and the
+  :term:`NUMAlink` module, a reference composition, including the I-brick's
+  TSB12LV22 (:doc:`hardware/tsb12lv22`): :doc:`hardware/bricks`
 - R14000 processor: :doc:`hardware/r10000`
 - VPro graphics: :doc:`hardware/odyssey` and :doc:`hardware/graphics`
 - The IP53 board's devices: :ref:`sgi-ip53-devices`
@@ -465,9 +465,9 @@ Missing devices
 - The Origin 300 rear :term:`XIO` connector's graphics enclosure. The connector
   is modelled empty at crossbar port ``0xb``, an *approximation*.
 - The L2 controller and the NUMAlink module's USB path to it.
-- The Origin 3000 P-, X- and D-brick compositions and the Cx-brick
-  composition. They are reference models; no machine builds them. The
-  built systems are on :ref:`sgi-bricks`.
+- The Origin 3000 chained P-brick and D-brick compositions and the
+  Onyx 3400 composition. They are reference models; no machine builds them.
+  The built systems are on :ref:`sgi-bricks`.
 - The Fuel's DS1742W decode and the Origin 300 IO-8's timekeeper part.
   Both boards get an M48T35-compatible stand-in.
 - The IP53 board's missing devices are on :ref:`sgi-ip53-missing`.
@@ -1107,9 +1107,12 @@ Origin 3000 brick compositions
 
 The Origin 3000 servers are built from C-bricks, whose IP35 board
 carries a Bedrock, and separate I/O and router bricks
-(:doc:`hardware/bricks`). ``-M origin3000`` builds the Origin 3200, the
-Origin 3400, the Onyx 3000 and the Onyx 3400 with InfiniteReality3. The
-shared builder's rules for a brick composition are described here.
+(:doc:`hardware/bricks`). ``-M origin3000`` builds the Origin 3200 and its
+X-, P-, PX- and IX-brick variants, the Origin 3400 (one R-brick, two
+six-port R-bricks, two partitions), the Onyx 3000, the Onyx 3400 with
+InfiniteReality3, the Origin 3800 from 32 to 512 processors and the Origin
+3900 of one Cx-brick and of four to 32. The shared builder's rules for a
+brick composition are described here.
 
 An Origin 3000 C-brick's IP35 board has no XBridge: an XIO cable joins
 its Bedrock to port A or B of the XBridge in an I/O brick. The builder

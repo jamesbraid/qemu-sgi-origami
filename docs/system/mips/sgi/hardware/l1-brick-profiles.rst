@@ -745,7 +745,8 @@ only the pulses.
        when none is disabled. With a node disabled, each present, enabled
        node gets its own ``board-reset`` pulse and the disabled one is
        skipped. The machine joins ``board-reset`` to that node's Bedrock
-       alone; that join has no machine-level test.
+       alone; ``sn1/cross-node/cx-node-reset/*`` checks that join on an
+       Origin 3900.
    * - ``reset <n>``
      - The node's own ``board-reset`` pulse, a disabled node's too: the
        image's handler bypasses the iterator that skips disabled nodes. The
