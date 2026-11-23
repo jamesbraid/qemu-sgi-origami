@@ -23,6 +23,7 @@ scsi_ss.add(when: 'CONFIG_AIC1160_PCI', if_true: files('adaptec-aic1160.c'))
 scsi_ss.add(when: 'CONFIG_QLOGIC_ISP2200_PCI', if_true: files('qlogic-isp2200.c'))
 scsi_ss.add(when: 'CONFIG_SGI_DBRICK', if_true: files('sgi-dbrick.c'))
 scsi_ss.add(when: 'CONFIG_SGI_SCSI_CD', if_true: files('sgi-scsi-cd.c'))
+scsi_ss.add(when: 'CONFIG_WD33C93', if_true: files('wd33c93.c'))
 scsi_ss.add(when: 'CONFIG_VMW_PVSCSI_SCSI_PCI', if_true: files('vmw_pvscsi.c'))
 
 virtio_scsi_ss.add(files('virtio-scsi-dataplane.c'))

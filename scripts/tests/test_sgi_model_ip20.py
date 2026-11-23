@@ -59,13 +59,16 @@ class IP20CatalogueTests(unittest.TestCase):
              "node": 0, "serial": 0},
             {"name": "serial-2", "chardev": "serial_2",
              "kind": "second-port", "node": 0, "serial": 1}])
+        self.assertEqual(offering["scsi-adapters"], [
+            {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7],
+             "boot-target": 1}])
         # Nothing the machine does not model is offered.
-        for field in ("scsi-adapters", "networks", "resources", "settings",
-                      "setting-groups"):
+        for field in ("networks", "resources", "settings", "setting-groups"):
             self.assertEqual(offering[field], [])
 
     def test_fixed_inventory_and_population_are_required(self):
-        for identifier in ("mc", "hpc1", "int2", "scc", "rtc", "cpu0"):
+        for identifier in ("mc", "hpc1", "int2", "scc", "rtc", "scsi",
+                           "cpu0"):
             model = self.model()
             model["components"] = [c for c in model["components"]
                                    if c["id"] != identifier]

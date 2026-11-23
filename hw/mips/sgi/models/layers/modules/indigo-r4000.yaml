@@ -60,6 +60,14 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/dp8573a.rst#dp8573a]
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/hardware/dp8573a.rst#dp8573a"]
+    - id: scsi
+      name: WD33C93 SCSI controller
+      kind: storage-hba
+      parent: ip20-board
+      hardware_kind: wd33c93
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/wd33c93.rst#sgi-wd33c93]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/wd33c93.rst#sgi-wd33c93"]
     buses:
     - id: sysad
       name: Processor system interface

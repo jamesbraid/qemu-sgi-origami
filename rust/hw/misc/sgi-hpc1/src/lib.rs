@@ -5,6 +5,7 @@
 
 pub mod device;
 pub mod regs;
+pub mod scsi_dma;
 pub mod state;
 
 pub const TYPE_SGI_HPC1: &::std::ffi::CStr = c"sgi-hpc1";

@@ -97,7 +97,7 @@ impl Default for Regs {
 }
 
 /// The bytes an access of @size at @off takes from the word holding it.
-fn lane(off: u64, size: u32) -> (u32, u32) {
+pub(crate) fn lane(off: u64, size: u32) -> (u32, u32) {
     let shift = 8 * (4 - (off as u32 & 3) - size);
     ((u32::MAX >> (32 - 8 * size)) << shift, shift)
 }
@@ -109,6 +109,11 @@ impl Regs {
             eeprom: self.eeprom,
             ..Regs::default()
         };
+    }
+
+    /// Whether the SCSI channel's descriptors are little-endian words.
+    pub fn scsi_little(&self) -> bool {
+        self.endian & mask!(endian: scsi_little) != 0
     }
 
     pub fn led(&self) -> bool {

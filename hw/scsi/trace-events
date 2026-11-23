@@ -485,3 +485,8 @@ aic1160_lip_request(uint8_t val) "config 0x4b <- 0x%02x"
 aic1160_loop_init(unsigned tcb, uint64_t map) "LIP TCB %u, map buffer 0x%" PRIx64
 aic1160_residual(uint16_t handle, uint32_t fcp_dl, uint64_t transferred, uint64_t described, uint32_t ndesc) "handle 0x%04x fcp_dl %u transferred %" PRIu64 " described %" PRIu64 " descriptors %u"
 aic1160_done(uint16_t handle, uint8_t status, unsigned index, uint8_t pass) "handle 0x%04x status %u slot %u pass %u"
+
+# wd33c93.c
+wd33c93_register(bool write, unsigned index, uint8_t value) "write=%d register 0x%02x value 0x%02x"
+wd33c93_command(uint8_t command) "command 0x%02x"
+wd33c93_interrupt(uint8_t status) "status 0x%02x"

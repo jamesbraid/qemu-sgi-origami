@@ -1,0 +1,337 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-wd33c93:
+
+======================================
+WD33C93: SCSI bus interface controller
+======================================
+
+Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board.
+
+.. seealso::
+
+   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which
+   decodes the chip's two ports and owns the SCSI DMA channel that moves its
+   data, :doc:`int2`, which takes its interrupt, and :doc:`scsi-cdrom`, which
+   says how a CD-ROM on its bus must behave.
+
+The WD33C93 is Western Digital's SCSI bus interface controller. The Indigo's
+SCSI bus hangs on one, driven by the processor through two byte ports and by
+the HPC1's SCSI channel for bulk data. QEMU models it as ``wd33c93``
+(``hw/scsi/wd33c93.c``), a sysbus device that owns a QEMU SCSI bus named
+``scsi.0``, and the ``indigo-r4000`` machine wires it. The model is an initiator:
+it selects a target, steps through the bus phases and reports what the chip
+reports. Disks and a CD-ROM attach to the bus as ``scsi-hd`` and ``scsi-cd``
+devices.
+
+.. _sgi-wd33c93-sources:
+
+Sources
+=======
+
+The chip is from Western Digital's data sheet and application notes,
+:src:`wd-wd33c93a-nov1990`, cited by section. Where the ports sit, how the
+stock :term:`PROM` and the IRIX driver reset and use the chip and how its
+interrupt reaches the interrupt controller are from the reviewed
+reverse-engineering page ``devices/wd33c93`` of the chips repository at
+commit ``4dfe381e285335e955ddd98eadbe5c8594c08562`` and its open questions,
+``questions/ip20-wd33c93.md``. They rest on the IRIX 6.5 IP20 driver and
+kernel objects and a disassembly of the stock IP20 PROM, part 070-8116-004
+(:src:`ip20-prom-4.0.5`), and on the public NetBSD ``wd33c93`` driver. A fact
+the notes grade *established* from a shipped binary is a *software
+expectation* here: it shows what the software does, not what the chip does.
+Nothing has been measured on a board.
+
+.. _sgi-wd33c93-identity:
+
+Identity and placement
+======================
+
+The R3000 and R4000 Indigo boards carry a member of the WD33C93 family
+(*software expectation*). Which one the R4000 board fits is *unknown*: the
+PROM and the IRIX driver tell the plain part from the A and B parts only by
+the status after the Reset command, and a published NetBSD boot log of an
+R3000 Indigo names a WD33C93A (*observed*). The model is a WD33C93A
+(*approximation*): the Reset command answers ``0x01`` when own ID bit 3
+is set (:src:`wd-wd33c93a-nov1990 6.3.2`, *established*), register ``0x03``
+reads zero after it and register ``0x1a`` does not exist, so the queue tag
+register reads all ones and ignores writes (*established* for the A part).
+The board's clock is *unknown*; the model has no clock, so the selection
+timeout and the transfer period have no duration (*approximation*).
+
+The two ports are single bytes in the HPC1's window, at ``+0x122`` for the
+address register and the auxiliary status and ``+0x126`` for the data port,
+the byte in bits 15 to 8 of its 32-bit slot (*software expectation*). The
+model answers byte accesses at those two addresses. A halfword or word
+access is refused with a bus error and any other byte of the two slots reads
+zero, drops writes and is logged (*approximation*: the notes say what the
+HPC1 returns for them is *unknown*, and every shipped access is a byte at
+those two addresses). The model's 8-byte window lies over the HPC1's.
+
+.. _sgi-wd33c93-registers:
+
+Registers
+=========
+
+A write to the address port selects one of the chip's registers and a read
+of it gives the auxiliary status. Each access to the data port then reads or
+writes the selected register and moves the selection on by one, except for
+the data and command registers, which stay selected
+(:src:`wd-wd33c93a-nov1990 6.2.2`, *established*). The index keeps five bits.
+A register above ``0x1a`` reads ``0xff`` and drops writes
+(:src:`wd-wd33c93a-nov1990 6.1`, *established*).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 24 62
+
+   * - Index
+     - Register
+     - Model
+   * - ``0x00``
+     - own ID
+     - eight bits kept; bits 2 to 0 are the bus ID, bit 3 enables the
+       advanced features and the low four bits hold the CDB length for a
+       command group the chip does not know; read at a Reset command
+   * - ``0x01``, ``0x02``
+     - control, timeout
+     - kept; the control register's DMA mode field (bits 7 to 5) chooses DMA
+       or the data register for a data phase and its EDI bit (3) the
+       interrupts at the end of a Select-and-Transfer; a timeout of zero
+       makes a select to an absent target wait for ever
+   * - ``0x03`` to ``0x0e``
+     - CDB bytes 1 to 12
+     - kept
+   * - ``0x0f``
+     - target LUN
+     - the LUN of the Identify message; holds the target's status byte after
+       a Select-and-Transfer
+   * - ``0x10``
+     - command phase
+     - how far a Select-and-Transfer has got
+   * - ``0x11``
+     - synchronous transfer
+     - kept and not used: every transfer is asynchronous
+   * - ``0x12`` to ``0x14``
+     - transfer count
+     - 24 bits, most significant first; counts down as bytes move; holds the
+       bytes not moved when a command ends
+   * - ``0x15``, ``0x16``
+     - destination ID, source ID
+     - kept; the destination ID's bits 2 to 0 name the target and bit 6 the
+       expected data direction; source ID bit 7 sets the disconnect
+       privilege in the Identify message
+   * - ``0x17``
+     - SCSI status
+     - the cause of the last interrupt; a read clears the interrupt
+   * - ``0x18``
+     - command
+     - a write runs a command; no auto-increment
+   * - ``0x19``
+     - data
+     - the host end of a programmed transfer; no auto-increment
+
+(*established* for the registers and their roles, from
+:src:`wd-wd33c93a-nov1990 6.2`; *approximation* for the fields the model
+ignores.)
+
+The auxiliary status register shows the interrupt (bit 7), last command
+ignored (6), busy (5), command in progress (4), parity error (1) and data
+buffer ready (0) (:src:`wd-wd33c93a-nov1990 6.2.1`, *established*). The model
+sets busy while a Level II command runs, never sets command in progress for
+more than the write that starts a command and never sets parity error
+(*approximation*). A command written while the interrupt is set is ignored
+and sets last command ignored, and a command accepted clears it
+(:src:`wd-wd33c93a-nov1990 6.2.20`, *established*).
+
+.. _sgi-wd33c93-reset:
+
+Reset
+=====
+
+The Reset command clears registers ``0x01`` to ``0x16`` and the command
+register but not own ID, samples own ID for the advanced features, raises the
+interrupt and sets the SCSI status to ``0x01`` with own ID bit 3 set and
+``0x00`` without it (:src:`wd-wd33c93a-nov1990 6.3.2`, *established*; the PROM
+and the IRIX driver both depend on the value, *software expectation*). The
+model raises the interrupt in the write that carries the command, so the
+stock PROM's wait, which reads the auxiliary status for the interrupt up to
+125 times, sees it at once (*software expectation*: the wait at ``0xbfc168cc``
+of :src:`ip20-prom-4.0.5`). The first read of the status register then clears
+the interrupt. The wait is the one behind the PROM's "controller didn't
+reset correctly" and the "SCSI controller diagnostic" failure: they mean the
+interrupt never rose, whatever the status.
+
+A high level on the HPC1's SCSI reset line, the channel's control bit 0
+(:ref:`sgi-hpc1-scsi`), is the master reset: own ID clears, the status clears
+and the interrupt is set, so the auxiliary status reads ``0x80``
+(*inferred*: the notes read it from the NetBSD probe). The A part's master
+reset clears only own ID, where the WD33C93's cleared every register
+(:src:`wd-wd33c93a-nov1990`, application note E062-B, difference 23,
+*established*), so the model keeps the other registers. The address register's
+selection after a master reset is *unknown*; the model keeps it and ends any
+selected connection (*approximation*). Whether it also drives
+the SCSI reset signal is *unknown*; the model leaves the targets alone. The
+machine's reset does the same, and resets a CD-ROM's block length as every SGI
+adapter does (:doc:`scsi-cdrom`).
+
+.. _sgi-wd33c93-commands:
+
+Commands
+========
+
+The model runs these commands (*software expectation* for the set, from the
+notes; the command codes and their effects are *established* by
+:src:`wd-wd33c93a-nov1990 7`).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 26 58
+
+   * - Code
+     - Command
+     - Model
+   * - ``0x00``
+     - Reset
+     - as above
+   * - ``0x01``
+     - Abort
+     - drops the request in flight and raises ``0x28`` plus the phase that
+       was presented, ``0x22`` when no target was selected
+   * - ``0x02``
+     - Assert ATN
+     - accepted and logged once; the target never sees it (*approximation*)
+   * - ``0x03``
+     - Negate ACK
+     - after a message in, the target goes bus free and the status is
+       ``0x85``
+   * - ``0x04``
+     - Disconnect
+     - drops the target; no interrupt
+   * - ``0x06``, ``0x07``
+     - Select with and without ATN
+     - status ``0x11``, then ``0x8e`` (message out) or ``0x8a`` (command)
+       once the first is read; ``0x42`` for an absent target when the
+       timeout register is not zero
+   * - ``0x08``, ``0x09``
+     - Select-and-Transfer
+     - the whole command in one interrupt, below
+   * - ``0x20``, ``0xa0``
+     - Transfer Info, and one byte
+     - moves the bytes of one bus phase, below
+   * - others
+     - target-mode and Translate Address
+     - status ``0x40``, invalid command; each code is logged once
+
+A Select-and-Transfer sends the Identify message (``0x80`` plus the LUN,
+plus ``0x40`` when source ID bit 7 is set), sends the CDB from the registers
+(six, ten or twelve bytes by group, and for any other group the own ID
+register's low four bits in advanced mode and six otherwise), moves the data
+phase through the SCSI DMA channel for as many bytes as the transfer count
+says, reads the status byte into the target LUN register and the command
+complete message, then raises ``0x16``. The command phase register steps
+through ``0x10``, ``0x20``, ``0x30`` plus the CDB length, ``0x46`` when the
+count reaches zero, ``0x50`` and ``0x60`` (all :src:`wd-wd33c93a-nov1990
+7.6.1`, *established*). A target that goes to the status phase before the count
+reaches zero ends the command with ``0x4b`` and the count holding what was
+not moved; writing ``0x46`` to the command phase register and issuing the
+command again goes on to the status phase. A target that wants data when the
+count is zero, or a data direction that differs from the destination ID's bit 6
+in advanced mode, ends it with ``0x48`` or ``0x49``
+(:src:`wd-wd33c93a-nov1990 6.2.19`, *established*). With the control register's EDI bit set the
+command ends with that one interrupt, and with it clear a second one, ``0x85``,
+follows the first (:src:`wd-wd33c93a-nov1990 7.6.1`, *established*).
+
+A Transfer Info moves the bytes of the phase the target presents: the count
+in the transfer count register, or one byte with the single-byte bit. The
+command, message and status phases go through the data register, one byte
+for each access while the data buffer ready bit is set. A data phase goes
+through the DMA channel when the control register's DMA mode is not zero and
+through the data register otherwise. It ends with ``0x18`` plus the next phase
+(``0x1a`` after the message-out phase, for example), or with ``0x20`` after a
+message in, which the host accepts with Negate ACK
+(:src:`wd-wd33c93a-nov1990 7.5` and ``7.4.5``, *established*).
+
+The model has no disconnect, reselection or save data pointers message: the
+targets QEMU provides never ask, so the intermediate disconnect and
+reselection interrupts never occur (*approximation*). One request is in flight
+at a time.
+
+.. _sgi-wd33c93-dma:
+
+Data and interrupt
+==================
+
+The chip asks for or offers data on its DMA request line and the HPC1's SCSI
+channel answers (:ref:`sgi-hpc1-scsi`). The model has the chip call the
+channel with a buffer and a direction and the channel return how many bytes
+moved. A short count means the channel stopped, so the chip waits until the
+channel starts again, signalled by the HPC1's DMA line (*approximation*: the
+data sheet's request and acknowledge handshake, and its 12-byte FIFO, are not
+modelled). The HPC1 raises no interrupt of its own for SCSI; the chip's
+interrupt request goes to the interrupt controller's local interrupt 0, bit
+2, and follows the auxiliary status's interrupt bit (*software expectation*
+for the line; *inferred* that the HPC1 neither gates nor latches it). The
+chip's interrupt is not acknowledged at the interrupt controller: reading the
+SCSI status register drops it.
+
+.. _sgi-wd33c93-bus:
+
+SCSI bus
+========
+
+The bus is a QEMU SCSI bus named ``scsi.0`` with targets 0 to 7 and LUNs 0 to
+7. The chip's own ID is the own ID register's bits 2 to 0, zero by default
+(the ``scsihostid`` the PROM and IRIX use, *software expectation*). A
+CD-ROM attached to it is a ``scsi-cd`` with the SGI quirks of
+:doc:`scsi-cdrom`. The older PROM of the Indigo reads a CD-ROM only at 512-byte
+blocks (*software expectation*, from the notes cited on :doc:`scsi-cdrom`
+that older machines need a drive already at 512): with the drive at its
+power-on 2048 bytes the PROM sends MODE SELECT for 512 and then stops with
+"execute format error" without reading the file, so the model's CD-ROM
+must be attached with ``logical_block_size=512`` and ``physical_block_size=512``
+(*observed*, on the model).
+
+.. _sgi-wd33c93-migration:
+
+Migration
+=========
+
+The registers, the bus phase and the host command in progress migrate in
+version 1 of the device's state. A request in flight does not: saving a
+machine while one runs fails, and a machine saved between commands restores
+whole (*approximation*).
+
+.. _sgi-wd33c93-model-limits:
+
+Model limits
+============
+
+- The chip revision, clock and the effect of the SCSI reset are *unknown*.
+- No disconnect or reselection, no synchronous transfers, no target mode, no
+  parity, no Translate Address, no queue tags and no FIFO.
+- Assert ATN is accepted and has no effect, and is logged once.
+- A register above ``0x19`` reads ``0xff`` and drops writes, each logged once
+  (*approximation*).
+- A Select-and-Transfer's data phase always uses the DMA channel, whatever
+  the control register's DMA mode.
+- One request in flight; no migration of one.
+
+.. _sgi-wd33c93-tests:
+
+Tests
+=====
+
+``tests/qtest/sgi-wd33c93-test.c`` starts the ``indigo-r4000`` machine on a
+stand-in PROM, a disk image and a CD-ROM image and drives the chip through the
+HPC1's ports. It checks the reset status and its interrupt, the register
+auto-increment and the registers the reset keeps and clears, last command
+ignored, INQUIRY, TEST UNIT READY, REQUEST SENSE, READ CAPACITY, READ(6),
+READ(10) and WRITE(10) with real DMA through descriptor chains of both
+strides, a short transfer and its resume, a Select-and-Transfer to an absent
+target, a transfer that waits for the channel to start, Select with ATN and
+Transfer Info with the data register, the interrupt line in the interrupt
+controller, Abort, the channel's registers and the DMA it refuses, the refused
+byte lanes and a migration. The stock
+PROM's SCSI diagnostic is checked by running the stock image, which the tests
+do not ship.

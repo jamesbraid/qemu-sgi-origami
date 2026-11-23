@@ -62,6 +62,13 @@ static char *write_prom(const char *name, const uint32_t *code, size_t words)
 }
 
 /* Under the qtest accelerator the virtual clock moves only when we step it. */
+/* Read the SCSI chip's reset interrupt away: this test drives INT2 alone. */
+static void scsi_quiet(QTestState *qts)
+{
+    qtest_writeb(qts, INT2 - 0x1c0 + 0x122, 0x17);
+    qtest_readb(qts, INT2 - 0x1c0 + 0x126);
+}
+
 static QTestState *start(const char *extra)
 {
     g_autofree char *prom = write_prom("spin.bin", spin_code,
@@ -69,6 +76,7 @@ static QTestState *start(const char *extra)
     QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s %s", prom, extra);
 
     qtest_irq_intercept_out_named(qts, PATH, "sysbus-irq");
+    scsi_quiet(qts);
     return qts;
 }
 
@@ -137,6 +145,7 @@ static void test_registers(void)
     /* Reset clears the registers; source levels belong to their devices. */
     source(qts, SRC_LOCAL0, 5, 1);
     qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    scsi_quiet(qts);
     g_assert_cmphex(rd(qts, INT2_LOCAL0_MASK_OFFSET), ==, 0);
     g_assert_cmphex(rd(qts, INT2_VME1_MASK_OFFSET), ==, 0);
     g_assert_cmphex(rd(qts, INT2_PORT_CONFIG_OFFSET), ==, 0);

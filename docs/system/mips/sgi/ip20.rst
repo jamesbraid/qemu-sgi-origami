@@ -11,10 +11,11 @@ board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
 controller is modelled (:doc:`hardware/mc`), and so are the interrupt
 controller and timer (:doc:`hardware/int2`) and the serial controllers
-(:doc:`hardware/z85c30`) and the real-time clock (:doc:`hardware/dp8573a`).
-Its SCSI and network chips and most of its I/O controller are not: their
-address ranges answer through logging placeholders, so the PROM runs until
-it first needs one of them.
+(:doc:`hardware/z85c30`), the real-time clock (:doc:`hardware/dp8573a`), and
+the SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`).
+Its network chip and most of its I/O controller are not: their address
+ranges answer through logging placeholders, so the PROM runs until it first
+needs one of them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -301,7 +302,11 @@ Components and connections
        the published sources naming two
      - yes, :doc:`hardware/dp8573a`, as the DP8573A
      - *unknown*
-   * - SCSI and Ethernet controllers
+   * - SCSI controller
+     - a WD33C93 behind the HPC1 (:doc:`hardware/wd33c93`)
+     - yes
+     - *software expectation*
+   * - Ethernet controller
      - behind the HPC1
      - no
      - *software expectation*
@@ -407,9 +412,10 @@ register at offset ``0xac`` that the PROM's first HPC1 test walks a bit
 through (:doc:`hardware/hpc1`), so the PROM passes it. It then tests the
 serial controllers (:doc:`hardware/z85c30`) and prints on the console
 channel, its power-on test messages first, through the control port. On the
-model, with that channel attached, the PROM rewrites its blank NVRAM, reports
-failed SCSI and keyboard and mouse tests, waits at a prompt for a key, then
-offers its maintenance menu and :term:`Command Monitor` on the serial line.
+model, with that channel attached, the PROM rewrites its blank NVRAM, passes
+its SCSI test and lists the disks and CD-ROM on the bus in ``hinv``, reports
+failed keyboard and mouse tests, waits at a prompt for a key, then offers its
+maintenance menu and :term:`Command Monitor` on the serial line.
 
 The PROM measures the processor's speed by timing a counted loop against
 INT2's timer. It accepts a count of 20 to 400 timer ticks and tries ten
@@ -532,5 +538,4 @@ Open questions
 - What the memory controller's interrupt lines 4 and 5 carry, and which part
   raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
 - The registers behind the HPC1 whose absence fails the PROM's tests: the
-  SCSI chip's and the keyboard and mouse channels'. No reviewed page
-  describes them.
+  keyboard and mouse channels'. No reviewed page describes them.

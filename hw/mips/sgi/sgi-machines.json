@@ -6001,7 +6001,22 @@
       "product": "indigo-r4000",
       "prom-dialogue": "none",
       "resources": [],
-      "scsi-adapters": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "type": "scsi"
+        }
+      ],
       "serial-lines": [
         {
           "chardev": "serial_1",

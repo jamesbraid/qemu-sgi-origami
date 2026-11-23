@@ -90,6 +90,7 @@ docs/system/mips/sgi/hardware/hpc1.rst
 docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/z85c30.rst
 docs/system/mips/sgi/hardware/dp8573a.rst
+docs/system/mips/sgi/hardware/wd33c93.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
@@ -1459,6 +1460,11 @@ tests/qtest/sgi-indigo-r4000-scc-test.c
 tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-mc-test.c
+tests/qtest/sgi-wd33c93-test.c
+hw/scsi/wd33c93.c
+include/hw/scsi/wd33c93.h
+include/hw/misc/sgi-hpc1.h
+rust/hw/misc/sgi-hpc1/src/scsi_dma.rs
 tests/qtest/sgi-mc-regs.h
 include/hw/misc/sgi-mc.h
 tests/qtest/sgi-hpc1-regs.h
