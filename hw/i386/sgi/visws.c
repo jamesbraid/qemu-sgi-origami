@@ -37,6 +37,7 @@
 #include "sgi-cobalt.h"
 #include "sgi-cobalt-engine.h"
 #include "sgi-lithium.h"
+#include "lithium.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
@@ -272,14 +273,14 @@ static void visws_init(MachineState *machine)
     for (unsigned i = 0; i < SGI_LITHIUM_LINES; i++) {
         qdev_connect_gpio_out(lithium, i, qdev_get_gpio_in(cobalt, i));
     }
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_WINDOW_A, SGI_LITHIUM_WINDOW_A_BASE);
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_WINDOW_B, SGI_LITHIUM_WINDOW_B_BASE);
+    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_WINDOW_A, LITHIUM_PCI_A_PHYS);
+    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_WINDOW_B, LITHIUM_PCI_B_PHYS);
     sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_PCI_MEM_A,
-                    SGI_LITHIUM_PCI_MEM_A_BASE);
+                    LITHIUM_BRIDGE_A_PCI_MEM_PHYS);
     sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_PCI_MEM_B,
-                    SGI_LITHIUM_PCI_MEM_B_BASE);
+                    LITHIUM_BRIDGE_B_PCI_MEM_PHYS);
     sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_GENERATION,
-                    SGI_LITHIUM_GENERATION_BASE);
+                    LITHIUM_STAMP_PHYS);
     /*
      * The configuration ports go in first: the PIIX4's reset port, 0xcf9,
      * lies inside bridge B's window and has to win over the address port.
@@ -296,13 +297,13 @@ static void visws_init(MachineState *machine)
                               OBJECT(audio));
     sysbus_realize_and_unref(abd, &error_fatal);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_REGS,
-                    SGI_LITHIUM_AUDIO_REGS_BASE);
+                    LITHIUM_AUDIO_PHYS);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_SILENCE,
-                    SGI_LITHIUM_AUDIO_SILENCE_BASE);
+                    LITHIUM_AUDIO_PAGE1);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WORDS,
-                    SGI_LITHIUM_AUDIO_WORDS_BASE);
+                    LITHIUM_AUDIO_PAGE2);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WINDOW,
-                    SGI_LITHIUM_AUDIO_WINDOW_BASE);
+                    LITHIUM_TABLE_WINDOW_PHYS);
 
     object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
     object_property_set_link(OBJECT(arsenic), "dma-memory", OBJECT(memory),
