@@ -402,7 +402,9 @@ display writes (*software expectation*, PROM 1.1005):
      - Write the cursor colours ``0xffffff00`` (``0x70008``) and ``0xff000000``
        (``0x7000c``), then 0 to ``0x70000``, then copy a 128-byte glyph to
        ``0x78000`` and zero ``0x78080`` to ``0x780fc``, and write 0 to
-       ``0x70004`` last. The cursor stays off.
+       ``0x70004`` last. The cursor stays off in this routine. A later routine
+       switches it on: at the diagnostic screen ``0x70000`` reads
+       ``0x01200280`` and ``0x70004`` reads 1 (PROM 1.1005 on the model).
 
 The timing step writes, in this order, with ``Ht`` and ``Vt`` the totals and
 ``hbs``, ``hbe``, ``hss``, ``hse``, ``vbs``, ``vbe``, ``vss``, ``vse`` the
@@ -481,6 +483,17 @@ capture block in this routine (*software expectation*, PROM 1.1005). A later
 routine writes ``0xffffff`` to ``0x10020`` and ``0x10024`` and the complement of
 the word at ``0xca000000`` back to it, which is the acknowledge SGI's retrace
 handler uses.
+
+The PROM's colour map
+---------------------
+
+At the diagnostic screen entries 0 to 10 of the colour map read, as
+``R << 24 | G << 16 | B << 8``, ``0x00000000``, ``0xff000000``,
+``0x00ff0000``, ``0xffff0000``, ``0x0000ff00``, ``0xff00ff00``,
+``0x00ffff00``, ``0xffffff00``, ``0x7f9ebf00``, ``0x0000ff00`` and
+``0x0000ff00``, and the gamma map holds the identity ramp ``i * 0x01010100``
+(PROM 1.1005 on the model). The report's text is index 7 on
+index 10, white on blue, and index 8 is the grey-blue of its background art.
 
 Console frame buffer
 --------------------
