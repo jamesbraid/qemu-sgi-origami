@@ -4,7 +4,7 @@
 
 use crate::rendering_engine as g;
 
-pub const WINDOW_SIZE: u64 = 0x19000;
+pub const WINDOW_SIZE: u64 = g::WINDOW_SIZE as u64;
 
 pub const TLB_BASE: u64 = g::tlb_entry::OFFSET;
 pub const TLB_ENTRIES: usize = g::tlb_entry::COUNT as usize;

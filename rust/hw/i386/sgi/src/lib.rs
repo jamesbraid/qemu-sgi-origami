@@ -18,3 +18,4 @@ mod tests;
 
 pub use engine::{Engine, STATE_WORDS};
 pub use mem::{LogKind, Memory};
+pub use regs::WINDOW_SIZE;

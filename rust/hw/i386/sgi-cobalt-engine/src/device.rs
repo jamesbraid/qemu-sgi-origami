@@ -13,7 +13,7 @@ use common::{prelude::*, Opaque, Zeroable};
 use hwcore::{bindings::Property, prelude::*, DevicePropertiesImpl};
 use migration::{self, prelude::*};
 use qom::prelude::*;
-use sgi_cobalt_engine::{fault::Fault, Engine, LogKind, Memory, STATE_WORDS};
+use sgi_cobalt_engine::{fault::Fault, Engine, LogKind, Memory, STATE_WORDS, WINDOW_SIZE};
 use system::{
     bindings::{
         address_space_destroy, address_space_init, address_space_rw, AddressSpace, MemTxResult,
@@ -24,7 +24,6 @@ use system::{
 };
 use util::prelude::*;
 
-const REGS_SIZE: u64 = 0x19000;
 const APERTURE_SIZE: u64 = 16 << 20;
 /// The `MemTxResult` of a transaction that worked; the bindings do not
 /// export it.
@@ -238,7 +237,7 @@ impl EngineState {
             &mut uninit_field_mut!(*this, regs_mr),
             &REGS_OPS,
             "sgi-cobalt-engine",
-            REGS_SIZE,
+            WINDOW_SIZE,
         );
         MemoryRegion::init_io(
             &mut uninit_field_mut!(*this, pool_mr),
