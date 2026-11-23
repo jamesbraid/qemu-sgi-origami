@@ -514,6 +514,10 @@ none``). The picture is what the registers describe at that moment
   512 bytes apart from the address in 31:9. Otherwise 31:9 gives a list of
   16-bit tile numbers, one per tile, row by row. Tile ``n`` is at
   ``n << 16`` and holds 128 lines of 512 bytes, as the tile geometry above.
+  Only RAM is fetched: a line, tile list or tile that is not RAM, an entry
+  with bit 15 set on a machine with under 2 GiB for one, reads as zero and is
+  logged once as a guest error (*approximation*; what the hardware fetches
+  there is *unknown*).
 - **Pixels.** The depth in ``0x30000`` bits 14:13 and the type in bits 4:2 of
   the first mode word at ``0x48000`` give the format, and the mode word's
   buffer mode must be 3. 8 bits with type 0 is an index into the colour map

@@ -337,8 +337,9 @@ fn fetch_row(
     }
     let line = (y % TILE_LINES * TILE_BYTES) as u64;
     for (column, chunk) in out.chunks_mut(TILE_BYTES).enumerate() {
+        // A tile that is not RAM reads as zero; the rest of the line stays.
         if !read(tiles[column] + line, chunk) {
-            return false;
+            chunk.fill(0);
         }
     }
     true
