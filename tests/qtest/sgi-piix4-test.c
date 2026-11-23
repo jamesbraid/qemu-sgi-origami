@@ -198,6 +198,16 @@ static void pm_base(void)
     qtest_quit(qts);
 }
 
+static void pm_interrupt_pin(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(cfg_read8(qts, 3, A_F3_INTPN), ==, 0);
+    qtest_system_reset(qts);
+    g_assert_cmphex(cfg_read8(qts, 3, A_F3_INTPN), ==, 0);
+    qtest_quit(qts);
+}
+
 static void gpi(void)
 {
     QTestState *qts = start("-global sgi-piix4-isa.gpi-value=0x00fc8125");
@@ -483,6 +493,7 @@ int main(int argc, char **argv)
     tmp_dir = g_dir_make_tmp("sgi-piix4-test-XXXXXX", NULL);
     qtest_add_func("/sgi-piix4/reset-state", reset_state);
     qtest_add_func("/sgi-piix4/pm-base", pm_base);
+    qtest_add_func("/sgi-piix4/pm-interrupt-pin", pm_interrupt_pin);
     qtest_add_func("/sgi-piix4/gpi", gpi);
     qtest_add_func("/sgi-piix4/gpo", gpo);
     qtest_add_func("/sgi-piix4/firmware-writes", firmware_writes);

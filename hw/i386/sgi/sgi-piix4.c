@@ -461,6 +461,7 @@ static const TypeInfo sgi_piix4_info = {
  * register holds 15:4 and the PROM writes 0xfd0, so the window landed on the
  * Super I/O's ports at 0xfc0. Only the base calculation differs.
  */
+static void (*parent_pm_realize)(PCIDevice *dev, Error **errp);
 static PCIConfigWriteFunc *parent_pm_config_write;
 static const VMStateDescription *parent_pm_vmsd;
 static VMStateDescription sgi_pm_vmstate;
@@ -490,11 +491,25 @@ static int sgi_pm_post_load(void *opaque, int version_id)
     return ret;
 }
 
+static void sgi_pm_realize(PCIDevice *dev, Error **errp)
+{
+    ERRP_GUARD();
+
+    parent_pm_realize(dev, errp);
+    if (*errp) {
+        return;
+    }
+    /* The specification update says INTPN is not implemented and reads 0. */
+    dev->config[A_F3_INTPN] = 0;
+}
+
 static void sgi_pm_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(oc);
 
+    parent_pm_realize = k->realize;
+    k->realize = sgi_pm_realize;
     parent_pm_config_write = k->config_write;
     k->config_write = sgi_pm_config_write;
     parent_pm_vmsd = dc->vmsd;
