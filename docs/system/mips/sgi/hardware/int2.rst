@@ -65,9 +65,9 @@ expectation*; the kernel only ever uses byte loads and stores). The
 model keeps the same byte lane: a register slot's other three bytes are
 not registers.
 
-The model's device is a separate region mapped over the HPC1 logging
-placeholder (:ref:`sgi-ip20-model-limits`), so only INT2's 64 bytes stop
-logging as unimplemented.
+The model's device is a separate region mapped over the HPC1's window
+(:doc:`hpc1`), so INT2's 64 bytes answer as INT2 and the rest of the window
+as the HPC1.
 
 .. _sgi-int2-registers:
 

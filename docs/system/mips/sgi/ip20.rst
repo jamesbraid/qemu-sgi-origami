@@ -169,7 +169,8 @@ Components and connections
    * - First peripheral controller (HPC1)
      - PBUS host: SCSI and Ethernet DMA, the serial EEPROM, and the devices
        listed below
-     - no
+     - in part, :doc:`hardware/hpc1`: the endian byte, the parallel buffer
+       pointer, the EEPROM and the board revision
      - *software expectation*
    * - Interrupt controller (INT2) and timer
      - two local interrupt lines and two timer lines, forwarded to the
@@ -195,9 +196,9 @@ Components and connections
      - no
      - *established*
 
-The model builds the processor, the memory controller with its memory, INT2
-and the PROM. Every other chip is an address range that logs the guest's
-access (:ref:`sgi-ip20-model-limits`).
+The model builds the processor, the memory controller with its memory, the
+first HPC1's core, INT2 and the PROM. Every other chip is an address range
+that logs the guest's access (:ref:`sgi-ip20-model-limits`).
 
 .. _sgi-ip20-address-map:
 
@@ -287,10 +288,11 @@ controller's control, timing and bank registers, sizes memory by probing
 each bank, clears memory with the controller's DMA engine and then tests
 and starts the I/O (*software expectation*, :src:`ip20-prom-4.0.5`
 ``0xbfc003c0``-``0xbfc00bb8``). The model's memory controller answers those
-stores and the counter the PROM waits on. The HPC1 range is a placeholder
-that reads zero and keeps no write, so on the model the PROM stops at its
-first test of an HPC1 register: it stores ``0x08000000`` to the register at
-offset ``0xac``, the placeholder reads zero back and the PROM spins.
+stores and the counter the PROM waits on. The model's HPC1 keeps the
+register at offset ``0xac`` that the PROM's first HPC1 test walks a bit
+through (:doc:`hardware/hpc1`), so the PROM passes it. It then tests the
+serial controller, which has no model, and waits for that controller's
+transmit-empty bit at offset ``0xd13``.
 
 The machine takes the image as ``-bios``. The catalogue's firmware record
 names its size and SHA-256. The image is neither shipped with QEMU nor
@@ -311,13 +313,16 @@ Model limits
 - The model maps its RAM through the memory controller's bank registers, so
   main memory is absent until the PROM programs a bank. It also maps the
   first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``,
-  INT2 at ``0x1fb801c0`` and nothing else.
-- The graphics slot, both GIO slots, the second HPC1 and the first HPC1 with
-  its PBUS are each one logging placeholder (``unimplemented-device``): a read returns zero, a write is
-  discarded and each access is logged with ``LOG_UNIMP``. No access is
-  silently accepted. Each placeholder is an *approximation*: the real
-  ranges answer with chip registers. INT2's 64 bytes lie inside the first
-  HPC1's placeholder and take precedence over it.
+  the first HPC1 at ``0x1fb80000``, INT2 at ``0x1fb801c0`` and nothing else.
+- The graphics slot and both GIO slots are each one logging placeholder
+  (``unimplemented-device``): a read returns zero, a write is discarded and
+  each access is logged with ``LOG_UNIMP``. No access is silently accepted.
+  Each placeholder is an *approximation*: the real ranges answer with chip
+  registers.
+- The first HPC1 models four registers and logs the rest of its window as
+  placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
+  third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes lie
+  inside the first HPC1's window and take precedence over it.
 - The EISA ranges, the reserved ranges and the part of the PROM window past
   the image are unmapped, so an access bus-errors. A real board's answer
   there is *unknown*.
@@ -364,8 +369,9 @@ with no PROM, a PROM of another size, ``-kernel``, an ``emu-id`` above 4095
 or a memory size the catalogue does not list. It also checks that a raised INT2
 source takes IP2 only once the memory controller's interrupt-enable bit is
 set, and that the controller's bank word reads back. It starts no stock PROM.
-:ref:`sgi-mc-tests` covers the memory controller and
-``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`).
+:ref:`sgi-mc-tests` covers the memory controller,
+``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`) and
+``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`).
 
 .. _sgi-ip20-unknowns:
 
@@ -387,5 +393,5 @@ Open questions
   from (:ref:`sgi-ip20-identity`).
 - What the memory controller's interrupt lines 4 and 5 carry, and which part
   raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
-- The registers of HPC1, which the PROM needs next. No reviewed page
-  describes them.
+- The registers behind the HPC1 that the PROM needs next, starting with the
+  serial controller's. No reviewed page describes them.

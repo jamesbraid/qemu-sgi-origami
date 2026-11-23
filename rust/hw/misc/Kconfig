@@ -5,5 +5,8 @@ config X_SGI_BIC_BOARD_INTERFACE_RUST
 config X_SGI_MC_RUST
     bool
 
+config X_SGI_HPC1_RUST
+    bool
+
 config X_SGI_INT2_RUST
     bool

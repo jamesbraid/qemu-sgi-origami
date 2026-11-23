@@ -2,9 +2,9 @@
 /* Copyright (c) 2026 James Braid */
 /*
  * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
- * memory, the interrupt controller and the stock boot PROM. HPC1 and the
- * chips behind it are placeholders that log every guest access. Parts the
- * catalogue lists come from it; the board is described in
+ * memory, the interrupt controller, the first HPC1 and the stock boot PROM.
+ * The chips behind the HPC1 are placeholders that log every guest access.
+ * Parts the catalogue lists come from it; the board is described in
  * docs/system/mips/sgi/ip20.rst.
  */
 #include "qemu/osdep.h"
@@ -33,6 +33,10 @@
 #define INDIGO_RAM_ALIAS  (512 * KiB)
 #define INDIGO_PROM_BASE  0x1fc00000ULL
 #define INDIGO_INT2_BASE  0x1fb801c0ULL
+#define INDIGO_HPC1_BASE  0x1fb80000ULL
+/* The second and third HPC1 slots, empty on this model. */
+#define INDIGO_HPC1_SECOND_BASE 0x1fb00000ULL
+#define INDIGO_HPC1_THIRD_BASE  0x1f980000ULL
 
 typedef struct IndigoMachineState {
     MachineState parent;
@@ -52,8 +56,6 @@ static const struct {
     { "indigo.graphics-slot", 0x1f000000, 4 * MiB },
     { "indigo.gio-slot0", 0x1f400000, 2 * MiB },
     { "indigo.gio-slot1", 0x1f600000, 4 * MiB },
-    { "indigo.hpc1-second", 0x1fb00000, 512 * KiB },
-    { "indigo.hpc1", 0x1fb80000, 512 * KiB },
 };
 
 static const SGIModelNode *indigo_node(void)
@@ -62,8 +64,25 @@ static const SGIModelNode *indigo_node(void)
 }
 
 /*
- * INT2 overlays the HPC1 placeholder; the MC forwards its four outputs to IP2
- * to IP5. The MC's graphics-DMA output is INT2's local 0 bit 4.
+ * An HPC1 window at @base. An empty slot bus-errors, which is how software
+ * finds out a controller is absent. The window sits below INT2's 64 bytes
+ * and above the GIO slot placeholder it may lie in.
+ */
+static void indigo_create_hpc1(MachineState *machine, const char *name,
+                               hwaddr base, bool present)
+{
+    DeviceState *hpc1 = qdev_new("sgi-hpc1");
+    SysBusDevice *sbd = SYS_BUS_DEVICE(hpc1);
+
+    qdev_prop_set_bit(hpc1, "present", present);
+    object_property_add_child(OBJECT(machine), name, OBJECT(hpc1));
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map_overlap(sbd, 0, base, -1);
+}
+
+/*
+ * INT2 overlays the first HPC1's window; the MC forwards its four outputs to
+ * IP2 to IP5. The MC's graphics-DMA output is INT2's local 0 bit 4.
  */
 static void indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
                                DeviceState *mc)
@@ -210,6 +229,10 @@ static void indigo_init(MachineState *machine)
                                     indigo_placeholders[i].base,
                                     indigo_placeholders[i].size);
     }
+    indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true);
+    indigo_create_hpc1(machine, "hpc1-second", INDIGO_HPC1_SECOND_BASE,
+                       false);
+    indigo_create_hpc1(machine, "hpc1-third", INDIGO_HPC1_THIRD_BASE, false);
     indigo_create_int2(machine, cpu, mc);
 }
 

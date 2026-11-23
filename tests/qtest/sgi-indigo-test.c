@@ -13,6 +13,7 @@
 #define RAM_BASE    UINT64_C(0x08000000)
 #define MC_BASE     UINT64_C(0x1fa00000)
 #define INT2_BASE   UINT64_C(0x1fb801c0)
+#define HPC1_BASE   UINT64_C(0x1fb80000)
 
 /* Map 128 MiB at 0x08000000, store three words, load an unmapped address. */
 static const uint32_t reset_code[] = {
@@ -154,8 +155,6 @@ static void test_placeholders_log(void)
         { "indigo.graphics-slot", 0x1f000000 },
         { "indigo.gio-slot0", 0x1f400000 },
         { "indigo.gio-slot1", 0x1f600000 },
-        { "indigo.hpc1-second", 0x1fb00000 },
-        { "indigo.hpc1", 0x1fb80000 },
     };
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
@@ -181,6 +180,33 @@ static void test_placeholders_log(void)
         g_assert_nonnull(strstr(text, write));
     }
     unlink(log);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static bool hpc1_present(QTestState *qts, const char *name)
+{
+    g_autofree char *path = g_strdup_printf("/machine/%s", name);
+    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                            "{'path': %s, 'property': 'present'}}", path);
+    bool present = qdict_get_bool(resp, "return");
+
+    qobject_unref(resp);
+    return present;
+}
+
+/* The first HPC1 is built and answers; the other two slots are empty. */
+static void test_hpc1_slots(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
+    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
+
+    g_assert_true(hpc1_present(qts, "hpc1"));
+    g_assert_false(hpc1_present(qts, "hpc1-second"));
+    g_assert_false(hpc1_present(qts, "hpc1-third"));
+    g_assert_cmphex(qtest_readl(qts, HPC1_BASE + 0xc0), ==, 0);
+    qtest_quit(qts);
     unlink(prom);
     rmdir(dir);
 }
@@ -278,6 +304,7 @@ int main(int argc, char **argv)
                    test_map_and_reset_fetch);
     qtest_add_func("/sgi-indigo/mc-int2-wiring", test_mc_int2_wiring);
     qtest_add_func("/sgi-indigo/placeholders-log", test_placeholders_log);
+    qtest_add_func("/sgi-indigo/hpc1-slots", test_hpc1_slots);
     qtest_add_func("/sgi-indigo/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-indigo/refusals", test_refusals);
     return g_test_run();

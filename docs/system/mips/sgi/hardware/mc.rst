@@ -421,8 +421,9 @@ The qtest reproduces the PROM's sizing probe against this decode and reads
 back the words the PROM expects: the probe word for each bank, the
 sized-but-unplaced word and the placed words ``0x7f207f40`` and
 ``0x7f807fa0`` (*software expectation*, :src:`ip20-prom-4.0.5` addresses
-``0xbfc00a24`` to ``0xbfc00ff0``). The stock PROM does not get this far on
-the ``indigo`` machine yet: it stops at its first HPC1 test, before sizing. A model with
+``0xbfc00a24`` to ``0xbfc00ff0``). The stock PROM has not reached sizing on
+the ``indigo`` machine: it passes its HPC1 tests and then waits on the serial
+controller, which has no model. A model with
 flat memory that never wraps would instead size every bank at 128 MiB with two
 sub-banks.
 
