@@ -165,6 +165,7 @@ hw/ia64/sgi-shub.c
 hw/ia64/sgi-shub2-test.c
 hw/ia64/sgi-shub2.c
 hw/ia64/sgi-sn2-fabric.c
+hw/ia64/sgi-sn2-nasid-target.c
 hw/ia64/sgi-sn2-node-test.c
 hw/ia64/sgi-sn2-node.c
 hw/input/psitech-rad4-km.c
@@ -478,6 +479,7 @@ include/hw/ia64/sgi-shub-uart.h
 include/hw/ia64/sgi-shub.h
 include/hw/ia64/sgi-shub2.h
 include/hw/ia64/sgi-sn2-fabric.h
+include/hw/ia64/sgi-sn2-nasid-target.h
 include/hw/ia64/sgi-sn2-node.h
 include/hw/input/psitech-rad4-km.h
 include/hw/input/sgi-ioc3-kbc.h

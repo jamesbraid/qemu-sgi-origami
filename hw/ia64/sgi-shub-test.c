@@ -17,13 +17,44 @@
 #include "hw/ia64/sgi-shub.h"
 #include "hw/ia64/sgi-shub-uart.h"
 #include "hw/ia64/sgi-shub-regs.h"
+#include "hw/ia64/sgi-sn2-nasid-target.h"
+#include "hw/mips/sgi-net-port.h"
 #include "hw/mips/sgi/net-cable.h"
+#include "qapi/visitor.h"
+#include "qapi/qapi-builtin-type-infos.h"
 
 #define TYPE_SHUB_TEST_MACHINE MACHINE_TYPE_NAME("x-shub1-test")
+#define TYPE_SHUB_TEST_TARGET "x-shub1-test-target"
+OBJECT_DECLARE_SIMPLE_TYPE(ShubTestTarget, SHUB_TEST_TARGET)
+
+/* What the target's reads return, xor the offset the access carried. */
+#define TEST_TARGET_PATTERN 0x7a7a000000000000ULL
+
+/*
+ * A NASID target on a cable from the first SHub's NI1: no registers, it
+ * records the last access and returns a pattern, so a test sees which offset
+ * (bit 35 included) and issuer reached it.
+ */
+struct ShubTestTarget {
+    DeviceState parent_obj;
+
+    SGINetCableState *cable;
+    SGIShubState *shub;
+    uint32_t nasid;
+    uint64_t accesses;
+    uint64_t last_offset;
+    uint64_t last_value;
+    uint32_t last_write;
+    uint32_t last_size;
+    uint32_t last_slice;
+    uint32_t last_from_nasid;
+    uint32_t delivery_ok;
+};
 
 /* Node 0's RAM, and a peer's at NASID 2's cacheable address. */
 #define TEST_RAM_SIZE 0x100000
 #define TEST_PEER_NASID 2
+#define TEST_TARGET_NASID 3
 #define TEST_PEER_RAM \
     (((uint64_t)TEST_PEER_NASID << SGI_SHUB_NASID_SHIFT) | \
      SGI_SHUB_CACHEABLE_BASE)
@@ -42,6 +73,9 @@ typedef struct ShubTestState {
     /* The peer has a processor, on slice 0; peer2 adds a third SHub on NI1. */
     bool peer_cpu;
     bool peer2;
+    /* A NASID target on NI1, at target_nasid. */
+    bool target;
+    uint32_t target_nasid;
     MemoryRegion ram[3];
     Notifier nasid_notifier;
     uint32_t nasid_notified;
@@ -119,6 +153,16 @@ static void shub_test_set_peer_cpu(Object *obj, bool value, Error **errp)
     SHUB_TEST_MACHINE(obj)->peer_cpu = value;
 }
 
+static bool shub_test_get_target(Object *obj, Error **errp)
+{
+    return SHUB_TEST_MACHINE(obj)->target;
+}
+
+static void shub_test_set_target(Object *obj, bool value, Error **errp)
+{
+    SHUB_TEST_MACHINE(obj)->target = value;
+}
+
 static bool shub_test_get_peer2(Object *obj, Error **errp)
 {
     return SHUB_TEST_MACHINE(obj)->peer2;
@@ -168,6 +212,162 @@ static DeviceState *shub_test_add_peer(ShubTestState *st, DeviceState *dev,
     return peer;
 }
 
+static MemTxResult shub_test_target_access(Object *obj, SGIShubState *from,
+                                           unsigned slice, hwaddr offset,
+                                           uint64_t *value, unsigned size,
+                                           bool write)
+{
+    ShubTestTarget *t = SHUB_TEST_TARGET(obj);
+
+    t->accesses++;
+    t->last_offset = offset;
+    t->last_write = write;
+    t->last_size = size;
+    t->last_slice = slice;
+    t->last_from_nasid = sgi_shub_nasid(from);
+    if (write) {
+        t->last_value = *value;
+    } else {
+        *value = TEST_TARGET_PATTERN ^ offset;
+    }
+    return MEMTX_OK;
+}
+
+static unsigned shub_test_target_nasid(Object *obj)
+{
+    return SHUB_TEST_TARGET(obj)->nasid;
+}
+
+static void shub_test_target_get_nasid(Object *obj, Visitor *v,
+                                       const char *name, void *opaque,
+                                       Error **errp)
+{
+    uint32_t value = SHUB_TEST_TARGET(obj)->nasid;
+
+    visit_type_uint32(v, name, &value, errp);
+}
+
+/* A NASID change moves every SHub's map, as a TIO's node_id write does. */
+static void shub_test_target_set_nasid(Object *obj, Visitor *v,
+                                       const char *name, void *opaque,
+                                       Error **errp)
+{
+    ShubTestTarget *t = SHUB_TEST_TARGET(obj);
+
+    if (visit_type_uint32(v, name, &t->nasid, errp)) {
+        sgi_sn2_nasid_changed();
+    }
+}
+
+/* Writing pid << 8 | vector delivers it to the first SHub, as a TIO would. */
+static void shub_test_target_set_deliver(Object *obj, Visitor *v,
+                                         const char *name, void *opaque,
+                                         Error **errp)
+{
+    ShubTestTarget *t = SHUB_TEST_TARGET(obj);
+    uint64_t value;
+
+    if (visit_type_uint64(v, name, &value, errp)) {
+        t->delivery_ok = sgi_shub_deliver_vector(t->shub, value >> 8,
+                                                 value & 0xff);
+    }
+}
+
+static bool shub_test_target_neighbor(Object *port, unsigned index,
+                                      Object **peer_port,
+                                      unsigned *peer_index)
+{
+    ShubTestTarget *t = SHUB_TEST_TARGET(port);
+
+    return index == 0 && t->cable &&
+           sgi_net_cable_neighbor(t->cable, port, index, peer_port,
+                                  peer_index);
+}
+
+static const char *shub_test_target_describe(Object *port, unsigned index)
+{
+    return "the SHub test target's port";
+}
+
+static const Property shub_test_target_properties[] = {
+    DEFINE_PROP_LINK("cable", ShubTestTarget, cable, TYPE_SGI_NET_CABLE,
+                     SGINetCableState *),
+};
+
+static void shub_test_target_instance_init(Object *obj)
+{
+    ShubTestTarget *t = SHUB_TEST_TARGET(obj);
+
+    object_property_add(obj, "nasid", "uint32", &uint32_type_info,
+                        shub_test_target_get_nasid,
+                        shub_test_target_set_nasid, NULL, NULL);
+    object_property_add(obj, "deliver", "uint64", &uint64_type_info, NULL,
+                        shub_test_target_set_deliver, NULL, NULL);
+    object_property_add_uint64_ptr(obj, "accesses", &t->accesses,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "last-offset", &t->last_offset,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "last-value", &t->last_value,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "last-write", &t->last_write,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "last-size", &t->last_size,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "last-slice", &t->last_slice,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "last-from-nasid", &t->last_from_nasid,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "delivery-ok", &t->delivery_ok,
+                                   OBJ_PROP_FLAG_READ);
+}
+
+static void shub_test_target_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    SGINetPortClass *npc = SGI_NET_PORT_CLASS(oc);
+    SGISn2NasidTargetClass *ntc = SGI_SN2_NASID_TARGET_CLASS(oc);
+
+    device_class_set_props(dc, shub_test_target_properties);
+    npc->describe = shub_test_target_describe;
+    npc->neighbor = shub_test_target_neighbor;
+    ntc->nasid = shub_test_target_nasid;
+    ntc->access = shub_test_target_access;
+}
+
+static const TypeInfo shub_test_target_type = {
+    .name = TYPE_SHUB_TEST_TARGET,
+    .parent = TYPE_DEVICE,
+    .instance_size = sizeof(ShubTestTarget),
+    .instance_init = shub_test_target_instance_init,
+    .class_init = shub_test_target_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_SGI_NET_PORT },
+        { TYPE_SGI_SN2_NASID_TARGET },
+        { }
+    },
+};
+
+/* A target at the machine's target-nasid, cabled to @dev's NI1. */
+static void shub_test_add_target(ShubTestState *st, DeviceState *dev)
+{
+    DeviceState *target = qdev_new(TYPE_SHUB_TEST_TARGET);
+    DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
+
+    g_assert(!st->peer2);
+    object_property_add_child(OBJECT(st), "target", OBJECT(target));
+    SHUB_TEST_TARGET(target)->shub = SGI_SHUB(dev);
+    SHUB_TEST_TARGET(target)->nasid = st->target_nasid;
+    object_property_add_child(OBJECT(st), "cable1", OBJECT(cable));
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, OBJECT(dev), 1);
+    sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(target), 0);
+    object_property_set_link(OBJECT(dev), "ni1-cable", OBJECT(cable),
+                             &error_abort);
+    object_property_set_link(OBJECT(target), "cable", OBJECT(cable),
+                             &error_abort);
+    qdev_realize_and_unref(cable, NULL, &error_fatal);
+    qdev_realize_and_unref(target, NULL, &error_fatal);
+}
+
 /* As a node does: a mapped window re-renders when its NASID moves. */
 static void shub_test_map_window(MemoryRegion *memory, DeviceState *shub)
 {
@@ -201,6 +401,9 @@ static void shub_test_init(MachineState *machine)
     }
     if (st->peer2) {
         peer2 = shub_test_add_peer(st, dev, memory, 1, 0, NULL);
+    }
+    if (st->target) {
+        shub_test_add_target(st, dev);
     }
     st->nasid_notifier.notify = shub_test_nasid_changed;
     sgi_shub_add_nasid_notifier(SGI_SHUB(dev), &st->nasid_notifier);
@@ -249,6 +452,9 @@ static void shub_test_instance_init(Object *obj)
     ShubTestState *st = SHUB_TEST_MACHINE(obj);
 
     st->peer_nasid = TEST_PEER_NASID;
+    st->target_nasid = TEST_TARGET_NASID;
+    object_property_add_uint32_ptr(obj, "target-nasid", &st->target_nasid,
+                                   OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "peer-port", &st->peer_port,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "peer-nasid", &st->peer_nasid,
@@ -274,6 +480,8 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
                                    shub_test_set_peer_cpu);
     object_class_property_add_bool(oc, "peer2", shub_test_get_peer2,
                                    shub_test_set_peer2);
+    object_class_property_add_bool(oc, "nasid-target", shub_test_get_target,
+                                   shub_test_set_target);
     mc->init = shub_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;
@@ -297,6 +505,7 @@ static const TypeInfo shub_test_type = {
 static void shub_test_register_types(void)
 {
     type_register_static(&shub_test_type);
+    type_register_static(&shub_test_target_type);
 }
 
 type_init(shub_test_register_types)

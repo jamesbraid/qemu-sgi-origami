@@ -20,6 +20,7 @@
 #include "hw/core/cpu.h"
 #include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub.h"
+#include "hw/ia64/sgi-sn2-nasid-target.h"
 #include "hw/misc/sgi-xio-port.h"
 #include "hw/mips/sgi-net-port.h"
 #include "hw/ia64/sgi-shub-regs.h"
@@ -586,6 +587,11 @@ static CPUState *shub_cpu_for_pid(SGIShubState *s, uint16_t pid)
     return count == 1 ? only : NULL;
 }
 
+static bool shub_vector_reserved(unsigned vector)
+{
+    return vector != 0 && vector != 2 && vector < 16;
+}
+
 /* Raise the message's vector on the processor its pid names. */
 static MemTxResult shub_deliver(SGIShubState *s, hwaddr offset, uint64_t msg)
 {
@@ -598,7 +604,7 @@ static MemTxResult shub_deliver(SGIShubState *s, hwaddr offset, uint64_t msg)
         return shub_unmodelled(offset, 8, true, msg,
                                "only the interrupt delivery type is modelled");
     }
-    if (vector != 0 && vector != 2 && vector < 16) {
+    if (shub_vector_reserved(vector)) {
         return shub_unmodelled(offset, 8, true, msg, "reserved vector");
     }
     if (!cs) {
@@ -607,6 +613,20 @@ static MemTxResult shub_deliver(SGIShubState *s, hwaddr offset, uint64_t msg)
     }
     ia64_sapic_set_irq(cs, vector);
     return MEMTX_OK;
+}
+
+bool sgi_shub_deliver_vector(SGIShubState *s, unsigned pid, uint8_t vector)
+{
+    CPUState *cs = shub_cpu_for_pid(s, pid & SHUB_IPI_INT_PID_MASK);
+
+    if (!cs || shub_vector_reserved(vector)) {
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: vector 0x%x for pid 0x%x not "
+                      "delivered: no processor or reserved vector\n",
+                      vector, pid);
+        return false;
+    }
+    ia64_sapic_set_irq(cs, vector);
+    return true;
 }
 
 /*
@@ -693,16 +713,10 @@ void sgi_shub_add_nasid_notifier(SGIShubState *s, Notifier *notifier)
     notifier_list_add(&s->nasid_notifiers, notifier);
 }
 
-/*
- * Moves on when any NASID or cable changes; each SHub's map is stale by then.
- * The qtests and the machine run one set of SHubs per process.
- */
-static uint64_t shub_map_generation = 1;
-
 /* The NASID was written, reset or loaded: move the window, tell the board. */
 static void shub_global_remap(SGIShubState *s)
 {
-    shub_map_generation++;
+    sgi_sn2_nasid_changed();
     memory_region_set_address(&s->global_mmr, SGI_SHUB_GLOBAL_MMR_BASE +
                               ((uint64_t)sgi_shub_nasid(s) <<
                                SGI_SHUB_NASID_SHIFT));
@@ -1704,44 +1718,44 @@ static const VMStateDescription shub_vmstate = {
 };
 
 typedef struct ShubReach {
-    SGIShubState *shub;         /* the first SHub found with the NASID */
+    Object *target;             /* the first target found with the NASID */
     unsigned count;
 } ShubReach;
 
 static bool shub_map_collect(Object *port, unsigned index, void *opaque)
 {
-    SGIShubState *peer = (SGIShubState *)object_dynamic_cast(port,
-                                                             TYPE_SGI_SHUB);
+    SGISn2NasidTargetClass *tc;
     GHashTable *map = opaque;
     gpointer key;
     ShubReach *reach;
 
-    if (!peer) {
+    if (!object_dynamic_cast(port, TYPE_SGI_SN2_NASID_TARGET)) {
         return false;
     }
-    key = GUINT_TO_POINTER(sgi_shub_nasid(peer));
+    tc = SGI_SN2_NASID_TARGET_GET_CLASS(port);
+    key = GUINT_TO_POINTER(tc->nasid(port));
     reach = g_hash_table_lookup(map, key);
     if (!reach) {
         reach = g_new0(ShubReach, 1);
-        reach->shub = peer;
+        reach->target = port;
         g_hash_table_insert(map, key, reach);
     }
     reach->count++;
     return false;
 }
 
-/* The SHubs reachable over up cables with @nasid; the map is cached. */
+/* The targets reachable over up cables with @nasid; the map is cached. */
 static const ShubReach *shub_reach(SGIShubState *s, unsigned nasid)
 {
     if (!s->nasid_map) {
         s->nasid_map = g_hash_table_new_full(g_direct_hash, g_direct_equal,
                                              NULL, g_free);
     }
-    if (s->nasid_map_generation != shub_map_generation) {
+    if (s->nasid_map_generation != sgi_sn2_nasid_generation()) {
         g_hash_table_remove_all(s->nasid_map);
         sgi_net_port_find(OBJECT(s), shub_map_collect, s->nasid_map, NULL,
                           NULL);
-        s->nasid_map_generation = shub_map_generation;
+        s->nasid_map_generation = sgi_sn2_nasid_generation();
     }
     return g_hash_table_lookup(s->nasid_map, GUINT_TO_POINTER(nasid));
 }
@@ -1771,15 +1785,18 @@ MemTxResult sgi_shub_global_rw(SGIShubState *s, SGIShubState *from,
     return res;
 }
 
-/* Reach the SHub holding @nasid; with none or several, refuse and say so. */
+/*
+ * Reach the target holding @nasid; with none or several, refuse and say so.
+ * @offset is the node offset, bit 35 set for the global window.
+ */
 static MemTxResult shub_remote_global(SGIShubState *s, unsigned nasid,
                                       hwaddr offset, uint64_t *value,
                                       unsigned size, bool write,
                                       unsigned slice)
 {
-    hwaddr a = SGI_SHUB_GLOBAL_MMR_BASE +
-               ((hwaddr)nasid << SGI_SHUB_NASID_SHIFT) + offset;
+    hwaddr a = ((hwaddr)nasid << SGI_SHUB_NASID_SHIFT) + offset;
     const ShubReach *reach = shub_reach(s, nasid);
+    bool even = !(nasid & 1);
 
     if (!reach) {
         return shub_refuse(a, size, write, *value,
@@ -1790,8 +1807,33 @@ static MemTxResult shub_remote_global(SGIShubState *s, unsigned nasid,
         return shub_unmodelled(a, size, write, *value,
                                "several reachable nodes have this NASID");
     }
-    return sgi_shub_global_rw(reach->shub, s, slice, offset, value, size,
-                              write);
+    /* An even NASID is a SHub, an odd one a TIO (software expectation). */
+    if (even != !!object_dynamic_cast(reach->target, TYPE_SGI_SHUB)) {
+        return shub_unmodelled(a, size, write, *value,
+                               "an even NASID names a SHub, an odd one not");
+    }
+    return SGI_SN2_NASID_TARGET_GET_CLASS(reach->target)->access(
+        reach->target, s, slice, offset, value, size, write);
+}
+
+/* A SHub as a target: its global window, and no widget space. */
+static MemTxResult shub_target_access(Object *target, SGIShubState *from,
+                                      unsigned slice, hwaddr offset,
+                                      uint64_t *value, unsigned size,
+                                      bool write)
+{
+    if (!(offset & SHUB_GLOBAL_WINDOW_BIT)) {
+        return shub_unmodelled(offset, size, write, *value,
+                               "only a global window or memory is modelled");
+    }
+    return sgi_shub_global_rw(SGI_SHUB(target), from, slice,
+                              offset & (SHUB_GLOBAL_WINDOW_BIT - 1), value,
+                              size, write);
+}
+
+static unsigned shub_target_nasid(Object *target)
+{
+    return sgi_shub_nasid(SGI_SHUB(target));
 }
 
 /* An address nothing nearer answers: another node's window, or memory. */
@@ -1808,14 +1850,15 @@ static MemTxResult shub_remote_rw(SGIShubState *s, hwaddr a, uint64_t *value,
                       " dropped: no memory claim (approximation)\n", a);
         return MEMTX_OK;
     }
+    /* Bit 35 clear is widget space, which only an odd NASID's target has. */
     if (SHUB_ADDR_SPACE(a) != SHUB_SPACE_LOCAL ||
-        !(a & SHUB_GLOBAL_WINDOW_BIT)) {
+        (!(a & SHUB_GLOBAL_WINDOW_BIT) && !(SHUB_ADDR_NASID(a) & 1))) {
         return shub_unmodelled(a, size, write, *value,
                                "only a global window or memory is modelled");
     }
     return shub_remote_global(s, SHUB_ADDR_NASID(a),
-                              a & (SHUB_GLOBAL_WINDOW_BIT - 1), value, size,
-                              write, shub_issuing_slice());
+                              a & (BIT_ULL(SGI_SHUB_NASID_SHIFT) - 1), value,
+                              size, write, shub_issuing_slice());
 }
 
 static MemTxResult shub_remote_read(void *opaque, hwaddr addr, uint64_t *data,
@@ -1910,7 +1953,8 @@ static MemTxResult shub_xio_write(void *opaque, hwaddr addr, uint64_t value,
     }
     if (((addr >> 36) & 0x7ff) != nasid) {
         /* It leaves by the network, as a store to the node's window. */
-        return shub_remote_global(s, (addr >> 36) & 0x7ff, offset, &value,
+        return shub_remote_global(s, (addr >> 36) & 0x7ff,
+                                  SHUB_GLOBAL_WINDOW_BIT | offset, &value,
                                   size, true, 0);
     }
     return shub_write(s, offset, value, size, attrs);
@@ -2256,7 +2300,7 @@ static void shub_net_peer_changed(Object *port, unsigned index)
 {
     SGIShubState *s = SGI_SHUB(port);
 
-    shub_map_generation++;
+    sgi_sn2_nasid_changed();
     if (s->net_generation == sgi_net_port_flood_current()) {
         return;
     }
@@ -2279,6 +2323,7 @@ static void shub_class_init(ObjectClass *oc, const void *data)
     ResettableClass *rc = RESETTABLE_CLASS(oc);
     SGIXioPortClass *pc = SGI_XIO_PORT_CLASS(oc);
     SGINetPortClass *npc = SGI_NET_PORT_CLASS(oc);
+    SGISn2NasidTargetClass *ntc = SGI_SN2_NASID_TARGET_CLASS(oc);
 
     shub_decode_table_build();
     shub_blind_table_build();
@@ -2295,6 +2340,8 @@ static void shub_class_init(ObjectClass *oc, const void *data)
     npc->neighbor = shub_net_neighbor;
     npc->peer_changed = shub_net_peer_changed;
     npc->receive = shub_net_receive;
+    ntc->nasid = shub_target_nasid;
+    ntc->access = shub_target_access;
 }
 
 static const TypeInfo shub_type = {
@@ -2307,6 +2354,7 @@ static const TypeInfo shub_type = {
     .interfaces = (const InterfaceInfo[]) {
         { TYPE_SGI_XIO_PORT },
         { TYPE_SGI_NET_PORT },
+        { TYPE_SGI_SN2_NASID_TARGET },
         { }
     },
 };
