@@ -8,6 +8,12 @@
 
 typedef struct SonicDspJit SonicDspJit;
 
+/*
+ * While a core's run is live (a callback, the refill hook or a suspended
+ * x-dsp-exact run), any call here but destroy, reset, run and invalidate
+ * may be made on that core.
+ */
+
 /* The RAM arrays the JIT runs in place; owner is passed to the callbacks. */
 SonicDspJit *sonic_dsp_jit_create(void *owner, uint32_t *xmem, uint32_t *ymem,
                                   uint32_t *pmem, uint32_t *ext);
@@ -17,7 +23,6 @@ void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles);
 /* @refill is asked for more cycles when a run spends its budget. */
 void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
                               void *opaque);
-/* The core's cycle count, and why the last run returned (0 budget, 1 idle). */
 void sonic_dsp_jit_set_keep_idle(SonicDspJit *j, bool on);
 void sonic_dsp_jit_clear_idle(SonicDspJit *j);
 void sonic_dsp_jit_set_halt(SonicDspJit *j, bool halt);
@@ -35,9 +40,18 @@ uint64_t sonic_dsp_jit_blocks(SonicDspJit *j);
 /* Time is counted from the cycle count: a new budget replaces the overrun. */
 void sonic_dsp_jit_set_budget_absolute(SonicDspJit *j, bool on);
 void sonic_dsp_jit_set_idle_skip(SonicDspJit *j, bool on);
+/* The core's cycle count. */
 uint32_t sonic_dsp_jit_cycles(SonicDspJit *j);
 /* In a callback: the clocks its block spent before the access. */
 uint32_t sonic_dsp_jit_block_cycles(SonicDspJit *j);
+/* Why the last run returned, as the crate numbers it. */
+typedef enum SonicDspJitExit {
+    SONIC_DSP_JIT_BUDGET,       /* the budget is spent */
+    SONIC_DSP_JIT_IDLE,         /* an idle poll was found */
+    SONIC_DSP_JIT_WAIT,         /* in WAIT, nothing to wake it */
+    SONIC_DSP_JIT_STOP,         /* in STOP */
+    SONIC_DSP_JIT_HALT,         /* a halt was requested */
+} SonicDspJitExit;
 uint32_t sonic_dsp_jit_exit_reason(SonicDspJit *j);
 void sonic_dsp_jit_irq_raise(SonicDspJit *j, uint32_t vector, unsigned ipl,
                              bool level);
