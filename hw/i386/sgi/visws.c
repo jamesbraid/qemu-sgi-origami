@@ -172,10 +172,7 @@ static void visws_bios_decode(void *opaque, int line, int level)
     }
 }
 
-/*
- * The IDE channels go to Lithium, not the 8259, and the PIIX4 takes over the
- * PCI bus's interrupt hooks, which Lithium gets back.
- */
+/* No public API sets a root bus's hooks back: the PIIX4 takes them over. */
 static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
                                       PCIBus *bus)
 {
@@ -184,7 +181,6 @@ static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
     void *opaque = bus->irq_opaque;
     int nirq = bus->nirq;
     PCIDevice *piix4 = pci_new_multifunction(PIIX4_DEVFN, TYPE_SGI_PIIX4);
-    PIIXState *piix = PIIX_PCI_DEVICE(piix4);
     DeviceState *dev = DEVICE(piix4);
     qemu_irq *decode = qemu_allocate_irqs(visws_bios_decode, s,
                                           SGI_PIIX4_BIOS_LINES);
@@ -201,9 +197,12 @@ static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
     pci_bus_set_route_irq_fn(bus, NULL);
     qdev_connect_gpio_out_named(dev, "intr", 0,
                                 qdev_get_gpio_in(lithium, ENTRY_8259));
-    piix->ide.bus[0].irq = qdev_get_gpio_in(lithium, ENTRY_IDE_PRIMARY);
-    piix->ide.bus[1].irq = vc->secondary_ide ?
-        qdev_get_gpio_in(lithium, ENTRY_IDE_SECONDARY) : NULL;
+    qdev_connect_gpio_out_named(dev, "ide-irq", 0,
+                                qdev_get_gpio_in(lithium, ENTRY_IDE_PRIMARY));
+    if (vc->secondary_ide) {
+        qdev_connect_gpio_out_named(dev, "ide-irq", 1,
+            qdev_get_gpio_in(lithium, ENTRY_IDE_SECONDARY));
+    }
     return piix4;
 }
 

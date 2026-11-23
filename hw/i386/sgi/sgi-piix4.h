@@ -11,6 +11,9 @@
 /* Named GPIO output "gpo": line n is GPO[n]. */
 #define SGI_PIIX4_GPO_LINES 31
 
+/* Named GPIO output "ide-irq": the primary and secondary channels. */
+#define SGI_PIIX4_IDE_CHANNELS 2
+
 /*
  * Lines of the output "bios-decode" and bits of its property. The top 64 KiB
  * below 4 GiB always decodes.

@@ -66,6 +66,8 @@ typedef struct SgiPiix4State {
     uint8_t upper_ram[UPPER_RAM_SIZE];
     qemu_irq gpo_irq[SGI_PIIX4_GPO_LINES];
     qemu_irq bios_irq[SGI_PIIX4_BIOS_LINES];
+    qemu_irq ide_irq[SGI_PIIX4_IDE_CHANNELS];
+    IRQState ide_fwd[SGI_PIIX4_IDE_CHANNELS];
 } SgiPiix4State;
 
 typedef struct SgiPiix4Class {
@@ -287,6 +289,14 @@ static void sgi_piix4_reset_exit(Object *obj, ResetType type)
                     true);
 }
 
+/* The board takes each IDE channel's interrupt, not the 8259. */
+static void ide_forward(void *opaque, int n, int level)
+{
+    SgiPiix4State *s = opaque;
+
+    qemu_set_irq(s->ide_irq[n], level);
+}
+
 static int sgi_piix4_post_load(void *opaque, int version_id)
 {
     SgiPiix4State *s = opaque;
@@ -354,7 +364,15 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
         return;
     }
     pm = PCI_DEVICE(&piix->pm);
+    /* The bus-master wrapper keeps setting BMIDE status; only its output moves. */
+    for (unsigned i = 0; i < SGI_PIIX4_IDE_CHANNELS; i++) {
+        qemu_init_irq_child(OBJECT(s), "ide-fwd[*]", &s->ide_fwd[i],
+                            ide_forward, s, i);
+        piix->ide.bmdma[i].irq = &s->ide_fwd[i];
+    }
 
+    /* No public API places a register in the stock block, so check it fits. */
+    assert(memory_region_size(&piix->pm.io) >= GPIO_OFFSET + 8);
     memory_region_init_io(&s->gpio_io, OBJECT(s), &gpio_ops, s,
                           "sgi-piix4-gpio", 8);
     memory_region_add_subregion(&piix->pm.io, GPIO_OFFSET, &s->gpio_io);
@@ -383,6 +401,8 @@ static void sgi_piix4_init(Object *obj)
                              SGI_PIIX4_GPO_LINES);
     qdev_init_gpio_out_named(DEVICE(obj), s->bios_irq, "bios-decode",
                              SGI_PIIX4_BIOS_LINES);
+    qdev_init_gpio_out_named(DEVICE(obj), s->ide_irq, "ide-irq",
+                             SGI_PIIX4_IDE_CHANNELS);
     object_property_add_uint32_ptr(obj, "gpi-value", &s->gpi_value,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "bios-decode", &s->bios_decode,
