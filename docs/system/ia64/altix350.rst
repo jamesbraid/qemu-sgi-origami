@@ -386,10 +386,17 @@ lookup fails when a store overlaps the entry, ``invala`` or ``invala.e``
 removed it, or another vCPU stored to the entry's memory since it was made;
 with one vCPU only the first three apply. Each vCPU logs the RAM address of
 its last 1024 stores, before the store, and another vCPU drops only the entries
-those stores overlap. A store whose range is unknown, or a log that lapped
-before it was read, drops the whole table, which the SDM allows. A lookup that
-always failed would be allowed by the SDM (Vol. 1, 4.4.5.3) but not by the
-PAL's test. The CPU is unmigratable, so entries are never carried.
+those stores overlap. A store whose range is unknown drops the whole table,
+which the SDM allows. If the log lapped before it was read, the reader drops
+the entries in each 1 GiB granule of RAM (address modulo 64 GiB) the writer
+stored to since, from a mask per 1024 stores. A store with an unknown range
+sets every granule, so a lap whose window holds one, in flight or done, drops
+the whole table, and so does a reader 63 chunks (64512 stores) or more behind.
+The SDM allows dropping any entry; the granule is the model's own choice
+(*approximation*). The cost per store of the mask update has not been
+measured. A lookup that always failed would be allowed by the SDM (Vol. 1,
+4.4.5.3) but not by the PAL's test. The CPU is unmigratable, so entries are
+never carried.
 
 A store by the same vCPU is compared with an entry on bits 19:0 of the
 physical address, so a store a multiple of 1 MiB away also removes it

@@ -8,6 +8,8 @@
 
 /* Completed stores a CPU remembers for others; more behind means clear all. */
 #define IA64_ALAT_STORE_LOG 1024
+/* Chunks of that many stores whose RAM granules a CPU keeps; see replay. */
+#define IA64_ALAT_CHUNKS 64
 
 #define IA64_ALAT_LOG_ANY 0            /* size 0: range unknown */
 #define IA64_ALAT_LOG_NONE UINT64_MAX  /* ram_addr: no RAM changed */
@@ -23,13 +25,20 @@ typedef struct IA64AlatLog {
         uint64_t ram_addr;
         uint32_t size;
     } slot[IA64_ALAT_STORE_LOG];
+    /* Per chunk of the log, the 1 GiB RAM granules (mod 64) its stores hit. */
+    uint64_t chunk_mask[IA64_ALAT_CHUNKS];
 } IA64AlatLog;
 
 /* A reader's ALAT: drop what a store of [ram, ram + size) hits. */
 typedef struct IA64AlatSink {
     void *opaque;
     bool (*store)(void *opaque, uint64_t ram, uint64_t size);
+    /* Drop the entries in any granule of @mask. */
+    bool (*granules)(void *opaque, uint64_t mask);
 } IA64AlatSink;
+
+/* The 1 GiB RAM granules (mod 64) a range touches; all for an unknown one. */
+uint64_t ia64_alat_granules(uint64_t ram, uint64_t size);
 
 /*
  * Open a store: @peers is false for a lone CPU, @probed whether the probe

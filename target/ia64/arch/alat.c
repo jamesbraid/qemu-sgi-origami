@@ -119,6 +119,26 @@ static bool ia64_alat_invalidate_remote(CPUIA64State *env, uint64_t ram,
     return hit;
 }
 
+/* Drop the entries in a granule a lapped log says the writer touched. */
+static bool ia64_alat_sink_granules(void *opaque, uint64_t mask)
+{
+    CPUIA64State *env = opaque;
+    uint32_t occupied = env->alat_state.alat_occupied;
+    bool hit = false;
+
+    while (occupied) {
+        unsigned i = ctz32(occupied);
+        IA64AlatEntry *entry = &env->alat_state.alat[i];
+
+        occupied &= occupied - 1;
+        if (mask & ia64_alat_granules(entry->ram_addr, entry->size)) {
+            ia64_alat_invalidate_entry(env, entry);
+            hit = true;
+        }
+    }
+    return hit;
+}
+
 /* The log's sink: drop what another CPU's store to [ram, ram + size) hits. */
 static bool ia64_alat_sink_store(void *opaque, uint64_t ram, uint64_t size)
 {
@@ -131,7 +151,9 @@ static bool ia64_alat_sink_store(void *opaque, uint64_t ram, uint64_t size)
 /* Apply other CPUs' stores; true if any entry was lost. */
 static bool ia64_alat_sync_remote(CPUIA64State *env)
 {
-    const IA64AlatSink sink = { env, ia64_alat_sink_store };
+    const IA64AlatSink sink = {
+        env, ia64_alat_sink_store, ia64_alat_sink_granules
+    };
     CPUState *self = env_cpu(env);
     CPUState *cs;
     bool lost = false;
