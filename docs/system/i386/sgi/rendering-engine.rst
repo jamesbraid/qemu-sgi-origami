@@ -257,7 +257,9 @@ one pixel high strip with an end cut by one pixel, is filled as two triangles,
 each pixel by its centre (*approximation*). The readings give the coverage
 of rectangles only, so which pixel the cut end covers is *unknown*; the model
 takes a centre on a left or top edge in and one on a right or bottom edge
-out. A textured quad that is not a rectangle is not drawn.
+out. A fan with no area, such as four vertices on one line, is not drawn and
+is logged once; whether the hardware draws a line is *unknown*. A textured
+quad that is not a rectangle is not drawn.
 
 The window parameters cut every drawing operation but the clear: their valid
 mask has one bit for each of five rectangles from bit 27, each a minimum and

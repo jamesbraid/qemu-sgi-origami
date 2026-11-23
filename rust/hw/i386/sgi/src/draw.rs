@@ -361,7 +361,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     }
 }
 
-pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
+pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     if let Some(r) = quad_rect(st, q) {
         if st.mode & mode::TEXTURE == 0 {
             fill(st, mem, &r, None);
@@ -369,13 +369,14 @@ pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
             textured(st, mem, &r, q);
         }
     } else if st.mode & mode::TEXTURE == 0 && prim_mode::prim_type::get(st.prim) == prim::FAN {
-        fill_fan(st, mem, q);
+        return fill_fan(st, mem, q);
     } else {
         mem.log(
             LogKind::Unimp,
             "sgi-cobalt-engine: a quad that is not a rectangle",
         );
     }
+    None
 }
 
 /// Whether the centre of pixel `(x, y)` is inside triangle `v0 v1 v2`. A centre
@@ -404,8 +405,19 @@ fn in_triangle(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32), x: i32, y: i32) -
 }
 
 /// A fan of four vertices that is not a rectangle, as two triangles.
-fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
+fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     let p: Vec<(i32, i32)> = q.iter().map(|v| xy(st, v)).collect();
+    let flat = |a: (i32, i32), b: (i32, i32), c: (i32, i32)| {
+        let d = |u: (i32, i32), v: (i32, i32)| (i64::from(u.0 - v.0), i64::from(u.1 - v.1));
+        let (u, v) = (d(b, a), d(c, a));
+        u.0 * v.1 == u.1 * v.0
+    };
+    if flat(p[0], p[1], p[2]) && flat(p[0], p[2], p[3]) {
+        return Some((
+            0x7_0002,
+            "sgi-cobalt-engine: a fan with no area is not drawn",
+        ));
+    }
     let bounds = Rect {
         x0: p.iter().map(|c| c.0).min().unwrap_or(0),
         y0: p.iter().map(|c| c.1).min().unwrap_or(0),
@@ -414,6 +426,7 @@ fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
     };
     let cover = |x, y| in_triangle(p[0], p[1], p[2], x, y) || in_triangle(p[0], p[2], p[3], x, y);
     fill(st, mem, &bounds, Some(&cover));
+    None
 }
 
 /// A solid fill, with the 8 by 8 polygon stipple when it is on, of the

@@ -295,6 +295,22 @@ fn a_one_pixel_strip_with_a_cut_end_fills_by_pixel_centres() {
 }
 
 #[test]
+fn a_fan_with_no_area_draws_nothing_and_is_logged_once() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 1]);
+    for _ in 0..2 {
+        p.extend(fan([(2, 5), (6, 5), (10, 5), (14, 5)]));
+    }
+    // A fan of area is not logged.
+    p.extend(fan([(2, 8), (6, 8), (6, 9), (2, 10)]));
+    r.run(&p);
+    assert!(row_of(&r, 5, 0..16).is_empty());
+    assert!(!row_of(&r, 8, 0..16).is_empty());
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}
+
+#[test]
 fn the_window_clip_cuts_a_fill_that_runs_off_the_screen() {
     let mut r = Rig::new();
     let mut p = setup(FMT8, 0);
