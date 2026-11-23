@@ -578,6 +578,11 @@ static void audio_storage(void)
         qtest_writel(qts, AUDIO + off, 0x1000 + off);
         g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==, 0x1000 + off);
     }
+    /* The interrupt status clears by writing ones; the mask is plain. */
+    qtest_writel(qts, AUDIO + A_INTR_STATUS, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_INTR_STATUS), ==, 0);
+    qtest_writew(qts, AUDIO + A_INTR_STATUS, 0x8000);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_INTR_STATUS), ==, 0);
     qtest_writel(qts, AUDIO + A_MASK, 0x8f);
     g_assert_cmphex(qtest_readl(qts, AUDIO + A_MASK), ==, 0x8f);
     qtest_writel(qts, AUDIO + A_UST_LOW, 5);

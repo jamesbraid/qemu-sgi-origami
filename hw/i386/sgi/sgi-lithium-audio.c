@@ -132,7 +132,15 @@ static void regs_write(void *opaque, hwaddr addr, uint64_t val,
             return;
         }
     }
-    store_bytes(s->regs + addr, size, val);
+    for (unsigned i = 0; i < size; i++) {
+        uint8_t byte = val >> (8 * i);
+
+        if (addr + i >= A_INTR_STATUS && addr + i < A_INTR_STATUS + 4) {
+            s->regs[addr + i] &= ~byte;     /* inferred from the drivers */
+        } else {
+            s->regs[addr + i] = byte;
+        }
+    }
     if (addr >= A_CODEC_COMMAND && addr <= A_CODEC_DATA + 3) {
         s->busy = false;
     }

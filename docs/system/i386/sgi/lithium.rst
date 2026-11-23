@@ -489,8 +489,9 @@ data words as 16 bits, and the other registers are 32 bits. The ratings are
    * - ``0x10``, ``0x14``
      - Interrupt status and mask. Bit 15 link error, bit 3 output trigger,
        bit 2 output underflow, bit 1 input trigger, bit 0 input overflow.
-       Linux only: status is cleared by writing ones (*inferred*). The model
-       keeps both as plain storage (*approximation*).
+       Linux only: status is cleared by writing ones (*inferred*), and the
+       model clears it so. No event sets a status bit. The mask is plain
+       storage (*approximation*).
    * - ``0x18``, ``0x1c``
      - Codec command and data, 16 bits used. The command holds the register
        number in bits 6:0 and a read flag at bit 7. Bit 15 is busy.
