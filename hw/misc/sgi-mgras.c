@@ -431,6 +431,7 @@ static void mgras_frame_dirty(SGIMgrasState *s);
 static void mgras_drain(SGIMgrasState *s)
 {
     IrisEngineEvent ev[32];
+    uint64_t dropped;
     size_t n;
 
     while ((n = iris_engine_drain_events(s->engine, ev, ARRAY_SIZE(ev)))) {
@@ -447,6 +448,11 @@ static void mgras_drain(SGIMgrasState *s)
                     s->pending |= MGRAS_PENDING_SWAP;
                     mgras_update_irq(s);
                 }
+                break;
+            case IRIS_ENGINE_EVENT_SWAP:
+                s->swaps_seen++;
+                trace_sgi_mgras_swap(e->data.swap.time_ns, s->retraces,
+                                     get_clock());
                 break;
             case IRIS_ENGINE_EVENT_DAMAGE:
                 mgras_damage(s, &e->data.damage);
@@ -468,6 +474,11 @@ static void mgras_drain(SGIMgrasState *s)
                 break;
             }
         }
+    }
+    dropped = iris_engine_swaps_dropped(s->engine);
+    if (dropped != s->swaps_dropped_seen) {
+        s->swaps_dropped_seen = dropped;
+        trace_sgi_mgras_swaps_dropped(dropped);
     }
 }
 
@@ -2169,6 +2180,10 @@ static void mgras_instance_init(Object *obj)
                              mgras_test_set_mark_in_compose);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-swaps", &s->swaps_seen,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-swaps-dropped",
+                                   &s->swaps_dropped_seen, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-composed-rows",
                                    &s->test_composed_rows, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-last-interrupt-addr",

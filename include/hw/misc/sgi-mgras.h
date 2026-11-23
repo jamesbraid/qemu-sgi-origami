@@ -176,6 +176,8 @@ struct SGIMgrasState {
     bool ge_load_mode[2];
     uint64_t retraces;
     uint64_t trace_sequence;
+    uint64_t swaps_dropped_seen;
+    uint64_t swaps_seen;        /* swap events drained, for qom-get */
 
     /* The picture the engine composes, and how the shell paces it. */
     SGIScanout scanout;
