@@ -881,6 +881,34 @@ static void test_vector_writes_peer_scratch(void)
     qtest_quit(qts);
 }
 
+/* The tree barrier's slots are the peer's plain storage; other XN words not. */
+static void test_vector_writes_peer_tree_barrier_words(void)
+{
+    static const uint64_t words[] = { 0x1500313f0ULL, 0x1500313d0ULL,
+                                      0x150031570ULL };
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+    uint64_t value;
+
+    for (unsigned i = 0; i < ARRAY_SIZE(words); i++) {
+        g_assert_true(vec_request(qts, 0, ROUTE_END, words[i], true, 1,
+                                  &value));
+        g_assert_true(vec_request(qts, 0, ROUTE_END, words[i], false, 0,
+                                  &value));
+        g_assert_cmphex(value, ==, 1);
+        g_assert_cmphex(qtest_readq(qts, LOCAL + words[i]), ==, 0);
+    }
+    /* 0x1_5003_1600 is a stored XN word, so only the whitelist refuses it. */
+    g_assert_cmpuint(unimp_count_of("got no reply"), ==, 0);
+    g_assert_false(vec_request(qts, 0, ROUTE_END, 0x150031600ULL, true, 1,
+                               &value));
+    for (unsigned i = 0;
+         i < 100 && !unimp_count_of("31600 got no reply"); i++) {
+        g_usleep(100000);
+    }
+    g_assert_cmpuint(unimp_count_of("31600 got no reply"), ==, 1);
+    qtest_quit(qts);
+}
+
 /* A cable that is down answers nothing and the engine goes idle. */
 static void test_vector_cable_down(void)
 {
@@ -1626,6 +1654,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/network/loop-back", test_vector_loops_back);
     qtest_add_func("/sgi-shub/network/peer-scratch",
                    test_vector_writes_peer_scratch);
+    qtest_add_func("/sgi-shub/network/peer-tree-barrier",
+                   test_vector_writes_peer_tree_barrier_words);
     qtest_add_func("/sgi-shub/network/cable-down", test_vector_cable_down);
     qtest_add_func("/sgi-shub/remote/window-follows-nasid",
                    test_remote_window_follows_nasid);
