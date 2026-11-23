@@ -2092,15 +2092,27 @@ Without ``dsp-threads`` the i960 and the cores share one card clock: virtual
 time less a lag (*approximation*). A slice that would have to run more
 than ``x-card-max-step-ns`` (2 ms) of card time to catch up runs that much,
 for the i960 and the cores alike, and the rest is added to the lag instead
-of being skipped. While the card lags, the i960 runs no further than card
-time. The lag is never paid back, though a card reset clears it: an
-overloaded host makes the whole card run slow against the guest, with no
-frame, slot or clock lost between its processors. ``x-card-lag-ns`` reads the lag; it stays 0 while the host keeps
-up. ``dsp-threads`` keeps its own catch-up bounds. The interpreter's cycle
-counts are the best case with no wait states, so a program that depends on
-exact cycle counts against the sample clock is not modelled to that
-accuracy. Interrupts and DMA are taken when their request appears, with
-no latency beyond the core's instruction boundary.
+of being skipped. With ``x-dsp-card-thread`` the thread runs a slice longer
+than 200 us of card time in 200 us pieces, holding card time at each
+piece's end, and a host access waiting for the card lock ends the slice at
+the end of the current piece. If the slice was lagging, its rest is added
+to the lag, and the access's own catch-up, then also past the step, runs at
+most one piece, the rest added to the lag too (*approximation*); a slice
+that keeps up adds no lag and leaves its rest to the access's own catch-up
+or the next slice. An access so waits for the card lock one piece at most
+instead of a whole step; a catch-up that keeps up can still run up to a
+step less that piece. ``exact/card-wait-piece``
+slows a core with ``x-dsp-order-hold-ns`` so that slices take host time,
+and checks card time and the cores' clocks after an access in each case.
+While the card lags, the i960 runs no further than card time. The lag is
+never paid back, though a card reset clears it: an overloaded host makes
+the whole card run slow against the guest, with no frame, slot or clock
+lost between its processors. ``x-card-lag-ns`` reads the lag; it stays 0
+while the host keeps up. ``dsp-threads`` keeps its own catch-up bounds.
+The interpreter's cycle counts are the best case with no wait states, so a
+program that depends on exact cycle counts against the sample clock is not
+modelled to that accuracy. Interrupts and DMA are taken when their request
+appears, with no latency beyond the core's instruction boundary.
 
 .. _sgi-sonic-hdsp-dsp-jit:
 
@@ -2298,20 +2310,91 @@ two peripheral registers is not parked. Each DSP's ``x-blocks`` counts the compi
 ran. ``x-dsp-idle-skip=off`` (test only) makes the JIT run every pass of a
 poll loop, the reference ``exact/poll-skip`` compares a parked core with.
 
-``x-dsp-workers`` (1, 2 or 4, default 1; more than 1 needs ``x-dsp-exact``)
-runs the cores on that many threads: the slice timer's own and helpers
-named ``hdsp-worker1`` and up. With two, one thread takes DSPs 0 and 3 and
-the other DSPs 1 and 2. Each thread orders its cores as above against
-bounds every core publishes atomically. A peer's wake or IRQC edge for a
-core on another thread is posted to that core and taken before it runs on.
-A core that parks just after a peer changed a word its loop read, which on
-one thread it would have found parked, wakes at once. What the guest sees,
-and each core's clock, are those of one thread (``exact/workers``). The
-slice timer's thread runs its own cores, then waits for the helpers to
-reach the slice's end; helpers take no lock the main loop holds, and a
-change they make to the i960's interrupt inputs is applied when the slice
-ends. A helper spins 20 us for the next slice, then sleeps; the helpers end
-when the card is unrealized.
+``x-dsp-order-window`` (core clocks, default 0; needs ``x-dsp-exact``) lets
+most shared accesses go ahead without waiting, an *approximation* of the
+order above that is exact while its slip count stays at zero. A shared word starts *strict*: its accesses wait as above. After 64
+writes it becomes *checked*, unless a peer read it within 16 clocks after a
+write or a core parked on it; either keeps it strict until the card is
+reset. A checked access does not wait for its peers, only for the slowest of
+them to be within the window. Each word keeps its last two values with the
+(clock, core) of their writes, and each core the stamp of its last read of
+each word. A checked read takes the value whose write precedes it in
+(clock, core) order: when a peer that ran ahead has already written a later
+value, the one before. An access is out of order, a *slip*, when a write
+finds that a peer already read the word at a later clock or that two later
+writes are stored, or when a read finds both stored values later than
+itself; a write that leaves the value unchanged is never one. The check can
+count a race that changed no value read. A slip is counted in
+``x-dsp-order-slips``, logged with ``LOG_UNIMP`` (the first 64 only), and
+makes the word strict until reset; the slipped read returns the older value,
+so the guest can see a word up to one write and less than the window late,
+once per word per reset. With no slip every read returns what strict order
+returns, so each core does the same thing at the same clock, since its path
+depends only on what its reads return and on its own events. A parking core
+makes the words its loop read strict; if a peer that ran ahead had already
+changed one after the core's read, the core resumes in the pass that would
+have seen it, or in the pass holding its next event if that comes first. A
+loop that read more than eight words wakes as before. The IRQC edge, parks
+and wakes, slice ends and host accesses are unchanged, and the rules name no
+firmware address. ``x-dsp-order-checked`` counts the accesses made without
+waiting. ``exact/order-ring`` compares the words and clocks of four cores
+trading words under flags with strict order, ``exact/order-slip`` forces a
+slip with a data race, and ``exact/order-poll`` checks that a polled word is
+never made checked, parked or not. With more than one worker an access
+looks at a word's stamps and updates them as one step under that word's
+lock, so of a racing pair on two threads the second finds the first's
+stamp; a parking core takes the locks of the words it pins after it stops
+taking mail, as writers post wakes under them. ``exact/order-workers``
+compares the ring on two and four threads with strict order on one, and
+``exact/order-cross`` races a checked write and read on two threads, each
+access held between its look and its update (``x-dsp-order-hold-ns``, test
+only) so that they overlap: the read gets the new value with no slip or
+the old one with one. Strict order, the default, stays the reference.
+
+``x-dsp-workers`` (1 to 4, default 1; more than 1 needs ``x-dsp-exact``, and
+3 a map) runs the cores on that many threads: the one running the slice and
+helpers named ``hdsp-worker1`` and up. With two, one thread takes DSPs 0 and
+3 and the other DSPs 1 and 2; with four each takes one. ``x-dsp-worker-map``
+gives each DSP's worker instead, one digit per DSP in index order, so
+``0011`` puts DSPs 0 and 1 on the first thread; with it any count up to four
+is allowed, each worker taking at least one DSP (``exact/worker-map``). Each
+thread orders its cores as above against bounds every core publishes
+atomically. A running core's bound is its clock before each block or step
+the JIT dispatches, which the JIT stores itself when the core has peers on
+other threads, so a peer waits for the core's progress rather than for the
+end of its stretch. It stays short of the stretch's end, where the core's
+own events fire before the next store. A peer's wake or IRQC edge for a core
+on another thread is posted to that core and taken before it runs on. A core
+that parks just after a peer changed a word its loop read, which on one
+thread it would have found parked, wakes at once. What the guest sees, and
+each core's clock, are those of one thread (``exact/workers``). The thread
+running the slice runs its own cores, then waits for the helpers to reach
+the slice's end; helpers take no lock the main loop holds, and a change they
+make to the i960's interrupt inputs is applied when the slice ends. A helper
+spins 20 us for the next slice, then sleeps; the helpers end when the card
+is unrealized.
+
+``x-dsp-card-thread`` (``auto``, ``on`` or ``off``; needs ``x-dsp-exact``)
+runs the slices of ``x-dsp-exact``, the i960's and the cores', on the
+i960's thread ``hdsp-i960`` under the card lock rather than on the main
+loop under its lock, so the slice timers' work no longer holds the main
+loop lock, except while the i960 does PCI, DMA or chardev work. ``auto``,
+the default, turns it on unless icount or record/replay is in use. The
+slice timers on the main loop only hand each slice to the thread, and
+``x-iop-sync`` waits for it as with ``dsp-threads``. A host access still
+holds the main loop lock: it takes the card lock, which waits for a slice
+in progress (one longer than a piece only to the end of the current one),
+then runs the i960 up to its own time on its own thread, as without the
+card thread, or at most one piece of it if the card lags. An access to the
+ATU moves the cores only as far as the i960's own accesses to them take
+them; a host-port access runs them to its time as well.
+A window access to local DRAM takes the card lock too, so it lands between
+slices and the order stays that of one thread. ``x-dsp-card-slices``
+counts the DSP slices the thread ran. ``exact/card-thread`` compares four
+cores' words and clocks with it on and off, on one and four workers, with
+``x-iop-sync``; ``exact/card-async`` turns ``x-iop-sync`` off and makes
+host-port and DRAM accesses against slices in progress on one, two and four
+workers.
 
 ``x-dsp-sync`` (test only) keeps the threads parked and runs the cores
 from the main loop a frame at a time in index order, as without threads,
@@ -3021,6 +3104,15 @@ with what would settle it:
    * - Timer resolution
      - Events counted per 100 us slice, each compare served
      - A trace of a timer's pin
+   * - Card clock behind virtual time
+     - Without ``dsp-threads``, catch-ups beyond ``x-card-max-step-ns``
+       become lag that is never paid back; with the card thread, so does
+       the rest of a lagging slice after the 200 us piece a host access
+       waits for, and a lagging access's own catch-up beyond one piece
+       (*approximation*)
+     - Not a hardware question: the card never falls behind its own clock.
+       A host that keeps up shows lag 0 (``x-card-lag-ns``); ``exact/card-lag``
+       checks the step's lag and ``exact/card-wait-piece`` the pieces
    * - Core skew with ``dsp-threads``
      - Each core runs on its own time, at most ``x-dsp-skew-ns`` ahead of
        the slowest; the shared memory and TIO1 see peers that late
@@ -3048,6 +3140,13 @@ with what would settle it:
        within its interrupt latency, core cycles rather than microseconds
        (*inferred*); a handler longer than 1 us is seen later.
        ``threads/hinta-rate`` checks one XINT4 per HINTA raise
+   * - Checked shared-word order (``x-dsp-order-window``)
+     - Off by default. With a window, words no core polls are accessed
+       without waiting and checked against write and read stamps; a slip is
+       counted and returns the word to strict order (*approximation*)
+     - Not a hardware question: the cores share one clock. A guest run with
+       ``x-dsp-order-slips`` at zero is exact; ``exact/order-ring`` and
+       ``exact/order-slip`` check both sides
    * - ``x-essi1-chain``
      - Off by default; when on, DSP *n*'s ESSI1 transmit feeds DSP
        *n* + 1's ESSI1 receive; no hardware fact

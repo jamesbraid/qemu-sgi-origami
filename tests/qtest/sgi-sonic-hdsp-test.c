@@ -2671,11 +2671,14 @@ static void test_exact_goal_fit(void)
 
 #define WORKER_SAMPLES  8
 
-static void exact_workers_run(unsigned workers, uint32_t out[4][4],
-                              uint64_t clk[WORKER_SAMPLES][4])
+static uint64_t exact_workers_opt(unsigned workers, const char *opt,
+                                  uint32_t out[4][4],
+                                  uint64_t clk[WORKER_SAMPLES][4])
 {
     g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,"
-                                             "x-dsp-workers=%u", workers);
+                                             "x-dsp-workers=%u%s", workers,
+                                             opt);
+    uint64_t slices;
     Card c = card_start(FW_PROXY, extra);
     uint32_t prog[4][0x40] = { { 0 } };
     unsigned len[4];
@@ -2746,7 +2749,15 @@ static void exact_workers_run(unsigned workers, uint32_t out[4][4],
     }
     g_test_message("%u workers: parks %" PRIu64 ", wakes %" PRIu64, workers,
                    hdsp_u64(&c, "x-dsp-parks"), hdsp_u64(&c, "x-dsp-wakes"));
+    slices = hdsp_u64(&c, "x-dsp-card-slices");
     card_quit(&c);
+    return slices;
+}
+
+static void exact_workers_run(unsigned workers, uint32_t out[4][4],
+                              uint64_t clk[WORKER_SAMPLES][4])
+{
+    exact_workers_opt(workers, "", out, clk);
 }
 
 static void test_exact_workers(void)
@@ -2775,6 +2786,744 @@ static void test_exact_workers(void)
                 }
             }
         }
+    }
+}
+
+/*
+ * The same exchange with the cores mapped to threads other ways: DSP 3 apart
+ * from its IRQC's driver, and three threads.
+ */
+static void test_exact_worker_map(void)
+{
+    static const char *const map[] = {
+        ",x-dsp-workers=2,x-dsp-worker-map=0011",
+        ",x-dsp-workers=2,x-dsp-worker-map=0101",
+        ",x-dsp-workers=3,x-dsp-worker-map=0120",
+    };
+    uint32_t ref[4][4] = { { 0 } }, out[4][4] = { { 0 } };
+    uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4];
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    exact_workers_opt(1, "", ref, clk0);
+    for (unsigned m = 0; m < ARRAY_SIZE(map); m++) {
+        /* The option string sets the count: give it after the default 1. */
+        exact_workers_opt(1, map[m], out, clk);
+        for (unsigned n = 0; n < 4; n++) {
+            for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
+                g_assert_cmpuint(clk[k][n], ==, clk0[k][n]);
+            }
+            for (unsigned k = 0; k < 3; k++) {
+                g_assert_cmphex(out[n][k], ==, ref[n][k]);
+            }
+        }
+    }
+}
+
+/* Worker counts and maps that place no core, or not every one, are refused. */
+static void test_exact_workers_refused(void)
+{
+    static const char *const bad[] = {
+        "x-dsp-workers=0", "x-dsp-workers=2,x-dsp-worker-map=0130",
+        "x-dsp-workers=2,x-dsp-worker-map=01xx",
+        "x-dsp-workers=2,x-dsp-worker-map=011",
+        "x-dsp-workers=2,x-dsp-worker-map=01100",
+    };
+    Image img = { FW_PROXY, SISR_BOOT_ROM };
+    g_autofree char *flash = NULL;
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    flash = flash_file(&img);
+    for (unsigned k = 0; k < ARRAY_SIZE(bad); k++) {
+        g_autofree char *props = g_strdup_printf(",flash-image=%s,"
+                                                 "dsp-engine=jit,"
+                                                 "x-dsp-exact=on,%s",
+                                                 flash, bad[k]);
+
+        realize_fails(props, "x-dsp-worker");
+    }
+    unlink(flash);
+}
+
+/*
+ * The same exchange with its slices on the card's thread, against the main
+ * loop: what the cores saw and their clocks are equal.
+ */
+static void test_exact_card_thread(void)
+{
+    uint32_t ref[4][4] = { { 0 } }, out[4][4] = { { 0 } };
+    uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4];
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    g_assert_cmpuint(exact_workers_opt(1, ",x-dsp-card-thread=off", ref, clk0),
+                     ==, 0);
+    for (unsigned w = 1; w <= 4; w *= 4) {
+        g_assert_cmpuint(exact_workers_opt(w, ",x-dsp-card-thread=on", out,
+                                           clk), >, 0);
+        for (unsigned n = 0; n < 4; n++) {
+            for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
+                g_assert_cmpuint(clk[k][n], ==, clk0[k][n]);
+            }
+            for (unsigned k = 0; k < 3; k++) {
+                g_assert_cmphex(out[n][k], ==, ref[n][k]);
+            }
+        }
+    }
+}
+
+/*
+ * x-dsp-order-window: four cores pass timer counts round a ring, each word
+ * handed over by a REQ/ACK pair of flags, as the final monitors' frame
+ * exchange does. The data words are checked, the flags strict, and no
+ * access slips: what each core saw and its clock at eight points are those
+ * of strict order.
+ */
+#define ORDER_DATA      0xfff100u
+#define ORDER_REQ       0xfff110u
+#define ORDER_ACK       0xfff120u
+#define ORDER_SEEN      0xfff130u
+#define ORDER_W         0xfff150u
+#define REP_NOP(p, i, n) \
+    do { (p)[(i)++] = 0x0600a0 | (((n) & 0xff) << 8) | ((n) >> 8); \
+         (p)[(i)++] = 0; } while (0)
+
+/* Poll shared word @addr until bit 0 is @set. */
+static unsigned order_wait(uint32_t *p, unsigned i, uint32_t addr, bool set)
+{
+    p[i] = 0x5cf000;                                /* L: move y:addr,a1 */
+    p[i + 1] = addr;
+    p[i + 2] = set ? 0x0acc00 : 0x0acc20;           /* jclr/jset #0,a1,L */
+    p[i + 3] = 0x100 + i;
+    return i + 4;
+}
+
+static void order_ring_opt(unsigned window, const char *opt,
+                           uint32_t out[4][2], unsigned got[4],
+                           uint64_t clk[WORKER_SAMPLES][4], uint64_t *checked)
+{
+    g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,x-dsp-workers=1,"
+                                             "x-dsp-order-window=%u%s", window,
+                                             opt);
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t prog[4][0x60] = { { 0 } };
+    unsigned len[4];
+
+    for (unsigned n = 0; n < 4; n++) {
+        uint32_t *p = prog[n], loop;
+        unsigned i = 0, prev = (n + 3) % 4, next = (n + 1) % 4;
+
+        if (n == 3) {
+            i = exact_prologue(p, i);
+            i = exact_wait_count(p, i, 12);
+            i = exact_set_word(p, i, SHARED_GO, 1);
+        } else {
+            i = exact_wait_word(p, i, SHARED_GO);
+            i = exact_prologue(p, i);
+        }
+        loop = 0x100 + i;
+        for (unsigned h = 0; h < 2; h++) {
+            bool set = !h;
+
+            p[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+            p[i++] = 0x5c7000;                      /* move a1,y:data */
+            p[i++] = ORDER_DATA + n;
+            REP_NOP(p, i, 40 + 7 * n);
+            i = exact_set_word(p, i, ORDER_REQ + n, set);
+            i = order_wait(p, i, ORDER_REQ + prev, set);
+            REP_NOP(p, i, 24);
+            p[i++] = 0x5cf000;                      /* move y:prev's,a1 */
+            p[i++] = ORDER_DATA + prev;
+            p[i++] = 0x5c7000;                      /* move a1,y:seen */
+            p[i++] = ORDER_SEEN + n;
+            i = exact_set_word(p, i, ORDER_ACK + n, set);
+            i = order_wait(p, i, ORDER_ACK + next, set);
+        }
+        p[i++] = JCLR_QQ(14, X_TCR0);
+        p[i++] = loop;
+        p[i++] = 0x5cf000;
+        p[i++] = ORDER_SEEN + n;
+        p[i++] = MOVEP_WR(REG_A1, X_DTXS);
+        p[i++] = MOVEQQ_RD(REG_A1, X_TCR0);
+        p[i++] = MOVEP_WR(REG_A1, X_DTXS);
+        p[i++] = DSP_WAIT;
+        g_assert_cmpuint(i, <=, 0x60);
+        len[n] = i;
+    }
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_boot(&c, n, 0x100, prog[n], len[n]);
+    }
+    for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
+        qtest_clock_step(c.qts, 60 * 1000);
+        for (unsigned n = 0; n < 4; n++) {
+            clk[k][n] = dsp_u64(&c, n, "x-exact-clk");
+        }
+    }
+    qtest_clock_step(c.qts, 400 * 1000);
+    for (unsigned n = 0; n < 4; n++) {
+        got[n] = dsp_words(&c, n, out[n], 2);
+    }
+    *checked = hdsp_u64(&c, "x-dsp-order-checked");
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips"), ==, 0);
+    card_quit(&c);
+}
+
+static void order_ring_run(unsigned window, uint32_t out[4][2], unsigned got[4],
+                           uint64_t clk[WORKER_SAMPLES][4], uint64_t *checked)
+{
+    order_ring_opt(window, "", out, got, clk, checked);
+}
+
+static void test_order_ring(void)
+{
+    uint32_t ref[4][2] = { { 0 } }, out[4][2] = { { 0 } };
+    uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4], checked;
+    unsigned got0[4], got[4];
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    order_ring_run(0, ref, got0, clk0, &checked);
+    g_assert_cmpuint(checked, ==, 0);
+    order_ring_run(1024, out, got, clk, &checked);
+    g_test_message("checked accesses %" PRIu64, checked);
+    g_assert_cmpuint(checked, >, 1000);
+    for (unsigned n = 0; n < 4; n++) {
+        g_test_message("DSP %u: clocks %" PRIu64 " .. %" PRIu64 ", %u words "
+                       "%06x %06x", n, clk0[0][n], clk0[WORKER_SAMPLES - 1][n],
+                       got0[n], ref[n][0], ref[n][1]);
+        g_assert_cmpuint(got[n], ==, got0[n]);
+        for (unsigned k = 0; k < got0[n]; k++) {
+            g_assert_cmphex(out[n][k], ==, ref[n][k]);
+        }
+        for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
+            g_assert_cmpuint(clk[k][n], ==, clk0[k][n]);
+        }
+    }
+}
+
+/*
+ * The ring with each core on a thread of its own, and with two threads:
+ * checked words, no slip, and the words and clocks of strict order on one.
+ */
+static const char *const order_workers_opt[] = {
+    ",x-dsp-workers=2", ",x-dsp-workers=4",
+    ",x-dsp-workers=2,x-dsp-worker-map=0011",
+};
+
+static void test_order_workers(void)
+{
+    uint32_t ref[4][2] = { { 0 } }, out[4][2] = { { 0 } };
+    uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4], checked;
+    unsigned got0[4], got[4];
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    order_ring_run(0, ref, got0, clk0, &checked);
+    for (unsigned k = 0; k < ARRAY_SIZE(order_workers_opt); k++) {
+        order_ring_opt(1024, order_workers_opt[k], out, got, clk, &checked);
+        g_test_message("%s: checked accesses %" PRIu64, order_workers_opt[k],
+                       checked);
+        g_assert_cmpuint(checked, >, 1000);
+        for (unsigned n = 0; n < 4; n++) {
+            g_assert_cmpuint(got[n], ==, got0[n]);
+            for (unsigned i = 0; i < got0[n]; i++) {
+                g_assert_cmphex(out[n][i], ==, ref[n][i]);
+            }
+            for (unsigned i = 0; i < WORKER_SAMPLES; i++) {
+                g_assert_cmpuint(clk[i][n], ==, clk0[i][n]);
+            }
+        }
+    }
+}
+
+/*
+ * A racing pair across threads: DSP 1 writes a checked word at count 1024
+ * and DSP 2, on another thread, reads it some 40 clocks later in core time;
+ * neither waits for the other. x-dsp-order-hold-ns holds each checked
+ * access between its look at the word's stamps and its update, so the two
+ * overlap in host time. Whichever goes first, the result is strict order's
+ * (new value, no slip) or a counted slip that kept the old one; a check the
+ * other thread can split gives the old value with no slip.
+ */
+static uint32_t order_cross_run(const char *opt, uint64_t *slips,
+                                uint32_t *after)
+{
+    g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,"
+                                             "x-dsp-order-hold-ns=5000000%s",
+                                             opt);
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t w[0x30] = { 0 }, r[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st);
+
+    w[i++] = 0x60f400;                              /* move #word,r0 */
+    w[i++] = ORDER_W;
+    w[i++] = 0x54f400;                              /* move #$2222,a1 */
+    w[i++] = 0x002222;
+    w[i++] = 0x0650a0;                              /* rep #80 */
+    w[i++] = 0x5c6000;                              /* move a1,y:(r0) */
+    i = exact_wait_word(w, i, SHARED_GO);
+    i = exact_prologue(w, i);
+    i = exact_wait_count(w, i, 10);
+    i = exact_set_word(w, i, ORDER_W, 0x111111);
+    w[i++] = DSP_WAIT;
+    j = exact_wait_word(r, j, SHARED_GO);
+    r[j++] = 0x60f400;                              /* move #word,r0 */
+    r[j++] = ORDER_W;
+    j = exact_prologue(r, j);
+    j = exact_wait_count(r, j, 10);
+    REP_NOP(r, j, 24);
+    r[j++] = 0x5ce000;                              /* move y:(r0),a1 */
+    r[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    j = exact_wait_count(r, j, 11);
+    r[j++] = 0x5ce000;
+    r[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    r[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 1; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 1, 0x100, w, i);
+    dsp_boot(&c, 2, 0x100, r, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 600 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
+    *slips = hdsp_u64(&c, "x-dsp-order-slips");
+    *after = out[1];
+    card_quit(&c);
+    return out[0];
+}
+
+static void test_order_cross(void)
+{
+    uint64_t slips;
+    uint32_t val, after;
+    static const char *const opt[] = {
+        ",x-dsp-workers=4,x-dsp-order-window=1024",
+        ",x-dsp-workers=2,x-dsp-worker-map=0101,x-dsp-order-window=1024",
+    };
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    val = order_cross_run(",x-dsp-workers=1", &slips, &after);
+    g_assert_cmphex(val, ==, 0x111111);
+    g_assert_cmpuint(slips, ==, 0);
+    for (unsigned rep = 0; rep < 4; rep++) {
+        val = order_cross_run(opt[rep & 1], &slips, &after);
+        g_test_message("%s: read %06x, then %06x; slips %" PRIu64,
+                       opt[rep & 1], val, after, slips);
+        g_assert_cmphex(after, ==, 0x111111);
+        if (val == 0x111111) {
+            g_assert_cmpuint(slips, ==, 0);
+        } else {
+            g_assert_cmphex(val, ==, 0x002222);
+            g_assert_cmpuint(slips, ==, 1);
+        }
+    }
+}
+
+/* Card time once the cores stop; a slowed piece takes ~150 ms of host time. */
+static int64_t card_settled(Card *c, int64_t vclock, uint64_t *clk)
+{
+    uint64_t k = UINT64_MAX;
+
+    for (unsigned i = 0; i < 100 && hdsp_u64(c, "x-dsp-exact-clk") != k; i++) {
+        k = hdsp_u64(c, "x-dsp-exact-clk");
+        g_usleep(600 * 1000);
+    }
+    *clk = k;
+    return vclock - (int64_t)hdsp_u64(c, "x-card-lag-ns");
+}
+
+/* Step the clock 100 us, wait for that DSP slice to start, then step @ns. */
+static int64_t card_two_steps(Card *c, int64_t ns)
+{
+    uint64_t s = hdsp_u64(c, "x-dsp-card-slices");
+
+    qtest_clock_step(c->qts, 100 * 1000);
+    for (unsigned i = 0; i < 2000 && hdsp_u64(c, "x-dsp-card-slices") == s;
+         i++) {
+        g_usleep(1000);
+    }
+    return qtest_clock_step(c->qts, ns);
+}
+
+/* Within 50 us: when the card thread reads the clock can shift a slice. */
+static void card_near(int64_t ns, int64_t us)
+{
+    g_assert_cmpint(ns, >=, (us - 50) * 1000);
+    g_assert_cmpint(ns, <=, (us + 50) * 1000);
+}
+
+static void card_next_slice(Card *c, uint64_t s)
+{
+    for (unsigned i = 0; i < 20000 && hdsp_u64(c, "x-dsp-card-slices") < s;
+         i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmpuint(hdsp_u64(c, "x-dsp-card-slices"), >=, s);
+}
+
+/*
+ * A host access waits for at most one 200 us piece of card time. Checked
+ * writes slowed by x-dsp-order-hold-ns keep a slice running in host time.
+ */
+static void test_card_wait_piece(void)
+{
+    uint32_t prog[0x20];
+    uint64_t k0, k1, s;
+    int64_t c0, c1, v;
+    unsigned i = 0;
+    Card c;
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    i = exact_set_word(prog, i, ORDER_W, 1);
+    REP_NOP(prog, i, 100);
+    i = exact_set_word(prog, i, ORDER_W, 2);
+    REP_NOP(prog, i, 100);
+    prog[i++] = JMP(0x100);
+    c = card_start(FW_PROXY, ",x-dsp-exact=on,x-iop-sync=off,"
+                   "x-dsp-order-window=1024,x-dsp-order-hold-ns=1000000");
+    c.async = true;
+    for (unsigned n = 0; n < 20000 && !c.fn0; n++) {
+        qtest_clock_step(c.qts, 100 * 1000);
+        g_usleep(100);
+        c.fn0 = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, 0));
+    }
+    g_assert_nonnull(c.fn0);
+    c.fn1 = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, 1));
+    c.bar = qpci_iomap(c.fn1, 0, &c.barsize);
+    qpci_device_enable(c.fn1);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    v = qtest_clock_step(c.qts, 1);
+
+    /* A lagging slice: the access ends it after one piece. */
+    c0 = card_settled(&c, v, &k0);
+    s = hdsp_u64(&c, "x-dsp-card-slices");
+    v = card_two_steps(&c, 10 * 1000 * 1000);
+    card_next_slice(&c, s + 2);
+    rd(&c, 0x18);
+    c1 = card_settled(&c, v, &k1);
+    g_test_message("lagging: card +%" PRId64 " ns, cores +%" PRIu64
+                   " clocks", c1 - c0, k1 - k0);
+    card_near(c1 - c0, 300);
+    card_near((k1 - k0) * 25 / 2, 300);
+
+    /* An access behind the 100 us slice: its catch-up runs one piece. */
+    c0 = c1;
+    k0 = k1;
+    v = card_two_steps(&c, 10 * 1000 * 1000);
+    rd(&c, 0x18);
+    c1 = card_settled(&c, v, &k1);
+    g_test_message("access: card +%" PRId64 " ns, cores +%" PRIu64
+                   " clocks", c1 - c0, k1 - k0);
+    card_near(c1 - c0, 300);
+    card_near((k1 - k0) * 25 / 2, 300);
+
+    /* Keeping up: the slice ends at its first piece, and no lag is added. */
+    c0 = c1;
+    k0 = k1;
+    s = hdsp_u64(&c, "x-dsp-card-slices");
+    v = card_two_steps(&c, 1000 * 1000);
+    card_next_slice(&c, s + 2);
+    rd(&c, 0x18);
+    c1 = card_settled(&c, v, &k1);
+    g_test_message("keeping up: card +%" PRId64 " ns, cores +%" PRIu64
+                   " clocks", c1 - c0, k1 - k0);
+    card_near(c1 - c0, 1100);
+    card_near((k1 - k0) * 25 / 2, 300);
+    v = qtest_clock_step(c.qts, 100 * 1000);
+    c1 = card_settled(&c, v, &k1);
+    card_near(c1 - c0, 1200);
+    card_near((k1 - k0) * 25 / 2, 1200);
+    card_quit(&c);
+}
+
+/*
+ * The clock runs with the host while the host polls a card behind it. Each
+ * poll ends the card thread's slice at its piece, so a slice runs about one
+ * 200 us piece of the cores.
+ */
+static void test_card_wait_piece_poll(void)
+{
+    const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    Card c;
+    int64_t t0, last, now;
+    uint64_t k0, k1, s0, s1;
+    double per;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_start(FW_PROXY, ",x-dsp-exact=on,x-iop-sync=off,"
+                   "x-dsp-workers=4");
+    c.async = true;
+    for (unsigned n = 0; n < 20000 && !c.fn0; n++) {
+        qtest_clock_step(c.qts, 100 * 1000);
+        g_usleep(100);
+        c.fn0 = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, 0));
+    }
+    g_assert_nonnull(c.fn0);
+    c.fn1 = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, 1));
+    c.bar = qpci_iomap(c.fn1, 0, &c.barsize);
+    qpci_device_enable(c.fn1);
+    for (unsigned d = 0; d < 4; d++) {
+        dsp_release(&c, d);
+        dsp_boot(&c, d, 0x100, busy, ARRAY_SIZE(busy));
+    }
+    k0 = hdsp_u64(&c, "x-dsp-exact-clk");
+    s0 = hdsp_u64(&c, "x-dsp-card-slices");
+    t0 = last = g_get_monotonic_time();
+    do {
+        now = g_get_monotonic_time();
+        qtest_clock_step(c.qts, MAX(now - last, 1) * 1000);
+        last = now;
+        rd(&c, 0x18);
+    } while (now - t0 < 1000 * 1000);
+    k1 = hdsp_u64(&c, "x-dsp-exact-clk");
+    s1 = hdsp_u64(&c, "x-dsp-card-slices");
+    per = (k1 - k0) / 80.0 / MAX(s1 - s0, 1);
+    g_test_message("%" PRIu64 " slices, cores %.0f us per slice",
+                   s1 - s0, per);
+    g_assert_cmpuint(s1 - s0, >, 100);
+    g_assert_cmpfloat(per, <, 400);
+    card_quit(&c);
+}
+
+/*
+ * A data race on a checked word: DSP 1 writes it at count 1024, DSP 2 reads
+ * it at 1152. Each first makes a strict read (counts 768 and 512), so DSP 1
+ * waits there while DSP 2 runs on, within the window, to its read. Strict
+ * order gives the new value; checked order counts one slip, the read keeps
+ * the old value, and the word is strict from then on, so the 200 reads
+ * after it are not checked ones.
+ */
+static uint32_t order_race_run(unsigned window, uint64_t *slips,
+                               uint64_t *checked, uint32_t *after)
+{
+    g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,x-dsp-workers=1,"
+                                             "x-dsp-order-window=%u", window);
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t w[0x30] = { 0 }, r[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st);
+
+    w[i++] = 0x60f400;                              /* move #word,r0 */
+    w[i++] = ORDER_W;
+    w[i++] = 0x54f400;                              /* move #$2222,a1 */
+    w[i++] = 0x002222;
+    w[i++] = 0x0650a0;                              /* rep #80 */
+    w[i++] = 0x5c6000;                              /* move a1,y:(r0) */
+    i = exact_wait_word(w, i, SHARED_GO);
+    i = exact_prologue(w, i);
+    i = exact_wait_count(w, i, 9);
+    i = exact_wait_count(w, i, 8);
+    i = exact_wait_word(w, i, SHARED_GO);
+    i = exact_wait_count(w, i, 10);
+    i = exact_set_word(w, i, ORDER_W, 0x111111);
+    w[i++] = DSP_WAIT;
+    j = exact_wait_word(r, j, SHARED_GO);
+    r[j++] = 0x60f400;                              /* move #word,r0 */
+    r[j++] = ORDER_W;
+    j = exact_prologue(r, j);
+    j = exact_wait_count(r, j, 9);
+    j = exact_wait_word(r, j, SHARED_GO);
+    j = exact_wait_count(r, j, 10);
+    j = exact_wait_count(r, j, 7);
+    r[j++] = 0x5ce000;                              /* move y:(r0),a1 */
+    r[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    j = exact_wait_count(r, j, 11);
+    r[j++] = 0x06c8a0;                              /* rep #200 */
+    r[j++] = 0x5ce000;                              /* move y:(r0),a1 */
+    r[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    r[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 1; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 1, 0x100, w, i);
+    dsp_boot(&c, 2, 0x100, r, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 600 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
+    *slips = hdsp_u64(&c, "x-dsp-order-slips");
+    *checked = hdsp_u64(&c, "x-dsp-order-checked");
+    *after = out[1];
+    card_quit(&c);
+    return out[0];
+}
+
+static void test_order_slip(void)
+{
+    uint64_t slips, checked;
+    uint32_t val, after;
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    val = order_race_run(0, &slips, &checked, &after);
+    g_assert_cmphex(val, ==, 0x111111);
+    g_assert_cmpuint(slips, ==, 0);
+    val = order_race_run(1024, &slips, &checked, &after);
+    g_test_message("window 1024: read %06x, then %06x; slips %" PRIu64
+                   ", checked %" PRIu64, val, after, slips, checked);
+    g_assert_cmphex(val, ==, 0x002222);
+    g_assert_cmphex(after, ==, 0x111111);
+    g_assert_cmpuint(slips, ==, 1);
+    g_assert_cmpuint(checked, <, 100);
+}
+
+/*
+ * A writer ahead of its reader: DSP 1 writes a checked word at count 256,
+ * DSP 2 reads it at 192 after a strict read at 128. Whichever runs first,
+ * DSP 1's write is stored before DSP 2's read, which must still get the
+ * value before it, as in strict order.
+ */
+static uint32_t order_ahead_run(unsigned window)
+{
+    g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,x-dsp-workers=1,"
+                                             "x-dsp-order-window=%u", window);
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t w[0x30] = { 0 }, r[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st);
+
+    w[i++] = 0x60f400;                              /* move #word,r0 */
+    w[i++] = ORDER_W;
+    w[i++] = 0x54f400;                              /* move #$2222,a1 */
+    w[i++] = 0x002222;
+    w[i++] = 0x0650a0;                              /* rep #80 */
+    w[i++] = 0x5c6000;                              /* move a1,y:(r0) */
+    i = exact_wait_word(w, i, SHARED_GO);
+    i = exact_prologue(w, i);
+    i = exact_wait_count(w, i, 8);
+    i = exact_set_word(w, i, ORDER_W, 0x111111);
+    w[i++] = DSP_WAIT;
+    j = exact_wait_word(r, j, SHARED_GO);
+    j = exact_prologue(r, j);
+    j = exact_wait_count(r, j, 7);
+    j = exact_wait_word(r, j, SHARED_GO);
+    j = exact_wait_count(r, j, 6);
+    r[j++] = 0x5cf000;                              /* move y:word,a1 */
+    r[j++] = ORDER_W;
+    r[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    r[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 1; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 1, 0x100, w, i);
+    dsp_boot(&c, 2, 0x100, r, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips"), ==, 0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-checked"), >=,
+                     window ? 1 : 0);
+    card_quit(&c);
+    return out[0];
+}
+
+static void test_order_ahead(void)
+{
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    g_assert_cmphex(order_ahead_run(0), ==, 0x002222);
+    g_assert_cmphex(order_ahead_run(1024), ==, 0x002222);
+}
+
+/*
+ * A word a peer polls stays strict however often it is written: from count
+ * 256 DSP 1 writes it 100 times, then sets bit 0 at count 1024, while DSP 2
+ * polls it, parked by then or, with x-dsp-idle-skip=off, running every
+ * pass. Nothing is checked, and DSP 2 leaves its loop at the count it does
+ * in strict order.
+ */
+static uint32_t order_poll_run(unsigned window, const char *skip,
+                               uint64_t *checked)
+{
+    g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,x-dsp-workers=1,"
+                                             "x-dsp-order-window=%u%s",
+                                             window, skip);
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t w[0x30] = { 0 }, r[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st);
+
+    i = exact_wait_word(w, i, SHARED_GO);
+    w[i++] = 0x60f400;                              /* move #word,r0 */
+    w[i++] = ORDER_W;
+    w[i++] = 0x54f400;                              /* move #0,a1 */
+    w[i++] = 0;
+    i = exact_prologue(w, i);
+    i = exact_wait_count(w, i, 8);
+    w[i++] = 0x0664a0;                              /* rep #100 */
+    w[i++] = 0x5c6000;                              /* move a1,y:(r0) */
+    i = exact_wait_count(w, i, 10);
+    i = exact_set_word(w, i, ORDER_W, 1);
+    w[i++] = DSP_WAIT;
+    j = exact_wait_word(r, j, SHARED_GO);
+    j = exact_prologue(r, j);
+    j = order_wait(r, j, ORDER_W, true);
+    r[j++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    r[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    r[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 1; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, 1, 0x100, w, i);
+    dsp_boot(&c, 2, 0x100, r, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
+    *checked = hdsp_u64(&c, "x-dsp-order-checked");
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips"), ==, 0);
+    card_quit(&c);
+    return out[0];
+}
+
+static void test_order_poll(void)
+{
+    static const char *const skip[] = { "", ",x-dsp-idle-skip=off" };
+    uint64_t checked;
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    for (unsigned s = 0; s < 2; s++) {
+        uint32_t ref = order_poll_run(0, skip[s], &checked);
+        uint32_t got = order_poll_run(1024, skip[s], &checked);
+
+        g_test_message("%s: left at count %u, checked %" PRIu64,
+                       s ? "every pass" : "parked", got, checked);
+        g_assert_cmpuint(got, ==, ref);
+        g_assert_cmpuint(checked, ==, 0);
     }
 }
 
@@ -5091,9 +5840,9 @@ static void test_threads_stress(void)
  * writes to DRAM read back, messages are echoed, and every core's words
  * come back in order, with no deadlock between the card lock and the BQL.
  */
-static void test_threads_iop_async(void)
+static Card iop_async_run(const char *extra)
 {
-    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off,x-iop-sync=off");
+    Card c = card_start(FW_PROXY, extra);
     uint32_t next_tx[NUM_DSP] = { 0 }, next_rx[NUM_DSP] = { 0 };
 
     c.async = true;
@@ -5147,7 +5896,35 @@ static void test_threads_iop_async(void)
     }
     g_test_message("card lock waits that let the BQL go: %" PRIu64,
                    hdsp_u64(&c, "x-card-bql-drops"));
+    return c;
+}
+
+static void test_threads_iop_async(void)
+{
+    Card c = iop_async_run(THREADS ",x-dsp-sync=off,x-iop-sync=off");
+
     card_quit(&c);
+}
+
+/*
+ * The same with x-dsp-exact's slices on the card thread and no x-iop-sync:
+ * host accesses meet slices in progress, and must wait for them.
+ */
+static void test_exact_card_async(void)
+{
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    for (unsigned w = 1; w <= 4; w *= 2) {
+        g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,"
+                                                 "x-iop-sync=off,"
+                                                 "x-dsp-workers=%u", w);
+        Card c = iop_async_run(extra);
+
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-card-slices"), >, 0);
+        card_quit(&c);
+    }
 }
 
 /*
@@ -5588,6 +6365,10 @@ int main(int argc, char **argv)
                    test_exact_slots_while_parked);
     qtest_add_func("/sgi-sonic-hdsp/exact/wake-pass", test_exact_wake_pass);
     qtest_add_func("/sgi-sonic-hdsp/exact/card-lag", test_card_lag);
+    qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece",
+                   test_card_wait_piece);
+    qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll",
+                   test_card_wait_piece_poll);
     qtest_add_func("/sgi-sonic-hdsp/exact/overrun-once",
                    test_exact_overrun_once);
     qtest_add_func("/sgi-sonic-hdsp/exact/wake-behind-waiter",
@@ -5598,6 +6379,18 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/exact/rep-event", test_exact_rep_event);
     qtest_add_func("/sgi-sonic-hdsp/exact/goal-fit", test_exact_goal_fit);
     qtest_add_func("/sgi-sonic-hdsp/exact/workers", test_exact_workers);
+    qtest_add_func("/sgi-sonic-hdsp/exact/card-thread",
+                   test_exact_card_thread);
+    qtest_add_func("/sgi-sonic-hdsp/exact/card-async", test_exact_card_async);
+    qtest_add_func("/sgi-sonic-hdsp/exact/worker-map", test_exact_worker_map);
+    qtest_add_func("/sgi-sonic-hdsp/exact/workers-refused",
+                   test_exact_workers_refused);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-ring", test_order_ring);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-slip", test_order_slip);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-ahead", test_order_ahead);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-poll", test_order_poll);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-workers", test_order_workers);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-cross", test_order_cross);
     qtest_add_func("/sgi-sonic-hdsp/exact/slot-clock", test_exact_slot_clock);
     qtest_add_func("/sgi-sonic-hdsp/exact/poll-skip", test_exact_poll_skip);
     qtest_add_func("/sgi-sonic-hdsp/exact/uncounted-timer",

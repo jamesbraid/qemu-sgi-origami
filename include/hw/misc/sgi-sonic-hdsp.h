@@ -165,6 +165,7 @@ struct SonicHDSPDSPState {
     bool park_events;           /* its own events must wake it */
     struct Coroutine *sched_co; /* the core's run, suspended at accesses */
     uint64_t sched_want;        /* clock of the access it waits to make */
+    uint64_t sched_need;        /* ... which waits for every peer past this */
     bool sched_wait;            /* suspended before a shared access */
     bool sched_quit;            /* reset: leave the run and end */
     bool sched_entered;         /* its coroutine is running on some thread */
@@ -247,6 +248,8 @@ struct SonicHDSPState {
     bool dsp_idle_skip;         /* off: the JIT runs every pass of a poll */
     uint64_t exact_target;      /* clocks every core is to have reached */
     uint32_t dsp_workers;       /* x-dsp-workers: threads running the cores */
+    char *worker_map;           /* x-dsp-worker-map */
+    uint8_t worker_of[SONIC_HDSP_NUM_DSP];
     struct SonicDspWorker *workers;
     uint32_t slice_seq;         /* bumped to start the helpers on a slice */
     uint32_t workers_busy;      /* helpers still in the slice */
@@ -254,6 +257,15 @@ struct SonicHDSPState {
     bool xint_deferred;         /* a helper changed the i960's inputs */
     uint64_t sched_gen;         /* bumped when a peer lowers a core's bound */
     uint64_t io_wmax;           /* stamp of the last changing write */
+    uint32_t order_window;      /* x-dsp-order-window: a checked word's lead */
+    uint64_t order_hold_ns;     /* x-dsp-order-hold-ns, test only */
+    struct SonicDspOrder *order;    /* per-word order state, with a window */
+    uint64_t dsp_order_slips;   /* accesses found out of core-time order */
+    uint64_t dsp_order_checked; /* accesses made without waiting */
+    OnOffAuto card_thread_prop;
+    bool card_thread;           /* x-dsp-exact slices run on hdsp-i960 */
+    bool dsp_due;               /* a DSP slice for that thread, as iop_due */
+    uint64_t card_dsp_slices;   /* DSP slices it ran */
     SonicAda8824State *box;
 
     /* One host thread per DSP core (sgi-sonic-hdsp-dsp.c). */
@@ -316,12 +328,14 @@ struct SonicHDSPState {
      * within x-card-max-step-ns waits for the next one, i960 and DSPs alike.
      */
     uint64_t card_lag;
+    int64_t card_hold_ns;       /* a piece's end, card time stops there */
     uint64_t card_step_ns;
     /* While the i960 runs a slice: where it started, for local time. */
     int64_t iop_slice_ns;
     uint64_t iop_slice_cycles;
     int64_t iop_end_ns;             /* the i960's time at its last slice end */
     bool iop_in_slice;
+    QemuThread iop_runner;          /* that slice's thread: card lock held */
     bool dma_running;               /* inside dma_run, not saved */
     MemoryRegion dram;
     uint8_t *dram_ptr;
@@ -399,6 +413,7 @@ void sonic_hdsp_iop_kick(SonicHDSPState *h);
 void sonic_hdsp_iop_catch_up(SonicHDSPState *h);
 void sonic_hdsp_iop_thread_start(SonicHDSPState *h);
 void sonic_hdsp_iop_thread_stop(SonicHDSPState *h);
+void sonic_hdsp_card_slice(SonicHDSPState *h);
 void sonic_hdsp_card_lock(SonicHDSPState *h);
 void sonic_hdsp_card_unlock(SonicHDSPState *h);
 bool sonic_hdsp_card_held(SonicHDSPState *h);
@@ -436,6 +451,7 @@ void sonic_hdsp_dsp_board_reset(SonicHDSPState *h);
 void sonic_hdsp_dsp_pre_save(SonicHDSPState *h);
 void sonic_hdsp_dsp_post_load(SonicHDSPState *h);
 void sonic_hdsp_dsp_reset_line(SonicHDSPState *h, unsigned n, bool held);
+void sonic_hdsp_dsp_slice_run(SonicHDSPState *h);
 
 /* sgi-sonic-hdsp.c */
 bool sonic_hdsp_retry(SonicHDSPState *h);

@@ -177,6 +177,12 @@ void sonic_dsp_jit_set_fit_budget(SonicDspJit *j, bool on)
     dsp56300_set_fit_budget((Dsp56300Jit *)j, on);
 }
 
+void sonic_dsp_jit_set_clock_pub(SonicDspJit *j, uint64_t *clock,
+                                 uint64_t *base, uint32_t *base_cc)
+{
+    dsp56300_set_clock_pub((Dsp56300Jit *)j, clock, base, base_cc);
+}
+
 uint64_t sonic_dsp_jit_steps(SonicDspJit *j)
 {
     return dsp56300_steps((Dsp56300Jit *)j);
