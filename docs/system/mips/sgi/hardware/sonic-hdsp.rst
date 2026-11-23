@@ -1580,11 +1580,18 @@ own structure, not a measured fact.
        bounded count) would spend a whole slice with the DSPs frozen and
        time out. The DSPs are brought up to the i960's local time, the
        slice's start plus the cycles it has used, before every access to
-       their host ports. When the DSPs are already ahead of that time (the
-       clock timer moves them in whole slices, and the i960 restarts each
-       slice at the clock) the i960 is charged the difference first, since
-       a word it writes can only be taken from there on. Each access also
-       costs the i960 300 ns, about ten
+       their host ports. Without ``dsp-threads`` that time never runs
+       backwards, never ahead of the card clock and never behind the DSPs: a slice runs the i960 from where it stopped up
+       to the clock, and a host access to the card or a DSP clock slice
+       first runs it up to the access's time. No access then finds a DSP
+       that has run past it on stale input, a word the i960 writes is taken
+       from the time it is written, and the i960 sees a host write at the
+       time the host made it. Its timer, flash and DMA events due in a
+       slice take effect at the slice's end, up to 100 us late. With
+       ``dsp-threads`` the cores' threads run ahead on their own, and the
+       i960 is charged the difference first, since a word it writes can
+       only be taken from there on. Each access also costs the i960 300 ns,
+       about ten
        clocks of the 33 MHz secondary bus, so the DSP's few instructions to
        answer a command have run by the next read of its status. The 300 ns
        is a round figure, not a measurement.
@@ -2079,7 +2086,17 @@ four cores every 100 us (a core that is idle, parked in a poll loop or
 ``WAIT``, lets its time pass), at ``dsp-clock``, in step with the sample
 clock's frame syncs: the cores run up to each frame sync, then the ports
 take their slots. A core released from reset runs from the next slice. No
-instruction counting (``icount``) is involved. The interpreter's cycle
+instruction counting (``icount``) is involved.
+
+Without ``dsp-threads`` the i960 and the cores share one card clock: virtual
+time less a lag (*approximation*). A slice that would have to run more
+than ``x-card-max-step-ns`` (2 ms) of card time to catch up runs that much,
+for the i960 and the cores alike, and the rest is added to the lag instead
+of being skipped. While the card lags, the i960 runs no further than card
+time. The lag is never paid back, though a card reset clears it: an
+overloaded host makes the whole card run slow against the guest, with no
+frame, slot or clock lost between its processors. ``x-card-lag-ns`` reads the lag; it stays 0 while the host keeps
+up. ``dsp-threads`` keeps its own catch-up bounds. The interpreter's cycle
 counts are the best case with no wait states, so a program that depends on
 exact cycle counts against the sample clock is not modelled to that
 accuracy. Interrupts and DMA are taken when their request appears, with
@@ -2230,21 +2247,72 @@ kept up with the clock on its own thread; interpreter cores did not.
 
 ``x-dsp-exact`` (JIT only, no threads) orders the cores' accesses to the
 shared RAM and the timer-1 edge into IRQC by core time instead of by
-host scheduling: before such an access the engine brings every other core
-to the accessing core's time, lower-numbered cores first on a tie. A core
-whose loop changes nothing parks on the shared words that loop read (up to
-eight, else any word) and wakes in the pass it would have been in when a
-peer changes one of them, an interrupt reaches it or the host touches it.
+host scheduling. Each core runs as a coroutine; before such an access it is
+suspended until every other core has passed the access's time, and the
+engine always resumes the core that is furthest behind, lower-numbered
+cores first on a tie. DSP 3, whose IRQC DSP 0's timer pin drives, does not
+run past DSP 0, nor, while DSP 0 is parked, past a core that could wake it;
+when DSP 3's own write wakes DSP 0, DSP 3 runs on to the end of its stretch
+before the edge reaches it (an *approximation*: the stretch ends at the
+next event of DSP 0 or at the slice's end, so the edge is at most one 100 us
+slice late, *inferred* from the scheduler; ``exact/dsp3-wake`` measures up to
+761 counts, 19 us, about one 48 kHz frame, as the write's place in the slice
+varies, with DSP 3 spinning busily). A core whose loop changes
+nothing parks on the shared words that loop read (up to eight, else any
+word). When a peer changes one of them it resumes in the
+first pass whose read of that word follows the write; when an interrupt
+reaches it, in the first pass starting at or after that time. A host
+command pending under the core's mask does not keep it from parking: only
+the core's own code can lower the mask (*inferred*: the mask is the status
+register's I1:I0 and each source's priority in the IPR registers,
+:src:`nxp-dsp56300fm-5 section 2.3.2.3`, which only the core writes).
 Its own slots, frame syncs, timer events and DMA happen on time without
-entering the core, unless its loop read a peripheral register or RAM, when
-each of them wakes it. Each core fires its own events as it runs, and a
-stretch that ends at one of them is stepped, so the event is on time. The
+entering the core, unless its loop read a peripheral register other than
+the host interface's, or read the host interface's or RAM while one of its
+DMA channels was enabled, when each of them wakes it. Without DMA only the
+host changes the host interface's registers, and its access wakes the core.
+Such an event, or a host access that changes the core's side (a write, or a
+read of a word the core queued), resumes it in the first pass whose read of
+that peripheral register follows it; a host read of HCTR, HSTR or HCVR does
+not (*inferred*: HSTR is a read-only status register and the DSP clears HC,
+:src:`nxp-dsp56301um-4 sections 6.8.1 to 6.8.3`). A loop that reads a
+timer, or two different peripheral registers, does not park. Each core fires its own events as it runs. A
+stretch that ends at one of them runs a block only when the block's
+longest path fits before the event, and steps the instructions of the one
+that does not, so the event is taken at the first instruction boundary at
+or after its time. A run that ends at the end of a slice, or where DSP 3
+meets DSP 0's bound, ends the same way, so where a run is cut changes
+nothing the guest sees. An inlined DO or REP ends at the last pass that fits,
+short of the instructions after it in the block; a REP stopped that way
+finishes from compiled code, its interrupts held as on the part. The
 option does not support migration, because the JIT blocks it, and refuses
-``x-essi1-chain``. An exact tie at one clock is not tested, and a
-shared-RAM access through a register at a site's first execution can still
-be out of order by under a block (*approximations*). ``x-dsp-wakes``
+``x-essi1-chain``. Every access, timer read included, is ordered at the
+clock of the instruction that makes it, inside a block or an inlined loop
+as well. A run ends at the first instruction boundary at or past the
+slice's end, so no access falls past it and no core waits across slices.
+An exact tie at one clock is not tested.
+``x-dsp-wakes``
 counts parked cores woken, ``x-dsp-word-wakes`` those woken by a write that
-changed a word they watch, and ``x-dsp-parks`` the parks.
+changed a word they watch, ``x-dsp-parks`` the parks and
+``x-dsp-park-periph-refused`` the loops not parked for reading two
+peripheral registers. Each DSP's ``x-blocks`` counts the compiled blocks it
+ran. ``x-dsp-idle-skip=off`` (test only) makes the JIT run every pass of a
+poll loop, the reference ``exact/poll-skip`` compares a parked core with.
+
+``x-dsp-workers`` (1, 2 or 4, default 1; more than 1 needs ``x-dsp-exact``)
+runs the cores on that many threads: the slice timer's own and helpers
+named ``hdsp-worker1`` and up. With two, one thread takes DSPs 0 and 3 and
+the other DSPs 1 and 2. Each thread orders its cores as above against
+bounds every core publishes atomically. A peer's wake or IRQC edge for a
+core on another thread is posted to that core and taken before it runs on.
+A core that parks just after a peer changed a word its loop read, which on
+one thread it would have found parked, wakes at once. What the guest sees,
+and each core's clock, are those of one thread (``exact/workers``). The
+slice timer's thread runs its own cores, then waits for the helpers to
+reach the slice's end; helpers take no lock the main loop holds, and a
+change they make to the i960's interrupt inputs is applied when the slice
+ends. A helper spins 20 us for the next slice, then sleeps; the helpers end
+when the card is unrealized.
 
 ``x-dsp-sync`` (test only) keeps the threads parked and runs the cores
 from the main loop a frame at a time in index order, as without threads,
@@ -2999,6 +3067,23 @@ with what would settle it:
    * - Flash backing file in migration
      - Not in the stream; the destination names the same image
      - Nothing on the card's side
+   * - DSP 3's own wake of DSP 0
+     - Under ``x-dsp-exact``, when DSP 3's write wakes DSP 0, the edge DSP 0
+       raises reaches DSP 3 at the end of DSP 3's stretch, at most one 100 us
+       slice late; ``exact/dsp3-wake`` measures up to 761 counts (19 us)
+       (*approximation*)
+     - Not a hardware question: a model scheduling artefact, settled by
+       ending DSP 3's stretch at the write
+   * - Card clock lag
+     - Without ``dsp-threads``, a host that cannot run the card in step with
+       virtual time makes the card's sample clock, frame syncs and i960 timers
+       run slow against the guest's clock; the shortfall is counted in
+       ``x-card-lag-ns`` and never paid back (*approximation*). That a
+       catch-up of a whole step loses no frame, without ``x-dsp-exact``, is
+       *inferred* from the code: qtest's clock never makes a catch-up longer
+       than a slice
+     - Not a hardware question: a real card has no lag. A host that keeps up
+       shows none
    * - JIT idle-loop skip
      - A loop that comes back to its start with no register changed and no
        store is charged the rest of the run's cycles without executing them,

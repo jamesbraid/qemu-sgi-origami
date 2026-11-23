@@ -112,6 +112,11 @@ uint32_t sonic_dsp_jit_cycles(SonicDspJit *j)
     return dsp56300_cycle_count((Dsp56300Jit *)j);
 }
 
+uint32_t sonic_dsp_jit_block_cycles(SonicDspJit *j)
+{
+    return dsp56300_block_cycles((Dsp56300Jit *)j);
+}
+
 uint32_t sonic_dsp_jit_exit_reason(SonicDspJit *j)
 {
     return dsp56300_exit_reason((Dsp56300Jit *)j);
@@ -125,6 +130,11 @@ void sonic_dsp_jit_set_idle_skip(SonicDspJit *j, bool on)
 void sonic_dsp_jit_set_keep_idle(SonicDspJit *j, bool on)
 {
     dsp56300_set_keep_idle((Dsp56300Jit *)j, on);
+}
+
+void sonic_dsp_jit_set_halt(SonicDspJit *j, bool halt)
+{
+    dsp56300_set_halt_requested((Dsp56300Jit *)j, halt);
 }
 
 void sonic_dsp_jit_clear_idle(SonicDspJit *j)
@@ -160,6 +170,29 @@ uint32_t sonic_dsp_jit_idle_period(SonicDspJit *j)
 void sonic_dsp_jit_set_step_below(SonicDspJit *j, int32_t cycles)
 {
     dsp56300_set_step_below((Dsp56300Jit *)j, cycles);
+}
+
+void sonic_dsp_jit_set_fit_budget(SonicDspJit *j, bool on)
+{
+    dsp56300_set_fit_budget((Dsp56300Jit *)j, on);
+}
+
+uint64_t sonic_dsp_jit_steps(SonicDspJit *j)
+{
+    return dsp56300_steps((Dsp56300Jit *)j);
+}
+
+uint64_t sonic_dsp_jit_blocks(SonicDspJit *j)
+{
+    Dsp56300JitStats st;
+
+    dsp56300_get_jit_stats((Dsp56300Jit *)j, &st);
+    return st.block_entries;
+}
+
+void sonic_dsp_jit_set_budget_absolute(SonicDspJit *j, bool on)
+{
+    dsp56300_set_budget_absolute((Dsp56300Jit *)j, on);
 }
 
 void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),

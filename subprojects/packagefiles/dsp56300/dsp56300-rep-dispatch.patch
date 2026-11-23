@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -270,6 +270,8 @@
+     /// Cache for single-instruction compilation (used by execute_one).
+     /// Key: (pc, opcode, next_word, SR.SC) -> (compiled function, instruction length).
+     instr_cache: HashMap<(u32, u32, u32, bool), (CompiledFn, u32)>,
++    /// REP continuations, keyed like `instr_cache` by the target's words.
++    rep_cache: HashMap<(u32, u32, u32, bool), CompiledFn>,
+     /// The step path's last instruction at each PC, ahead of `instr_cache`:
+     /// interrupt delivery steps and would otherwise decode and hash each one.
+     step_cache: Vec<Option<StepEntry>>,
+@@ -385,6 +387,7 @@
+             ptr_ty,
+             cache: CodeCache::new(pram_size),
+             instr_cache: HashMap::new(),
++            rep_cache: HashMap::new(),
+             step_cache: vec![None; pram_size],
+             step_lo: pram_size,
+             step_hi: 0,
+@@ -564,6 +567,7 @@
+     pub fn invalidate_cache(&mut self) {
+         self.cache.invalidate_all();
+         self.instr_cache.clear();
++        self.rep_cache.clear();
+         if self.step_lo < self.step_hi {
+             self.step_cache[self.step_lo..self.step_hi].fill(None);
+         }
+@@ -1221,6 +1225,32 @@
+     /// REP and inlineable DO/DOR loops are compiled as inline Cranelift loops
+     /// inside blocks. Non-inlineable DO loops use block-boundary compilation:
+     /// blocks end at LA+1 and the run loop handles loop-back/exit.
++    /// The continuation for the REP in progress at `pc`, as a block the run
++    /// loop dispatches like any other.
++    fn rep_continuation(&mut self, jit: &mut JitEngine) -> CompiledBlock {
++        let t = self.pc;
++        let key = (t, self.map.read_pram(t), self.map.read_pram(t.wrapping_add(1)), self.sc_mode());
++        let func = match jit.rep_cache.get(&key) {
++            Some(&f) => f,
++            None => {
++                let f = jit.compile_rep_continuation(self, t);
++                jit.rep_cache.insert(key, f);
++                f
++            }
++        };
++        CompiledBlock {
++            func,
++            end_pc: t + 1,
++            generation: self.pram_dirty.generation,
++            sc: key.3,
++            ends_open: false,
++            no_stores: false,
++            reads_ram: true,
++            max_cycles: None,
++            tail_cycles: Some(0),
++        }
++    }
++
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+         self.give_budget(cycles);
+         loop {
+@@ -1330,7 +1360,13 @@
+             // Armed stepping above ends with loop_rep still set) or when a
+             // block ended on the legacy fallback for an uninlineable REP
+             // target; step until the REP context retires.
+-            if self.loop_rep || self.cycle_budget < self.step_below {
++            // A REP an inline REP stopped at loop_limit finishes compiled.
++            let rep_cont = if self.rep_resume && self.loop_rep {
++                Some(self.rep_continuation(jit))
++            } else {
++                None
++            };
++            if rep_cont.is_none() && (self.loop_rep || self.cycle_budget < self.step_below) {
+                 let consumed = self.step_one(jit);
+                 self.idle = None; // the step path's stores are not tracked
+                 self.cycle_budget -= consumed;
+@@ -1385,6 +1421,9 @@
+             // split exists to weigh.
+             let mut compile_ticks_here = 0u64;
+             let mut cached = *slot;
++            if rep_cont.is_some() {
++                cached = rep_cont;
++            }
+             if cached.is_none() {
+                 let tc0 = if profiling { read_ticks() } else { 0 };
+                 let block = jit.get_or_compile_block(
+@@ -1427,7 +1466,11 @@
+                         self.steps += 1;
+                         continue;
+                     }
+-                    None => self.loop_limit = self.cycle_budget,
++                    // The tail after the last loop runs whole: stop the loop short of it.
++                    None => {
++                        self.loop_limit =
++                            self.cycle_budget - block.tail_cycles.unwrap_or(0) as i32
++                    }
+                     Some(_) => {}
+                 }
+             }
+@@ -1448,6 +1491,14 @@
+             let t1 = if profiling { read_ticks() } else { 0 };
+             self.exit_requested = false;
+             self.loop_limit = crate::emit::INLINE_LOOP_QUANTUM;
++            if consumed == 0 && rep_cont.is_some() {
++                // Not one pass fits: the next is the instruction boundary past it.
++                let consumed = self.step_one(jit);
++                self.idle = None; // the step path's stores are not tracked
++                self.cycle_budget -= consumed;
++                self.steps += 1;
++                continue;
++            }
+ 
+             if let Some(ref mut profile) = jit.block_profile {
+                 let stat = &mut profile.stats[pc as usize];

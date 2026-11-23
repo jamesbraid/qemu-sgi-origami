@@ -20,14 +20,24 @@ void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
 /* The core's cycle count, and why the last run returned (0 budget, 1 idle). */
 void sonic_dsp_jit_set_keep_idle(SonicDspJit *j, bool on);
 void sonic_dsp_jit_clear_idle(SonicDspJit *j);
+void sonic_dsp_jit_set_halt(SonicDspJit *j, bool halt);
 bool sonic_dsp_jit_idle_armed(SonicDspJit *j);
 uint32_t sonic_dsp_jit_idle_mark(SonicDspJit *j);
 bool sonic_dsp_jit_idle_reads_ram(SonicDspJit *j);
 void sonic_dsp_jit_set_idle_report(SonicDspJit *j, bool on);
 uint32_t sonic_dsp_jit_idle_period(SonicDspJit *j);
 void sonic_dsp_jit_set_step_below(SonicDspJit *j, int32_t cycles);
+/* Dispatch a block only if its bound fits: a run ends at its deadline. */
+void sonic_dsp_jit_set_fit_budget(SonicDspJit *j, bool on);
+uint64_t sonic_dsp_jit_steps(SonicDspJit *j);
+/* Compiled blocks dispatched, the run loop's unit of work. */
+uint64_t sonic_dsp_jit_blocks(SonicDspJit *j);
+/* Time is counted from the cycle count: a new budget replaces the overrun. */
+void sonic_dsp_jit_set_budget_absolute(SonicDspJit *j, bool on);
 void sonic_dsp_jit_set_idle_skip(SonicDspJit *j, bool on);
 uint32_t sonic_dsp_jit_cycles(SonicDspJit *j);
+/* In a callback: the clocks its block spent before the access. */
+uint32_t sonic_dsp_jit_block_cycles(SonicDspJit *j);
 uint32_t sonic_dsp_jit_exit_reason(SonicDspJit *j);
 void sonic_dsp_jit_irq_raise(SonicDspJit *j, uint32_t vector, unsigned ipl,
                              bool level);

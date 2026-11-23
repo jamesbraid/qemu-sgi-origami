@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -277,6 +277,10 @@
+     /// Sources that stay pending when the core takes them, until the
+     /// embedder lowers them (a peripheral status flag, not a one-shot).
+     pub level_bits: [u64; 2],
++    /// The pending set that last arbitrated to nothing, and the highest
++    /// priority in it: masked until SR's mask drops to it or the set changes.
++    pub quiet_bits: [u64; 2],
++    pub quiet_ipl: i8,
+     pub pipeline_stage: u8,
+     pub vector_addr: u32,
+     pub saved_pc: u32,
+@@ -324,6 +328,8 @@
+             state: InterruptState::None,
+             pending_bits: [0; 2],
+             level_bits: [0; 2],
++            quiet_bits: [0; 2],
++            quiet_ipl: 0,
+             pipeline_stage: 0,
+             vector_addr: 0xFFFF,
+             saved_pc: 0xFFFF,
+@@ -380,6 +386,7 @@
+             return;
+         }
+         self.ipl[i] = ipl;
++        self.quiet_bits = [0; 2]; // a pending source may have a new priority
+         if level {
+             self.level_bits[i / 64] |= 1u64 << (i % 64);
+         } else {
+@@ -929,8 +936,16 @@
+     #[inline(always)]
+     pub fn process_pending_interrupts(&mut self) {
+         // Nothing in flight and nothing raised: the common case per block.
+-        if self.interrupts.state == InterruptState::None && !self.interrupts.has_pending() {
+-            return;
++        if self.interrupts.state == InterruptState::None {
++            let p = &self.interrupts;
++            if !p.has_pending() {
++                return;
++            }
++            // Still the set that found nothing to take, and still masked.
++            let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
++            if p.pending_bits == p.quiet_bits && p.quiet_ipl < ipl_sr {
++                return;
++            }
+         }
+         self.process_pending_interrupts_slow();
+     }
+@@ -1067,7 +1082,16 @@
+             }
+         }
+ 
+-        let Some(idx) = index else { return };
++        let Some(idx) = index else {
++            self.interrupts.quiet_bits = self.interrupts.pending_bits;
++            self.interrupts.quiet_ipl = self
++                .interrupts
++                .pending_iter()
++                .map(|i| self.interrupts.ipl[i])
++                .max()
++                .unwrap_or(-1);
++            return;
++        };
+ 
+         // Dispatch: consume an edge source, start pipeline
+         self.interrupts.take(idx);
+@@ -1969,6 +1993,31 @@
+     }
+ 
+     #[test]
++    fn test_masked_interrupt_taken_once_unmasked() {
++        // The quiet cache must not hide a source once SR's mask drops or a
++        // raise gives the pending source a higher priority.
++        let mut state = DspState::new(MemoryMap::default());
++        state.interrupts.vector_addr = 0xFFFF;
++        state.interrupts.saved_pc = 0xFFFF;
++        state.registers[reg::SR] = 2 << sr::I0;
++        state.interrupts.raise(interrupt::TRAP, 1, true);
++        state.process_pending_interrupts();
++        state.process_pending_interrupts();
++        assert_eq!(state.interrupts.state, InterruptState::None);
++        state.interrupts.raise(interrupt::TRAP, 2, true);
++        state.process_pending_interrupts();
++        assert_eq!(state.interrupts.state, InterruptState::Fast);
++
++        let mut state = DspState::new(MemoryMap::default());
++        state.registers[reg::SR] = 2 << sr::I0;
++        state.interrupts.raise(interrupt::TRAP, 1, true);
++        state.process_pending_interrupts();
++        state.registers[reg::SR] = 1 << sr::I0;
++        state.process_pending_interrupts();
++        assert_eq!(state.interrupts.state, InterruptState::Fast);
++    }
++
++    #[test]
+     fn test_interrupt_highest_priority_wins() {
+         let mut xram = [0u32; XRAM_SIZE];
+         let mut yram = [0u32; YRAM_SIZE];
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -824,6 +824,7 @@
+     s.interrupts.ipl_to_raise = src.interrupts.ipl_to_raise;
+     s.interrupts.pipeline_stage = src.interrupts.pipeline_stage;
+     s.interrupts.pending_bits = src.interrupts.pending_bits;
++    s.interrupts.quiet_bits = [0; 2];
+     s.halt_requested = src.halt_requested;
+     s.power_state = PowerState::from(src.power_state);
+     s.registers = src.registers;

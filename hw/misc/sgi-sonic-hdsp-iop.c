@@ -1766,13 +1766,9 @@ static void iop_take_xint(SonicHDSPState *h)
     }
 }
 
-static void iop_slice(SonicHDSPState *h)
+/* The flash, the timers and the DMA channels, up to card time @now. */
+static void iop_sync_events(SonicHDSPState *h, int64_t now)
 {
-    int64_t now = now_ns();
-    int64_t elapsed = MIN(now - h->iop_last_ns, MAX_CATCHUP_NS);
-    int64_t next, t;
-
-    h->iop_last_ns = now;
     flash_sync(h, now);
     timers_sync(h, now);
     for (unsigned c = 0; c < 3; c++) {
@@ -1780,16 +1776,49 @@ static void iop_slice(SonicHDSPState *h)
             dma_run(h, c, true);
         }
     }
-    if (!h->cpu.failed) {
-        int64_t cycles = muldiv64(MAX(elapsed, SLICE_NS), h->iop_clock,
-                                  NANOSECONDS_PER_SECOND);
+}
 
-        int64_t chunk = h->dsp_threads && h->dsp_skew_ns ?
-            MAX(1, muldiv64(h->dsp_skew_ns, h->iop_clock,
-                            NANOSECONDS_PER_SECOND)) : cycles;
+static void iop_slice(SonicHDSPState *h)
+{
+    int64_t now = sonic_hdsp_card_ns(h);
+    int64_t elapsed, next, t;
+    bool lagging;
+
+    if (h->dsp_threads) {
+        elapsed = MIN(now - h->iop_last_ns, MAX_CATCHUP_NS);
+    } else {
+        now = sonic_hdsp_card_step(h, h->iop_last_ns, now);
+        elapsed = now - h->iop_last_ns;
+    }
+    /* A lagging card's i960 runs no further than card time. */
+    lagging = !h->dsp_threads && h->card_lag;
+    if (lagging && elapsed <= 0) {
+        goto rearm;
+    }
+    h->iop_last_ns = now;
+    if (h->dsp_threads) {
+        iop_sync_events(h, now);
+    }
+    if (!h->cpu.failed) {
+        int64_t end = now + (lagging ? elapsed : MAX(elapsed, SLICE_NS));
+        int64_t start = now;
+        int64_t cycles, chunk;
         bool bound = h->dsp_threads && h->dsp_skew_ns;
 
-        h->iop_slice_ns = now;
+        /*
+         * Without threads the i960 runs from where it stopped to card time,
+         * never ahead of it and never behind the cores: a host access then
+         * finds it at the access's time (sonic_hdsp_iop_catch_up).
+         */
+        if (!h->dsp_threads) {
+            start = MAX(h->iop_end_ns, h->dsp_last_ns);
+            end = now;
+        }
+        cycles = end > start ? muldiv64(end - start, h->iop_clock,
+                                        NANOSECONDS_PER_SECOND) : 0;
+        chunk = bound ? MAX(1, muldiv64(h->dsp_skew_ns, h->iop_clock,
+                                        NANOSECONDS_PER_SECOND)) : cycles;
+        h->iop_slice_ns = start;
         h->iop_slice_cycles = h->cpu.cycles;
         h->iop_in_slice = true;
 
@@ -1825,8 +1854,14 @@ static void iop_slice(SonicHDSPState *h)
                 break;  /* halted or idle */
             }
         }
+        /* Halted or idle, it has waited out the rest. */
+        h->iop_end_ns = MAX(sonic_hdsp_local_ns(h), end);
         h->iop_in_slice = false;
     }
+    if (!h->dsp_threads) {
+        iop_sync_events(h, now);        /* due at its time, now */
+    }
+rearm:
     next = (h->cpu.idle_hint || h->cpu.halted || h->cpu.failed) ?
            IDLE_SLICE_NS : SLICE_NS;
     t = timers_next(h, now);
@@ -2017,7 +2052,37 @@ int64_t sonic_hdsp_local_ns(SonicHDSPState *h)
                                           NANOSECONDS_PER_SECOND,
                                           h->iop_clock);
     }
-    return now_ns();
+    return sonic_hdsp_card_ns(h);
+}
+
+int64_t sonic_hdsp_card_ns(SonicHDSPState *h)
+{
+    return now_ns() - (h->dsp_threads ? 0 : h->card_lag);
+}
+
+/*
+ * A catch-up from @last to @now longer than the step runs the step; the rest
+ * becomes lag, so card time is never skipped.
+ */
+int64_t sonic_hdsp_card_step(SonicHDSPState *h, int64_t last, int64_t now)
+{
+    if (h->dsp_threads || now - last <= (int64_t)h->card_step_ns) {
+        return now;
+    }
+    h->card_lag += now - last - h->card_step_ns;
+    return last + h->card_step_ns;
+}
+
+/*
+ * Without threads, a host access or a DSP slice first runs the i960 up to
+ * card time, so it sees the access at the access's time.
+ */
+void sonic_hdsp_iop_catch_up(SonicHDSPState *h)
+{
+    if (!h->dsp_threads && !h->iop_thread_live && !h->iop_in_slice &&
+        h->iop_timer && sonic_hdsp_card_ns(h) > h->iop_last_ns) {
+        iop_slice(h);
+    }
 }
 
 /* Inside its own slice the i960 needs no kick: the slice re-arms itself. */
@@ -2144,7 +2209,7 @@ static void iop_reset_config(SonicHDSPState *h)
 
 void sonic_hdsp_iop_reset(SonicHDSPState *h)
 {
-    int64_t now = now_ns();
+    int64_t now = sonic_hdsp_card_ns(h);
 
     timer_del(h->iop_timer);
     memset(h->dram_ptr, 0, h->dram_size);
@@ -2191,6 +2256,7 @@ void sonic_hdsp_iop_reset(SonicHDSPState *h)
 
     h->cpu.cycles = 0;
     h->iop_last_ns = now;
+    h->iop_end_ns = now;
     i960_reset(&h->cpu);
     timer_mod(h->iop_timer, now + SLICE_NS);
 }
@@ -2198,7 +2264,7 @@ void sonic_hdsp_iop_reset(SonicHDSPState *h)
 /* Virtual-time stamps travel as ages: the destination's clock may differ. */
 void sonic_hdsp_iop_pre_save(SonicHDSPState *h)
 {
-    int64_t now = now_ns();
+    int64_t now = sonic_hdsp_card_ns(h);
 
     for (unsigned n = 0; n < 2; n++) {
         h->mig_timer_age[n] = now - h->timer[n].start_ns;
@@ -2226,7 +2292,8 @@ void sonic_hdsp_iop_post_load(SonicHDSPState *h)
     h->fl_deadline_ns = now + h->mig_deadline_left;
     h->fl_busy_until_ns = now + h->mig_busy_left;
     atu_apply_limit(h);
-    h->iop_last_ns = now_ns();
+    h->iop_last_ns = now;
+    h->iop_end_ns = now;
     h->iop_in_slice = false;
     timer_mod(h->iop_timer, h->iop_last_ns + SLICE_NS);
     sonic_hdsp_update_irq(h);

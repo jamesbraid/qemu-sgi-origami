@@ -52,6 +52,7 @@ static uint64_t atu_bar_read(void *opaque, hwaddr off, unsigned size)
     /* The Rx rule: the limit's bits cleared, ORed with the translate value. */
     local = ((uint32_t)off & ~qatomic_read(&h->atu_x[0])) |
             qatomic_read(&h->atu_x[1]);
+    sonic_hdsp_iop_catch_up(h);
     if (off >= 0x1000 && sonic_hdsp_dram_access(h, local, &v, size, false)) {
         return v;
     }
@@ -71,6 +72,7 @@ static void atu_bar_write(void *opaque, hwaddr off, uint64_t val,
                      qatomic_read(&h->atu_x[1]);
     uint32_t v = val;
 
+    sonic_hdsp_iop_catch_up(h);
     if (off >= 0x1000 && sonic_hdsp_dram_access(h, local, &v, size, true)) {
         sonic_hdsp_iop_kick(h);
         return;
@@ -332,6 +334,7 @@ static void hdsp_reset(DeviceState *qdev)
 
     pci_bridge_reset(qdev);
     sonic_hdsp_card_lock(h);
+    h->card_lag = 0;                /* card time restarts at virtual time */
     sonic_hdsp_iop_reset(h);
     sonic_hdsp_dsp_board_reset(h);
     sonic_hdsp_card_unlock(h);
@@ -352,6 +355,9 @@ static void hdsp_instance_init(Object *obj)
     PCI_DEVICE(obj)->cap_present |= QEMU_PCI_CAP_MULTIFUNCTION;
     object_property_add_uint64_ptr(obj, "config-retries",
                                    &SGI_SONIC_HDSP(obj)->config_retries,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-card-lag-ns",
+                                   &SGI_SONIC_HDSP(obj)->card_lag,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-iop-max-lead-ns",
                                    &SGI_SONIC_HDSP(obj)->iop_max_lead_ns,
@@ -374,6 +380,9 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-park-timer-refused", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_park_timer_refused);
+    object_property_add(obj, "x-dsp-park-periph-refused", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_park_periph_refused);
     object_property_add(obj, "x-dsp-parks-all", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_parks_all);
@@ -386,6 +395,9 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-refills", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_refills);
+    object_property_add(obj, "x-dsp-steps", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_steps);
     object_property_add_uint64_ptr(obj, "x-dsp-bound-fallbacks",
                                    &SGI_SONIC_HDSP(obj)->dsp_bound_fallbacks,
                                    OBJ_PROP_FLAG_READ);
@@ -540,6 +552,10 @@ static const Property hdsp_properties[] = {
     DEFINE_PROP_UINT64("x-dsp-skew-ns", SonicHDSPState, dsp_skew_ns, 20000),
     DEFINE_PROP_BOOL("x-dsp-sync", SonicHDSPState, dsp_sync, false),
     DEFINE_PROP_BOOL("x-dsp-exact", SonicHDSPState, dsp_exact, false),
+    DEFINE_PROP_BOOL("x-dsp-idle-skip", SonicHDSPState, dsp_idle_skip, true),
+    DEFINE_PROP_UINT32("x-dsp-workers", SonicHDSPState, dsp_workers, 1),
+    DEFINE_PROP_UINT64("x-card-max-step-ns", SonicHDSPState, card_step_ns,
+                       2 * 1000 * 1000),
     DEFINE_PROP_ON_OFF_AUTO("x-iop-sync", SonicHDSPState, iop_sync_prop,
                             ON_OFF_AUTO_AUTO),
     DEFINE_PROP_LINK("box", SonicHDSPState, box, TYPE_SGI_SONIC_ADA8824,
