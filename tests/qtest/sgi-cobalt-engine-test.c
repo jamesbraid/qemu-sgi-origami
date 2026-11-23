@@ -96,7 +96,7 @@ static void buffers(QTestState *qts)
     wr(qts, ENABLE, CAUSE_PACKET | CAUSE_IDLE);
 }
 
-/* Node at unit position pos, 4 KB from the next one; the link word is dword 0. */
+/* Node at unit position pos, 4 KB from the next; the link word is dword 0. */
 static void node(QTestState *qts, uint32_t pos, const uint32_t *words,
                  size_t n, uint32_t flags)
 {
@@ -337,12 +337,7 @@ static void apertures(void)
     qtest_quit(qts);
 }
 
-/*
- * Writes of 1, 2, 4 and 8 bytes, aligned and not, through each window change
- * exactly the bytes they name: the neighbours keep what was there, and a
- * read of any size returns what was written. The screen-shaped buffers are
- * 3 tile columns of 512 bytes; the run crosses the edge of the first.
- */
+/* Writes of 1 to 8 bytes through a window change only the bytes they name. */
 static void aperture_sizes(void)
 {
     static const struct {
@@ -431,9 +426,9 @@ static void aperture_sizes(void)
 static void trace_file(void)
 {
     g_autofree char *path = g_strdup_printf("%s/trace", tmp_dir);
-    g_autofree char *args = g_strdup_printf("-global sgi-cobalt-engine.trace=%s "
-                                            "-global sgi-cobalt-engine.trace-aperture-values=2",
-                                            path);
+    g_autofree char *args = g_strdup_printf(
+        "-global sgi-cobalt-engine.trace=%s "
+        "-global sgi-cobalt-engine.trace-aperture-values=2", path);
     QTestState *qts = start(args);
     g_autofree char *text = NULL;
     uint32_t p[32];
