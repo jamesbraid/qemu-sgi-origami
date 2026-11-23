@@ -429,9 +429,8 @@ fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     None
 }
 
-/// A solid fill, with the 8 by 8 polygon stipple when it is on, of the
-/// pixels of `r` that `cover` names, if it does, and the window parameters
-/// let through.
+/// A solid or stippled fill of the pixels of `r` that `cover` names and the
+/// window parameters let through.
 fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32, i32) -> bool>) {
     let Some(d) = dest(st, mem) else { return };
     let op = logic_op(st);
@@ -504,10 +503,8 @@ fn edges(st: &State, r: &Rect, q: &[Vertex; 4]) -> Option<([f32; 2], [f32; 2])> 
     ))
 }
 
-/// Everything that reads a texture: the screen copy and the stretch (pixel
-/// transfer, coordinates in texels), the pattern fill (coordinates scaled by
-/// the map size, wrapping) and the glyph blit (a mask whose texels pass or
-/// fail the colour test and whose colour comes from the colour register).
+/// Everything that reads a texture: screen copy and stretch (texel
+/// coordinates), pattern fill (wrapped map coordinates) and glyph blit.
 fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let Some(d) = dest(st, mem) else { return };
     let f = st.tex_param[0];

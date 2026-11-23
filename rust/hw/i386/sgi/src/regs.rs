@@ -71,7 +71,7 @@ pub mod addr {
     pub const TEX_PARAM: u32 = 0x49e;
     pub const CHAIN: u32 = 0x4b8;
     pub const TEX_ID: u32 = 0x4ba;
-    pub const CLIP_MASK: u32 = 0x4c1;
+    pub const WINDOW_PARAMS: u32 = 0x4c1;
     pub const ORIGIN: u32 = 0x4c2;
     pub const CLIP_ID: u32 = 0x4c3;
     pub const FLUSH: u32 = 0x4c4;
