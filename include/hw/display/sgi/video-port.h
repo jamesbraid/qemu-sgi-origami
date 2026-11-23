@@ -24,12 +24,14 @@ typedef struct SGIVideoFrame {
     uint16_t *y, *cb, *cr;      /* chroma planes are width / 2 by height */
 } SGIVideoFrame;
 
-/* Memory layouts of a 4:2:2 row, CbYCrY order (see the DM2 page's Payload). */
+/* Memory layouts of a row (see the DM2 page's Payload): CbYCrY, or RGB. */
 typedef enum SGIVideoPacking {
     SGI_PACK_8,                 /* Cb Y Cr Y, one byte each */
     SGI_PACK_10,                /* the same, 10 bits each, 5 bytes per pair */
     SGI_PACK_10IN16L,           /* 16-bit big-endian words, sample high */
     SGI_PACK_10IN16R,           /* 16-bit big-endian words, sample low */
+    SGI_PACK_444_8,             /* R G B bytes per pixel, converted to 4:2:2 */
+    SGI_PACK_444_10,            /* R, G, B, 2 bits, one 32-bit word a pixel */
     SGI_PACK_COUNT
 } SGIVideoPacking;
 

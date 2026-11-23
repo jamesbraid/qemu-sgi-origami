@@ -114,6 +114,115 @@ static void test_unpack_bytes(void)
     g_assert_cmpint(sgi_video_packing_parse("10in16r"), ==, SGI_PACK_10IN16R);
 }
 
+/* 444_8: R G B bytes, three per pixel; the 4:2:2 conversion is the model's. */
+static void test_unpack_rgb(void)
+{
+    static const uint8_t rgb[] = { 255, 0, 0, 0, 255, 0 };
+    SGIVideoFormat f = fmt(2, 1, 8);
+    SGIVideoFrame *fr = sgi_video_frame_new(&f);
+
+    g_assert_cmpuint(sgi_video_packed_row_bytes(SGI_PACK_444_8, 2), ==, 6);
+    g_assert_cmpuint(sgi_video_packed_row_bytes(SGI_PACK_444_8, 720), ==,
+                     3 * 720);
+    sgi_video_unpack_row(SGI_PACK_444_8, rgb, fr, 0);
+    /* BT.601 limited range; chroma from the pair's summed RGB (255, 255, 0). */
+    g_assert_cmpuint(fr->y[0], ==, 82);
+    g_assert_cmpuint(fr->y[1], ==, 144);
+    g_assert_cmpuint(fr->cb[0], ==, 72);
+    g_assert_cmpuint(fr->cr[0], ==, 137);
+    g_assert_cmpint(sgi_video_packing_parse("444_8"), ==, SGI_PACK_444_8);
+    sgi_video_frame_free(fr);
+}
+
+/*
+ * 444_8 on the input path: a frame packs to three bytes a pixel,
+ * writes nothing past the row, and a pair of one colour comes back to
+ * within the 4:2:2 rounding.
+ */
+static void test_pack_rgb(void)
+{
+    static const uint8_t rgb[] = { 200, 100, 50, 200, 100, 50,
+                                   16, 16, 16, 16, 16, 16 };
+    SGIVideoFormat f = fmt(4, 1, 8);
+    SGIVideoFrame *fr = sgi_video_frame_new(&f);
+    uint8_t out[sizeof(rgb) + 4];
+
+    memset(out, 0xa5, sizeof(out));
+    sgi_video_unpack_row(SGI_PACK_444_8, rgb, fr, 0);
+    sgi_video_pack_row(SGI_PACK_444_8, fr, 0, out);
+    for (unsigned i = 0; i < sizeof(rgb); i++) {
+        g_assert_cmpint(abs(out[i] - rgb[i]), <=, 3);
+    }
+    for (unsigned i = sizeof(rgb); i < sizeof(out); i++) {
+        g_assert_cmphex(out[i], ==, 0xa5);
+    }
+    sgi_video_frame_free(fr);
+}
+
+/*
+ * Samples whose RGB lies outside 0..255 clamp: super-white (Y 254) is white,
+ * not a byte that wrapped to black, and a Y of 16 with Cr 16 has no red.
+ */
+static void test_pack_rgb_clamps(void)
+{
+    SGIVideoFormat f = fmt(2, 1, 8);
+    SGIVideoFrame *fr = sgi_video_frame_new(&f);
+    uint8_t out[6];
+
+    fr->y[0] = fr->y[1] = 254;
+    fr->cb[0] = fr->cr[0] = 128;
+    sgi_video_pack_row(SGI_PACK_444_8, fr, 0, out);
+    for (unsigned i = 0; i < sizeof(out); i++) {
+        g_assert_cmpuint(out[i], ==, 255);
+    }
+    fr->y[0] = fr->y[1] = 16;
+    fr->cb[0] = 128;
+    fr->cr[0] = 16;
+    sgi_video_pack_row(SGI_PACK_444_8, fr, 0, out);
+    g_assert_cmpuint(out[0], ==, 0);
+    g_assert_cmpuint(out[3], ==, 0);
+    sgi_video_frame_free(fr);
+}
+
+/*
+ * 444_10: one big-endian word a pixel, red in bits 31:22, green 21:12, blue
+ * 11:2 and two alpha bits, the layout of GL_RGBA with
+ * GL_UNSIGNED_INT_10_10_10_2. Alpha is ignored on the way in and written
+ * clear on the way out.
+ */
+static void test_rgb_10_10_10_2(void)
+{
+    static const uint8_t px[] = { 0xff, 0xc0, 0x00, 0x03, 0x00, 0x3f, 0xf0,
+                                  0x01 };
+    SGIVideoFormat f = fmt(2, 1, 10);
+    SGIVideoFrame *fr = sgi_video_frame_new(&f);
+    uint8_t out[2 * 4] = { 0 };
+    uint32_t w;
+
+    g_assert_cmpuint(sgi_video_packed_row_bytes(SGI_PACK_444_10, 2), ==, 8);
+    g_assert_cmpint(sgi_video_packing_parse("444_10"), ==, SGI_PACK_444_10);
+    g_assert_cmpuint(sgi_video_packing_depth(SGI_PACK_444_10), ==, 10);
+    /* Pure red then pure green, the alpha bits set on the first. */
+    sgi_video_unpack_row(SGI_PACK_444_10, px, fr, 0);
+    g_assert_cmpuint(fr->y[0], ==, 328);
+    g_assert_cmpuint(fr->y[1], ==, 579);
+    g_assert_cmpuint(fr->cb[0], ==, 288);
+    g_assert_cmpuint(fr->cr[0], ==, 548);
+    /* A pair of one colour packs back to its fields, alpha clear. */
+    fr->y[0] = fr->y[1] = 400;
+    fr->cb[0] = 450;
+    fr->cr[0] = 600;
+    sgi_video_pack_row(SGI_PACK_444_10, fr, 0, out);
+    w = ldl_be_p(out);
+    g_assert_cmphex(w, ==, (uint32_t)ldl_be_p(out + 4));
+    g_assert_cmpuint(w & 3, ==, 0);
+    /* BT.601 limited range: R 532, G 344, B 266 for these samples. */
+    g_assert_cmpint(abs((int)(w >> 22) - 532), <=, 1);
+    g_assert_cmpint(abs((int)((w >> 12) & 0x3ff) - 344), <=, 1);
+    g_assert_cmpint(abs((int)((w >> 2) & 0x3ff) - 266), <=, 1);
+    sgi_video_frame_free(fr);
+}
+
 /* A guest-set timing record cannot ask for a raster past the clamp. */
 static void test_format_clamp(void)
 {
@@ -193,6 +302,10 @@ static void test_y4m_frame(void)
 static void test_packing_round_trip(void)
 {
     for (int p = 0; p < SGI_PACK_COUNT; p++) {
+        /* RGB is lossy from 4:2:2: test_pack_rgb covers it. */
+        if (p == SGI_PACK_444_8 || p == SGI_PACK_444_10) {
+            continue;
+        }
         SGIVideoFormat f = fmt(8, 3, sgi_video_packing_depth(p));
         SGIVideoFrame *a = sgi_video_frame_new(&f);
         SGIVideoFrame *b = sgi_video_frame_new(&f);
@@ -394,6 +507,10 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-video-port/rgb", test_rgb);
     g_test_add_func("/sgi-video-port/chroma-repeat", test_chroma_repeat);
     g_test_add_func("/sgi-video-port/unpack-bytes", test_unpack_bytes);
+    g_test_add_func("/sgi-video-port/unpack-rgb", test_unpack_rgb);
+    g_test_add_func("/sgi-video-port/pack-rgb", test_pack_rgb);
+    g_test_add_func("/sgi-video-port/pack-rgb-clamps", test_pack_rgb_clamps);
+    g_test_add_func("/sgi-video-port/rgb-10-10-10-2", test_rgb_10_10_10_2);
     g_test_add_func("/sgi-video-port/format-clamp", test_format_clamp);
     g_test_add_func("/sgi-video-port/pack-bytes", test_pack_bytes);
     g_test_add_func("/sgi-video-port/packing-round-trip",

@@ -91,6 +91,8 @@ static const struct {
     [SGI_PACK_10] = { "10", 10 },
     [SGI_PACK_10IN16L] = { "10in16l", 10 },
     [SGI_PACK_10IN16R] = { "10in16r", 10 },
+    [SGI_PACK_444_8] = { "444_8", 8 },
+    [SGI_PACK_444_10] = { "444_10", 10 },
 };
 
 int sgi_video_packing_parse(const char *name)
@@ -120,8 +122,64 @@ size_t sgi_video_packed_row_bytes(SGIVideoPacking p, unsigned width)
         return 2 * (size_t)width;
     case SGI_PACK_10:
         return 5 * (size_t)width / 2;
+    case SGI_PACK_444_8:
+        return 3 * (size_t)width;
     default:
         return 4 * (size_t)width;
+    }
+}
+
+static bool packing_is_rgb(SGIVideoPacking p)
+{
+    return p == SGI_PACK_444_8 || p == SGI_PACK_444_10;
+}
+
+/* RGB of pixel x of a row, full range, at the packing's depth. */
+static void rgb_load(SGIVideoPacking p, const uint8_t *src, unsigned x,
+                     int c[3])
+{
+    if (p == SGI_PACK_444_10) {
+        /* Like GL_RGBA GL_UNSIGNED_INT_10_10_10_2: R high, alpha low. */
+        uint32_t w = ldl_be_p(src + 4 * x);
+
+        c[0] = w >> 22;
+        c[1] = (w >> 12) & 0x3ff;
+        c[2] = (w >> 2) & 0x3ff;
+        return;
+    }
+    for (int k = 0; k < 3; k++) {
+        c[k] = src[3 * x + k];
+    }
+}
+
+/*
+ * RGB to 4:2:2, full-range RGB to limited-range BT.601 with chroma
+ * averaged over each pixel pair (mid-sited); the converter's coefficients
+ * are unknown.
+ */
+static void unpack_row_rgb(SGIVideoPacking p, const uint8_t *src,
+                           SGIVideoFrame *f, unsigned y)
+{
+    size_t luma = (size_t)y * f->fmt.width;
+    size_t chroma = (size_t)y * (f->fmt.width / 2);
+    unsigned sh = f->fmt.depth - 8;
+
+    for (unsigned i = 0; i < f->fmt.width / 2; i++) {
+        int a[3], b[3], sum[3];
+
+        rgb_load(p, src, 2 * i, a);
+        rgb_load(p, src, 2 * i + 1, b);
+        for (int k = 0; k < 3; k++) {
+            sum[k] = a[k] + b[k];
+        }
+        f->y[luma + 2 * i] = (16 << sh) +
+            ((66 * a[0] + 129 * a[1] + 25 * a[2] + 128) >> 8);
+        f->y[luma + 2 * i + 1] = (16 << sh) +
+            ((66 * b[0] + 129 * b[1] + 25 * b[2] + 128) >> 8);
+        f->cb[chroma + i] = (128 << sh) +
+            ((-38 * sum[0] - 74 * sum[1] + 112 * sum[2] + 256) >> 9);
+        f->cr[chroma + i] = (128 << sh) +
+            ((112 * sum[0] - 94 * sum[1] - 18 * sum[2] + 256) >> 9);
     }
 }
 
@@ -132,6 +190,10 @@ void sgi_video_unpack_row(SGIVideoPacking p, const uint8_t *src,
     size_t luma = (size_t)y * f->fmt.width;
     size_t chroma = (size_t)y * (f->fmt.width / 2);
 
+    if (packing_is_rgb(p)) {
+        unpack_row_rgb(p, src, f, y);
+        return;
+    }
     for (unsigned i = 0; i < f->fmt.width / 2; i++) {
         uint16_t s[4];
 
@@ -175,6 +237,49 @@ static uint16_t scale_depth(uint16_t v, unsigned from, unsigned to)
     return to >= from ? v << (to - from) : v >> (from - to);
 }
 
+/* One pixel to the packing, from components of 0 to 1023. */
+static void rgb_store(SGIVideoPacking p, uint8_t *dst, unsigned x,
+                      const int c[3])
+{
+    if (p == SGI_PACK_444_10) {
+        /* The alpha bits are left clear. */
+        stl_be_p(dst + 4 * x, ((uint32_t)c[0] << 22) | (c[1] << 12) |
+                               (c[2] << 2));
+        return;
+    }
+    for (int k = 0; k < 3; k++) {
+        dst[3 * x + k] = MIN((c[k] + 2) >> 2, 255);
+    }
+}
+
+/*
+ * 4:2:2 to RGB, the inverse of the output direction: limited-range BT.601,
+ * chroma repeated over the pair. Worked at 10 bits whatever the depths.
+ */
+static void pack_row_rgb(SGIVideoPacking p, const SGIVideoFrame *f,
+                         unsigned y, uint8_t *dst)
+{
+    size_t luma = (size_t)y * f->fmt.width;
+    size_t chroma = (size_t)y * (f->fmt.width / 2);
+    unsigned up = 10 - f->fmt.depth;
+
+    for (unsigned x = 0; x < f->fmt.width; x++) {
+        int l = 298 * ((f->y[luma + x] << up) - 64);
+        int u = (f->cb[chroma + x / 2] << up) - 512;
+        int v = (f->cr[chroma + x / 2] << up) - 512;
+        int c[3] = {
+            (l + 409 * v + 128) >> 8,
+            (l - 100 * u - 208 * v + 128) >> 8,
+            (l + 516 * u + 128) >> 8,
+        };
+
+        for (int k = 0; k < 3; k++) {
+            c[k] = c[k] < 0 ? 0 : MIN(c[k], 1023);
+        }
+        rgb_store(p, dst, x, c);
+    }
+}
+
 void sgi_video_pack_row(SGIVideoPacking p, const SGIVideoFrame *f,
                         unsigned y, uint8_t *dst)
 {
@@ -182,6 +287,10 @@ void sgi_video_pack_row(SGIVideoPacking p, const SGIVideoFrame *f,
     size_t chroma = (size_t)y * (f->fmt.width / 2);
     unsigned to = packings[p].depth;
 
+    if (packing_is_rgb(p)) {
+        pack_row_rgb(p, f, y, dst);
+        return;
+    }
     for (unsigned i = 0; i < f->fmt.width / 2; i++) {
         uint16_t s[4] = {
             f->cb[chroma + i], f->y[luma + 2 * i],
