@@ -2,22 +2,28 @@
  * SPDX-License-Identifier: BSD-3-Clause
  * SGI Arsenic, the Visual Workstation display back end.
  *
- * A register stub, rated in docs/system/i386/sgi/arsenic.rst: the registers
- * the PROM and the Windows drivers poll or test are modelled, every other
- * register in the 0x81000-byte block is plain storage, and nothing is
- * scanned out.
+ * Rated in docs/system/i386/sgi/arsenic.rst. The registers the PROM and the
+ * Windows drivers poll or test are modelled and every other register in the
+ * 0x81000-byte block is plain storage. The frame buffer is scanned out to a
+ * console by rust/hw/i386/sgi-arsenic, which reads the registers as stored.
  */
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
+#include "qapi/error.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
+#include "system/memory.h"
+#include "ui/console.h"
+#include "ui/surface.h"
 #include "sgi-arsenic.h"
 
 #define BLOCK_SIZE 0x81000
 #define R_CONTROL 0x000
+#define R_PLL 0x004
 #define R_IDENT 0x014
 #define R_SELFTEST 0x01c
 #define R_I2C_CRT 0x008
@@ -39,15 +45,17 @@
 #define SELFTEST_DONE BIT(31)
 #define CMAP_FIFO_READY 0x3f
 #define RETRACE_FRAME BIT(1)
-/* 1024 by 768 at 75 Hz, the mode the PROM falls back to. */
-#define LINE_NS 16667
-#define DEFAULT_LINES 800
 
 struct SGIArsenicState {
     SysBusDevice parent_obj;
 
     MemoryRegion regs_mr;
     MemoryRegion retrace_mr;
+    MemoryRegion *dma_mr;
+    AddressSpace dma_as;
+    QemuConsole *con;
+    void *scanout;
+    uint32_t shown;
     qemu_irq irq;
     QEMUTimer *frame_timer;
     uint32_t reg[BLOCK_SIZE / 4];
@@ -56,24 +64,35 @@ struct SGIArsenicState {
     int64_t epoch_ns;
 };
 
-static unsigned arsenic_lines(SGIArsenicState *s)
+static SGIArsenicTiming arsenic_timing(SGIArsenicState *s)
 {
-    unsigned total = extract32(s->reg[R_TOTALS / 4], 12, 12);
+    SGIArsenicTiming t;
 
-    return total ? total : DEFAULT_LINES;
+    sgi_arsenic_timing(s->reg, &t);
+    return t;
 }
 
 static uint32_t arsenic_line(SGIArsenicState *s)
 {
+    SGIArsenicTiming t = arsenic_timing(s);
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    return (now - s->epoch_ns) / LINE_NS % arsenic_lines(s);
+    return (now - s->epoch_ns) / t.line_ns % t.lines;
 }
 
 static void arsenic_frame_arm(SGIArsenicState *s)
 {
+    SGIArsenicTiming t = arsenic_timing(s);
+
     timer_mod(s->frame_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                              (int64_t)arsenic_lines(s) * LINE_NS);
+                              (int64_t)t.lines * t.line_ns);
+}
+
+/* A new dot clock or frame size starts the frame over. */
+static void arsenic_frame_restart(SGIArsenicState *s)
+{
+    s->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    arsenic_frame_arm(s);
 }
 
 static void arsenic_retrace_update(SGIArsenicState *s)
@@ -176,8 +195,9 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
     case R_DID:
         arsenic_follow(s, R_DID_LIVE, 16, R_DID, 16);
         break;
+    case R_PLL:
     case R_TOTALS:
-        arsenic_frame_arm(s);
+        arsenic_frame_restart(s);
         break;
     }
 }
@@ -214,6 +234,84 @@ static const MemoryRegionOps retrace_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static bool arsenic_read_ram(void *opaque, uint64_t addr, uint8_t *buf,
+                             size_t len)
+{
+    SGIArsenicState *s = opaque;
+
+    return address_space_read(&s->dma_as, addr, MEMTXATTRS_UNSPECIFIED, buf,
+                              len) == MEMTX_OK;
+}
+
+static void arsenic_blank(SGIArsenicState *s, const char *why)
+{
+    qemu_console_set_surface(s->con,
+                             qemu_create_placeholder_surface(640, 480, why));
+}
+
+/* What the plane registers say now, and a console that shows it. */
+static bool arsenic_gfx_update(void *opaque)
+{
+    SGIArsenicState *s = opaque;
+    SGIArsenicMode mode;
+    SGIArsenicRows rows;
+    DisplaySurface *ds;
+    uint32_t code = sgi_arsenic_scanout_mode(s->reg, &mode);
+    uint32_t state = code | mode.flags << 8;
+
+    if (state != s->shown) {
+        if (mode.flags & SGI_ARSENIC_FLAG_OVERLAY) {
+            qemu_log_mask(LOG_UNIMP, "sgi-arsenic: the overlay plane is not "
+                          "scanned out\n");
+        }
+        if (mode.flags & SGI_ARSENIC_FLAG_DID) {
+            qemu_log_mask(LOG_UNIMP, "sgi-arsenic: the window ID plane is not "
+                          "scanned out\n");
+        }
+        if (code > SGI_ARSENIC_MODE_OK) {
+            qemu_log_mask(LOG_UNIMP, "sgi-arsenic: %u by %u plane with a "
+                          "pixel format that is not scanned out (%u)\n",
+                          mode.width, mode.height, code);
+        }
+    }
+    if (code != SGI_ARSENIC_MODE_OK) {
+        if (state != s->shown) {
+            arsenic_blank(s, code == SGI_ARSENIC_MODE_OFF ? "Display off" :
+                             "Pixel format not modelled");
+        }
+        s->shown = state;
+        return true;
+    }
+    ds = qemu_console_surface(s->con);
+    if ((s->shown & 0xff) != SGI_ARSENIC_MODE_OK ||
+        surface_is_placeholder(ds) || surface_width(ds) != mode.width ||
+        surface_height(ds) != mode.height) {
+        ds = qemu_create_displaysurface(mode.width, mode.height);
+        qemu_console_set_surface(s->con, ds);
+        sgi_arsenic_scanout_invalidate(s->scanout);
+    }
+    s->shown = state;
+    if (sgi_arsenic_scanout_compose(s->scanout, s->reg, arsenic_read_ram, s,
+                                    surface_data(ds), mode.width * mode.height,
+                                    &rows) > 0) {
+        qemu_console_update(s->con, 0, rows.first, mode.width,
+                            rows.last - rows.first + 1);
+    }
+    return true;
+}
+
+static void arsenic_gfx_invalidate(void *opaque)
+{
+    SGIArsenicState *s = opaque;
+
+    sgi_arsenic_scanout_invalidate(s->scanout);
+}
+
+static const GraphicHwOps arsenic_gfx_ops = {
+    .invalidate = arsenic_gfx_invalidate,
+    .gfx_update = arsenic_gfx_update,
+};
+
 static void arsenic_reset_hold(Object *obj, ResetType type)
 {
     SGIArsenicState *s = SGI_ARSENIC(obj);
@@ -221,9 +319,9 @@ static void arsenic_reset_hold(Object *obj, ResetType type)
     memset(s->reg, 0, sizeof(s->reg));
     s->retrace = 0;
     s->frozen_line = 0;
-    s->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     arsenic_retrace_update(s);
-    arsenic_frame_arm(s);
+    arsenic_frame_restart(s);
+    sgi_arsenic_scanout_invalidate(s->scanout);
 }
 
 static void arsenic_init(Object *obj)
@@ -244,17 +342,32 @@ static void arsenic_realize(DeviceState *dev, Error **errp)
 {
     SGIArsenicState *s = SGI_ARSENIC(dev);
 
+    if (!s->dma_mr) {
+        error_setg(errp, "sgi-arsenic: the dma-memory link is not set");
+        return;
+    }
+    address_space_init(&s->dma_as, s->dma_mr, "sgi-arsenic.dma");
+    s->scanout = sgi_arsenic_scanout_new();
+    s->con = qemu_graphic_console_create(dev, 0, &arsenic_gfx_ops, s);
     s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, arsenic_frame_end, s);
 }
 
 static void arsenic_unrealize(DeviceState *dev)
 {
-    timer_free(SGI_ARSENIC(dev)->frame_timer);
+    SGIArsenicState *s = SGI_ARSENIC(dev);
+
+    timer_free(s->frame_timer);
+    qemu_graphic_console_close(s->con);
+    sgi_arsenic_scanout_free(s->scanout);
+    address_space_destroy(&s->dma_as);
 }
 
 static int arsenic_post_load(void *opaque, int version_id)
 {
-    arsenic_retrace_update(opaque);
+    SGIArsenicState *s = opaque;
+
+    sgi_arsenic_scanout_invalidate(s->scanout);
+    arsenic_retrace_update(s);
     return 0;
 }
 
@@ -273,12 +386,18 @@ static const VMStateDescription arsenic_vmstate = {
     }
 };
 
+static const Property arsenic_properties[] = {
+    DEFINE_PROP_LINK("dma-memory", SGIArsenicState, dma_mr,
+                     TYPE_MEMORY_REGION, MemoryRegion *),
+};
+
 static void arsenic_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
     ResettableClass *rc = RESETTABLE_CLASS(oc);
 
-    dc->desc = "SGI Arsenic display back end (register stub)";
+    dc->desc = "SGI Arsenic display back end";
+    device_class_set_props(dc, arsenic_properties);
     dc->realize = arsenic_realize;
     dc->unrealize = arsenic_unrealize;
     dc->vmsd = &arsenic_vmstate;

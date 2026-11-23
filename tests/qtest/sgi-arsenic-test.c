@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Register contract of the Arsenic display back end stub, on visws320.
+ * Register contract of the Arsenic display back end, on visws320.
  */
 
 #include "qemu/osdep.h"
@@ -223,6 +223,24 @@ static void register_walk(void)
     qtest_quit(qts);
 }
 
+/* The retrace period follows the dot clock the guest programs. */
+static void dot_clock_frame(void)
+{
+    QTestState *qts = start();
+
+    qtest_irq_intercept_in(qts, COBALT);
+    /* 27 MHz * 35 / 6 / 4 and 1312 by 800: 26.7 ms a frame. */
+    wr(qts, 0x004, 0x00108522);
+    wr(qts, 0x10004, 800 << 12 | 1312);
+    qtest_clock_step(qts, 20 * MS);
+    g_assert_cmphex(qtest_readl(qts, RETRACE) & 2, ==, 0);
+    g_assert_false(qtest_get_irq(qts, 24));
+    qtest_clock_step(qts, 8 * MS);
+    g_assert_cmphex(qtest_readl(qts, RETRACE) & 2, ==, 2);
+    g_assert_true(qtest_get_irq(qts, 24));
+    qtest_quit(qts);
+}
+
 static void reset(void)
 {
     QTestState *qts = start();
@@ -251,6 +269,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-line", scan_line);
     qtest_add_func("/sgi-arsenic/retrace", retrace);
     qtest_add_func("/sgi-arsenic/register-walk", register_walk);
+    qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {

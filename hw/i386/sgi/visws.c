@@ -3,7 +3,7 @@
  * SGI Visual Workstation 320 and 540.
  *
  * See docs/system/i386/sgi/visual-workstation.rst. The 3D engine, video, IEEE
- * 1394 and host audio are not modelled, and the display is a register stub.
+ * 1394 and host audio are not modelled.
  */
 
 #include "qemu/osdep.h"
@@ -95,8 +95,9 @@ static const MemoryRegionOps unassigned_ops = {
 };
 
 /*
- * With no display the PROM must be told to use the first serial port. If the
- * image's ARC environment sector is erased, give it one holding "console=d".
+ * An erased ARC environment sector makes the PROM pick the display, so give
+ * it one holding "console=d" for the serial port. A -drive if=pflash image is
+ * used as it is.
  */
 static void visws_seed_environment(uint8_t *flash)
 {
@@ -302,8 +303,9 @@ static void visws_init(MachineState *machine)
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WINDOW,
                     SGI_LITHIUM_AUDIO_WINDOW_BASE);
 
-    /* Only the register file of the display back end exists. */
     object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
+    object_property_set_link(OBJECT(arsenic), "dma-memory", OBJECT(memory),
+                             &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(arsenic), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_REGS,
                     SGI_ARSENIC_REGS_BASE);

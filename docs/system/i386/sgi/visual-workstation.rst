@@ -119,8 +119,10 @@ range registers and a local APIC.
 The machine types are ``visws320`` (one or two Pentium II, up to 1 GiB,
 board type 0) and ``visws540`` (one to four Pentium III, up to 2 GiB, board
 type 1). RAM is a multiple of 128 MiB and defaults to 128 MiB. ``-bios`` takes
-the flash image. The machines have no display, video, IEEE 1394 or host audio:
-the PROM's console is the first serial port, ``-serial``.
+the flash image. The machines have no video, IEEE 1394 or host audio. The
+display is the frame buffer scan-out of :ref:`sgi-visws-arsenic`. Whether the
+PROM's console is it or the first serial port, ``-serial``, follows the
+firmware environment, below.
 
 Topology
 ========
@@ -993,7 +995,7 @@ commands above with a persistent erasable backing store of 512 KiB at
 ``0xfff80000`` and the autoselect words ``0x20`` and ``0xd5``
 (*approximation*). The model takes the raw 512 KiB image, from ``-bios``,
 whose writes are not kept, or from ``-drive if=pflash``, whose writes are.
-The PROM's default console is the display, which the model lacks. When the
+The PROM's default console is the display. When the
 environment sector of a ``-bios`` image is erased, the machine fills it with
 a valid environment holding only ``console=d``, the first serial port
 (*approximation*).

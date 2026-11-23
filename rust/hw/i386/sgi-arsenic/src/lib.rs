@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Scan-out of the Arsenic display back end: the normal plane's geometry,
+//! linear and tiled fetch, the colour and gamma maps and the cursor. The C
+//! shell owns the registers, the console and guest memory.
+
+use std::ffi::c_void;
+
+/// Words in the register block, `0x81000` bytes.
+pub const REG_WORDS: usize = word(0x81000);
+
+/// Index of the register word at a byte offset.
+const fn word(offset: usize) -> usize {
+    offset / 4
+}
+
+const PLL: usize = word(0x004);
+const TOTALS: usize = word(0x10004);
+const OVERLAY_CTL: usize = word(0x20008);
+const NORMAL_SIZE: usize = word(0x30000);
+const NORMAL_HEIGHT: usize = word(0x30004);
+const NORMAL_CTL: usize = word(0x3000c);
+const DID_CTL: usize = word(0x40004);
+const MODE_WORDS: usize = word(0x48000);
+const CMAP: usize = word(0x50000);
+const CMAP_ENTRIES: usize = 6144;
+const GAMMA: usize = word(0x60000);
+const CURSOR: usize = word(0x70000);
+const GLYPH: usize = word(0x78000);
+
+/// A tile is 512 bytes by 128 lines.
+const TILE_BYTES: usize = 512;
+const TILE_LINES: usize = 128;
+/// Largest plane taken, in pixels each way.
+const MAX_DIM: usize = 4096;
+
+pub const MODE_OFF: u32 = 0;
+pub const MODE_OK: u32 = 1;
+pub const MODE_BAD_DEPTH: u32 = 2;
+pub const MODE_BAD_WORD: u32 = 3;
+pub const MODE_BAD_SIZE: u32 = 4;
+/// Planes that are enabled and not drawn.
+pub const FLAG_OVERLAY: u32 = 1;
+pub const FLAG_DID: u32 = 2;
+
+/// Defaults for a dot clock that has not been programmed: 1024 by 768 at
+/// 75 Hz as the PROM falls back to it.
+const DEFAULT_LINE_NS: u64 = 16667;
+const DEFAULT_LINES: u32 = 800;
+const BASE_CLOCK_HZ: u64 = 27_000_000;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Rows {
+    pub first: u32,
+    pub last: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub line_ns: u64,
+    pub lines: u32,
+}
+
+struct Geometry {
+    width: usize,
+    height: usize,
+    columns: usize,
+    linear: bool,
+    base: u64,
+    mode_word: u32,
+}
+
+/// The mode the registers describe, or why they describe none.
+fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
+    let ctl = reg[NORMAL_CTL];
+    let size = reg[NORMAL_SIZE];
+    let mut mode = Mode {
+        width: 0,
+        height: 0,
+        flags: 0,
+    };
+    if reg[OVERLAY_CTL] & 1 != 0 {
+        mode.flags |= FLAG_OVERLAY;
+    }
+    if reg[DID_CTL] & (1 << 16) != 0 {
+        mode.flags |= FLAG_DID;
+    }
+    if ctl & 1 == 0 {
+        return (MODE_OFF, mode, None);
+    }
+    let depth = (size >> 13) & 3;
+    let whole = ((size >> 5) & 0xff) as usize;
+    let remainder = (size & 0x1f) as usize;
+    let height = (reg[NORMAL_HEIGHT] >> 16) as usize;
+    let width_bytes = whole * TILE_BYTES + remainder * 32;
+    let width = width_bytes >> depth;
+    if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
+        return (MODE_BAD_SIZE, mode, None);
+    }
+    mode.width = width as u32;
+    mode.height = height as u32;
+    if depth != 0 {
+        return (MODE_BAD_DEPTH, mode, None);
+    }
+    // No window-ID plane: every pixel takes the first mode word. Buffer
+    // mode 3 with an 8-bit index is the one format that is drawn.
+    let mode_word = reg[MODE_WORDS];
+    if mode_word & 3 != 3 || (mode_word >> 2) & 7 != 0 {
+        return (MODE_BAD_WORD, mode, None);
+    }
+    let geometry = Geometry {
+        width,
+        height,
+        columns: whole + usize::from(remainder != 0),
+        linear: ctl & 2 != 0,
+        base: u64::from(ctl & !0x1ff),
+        mode_word,
+    };
+    (MODE_OK, mode, Some(geometry))
+}
+
+/// The dot clock the PLL word programs, in hertz, or None while it is stopped
+/// or not set up.
+fn dot_clock(reg: &[u32]) -> Option<u64> {
+    let pll = reg[PLL];
+    let m = u64::from(pll & 0xff) + 1;
+    let n = u64::from((pll >> 8) & 0x3f) + 1;
+    let p = (pll >> 14) & 3;
+    (pll & (1 << 20) != 0).then(|| (BASE_CLOCK_HZ * m / n) >> p)
+}
+
+/// The line period and the lines in a frame.
+pub fn timing(reg: &[u32]) -> Timing {
+    let totals = reg[TOTALS];
+    let columns = u64::from(totals & 0xfff);
+    let lines = (totals >> 12) & 0xfff;
+    let line_ns = match dot_clock(reg) {
+        Some(hz) if columns != 0 && hz != 0 => (columns * 1_000_000_000 / hz).max(1),
+        _ => DEFAULT_LINE_NS,
+    };
+    Timing {
+        line_ns,
+        lines: if lines != 0 { lines } else { DEFAULT_LINES },
+    }
+}
+
+/// What the cursor and the colour tables hold, to tell a repaint is due.
+fn snapshot(reg: &[u32], mode_word: u32) -> Vec<u32> {
+    let map = ((mode_word >> 5) & 31) as usize * 256;
+    let mut snap = vec![mode_word];
+    snap.extend_from_slice(&reg[CMAP + map..CMAP + map + 256]);
+    snap.extend_from_slice(&reg[GAMMA..GAMMA + 256]);
+    snap.extend_from_slice(&reg[CURSOR..CURSOR + 5]);
+    snap.extend_from_slice(&reg[GLYPH..GLYPH + 64]);
+    snap
+}
+
+/// Colour-map entry through the gamma map, as 0x00RRGGBB.
+fn lookup(reg: &[u32], mode_word: u32) -> [u32; 256] {
+    let map = ((mode_word >> 5) & 31) as usize * 256;
+    let bypass = mode_word & (1 << 10) != 0;
+    let mut lut = [0u32; 256];
+    for (i, out) in lut.iter_mut().enumerate() {
+        let entry = reg
+            .get(CMAP + map + i)
+            .copied()
+            .filter(|_| map + i < CMAP_ENTRIES);
+        let rgb = entry.unwrap_or(0) >> 8;
+        *out = if bypass {
+            rgb
+        } else {
+            let gamma = |c: u32| reg[GAMMA + (c & 0xff) as usize] >> 8;
+            (gamma(rgb >> 16) & 0xff0000) | (gamma(rgb >> 8) & 0x00ff00) | (gamma(rgb) & 0x0000ff)
+        };
+    }
+    lut
+}
+
+/// Draw the cursor over one row. Glyph value 0 is transparent, and the
+/// cursor does not go through the gamma map.
+fn cursor_row(reg: &[u32], y: usize, row: &mut [u32]) {
+    let ctl = reg[CURSOR + 1];
+    if ctl & 1 == 0 {
+        return;
+    }
+    let pos = reg[CURSOR];
+    let cx = i32::from(pos as u16 as i16);
+    let cy = i32::from((pos >> 16) as u16 as i16);
+    let colour = |index: usize| reg[CURSOR + 1 + index] >> 8;
+    let y = y as i32;
+    if ctl & 2 != 0 {
+        for (x, px) in row.iter_mut().enumerate() {
+            if x as i32 == cx || y == cy {
+                *px = colour(1);
+            }
+        }
+        return;
+    }
+    let gy = y - cy;
+    if !(0..32).contains(&gy) {
+        return;
+    }
+    for gx in 0..32i32 {
+        let x = cx + gx;
+        if x < 0 || x as usize >= row.len() {
+            continue;
+        }
+        let word = reg[GLYPH + gy as usize * 2 + gx as usize / 16];
+        let index = (word >> (30 - (gx as usize % 16) * 2)) & 3;
+        if index != 0 {
+            row[x as usize] = colour(index as usize);
+        }
+    }
+}
+
+/// Reads guest physical memory: false if the range is not RAM.
+type Read<'a> = &'a mut dyn FnMut(u64, &mut [u8]) -> bool;
+
+/// One line of the plane, as the bytes the frame buffer holds.
+fn fetch_row(
+    g: &Geometry,
+    y: usize,
+    tiles: &mut Vec<u64>,
+    tile_row: &mut usize,
+    read: Read,
+    out: &mut [u8],
+) -> bool {
+    if g.linear {
+        return read(g.base + (y * g.columns * TILE_BYTES) as u64, out);
+    }
+    let ty = y / TILE_LINES;
+    if *tile_row != ty {
+        let mut list = vec![0u8; g.columns * 2];
+        if !read(g.base + (ty * g.columns * 2) as u64, &mut list) {
+            return false;
+        }
+        tiles.clear();
+        tiles.extend(
+            list.chunks_exact(2)
+                .map(|e| u64::from(u16::from_le_bytes([e[0], e[1]])) << 16),
+        );
+        *tile_row = ty;
+    }
+    let line = (y % TILE_LINES * TILE_BYTES) as u64;
+    for (column, chunk) in out.chunks_mut(TILE_BYTES).enumerate() {
+        if !read(tiles[column] + line, chunk) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A frame's last source bytes, so that a pass repaints only what changed.
+#[derive(Default)]
+pub struct Scanout {
+    raw: Vec<u8>,
+    snap: Vec<u32>,
+    dims: (usize, usize),
+    valid: bool,
+}
+
+impl Scanout {
+    /// The next pass repaints every row.
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    /// Paint the plane into `dst` (`width * height` words, 0x00RRGGBB) and
+    /// return the first and last row that changed, or None if none did.
+    /// Err if the registers describe no plane that is drawn, or `dst` is
+    /// too small.
+    pub fn compose(
+        &mut self,
+        reg: &[u32],
+        read: Read,
+        dst: &mut [u32],
+    ) -> Result<Option<(u32, u32)>, ()> {
+        let (MODE_OK, _, Some(g)) = geometry(reg) else {
+            return Err(());
+        };
+        let (w, h) = (g.width, g.height);
+        if dst.len() < w * h {
+            return Err(());
+        }
+        let snap = snapshot(reg, g.mode_word);
+        let all = !self.valid || self.dims != (w, h) || snap != self.snap;
+        if all {
+            self.raw.clear();
+            self.raw.resize(w * h, 0);
+        }
+        let lut = lookup(reg, g.mode_word);
+        let mut buf = vec![0u8; g.columns * TILE_BYTES];
+        let mut tiles = Vec::new();
+        let mut tile_row = usize::MAX;
+        let mut dirty: Option<(u32, u32)> = None;
+        for y in 0..h {
+            let row = &mut buf[..w];
+            if !fetch_row(&g, y, &mut tiles, &mut tile_row, &mut *read, row) {
+                row.fill(0);
+            }
+            let kept = &mut self.raw[y * w..(y + 1) * w];
+            if !all && *kept == *row {
+                continue;
+            }
+            kept.copy_from_slice(row);
+            let out = &mut dst[y * w..(y + 1) * w];
+            for (px, idx) in out.iter_mut().zip(row.iter()) {
+                *px = lut[usize::from(*idx)];
+            }
+            cursor_row(reg, y, out);
+            dirty = Some((dirty.map_or(y as u32, |d| d.0), y as u32));
+        }
+        self.valid = true;
+        self.dims = (w, h);
+        self.snap = snap;
+        Ok(dirty)
+    }
+}
+
+type ReadFn = unsafe extern "C" fn(*mut c_void, u64, *mut u8, usize) -> bool;
+
+fn regs<'a>(reg: *const u32) -> &'a [u32] {
+    // SAFETY: the callers' contract is a full register block.
+    unsafe { std::slice::from_raw_parts(reg, REG_WORDS) }
+}
+
+#[no_mangle]
+pub extern "C" fn sgi_arsenic_scanout_new() -> *mut c_void {
+    Box::into_raw(Box::<Scanout>::default()).cast()
+}
+
+#[no_mangle]
+/// # Safety
+/// `sc` must come from `sgi_arsenic_scanout_new` and not be used again.
+pub unsafe extern "C" fn sgi_arsenic_scanout_free(sc: *mut c_void) {
+    if !sc.is_null() {
+        drop(unsafe { Box::from_raw(sc.cast::<Scanout>()) });
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// `sc` must be live.
+pub unsafe extern "C" fn sgi_arsenic_scanout_invalidate(sc: *mut c_void) {
+    unsafe {
+        (*sc.cast::<Scanout>()).invalidate();
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// `reg` must point to `REG_WORDS` words and `out` to a writable `Mode`.
+/// Returns a `MODE_` code.
+pub unsafe extern "C" fn sgi_arsenic_scanout_mode(reg: *const u32, out: *mut Mode) -> u32 {
+    let (code, mode, _) = geometry(regs(reg));
+    unsafe {
+        *out = mode;
+    }
+    code
+}
+
+#[no_mangle]
+/// # Safety
+/// `sc` must be live. `reg` must point to `REG_WORDS` words, `dst` to
+/// `dst_len` writable words and `rows` to a writable `Rows`.
+/// `read` is called with `opaque` and must fill the range or return false.
+/// Returns -1 if no plane is drawn, 0 if no row changed, else 1 with the
+/// changed rows.
+pub unsafe extern "C" fn sgi_arsenic_scanout_compose(
+    sc: *mut c_void,
+    reg: *const u32,
+    read: ReadFn,
+    opaque: *mut c_void,
+    dst: *mut u32,
+    dst_len: usize,
+    rows: *mut Rows,
+) -> i32 {
+    let sc = unsafe { &mut *sc.cast::<Scanout>() };
+    let dst = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
+    let mut fill =
+        |addr: u64, buf: &mut [u8]| unsafe { read(opaque, addr, buf.as_mut_ptr(), buf.len()) };
+    match sc.compose(regs(reg), &mut fill, dst) {
+        Err(()) => -1,
+        Ok(None) => 0,
+        Ok(Some((a, b))) => {
+            unsafe {
+                *rows = Rows { first: a, last: b };
+            }
+            1
+        }
+    }
+}
+
+#[no_mangle]
+/// # Safety
+/// `reg` must point to `REG_WORDS` words and `out` to a writable `Timing`.
+pub unsafe extern "C" fn sgi_arsenic_timing(reg: *const u32, out: *mut Timing) {
+    unsafe {
+        *out = timing(regs(reg));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: usize = 1024;
+    const H: usize = 768;
+
+    fn block() -> Vec<u32> {
+        vec![0; REG_WORDS]
+    }
+
+    /// The PROM's console: 1024 by 768, linear at 0x2000000, enabled.
+    fn prom(reg: &mut [u32]) {
+        reg[NORMAL_SIZE] = 0x40;
+        reg[NORMAL_HEIGHT] = 0x0300_0000;
+        reg[NORMAL_CTL] = 0x0200_0003;
+        reg[MODE_WORDS] = 3;
+    }
+
+    fn ram(mem: &[u8]) -> impl FnMut(u64, &mut [u8]) -> bool + '_ {
+        move |addr, buf| {
+            let a = addr as usize;
+            mem.get(a..a + buf.len())
+                .map(|s| buf.copy_from_slice(s))
+                .is_some()
+        }
+    }
+
+    #[test]
+    fn prom_registers_give_1024_by_768() {
+        let mut reg = block();
+        assert_eq!(geometry(&reg).0, MODE_OFF);
+        prom(&mut reg);
+        let (code, mode, _) = geometry(&reg);
+        assert_eq!((code, mode.width, mode.height), (MODE_OK, 1024, 768));
+        reg[NORMAL_SIZE] |= 1 << 13;
+        assert_eq!(geometry(&reg).0, MODE_BAD_DEPTH);
+        reg[NORMAL_SIZE] = 0x40 | 0x10;
+        assert_eq!(geometry(&reg).1.width, 1024 + 512);
+    }
+
+    #[test]
+    fn linear_plane_goes_through_the_colour_map() {
+        let mut reg = block();
+        prom(&mut reg);
+        for i in 0..256 {
+            reg[GAMMA + i] = i as u32 * 0x0101_0100;
+        }
+        reg[CMAP + 7] = 0x1020_3000;
+        reg[CMAP + 10] = 0xff00_0000;
+        let mut mem = vec![0u8; 0x2000000 + W * H];
+        mem[0x2000000] = 7;
+        mem[0x2000000 + W * H - 1] = 10;
+        let mut sc = Scanout::default();
+        let mut dst = vec![0u32; W * H];
+        let dirty = sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!(dirty, Some((0, H as u32 - 1)));
+        assert_eq!(dst[0], 0x0010_2030);
+        assert_eq!(dst[W * H - 1], 0x00ff_0000);
+        assert_eq!(dst[1], 0);
+        // Nothing moved: nothing to repaint. One byte moved: its row only.
+        assert_eq!(sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap(), None);
+        mem[0x2000000 + 5 * W + 3] = 7;
+        assert_eq!(
+            sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap(),
+            Some((5, 5))
+        );
+        assert_eq!(dst[5 * W + 3], 0x0010_2030);
+        // A colour-map write repaints everything.
+        reg[CMAP + 7] = 0;
+        assert_eq!(
+            sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap(),
+            Some((0, H as u32 - 1))
+        );
+    }
+
+    #[test]
+    fn gamma_map_applies_unless_bypassed() {
+        let mut reg = block();
+        prom(&mut reg);
+        reg[CMAP + 1] = 0x0a14_1e00;
+        reg[GAMMA + 0x0a] = 0xf000_0000;
+        reg[GAMMA + 0x14] = 0x00e0_0000;
+        reg[GAMMA + 0x1e] = 0x0000_d000;
+        let lut = lookup(&reg, 3);
+        assert_eq!(lut[1], 0x00f0_e0d0);
+        assert_eq!(lookup(&reg, 3 | 1 << 10)[1], 0x000a_141e);
+    }
+
+    #[test]
+    fn tiled_plane_follows_the_tile_list() {
+        let mut reg = block();
+        prom(&mut reg);
+        reg[NORMAL_CTL] = 0x0001_0001;
+        reg[MODE_WORDS] |= 1 << 10;
+        let mut mem = vec![0u8; 0x40_0000];
+        // Two tile columns, six tile rows, row-major. Tile n is at 64 KiB * (n + 8).
+        let rows = H / TILE_LINES;
+        for n in 0..2 * rows {
+            let at = 0x10000 + 2 * n;
+            mem[at..at + 2].copy_from_slice(&(n as u16 + 8).to_le_bytes());
+        }
+        let tile = |n: usize| 0x8_0000 + n * 0x10000;
+        mem[tile(0)] = 1;
+        mem[tile(1) + 3 * TILE_BYTES + 5] = 2;
+        mem[tile(2 * 3) + 4 * TILE_BYTES + 6] = 3;
+        reg[CMAP + 1] = 0x0100_0000;
+        reg[CMAP + 2] = 0x0200_0000;
+        reg[CMAP + 3] = 0x0300_0000;
+        let mut sc = Scanout::default();
+        let mut dst = vec![0u32; W * H];
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!(dst[0], 0x0001_0000);
+        assert_eq!(dst[3 * W + 512 + 5], 0x0002_0000);
+        assert_eq!(dst[(3 * TILE_LINES + 4) * W + 6], 0x0003_0000);
+    }
+
+    #[test]
+    fn partial_tile_column_is_a_multiple_of_32_bytes() {
+        let mut reg = block();
+        prom(&mut reg);
+        reg[NORMAL_SIZE] = 0x20 | 0x08;
+        reg[NORMAL_HEIGHT] = 4 << 16;
+        reg[MODE_WORDS] |= 1 << 10;
+        reg[CMAP + 1] = 0x0900_0000;
+        let mut mem = vec![0u8; 0x2000000 + 2 * 512 * 4];
+        // Past the 768 visible bytes of line 0, and the start of line 1.
+        mem[0x2000000 + 768] = 1;
+        mem[0x2000000 + 1024] = 1;
+        let mut sc = Scanout::default();
+        let mut dst = vec![0u32; 768 * 4];
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!(dst.iter().filter(|p| **p != 0).count(), 1);
+        assert_eq!(dst[768], 0x0009_0000);
+    }
+
+    #[test]
+    fn cursor_overlays_the_glyph_and_skips_gamma() {
+        let mut reg = block();
+        reg[GAMMA + 9] = 0;
+        reg[CURSOR] = 2 << 16 | 4;
+        reg[CURSOR + 1] = 1;
+        reg[CURSOR + 2] = 0x1100_0000;
+        reg[CURSOR + 3] = 0x0000_2200;
+        reg[CURSOR + 4] = 0x0000_3300;
+        // Glyph row 0: pixels 0 to 3 are 1, 2, 3, 0 from the left.
+        reg[GLYPH] = 0b01_10_11_00 << 24;
+        let mut row = vec![0x99u32; 16];
+        cursor_row(&reg, 1, &mut row);
+        assert_eq!(row, vec![0x99; 16]);
+        cursor_row(&reg, 2, &mut row);
+        assert_eq!(row[4..9], [0x11_0000, 0x22, 0x33, 0x99, 0x99]);
+        assert_eq!(row[3], 0x99);
+        reg[CURSOR + 1] = 0;
+        let mut off = vec![0x99u32; 16];
+        cursor_row(&reg, 2, &mut off);
+        assert_eq!(off, vec![0x99; 16]);
+    }
+
+    #[test]
+    fn crosshair_covers_a_row_and_a_column() {
+        let mut reg = block();
+        reg[CURSOR] = 1 << 16 | 3;
+        reg[CURSOR + 1] = 3;
+        reg[CURSOR + 2] = 0x5500_0000;
+        let mut row = vec![0u32; 8];
+        cursor_row(&reg, 0, &mut row);
+        assert_eq!(row.iter().filter(|p| **p != 0).count(), 1);
+        assert_eq!(row[3], 0x55_0000);
+        cursor_row(&reg, 1, &mut row);
+        assert!(row.iter().all(|p| *p == 0x55_0000));
+    }
+
+    #[test]
+    fn dot_clock_sets_the_frame() {
+        let mut reg = block();
+        assert_eq!(
+            timing(&reg),
+            Timing {
+                line_ns: 16667,
+                lines: 800
+            }
+        );
+        // The PROM's 78.75 MHz and 1312 by 800 totals.
+        reg[PLL] = 0x0010_4522;
+        reg[TOTALS] = 0x0032_0520;
+        let t = timing(&reg);
+        assert_eq!(t.lines, 800);
+        assert_eq!(t.line_ns, 16660);
+        // A stopped clock keeps the default period.
+        reg[PLL] = 0x4522;
+        assert_eq!(timing(&reg).line_ns, 16667);
+    }
+}
