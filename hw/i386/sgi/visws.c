@@ -14,6 +14,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/audio/pcspk.h"
 #include "hw/block/flash.h"
 #include "hw/i386/pc.h"
 #include "hw/i386/x86.h"
@@ -23,6 +24,7 @@
 #include "hw/pci/pci_bus.h"
 #include "hw/pci/pci_device.h"
 #include "hw/southbridge/piix.h"
+#include "hw/timer/i8254.h"
 #include "migration/vmstate.h"
 #include "net/net.h"
 #include "system/address-spaces.h"
@@ -229,7 +231,7 @@ static void visws_init(MachineState *machine)
     PCIBus *bus_a, *bus_b;
     PCIDevice *piix4;
     ISABus *isa_bus;
-    ISADevice *sio, *port92, *i8042;
+    ISADevice *sio, *port92, *i8042, *pcspk;
     qemu_irq *a20_line;
     NICInfo *nd;
     g_autofree char *firmware = NULL;
@@ -372,6 +374,14 @@ static void visws_init(MachineState *machine)
     qdev_connect_gpio_out_named(DEVICE(port92), PORT92_A20_LINE, 0,
                                 a20_line[1]);
     g_free(a20_line);
+
+    /* PIIX4 port 0x61: timer 2 gate and the refresh toggle the BIOS polls. */
+    pcspk = isa_new(TYPE_PC_SPEAKER);
+    object_property_set_link(OBJECT(pcspk), "pit",
+                             object_resolve_type_unambiguous(TYPE_PIT_COMMON,
+                                                             &error_abort),
+                             &error_abort);
+    isa_realize_and_unref(pcspk, isa_bus, &error_fatal);
 
     nd = qemu_find_nic_info("i82557b", true, NULL);
     if (nd) {
