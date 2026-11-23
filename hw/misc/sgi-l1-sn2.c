@@ -49,6 +49,7 @@ struct SGIL1SN2State {
     CharFrontend chr;
     uint32_t links;
     uint32_t brick_type;
+    uint32_t io_brick_type;
     uint32_t rack;
     uint32_t bay;
     uint32_t partition;
@@ -333,7 +334,15 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
                            unsigned count)
 {
     SGIL1SN2Slab *l = &s->slab[link];
+    unsigned controller = address >> 28;
+    /* Controller type 4 is the node's attached I/O brick, not this L1. */
+    uint32_t type = controller == 4 && s->io_brick_type ? s->io_brick_type
+                                                        : s->brick_type;
 
+    if ((address & 0x1f) == 6 && controller != 0 && controller != 4) {
+        qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: link %u controller type %u "
+                      "answered as type 0\n", link, controller);
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(l1_sn2_plain); i++) {
         uint8_t fields[20];
         uint32_t value[4];
@@ -346,9 +355,9 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
         memcpy(value, l1_sn2_plain[i].value, sizeof(value));
         if (command == 0x0003) {
             value[0] = (s->rack << 6) | s->bay;
-            value[1] = s->brick_type;
+            value[1] = type;
         } else if (command == 0x0013) {
-            value[1] = s->brick_type;
+            value[1] = type;
         } else if (command == 0x000e) {
             value[0] = link;
         } else if (command == 0x0009) {
@@ -816,6 +825,7 @@ static const Property l1_sn2_properties[] = {
     DEFINE_PROP_CHR("chardev", SGIL1SN2State, chr),
     DEFINE_PROP_UINT32("links", SGIL1SN2State, links, 1),
     DEFINE_PROP_UINT32("brick-type", SGIL1SN2State, brick_type, 'O'),
+    DEFINE_PROP_UINT32("io-brick-type", SGIL1SN2State, io_brick_type, 0),
     DEFINE_PROP_UINT32("cpus", SGIL1SN2State, slab[0].cpus, 1),
     DEFINE_PROP_BOOL("dimms", SGIL1SN2State, slab[0].dimms, true),
     DEFINE_PROP_UINT32("link1-cpus", SGIL1SN2State, slab[1].cpus, 1),

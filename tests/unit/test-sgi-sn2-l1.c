@@ -297,15 +297,22 @@ static unsigned put_string(uint8_t *p, const char *text)
 }
 
 /* A task-6 request as the PROM builds it: destination 0x0ffff006. */
-static void send_request(Fixture *f, uint8_t index, uint16_t code,
-                         unsigned count, const uint8_t *args, unsigned len)
+static void send_request_to(Fixture *f, uint8_t index, uint8_t controller,
+                            uint16_t code, unsigned count,
+                            const uint8_t *args, unsigned len)
 {
-    uint8_t p[130] = { index, 0x0f, 0xff, 0xf0, 0x06 };
+    uint8_t p[130] = { index, controller << 4 | 0x0f, 0xff, 0xf0, 0x06 };
 
     stw_be_p(p + 5, code);
     p[7] = count;
     memcpy(p + 8, args, len);
     send_packet(f, p, 8 + len);
+}
+
+static void send_request(Fixture *f, uint8_t index, uint16_t code,
+                         unsigned count, const uint8_t *args, unsigned len)
+{
+    send_request_to(f, index, 0, code, count, args, len);
 }
 
 /* The reply to the identity vector's request 0x0003 at index 2. */
@@ -1198,6 +1205,7 @@ typedef struct BrickConfig {
     uint32_t cpus[4];
     bool dimms[4];
     bool console;
+    uint32_t io_type;
     /* Leave every per-link property at its default. */
     bool defaults;
 } BrickConfig;
@@ -1219,6 +1227,11 @@ static const BrickConfig stand_in = {
 static const BrickConfig crbrick = {
     .links = 4, .type = 0x40, .cpus = { 2, 1, 1, 0 },
     .dimms = { true, true, false, true }, .console = true,
+};
+/* A C-brick with an IX-brick attached: type 4 answers '=', not '5'. */
+static const BrickConfig io_brick = {
+    .links = 4, .type = 0x35, .io_type = 0x3d, .cpus = { 1, 1, 1, 1 },
+    .dimms = { true, true, true, true },
 };
 static const BrickConfig default_links = {
     .links = 4, .type = 0x40, .defaults = true,
@@ -1248,6 +1261,7 @@ static void setup_brick(Brick *b, gconstpointer data)
     b->config = *c;
     qdev_prop_set_uint32(dev, "links", c->links);
     qdev_prop_set_uint32(dev, "brick-type", c->type);
+    qdev_prop_set_uint32(dev, "io-brick-type", c->io_type);
     if (!c->defaults) {
         qdev_prop_set_uint32(dev, "cpus", c->cpus[0]);
         qdev_prop_set_uint32(dev, "link1-cpus", c->cpus[1]);
@@ -1780,6 +1794,55 @@ static void test_default_links(Brick *b, gconstpointer data)
     }
 }
 
+/* The module word and slot 0 are the brick's; only the letter follows type. */
+static void expect_type(Fixture *f, uint8_t controller, uint32_t type)
+{
+    const uint32_t module[] = { (1 << 6) | 1, type };
+    const uint32_t slot[] = { 0, type };
+
+    send_request_to(f, 5, controller, 0x0003, 0, NULL, 0);
+    expect_ints(f, 2, module);
+    send_request_to(f, 5, controller, 0x0013, 0, NULL, 0);
+    expect_ints(f, 2, slot);
+}
+
+/* Controller type 4 answers the I/O brick's letter, type 0 the brick's. */
+static void test_io_brick_type(Brick *b, gconstpointer data)
+{
+    for (unsigned link = 0; link < 4; link++) {
+        expect_type(&b->link[link], 0, 0x35);
+        expect_type(&b->link[link], 4, 0x3d);
+    }
+}
+
+/* With io-brick-type unset the I/O brick's word answers the brick's letter. */
+static void test_io_brick_type_default(Brick *b, gconstpointer data)
+{
+    for (unsigned link = 0; link < 4; link++) {
+        expect_type(&b->link[link], 4, 0x40);
+    }
+}
+
+/* Other controller types keep the brick's answer and are logged. */
+static void test_controller_type_logged(Brick *b, gconstpointer data)
+{
+    uint8_t task3[40] = { 0x12, 0x3f, 0xff, 0xf0, 0x03, 0x00, 0x00, 1 };
+    g_autofree char *log = NULL;
+
+    expect_type(&b->link[0], 0, 0x40);
+    expect_type(&b->link[0], 4, 0x40);
+    expect_type(&b->link[0], 3, 0x40);
+    /* Only task 6 is answered as type 0: a task-3 word is refused, unlogged. */
+    send_packet(&b->link[0], task3, 8 + put_string(task3 + 8, "* rst"));
+    g_assert_cmpuint(b->link[0].rx->len, ==, 0);
+    log = read_log(&b->link[0]);
+    expect_count(log, "controller type 3 answered as type 0", 2);
+    expect_count(log, "unsupported request link=0 index=18 "
+                 "address=0x3ffff003", 1);
+    expect_count(log, "controller type 0", 0);
+    expect_count(log, "controller type 4", 0);
+}
+
 /* Three links: the fourth does not exist, and slab 2 migrates. */
 static void test_three_links(Brick *b, gconstpointer data)
 {
@@ -1917,6 +1980,9 @@ int main(int argc, char **argv)
     BRICK("four-link-stream", crbrick, test_four_link_stream);
     BRICK("three-links", three_links, test_three_links);
     BRICK("default-links", default_links, test_default_links);
+    BRICK("io-brick-type", io_brick, test_io_brick_type);
+    BRICK("io-brick-type-default", crbrick, test_io_brick_type_default);
+    BRICK("controller-type-logged", crbrick, test_controller_type_logged);
     static const char *const letter_names[] = { "l", "caret", "b", "o" };
 
     for (unsigned i = 0; i < ARRAY_SIZE(slot_letters); i++) {

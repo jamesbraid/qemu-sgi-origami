@@ -341,7 +341,8 @@ nodes (the Altix 3700 Bx2's CR-brick; chips ``platforms/sn2/altix-3700-bx2.md``
 at ``eb8c68aa``, unreviewed): *inferred*, because no L1 program for four nodes
 has been read.
 
-``brick-type`` is the type ``0003`` and ``0013`` report. A C-brick reports
+``brick-type`` is the type ``0003`` and ``0013`` report, for a request to the
+brick's own L1 (controller type 0 in the destination word). A C-brick reports
 ``0x35``; the L1 takes it from the ``IP41`` product name of its board
 record and opens two links for it (chips ``platforms/sn2/altix-3000.md`` at
 ``d1dd9dd`` and ``d95b883``, *software expectation*). That a real board record says ``IP41``
@@ -350,6 +351,28 @@ to ``c`` before it builds the module word, so the kernel sees ``c``
 (*inferred*). The machine decides which brick type goes with which ``links``
 value: nothing in the device ties them, although the L1 opens two links for
 type ``5`` and one for ``O`` (*software expectation*).
+
+.. _sgi-sn2-l1-io-brick:
+
+The PROM's I/O-brick request carries a controller type of 4 in bits 31:28 of
+its destination word (``0x4ffff006`` against ``0x0ffff006`` for the node's own
+L1): a *software expectation* from the Linux header (chips ``devices/l1/host-link.md`` at
+``b14fd118``). That the C-brick L1 forwards such a request to the I/O brick's
+own L1 is *inferred*. The model does not forward: with ``io-brick-type``
+non-zero, ``0003`` and ``0013`` sent to type 4 answer that letter, while the
+module word and the ``0013`` slot integer (0) stay the brick's (*approximation*
+of the forwarding). The default 0 answers ``brick-type``, so the Altix 350 is
+unchanged. The letters the PIC attach accepts are ``#`` (PX-brick) and ``=``
+(IX-brick), among others (chips ``devices/pic/README.md`` at ``4165e5f0``,
+*software expectation*); the real I/O brick L1's slot integer and L1 family are
+*unknown*. The mapping from word to answer differs by machine: the MIPS L1
+resolves a type-4 word through an attachment, the SN2 L1 through the
+``io-brick-type`` property; they converge in a shared I/O-brick layer later.
+A task-6 request with any other controller type is answered as type 0 and
+logged under ``LOG_UNIMP``: the real L1 ignores all of the word but its task
+(chips ``software/firmware/snprom/l1-requests.md`` at ``676d4eae``, *software
+expectation*), and the PROM is not shown never to send another type (a trace
+once showed type 5, role *unknown*).
 
 Each link has its own ``cpus`` (``cpus``, then ``link1-cpus`` to
 ``link3-cpus``, default 1 each) and ``dimms`` (``dimms``, then ``link1-dimms``
@@ -473,13 +496,12 @@ Integration and state
 
 A platform selects ``CONFIG_SGI_L1``, creates a ``sgi-l1-sn2`` device with
 the ``rack``, ``bay``, ``partition``, ``cpus``, ``dimms``, ``links``,
-``brick-type`` and per-link ``link1-cpus`` to ``link3-cpus`` and
-``link1-dimms`` to ``link3-dimms`` properties and an optional
-``chardev`` for the console, realizes it, and connects each node's 16550 to
-the chardev the device creates for it (type ``chardev-sgi-l1-sn2``, returned by
-``sgi_l1_sn2_link_at()``) through that UART's ``chardev`` property. The
-controller has no
-MMIO registers. The platform owns UART spacing, interrupts and mapping. SAL
+``brick-type``, ``io-brick-type`` and per-link ``link1-cpus`` to
+``link3-cpus`` and ``link1-dimms`` to ``link3-dimms`` properties and an
+optional ``chardev`` for the console, realizes it, and connects each node's
+16550 to the chardev the device creates for it (type ``chardev-sgi-l1-sn2``,
+returned by ``sgi_l1_sn2_link_at()``) through that UART's ``chardev`` property.
+The controller has no MMIO registers. The platform owns UART spacing, interrupts and mapping. SAL
 5.04 uses an eight-byte register stride at local address
 ``0x8000000ffed40000``; a separate scan accessor's shift by six is not this
 UART's stride.
@@ -562,3 +584,9 @@ fourth link, and ``links`` of 5 or a ``link2-cpus`` of 3 on a brick with that
 link refuse to realize. Three links carry the ``upper-links`` subsection and
 migrate slab 2, and four links with every per-link property unset answer for
 one processor and DIMMs per node.
+
+The I/O-brick tests send ``0003`` and ``0013`` with controller type 0 and 4 on
+every link of a four-link brick: type 4 answers ``io-brick-type`` and type 0
+``brick-type``, with the module word and slot integer unchanged, and an unset
+``io-brick-type`` answers ``brick-type`` for both. A controller type of 3 gets
+the brick's answer and a ``LOG_UNIMP`` line.
