@@ -8,15 +8,16 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "hw/core/registerfields.h"
+#include "../../hw/i386/sgi/lithium.h"
 
 #define COBALT "/machine/cobalt"
 #define WIN_A 0xfc000000ULL
 #define WIN_B 0xfd000000ULL
+#define STAMP (0xff01c000ULL + A_BUILD_STAMP)
 #define MEM_A 0xf0000000ULL
 #define MEM_B 0xf4000000ULL
 #define PCI_MEM_BASE 0x80000000
-#define R_BUS 0x44
-#define R_IRQ_EN 0x46
 #define BANK(i) (0xc6000050ULL + 8 * (i))
 #define FLASH 0xfff80000ULL
 #define FLASH_SIZE (512 * 1024)
@@ -126,8 +127,8 @@ static unsigned lines(QTestState *qts)
 static void intercept_cobalt(QTestState *qts)
 {
     qtest_irq_intercept_in(qts, COBALT);
-    qtest_writew(qts, WIN_A + R_IRQ_EN, 0x00ff);
-    qtest_writew(qts, WIN_B + R_IRQ_EN, 0x00ff);
+    qtest_writew(qts, WIN_A + A_INT_ENABLE, 0x00ff);
+    qtest_writew(qts, WIN_B + A_INT_ENABLE, 0x00ff);
 }
 
 /* The firmware puts the power management block, and so GPIREG, at 0xf80. */
@@ -145,10 +146,10 @@ static void identity(const void *data)
     g_assert_cmphex(qtest_readl(qts, 0xc2000008), ==, 0xa4);
     g_assert_cmphex(qtest_readl(qts, WIN_A), ==, 0x100210a9);
     g_assert_cmphex(qtest_readl(qts, WIN_B), ==, 0x100210a9);
-    g_assert_cmphex(qtest_readl(qts, 0xff01c004), ==, 0x366c3dfb);
+    g_assert_cmphex(qtest_readl(qts, STAMP), ==, 0x366c3dfb);
     /* Bridge B is bus 0 and bridge A bus 1. */
-    g_assert_cmphex(qtest_readb(qts, WIN_B + R_BUS), ==, 0);
-    g_assert_cmphex(qtest_readb(qts, WIN_A + R_BUS), ==, 1);
+    g_assert_cmphex(qtest_readb(qts, WIN_B + A_BUS_NUMBER), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, WIN_A + A_BUS_NUMBER), ==, 1);
     /* The PIIX4's four functions are on bus 0, device 4. */
     for (unsigned fn = 0; fn < 4; fn++) {
         g_assert_cmphex(port_read(qts, cfg(0, 4, fn, 0)), ==,
