@@ -102,8 +102,7 @@ static void smbus_io_space_update(PIIX4PMState *s)
     PCIDevice *d = PCI_DEVICE(s);
 
     s->smb_io_base = le32_to_cpu(*(uint32_t *)(d->config + 0x90));
-    /* SMBBA holds bits 15:4 of the base (datasheet), not just 15:6. */
-    s->smb_io_base &= 0xfff0;
+    s->smb_io_base &= 0xffc0;
 
     memory_region_transaction_begin();
     memory_region_set_enabled(&s->smb.io, d->config[0xd2] & 1);
