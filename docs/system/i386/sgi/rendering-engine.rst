@@ -267,7 +267,10 @@ no bit set nothing is cut (*inferred*). An earlier reading had the display
 driver drawing exactly the rectangles it means to, so that the clip never
 mattered; an NT 4.0 install trace shows fills that run to x 2048 under a clip
 of 248 to 513, which only the engine's clip can cut (*inferred*). The scissor
-and the clip IDs are not applied (*approximation*).
+and the clip IDs are not applied (*approximation*). The clip cuts every
+destination, including the flat host bitmap the display driver reads the
+screen into; whether the engine cuts a flat buffer in coordinates of its own
+is *unknown*, because no trace seen shows a readback with a clip set.
 
 .. list-table::
    :header-rows: 1
@@ -444,6 +447,9 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Which pixels a fan that is not a rectangle covers
      - *unknown*
      - Pixel captures of GDI polygon fills from a real machine
+   * - Whether the window parameters cut a draw into a flat host buffer
+     - *unknown*
+     - A trace of a screen readback with a clip set, or the specification
    * - Stretch sampling position and stipple origin
      - *approximation*
      - Pixel captures of GDI stretches and brushes from a real machine
