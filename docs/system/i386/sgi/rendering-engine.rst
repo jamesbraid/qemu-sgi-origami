@@ -286,6 +286,15 @@ and the clip IDs are not applied (*approximation*).
      - The colour register's colour, through the logic operation when the
        mode word enables it. A line is one pixel wide with both ends drawn.
      - *inferred*, lines *approximation*
+   * - Textured line, pixel transfer
+     - How the display driver reads the screen into a host bitmap, a line a
+       row, the rows end to end. One texel a pixel along the texture
+       coordinates, from the first vertex up to but not including the last,
+       because the next row's first pixel takes that place. The stipple is not
+       applied. A line over 8192 pixels is not drawn and is logged once.
+       The end-exclusive rule fits the readbacks the driver sends; whether a
+       line that runs on to no other one ends the same way is *unknown*.
+     - *inferred*, *approximation*
    * - Stipple
      - An 8 by 8 pattern for fills and a repeating pattern along a line, bit
        0 leftmost; a clear bit takes the background colour when the opaque
