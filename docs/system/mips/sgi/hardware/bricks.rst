@@ -1214,7 +1214,8 @@ All six heads run ``pic-rev3-enclosure-experimental``: the PIC register
 layout at revision 3, configuration device 0 reserved, the direct 32-bit
 DMA window and the ``DIR_MAP`` field rule, and none of the IP53
 compatibility behaviours (no held-input reassertion, no IP35 PROM reset
-values or masks, no 32-bit control writes), except the processor
+values or masks), except the processor word view
+(:ref:`sgi-pic-word-view`, *inferred*), the processor
 byte-lane rule (:ref:`sgi-pic-pio-lanes`: the kernel's expectation of it is
 a *software expectation*, the model's placement *inferred*) and 64-bit
 direct DMA (:ref:`sgi-pic-direct64`). Head 0
@@ -2037,14 +2038,13 @@ On the model, the stock PROM 6.210 reports 4 nodes, 16 CPUs, 8192 MB and 1
 router, reaches the menu, and ``hinv -v`` lists ``IXBRICK Bridge, Module
 001c07`` with an IOC4, its ATA function, a SCSI adapter at PCI id 3 and a
 GigE adapter at PCI id 4 on widget 12, and bridges at widgets 13 and 15.
-It does not pass its diagnostics. ``bridge_sanity`` reads zero at widgets
-12, 13 and 15, ``pcibus_sanity`` and ``serial_pio`` fail at widget 12, the
-ISP12160 fails its memory and DMA tests and the BCM5701 its buffer manager,
-so the PROM has no disk or network on the brick. The enclosure profile
-refuses the 4-byte register accesses of the PIC's processor word view,
-which the IP53 runtime profiles answer (:ref:`sgi-pic-word-view`), and the
-PROM's device-window writes are among them; that this is the cause is
-*inferred*. IRIX has not been started on this topology. As on the Origin
+Its ``pcibus_sanity``, ``serial_pio``, ``scsi_mem`` and ``scsi_dma``
+diagnostics pass, and ``bridge_sanity`` fails at widgets 12, 13 and 15
+(*observed*, a PROM run to the menu on the model). The enclosure profile
+answers the 4-byte register accesses of the PIC's processor word view, as
+the IP53 runtime profiles do, and the PROM's device-window writes are among
+them (*inferred*; :ref:`sgi-pic-word-view`). IRIX has not been started on
+this topology. As on the Origin
 3200 offering, the IO9 has no timekeeper, so the topology has no NVRAM
 store.
 
