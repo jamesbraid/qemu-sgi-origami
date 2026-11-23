@@ -532,6 +532,48 @@ fn a_textured_line_reads_a_row_of_the_screen_into_a_linear_buffer() {
 }
 
 #[test]
+fn a_flat_row_wider_than_the_pitch_runs_into_the_next_and_is_logged_once() {
+    const HOST: u64 = 0x90_0000;
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, HOST >> 12);
+    r.set_tlb(42, (HOST >> 12) + 1);
+    for x in 0..8u64 {
+        r.put(1, 4 + x, 20, 0x10 + x as u32);
+    }
+    let mut p = vec![H_FORMAT, 0x8000_0000 | (11 << 19), H_MODE];
+    p.push(mode::TEXTURE | mode::PIXEL_XFER);
+    p.extend([
+        H_TEX,
+        FMT8 | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0,
+        0,
+        H_PRIM,
+        0x2000_8000,
+    ]);
+    // The same line twice, from x 2046: pixels 2 and up are past the 2 KB pitch.
+    for _ in 0..2 {
+        p.extend([H_PORT_TEX, f(2046), f(0), f(4), f(20)]);
+        p.extend([H_PORT_TEX, f(2054), f(0), f(12), f(20)]);
+    }
+    r.run(&p);
+    let at = HOST as usize + 2046;
+    let want: Vec<u8> = (0..8).map(|x| 0x10 + x).collect();
+    assert_eq!(&r.ram.bytes[at..at + 8], &want[..]);
+    let wide: Vec<_> = r
+        .ram
+        .log
+        .iter()
+        .filter(|(k, _)| *k == LogKind::Unimp)
+        .collect();
+    assert_eq!(wide.len(), 1, "{:?}", r.ram.log);
+}
+
+#[test]
 fn fill_crosses_tiles() {
     let mut r = Rig::new();
     let mut p = setup(FMT32, 0);
