@@ -719,7 +719,8 @@ impl Engine {
                 if self.st.nverts == 4 {
                     self.st.nverts = 0;
                     let q = self.st.verts;
-                    draw::quad(&self.st, mem, &q);
+                    let skipped = draw::quad(&self.st, mem, &q);
+                    self.skipped(mem, skipped);
                 }
             }
             _ => {
