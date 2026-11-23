@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 
-// Generated from the cobalt repository at c53511e, copied unedited. Its unused
+// Generated from the cobalt repository at 9925373, copied unedited. Its unused
 // enum re-exports and ovr_width_tile field fail -D warnings and clippy.
 #[rustfmt::skip]
 #[allow(unused_imports, clippy::module_inception)]
@@ -14,10 +14,12 @@ mod regs;
 use regs::{
     cmap, crs_cmap, crs_ctl, crs_glyph, crs_pos, did_control, dotclock,
     enums::{did_buffer_mode, did_pixel_type, frame_depth},
-    frm_control, frm_size_pixel, frm_size_tile, gmap, mode_regs, ovr_control, vt_xymax,
+    frm_control, frm_size_pixel, frm_size_tile, gmap, mode_regs, ovr_control, pixel_rgb8,
+    pixel_rgba5, vt_xymax,
 };
 
-/// Words in the register block, `0x81000` bytes. Not in the generated file.
+/// Words in the register block, `0x81000` bytes: the model's choice, the
+/// driver maps `BLOCK_SIZE_MAPPED`.
 pub const REG_WORDS: usize = word(0x81000);
 
 /// Index of the register word at a byte offset.
@@ -35,11 +37,14 @@ const DID_CTL: usize = word(did_control::OFFSET);
 const MODE_WORDS: usize = word(mode_regs::OFFSET);
 const CMAP: usize = word(cmap::OFFSET);
 const CMAP_ENTRIES: usize = cmap::COUNT as usize;
+const BANK_ENTRIES: usize = regs::CMAP_BANK_ENTRIES as usize;
 const GAMMA: usize = word(gmap::OFFSET);
 const CRS_POS: usize = word(crs_pos::OFFSET);
 const CRS_CTL: usize = word(crs_ctl::OFFSET);
 const CRS_CMAP: usize = word(crs_cmap::OFFSET);
 const GLYPH: usize = word(crs_glyph::OFFSET);
+const GLYPH_ROW_DWORDS: usize = regs::CURSOR_GLYPH_ROW_DWORDS as usize;
+const GLYPH_PER_DWORD: usize = regs::CURSOR_GLYPH_PIXELS_PER_DWORD as usize;
 
 /// A tile is 512 bytes by 128 lines.
 const TILE_BYTES: usize = regs::TILE_WIDTH_BYTES as usize;
@@ -167,8 +172,7 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
         (frame_depth::BPP16, did_buffer_mode::BOTH, did_pixel_type::RGBA5) => Format::Rgba5,
         (frame_depth::BPP16, did_buffer_mode::BOTH, did_pixel_type::ARGB5) => Format::Argb5,
         (frame_depth::BPP32, did_buffer_mode::BOTH, did_pixel_type::RGB8) => Format::Rgb8,
-        // Depth 3 is not in the generated file.
-        (3, ..) => return (MODE_BAD_DEPTH, mode, None),
+        (frame_depth::RESERVED, ..) => return (MODE_BAD_DEPTH, mode, None),
         _ => return (MODE_BAD_WORD, mode, None),
     };
     let geometry = Geometry {
@@ -208,11 +212,16 @@ pub fn timing(reg: &[u32]) -> Timing {
     }
 }
 
+/// Index of the first colour map entry of the bank the mode word selects.
+fn cmap_bank(mode_word: u32) -> usize {
+    mode_regs::wid_cm_bank::get(mode_word) as usize * BANK_ENTRIES
+}
+
 /// What the cursor and the colour tables hold, to tell a repaint is due.
 fn snapshot(reg: &[u32], mode_word: u32) -> Vec<u32> {
-    let map = ((mode_word >> 5) & 31) as usize * 256;
+    let map = cmap_bank(mode_word);
     let mut snap = vec![mode_word];
-    snap.extend_from_slice(&reg[CMAP + map..CMAP + map + 256]);
+    snap.extend_from_slice(&reg[CMAP + map..CMAP + map + BANK_ENTRIES]);
     snap.extend_from_slice(&reg[GAMMA..GAMMA + gmap::COUNT as usize]);
     snap.extend_from_slice(&reg[CRS_POS..CRS_CMAP + crs_cmap::COUNT as usize]);
     snap.extend_from_slice(&reg[GLYPH..GLYPH + crs_glyph::COUNT as usize]);
@@ -229,8 +238,8 @@ struct Colours {
 }
 
 fn colours(reg: &[u32], mode_word: u32) -> Colours {
-    let map = ((mode_word >> 5) & 31) as usize * 256;
-    let bypass = mode_word & (1 << 10) != 0;
+    let map = cmap_bank(mode_word);
+    let bypass = mode_regs::wid_gamma_bypass::get(mode_word) != 0;
     let entry = |i: usize| {
         if map + i < CMAP_ENTRIES {
             reg[CMAP + map + i] >> cmap::blue::SHIFT
@@ -278,17 +287,21 @@ fn pixel(format: Format, c: &Colours, src: &[u8]) -> u32 {
         Format::Rgba5 | Format::Argb5 => {
             let p = u32::from(u16::from_le_bytes([src[0], src[1]]));
             let (r, g, b) = if format == Format::Rgba5 {
-                (p >> 11, p >> 6, p >> 1)
+                (
+                    pixel_rgba5::red::get(p),
+                    pixel_rgba5::green::get(p),
+                    pixel_rgba5::blue::get(p),
+                )
             } else {
-                (p >> 10, p >> 5, p)
+                (p >> 10 & 31, p >> 5 & 31, p & 31)
             };
-            c.red[expand5(r & 31)] | c.green[expand5(g & 31)] | c.blue[expand5(b & 31)]
+            c.red[expand5(r)] | c.green[expand5(g)] | c.blue[expand5(b)]
         }
         Format::Rgb8 => {
             let p = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
-            c.red[(p >> 24) as usize]
-                | c.green[(p >> 16 & 255) as usize]
-                | c.blue[(p >> 8 & 255) as usize]
+            c.red[pixel_rgb8::red::get(p) as usize]
+                | c.green[pixel_rgb8::green::get(p) as usize]
+                | c.blue[pixel_rgb8::blue::get(p) as usize]
         }
     }
 }
@@ -319,16 +332,18 @@ fn cursor_row(reg: &[u32], y: usize, row: &mut [u32]) {
         return;
     }
     let gy = y - cy;
-    if !(0..32).contains(&gy) {
+    if !(0..regs::CURSOR_GLYPH_ROWS as i32).contains(&gy) {
         return;
     }
-    for gx in 0..32i32 {
+    for gx in 0..(GLYPH_ROW_DWORDS * GLYPH_PER_DWORD) as i32 {
         let x = cx + gx;
         if x < 0 || x as usize >= row.len() {
             continue;
         }
-        let word = reg[GLYPH + gy as usize * 2 + gx as usize / 16];
-        let index = (word >> (30 - (gx as usize % 16) * 2)) & 3;
+        let word = reg[GLYPH + gy as usize * GLYPH_ROW_DWORDS + gx as usize / GLYPH_PER_DWORD];
+        let first = crs_glyph::px0::SHIFT;
+        let shift = first - (gx as usize % GLYPH_PER_DWORD) as u32 * regs::CURSOR_GLYPH_PIXEL_BITS;
+        let index = (word >> shift) & crs_glyph::px0::MASK;
         if index != 0 {
             row[x as usize] = colour(index as usize);
         }
