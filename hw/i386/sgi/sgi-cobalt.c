@@ -87,7 +87,8 @@ struct SGICobaltState {
     uint32_t held;      /* the count while the timer is stopped */
     uint32_t period;    /* the reload value of the count in progress */
     int64_t load_ns;    /* when that count started */
-    bool pending;
+    bool pending;       /* the status bit, until software writes 0 */
+    bool timer_line;    /* the interrupt, until the controller delivers it */
 
     uint64_t ram_size;
     uint32_t mc_ecc;
@@ -107,7 +108,7 @@ static void cobalt_unimp(const char *what, hwaddr addr, unsigned size,
 /* The timer drives entry 28 while its interrupt is pending and unmasked. */
 static uint32_t cobalt_lines(SGICobaltState *s)
 {
-    bool timer = s->pending && !(s->control & CTL_TIMER_MASK);
+    bool timer = s->timer_line && !(s->control & CTL_TIMER_MASK);
 
     return s->level | (timer ? BIT(TIMER_LINE) : 0);
 }
@@ -127,7 +128,7 @@ static void cobalt_deliver(SGICobaltState *s, unsigned n)
     address_space_stl_le(&s->apic_as, addr, data, MEMTXATTRS_UNSPECIFIED,
                          NULL);
     if (n == TIMER_LINE) {
-        s->pending = false;
+        s->timer_line = false;
     }
 }
 
@@ -242,6 +243,7 @@ static void cobalt_timer_expire(void *opaque)
     s->load_ns += (now - s->load_ns) / span * span;
     s->period = s->reload;
     s->pending = true;
+    s->timer_line = true;
     cobalt_timer_arm(s);
     cobalt_ic_update(s);
 }
@@ -334,6 +336,7 @@ static void cobalt_cpu_write(void *opaque, hwaddr addr, uint64_t val,
             /* Only a 0 written to the timer bit has an effect. */
             if (!(val & STATUS_TIMER)) {
                 s->pending = false;
+                s->timer_line = false;
             }
             break;
         case PB_RELOAD:
@@ -469,6 +472,7 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     s->period = 0;
     s->load_ns = 0;
     s->pending = false;
+    s->timer_line = false;
     s->mc_ecc = 0;
     s->mc_error = 0;
     for (unsigned i = 0; i < MC_BANKS; i++) {
@@ -548,6 +552,7 @@ static const VMStateDescription cobalt_vmstate = {
         VMSTATE_UINT32(period, SGICobaltState),
         VMSTATE_INT64(load_ns, SGICobaltState),
         VMSTATE_BOOL(pending, SGICobaltState),
+        VMSTATE_BOOL(timer_line, SGICobaltState),
         VMSTATE_UINT32(mc_ecc, SGICobaltState),
         VMSTATE_UINT32(mc_error, SGICobaltState),
         VMSTATE_UINT32_ARRAY(bank, SGICobaltState, MC_BANKS),

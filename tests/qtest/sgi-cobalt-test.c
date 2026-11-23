@@ -493,20 +493,25 @@ static void timer_interrupt(void)
     assert_irr(qts, 0, "(none)");
     qtest_writel(qts, PB_CONTROL, CTL_RUN);
     assert_irr(qts, 0, "32(level)");
-    /* Delivery clears the pending bit, so a kernel that never does is fine. */
-    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    /* Delivery leaves the status bit for a handler or a poll to see. */
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
     qtest_writel(qts, LO(28), LEVEL | 0x21);
     assert_irr(qts, 0, "32(level)");
     qtest_clock_step(qts, 10000);
     assert_irr(qts, 0, "32(level) 33(level)");
-    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
     /* Masked at the controller, it stays pending without piling up. */
     qtest_writel(qts, LO(28), MASKED);
     qtest_clock_step(qts, 30000);
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
     qtest_writel(qts, LO(28), LEVEL | 0x22);
     assert_irr(qts, 0, "32(level) 33(level) 34(level)");
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+    /* A written 0 clears the bit, and a delivered tick is not repeated. */
+    qtest_writel(qts, PB_STATUS, 0xfffffffd);
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_clock_step(qts, 10000);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
     qtest_quit(qts);
 }
 
