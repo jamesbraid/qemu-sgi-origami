@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Buffer descriptors and the translation table: where a pixel lives.
 
+use std::cell::Cell;
+
 use crate::regs::{TLB_ENTRIES, UNIT};
 use crate::rendering_engine::tlb_desc as b;
 
@@ -41,6 +43,16 @@ impl Desc {
 /// buffer offset into `x = offset & 0x7ff`, `y = offset >> 11` (*inferred*).
 const FLAT_PITCH: u64 = 2048;
 
+thread_local! {
+    /// Set when a flat row is addressed past `FLAT_PITCH` bytes, onto the next row.
+    static WIDE_FLAT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a flat row ran wide since the last call; the engine logs it once.
+pub fn take_wide_flat() -> bool {
+    WIDE_FLAT.with(Cell::take)
+}
+
 /// A descriptor with the table it names tiles in. `flat` addresses the
 /// buffer as rows `FLAT_PITCH` bytes apart, one after the other through its tiles.
 pub struct Surface<'a> {
@@ -68,6 +80,9 @@ impl<'a> Surface<'a> {
     pub fn locate(&self, x: u32, y: u32) -> Option<(u64, u64)> {
         let d = &self.desc;
         if self.flat {
+            if u64::from(x) >= FLAT_PITCH {
+                WIDE_FLAT.with(|w| w.set(true));
+            }
             let offset = u64::from(y) * FLAT_PITCH + u64::from(x);
             return self.locate_offset(offset);
         }

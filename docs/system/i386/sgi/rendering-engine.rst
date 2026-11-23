@@ -200,8 +200,12 @@ the engine reads flat (*inferred*). A buffer is a rectangle of tiles; tile
 ``slot + row * tiles_per_row + column`` holds 512 bytes by 128 rows, or
 128 bytes by 32 to 2048 rows, laid out row by row (*inferred*; the order of
 bytes inside a tile is an *approximation*). A flat buffer, and any buffer
-whose format word has bit 31 set, is a run of rows ``tiles_per_row`` times
-the tile row apart, one after the other through its tiles (*inferred*).
+whose format word has bit 31 set, is a run of rows 2048 bytes apart, one after
+the other through its tiles, whatever its descriptor says (*inferred*): the
+display driver splits a host buffer offset into x = offset & 0x7ff and
+y = offset >> 11, and the one sampled readback below the first row agrees.
+A flat row wider than 2048 bytes, such as one of 1024 pixels at 32 bits, runs
+into the next row; the engine logs that once as unimplemented.
 
 Pixels are 8, 16 or 32 bits from the depth field of a format word (*inferred*).
 At 16 bits red is in bits 15:11, green in 10:6 and blue in 5:1 and at 32 bits
@@ -433,6 +437,10 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Stretch sampling position and stipple origin
      - *approximation*
      - Pixel captures of GDI stretches and brushes from a real machine
+   * - Which descriptor field gives the 2048-byte row pitch of a flat buffer
+     - *unknown*
+     - A second flat buffer of another shape in a guest trace, or the
+       specification
    * - Reset values of every register
      - *unknown*
      - The specification, or a read-only sample after power-on

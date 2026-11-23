@@ -7,7 +7,7 @@ use crate::draw;
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::rendering_engine::{link_word, prim_mode};
-use crate::surface::{unit_offset, Desc, Surface};
+use crate::surface::{self, unit_offset, Desc, Surface};
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
 /// ring that never reaches an unowned node.
@@ -571,7 +571,19 @@ impl Engine {
                 self.table_load(mem, (h >> 16) & 0x3fff, p);
             } else {
                 self.packet(mem, a, inst, p);
+                self.note_wide_flat(mem);
             }
+        }
+    }
+
+    /// Log once that a flat buffer's row ran past the pitch the model uses.
+    fn note_wide_flat<M: Memory>(&mut self, mem: &mut M) {
+        if surface::take_wide_flat() {
+            self.unimp(
+                mem,
+                0x6_0000,
+                "sgi-cobalt-engine: a flat buffer row wider than 2048 bytes runs into the next",
+            );
         }
     }
 
@@ -725,6 +737,7 @@ impl Engine {
             self.trace_aperture(mem, id, offset, buf, write);
         }
         let ok = self.aperture_access(mem, id, offset, buf, write);
+        self.note_wide_flat(mem);
         if !ok {
             let msg = format!(
                 "sgi-cobalt-engine: aperture window {id} at {offset:#x} is not backed by its buffer"
