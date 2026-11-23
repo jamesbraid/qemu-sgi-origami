@@ -29,3 +29,7 @@ dsp56300_emu_ffi_dep = declare_dependency(
     link_args: ['-lpthread', '-ldl', '-lm'],
     include_directories: include_directories('.'))
 meson.override_dependency('dsp56300-emu-ffi', dsp56300_emu_ffi_dep)
+
+# For the crate's own tests, run from QEMU's meson.build in its suite.
+dsp56300_manifest = meson.current_source_dir() / 'Cargo.toml'
+dsp56300_target_dir = meson.current_build_dir() / 'cargo'

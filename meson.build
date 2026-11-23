@@ -1359,6 +1359,17 @@ if get_option('dsp56300_jit').allowed() and have_system
                                required: get_option('dsp56300_jit'))
     if dsp56300_proj.found()
       dsp56300_jit = dsp56300_proj.get_variable('dsp56300_emu_ffi_dep')
+      # The patched crate's own tests, in the rust suite.
+      if not meson.is_cross_build()
+        test('rust-dsp56300-tests', find_program('cargo'),
+             args: ['test', '--release', '--locked', '--workspace',
+                    '--manifest-path',
+                    dsp56300_proj.get_variable('dsp56300_manifest'),
+                    '--target-dir',
+                    dsp56300_proj.get_variable('dsp56300_target_dir')],
+             suite: ['rust'], is_parallel: false,
+             timeout: 1800)
+      endif
     endif
   endif
 endif
