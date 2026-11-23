@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
 i386_ss.add(when: 'CONFIG_SGI_ARSENIC', if_true: files('sgi-arsenic.c'))
-i386_ss.add(when: 'CONFIG_SGI_COBALT_ENGINE', if_true: files('sgi-cobalt-engine.c'))
 i386_ss.add(when: 'CONFIG_SGI_COBALT_TEST_FIXTURE',
             if_true: files('sgi-cobalt-test.c'))
 i386_ss.add(when: 'CONFIG_SGI_LITHIUM',

@@ -58,11 +58,12 @@ config SGI_ARSENIC
     default y
     depends on I386 && HAVE_RUST
 
-# The engine's core is Rust.
+# The engine device is Rust only.
 config SGI_COBALT_ENGINE
     bool
     default y
     depends on I386 && HAVE_RUST
+    select X_SGI_COBALT_ENGINE_RUST
 
 config SGI_VISWS
     bool
