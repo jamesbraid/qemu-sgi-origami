@@ -384,8 +384,8 @@ unsafe impl DevicePropertiesImpl for EngineState {
 const VMSTATE_ENGINE: VMStateDescription<EngineState> =
     VMStateDescriptionBuilder::<EngineState>::new()
         .name(c"sgi-cobalt-engine")
-        .version_id(1)
-        .minimum_version_id(1)
+        .version_id(2)
+        .minimum_version_id(2)
         .pre_save(&EngineState::pre_save)
         .post_load(&EngineState::post_load)
         .fields(vmstate_fields! {
