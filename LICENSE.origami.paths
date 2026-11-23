@@ -257,6 +257,7 @@ hw/mips/sgi/models/layers/products/origin350.yaml
 hw/mips/sgi/models/layers/products/origin3900-ip59.yaml
 hw/mips/sgi/models/layers/products/origin3900.yaml
 hw/mips/sgi/models/layers/products/origin3900-memory-node.yaml
+hw/mips/sgi/models/layers/products/origin3900-with-ixbrick.yaml
 hw/mips/sgi/models/layers/products/tezro-rack-ip59.yaml
 hw/mips/sgi/models/layers/products/tezro-one-processor.yaml
 hw/mips/sgi/models/layers/products/tezro-rack.yaml
@@ -298,6 +299,7 @@ hw/mips/sgi/models/origin350-reference.yaml
 hw/mips/sgi/models/origin350.yaml
 hw/mips/sgi/models/origin3900.yaml
 hw/mips/sgi/models/origin3900-memory-node.yaml
+hw/mips/sgi/models/origin3900-with-ixbrick.yaml
 hw/mips/sgi/models/references.schema.json
 hw/mips/sgi/models/references.yaml
 hw/mips/sgi/models/plans/onyx3400-ir.yaml
@@ -1460,6 +1462,8 @@ scripts/tests/system-model-fixtures/origin3900/resolved.json
 scripts/tests/system-model-fixtures/origin3900/resolved.sha256
 scripts/tests/system-model-fixtures/origin3900-memory-node/resolved.json
 scripts/tests/system-model-fixtures/origin3900-memory-node/resolved.sha256
+scripts/tests/system-model-fixtures/origin3900-with-ixbrick/resolved.json
+scripts/tests/system-model-fixtures/origin3900-with-ixbrick/resolved.sha256
 tests/functional/mips64/lib_matrix.py
 tests/functional/mips64/test_irix_eg.py
 tests/functional/mips64/test_irix_io9_tg_perf.py
