@@ -676,20 +676,22 @@ bit (*approximation*; the 540's byte is *unknown*).
 Board revision is the low seven bits of the byte at port ``0xfc0``, the
 Super I/O's GPIO data (*software expectation*). Linux maps a 320 value below
 6 to revision 4, below 12 to revision 5 and otherwise 6, and a 540 to revision
-2. The chips pages say the HAL reads the byte from the firmware's configuration
-tree instead, and that the PROM fills that tree node from the same byte
-(*software expectation*, HAL and PROM 1.1005, unreviewed ARC read); the model
-run below disagrees for the HAL. The registry export reports a board revision of
+2. The PROM reads the byte from that port and publishes it as BOARD REV in
+the REV INFO node of the firmware's configuration tree, and the HAL reads the
+node, not the port (*software expectation*, HAL and PROM 1.1005, unreviewed
+ARC read). The registry export reports a board revision of
 ``0x11`` on one 320 (*observed*). The model returns ``0x11`` at ``0xfc0``
-(*approximation*), which is the newest wiring generation. A run of PROM
-1.1005 and the HAL on the model showed the HAL reading the byte through the
-Super I/O GPIO port at ``0xfc0`` and choosing its interrupt generation from
-it (*observed*, model run, not in the chips repository). A PIIX4 SMBus window
-that overlaps ``0xfc0`` made it read revision 0 and select the oldest
-generation, which wires the primary IDE channel to Cobalt entry 1 instead of 4.
-The PROM programs the SMBus base at ``0xfd0`` (*observed*, model run). The
-model keeps SMBBA bits 15:4, so the window sits at ``0xfd0`` and does not reach
-``0xfc0``, as the datasheet gives (*established*, datasheet). The 540's
+(*approximation*), which is the newest wiring generation. In a run of PROM
+1.1005 and the HAL on the model, a PIIX4 SMBus window overlapping ``0xfc0``
+made the PROM read revision 0 and publish it, and the HAL then chose the oldest
+interrupt generation, which wires the primary IDE channel to Cobalt entry 1
+instead of 4 (the chips repository does not record this). The same run showed
+the PROM programming the SMBus base, function 3 register ``0x90``, to
+``0xfd0``. That the PROM does so on a real board is *inferred* from the model
+run alone, because the PROM listing was not read for it. The model keeps
+SMBBA bits 15:4, so the
+window sits at ``0xfd0`` and does not reach ``0xfc0``, as the datasheet gives
+(*established*, datasheet). The 540's
 revision byte is *unknown*. The model returns ``0x11`` for the 540 as well
 (*approximation*), so it never presents the 540 revision 0 that the HAL
 treats as the oldest generation.
