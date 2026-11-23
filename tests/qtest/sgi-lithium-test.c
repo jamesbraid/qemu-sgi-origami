@@ -10,41 +10,43 @@
 #include "hw/core/registerfields.h"
 #include "../../hw/i386/sgi/lithium.h"
 
-#define WIN_A 0xfc000000ULL
-#define WIN_B 0xfd000000ULL
-#define MEM_A 0xf0000000ULL
-#define MEM_B 0xf4000000ULL
-#define GENERATION (0xff01c000ULL + A_BUILD_STAMP)
+#define WIN_A ((uint64_t)LITHIUM_PCI_A_PHYS)
+#define WIN_B ((uint64_t)LITHIUM_PCI_B_PHYS)
+#define MEM_A ((uint64_t)LITHIUM_BRIDGE_A_PCI_MEM_PHYS)
+#define MEM_B ((uint64_t)LITHIUM_BRIDGE_B_PCI_MEM_PHYS)
+#define GENERATION ((uint64_t)LITHIUM_STAMP_PHYS + A_LITHIUM_BUILD_STAMP)
 #define LITHIUM "/machine/lithium"
-#define AUDIO 0xff001000ULL
-#define SILENCE 0xff00f000ULL
-#define WORDS 0xff010000ULL
-#define WINDOW 0xff018000ULL
+#define AUDIO ((uint64_t)LITHIUM_AUDIO_PHYS)
+#define SILENCE ((uint64_t)LITHIUM_AUDIO_PAGE1)
+#define WORDS ((uint64_t)LITHIUM_AUDIO_PAGE2)
+#define WINDOW ((uint64_t)LITHIUM_TABLE_WINDOW_PHYS)
 
-#define R_CMD A_BRIDGE_CMD
-#define R_STATUS A_BRIDGE_STATUS
-#define R_REV A_BRIDGE_REV
-#define R_BUS A_BUS_NUMBER
-#define R_IRQ_EN A_INT_ENABLE
-#define R_ERR A_ERR_STATUS
-#define R_58 A_BRIDGE_58
-#define R_DW(n) (A_DMA_CTL + DMA_CTL_STRIDE * (n))
-#define MASTER_ABORT 0x2000
+#define R_CMD A_LITHIUM_BRIDGE_CMD
+#define R_STATUS A_LITHIUM_BRIDGE_STATUS
+#define R_REV A_LITHIUM_BRIDGE_REV
+#define R_BUS A_LITHIUM_BUS_NUMBER
+#define R_IRQ_EN A_LITHIUM_INT_ENABLE
+#define R_ERR A_LITHIUM_ERR_STATUS
+#define R_58 A_LITHIUM_BRIDGE_58
+#define R_DW(n) (A_LITHIUM_DMA_CTL + LITHIUM_DMA_CTL_STRIDE * (n))
+#define LITHIUM_IDENTITY (LITHIUM_DEVICE_ID << 16 | LITHIUM_VENDOR_ID)
+#define MASTER_ABORT LITHIUM_STATUS_MASTER_ABORT
 
-#define A_MASK A_INTR_MASK
-#define A_CMD A_CODEC_COMMAND
-#define A_DATA A_CODEC_DATA
-#define A_IN_CTL A_COMM1_CTL
-#define A_OUT_CTL A_COMM2_CTL
-#define A_COPY(n) (A_DMA_POINTER_COPY + DMA_POINTER_COPY_STRIDE * (n))
-#define A_SILENCE A_SILENCE_WORD
-#define A_PAST_REGS (A_COMM2_CFG + 4)
+#define A_MASK A_LITHIUM_INTR_MASK
+#define A_CMD A_LITHIUM_CODEC_COMMAND
+#define A_DATA A_LITHIUM_CODEC_DATA
+#define A_IN_CTL A_LITHIUM_COMM1_CTL
+#define A_OUT_CTL A_LITHIUM_COMM2_CTL
+#define A_COPY(n) (A_LITHIUM_DMA_POINTER_COPY + \
+                   LITHIUM_DMA_POINTER_COPY_STRIDE * (n))
+#define A_SILENCE A_LITHIUM_SILENCE_WORD
+#define A_PAST_REGS (A_LITHIUM_COMM2_CFG + 4)
 
 #define EDU_ID 0x010000ed
 #define EDU_VENDOR_DEVICE 0x11e81234
 #define EDU_IRQ_RAISE 0x60
 #define EDU_IRQ_LOWER 0x64
-#define PCI_MEM_BASE 0x80000000
+#define PCI_MEM_BASE LITHIUM_PCI_MEM_BUS_BASE
 
 static char *tmp_dir;
 static char *log_path;
@@ -99,15 +101,15 @@ static uint32_t cfg(unsigned bus, unsigned dev, unsigned fn, unsigned reg)
 /* Configuration cycles through a bridge window and through the ports. */
 static uint32_t win_read(QTestState *qts, uint64_t win, uint32_t addr)
 {
-    qtest_writel(qts, win + A_CFG_ADDR, addr);
-    return qtest_readl(qts, win + A_CFG_DATA);
+    qtest_writel(qts, win + A_LITHIUM_CFG_ADDR, addr);
+    return qtest_readl(qts, win + A_LITHIUM_CFG_DATA);
 }
 
 static void win_write(QTestState *qts, uint64_t win, uint32_t addr,
                       uint32_t val)
 {
-    qtest_writel(qts, win + A_CFG_ADDR, addr);
-    qtest_writel(qts, win + A_CFG_DATA, val);
+    qtest_writel(qts, win + A_LITHIUM_CFG_ADDR, addr);
+    qtest_writel(qts, win + A_LITHIUM_CFG_DATA, val);
 }
 
 static uint32_t port_read(QTestState *qts, uint32_t addr)
@@ -140,16 +142,18 @@ static void identity(void)
     QTestState *qts = start("");
 
     for (uint64_t win = WIN_A; win <= WIN_B; win += WIN_B - WIN_A) {
-        g_assert_cmphex(qtest_readl(qts, win), ==, 0x100210a9);
-        g_assert_cmphex(qtest_readw(qts, win), ==, 0x10a9);
-        g_assert_cmphex(qtest_readw(qts, win + 2), ==, 0x1002);
+        g_assert_cmphex(qtest_readl(qts, win), ==, LITHIUM_IDENTITY);
+        g_assert_cmphex(qtest_readw(qts, win), ==, LITHIUM_VENDOR_ID);
+        g_assert_cmphex(qtest_readw(qts, win + 2), ==,
+                        LITHIUM_DEVICE_ID);
         g_assert_cmphex(qtest_readb(qts, win + R_REV), ==, 1);
         /* The identification is read-only. */
         qtest_writel(qts, win, 0);
         assert_logged();
-        g_assert_cmphex(qtest_readl(qts, win), ==, 0x100210a9);
+        g_assert_cmphex(qtest_readl(qts, win), ==, LITHIUM_IDENTITY);
     }
-    g_assert_cmphex(qtest_readl(qts, GENERATION), ==, 0x366c3dfb);
+    g_assert_cmphex(qtest_readl(qts, GENERATION), ==,
+                    LITHIUM_BUILD_STAMP_GENERATION_5);
     g_assert_cmphex(qtest_readl(qts, GENERATION - 4), ==, 0);
     assert_logged();
     qtest_quit(qts);
@@ -161,10 +165,11 @@ static void stored_registers(void)
 
     for (uint64_t win = WIN_A; win <= WIN_B; win += WIN_B - WIN_A) {
         /* PROM 1.0002 reads +0x40, sets bit 5 and a top byte, and stores. */
-        g_assert_cmphex(qtest_readl(qts, win + A_BRIDGE_40), ==, 0);
-        qtest_writel(qts, win + A_BRIDGE_40,
-                     qtest_readl(qts, win + A_BRIDGE_40) | 0x01000020);
-        g_assert_cmphex(qtest_readl(qts, win + A_BRIDGE_40), ==, 0x01000020);
+        g_assert_cmphex(qtest_readl(qts, win + A_LITHIUM_BRIDGE_40), ==, 0);
+        qtest_writel(qts, win + A_LITHIUM_BRIDGE_40,
+                     qtest_readl(qts, win + A_LITHIUM_BRIDGE_40) | 0x01000020);
+        g_assert_cmphex(qtest_readl(qts, win + A_LITHIUM_BRIDGE_40), ==,
+                        0x01000020);
         /* The firmware's writes, read back. */
         qtest_writel(qts, win + R_ERR, 0xffffffff);
         qtest_writel(qts, win + R_58, 0x81f);
@@ -184,9 +189,10 @@ static void stored_registers(void)
         /* Nothing else is modelled: zero and a log line. */
         g_assert_cmphex(qtest_readl(qts, win + R_ERR + 4), ==, 0);
         assert_logged();
-        qtest_writel(qts, win + R_DW(DMA_CTL_COUNT), 1);
+        qtest_writel(qts, win + R_DW(LITHIUM_DMA_CTL_COUNT), 1);
         assert_logged();
-        g_assert_cmphex(qtest_readl(qts, win + R_DW(DMA_CTL_COUNT)), ==, 0);
+        g_assert_cmphex(qtest_readl(qts, win + R_DW(LITHIUM_DMA_CTL_COUNT)), ==,
+                        0);
         assert_logged();
     }
     /* The two bridges hold separate values. */
@@ -200,14 +206,15 @@ static void device_words(void)
 {
     QTestState *qts = start("");
 
-    for (unsigned n = 0; n < DMA_CTL_COUNT; n++) {
+    for (unsigned n = 0; n < LITHIUM_DMA_CTL_COUNT; n++) {
         qtest_writel(qts, WIN_B + R_DW(n), 0x01000000 * n + 0x24c2);
     }
-    for (unsigned n = 0; n < DMA_CTL_COUNT; n++) {
+    for (unsigned n = 0; n < LITHIUM_DMA_CTL_COUNT; n++) {
         g_assert_cmphex(qtest_readl(qts, WIN_B + R_DW(n)), ==,
                         0x01000000 * n + 0x24c2);
     }
-    g_assert_cmphex(qtest_readl(qts, WIN_A + R_DW(DMA_CTL_COUNT - 1)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, WIN_A + R_DW(LITHIUM_DMA_CTL_COUNT - 1)),
+                    ==, 0);
     /* The self-test sets bits 13:8 of the enable word and restores it. */
     qtest_writew(qts, WIN_A + R_IRQ_EN, 0x3f00);
     g_assert_cmphex(qtest_readw(qts, WIN_A + R_IRQ_EN), ==, 0x3f00);
@@ -255,20 +262,23 @@ static void config_access(void)
                             "-device edu,bus=pci.1,addr=3");
 
     /* Byte and halfword accesses pick their lane from the address. */
-    qtest_writel(qts, WIN_B + A_CFG_ADDR, cfg(0, 1, 0, 0));
-    g_assert_cmphex(qtest_readb(qts, WIN_B + A_CFG_DATA + 1), ==, 0x12);
-    g_assert_cmphex(qtest_readw(qts, WIN_B + A_CFG_DATA + 2), ==, 0x11e8);
-    g_assert_cmphex(qtest_readl(qts, WIN_B + A_CFG_ADDR), ==, cfg(0, 1, 0, 0));
+    qtest_writel(qts, WIN_B + A_LITHIUM_CFG_ADDR, cfg(0, 1, 0, 0));
+    g_assert_cmphex(qtest_readb(qts, WIN_B + A_LITHIUM_CFG_DATA + 1), ==, 0x12);
+    g_assert_cmphex(qtest_readw(qts, WIN_B + A_LITHIUM_CFG_DATA + 2), ==,
+                    0x11e8);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + A_LITHIUM_CFG_ADDR), ==,
+                    cfg(0, 1, 0, 0));
     /* A byte at +0xff or port 0xcff reaches the top byte of a register. */
-    qtest_writel(qts, WIN_B + A_CFG_ADDR, cfg(0, 1, 0, 0x10));
-    qtest_writeb(qts, WIN_B + A_CFG_DATA + 3, 0x80);
+    qtest_writel(qts, WIN_B + A_LITHIUM_CFG_ADDR, cfg(0, 1, 0, 0x10));
+    qtest_writeb(qts, WIN_B + A_LITHIUM_CFG_DATA + 3, 0x80);
     g_assert_cmphex(port_read(qts, cfg(0, 1, 0, 0x10)), ==, 0x80000000);
     qtest_outl(qts, 0xcf8, cfg(0, 1, 0, 0x10));
     qtest_outb(qts, 0xcff, 0x90);
-    g_assert_cmphex(qtest_readb(qts, WIN_B + A_CFG_DATA + 3), ==, 0x90);
+    g_assert_cmphex(qtest_readb(qts, WIN_B + A_LITHIUM_CFG_DATA + 3), ==, 0x90);
     /* The enable bit is bit 31. */
-    qtest_writel(qts, WIN_B + A_CFG_ADDR, cfg(0, 1, 0, 0) & 0x7fffffff);
-    g_assert_cmphex(qtest_readl(qts, WIN_B + A_CFG_DATA), ==, 0xffffffff);
+    qtest_writel(qts, WIN_B + A_LITHIUM_CFG_ADDR, cfg(0, 1, 0, 0) & 0x7fffffff);
+    g_assert_cmphex(qtest_readl(qts, WIN_B + A_LITHIUM_CFG_DATA), ==,
+                    0xffffffff);
 
     /* A device that does not answer reads all ones and aborts. */
     g_assert_cmphex(win_read(qts, WIN_B, cfg(0, 2, 0, 0)), ==, 0xffffffff);
@@ -567,28 +577,29 @@ static void audio_storage(void)
 {
     QTestState *qts = start("");
 
-    for (unsigned off = A_COMM1_BASE; off < A_PAST_REGS; off += 4) {
+    for (unsigned off = A_LITHIUM_COMM1_BASE; off < A_PAST_REGS; off += 4) {
         if (off != A_IN_CTL && off != A_OUT_CTL) {
             qtest_writel(qts, AUDIO + off, 0x20000000 + off);
             g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==,
                             0x20000000 + off);
         }
     }
-    for (unsigned off = A_AUDIO1_UST; off < A_AUDIO2_MSC + 4; off += 4) {
+    for (unsigned off = A_LITHIUM_AUDIO1_UST;
+         off < A_LITHIUM_AUDIO2_MSC + 4; off += 4) {
         qtest_writel(qts, AUDIO + off, 0x1000 + off);
         g_assert_cmphex(qtest_readl(qts, AUDIO + off), ==, 0x1000 + off);
     }
     /* The interrupt status clears by writing ones; the mask is plain. */
-    qtest_writel(qts, AUDIO + A_INTR_STATUS, 0xffffffff);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + A_INTR_STATUS), ==, 0);
-    qtest_writew(qts, AUDIO + A_INTR_STATUS, 0x8000);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + A_INTR_STATUS), ==, 0);
+    qtest_writel(qts, AUDIO + A_LITHIUM_INTR_STATUS, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_INTR_STATUS), ==, 0);
+    qtest_writew(qts, AUDIO + A_LITHIUM_INTR_STATUS, 0x8000);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_INTR_STATUS), ==, 0);
     qtest_writel(qts, AUDIO + A_MASK, 0x8f);
     g_assert_cmphex(qtest_readl(qts, AUDIO + A_MASK), ==, 0x8f);
-    qtest_writel(qts, AUDIO + A_UST_LOW, 5);
-    qtest_writel(qts, AUDIO + A_UST_HIGH, 6);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + A_UST_LOW), ==, 5);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + A_UST_HIGH), ==, 6);
+    qtest_writel(qts, AUDIO + A_LITHIUM_UST_LOW, 5);
+    qtest_writel(qts, AUDIO + A_LITHIUM_UST_HIGH, 6);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_UST_LOW), ==, 5);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_UST_HIGH), ==, 6);
 
     /* The pointers are bytes; a whole-word control store zeroes them. */
     qtest_writeb(qts, AUDIO + A_IN_CTL, 0x12);
@@ -649,8 +660,8 @@ static void migration(void)
     qtest_writew(from, WIN_A + R_BUS, 0xff07);
     qtest_writew(from, WIN_B + R_IRQ_EN, 0x00ff);
     qtest_writel(from, WIN_B + R_58, 0x81f);
-    qtest_writel(from, WIN_A + A_BRIDGE_40, 0x01000020);
-    qtest_writel(from, WIN_A + A_CFG_ADDR, cfg(7, 3, 0, 0));
+    qtest_writel(from, WIN_A + A_LITHIUM_BRIDGE_40, 0x01000020);
+    qtest_writel(from, WIN_A + A_LITHIUM_CFG_ADDR, cfg(7, 3, 0, 0));
     qtest_writew(from, AUDIO, 0x4000);
     qtest_writew(from, AUDIO + A_DATA, 0x0195);
     qtest_writew(from, AUDIO + A_CMD, 26);
@@ -663,8 +674,9 @@ static void migration(void)
     g_assert_cmphex(qtest_readw(to, WIN_A + R_BUS), ==, 0xff07);
     g_assert_cmphex(qtest_readw(to, WIN_B + R_IRQ_EN), ==, 0x00ff);
     g_assert_cmphex(qtest_readl(to, WIN_B + R_58), ==, 0x81f);
-    g_assert_cmphex(qtest_readl(to, WIN_A + A_BRIDGE_40), ==, 0x01000020);
-    g_assert_cmphex(qtest_readl(to, WIN_A + A_CFG_DATA), ==,
+    g_assert_cmphex(qtest_readl(to, WIN_A + A_LITHIUM_BRIDGE_40), ==,
+                    0x01000020);
+    g_assert_cmphex(qtest_readl(to, WIN_A + A_LITHIUM_CFG_DATA), ==,
                     EDU_VENDOR_DEVICE);
     g_assert_cmphex(qtest_readw(to, AUDIO), ==, 0x4001);
     g_assert_cmphex(qtest_readw(to, AUDIO + A_CMD), ==, 0x8000 | 26);

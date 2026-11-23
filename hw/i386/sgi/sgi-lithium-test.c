@@ -11,7 +11,9 @@
 #include "hw/core/boards.h"
 #include "system/address-spaces.h"
 #include "target/i386/cpu-qom.h"
+#include "hw/core/registerfields.h"
 #include "sgi-lithium.h"
+#include "lithium.h"
 
 #define TYPE_LITHIUM_TEST_MACHINE MACHINE_TYPE_NAME("x-lithium-test")
 
@@ -34,27 +36,27 @@ static void lithium_test_init(MachineState *machine)
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, SGI_LITHIUM_MMIO_WINDOW_A,
-                    SGI_LITHIUM_WINDOW_A_BASE);
+                    LITHIUM_PCI_A_PHYS);
     sysbus_mmio_map(sbd, SGI_LITHIUM_MMIO_WINDOW_B,
-                    SGI_LITHIUM_WINDOW_B_BASE);
+                    LITHIUM_PCI_B_PHYS);
     sysbus_mmio_map(sbd, SGI_LITHIUM_MMIO_PCI_MEM_A,
-                    SGI_LITHIUM_PCI_MEM_A_BASE);
+                    LITHIUM_BRIDGE_A_PCI_MEM_PHYS);
     sysbus_mmio_map(sbd, SGI_LITHIUM_MMIO_PCI_MEM_B,
-                    SGI_LITHIUM_PCI_MEM_B_BASE);
+                    LITHIUM_BRIDGE_B_PCI_MEM_PHYS);
     sysbus_mmio_map(sbd, SGI_LITHIUM_MMIO_GENERATION,
-                    SGI_LITHIUM_GENERATION_BASE);
+                    LITHIUM_STAMP_PHYS);
     audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
     object_property_add_child(OBJECT(machine), "lithium-audio",
                               OBJECT(audio));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(audio), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_REGS,
-                    SGI_LITHIUM_AUDIO_REGS_BASE);
+                    LITHIUM_AUDIO_PHYS);
     sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_SILENCE,
-                    SGI_LITHIUM_AUDIO_SILENCE_BASE);
+                    LITHIUM_AUDIO_PAGE1);
     sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_WORDS,
-                    SGI_LITHIUM_AUDIO_WORDS_BASE);
+                    LITHIUM_AUDIO_PAGE2);
     sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_WINDOW,
-                    SGI_LITHIUM_AUDIO_WINDOW_BASE);
+                    LITHIUM_TABLE_WINDOW_PHYS);
     memory_region_add_subregion(io, SGI_LITHIUM_PCI_IO_A_BASE,
         sysbus_mmio_get_region(sbd, SGI_LITHIUM_MMIO_PCI_IO_A));
     memory_region_add_subregion(io, SGI_LITHIUM_PCI_IO_B_BASE,
