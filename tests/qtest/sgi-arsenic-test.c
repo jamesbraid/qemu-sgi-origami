@@ -11,17 +11,16 @@
 
 /* Not in the generated register header: where the machine maps the block. */
 #define BASE 0xd0000000ULL
-#define RETRACE (0xca000000ULL + A_RETRACE_STATUS)
+#define RETRACE (0xca000000ULL + A_ARS_RETRACE_STATUS)
 #define COBALT "/machine/cobalt"
 #define MS 1000000LL
 #define FB 0x2000000ULL
 #define W 1024
 #define H 768
-/* Not in the generated header: what the model reports and the park value. */
-#define REVISION 2
-#define ID_VALUE 0x666
-#define PARK_POS 0x0fe00fe0
-#define FIXED (R_CTRLSTAT_BIT25_MASK | R_CTRLSTAT_CHIPID_MASK)
+#define REVISION ARS_CHIPID_REAL_320
+#define ID_VALUE ARS_ID_VALUE
+#define PARK_POS ARS_CURSOR_PARK_POS
+#define FIXED (R_ARS_CTRLSTAT_BIT25_MASK | R_ARS_CTRLSTAT_CHIPID_MASK)
 
 static char *tmp_dir;
 static char *log_path;
@@ -63,27 +62,27 @@ static void identification(void)
 {
     QTestState *qts = start();
 
-    g_assert_cmphex(rd(qts, A_ID), ==, ID_VALUE);
-    wr(qts, A_ID, 0);
+    g_assert_cmphex(rd(qts, A_ARS_ID), ==, ID_VALUE);
+    wr(qts, A_ARS_ID, 0);
     g_assert_true(log_has("write to the identification word"));
-    g_assert_cmphex(rd(qts, A_ID), ==, ID_VALUE);
+    g_assert_cmphex(rd(qts, A_ARS_ID), ==, ID_VALUE);
     /* Revision 2 in the low nibble, and bit 25, whatever is written. */
-    g_assert_cmphex(rd(qts, A_CTRLSTAT) & FIXED, ==,
-                    R_CTRLSTAT_BIT25_MASK | REVISION);
-    wr(qts, A_CTRLSTAT, 2u << R_CTRLSTAT_PCLKSEL_SHIFT);
-    g_assert_cmphex(rd(qts, A_CTRLSTAT) >> R_CTRLSTAT_PCLKSEL_SHIFT,
+    g_assert_cmphex(rd(qts, A_ARS_CTRLSTAT) & FIXED, ==,
+                    R_ARS_CTRLSTAT_BIT25_MASK | REVISION);
+    wr(qts, A_ARS_CTRLSTAT, 2u << R_ARS_CTRLSTAT_PCLKSEL_SHIFT);
+    g_assert_cmphex(rd(qts, A_ARS_CTRLSTAT) >> R_ARS_CTRLSTAT_PCLKSEL_SHIFT,
                     ==, 2);
-    g_assert_cmphex(rd(qts, A_CTRLSTAT) & FIXED, ==,
-                    R_CTRLSTAT_BIT25_MASK | REVISION);
+    g_assert_cmphex(rd(qts, A_ARS_CTRLSTAT) & FIXED, ==,
+                    R_ARS_CTRLSTAT_BIT25_MASK | REVISION);
     /* The built-in test finishes at once and passes. */
-    wr(qts, A_BIST, 0);
-    g_assert_cmphex(rd(qts, A_BIST) >> R_BIST_DONE_SHIFT, ==, 1);
-    g_assert_cmphex(FIELD_EX32(rd(qts, A_BIST), BIST, FAIL), ==, 0);
+    wr(qts, A_ARS_BIST, 0);
+    g_assert_cmphex(rd(qts, A_ARS_BIST) >> R_ARS_BIST_DONE_SHIFT, ==, 1);
+    g_assert_cmphex(FIELD_EX32(rd(qts, A_ARS_BIST), ARS_BIST, FAIL), ==, 0);
     /* No device on either I2C bus. */
-    wr(qts, A_I2C, R_I2C_SCL_MASK | R_I2C_SDA_MASK);
-    wr(qts, A_I2CFP, R_I2CFP_SCL_MASK | R_I2CFP_SDA_MASK);
-    g_assert_cmphex(rd(qts, A_I2C), ==, 0);
-    g_assert_cmphex(rd(qts, A_I2CFP), ==, 0);
+    wr(qts, A_ARS_I2C, R_ARS_I2C_SCL_MASK | R_ARS_I2C_SDA_MASK);
+    wr(qts, A_ARS_I2CFP, R_ARS_I2CFP_SCL_MASK | R_ARS_I2CFP_SDA_MASK);
+    g_assert_cmphex(rd(qts, A_ARS_I2C), ==, 0);
+    g_assert_cmphex(rd(qts, A_ARS_I2CFP), ==, 0);
     qtest_quit(qts);
 }
 
@@ -92,19 +91,19 @@ static void widths_and_extent(void)
     QTestState *qts = start();
 
     /* The byte loads that read a live bit or the freeze bit are answered. */
-    wr(qts, A_FRM_CONTROL, 3);
-    g_assert_cmphex(qtest_readb(qts, BASE + A_FRM_INHWCTRL), ==, 1);
-    wr(qts, A_OVR_CONTROL, 1);
-    g_assert_cmphex(qtest_readb(qts, BASE + A_OVR_INHWCTRL), ==, 1);
-    wr(qts, A_DID_CONTROL, R_DID_CONTROL_DID_DMA_ENABLE_MASK);
-    g_assert_cmphex(qtest_readb(qts, BASE + A_DID_INHWCTRL + 2), ==,
+    wr(qts, A_ARS_FRM_CONTROL, 3);
+    g_assert_cmphex(qtest_readb(qts, BASE + A_ARS_FRM_INHWCTRL), ==, 1);
+    wr(qts, A_ARS_OVR_CONTROL, 1);
+    g_assert_cmphex(qtest_readb(qts, BASE + A_ARS_OVR_INHWCTRL), ==, 1);
+    wr(qts, A_ARS_DID_CONTROL, R_ARS_DID_CONTROL_DID_DMA_ENABLE_MASK);
+    g_assert_cmphex(qtest_readb(qts, BASE + A_ARS_DID_INHWCTRL + 2), ==,
                     1);
-    wr(qts, A_VT_XY, R_VT_XY_VT_FREEZE_MASK);
-    g_assert_cmphex(qtest_readb(qts, BASE + A_VT_XY + 3), ==, 0x80);
+    wr(qts, A_ARS_VT_XY, R_ARS_VT_XY_VT_FREEZE_MASK);
+    g_assert_cmphex(qtest_readb(qts, BASE + A_ARS_VT_XY + 3), ==, 0x80);
     /* Other widths are logged and read 0, and the block ends at 0x81000. */
-    g_assert_cmphex(qtest_readw(qts, BASE + A_FRM_SIZE_TILE), ==, 0);
+    g_assert_cmphex(qtest_readw(qts, BASE + A_ARS_FRM_SIZE_TILE), ==, 0);
     g_assert_true(log_has("read of 2 bytes at 0x30000"));
-    g_assert_cmphex(qtest_readb(qts, BASE + A_FRM_SIZE_TILE + 1), ==,
+    g_assert_cmphex(qtest_readb(qts, BASE + A_ARS_FRM_SIZE_TILE + 1), ==,
                     0);
     g_assert_true(log_has("read of 1 bytes at 0x30001"));
     g_assert_cmphex(qtest_readl(qts, BASE + 0x80ffc), ==, 0);
@@ -116,12 +115,12 @@ static void widths_and_extent(void)
 static void live_copies(void)
 {
     static const struct { uint32_t live, shadow; unsigned bit; } pairs[] = {
-        { A_FRM_INHWCTRL, A_FRM_CONTROL,
-          R_FRM_CONTROL_FRM_DMA_ENABLE_SHIFT },
-        { A_OVR_INHWCTRL, A_OVR_CONTROL,
-          R_OVR_CONTROL_OVR_DMA_ENABLE_SHIFT },
-        { A_DID_INHWCTRL, A_DID_CONTROL,
-          R_DID_CONTROL_DID_DMA_ENABLE_SHIFT },
+        { A_ARS_FRM_INHWCTRL, A_ARS_FRM_CONTROL,
+          R_ARS_FRM_CONTROL_FRM_DMA_ENABLE_SHIFT },
+        { A_ARS_OVR_INHWCTRL, A_ARS_OVR_CONTROL,
+          R_ARS_OVR_CONTROL_OVR_DMA_ENABLE_SHIFT },
+        { A_ARS_DID_INHWCTRL, A_ARS_DID_CONTROL,
+          R_ARS_DID_CONTROL_DID_DMA_ENABLE_SHIFT },
     };
     QTestState *qts = start();
 
@@ -140,11 +139,13 @@ static void colour_map_fifo(void)
 {
     QTestState *qts = start();
 
-    g_assert_cmpuint(FIELD_EX32(rd(qts, A_CM_FIFO), CM_FIFO, FREE_ENTRIES), >,
+    g_assert_cmpuint(FIELD_EX32(rd(qts, A_ARS_CM_FIFO), ARS_CM_FIFO,
+                                FREE_ENTRIES), >,
                      0x30);
-    wr(qts, A_CMAP, 0xff000000);
-    g_assert_cmphex(rd(qts, A_CMAP), ==, 0xff000000);
-    g_assert_cmpuint(FIELD_EX32(rd(qts, A_CM_FIFO), CM_FIFO, FREE_ENTRIES), >,
+    wr(qts, A_ARS_CMAP, 0xff000000);
+    g_assert_cmphex(rd(qts, A_ARS_CMAP), ==, 0xff000000);
+    g_assert_cmpuint(FIELD_EX32(rd(qts, A_ARS_CM_FIFO), ARS_CM_FIFO,
+                                FREE_ENTRIES), >,
                      0x30);
     qtest_quit(qts);
 }
@@ -155,10 +156,11 @@ static void scan_line(void)
     unsigned seen = 0;
     uint32_t line, frozen;
 
-    wr(qts, A_VT_XYMAX,
-       100 << R_VT_XYMAX_VT_MAXY_SHIFT | 1000 << R_VT_XYMAX_VT_MAXX_SHIFT);
+    wr(qts, A_ARS_VT_XYMAX,
+       100 << R_ARS_VT_XYMAX_VT_MAXY_SHIFT |
+           1000 << R_ARS_VT_XYMAX_VT_MAXX_SHIFT);
     for (unsigned i = 0; i < 20; i++) {
-        line = FIELD_EX32(rd(qts, A_VT_XY), VT_XY, Y);
+        line = FIELD_EX32(rd(qts, A_ARS_VT_XY), ARS_VT_XY, Y);
         g_assert_cmpuint(line, <, 100);
         seen |= line > 50 ? 2 : 1;
         qtest_clock_step(qts, 7 * 16667);
@@ -166,16 +168,16 @@ static void scan_line(void)
     g_assert_cmpuint(seen, ==, 3);
     /* The freeze bit holds the line and reads back until written clear. */
     qtest_clock_step(qts, 37 * 16667 + 5000);
-    line = FIELD_EX32(rd(qts, A_VT_XY), VT_XY, Y);
+    line = FIELD_EX32(rd(qts, A_ARS_VT_XY), ARS_VT_XY, Y);
     g_assert_cmpuint(line, >, 0);
-    wr(qts, A_VT_XY, R_VT_XY_VT_FREEZE_MASK);
-    frozen = rd(qts, A_VT_XY);
-    g_assert_cmphex(frozen >> R_VT_XY_VT_FREEZE_SHIFT, ==, 1);
-    g_assert_cmphex(FIELD_EX32(frozen, VT_XY, Y), ==, line);
+    wr(qts, A_ARS_VT_XY, R_ARS_VT_XY_VT_FREEZE_MASK);
+    frozen = rd(qts, A_ARS_VT_XY);
+    g_assert_cmphex(frozen >> R_ARS_VT_XY_VT_FREEZE_SHIFT, ==, 1);
+    g_assert_cmphex(FIELD_EX32(frozen, ARS_VT_XY, Y), ==, line);
     qtest_clock_step(qts, 10 * MS);
-    g_assert_cmphex(rd(qts, A_VT_XY), ==, frozen);
-    wr(qts, A_VT_XY, 0);
-    g_assert_cmphex(rd(qts, A_VT_XY) >> R_VT_XY_VT_FREEZE_SHIFT, ==,
+    g_assert_cmphex(rd(qts, A_ARS_VT_XY), ==, frozen);
+    wr(qts, A_ARS_VT_XY, 0);
+    g_assert_cmphex(rd(qts, A_ARS_VT_XY) >> R_ARS_VT_XY_VT_FREEZE_SHIFT, ==,
                     0);
     qtest_quit(qts);
 }
@@ -191,15 +193,15 @@ static void retrace(void)
     /* A frame of 800 lines at 75 Hz ends, and the bit latches. */
     qtest_clock_step(qts, 14 * MS);
     seen = qtest_readl(qts, RETRACE);
-    g_assert_cmphex(seen & R_RETRACE_STATUS_FRAME_END_MASK, ==,
-                    R_RETRACE_STATUS_FRAME_END_MASK);
+    g_assert_cmphex(seen & R_ARS_RETRACE_STATUS_FRAME_END_MASK, ==,
+                    R_ARS_RETRACE_STATUS_FRAME_END_MASK);
     g_assert_true(qtest_get_irq(qts, 24));
     qtest_clock_step(qts, 30 * MS);
     g_assert_true(qtest_get_irq(qts, 24));
     /* The handler writes back the complement of what it read. */
     qtest_writel(qts, RETRACE, ~seen);
     g_assert_cmphex(qtest_readl(qts, RETRACE) &
-                    R_RETRACE_STATUS_FRAME_END_MASK, ==, 0);
+                    R_ARS_RETRACE_STATUS_FRAME_END_MASK, ==, 0);
     g_assert_false(qtest_get_irq(qts, 24));
     qtest_clock_step(qts, 14 * MS);
     g_assert_true(qtest_get_irq(qts, 24));
@@ -210,23 +212,23 @@ static void retrace(void)
 static void register_walk(void)
 {
     static const struct { uint32_t off, mask; } walk[] = {
-        { A_CONFIG, 0xef }, { A_VT_FLAGS, 0x7f },
-        { A_OVR_WIDTH_TILE, 0x3fff },
-        { A_OVR_INHWCTRL, 0xffffffe3 },
-        { A_OVR_CONTROL, 0xffffffe3 },
-        { A_FRM_SIZE_TILE, 0xffff },
-        { A_FRM_SIZE_PIXEL, 0xffff0000 },
-        { A_FRM_INHWCTRL, 0xfffffe03 },
-        { A_FRM_CONTROL, 0xfffffe03 },
-        { A_DID_INHWCTRL, 0xffffffff },
-        { A_DID_CONTROL, 0xffffffff },
-        { A_CRS_POS, 0xffffffff }, { A_CRS_CTL, 0x3 },
-        { A_CRS_CMAP, 0xffffff00 },
-        { A_CRS_CMAP + CRS_CMAP_STRIDE, 0xffffff00 },
-        { A_VC_0, 0x00ffffff }, { A_VC_1, 0x00ffffff },
-        { A_VC_2, 0x1f }, { A_VC_4, 0xffffffff },
-        { A_VC_5, 0xffffffff }, { A_VC_6, 0xffffffff },
-        { A_VC_8, 0xffffffff },
+        { A_ARS_CONFIG, 0xef }, { A_ARS_VT_FLAGS, 0x7f },
+        { A_ARS_OVR_WIDTH_TILE, 0x3fff },
+        { A_ARS_OVR_INHWCTRL, 0xffffffe3 },
+        { A_ARS_OVR_CONTROL, 0xffffffe3 },
+        { A_ARS_FRM_SIZE_TILE, 0xffff },
+        { A_ARS_FRM_SIZE_PIXEL, 0xffff0000 },
+        { A_ARS_FRM_INHWCTRL, 0xfffffe03 },
+        { A_ARS_FRM_CONTROL, 0xfffffe03 },
+        { A_ARS_DID_INHWCTRL, 0xffffffff },
+        { A_ARS_DID_CONTROL, 0xffffffff },
+        { A_ARS_CRS_POS, 0xffffffff }, { A_ARS_CRS_CTL, 0x3 },
+        { A_ARS_CRS_CMAP, 0xffffff00 },
+        { A_ARS_CRS_CMAP + ARS_CRS_CMAP_STRIDE, 0xffffff00 },
+        { A_ARS_VC_0, 0x00ffffff }, { A_ARS_VC_1, 0x00ffffff },
+        { A_ARS_VC_2, 0x1f }, { A_ARS_VC_4, 0xffffffff },
+        { A_ARS_VC_5, 0xffffffff }, { A_ARS_VC_6, 0xffffffff },
+        { A_ARS_VC_8, 0xffffffff },
     };
     static const uint32_t patterns[] = {
         0xffffffff, 0, 0x55555555, 0xaaaaaaaa,
@@ -236,11 +238,11 @@ static void register_walk(void)
     for (unsigned i = 0; i < ARRAY_SIZE(walk) + 19; i++) {
         /* vt_xymax to vc_start_xy, except vt_flags, which is listed above. */
         uint32_t off = i < ARRAY_SIZE(walk) ? walk[i].off :
-                       A_VT_XYMAX + 4 * (i - ARRAY_SIZE(walk));
+                       A_ARS_VT_XYMAX + 4 * (i - ARRAY_SIZE(walk));
         uint32_t mask = i < ARRAY_SIZE(walk) ? walk[i].mask : 0x00ffffff;
         uint32_t orig;
 
-        if (off == A_VT_FLAGS) {
+        if (off == A_ARS_VT_FLAGS) {
             continue;
         }
         orig = rd(qts, off);
@@ -252,23 +254,23 @@ static void register_walk(void)
         wr(qts, off, orig);
     }
     /* Neighbours that are not walked still answer. */
-    g_assert_cmphex(rd(qts, A_VT_F2RF_LOCK), ==, 0);
-    g_assert_cmphex(rd(qts, A_VC_3), ==, 0);
+    g_assert_cmphex(rd(qts, A_ARS_VT_F2RF_LOCK), ==, 0);
+    g_assert_cmphex(rd(qts, A_ARS_VC_3), ==, 0);
     qtest_quit(qts);
 }
 
 /* The PROM's setup of a 1024 by 768 linear console, with a gamma ramp. */
 static void console_setup(QTestState *qts)
 {
-    for (unsigned i = 0; i < MODE_REGS_COUNT; i++) {
-        wr(qts, A_MODE_REGS + MODE_REGS_STRIDE * i, 3);
+    for (unsigned i = 0; i < ARS_MODE_REGS_COUNT; i++) {
+        wr(qts, A_ARS_MODE_REGS + ARS_MODE_REGS_STRIDE * i, 3);
     }
-    for (unsigned i = 0; i < GMAP_COUNT; i++) {
-        wr(qts, A_GMAP + GMAP_STRIDE * i, i * 0x01010100);
+    for (unsigned i = 0; i < ARS_GMAP_COUNT; i++) {
+        wr(qts, A_ARS_GMAP + ARS_GMAP_STRIDE * i, i * 0x01010100);
     }
-    wr(qts, A_FRM_SIZE_TILE, 0x40);
-    wr(qts, A_FRM_SIZE_PIXEL, 0x03000000);
-    wr(qts, A_FRM_CONTROL, FB | 3);
+    wr(qts, A_ARS_FRM_SIZE_TILE, 0x40);
+    wr(qts, A_ARS_FRM_SIZE_PIXEL, 0x03000000);
+    wr(qts, A_ARS_FRM_CONTROL, FB | 3);
 }
 
 /* QMP screendump of the console into a PPM; returns its RGB bytes. */
@@ -308,8 +310,8 @@ static void scan_out_linear(void)
     unsigned w, h;
 
     console_setup(qts);
-    wr(qts, A_CMAP + CMAP_STRIDE * 7, 0x10203000);
-    wr(qts, A_CMAP + CMAP_STRIDE * 10, 0xff000000);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 7, 0x10203000);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 10, 0xff000000);
     line[0] = 7;
     line[W - 1] = 10;
     qtest_memwrite(qts, FB + 5 * W, line, W);
@@ -322,14 +324,14 @@ static void scan_out_linear(void)
     g_assert_cmphex(px(rgb, w, 0, 4), ==, 0);
 
     /* A colour-map write shows in the next frame, a gamma entry too. */
-    wr(qts, A_CMAP + CMAP_STRIDE * 7, 0x01020300);
-    wr(qts, A_GMAP + GMAP_STRIDE * 1, 0x80000000);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 7, 0x01020300);
+    wr(qts, A_ARS_GMAP + ARS_GMAP_STRIDE * 1, 0x80000000);
     g_free(rgb);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmphex(px(rgb, w, 0, 5), ==, 0x800203);
 
     /* Turning the plane off blanks the console. */
-    wr(qts, A_FRM_CONTROL, 0);
+    wr(qts, A_ARS_FRM_CONTROL, 0);
     g_free(rgb);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmpuint(w, !=, W);
@@ -346,15 +348,15 @@ static void scan_out_cursor(void)
     uint32_t pos;
 
     console_setup(qts);
-    wr(qts, A_CMAP + CMAP_STRIDE * 7, 0x10203000);
-    wr(qts, A_CRS_CMAP, 0xff000000);
-    wr(qts, A_CRS_CMAP + CRS_CMAP_STRIDE, 0x00ff0000);
-    wr(qts, A_CRS_CMAP + 2 * CRS_CMAP_STRIDE, 0x0000ff00);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 7, 0x10203000);
+    wr(qts, A_ARS_CRS_CMAP, 0xff000000);
+    wr(qts, A_ARS_CRS_CMAP + ARS_CRS_CMAP_STRIDE, 0x00ff0000);
+    wr(qts, A_ARS_CRS_CMAP + 2 * ARS_CRS_CMAP_STRIDE, 0x0000ff00);
     /* Row 0 of the glyph: colours 1, 2, 3 then transparent. */
-    wr(qts, A_CRS_GLYPH, 0x6c000000);
-    wr(qts, A_CRS_POS,
-       20 << R_CRS_POS_Y_SHIFT | 100 << R_CRS_POS_X_SHIFT);
-    wr(qts, A_CRS_CTL, R_CRS_CTL_SHOW_MASK);
+    wr(qts, A_ARS_CRS_GLYPH, 0x6c000000);
+    wr(qts, A_ARS_CRS_POS,
+       20 << R_ARS_CRS_POS_Y_SHIFT | 100 << R_ARS_CRS_POS_X_SHIFT);
+    wr(qts, A_ARS_CRS_CTL, R_ARS_CRS_CTL_SHOW_MASK);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmphex(px(rgb, w, 100, 20), ==, 0xff0000);
     g_assert_cmphex(px(rgb, w, 101, 20), ==, 0x00ff00);
@@ -362,22 +364,22 @@ static void scan_out_cursor(void)
     g_assert_cmphex(px(rgb, w, 103, 20), ==, 0);
     g_assert_cmphex(px(rgb, w, 100, 21), ==, 0);
     /* The cursor off. */
-    wr(qts, A_CRS_CTL, 0);
+    wr(qts, A_ARS_CRS_CTL, 0);
     g_free(rgb);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmphex(px(rgb, w, 100, 20), ==, 0);
     /* Both fields are 12-bit signed: -2, -1 puts glyph row 1 pixel 2 at 0,0. */
-    wr(qts, A_CRS_GLYPH + 2 * CRS_GLYPH_STRIDE, 0x6c000000);
-    pos = FIELD_DP32(0, CRS_POS, Y, -1);
-    pos = FIELD_DP32(pos, CRS_POS, X, -2);
-    wr(qts, A_CRS_POS, pos);
-    wr(qts, A_CRS_CTL, R_CRS_CTL_SHOW_MASK);
+    wr(qts, A_ARS_CRS_GLYPH + 2 * ARS_CRS_GLYPH_STRIDE, 0x6c000000);
+    pos = FIELD_DP32(0, ARS_CRS_POS, Y, -1);
+    pos = FIELD_DP32(pos, ARS_CRS_POS, X, -2);
+    wr(qts, A_ARS_CRS_POS, pos);
+    wr(qts, A_ARS_CRS_CTL, R_ARS_CRS_CTL_SHOW_MASK);
     g_free(rgb);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmphex(px(rgb, w, 0, 0), ==, 0x0000ff);
     g_assert_cmphex(px(rgb, w, 1, 0), ==, 0);
     /* The parked value is -32 in each field and shows nothing. */
-    wr(qts, A_CRS_POS, PARK_POS);
+    wr(qts, A_ARS_CRS_POS, PARK_POS);
     g_free(rgb);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmphex(px(rgb, w, 0, 0), ==, 0);
@@ -396,8 +398,8 @@ static void scan_out_tiled(void)
     unsigned w, h;
 
     console_setup(qts);
-    wr(qts, A_FRM_CONTROL, 0x1000000 | 1);
-    wr(qts, A_CMAP + CMAP_STRIDE * 7, 0x10203000);
+    wr(qts, A_ARS_FRM_CONTROL, 0x1000000 | 1);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 7, 0x10203000);
     for (unsigned i = 0; i < ARRAY_SIZE(list); i++) {
         /* Tile i sits at 0x3000000 + 64 KiB * i, backwards in the second
          * column so that the order of the list shows. */
@@ -424,8 +426,8 @@ static void scan_out_not_ram(void)
     unsigned w, h;
 
     console_setup(qts);
-    wr(qts, A_FRM_CONTROL, 0x1000000 | 1);
-    wr(qts, A_CMAP + CMAP_STRIDE * 7, 0x10203000);
+    wr(qts, A_ARS_FRM_CONTROL, 0x1000000 | 1);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 7, 0x10203000);
     qtest_memwrite(qts, 0x1000000, list, sizeof(list));
     qtest_memwrite(qts, 0x3000000, &pix, 1);
     rgb = screendump(qts, &w, &h, &path);
@@ -448,9 +450,9 @@ static void scan_out_depths(void)
     unsigned w, h;
 
     console_setup(qts);
-    wr(qts, A_MODE_REGS, 0x17 | 1 << 10);
-    wr(qts, A_FRM_SIZE_TILE, 0x40 | 2 << 13);
-    wr(qts, A_FRM_SIZE_PIXEL, 4 << 16);
+    wr(qts, A_ARS_MODE_REGS, 0x17 | 1 << 10);
+    wr(qts, A_ARS_FRM_SIZE_TILE, 0x40 | 2 << 13);
+    wr(qts, A_ARS_FRM_SIZE_PIXEL, 4 << 16);
     qtest_memwrite(qts, FB + 4 * 3, &pix, 4);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmpuint(w, ==, 256);
@@ -458,11 +460,11 @@ static void scan_out_depths(void)
     g_assert_cmphex(px(rgb, w, 3, 0), ==, 0x112233);
 
     /* A partial second tile column: 1 column and 4 * 32 bytes is 640. */
-    wr(qts, A_MODE_REGS, 3 | 1 << 10);
-    wr(qts, A_FRM_SIZE_TILE, 0x24);
-    wr(qts, A_FRM_SIZE_PIXEL, 480 << 16);
-    wr(qts, A_FRM_CONTROL, 0x1000000 | 1);
-    wr(qts, A_CMAP + CMAP_STRIDE * 5, 0x0a0b0c00);
+    wr(qts, A_ARS_MODE_REGS, 3 | 1 << 10);
+    wr(qts, A_ARS_FRM_SIZE_TILE, 0x24);
+    wr(qts, A_ARS_FRM_SIZE_PIXEL, 480 << 16);
+    wr(qts, A_ARS_FRM_CONTROL, 0x1000000 | 1);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 5, 0x0a0b0c00);
     qtest_memwrite(qts, 0x1000000, list, sizeof(list));
     qtest_memwrite(qts, 0x3010000 + 7 * 512 + 100, &idx, 1);
     g_free(rgb);
@@ -481,17 +483,18 @@ static void dot_clock_frame(void)
 
     qtest_irq_intercept_in(qts, COBALT);
     /* 27 MHz * 35 / 6 / 4 and 1312 by 800: 26.7 ms a frame. */
-    wr(qts, A_DOTCLOCK, 0x00108522);
-    wr(qts, A_VT_XYMAX,
-       800 << R_VT_XYMAX_VT_MAXY_SHIFT | 1312 << R_VT_XYMAX_VT_MAXX_SHIFT);
+    wr(qts, A_ARS_DOTCLOCK, 0x00108522);
+    wr(qts, A_ARS_VT_XYMAX,
+       800 << R_ARS_VT_XYMAX_VT_MAXY_SHIFT |
+           1312 << R_ARS_VT_XYMAX_VT_MAXX_SHIFT);
     qtest_clock_step(qts, 20 * MS);
     g_assert_cmphex(qtest_readl(qts, RETRACE) &
-                    R_RETRACE_STATUS_FRAME_END_MASK, ==, 0);
+                    R_ARS_RETRACE_STATUS_FRAME_END_MASK, ==, 0);
     g_assert_false(qtest_get_irq(qts, 24));
     qtest_clock_step(qts, 8 * MS);
     g_assert_cmphex(qtest_readl(qts, RETRACE) &
-                    R_RETRACE_STATUS_FRAME_END_MASK, ==,
-                    R_RETRACE_STATUS_FRAME_END_MASK);
+                    R_ARS_RETRACE_STATUS_FRAME_END_MASK, ==,
+                    R_ARS_RETRACE_STATUS_FRAME_END_MASK);
     g_assert_true(qtest_get_irq(qts, 24));
     qtest_quit(qts);
 }
@@ -500,14 +503,14 @@ static void reset(void)
 {
     QTestState *qts = start();
 
-    wr(qts, A_FRM_CONTROL, 3);
-    wr(qts, A_CRS_POS, 0x1234);
+    wr(qts, A_ARS_FRM_CONTROL, 3);
+    wr(qts, A_ARS_CRS_POS, 0x1234);
     qtest_outb(qts, 0xcf9, 0x06);
     qtest_qmp_eventwait(qts, "RESET");
-    g_assert_cmphex(rd(qts, A_FRM_CONTROL), ==, 0);
-    g_assert_cmphex(rd(qts, A_FRM_INHWCTRL) &
-                    R_FRM_INHWCTRL_FRM_DMA_ENABLE_MASK, ==, 0);
-    g_assert_cmphex(rd(qts, A_CRS_POS), ==, 0);
+    g_assert_cmphex(rd(qts, A_ARS_FRM_CONTROL), ==, 0);
+    g_assert_cmphex(rd(qts, A_ARS_FRM_INHWCTRL) &
+                    R_ARS_FRM_INHWCTRL_FRM_DMA_ENABLE_MASK, ==, 0);
+    g_assert_cmphex(rd(qts, A_ARS_CRS_POS), ==, 0);
     qtest_quit(qts);
 }
 
