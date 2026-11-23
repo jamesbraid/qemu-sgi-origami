@@ -563,6 +563,26 @@ fn unimp_count(r: &Rig) -> usize {
         .count()
 }
 
+/// Not known from hardware or a trace: the model cuts every destination, flat
+/// buffers included. This pins that choice.
+#[test]
+fn the_window_clip_cuts_a_readback_into_a_linear_buffer() {
+    const HOST: u64 = 0x90_0000;
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, HOST >> 12);
+    for x in 0..8u64 {
+        r.put(1, x, 0, 0x10 + x as u32);
+    }
+    // One valid rectangle, columns 0 to 3 of row 0.
+    let mut p = vec![H_CLIP, 0x0800_0000, 0, 3];
+    p.extend([0; 8]);
+    p.extend(texel_lines(FMT8, FMT8, &[[0, 8, 0, 8]]));
+    r.run(&p);
+    let got = &r.ram.bytes[HOST as usize..HOST as usize + 8];
+    assert_eq!(got, &[0x10, 0x11, 0x12, 0x13, 0, 0, 0, 0]);
+}
+
 #[test]
 fn a_textured_line_of_an_unmodelled_format_is_logged_once() {
     let mut r = Rig::new();
