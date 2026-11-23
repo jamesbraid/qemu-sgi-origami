@@ -7,6 +7,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/accel.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
@@ -427,6 +428,8 @@ static void visws_reset(MachineState *machine, ResetType type)
 
 /* QEMU's own ACPI hot-plug blocks have no place on this board. */
 static GlobalProperty visws_compat[] = {
+    /* The PROM's fixed wake-up spin outruns a cold vCPU thread: take turns. */
+    { ACCEL_CLASS_NAME("tcg"), "thread", "single" },
     { "PIIX4_PM", "memory-hotplug-support", "off" },
     { "PIIX4_PM", "acpi-pci-hotplug-with-bridge-support", "off" },
     { "PIIX4_PM", "acpi-root-pci-hotplug", "off" },
