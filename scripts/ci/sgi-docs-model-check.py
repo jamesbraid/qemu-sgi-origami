@@ -489,7 +489,7 @@ HANDLERS = (
 )
 
 # A machine on a command line: -M NAME[,topology=T...] in a literal.
-COMMAND = re.compile(r'-M\s+([a-z][a-z0-9]*)((?:,[a-z-]+=[A-Za-z0-9._-]+)*)')
+COMMAND = re.compile(r'-M\s+([a-z][a-z0-9-]*)((?:,[a-z-]+=[A-Za-z0-9._-]+)*)')
 
 
 def check_commands(page, text, cat):

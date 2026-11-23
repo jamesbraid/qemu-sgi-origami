@@ -978,7 +978,7 @@ static GPtrArray *catalogue_cases(void)
         if (!g_str_equal(qdict_get_str(offering, "target"), "mips64")) {
             continue;
         }
-        /* The Indigo has no serial part; sgi-indigo-test covers its inputs. */
+        /* The Indigo has no serial part; its tests cover its inputs. */
         if (g_strcmp0(qdict_get_try_str(offering, "launch-recipe"),
                       "ip20") == 0) {
             continue;

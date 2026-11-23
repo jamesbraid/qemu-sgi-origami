@@ -16,7 +16,7 @@ INT2 gathers the Indigo's local interrupt sources into two processor
 interrupt lines, keeps a five-bit control port and carries an 8254 timer
 block whose first two counters drive two more processor lines. QEMU models
 it as ``sgi-int2``, a Rust sysbus device in ``rust/hw/misc/sgi-int2``. The
-``indigo`` machine maps it at physical ``0x1fb801c0`` and wires its four
+``indigo-r4000`` machine maps it at physical ``0x1fb801c0`` and wires its four
 outputs to the memory controller, which forwards them to the processor's
 IP2 to IP5 inputs (:doc:`mc`, :ref:`sgi-ip20-address-map`).
 The Indy and Indigo2 carry parts of the same name with other bit layouts
@@ -230,7 +230,7 @@ the sources the PROM's and kernel's drivers register on them
 Local 1 bits 0 and 2 are unused (*software expectation*: the PROM expects
 them to read zero). The processor's count and compare interrupt, IP7,
 is internal to it and the bus error input, IP6, is the memory
-controller's (*inferred*): INT2 drives neither, and the ``indigo``
+controller's (*inferred*): INT2 drives neither, and the ``indigo-r4000``
 machine connects only IP2 to IP5, through the memory controller. The R3000 board's lines differ and are
 outside this page.
 
@@ -367,7 +367,7 @@ Model limits
 ============
 
 - Only the memory controller's graphics-DMA output drives an INT2 source
-  line (local 0 bit 4) on the ``indigo`` machine; the tests drive the rest.
+  line (local 0 bit 4) on the ``indigo-r4000`` machine; the tests drive the rest.
 - Where an access is refused or a behaviour is *unknown* above, the model
   keeps to the refusal and does not guess.
 - Every register's reset value other than the masks' is the model's choice.
@@ -379,7 +379,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/sgi-int2-test.c`` starts the ``indigo`` machine on a
+``tests/qtest/sgi-int2-test.c`` starts the ``indigo-r4000`` machine on a
 stand-in PROM and drives INT2 through memory accesses and its GPIO inputs.
 It checks the mask latches, the status registers, the control port's five
 bits and reset; the processor lines for local 0, local 1 and both timers,

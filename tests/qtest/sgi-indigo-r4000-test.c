@@ -97,11 +97,11 @@ static void poll_word(QTestState *qts, uint64_t addr, uint32_t want)
 
 static void test_map_and_reset_fetch(void)
 {
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S", prom);
     g_assert_cmphex(qtest_readl(qts, PROM_BASE), ==, reset_code[0]);
     g_assert_cmphex(qtest_readl(qts, PROM_BASE + PROM_SIZE - 4), ==,
                     0x12345678);
@@ -123,12 +123,12 @@ static void test_map_and_reset_fetch(void)
  */
 static void test_mc_int2_wiring(void)
 {
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_code_prom(dir, "irq.bin", PROM_SIZE,
                                             irq_code, ARRAY_SIZE(irq_code));
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S", prom);
     /* Local 0 bit 0 asserted and unmasked, before the processor runs. */
     qtest_writeb(qts, INT2_BASE + 0x07, 0x01);
     qtest_set_irq_in(qts, "/machine/int2", NULL, 0, 1);
@@ -156,13 +156,13 @@ static void test_placeholders_log(void)
         { "indigo.gio-slot0", 0x1f400000 },
         { "indigo.gio-slot1", 0x1f600000 },
     };
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
     g_autofree char *log = g_build_filename(dir, "log.txt", NULL);
     g_autofree char *text = NULL;
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo -bios %s -accel tcg -S -d unimp -D %s",
+    qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S -d unimp -D %s",
                       prom, log);
     for (size_t i = 0; i < ARRAY_SIZE(ranges); i++) {
         g_assert_cmphex(qtest_readl(qts, ranges[i].base), ==, 0);
@@ -198,9 +198,10 @@ static bool hpc1_present(QTestState *qts, const char *name)
 /* The first HPC1 is built and answers; the other two slots are empty. */
 static void test_hpc1_slots(void)
 {
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
-    QTestState *qts = qtest_initf("-M indigo -bios %s -accel tcg -S", prom);
+    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S",
+                                  prom);
 
     g_assert_true(hpc1_present(qts, "hpc1"));
     g_assert_false(hpc1_present(qts, "hpc1-second"));
@@ -233,12 +234,12 @@ static char *machine_prop(QTestState *qts, const char *name)
 /* The standard identity inputs exist, are stored and read back. */
 static void test_identity_inputs(void)
 {
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
     g_autofree char *got = NULL;
     QTestState *qts;
 
-    qts = qtest_initf("-M indigo,emu-id=42 -bios %s -accel tcg -S", prom);
+    qts = qtest_initf("-M indigo-r4000,emu-id=42 -bios %s -accel tcg -S", prom);
     got = machine_prop(qts, "emu-id");
     g_assert_cmpstr(got, ==, "42");
     g_free(got);
@@ -246,7 +247,7 @@ static void test_identity_inputs(void)
     g_assert_cmpstr(got, ==, "69e102a0");
     qtest_quit(qts);
 
-    qts = qtest_initf("-M indigo,hostid=69aabbcc,mac=08:00:69:aa:bb:cc "
+    qts = qtest_initf("-M indigo-r4000,hostid=69aabbcc,mac=08:00:69:aa:bb:cc "
                       "-bios %s -accel tcg -S", prom);
     g_free(got);
     got = machine_prop(qts, "hostid");
@@ -261,36 +262,40 @@ static void test_identity_inputs(void)
 
 static void test_refusals(void)
 {
-    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
     g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
     g_autofree char *small = write_prom(dir, "small.bin", PROM_SIZE / 2);
     const char *none[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo", "-display", "none", "-S",
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-display", "none", "-S",
         "-qmp", "stdio", NULL,
     };
     const char *wrong[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", small,
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", small,
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *emu_id[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo,emu-id=4096", "-bios", prom,
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000,emu-id=4096", "-bios",
+        prom,
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *kernel[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-kernel",
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-kernel",
         prom, "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
     const char *memory[] = {
-        qtest_qemu_binary(NULL), "-M", "indigo", "-bios", prom, "-m", "48M",
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-m",
+        "48M",
         "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
 
-    assert_qtest_launch_rejected(none, "indigo: no boot PROM: pass -bios");
-    assert_qtest_launch_rejected(wrong, "indigo: the boot PROM must be "
+    assert_qtest_launch_rejected(none,
+                                 "indigo-r4000: no boot PROM: pass -bios");
+    assert_qtest_launch_rejected(wrong, "indigo-r4000: the boot PROM must be "
                                  "524288 bytes");
     assert_qtest_launch_rejected(emu_id, "emu-id must be 0 to 4095");
-    assert_qtest_launch_rejected(kernel, "indigo does not support -kernel");
-    assert_qtest_launch_rejected(memory, "indigo: memory must be one of "
+    assert_qtest_launch_rejected(kernel,
+                                 "indigo-r4000 does not support -kernel");
+    assert_qtest_launch_rejected(memory, "indigo-r4000: memory must be one of "
                                  "4, 8, 16, 32, 64, 128 MiB");
     unlink(prom);
     unlink(small);
@@ -300,12 +305,12 @@ static void test_refusals(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    qtest_add_func("/sgi-indigo/map-and-reset-fetch",
+    qtest_add_func("/sgi-indigo-r4000/map-and-reset-fetch",
                    test_map_and_reset_fetch);
-    qtest_add_func("/sgi-indigo/mc-int2-wiring", test_mc_int2_wiring);
-    qtest_add_func("/sgi-indigo/placeholders-log", test_placeholders_log);
-    qtest_add_func("/sgi-indigo/hpc1-slots", test_hpc1_slots);
-    qtest_add_func("/sgi-indigo/identity-inputs", test_identity_inputs);
-    qtest_add_func("/sgi-indigo/refusals", test_refusals);
+    qtest_add_func("/sgi-indigo-r4000/mc-int2-wiring", test_mc_int2_wiring);
+    qtest_add_func("/sgi-indigo-r4000/placeholders-log", test_placeholders_log);
+    qtest_add_func("/sgi-indigo-r4000/hpc1-slots", test_hpc1_slots);
+    qtest_add_func("/sgi-indigo-r4000/identity-inputs", test_identity_inputs);
+    qtest_add_func("/sgi-indigo-r4000/refusals", test_refusals);
     return g_test_run();
 }

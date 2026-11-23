@@ -5935,9 +5935,15 @@
       "console": "scc-serial",
       "consoles": [
         {
-          "argument": "-serial chardev:scc_a",
+          "argument": "-serial chardev:serial_1",
           "kind": "console",
-          "launcher-name": "scc-a",
+          "launcher-name": "serial-1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:serial_2",
+          "kind": "second-port",
+          "launcher-name": "serial-2",
           "node": 0
         }
       ],
@@ -5945,7 +5951,7 @@
         1
       ],
       "default-cpu-model": "R4000",
-      "default-topology": "indigo",
+      "default-topology": "indigo-r4000",
       "devices": {
         "tablet": false,
         "usb": false
@@ -5963,11 +5969,11 @@
         "size": 524288
       },
       "hostid-source": "address",
-      "id": "indigo.1",
+      "id": "indigo-r4000.1",
       "init-inputs": [],
       "install-media": [],
       "launch-recipe": "ip20",
-      "machine-options": "indigo",
+      "machine-options": "indigo-r4000",
       "memory-per-node-mib": {
         "accepted": [
           4,
@@ -5989,17 +5995,24 @@
         "id": "r4000-100-1m",
         "part": "R4000"
       },
-      "product": "indigo",
+      "product": "indigo-r4000",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [],
       "serial-lines": [
         {
-          "chardev": "scc_a",
+          "chardev": "serial_1",
           "kind": "console",
-          "name": "scc-a",
+          "name": "serial-1",
           "node": 0,
           "serial": 0
+        },
+        {
+          "chardev": "serial_2",
+          "kind": "second-port",
+          "name": "serial-2",
+          "node": 0,
+          "serial": 1
         }
       ],
       "setting-groups": [],
@@ -6010,7 +6023,7 @@
         "irix"
       ],
       "target": "mips64",
-      "topology": "indigo"
+      "topology": "indigo-r4000"
     },
     {
       "clock": {
@@ -116252,13 +116265,13 @@
       "console": 0,
       "controllers": [],
       "crossbars": [],
-      "description": "SGI Indigo (IP20)",
+      "description": "SGI Indigo R4000 (IP20)",
       "generation": "ip20",
       "io-boards": [],
       "junk-uart": -1,
       "machine-default": true,
       "modules": [],
-      "name": "indigo",
+      "name": "indigo-r4000",
       "node-populations": [
         {
           "cables": [],
@@ -116314,7 +116327,7 @@
           "slave-role": false
         }
       ],
-      "product": "indigo",
+      "product": "indigo-r4000",
       "routers": [],
       "xio-attachments": [],
       "xio-slots": []

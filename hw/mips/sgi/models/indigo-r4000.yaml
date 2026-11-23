@@ -3,5 +3,5 @@ configuration_version: 1
 layers:
 - layers/architectures/ip20.yaml
 - layers/assemblies/ip20.yaml
-- layers/modules/indigo.yaml
-- layers/products/indigo.yaml
+- layers/modules/indigo-r4000.yaml
+- layers/products/indigo-r4000.yaml

@@ -247,6 +247,8 @@ class DocsModelCheckTests(unittest.TestCase):
     def test_command_line(self):
         self.assertFlags('command', '-M origin200', '-M origin201',
                          '"-M origin201" names no machine')
+        self.assertFlags('command', '-M origin200', '-M origin200-r4000',
+                         '"-M origin200-r4000" names no machine')
         self.assertFlags('command', 'origin200-dual', 'fuel',
                          'topology ``fuel`` is not one of ``origin200``')
 

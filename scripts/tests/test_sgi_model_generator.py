@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "2836ac26cdb9a7089b18892845e3be6f10c5af11f749ef41d46fd38981ac7cdb"
+    "93967f14e71bf5915b8526824908798a578171b559fa97f54b6a9a0124c7f81d"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -675,7 +675,7 @@ class StorageTests(unittest.TestCase):
                         str(c) for c in offering["cpus-per-node"])
                     if len(same_total) > 1 else "")
                 if offering.get("launch-recipe") == "ip20":
-                    self.assertEqual(offering["machine-options"], "indigo")
+                    self.assertEqual(offering["machine-options"], "indigo-r4000")
                     self.assertEqual(offering["storage"], [])
                     self.assertEqual(offering["init-inputs"], [])
                     self.assertEqual(offering["firmware"]["kind"], "ip20-prom")
@@ -1906,7 +1906,7 @@ class FuelTests(unittest.TestCase):
             "magnum": [],
             "altix3000": ["io9-ethernet-first"],
             "prism": ["l1-type-code"],
-            "indigo": [],
+            "indigo-r4000": [],
         }
         expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
@@ -1939,7 +1939,7 @@ class FuelTests(unittest.TestCase):
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
             if row["product"] not in ("altix330", "altix350", "altix3000",
-                                      "magnum", "prism", "indigo"):
+                                      "magnum", "prism", "indigo-r4000"):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)

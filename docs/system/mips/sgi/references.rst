@@ -358,6 +358,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4790-001``
    *SGI Altix 330 System User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4790-001/pdf/007-4790-001.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-007-9065-050:
+
+``007-9065-050``
+   *IRIS Indigo Workstation Owner's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/9000/007-9065-050/pdf/007-9065-050.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-099-0123-003:
 
 ``099-0123-003``

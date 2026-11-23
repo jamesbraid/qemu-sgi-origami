@@ -60,7 +60,7 @@ static const struct {
 
 static const SGIModelNode *indigo_node(void)
 {
-    return sgi_model_find_topology("indigo")->nodes->value;
+    return sgi_model_find_topology("indigo-r4000")->nodes->value;
 }
 
 /*
@@ -145,23 +145,23 @@ static void indigo_load_prom(IndigoMachineState *s, uint64_t size)
     int64_t length;
 
     if (!machine->firmware) {
-        error_setg(&error_fatal, "indigo: no boot PROM: pass -bios");
+        error_setg(&error_fatal, "indigo-r4000: no boot PROM: pass -bios");
     }
     path = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
     if (!path) {
-        error_setg(&error_fatal, "indigo: cannot find the boot PROM '%s'",
+        error_setg(&error_fatal, "indigo-r4000: cannot find the boot PROM '%s'",
                    machine->firmware);
     }
     length = get_image_size(path, &error_fatal);
     if (length != size) {
-        error_setg(&error_fatal, "indigo: the boot PROM must be %" PRIu64
+        error_setg(&error_fatal, "indigo-r4000: the boot PROM must be %" PRIu64
                    " bytes, '%s' is %" PRId64, size, machine->firmware,
                    length);
     }
     memory_region_init_rom(&s->prom, NULL, "indigo.prom", size,
                            &error_fatal);
     if (load_image_mr(path, &s->prom) != size) {
-        error_setg(&error_fatal, "indigo: cannot read the boot PROM '%s'",
+        error_setg(&error_fatal, "indigo-r4000: cannot read the boot PROM '%s'",
                    path);
     }
     memory_region_add_subregion(get_system_memory(), INDIGO_PROM_BASE,
@@ -180,7 +180,7 @@ static void indigo_init(MachineState *machine)
     DeviceState *mc;
 
     if (machine->kernel_filename) {
-        error_setg(&error_fatal, "indigo does not support -kernel: boot "
+        error_setg(&error_fatal, "indigo-r4000 does not support -kernel: boot "
                    "through the PROM");
     }
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_ADDRESS, s->mac,
@@ -199,7 +199,7 @@ static void indigo_init(MachineState *machine)
             g_string_append_printf(sizes, "%s%" PRIu64,
                                    sizes->len ? ", " : "", accepted->value);
         }
-        error_setg(&error_fatal, "indigo: memory must be one of %s MiB",
+        error_setg(&error_fatal, "indigo-r4000: memory must be one of %s MiB",
                    sizes->str);
     }
     indigo_load_prom(s, node->flash->size);
@@ -249,7 +249,7 @@ static uint64_t indigo_default_ram(const SGIModelNode *node)
 static void indigo_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
-    const SGIModelTopology *t = sgi_model_find_topology("indigo");
+    const SGIModelTopology *t = sgi_model_find_topology("indigo-r4000");
     const SGIModelNode *node = t->nodes->value;
     const char **cpu_types = g_new0(const char *, 2);
 
@@ -276,7 +276,7 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo indigo_machine_types[] = {
     {
-        .name = MACHINE_TYPE_NAME("indigo"),
+        .name = MACHINE_TYPE_NAME("indigo-r4000"),
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(IndigoMachineState),
         .instance_finalize = indigo_instance_finalize,
