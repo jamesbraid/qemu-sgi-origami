@@ -497,7 +497,7 @@ impl Engine {
         for (k, v) in p.iter().enumerate() {
             let off = (u64::from(pos) + k as u64) * ENTRY_STRIDE;
             if off < EXEC {
-                self.write(mem, off, *v);
+                self.write_reg(mem, off, *v);
             } else {
                 self.unimp(
                     mem,
