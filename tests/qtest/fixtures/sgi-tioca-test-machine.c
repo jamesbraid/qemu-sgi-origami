@@ -1,8 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * One TIOCA, no TIO. "probe" ("r,ADDR,SIZE" / "w,ADDR,SIZE,VALUE") makes one
- * system-space access; "probe-result" and "probe-data" hold the outcome.
+ * One TIOCA, RAM as dma-memory, no TIO. "probe" ("r,ADDR,SIZE" or
+ * "w,ADDR,SIZE,VALUE") makes one system-space access: see "probe-result".
  */
 
 #include "qemu/osdep.h"
@@ -13,15 +13,18 @@
 #include "hw/ia64/sapic.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/pci-host/sgi-tioca.h"
+#include "migration/vmstate.h"
 #include "system/address-spaces.h"
 
 #define TYPE_TIOCA_TEST_MACHINE MACHINE_TYPE_NAME("x-tioca-test")
 
+#define TEST_RAM_SIZE 0x1000000
 #define TEST_TIOCA_BASE 0x100000000ULL
 
 typedef struct TiocaTestState {
     MachineState parent_obj;
 
+    MemoryRegion ram;
     uint32_t probe_result;
     uint64_t probe_data;
 } TiocaTestState;
@@ -52,11 +55,20 @@ static void tioca_test_probe(Object *obj, const char *value, Error **errp)
 
 static void tioca_test_init(MachineState *machine)
 {
+    TiocaTestState *st = TIOCA_TEST_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
     DeviceState *dev = qdev_new(TYPE_SGI_TIOCA);
+    CPUState *cpu = cpu_create(machine->cpu_type);
 
-    ia64_cpu_set_sapic_id(cpu_create(machine->cpu_type), 0);
+    ia64_cpu_set_sapic_id(cpu, 0);
+    /* The processor is only qtest's way into memory: let the bridge migrate. */
+    vmstate_unregister(VMSTATE_IF(cpu), qdev_get_vmsd(DEVICE(cpu)), cpu);
+    memory_region_init_ram(&st->ram, NULL, "tioca-test.ram", TEST_RAM_SIZE,
+                           &error_fatal);
+    memory_region_add_subregion(memory, 0, &st->ram);
     object_property_add_child(OBJECT(machine), "tioca", OBJECT(dev));
+    object_property_set_link(OBJECT(dev), "dma-memory", OBJECT(&st->ram),
+                             &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(memory, TEST_TIOCA_BASE,
                                 sysbus_mmio_get_region(SYS_BUS_DEVICE(dev),

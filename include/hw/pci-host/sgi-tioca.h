@@ -6,7 +6,7 @@
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
 
-/* One MMIO region: the corelet's 4 GiB widget space. */
+/* One MMIO region, the 4 GiB widget space. DMA goes to "dma-memory". */
 #define TYPE_SGI_TIOCA "sgi-tioca"
 OBJECT_DECLARE_SIMPLE_TYPE(SGITIOCAState, SGI_TIOCA)
 
