@@ -614,6 +614,8 @@ void sgi_bedrock_pi_gfx_return(SGIBedrockPIState *s, unsigned slot,
     g_assert(slot < SGI_BEDROCK_PI_PROCESSORS);
     above = pi_gfx_before(s, slot);
     sgi_pi_gfx_add_credits(&s->gfx, slot, credits, "sgi-bedrock-pi");
+    trace_sgi_bedrock_pi_gfx_return(s->interface, slot, credits,
+                                    s->gfx.credit[slot], s->gfx.bias[slot]);
     pi_gfx_after(s, slot, above);
     pi_gfx_release_if_above(s, slot);
 }

@@ -702,7 +702,6 @@ static void test_head_returns_only_counted_stores(void)
 static void test_ip53_odyssey_credit_return(void)
 {
     QTestState *qts = start_ip53_vpro();
-    int64_t deadline;
     const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
     const uint64_t vpro_page = vpro_fifo & UINT64_C(0xfffffe0000);
 
@@ -712,12 +711,7 @@ static void test_ip53_odyssey_credit_return(void)
     run(qts);
     stores(qts, 0, SLOT_A, vpro_fifo, 1);
     g_assert_cmpuint(credit(qts, 0, 0, 0), ==, 63);
-    /* The engine retires the store on its own thread and repays it after. */
-    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (credit(qts, 0, 1, 0) != 65) {
-        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
-        g_usleep(1000);
-    }
+    g_assert_cmpuint(credit(qts, 0, 1, 0), ==, 65);
     qtest_quit(qts);
 }
 
@@ -865,17 +859,36 @@ static void test_ip53_fifo_store_while_another_waits(void)
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
         g_usleep(1000);
     }
-    /* The engine repays a store as it retires it: five wait on the slice. */
-    g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 95);
+    g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 100);
     g_assert_cmpuint(qtest_readq(qts, mailbox(0, SLOT_A)), !=, 0);
 
     vpro_set(qts, "x-test-hold-slice-ms", 0);
     stores_wait(qts, 0, SLOT_A);
-    deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
-    while (credit(qts, 0, 0, 1) != 100) {
-        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
-        g_usleep(1000);
-    }
+    qtest_quit(qts);
+}
+
+/*
+ * A FIFO word is credited as the FIFO takes it, so a burst past the 188
+ * credits IRIX 6.5.30 leaves above its bias stays above it while held.
+ */
+static void test_ip53_counted_burst_stays_above_bias(void)
+{
+    QTestState *qts = start_ip53_vpro();
+    const uint64_t vpro_fifo = UINT64_C(0x920000000c110000);
+    const uint64_t vpro_page = vpro_fifo & UINT64_C(0xfffffe0000);
+
+    prime(qts, 0, 0, 1, PAGE_ENABLE | vpro_page, 256);
+    qtest_writeq(qts, reg(0, 0, PI_GFX_BIAS(1)), 68);
+    map(qts, 0, MAP(0, 0, 1, 12));
+    run(qts);
+    vpro_set(qts, "x-test-hold-slice-ms", 15000);
+    stores(qts, 0, SLOT_C, vpro_fifo, 1);
+    g_usleep(300 * 1000);
+
+    stores(qts, 0, SLOT_B, vpro_fifo, 200);
+    g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 256);
+    g_assert_cmphex(qtest_readq(qts, reg(0, 0, PI_PENDING_0)) & 6, ==, 0);
+    vpro_set(qts, "x-test-hold-slice-ms", 0);
     qtest_quit(qts);
 }
 
@@ -919,10 +932,9 @@ static void test_routed_node_access_while_another_waits(void)
 }
 
 /*
- * A counted store that finds the FIFO full waits with the big lock let go.
- * Another processor's uncounted store then changes who the engine charges
- * the next accepted store to, so the waiting one must say where it comes
- * from again on each try, or its credit is never returned.
+ * A counted store that finds the FIFO full waits with the big lock let go,
+ * and gets its credit once the FIFO takes it, though another processor's
+ * uncounted store reaches the full FIFO meanwhile.
  */
 static void test_ip53_credit_source_across_a_wait(void)
 {
@@ -944,6 +956,8 @@ static void test_ip53_credit_source_across_a_wait(void)
     /* A, uncounted, stores to the full FIFO too. */
     stores_start(qts, 0, SLOT_A, vpro_fifo, 1);
     g_usleep(300 * 1000);
+    /* B's waiting store holds its credit until the queue takes it. */
+    g_assert_cmpuint(credit(qts, 0, 0, 1), ==, 99);
     vpro_set(qts, "x-test-hold-slice-ms", 0);
     stores_wait(qts, 0, SLOT_B);
     stores_wait(qts, 0, SLOT_A);
@@ -1019,6 +1033,8 @@ int main(int argc, char **argv)
                    test_ip53_host_credit_return);
     qtest_add_func("sn1/pi-gfx/ip53-odyssey-credit-return",
                    test_ip53_odyssey_credit_return);
+    qtest_add_func("sn1/pi-gfx/ip53-counted-burst-stays-above-bias",
+                   test_ip53_counted_burst_stays_above_bias);
     qtest_add_func("sn1/pi-gfx/ip53-fifo-store-while-another-waits",
                    test_ip53_fifo_store_while_another_waits);
     qtest_add_func("sn1/pi-gfx/ip53-credit-source-across-a-wait",
