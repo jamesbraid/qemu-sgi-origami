@@ -39,8 +39,9 @@ pub const CAUSE_PACKET: u32 = 1 << 30;
 pub const CAUSE_IDLE: u32 = 1 << 29;
 pub const CAUSE_LINE_MASK: u32 = CAUSE_PACKET | CAUSE_IDLE;
 
-/// A node is a 32-byte header unit and then `units` units of packets.
-pub const NODE_LINK_OFFSET: u64 = 8;
+/// A node is a 32-byte header unit, whose first dword is the link word, and
+/// then `units` units of packets.
+pub const NODE_LINK_OFFSET: u64 = 0;
 pub const NODE_DATA_OFFSET: u64 = 0x20;
 pub const UNIT: u64 = 32;
 pub const LINK_OWNED: u32 = 1;
@@ -104,3 +105,29 @@ pub const TYPE_GLYPH: u32 = 8;
 pub const FRONT_BUFFER_ID: usize = 2;
 /// The CPU's windows onto buffers: 16 MiB each, rows this many bytes apart.
 pub const APERTURE_PITCH: u64 = 0x2000;
+
+/// The saved-state node holds 208 dwords: the model's state as packets, then
+/// the texture-window bias packet at dwords 199 to 201 and the long chain
+/// packet at 202 to 205, which the driver writes.
+pub const SAVED_STATE_DWORDS: usize = 202;
+pub const BIAS_DWORD: usize = 199;
+
+/// Whole packet headers, for the saved state.
+pub mod header {
+    pub const DRAW_FLAGS: u32 = 0x0021_0020;
+    pub const BIAS: u32 = 0x0423_0040;
+    pub const POLY_STIPPLE: u32 = 0x04a4_2040;
+    pub const LINE_PATTERN: u32 = 0x0484_1020;
+    pub const LINE_REPEAT: u32 = 0x0464_0020;
+    pub const PRIM_MODE: u32 = 0x1800_2020;
+    pub const COLOUR: u32 = 0x18e8_4020;
+    pub const MODE: u32 = 0x8000_3020;
+    pub const SCISSOR: u32 = 0x84e4_4040;
+    pub const COLOUR_FORMAT: u32 = 0x91aa_0020;
+    pub const BACKGROUND: u32 = 0x91ca_1020;
+    pub const TEX_ENV: u32 = 0x91ea_2040;
+    pub const COLOUR_TEST: u32 = 0x924a_5040;
+    pub const LOGIC_OP: u32 = 0x92ca_9020;
+    pub const TEX_PARAM: u32 = 0x93cc_0080;
+    pub const ORIGIN: u32 = 0x9845_b020;
+}
