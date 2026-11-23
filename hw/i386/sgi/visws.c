@@ -33,6 +33,7 @@
 #include "sgi-piix4.h"
 #include "sgi-arsenic.h"
 #include "sgi-cobalt.h"
+#include "sgi-cobalt-engine.h"
 #include "sgi-lithium.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
@@ -214,6 +215,7 @@ static void visws_init(MachineState *machine)
     DeviceState *lithium = qdev_new(TYPE_SGI_LITHIUM);
     DeviceState *audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
     DeviceState *arsenic = qdev_new(TYPE_SGI_ARSENIC);
+    DeviceState *engine = qdev_new(TYPE_SGI_COBALT_ENGINE);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
     SysBusDevice *lbd = SYS_BUS_DEVICE(lithium);
@@ -309,6 +311,15 @@ static void visws_init(MachineState *machine)
                     SGI_ARSENIC_RETRACE_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(arsenic), 0,
                        qdev_get_gpio_in(cobalt, SGI_ARSENIC_RETRACE_LINE));
+
+    object_property_add_child(OBJECT(machine), "engine", OBJECT(engine));
+    object_property_set_link(OBJECT(engine), "dma-memory", OBJECT(memory),
+                             &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_REGS,
+                    SGI_COBALT_ENGINE_REGS_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(engine), 0,
+                       qdev_get_gpio_in(cobalt, SGI_COBALT_ENGINE_LINE));
 
     bus_a = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_A);
     bus_b = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_B);

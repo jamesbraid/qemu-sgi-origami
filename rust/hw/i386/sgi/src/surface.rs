@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Buffer descriptors and the translation table: where a pixel lives.
+
+use crate::regs::{TLB_ENTRIES, UNIT};
+
+const PAGE: u64 = 4096;
+
+/// One buffer descriptor, decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desc {
+    first_slot: u32,
+    tiles_per_row: u32,
+    row_bytes: u32,
+    tile_bytes: u32,
+    /// The buffer is a run of tiles with no tiling inside it.
+    flat: bool,
+}
+
+impl Desc {
+    pub fn decode(word: u32) -> Option<Desc> {
+        let pages_log4 = (word >> 10) & 7;
+        if pages_log4 > 4 {
+            return None;
+        }
+        Some(Desc {
+            first_slot: word >> 21,
+            tiles_per_row: (word >> 14) & 0x7f,
+            row_bytes: if word & (1 << 13) != 0 { 512 } else { 128 },
+            tile_bytes: u32::try_from(PAGE << (2 * pages_log4)).ok()?,
+            flat: word & (1 << 9) != 0,
+        })
+    }
+
+    /// Bytes in one pixel row, the pitch when the buffer is addressed flat.
+    pub fn pitch(&self) -> u64 {
+        u64::from(self.tiles_per_row) * u64::from(self.row_bytes)
+    }
+}
+
+/// A descriptor with the table it names tiles in. `flat` addresses the
+/// buffer as rows `pitch` bytes apart, one after the other through its tiles.
+pub struct Surface<'a> {
+    desc: Desc,
+    tlb: &'a [u64; TLB_ENTRIES],
+    flat: bool,
+}
+
+impl<'a> Surface<'a> {
+    pub fn new(desc: Desc, tlb: &'a [u64; TLB_ENTRIES], flat: bool) -> Surface<'a> {
+        Surface {
+            desc,
+            tlb,
+            flat: flat || desc.flat,
+        }
+    }
+
+    fn tile_base(&self, slot: u64) -> Option<u64> {
+        let entry = self.tlb.get(usize::try_from(slot).ok()?)?;
+        Some((entry & 0xff_ffff) << 12)
+    }
+
+    /// The physical address of byte `x` of row `y`, and how many bytes from
+    /// there lie in the same tile row.
+    pub fn locate(&self, x: u32, y: u32) -> Option<(u64, u64)> {
+        let d = &self.desc;
+        if self.flat {
+            let offset = u64::from(y) * d.pitch() + u64::from(x);
+            return self.locate_offset(offset);
+        }
+        let tx = x / d.row_bytes;
+        if tx >= d.tiles_per_row {
+            return None;
+        }
+        let rows_per_tile = d.tile_bytes / d.row_bytes;
+        let slot = u64::from(d.first_slot)
+            + u64::from(y / rows_per_tile) * u64::from(d.tiles_per_row)
+            + u64::from(tx);
+        let in_row = x % d.row_bytes;
+        let base = self.tile_base(slot)?;
+        let at = u64::from(y % rows_per_tile) * u64::from(d.row_bytes) + u64::from(in_row);
+        Some((base + at, u64::from(d.row_bytes - in_row)))
+    }
+
+    /// The same for a byte offset into the buffer taken as one flat run.
+    pub fn locate_offset(&self, offset: u64) -> Option<(u64, u64)> {
+        let tile = u64::from(self.desc.tile_bytes);
+        let base = self.tile_base(u64::from(self.desc.first_slot) + offset / tile)?;
+        Some((base + offset % tile, tile - offset % tile))
+    }
+}
+
+/// Position in 32-byte units to a byte offset in the packet pool.
+pub fn unit_offset(pos: u32) -> u64 {
+    u64::from(pos) * UNIT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tlb_with(entries: &[(usize, u64)]) -> Box<[u64; TLB_ENTRIES]> {
+        let mut t = Box::new([0u64; TLB_ENTRIES]);
+        for &(i, v) in entries {
+            t[i] = v;
+        }
+        t
+    }
+
+    /// First slot 4, 3 tiles of 512-byte rows, 16 pages (64 KB) a tile.
+    fn screen() -> Desc {
+        Desc::decode((4 << 21) | (3 << 14) | (1 << 13) | (2 << 10)).unwrap()
+    }
+
+    #[test]
+    fn tiled_address() {
+        let tlb = tlb_with(&[(4, 0x100), (5, 0x200), (6, 0x300), (7, 0x400)]);
+        let s = Surface::new(screen(), &tlb, false);
+        assert_eq!(s.locate(0, 0), Some((0x100_000, 512)));
+        // Second tile column, third row.
+        assert_eq!(s.locate(512 + 7, 2), Some((0x200_000 + 2 * 512 + 7, 505)));
+        // Row 128 is the first row of the next tile row.
+        assert_eq!(s.locate(0, 128), Some((0x400_000, 512)));
+        // Past the last tile column.
+        assert_eq!(s.locate(3 * 512, 0), None);
+    }
+
+    #[test]
+    fn flat_address_crosses_tiles() {
+        let tlb = tlb_with(&[(0, 0x10), (1, 0x80)]);
+        // 4 KB tiles, 32 tiles of 128 bytes a row: one page a row.
+        let d = Desc::decode((32 << 14) | (1 << 9)).unwrap();
+        let s = Surface::new(d, &tlb, false);
+        assert_eq!(s.locate(5, 0), Some((0x10_005, 4091)));
+        assert_eq!(s.locate(5, 1), Some((0x80_005, 4091)));
+    }
+
+    #[test]
+    fn bad_page_size() {
+        assert!(Desc::decode(5 << 10).is_none());
+    }
+}
