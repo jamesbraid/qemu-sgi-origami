@@ -186,6 +186,13 @@ static void board_revision(const void *data)
     qtest_outb(qts, 0xfc8, 1);
     qtest_outb(qts, 0xfc9, qtest_inb(qts, 0xfc9) | 0x80);
     g_assert_cmphex(qtest_inb(qts, 0xfc0) & 0x7f, ==, 0x11);
+    /*
+     * The PROM puts the SMBus at 0xfd0. It is not 64-byte aligned, so it
+     * must not cover the Super I/O's GPIO and power management ports.
+     */
+    port_write(qts, cfg(0, 4, 3, 0x90), 0xfd1);
+    port_write(qts, cfg(0, 4, 3, 0xd0), 0x090000);
+    g_assert_cmphex(qtest_inb(qts, 0xfc0) & 0x7f, ==, 0x11);
     qtest_quit(qts);
 }
 
