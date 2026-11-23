@@ -500,9 +500,9 @@ static void test_placeholders(void)
 
     /* A polling loop logs once; a walk through the DSP memory is capped. */
     for (int i = 0; i < 1000; i++) {
-        g_assert_cmphex(rd(qts, HPC1_SCSI_CTRL_OFFSET), ==, 0);
+        g_assert_cmphex(rd(qts, HPC1_SCSI_FIFO_PTR_OFFSET), ==, 0);
     }
-    wr(qts, HPC1_SCSI_CTRL_OFFSET, 0);
+    wr(qts, HPC1_SCSI_FIFO_PTR_OFFSET, 0);
     for (unsigned off = 0x60000; off < 0x70000; off += 4) {
         wr(qts, off, 0xffffff);
     }
@@ -510,8 +510,8 @@ static void test_placeholders(void)
     qtest_writeb(qts, HPC1 + 0x1c7, 0x5a);
     g_assert_cmphex(qtest_readb(qts, HPC1 + 0x1c7), ==, 0x5a);
     text = finish_log(qts, log);
-    g_assert_cmpuint(count(text, "read at 0x94: Unimplemented"), ==, 1);
-    g_assert_cmpuint(count(text, "write at 0x94: Unimplemented"), ==, 1);
+    g_assert_cmpuint(count(text, "read at 0x98: Unimplemented"), ==, 1);
+    g_assert_cmpuint(count(text, "write at 0x98: Unimplemented"), ==, 1);
     g_assert_cmpuint(count(text, "sgi-hpc1:"), <=, 258);
     g_assert_cmpuint(count(text, "further refused accesses"), ==, 1);
 }

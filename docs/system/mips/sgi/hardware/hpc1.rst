@@ -20,9 +20,10 @@ real-time clock, the interrupt controller, the boot :term:`PROM` and the DSP
 memory) and holds the byte that bit-bangs the serial EEPROM. QEMU models the
 part of it that the stock PROM's first power-on tests need as ``sgi-hpc1``, a
 Rust sysbus device in ``rust/hw/misc/sgi-hpc1``: the endian and revision
-byte, the parallel channel's buffer pointer, the auxiliary byte with the
-console LED and the EEPROM, and the board revision word. Everything else in
-its window is a logged placeholder. The ``indigo-r4000`` machine maps the device
+byte, the parallel channel's buffer pointer, the SCSI DMA channel, the
+auxiliary byte with the console LED and the EEPROM, and the board revision
+word. Everything else in its window is a logged placeholder. The
+``indigo-r4000`` machine maps the device
 at physical ``0x1fb80000`` and two empty copies at the other controller
 slots.
 
@@ -38,6 +39,11 @@ R3000 board's other differences are outside this page.
 
 Sources
 =======
+
+The SCSI channel and the chip's two ports are from the reviewed pages of the
+chips repository, ``devices/hpc1`` at commits ``344122be`` (registers) and
+``7cb33444`` (page and questions) and ``devices/wd33c93`` at ``4dfe381e``;
+the rest of this page still follows the draft below.
 
 Reverse-engineering notes, read for this page at commit
 ``7cb33444f50b31a035524f484dbcd6f13eeedf4a`` of the chips repository:
@@ -116,11 +122,15 @@ a read returns zero and a write is dropped, and each is logged
      - placeholder
      - *software expectation* for the offsets; *unknown* for what ten of
        the registers do
-   * - ``0x88``-``0x9c``
-     - SCSI channel
-     - placeholder
-     - *software expectation* for ``0x88``-``0x94``, *inferred* for
-       ``0x98`` and ``0x9c``
+   * - ``0x88``-``0x94``
+     - SCSI channel byte count, current buffer pointer, next descriptor
+       pointer and control
+     - see :ref:`sgi-hpc1-scsi`
+     - *software expectation*
+   * - ``0x98``, ``0x9c``
+     - SCSI channel FIFO pointer and FIFO data port
+     - placeholder (:ref:`sgi-hpc1-scsi`)
+     - *software expectation*
    * - ``0xa8``, ``0xb0``, ``0xb4``, ``0xb8``, ``0xbc``
      - parallel channel byte count, next descriptor, control, FIFO status
        and configuration
@@ -141,7 +151,7 @@ a read returns zero and a write is dropped, and each is logged
      - *software expectation*
    * - ``0x120``, ``0x124``
      - the SCSI chip's address and data ports
-     - placeholder
+     - the :doc:`wd33c93` answers over the window
      - *software expectation*
    * - ``0x134``
      - parallel port status
@@ -387,19 +397,85 @@ Migration carries all of them, including a cycle in progress, in version 1
 of the device's state. The ``present`` and ``board-rev`` properties are
 configuration and are not migrated.
 
+.. _sgi-hpc1-scsi:
+
+SCSI channel
+============
+
+The channel moves the WD33C93's data between memory and the chip. Software
+writes the physical address of the first descriptor to ``+0x90`` and then the
+control register ``+0x94``: ``0x90`` for a transfer to memory and ``0x80`` for
+a transfer to the device; the channel follows the chain by itself
+(*software expectation*). The stock :term:`PROM` clears the control register at
+:src:`ip20-prom-4.0.5 0xbfc00974` (*software expectation*). Control
+bit 0 resets the channel and the chip, bit 1 flushes, bit 4 is the direction
+and bit 7 reads one while the channel runs (*software expectation*).
+
+A descriptor is three 32-bit words in a slot of 16 bytes: word 0 holds the
+byte count in bits 12 to 0, word 1 the buffer address in bits 27 to 0 and the
+end-of-chain flag in bit 31, and word 2 the next descriptor's address in bits
+27 to 0 (*software expectation*). The words are in the byte order the endian
+register's SCSI bit selects. The 4.0.5D PROM spaces its descriptors 12 bytes
+apart and the 4.0.5G PROM and the IRIX kernel 16 (*software expectation*); the
+model follows each descriptor's own next pointer and so takes both
+(*inferred*: that the hardware reads the next pointer is the notes' reading of
+the drivers).
+
+The model implements the channel as follows (*approximation* for each, since
+the notes grade the rest *unknown*):
+
+- A write of the control register with bit 7 set while it is clear loads the
+  descriptor at the next descriptor pointer; the byte count and current
+  buffer pointer registers then show the descriptor being moved. A write with
+  the flush or reset bit set clears bit 7 and the bits do not stick.
+- The chip asks for bytes and the channel moves them, in the control register's
+  direction, one descriptor after another. When the last descriptor's count
+  is used up bit 7 clears. The chip waits when the channel is not running.
+- A direction that differs from the chip's, an unreadable descriptor or buffer,
+  or a chain that ends before the chip has what it wants stops the channel and
+  is logged. So does a chain of more than 16 descriptors in a row with no
+  bytes, such as one that points at itself: the notes name no limit
+  (*approximation*). The chip then waits, as for any stopped channel, until
+  software starts the channel again.
+- The channel raises no interrupt; the chip's interrupt reaches the
+  interrupt controller itself (*software expectation*, the notes). The
+  channel drives two lines to the chip: the control register's reset bit, and
+  a line that is high while the channel runs.
+- ``+0x98`` is the channel's FIFO pointer and ``+0x9c`` its FIFO data port
+  (*software expectation*). The IRIX 5.3 IP12 kernel's SCSI DMA flush routine,
+  at ``0x800062e0`` in that kernel image, reads the halfword at ``+0x98`` and
+  masks it with ``0x7f`` for the byte count left in the channel FIFO (``lhu``
+  at ``0x80006324``, ``andi`` at ``0x8000632c``). When the count is 1 to 3 it
+  reads one word at ``+0x9c`` to drain the leftover bytes (``lw`` at
+  ``0x8000634c``). The channel record holds ``0xbfb80098`` and ``0xbfb8009c``.
+  A big-endian halfword read at ``+0x98`` returns bits 31:16 of the slot, so
+  the count is bits 22:16 of the word, as the chips notes give it. No store to
+  either register was found in the DMA-control routines read; a whole-kernel
+  search was not done. NetBSD's ``hpcreg.h`` defines ``HPC1_SCSI0_DMACFG`` at
+  ``+0x98`` and ``HPC1_SCSI0_DEV`` at ``+0x9c`` but no NetBSD code uses either,
+  so they say nothing about what the registers do. The model keeps both as
+  placeholders: a read returns zero, so the flush routine finds no bytes left,
+  which is what the model's DMA, which holds no FIFO, always leaves
+  (*approximation*: a real channel can hold up to 127 bytes, and the model
+  returns no count or data). The kernel's three channel bases are
+  ``0xbfb80000``, ``0xbfb00000`` and ``0xbf980000``; which physical window each
+  sits on is *unknown*.
+- The descriptors are not written back: what moved shows in the count and
+  pointer registers only.
+
 .. _sgi-hpc1-model-limits:
 
 Model limits
 ============
 
-- No DMA channel runs. The Ethernet, SCSI and parallel channels, the DSP
-  interface and the DSP memory are placeholders, so the PROM's SCSI, DSP and
+- Only the SCSI channel moves data. The Ethernet and parallel channels, the
+  DSP interface and the DSP memory are placeholders, so the PROM's DSP and
   Ethernet paths see zeros.
-- The chips behind the window are placeholders: the SCSI chip's ports, the
-  Ethernet chip and the headphone converters. On the ``indigo-r4000`` machine the
-  stock PROM's first accesses to them are at ``+0x1b0``, ``+0xd33``,
-  ``+0xd37``, ``+0x94``, ``+0x122``, ``+0x126``, ``+0x5f`` and ``+0x5b``, and
-  it then reaches the DSP memory at ``+0x60000``.
+- The chips behind the window other than the SCSI chip, the serial
+  controllers and the real-time clock are placeholders: the Ethernet chip and
+  the headphone converters. On the ``indigo-r4000`` machine the stock PROM's
+  first accesses to them are at ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0x5f``
+  and ``+0x5b``, and it then reaches the DSP memory at ``+0x60000``.
 - The stock PROM reads the EEPROM and writes it back on the model, but has
   not reached the board revision word, which the qtest alone checks.
 - Everything the notes grade *unknown* stays a placeholder or a refusal: the
@@ -424,5 +500,6 @@ reference model of the part kept in the test, the LED and the pins of the
 auxiliary byte, the board revision word and its property, the bus error of
 a guarded access to an empty slot and not to the first controller, the
 once-only and capped placeholder log, and a migration in the middle of a
-read instruction. ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's
-other placeholders.
+read instruction. ``tests/qtest/sgi-wd33c93-test.c`` drives the SCSI
+channel's registers and descriptor chains. ``tests/qtest/sgi-indigo-r4000-test.c``
+checks the machine's other placeholders.

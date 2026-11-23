@@ -19,7 +19,10 @@ use system::{
 };
 use util::prelude::*;
 
-use crate::state::{Note, Regs, WINDOW};
+use crate::{
+    scsi_dma::ScsiDma,
+    state::{Note, Regs, WINDOW},
+};
 
 ::trace::include_trace!("hw_misc");
 
@@ -57,6 +60,9 @@ pub struct Hpc1State {
     iomem: MemoryRegion,
     regs: Migratable<BqlRefCell<Regs>>,
     logged: BqlRefCell<Logged>,
+    scsi: Migratable<BqlRefCell<ScsiDma>>,
+    /// Sysbus interrupts: 0 holds the SCSI chip in reset, 1 says its DMA runs.
+    scsi_out: [InterruptSource; 2],
     /// False for a slot with no controller in it.
     #[property(default = true)]
     present: bool,
@@ -86,10 +92,29 @@ impl Hpc1State {
         log_ln!(kind, "sgi-hpc1: {what} at {off:#x}: {note:x?}");
     }
 
+    /// Run @f on the SCSI channel, then drive its lines from what changed.
+    fn scsi_edit<R>(&self, f: impl FnOnce(&mut ScsiDma) -> R) -> R {
+        let before = self.scsi.borrow().lines();
+        let result = f(&mut self.scsi.borrow_mut());
+        let after = self.scsi.borrow().lines();
+        for (n, (was, now)) in [(before.0, after.0), (before.1, after.1)]
+            .into_iter()
+            .enumerate()
+        {
+            if was != now {
+                self.scsi_out[n].set(now);
+            }
+        }
+        result
+    }
+
     fn read(&self, off: hwaddr, size: u32) -> Option<u32> {
         if !self.present {
             trace::trace_sgi_hpc1_empty_slot(off, false);
             return None;
+        }
+        if ScsiDma::handles(off) {
+            return Some(self.scsi.borrow().read(off, size));
         }
         let (value, note) = self.regs.borrow().read(off, size, self.board_rev);
         trace::trace_sgi_hpc1_access(false, off, size, value);
@@ -103,6 +128,13 @@ impl Hpc1State {
             return false;
         }
         trace::trace_sgi_hpc1_access(true, off, size, value);
+        if ScsiDma::handles(off) {
+            let little = self.regs.borrow().scsi_little();
+            if let Some(why) = self.scsi_edit(|d| d.write(off, size, value, little)) {
+                log_ln!(Log::GuestError, "sgi-hpc1: SCSI channel at {off:#x}: {why}");
+            }
+            return true;
+        }
         let mut regs = self.regs.borrow_mut();
         let led = regs.led();
         let note = regs.write(off, size, value);
@@ -129,10 +161,15 @@ impl Hpc1State {
         }
         uninit_field_mut!(*this, regs).write(Default::default());
         uninit_field_mut!(*this, logged).write(Default::default());
+        uninit_field_mut!(*this, scsi).write(Default::default());
+        uninit_field_mut!(*this, scsi_out).write(Default::default());
     }
 
     fn post_init(&self) {
         self.init_mmio(&self.iomem);
+        for irq in &self.scsi_out {
+            self.init_irq(irq);
+        }
     }
 
     fn realize(&self) -> util::Result<()> {
@@ -142,6 +179,7 @@ impl Hpc1State {
 
     fn reset_hold(&self, _type: ResetType) {
         self.regs.borrow_mut().reset();
+        self.scsi_edit(ScsiDma::reset);
     }
 
     fn class_init(klass: &mut <Self as ObjectType>::Class) {
@@ -208,6 +246,29 @@ unsafe extern "C" fn hpc1_write(
     }
 }
 
+/// Move up to `len` bytes of the SCSI chip's data through the channel and
+/// return how many moved; fewer means the channel stopped.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1 and `buf` to `len` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_scsi_dma(
+    s: *const Hpc1State,
+    buf: *mut u8,
+    len: u32,
+    to_memory: bool,
+) -> u32 {
+    // SAFETY: the caller passes a valid device and buffer.
+    let (s, buf) = unsafe { (&*s, std::slice::from_raw_parts_mut(buf, len as usize)) };
+    let little = s.regs.borrow().scsi_little();
+    let (moved, note) = s.scsi_edit(|d| d.transfer(little, buf, to_memory));
+    if let Some(why) = note {
+        log_ln!(Log::GuestError, "sgi-hpc1: SCSI DMA: {why}");
+    }
+    moved as u32
+}
+
 qom_isa!(Hpc1State: SysBusDevice, DeviceState, Object);
 
 unsafe impl ObjectType for Hpc1State {
@@ -230,6 +291,7 @@ const VMSTATE_SGI_HPC1: VMStateDescription<Hpc1State> =
         .minimum_version_id(1)
         .fields(vmstate_fields! {
             vmstate_of!(Hpc1State, regs),
+            vmstate_of!(Hpc1State, scsi),
         })
         .build();
 

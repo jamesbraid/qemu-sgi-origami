@@ -603,7 +603,9 @@ def _scsi_adapters_for(topology: dict,
                  **({"boot-target": 1} if index == 0 else {})}
                 for index, last in enumerate((6, 15))]
     if topology["generation"] == "IP20":
-        return []
+        # The WD33C93's bus; the host adapter takes ID 0.
+        return [{"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 8)),
+                 "boot-target": 1}]
     if topology["generation"] == "IA64":
         # One adapter per fitted riser or base I/O card, one bus per
         # channel; the PROM boots the first channel.

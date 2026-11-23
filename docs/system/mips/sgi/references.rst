@@ -1518,6 +1518,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``usenet-slrndi91sn``
    *comp.sys.sgi.hardware, 2005-09-11, Message-ID <slrndi91sn.313.wilhelm.greiner@sammy.erwo.net>*. Usenet. Capture, cited by line. Message-ID ``<slrndi91sn.313.wilhelm.greiner@sammy.erwo.net>``. Public web page; may be quoted.
 
+.. _sgi-ref-wd-wd33c93a-nov1990:
+
+``wd-wd33c93a-nov1990``
+   *WD33C93A SCSI Bus Interface Controller Data Sheet and Application Notes, November 1990*. Western Digital. Part datasheet, cited by section. `<https://bitsavers.trailing-edge.com/components/westernDigital/WD33C93A_Data_Sheet_and_Application_Notes_Nov1990.pdf>`__ SHA-256 ``1513852c994336439ecca41c7111d7ea18e9fb5241a9d571d87f7489b0edda18``. Published; may be quoted.
+
 .. _sgi-ref-wtc-1002:
 
 ``wtc-1002``

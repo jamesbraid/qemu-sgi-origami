@@ -110,3 +110,9 @@ config VHOST_USER_SCSI
 # Block length consistency for a CD-ROM on the SGI host adapters.
 config SGI_SCSI_CD
     bool
+
+# The Indigo's SCSI controller.
+config WD33C93
+    bool
+    select SCSI
+    select SGI_SCSI_CD

@@ -2,9 +2,9 @@
 /* Copyright (c) 2026 James Braid */
 /*
  * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
- * memory, the interrupt controller, the first HPC1, its serial controllers,
- * its real-time clock and the stock boot PROM. The other chips behind the
- * HPC1 are placeholders that log every guest access.
+ * memory, the interrupt controller, the first HPC1 with its serial and SCSI
+ * controllers, its real-time clock and the stock boot PROM. The other chips
+ * behind the HPC1 are placeholders that log every guest access.
  * Parts the catalogue lists come from it; the board is described in
  * docs/system/mips/sgi/ip20.rst.
  */
@@ -21,14 +21,17 @@
 #include "hw/core/or-irq.h"
 #include "hw/core/qdev.h"
 #include "hw/core/sysbus.h"
+#include "hw/misc/sgi-hpc1.h"
 #include "hw/misc/sgi-mc.h"
 #include "hw/misc/unimp.h"
+#include "hw/scsi/wd33c93.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
 #include "system/rtc.h"
 #include "system/runstate.h"
 #include "system/system.h"
 #include "target/mips/cpu.h"
+#include "hw/mips/sgi/sgi-board-cdrom.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-storage.h"
@@ -51,6 +54,9 @@
 #define INDIGO_RTC_OFFSET 0xe00
 /* INT2 local 0 bit 5 takes the blocks' interrupts, ORed. */
 #define INDIGO_INT2_SERIAL 5
+/* The WD33C93's two byte ports, and its interrupt in INT2 local 0. */
+#define INDIGO_SCSI_OFFSET 0x120
+#define INDIGO_INT2_SCSI 2
 /* The second and third HPC1 slots, empty on this model. */
 #define INDIGO_HPC1_SECOND_BASE 0x1fb00000ULL
 #define INDIGO_HPC1_THIRD_BASE  0x1f980000ULL
@@ -168,6 +174,25 @@ static void indigo_create_rtc(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(rtc), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(rtc), 0,
                     INDIGO_HPC1_BASE + INDIGO_RTC_OFFSET);
+}
+
+/* The SCSI controller over the first HPC1's window; INT2 local 0 bit 2. */
+static void indigo_create_scsi(MachineState *machine, DeviceState *int2)
+{
+    DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
+                                                             "hpc1"));
+    DeviceState *chip = qdev_new(TYPE_WD33C93);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(chip);
+
+    object_property_add_child(OBJECT(machine), "scsi", OBJECT(chip));
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, INDIGO_HPC1_BASE + INDIGO_SCSI_OFFSET);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(int2, INDIGO_INT2_SCSI));
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_SCSI_RESET,
+                       qdev_get_gpio_in(chip, WD33C93_GPIO_RESET));
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_SCSI_DMA_RUN,
+                       qdev_get_gpio_in(chip, WD33C93_GPIO_DMA_RUN));
+    wd33c93_set_dma(WD33C93(chip), sgi_hpc1_scsi_dma, hpc1);
 }
 
 static void indigo_cpu_reset(void *opaque)
@@ -314,6 +339,7 @@ static void indigo_init(MachineState *machine)
     int2 = indigo_create_int2(machine, cpu, mc);
     indigo_create_scc(machine, int2);
     indigo_create_rtc(machine);
+    indigo_create_scsi(machine, int2);
 }
 
 static uint64_t indigo_default_ram(const SGIModelNode *node)
@@ -360,6 +386,7 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
                 oc, offsetof(IndigoMachineState, storage), item->value->name);
         }
     }
+    sgi_board_cdrom_class_init(mc);
     mc->no_serial = true;
     mc->no_parallel = true;
     mc->no_floppy = true;
