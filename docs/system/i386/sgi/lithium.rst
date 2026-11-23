@@ -376,8 +376,9 @@ apply, are *unknown*. The model maps a bus
 master's address to the same physical address for any address below
 ``0x80000000`` and does not forward bus master accesses above that
 (*approximation*). Peer access between the two buses is *unknown* and the
-model refuses it. A read of PCI memory that nothing claims returns 0
-(*approximation*).
+model refuses it. A read of PCI memory that nothing claims returns all ones,
+the value a PCI master abort gives on a read (*approximation*: the standard
+behaviour is assumed, and no source describes what the bridges return).
 
 PCI-to-PCI bridges and resources are assigned by software. The PROM assigns
 every base address register and bridge window itself through ports ``0xcf8``
@@ -568,7 +569,7 @@ it.
        a cycle for another bridge's bus
      - *unknown*
      - The specification or a reviewed PROM reading
-   * - Error reporting, parity, master abort, unclaimed PCI memory reading 0
+   * - Error reporting, parity, master abort, unclaimed PCI memory reading all ones
      - *approximation*
      - The specification
    * - PCI memory and I/O windows for a machine other than the 320 export
