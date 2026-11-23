@@ -10,37 +10,37 @@
 #include "../../hw/i386/sgi/cobalt.h"
 #include "../../hw/i386/sgi/cobalt_mc.h"
 
-#define CPU 0xc2000000ULL
-#define PB_REVISION (CPU + A_CPU_REV)
-#define PB_CONTROL (CPU + A_CPU_CTRL)
-#define PB_RESET (CPU + A_CPU_RESET)
-#define PB_STATUS (CPU + A_CPU_STAT)
-#define PB_RELOAD (CPU + A_CPU_TIMEVAL)
-#define PB_COUNT (CPU + A_CPU_TIMECUR)
-#define PB_CACHEOP (CPU + A_CPU_CACHEOP_CTL)
-#define PB_CACHEOP_ADDR (CPU + A_CPU_CACHEOP_ADDR)
-#define PB_CACHEOP_BUSY (CPU + A_CPU_CACHEOP_BUSY)
-#define CTL_RUN R_CPU_CTRL_TIMER_RUN_MASK
-#define CTL_MASK R_CPU_CTRL_TIMER_MASK_MASK
-#define STATUS_TIMER R_CPU_STAT_TIMER_INTR_MASK
+#define CPU ((uint64_t)COBALT_CPU_PHYS)
+#define PB_REVISION (CPU + A_COBALT_CPU_REV)
+#define PB_CONTROL (CPU + A_COBALT_CPU_CTRL)
+#define PB_RESET (CPU + A_COBALT_CPU_RESET)
+#define PB_STATUS (CPU + A_COBALT_CPU_STAT)
+#define PB_RELOAD (CPU + A_COBALT_CPU_TIMEVAL)
+#define PB_COUNT (CPU + A_COBALT_CPU_TIMECUR)
+#define PB_CACHEOP (CPU + A_COBALT_CPU_CACHEOP_CTL)
+#define PB_CACHEOP_ADDR (CPU + A_COBALT_CPU_CACHEOP_ADDR)
+#define PB_CACHEOP_BUSY (CPU + A_COBALT_CPU_CACHEOP_BUSY)
+#define CTL_RUN R_COBALT_CPU_CTRL_TIMER_RUN_MASK
+#define CTL_MASK R_COBALT_CPU_CTRL_TIMER_MASK_MASK
+#define STATUS_TIMER R_COBALT_CPU_STAT_TIMER_INTR_MASK
 #define MC 0xc6000000ULL
-#define MC_ECC (MC + A_ECC_CONTROL)
-#define MC_PERIOD (MC + A_DELAY_PERIOD)
-#define MC_COUNTER (MC + A_DELAY_COUNTER)
-#define MC_ERROR (MC + A_ERROR_STATUS)
-#define MC_ADDRESS (MC + A_ERROR_ADDRESS)
-#define MC_SYNDROME (MC + A_ERROR_SYNDROME)
-#define MC_SPEED (MC + A_DIMM_SPEED_CHECK)
-#define BANK(i) (MC + A_BANK + BANK_STRIDE * (i))
-#define IC 0xc4000000ULL
-#define IC_ID (IC + A_APIC_ID)
-#define LO(n) (IC + A_APIC_LO + APIC_LO_STRIDE * (n))
-#define HI(n) (IC + A_APIC_HI + APIC_HI_STRIDE * (n))
-#define MASKED R_APIC_LO_MASK_MASK
-#define LEVEL R_APIC_LO_LEVEL_MASK
-#define LOGICAL R_APIC_LO_DEST_MODE_MASK
-#define ID_ENABLE R_APIC_ID_ENABLE_MASK
-#define ID_FIELD R_APIC_ID_ID_MASK
+#define MC_ECC (MC + A_COBALT_MC_ECC_CONTROL)
+#define MC_PERIOD (MC + A_COBALT_MC_DELAY_PERIOD)
+#define MC_COUNTER (MC + A_COBALT_MC_DELAY_COUNTER)
+#define MC_ERROR (MC + A_COBALT_MC_ERROR_STATUS)
+#define MC_ADDRESS (MC + A_COBALT_MC_ERROR_ADDRESS)
+#define MC_SYNDROME (MC + A_COBALT_MC_ERROR_SYNDROME)
+#define MC_SPEED (MC + A_COBALT_MC_DIMM_SPEED_CHECK)
+#define BANK(i) (MC + A_COBALT_MC_BANK + COBALT_MC_BANK_STRIDE * (i))
+#define IC ((uint64_t)COBALT_APIC_PHYS)
+#define IC_ID (IC + A_COBALT_APIC_ID)
+#define LO(n) (IC + A_COBALT_APIC_LO + COBALT_APIC_LO_STRIDE * (n))
+#define HI(n) (IC + A_COBALT_APIC_HI + COBALT_APIC_HI_STRIDE * (n))
+#define MASKED R_COBALT_APIC_LO_MASK_MASK
+#define LEVEL R_COBALT_APIC_LO_LEVEL_MASK
+#define LOGICAL R_COBALT_APIC_LO_DEST_MODE_MASK
+#define ID_ENABLE R_COBALT_APIC_ID_ENABLE_MASK
+#define ID_FIELD R_COBALT_APIC_ID_ID_MASK
 #define COBALT "/machine/cobalt"
 
 static char *tmp_dir;
@@ -121,7 +121,7 @@ static void ic_reset_state(void)
 {
     QTestState *qts = start("");
 
-    for (unsigned n = 0; n < APIC_LO_COUNT; n++) {
+    for (unsigned n = 0; n < COBALT_APIC_LO_COUNT; n++) {
         g_assert_cmphex(qtest_readl(qts, LO(n)), ==, MASKED);
         g_assert_cmphex(qtest_readl(qts, HI(n)), ==, 0);
     }
@@ -190,7 +190,8 @@ static void ic_identification(void)
 
 static void ic_delivery(void)
 {
-    static const unsigned lines[] = { 0, 12, 17, 28, 29 };
+    static const unsigned lines[] = { 0, 12, 17, COBALT_APIC_CPU,
+        COBALT_APIC_NMI };
     QTestState *qts = start("");
 
     enable(qts);
@@ -328,9 +329,9 @@ static void ic_unmodelled(void)
     /* The words between entries, and the entries after the last. */
     g_assert_cmphex(qtest_readl(qts, LO(0) + 8), ==, 0);
     assert_logged();
-    g_assert_cmphex(qtest_readl(qts, LO(APIC_LO_COUNT)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, LO(COBALT_APIC_LO_COUNT)), ==, 0);
     assert_logged();
-    qtest_writel(qts, LO(APIC_LO_COUNT), 0xffffffff);
+    qtest_writel(qts, LO(COBALT_APIC_LO_COUNT), 0xffffffff);
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, IC_ID - 4), ==, 0);
     assert_logged();
@@ -399,14 +400,17 @@ static void cache_operation(void)
 {
     QTestState *qts = start("");
 
-    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP) & 0x10000, ==, 0);
-    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY) & 0x10000, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP) &
+                    R_COBALT_CPU_CACHEOP_CTL_START_MASK, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY) &
+                    R_COBALT_CPU_CACHEOP_BUSY_BUSY_MASK, ==, 0);
     qtest_writel(qts, PB_CACHEOP_ADDR, 0x123460);
-    qtest_writel(qts, PB_CACHEOP, 0x10000 | 0x40000 | 0x80);
+    qtest_writel(qts, PB_CACHEOP, R_COBALT_CPU_CACHEOP_CTL_START_MASK |
+                 R_COBALT_CPU_CACHEOP_CTL_INVALIDATE_MASK | 0x80);
     g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_ADDR), ==, 0x123460);
     g_assert_cmphex(qtest_readl(qts, PB_CACHEOP), ==, 0x40080);
     g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY), ==, 0);
-    qtest_writel(qts, PB_CACHEOP_BUSY, 0x10000);
+    qtest_writel(qts, PB_CACHEOP_BUSY, R_COBALT_CPU_CACHEOP_BUSY_BUSY_MASK);
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, PB_CACHEOP_BUSY), ==, 0);
     qtest_quit(qts);
@@ -444,7 +448,8 @@ static void timer_restart_on_write(void)
     qtest_writel(qts, PB_RELOAD, 0xffffffff);
     g_assert_cmphex(qtest_readl(qts, PB_COUNT), ==, 0xffffffff);
     qtest_clock_step(qts, 1000000000);
-    g_assert_cmphex(qtest_readl(qts, PB_COUNT), ==, 0xffffffff - 100000000);
+    g_assert_cmphex(qtest_readl(qts, PB_COUNT), ==,
+                    0xffffffff - COBALT_TIME_HZ);
     /* A write mid-count restarts it, and the period is the new value. */
     qtest_writel(qts, PB_RELOAD, 1000);
     qtest_clock_step(qts, 5000);
@@ -487,7 +492,7 @@ static void timer_interrupt(void)
     QTestState *qts = start("");
 
     enable(qts);
-    start_line(qts, 28, 0x20);
+    start_line(qts, COBALT_APIC_CPU, 0x20);
     qtest_writel(qts, PB_RELOAD, 1000);
     qtest_writel(qts, PB_CONTROL, CTL_RUN | CTL_MASK);
     /* The timer mask bit holds the line low; the pending bit still sets. */
@@ -498,16 +503,16 @@ static void timer_interrupt(void)
     assert_irr(qts, 0, "32(level)");
     /* Delivery leaves the status bit for a handler or a poll to see. */
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
-    qtest_writel(qts, LO(28), LEVEL | 0x21);
+    qtest_writel(qts, LO(COBALT_APIC_CPU), LEVEL | 0x21);
     assert_irr(qts, 0, "32(level)");
     qtest_clock_step(qts, 10000);
     assert_irr(qts, 0, "32(level) 33(level)");
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
     /* Masked at the controller, it stays pending without piling up. */
-    qtest_writel(qts, LO(28), MASKED);
+    qtest_writel(qts, LO(COBALT_APIC_CPU), MASKED);
     qtest_clock_step(qts, 30000);
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
-    qtest_writel(qts, LO(28), LEVEL | 0x22);
+    qtest_writel(qts, LO(COBALT_APIC_CPU), LEVEL | 0x22);
     assert_irr(qts, 0, "32(level) 33(level) 34(level)");
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
     /* A written 0 clears the bit, and a delivered tick is not repeated. */
@@ -524,7 +529,7 @@ static void timer_tick_sequence(void)
     QTestState *qts = start("");
 
     enable(qts);
-    qtest_writel(qts, LO(28), MASKED | LEVEL | 0x30);
+    qtest_writel(qts, LO(COBALT_APIC_CPU), MASKED | LEVEL | 0x30);
     qtest_writel(qts, PB_RELOAD, 1000);
     qtest_writel(qts, PB_CONTROL, CTL_RUN);
     qtest_clock_step(qts, 10000);
@@ -532,7 +537,7 @@ static void timer_tick_sequence(void)
     qtest_writel(qts, PB_STATUS, 0xfffffffd);
     g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
     /* The unmasked controller then sees the next tick. */
-    qtest_writel(qts, LO(28), LEVEL | 0x30);
+    qtest_writel(qts, LO(COBALT_APIC_CPU), LEVEL | 0x30);
     qtest_clock_step(qts, 10000);
     assert_irr(qts, 0, "48(level)");
     qtest_quit(qts);
@@ -563,7 +568,7 @@ static void timer_migration(void)
     QTestState *to = start("-incoming defer");
 
     enable(from);
-    start_line(from, 28, 0x20);
+    start_line(from, COBALT_APIC_CPU, 0x20);
     qtest_writel(from, PB_RELOAD, 1000000);
     qtest_writel(from, PB_CONTROL, CTL_RUN);
     /* The qtest clock is not part of the migration stream. */
@@ -619,11 +624,12 @@ static void mc_registers(void)
     g_assert_cmphex(qtest_readl(qts, MC_ADDRESS), ==, 0);
 
     /* The DIMM speed register passes the PROM's test with bit 16. */
-    g_assert_cmphex(qtest_readl(qts, MC_SPEED), ==, 0x10000);
+    g_assert_cmphex(qtest_readl(qts, MC_SPEED), ==,
+                    R_COBALT_MC_DIMM_SPEED_CHECK_SPEED_OK_MASK);
     /* Other offsets and widths are not modelled. */
     g_assert_cmphex(qtest_readl(qts, MC + 0x20), ==, 0);
     assert_logged();
-    g_assert_cmphex(qtest_readl(qts, BANK(16)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, BANK(COBALT_MC_BANK_SLOTS)), ==, 0);
     assert_logged();
     g_assert_cmphex(qtest_readl(qts, BANK(0) + 4), ==, 0);
     assert_logged();
@@ -686,9 +692,10 @@ static void mc_banks(void)
         QTestState *qts = start(sizes[s].args);
 
         /* Reset presets a bank to 3 while RAM covers its 128 MiB slot. */
-        for (unsigned i = 0; i < 16; i++) {
+        for (unsigned i = 0; i < COBALT_MC_BANK_SLOTS; i++) {
             g_assert_cmphex(qtest_readl(qts, BANK(i)), ==,
-                            i < sizes[s].populated ? 3 : 0);
+                            i < sizes[s].populated ?
+                            COBALT_MC_BANK_FULL : COBALT_MC_BANK_ABSENT);
         }
         qtest_quit(qts);
     }

@@ -10,11 +10,13 @@
 #include "qapi/error.h"
 #include "hw/core/boards.h"
 #include "hw/core/cpu.h"
+#include "hw/core/registerfields.h"
 #include "hw/core/qdev-properties.h"
 #include "system/reset.h"
 #include "system/address-spaces.h"
 #include "cpu.h"
 #include "sgi-cobalt.h"
+#include "cobalt.h"
 
 #define TYPE_COBALT_TEST_MACHINE MACHINE_TYPE_NAME("x-cobalt-test")
 
@@ -36,8 +38,8 @@ static void cobalt_test_init(MachineState *machine)
     object_property_set_link(OBJECT(dev), "apic-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(sbd, &error_fatal);
-    sysbus_mmio_map(sbd, SGI_COBALT_MMIO_IC, SGI_COBALT_IC_BASE);
-    sysbus_mmio_map(sbd, SGI_COBALT_MMIO_CPU, SGI_COBALT_CPU_BASE);
+    sysbus_mmio_map(sbd, SGI_COBALT_MMIO_IC, COBALT_APIC_PHYS);
+    sysbus_mmio_map(sbd, SGI_COBALT_MMIO_CPU, COBALT_CPU_PHYS);
     sysbus_mmio_map(sbd, SGI_COBALT_MMIO_MC, SGI_COBALT_MC_BASE);
 }
 
