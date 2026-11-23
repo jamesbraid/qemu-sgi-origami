@@ -22,6 +22,7 @@
 #include "hw/char/parallel-isa.h"
 #include "hw/char/serial-isa.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/resettable.h"
 #include "hw/isa/isa.h"
 #include "migration/vmstate.h"
 #include "system/blockdev.h"
@@ -328,9 +329,9 @@ static void ld_reset(PC87307State *s, int ld, bool keep_cfg)
     }
 }
 
-static void pc87307_reset(DeviceState *dev)
+static void pc87307_reset_hold(Object *obj, ResetType type)
 {
-    PC87307State *s = PC87307(dev);
+    PC87307State *s = PC87307(obj);
 
     s->index = 0;
     s->ldn = 0;
@@ -733,7 +734,6 @@ static void pc87307_realize(DeviceState *dev, Error **errp)
         fd[i] = drive_get(IF_FLOPPY, 0, i);
     }
     isa_fdc_init_drives(s->fdc, fd);
-    pc87307_reset(dev);
 }
 
 static const Property pc87307_properties[] = {
@@ -743,10 +743,11 @@ static const Property pc87307_properties[] = {
 static void pc87307_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
+    ResettableClass *rc = RESETTABLE_CLASS(oc);
 
     dc->realize = pc87307_realize;
     dc->vmsd = &vmstate_pc87307;
-    device_class_set_legacy_reset(dc, pc87307_reset);
+    rc->phases.hold = pc87307_reset_hold;
     device_class_set_props(dc, pc87307_properties);
     set_bit(DEVICE_CATEGORY_MISC, dc->categories);
 }
