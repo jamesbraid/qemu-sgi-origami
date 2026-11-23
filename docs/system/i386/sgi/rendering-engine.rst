@@ -248,6 +248,13 @@ quad or strip give a rectangle that covers pixels from the left and top edge
 up to, not including, the right and bottom (*inferred*). Vertices add the
 window origin; a negative coordinate is cut off at the buffer's origin.
 
+A fan of four vertices that is not a rectangle, which a plain fill draws as a
+one pixel high strip with an end cut by one pixel, is filled as two triangles,
+each pixel by its centre (*approximation*). The readings give the coverage
+of rectangles only, so which pixel the cut end covers is *unknown*; the model
+takes a centre on a left or top edge in and one on a right or bottom edge
+out. A textured quad that is not a rectangle is not drawn.
+
 The window parameters cut every drawing operation but the clear: their valid
 mask has one bit for each of five rectangles from bit 27, each a minimum and
 an inclusive maximum corner as ``y << 16 | x``, in buffer coordinates after
@@ -415,6 +422,9 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Scissor and clip IDs
      - *approximation*
      - A guest that depends on them
+   * - Which pixels a fan that is not a rectangle covers
+     - *unknown*
+     - Pixel captures of GDI polygon fills from a real machine
    * - Stretch sampling position and stipple origin
      - *approximation*
      - Pixel captures of GDI stretches and brushes from a real machine
