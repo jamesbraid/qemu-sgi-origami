@@ -318,7 +318,9 @@ Nothing shipped reads the difference in any of these.
   windows and the start positions of the DID, cursor and capture fetches are not
   read back by any shipped program.
 - **Colour map, gamma and the 10-bit gamma map.** The model stores and returns
-  what was written. Their effect is display only.
+  what was written. Their effect is display only: the colour map and the
+  256-entry gamma map are applied in scan-out
+  (:ref:`sgi-visws-arsenic-scan-out`), the 10-bit gamma map is not.
 - **Hardware cursor.** The NT display driver programs it, and a replacement
   driver can draw its pointer in software. Every other writer only switches it
   off: the Windows 2000 boot video driver, the frame buffer miniport and the HAL
@@ -328,8 +330,8 @@ Nothing shipped reads the difference in any of these.
   display driver's order varies: parking writes the position then control,
   showing writes control 1 then the position, and set-pointer writes the position
   then control 1. A model that stores the words and honours bit 0 of control
-  satisfies all of them. The model stores the words and does not draw the cursor
-  (*approximation*).
+  satisfies all of them. The model stores the words and draws the cursor as the
+  O2's page does (*approximation*, :ref:`sgi-visws-arsenic-scan-out`).
 - **Scan-line interrupt registers** (``0x10020``, ``0x10024``). The drivers park
   them at ``0xffffff``, but SGI's NT miniport then arms both: interrupt 0 to the
   screen height less a computed allowance less one, and interrupt 1 to the height
@@ -493,6 +495,48 @@ may overwrite (*software expectation*). The graphics reservation the Windows
 drivers take is separate and is covered with the memory controller in
 :ref:`sgi-visws-cobalt`; the board page maps the carve-out as ordinary RAM
 (:ref:`sgi-visws-board`).
+
+.. _sgi-visws-arsenic-scan-out:
+
+Scan-out in the model
+---------------------
+
+The model scans the normal plane out to a graphic console, on request of the
+display front end (a window, or ``screendump`` over QMP with ``-display
+none``). The picture is what the registers describe at that moment
+(*approximation*; the exact timing is not read by any shipped program).
+
+- **Size.** The width is the byte width in ``0x30000`` (tile columns in 12:5,
+  remainder in 32-byte units in 4:0) divided by the pixel size, the height is
+  ``0x30004`` bits 31:16. The plane is drawn while bit 0 of ``0x3000c`` is
+  set. Sizes over 4096 either way are not drawn.
+- **Fetch.** Linear (bit 1 of ``0x3000c``): lines are a tile-column count times
+  512 bytes apart from the address in 31:9. Otherwise 31:9 gives a list of
+  16-bit tile numbers, one per tile, row by row. Tile ``n`` is at
+  ``n << 16`` and holds 128 lines of 512 bytes, as the tile geometry above.
+- **Pixels.** Only 8 bits per pixel with the first mode word at ``0x48000``
+  set to buffer mode 3 and an 8-bit index is drawn. The index goes through the
+  colour map at ``0x50000`` (entry ``R << 24 | G << 16 | B << 8``, the map
+  selected by bits 9:5 of the mode word) and then the gamma map at ``0x60000``,
+  one entry per channel value, unless bit 10 of the mode word is set. The
+  window ID plane and the overlay plane are not drawn, and every pixel takes
+  the first mode word; a guest that enables either is logged. Other depths
+  show a "not modelled" screen and are logged, because the byte order of the
+  16 and 32-bit formats is *unknown* (above).
+- **Cursor.** While bit 0 of ``0x70004`` is set the 32 by 32 glyph at
+  ``0x78000`` is drawn over the picture with its top-left corner at the signed
+  16-bit position in ``0x70000`` (x in 15:0, y in 31:16): two bits a pixel,
+  leftmost in the top bits of each dword, two dwords a row, value 0
+  transparent and 1 to 3 the colours at ``0x70008`` to ``0x70010``. Bit 1
+  draws a crosshair through the position in the first colour instead. The
+  cursor bypasses the gamma map. The placement is the O2 page's, without its
+  timing corrections (*inferred*, *approximation*).
+- **Off.** With the plane off the console shows a "Display off" screen.
+- **Frame period.** The retrace interrupt and the line counter run at the
+  dot clock in ``0x004`` (27 MHz times ``M`` over ``N`` divided by ``2^P``
+  while run is set) and the totals in ``0x10004``. Until the guest sets both
+  the model uses 75 Hz and 800 lines, and a write to either restarts the
+  frame (*approximation*).
 
 Mode and panel fallback
 -----------------------

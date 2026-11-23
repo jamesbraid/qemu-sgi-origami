@@ -56,7 +56,7 @@ config SGI_PIIX4_TEST_FIXTURE
 config SGI_ARSENIC
     bool
     default y
-    depends on I386
+    depends on I386 && HAVE_RUST
 
 # The engine's core is Rust.
 config SGI_COBALT_ENGINE
