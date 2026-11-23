@@ -8,6 +8,7 @@
 #include "qemu/error-report.h"
 #include "qemu/bswap.h"
 #include "qemu/log.h"
+#include "qemu/bitmap.h"
 #include "hw/pci-host/sgi-pic.h"
 #include "hw/pci-host/sgi-dma-placement.h"
 #include "hw/misc/sgi-xbow.h"
@@ -44,6 +45,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIPICHead, SGI_PIC_HEAD)
 #define PIC_PIN_COUNT 8
 #define PIC_INTERNAL_SLOTS 4
 #define PIC_ACCESS_LOG_LIMIT 32
+#define PIC_SEEN_WORDS (PIC_ATE_BASE / 4)
 #define PIC_SHORT_DEVICE_BASE 0x200
 #define PIC_INT_PCI_MASTER_TIMEOUT BIT_ULL(11)
 #define PIC_PXBOW_IDENTITY_REVISION 3
@@ -152,6 +154,7 @@ struct SGIPICHead {
     QEMUTimer *force_timer;
     uint8_t dma_64bit;
     uint32_t unsupported_logs;
+    DECLARE_BITMAP(unsupported_seen, PIC_SEEN_WORDS);
     uint32_t set_requests[PIC_PIN_COUNT];
     uint32_t clear_requests[PIC_PIN_COUNT];
     qemu_irq pci_irq[32];
@@ -265,7 +268,7 @@ static uint64_t pic_widget_control_mask(const SGIPICState *s)
  * The IX-brick and PX-brick policy: the base register layout at revision 3
  * with the DIR_MAP field rule, Bedrock-mode interrupt packets and the
  * enclosure transport, and none of the IP53 compatibility behaviours but
- * the processor byte lanes.
+ * the processor byte lanes and 64-bit direct DMA.
  */
 static bool pic_uses_enclosure_profile(const SGIPICState *s)
 {
@@ -278,6 +281,15 @@ static bool pic_uses_enclosure_profile(const SGIPICState *s)
  * profile, so Altix hosts are unchanged.
  */
 static bool pic_corrects_cpu_pio_lanes(const SGIPICState *s)
+{
+    return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
+}
+
+/*
+ * 64-bit direct DMA for the MIPS profiles. SHub is already a runtime
+ * profile, so Altix hosts are unchanged.
+ */
+static bool pic_uses_direct64(const SGIPICState *s)
 {
     return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
 }
@@ -455,6 +467,28 @@ out:
     return result;
 }
 
+/*
+ * The crossbar's drop notice cannot reach a PIC whose own link is down, so
+ * every failure is reported here, from the send's result.
+ */
+static MemTxResult pic_enclosure_dma(SGIPICDMA *dma, hwaddr packet,
+                                     void *buffer, size_t size, bool write)
+{
+    MemTxResult result = pic_enclosure_send(dma->head->pic, packet, buffer,
+                                            size, write);
+
+    if (result != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "sgi-pic: head %u DMA %s to widget %u at 0x%"
+                      HWADDR_PRIx " from slot %u failed (result %d)\n",
+                      dma->head->head, write ? "write" : "read",
+                      (unsigned)(packet / SGI_XIO_PACKET_SIZE),
+                      (hwaddr)(packet % SGI_XIO_PACKET_SIZE), dma->slot,
+                      result);
+    }
+    return result;
+}
+
 static MemTxResult pic_linked_rw(void *opaque, hwaddr addr, void *buffer,
                                  size_t size, bool write)
 {
@@ -469,24 +503,11 @@ static MemTxResult pic_linked_rw(void *opaque, hwaddr addr, void *buffer,
     };
     unsigned widget = (direct >> 20) & 0xf;
     hwaddr packet = widget * SGI_XIO_PACKET_SIZE + addr;
-    MemTxResult result;
 
     if (!pic_uses_enclosure_profile(pic)) {
         return pic_send_typed(pic, packet, buffer, size, write, &source);
     }
-    /*
-     * The crossbar's drop notice cannot reach a PIC whose own link is
-     * down, so every failure is reported here, from the send's result.
-     */
-    result = pic_enclosure_send(pic, packet, buffer, size, write);
-    if (result != MEMTX_OK) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-pic: head %u DMA %s to widget %u at 0x%"
-                      HWADDR_PRIx " from slot %u failed (result %d)\n",
-                      head->head, write ? "write" : "read", widget, addr,
-                      dma->slot, result);
-    }
-    return result;
+    return pic_enclosure_dma(dma, packet, buffer, size, write);
 }
 
 static MemTxResult pic_linked_read(void *opaque, hwaddr addr, uint64_t *value,
@@ -629,7 +650,7 @@ static bool pic_direct64_valid(SGIPICDMA *dma, hwaddr address, size_t size)
     uint64_t payload = address & ((UINT64_C(1) << 48) - 1);
     const char *reason = NULL;
 
-    if (!pic_uses_runtime_profile(head->pic)) {
+    if (!pic_uses_direct64(head->pic)) {
         reason = "profile";
     } else if (!(address >> 60)) {
         reason = "target-zero";
@@ -663,6 +684,9 @@ static MemTxResult pic_direct64_send(void *opaque, hwaddr packet,
         .widget = REG(head, 0x20) & 0xf,
     };
 
+    if (pic_uses_enclosure_profile(head->pic)) {
+        return pic_enclosure_dma(dma, packet, buffer, size, write);
+    }
     return pic_send_typed(head->pic, packet, buffer, size, write, &source);
 }
 
@@ -865,7 +889,7 @@ static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
                            (addr & 0x7fffffff);
     bool swap;
 
-    if (addr > UINT32_MAX && pic_uses_runtime_profile(s->pic)) {
+    if (addr > UINT32_MAX && pic_uses_direct64(s->pic)) {
         if (!pic_direct64_valid(dma, addr, 1)) {
             return entry;
         }
@@ -986,7 +1010,12 @@ static void pic_unsupported(SGIPICHead *s, hwaddr addr, unsigned size,
                          "widget-mmio";
 
     if (s->unsupported_logs >= PIC_ACCESS_LOG_LIMIT) {
-        return;
+        /* Past the cap, the enclosure's 4-byte accesses log once a register. */
+        if (size != 4 || !pic_uses_enclosure_profile(s->pic) ||
+            addr >= PIC_ATE_BASE ||
+            test_and_set_bit(addr / 4, s->unsupported_seen)) {
+            return;
+        }
     }
     s->unsupported_logs++;
     qemu_log_mask(LOG_UNIMP,
@@ -2213,6 +2242,7 @@ static void pic_head_reset_hold(Object *obj, ResetType type)
         pic_update_level_source(s, pin, false);
     }
     s->unsupported_logs = 0;
+    bitmap_zero(s->unsupported_seen, PIC_SEEN_WORDS);
     memset(s->set_requests, 0, sizeof(s->set_requests));
     memset(s->clear_requests, 0, sizeof(s->clear_requests));
     REG(s, 0x00) = pic_widget_identity(s);
@@ -2386,7 +2416,7 @@ static void pic_head_realize(DeviceState *dev, Error **errp)
                                "pic.linked-dma-swap");
             s->dma[i].linked_initialized = true;
         }
-        if (pic_uses_runtime_profile(s->pic)) {
+        if (pic_uses_direct64(s->pic)) {
             memory_region_init_io(&s->dma[i].direct64, OBJECT(s),
                                   &pic_direct64_ops, &s->dma[i],
                                   "pic.direct64-dma", UINT64_MAX);
@@ -3026,9 +3056,8 @@ static int pic_pre_save(void *opaque)
     s->migration_pxbow_revision = s->pxbow_revision;
     s->migration_compatibility_profile = s->compatibility_profile;
     s->migration_cpu_pio_lanes = pic_corrects_cpu_pio_lanes(s);
-    s->migration_direct64_policy = pic_uses_runtime_profile(s);
-    s->migration_direct64_attribute_policy =
-        pic_uses_runtime_profile(s) ? 3 : 0;
+    s->migration_direct64_policy = pic_uses_direct64(s);
+    s->migration_direct64_attribute_policy = pic_uses_direct64(s) ? 3 : 0;
     memcpy(s->migration_req64_slots, s->req64_slots,
            sizeof(s->req64_slots));
     return 0;
@@ -3097,12 +3126,12 @@ static int pic_post_load(void *opaque, int version_id)
         error_report("PIC migration CPU PIO policy does not match destination");
         return -EINVAL;
     }
-    if (s->migration_direct64_policy != pic_uses_runtime_profile(s)) {
+    if (s->migration_direct64_policy != pic_uses_direct64(s)) {
         error_report("PIC direct64 policy mismatch");
         return -EINVAL;
     }
     if (s->migration_direct64_attribute_policy !=
-        (pic_uses_runtime_profile(s) ? 3 : 0)) {
+        (pic_uses_direct64(s) ? 3 : 0)) {
         error_report("PIC direct64 attribute policy mismatch");
         return -EINVAL;
     }

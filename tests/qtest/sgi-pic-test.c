@@ -4371,6 +4371,31 @@ static void test_shub_cpu_pio_lanes_unchanged(void)
     qtest_quit(qts);
 }
 
+/* The SHub profile's 64-bit direct DMA keeps its sense: bit 55 set reverses. */
+static void test_shub_direct64_sense_unchanged(void)
+{
+    const uint64_t payload = 0x2ffc;
+    const uint64_t widget = UINT64_C(0xa) << 60;
+    QTestState *qts = qtest_init(SHUB_ARGS
+        " -device sgi-bridge-dma-test,bus=pic-head-0.0,addr=1,"
+        "vendor-id=0xfeed,device-id=0x3500");
+    uint8_t observed[4];
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    pic_shub_map(qts);
+    direct64_card_enable(qts, 0);
+    direct64_card_write(qts, 0, widget | payload, 4, 0x61);
+    qtest_memread(qts, TARGET + payload, observed, sizeof(observed));
+    g_assert_cmphex(observed[0], ==, 0x61);
+    g_assert_cmphex(observed[3], ==, 0x64);
+    direct64_card_write(qts, 0, widget | (UINT64_C(1) << 55) | payload, 4,
+                        0x71);
+    qtest_memread(qts, TARGET + payload, observed, sizeof(observed));
+    g_assert_cmphex(observed[0], ==, 0x74);
+    g_assert_cmphex(observed[3], ==, 0x71);
+    qtest_quit(qts);
+}
+
 /* A forced packet still in flight is migrated and sent on the destination. */
 static void test_shub_force_delay_migration(void)
 {
@@ -6171,6 +6196,8 @@ int main(int argc, char **argv)
                    test_shub_force_delay_migration);
     qtest_add_func("/sgi-pic/shub/cpu-pio-lanes-unchanged",
                    test_shub_cpu_pio_lanes_unchanged);
+    qtest_add_func("/sgi-pic/shub/direct64-sense-unchanged",
+                   test_shub_direct64_sense_unchanged);
     qtest_add_func("/sgi-pic/cpu-word-view-force", test_cpu_word_view_force);
     qtest_add_func("/sgi-pic/force-restores-level-source",
                    test_force_restores_level_source);

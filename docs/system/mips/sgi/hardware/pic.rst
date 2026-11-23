@@ -176,8 +176,8 @@ The ``compatibility-profile`` property selects a profile:
   and the paragraphs after it).
 ``pic-rev3-enclosure-experimental``
   The IX-brick and PX-brick PICs behind the enclosure crossbar
-  (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule below
-  and none of the other runtime-profile behaviours.
+  (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule and
+  64-bit direct DMA below, and none of the other runtime-profile behaviours.
 ``pic-rev3-bedrock``
   A synthetic register fixture for qtest, with ``test-fixture=on``. It
   refuses to realize outside qtest.
@@ -942,11 +942,11 @@ Bridge pages serve one at ``+4``.
 64-bit direct DMA
 -----------------
 
-In the runtime profiles a PCI address above 4 GiB is decoded as a 64-bit
-direct address. The Linux IP35 port's producer places the target widget
-in bits 63:60 and the attribute bits below it over the physical address
-(``pci-sgipic.c``), a *software expectation*. The model reads the fields
-as:
+In the runtime profiles and the enclosure profile a PCI address above 4 GiB
+is decoded as a 64-bit direct address. The Linux IP35 port's producer
+places the target widget in bits 63:60 and the attribute bits below it over
+the physical address (``pci-sgipic.c``), a *software expectation*. The model
+reads the fields as:
 
 .. list-table::
    :header-rows: 1
@@ -987,6 +987,28 @@ A refusal logs ``LOG_GUEST_ERROR`` with the head, requester device, full
 address and reason, and the transfer fails. A transfer that would run
 past bit 47 is refused. The direct-map register and Device bit 19 do not
 affect 64-bit direct DMA.
+
+The enclosure profile decodes the address the same way and sends the packet
+into the crossbar at the PIC's own port, so a transfer to widget 10 reaches
+the host's memory. The layout in the table is what the PIC code of the IRIX
+6.5.30 IP35 kernel builds, a *software expectation*: it forms the address
+from the physical address and the master widget number, sets bits 59 to 55
+from its request flags, never sets bits 54:48 and never reads the brick type
+on this path (:src:`ip35-pcibr-6.5.30 0x0, 0x32a0, 0x2228`). Whether the
+Origin 350 and Tezro kernels use the same code is *unknown*. In PCI-X mode
+that code keeps only bits 56 and 55, so the top byte reads ``0xa1`` where PCI
+mode gives ``0xa3`` or ``0xaa``; the model accepts both forms and models no
+PCI-X mode. The ISP12160 driver loads the card's RAM through an
+``0xaa8...`` address, bits 59, 57 and 55 set, and gives it its request and
+response queues at ``0xa38...`` (:src:`ip35-ql-6.5.30 0x6488, 0x6ad0,
+0x6b7c`). An IRIX guest on the IX-brick model does the same, widget 10 with
+bit 55 set, observed on the model. That a PIC decodes the address this way
+in hardware, and the reading of bit 33 as a node number, are *inferred*, from
+the sibling XBridge and the observed offset. Whether an IX-brick or PX-brick
+outer PIC differs is *unknown*: no source describes it, and an IX-brick
+capture or the vendor's enclosure PIC documentation would settle it. The
+``REQ64#`` sampling and the exchange with bit 55 clear are carried over
+unchanged, *inferred* as the rest of this page has them.
 
 With bit 55 clear the model maps each PCI byte address *a* to memory
 address *a* XOR 3, so 32-bit numeric values keep their meaning between a
@@ -1248,8 +1270,8 @@ from the profile, so a stream cannot change them. The device loads
 PIC stream versions 1 to 9. An older stream lacks the newer policy
 fields, which load as their earlier defaults, and a destination whose
 policy differs refuses it. A stream from before the enclosure profile took
-the processor-lane rule is refused for that profile. Only migration between
-identical builds is supported.
+the processor-lane rule or 64-bit direct DMA is refused for that profile.
+Only migration between identical builds is supported.
 
 .. _sgi-pic-limits:
 
@@ -1310,8 +1332,8 @@ profile ignores the bit and that a reset sets it again.
 ``tests/qtest/sn-builder-test.c`` builds IP53 machines with one and two
 PICs and IO9 on either head, and checks reset, independent per-widget
 state and composition migration. It also checks the processor byte lanes
-and the IOC4 behind the IX-brick and PX-brick enclosure, and refuses a
-stream from before they took the rule. The functional test
-``tests/functional/mips64/test_irix_io9_tg_perf.py`` runs IRIX 6.5.30
-network traffic through the BCM5701 behind PIC head 0 on the
+and the IOC4 behind the IX-brick and PX-brick enclosure, their 64-bit
+direct DMA, and refuses a stream from before they took those rules. The
+functional test ``tests/functional/mips64/test_irix_io9_tg_perf.py`` runs
+IRIX 6.5.30 network traffic through the BCM5701 behind PIC head 0 on the
 ``origin350`` machine.

@@ -14770,7 +14770,6 @@ static uint64_t enc_packets(QTestState *qts, const char *module,
  *   and a four-byte write at +0x7c sets no status bit 24.
  * - Widget-register rule and CPU word view: a 32-bit control write is
  *   refused and leaves the register as it was.
- * - Direct64: a 64-bit PCI address writes no memory.
  * - Identity: the aligned doubleword and base + 4 read the same value,
  *   with bit zero clear.
  */
@@ -14829,14 +14828,6 @@ static void test_enclosure_head_policy(const void *data)
                             IP53_PI_PENDING_BIT, ==, IP53_PI_PENDING_BIT);
             enc_card_interrupt(qts, w, 0, 1, false);
         }
-
-        /* Direct64: a 64-bit address naming widget 10 writes no memory. */
-        enc_card_set(qts, pic, 0, "test-address",
-                     (UINT64_C(0xa) << 60) | ENC_NODE | ENC_DMA_OFFSET);
-        enc_card_set(qts, pic, 0, "test-length", 4);
-        enc_card_set(qts, pic, 0, "test-seed", 0xd0);
-        enc_card_set(qts, pic, 0, "test-command", 1);
-        g_assert_false(enc_landed(qts, ENC_DMA_OFFSET, 0xd0));
     }
     qtest_quit(qts);
     g_unlink(prom);
@@ -14928,6 +14919,40 @@ static void test_enclosure_ioc4_keeps_processor_order(const void *data)
     g_unlink(prom);
 }
 
+/*
+ * Test 10: a card's 64-bit address naming widget 10 reaches memory from all
+ * three PICs: bit 55 set keeps byte order, clear reverses each word.
+ */
+static void test_enclosure_direct64_dma(const void *data)
+{
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_cards(data, prom);
+    const uint64_t host = (UINT64_C(0xa) << 60) | ENC_NODE;
+
+    for (unsigned int pic = 0; pic < 3; pic++) {
+        const uint32_t seed = 0xd0 + 0x10 * pic;
+        const uint64_t at = ENC_DMA_OFFSET + 0x100 * pic;
+
+        enc_card_start(qts, enc_widgets[pic], 0, 1);
+        enc_card_set(qts, pic, 0, "test-address", host | BIT_ULL(55) | at);
+        enc_card_set(qts, pic, 0, "test-length", 4);
+        enc_card_set(qts, pic, 0, "test-seed", seed);
+        enc_card_set(qts, pic, 0, "test-command", 1);
+        g_assert_true(enc_landed(qts, at, seed));
+        enc_card_set(qts, pic, 0, "test-address", host | (at + 0x40));
+        enc_card_set(qts, pic, 0, "test-command", 1);
+        g_assert_cmphex(enc_cpu_read(qts, ENC_NODE + at + 0x40, 4), ==,
+                        ((seed + 3) << 24) | ((seed + 2) << 16) |
+                        ((seed + 1) << 8) | seed);
+        enc_card_set(qts, pic, 0, "test-address",
+                     host | BIT_ULL(55) | BIT_ULL(54) | (at + 0x80));
+        enc_card_set(qts, pic, 0, "test-command", 1);
+        g_assert_false(enc_landed(qts, at + 0x80, seed));
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
 static QTestState *ixbrick_migration_start(const char *prom, bool previous)
 {
     g_autofree char *args = g_strdup_printf(
@@ -14940,7 +14965,7 @@ static QTestState *ixbrick_migration_start(const char *prom, bool previous)
         qtest_init(args);
 }
 
-/* Test 10: a stream from a binary older than the lane rule is refused. */
+/* Test 11: a stream from a binary older than the direct64 rule is refused. */
 static void test_ixbrick_pic_previous_binary_refused(void)
 {
     g_autoptr(GError) error = NULL;
@@ -14953,8 +14978,7 @@ static void test_ixbrick_pic_previous_binary_refused(void)
     if (!g_test_subprocess()) {
         g_test_trap_subprocess(NULL, 30 * G_USEC_PER_SEC, 0);
         g_test_trap_assert_passed();
-        g_test_trap_assert_stderr(
-            "*PIC migration CPU PIO policy does not match destination*");
+        g_test_trap_assert_stderr("*PIC direct64 policy mismatch*");
         return;
     }
     dir = g_dir_make_tmp("sn-builder-ixbrick-old-pic-XXXXXX", &error);
@@ -15003,6 +15027,7 @@ static const struct {
     { "cpu-pio-lanes", test_enclosure_cpu_pio_lanes },
     { "cpu-pio-write-lanes", test_enclosure_cpu_pio_write_lanes },
     { "ioc4-processor-order", test_enclosure_ioc4_keeps_processor_order },
+    { "direct64-dma", test_enclosure_direct64_dma },
 };
 
 static QTestState *nbrick_start(const char *prom, const char *extra)
