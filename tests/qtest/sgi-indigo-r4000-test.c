@@ -260,6 +260,48 @@ static void test_identity_inputs(void)
     rmdir(dir);
 }
 
+static char *write_zeroes(const char *dir, const char *name, size_t size)
+{
+    g_autofree char *image = g_malloc0(size);
+    char *path = g_build_filename(dir, name, NULL);
+
+    g_assert_true(g_file_set_contents(path, image, size, NULL));
+    return path;
+}
+
+/* The catalogue's EEPROM store binds as nvram0, and only at its size. */
+static void test_nvram_store(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
+    g_autofree char *prom = write_prom(dir, "prom.bin", PROM_SIZE);
+    g_autofree char *store = write_zeroes(dir, "nvram.bin", 256);
+    g_autofree char *short_store = write_zeroes(dir, "short.bin", 128);
+    g_autofree char *got = NULL;
+    g_autofree char *good_args = g_strdup_printf(
+        "-M indigo-r4000,nvram0=nv -bios %s -accel tcg -S "
+        "-blockdev driver=file,node-name=nv,filename=%s", prom, store);
+    const char *wrong[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000,nvram0=nv", "-bios",
+        prom, "-blockdev", NULL, "-display", "none", "-S", "-qmp", "stdio",
+        NULL,
+    };
+    g_autofree char *wrong_node = g_strdup_printf(
+        "driver=file,node-name=nv,filename=%s", short_store);
+    QTestState *qts = qtest_init(good_args);
+
+    got = machine_prop(qts, "nvram0");
+    g_assert_cmpstr(got, ==, "nv");
+    qtest_quit(qts);
+
+    wrong[6] = wrong_node;
+    assert_qtest_launch_rejected(wrong, "nvram0 is 128 bytes; it must be "
+                                 "exactly 256");
+    unlink(prom);
+    unlink(store);
+    unlink(short_store);
+    rmdir(dir);
+}
+
 static void test_refusals(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
@@ -311,6 +353,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r4000/placeholders-log", test_placeholders_log);
     qtest_add_func("/sgi-indigo-r4000/hpc1-slots", test_hpc1_slots);
     qtest_add_func("/sgi-indigo-r4000/identity-inputs", test_identity_inputs);
+    qtest_add_func("/sgi-indigo-r4000/nvram-store", test_nvram_store);
     qtest_add_func("/sgi-indigo-r4000/refusals", test_refusals);
     return g_test_run();
 }

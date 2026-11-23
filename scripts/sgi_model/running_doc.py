@@ -338,7 +338,8 @@ def launch_commands(cat: dict, product: str) -> list[str]:
     o = default_offering(cat, product)
     if not o["storage"] or any(i["kind"] not in KIND_FILES
                                for i in o["init-inputs"]) \
-            or "firmware" in o and o["firmware"]["kind"] == "ip32-prom":
+            or o.get("firmware", {}).get("kind") in ("ip32-prom",
+                                                     "ip20-prom"):
         raise ValueError(f"{product} is not started on stores that "
                          "qemu-sgi-machine-init creates")
     options = o["machine-options"]

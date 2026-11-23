@@ -42,3 +42,12 @@ The catalogue lists the board's two serial connectors as lines:
 ``serial-1``, the console, and ``serial-2``, a second port. A launch backs
 them with ``-serial chardev:serial_1`` and ``-serial chardev:serial_2``,
 in that order, and with ``-serial none`` the PROM prints nowhere.
+
+To keep the serial EEPROM in a file, create it with
+``qemu-sgi-machine-init`` and bind it as ``nvram0``
+(:ref:`sgi-ip20-nvram`)::
+
+    qemu-sgi-machine-init --machine indigo-r4000 state
+    qemu-system-mips64 -M indigo-r4000,nvram0=nvram0 -bios ip20prom.bin \
+        -blockdev driver=file,filename=state/nvram0.raw,node-name=nvram0 \
+        -display none -serial none -monitor none

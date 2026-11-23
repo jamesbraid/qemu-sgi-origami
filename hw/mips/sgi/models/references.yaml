@@ -784,6 +784,15 @@ web:
       url: https://www.zilog.com/docs/serial/ps0117.pdf
       archive: https://web.archive.org/web/2020id_/https://www.zilog.com/docs/serial/ps0117.pdf
       sha256: feb4b46341bf20cab3ce5e555b02b7c13e1c2422cb12a9ba2dbfa121d0a34faa
+  fairchild-fm93cs56-rev-c1:
+    title: "FM93CS56 (MICROWIRE Bus Interface) 2048-Bit Serial EEPROM with Data Protect and Sequential Read, Rev. C.1, July 2000"
+    publisher: "Fairchild Semiconductor"
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://github.com/techomancer/iris
+      sha256: 011cc1ad48649899c99d0999779167aa9a9fbcba0ff40243cdb08bfa32016eb9
   maxim-ds2502-datasheet:
     title: "DS2502 1Kb Add-Only Memory, data sheet 19-5075"
     publisher: "Maxim Integrated"

@@ -10,6 +10,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/datadir.h"
+#include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "hw/core/boards.h"
@@ -29,6 +30,7 @@
 #include "target/mips/cpu.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-machines.h"
+#include "hw/mips/sgi/sgi-storage.h"
 #include "net/util.h"
 
 #define INDIGO_MC_BASE    0x1fa00000ULL
@@ -56,6 +58,8 @@ typedef struct IndigoMachineState {
     /* mac=, or NULL for the derived default; reaches no device yet. */
     char *mac;
     SGIBoardIdentityInputs identity;
+    /* Catalogue storage item name -> the block node or drive it binds. */
+    GHashTable *storage;
 } IndigoMachineState;
 
 /* Chip address ranges with no model: name, base, size. */
@@ -74,18 +78,25 @@ static const SGIModelNode *indigo_node(void)
     return sgi_model_find_topology("indigo-r4000")->nodes->value;
 }
 
-/*
- * An HPC1 window at @base. An empty slot bus-errors, which is how software
- * finds out a controller is absent. The window sits below INT2's 64 bytes
- * and above the GIO slot placeholder it may lie in.
- */
+/* An HPC1 window at @base; an empty slot bus-errors, so software sees it. */
 static void indigo_create_hpc1(MachineState *machine, const char *name,
-                               hwaddr base, bool present)
+                               hwaddr base, bool present, const char *nvram)
 {
     DeviceState *hpc1 = qdev_new("sgi-hpc1");
     SysBusDevice *sbd = SYS_BUS_DEVICE(hpc1);
 
     qdev_prop_set_bit(hpc1, "present", present);
+    if (nvram) {
+        /* The EEPROM is the first HPC1's; the device takes it as "drive". */
+        if (object_property_find(OBJECT(hpc1), "drive")) {
+            object_property_set_str(OBJECT(hpc1), "drive", nvram,
+                                    &error_fatal);
+        } else {
+            warn_report("indigo-r4000: nvram0 is bound but the HPC1 model "
+                        "has no drive property, so its EEPROM stays in "
+                        "memory");
+        }
+    }
     object_property_add_child(OBJECT(machine), name, OBJECT(hpc1));
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map_overlap(sbd, 0, base, -1);
@@ -186,6 +197,9 @@ static void indigo_instance_finalize(Object *obj)
     g_free(s->mac);
     g_free(s->identity.serial);
     g_free(s->identity.hostid);
+    if (s->storage) {
+        g_hash_table_destroy(s->storage);
+    }
 }
 
 static void indigo_load_prom(IndigoMachineState *s, uint64_t size)
@@ -236,6 +250,8 @@ static void indigo_init(MachineState *machine)
     }
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_ADDRESS, s->mac,
                                &error_fatal);
+    sgi_storage_check(s->storage, "indigo-r4000", "indigo-r4000",
+                      sgi_model_find_topology("indigo-r4000"), &error_fatal);
     for (accepted = node->accepted_memory_mib; accepted;
          accepted = accepted->next) {
         if (accepted->value * MiB == machine->ram_size) {
@@ -280,10 +296,12 @@ static void indigo_init(MachineState *machine)
                                     indigo_placeholders[i].base,
                                     indigo_placeholders[i].size);
     }
-    indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true);
+    indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true,
+                       sgi_storage_node(s->storage, "nvram0"));
     indigo_create_hpc1(machine, "hpc1-second", INDIGO_HPC1_SECOND_BASE,
-                       false);
-    indigo_create_hpc1(machine, "hpc1-third", INDIGO_HPC1_THIRD_BASE, false);
+                       false, NULL);
+    indigo_create_hpc1(machine, "hpc1-third", INDIGO_HPC1_THIRD_BASE, false,
+                       NULL);
     int2 = indigo_create_int2(machine, cpu, mc);
     indigo_create_scc(machine, int2);
 }
@@ -320,6 +338,18 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
         "Station address, kept with the identity inputs; it feeds no device");
     sgi_board_identity_class_add_properties(oc,
         offsetof(IndigoMachineState, identity), indigo_hostids);
+    /* The catalogue's one writable store, the HPC1's serial EEPROM. */
+    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
+         entry; entry = entry->next) {
+        if (!g_str_equal(entry->value->product, "indigo-r4000")) {
+            continue;
+        }
+        for (const SGIModelStorageItemList *item = entry->value->storage;
+             item; item = item->next) {
+            sgi_storage_class_add_property(
+                oc, offsetof(IndigoMachineState, storage), item->value->name);
+        }
+    }
     mc->no_serial = true;
     mc->no_parallel = true;
     mc->no_floppy = true;

@@ -180,12 +180,10 @@ impl Regs {
             (self.phase, self.count, self.out) = (WAIT_START, 0, false);
         }
         if cs_new && sk_rose {
-            // The ready status ends at the first clock edge after chip select rises.
-            self.ready = false;
-            return self.shift_in(
-                bit(new, aux::eeprom_di::SHIFT),
-                bit(new, aux::led_pre::SHIFT),
-            );
+            let di = bit(new, aux::eeprom_di::SHIFT);
+            // Only a start bit clears the ready status; the PROM clocks zeros first.
+            self.ready &= !di;
+            return self.shift_in(di, bit(new, aux::led_pre::SHIFT));
         }
         None
     }

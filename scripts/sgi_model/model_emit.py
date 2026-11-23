@@ -1070,6 +1070,10 @@ def _board_node(topology: dict, board: dict) -> int:
 # The InfiniteReality pipe's flash EEPROM (include/hw/misc/sgi-kona-flash.h).
 _KONA_FLASH_BYTES = 0x80000
 
+# The Indigo's HPC1 serial EEPROM: 128 words of 16 bits (docs/system/mips/sgi/
+# hardware/hpc1.rst).
+_IP20_EEPROM_BYTES = 256
+
 
 def _storage_for(topology: dict, harness: dict, product: dict,
                  fitted: list[int]) -> list[dict]:
@@ -1086,7 +1090,9 @@ def _storage_for(topology: dict, harness: dict, product: dict,
     """
     generation = topology["generation"]
     if generation == "IP20":
-        return []
+        # The PROM is EPROM, bound by -bios, so only the EEPROM is a store.
+        return [{"name": "nvram0", "size": _IP20_EEPROM_BYTES,
+                 "read-only": False, "initial": "zero"}]
     if generation == "IA64":
         # The SHub 2 flash layout is unread: the PROM comes from -bios only.
         if _shub2(topology):

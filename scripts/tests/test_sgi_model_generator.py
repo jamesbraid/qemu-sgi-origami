@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "f08df25e950d05ae463faa45d019e3b4805ece37c236ac388ccfcfe80fafac71"
+    "0f7041b7ee12a5850d694c8fc1daaad9e1cfd3fc5e1fea438a43f84a98df77d3"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -676,7 +676,9 @@ class StorageTests(unittest.TestCase):
                     if len(same_total) > 1 else "")
                 if offering.get("launch-recipe") == "ip20":
                     self.assertEqual(offering["machine-options"], "indigo-r4000")
-                    self.assertEqual(offering["storage"], [])
+                    self.assertEqual(offering["storage"], [{
+                        "name": "nvram0", "size": 256, "read-only": False,
+                        "initial": "zero"}])
                     self.assertEqual(offering["init-inputs"], [])
                     self.assertEqual(offering["firmware"]["kind"], "ip20-prom")
                     continue
@@ -786,9 +788,9 @@ class StorageTests(unittest.TestCase):
                 if offering["product"] in {"origin200", "origin2000", "onyx2"}
                 else {"zero"}
                 if offering["product"] in ds1744_products
-                or offering.get("launch-recipe") == "ip32"
+                or offering.get("launch-recipe") in ("ip32", "ip20")
                 else set()
-                if offering.get("launch-recipe") in ("ip53-discovery", "ia64", "ip20")
+                if offering.get("launch-recipe") in ("ip53-discovery", "ia64")
                 else {"zero"})
             with self.subTest(options=offering["machine-options"]):
                 self.assertEqual(nvram, expected)
