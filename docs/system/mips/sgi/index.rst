@@ -93,6 +93,7 @@ Processors and system ASICs
    :maxdepth: 1
 
    hardware/heart
+   hardware/mc
    hardware/hub
    hardware/bedrock
    hardware/xbow

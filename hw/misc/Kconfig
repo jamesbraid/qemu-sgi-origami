@@ -547,3 +547,9 @@ config SGI_GPU_TEST
     bool
     default y if SGI_DEVICES && HAVE_SGI_GPU
     depends on TEST_DEVICES
+
+config SGI_MC
+    bool
+    default y if SGI_DEVICES
+    depends on HAVE_RUST
+    select X_SGI_MC_RUST

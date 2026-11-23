@@ -12,8 +12,11 @@
 #define PROM_SIZE   524288
 #define RAM_BASE    UINT64_C(0x08000000)
 
-/* Reset code stores three words, then loads unmapped physical 0x00100000. */
+/* Map 128 MiB at 0x08000000, store three words, load an unmapped address. */
 static const uint32_t reset_code[] = {
+    0x3c18bfa0,     /* lui   t8, 0xbfa0      kseg1 view of the controller */
+    0x3c193f20,     /* lui   t9, 0x3f20      bank 0: valid, 128 MiB */
+    0xaf1900c4,     /* sw    t9, 0xc4(t8)    memory configuration 0 */
     0x3c08a800,     /* lui   t0, 0xa800      kseg1 view of RAM_BASE */
     0x3c09600d,     /* lui   t1, 0x600d */
     0x3529f00d,     /* ori   t1, t1, 0xf00d */
@@ -96,7 +99,6 @@ static void test_placeholders_log(void)
         { "indigo.graphics-slot", 0x1f000000 },
         { "indigo.gio-slot0", 0x1f400000 },
         { "indigo.gio-slot1", 0x1f600000 },
-        { "indigo.mc", 0x1fa00000 },
         { "indigo.hpc1-second", 0x1fb00000 },
         { "indigo.hpc1", 0x1fb80000 },
     };

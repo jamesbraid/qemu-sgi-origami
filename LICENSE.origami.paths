@@ -83,6 +83,7 @@ docs/system/mips/sgi/hardware/ioc4.rst
 docs/system/mips/sgi/hardware/dp8384x.rst
 docs/system/mips/sgi/hardware/bricks.rst
 docs/system/mips/sgi/hardware/bic.rst
+docs/system/mips/sgi/hardware/mc.rst
 docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/mace.rst
@@ -1451,6 +1452,9 @@ scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/indigo.c
 tests/qtest/sgi-indigo-test.c
+tests/qtest/sgi-mc-test.c
+tests/qtest/sgi-mc-regs.h
+include/hw/misc/sgi-mc.h
 hw/mips/sgi/models/indigo.yaml
 hw/mips/sgi/models/layers/architectures/ip20.yaml
 hw/mips/sgi/models/layers/assemblies/ip20.yaml
@@ -1847,6 +1851,14 @@ rust/ati-r300/include/ati_r300.h
 rust/ati-r300/tests/ffi.rs
 rust/ati-r300/tools/check-header
 rust/ati-r300/src/prim.rs
+rust/hw/misc/sgi-mc/Cargo.toml
+rust/hw/misc/sgi-mc/meson.build
+rust/hw/misc/sgi-mc/src/banks.rs
+rust/hw/misc/sgi-mc/src/device.rs
+rust/hw/misc/sgi-mc/src/lib.rs
+rust/hw/misc/sgi-mc/src/regs.rs
+rust/hw/misc/sgi-mc/src/resets.rs
+scripts/sgi-regs-resets.py
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

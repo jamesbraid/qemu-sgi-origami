@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
 /*
- * Indigo R4000 (IP20): one R4000, main memory and the stock boot PROM.
- * The memory controller, HPC1, INT2 and the chips behind them are
+ * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
+ * memory, and the stock boot PROM. HPC1, INT2 and the chips behind them are
  * placeholders that log every guest access. Parts the catalogue lists come
  * from it; the board is described in docs/system/mips/sgi/ip20.rst.
  */
@@ -13,16 +13,21 @@
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
 #include "hw/core/loader.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev.h"
+#include "hw/core/sysbus.h"
+#include "hw/misc/sgi-mc.h"
 #include "hw/misc/unimp.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
+#include "system/runstate.h"
 #include "system/system.h"
 #include "target/mips/cpu.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "net/util.h"
 
-#define INDIGO_RAM_BASE   0x08000000ULL
+#define INDIGO_MC_BASE    0x1fa00000ULL
 /* The first 512 KiB of memory also answers at physical zero. */
 #define INDIGO_RAM_ALIAS  (512 * KiB)
 #define INDIGO_PROM_BASE  0x1fc00000ULL
@@ -45,7 +50,6 @@ static const struct {
     { "indigo.graphics-slot", 0x1f000000, 4 * MiB },
     { "indigo.gio-slot0", 0x1f400000, 2 * MiB },
     { "indigo.gio-slot1", 0x1f600000, 4 * MiB },
-    { "indigo.mc", 0x1fa00000, 1 * MiB },
     { "indigo.hpc1-second", 0x1fb00000, 512 * KiB },
     { "indigo.hpc1", 0x1fb80000, 512 * KiB },
 };
@@ -58,6 +62,14 @@ static const SGIModelNode *indigo_node(void)
 static void indigo_cpu_reset(void *opaque)
 {
     cpu_reset(CPU(opaque));
+}
+
+/* A warm restart or system init written to the controller. */
+static void indigo_reset_request(void *opaque, int n, int level)
+{
+    if (level) {
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
 }
 
 /* IRIX takes the host id from the last four bytes of the station address. */
@@ -124,6 +136,7 @@ static void indigo_init(MachineState *machine)
     uint64List *accepted;
     MIPSCPU *cpu;
     Clock *cpuclk;
+    DeviceState *mc;
 
     if (machine->kernel_filename) {
         error_setg(&error_fatal, "indigo does not support -kernel: boot "
@@ -157,7 +170,14 @@ static void indigo_init(MachineState *machine)
     cpu_mips_clock_init(cpu);
     qemu_register_reset(indigo_cpu_reset, cpu);
 
-    memory_region_add_subregion(system, INDIGO_RAM_BASE, machine->ram);
+    /* The memory controller maps the RAM at 0x08000000 from its bank words. */
+    mc = qdev_new(TYPE_SGI_MC);
+    qdev_prop_set_uint32(mc, "bank0-mib", machine->ram_size / MiB);
+    sgi_mc_set_ram(SGI_MC(mc), machine->ram);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(mc), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(mc), 0, INDIGO_MC_BASE);
+    qdev_connect_gpio_out(mc, SGI_MC_OUT_RESET_REQUEST,
+                          qemu_allocate_irq(indigo_reset_request, NULL, 0));
     memory_region_init_alias(&s->ram_alias, OBJECT(machine),
                              "indigo.ram-alias", machine->ram, 0,
                              INDIGO_RAM_ALIAS);

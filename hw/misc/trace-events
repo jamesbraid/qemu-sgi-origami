@@ -650,3 +650,12 @@ sonic_hdsp_bound_fallback(uint64_t count, int64_t local_ns) "slice ran unbounded
 
 # sgi-sonic-ada8824.c
 sonic_ada8824_out(uint64_t frames, uint32_t n, int64_t host_ns) "frames %" PRIu64 " (+%u) host %" PRId64
+
+# sgi-mc (rust/hw/misc/sgi-mc)
+sgi_mc_reg_read(uint64_t off, uint32_t value) "off=0x%" PRIx64 " value=0x%08x"
+sgi_mc_reg_write(uint64_t off, uint32_t value) "off=0x%" PRIx64 " value=0x%08x"
+sgi_mc_bank_map(uint64_t bank, uint64_t start, uint64_t end) "bank=%" PRIu64 " [0x%" PRIx64 ", 0x%" PRIx64 ")"
+sgi_mc_bank_unmap(uint64_t bank) "bank=%" PRIu64
+sgi_mc_empty_access(uint64_t addr, uint64_t write) "addr=0x%" PRIx64 " write=%" PRIu64
+sgi_mc_dma_fill(uint64_t addr, uint64_t width, uint64_t height) "addr=0x%" PRIx64 " width=%" PRIu64 " height=%" PRIu64
+sgi_mc_irqs(uint64_t lines, uint64_t enabled) "lines=0x%" PRIx64 " enabled=%" PRIu64
