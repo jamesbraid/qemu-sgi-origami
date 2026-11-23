@@ -117,13 +117,13 @@ static void ix_test_map_widgets(IXBrickTestState *st)
 }
 
 static void ix_test_add_outer(IXBrickTestState *st, unsigned which,
-                              unsigned port, unsigned interrupt_widget)
+                              unsigned port, unsigned host_widget)
 {
     DeviceState *pic = ix_test_new_pic(st, which);
     SGIXioLink *link = &st->outer_link[which - PIC_BOTTOM];
     g_autofree char *name = g_strdup_printf("%s-link", pic_names[which]);
 
-    qdev_prop_set_uint8(pic, "enclosure-interrupt-widget", interrupt_widget);
+    qdev_prop_set_uint8(pic, "pxbow-host-widget", host_widget);
     qdev_prop_set_bit(pic, "io9-ethernet-first", st->io9_ethernet_first);
     sgi_xio_link_init(link, OBJECT(st), name, OBJECT(st->pic[PIC_MIDDLE]),
                       port, OBJECT(pic), 0);

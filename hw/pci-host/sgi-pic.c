@@ -53,6 +53,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIPICHead, SGI_PIC_HEAD)
 #define PIC_SHORT_DEVICE_BASE 0x200
 #define PIC_INT_PCI_MASTER_TIMEOUT BIT_ULL(11)
 #define PIC_PXBOW_IDENTITY_REVISION 3
+#define PIC_HOST_A_WIDGET 10
 #define PIC_HOST_B_WIDGET 11
 #define TYPE_SGI_PIC_IOMMU "sgi-pic-iommu"
 #define TYPE_SGI_PIC_FIXTURE "sgi-pic-fixture"
@@ -246,8 +247,6 @@ struct SGIPICState {
     uint16_t host_b_routed_widgets_initialized;
     /* Join the enclosure under the SHub profile (the other has it built in). */
     bool enclosure;
-    /* The host widget id a PIC's interrupts go to until +0x38 sets one. */
-    uint8_t interrupt_widget;
     /* IO9 device numbers: Ethernet 3 and SCSI 4 when set, else the reverse. */
     bool io9_ethernet_first;
 };
@@ -472,7 +471,7 @@ static unsigned pic_interrupt_host(const SGIPICHead *head)
     if (field && pic_uses_shub_profile(head->pic)) {
         return field;
     }
-    return head->pic->interrupt_widget;
+    return head->pic->pxbow_host_widget;
 }
 
 static MemTxResult pic_send_interrupt(SGIPICHead *head, hwaddr address,
@@ -492,7 +491,7 @@ static MemTxResult pic_send_interrupt(SGIPICHead *head, hwaddr address,
             return MEMTX_DECODE_ERROR;
         }
         /* An outer PIC cannot see the crossbar's ports: it checks the ids. */
-        if (host != pic->pxbow_host_widget && host != PIC_HOST_B_WIDGET) {
+        if (host != PIC_HOST_A_WIDGET && host != PIC_HOST_B_WIDGET) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "sgi-pic: interrupt host widget 0x%x is no host "
                           "port\n", host);
@@ -3400,12 +3399,6 @@ static void pic_realize(DeviceState *dev, Error **errp)
                    "enclosure profile has it built in");
         return;
     }
-    if (pic_in_enclosure(s) && s->interrupt_widget != 10 &&
-        s->interrupt_widget != PIC_HOST_B_WIDGET) {
-        error_setg(errp, "PIC enclosure-interrupt-widget is the host hub's "
-                   "widget id, 10 or 11");
-        return;
-    }
     if ((pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s)) &&
         s->test_fixture) {
         error_setg(errp, "PIC runtime profile cannot enable test-fixture");
@@ -3582,8 +3575,6 @@ static void pic_class_init(ObjectClass *klass, const void *data)
         DEFINE_PROP_UINT8("pxbow-revision", SGIPICState,
                           pxbow_revision, 5),
         DEFINE_PROP_BOOL("enclosure", SGIPICState, enclosure, false),
-        DEFINE_PROP_UINT8("enclosure-interrupt-widget", SGIPICState,
-                          interrupt_widget, 10),
         DEFINE_PROP_BOOL("io9-ethernet-first", SGIPICState,
                          io9_ethernet_first, false),
         DEFINE_PROP_UINT8("req64-slots-head0", SGIPICState,

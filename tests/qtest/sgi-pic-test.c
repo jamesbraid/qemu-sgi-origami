@@ -6349,7 +6349,12 @@ static void ix_set_host_field(QTestState *qts, uint64_t w, unsigned host,
 /* The widget id in +0x38 bits 51:48 picks the host, whatever the board set. */
 static void test_ix_interrupt_host_field(void)
 {
-    QTestState *qts = ix_start("");
+    g_autofree char *dir = g_dir_make_tmp("sgi-pic-ix-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log_arg = g_strdup_printf("-d guest_errors -D %s",
+                                               log_path);
+    g_autofree char *log = NULL;
+    QTestState *qts = ix_start(log_arg);
     const uint64_t w = IX_WIDGET(0, IX_BOTTOM);
 
     /* The bottom PIC's board default is port 10: 0xb sends it to SHub 1. */
@@ -6367,6 +6372,11 @@ static void test_ix_interrupt_host_field(void)
     g_usleep(100000);
     g_assert_cmphex(ix_irr(qts, 0), ==, 1ULL << 0x3a);
     qtest_quit(qts);
+    /* The drop is the PIC's own: nothing reaching port 12 would log it. */
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "interrupt host widget 0xc is no host port"));
+    unlink(log_path);
+    g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
 /* A clear field, or the gap between the two PROM stores, uses the property. */
@@ -6567,25 +6577,12 @@ static void test_ix_enclosure_policy(void)
     ix_refused("2", "enclosure=on needs the SHub profile");
 }
 
-/* In an enclosure the property is a host widget id: 10 and 11, no other. */
-static void test_ix_interrupt_widget_property(void)
+/* The middle PIC builds the crossbar, whose host port A is port 10. */
+static void test_ix_host_widget_refused(void)
 {
-    const char *global = "-machine x-ix-brick-test "
-                         "-global sgi-pic.enclosure-interrupt-widget=%u";
-
-    for (unsigned widget = 10; widget <= 11; widget++) {
-        g_autofree char *args = g_strdup_printf(global, widget);
-        QTestState *qts = qtest_initf("%s", args);
-
-        qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-        qtest_quit(qts);
-    }
-    for (unsigned widget = 0; widget <= 12; widget += 12) {
-        g_autofree char *args = g_strdup_printf(global, widget);
-
-        ix_refused_options(args, "enclosure-interrupt-widget is the host "
-                           "hub's widget id");
-    }
+    ix_refused_options("-machine x-ix-brick-test "
+                       "-global sgi-pic.pxbow-host-widget=11",
+                       "takes host port 10");
 }
 
 static void ix_register_tests(void)
@@ -6619,10 +6616,10 @@ static void ix_register_tests(void)
                    test_ix_dma_follows_the_host_port);
     qtest_add_func("/sgi-pic/ix-brick/direct64-dma-follows-the-host-port",
                    test_ix_direct64_dma_follows_the_host_port);
-    qtest_add_func("/sgi-pic/ix-brick/interrupt-widget-property",
-                   test_ix_interrupt_widget_property);
     qtest_add_func("/sgi-pic/ix-brick/enclosure-policy",
                    test_ix_enclosure_policy);
+    qtest_add_func("/sgi-pic/ix-brick/host-widget-refused",
+                   test_ix_host_widget_refused);
 }
 
 int main(int argc, char **argv)
