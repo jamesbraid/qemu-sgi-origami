@@ -10,7 +10,6 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "hw/core/registerfields.h"
-#include "../../hw/i386/sgi/lithium.h"
 #include "../../hw/i386/sgi/sgi-piix4-regs.h"
 #include "../../hw/i386/sgi/pc87307-regs.h"
 
@@ -19,13 +18,16 @@
 #define PIIX4_PM 0xf80
 /* The Super I/O ports the firmware picks; not in the generated file. */
 #define SIO_CFG 0x2e
+/* The generated Lithium and Super I/O headers both define CFG_DATA: include one. */
+#define LITHIUM_INT_ENABLE 0x46
+#define LITHIUM_BUS_NUMBER 0x44
 #define SIO_GPIO 0xfc0
 #define SIO_PM   0xfc8
 #define GPI     (PIIX4_PM + A_GPIREG)
 #define GPO     (PIIX4_PM + A_GPOREG)
 #define WIN_A 0xfc000000ULL
 #define WIN_B 0xfd000000ULL
-#define STAMP (0xff01c000ULL + A_BUILD_STAMP)
+#define STAMP (0xff01c000ULL + 4)
 #define MEM_A 0xf0000000ULL
 #define MEM_B 0xf4000000ULL
 #define PCI_MEM_BASE 0x80000000
@@ -138,8 +140,8 @@ static unsigned lines(QTestState *qts)
 static void intercept_cobalt(QTestState *qts)
 {
     qtest_irq_intercept_in(qts, COBALT);
-    qtest_writew(qts, WIN_A + A_INT_ENABLE, 0x00ff);
-    qtest_writew(qts, WIN_B + A_INT_ENABLE, 0x00ff);
+    qtest_writew(qts, WIN_A + LITHIUM_INT_ENABLE, 0x00ff);
+    qtest_writew(qts, WIN_B + LITHIUM_INT_ENABLE, 0x00ff);
 }
 
 /* The firmware puts the power management block, and so GPIREG, at 0xf80. */
@@ -159,8 +161,8 @@ static void identity(const void *data)
     g_assert_cmphex(qtest_readl(qts, WIN_B), ==, 0x100210a9);
     g_assert_cmphex(qtest_readl(qts, STAMP), ==, 0x366c3dfb);
     /* Bridge B is bus 0 and bridge A bus 1. */
-    g_assert_cmphex(qtest_readb(qts, WIN_B + A_BUS_NUMBER), ==, 0);
-    g_assert_cmphex(qtest_readb(qts, WIN_A + A_BUS_NUMBER), ==, 1);
+    g_assert_cmphex(qtest_readb(qts, WIN_B + LITHIUM_BUS_NUMBER), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, WIN_A + LITHIUM_BUS_NUMBER), ==, 1);
     /* The PIIX4's four functions are on bus 0, device 4. */
     for (unsigned fn = 0; fn < 4; fn++) {
         g_assert_cmphex(port_read(qts, cfg(0, 4, fn, 0)), ==,
