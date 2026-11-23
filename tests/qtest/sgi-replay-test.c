@@ -1623,6 +1623,11 @@ static void test_char_modes(void)
     run_fixture(CHAR_MODES, NULL);
 }
 
+static void check_row_copy_route(QTestState *qts, const ReplayHead *head)
+{
+    g_assert_cmpuint(qom_get_uint(qts, head, "x-test-route-row-copy"), ==, 1);
+}
+
 /*
  * One row of mandel's first IRIS GL rectwrite from the IRIX 6.5.30 SI
  * session: the GE parameter loads, 0x8d20 and the row's inline block of
@@ -1630,7 +1635,9 @@ static void test_char_modes(void)
  */
 static void test_gl_pixels_rectwrite(void)
 {
+    replay_after = check_row_copy_route;
     run_fixture(GL_PIXELS_RECTWRITE, NULL);
+    replay_after = NULL;
 }
 
 /*
@@ -2303,6 +2310,7 @@ static void test_kona_trace_ordering(void)
             g_assert_cmpuint(sequence, ==, previous + 1);
         }
         g_assert_nonnull(strstr(event, count < 2 ? "size 8" : "size 4"));
+        g_assert_nonnull(strstr(event, " vtime "));
         g_assert_nonnull(strstr(event, count % 2 ? "pio_read" : "pio_write"));
         previous = sequence;
         count++;
