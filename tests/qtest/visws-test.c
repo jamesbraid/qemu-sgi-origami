@@ -559,10 +559,8 @@ static void flash_unlock(QTestState *qts)
 }
 
 /*
- * Boot code for the top of the flash. It writes the processor table at
- * 0x1e00 like the PROM, copies wake_stub to 0x50000, sends the start-up IPI
- * and INIT, and waits for byte 0x506 to read 0xaa in between. The stub, in
- * real mode at 0x5000:0, enters flat mode, adds its entry and sets 0x506.
+ * Hand-assembled boot code and application-processor stub; the disassembly is
+ * in the message of "tests/qtest: say what the visws wake-up bytes do".
  */
 static const uint8_t wake_boot[] = {
     0xfa, 0xfc, 0x2e, 0x66, 0x0f, 0x01, 0x16, 0xf0, 0xc0, 0x0f, 0x20, 0xc0,
@@ -666,8 +664,8 @@ static void port61_refresh_toggles(const void *data)
 }
 
 /*
- * The PROM's fixed wait for the processors it wakes is shorter than a vCPU
- * thread's cold start, so TCG takes turns unless asked otherwise.
+ * The PROM's wait for woken processors is shorter than a vCPU thread's cold
+ * start, so TCG runs the vCPUs on one thread unless asked otherwise.
  */
 static void smp_one_thread(const void *data)
 {
