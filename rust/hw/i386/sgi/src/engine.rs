@@ -44,7 +44,8 @@ pub struct State {
     pub line_pattern: u32,
     pub line_repeat: u32,
     pub origin: u32,
-    pub clip_mask: u32,
+    /// The window parameters: the valid mask, then five (min, max) corner pairs.
+    pub clip: [u32; 11],
     /// The vertices of the primitive being assembled, x y s t as float bits.
     pub verts: [[u32; 4]; 4],
     pub nverts: u32,
@@ -54,7 +55,7 @@ pub struct State {
 }
 
 /// Words a snapshot takes.
-pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 55;
+pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65;
 
 impl State {
     fn new() -> State {
@@ -87,7 +88,7 @@ impl State {
             line_pattern: 0,
             line_repeat: 0,
             origin: 0,
-            clip_mask: 0,
+            clip: [0; 11],
             verts: [[0; 4]; 4],
             nverts: 0,
             last: [0; 4],
@@ -115,9 +116,9 @@ impl State {
             &mut self.line_pattern,
             &mut self.line_repeat,
             &mut self.origin,
-            &mut self.clip_mask,
             &mut self.nverts,
         ];
+        v.extend(self.clip.iter_mut());
         v.extend(self.scissor.iter_mut());
         v.extend(self.tex_param.iter_mut());
         v.extend(self.tex_env.iter_mut());
@@ -612,7 +613,7 @@ impl Engine {
                 s.tex_id = p.get(2).copied().unwrap_or(s.tex_id);
             }
             addr::TEX_ID => s.tex_id = p.first().copied().unwrap_or(0),
-            addr::CLIP_MASK => s.clip_mask = p.first().copied().unwrap_or(0),
+            addr::CLIP_MASK => p1(&mut s.clip),
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => draw::clear(&self.st, mem, p),
