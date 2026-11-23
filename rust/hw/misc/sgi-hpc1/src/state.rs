@@ -33,6 +33,9 @@ const ADDR_SHIFT: u32 = 5;
 const ADDR_MASK: u16 = 0xff;
 const OP_MASK: u32 = 0xe000;
 const SUBOP_MASK: u32 = 0xf800;
+/// What a protect register read returns: the PROM writes the Ethernet
+/// address only if it reads all ones.
+const PROTECT: u16 = 0xff;
 
 /// Where the serial EEPROM is in a cycle.
 const WAIT_START: u8 = 0;
@@ -217,6 +220,10 @@ impl Regs {
         self.phase = IDLE;
         // With the protect pin high the instruction addresses the protect register.
         if pre {
+            if instr & OP_MASK == EEPROM_OP_READ {
+                (self.phase, self.shift, self.out) = (READ_OUT, PROTECT << 8, false);
+                return None;
+            }
             return Some(Note::EepromOp(instr));
         }
         match (instr & SUBOP_MASK, instr & OP_MASK) {
