@@ -823,11 +823,21 @@ Ratings
   ``devices/shub/prom-reset.md`` in the chips repository, list it as a
   tree-barrier word; no traced boot touched it). They are plain storage: the
   model has no barrier logic and the PROM implements the barrier by polling.
-  With them listed, two uninstrumented two-module ring boots reached
-  ``Shell>`` on node 0 in 66 s with no tree-barrier timeout, and node 1
-  printed neither the router-not-replying line nor the global-barrier wait
-  and logged no refusal. Node 1's console ends after local I/O discovery:
-  in the SHub 1 PROM image (chips ``7107d637``,
+  With them listed, 20 two-module ring boots (a fast no-debug build with no
+  diagnostic patches, run with ``-d unimp,guest_errors``, the stock SHub 1
+  PROM image, ``-smp 4 -m 4G``, host load 68 to 139, no unpatched control,
+  on a branch that carries the multi-module ring commit) reached ``Shell>``
+  on node 0 in 58 to 70 s, median about 64 s, and node 0's last console line
+  was ``Shell>`` in every boot, with no PAL fault, no halt and no
+  tree-barrier timeout. Node 1's last console line was the end of local I/O
+  discovery in all 20, with no router-not-replying or global-barrier-wait
+  line in the three node-1 consoles kept raw (boots 1 to 3; the other 17
+  rest on the driver's last-line fields). The full ``-d unimp`` logs of the
+  20 boots were not kept, so absence of a refusal is shown only for the
+  17-line stderr tail of boot 1. Five earlier boots on an older composition
+  agreed; their consoles were not kept. This is evidence for that tip, not
+  acceptance of the final stack. Node 1's console ends after local I/O
+  discovery because, in the SHub 1 PROM image (chips ``7107d637``,
   ``software/firmware/snprom/smp-and-timers.md``) every processor but one
   boot processor machine-wide parks in a slave loop and only the partition
   master gets the EFI console, a *software expectation* for the code with
@@ -837,8 +847,7 @@ Ratings
   ``software/firmware/snprom/l1-requests.md``), and its peer wait is bounded
   at 300 s with a non-fatal timeout
   (``software/firmware/snprom/numalink-neighbours.md``). These facts are
-  from the SHub 1 image: how two SHub 2 nodes behave is *unknown*. Two boots
-  is not the five the acceptance asks for.
+  from the SHub 1 image: how two SHub 2 nodes behave is *unknown*.
 - The CRB message control word at ``0x1_2000_0000``, which a local store of
   the quiesce value turns into an exit, only stores the value there
   (*approximation*: what a neighbour's quiesce does is *unknown*).
