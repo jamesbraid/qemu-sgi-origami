@@ -122,8 +122,9 @@ means the stock part keeps the written byte and nothing reacts to it.
      - Standard parts. The pair's output is the named output ``intr``.
      - Unchanged.
    * - IDE function
-     - Standard, raising ISA IRQ 14 and 15 on the ISA lines.
-     - Unchanged.
+     - Standard, but the variant raises its two channel interrupts on its own
+       outputs.
+     - The IDE function raises no PCI pin.
    * - USB function
      - Standard, with interrupt pin D.
      - Unchanged.
@@ -438,12 +439,13 @@ Interrupts and the rest of function 0
 
 The stock model's named output ``intr`` is the output of the master 8259,
 and the board wires it (*software expectation*: the board takes the pair's
-output as one level input to its own controller). The IDE function raises ISA
-IRQ 14 and 15 on the 8259 input lines, which the datasheet says the primary
-and secondary channels use (*established*, p. 100) and which the board page
-says go to the board rather than a PCI pin (*software expectation*).
-The stock function binds both to the 8259 inputs when it is created, and the
-model keeps that, so a board receives them only through the pair's output
+output as one level input to its own controller). The datasheet says the
+primary and secondary channels use ISA IRQ 14 and 15 (*established*, p. 100),
+and the board page says they go to the board rather than a PCI pin
+(*software expectation*). The PIIX4 variant raises the two channel interrupts
+on its own outputs instead of binding them to the 8259 inputs, and the board
+connects them to Lithium inputs 4 (primary) and 2 (secondary; the 540 has
+only the primary), the lines the HAL uses. The IDE function raises no PCI pin
 (*approximation*). The USB function's interrupt pin is D, hardwired to ``0x04`` in its pin register
 (*established*, p. 106), and the board wires it to its own entry
 (*software expectation*). Function 3 has pin A (*established*, p. 120).
