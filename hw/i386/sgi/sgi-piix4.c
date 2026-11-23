@@ -16,6 +16,7 @@
 #include "hw/core/resettable.h"
 #include "hw/acpi/piix4.h"
 #include "hw/southbridge/piix.h"
+#include "hw/usb/uhci-regs.h"
 #include "hw/core/registerfields.h"
 #include "migration/vmstate.h"
 #include "system/block-backend.h"
@@ -393,6 +394,8 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
 
     /* The power management function is ours: the stock one maps SMBBA wrong. */
     piix->has_acpi = false;
+    /* The USB function is ours too: a reset must keep its frame list base. */
+    piix->has_usb = false;
     if (s->blk) {
         len = blk_getlength(s->blk);
         if (len < UPPER_RAM_SIZE) {
@@ -411,6 +414,12 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
 
     c->parent_realize(dev, errp);
     if (*errp) {
+        return;
+    }
+    object_initialize_child(OBJECT(s), "uhci", &piix->uhci,
+                            TYPE_SGI_PIIX4_USB);
+    qdev_prop_set_int32(DEVICE(&piix->uhci), "addr", dev->devfn + 2);
+    if (!qdev_realize(DEVICE(&piix->uhci), BUS(pci_get_bus(dev)), errp)) {
         return;
     }
     object_initialize_child(OBJECT(s), "pm", &piix->pm, TYPE_SGI_PIIX4_PM);
@@ -573,10 +582,64 @@ static const TypeInfo sgi_pm_info = {
     .class_init = sgi_pm_class_init,
 };
 
+/*
+ * SGI's NT USB driver writes the frame list base once and then resets the
+ * controller before every run, so a command-register reset must not clear it.
+ * The stock reset is called directly from the register write, so the write is
+ * wrapped by swapping the BAR's ops for a copy with a saving write.
+ */
+static const MemoryRegionOps *stock_uhci_ops;
+static MemoryRegionOps sgi_uhci_ops;
+static void (*parent_uhci_realize)(PCIDevice *dev, Error **errp);
+
+static void sgi_uhci_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    UHCIState *s = opaque;
+    uint32_t fl_base_addr = s->fl_base_addr;
+
+    stock_uhci_ops->write(opaque, addr, val, size);
+    if (addr == UHCI_USBCMD && (val & (UHCI_CMD_GRESET | UHCI_CMD_HCRESET))) {
+        s->fl_base_addr = fl_base_addr;
+    }
+}
+
+static void sgi_uhci_realize(PCIDevice *dev, Error **errp)
+{
+    ERRP_GUARD();
+    UHCIState *s = UHCI(dev);
+
+    parent_uhci_realize(dev, errp);
+    if (*errp) {
+        return;
+    }
+    if (!stock_uhci_ops) {
+        stock_uhci_ops = s->io_bar.ops;
+        sgi_uhci_ops = *stock_uhci_ops;
+        sgi_uhci_ops.write = sgi_uhci_write;
+    }
+    s->io_bar.ops = &sgi_uhci_ops;
+}
+
+static void sgi_uhci_class_init(ObjectClass *oc, const void *data)
+{
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(oc);
+
+    parent_uhci_realize = k->realize;
+    k->realize = sgi_uhci_realize;
+}
+
+static const TypeInfo sgi_uhci_info = {
+    .name = TYPE_SGI_PIIX4_USB,
+    .parent = TYPE_PIIX4_USB_UHCI,
+    .class_init = sgi_uhci_class_init,
+};
+
 static void sgi_piix4_register_types(void)
 {
     type_register_static(&sgi_piix4_info);
     type_register_static(&sgi_pm_info);
+    type_register_static(&sgi_uhci_info);
 }
 
 type_init(sgi_piix4_register_types)
