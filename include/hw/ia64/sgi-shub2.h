@@ -13,6 +13,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 /* Both windows span the 32-bit register offset space. */
 #define SGI_SHUB2_MMR_SIZE 0x100000000ULL
 
+/* Words firmware stores and reads back, one slot per instance of a row. */
+#define SGI_SHUB2_STORE_SLOTS 273
+
 /* Where the board maps the local window, and the global one at NASID 0. */
 #define SGI_SHUB2_LOCAL_MMR_BASE  0x200000000ULL
 #define SGI_SHUB2_GLOBAL_MMR_BASE 0x300000000ULL
@@ -29,6 +32,15 @@ struct SGIShub2State {
 
     uint64_t node_word;
     NotifierList nasid_notifiers;
+
+    /* A store is valid once written; reset clears it. */
+    uint64_t store[SGI_SHUB2_STORE_SLOTS];
+    bool store_valid[SGI_SHUB2_STORE_SLOTS];
+    uint64_t election;
+    uint64_t lock[2];
+    uint64_t rtc_ctl;
+    int64_t rtc_base_ns;
+    uint64_t rtc_base_count;
 };
 
 /* The NASID in the node identification word now. */
