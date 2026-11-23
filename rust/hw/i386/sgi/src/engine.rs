@@ -130,6 +130,8 @@ impl State {
 pub struct Engine {
     pub st: State,
     unimp_seen: HashSet<u32>,
+    /// The next position of the node being run, to check chain packets against.
+    link_next: u32,
 }
 
 impl Default for Engine {
@@ -147,6 +149,7 @@ impl Engine {
         Engine {
             st: State::new(),
             unimp_seen: HashSet::new(),
+            link_next: 0,
         }
     }
 
@@ -290,6 +293,7 @@ impl Engine {
             TEX_ID => self.st.tex_id = v,
             CTX_DUMP => {
                 self.st.dump = v;
+                self.save_context(mem);
                 self.st.cause |= CAUSE_DUMP_DONE;
             }
             o if (FILE_BASE..WINDOW_SIZE).contains(&o) => {
@@ -338,14 +342,13 @@ impl Engine {
     }
 
     /// Hand a finished node back to the driver: the engine clears the owner
-    /// bit of the link word and of the first dword.
+    /// bit of the link word in dword 0, which every driver waits on and
+    /// nothing else.
     fn release<M: Memory>(&self, mem: &mut M, base: u64) {
-        for at in [0, NODE_LINK_OFFSET] {
-            let mut w = [0u8; 4];
-            if self.pool_read(mem, base + at, &mut w) && w[0] & 1 != 0 {
-                w[0] &= !1;
-                self.pool_write(mem, base + at, &w);
-            }
+        let mut w = [0u8; 4];
+        if self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) && w[0] & 1 != 0 {
+            w[0] &= !1;
+            self.pool_write(mem, base + NODE_LINK_OFFSET, &w);
         }
     }
 
@@ -356,6 +359,45 @@ impl Engine {
         self.walk(mem);
         if mem.tracing() {
             mem.trace(&format!("S {:x} {:x}", self.st.exec_pos, self.st.cause));
+        }
+    }
+
+    /// The save a write to the dump offset asks for: the state the model
+    /// keeps, as the packets that set it, in the saved-state node at the
+    /// position written. The driver rewrites the long chain packet after it.
+    fn save_context<M: Memory>(&self, mem: &mut M) {
+        let s = &self.st;
+        let mut image = vec![0u32; SAVED_STATE_DWORDS];
+        let mut at = 0;
+        let mut put = |header: u32, payload: &[u32]| {
+            image[at] = header;
+            image[at + 1..at + 1 + payload.len()].copy_from_slice(payload);
+            at += 1 + payload.len();
+        };
+        put(header::MODE, &[s.mode]);
+        put(header::COLOUR_FORMAT, &[s.colour_fmt]);
+        put(header::COLOUR, &[s.colour]);
+        put(header::BACKGROUND, &[s.background]);
+        put(header::TEX_ENV, &s.tex_env);
+        put(header::COLOUR_TEST, &s.key);
+        put(header::LOGIC_OP, &[s.logic]);
+        put(header::TEX_PARAM, &s.tex_param);
+        put(header::POLY_STIPPLE, &s.poly_stipple);
+        put(header::LINE_PATTERN, &[s.line_pattern]);
+        put(header::LINE_REPEAT, &[s.line_repeat]);
+        put(header::ORIGIN, &[s.origin]);
+        put(header::PRIM_MODE, &[s.prim]);
+        put(header::DRAW_FLAGS, &[s.xform]);
+        put(header::SCISSOR, &s.scissor);
+        // The bias sits where the driver edits it.
+        let bias = [header::BIAS, s.bias[0], s.bias[1]];
+        image[BIAS_DWORD..BIAS_DWORD + 3].copy_from_slice(&bias);
+        let bytes: Vec<u8> = image.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if !self.pool_write(mem, unit_offset(s.dump), &bytes) {
+            mem.log(
+                LogKind::GuestError,
+                "sgi-cobalt-engine: context save outside the packet pool",
+            );
         }
     }
 
@@ -398,6 +440,7 @@ impl Engine {
                 }
                 mem.trace(&line);
             }
+            self.link_next = link >> 12;
             self.exec_packets(mem, &words);
             self.release(mem, base);
             executed = true;
@@ -465,6 +508,13 @@ impl Engine {
     }
 
     fn packet<M: Memory>(&mut self, mem: &mut M, a: u32, inst: u32, p: &[u32]) {
+        if a == addr::CHAIN && p.first().is_some_and(|n| n >> 12 != self.link_next) {
+            self.unimp(
+                mem,
+                0x5_0000,
+                "sgi-cobalt-engine: a chain packet and its node's link word name different nodes",
+            );
+        }
         let s = &mut self.st;
         let p1 = |dst: &mut [u32]| {
             for (d, v) in dst.iter_mut().zip(p) {

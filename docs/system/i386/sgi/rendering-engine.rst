@@ -92,7 +92,8 @@ the second (*approximation*). Offsets are from the base.
        them, and a stop leaves them for the driver to read.
      - *inferred*
    * - ``0x18800``
-     - Dump offset. A write sets cause bit 31 at once.
+     - Dump offset. A write saves the state into the node it names and sets
+       cause bit 31 (see Context switch).
      - *inferred*, *approximation*
    * - rest of ``0x18000`` to ``0x18fff``
      - Plain storage.
@@ -111,25 +112,27 @@ position is a number of 32-byte units into the pool, which is buffer
 descriptor 0, so every fetch goes through the translation table
 (*inferred*).
 
-A node is a 32-byte header unit followed by packets. Dword 2 of the header is
-the link word: bit 0 means the engine owns the node, bit 1 asks for an
-interrupt and bit 2 for a sync, bits 11:3 are the number of 32-byte units of
+A node is a 32-byte header unit followed by packets. The first dword of the
+header is the link word: bit 0 means the engine owns the node, bit 1 asks for
+an interrupt and bit 2 for a sync, bits 11:3 are the number of 32-byte units of
 packets after the header unit and bits 31:12 the position of the next node
-(*inferred*; the display driver and the OpenGL driver both write this word).
-The two drivers store the unit count differently, one less in one of them; the
-model takes it as the count of units after the header (*approximation*).
+(*inferred*). Every driver stores it there, through a second window onto the
+pool at ``0xc0000000`` (see Aperture windows), and every wait of the drivers tests bit 0 of that dword and nothing
+else. The OpenGL and display drivers also copy the link word to dword 2 and
+keep a serial in dword 3; the engine reads neither and writes neither
+(*inferred*). All three drivers count the units the same way, so the engine
+reads exactly that many units after the header (*inferred*).
 
 Starting at a position, the model reads the link word. A node whose owner bit
 is clear is not run. Otherwise it runs the packets, clears the owner bit in
-dwords 0 and 2 of the header, which is what the driver waits for
-(*inferred*), moves to the next position and goes on. It stops after a node
-whose link word asks for an interrupt or a sync, setting cause bit 30, and
-when it reaches an unowned node after running at least one, setting cause
-bit 29 (*approximation*; what the two causes tell apart in hardware is
-*unknown*). It stops without a cause when it starts at an unowned node, so a
-driver that restarts an empty queue does not get an interrupt storm
-(*approximation*). The sync flag does nothing more than the interrupt flag
-(*approximation*).
+dword 0, which is what the driver waits for, moves to the next position and
+goes on. It stops after a node whose link word asks for an interrupt or a
+sync, setting cause bit 30, and when it reaches an unowned node after running
+at least one, setting cause bit 29 (*approximation*; what the two causes tell
+apart in hardware is *unknown*). It stops without a cause when it starts at an
+unowned node, so a driver that restarts an empty queue does not get an
+interrupt storm (*approximation*). The sync flag does nothing more than the
+interrupt flag (*approximation*).
 
 The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
@@ -137,10 +140,38 @@ owner bit and for the serial it reads from the chain registers, and a model
 that never cleared the bit would hang the driver (*inferred*). The engine
 does not run on its own clock (*approximation*).
 
-A chain packet (header ``0x97000020``, ``0x97000040`` or ``0x97000060``) stores
-its first two words in the chain registers and a third in the current texture
-number. The model does not jump on it; control follows the link words
-(*approximation*; what the chain packet does in hardware is *unknown*).
+A chain packet (header ``0x97000020``, ``0x97000040`` or ``0x97000060``) writes
+its payload to the chain registers: the next position, the node's own
+position and serial, and for the long form the current texture number
+(*inferred*). The model does not jump on it; control follows the link words.
+In every chain the drivers write, the position is the next field of the link
+word of the node holding it, so the two reach the same node; the model logs
+once when they differ (*inferred*). What the engine does with a chain packet
+in hardware beyond loading the registers is *unknown*.
+
+Context switch
+==============
+
+To switch away from a render node the miniport writes the position of the
+node's saved-state node, in 32-byte units, to the dump offset register
+``0x18800``, waits for cause bit 31 and acknowledges it with a write of
+``0x7fffffff`` (*inferred*). Each render node has a 4 KB page in the pool with
+a restore node at ``+0``, a node of translation-table packets at ``+0x3e0`` and
+a saved-state node with its header at ``+0x80`` and 26 units of data from
+``+0xa0``, ending in the long chain packet at dwords 202 to 205 (*inferred*).
+The miniport starts a switched-in node at the page start, so the engine runs
+the three nodes and continues at the resume position, and rewrites only the long
+chain packet and dwords 200 and 201 of the saved image itself (*inferred*).
+That makes a write to the dump offset a request to fill the saved image.
+
+The model fills dwords 0 to 201 of the node at the position written with the
+state it keeps, each register as the packet that sets it (mode word, colour
+format, colour, background, texture environment, colour test, logic operation,
+texture parameters, stipple, line pattern and repeat, window origin, primitive
+mode, transform flags, scissor), then the bias packet at dword 199, and sets
+cause bit 31 (*approximation*). It leaves the long chain packet alone. The form
+is the model's own, since what the engine saves, and how much of the 208 dwords
+it covers, is *unknown*. 3D state is not kept, so it is not saved.
 
 Packets
 =======
@@ -342,22 +373,15 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Behaviour
      - Rating
      - What would settle it
-   * - Where a node's packets start and how long they are
-     - *approximation*
-     - A capture of the packet words the NT driver queues, replayed against
-       the model
    * - The two interrupt causes, and when the engine raises each
      - *approximation*
      - The specification, or the miniport's handling observed in a boot
    * - What a chain packet does besides loading the chain registers
      - *unknown*
      - The specification
-   * - What the dump offset makes the engine save, and what restores it
-     - *unknown*
-     - The specification; the display driver's context is never dumped
-   * - What updates the word the driver polls in a node's header
+   * - What the engine saves at the dump offset, and in what form
      - *approximation*
-     - A replay of an NT boot against the model
+     - The specification; a capture of a real switch of an OpenGL context
    * - Whether work runs between guest accesses, and how long it takes
      - *approximation*
      - A measurement on a real machine

@@ -151,7 +151,7 @@ impl Rig {
         let units = (packets.len() * 4).div_ceil(32) as u32;
         let link = LINK_OWNED | flags | (units << 3) | ((pos + 128) << 12);
         let base = POOL as usize + pos as usize * 32;
-        self.ram.bytes[base + 8..base + 12].copy_from_slice(&link.to_le_bytes());
+        self.ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
         for (i, w) in packets.iter().enumerate() {
             let at = base + 0x20 + i * 4;
             self.ram.bytes[at..at + 4].copy_from_slice(&w.to_le_bytes());
@@ -170,7 +170,7 @@ impl Rig {
     }
 
     fn owned(&self, pos: u32) -> bool {
-        let at = POOL as usize + pos as usize * 32 + 8;
+        let at = POOL as usize + pos as usize * 32;
         self.ram.bytes[at] & 1 != 0
     }
 }
@@ -734,7 +734,7 @@ fn the_doorbell_resumes_at_a_node_that_became_owned() {
     r.start(a + 128);
     assert_eq!(r.e.read(CAUSE), 0);
     let at = POOL as usize + (a as usize + 128) * 32;
-    r.ram.bytes[at + 8] = 1 | (1 << 3);
+    r.ram.bytes[at] = 1 | (1 << 3);
     r.ram.bytes[at + 0x20..at + 0x24].copy_from_slice(&[0; 4]);
     r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
     assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
@@ -916,6 +916,156 @@ fn an_aperture_past_its_buffer_is_not_backed_and_logged_once() {
         .filter(|(k, _)| *k == LogKind::Unimp)
         .count();
     assert_eq!(n, 2);
+}
+
+#[test]
+fn the_link_word_is_dword_0_and_the_other_header_dwords_are_left_alone() {
+    let mut r = Rig::new();
+    let a = r.node(&[H_COLOUR, 1], 0);
+    let base = POOL as usize + a as usize * 32;
+    // Dwords 1 to 3 are the drivers' (a fill, a copy of the link word and a
+    // serial); a link word in dword 2 alone does not make a node owned.
+    for (i, v) in [(1, 0xdead_beef_u32), (2, 0x0001_0009), (3, 0x1234_5678)] {
+        r.ram.bytes[base + 4 * i..base + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    r.start(a);
+    assert!(!r.owned(a));
+    assert_eq!(r.e.st.colour, 1);
+    let dword = |i: usize| {
+        u32::from_le_bytes(
+            r.ram.bytes[base + 4 * i..base + 4 * i + 4]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        (dword(1), dword(2), dword(3)),
+        (0xdead_beef, 0x0001_0009, 0x1234_5678)
+    );
+    r.ram.bytes[base..base + 4].fill(0);
+    r.e.st.colour = 0;
+    r.start(a);
+    assert_eq!(r.e.st.colour, 0);
+}
+
+#[test]
+fn a_chain_packet_that_disagrees_with_the_link_is_logged() {
+    let mut r = Rig::new();
+    // The node's link names 128 as next; this chain names 512.
+    r.run(&[H_CHAIN, 128 << 12, 0, H_CHAIN, 512 << 12, 0]);
+    let n = r
+        .ram
+        .log
+        .iter()
+        .filter(|(k, m)| *k == LogKind::Unimp && m.contains("chain"))
+        .count();
+    assert_eq!(n, 1);
+    // Both were still loaded, the register-write form.
+    assert_eq!(r.e.read(CHAIN_NEXT), 512 << 12);
+}
+
+#[test]
+fn a_long_chain_loads_the_chain_registers_and_the_texture_id() {
+    let mut r = Rig::new();
+    r.run(&[0x9700_0060, 128 << 12, 0, 77]);
+    assert_eq!(r.e.read(CHAIN_NEXT), 128 << 12);
+    assert_eq!(r.e.read(CHAIN_THIS), 0);
+    assert_eq!(r.e.read(TEX_ID), 77);
+    assert!(r.ram.log.is_empty());
+}
+
+/// The dump a context switch asks for saves the model's state as packets in
+/// the node at the position written, and a node made of them restores it.
+#[test]
+fn a_dump_saves_the_state_as_packets_that_restore_it() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT16, mode::LOGIC_OP | mode::TEXTURE);
+    p.extend([
+        H_COLOUR,
+        0x1234_5600,
+        H_BACKGROUND,
+        9,
+        H_ORIGIN,
+        0x0003_0004,
+    ]);
+    p.extend([
+        H_LOGIC,
+        6 << 28,
+        H_TEX,
+        FMT16 | FRONT,
+        1,
+        2,
+        3,
+        H_BIAS,
+        0.5f32.to_bits(),
+        0,
+    ]);
+    p.extend([
+        H_STIPPLE,
+        5,
+        6,
+        H_LINE_PATTERN,
+        7,
+        H_LINE_REPEAT,
+        8,
+        H_PRIM,
+        0xa000_0000,
+    ]);
+    r.run(&p);
+    // The saved-state node: header at unit 600, data from 601, 26 units,
+    // then the long chain packet the driver writes at dwords 202 to 205.
+    let (header, data) = (600u64, 601u64);
+    let at = (POOL + data * 32) as usize;
+    let chain = [0x9700_0060_u32, 128 << 12, 0, 5];
+    for (i, w) in chain.iter().enumerate() {
+        r.ram.bytes[at + 4 * (202 + i)..at + 4 * (203 + i)].copy_from_slice(&w.to_le_bytes());
+    }
+    r.e.write(&mut r.ram, CTX_DUMP, data as u32);
+    assert_ne!(r.e.read(CAUSE) & CAUSE_DUMP_DONE, 0);
+    let word =
+        |i: usize| u32::from_le_bytes(r.ram.bytes[at + 4 * i..at + 4 * i + 4].try_into().unwrap());
+    // The driver's dwords are untouched and the bias sits at 199.
+    assert_eq!((word(202), word(205)), (0x9700_0060, 5));
+    assert_eq!((word(199), word(200)), (0x0423_0040, 0.5f32.to_bits()));
+    // A second engine with the same tables runs the node and has the state.
+    let mut e = Engine::new();
+    e.st.tlb = r.e.st.tlb.clone();
+    e.st.desc = r.e.st.desc;
+    let link = LINK_OWNED | (26 << 3) | (700 << 12);
+    let base = (POOL + header * 32) as usize;
+    r.ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+    e.write(&mut r.ram, EXEC, ((header as u32) << 12) | EXEC_START);
+    let (a, b) = (&e.st, &r.e.st);
+    assert_eq!(
+        (
+            a.mode,
+            a.colour_fmt,
+            a.colour,
+            a.background,
+            a.origin,
+            a.logic,
+            a.prim
+        ),
+        (
+            b.mode,
+            b.colour_fmt,
+            b.colour,
+            b.background,
+            b.origin,
+            b.logic,
+            b.prim
+        )
+    );
+    assert_eq!(
+        (a.tex_param, a.tex_env, a.key),
+        (b.tex_param, b.tex_env, b.key)
+    );
+    assert_eq!(
+        (a.bias, a.poly_stipple, a.line_pattern, a.line_repeat),
+        (b.bias, b.poly_stipple, b.line_pattern, b.line_repeat)
+    );
+    // Its long chain loaded the registers.
+    assert_eq!((e.read(CHAIN_NEXT), e.read(TEX_ID)), (128 << 12, 5));
 }
 
 /// The trace of an 8-bit fill and the front buffer it drew, as a PPM of 8 by

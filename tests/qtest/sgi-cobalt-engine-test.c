@@ -95,7 +95,7 @@ static void buffers(QTestState *qts)
     wr(qts, ENABLE, CAUSE_PACKET | CAUSE_IDLE);
 }
 
-/* Node at unit position pos, 4 KB from the next one. */
+/* Node at unit position pos, 4 KB from the next one; the link word is dword 0. */
 static void node(QTestState *qts, uint32_t pos, const uint32_t *words,
                  size_t n, uint32_t flags)
 {
@@ -106,7 +106,7 @@ static void node(QTestState *qts, uint32_t pos, const uint32_t *words,
     for (size_t i = 0; i < n; i++) {
         qtest_writel(qts, base + 0x20 + 4 * i, words[i]);
     }
-    qtest_writel(qts, base + 8, link);
+    qtest_writel(qts, base, link);
 }
 
 static void go(QTestState *qts, uint32_t pos)
@@ -183,7 +183,7 @@ static void fill_by_dma(void)
         }
     }
     /* The node went back to the driver, and the engine idled after it. */
-    g_assert_cmphex(qtest_readl(qts, POOL + 8) & LINK_OWNED, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
     g_assert_cmphex(rd(qts, EXEC), ==, 128 << 12);
     g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
     g_assert_true(qtest_get_irq(qts, LINE));
@@ -230,7 +230,7 @@ static void interrupt_and_chain(void)
     g_assert_cmphex(rd(qts, EXEC), ==, 256 << 12);
     g_assert_cmphex(rd(qts, CHAIN_NEXT), ==, 0x00080abc);
     g_assert_cmphex(rd(qts, CHAIN_THIS), ==, 0x00001abc);
-    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32 + 8) & LINK_OWNED, ==, 1);
+    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32) & LINK_OWNED, ==, 1);
     /* The line follows the enable. */
     wr(qts, ENABLE, 0);
     g_assert_false(qtest_get_irq(qts, LINE));
@@ -240,7 +240,7 @@ static void interrupt_and_chain(void)
     g_assert_false(qtest_get_irq(qts, LINE));
     /* The doorbell runs the node it stopped before. */
     wr(qts, DOORBELL, 0x400);
-    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32 + 8) & LINK_OWNED, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32) & LINK_OWNED, ==, 0);
     qtest_quit(qts);
 }
 
