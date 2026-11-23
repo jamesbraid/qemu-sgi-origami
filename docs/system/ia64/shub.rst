@@ -827,7 +827,7 @@ Ratings
   diagnostic patches, run with ``-d unimp,guest_errors``, the stock SHub 1
   PROM image, ``-smp 4 -m 4G``, host load 68 to 139, no unpatched control,
   on a branch that carries the multi-module ring commit) reached ``Shell>``
-  on node 0 in 58 to 70 s, median about 64 s, and node 0's last console line
+  on node 0 in 58 to 70 s, median 62 s, and node 0's last console line
   was ``Shell>`` in every boot, with no PAL fault, no halt and no
   tree-barrier timeout. Node 1's last console line was the end of local I/O
   discovery in all 20, with no router-not-replying or global-barrier-wait
