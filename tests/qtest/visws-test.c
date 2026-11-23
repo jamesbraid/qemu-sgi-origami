@@ -109,14 +109,14 @@ static void port_write(QTestState *qts, uint32_t addr, uint32_t val)
 
 static uint8_t sio_read(QTestState *qts, uint8_t index)
 {
-    qtest_outb(qts, SIO_CFG + A_CFG_INDEX, index);
-    return qtest_inb(qts, SIO_CFG + A_CFG_DATA);
+    qtest_outb(qts, SIO_CFG + A_PC87307_CFG_INDEX, index);
+    return qtest_inb(qts, SIO_CFG + A_PC87307_CFG_DATA);
 }
 
 static void sio_write(QTestState *qts, uint8_t index, uint8_t val)
 {
-    qtest_outb(qts, SIO_CFG + A_CFG_INDEX, index);
-    qtest_outb(qts, SIO_CFG + A_CFG_DATA, val);
+    qtest_outb(qts, SIO_CFG + A_PC87307_CFG_INDEX, index);
+    qtest_outb(qts, SIO_CFG + A_PC87307_CFG_DATA, val);
 }
 
 /* XBCS, the PIIX4's BIOS chip select register: a byte in its dword. */
@@ -169,7 +169,7 @@ static void identity(const void *data)
         g_assert_cmphex(port_read(qts, cfg(0, 4, fn, 0)), ==,
                         0x71108086 + 0x10000 * fn);
     }
-    g_assert_cmphex(sio_read(qts, A_SID), ==, 0xc0);
+    g_assert_cmphex(sio_read(qts, A_PC87307_SID), ==, 0xc0);
     g_assert_cmphex(qtest_inb(qts, GPI + 2), ==, 0xff);
     enable_pm(qts);
     g_assert_cmphex(qtest_inb(qts, GPI + 2), ==,
@@ -193,19 +193,20 @@ static void board_revision(const void *data)
 {
     QTestState *qts = start(data, "");
 
-    sio_write(qts, A_LDN, 8);
-    sio_write(qts, A_LD8_BASE_MSB, SIO_PM >> 8);
-    sio_write(qts, A_LD8_BASE_LSB, SIO_PM & 0xff);
-    sio_write(qts, A_LD8_ACTIVATE, R_LD8_ACTIVATE_ACTIVE_MASK);
-    sio_write(qts, A_LDN, 7);
-    sio_write(qts, A_LD7_BASE_MSB, SIO_GPIO >> 8);
-    sio_write(qts, A_LD7_BASE_LSB, SIO_GPIO & 0xff);
-    sio_write(qts, A_LD7_ACTIVATE, R_LD7_ACTIVATE_ACTIVE_MASK);
-    qtest_outb(qts, SIO_PM + A_PM_INDEX, A_FER2);
-    qtest_outb(qts, SIO_PM + A_PM_DATA,
-               qtest_inb(qts, SIO_PM + A_PM_DATA) | R_FER2_GPIO_MASK);
-    g_assert_cmphex(qtest_inb(qts, SIO_GPIO + A_P1_DATA) &
-                    R_P1_DATA_BOARD_REV_MASK, ==, 0x11);
+    sio_write(qts, A_PC87307_LDN, 8);
+    sio_write(qts, A_PC87307_LD8_BASE_MSB, SIO_PM >> 8);
+    sio_write(qts, A_PC87307_LD8_BASE_LSB, SIO_PM & 0xff);
+    sio_write(qts, A_PC87307_LD8_ACTIVATE, R_PC87307_LD8_ACTIVATE_ACTIVE_MASK);
+    sio_write(qts, A_PC87307_LDN, 7);
+    sio_write(qts, A_PC87307_LD7_BASE_MSB, SIO_GPIO >> 8);
+    sio_write(qts, A_PC87307_LD7_BASE_LSB, SIO_GPIO & 0xff);
+    sio_write(qts, A_PC87307_LD7_ACTIVATE, R_PC87307_LD7_ACTIVATE_ACTIVE_MASK);
+    qtest_outb(qts, SIO_PM + A_PC87307_PM_INDEX, A_PC87307_FER2);
+    qtest_outb(qts, SIO_PM + A_PC87307_PM_DATA,
+               qtest_inb(qts, SIO_PM + A_PC87307_PM_DATA) |
+                   R_PC87307_FER2_GPIO_MASK);
+    g_assert_cmphex(qtest_inb(qts, SIO_GPIO + A_PC87307_P1_DATA) &
+                    R_PC87307_P1_DATA_BOARD_REV_MASK, ==, 0x11);
     /*
      * The PROM puts the SMBus at 0xfd0. It is not 64-byte aligned, so it
      * must not cover the Super I/O's GPIO and power management ports.
@@ -213,8 +214,8 @@ static void board_revision(const void *data)
     port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBBA), 0xfd1);
     port_write(qts, cfg(0, 4, 3, A_PIIX4_F3_SMBHSTCFG & ~3),
                0x09 << 8 * (A_PIIX4_F3_SMBHSTCFG & 3));
-    g_assert_cmphex(qtest_inb(qts, SIO_GPIO + A_P1_DATA) &
-                    R_P1_DATA_BOARD_REV_MASK, ==, 0x11);
+    g_assert_cmphex(qtest_inb(qts, SIO_GPIO + A_PC87307_P1_DATA) &
+                    R_PC87307_P1_DATA_BOARD_REV_MASK, ==, 0x11);
     qtest_quit(qts);
 }
 
@@ -382,8 +383,8 @@ static void wiring_8259(const void *data)
     QTestState *qts = start(data, "");
 
     intercept_cobalt(qts);
-    sio_write(qts, A_LDN, 6);
-    sio_write(qts, A_LD6_ACTIVATE, R_LD6_ACTIVATE_ACTIVE_MASK);
+    sio_write(qts, A_PC87307_LDN, 6);
+    sio_write(qts, A_PC87307_LD6_ACTIVATE, R_PC87307_LD6_ACTIVATE_ACTIVE_MASK);
     qtest_outb(qts, 0x20, 0x11);
     qtest_outb(qts, 0x21, 0x08);
     qtest_outb(qts, 0x21, 0x04);
