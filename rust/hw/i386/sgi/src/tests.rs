@@ -480,6 +480,49 @@ fn an_icon_is_a_host_mask_anded_then_a_host_image_xored() {
     assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
 }
 
+/// GDI reads the screen into a host bitmap with one textured line a row, in
+/// pixel transfer mode, the rows end to end along the first row of the linear
+/// buffer. The line's end pixel belongs to the next row, not this one.
+#[test]
+fn a_textured_line_reads_a_row_of_the_screen_into_a_linear_buffer() {
+    const HOST: u64 = 0x90_0000;
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, HOST >> 12);
+    for y in 0..3u64 {
+        for x in 0..8u64 {
+            r.put(1, 4 + x, 20 + y, 0x10 * (y as u32 + 1) + x as u32);
+        }
+    }
+    let mut p = vec![H_FORMAT, 0x8000_0000 | (11 << 19), H_MODE];
+    p.push(mode::TEXTURE | mode::PIXEL_XFER);
+    p.extend([
+        H_TEX,
+        FMT8 | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0,
+        0,
+        H_PRIM,
+        0x2000_8000,
+    ]);
+    for row in 0..3 {
+        for (x, s) in [(8 * row, 4), (8 * row + 8, 12)] {
+            p.extend([H_PORT_TEX, f(x), f(0), f(s), f(20 + row)]);
+        }
+    }
+    r.run(&p);
+    let got = &r.ram.bytes[HOST as usize..HOST as usize + 25];
+    let want: Vec<u8> = (0..3u8)
+        .flat_map(|y| (0..8).map(move |x| 0x10 * (y + 1) + x))
+        .collect();
+    assert_eq!(&got[..24], &want[..]);
+    assert_eq!(got[24], 0);
+    assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
+
 #[test]
 fn fill_crosses_tiles() {
     let mut r = Rig::new();
