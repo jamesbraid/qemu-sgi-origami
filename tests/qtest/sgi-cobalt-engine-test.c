@@ -6,6 +6,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "libqtest.h"
 #include "sgi-migrate.h"
 
@@ -336,6 +337,97 @@ static void apertures(void)
     qtest_quit(qts);
 }
 
+/*
+ * Writes of 1, 2, 4 and 8 bytes, aligned and not, through each window change
+ * exactly the bytes they name: the neighbours keep what was there, and a
+ * read of any size returns what was written. The screen-shaped buffers are
+ * 3 tile columns of 512 bytes; the run crosses the edge of the first.
+ */
+static void aperture_sizes(void)
+{
+    static const struct {
+        unsigned id;
+        uint64_t base;      /* physical start of its tiles; 0 for the pool */
+        unsigned first_slot;
+    } win[] = { { 0, 0, 0 }, { 2, SCREEN, 16 }, { 5, 0x3000000, 64 },
+                { 6, 0x4000000, 96 } };
+    static const struct {
+        unsigned off, size;
+        uint64_t val;
+    } w[] = {
+        { 1, 1, 0x11 }, { 4, 2, 0x2233 }, { 7, 2, 0x4455 },
+        { 12, 4, 0x66778899 }, { 21, 4, 0xaabbccdd },
+        { 26, 8, 0x0102030405060708ULL }, { 41, 8, 0x1112131415161718ULL },
+        /* The tile column edge is at 12 bytes in. */
+        { 10, 1, 0xee }, { 11, 1, 0xef }, { 13, 1, 0xf0 }, { 14, 1, 0xf1 },
+    };
+    const unsigned run = 64, from = 500, row = 3;
+
+    for (unsigned k = 0; k < ARRAY_SIZE(win); k++) {
+        QTestState *qts = start("");
+        unsigned id = win[k].id;
+        uint8_t want[64], got[64];
+
+        buffers(qts);
+        if (id >= 5) {
+            wr(qts, DESC(id), (win[k].first_slot << 21) | (3 << 14) |
+                              (1 << 13) | (2 << 10));
+            for (unsigned i = 0; i < 24; i++) {
+                wr(qts, TLB(win[k].first_slot + i),
+                   (win[k].base >> 12) + 16 * i);
+            }
+        }
+        /* Where a byte of the run is in memory, and in the window. */
+        #define PHYS(i) (id == 0 ? POOL + 0x42000 + (i) : \
+                         win[k].base + ((uint64_t)(row / 128) * 3 + \
+                         (from + (i)) / 512) * 0x10000 + \
+                         (row % 128) * 512 + (from + (i)) % 512)
+        #define WIN(i) (APERTURE(id) + (id == 0 ? 0x42000 + (i) : \
+                        ((uint64_t)row << 13) + from + (i)))
+        for (unsigned i = 0; i < run; i++) {
+            want[i] = 0xa5;
+            qtest_writeb(qts, PHYS(i), 0xa5);
+        }
+        for (unsigned i = 0; i < ARRAY_SIZE(w); i++) {
+            switch (w[i].size) {
+            case 1:
+                qtest_writeb(qts, WIN(w[i].off), w[i].val);
+                break;
+            case 2:
+                qtest_writew(qts, WIN(w[i].off), w[i].val);
+                break;
+            case 4:
+                qtest_writel(qts, WIN(w[i].off), w[i].val);
+                break;
+            default:
+                qtest_writeq(qts, WIN(w[i].off), w[i].val);
+                break;
+            }
+            for (unsigned b = 0; b < w[i].size; b++) {
+                want[w[i].off + b] = w[i].val >> (8 * b);
+            }
+        }
+        for (unsigned i = 0; i < run; i++) {
+            got[i] = byte_at(qts, PHYS(i));
+        }
+        g_assert_cmpmem(got, run, want, run);
+        /* Reads of each size see the same bytes. */
+        for (unsigned i = 0; i + 8 <= run; i += 8) {
+            uint64_t q = qtest_readq(qts, WIN(i));
+
+            g_assert_cmphex(q, ==, ldq_le_p(want + i));
+            g_assert_cmphex(qtest_readl(qts, WIN(i + 3)), ==,
+                            (uint32_t)ldl_le_p(want + i + 3));
+            g_assert_cmphex(qtest_readw(qts, WIN(i + 1)), ==,
+                            (uint16_t)lduw_le_p(want + i + 1));
+            g_assert_cmphex(qtest_readb(qts, WIN(i + 5)), ==, want[i + 5]);
+        }
+        #undef PHYS
+        #undef WIN
+        qtest_quit(qts);
+    }
+}
+
 static void trace_file(void)
 {
     g_autofree char *path = g_strdup_printf("%s/trace", tmp_dir);
@@ -437,6 +529,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/registers", registers);
     qtest_add_func("/sgi-cobalt-engine/driver-init", driver_init);
     qtest_add_func("/sgi-cobalt-engine/apertures", apertures);
+    qtest_add_func("/sgi-cobalt-engine/aperture-sizes", aperture_sizes);
     qtest_add_func("/sgi-cobalt-engine/fill-by-dma", fill_by_dma);
     qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
