@@ -407,6 +407,10 @@ static void sgi_piix4_realize(PCIDevice *dev, Error **errp)
     pm->wmask[A_F3_PMBA] = R_F3_PMBA_BASE_MASK & 0xff;
     pm->wmask[A_F3_PMBA + 2] = 0;
     pm->wmask[A_F3_PMBA + 3] = 0;
+    /* SMBBA: bits 15:4 only; bit 0 stays at its reset value 1. */
+    pm->wmask[A_F3_SMBBA] = R_F3_SMBBA_BASE_MASK & 0xff;
+    pm->wmask[A_F3_SMBBA + 2] = 0;
+    pm->wmask[A_F3_SMBBA + 3] = 0;
 
     vmstate_register_any(VMSTATE_IF(dev), &vmstate_sgi_piix4, s);
 }
