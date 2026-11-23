@@ -24,6 +24,7 @@
 #include "hw/pci/pci_host.h"
 #include "hw/misc/sgi-sonic-hdsp.h"
 #include "qemu/main-loop.h"
+#include "qemu/rcu.h"
 #include "system/qtest.h"
 #include "trace.h"
 
@@ -110,6 +111,8 @@
 #define IDLE_SLICE_NS       (1000 * 1000)
 #define DSP_LATE_SLICES     8
 #define MAX_CATCHUP_NS      (2 * 1000 * 1000)
+/* Card time a host access waits at most for the card lock, thread running. */
+#define CARD_WAIT_PIECE_NS  (200 * 1000)
 
 /* AT29C040A: load period and write cycle times (data sheet). */
 #define FLASH_LOAD_NS       (150 * 1000)
@@ -1820,6 +1823,9 @@ static void iop_slice(SonicHDSPState *h)
                                         NANOSECONDS_PER_SECOND)) : cycles;
         h->iop_slice_ns = start;
         h->iop_slice_cycles = h->cpu.cycles;
+        if (!qemu_thread_is_self(&h->iop_runner)) {
+            qemu_thread_get_self(&h->iop_runner);
+        }
         h->iop_in_slice = true;
 
         /*
@@ -1872,6 +1878,19 @@ rearm:
     timer_mod(h->iop_timer, now_ns() + next);
 }
 
+/* Hand a slice to the card's thread; x-iop-sync waits for it to end. */
+static void iop_post(SonicHDSPState *h, bool *due)
+{
+    qemu_mutex_lock(&h->iop_wake_lock);
+    *due = true;
+    qatomic_set(&h->iop_done, false);
+    qemu_cond_signal(&h->iop_wake);
+    qemu_mutex_unlock(&h->iop_wake_lock);
+    while (h->iop_sync && !qatomic_read(&h->iop_done)) {
+        qemu_cond_wait_bql(&h->iop_done_cond);
+    }
+}
+
 /* With dsp-threads the slice runs on the i960's thread; x-iop-sync waits. */
 static void iop_alarm(void *opaque)
 {
@@ -1881,43 +1900,85 @@ static void iop_alarm(void *opaque)
         iop_slice(h);
         return;
     }
-    qemu_mutex_lock(&h->iop_wake_lock);
-    h->iop_due = true;
-    qatomic_set(&h->iop_done, false);
-    qemu_cond_signal(&h->iop_wake);
-    qemu_mutex_unlock(&h->iop_wake_lock);
-    while (h->iop_sync && !qatomic_read(&h->iop_done)) {
-        qemu_cond_wait_bql(&h->iop_done_cond);
+    iop_post(h, &h->iop_due);
+}
+
+/* An x-dsp-exact DSP slice: the i960's thread runs it too. */
+void sonic_hdsp_card_slice(SonicHDSPState *h)
+{
+    iop_post(h, &h->dsp_due);
+}
+
+/* The thread's work for one hand-off: the i960's slice, the cores' or both. */
+static void card_slice_run(SonicHDSPState *h, bool due, bool dsp)
+{
+    if (due || !dsp) {
+        iop_slice(h);
     }
+    if (dsp) {
+        sonic_hdsp_dsp_slice_run(h);
+    }
+}
+
+/*
+ * Pieces let a waiting host access end a long slice early; only a lagging
+ * slice's rest becomes lag, one that keeps up leaves it to the next slice.
+ */
+static void card_slice(SonicHDSPState *h, bool due, bool dsp)
+{
+    int64_t last = dsp ? MIN(h->iop_last_ns, h->dsp_last_ns) : h->iop_last_ns;
+    int64_t now = sonic_hdsp_card_ns(h), piece = CARD_WAIT_PIECE_NS;
+    int64_t end = MIN(now, last + (int64_t)h->card_step_ns), t = last;
+    uint64_t lag;
+
+    if (!h->card_thread || end - last <= piece) {
+        card_slice_run(h, due, dsp);
+        return;
+    }
+    lag = h->card_lag + (now - end);
+    do {
+        t = MIN(t + piece, end);
+        h->card_lag = now_ns() - t;
+        h->card_hold_ns = t;    /* the clock moves on while the piece runs */
+        card_slice_run(h, due, dsp);
+    } while (t < end && !qatomic_read(&h->card_waiters));
+    h->card_hold_ns = 0;
+    h->card_lag = lag + (now > end ? end - t : 0);
 }
 
 static void *iop_thread(void *opaque)
 {
     SonicHDSPState *h = opaque;
 
+    rcu_register_thread();          /* its slices read the address spaces */
 #ifdef CONFIG_LINUX
     prctl(PR_SET_TIMERSLACK, 1000UL);
 #endif
     qemu_mutex_lock(&h->iop_wake_lock);
     while (!h->iop_quit) {
-        bool due = h->iop_due;
+        bool due = h->iop_due, dsp = h->dsp_due;
 
-        if (!due && !h->iop_kicked) {
+        if (!due && !dsp && !h->iop_kicked) {
             qemu_cond_wait(&h->iop_wake, &h->iop_wake_lock);
             continue;
         }
-        h->iop_due = h->iop_kicked = false;
+        h->iop_due = h->dsp_due = h->iop_kicked = false;
         qemu_mutex_unlock(&h->iop_wake_lock);
-        if (due || qatomic_read(&h->threads_run)) {
+        if (due || dsp || qatomic_read(&h->threads_run)) {
             sonic_hdsp_card_lock(h);
-            iop_slice(h);
+            if (dsp) {
+                qatomic_inc(&h->card_dsp_slices);
+            }
+            card_slice(h, due, dsp);
             sonic_hdsp_card_unlock(h);
             while (qatomic_read(&h->card_waiters)) {
                 g_thread_yield();   /* a host access waiting for the slice */
             }
         } else {
-            timer_mod(h->iop_timer, now_ns());  /* a stopped VM: on resume */
+            /* A stopped VM, on resume; or a kick, which x-dsp-exact times. */
+            timer_mod(h->iop_timer, now_ns());
         }
+        due |= dsp;
         if (due && h->iop_sync) {
             bql_lock();
             qatomic_set(&h->iop_done, true);
@@ -1927,6 +1988,7 @@ static void *iop_thread(void *opaque)
         qemu_mutex_lock(&h->iop_wake_lock);
     }
     qemu_mutex_unlock(&h->iop_wake_lock);
+    rcu_unregister_thread();
     return NULL;
 }
 
@@ -2015,7 +2077,7 @@ bool sonic_hdsp_card_held(SonicHDSPState *h)
 /* Whether the caller is the i960 itself, inside its slice. */
 bool sonic_hdsp_iop_caller(SonicHDSPState *h)
 {
-    return (!h->iop_thread_live || qemu_thread_is_self(&h->iop_thread)) &&
+    return (!h->iop_thread_live || qemu_thread_is_self(&h->iop_runner)) &&
            h->iop_in_slice;
 }
 
@@ -2057,7 +2119,9 @@ int64_t sonic_hdsp_local_ns(SonicHDSPState *h)
 
 int64_t sonic_hdsp_card_ns(SonicHDSPState *h)
 {
-    return now_ns() - (h->dsp_threads ? 0 : h->card_lag);
+    int64_t t = now_ns() - (h->dsp_threads ? 0 : h->card_lag);
+
+    return h->card_hold_ns ? MIN(t, h->card_hold_ns) : t;
 }
 
 /*
@@ -2066,23 +2130,33 @@ int64_t sonic_hdsp_card_ns(SonicHDSPState *h)
  */
 int64_t sonic_hdsp_card_step(SonicHDSPState *h, int64_t last, int64_t now)
 {
-    if (h->dsp_threads || now - last <= (int64_t)h->card_step_ns) {
+    int64_t step = h->card_step_ns;
+
+    if (h->dsp_threads || now - last <= step) {
         return now;
     }
-    h->card_lag += now - last - h->card_step_ns;
-    return last + h->card_step_ns;
+    /* A host access stops where a slice it waited for would have. */
+    if (h->card_thread && !qemu_thread_is_self(&h->iop_thread)) {
+        step = MIN(step, CARD_WAIT_PIECE_NS);
+    }
+    h->card_lag += now - last - step;
+    return last + step;
 }
 
 /*
- * Without threads, a host access or a DSP slice first runs the i960 up to
- * card time, so it sees the access at the access's time.
+ * Without dsp-threads, a host access or a DSP slice first runs the i960 up
+ * to card time, so it sees the access at the access's time.
  */
 void sonic_hdsp_iop_catch_up(SonicHDSPState *h)
 {
-    if (!h->dsp_threads && !h->iop_thread_live && !h->iop_in_slice &&
-        h->iop_timer && sonic_hdsp_card_ns(h) > h->iop_last_ns) {
+    if (h->dsp_threads || !h->iop_timer) {
+        return;
+    }
+    sonic_hdsp_card_lock(h);
+    if (!h->iop_in_slice && sonic_hdsp_card_ns(h) > h->iop_last_ns) {
         iop_slice(h);
     }
+    sonic_hdsp_card_unlock(h);
 }
 
 /* Inside its own slice the i960 needs no kick: the slice re-arms itself. */

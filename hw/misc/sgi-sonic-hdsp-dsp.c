@@ -27,6 +27,7 @@
 #ifndef CONFIG_DSP56300_JIT
 #define sonic_dsp_jit_clear_idle(...) ((void)0)
 #define sonic_dsp_jit_set_halt(...) ((void)0)
+#define sonic_dsp_jit_set_clock_pub(...) ((void)0)
 #define sonic_dsp_jit_idle_reads_ram(...) false
 #define sonic_dsp_jit_idle_armed(...) false
 #define sonic_dsp_jit_idle_mark(...) 0u
@@ -164,7 +165,7 @@ static void dsp_hub_irq(SonicHDSPState *h)
 {
     if (sonic_hdsp_card_held(h)) {
         sonic_hdsp_update_irq(h);
-    } else if (!h->iop_thread_live) {
+    } else if (!h->iop_thread_live || h->card_thread) {
         /* An x-dsp-workers helper: the slice's caller applies it. */
         qatomic_set(&h->xint_deferred, true);
     } else {
@@ -183,6 +184,9 @@ static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr);
 static int32_t dsp_refill(void *opaque);
 #endif
 static bool dsp_exact_sync(SonicHDSPDSPState *s);
+static uint32_t dsp_order_read(SonicHDSPDSPState *s, unsigned word);
+static void dsp_order_write(SonicHDSPDSPState *s, unsigned word, uint32_t val);
+static uint64_t dsp_order_park(SonicHDSPDSPState *s);
 static void dsp_exact_timers(SonicHDSPDSPState *s);
 static void dsp_exact_wake_now(SonicHDSPDSPState *s);
 static uint64_t dsp_exact_now(SonicHDSPDSPState *s);
@@ -1730,6 +1734,9 @@ static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr)
         return s->ext[off];     /* one array for X, Y and P */
     }
     if (addr - SONIC_DSP_IO_BASE < SONIC_DSP_IO_WORDS) {
+        if (s->hub->order) {
+            return dsp_order_read(s, (addr - SONIC_DSP_IO_BASE) & 0x7ff);
+        }
         if (!dsp_exact_sync(s)) {
             return 0;
         }
@@ -1766,6 +1773,10 @@ static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
     if (addr - SONIC_DSP_IO_BASE < SONIC_DSP_IO_WORDS) {
         unsigned w = (addr - SONIC_DSP_IO_BASE) & 0x7ff;
 
+        if (s->hub->order) {
+            dsp_order_write(s, w, val & 0xffffff);
+            return;
+        }
         if (!dsp_exact_sync(s)) {
             return;
         }
@@ -1939,7 +1950,18 @@ static void dsp_access_begin(SonicHDSPDSPState *s)
     if (s->hub->dsp_threads) {
         dsp_wait_threads(s->hub, s, sonic_hdsp_local_ns(s->hub), DSP_WAIT_NS);
     }
+    if (s->hub->card_thread) {
+        sonic_hdsp_card_lock(s->hub);   /* the card thread owns the cores */
+    }
     dsp_lock(s);
+}
+
+static void dsp_access_end(SonicHDSPDSPState *s)
+{
+    dsp_unlock(s);
+    if (s->hub->card_thread) {
+        sonic_hdsp_card_unlock(s->hub);
+    }
 }
 
 static uint64_t dsp_bar_read(void *opaque, hwaddr off, unsigned size)
@@ -1949,7 +1971,7 @@ static uint64_t dsp_bar_read(void *opaque, hwaddr off, unsigned size)
 
     dsp_access_begin(s);
     if (s->in_reset) {
-        dsp_unlock(s);
+        dsp_access_end(s);
         return UINT32_MAX >> (32 - 8 * size);
     }
     dsp_catch_up(s);
@@ -1983,7 +2005,7 @@ static uint64_t dsp_bar_read(void *opaque, hwaddr off, unsigned size)
         }
         break;
     }
-    dsp_unlock(s);
+    dsp_access_end(s);
     return v >> ((off & 3) * 8);
 }
 
@@ -1994,7 +2016,7 @@ static void dsp_bar_write(void *opaque, hwaddr off, uint64_t val,
 
     dsp_access_begin(s);
     if (s->in_reset) {
-        dsp_unlock(s);
+        dsp_access_end(s);
         return;
     }
     dsp_catch_up(s);
@@ -2034,7 +2056,7 @@ static void dsp_bar_write(void *opaque, hwaddr off, uint64_t val,
     }
     dsp_update_irqs(s);
     dma_service(s);
-    dsp_unlock(s);
+    dsp_access_end(s);
 }
 
 static const MemoryRegionOps dsp_bar_ops = {
@@ -2222,6 +2244,9 @@ static void dsp_reset(DeviceState *dev)
 {
     SonicHDSPDSPState *s = SGI_SONIC_HDSP_DSP(dev);
 
+    if (s->hub->card_thread) {
+        sonic_hdsp_card_lock(s->hub);
+    }
     dsp_lock(s);
     dsp_clear(s);
     dsp_core_reset(s, DSP_BOOT_ROM);
@@ -2234,6 +2259,9 @@ static void dsp_reset(DeviceState *dev)
         dsp_thread_restart(s, now_ns());
     }
     dsp_unlock(s);
+    if (s->hub->card_thread) {
+        sonic_hdsp_card_unlock(s->hub);
+    }
 }
 
 static int dsp_post_load(void *opaque, int version_id)
@@ -2650,6 +2678,21 @@ static void dsp_exact_watch_loop(SonicHDSPDSPState *s)
     s->nwatch = n;
 }
 
+/* Checked writes on several threads come out of stamp order: only raise it. */
+static void dsp_wmax_raise(SonicHDSPState *h, uint64_t st)
+{
+    uint64_t old = qatomic_read(&h->io_wmax);
+
+    while (old < st) {
+        uint64_t was = qatomic_cmpxchg(&h->io_wmax, old, st);
+
+        if (was == old) {
+            break;
+        }
+        old = was;
+    }
+}
+
 /* A write that changed a word wakes the cores parked on it, and only them. */
 static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word)
 {
@@ -2661,7 +2704,7 @@ static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word)
     }
     /* A core parking on another thread finds this change itself. */
     qatomic_set(&h->io_wlast[word], dsp_sched_stamp(a, dsp_exact_now(a)));
-    qatomic_set(&h->io_wmax, h->io_wlast[word]);
+    dsp_wmax_raise(h, h->io_wlast[word]);
     smp_mb();               /* pairs with dsp_sched_park's */
     mask = (qatomic_read(&h->io_watch[word]) |
             qatomic_read(&h->io_watch_all)) & ~(1u << (a->index & 7));
@@ -2811,6 +2854,18 @@ static uint64_t dsp_exact_segment(SonicHDSPDSPState *s, uint64_t pos)
     return MIN(dsp_exact_next_stop(s, pos), s->exact_goal);
 }
 
+/*
+ * With peers on other threads, the JIT publishes its clock at each block,
+ * from run_pos0 and run_cc0 as the refill moves them.
+ */
+static void dsp_exact_clock_pub(SonicHDSPDSPState *s)
+{
+    if (s->hub->dsp_workers > 1) {
+        sonic_dsp_jit_set_clock_pub(s->jit, &s->sched_pub, &s->run_pos0,
+                                    &s->run_cc0);
+    }
+}
+
 #ifdef CONFIG_DSP56300_JIT
 /*
  * The JIT spent a stretch: fire what fell due and give the next one, up to
@@ -2867,6 +2922,7 @@ static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
         dsp_exact_watch_reset(s);
         s->run_pos0 = pos;
         s->run_cc0 = cc0;
+        dsp_exact_clock_pub(s);
         s->exact_running = true;
         dsp_core_run(s, nxt - pos);
         pos = dsp_pos(s);
@@ -2993,6 +3049,18 @@ static void dsp_sched_park(SonicHDSPDSPState *s, uint64_t pos)
     }
     qatomic_store_release(&s->sched_pub, sched_pack(s->park_until, true));
     smp_mb();               /* pairs with dsp_exact_wake_word's */
+    if (h->order && !s->watch_all) {
+        uint64_t at;
+
+        /* A writer posting under a word's lock takes this one after it. */
+        qemu_spin_unlock(&s->mail_lock);
+        at = dsp_order_park(s);
+        if (at != UINT64_MAX) {
+            qatomic_inc(&h->dsp_word_wakes);
+            dsp_exact_wake(s, at, 0);
+        }
+        return;
+    }
     if (s->watch_all) {
         missed = qatomic_read(&h->io_wmax) > s->seen_stamp;
     }
@@ -3117,6 +3185,30 @@ static bool dsp_sched_may(const SonicHDSPDSPState *a, uint64_t t)
  * Before an access peers can see: wait for every earlier participant. False
  * when the core is being stopped, and the access must not happen.
  */
+static bool dsp_exact_wait(SonicHDSPDSPState *a, uint64_t t, uint64_t need)
+{
+    a->sched_want = t;
+    a->sched_need = need;
+    a->sched_wait = true;
+    qatomic_store_release(&a->sched_pub, sched_pack(t, false));
+    if (a->hub->dsp_workers > 1) {
+        smp_mb();               /* this bound before the peers' are read */
+    }
+    if (!dsp_sched_may(a, need)) {
+        /* On one thread the scheduler resumes it only once it may go. */
+        do {
+            qemu_coroutine_yield();
+        } while (!a->sched_quit && a->hub->dsp_workers > 1 &&
+                 !dsp_sched_may(a, need));
+    }
+    a->sched_wait = false;
+    if (a->sched_quit) {
+        return false;
+    }
+    dsp_sched_take_mail(a);
+    return true;
+}
+
 static bool dsp_exact_sync(SonicHDSPDSPState *a)
 {
     SonicHDSPState *h = a->hub;
@@ -3127,22 +3219,245 @@ static bool dsp_exact_sync(SonicHDSPDSPState *a)
         return true;
     }
     t = dsp_exact_now(a);
-    a->sched_want = t;
-    a->sched_wait = true;
-    qatomic_store_release(&a->sched_pub, sched_pack(t, false));
-    if (h->dsp_workers > 1) {
-        smp_mb();               /* this bound before the peers' are read */
-    }
-    while (!a->sched_quit && !dsp_sched_may(a, t)) {
-        qemu_coroutine_yield();
-    }
-    a->sched_wait = false;
-    if (a->sched_quit) {
+    if (!dsp_exact_wait(a, t, t)) {
         return false;
     }
-    dsp_sched_take_mail(a);
     a->seen_stamp = dsp_sched_stamp(a, t);
     return true;
+}
+
+/*
+ * x-dsp-order-window: a checked word's accesses do not wait, and are checked
+ * against stamps instead; with no slip each read returns what strict order
+ * would. Polled, parked-on and slipped words stay strict until reset.
+ */
+#define DSP_ORDER_RUN   64
+#define DSP_ORDER_NEAR  16
+
+enum { DSP_WORD_STRICT, DSP_WORD_CHECKED, DSP_WORD_PINNED };
+
+typedef struct SonicDspWord {
+    uint64_t prev_st;           /* stamp of the value before io_ram's */
+    uint64_t last_st;           /* ... of its last write, changing or not */
+    uint32_t prev;
+    uint16_t writes;
+    uint8_t state;
+    QemuSpin lock;              /* with workers: one access's check at a time */
+} SonicDspWord;
+
+typedef struct SonicDspOrder {
+    SonicDspWord word[0x800];
+    uint64_t read[SONIC_HDSP_NUM_DSP][0x800];   /* stamp of its last read */
+    uint64_t seen[SONIC_HDSP_NUM_DSP][0x800];   /* ... of the value it got */
+} SonicDspOrder;
+
+static void dsp_order_slip(SonicHDSPDSPState *s, unsigned word)
+{
+    SonicHDSPState *h = s->hub;
+
+    qatomic_set(&h->order->word[word].state, DSP_WORD_PINNED);
+    if (qatomic_fetch_inc(&h->dsp_order_slips) < 64) {
+        qemu_log_mask(LOG_UNIMP, "sgi-sonic-hdsp: DSP %u: shared word 0x%03x "
+                      "accessed out of core-time order\n", s->index, word);
+    }
+}
+
+/*
+ * Workers on other threads may access the word at once: its check and update
+ * must be one step, or a racing pair can each miss the other's stamp.
+ */
+static void dsp_order_lock(SonicHDSPState *h, SonicDspWord *d)
+{
+    if (h->dsp_workers > 1) {
+        qemu_spin_lock(&d->lock);
+    }
+}
+
+/* x-dsp-order-hold-ns (test only): widen the step a peer must not split. */
+static void dsp_order_hold(SonicHDSPState *h, SonicDspWord *d)
+{
+    int64_t until;
+
+    if (!h->order_hold_ns || d->state != DSP_WORD_CHECKED) {
+        return;
+    }
+    until = get_clock() + h->order_hold_ns;
+    while (get_clock() < until) {
+        cpu_relax();
+    }
+}
+
+static void dsp_order_unlock(SonicHDSPState *h, SonicDspWord *d)
+{
+    if (h->dsp_workers > 1) {
+        qemu_spin_unlock(&d->lock);
+    }
+}
+
+/* A checked word waits only while the core is a window ahead of a peer. */
+static bool dsp_order_sync(SonicHDSPDSPState *a, bool checked)
+{
+    SonicHDSPState *h = a->hub;
+    uint64_t t;
+
+    if (!checked) {
+        return dsp_exact_sync(a);
+    }
+    qatomic_inc(&h->dsp_order_checked);
+    if (!a->sched_entered || !qemu_in_coroutine()) {
+        return true;
+    }
+    t = dsp_exact_now(a);
+    if (t <= h->order_window || dsp_sched_may(a, t - h->order_window)) {
+        return true;
+    }
+    return dsp_exact_wait(a, t, t - h->order_window);
+}
+
+/*
+ * Wait as the word's class asks, then hold it. A peer on another thread may
+ * pin it in between: the access then waits as a strict one.
+ */
+static bool dsp_order_begin(SonicHDSPDSPState *s, SonicDspWord *d)
+{
+    SonicHDSPState *h = s->hub;
+    bool checked = qatomic_read(&d->state) == DSP_WORD_CHECKED;
+
+    if (!dsp_order_sync(s, checked)) {
+        return false;
+    }
+    dsp_order_lock(h, d);
+    if (checked && h->dsp_workers > 1 &&
+        qatomic_read(&d->state) != DSP_WORD_CHECKED) {
+        dsp_order_unlock(h, d);
+        if (!dsp_exact_sync(s)) {
+            return false;
+        }
+        dsp_order_lock(h, d);
+    }
+    return true;
+}
+
+static uint32_t dsp_order_read(SonicHDSPDSPState *s, unsigned word)
+{
+    SonicHDSPState *h = s->hub;
+    SonicDspOrder *o = h->order;
+    SonicDspWord *d = &o->word[word];
+    uint64_t me, st;
+    uint32_t val;
+
+    if (!dsp_order_begin(s, d)) {
+        return 0;
+    }
+    dsp_exact_watch(s, word);
+    me = dsp_sched_stamp(s, dsp_exact_now(s));
+    st = h->io_wlast[word];
+    val = h->io_ram[word];
+    dsp_order_hold(h, d);
+    if (st > me) {
+        /* A writer that ran ahead: the value before was current here. */
+        if (d->prev_st > me) {
+            dsp_order_slip(s, word);
+        }
+        st = d->prev_st;
+        val = d->prev;
+    }
+    if ((d->last_st & 3) != s->index && d->last_st < me &&
+        (me >> 2) - (d->last_st >> 2) <= DSP_ORDER_NEAR) {
+        qatomic_set(&d->state, DSP_WORD_PINNED);    /* a peer polls it */
+    }
+    o->read[s->index][word] = me;
+    o->seen[s->index][word] = st;
+    dsp_order_unlock(h, d);
+    return val;
+}
+
+static void dsp_order_write(SonicHDSPDSPState *s, unsigned word, uint32_t val)
+{
+    SonicHDSPState *h = s->hub;
+    SonicDspOrder *o = h->order;
+    SonicDspWord *d = &o->word[word];
+    uint64_t me, cur_st;
+    bool slipped = false;
+
+    if (!dsp_order_begin(s, d)) {
+        return;
+    }
+    me = dsp_sched_stamp(s, dsp_exact_now(s));
+    cur_st = h->io_wlast[word];
+    if (d->state == DSP_WORD_STRICT && ++d->writes >= DSP_ORDER_RUN) {
+        qatomic_set(&d->state, DSP_WORD_CHECKED);
+    }
+    d->last_st = MAX(d->last_st, me);
+    if (cur_st <= me ? h->io_ram[word] == val :
+                       d->prev_st <= me && d->prev == val) {
+        dsp_order_unlock(h, d);
+        return;                         /* no read sees a difference */
+    }
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        if (n != s->index && o->read[n][word] > me) {
+            dsp_order_slip(s, word);    /* that read missed this write */
+            slipped = true;
+            break;
+        }
+    }
+    dsp_order_hold(h, d);
+    if (cur_st <= me) {
+        d->prev = h->io_ram[word];
+        d->prev_st = cur_st;
+        qatomic_set(&h->io_ram[word], val);
+        dsp_exact_wake_word(s, word);
+        dsp_order_unlock(h, d);
+        return;
+    }
+    /* A peer wrote it later in core time: this becomes the value before. */
+    if (d->prev_st > me && !slipped) {
+        dsp_order_slip(s, word);
+    }
+    d->prev = val;
+    d->prev_st = me;
+    dsp_exact_wake_word(s, word);
+    h->io_wlast[word] = cur_st;
+    dsp_order_unlock(h, d);
+}
+
+/*
+ * A parking core pins the words its loop polls. Returns the pass that would
+ * have seen a change a peer ahead already made, capped at the pass holding
+ * the core's next event, or ~0.
+ */
+static uint64_t dsp_order_park(SonicHDSPDSPState *s)
+{
+    SonicHDSPState *h = s->hub;
+    SonicDspOrder *o = h->order;
+    uint64_t best = UINT64_MAX;
+
+    for (unsigned i = 0; i < s->nwatch; i++) {
+        unsigned w = s->watch[i];
+        uint64_t seen = o->seen[s->index][w], st, at, read;
+
+        dsp_order_lock(h, &o->word[w]);
+        qatomic_set(&o->word[w].state, DSP_WORD_PINNED);
+        st = o->word[w].prev_st > seen ? o->word[w].prev_st : h->io_wlast[w];
+        dsp_order_unlock(h, &o->word[w]);
+        if (st <= seen) {
+            continue;
+        }
+        at = (st >> 2) + ((st & 3) > s->index ? 1 : 0);
+        read = s->park_pos + dsp_exact_watch_off(s, w);
+        if (at > read) {
+            at = s->park_pos + DIV_ROUND_UP(at - read, s->park_period) *
+                               s->park_period;
+        } else {
+            at = s->park_pos;
+        }
+        best = MIN(best, at);
+    }
+    if (best != UINT64_MAX && best > s->park_until) {
+        best = s->park_pos + (s->park_until - s->park_pos) /
+                             s->park_period * s->park_period;
+    }
+    return best;
 }
 
 /*
@@ -3285,17 +3600,65 @@ static void dsp_sched_pause(unsigned *spins)
     }
 }
 
+/* The two earliest bounds that dsp_sched_may weighs, in (clock, core) order. */
+typedef struct SonicDspLows {
+    const SonicHDSPDSPState *core[2];
+    uint64_t bound[2];
+} SonicDspLows;
+
+static void dsp_sched_lows(SonicHDSPState *h, SonicDspLows *l)
+{
+    *l = (SonicDspLows) { };
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        SonicHDSPDSPState *b = h->dsp[n];
+        uint64_t bb;
+
+        if (!b || !dsp_alive(b)) {
+            continue;
+        }
+        bb = sched_unpack(qatomic_read(&b->sched_pub));
+        if (bb >= h->exact_target) {
+            continue;
+        }
+        if (!l->core[0] || dsp_sched_before(bb, b, l->bound[0], l->core[0])) {
+            l->core[1] = l->core[0];
+            l->bound[1] = l->bound[0];
+            l->core[0] = b;
+            l->bound[0] = bb;
+        } else if (!l->core[1] ||
+                   dsp_sched_before(bb, b, l->bound[1], l->core[1])) {
+            l->core[1] = b;
+            l->bound[1] = bb;
+        }
+    }
+}
+
+/* dsp_sched_may from the lows: no peer is earlier if the earliest is not. */
+static bool dsp_sched_may_low(const SonicDspLows *l,
+                              const SonicHDSPDSPState *a, uint64_t t)
+{
+    unsigned k = l->core[0] == a;
+
+    return !l->core[k] || !dsp_sched_before(l->bound[k], l->core[k], t, a);
+}
+
 /* Run this thread's @cores to @target in (clock, core) order. */
 static void dsp_sched_work(SonicHDSPState *h, unsigned cores,
                            uint64_t target)
 {
+    /* On one thread only this pass's mail moves a bound while it scans. */
+    bool one = h->dsp_workers <= 1;
     unsigned spins = 0;
 
     for (;;) {
         SonicHDSPDSPState *best = NULL;
         uint64_t bb = 0;
         bool busy = false;
+        SonicDspLows lows;
 
+        if (one) {
+            dsp_sched_lows(h, &lows);
+        }
         for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
             SonicHDSPDSPState *s = h->dsp[n];
             uint64_t at;
@@ -3304,19 +3667,23 @@ static void dsp_sched_work(SonicHDSPState *h, unsigned cores,
             if (!s || !(cores & (1u << n)) || !dsp_alive(s)) {
                 continue;
             }
-            dsp_sched_take_mail(s);
+            if (dsp_sched_take_mail(s) && one) {
+                dsp_sched_lows(h, &lows);
+            }
             if (s->exact_parked) {
                 if (s->park_until > target) {
                     continue;
                 }
                 at = s->park_until;
-                ready = dsp_sched_may(s, at);
+                ready = one ? dsp_sched_may_low(&lows, s, at) :
+                              dsp_sched_may(s, at);
             } else if (s->sched_wait) {
                 if (s->sched_want >= target) {
                     continue;
                 }
                 at = s->sched_want;
-                ready = dsp_sched_may(s, at);
+                ready = one ? dsp_sched_may_low(&lows, s, s->sched_need) :
+                              dsp_sched_may(s, s->sched_need);
             } else {
                 if (s->clk_pos >= target) {
                     continue;
@@ -3420,18 +3787,49 @@ static void *dsp_worker_thread(void *opaque)
     return NULL;
 }
 
-/* Two threads take DSPs {0, 3} and {1, 2}: DSP 3 stays by its IRQC's driver. */
+/*
+ * x-dsp-worker-map, a digit per DSP ("0110"). Two workers default to {0, 3}
+ * {1, 2}, keeping DSP 3 by its IRQC's driver; four take one each.
+ */
+static bool dsp_worker_map_parse(SonicHDSPState *h, Error **errp)
+{
+    const char *m = h->worker_map;
+    unsigned used = 0, n = 0;
+
+    for (unsigned k = 0; k < SONIC_HDSP_NUM_DSP; k++) {
+        h->worker_of[k] = h->dsp_workers == 2 ? (k == 1 || k == 2) :
+                          h->dsp_workers == 4 ? k : 0;
+    }
+    if (!m) {
+        return true;
+    }
+    for (; h->dsp_exact && n < SONIC_HDSP_NUM_DSP; n++) {
+        if (m[n] < '0' || m[n] >= '0' + h->dsp_workers) {
+            break;
+        }
+        h->worker_of[n] = m[n] - '0';
+        used |= 1u << h->worker_of[n];
+    }
+    if (n == SONIC_HDSP_NUM_DSP && !m[n] &&
+        used == (1u << h->dsp_workers) - 1) {
+        return true;
+    }
+    error_setg(errp, "sgi-sonic-hdsp: x-dsp-worker-map needs x-dsp-exact and "
+               "a worker below x-dsp-workers for each DSP, each one used");
+    return false;
+}
+
 static void dsp_workers_start(SonicHDSPState *h)
 {
-    static const unsigned two[] = { 0x9, 0x6 };
-
     h->workers = g_new0(SonicDspWorker, h->dsp_workers);
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        h->workers[h->worker_of[n]].cores |= 1u << n;
+    }
     for (unsigned w = 0; w < h->dsp_workers; w++) {
         SonicDspWorker *k = &h->workers[w];
         g_autofree char *name = g_strdup_printf("hdsp-worker%u", w);
 
         k->hub = h;
-        k->cores = h->dsp_workers == 2 ? two[w] : 1u << w;
         qemu_event_init(&k->go, false);
         if (w) {
             qemu_thread_create(&k->thread, name, dsp_worker_thread, k,
@@ -3576,6 +3974,13 @@ static void dsp_advance(SonicHDSPState *h, int64_t now)
     h->dsp_last_ns = MAX(h->dsp_last_ns, now);
 }
 
+/* A slice's work, on the card thread when there is one. */
+void sonic_hdsp_dsp_slice_run(SonicHDSPState *h)
+{
+    sonic_hdsp_iop_catch_up(h);         /* the cores never pass the i960 */
+    dsp_advance(h, sonic_hdsp_card_ns(h));
+}
+
 static void dsp_slice(void *opaque)
 {
     SonicHDSPState *h = opaque;
@@ -3584,8 +3989,11 @@ static void dsp_slice(void *opaque)
     if (dsp_any_out_of_reset(h)) {
         timer_mod(h->dsp_timer, now_ns() + DSP_SLICE_NS);
     }
-    sonic_hdsp_iop_catch_up(h);         /* the cores never pass the i960 */
-    dsp_advance(h, sonic_hdsp_card_ns(h));
+    if (h->card_thread) {
+        sonic_hdsp_card_slice(h);
+        return;
+    }
+    sonic_hdsp_dsp_slice_run(h);
 }
 
 static void dsp_catch_up_to(SonicHDSPState *h)
@@ -4038,10 +4446,20 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
                    "and dsp-threads=off");
         return false;
     }
-    if (h->dsp_workers != 1 && (!h->dsp_exact ||
-                                (h->dsp_workers != 2 && h->dsp_workers != 4))) {
+    if (h->dsp_workers != 1 && (!h->dsp_exact || !h->dsp_workers ||
+                                h->dsp_workers > 4 ||
+                                (!h->worker_map && h->dsp_workers == 3))) {
         error_setg(errp, "sgi-sonic-hdsp: x-dsp-workers must be 1, 2 or 4, "
-                   "and more than 1 needs x-dsp-exact");
+                   "or up to 4 with x-dsp-worker-map, and more than 1 needs "
+                   "x-dsp-exact");
+        return false;
+    }
+    if (!dsp_worker_map_parse(h, errp)) {
+        return false;
+    }
+    if (h->order_window && !h->dsp_exact) {
+        error_setg(errp, "sgi-sonic-hdsp: x-dsp-order-window needs "
+                   "x-dsp-exact");
         return false;
     }
     if (h->dsp_exact && h->essi1_chain) {
@@ -4049,8 +4467,24 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
                    "x-dsp-exact");
         return false;
     }
+    if (!h->dsp_exact && h->card_thread_prop == ON_OFF_AUTO_ON) {
+        error_setg(errp, "sgi-sonic-hdsp: x-dsp-card-thread needs "
+                   "x-dsp-exact");
+        return false;
+    }
     if (h->dsp_exact) {
         h->dsp_threads_prop = ON_OFF_AUTO_OFF;
+        /* The thread keeps slices off the main loop; it is not replayable. */
+        h->card_thread = h->card_thread_prop == ON_OFF_AUTO_ON ||
+                         (h->card_thread_prop == ON_OFF_AUTO_AUTO &&
+                          !icount_enabled() &&
+                          replay_mode == REPLAY_MODE_NONE);
+        if (h->card_thread && (icount_enabled() ||
+                               replay_mode != REPLAY_MODE_NONE)) {
+            error_setg(errp, "sgi-sonic-hdsp: x-dsp-card-thread=on cannot "
+                       "run with icount or record/replay");
+            return false;
+        }
     }
     /* Threads would make icount and record/replay nondeterministic. */
     if (h->dsp_threads_prop == ON_OFF_AUTO_AUTO) {
@@ -4078,6 +4512,9 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
         return true;
     }
     h->dsp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_slice, h);
+    if (h->order_window) {
+        h->order = g_new0(SonicDspOrder, 1);
+    }
     if (h->dsp_workers > 1) {
         dsp_workers_start(h);
     }
@@ -4088,6 +4525,8 @@ void sonic_hdsp_dsp_unrealize(SonicHDSPState *h)
 {
     dsp_threads_stop(h);
     dsp_workers_stop(h);
+    g_free(h->order);
+    h->order = NULL;
     if (h->vmse) {
         qemu_del_vm_change_state_handler(h->vmse);
         h->vmse = NULL;
@@ -4116,6 +4555,9 @@ void sonic_hdsp_dsp_board_reset(SonicHDSPState *h)
     h->frame_count = 0;
     h->dsp_ns_rem = 0;
     memset(h->io_ram, 0, sizeof(h->io_ram));
+    if (h->order) {
+        memset(h->order, 0, sizeof(*h->order));
+    }
     for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
         if (h->dsp[n]) {
             if (h->dsp_threads) {

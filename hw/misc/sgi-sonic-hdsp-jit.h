@@ -34,6 +34,12 @@ uint32_t sonic_dsp_jit_idle_period(SonicDspJit *j);
 void sonic_dsp_jit_set_step_below(SonicDspJit *j, int32_t cycles);
 /* Dispatch a block only if its bound fits: a run ends at its deadline. */
 void sonic_dsp_jit_set_fit_budget(SonicDspJit *j, bool on);
+/*
+ * Store (*base + cycles - *base_cc) << 1 at @clock before each dispatch; a
+ * callback may change *base and *base_cc. Not while the core runs.
+ */
+void sonic_dsp_jit_set_clock_pub(SonicDspJit *j, uint64_t *clock,
+                                 uint64_t *base, uint32_t *base_cc);
 uint64_t sonic_dsp_jit_steps(SonicDspJit *j);
 /* Compiled blocks dispatched, the run loop's unit of work. */
 uint64_t sonic_dsp_jit_blocks(SonicDspJit *j);

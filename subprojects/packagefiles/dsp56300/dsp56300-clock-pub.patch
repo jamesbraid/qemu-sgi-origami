@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -590,6 +590,16 @@
+     pub jit: AtomicPtr<crate::jit::JitEngine>,
+ }
+ 
++/// The clock `run()` publishes: `(base + cycle_count - base_cc) << 1` at
++/// `clock`. `base` and `base_cc` live with the embedder, which may change
++/// them from a callback during `run()`; they are read afresh each time.
++#[derive(Clone, Copy)]
++pub struct ClockPub {
++    pub clock: &'static std::sync::atomic::AtomicU64,
++    pub base: &'static std::sync::atomic::AtomicU64,
++    pub base_cc: &'static std::sync::atomic::AtomicU32,
++}
++
+ /// DSP56300 state.
+ pub struct DspState {
+     /// Program counter
+@@ -645,6 +655,10 @@
+     /// or past the deadline; a block with an inline loop gets the budget
+     /// as its `loop_limit`.
+     pub fit_budget: bool,
++    /// Where `run()` stores the core's clock before each block or step it
++    /// dispatches, for peers on other threads that wait on it. None: not
++    /// stored.
++    pub clock_pub: Option<ClockPub>,
+     /// Instructions `run()` stepped instead of running a block.
+     pub steps: u64,
+     /// Bit n: interrupt source n was taken since the embedder last cleared it.
+@@ -736,6 +750,7 @@
+             step_below: 0,
+             budget_absolute: false,
+             fit_budget: false,
++            clock_pub: None,
+             steps: 0,
+             interrupts_taken: [0; 2],
+             halt_requested: false,
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -1324,6 +1324,11 @@
+         }
+ 
+         while self.cycle_budget > 0 && !self.halt_requested {
++            if let Some(c) = self.clock_pub {
++                use std::sync::atomic::Ordering::{Relaxed, Release};
++                let ran = self.cycle_count.wrapping_sub(c.base_cc.load(Relaxed));
++                c.clock.store((c.base.load(Relaxed) + ran as u64) << 1, Release);
++            }
+             // One read at the top of every iteration when profiling: the
+             // pre/step phases start here, so the loop's own checks are
+             // inside a timed region rather than a residual.
+@@ -2541,6 +2546,46 @@
+     }
+ 
+     #[test]
++    fn test_clock_pub_before_each_dispatch() {
++        use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++        static CLOCK: AtomicU64 = AtomicU64::new(0);
++        static BASE: AtomicU64 = AtomicU64::new(1000);
++        static BASE_CC: AtomicU32 = AtomicU32::new(0);
++        // Three one-cycle nops then a jmp to the first: a block per pass.
++        let prog = [0x000000, 0x000000, 0x000000, 0x0C0000];
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..prog.len()].copy_from_slice(&prog);
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.idle_skip = false;
++        BASE_CC.store(s.cycle_count, Ordering::Relaxed);
++        s.clock_pub = Some(crate::core::ClockPub { clock: &CLOCK, base: &BASE, base_cc: &BASE_CC });
++        s.run(&mut jit, 200);
++        // The last store is the start of the last dispatch: inside the run.
++        let pub_clk = CLOCK.load(Ordering::Acquire) >> 1;
++        assert!(pub_clk > 1000 + 100, "{pub_clk}");
++        assert!(pub_clk < 1000 + s.cycle_count as u64, "{pub_clk}");
++        // A refill that moves the base: the stores after it use the new one.
++        unsafe extern "C" fn move_base(_: *mut std::ffi::c_void) -> i32 {
++            if BASE.load(Ordering::Relaxed) != 1000 {
++                return 0;
++            }
++            BASE.store(100_000, Ordering::Relaxed);
++            100
++        }
++        s.refill = Some(crate::core::Refill { func: move_base, opaque: std::ptr::null_mut() });
++        s.run(&mut jit, 100);
++        assert!(CLOCK.load(Ordering::Acquire) >> 1 > 100_000);
++        s.refill = None;
++        s.clock_pub = None;
++        CLOCK.store(0, Ordering::Release);
++        s.run(&mut jit, 100);
++        assert_eq!(CLOCK.load(Ordering::Acquire), 0);
++    }
++
++    #[test]
+     fn test_jit_engine_default() {
+         let jit = JitEngine::default();
+         assert!(!jit.is_profiling());
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -578,6 +578,38 @@
+     state.fit_budget = on;
+ }
+ 
++/// Have `dsp56300_run` store the core's clock at `clock` before each block
++/// or step it dispatches, as `(*base + cycle_count - *base_cc) << 1`, with a
++/// release store. `*base` and `*base_cc` are read at each store, so a
++/// callback may change them. A null `clock` stops it.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`. Not callable while a run is
++/// live, from a callback included. Non-null pointers must be aligned and
++/// stay valid while set; other threads may only read `*clock`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_clock_pub(
++    dsp: *mut DspJit,
++    clock: *mut u64,
++    base: *mut u64,
++    base_cc: *mut u32,
++) {
++    use std::sync::atomic::{AtomicU32, AtomicU64};
++    debug_assert!(unsafe { not_live(dsp) });
++    let state = unsafe { &mut *state_of(dsp) };
++    state.clock_pub = if clock.is_null() {
++        None
++    } else {
++        Some(unsafe {
++            dsp56300_emu::core::ClockPub {
++                clock: AtomicU64::from_ptr(clock),
++                base: AtomicU64::from_ptr(base),
++                base_cc: AtomicU32::from_ptr(base_cc),
++            }
++        })
++    };
++}
++
+ /// Instructions `dsp56300_run` has stepped instead of running a block.
+ ///
+ /// # Safety

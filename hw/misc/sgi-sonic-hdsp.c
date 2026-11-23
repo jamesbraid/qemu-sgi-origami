@@ -43,6 +43,21 @@ bool sonic_hdsp_retry(SonicHDSPState *h)
 /* Function 1: the ATU and its BAR0                                   */
 /* ------------------------------------------------------------------ */
 
+/* With the card thread, a DRAM access still lands between slices. */
+static void atu_window_begin(SonicHDSPState *h)
+{
+    if (h->card_thread) {
+        sonic_hdsp_card_lock(h);
+    }
+}
+
+static void atu_window_end(SonicHDSPState *h)
+{
+    if (h->card_thread) {
+        sonic_hdsp_card_unlock(h);
+    }
+}
+
 static uint64_t atu_bar_read(void *opaque, hwaddr off, unsigned size)
 {
     SonicHDSPATUState *a = opaque;
@@ -52,14 +67,17 @@ static uint64_t atu_bar_read(void *opaque, hwaddr off, unsigned size)
     /* The Rx rule: the limit's bits cleared, ORed with the translate value. */
     local = ((uint32_t)off & ~qatomic_read(&h->atu_x[0])) |
             qatomic_read(&h->atu_x[1]);
+    atu_window_begin(h);
     sonic_hdsp_iop_catch_up(h);
     if (off >= 0x1000 && sonic_hdsp_dram_access(h, local, &v, size, false)) {
+        atu_window_end(h);
         return v;
     }
     sonic_hdsp_card_lock(h);
     v = off < 0x1000 ? sonic_hdsp_mu_host_read(h, off, size) :
                        sonic_hdsp_local_read(h, local, size);
     sonic_hdsp_card_unlock(h);
+    atu_window_end(h);
     return v;
 }
 
@@ -72,9 +90,11 @@ static void atu_bar_write(void *opaque, hwaddr off, uint64_t val,
                      qatomic_read(&h->atu_x[1]);
     uint32_t v = val;
 
+    atu_window_begin(h);
     sonic_hdsp_iop_catch_up(h);
     if (off >= 0x1000 && sonic_hdsp_dram_access(h, local, &v, size, true)) {
         sonic_hdsp_iop_kick(h);
+        atu_window_end(h);
         return;
     }
     sonic_hdsp_card_lock(h);
@@ -85,6 +105,7 @@ static void atu_bar_write(void *opaque, hwaddr off, uint64_t val,
         sonic_hdsp_iop_kick(h);
     }
     sonic_hdsp_card_unlock(h);
+    atu_window_end(h);
 }
 
 static const MemoryRegionOps atu_bar_ops = {
@@ -271,7 +292,7 @@ static void hdsp_realize(PCIDevice *d, Error **errp)
         sonic_hdsp_iop_unrealize(h);
         return;
     }
-    if (h->dsp_threads) {
+    if (h->dsp_threads || h->card_thread) {
         sonic_hdsp_iop_thread_start(h);
     }
     pci_bridge_initfn(d, TYPE_PCI_BUS);
@@ -401,6 +422,15 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-inline-cycles", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_inline_cycles);
+    object_property_add(obj, "x-dsp-order-slips", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_order_slips);
+    object_property_add(obj, "x-dsp-order-checked", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->dsp_order_checked);
+    object_property_add(obj, "x-dsp-card-slices", "uint64", NULL,
+                        hdsp_get_atomic_u64, NULL, NULL,
+                        &SGI_SONIC_HDSP(obj)->card_dsp_slices);
 }
 
 static int hdsp_pre_save(void *opaque)
@@ -548,6 +578,12 @@ static const Property hdsp_properties[] = {
     DEFINE_PROP_BOOL("x-dsp-exact", SonicHDSPState, dsp_exact, false),
     DEFINE_PROP_BOOL("x-dsp-idle-skip", SonicHDSPState, dsp_idle_skip, true),
     DEFINE_PROP_UINT32("x-dsp-workers", SonicHDSPState, dsp_workers, 1),
+    DEFINE_PROP_STRING("x-dsp-worker-map", SonicHDSPState, worker_map),
+    DEFINE_PROP_UINT32("x-dsp-order-window", SonicHDSPState, order_window, 0),
+    DEFINE_PROP_UINT64("x-dsp-order-hold-ns", SonicHDSPState, order_hold_ns,
+                       0),
+    DEFINE_PROP_ON_OFF_AUTO("x-dsp-card-thread", SonicHDSPState,
+                            card_thread_prop, ON_OFF_AUTO_AUTO),
     DEFINE_PROP_UINT64("x-card-max-step-ns", SonicHDSPState, card_step_ns,
                        2 * 1000 * 1000),
     DEFINE_PROP_ON_OFF_AUTO("x-iop-sync", SonicHDSPState, iop_sync_prop,
