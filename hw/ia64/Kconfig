@@ -15,6 +15,7 @@ config SGI_SHUB2
 config SGI_SN2_NODE
     bool
     select SGI_SHUB
+    select SGI_SHUB2
     select SGI_L1
 
 config ALTIX350
