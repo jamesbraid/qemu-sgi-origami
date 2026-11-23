@@ -283,10 +283,10 @@ static void expect_keystroke(CxRig *rig, unsigned board, uint8_t subchannel,
 }
 
 /*
- * Every board's window answers the identity requests with the brick's slot
- * plus its board number, since the stock PROM refuses two modules at one
- * slot, and the type the test supplied. The reply goes back on the window
- * that asked; the others stay empty.
+ * Every board's window answers 0x0003 with the brick's own slot and the type
+ * the test supplied, and 0x000e with its board number, which the stock PROM
+ * adds to the slot; 0x0002 answers that sum. The reply goes back on the
+ * window that asked; the others stay empty.
  */
 static void test_identity(void)
 {
@@ -299,8 +299,11 @@ static void test_identity(void)
         length = rpc(&rig, board, LOCAL_GENERAL, 3, NULL, 0, 0, reply);
         g_assert_cmpuint(length, ==, 16);
         expect_code(&reply[0], length, 0);
-        g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | (7 + board));
+        g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | 7);
         g_assert_cmphex(ldl_be_p(reply + 12), ==, 67);
+        length = rpc(&rig, board, LOCAL_GENERAL, 0xe, NULL, 0, 0, reply);
+        expect_code(reply, length, 0);
+        g_assert_cmpuint(ldl_be_p(reply + 7), ==, board);
         length = rpc(&rig, board, LOCAL_GENERAL, 2, NULL, 0, 0, reply);
         g_assert_cmpuint(length, ==, 11);
         expect_code(reply, length, 0);
@@ -313,7 +316,7 @@ static void test_identity(void)
     length = rpc(&rig, 2, LOCAL_GENERAL, 3, NULL, 0, 0, reply);
     g_assert_cmpuint(length, ==, 16);
     expect_code(reply, length, 0);
-    g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | 9);
+    g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | 7);
     g_assert_cmphex(ldl_be_p(reply + 12), ==, 0x36);
     rig_stop(&rig);
 
@@ -828,6 +831,36 @@ static void test_router_window_record(void)
                     &length);
         expect_code(reply, length, -104);
     }
+    qtest_quit(window);
+}
+
+/*
+ * The router window answers 0x0003 with its brick's slot and letter, and
+ * 0x000e with position 4, which the stock PROM names the brick's router.
+ */
+static void test_router_window_position(void)
+{
+    uint8_t identity[8] = { 0x10, 0x0f, 0xff, 0xf0, 0x06, 0, 3, 0 };
+    uint8_t position[8] = { 0x10, 0x0f, 0xff, 0xf0, 0x06, 0, 0xe, 0 };
+    QTestState *window;
+    uint8_t reply[131];
+    size_t length;
+
+    window = qtest_init("-M none -cpu R10000 -S "
+                        "-device sgi-l1,id=l1c,brick-type=router,"
+                        "router-board=cxbrick,brick-type-code=0x36,"
+                        "rack=1,bay=7 "
+                        "-device sgi-l1-uart,id=l1u0,controller=l1c");
+    qtest_sysbus_mmio_map(window, "/machine/peripheral/l1u0", 0, BASE);
+    sgi_l1_test_send(window, BASE, identity, sizeof(identity), false);
+    length = sgi_l1_test_receive(window, BASE, reply, 131);
+    expect_code(reply, length, 0);
+    g_assert_cmphex(ldl_be_p(reply + 7), ==, (1 << 6) | 7);
+    g_assert_cmphex(ldl_be_p(reply + 12), ==, 0x36);
+    sgi_l1_test_send(window, BASE, position, sizeof(position), false);
+    length = sgi_l1_test_receive(window, BASE, reply, 131);
+    expect_code(reply, length, 0);
+    g_assert_cmpuint(ldl_be_p(reply + 7), ==, 4);
     qtest_quit(window);
 }
 
@@ -1393,6 +1426,8 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("sgi-l1-cxbrick/identity", test_identity);
     qtest_add_func("sgi-l1-cxbrick/board-serials", test_board_serials);
+    qtest_add_func("sgi-l1-cxbrick/router-window-position",
+                   test_router_window_position);
     qtest_add_func("sgi-l1-cxbrick/io-peer", test_io_peer);
     qtest_add_func("sgi-l1-cxbrick/reply-routing", test_reply_routing);
     qtest_add_func("sgi-l1-cxbrick/positions", test_positions);

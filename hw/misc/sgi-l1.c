@@ -206,16 +206,18 @@ static unsigned l1_link(const SGIL1State *s)
 }
 
 /*
- * The slot a Cx-brick board link reports. The stock PROM refuses two modules
- * at one rack and slot, so each board answers with the brick's slot plus its
- * board number; no source states how a real Cx-brick numbers its boards. The
- * one lead is a newsgroup post naming processors 1.9.c and 1.17.a of a
- * 64-processor Origin 3900, slots that fit boards numbered from their
- * brick's slot, which does not settle the order (an approximation).
+ * The slot a Cx-brick board link reports: the brick's slot plus its board
+ * number. No source says what a real Cx-brick answers (an approximation).
  */
 static unsigned l1_cx_board_slot(const SGIL1State *s)
 {
     return s->bay + (s->cx_serving ? s->cx_link : 0);
+}
+
+/* The router-profile L1 behind a Cx-brick router's UART window. */
+static bool l1_cx_router_window(const SGIL1State *s)
+{
+    return s->router_board && !strcmp(s->router_board, "cxbrick");
 }
 
 static bool l1_cx_compute_board(const SGIL1State *s, unsigned board)
@@ -2482,8 +2484,11 @@ static bool l1_read_query(SGIL1State *s, SGIL1State *recipient,
             l1_router_error_to(recipient, channel);
             return true;
         }
-        stl_be_p(fields + 1, (s->rack << 6) |
-                 (l1_is_cxbrick(s) ? l1_cx_board_slot(s) : s->bay));
+        /*
+         * Every Cx link names the brick's own slot: on letter 6 the stock
+         * PROM adds the position from 0x000e itself (software expectation).
+         */
+        stl_be_p(fields + 1, (s->rack << 6) | s->bay);
         stl_be_p(fields + 6, l1_brick_type_character(s));
         l1_reply_direct(recipient, channel, 0, 2, fields, 10);
         return true;
@@ -5564,7 +5569,9 @@ static void l1_request_frame(SGIL1State *s, const uint8_t *p,
     case 0xe:
         /* The firmware reads no argument here, so extra ones are answered. */
         fields[0] = 0;
-        stl_be_p(fields + 1, (s->port_field >> 5) & 3);
+        /* A Cx-brick's router window is position 4, which the PROM calls R. */
+        stl_be_p(fields + 1, l1_cx_router_window(s) ? 4 :
+                 (s->port_field >> 5) & 3);
         field_count = 1;
         field_length = 5;
         break;

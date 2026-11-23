@@ -1273,26 +1273,32 @@ def validate_initial_module_numbers(model: dict[str, Any]) -> None:
 
 def _validate_cx_router_numbers(components: dict[str, dict[str, Any]],
                                 policy: list[dict[str, Any]]) -> None:
-    """With no rack numbers, a Cx-brick's router port also answers its
-    number plus CX_BRICK_ROUTER_BAY_OFFSET, so no other module may hold
-    that number and no two Cx-bricks may reach the same one. The racked
-    rule in validate_rack_numbers is the same claim made per rack."""
-    claimed: dict[int, str] = {}
+    """With no rack numbers the module number is the bay of rack 1."""
+    claimed: dict[tuple[int, int], str] = {}
     for entry in policy:
-        claimed[entry["number"]] = entry["component"]
+        claimed[(1, entry["number"])] = entry["component"]
     for entry in policy:
         cid = entry["component"]
-        if components[cid].get("name") != "Cx-brick":
-            continue
-        router = entry["number"] + CX_BRICK_ROUTER_BAY_OFFSET
-        if router > 255:
+        if components[cid].get("name") == "Cx-brick":
+            _claim_cx_boards(claimed, cid, (1, entry["number"]))
+
+
+def _claim_cx_boards(claimed: dict[tuple[int, int], str], cid: str,
+                     key: tuple[int, int]) -> None:
+    """The stock PROM forms one module per Cx-brick node board, at the
+    brick's bay plus the board's position, and refuses a repeated one; the
+    router window shares the brick's own bay."""
+    rack, bay = key
+    for position in range(1, CX_BRICK_BOARDS):
+        board = (rack, bay + position)
+        if board[1] > 63:
             raise ResolutionError(
-                f"module '{cid}' claims router number {router}, past 255")
-        if router in claimed:
+                f"module '{cid}' claims bay {board[1]}, past 63")
+        if board in claimed:
             raise ResolutionError(
-                f"modules '{claimed[router]}' and '{cid}' have repeated "
-                f"number {router}")
-        claimed[router] = cid
+                f"modules '{claimed[board]}' and '{cid}' have repeated "
+                f"number {board[1]}")
+        claimed[board] = cid
 
 
 # The rack numbers the PROM's module-identifier encoder accepts (Origin
@@ -1321,9 +1327,8 @@ MAX_COMPUTE_RACK_C_BRICKS = 8
 MAX_COMPUTE_RACK_R_BRICKS = 3
 MAX_IO_RACK_BRICKS = 8
 
-# A Cx-brick's router port takes the brick's bay plus this many, so the
-# pair is claimed at both bays.
-CX_BRICK_ROUTER_BAY_OFFSET = 4
+# A Cx-brick's node boards take its bay and the next three.
+CX_BRICK_BOARDS = 4
 
 
 def _brick_letter(component: dict[str, Any]) -> str | None:
@@ -1434,21 +1439,15 @@ def validate_rack_numbers(model: dict[str, Any]) -> None:
             raise ResolutionError(
                 f"module '{mid}' bay must be an integer from 1 through "
                 f"{MAX_RACK_BAY}")
-        spans = [bay]
-        if modules[mid].get("name") == "Cx-brick":
-            router_bay = bay + CX_BRICK_ROUTER_BAY_OFFSET
-            if router_bay > MAX_RACK_BAY:
-                raise ResolutionError(
-                    f"module '{mid}' claims router bay {router_bay}, past "
-                    f"bay {MAX_RACK_BAY}")
-            spans.append(router_bay)
-        for at in spans:
-            key = (racks[rack_of[mid]], at)
-            if key in claimed:
-                raise ResolutionError(
-                    f"modules '{claimed[key]}' and '{mid}' have repeated "
-                    f"rack {key[0]} bay {key[1]}")
-            claimed[key] = mid
+        key = (racks[rack_of[mid]], bay)
+        if key in claimed:
+            raise ResolutionError(
+                f"modules '{claimed[key]}' and '{mid}' have repeated "
+                f"rack {key[0]} bay {key[1]}")
+        claimed[key] = mid
+    for mid in modules:
+        if components[mid].get("name") == "Cx-brick":
+            _claim_cx_boards(claimed, mid, (racks[rack_of[mid]], bay_of[mid]))
 
     profile = emulation.get("profile")
     if isinstance(profile, str) and (

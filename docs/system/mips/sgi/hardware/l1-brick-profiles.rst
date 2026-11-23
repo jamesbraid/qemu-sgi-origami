@@ -590,10 +590,16 @@ What the model chooses, and the limit of each choice:
     1 GiB rank density, which the PROM uses only when its memory probe finds
     nothing. Type and timing bytes stay zero and are not interpreted. The
     population of a real Cx-brick is unknown. Byte 99 marks the board.
-- Board ``n``'s window answers the identity requests with the brick's slot
-  plus ``n``, because the stock PROM refuses two modules at one slot. Request
-  ``0x0003`` returns the personality letter ``6`` (``brick-type-code``
-  overrides it), and ``brick`` prints it. Request ``0x0004`` returns the
+- Every board's window answers request ``0x0003`` with the brick's own rack
+  and slot and the personality letter ``6`` (``brick-type-code`` overrides
+  it, and ``brick`` prints it), and ``0x000e`` with the board number; the
+  router window answers ``0x0003`` alike and ``0x000e`` with 4 (*inferred*:
+  no fitted Cx-brick controller has been captured). For letter ``6`` the
+  stock PROM adds the position to the slot and names position 4 the
+  brick's router, so it forms one module per board at slots *b* to *b* + 3
+  (software expectation, from the PROM image); request ``0x0002`` answers
+  that sum. A link that times out on ``0x000e`` would leave its board at
+  *b*, on board 0's module. Request ``0x0004`` returns the
   serial of the board record the port names: node ``n``'s synthetic serial
   on link ``n`` and the ``ROUTER`` record's on the router window, which is
   also the brick's serial; the ``brick-serial`` property does not reach the

@@ -8319,26 +8319,22 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
 
         if (cx_brick && s->controllers[owner]) {
             /*
-             * A Cx-brick's router is the fifth port of its one L1, and the
-             * stock PROM reads the router's record through the router's UART
-             * window; the L1 numbers that port's component 1 as the ROUTER
-             * record. Approximate the port with a router-profile L1 behind
-             * the window, sharing the brick's serial and taking the slot
-             * after its four boards' (the PROM refuses two modules at one
-             * slot). It is not
-             * a second controller of the brick: it is not listed among the
-             * topology's controllers and no node reaches it.
+             * Approximation: a router-profile L1 behind the Cx router's UART
+             * window, sharing the brick's serial, rack, slot and letter.
              */
+            uint64_t letter = object_property_get_uint(
+                OBJECT(s->controllers[owner]), "brick-type-code",
+                &error_abort);
+
             l1 = qdev_new(TYPE_SGI_L1);
             object_property_add_child(module, "router-l1", OBJECT(l1));
             /* Its serial keys the router in the PROM's discovery table. */
             qdev_prop_set_uint8(l1, "identity-index", record->module_index);
             sgi_machine_set_module_serial(s, owner, l1);
             qdev_prop_set_string(l1, "brick-type", "router");
-            qdev_prop_set_uint32(l1, "brick-type-code", 0x52);
+            qdev_prop_set_uint32(l1, "brick-type-code", letter ? letter : 0x36);
             sgi_machine_set_l1_location(s, l1, model_module,
-                                        model_module->initial_module_number +
-                                        SGI_L1_CX_BOARDS);
+                                        model_module->initial_module_number);
             qdev_prop_set_string(l1, "router-board", "cxbrick");
             if (!qdev_realize(l1, NULL, errp)) {
                 return false;
