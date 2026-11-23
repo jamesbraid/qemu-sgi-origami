@@ -5208,6 +5208,8 @@ static bool sgi_machine_supply_cx_l1(SGIMachineState *s,
         qdev_prop_set_uint64(l1, "hub-clock-hz",
                              c->l1->cpu_context->hub_clock_hz);
     }
+    /* The stock PROM tells hubs apart by serial: each brick's must differ. */
+    qdev_prop_set_uint8(l1, "identity-index", c->module_index);
     sgi_machine_set_module_serial(s, m->controller_index, l1);
     console = serial_hd(sgi_sn1_serial_line(m->nodes->value, 0));
     if (console) {
@@ -8329,6 +8331,8 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
              */
             l1 = qdev_new(TYPE_SGI_L1);
             object_property_add_child(module, "router-l1", OBJECT(l1));
+            /* Its serial keys the router in the PROM's discovery table. */
+            qdev_prop_set_uint8(l1, "identity-index", record->module_index);
             sgi_machine_set_module_serial(s, owner, l1);
             qdev_prop_set_string(l1, "brick-type", "router");
             qdev_prop_set_uint32(l1, "brick-type-code", 0x52);

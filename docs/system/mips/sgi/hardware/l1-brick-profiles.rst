@@ -597,7 +597,12 @@ What the model chooses, and the limit of each choice:
   serial of the board record the port names: node ``n``'s synthetic serial
   on link ``n`` and the ``ROUTER`` record's on the router window, which is
   also the brick's serial; the ``brick-serial`` property does not reach the
-  guest. The serials are the model's synthetic ones.
+  guest. The serials are the model's synthetic ones, ``EMUN`` and
+  ``identity-index`` times four plus ``n`` for node ``n``, ``EMUR`` and
+  ``identity-index`` for the router, with a third digit from 100. The machine
+  builder gives each Cx-brick its module index, because the stock PROM keys
+  hubs and routers by these serials and merges bricks that share them
+  (*observed* on the model).
 - Request ``0x0005`` answers the firmware revision ``revision-*``
   configures, 1.44.0 in the Origin 3900 catalogue entries as on the other
   brick profiles, and minus 104 without one. ``version`` prints it as

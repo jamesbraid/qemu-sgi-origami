@@ -358,6 +358,17 @@ static void test_board_serials(void)
         g_assert_cmpstr((const char *)reply + 7, ==, third[board]);
     }
     rig_stop(&rig);
+
+    /* An Origin 3900's 32nd brick: three digits, so no two hubs share one. */
+    rig_start(&rig, NAMED ",identity-index=31", 0xf, false, "");
+    for (unsigned board = 0; board < 4; board++) {
+        g_autofree char *serial = g_strdup_printf("EMUN%u", 124 + board);
+        size_t length = rpc(&rig, board, LOCAL_GENERAL, 4, NULL, 0, 0, reply);
+
+        expect_code(reply, length, 0);
+        g_assert_cmpstr((const char *)reply + 7, ==, serial);
+    }
+    rig_stop(&rig);
 }
 
 /*
@@ -1271,8 +1282,8 @@ static const struct {
       "*node-position does not apply*" },
     { "-device sgi-l1,brick-type=cxbrick,irouter-compat=on",
       "*compatibility is not accepted*" },
-    { "-device sgi-l1,brick-type=cxbrick,identity-index=25",
-      "*identity-index must be 0 to 24*" },
+    { "-device sgi-l1,brick-type=cxbrick,identity-index=100",
+      "*identity-index must be 0 to 99*" },
     { "-device sgi-l1,brick-type=cbrick,boards=3",
       "*apply to the cxbrick profile only*" },
     { "-device sgi-l1,boards=3",

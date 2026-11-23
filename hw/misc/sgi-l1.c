@@ -2496,16 +2496,14 @@ static bool l1_read_query(SGIL1State *s, SGIL1State *recipient,
              * port, which also serves as the brick's serial. These are the
              * synthetic serials the records carry.
              */
-            char serial[SGI_SYNTHETIC_TEXT_MIN_WIDTH + 1];
+            char serial[SGI_SYNTHETIC_BARCODE_SIZE];
 
             if (l1_is_cxbrick(s)) {
-                sgi_synthetic_text_serial(serial,
-                                          SGI_SYNTHETIC_TEXT_MIN_WIDTH, 'N',
-                                          s->identity_index * 4 + s->cx_link);
+                sgi_synthetic_text_serial_fit(serial, 'N',
+                                              s->identity_index * 4 +
+                                              s->cx_link);
             } else {
-                sgi_synthetic_text_serial(serial,
-                                          SGI_SYNTHETIC_TEXT_MIN_WIDTH, 'R',
-                                          s->identity_index);
+                sgi_synthetic_text_serial_fit(serial, 'R', s->identity_index);
             }
             fields[0] = 1;
             pstrcpy((char *)fields + 1, sizeof(fields) - 1, serial);
@@ -6761,10 +6759,6 @@ static bool l1_o3k_check(SGIL1State *s, Error **errp)
         if (s->node_position) {
             error_setg(errp, "L1 cxbrick link positions are board numbers; "
                        "node-position does not apply");
-            return false;
-        }
-        if (s->identity_index > 24) {
-            error_setg(errp, "L1 cxbrick identity-index must be 0 to 24");
             return false;
         }
     } else if (s->cx_boards != 1 || s->cx_compute != 1) {
