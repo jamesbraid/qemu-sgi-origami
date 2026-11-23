@@ -5955,19 +5955,19 @@ static void test_smp_ptc_g_purges_the_other_cpus_translation(void)
 
 /*
  * Another processor's store invalidates an ALAT entry only if it overlaps the
- * entry (SDM Vol. 1 4.4.5.3.2). cpu 1 holds an ld8.a entry for 0x1000, the host
+ * entry (SDM Vol. 1 4.4.5.3.2). cpu 1 holds an ld8.a entry for @entry, the host
  * changes that dword behind its back, and cpu 0 stores to 0x1040 or
  * to 0x1000. The ld8.c.nc that follows reloads only if the entry is gone.
  */
 static QTestState *smp_alat_program(uint64_t cpu0_store_address,
-                                     unsigned stores)
+                                     unsigned stores, uint64_t entry)
 {
     QTestState *s = smp_start();
     uint64_t at = 0x2000;
     uint64_t bt = 0x4000;
     int64_t deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
 
-    qtest_writeq(s, 0x1000, 0x11);
+    qtest_writeq(s, entry, 0x11);
     /* cpu 0: wait for the host's go, store `stores` times, say done. */
     step(s, &at, adds(14, 0x1200, 0));
     bundle(s, at, 0x01, ld8_acq(11, 14), NOP, NOP);
@@ -5977,7 +5977,7 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
     at += 48;
     step(s, &at, adds(15, cpu0_store_address, 0));
     step(s, &at, adds(16, 0x88, 0));
-    step(s, &at, adds(9, stores - 1, 0));
+    load_const(s, &at, 9, 0x1310, stores - 1);
     bundle(s, at, 1, NOP, (UINT64_C(0x2a) << 27) | (UINT64_C(65) << 20) |
            (UINT64_C(9) << 13), NOP);
     at += 16;
@@ -5988,7 +5988,7 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
     bundle(s, at, 1, st8_rel(14, 17), NOP, NOP);
     bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
     /* cpu 1: ld8.a, announce, wait for done, ld8.c.nc, report. */
-    step(s, &bt, adds(14, 0x1000, 0));
+    load_const(s, &bt, 14, 0x1300, entry);
     step(s, &bt, ld8_x(0x0b, 11, 14));                  /* ld8.a r11 = [r14] */
     step(s, &bt, adds(15, 0x1100, 0));
     step(s, &bt, adds(17, 1, 0));
@@ -6014,7 +6014,7 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
     }
     /* cpu 1's flag store syncs its ALAT after the flag shows; let it finish. */
     qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
-    qtest_writeq(s, 0x1000, 0x77);              /* not a store by a CPU */
+    qtest_writeq(s, entry, 0x77);               /* not a store by a CPU */
     qtest_writeq(s, 0x1200, 1);
     qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
     while (qtest_readq(s, 0x1018) != 0x42 &&
@@ -6028,7 +6028,7 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
 
 static void test_smp_store_elsewhere_keeps_an_alat_entry(void)
 {
-    QTestState *s = smp_alat_program(0x1040, 400);
+    QTestState *s = smp_alat_program(0x1040, 400, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* hit: no reload */
     qtest_quit(s);
@@ -6036,7 +6036,7 @@ static void test_smp_store_elsewhere_keeps_an_alat_entry(void)
 
 static void test_smp_store_to_the_same_dword_invalidates_an_alat_entry(void)
 {
-    QTestState *s = smp_alat_program(0x1000, 400);
+    QTestState *s = smp_alat_program(0x1000, 400, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x88);   /* miss: reload */
     qtest_quit(s);
@@ -6049,12 +6049,46 @@ static void test_smp_store_to_the_same_dword_invalidates_an_alat_entry(void)
  */
 static void test_smp_alat_log_holds_1023_stores_and_then_laps(void)
 {
-    QTestState *s = smp_alat_program(0x1040, 1022);
+    QTestState *s = smp_alat_program(0x1040, 1022, 0x1000);
 
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* replayed: kept */
     qtest_quit(s);
-    s = smp_alat_program(0x1040, 1023);
+    s = smp_alat_program(0x1040, 1023, 0x1000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* lapped: dropped */
+    qtest_quit(s);
+}
+
+/*
+ * A lapped log drops only the entries in a 1 GiB RAM granule the writer
+ * touched: the same stores leave an entry 1 GiB away.
+ */
+static void test_smp_lapped_alat_log_keeps_an_entry_in_another_granule(void)
+{
+    QTestState *s = smp_alat_program(0x1040, 1023, 0x40001000);
+
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
+    qtest_quit(s);
+}
+
+/*
+ * 3000 stores lap the log at once: the same granule drops the entry, another
+ * keeps it. 63 chunks is 64512 stores with the flag store: one less keeps it.
+ */
+static void test_smp_lapped_alat_log_by_granule_and_bound(void)
+{
+    QTestState *s;
+
+    s = smp_alat_program(0x1040, 3000, 0x40001000);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
+    qtest_quit(s);
+    s = smp_alat_program(0x1040, 3000, 0x1000);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* same granule */
+    qtest_quit(s);
+    s = smp_alat_program(0x1040, 64510, 0x40001000);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* 63 chunks - 1 */
+    qtest_quit(s);
+    s = smp_alat_program(0x1040, 64511, 0x40001000);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* 63 chunks: all */
     qtest_quit(s);
 }
 
@@ -6542,6 +6576,10 @@ int main(int argc, char **argv)
                    test_smp_store_elsewhere_keeps_an_alat_entry);
     qtest_add_func("ia64/smp-store-to-the-same-dword-invalidates-an-alat-entry",
                    test_smp_store_to_the_same_dword_invalidates_an_alat_entry);
+    qtest_add_func("ia64/smp-lapped-alat-log-keeps-an-entry-in-another-granule",
+                   test_smp_lapped_alat_log_keeps_an_entry_in_another_granule);
+    qtest_add_func("ia64/smp-lapped-alat-log-by-granule-and-bound",
+                   test_smp_lapped_alat_log_by_granule_and_bound);
     qtest_add_func("ia64/smp-alat-log-holds-1023-stores-and-then-laps",
                    test_smp_alat_log_holds_1023_stores_and_then_laps);
     qtest_add_func("ia64/smp-itc-is-monotonic-on-each-cpu",
