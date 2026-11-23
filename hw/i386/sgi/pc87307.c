@@ -27,8 +27,7 @@
 #include "pc87307.h"
 #include "pc87307-regs.h"
 
-/* Not in the generated file: the configuration port and the chip ID. */
-#define CONFIG_BASE 0x2e
+/* Not in the generated file: the chip ID. */
 #define SID_PC87307 0xc0
 
 enum {
@@ -46,8 +45,8 @@ enum {
 };
 
 /* Sizes of the GPIO register file and the power management registers. */
-#define NUM_GPIO (A_P2_PULLUP + 1)
-#define NUM_PM   (A_WDST + 1)
+#define NUM_GPIO (A_PC87307_P2_PULLUP + 1)
+#define NUM_PM   (A_PC87307_WDST + 1)
 
 typedef struct LDDef {
     uint8_t reset[NUM_R];
@@ -113,12 +112,13 @@ static const LDDef ld_defs[NUM_LD] = {
 
 /* Where a bit of FER1 (or FER2 for the GPIO) gates each device. */
 static const uint8_t ld_fer1_bit[NUM_LD] = {
-    [LD_KBC] = R_FER1_KBC_MASK,
+    [LD_KBC] = R_PC87307_FER1_KBC_MASK,
     /* Approximation: the mouse has no FER1 bit; it follows the keyboard's. */
-    [LD_MOUSE] = R_FER1_KBC_MASK,
-    [LD_RTC] = R_FER1_RTC_MASK, [LD_FDC] = R_FER1_FDC_MASK,
-    [LD_PARALLEL] = R_FER1_PP_MASK, [LD_UART2] = R_FER1_UART2_MASK,
-    [LD_UART1] = R_FER1_UART1_MASK,
+    [LD_MOUSE] = R_PC87307_FER1_KBC_MASK,
+    [LD_RTC] = R_PC87307_FER1_RTC_MASK, [LD_FDC] = R_PC87307_FER1_FDC_MASK,
+    [LD_PARALLEL] = R_PC87307_FER1_PP_MASK,
+        [LD_UART2] = R_PC87307_FER1_UART2_MASK,
+    [LD_UART1] = R_PC87307_FER1_UART1_MASK,
 };
 
 typedef struct PC87307State {
@@ -158,23 +158,23 @@ OBJECT_DECLARE_SIMPLE_TYPE(PC87307State, PC87307)
 static int reg_slot(uint8_t index)
 {
     switch (index) {
-    case A_LD0_ACTIVATE:
+    case A_PC87307_LD0_ACTIVATE:
         return R_ACT;
-    case A_LD0_IORC:
+    case A_PC87307_LD0_IORC:
         return R_IRC;
-    case A_LD0_BASE_MSB ... A_LD0_CMD_BASE_LSB:
-        return R_B0H + (index - A_LD0_BASE_MSB);
-    case A_LD0_IRQ:
+    case A_PC87307_LD0_BASE_MSB ... A_PC87307_LD0_CMD_BASE_LSB:
+        return R_B0H + (index - A_PC87307_LD0_BASE_MSB);
+    case A_PC87307_LD0_IRQ:
         return R_IRQ;
-    case A_LD0_IRQ_TYPE:
+    case A_PC87307_LD0_IRQ_TYPE:
         return R_TYPE;
-    case A_LD0_DMA0:
+    case A_PC87307_LD0_DMA0:
         return R_DMA0;
-    case A_LD0_DMA1:
+    case A_PC87307_LD0_DMA1:
         return R_DMA1;
-    case A_LD0_CONFIG:
+    case A_PC87307_LD0_CONFIG:
         return R_CFG0;
-    case A_LD3_DRIVE_ID:
+    case A_PC87307_LD3_DRIVE_ID:
         return R_CFG1;
     default:
         return -1;
@@ -183,13 +183,13 @@ static int reg_slot(uint8_t index)
 
 static bool ld_active(PC87307State *s, int ld)
 {
-    if (!(s->ld[ld][R_ACT] & R_LD0_ACTIVATE_ACTIVE_MASK)) {
+    if (!(s->ld[ld][R_ACT] & R_PC87307_LD0_ACTIVATE_ACTIVE_MASK)) {
         return false;
     }
     if (ld == LD_GPIO) {
-        return s->pm[A_FER2] & R_FER2_GPIO_MASK;
+        return s->pm[A_PC87307_FER2] & R_PC87307_FER2_GPIO_MASK;
     }
-    return ld == LD_PM || (s->pm[A_FER1] & ld_fer1_bit[ld]);
+    return ld == LD_PM || (s->pm[A_PC87307_FER1] & ld_fer1_bit[ld]);
 }
 
 static uint16_t ld_base(PC87307State *s, int ld)
@@ -200,7 +200,7 @@ static uint16_t ld_base(PC87307State *s, int ld)
 /* The ISA IRQ line a device maps to, or -1 for none. */
 static int ld_irq(PC87307State *s, int ld)
 {
-    int n = s->ld[ld][R_IRQ] & R_LD0_IRQ_LINE_MASK;
+    int n = s->ld[ld][R_IRQ] & R_PC87307_LD0_IRQ_LINE_MASK;
 
     return (n == 1 || (n >= 3 && n <= 12) || n == 14 || n == 15) ? n : -1;
 }
@@ -223,7 +223,7 @@ static void pc87307_update_irqs(PC87307State *s)
         }
         /* The parallel port's interrupt ignores the polarity bit. */
         if (f != FN_PARALLEL &&
-            !(s->ld[ld][R_TYPE] & R_LD0_IRQ_TYPE_POLARITY_MASK)) {
+            !(s->ld[ld][R_TYPE] & R_PC87307_LD0_IRQ_TYPE_POLARITY_MASK)) {
             v = !v;
         }
         level[n] |= v;
@@ -337,20 +337,20 @@ static void pc87307_reset_hold(Object *obj, ResetType type)
         ld_reset(s, ld, false);
     }
     s->pm_index = 0;
-    s->pm[A_FER1] = 0xff;
-    s->pm[A_FER2] = 0xff;
-    s->pm[A_PMC1] = 0x00;
+    s->pm[A_PC87307_FER1] = 0xff;
+    s->pm[A_PC87307_FER2] = 0xff;
+    s->pm[A_PC87307_PMC1] = 0x00;
     /* An assumption: the reset value follows the CFG3 and CFG2 straps. */
-    s->pm[A_PMC2] = 0x87;
-    s->pm[A_PMC3] = 0x0e;
-    s->pm[A_WDTO] = 0x00;
-    s->pm[A_WDCF] = 0x00;
-    s->pm[A_WDST] = 0x01;
+    s->pm[A_PC87307_PMC2] = 0x87;
+    s->pm[A_PC87307_PMC3] = 0x0e;
+    s->pm[A_PC87307_WDTO] = 0x00;
+    s->pm[A_PC87307_WDCF] = 0x00;
+    s->pm[A_PC87307_WDST] = 0x01;
     memset(s->gpio, 0, sizeof(s->gpio));
-    s->gpio[A_P1_DATA] = 0xff;
-    s->gpio[A_P1_PULLUP] = 0xff;
-    s->gpio[A_P2_DATA] = 0xff;
-    s->gpio[A_P2_PULLUP] = 0xff;
+    s->gpio[A_PC87307_P1_DATA] = 0xff;
+    s->gpio[A_PC87307_P1_PULLUP] = 0xff;
+    s->gpio[A_PC87307_P2_DATA] = 0xff;
+    s->gpio[A_PC87307_P2_PULLUP] = 0xff;
     s->gpio_lock = 0;
     apply_all(s);
 }
@@ -406,29 +406,29 @@ static uint64_t config_read(void *opaque, hwaddr addr, unsigned size)
 {
     PC87307State *s = opaque;
 
-    if (addr == A_CFG_INDEX) {
+    if (addr == A_PC87307_CFG_INDEX) {
         return s->index;
     }
     switch (s->index) {
-    case A_CSN:
+    case A_PC87307_CSN:
         return s->csn;
-    case A_LDN:
+    case A_PC87307_LDN:
         return s->ldn;
-    case A_SID:
+    case A_PC87307_SID:
         return SID_PC87307;
-    case A_SIOC1:
+    case A_PC87307_SIOC1:
         return s->sioc1;
-    case A_SIOC2:
+    case A_PC87307_SIOC2:
         return s->sioc2;
-    case A_CS_INDEX:
+    case A_PC87307_CS_INDEX:
         return s->cs_index;
-    case A_CS_DATA:
+    case A_PC87307_CS_DATA:
         return s->cs[s->cs_index];
-    case A_PNP_RD_DATA ... A_PNP_STATUS:
+    case A_PC87307_PNP_RD_DATA ... A_PC87307_PNP_STATUS:
         qemu_log_mask(LOG_UNIMP, "pc87307: Plug and Play ISA register "
                       "0x%02x read\n", s->index);
         return 0;
-    case A_LD0_ACTIVATE ... 0xff:
+    case A_PC87307_LD0_ACTIVATE ... 0xff:
         return ld_read(s, s->index);
     default:
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -440,8 +440,8 @@ static uint64_t config_read(void *opaque, hwaddr addr, unsigned size)
 /* The chip select registers sit at indexes 0 to 2, 4 to 6 and 8 to 10. */
 static bool cs_reserved(uint8_t index)
 {
-    return index % CS_BASE_MSB_STRIDE > A_CS_CONFIG ||
-           index / CS_BASE_MSB_STRIDE >= CS_BASE_MSB_COUNT;
+    return index % PC87307_CS_BASE_MSB_STRIDE > A_PC87307_CS_CONFIG ||
+           index / PC87307_CS_BASE_MSB_STRIDE >= PC87307_CS_BASE_MSB_COUNT;
 }
 
 static void config_write(void *opaque, hwaddr addr, uint64_t val,
@@ -450,52 +450,52 @@ static void config_write(void *opaque, hwaddr addr, uint64_t val,
     PC87307State *s = opaque;
     uint8_t mask;
 
-    if (addr == A_CFG_INDEX) {
+    if (addr == A_PC87307_CFG_INDEX) {
         s->index = val;
         return;
     }
     switch (s->index) {
-    case A_CFG_CONTROL:
-        if (val & R_CFG_CONTROL_RESET_MASK) {
+    case A_PC87307_CFG_CONTROL:
+        if (val & R_PC87307_CFG_CONTROL_RESET_MASK) {
             for (int ld = 0; ld < NUM_LD; ld++) {
                 ld_reset(s, ld, true);
             }
             apply_all(s);
         }
-        if (val & (R_CFG_CONTROL_RESET_CSN_MASK |
-                   R_CFG_CONTROL_WAIT_KEY_MASK)) {
+        if (val & (R_PC87307_CFG_CONTROL_RESET_CSN_MASK |
+                   R_PC87307_CFG_CONTROL_WAIT_KEY_MASK)) {
             qemu_log_mask(LOG_UNIMP, "pc87307: Plug and Play ISA state "
                           "change 0x%02x\n", (unsigned)val &
-                          (R_CFG_CONTROL_RESET_CSN_MASK |
-                           R_CFG_CONTROL_WAIT_KEY_MASK));
+                          (R_PC87307_CFG_CONTROL_RESET_CSN_MASK |
+                           R_PC87307_CFG_CONTROL_WAIT_KEY_MASK));
         }
         break;
-    case A_CSN:
+    case A_PC87307_CSN:
         s->csn = val;
         break;
-    case A_LDN:
+    case A_PC87307_LDN:
         s->ldn = val;
         break;
-    case A_SIOC1:
+    case A_PC87307_SIOC1:
         /* Bit 4 is a strap. Bit 5 locks bits 7 and 6; only reset clears it. */
-        mask = 0xff & ~R_SIOC1_XDB_SEL_MASK;
-        if (s->sioc1 & R_SIOC1_LOCK_SCRATCH_MASK) {
-            mask &= ~R_SIOC1_SCRATCH_MASK;
+        mask = 0xff & ~R_PC87307_SIOC1_XDB_SEL_MASK;
+        if (s->sioc1 & R_PC87307_SIOC1_LOCK_SCRATCH_MASK) {
+            mask &= ~R_PC87307_SIOC1_SCRATCH_MASK;
         }
-        val |= s->sioc1 & R_SIOC1_LOCK_SCRATCH_MASK;
+        val |= s->sioc1 & R_PC87307_SIOC1_LOCK_SCRATCH_MASK;
         s->sioc1 = (s->sioc1 & ~mask) | (val & mask);
         break;
-    case A_SIOC2:
-        if (FIELD_EX8(val, SIOC2, BADDR) != 3) {
+    case A_PC87307_SIOC2:
+        if (FIELD_EX8(val, PC87307_SIOC2, BADDR) != 3) {
             qemu_log_mask(LOG_UNIMP, "pc87307: configuration ports stay at "
                           "0x2e and 0x2f\n");
         }
         s->sioc2 = val;
         break;
-    case A_CS_INDEX:
+    case A_PC87307_CS_INDEX:
         s->cs_index = val & 0x0f;
         break;
-    case A_CS_DATA:
+    case A_PC87307_CS_DATA:
         if (cs_reserved(s->cs_index)) {
             qemu_log_mask(LOG_GUEST_ERROR, "pc87307: write to reserved chip "
                           "select register 0x%02x\n", s->cs_index);
@@ -507,14 +507,14 @@ static void config_write(void *opaque, hwaddr addr, uint64_t val,
         }
         s->cs[s->cs_index] = val;
         break;
-    case A_SID:
+    case A_PC87307_SID:
         break;
-    case A_PNP_RD_DATA ... A_PNP_ISOLATION:
-    case A_PNP_WAKE ... A_PNP_STATUS:
+    case A_PC87307_PNP_RD_DATA ... A_PC87307_PNP_ISOLATION:
+    case A_PC87307_PNP_WAKE ... A_PC87307_PNP_STATUS:
         qemu_log_mask(LOG_UNIMP, "pc87307: Plug and Play ISA register "
                       "0x%02x written\n", s->index);
         break;
-    case A_LD0_ACTIVATE ... 0xff:
+    case A_PC87307_LD0_ACTIVATE ... 0xff:
         ld_write(s, s->index, val);
         break;
     default:
@@ -536,21 +536,22 @@ static const MemoryRegionOps config_ops = {
 
 static uint8_t gpio_pins(PC87307State *s, int port)
 {
-    uint8_t dir = s->gpio[port ? A_P2_DIR : A_P1_DIR];
+    uint8_t dir = s->gpio[port ? A_PC87307_P2_DIR : A_PC87307_P1_DIR];
     uint8_t pins = port ? 0xff : s->gpio_value;
 
-    return (s->gpio[port ? A_P2_DATA : A_P1_DATA] & dir) | (pins & ~dir);
+    return (s->gpio[port ? A_PC87307_P2_DATA : A_PC87307_P1_DATA] & dir) |
+        (pins & ~dir);
 }
 
 static uint64_t gpio_read(void *opaque, hwaddr addr, unsigned size)
 {
     PC87307State *s = opaque;
 
-    if (s->sioc2 & R_SIOC2_GPIO_BANK_MASK) {
-        return addr == A_P1_LOCK ? s->gpio_lock : 0;
+    if (s->sioc2 & R_PC87307_SIOC2_GPIO_BANK_MASK) {
+        return addr == A_PC87307_P1_LOCK ? s->gpio_lock : 0;
     }
-    if (addr == A_P1_DATA || addr == A_P2_DATA) {
-        return gpio_pins(s, addr == A_P2_DATA);
+    if (addr == A_PC87307_P1_DATA || addr == A_PC87307_P2_DATA) {
+        return gpio_pins(s, addr == A_PC87307_P2_DATA);
     }
     return s->gpio[addr];
 }
@@ -561,17 +562,17 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t val,
     PC87307State *s = opaque;
     uint8_t mask = 0xff;
 
-    if (s->sioc2 & R_SIOC2_GPIO_BANK_MASK) {
-        if (addr == A_P1_LOCK) {
-            s->gpio_lock |= val & (R_P1_LOCK_LOCK17_MASK |
-                                   R_P1_LOCK_LOCK16_MASK);
+    if (s->sioc2 & R_PC87307_SIOC2_GPIO_BANK_MASK) {
+        if (addr == A_PC87307_P1_LOCK) {
+            s->gpio_lock |= val & (R_PC87307_P1_LOCK_LOCK17_MASK |
+                                   R_PC87307_P1_LOCK_LOCK16_MASK);
         }
         return;
     }
     /* Port 1's lock bits freeze GPIO17 and GPIO16; data only if output. */
-    if (addr == A_P1_DATA) {
-        mask &= ~(s->gpio_lock & s->gpio[A_P1_DIR]);
-    } else if (addr < A_P2_DATA) {
+    if (addr == A_PC87307_P1_DATA) {
+        mask &= ~(s->gpio_lock & s->gpio[A_PC87307_P1_DIR]);
+    } else if (addr < A_PC87307_P2_DATA) {
         mask &= ~s->gpio_lock;
     }
     s->gpio[addr] = (s->gpio[addr] & ~mask) | (val & mask);
@@ -588,34 +589,39 @@ static uint64_t pm_read(void *opaque, hwaddr addr, unsigned size)
 {
     PC87307State *s = opaque;
 
-    return addr == A_PM_INDEX ? s->pm_index : s->pm[s->pm_index];
+    return addr == A_PC87307_PM_INDEX ? s->pm_index : s->pm[s->pm_index];
 }
 
 static void pm_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     static const uint8_t pm_wmask[NUM_PM] = {
-        [A_FER1] = 0xff, [A_FER2] = 0xff,
-        [A_PMC1] = R_PMC1_UART1_TRI_MASK | R_PMC1_UART2_TRI_MASK |
-                   R_PMC1_PP_TRI_MASK | R_PMC1_FDC_TRI_MASK,
-        [A_PMC2] = R_PMC2_MULT_EN_MASK | R_PMC2_CLK_SRC_MASK,
-        [A_PMC3] = R_PMC3_UART1_CLK_MASK | R_PMC3_UART2_CLK_MASK |
-                   R_PMC3_PP_CLK_MASK,
-        [A_WDTO] = 0xff,
-        [A_WDCF] = R_WDCF_UART2_MASK | R_WDCF_UART1_MASK |
-                   R_WDCF_MOUSE_MASK | R_WDCF_KBC_MASK,
+        [A_PC87307_FER1] = 0xff, [A_PC87307_FER2] = 0xff,
+        [A_PC87307_PMC1] = R_PC87307_PMC1_UART1_TRI_MASK |
+            R_PC87307_PMC1_UART2_TRI_MASK |
+                   R_PC87307_PMC1_PP_TRI_MASK | R_PC87307_PMC1_FDC_TRI_MASK,
+        [A_PC87307_PMC2] = R_PC87307_PMC2_MULT_EN_MASK |
+            R_PC87307_PMC2_CLK_SRC_MASK,
+        [A_PC87307_PMC3] = R_PC87307_PMC3_UART1_CLK_MASK |
+            R_PC87307_PMC3_UART2_CLK_MASK |
+                   R_PC87307_PMC3_PP_CLK_MASK,
+        [A_PC87307_WDTO] = 0xff,
+        [A_PC87307_WDCF] = R_PC87307_WDCF_UART2_MASK |
+            R_PC87307_WDCF_UART1_MASK |
+                   R_PC87307_WDCF_MOUSE_MASK | R_PC87307_WDCF_KBC_MASK,
     };
     PC87307State *s = opaque;
     uint8_t mask = pm_wmask[s->pm_index];
 
-    if (addr == A_PM_INDEX) {
+    if (addr == A_PC87307_PM_INDEX) {
         s->pm_index = val & 7;
         return;
     }
-    if ((s->pm_index == A_WDTO || s->pm_index == A_WDCF) && val) {
+    if ((s->pm_index == A_PC87307_WDTO || s->pm_index == A_PC87307_WDCF) &&
+        val) {
         qemu_log_mask(LOG_UNIMP, "pc87307: the watchdog is not modelled\n");
     }
     s->pm[s->pm_index] = (s->pm[s->pm_index] & ~mask) | (val & mask);
-    if (s->pm_index == A_FER1 || s->pm_index == A_FER2) {
+    if (s->pm_index == A_PC87307_FER1 || s->pm_index == A_PC87307_FER2) {
         apply_all(s);
     }
 }
@@ -674,11 +680,11 @@ static void pc87307_init(Object *obj)
     DeviceState *dev = DEVICE(obj);
 
     memory_region_init_io(&s->config_io, obj, &config_ops, s,
-                          "pc87307-config", A_CFG_DATA + 1);
+                          "pc87307-config", A_PC87307_CFG_DATA + 1);
     memory_region_init_io(&s->gpio_io, obj, &gpio_ops, s, "pc87307-gpio",
                           NUM_GPIO);
     memory_region_init_io(&s->pm_io, obj, &pm_ops, s, "pc87307-pm",
-                          A_PM_DATA + 1);
+                          A_PC87307_PM_DATA + 1);
     qdev_init_gpio_in_named(dev, pc87307_fn_irq, "function-irq", NUM_FN);
     qdev_init_gpio_out(dev, s->irq_out, PC87307_NUM_IRQS);
 
@@ -721,7 +727,7 @@ static void pc87307_realize(DeviceState *dev, Error **errp)
     for (int f = 0; f < NUM_FN; f++) {
         s->fn_irq[f] = qdev_get_gpio_in_named(dev, "function-irq", f);
     }
-    isa_register_ioport(isa, &s->config_io, CONFIG_BASE);
+    isa_register_ioport(isa, &s->config_io, PC87307_CFG_INDEX_PORT);
     memory_region_set_enabled(&s->gpio_io, false);
     memory_region_add_subregion(isa_address_space_io(isa), 0, &s->gpio_io);
     memory_region_set_enabled(&s->pm_io, false);
