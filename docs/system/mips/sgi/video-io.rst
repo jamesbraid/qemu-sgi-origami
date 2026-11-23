@@ -8,8 +8,8 @@ Video outputs as displays and files
 
 A board's video output is its own QEMU console, and can also be recorded to
 a file. Today the DMediaPro DM2 (:ref:`sgi-xt-digvid`) is the only board
-with the console; its input side is not wired yet. The Octane Digital Video
-option (:ref:`sgi-galileo`) takes the file sink and has no
+with the console; its input can be fed from a file (below). The Octane
+Digital Video option (:ref:`sgi-galileo`) takes the file sink and has no
 console.
 
 The console
@@ -57,7 +57,9 @@ sink, the board waits for room instead, for at most 10 seconds, after which it
 logs the stuck writer and drops the frame. A write error is logged once and
 every later frame is dropped and counted. Lockstep without ``-icount`` waits
 on the host's writer, so the run is not deterministic; ``-icount`` makes
-virtual time follow the instructions run. The sink's ``frames`` (sent),
+virtual time follow the instructions run. The board waits holding QEMU's
+main lock, so the monitor and the rest of the machine stall for that time.
+The sink's ``frames`` (sent),
 ``written`` and ``dropped`` properties are readable with ``qom-get``. Its
 properties are ``path`` (required), ``lockstep`` and ``repeat``. A raster the
 guest's timing record sets is limited to 4096 by 2304.
@@ -79,6 +81,63 @@ repeat too, and ``repeated`` counts those alone. A write error on the index is l
 and the sink goes on writing every frame in full, unindexed; the index file
 name is in the log.
 
-The DM2 reads its frames in the packing named by ``x-packing`` (``8``,
-``10``, ``10in16l`` or ``10in16r``); see
-:ref:`sgi-xt-digvid-payload` for why that is a property.
+The file source
+===============
+
+.. code-block:: shell
+
+   -device sgi-video-file-source,id=clip,path=in.y4m,loop=on,timecode=01:00:00:00
+   -device sgi-xt-digvid,slot=widget-10,id=dm2,in-source=clip
+
+The file's raster and rate become the DM2 input signal, for the rasters the
+DM2 page lists (a 486- or 487-line 525 file both count); a file is never
+scaled, so a guest that asked for another standard sees the library's
+mismatch. The properties are:
+
+``path`` (required)
+  a Y4M file with 4:2:2 samples (``C422`` or ``C422p10``) and plain
+  ``FRAME`` markers (frame parameters are not supported), or a raw file
+  with ``format=raw``, or a named pipe. A Y4M header line longer than 1023
+  bytes is refused. Opening a named pipe waits for a writer, so the machine
+  does not finish starting until a writer has opened it and sent the header
+  line; nothing times out.
+``format``, ``width``, ``height``, ``depth``, ``rate``, ``fields``
+  for ``format=raw`` only: ``y4m`` (the default) or ``raw``; the raster up to
+  4096 by 2304; ``depth`` 8 or 10 (default 10); ``rate`` as ``30000/1001``
+  (the default); ``fields`` ``progressive`` (the default), ``tff`` or
+  ``bff``. Raw frames are the same planar layout as Y4M.
+``loop``
+  ``on`` starts the file again at its end. Without it the signal is lost
+  after the last frame, as a tape that runs out.
+``timecode``
+  the SMPTE timecode of the first frame, ``hh:mm:ss:ff``, or
+  ``hh:mm:ss;ff`` with drop-frame numbering at 29.97 and 59.94 Hz (quote the
+  ``;`` in a shell). The DM2 has no timecode path, so it is counted for
+  ``timecode-now`` and not handed to the guest.
+``lockstep``
+  see below.
+
+A thread reads four frames ahead. In realtime a source that falls behind
+repeats its last frame and counts it (``repeated``); it never drops or
+skips. With ``-icount``, or ``lockstep=on``, the board waits for the next
+frame instead, for at most 10 seconds, then logs the starved source and
+repeats. The board waits holding QEMU's main lock, so the monitor and the
+rest of the machine stall for that time. Lockstep without ``-icount`` waits
+on the host's reader, so the run is not deterministic. A corrupt or truncated frame, or a read error, is
+logged and ends the file: the signal is lost and nothing retries. ``frames``
+counts the frames delivered, ``queued`` the frames read ahead and
+``timecode-now`` is the timecode of the last frame delivered. A restored
+snapshot seeks a regular file to the frame it had reached in one step; a
+named pipe cannot seek, so only a position of zero restores, and that
+leaves the pipe as it is. A snapshot saved with a source cannot be restored
+into a machine without one: the load fails and says so. One saved without a
+source restores into a machine that has one, which stays at its first frame.
+
+A machine reset rewinds a regular file to its first frame, as a deck would:
+``frames`` and ``timecode-now`` start again, and a file that had ended plays
+again. A named pipe has nothing to rewind, so a reset keeps the frames read
+ahead and only clears the ended state (a pipe whose writer has closed ends
+again at once). ``repeated`` is not reset.
+
+The DM2 reads and writes its frames in the packing named by ``x-packing``
+(``8``, ``10``, ``10in16l`` or ``10in16r``); see :ref:`sgi-xt-digvid-payload` for why that is a property.
