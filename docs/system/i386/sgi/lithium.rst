@@ -98,7 +98,7 @@ read after firmware start-up is not a reset value.
    * - ``0x40``
      - 32
      - When the revision is 0 the HAL puts the bus number in the top byte.
-       The model does not implement it and reads 0.
+       The model stores it as a plain word that resets to 0.
      - *software expectation*, HAL
    * - ``0x44``
      - 16
@@ -143,11 +143,12 @@ Whether registers exist at ``0x4a`` to ``0x54``, at ``0x5c`` and at ``0xe0`` to
 program accessing. The model's stored span is not the same: it stores every
 written bit of the command word
 (``0x04``), ``0x44`` to ``0x4b``, ``0x58`` to ``0x5b`` and ``0x60`` to
-``0xdf`` and reads it back, except that ``+0x48`` clears the bits written as
-ones (*inferred*, from the PROM's all-ones stores) and no error ever sets it.
+``0xdf`` and ``0x40`` to ``0x43`` and reads it back, except that ``+0x48``
+clears the bits written as ones (*inferred*, from the PROM's all-ones stores)
+and no error ever sets it.
 It makes the status word (``0x06``) write one to clear, and
 reads 1 at ``0x08``. It logs a write to the identification words, and logs
-every access to ``0x40``, ``0x4c`` to ``0x57``, ``0x5c`` to ``0x5f``, ``0xe0``
+every access to ``0x4c`` to ``0x57``, ``0x5c`` to ``0x5f``, ``0xe0``
 onward and every other offset as unimplemented, with reads giving 0
 (*approximation*). Access widths other than those in the table are
 *unknown*; the model accepts 8, 16 and 32 bits at every offset of the 4 KiB
@@ -177,8 +178,10 @@ word at ``0x60 + 4 * device`` in the window of that bus, bridge B for bus 0
 and bridge A for the others (*software expectation*, PROM 1.1005). The
 meaning of bits 9:8 is *unknown*. The writes are the same in both
 releases. PROM 1.0002 and 1.0004 also read-modify-write ``+0x40`` of each
-window, which neither PROM 1.0005, 1.0006 nor 1.1005 does. The model does not
-implement ``+0x40``: it logs an access as unimplemented and reads 0. The meanings of the bits are named only by the two settings:
+window, which neither PROM 1.0005, 1.0006 nor 1.1005 does: bit 5 on both
+bridges and ``0x01`` in the top byte of bridge A. The model stores ``+0x40`` as
+a plain word that resets to 0, so the HAL's read of the top byte finds 0
+(*approximation*). The meanings of the bits are named only by the two settings:
 ``0x400`` is coherent DMA and ``0x20c2`` stream buffering (*inferred*), and
 the thirty-two words are likely per-device DMA controls (*inferred*, with no
 register source). The model stores every written bit and reads it back, as the PROM

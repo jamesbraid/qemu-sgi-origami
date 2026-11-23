@@ -160,6 +160,11 @@ static void stored_registers(void)
     QTestState *qts = start("");
 
     for (uint64_t win = WIN_A; win <= WIN_B; win += WIN_B - WIN_A) {
+        /* PROM 1.0002 reads +0x40, sets bit 5 and a top byte, and stores. */
+        g_assert_cmphex(qtest_readl(qts, win + A_BRIDGE_40), ==, 0);
+        qtest_writel(qts, win + A_BRIDGE_40,
+                     qtest_readl(qts, win + A_BRIDGE_40) | 0x01000020);
+        g_assert_cmphex(qtest_readl(qts, win + A_BRIDGE_40), ==, 0x01000020);
         /* The firmware's writes, read back. */
         qtest_writel(qts, win + R_ERR, 0xffffffff);
         qtest_writel(qts, win + R_58, 0x81f);
@@ -639,6 +644,7 @@ static void migration(void)
     qtest_writew(from, WIN_A + R_BUS, 0xff07);
     qtest_writew(from, WIN_B + R_IRQ_EN, 0x00ff);
     qtest_writel(from, WIN_B + R_58, 0x81f);
+    qtest_writel(from, WIN_A + A_BRIDGE_40, 0x01000020);
     qtest_writel(from, WIN_A + A_CFG_ADDR, cfg(7, 3, 0, 0));
     qtest_writew(from, AUDIO, 0x4000);
     qtest_writew(from, AUDIO + A_DATA, 0x0195);
@@ -652,6 +658,7 @@ static void migration(void)
     g_assert_cmphex(qtest_readw(to, WIN_A + R_BUS), ==, 0xff07);
     g_assert_cmphex(qtest_readw(to, WIN_B + R_IRQ_EN), ==, 0x00ff);
     g_assert_cmphex(qtest_readl(to, WIN_B + R_58), ==, 0x81f);
+    g_assert_cmphex(qtest_readl(to, WIN_A + A_BRIDGE_40), ==, 0x01000020);
     g_assert_cmphex(qtest_readl(to, WIN_A + A_CFG_DATA), ==,
                     EDU_VENDOR_DEVICE);
     g_assert_cmphex(qtest_readw(to, AUDIO), ==, 0x4001);
