@@ -690,6 +690,8 @@ static uint32_t sgi_rad1_audio_chan_freq(SGIRad1AudioChannel *c)
             return SGI_RAD1_OCTANE_AES_SUB_FREQ;
         case SGI_RAD1_AUDIO_CH_IN:
         case SGI_RAD1_AUDIO_CH_OUT:
+        case SGI_RAD1_AUDIO_CH_AES_OUT:
+        case SGI_RAD1_AUDIO_CH_ADAT_OUT:
             return c->freq;
         }
     }
@@ -1971,14 +1973,20 @@ static void sgi_rad1_octane_set_rate(SGIRad1AudioChannel *c, uint32_t freq)
     }
 }
 
+/*
+ * The digital outputs keep the analog output's rate: IRIX 6.5.13f's mixer
+ * refills the analog ring at the pace of the digital outputs.
+ */
 static void sgi_rad1_octane_cg_apply(SGIRad1AudioState *s)
 {
+    uint32_t out = sgi_rad1_octane_cg_rate(s, sgi_rad1_octane_out_gen(s));
+
     sgi_rad1_octane_set_rate(&s->chan[SGI_RAD1_AUDIO_CH_IN],
                              sgi_rad1_octane_cg_rate(
                                  s, SGI_RAD1_OCTANE_CG_IN));
-    sgi_rad1_octane_set_rate(&s->chan[SGI_RAD1_AUDIO_CH_OUT],
-                             sgi_rad1_octane_cg_rate(
-                                 s, sgi_rad1_octane_out_gen(s)));
+    sgi_rad1_octane_set_rate(&s->chan[SGI_RAD1_AUDIO_CH_OUT], out);
+    sgi_rad1_octane_set_rate(&s->chan[SGI_RAD1_AUDIO_CH_AES_OUT], out);
+    sgi_rad1_octane_set_rate(&s->chan[SGI_RAD1_AUDIO_CH_ADAT_OUT], out);
 }
 
 /* Called after the word at @addr has been stored in octane_startup. */
@@ -2647,6 +2655,10 @@ static int sgi_rad1_octane_post_load(void *opaque, int version_id)
         sgi_rad1_octane_cg_rate(s, SGI_RAD1_OCTANE_CG_IN);
     s->chan[SGI_RAD1_AUDIO_CH_OUT].freq =
         sgi_rad1_octane_cg_rate(s, sgi_rad1_octane_out_gen(s));
+    s->chan[SGI_RAD1_AUDIO_CH_AES_OUT].freq =
+        s->chan[SGI_RAD1_AUDIO_CH_OUT].freq;
+    s->chan[SGI_RAD1_AUDIO_CH_ADAT_OUT].freq =
+        s->chan[SGI_RAD1_AUDIO_CH_OUT].freq;
     sgi_rad1_audio_retune_voice(&s->chan[SGI_RAD1_AUDIO_CH_IN]);
     sgi_rad1_audio_retune_voice(&s->chan[SGI_RAD1_AUDIO_CH_OUT]);
 

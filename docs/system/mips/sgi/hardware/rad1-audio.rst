@@ -608,10 +608,33 @@ Rates, each an *approximation*:
   software rate the driver gives the analog output clock. Which bits of
   ``0xa0`` and ``0xa4`` select a hardware rate is *unknown*. On the
   Octane the analog pair follows its clock generators, and the AES3 and
-  ADAT outputs stay at 44.1 kHz: their control words carry clock bits
-  (``0x40000000`` and ``0x60000000``) that the analog output's
+  ADAT outputs run at the analog output's rate. Their control words carry
+  clock bits (``0x40000000`` and ``0x60000000``) that the analog output's
   one-generator rule does not explain, so which clock paces them is
-  *unknown*.
+  *unknown*. The same rate is a model choice: two things support it and
+  two argue against it.
+
+  For it, IRIX 6.5.13f's audio library reports the analog, AES3 and ADAT
+  outputs at one rate on one master clock, *software expectation*. Also,
+  in emulator runs of IRIX 6.5.13f under Smoke 5.0 (model behavior, not
+  hardware), the kernel mixer refilled the analog ring each millisecond by
+  about as many frames as the digital outputs moved. With the digital
+  outputs held at 44.1 kHz against a 48 kHz analog output, the analog ring
+  played 35 silent frames in every 432. The pointer rates and refill sizes
+  come from one run and the hole counts from earlier runs, so the cause is
+  an indirect A/B, not one measurement. A real Octane running Smoke would
+  show those holes if its outputs ran at 44.1 and 48 kHz, and none are
+  reported; that is an inference, as no capture from real hardware exists.
+
+  Against it, the public Linux driver pairs clock generator 2 with the AES3
+  output, *software expectation*, and the AES3 output's control word,
+  ``0x40000001``, has bit 30 set: the bit the analog output's word uses to
+  name generator 2. By the analog output's own decoding that word names
+  generator 2, not the generator 1 the analog output uses here. The Smoke
+  runs also loaded generators 0 and 1 only at 48 kHz and generator 2 once,
+  at 29400 Hz by the model's decoding. A read of the AES3 output's rate on
+  a real Octane with generator 2 set to a distinct rate would settle it.
+
 - ADAT input: 48 kHz, the driver's ADAT clock default.
 - AES3 input: the ``aes-input-rate`` property, or 48 kHz with none.
 - MediaIO subcode channels: one record per frame of the parent input.
@@ -988,7 +1011,8 @@ Bridge configuration window on both machines, the read-only PCI Status
 ``0x0480`` across a write and a reset, BAR sizing, start-up storage and refused
 enables, the subcode windows under all four Bridge width and swap settings,
 one-shot and continuous status DMA through direct, translated and 64-bit Bridge
-addresses, the analog output and input clocks, the AES3-input subcode channel,
+addresses, the analog output and input clocks, the digital outputs at the
+analog output's rate under a mixer-style refill, the AES3-input subcode channel,
 ring overrun, sample conversion, the relay and DAC mutes over a played span,
 descriptor links to entries 1 and 7 past the first lap and to a
 never-programmed entry, DMA failures, refused accesses. It also covers the UST
