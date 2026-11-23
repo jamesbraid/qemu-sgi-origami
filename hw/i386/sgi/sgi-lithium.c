@@ -268,6 +268,8 @@ static void bridge_write8(LithiumBridge *b, unsigned off, uint8_t val)
 {
     if (off == A_BRIDGE_STATUS || off == A_BRIDGE_STATUS + 1) {
         b->reg[off] &= ~val;            /* write one to clear */
+    } else if (off >= A_ERR_STATUS && off < A_ERR_STATUS + 4) {
+        b->reg[off] &= ~val;            /* inferred from the all-ones stores */
     } else if (bridge_plain(off)) {
         b->reg[off] = val;
         if (off == A_INT_ENABLE || off == A_INT_ENABLE + 1) {
