@@ -85,7 +85,8 @@ does).
 
 INT2's 64 bytes at ``+0x1c0`` lie inside the window and belong to INT2, not
 to the HPC1 (*software expectation*, :doc:`int2`). The model maps its own
-INT2 device over the HPC1's window there.
+INT2 device over the HPC1's window there, and the three Z85C30 controllers
+at ``+0xd00``, ``+0xd10`` and ``+0xd20`` the same way (:doc:`z85c30`).
 
 .. _sgi-hpc1-registers:
 
@@ -159,7 +160,8 @@ a read returns zero and a write is dropped, and each is logged
    * - ``0xd00``-``0xd3f``
      - four serial-controller blocks, the fourth also holding the
        headphone gain converters
-     - placeholder
+     - the first three are the Z85C30 controllers' own devices
+       (:doc:`z85c30`); the fourth is a placeholder
      - *software expectation*
    * - ``0xe00``-``0xe7f``
      - real-time clock, one byte per slot
@@ -377,8 +379,13 @@ Model limits
   interface and the DSP memory are placeholders, so the PROM's SCSI, DSP and
   Ethernet paths see zeros.
 - The chips behind the window are placeholders: the SCSI chip's ports, the
-  Ethernet chip, the serial controllers and the real-time clock. On the
+  Ethernet chip, the headphone converters and the real-time clock. On the
   ``indigo-r4000`` machine the stock PROM's first accesses to them are at
+  ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0x94``, ``+0x122``, ``+0x126``,
+  ``+0x5f``, ``+0x5b``, ``+0xe57`` and ``+0xe5b``, and it then reaches the
+  DSP memory at ``+0x60000``.
+  Ethernet chip, the serial controllers and the real-time clock. On the
+  ``indigo`` machine the stock PROM's first accesses to them are at
   ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0xd0b``, ``+0x94``, ``+0x122``,
   ``+0x126``, ``+0xd13``, ``+0xd2b``, ``+0x5b``, ``+0x5f``, ``+0xe57`` and
   ``+0xe5b``, and it then waits on the serial controller at ``+0xd13``,

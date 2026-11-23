@@ -88,6 +88,7 @@ docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/hpc1.rst
 docs/system/mips/sgi/hardware/int2.rst
+docs/system/mips/sgi/hardware/z85c30.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
@@ -1453,6 +1454,7 @@ hw/mips/sgi/models/layers/products/magnum.yaml
 scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/indigo.c
+tests/qtest/sgi-indigo-r4000-scc-test.c
 tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-mc-regs.h

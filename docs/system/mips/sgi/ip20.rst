@@ -10,9 +10,10 @@ The ``indigo-r4000`` machine (``hw/mips/sgi/indigo.c``) builds the R4000 Indigo
 board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
 controller is modelled (:doc:`hardware/mc`), and so are the interrupt
-controller and timer (:doc:`hardware/int2`). Its I/O controller, serial,
-SCSI, network and clock chips are not: their address ranges answer through
-logging placeholders, so the PROM runs until it first needs one of them.
+controller and timer (:doc:`hardware/int2`) and the serial controllers
+(:doc:`hardware/z85c30`). Its SCSI, network and clock chips and most of
+its I/O controller are not: their address ranges answer through logging
+placeholders, so the PROM runs until it first needs one of them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -186,7 +187,8 @@ Components and connections
      - *software expectation*
    * - Serial controllers
      - four register blocks on the PBUS; the console
-     - no
+     - in part, :doc:`hardware/z85c30`: the first three blocks, as QEMU's
+       ``escc`` device, with the channels of both serial connectors attached
      - *software expectation*
    * - Real-time clock
      - a National Semiconductor DP857x part; which member is *unknown*,
@@ -203,7 +205,7 @@ Components and connections
      - *established*
 
 The model builds the processor, the memory controller with its memory, the
-first HPC1's core, INT2 and the PROM. Every other chip is an address range
+first HPC1's core, INT2, three serial controllers and the PROM. Every other chip is an address range
 that logs the guest's access (:ref:`sgi-ip20-model-limits`).
 
 .. _sgi-ip20-address-map:
@@ -297,8 +299,10 @@ and starts the I/O (*software expectation*, :src:`ip20-prom-4.0.5`
 stores and the counter the PROM waits on. The model's HPC1 keeps the
 register at offset ``0xac`` that the PROM's first HPC1 test walks a bit
 through (:doc:`hardware/hpc1`), so the PROM passes it. It then tests the
-serial controller, which has no model, and waits for that controller's
-transmit-empty bit at offset ``0xd13``.
+serial controllers (:doc:`hardware/z85c30`) and prints on the console
+channel. On the model, with that channel attached, the PROM reports failed
+SCSI, keyboard and clock tests, waits at a prompt for a key, then offers its
+maintenance menu and :term:`Command Monitor` on the serial line.
 
 The machine takes the image as ``-bios``. The catalogue's firmware record
 names its size and SHA-256. The image is neither shipped with QEMU nor
@@ -319,7 +323,9 @@ Model limits
 - The model maps its RAM through the memory controller's bank registers, so
   main memory is absent until the PROM programs a bank. It also maps the
   first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``,
-  the first HPC1 at ``0x1fb80000``, INT2 at ``0x1fb801c0`` and nothing else.
+  the first HPC1 at ``0x1fb80000``, INT2 at ``0x1fb801c0``, three serial
+  controllers at ``0x1fb80d00``, ``0x1fb80d10`` and ``0x1fb80d20`` and
+  nothing else.
 - The graphics slot and both GIO slots are each one logging placeholder
   (``unimplemented-device``): a read returns zero, a write is discarded and
   each access is logged with ``LOG_UNIMP``. No access is silently accepted.
@@ -327,17 +333,19 @@ Model limits
   registers.
 - The first HPC1 models four registers and logs the rest of its window as
   placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
-  third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes lie
-  inside the first HPC1's window and take precedence over it.
+  third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes and the
+  three serial controllers' 48 lie inside the first HPC1's window and take
+  precedence over it.
 - The EISA ranges, the reserved ranges and the part of the PROM window past
   the image are unmapped, so an access bus-errors. A real board's answer
   there is *unknown*.
 - INT2's four outputs reach the processor's IP2 to IP5 through the memory
   controller, and only while its interrupt-enable bit is set
   (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
-  graphics-DMA output drives an INT2 source line and nothing drives IP6, so
-  only INT2's timer interrupts and that DMA interrupt can reach the
-  processor. No guest has booted on this machine.
+  graphics-DMA output and the serial controllers drive INT2 source lines and
+  nothing drives IP6, so only INT2's timer interrupts, that DMA interrupt and
+  the serial interrupt can reach the processor. No guest has booted on this
+  machine.
 
 .. _sgi-ip20-interrupt-wiring:
 
@@ -353,7 +361,9 @@ The processor input each line reaches is *software expectation* for the
 four INT2 outputs (the kernel's dispatch table binds IP2 to local 0, IP3 to
 local 1, IP4 to counter 0 and IP5 to counter 1) and *inferred* for the
 controller's line numbering. The controller's graphics-DMA output drives INT2
-local 0 bit 4 (*software expectation*).
+local 0 bit 4 (*software expectation*). The three serial controllers'
+interrupt outputs, ORed, drive INT2 local 0 bit 5 (*software expectation*,
+:ref:`z85c30-interrupts`).
 
 The reviewed pages leave open which two further sources use the controller's
 lines 4 and 5 (they carry no INT2 output), and whether the controller or
@@ -377,7 +387,9 @@ source takes IP2 only once the memory controller's interrupt-enable bit is
 set, and that the controller's bank word reads back. It starts no stock PROM.
 :ref:`sgi-mc-tests` covers the memory controller,
 ``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`) and
-``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`).
+``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`) and
+``tests/qtest/sgi-indigo-r4000-scc-test.c`` the serial controllers
+(:doc:`hardware/z85c30`).
 
 .. _sgi-ip20-unknowns:
 
@@ -397,7 +409,11 @@ Open questions
   with a total above 256 MiB, where the notes report a failure.
 - Where the board keeps its station address and what its host id derives
   from (:ref:`sgi-ip20-identity`).
+- Which serial controller channel is connector 2 of the two the owner's guide
+  labels, and which are the keyboard and the mouse
+  (:ref:`z85c30-console`).
 - What the memory controller's interrupt lines 4 and 5 carry, and which part
   raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
-- The registers behind the HPC1 that the PROM needs next, starting with the
-  serial controller's. No reviewed page describes them.
+- The registers behind the HPC1 whose absence fails the PROM's tests: the
+  SCSI chip's, the clock's and the keyboard and mouse channels'. No reviewed
+  page describes them.

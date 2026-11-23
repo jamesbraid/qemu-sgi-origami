@@ -41,5 +41,4 @@ With the PROM image ``ip20prom.bin``::
 The catalogue lists the board's two serial connectors as lines:
 ``serial-1``, the console, and ``serial-2``, a second port. A launch backs
 them with ``-serial chardev:serial_1`` and ``-serial chardev:serial_2``,
-in that order. The machine has no serial controller, so no ``-serial`` is
-read and the PROM prints nowhere.
+in that order, and with ``-serial none`` the PROM prints nowhere.

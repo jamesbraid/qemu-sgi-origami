@@ -774,6 +774,16 @@ web:
     obtain:
       url: https://web.archive.org/web/20190915061518id_/https://datasheets.maximintegrated.com/en/ds/DS1685-DS1687.pdf
       sha256: 015f7d582af99da5b5e3da2a41b7fdbd3b66f94929aa538671f9e8bdd3ce6c83
+  zilog-z85c30-ps011708:
+    title: "Z80C30/Z85C30 CMOS SCC Serial Communications Controller, product specification PS011708-0115"
+    publisher: Zilog
+    kind: part-datasheet
+    locator: page
+    rights: published
+    obtain:
+      url: https://www.zilog.com/docs/serial/ps0117.pdf
+      archive: https://web.archive.org/web/2020id_/https://www.zilog.com/docs/serial/ps0117.pdf
+      sha256: feb4b46341bf20cab3ce5e555b02b7c13e1c2422cb12a9ba2dbfa121d0a34faa
   maxim-ds2502-datasheet:
     title: "DS2502 1Kb Add-Only Memory, data sheet 19-5075"
     publisher: "Maxim Integrated"

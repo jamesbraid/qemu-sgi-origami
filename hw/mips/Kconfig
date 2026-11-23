@@ -84,6 +84,8 @@ config SGI_O2
 
 config SGI_INDIGO
     bool
+    select ESCC
+    select OR_IRQ
     select SGI_CATALOGUE
     select SGI_MC
     select SGI_HPC1
