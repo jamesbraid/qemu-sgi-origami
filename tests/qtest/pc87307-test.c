@@ -362,6 +362,25 @@ static void irq_lines(void)
     qtest_quit(qts);
 }
 
+/* The parallel port's interrupt follows its own level, whatever the type. */
+static void parallel_irq(void)
+{
+    QTestState *qts = start("");
+
+    qtest_irq_intercept_out(qts, SIO);
+    ld_write(qts, PARALLEL, R_ACT, 1);
+    g_assert_false(qtest_get_irq(qts, 7));
+    qtest_outb(qts, 0x27a, 0x1c);
+    qtest_outb(qts, 0x27a, 0x1c);
+    g_assert_true(qtest_get_irq(qts, 7));
+    ld_write(qts, PARALLEL, R_TYPE, 0x02);
+    g_assert_true(qtest_get_irq(qts, 7));
+    ld_write(qts, PARALLEL, R_TYPE, 0x00);
+    qtest_inb(qts, 0x279);
+    g_assert_false(qtest_get_irq(qts, 7));
+    qtest_quit(qts);
+}
+
 static void floppy_irq(void)
 {
     QTestState *qts = start("");
@@ -533,6 +552,7 @@ int main(int argc, char **argv)
     qtest_add_func("/pc87307/floppy-and-parallel", floppy_and_parallel);
     qtest_add_func("/pc87307/irq/lines", irq_lines);
     qtest_add_func("/pc87307/irq/floppy", floppy_irq);
+    qtest_add_func("/pc87307/parallel-irq", parallel_irq);
     qtest_add_func("/pc87307/gpio", gpio);
     qtest_add_func("/pc87307/power-management", power_management);
     qtest_add_func("/pc87307/unmodelled-logged", unmodelled_logged);

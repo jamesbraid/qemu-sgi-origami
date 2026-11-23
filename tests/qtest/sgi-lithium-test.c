@@ -655,6 +655,49 @@ static void migration(void)
     unlink(uri + 5);
 }
 
+/* Both bridges can hold the same bus number: the ports try bus 0's bridge, B, first. */
+static void port_bus_order(void)
+{
+    QTestState *qts = start("-device edu,bus=pci.0,addr=1 "
+                            "-device pci-testdev,bus=pci.1,addr=1");
+
+    qtest_writeb(qts, WIN_A + R_BUS, 0);
+    g_assert_cmphex(port_read(qts, cfg(0, 1, 0, 0)), ==, EDU_VENDOR_DEVICE);
+    qtest_writeb(qts, WIN_A + R_BUS, 1);
+    g_assert_cmphex(port_read(qts, cfg(1, 1, 0, 0)), !=, EDU_VENDOR_DEVICE);
+    g_assert_cmphex(port_read(qts, cfg(1, 1, 0, 0)), ==, 0x00051b36);
+    qtest_quit(qts);
+}
+
+/* Bus masters reach RAM below 2 GiB and nothing above it. */
+static void bus_master_limit(void)
+{
+    QTestState *qts = start("-m 2560M "
+                            "-device edu,bus=pci.1,addr=3,dma_mask=0xffffffff");
+    const uint64_t dma = cpu_addr(MEM_A, PCI_MEM_BASE);
+    uint32_t word = 0x55aa55aa;
+    static const uint32_t targets[] = { 0x7ffffff0, 0x90000000 };
+
+    edu_enable(qts, WIN_A, 1, 3, PCI_MEM_BASE);
+    qtest_memwrite(qts, 0x1000, &word, 4);
+    for (unsigned i = 0; i < ARRAY_SIZE(targets); i++) {
+        /* RAM to the device's buffer, then the buffer out to the target. */
+        qtest_writel(qts, dma + 0x80, 0x1000);
+        qtest_writel(qts, dma + 0x88, 0x40000);
+        qtest_writel(qts, dma + 0x90, 4);
+        qtest_writel(qts, dma + 0x98, 1);
+        qtest_clock_step(qts, 200000000);
+        qtest_writel(qts, dma + 0x80, 0x40000);
+        qtest_writel(qts, dma + 0x88, targets[i]);
+        qtest_writel(qts, dma + 0x90, 4);
+        qtest_writel(qts, dma + 0x98, 3);
+        qtest_clock_step(qts, 200000000);
+        g_assert_cmphex(qtest_readl(qts, targets[i]), ==,
+                        i ? 0 : 0x55aa55aa);
+    }
+    qtest_quit(qts);
+}
+
 /* Introspecting the type makes a second instance beside the machine's own. */
 static void audio_second_instance(void)
 {
@@ -690,6 +733,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lithium/audio-codec-port", audio_codec_port);
     qtest_add_func("/sgi-lithium/audio-storage", audio_storage);
     qtest_add_func("/sgi-lithium/audio-window", audio_window);
+    qtest_add_func("/sgi-lithium/port-bus-order", port_bus_order);
+    qtest_add_func("/sgi-lithium/bus-master-limit", bus_master_limit);
     qtest_add_func("/sgi-lithium/audio-second-instance", audio_second_instance);
     qtest_add_func("/sgi-lithium/migration", migration);
     ret = g_test_run();

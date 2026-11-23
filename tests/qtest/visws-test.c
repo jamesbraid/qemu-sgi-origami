@@ -439,6 +439,27 @@ static void atapi_mode_sense(const void *data)
     qtest_quit(qts);
 }
 
+/* The PIIX4's USB function, device 4 function 2, uses pin D: entry 7. */
+static void wiring_usb(const void *data)
+{
+    QTestState *qts = start(data, "");
+    QDict *rsp;
+
+    intercept_cobalt(qts);
+    port_write(qts, cfg(0, 4, 2, 0x20), 0x6101);
+    port_write(qts, cfg(0, 4, 2, 0x04), 0x0001);
+    qtest_outw(qts, 0x6104, 0x2);       /* resume interrupt enable */
+    qtest_outw(qts, 0x6100, 0x8);       /* global suspend */
+    rsp = qtest_qmp(qts, "{'execute': 'device_add', 'arguments': "
+                    "{'driver': 'usb-tablet', 'bus': 'usb-bus.0'}}");
+    g_assert_true(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g_assert_cmphex(lines(qts), ==, 1 << 7);
+    qtest_outw(qts, 0x6102, 0x4);       /* resume detect, write one to clear */
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_quit(qts);
+}
+
 static void reset(const void *data)
 {
     const uint16_t ports[][2] = { { 0xcf9, 0x06 }, { 0x64, 0xfe } };
@@ -575,7 +596,7 @@ int main(int argc, char **argv)
         { "gpio-and-cmos", gpio_and_cmos }, { "cpus", cpus },
         { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
         { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
-        { "atapi-mode-sense", atapi_mode_sense },
+        { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
     };
     int ret;
