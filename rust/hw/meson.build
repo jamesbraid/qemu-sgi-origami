@@ -1,4 +1,5 @@
 subdir('char')
+subdir('i386')
 subdir('misc')
 subdir('timer')
 subdir('mips')

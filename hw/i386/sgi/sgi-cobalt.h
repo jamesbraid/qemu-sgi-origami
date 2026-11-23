@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* SGI Cobalt, the Visual Workstation system chip. */
+/* SGI Cobalt, the Visual Workstation system chip (rust/hw/i386/sgi-cobalt). */
 #ifndef HW_I386_SGI_SGI_COBALT_H
 #define HW_I386_SGI_SGI_COBALT_H
 
