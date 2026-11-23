@@ -4343,6 +4343,34 @@ static void test_shub_force_delay_sends_both_forces(void)
     qtest_quit(qts);
 }
 
+/* The SHub profile already took the rule the enclosure profile now shares. */
+static void test_shub_cpu_pio_lanes_unchanged(void)
+{
+    QTestState *qts = qtest_init(SHUB_ARGS
+        " -device sgi-bridge-dma-test,bus=pic-head-0.0,addr=1,"
+        "vendor-id=0xfeed,device-id=0x3500"
+        " -device sgi-ioc4,bus=pic-head-0.0,addr=2,clock-hz=66666667");
+    uint64_t wide = CPU_HEAD(0) + 0x600000;
+    uint64_t ioc4 = CPU_HEAD(0) + 0x200000;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    pic_shub_map(qts);
+    qtest_sysbus_mmio_map(qts, PIC_CHILD, 0, CPU_BASE);
+    pic_short_enable_card(qts, 0, 1, 0x02000000, 0x04000000, 0x3001,
+                          PCI_COMMAND_MEMORY | PCI_COMMAND_IO);
+    qtest_writeq(qts, CPU_HEAD(0) + 0x210, 0x40 | (1U << 12));
+    pic_short_enable_card(qts, 0, 2, 0x01000000, 0, 0, PCI_COMMAND_MEMORY);
+    qtest_writeq(qts, CPU_HEAD(0) + 0x200, 0x10 | (1U << 12));
+
+    g_assert_cmphex(qtest_readb(qts, wide), ==, 0x89);
+    g_assert_cmphex(qtest_readw(qts, wide), ==, 0x89ab);
+    g_assert_cmphex(qtest_readl(qts, wide), ==, 0x89abcdef);
+    qtest_writeb(qts, wide + 8, 0xa5);
+    g_assert_cmphex(qtest_readl(qts, wide + 8), ==, 0xa5000000);
+    g_assert_cmphex(qtest_readl(qts, ioc4 + 0x24), ==, 1);
+    qtest_quit(qts);
+}
+
 /* A forced packet still in flight is migrated and sent on the destination. */
 static void test_shub_force_delay_migration(void)
 {
@@ -6141,6 +6169,8 @@ int main(int argc, char **argv)
                    test_shub_force_delay_sends_both_forces);
     qtest_add_func("/sgi-pic/shub/force-delay-migration",
                    test_shub_force_delay_migration);
+    qtest_add_func("/sgi-pic/shub/cpu-pio-lanes-unchanged",
+                   test_shub_cpu_pio_lanes_unchanged);
     qtest_add_func("/sgi-pic/cpu-word-view-force", test_cpu_word_view_force);
     qtest_add_func("/sgi-pic/force-restores-level-source",
                    test_force_restores_level_source);

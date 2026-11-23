@@ -1513,6 +1513,21 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``ip32-prom-4.18``
    *IP32 PROM*. Silicon Graphics. Firmware, cited by address. For O2 (IP32) system board. Version 4.18. Banner ``4.18, built Tue Oct 22 10:58:00 PDT 2002``. Found on IRIX 6.5.30 installation media, Overlays 2, subsystem ip32prom.sw.prom, ip32prom.image (431,872 bytes). Hashed as the payload image. SHA-256 ``11230c353cb14fcc50ede286df228e169e32fc9e5a2206276ae29c259fafb23c``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-ip35-ioc4-serial-6-5-30:
+
+``ip35-ioc4-serial-6.5.30``
+   *IRIX IOC4 serial driver object for IP35*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 IOC4 serial driver on the IP35 family. Version 6.5.30. Found on IRIX 6.5.30 installation media, an object inside the IP35 kernel's serial driver archive; addresses are offsets into the object's text section. Hashed as the payload image. SHA-256 ``eaf1d7d5d4e6f7db2c1594bcc2d0581fb51c30730143290b17c999c04c288733``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip35-pcibr-6-5-30:
+
+``ip35-pcibr-6.5.30``
+   *IRIX Bridge driver object for IP35*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 PCI bridge driver on the IP35 family. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's bridge driver object; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``5a79bfd6f2bf07f4c614b5794a9a3e6f5f973f8e60110e0ac2f6b293eb252a29``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip35-pic-6-5-30:
+
+``ip35-pic-6.5.30``
+   *IRIX PIC driver object for IP35*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 PIC attach driver on the IP35 family. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's PIC driver object; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``4ccc69e42c0fde78fe7d49e2c67a1095131022d33d24fa48caf131238ca9f188``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-ip35-prom-6-210:
 
 ``ip35-prom-6.210``

@@ -264,12 +264,22 @@ static uint64_t pic_widget_control_mask(const SGIPICState *s)
 /*
  * The IX-brick and PX-brick policy: the base register layout at revision 3
  * with the DIR_MAP field rule, Bedrock-mode interrupt packets and the
- * enclosure transport, and none of the IP53 compatibility behaviours.
+ * enclosure transport, and none of the IP53 compatibility behaviours but
+ * the processor byte lanes.
  */
 static bool pic_uses_enclosure_profile(const SGIPICState *s)
 {
     return s->compatibility_profile ==
         SGI_MODEL_PIC_COMPATIBILITY_PROFILE_PIC_REV3_ENCLOSURE_EXPERIMENTAL;
+}
+
+/*
+ * The same processor path, so the same rule. SHub is already a runtime
+ * profile, so Altix hosts are unchanged.
+ */
+static bool pic_corrects_cpu_pio_lanes(const SGIPICState *s)
+{
+    return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
 }
 
 static bool pic_uses_linked_transport(const SGIPICState *s)
@@ -1162,7 +1172,7 @@ static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
 {
     bool self_ordered;
 
-    if (!cpu_pio || !pic_uses_runtime_profile(s->pic) ||
+    if (!cpu_pio || !pic_corrects_cpu_pio_lanes(s->pic) ||
         (size != 1 && size != 2 && size != 4) ||
         (*addr & (size - 1))) {
         return false;
@@ -1187,7 +1197,7 @@ static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
 static bool pic_cpu_pio_split8(SGIPICHead *s, hwaddr addr, unsigned size,
                                bool cpu_pio)
 {
-    return cpu_pio && pic_uses_runtime_profile(s->pic) && size == 8 &&
+    return cpu_pio && pic_corrects_cpu_pio_lanes(s->pic) && size == 8 &&
         !(addr & 7);
 }
 
@@ -1934,7 +1944,7 @@ static MemTxResult pic_cpu_read_be(void *opaque, hwaddr addr, uint64_t *value,
     }
     head = &s->head[addr / PIC_HEAD_OFFSET];
     addr %= PIC_HEAD_OFFSET;
-    if (pic_uses_runtime_profile(s) &&
+    if (pic_corrects_cpu_pio_lanes(s) &&
         pic_short_window(addr, &(unsigned){ 0 }, &(hwaddr){ 0 },
                          &(hwaddr){ 0 })) {
         *value = pic_short_read(head, addr, size, true);
@@ -2013,7 +2023,7 @@ static void pic_cpu_write_be(void *opaque, hwaddr addr, uint64_t value,
         trace_sgi_pic_head_reg_write(head->head, addr, size, value);
         return;
     }
-    if (pic_uses_runtime_profile(s) &&
+    if (pic_corrects_cpu_pio_lanes(s) &&
         pic_short_window(addr, &(unsigned){ 0 }, &(hwaddr){ 0 },
                          &(hwaddr){ 0 })) {
         pic_short_write(head, addr, value, size, true);
@@ -3015,7 +3025,7 @@ static int pic_pre_save(void *opaque)
     s->migration_pxbow_pic_widget = s->pxbow_pic_widget;
     s->migration_pxbow_revision = s->pxbow_revision;
     s->migration_compatibility_profile = s->compatibility_profile;
-    s->migration_cpu_pio_lanes = pic_uses_runtime_profile(s);
+    s->migration_cpu_pio_lanes = pic_corrects_cpu_pio_lanes(s);
     s->migration_direct64_policy = pic_uses_runtime_profile(s);
     s->migration_direct64_attribute_policy =
         pic_uses_runtime_profile(s) ? 3 : 0;
@@ -3083,7 +3093,7 @@ static int pic_post_load(void *opaque, int version_id)
                      "destination");
         return -EINVAL;
     }
-    if (s->migration_cpu_pio_lanes != pic_uses_runtime_profile(s)) {
+    if (s->migration_cpu_pio_lanes != pic_corrects_cpu_pio_lanes(s)) {
         error_report("PIC migration CPU PIO policy does not match destination");
         return -EINVAL;
     }

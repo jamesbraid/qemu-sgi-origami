@@ -2896,3 +2896,40 @@ firmware:
       distribution: "IRIX 6.5.30 installation media, sbin/stand/ide.IP30; addresses are the low 32 bits of the program's virtual addresses"
       image: container
       sha256: 19d7a194cb417330475df9a187379404d413c72433cfc97fc9e238f0fe170d69
+  ip35-pcibr-6.5.30:
+    title: "IRIX Bridge driver object for IP35"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "IRIX 6.5.30 PCI bridge driver on the IP35 family"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30 installation media, the IP35 kernel's bridge driver object; addresses are offsets into the object's text section"
+      image: container
+      sha256: 5a79bfd6f2bf07f4c614b5794a9a3e6f5f973f8e60110e0ac2f6b293eb252a29
+  ip35-ioc4-serial-6.5.30:
+    title: "IRIX IOC4 serial driver object for IP35"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "IRIX 6.5.30 IOC4 serial driver on the IP35 family"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30 installation media, an object inside the IP35 kernel's serial driver archive; addresses are offsets into the object's text section"
+      image: payload
+      sha256: eaf1d7d5d4e6f7db2c1594bcc2d0581fb51c30730143290b17c999c04c288733
+      container_sha256: e68b526b8f3aafded170871f43f180706f1f6ce5d039fb9dc2fab68ef1c9bb2f
+  ip35-pic-6.5.30:
+    title: "IRIX PIC driver object for IP35"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "IRIX 6.5.30 PIC attach driver on the IP35 family"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30 installation media, the IP35 kernel's PIC driver object; addresses are offsets into the object's text section"
+      image: container
+      sha256: 4ccc69e42c0fde78fe7d49e2c67a1095131022d33d24fa48caf131238ca9f188
