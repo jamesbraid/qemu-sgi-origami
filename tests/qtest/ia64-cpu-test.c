@@ -2734,6 +2734,8 @@ static void ia64_translation_setup(QTestState *s, uint64_t *at,
 #define PSR_VIRTUAL ((1ULL << 13) | (1ULL << 17) | (1ULL << 27) | \
                      (1ULL << 36) | (1ULL << 44))
 #define PSR_PHYSICAL ((1ULL << 13) | (1ULL << 44))
+#define PSR_RSE_ONLY ((1ULL << 13) | (1ULL << 27) | (1ULL << 36) | \
+                      (1ULL << 44))
 
 static void ia64_rfi_psr(QTestState *s, uint64_t *at, uint64_t entry,
                          uint64_t psr)
@@ -5959,8 +5961,8 @@ static void test_smp_ptc_g_purges_the_other_cpus_translation(void)
  * changes that dword behind its back, and cpu 0 stores to 0x1040 or
  * to 0x1000. The ld8.c.nc that follows reloads only if the entry is gone.
  */
-static QTestState *smp_alat_program(uint64_t cpu0_store_address,
-                                     unsigned stores, uint64_t entry)
+static QTestState *smp_alat_run(uint64_t cpu0_store_address, unsigned stores,
+                                uint64_t entry, bool spill)
 {
     QTestState *s = smp_start();
     uint64_t at = 0x2000;
@@ -5968,6 +5970,12 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
     int64_t deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
 
     qtest_writeq(s, entry, 0x11);
+    if (spill) {
+        /* Data stays physical (psr.dt clear) while the RSE translates. */
+        ia64_translation_setup(s, &at, 0x8000, (1ULL << 8) | (12 << 2));
+        ia64_rfi_psr(s, &at, 0x2800, PSR_RSE_ONLY);
+        at = 0x2800;
+    }
     /* cpu 0: wait for the host's go, store `stores` times, say done. */
     step(s, &at, adds(14, 0x1200, 0));
     bundle(s, at, 0x01, ld8_acq(11, 14), NOP, NOP);
@@ -5975,18 +5983,36 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
            cmp_insn('r', false, R_EQ, CT_NONE, 6, 7, 11, 0, 0), NOP);
     bundle(s, at + 32, 0x11, NOP, NOP, branch(-32) | 6);
     at += 48;
-    step(s, &at, adds(15, cpu0_store_address, 0));
-    step(s, &at, adds(16, 0x88, 0));
-    load_const(s, &at, 9, 0x1310, stores - 1);
-    bundle(s, at, 1, NOP, (UINT64_C(0x2a) << 27) | (UINT64_C(65) << 20) |
-           (UINT64_C(9) << 13), NOP);
-    at += 16;
-    bundle(s, at, 0x11, st8(15, 16), NOP, branch(0) | (5 << 6));
-    at += 16;
+    if (spill) {
+        /* Spill r32 (0x88) to va 0x10000, which the DTLB maps to pa 0x1000. */
+        load_const(s, &at, 20, 0x1320, 0x10000);
+        step(s, &at, alloc_frame(2, 0));
+        step(s, &at, m_to_ar(18, 20));                  /* ar.bspstore */
+        step(s, &at, alloc_frame(2, 2));
+        step(s, &at, adds(32, 0x88, 0));
+        bundle(s, at, 0x11, NOP, NOP, COVER);
+        at += 16;
+        step(s, &at, FLUSHRS);
+    } else {
+        qtest_writeq(s, 0x1308, cpu0_store_address);
+        step(s, &at, adds(15, 0x1308, 0));
+        step(s, &at, ld8_x(3, 15, 15));
+        step(s, &at, adds(16, 0x88, 0));
+        load_const(s, &at, 9, 0x1310, stores - 1);
+        bundle(s, at, 1, NOP, (UINT64_C(0x2a) << 27) | (UINT64_C(65) << 20) |
+               (UINT64_C(9) << 13), NOP);
+        at += 16;
+        bundle(s, at, 0x11, st8(15, 16), NOP, branch(0) | (5 << 6));
+        at += 16;
+    }
     step(s, &at, adds(14, 0x1208, 0));
     step(s, &at, adds(17, 1, 0));
     bundle(s, at, 1, st8_rel(14, 17), NOP, NOP);
     bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
+    /* A store that faults (Unimplemented Data Address, 0x5400) says done. */
+    bundle(s, 0x5400, 1, adds(14, 0x1208, 0), adds(17, 1, 0), NOP);
+    bundle(s, 0x5410, 1, st8_rel(14, 17), NOP, NOP);
+    bundle(s, 0x5420, 0x11, NOP, NOP, branch(0));
     /* cpu 1: ld8.a, announce, wait for done, ld8.c.nc, report. */
     load_const(s, &bt, 14, 0x1300, entry);
     step(s, &bt, ld8_x(0x0b, 11, 14));                  /* ld8.a r11 = [r14] */
@@ -6024,6 +6050,12 @@ static QTestState *smp_alat_program(uint64_t cpu0_store_address,
     qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
     g_assert_cmphex(qtest_readq(s, 0x1018), ==, 0x42);
     return s;
+}
+
+static QTestState *smp_alat_program(uint64_t cpu0_store_address,
+                                    unsigned stores, uint64_t entry)
+{
+    return smp_alat_run(cpu0_store_address, stores, entry, false);
 }
 
 static void test_smp_store_elsewhere_keeps_an_alat_entry(void)
@@ -6089,6 +6121,31 @@ static void test_smp_lapped_alat_log_by_granule_and_bound(void)
     qtest_quit(s);
     s = smp_alat_program(0x1040, 64511, 0x40001000);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x77);   /* 63 chunks: all */
+    qtest_quit(s);
+}
+
+/*
+ * A store that faults changes no memory: it must not cost another CPU its
+ * entries (the writer's store goes to an address no RAM answers).
+ */
+static void test_smp_faulting_store_keeps_an_alat_entry(void)
+{
+    QTestState *s = smp_alat_program(1ULL << 55, 1, 0x1000);
+
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x11);   /* kept */
+    qtest_quit(s);
+}
+
+/*
+ * An RSE spill with psr.rt set and psr.dt clear goes through the DTLB while
+ * the program's own stores are physical: the log must follow the spill's index.
+ * The model logs spills (the SDM does not check them), so the peer reloads.
+ */
+static void test_smp_rse_spill_invalidates_an_alat_entry(void)
+{
+    QTestState *s = smp_alat_run(0, 1, 0x1000, true);
+
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x88);   /* miss: reload */
     qtest_quit(s);
 }
 
@@ -6580,6 +6637,10 @@ int main(int argc, char **argv)
                    test_smp_lapped_alat_log_keeps_an_entry_in_another_granule);
     qtest_add_func("ia64/smp-lapped-alat-log-by-granule-and-bound",
                    test_smp_lapped_alat_log_by_granule_and_bound);
+    qtest_add_func("ia64/smp-faulting-store-keeps-an-alat-entry",
+                   test_smp_faulting_store_keeps_an_alat_entry);
+    qtest_add_func("ia64/smp-rse-spill-invalidates-an-alat-entry",
+                   test_smp_rse_spill_invalidates_an_alat_entry);
     qtest_add_func("ia64/smp-alat-log-holds-1023-stores-and-then-laps",
                    test_smp_alat_log_holds_1023_stores_and_then_laps);
     qtest_add_func("ia64/smp-itc-is-monotonic-on-each-cpu",

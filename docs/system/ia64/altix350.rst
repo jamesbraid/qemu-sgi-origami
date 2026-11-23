@@ -386,7 +386,24 @@ lookup fails when a store overlaps the entry, ``invala`` or ``invala.e``
 removed it, or another vCPU stored to the entry's memory since it was made;
 with one vCPU only the first three apply. Each vCPU logs the RAM address of
 its last 1024 stores, before the store, and another vCPU drops only the entries
-those stores overlap. A store whose range is unknown drops the whole table,
+those stores overlap. A store whose page would not map when it starts (the
+PAL's CPU test makes translated stores that fault) is logged as changing no
+entry; if it faults, or restarts under icount, that slot stays and only the
+local ALAT is cleared. The probe uses the store's own MMU index, the RSE's for
+a spill, which a qtest pins for psr.rt set with psr.dt clear. Psr.dt set with
+psr.rt clear is *inferred* to work the same way and is not run. The log
+treats three stores as it should not (*approximation* each): one that crosses
+a page and faults on the second, or one of cmpxchg, xchg and fetchadd that
+needs read permission the first probe did not check, faults after a good
+probe and is logged with its range, so a peer drops an entry for nothing; and
+a translation another CPU installs between a failed probe and the store lets
+a completed store stand as no change. A guest run where one of them decides the
+result would settle each. A debugger watchpoint stops after
+the access, so a store it stops may already have written before the abort
+runs (debugging only). The SDM says RSE spills cause no ALAT entry removal
+(Vol. 1, 4.4.5.3.2, p. 1:67), yet the model logs them as it does other
+stores, so a peer's entry on a spilled address is dropped (*approximation*,
+on the safe side). A store whose range is unknown drops the whole table,
 which the SDM allows. If the log lapped before it was read, the reader drops
 the entries in each 1 GiB granule of RAM (address modulo 64 GiB) the writer
 stored to since, from a mask per 1024 stores. A store with an unknown range

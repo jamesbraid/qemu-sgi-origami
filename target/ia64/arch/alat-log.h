@@ -42,7 +42,7 @@ uint64_t ia64_alat_granules(uint64_t ram, uint64_t size);
 
 /*
  * Open a store: @peers is false for a lone CPU, @probed whether the probe
- * mapped the page, @ram what it hit.
+ * mapped the page, @ram what it hit. An unmapped page logs no change.
  */
 void ia64_alat_log_begin(IA64AlatLog *log, bool peers, bool probed,
                          uint64_t ram, uint32_t size);

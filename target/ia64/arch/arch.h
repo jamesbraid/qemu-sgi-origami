@@ -183,7 +183,8 @@ void ia64_invalidate_alat_reg_range(CPUIA64State *env, uint32_t first,
 void ia64_invalidate_alat_store(CPUIA64State *env, uint64_t addr,
                                 uint32_t size);
 void ia64_alat_notify_store(CPUIA64State *env);
-void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size);
+void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size,
+                           int mmu_idx);
 void ia64_alat_write_end(CPUIA64State *env, uint64_t addr, uint32_t size);
 void ia64_alat_write_cancel(CPUIA64State *env);
 void ia64_alat_write_abort(CPUIA64State *env);

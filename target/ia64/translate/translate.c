@@ -101,14 +101,15 @@ static void ia64_gen_merced_dtlb1_touch(DisasContext *ctx, TCGv_i64 addr,
 
 /* Skip the ALAT and array-port calls while store_watch is zero. */
 static void ia64_gen_alat_write_begin(DisasContext *ctx, TCGv_i64 addr,
-                                      uint32_t size)
+                                      uint32_t size, int mmu_idx)
 {
     TCGv_i32 watch = tcg_temp_new_i32();
     TCGLabel *skip = gen_new_label();
 
     tcg_gen_ld_i32(watch, tcg_env, offsetof(CPUIA64State, store_watch));
     tcg_gen_brcondi_i32(TCG_COND_EQ, watch, 0, skip);
-    gen_helper_alat_write_begin(tcg_env, addr, tcg_constant_i32(size));
+    gen_helper_alat_write_begin(tcg_env, addr, tcg_constant_i32(size),
+                                tcg_constant_i32(mmu_idx));
     gen_set_label(skip);
 }
 
@@ -135,7 +136,7 @@ void ia64_gen_qemu_st_i64(DisasContext *ctx, TCGv_i64 value, TCGv_i64 addr,
                           int mmu_idx, MemOp memop)
 {
     ia64_gen_merced_dtlb1_touch(ctx, addr, mmu_idx, memop);
-    ia64_gen_alat_write_begin(ctx, addr, ia64_memop_size(memop));
+    ia64_gen_alat_write_begin(ctx, addr, ia64_memop_size(memop), mmu_idx);
     tcg_gen_qemu_st_i64(value, addr, mmu_idx, memop);
     ia64_gen_alat_write_end(ctx, addr, ia64_memop_size(memop));
 }
@@ -151,7 +152,7 @@ void ia64_gen_qemu_st_i128(DisasContext *ctx, TCGv_i128 value, TCGv_i64 addr,
                            int mmu_idx, MemOp memop)
 {
     ia64_gen_merced_dtlb1_touch(ctx, addr, mmu_idx, memop);
-    ia64_gen_alat_write_begin(ctx, addr, 16);
+    ia64_gen_alat_write_begin(ctx, addr, 16, mmu_idx);
     tcg_gen_qemu_st_i128(value, addr, mmu_idx, memop);
     ia64_gen_alat_write_end(ctx, addr, 16);
 }
@@ -160,7 +161,7 @@ void ia64_gen_atomic_xchg_i64(DisasContext *ctx, TCGv_i64 result, TCGv_i64 addr,
                               TCGv_i64 value, int mmu_idx, MemOp memop)
 {
     ia64_gen_merced_dtlb1_touch(ctx, addr, mmu_idx, memop);
-    ia64_gen_alat_write_begin(ctx, addr, ia64_memop_size(memop));
+    ia64_gen_alat_write_begin(ctx, addr, ia64_memop_size(memop), mmu_idx);
     tcg_gen_atomic_xchg_i64(result, addr, value, mmu_idx, memop);
     ia64_gen_alat_write_end(ctx, addr, ia64_memop_size(memop));
 }
@@ -185,7 +186,7 @@ void ia64_gen_atomic_cmpxchg_i64(DisasContext *ctx, TCGv_i64 result,
         tcg_gen_brcondi_i64(TCG_COND_GTU, cmp, (1ULL << (size * 8)) - 1,
                             load_only);
     }
-    ia64_gen_alat_write_begin(ctx, addr, size);
+    ia64_gen_alat_write_begin(ctx, addr, size, mmu_idx);
     tcg_gen_atomic_cmpxchg_i64(result, addr, cmp, value, mmu_idx, memop);
     TCGLabel *failed = gen_new_label();
 
@@ -207,7 +208,7 @@ void ia64_gen_atomic_fetch_add_i64(DisasContext *ctx, TCGv_i64 result,
                                    MemOp memop)
 {
     ia64_gen_merced_dtlb1_touch(ctx, addr, mmu_idx, memop);
-    ia64_gen_alat_write_begin(ctx, addr, ia64_memop_size(memop));
+    ia64_gen_alat_write_begin(ctx, addr, ia64_memop_size(memop), mmu_idx);
     tcg_gen_atomic_fetch_add_i64(result, addr, value, mmu_idx, memop);
     ia64_gen_alat_write_end(ctx, addr, ia64_memop_size(memop));
 }

@@ -25,7 +25,8 @@ DEF_HELPER_FLAGS_5(check_load_alat_addr, TCG_CALL_NO_WG, i64, env, i32, i64,
                    i32, i32)
 DEF_HELPER_FLAGS_5(check_load_alat_fp_addr, TCG_CALL_NO_WG, i64, env, i32, i64,
                    i32, i32)
-DEF_HELPER_FLAGS_3(alat_write_begin, TCG_CALL_NO_RWG, void, env, i64, i32)
+DEF_HELPER_FLAGS_4(alat_write_begin, TCG_CALL_NO_RWG, void, env, i64, i32,
+                   i32)
 DEF_HELPER_FLAGS_3(alat_write_end, TCG_CALL_NO_WG, void, env, i64, i32)
 DEF_HELPER_FLAGS_1(alat_write_cancel, TCG_CALL_NO_RWG, void, env)
 DEF_HELPER_1(notify_alat_store, void, env)
