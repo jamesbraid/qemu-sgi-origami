@@ -33,9 +33,9 @@ layer:
       kind: io-controller
       parent: ip20-board
       hardware_kind: hpc1
-      datasheet_contracts: [qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components]
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/hpc1.rst#sgi-hpc1]
       provenance: derived
-      sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-components"]
+      sources: ["qemu:docs/system/mips/sgi/hardware/hpc1.rst#sgi-hpc1"]
     - id: int2
       name: INT2 interrupt controller and timer
       kind: io-controller

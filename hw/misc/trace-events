@@ -660,6 +660,11 @@ sgi_mc_empty_access(uint64_t addr, uint64_t write) "addr=0x%" PRIx64 " write=%" 
 sgi_mc_dma_fill(uint64_t addr, uint64_t width, uint64_t height) "addr=0x%" PRIx64 " width=%" PRIu64 " height=%" PRIu64
 sgi_mc_irqs(uint64_t lines, uint64_t enabled) "lines=0x%" PRIx64 " enabled=%" PRIu64
 
+# sgi-hpc1 (rust/hw/misc/sgi-hpc1)
+sgi_hpc1_access(bool write, uint64_t offset, unsigned size, uint32_t value) "write=%d offset 0x%" PRIx64 " size %u value 0x%08x"
+sgi_hpc1_empty_slot(uint64_t offset, bool write) "bus error: no controller, offset 0x%" PRIx64 " write=%d"
+sgi_hpc1_led(bool on) "console LED %d"
+
 # sgi-int2 (rust/hw/misc/sgi-int2)
 sgi_int2_access(bool write, uint64_t offset, uint8_t value) "write=%d offset 0x%" PRIx64 " value 0x%02x"
 sgi_int2_output(unsigned line, bool level) "cpu line %u level %d"
