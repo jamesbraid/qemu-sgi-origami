@@ -137,6 +137,23 @@ struct ApertureRun {
     write: bool,
     count: u32,
     bytes: u64,
+    /// The first writes, as ` offset:value` with the offset in the page.
+    values: String,
+    kept: u32,
+}
+
+impl ApertureRun {
+    /// Keep a write's offset and value while fewer than `cap` are kept.
+    fn note(&mut self, offset: u64, data: &[u8], cap: u32) {
+        if !self.write || self.kept >= cap {
+            return;
+        }
+        self.kept += 1;
+        self.values.push_str(&format!(" {:x}:", offset & 0xfff));
+        for b in data.iter().rev() {
+            self.values.push_str(&format!("{b:02x}"));
+        }
+    }
 }
 
 pub struct Engine {
@@ -146,6 +163,8 @@ pub struct Engine {
     link_next: u32,
     /// The aperture accesses since the last trace line, as one run.
     aperture_run: Option<ApertureRun>,
+    /// How many writes of each run to show the value of; 0 shows none.
+    pub aperture_values: u32,
 }
 
 impl Default for Engine {
@@ -165,6 +184,7 @@ impl Engine {
             unimp_seen: HashSet::new(),
             link_next: 0,
             aperture_run: None,
+            aperture_values: 0,
         }
     }
 
@@ -248,8 +268,8 @@ impl Engine {
         if let Some(r) = self.aperture_run.take() {
             let dir = if r.write { 'W' } else { 'R' };
             mem.trace(&format!(
-                "A {} {:x} {dir} {} {}",
-                r.id, r.page, r.count, r.bytes
+                "A {} {:x} {dir} {} {}{}",
+                r.id, r.page, r.count, r.bytes, r.values
             ));
         }
     }
@@ -259,24 +279,29 @@ impl Engine {
         mem: &mut M,
         id: usize,
         offset: u64,
-        len: usize,
+        data: &[u8],
         write: bool,
     ) {
-        let page = offset >> 12;
+        let (page, len) = (offset >> 12, data.len());
         match self.aperture_run.as_mut() {
             Some(r) if (r.id, r.page, r.write) == (id, page, write) => {
                 r.count += 1;
                 r.bytes += len as u64;
+                r.note(offset, data, self.aperture_values);
             }
             _ => {
                 self.flush_trace(mem);
-                self.aperture_run = Some(ApertureRun {
+                let mut run = ApertureRun {
                     id,
                     page,
                     write,
                     count: 1,
                     bytes: len as u64,
-                });
+                    values: String::new(),
+                    kept: 0,
+                };
+                run.note(offset, data, self.aperture_values);
+                self.aperture_run = Some(run);
             }
         }
     }
@@ -697,7 +722,7 @@ impl Engine {
         write: bool,
     ) -> bool {
         if mem.tracing() {
-            self.trace_aperture(mem, id, offset, buf.len(), write);
+            self.trace_aperture(mem, id, offset, buf, write);
         }
         let ok = self.aperture_access(mem, id, offset, buf, write);
         if !ok {

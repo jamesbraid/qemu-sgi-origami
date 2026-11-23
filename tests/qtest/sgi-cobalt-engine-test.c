@@ -431,7 +431,8 @@ static void aperture_sizes(void)
 static void trace_file(void)
 {
     g_autofree char *path = g_strdup_printf("%s/trace", tmp_dir);
-    g_autofree char *args = g_strdup_printf("-global sgi-cobalt-engine.trace=%s",
+    g_autofree char *args = g_strdup_printf("-global sgi-cobalt-engine.trace=%s "
+                                            "-global sgi-cobalt-engine.trace-aperture-values=2",
                                             path);
     QTestState *qts = start(args);
     g_autofree char *text = NULL;
@@ -452,7 +453,7 @@ static void trace_file(void)
     g_assert_nonnull(strstr(text, "\nN 0 80019 91aa0020 100000 80003020 0 "
                                   "18e84020 21 "));
     g_assert_nonnull(strstr(text, "\nS 80 20000000\n"));
-    g_assert_nonnull(strstr(text, "\nA 2 0 W 1 4\nW 10020 0\n"));
+    g_assert_nonnull(strstr(text, "\nA 2 0 W 1 4 8:11223344\nW 10020 0\n"));
     unlink(path);
 }
 
