@@ -209,6 +209,33 @@ no ``drive`` property, so a bound store is neither read nor written: the
 machine warns, and the EEPROM stays in memory (*approximation*). The PROM itself is EPROM, not flash, and is no store: it
 comes in with ``-bios``.
 
+.. _sgi-ip20-clock:
+
+Time
+----
+
+The PROM measures the processor's speed by timing a loop of 513 iterations
+against INT2's counter 2, which runs at 1 MHz, retries ten times, accepts a
+count of 20 to 400 ticks and otherwise prints "Can't determine CPU speed" and
+takes 75 MHz (*software expectation*, :src:`ip20-prom-4.0.5` addresses
+``0xbfc2ca70`` and ``0xbfc2b884``). The real board takes about 20 ticks and
+the PROM prints the 50 MHz MasterClock (*software expectation*; draft
+reverse-engineering notes, chips ``25505d6d`` ``platforms/ip20/README.md``,
+pending review). The model counts instructions: with the virtual clock on the
+host's time the loop takes 8 to 48 ticks from run to run, and the PROM does
+not get a stable count. With each instruction worth 2^N nanoseconds, measured on the
+stock PROM 4.0.5D, the loop takes 17 ticks at N of 4, 33 at 5 and 66 at 6, and
+the PROM prints 75 MHz with the message, 30 MHz and 16 MHz.
+
+The catalogue's default is shift 5 and the only shift it lists
+(*approximation*): it is the one shift inside the PROM's window nearest the
+real count, chosen because the PROM rejects the others below it, not derived
+from the board. The PROM then prints 30 MHz where the board prints 50
+(*approximation*), and the guest's time passes at 32 ns an instruction, which
+no source relates to the board's speed. A launch may run without counting,
+but the stock PROM then stops with "PANIC: Unexpected exception", a break
+exception at ``0xbfc0aaac``, and why it breaks is *unknown*. Nothing hides the
+failure on the console.
 
 .. _sgi-ip20-topology:
 

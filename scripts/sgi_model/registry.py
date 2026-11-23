@@ -229,9 +229,10 @@ def clock_record(machine_name: str) -> dict:
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
     runs without counting only, so it lists no shift, and so do the
-    Altix 330, 3300, 4700 and the Prism, and the Indigo, whose model has no
-    timer or clock to count. The Magnum lists none either but
-    boots on either clock. The O2 without counting also turns on timer-cpu-time, which its
+    Altix 330, 3300, 4700 and the Prism. The Magnum lists none either but
+    boots on either clock. The Indigo's PROM rejects a speed-test loop under
+    20 timer ticks; shift 5 is the nearest shift above that
+    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock). The O2 without counting also turns on timer-cpu-time, which its
     identity chip needs on a loaded host."""
     if machine_name in ("altix330", "altix350", "altix3000", "altix4700",
                         "prism"):
@@ -243,8 +244,8 @@ def clock_record(machine_name: str) -> dict:
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
     if machine_name == "indigo-r4000":
-        return {"icount-shifts": [], "icount-off": True,
-                "default-rtc": "vm", "rtc": ["vm"],
+        return {"default-icount-shift": 5, "icount-shifts": [5],
+                "icount-off": True, "default-rtc": "vm", "rtc": ["vm"],
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
         return {"default-icount-shift": 3, "icount-shifts": [3],
