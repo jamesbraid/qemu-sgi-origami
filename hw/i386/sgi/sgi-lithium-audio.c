@@ -41,6 +41,7 @@ struct SGILithiumAudioState {
     MemoryRegion words_mr;
     MemoryRegion window_mr;
     uint8_t regs[REGS_SPAN];
+    /* Both words are write-only in the definitions; kept readable here. */
     uint8_t silence[4];     /* silence_word, on the second page */
     uint8_t words[DMA_POINTER_COPY_COUNT *
                   DMA_POINTER_COPY_STRIDE];     /* third page */
@@ -92,6 +93,7 @@ static uint32_t host_control(SGILithiumAudioState *s)
 {
     uint32_t val = ldl_le_p(s->regs + A_HOST_CTL) & ~HOST_NO_BITS;
 
+    /* Reading ready once the link is enabled is an approximation. */
     return val | (val & HOST_LINK_ENABLE ? HOST_READY : 0);
 }
 
