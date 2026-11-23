@@ -305,14 +305,20 @@ nothing programmed reads zero (*approximation*: the part's programming time
 is *unknown*). With chip select low the output reads zero
 (*approximation*: the part's output is high impedance).
 
+With the protect pin high, a read (``0xc000``) returns the protect register:
+a zero dummy bit, then eight bits, MSB first (:src:`fairchild-fm93cs56-rev-c1
+p. 7`, *established* for that part). The PROM takes eight bits and writes the
+Ethernet address only if they are all ones (*software expectation*), so the
+model's register holds ones (*approximation*: the part's power-up value is
+*unknown*).
+
 The model refuses every other instruction: an erase (``0xe000``), an
-erase-all, any instruction sent while the protect pin is high (the protect
-register operations), and a read or write of an address of 128 or more. They
-change nothing and are logged. The notes grade the protect-clear and
-protect-write cycles the PROM issues at the end of its power-on tests as
-*software expectation* and leave what they do *unknown*; the part's datasheet
-would settle it. Whether the protect register survives power-off is
-*unknown*.
+erase-all, the other instructions sent while the protect pin is high, and a
+read or write of an address of 128 or more. They change nothing and are
+logged. The PROM runs the protect-register enable, clear and write cycles
+only when it migrates an old NVRAM layout (*software expectation*), and the
+model has no protect register to change for them (*approximation*). Whether
+the protect register survives power-off is *unknown*.
 
 The 128 words are the 256-byte NVRAM: byte ``2n`` is the high byte of word
 ``n`` (*software expectation*). The words start as all ones and keep what is
@@ -411,7 +417,8 @@ PROM and drives the device through memory accesses. It checks the endian
 word and its revision bits, the walking one the PROM writes to the buffer
 pointer and the logged refusals around it, a blank EEPROM read word by word,
 and writes with and without write enable, write disable and write all,
-driven pin by pin as the PROM drives them, and the ready status it polls. It also checks the refused
+driven pin by pin as the PROM drives them, the ready status it polls and the
+protect register read. It also checks the refused
 instructions and their log lines, a scripted run of 60 operations against a
 reference model of the part kept in the test, the LED and the pins of the
 auxiliary byte, the board revision word and its property, the bus error of

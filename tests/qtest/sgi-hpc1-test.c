@@ -306,6 +306,11 @@ static void test_eeprom_write(void)
     ee_start(qts, PIN_LED);
     ee_instruction(qts, PIN_LED, HPC1_EEPROM_OP_PROTECT_CLEAR, 0);
     ee_drop_cs(qts, PIN_LED);
+    /* The protect register reads as eight ones, then zeros. */
+    ee_start(qts, PIN_LED);
+    ee_instruction(qts, PIN_LED, HPC1_EEPROM_OP_READ, 0);
+    g_assert_cmphex(ee_sample(qts, PIN_LED), ==, 0xff00);
+    ee_drop_cs(qts, PIN_LED);
     ee_start(qts, 0);
     ee_instruction(qts, 0, HPC1_EEPROM_OP_READ, WORDS);   /* past the end */
     g_assert_cmphex(ee_sample(qts, 0), ==, 0);
