@@ -643,6 +643,18 @@ static void smp_wake(const void *data)
     smp_wake_boot(data, 2);
 }
 
+static void port61_refresh_toggles(const void *data)
+{
+    QTestState *qts = start(data, "");
+    uint8_t first = qtest_inb(qts, 0x61);
+
+    /* Firmware polls bit 4 for a change; a constant bit never ends the loop. */
+    g_assert_cmphex(first & 0x10, !=, qtest_inb(qts, 0x61) & 0x10);
+    qtest_outb(qts, 0x61, 0x01);
+    g_assert_cmphex(qtest_inb(qts, 0x61) & 0x01, ==, 1);
+    qtest_quit(qts);
+}
+
 /*
  * The PROM's fixed wait for the processors it wakes is shorter than a vCPU
  * thread's cold start, so TCG takes turns unless asked otherwise.
@@ -775,6 +787,7 @@ int main(int argc, char **argv)
         { "usb-frame-list", usb_frame_list_survives_reset },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
         { "smp-wake", smp_wake }, { "smp-one-thread", smp_one_thread },
+        { "port61-refresh", port61_refresh_toggles },
     };
     int ret;
 

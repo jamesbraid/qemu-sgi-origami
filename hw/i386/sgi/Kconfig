@@ -74,6 +74,7 @@ config SGI_VISWS
     select PC
     select PC87307
     select PCKBD
+    select PCSPK
     select PFLASH_CFI02
     select SGI_ARSENIC
     select SGI_COBALT
