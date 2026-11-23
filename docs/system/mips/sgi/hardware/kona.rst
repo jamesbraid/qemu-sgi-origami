@@ -914,7 +914,8 @@ still has work. The shell takes the credits and interrupts the worker raises
 at its next access or at its bottom half, whichever is first. Command-stream
 stores queue behind the work, up to 65,536 stores, after which the next
 waits; the interrupt cause, interrupt enable, mailbox, retrace tag,
-identification, low window word, activity and credit reads act at once;
+identification, low window word and activity reads act at once, and so
+does a credit read that finds nothing queued (see below);
 every other access waits for the work to finish. Which registers a busy
 pipe serves is *inferred* from the kernel's use. An access that waits sleeps in
 the engine for 100 microseconds at a time with the big lock held, then lets it
@@ -922,6 +923,15 @@ go for up to 2 milliseconds before it looks again, and if the engine raises no
 event for 30 seconds the shell stops the machine with an error that names the
 cause. How long the worker takes to run a store is the model's, not the
 pipe's, so the time the credit level takes to fall to zero is an *approximation*.
+The PROM gives up on a level that stays up for 5,000 reads (*software
+expectation*), so a credit read that finds stores queued runs up to 16 of them
+on the reading thread before it answers, when the pipe is free. A full queue of
+65,536 stores is then down in 4,096 reads, as long as each read finds the pipe
+free. The count of 16 is a model choice, an *approximation*. This covers a
+worker the host has not yet scheduled, not one it has descheduled while it
+holds the pipe. ``x-engine-inline`` is exempt: its stream runs in the shell's
+pump. A 64-bit read over the level waits for the stream like a read of any
+register the stream owns, and runs nothing.
 
 .. _sgi-kona-interrupts:
 
