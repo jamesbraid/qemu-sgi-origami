@@ -72,7 +72,33 @@ pub mod addr {
     pub const ORIGIN: u32 = 0x4c2;
     pub const CLIP_ID: u32 = 0x4c3;
     pub const FLUSH: u32 = 0x4c4;
+    pub const CLEAR: u32 = 0x4ce;
+    pub const CLEAR_BANK2: u32 = 0x4f3;
 }
+
+/// Pixel-pipe mode word.
+pub mod mode {
+    pub const LOGIC_OP: u32 = 1 << 24;
+    pub const COLOUR_TEST: u32 = 1 << 22;
+    pub const PIXEL_XFER: u32 = 1 << 19;
+    pub const TEXTURE: u32 = 1 << 18;
+    pub const OPAQUE_STIPPLE: u32 = 1 << 15;
+    pub const POLY_STIPPLE: u32 = 1 << 14;
+    pub const LINE_STIPPLE: u32 = 1 << 13;
+}
+
+/// Primitive types, bits 31:29 of the primitive mode word.
+pub mod prim {
+    pub const POINT: u32 = 0;
+    pub const LINE: u32 = 1;
+    pub const LINE_STRIP: u32 = 2;
+    pub const STRIP: u32 = 4;
+    pub const FAN: u32 = 5;
+}
+
+/// Colour, depth and texture format words.
+pub const FORMAT_LINEAR: u32 = 1 << 31;
+pub const TYPE_GLYPH: u32 = 8;
 
 /// The descriptor the display driver draws the screen with.
 pub const FRONT_BUFFER_ID: usize = 2;

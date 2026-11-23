@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::draw;
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::surface::{unit_offset, Desc, Surface};
@@ -441,7 +442,7 @@ impl Engine {
         }
     }
 
-    fn packet<M: Memory>(&mut self, mem: &mut M, a: u32, _inst: u32, p: &[u32]) {
+    fn packet<M: Memory>(&mut self, mem: &mut M, a: u32, inst: u32, p: &[u32]) {
         let s = &mut self.st;
         let p1 = |dst: &mut [u32]| {
             for (d, v) in dst.iter_mut().zip(p) {
@@ -464,6 +465,7 @@ impl Engine {
                 s.nverts = 0;
                 s.have_last = false;
             }
+            addr::PORT_A | addr::PORT_B => self.vertex(mem, a, inst, p),
             addr::COLOUR => s.colour = p.first().copied().unwrap_or(0),
             addr::MODE => s.mode = p.first().copied().unwrap_or(0),
             addr::SCISSOR => p1(&mut s.scissor),
@@ -482,9 +484,70 @@ impl Engine {
             addr::CLIP_MASK => s.clip_mask = p.first().copied().unwrap_or(0),
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
+            addr::CLEAR | addr::CLEAR_BANK2 => draw::clear(&self.st, mem, p),
             _ => {
                 let msg = format!("sgi-cobalt-engine: packet at {a:#x} is not modelled");
                 self.unimp(mem, a, &msg);
+            }
+        }
+    }
+
+    fn vertex<M: Memory>(&mut self, mem: &mut M, a: u32, inst: u32, p: &[u32]) {
+        let mut k = 0;
+        if inst & 2 != 0 {
+            k += 4;
+        }
+        if inst & 4 != 0 {
+            k += 3;
+        }
+        if inst & 16 != 0 {
+            k += 1;
+        }
+        let (x, y) = (p[k], p[k + 1]);
+        k += 2;
+        if a == addr::PORT_B {
+            k += 1;
+        }
+        let (s, t) = if inst & 8 != 0 {
+            (p[k], p[k + 1])
+        } else {
+            (0, 0)
+        };
+        let v = [x, y, s, t];
+        let ty = self.st.prim >> 29;
+        match ty {
+            prim::POINT => draw::point(&self.st, mem, &v),
+            prim::LINE => {
+                let n = self.st.nverts as usize;
+                self.st.verts[n] = v;
+                self.st.nverts += 1;
+                if self.st.nverts == 2 {
+                    self.st.nverts = 0;
+                    let [v0, v1] = [self.st.verts[0], self.st.verts[1]];
+                    draw::line(&self.st, mem, &v0, &v1);
+                }
+            }
+            prim::LINE_STRIP => {
+                if self.st.have_last {
+                    let last = self.st.last;
+                    draw::line(&self.st, mem, &last, &v);
+                }
+                self.st.last = v;
+                self.st.have_last = true;
+            }
+            prim::STRIP | prim::FAN => {
+                let n = self.st.nverts as usize;
+                self.st.verts[n] = v;
+                self.st.nverts += 1;
+                if self.st.nverts == 4 {
+                    self.st.nverts = 0;
+                    let q = self.st.verts;
+                    draw::quad(&self.st, mem, &q);
+                }
+            }
+            _ => {
+                let msg = format!("sgi-cobalt-engine: primitive type {ty} is not modelled");
+                self.unimp(mem, 0x3_0000 + ty, &msg);
             }
         }
     }

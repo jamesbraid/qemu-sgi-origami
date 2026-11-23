@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The 2D operations: clears, solid and stippled fills, points, lines and
+//! the texture-path copies (screen copy, stretch, pattern, glyph).
+
+use crate::engine::State;
+use crate::mem::{LogKind, Memory};
+use crate::pixel::{colour_to_pixel, compare, pixel_to_test_word, rop, test_mask, Depth};
+use crate::regs::{mode, FORMAT_LINEAR, TYPE_GLYPH};
+use crate::surface::{Desc, Surface};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl Rect {
+    fn width(&self) -> usize {
+        (self.x1 - self.x0) as usize
+    }
+}
+
+type Vertex = [u32; 4];
+
+struct Dest<'a> {
+    surf: Surface<'a>,
+    depth: Depth,
+}
+
+fn surface(st: &State, id: usize, flat: bool) -> Option<Surface<'_>> {
+    Some(Surface::new(
+        Desc::decode(st.desc[id] as u32)?,
+        &st.tlb,
+        flat,
+    ))
+}
+
+fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
+    let f = st.colour_fmt;
+    let found = Depth::from_field((f >> 25) & 3).and_then(|depth| {
+        let surf = surface(st, ((f >> 19) & 0x3f) as usize, f & FORMAT_LINEAR != 0)?;
+        Some(Dest { surf, depth })
+    });
+    if found.is_none() {
+        mem.log(
+            LogKind::GuestError,
+            "sgi-cobalt-engine: draw buffer descriptor is not usable",
+        );
+    }
+    found
+}
+
+fn read_span<M: Memory>(mem: &mut M, s: &Surface<'_>, mut x: u32, y: u32, buf: &mut [u8]) -> bool {
+    let mut done = 0;
+    while done < buf.len() {
+        let Some((addr, run)) = s.locate(x, y) else {
+            return false;
+        };
+        let n = (buf.len() - done).min(run as usize);
+        if !mem.read(addr, &mut buf[done..done + n]) {
+            return false;
+        }
+        done += n;
+        x += n as u32;
+    }
+    true
+}
+
+fn write_span<M: Memory>(mem: &mut M, s: &Surface<'_>, mut x: u32, y: u32, buf: &[u8]) -> bool {
+    let mut done = 0;
+    while done < buf.len() {
+        let Some((addr, run)) = s.locate(x, y) else {
+            return false;
+        };
+        let n = (buf.len() - done).min(run as usize);
+        if !mem.write(addr, &buf[done..done + n]) {
+            return false;
+        }
+        done += n;
+        x += n as u32;
+    }
+    true
+}
+
+fn fault<M: Memory>(mem: &mut M) {
+    mem.log(
+        LogKind::GuestError,
+        "sgi-cobalt-engine: draw outside the buffer's tiles",
+    );
+}
+
+fn origin(st: &State) -> (i32, i32) {
+    (
+        i32::from(st.origin as i16),
+        i32::from((st.origin >> 16) as i16),
+    )
+}
+
+fn coord(bits: u32) -> i32 {
+    f32::from_bits(bits).round() as i32
+}
+
+fn xy(st: &State, v: &Vertex) -> (i32, i32) {
+    let (ox, oy) = origin(st);
+    (coord(v[0]) + ox, coord(v[1]) + oy)
+}
+
+/// The rectangle four vertices bound, when they are its corners.
+fn quad_rect(st: &State, q: &[Vertex; 4]) -> Option<Rect> {
+    let p: Vec<(i32, i32)> = q.iter().map(|v| xy(st, v)).collect();
+    let r = Rect {
+        x0: p.iter().map(|c| c.0).min()?,
+        y0: p.iter().map(|c| c.1).min()?,
+        x1: p.iter().map(|c| c.0).max()?,
+        y1: p.iter().map(|c| c.1).max()?,
+    };
+    let corners = p
+        .iter()
+        .all(|c| (c.0 == r.x0 || c.0 == r.x1) && (c.1 == r.y0 || c.1 == r.y1));
+    (corners && r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+}
+
+/// The part of `r` in front of the origin of the buffer's coordinates.
+fn clipped(r: &Rect) -> Option<Rect> {
+    let c = Rect {
+        x0: r.x0.max(0),
+        y0: r.y0.max(0),
+        ..*r
+    };
+    (c.x1 > c.x0 && c.y1 > c.y0).then_some(c)
+}
+
+/// The rectangle clear: 32-byte columns, a byte mask for each column and the
+/// value repeated through it. Corners are `y << 16 | column`, inclusive.
+pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
+    let [desc, mask, value, min, max] = match p {
+        [a, b, c, d, e] => [*a, *b, *c, *d, *e],
+        _ => return,
+    };
+    let Some(surf) = surface(st, (desc & 0x3f) as usize, false) else {
+        fault(mem);
+        return;
+    };
+    let (c0, c1) = (min & 0xffff, max & 0xffff);
+    if c1 < c0 || max >> 16 < min >> 16 {
+        return;
+    }
+    let columns = (c1 - c0 + 1) as usize;
+    let pattern = value.to_le_bytes();
+    let mut row = vec![0u8; columns * 32];
+    for y in (min >> 16)..=(max >> 16) {
+        if mask != u32::MAX && !read_span(mem, &surf, c0 * 32, y, &mut row) {
+            fault(mem);
+            return;
+        }
+        for (i, b) in row.iter_mut().enumerate() {
+            if mask >> (i % 32) & 1 != 0 {
+                *b = pattern[i % 4];
+            }
+        }
+        if !write_span(mem, &surf, c0 * 32, y, &row) {
+            fault(mem);
+            return;
+        }
+    }
+}
+
+fn logic_op(st: &State) -> Option<u32> {
+    (st.mode & mode::LOGIC_OP != 0).then_some(st.logic >> 28)
+}
+
+/// Combine a source pixel with what is there.
+fn combine(op: Option<u32>, depth: Depth, src: u32, dst: u32) -> u32 {
+    op.map_or(src, |op| rop(op, src, dst)) & depth.mask()
+}
+
+fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
+    let Some(d) = dest(st, mem) else { return };
+    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+        return;
+    };
+    let bpp = d.depth.bytes();
+    let mut b = [0u8; 4];
+    let at = x * bpp as u32;
+    if logic_op(st).is_some() && !read_span(mem, &d.surf, at, y, &mut b[..bpp]) {
+        return fault(mem);
+    }
+    let out = combine(logic_op(st), d.depth, src, d.depth.load(&b));
+    d.depth.store(out, &mut b);
+    if !write_span(mem, &d.surf, at, y, &b[..bpp]) {
+        fault(mem);
+    }
+}
+
+pub fn point<M: Memory>(st: &State, mem: &mut M, v: &Vertex) {
+    let (x, y) = xy(st, v);
+    let Some(d) = dest(st, mem) else { return };
+    put_pixel(st, mem, x, y, colour_to_pixel(st.colour, d.depth));
+}
+
+/// A line one pixel wide, both ends included. The line stipple gives each
+/// pixel along it the foreground or, when opaque, the background colour.
+pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) {
+    let Some(d) = dest(st, mem) else { return };
+    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
+    let fg = colour_to_pixel(st.colour, d.depth);
+    let bg = colour_to_pixel(st.background, d.depth);
+    let stipple = st.mode & mode::LINE_STIPPLE != 0;
+    let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
+    let len = ((st.line_repeat >> 8) & 0xff) + 1;
+    let phase = st.line_repeat & 0xff;
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+    let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    let (mut x, mut y, mut err, mut k) = (x0, y0, dx + dy, 0u32);
+    loop {
+        let on = !stipple || st.line_pattern >> ((phase + k) % len) & 1 != 0;
+        if on {
+            put_pixel(st, mem, x, y, fg);
+        } else if opaque {
+            put_pixel(st, mem, x, y, bg);
+        }
+        if (x, y) == (x1, y1) {
+            return;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+        k += 1;
+    }
+}
+
+pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
+    let Some(r) = quad_rect(st, q) else {
+        mem.log(
+            LogKind::Unimp,
+            "sgi-cobalt-engine: a quad that is not a rectangle",
+        );
+        return;
+    };
+    if st.mode & mode::TEXTURE == 0 {
+        fill(st, mem, &r);
+    } else {
+        textured(st, mem, &r, q);
+    }
+}
+
+/// A solid fill, with the 8 by 8 polygon stipple when it is on.
+fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect) {
+    let Some(r) = clipped(r) else { return };
+    let Some(d) = dest(st, mem) else { return };
+    let op = logic_op(st);
+    let fg = colour_to_pixel(st.colour, d.depth);
+    let bg = colour_to_pixel(st.background, d.depth);
+    let stipple = st.mode & mode::POLY_STIPPLE != 0;
+    let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
+    let pattern = u64::from(st.poly_stipple[0]) | u64::from(st.poly_stipple[1]) << 32;
+    let bpp = d.depth.bytes();
+    let mut row = vec![0u8; r.width() * bpp];
+    for y in r.y0..r.y1 {
+        let at = r.x0 as u32 * bpp as u32;
+        // Reading first is needed for a logic operation or a stipple that
+        // leaves pixels alone.
+        if (op.is_some() || (stipple && !opaque))
+            && !read_span(mem, &d.surf, at, y as u32, &mut row)
+        {
+            return fault(mem);
+        }
+        for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
+            let src = if stipple {
+                let bit = pattern >> (8 * (y & 7) + ((r.x0 + i as i32) & 7)) & 1 != 0;
+                match (bit, opaque) {
+                    (true, _) => fg,
+                    (false, true) => bg,
+                    (false, false) => continue,
+                }
+            } else {
+                fg
+            };
+            d.depth
+                .store(combine(op, d.depth, src, d.depth.load(px)), px);
+        }
+        if !write_span(mem, &d.surf, at, y as u32, &row) {
+            return fault(mem);
+        }
+    }
+}
+
+/// Where the source texel of destination pixel `i` along an axis lies. The
+/// vertices give the coordinate at both edges of the rectangle.
+fn axis(first: f32, last: f32, n: i32) -> impl Fn(i32) -> f32 {
+    let step = if n > 0 {
+        (last - first) / n as f32
+    } else {
+        0.0
+    };
+    move |i| first + i as f32 * step
+}
+
+/// The texture coordinates at the two edges of the rectangle along x and y.
+fn edges(st: &State, r: &Rect, q: &[Vertex; 4]) -> Option<([f32; 2], [f32; 2])> {
+    let at = |on_x: bool, edge: i32, c: usize| {
+        q.iter()
+            .find(|v| {
+                let p = xy(st, v);
+                edge == if on_x { p.0 } else { p.1 }
+            })
+            .map(|v| f32::from_bits(v[c]))
+    };
+    Some((
+        [at(true, r.x0, 2)?, at(true, r.x1, 2)?],
+        [at(false, r.y0, 3)?, at(false, r.y1, 3)?],
+    ))
+}
+
+/// Everything that reads a texture: the screen copy and the stretch (pixel
+/// transfer, coordinates in texels), the pattern fill (coordinates scaled by
+/// the map size, wrapping) and the glyph blit (a mask whose texels pass or
+/// fail the colour test and whose colour comes from the colour register).
+fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
+    let Some(d) = dest(st, mem) else { return };
+    let f = st.tex_param[0];
+    let kind = (f >> 27) & 0xf;
+    let glyph = kind == TYPE_GLYPH;
+    let Some(sdepth) = Depth::from_field((f >> 25) & 3) else {
+        return;
+    };
+    if (sdepth != d.depth && !glyph) || !matches!(kind, 0 | 2 | 4 | TYPE_GLYPH) {
+        mem.log(
+            LogKind::Unimp,
+            "sgi-cobalt-engine: texture format is not modelled",
+        );
+        return;
+    }
+    let Some(source) = surface(st, ((f >> 19) & 0x3f) as usize, f & FORMAT_LINEAR != 0) else {
+        return fault(mem);
+    };
+    let Some((s_edge, t_edge)) = edges(st, r, q) else {
+        return;
+    };
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    let (fx, fy) = (axis(s_edge[0], s_edge[1], w), axis(t_edge[0], t_edge[1], h));
+    let xfer = st.mode & mode::PIXEL_XFER != 0;
+    let (mw, mh) = (
+        1i32 << ((st.tex_param[1] >> 16) & 0xf),
+        1i32 << ((st.tex_param[1] >> 20) & 0xf),
+    );
+    let bias = [f32::from_bits(st.bias[0]), f32::from_bits(st.bias[1])];
+    let texel = |u: f32, v: f32| {
+        if xfer {
+            ((u + bias[0]).floor() as i32, (v + bias[1]).floor() as i32)
+        } else {
+            (
+                ((u * mw as f32).floor() as i32).rem_euclid(mw),
+                ((v * mh as f32).floor() as i32).rem_euclid(mh),
+            )
+        }
+    };
+    // Read every source texel before any is overwritten: a copy within the
+    // screen behaves as if it went through a temporary.
+    let sb = sdepth.bytes();
+    let mut texels: Vec<Option<u32>> = Vec::with_capacity(r.width() * (r.y1 - r.y0) as usize);
+    let mut cell = vec![0u8; r.width() * sb];
+    for y in r.y0..r.y1 {
+        let coords: Vec<(i32, i32)> = (r.x0..r.x1)
+            .map(|x| texel(fx(x - r.x0), fy(y - r.y0)))
+            .collect();
+        let (tx0, ty0) = coords[0];
+        // An unscaled row is one run of the source.
+        let run = coords.windows(2).all(|p| p[1] == (p[0].0 + 1, p[0].1));
+        if let (true, Ok(tx0), Ok(ty0)) = (run, u32::try_from(tx0), u32::try_from(ty0)) {
+            if read_span(mem, &source, tx0 * sb as u32, ty0, &mut cell) {
+                texels.extend(cell.chunks_exact(sb).map(|c| Some(sdepth.load(c))));
+                continue;
+            }
+        }
+        for (tx, ty) in coords {
+            texels.push(match (u32::try_from(tx), u32::try_from(ty)) {
+                (Ok(tx), Ok(ty))
+                    if read_span(mem, &source, tx * sb as u32, ty, &mut cell[..sb]) =>
+                {
+                    Some(sdepth.load(&cell))
+                }
+                _ => None,
+            });
+        }
+    }
+    let Some(c) = clipped(r) else { return };
+    let op = logic_op(st);
+    let keyed = st.mode & mode::COLOUR_TEST != 0;
+    let fg = colour_to_pixel(st.colour, d.depth);
+    let bpp = d.depth.bytes();
+    let mut row = vec![0u8; c.width() * bpp];
+    for y in c.y0..c.y1 {
+        let at = c.x0 as u32 * bpp as u32;
+        if !read_span(mem, &d.surf, at, y as u32, &mut row) {
+            return fault(mem);
+        }
+        for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
+            let k = (y - r.y0) as usize * r.width() + (c.x0 - r.x0) as usize + i;
+            let Some(t) = texels[k] else { continue };
+            if keyed {
+                let m = test_mask(st.key[0] >> 28);
+                let word = pixel_to_test_word(t, sdepth);
+                if !compare((st.key[0] >> 25) & 7, word & m, st.key[1] & m) {
+                    continue;
+                }
+            }
+            let src = if glyph { fg } else { t };
+            d.depth
+                .store(combine(op, d.depth, src, d.depth.load(px)), px);
+        }
+        if !write_span(mem, &d.surf, at, y as u32, &row) {
+            return fault(mem);
+        }
+    }
+}

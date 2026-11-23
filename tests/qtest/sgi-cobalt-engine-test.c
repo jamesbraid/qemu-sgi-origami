@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * The rendering engine's shell on visws320: registers, the packet queue in
- * guest memory, the interrupt line, reset and migration. The drawing is
+ * The rendering engine's shell on visws320: registers, packets in guest
+ * memory, buffers, the interrupt line, reset and migration. The drawing is
  * tested in the crate's own tests.
  */
 
@@ -66,6 +66,21 @@ static void wr(QTestState *qts, uint32_t off, uint32_t val)
     qtest_writel(qts, ENGINE + off, val);
 }
 
+static uint8_t byte_at(QTestState *qts, uint64_t addr)
+{
+    uint8_t b;
+
+    qtest_memread(qts, addr, &b, 1);
+    return b;
+}
+
+/* Where byte x of row y of the screen is: 3 tiles of 512 by 128 a row. */
+static uint64_t screen_at(unsigned x, unsigned y)
+{
+    return SCREEN + ((uint64_t)(y / 128) * 3 + x / 512) * 0x10000 +
+           (y % 128) * 512 + x % 512;
+}
+
 /* A one-tile packet pool and a screen of 3 by 8 tiles of 64 KB. */
 static void buffers(QTestState *qts)
 {
@@ -97,12 +112,28 @@ static void go(QTestState *qts, uint32_t pos)
     wr(qts, EXEC, (pos << 12) | 0x800);
 }
 
-/* A packet that sets the colour register, which is all a node needs. */
-static size_t simple(uint32_t *p, unsigned colour)
+static uint32_t f(float v)
 {
-    p[0] = 0x18e84020;
-    p[1] = colour;
-    return 2;
+    union { float f; uint32_t u; } c = { .f = v };
+
+    return c.u;
+}
+
+/* Fill the pixels [l, r) by [t, b) of an 8-bit screen. */
+static size_t fill8(uint32_t *p, unsigned colour, unsigned l, unsigned t,
+                    unsigned r, unsigned b)
+{
+    const unsigned xs[4] = { l, r, r, l }, ys[4] = { t, t, b, b };
+    size_t n = 0;
+
+    p[n++] = 0x91aa0020; p[n++] = 2 << 19;
+    p[n++] = 0x80003020; p[n++] = 0;
+    p[n++] = 0x18e84020; p[n++] = colour;
+    p[n++] = 0x18002020; p[n++] = 0xa0000000;
+    for (unsigned i = 0; i < 4; i++) {
+        p[n++] = 0x18a33060; p[n++] = f(xs[i]); p[n++] = f(ys[i]);
+    }
+    return n;
 }
 
 static void registers(void)
@@ -131,12 +162,59 @@ static void registers(void)
     qtest_quit(qts);
 }
 
+static void fill_by_dma(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 0x5a, 126, 127, 130, 129);
+
+    qtest_irq_intercept_in(qts, COBALT);
+    buffers(qts);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    /* The rectangle crosses a tile column and a tile row. */
+    for (unsigned y = 126; y < 130; y++) {
+        for (unsigned x = 125; x < 131; x++) {
+            bool in = x >= 126 && x < 130 && y >= 127 && y < 129;
+
+            g_assert_cmphex(byte_at(qts, screen_at(x, y)), ==, in ? 0x5a : 0);
+        }
+    }
+    /* The node went back to the driver, and the engine idled after it. */
+    g_assert_cmphex(qtest_readl(qts, POOL + 8) & LINK_OWNED, ==, 0);
+    g_assert_cmphex(rd(qts, EXEC), ==, 128 << 12);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
+    g_assert_true(qtest_get_irq(qts, LINE));
+    wr(qts, CAUSE, 0);
+    g_assert_false(qtest_get_irq(qts, LINE));
+    qtest_quit(qts);
+}
+
+static void clear_by_dma(void)
+{
+    QTestState *qts = start("");
+    /* Columns 1 to 2 of row 3, all bytes but the first of column 1. */
+    const uint32_t p[] = {
+        0x99ce00a0, 2, 0xfffffffe, 0x07070707, 3 << 16 | 1, 3 << 16 | 1,
+        0x99ce00a0, 2, 0xffffffff, 0x07070707, 3 << 16 | 2, 3 << 16 | 2,
+    };
+
+    buffers(qts);
+    node(qts, 0, p, ARRAY_SIZE(p), 0);
+    go(qts, 0);
+    g_assert_cmphex(byte_at(qts, screen_at(32, 3)), ==, 0);
+    g_assert_cmphex(byte_at(qts, screen_at(33, 3)), ==, 7);
+    g_assert_cmphex(byte_at(qts, screen_at(95, 3)), ==, 7);
+    g_assert_cmphex(byte_at(qts, screen_at(96, 3)), ==, 0);
+    qtest_quit(qts);
+}
+
 static void interrupt_and_chain(void)
 {
     QTestState *qts = start("");
     const uint32_t first[] = { 0x97000040, 0x00080abc, 0x00001abc };
     uint32_t p[32];
-    size_t n = simple(p, 1);
+    size_t n = fill8(p, 1, 0, 0, 2, 2);
 
     qtest_irq_intercept_in(qts, COBALT);
     buffers(qts);
@@ -180,7 +258,7 @@ static void reset(void)
 {
     QTestState *qts = start("");
     uint32_t p[32];
-    size_t n = simple(p, 9);
+    size_t n = fill8(p, 9, 0, 0, 1, 1);
 
     qtest_irq_intercept_in(qts, COBALT);
     buffers(qts);
@@ -203,7 +281,7 @@ static void migration(void)
     QTestState *from = start("");
     QTestState *to = start("-incoming defer");
     uint32_t p[32];
-    size_t n = simple(p, 3);
+    size_t n = fill8(p, 3, 4, 4, 6, 5);
 
     qtest_irq_intercept_in(to, COBALT);
     buffers(from);
@@ -235,6 +313,8 @@ int main(int argc, char **argv)
     tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
     qtest_add_func("/sgi-cobalt-engine/registers", registers);
+    qtest_add_func("/sgi-cobalt-engine/fill-by-dma", fill_by_dma);
+    qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
                    interrupt_and_chain);
     qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);

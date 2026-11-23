@@ -4,8 +4,10 @@
 //! hw/i386/sgi/sgi-cobalt-engine.c wraps it through the C interface in `abi`.
 
 mod abi;
+mod draw;
 mod engine;
 mod mem;
+mod pixel;
 mod regs;
 mod surface;
 
