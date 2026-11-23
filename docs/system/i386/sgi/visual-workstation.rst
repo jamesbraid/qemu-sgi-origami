@@ -661,16 +661,43 @@ a clean verdict when the entry is there (*inferred*; the chips PROM notes show
 the check comparing the table's per-processor words).
 
 Both products therefore run TCG on one thread (``-accel tcg,thread=single``,
-set from the machine's compat properties; *approximation*). The start-up IPI
-hands the host thread to the second processor, which finishes its stub before
-the boot processor goes on. A timer tick that preempts the second processor
-inside that run would still lose it; no such case showed in 16 boots of the
-540 and 16 of the 320 with two processors, 4 of the 540 with four and 3 of the
-320 with one (*observed*). ``-accel tcg,thread=multi`` brings the failure
-back. The Configuration row still reports "CPU count changed", "CPU core
-frequency changed" and "Memory configuration changed" on the first boot after
-a cold start, with one processor as well as two, because the model's CMOS
-starts erased; the next boot in the same run reports none of them (*observed*).
+set from the machine's compat properties; *approximation*). On one thread an
+inter-processor interrupt does not end the sender's turn, so the target runs
+only after the next device interrupt or round-robin kick (100 ms by default).
+The PROM's wake-up survived that by accident: the second processor took INIT
+and the still-pending start-up IPI together after the spin, then ran its stub
+(in a model trace). Windows did not. The HAL builds a page directory
+with low memory identity-mapped, sends INIT and two start-up IPIs, waits a
+bounded time for the processor to report and then frees the directory. The
+second processor took its start-up IPI 7 to 15 ms after it was sent; when
+that was too late, the freed directory's first entry held a pool list pointer
+(``0x8047fdc0`` in Windows 2000), the processor's first fetch with paging on
+faulted, and the triple fault reset the machine to the PROM (model runs: reset
+in 11 of 20 boots of Windows 2000 and 10 of 20 of NT 4.0 on the 540, 8
+and 10 of 20 on the 320; the wait of about 15 ms is *inferred* from the
+latencies of passing and failing boots).
+
+So the machine ends the sender's turn when it sends a start-up IPI (an
+overlay on the local APIC's interrupt command register that forwards every
+access to the APIC) and sets the kick period to 1 s. A woken processor then
+runs its start-up before the sender resumes, as parallel processors would,
+and a kick seldom cuts it short (*approximation*: host scheduling only, no
+guest-visible register changes). Other IPIs keep the old turns: ending the
+sender's turn on every IPI handed the thread to a busy processor and stalled
+NT 4.0 at its boot screen. With the 100 ms kick, the PROM lost its second
+processor in 4 of 109 PROM-only boots. With both, no Windows 2000 or NT 4.0
+boot reset (80 boots, 20 per system and product; every NT 4.0 boot that
+started both processors reached the logon prompt) and 2 of 200 boots lost the
+PROM's second processor (2 of 80 Windows boots, 0 of 120 PROM-only boots;
+*observed*). Limits: a device interrupt inside the second processor's 2 to 3
+ms start-up still ends its turn (the *inferred* cause of those two), and two
+processors that spin on each other with no interrupt between them switch once
+a second. ``-accel tcg,thread=multi`` brings the
+PROM failure back. The Configuration row still reports "CPU count changed",
+"CPU core frequency changed" and "Memory configuration changed" on the first
+boot after a cold start, with one processor as well as two, because the
+model's CMOS starts erased; the next boot in the same run reports none of them
+(*observed*).
 
 One thread for both processors costs guests that spin on each other.
 SGI's Linux 2.6.0-test2 SMP kernel (booted through the PROM and arclx2)
@@ -686,14 +713,15 @@ processor (``-accel tcg,thread=multi``, one boot with the second
 processor found) the kernel passes that point. This is a race in the
 kernel that real parallel processors win (*inferred* from the kernel's
 code; a shorter ``rr-kick-period-ns`` of 1 ms passed in one boot and hung in
-another). The same runs show the kernel's APIC timer calibrating at twice
-the true rate (3961 MHz against 1980 MHz bus, 1000 MHz with threads) and
-"TSC skew" of 200 to 500 microseconds, because the processors take turns
-(*observed*, absent with threads, so not a Cobalt or time-stamp counter
-fault). The choice stays an *approximation*: threads lose the second
-processor in the PROM's wake-up wait, one thread loses guests that wait for
-each other. Linux needs ``thread=multi`` and a boot in which the PROM found
-both processors.
+another). Ending a turn on an IPI does not help, because clearing the gate
+sends none (*inferred*; not booted with that change). The same runs show the
+kernel's APIC timer calibrating at twice the true rate (3961 MHz against
+1980 MHz bus, 1000 MHz with threads) and "TSC skew" of 200 to 500
+microseconds, because the processors take turns (on the model; absent with
+threads, so not a Cobalt or time-stamp counter fault). The choice stays an
+*approximation*: threads lose the second processor in the PROM's wake-up
+wait, one thread loses guests that wait for each other. Linux needs
+``thread=multi`` and a boot in which the PROM found both processors.
 
 The HAL's calibration rendezvous writes the time-stamp counter to zero on every
 processor (MSR ``0x10``), so the processors' counters must agree. Whether they

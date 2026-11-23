@@ -602,9 +602,11 @@ static const uint8_t wake_stub[] = {
 #define WAKE_BOOT_AT 0x7c000
 #define WAKE_STUB_AT 0x71000
 #define WAKE_DONE 0x600d
+#define WAKE_SPIN_AT 0x94
 #define ENTRY(i) (0x1e02 + 20 * (i))
 
-static void smp_wake_boot(const Product *p, unsigned cpus)
+/* Returns the boot processor's ECX: what was left of the spin for 0xaa. */
+static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin)
 {
     g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
     g_autofree char *path = g_strdup_printf("%s/wake.bin", tmp_dir);
@@ -612,9 +614,12 @@ static void smp_wake_boot(const Product *p, unsigned cpus)
                                             "-bios %s", cpus, path);
     QTestState *qts;
     uint32_t sig[2];
+    g_autofree char *regs = NULL;
+    const char *ecx;
 
     memset(image, 0xff, FLASH_SIZE);
     memcpy(image + WAKE_BOOT_AT, wake_boot, sizeof(wake_boot));
+    stl_le_p(image + WAKE_BOOT_AT + WAKE_SPIN_AT, spin);
     memcpy(image + WAKE_STUB_AT, wake_stub, sizeof(wake_stub));
     /* The reset vector jumps to the boot code. */
     memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
@@ -636,8 +641,12 @@ static void smp_wake_boot(const Product *p, unsigned cpus)
                         qtest_readl(qts, ENTRY(0) + 8));
     }
     g_assert_cmphex(qtest_readb(qts, 0x506), ==, cpus > 1 ? 0xaa : 0);
+    regs = qtest_hmp(qts, "info registers");
+    ecx = strstr(regs, "ECX=");
+    g_assert_nonnull(ecx);
     qtest_quit(qts);
     unlink(path);
+    return g_ascii_strtoull(ecx + 4, NULL, 16);
 }
 
 /* The processor table the PROM reads has both processors, one of them alone. */
@@ -647,8 +656,21 @@ static void smp_wake(const void *data)
         g_test_skip("no TCG");
         return;
     }
-    smp_wake_boot(data, 1);
-    smp_wake_boot(data, 2);
+    smp_wake_boot(data, 1, 0x01000000);
+    smp_wake_boot(data, 2, 0x01000000);
+}
+
+/*
+ * The woken processor runs its stub before the boot processor's short spin
+ * ends, as parallel processors would, even though both share one TCG thread.
+ */
+static void smp_wake_prompt(const void *data)
+{
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
+        return;
+    }
+    g_assert_cmphex(smp_wake_boot(data, 2, 0x100000), !=, 0);
 }
 
 static void port61_refresh_toggles(const void *data)
@@ -794,7 +816,8 @@ int main(int argc, char **argv)
         { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },
         { "usb-frame-list", usb_frame_list_survives_reset },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
-        { "smp-wake", smp_wake }, { "smp-one-thread", smp_one_thread },
+        { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
+        { "smp-one-thread", smp_one_thread },
         { "port61-refresh", port61_refresh_toggles },
     };
     int ret;
