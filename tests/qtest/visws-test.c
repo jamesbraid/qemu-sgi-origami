@@ -485,6 +485,22 @@ static void wiring_usb(const void *data)
     qtest_quit(qts);
 }
 
+/* NT's USB driver writes the frame list base once, then resets the HC. */
+static void usb_frame_list_survives_reset(const void *data)
+{
+    QTestState *qts = start(data, "");
+
+    port_write(qts, cfg(0, 4, 2, A_F2_USBBA), 0x6101);
+    port_write(qts, cfg(0, 4, 2, A_F2_PCICMD), 0x0001);
+    qtest_outl(qts, 0x6108, 0x73f000);
+    qtest_outw(qts, 0x6100, 0x84);      /* global reset */
+    qtest_outw(qts, 0x6100, 0x80);
+    g_assert_cmphex(qtest_inl(qts, 0x6108), ==, 0x73f000);
+    qtest_outw(qts, 0x6100, 0x2);       /* host controller reset */
+    g_assert_cmphex(qtest_inl(qts, 0x6108), ==, 0x73f000);
+    qtest_quit(qts);
+}
+
 static void reset(const void *data)
 {
     const uint16_t ports[][2] = {
@@ -624,6 +640,7 @@ int main(int argc, char **argv)
         { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
         { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
         { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },
+        { "usb-frame-list", usb_frame_list_survives_reset },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
     };
     int ret;

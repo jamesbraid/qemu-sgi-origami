@@ -9,6 +9,8 @@
 #define TYPE_SGI_PIIX4 "sgi-piix4-isa"
 /* Its power management function, created by the device itself. */
 #define TYPE_SGI_PIIX4_PM "sgi-piix4-pm"
+/* Its USB function, created by the device itself. */
+#define TYPE_SGI_PIIX4_USB "sgi-piix4-usb-uhci"
 
 /* Named GPIO output "gpo": line n is GPO[n]. */
 #define SGI_PIIX4_GPO_LINES 31

@@ -449,7 +449,13 @@ only the primary), the lines the HAL uses. The IDE function raises no PCI pin
 (*approximation*). The USB function's interrupt pin is D, hardwired to ``0x04`` in its pin register
 (*established*, p. 106), and the board wires it to its own entry
 (*software expectation*). Function 3 has pin A (*established*, p. 120).
-The model's USB and IDE functions are the stock ones.
+The model's IDE function is the stock one. The USB function is the stock
+controller in a small subclass, in which a global or host controller reset
+leaves the frame list base register alone (*software expectation*: SGI's NT
+4.0 USB driver writes the base once, then resets the controller and starts the
+schedule without writing it again). Whether the part keeps the register is
+*unknown*: the datasheet's reset value is zero, and the driver's behaviour is
+the only evidence. A device reset still clears it.
 
 Port ``0x92`` and A20 belong to the board: the boot processor never writes the port,
 and the application processors set bit 1 (*software expectation*). The
