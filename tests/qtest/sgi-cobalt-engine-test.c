@@ -242,6 +242,30 @@ static void interrupt_and_chain(void)
     qtest_quit(qts);
 }
 
+static void trace_file(void)
+{
+    g_autofree char *path = g_strdup_printf("%s/trace", tmp_dir);
+    g_autofree char *args = g_strdup_printf("-global sgi-cobalt-engine.trace=%s",
+                                            path);
+    QTestState *qts = start(args);
+    g_autofree char *text = NULL;
+    uint32_t p[32];
+    size_t n = fill8(p, 0x21, 0, 0, 2, 2);
+
+    buffers(qts);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+    /* The guest's writes, the node it queued and where the engine stopped. */
+    g_assert_true(g_str_has_prefix(text, "# sgi-cobalt-engine trace 1\n"));
+    g_assert_nonnull(strstr(text, "\nW 10000 800\n"));
+    g_assert_nonnull(strstr(text, "\nN 0 80019 91aa0020 100000 80003020 0 "
+                                  "18e84020 21 "));
+    g_assert_nonnull(strstr(text, "\nS 80 20000000\n"));
+    unlink(path);
+}
+
 static void bad_pool(void)
 {
     QTestState *qts = start("");
@@ -317,6 +341,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
                    interrupt_and_chain);
+    qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
     qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
     qtest_add_func("/sgi-cobalt-engine/reset", reset);
     qtest_add_func("/sgi-cobalt-engine/migration", migration);

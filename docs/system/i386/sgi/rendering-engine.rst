@@ -255,6 +255,21 @@ holds every register, both tables and the vertices of a primitive in
 progress. The engine never runs between guest accesses, so a stream never
 holds a half-run node.
 
+Trace and replay
+================
+
+``-global sgi-cobalt-engine.trace=FILE`` writes a text trace of what the
+guest does to the engine. A ``W`` line is a guest write to the window, as
+hex offset and value. An ``N`` line is a node the engine walked: its
+position, its link word and the packet words after the header unit. An
+``S`` line is where the engine stopped and the cause bits then. A start
+or doorbell write is followed by its ``N`` lines and one ``S`` line. The
+tool ``rust/hw/i386/sgi/replay-tool.rs`` replays a trace against the model
+without a machine, reports where the replay stops somewhere the trace did
+not, lists what the model logged as unimplemented and can save the front
+buffer as an image. The aim is to capture the NT driver's streams from a
+boot and replay them against the decoder.
+
 Model limits
 ============
 

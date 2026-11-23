@@ -38,6 +38,7 @@ const FRONT: u32 = 2 << 19;
 struct Ram {
     bytes: Vec<u8>,
     log: Vec<(LogKind, String)>,
+    trace: Option<Vec<String>>,
 }
 
 impl Memory for Ram {
@@ -62,6 +63,16 @@ impl Memory for Ram {
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.log.push((kind, msg.to_string()));
     }
+
+    fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    fn trace(&mut self, line: &str) {
+        self.trace
+            .get_or_insert_with(Vec::new)
+            .push(line.to_string());
+    }
 }
 
 struct Rig {
@@ -78,11 +89,16 @@ impl Rig {
     /// A packet pool of one 1 MB tile, a screen of 3 tile columns of 512
     /// bytes with 64 KB tiles, and an 8 by 8 texture on one 4 KB page.
     fn new() -> Rig {
+        Rig::build(false)
+    }
+
+    fn build(trace: bool) -> Rig {
         let mut r = Rig {
             e: Engine::new(),
             ram: Ram {
                 bytes: vec![0; RAM],
                 log: Vec::new(),
+                trace: trace.then(Vec::new),
             },
             next_node: 0,
         };
@@ -847,4 +863,22 @@ fn the_cpu_window_reads_and_writes_the_front_buffer_linearly() {
     assert_eq!(back, [7; 4]);
     // Past the three tile columns of the descriptor there is nothing.
     assert!(!r.e.cpu_window(&mut r.ram, 3 * 512, &mut [0], true));
+}
+
+/// The trace of an 8-bit fill and the front buffer it drew, as a PPM of 8 by
+/// 4 pixels.
+pub fn recorded_fill() -> (String, Vec<u8>) {
+    let mut r = Rig::build(true);
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 0x77]);
+    p.extend(rect(0xa000_0000, 1, 1, 5, 3));
+    r.run(&p);
+    let mut ppm = b"P6\n8 4\n255\n".to_vec();
+    for y in 0..4 {
+        for x in 0..8 {
+            ppm.extend([r.get(1, x, y) as u8; 3]);
+        }
+    }
+    let log = r.ram.trace.take().unwrap().join("\n");
+    (log, ppm)
 }

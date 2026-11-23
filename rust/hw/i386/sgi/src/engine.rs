@@ -250,7 +250,15 @@ impl Engine {
         }
     }
 
+    /// A write from the guest.
     pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
+        if mem.tracing() {
+            mem.trace(&format!("W {off:x} {v:x}"));
+        }
+        self.write_reg(mem, off, v);
+    }
+
+    fn write_reg<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         match off {
             o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let e = &mut self.st.tlb[((o - TLB_BASE) / ENTRY_STRIDE) as usize];
@@ -294,7 +302,7 @@ impl Engine {
         }
     }
 
-    fn pool_surface(&self) -> Option<Surface<'_>> {
+    pub fn pool_surface(&self) -> Option<Surface<'_>> {
         Some(Surface::new(
             Desc::decode(self.st.desc[0] as u32)?,
             &self.st.tlb,
@@ -345,6 +353,13 @@ impl Engine {
     /// one asks to stop; the work is done before the register write that
     /// started it returns.
     fn run<M: Memory>(&mut self, mem: &mut M) {
+        self.walk(mem);
+        if mem.tracing() {
+            mem.trace(&format!("S {:x} {:x}", self.st.exec_pos, self.st.cause));
+        }
+    }
+
+    fn walk<M: Memory>(&mut self, mem: &mut M) {
         let mut executed = false;
         for _ in 0..MAX_NODES {
             if self.st.exec_pos == POS_NONE {
@@ -376,6 +391,13 @@ impl Engine {
                 return;
             }
             let words: Vec<u32> = data.chunks_exact(4).map(le32).collect();
+            if mem.tracing() {
+                let mut line = format!("N {:x} {link:x}", self.st.exec_pos);
+                for word in &words {
+                    line.push_str(&format!(" {word:x}"));
+                }
+                mem.trace(&line);
+            }
             self.exec_packets(mem, &words);
             self.release(mem, base);
             executed = true;
