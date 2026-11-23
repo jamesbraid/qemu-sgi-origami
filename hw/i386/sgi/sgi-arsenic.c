@@ -27,13 +27,10 @@
 
 /*
  * Register definitions: sgi-arsenic-regs.h, generated and copied unedited from
- * the cobalt repository at 9925373. Not in the generated file: the block size,
- * the revision, identification and colour map FIFO values this model returns.
+ * the cobalt repository. Not in the generated file: the block size this model
+ * allocates.
  */
 #define BLOCK_SIZE 0x81000
-#define CONTROL_REVISION 2
-#define ID_VALUE 0x666
-#define CMAP_FIFO_READY 0x3f
 
 struct SGIArsenicState {
     SysBusDevice parent_obj;
@@ -88,7 +85,7 @@ static void arsenic_frame_restart(SGIArsenicState *s)
 static void arsenic_retrace_update(SGIArsenicState *s)
 {
     qemu_set_irq(s->irq,
-                 !!(s->retrace & R_RETRACE_STATUS_FRAME_END_MASK));
+                 !!(s->retrace & R_ARS_RETRACE_STATUS_FRAME_END_MASK));
 }
 
 /* The frame ends and the retrace bit latches until software clears it. */
@@ -96,7 +93,7 @@ static void arsenic_frame_end(void *opaque)
 {
     SGIArsenicState *s = opaque;
 
-    s->retrace |= R_RETRACE_STATUS_FRAME_END_MASK;
+    s->retrace |= R_ARS_RETRACE_STATUS_FRAME_END_MASK;
     arsenic_retrace_update(s);
     arsenic_frame_arm(s);
 }
@@ -111,9 +108,9 @@ static void arsenic_trace_plane(SGIArsenicState *s)
         return;
     }
     code = sgi_arsenic_scanout_mode(s->reg, &m);
-    trace_sgi_arsenic_plane(s->reg[A_FRM_SIZE_TILE / 4],
-                            s->reg[A_FRM_SIZE_PIXEL / 4],
-                            s->reg[A_FRM_CONTROL / 4],
+    trace_sgi_arsenic_plane(s->reg[A_ARS_FRM_SIZE_TILE / 4],
+                            s->reg[A_ARS_FRM_SIZE_PIXEL / 4],
+                            s->reg[A_ARS_FRM_CONTROL / 4],
                             m.mode_word, code, m.width, m.height, m.bits,
                             m.linear, m.address);
 }
@@ -131,37 +128,37 @@ static uint64_t arsenic_read(void *opaque, hwaddr addr, unsigned size)
 
     /* 32-bit loads, and the byte loads that read a freeze or live bit. */
     if (!(size == 4 && !(addr & 3)) &&
-        !(size == 1 && (addr == A_VT_XY + 3 ||
-                        addr == A_OVR_INHWCTRL ||
-                        addr == A_FRM_INHWCTRL ||
-                        addr == A_DID_INHWCTRL + 2))) {
+        !(size == 1 && (addr == A_ARS_VT_XY + 3 ||
+                        addr == A_ARS_OVR_INHWCTRL ||
+                        addr == A_ARS_FRM_INHWCTRL ||
+                        addr == A_ARS_DID_INHWCTRL + 2))) {
         arsenic_unimp(addr, size, false);
         return 0;
     }
     val = s->reg[addr / 4];
     switch (addr & ~3) {
-    case A_CTRLSTAT:
-        val = (val & ~R_CTRLSTAT_CHIPID_MASK) | CONTROL_REVISION |
-              R_CTRLSTAT_BIT25_MASK;
+    case A_ARS_CTRLSTAT:
+        val = (val & ~R_ARS_CTRLSTAT_CHIPID_MASK) | ARS_CHIPID_REAL_320 |
+              R_ARS_CTRLSTAT_BIT25_MASK;
         break;
-    case A_ID:
-        val = ID_VALUE;
+    case A_ARS_ID:
+        val = ARS_ID_VALUE;
         break;
-    case A_BIST:
-        val = (val & ~R_BIST_FAIL_MASK) | R_BIST_DONE_MASK;
+    case A_ARS_BIST:
+        val = (val & ~R_ARS_BIST_FAIL_MASK) | R_ARS_BIST_DONE_MASK;
         break;
-    case A_I2C:
-    case A_I2CFP:
+    case A_ARS_I2C:
+    case A_ARS_I2CFP:
         /* No device: both lines read low. */
         val = 0;
         break;
-    case A_VT_XY:
-        val = (val & R_VT_XY_VT_FREEZE_MASK) |
-              ((val & R_VT_XY_VT_FREEZE_MASK ? s->frozen_line :
-                arsenic_line(s)) << R_VT_XY_Y_SHIFT);
+    case A_ARS_VT_XY:
+        val = (val & R_ARS_VT_XY_VT_FREEZE_MASK) |
+              ((val & R_ARS_VT_XY_VT_FREEZE_MASK ? s->frozen_line :
+                arsenic_line(s)) << R_ARS_VT_XY_Y_SHIFT);
         break;
-    case A_CM_FIFO:
-        val = CMAP_FIFO_READY;
+    case A_ARS_CM_FIFO:
+        val = ARS_COLOR_MAP_FIFO_FREE;
         break;
     }
     return extract32(val, (addr & 3) * 8, size * 8);
@@ -185,45 +182,45 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
         return;
     }
     switch (addr) {
-    case A_VT_XY:
-        if ((val & R_VT_XY_VT_FREEZE_MASK) &&
-            !(s->reg[addr / 4] & R_VT_XY_VT_FREEZE_MASK)) {
+    case A_ARS_VT_XY:
+        if ((val & R_ARS_VT_XY_VT_FREEZE_MASK) &&
+            !(s->reg[addr / 4] & R_ARS_VT_XY_VT_FREEZE_MASK)) {
             s->frozen_line = arsenic_line(s);
         }
-        val &= R_VT_XY_VT_FREEZE_MASK;
+        val &= R_ARS_VT_XY_VT_FREEZE_MASK;
         break;
-    case A_ID:
+    case A_ARS_ID:
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-arsenic: write to the identification word\n");
         return;
     }
     s->reg[addr / 4] = val;
     switch (addr) {
-    case A_OVR_CONTROL:
-        arsenic_follow(s, A_OVR_INHWCTRL,
-                       R_OVR_INHWCTRL_OVR_DMA_ENABLE_SHIFT,
-                       A_OVR_CONTROL,
-                       R_OVR_CONTROL_OVR_DMA_ENABLE_SHIFT);
+    case A_ARS_OVR_CONTROL:
+        arsenic_follow(s, A_ARS_OVR_INHWCTRL,
+                       R_ARS_OVR_INHWCTRL_OVR_DMA_ENABLE_SHIFT,
+                       A_ARS_OVR_CONTROL,
+                       R_ARS_OVR_CONTROL_OVR_DMA_ENABLE_SHIFT);
         break;
-    case A_FRM_CONTROL:
-        arsenic_follow(s, A_FRM_INHWCTRL,
-                       R_FRM_INHWCTRL_FRM_DMA_ENABLE_SHIFT,
-                       A_FRM_CONTROL,
-                       R_FRM_CONTROL_FRM_DMA_ENABLE_SHIFT);
+    case A_ARS_FRM_CONTROL:
+        arsenic_follow(s, A_ARS_FRM_INHWCTRL,
+                       R_ARS_FRM_INHWCTRL_FRM_DMA_ENABLE_SHIFT,
+                       A_ARS_FRM_CONTROL,
+                       R_ARS_FRM_CONTROL_FRM_DMA_ENABLE_SHIFT);
         arsenic_trace_plane(s);
         break;
-    case A_DID_CONTROL:
-        arsenic_follow(s, A_DID_INHWCTRL,
-                       R_DID_INHWCTRL_DID_DMA_ENABLE_SHIFT,
-                       A_DID_CONTROL,
-                       R_DID_CONTROL_DID_DMA_ENABLE_SHIFT);
+    case A_ARS_DID_CONTROL:
+        arsenic_follow(s, A_ARS_DID_INHWCTRL,
+                       R_ARS_DID_INHWCTRL_DID_DMA_ENABLE_SHIFT,
+                       A_ARS_DID_CONTROL,
+                       R_ARS_DID_CONTROL_DID_DMA_ENABLE_SHIFT);
         break;
-    case A_DOTCLOCK:
-    case A_VT_XYMAX:
+    case A_ARS_DOTCLOCK:
+    case A_ARS_VT_XYMAX:
         arsenic_frame_restart(s);
         break;
-    case A_FRM_SIZE_TILE:
-    case A_FRM_SIZE_PIXEL:
+    case A_ARS_FRM_SIZE_TILE:
+    case A_ARS_FRM_SIZE_PIXEL:
         arsenic_trace_plane(s);
         break;
     }

@@ -5,10 +5,6 @@
 
 use std::ffi::c_void;
 
-// Generated from the cobalt repository at 9925373, copied unedited. Its unused
-// enum re-exports and ovr_width_tile field fail -D warnings and clippy.
-#[rustfmt::skip]
-#[allow(unused_imports, clippy::module_inception)]
 mod regs;
 
 use regs::{
