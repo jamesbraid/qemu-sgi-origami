@@ -366,6 +366,44 @@ static void scan_out_tiled(void)
     qtest_quit(qts);
 }
 
+/* A 32 bit plane of 256 by 4 pixels, 0xRRGGBBxx, and a 640 by 480 tiled one. */
+static void scan_out_depths(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *rgb = NULL;
+    uint32_t pix = GUINT32_TO_LE(0x11223300);
+    uint16_t list[2 * 4] = { GUINT16_TO_LE(0x300), GUINT16_TO_LE(0x301) };
+    uint8_t idx = 5;
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, 0x48000, 0x17 | 1 << 10);
+    wr(qts, 0x30000, 0x40 | 2 << 13);
+    wr(qts, 0x30004, 4 << 16);
+    qtest_memwrite(qts, FB + 4 * 3, &pix, 4);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmpuint(w, ==, 256);
+    g_assert_cmpuint(h, ==, 4);
+    g_assert_cmphex(px(rgb, w, 3, 0), ==, 0x112233);
+
+    /* A partial second tile column: 1 column and 4 * 32 bytes is 640. */
+    wr(qts, 0x48000, 3 | 1 << 10);
+    wr(qts, 0x30000, 0x24);
+    wr(qts, 0x30004, 480 << 16);
+    wr(qts, 0x3000c, 0x1000000 | 1);
+    wr(qts, 0x50000 + 4 * 5, 0x0a0b0c00);
+    qtest_memwrite(qts, 0x1000000, list, sizeof(list));
+    qtest_memwrite(qts, 0x3010000 + 7 * 512 + 100, &idx, 1);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmpuint(w, ==, 640);
+    g_assert_cmpuint(h, ==, 480);
+    g_assert_cmphex(px(rgb, w, 512 + 100, 7), ==, 0x0a0b0c);
+    unlink(path);
+    qtest_quit(qts);
+}
+
 /* The retrace period follows the dot clock the guest programs. */
 static void dot_clock_frame(void)
 {
@@ -415,6 +453,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-out-linear", scan_out_linear);
     qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
     qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
+    qtest_add_func("/sgi-arsenic/scan-out-depths", scan_out_depths);
     qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);
     ret = g_test_run();

@@ -54,6 +54,12 @@ pub struct Mode {
     pub width: u32,
     pub height: u32,
     pub flags: u32,
+    /// Bits a pixel in memory.
+    pub bits: u32,
+    pub linear: u32,
+    /// The frame buffer, or the tile list when not linear.
+    pub address: u32,
+    pub mode_word: u32,
 }
 
 #[repr(C)]
@@ -70,6 +76,28 @@ pub struct Timing {
     pub lines: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Format {
+    /// 8-bit index.
+    Index,
+    /// 16 bits, red in 15:11, green in 10:6, blue in 5:1.
+    Rgba5,
+    /// 16 bits, red in 14:10, green in 9:5, blue in 4:0.
+    Argb5,
+    /// 32 bits, red in 31:24, green in 23:16, blue in 15:8.
+    Rgb8,
+}
+
+impl Format {
+    fn bytes(self) -> usize {
+        match self {
+            Format::Index => 1,
+            Format::Rgba5 | Format::Argb5 => 2,
+            Format::Rgb8 => 4,
+        }
+    }
+}
+
 struct Geometry {
     width: usize,
     height: usize,
@@ -77,6 +105,7 @@ struct Geometry {
     linear: bool,
     base: u64,
     mode_word: u32,
+    format: Format,
 }
 
 /// The mode the registers describe, or why they describe none.
@@ -84,9 +113,11 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     let ctl = reg[NORMAL_CTL];
     let size = reg[NORMAL_SIZE];
     let mut mode = Mode {
-        width: 0,
-        height: 0,
-        flags: 0,
+        linear: u32::from(ctl & 2 != 0),
+        address: ctl & !0x1ff,
+        bits: 8 << ((size >> 13) & 3),
+        mode_word: reg[MODE_WORDS],
+        ..Mode::default()
     };
     if reg[OVERLAY_CTL] & 1 != 0 {
         mode.flags |= FLAG_OVERLAY;
@@ -103,20 +134,22 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     let height = (reg[NORMAL_HEIGHT] >> 16) as usize;
     let width_bytes = whole * TILE_BYTES + remainder * 32;
     let width = width_bytes >> depth;
+    mode.width = width as u32;
+    mode.height = height as u32;
     if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
         return (MODE_BAD_SIZE, mode, None);
     }
-    mode.width = width as u32;
-    mode.height = height as u32;
-    if depth != 0 {
-        return (MODE_BAD_DEPTH, mode, None);
-    }
-    // No window-ID plane: every pixel takes the first mode word. Buffer
-    // mode 3 with an 8-bit index is the one format that is drawn.
-    let mode_word = reg[MODE_WORDS];
-    if mode_word & 3 != 3 || (mode_word >> 2) & 7 != 0 {
-        return (MODE_BAD_WORD, mode, None);
-    }
+    // No window-ID plane: every pixel takes the first mode word, which
+    // gives both buffers (3) and the pixel type.
+    let mode_word = mode.mode_word;
+    let format = match (depth, mode_word & 3, (mode_word >> 2) & 7) {
+        (0, 3, 0) => Format::Index,
+        (1, 3, 6) => Format::Rgba5,
+        (1, 3, 4) => Format::Argb5,
+        (2, 3, 5) => Format::Rgb8,
+        (3, ..) => return (MODE_BAD_DEPTH, mode, None),
+        _ => return (MODE_BAD_WORD, mode, None),
+    };
     let geometry = Geometry {
         width,
         height,
@@ -124,6 +157,7 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
         linear: ctl & 2 != 0,
         base: u64::from(ctl & !0x1ff),
         mode_word,
+        format,
     };
     (MODE_OK, mode, Some(geometry))
 }
@@ -164,25 +198,76 @@ fn snapshot(reg: &[u32], mode_word: u32) -> Vec<u32> {
     snap
 }
 
-/// Colour-map entry through the gamma map, as 0x00RRGGBB.
-fn lookup(reg: &[u32], mode_word: u32) -> [u32; 256] {
+/// What a pixel value becomes: the index through the colour map, or each
+/// channel on its own, and always through the gamma map unless bypassed.
+struct Colours {
+    index: [u32; 256],
+    red: [u32; 256],
+    green: [u32; 256],
+    blue: [u32; 256],
+}
+
+fn colours(reg: &[u32], mode_word: u32) -> Colours {
     let map = ((mode_word >> 5) & 31) as usize * 256;
     let bypass = mode_word & (1 << 10) != 0;
-    let mut lut = [0u32; 256];
-    for (i, out) in lut.iter_mut().enumerate() {
-        let entry = reg
-            .get(CMAP + map + i)
-            .copied()
-            .filter(|_| map + i < CMAP_ENTRIES);
-        let rgb = entry.unwrap_or(0) >> 8;
-        *out = if bypass {
-            rgb
+    let entry = |i: usize| {
+        if map + i < CMAP_ENTRIES {
+            reg[CMAP + map + i] >> 8
         } else {
-            let gamma = |c: u32| reg[GAMMA + (c & 0xff) as usize] >> 8;
-            (gamma(rgb >> 16) & 0xff0000) | (gamma(rgb >> 8) & 0x00ff00) | (gamma(rgb) & 0x0000ff)
-        };
+            0
+        }
+    };
+    // Byte `shift` of the gamma entry for a channel value.
+    let gamma = |c: u32, shift: u32| {
+        if bypass {
+            c & 0xff
+        } else {
+            (reg[GAMMA + (c & 0xff) as usize] >> shift) & 0xff
+        }
+    };
+    let mut out = Colours {
+        index: [0; 256],
+        red: [0; 256],
+        green: [0; 256],
+        blue: [0; 256],
+    };
+    for i in 0..256 {
+        let rgb = entry(i);
+        out.index[i] = gamma(rgb >> 16, 24) << 16 | gamma(rgb >> 8, 16) << 8 | gamma(rgb, 8);
+        // True-colour pixels go through the map one channel at a time when
+        // the mode word selects one.
+        let through = |shift: u32| if map != 0 { rgb >> shift } else { i as u32 };
+        out.red[i] = gamma(through(16), 24) << 16;
+        out.green[i] = gamma(through(8), 16) << 8;
+        out.blue[i] = gamma(through(0), 8);
     }
-    lut
+    out
+}
+
+fn expand5(v: u32) -> usize {
+    (v << 3 | v >> 2) as usize
+}
+
+/// One pixel of `format` from its little-endian bytes, as 0x00RRGGBB.
+fn pixel(format: Format, c: &Colours, src: &[u8]) -> u32 {
+    match format {
+        Format::Index => c.index[usize::from(src[0])],
+        Format::Rgba5 | Format::Argb5 => {
+            let p = u32::from(u16::from_le_bytes([src[0], src[1]]));
+            let (r, g, b) = if format == Format::Rgba5 {
+                (p >> 11, p >> 6, p >> 1)
+            } else {
+                (p >> 10, p >> 5, p)
+            };
+            c.red[expand5(r & 31)] | c.green[expand5(g & 31)] | c.blue[expand5(b & 31)]
+        }
+        Format::Rgb8 => {
+            let p = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+            c.red[(p >> 24) as usize]
+                | c.green[(p >> 16 & 255) as usize]
+                | c.blue[(p >> 8 & 255) as usize]
+        }
+    }
 }
 
 /// Draw the cursor over one row. Glyph value 0 is transparent, and the
@@ -288,6 +373,7 @@ impl Scanout {
             return Err(());
         };
         let (w, h) = (g.width, g.height);
+        let bytes = g.format.bytes();
         if dst.len() < w * h {
             return Err(());
         }
@@ -295,26 +381,26 @@ impl Scanout {
         let all = !self.valid || self.dims != (w, h) || snap != self.snap;
         if all {
             self.raw.clear();
-            self.raw.resize(w * h, 0);
+            self.raw.resize(w * h * bytes, 0);
         }
-        let lut = lookup(reg, g.mode_word);
+        let colours = colours(reg, g.mode_word);
         let mut buf = vec![0u8; g.columns * TILE_BYTES];
         let mut tiles = Vec::new();
         let mut tile_row = usize::MAX;
         let mut dirty: Option<(u32, u32)> = None;
         for y in 0..h {
-            let row = &mut buf[..w];
+            let row = &mut buf[..w * bytes];
             if !fetch_row(&g, y, &mut tiles, &mut tile_row, &mut *read, row) {
                 row.fill(0);
             }
-            let kept = &mut self.raw[y * w..(y + 1) * w];
+            let kept = &mut self.raw[y * w * bytes..(y + 1) * w * bytes];
             if !all && *kept == *row {
                 continue;
             }
             kept.copy_from_slice(row);
             let out = &mut dst[y * w..(y + 1) * w];
-            for (px, idx) in out.iter_mut().zip(row.iter()) {
-                *px = lut[usize::from(*idx)];
+            for (px, src) in out.iter_mut().zip(row.chunks_exact(bytes)) {
+                *px = pixel(g.format, &colours, src);
             }
             cursor_row(reg, y, out);
             dirty = Some((dirty.map_or(y as u32, |d| d.0), y as u32));
@@ -444,10 +530,59 @@ mod tests {
         prom(&mut reg);
         let (code, mode, _) = geometry(&reg);
         assert_eq!((code, mode.width, mode.height), (MODE_OK, 1024, 768));
+        // A 16-bit plane needs a 16-bit pixel type in the mode word.
         reg[NORMAL_SIZE] |= 1 << 13;
+        assert_eq!(geometry(&reg).0, MODE_BAD_WORD);
+        reg[NORMAL_SIZE] |= 2 << 13;
         assert_eq!(geometry(&reg).0, MODE_BAD_DEPTH);
         reg[NORMAL_SIZE] = 0x40 | 0x10;
         assert_eq!(geometry(&reg).1.width, 1024 + 512);
+    }
+
+    #[test]
+    fn tiled_640_by_480_as_nt_programs_it() {
+        let mut reg = block();
+        reg[NORMAL_SIZE] = 0x24;
+        reg[NORMAL_HEIGHT] = 480 << 16;
+        reg[NORMAL_CTL] = 0x86_9001;
+        reg[MODE_WORDS] = 3;
+        let (code, mode, g) = geometry(&reg);
+        assert_eq!(
+            (code, mode.width, mode.height, mode.linear),
+            (MODE_OK, 640, 480, 0)
+        );
+        assert_eq!((mode.address, mode.bits), (0x86_9000, 8));
+        assert_eq!(g.unwrap().columns, 2);
+    }
+
+    #[test]
+    fn true_colour_planes() {
+        let mut reg = block();
+        prom(&mut reg);
+        for i in 0..256 {
+            reg[GAMMA + i] = i as u32 * 0x0101_0100;
+        }
+        // 32 bits a pixel: 0xRRGGBBxx, 256 pixels over 1024 bytes.
+        reg[NORMAL_SIZE] = 0x40 | 2 << 13;
+        reg[NORMAL_HEIGHT] = 2 << 16;
+        reg[MODE_WORDS] = 0x17;
+        let mut mem = vec![0u8; 0x2000000 + 4096];
+        mem[0x2000000..0x2000004].copy_from_slice(&0x1122_3300u32.to_le_bytes());
+        let mut sc = Scanout::default();
+        let mut dst = vec![0u32; 256 * 2];
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!(dst[0], 0x0011_2233);
+        // 16 bits, red in 15:11, green in 10:6, blue in 5:1: white and red.
+        reg[NORMAL_SIZE] = 0x40 | 1 << 13;
+        reg[MODE_WORDS] = 0x1b;
+        mem[0x2000000..0x2000004].copy_from_slice(&[0xfe, 0xff, 0x00, 0xf8]);
+        dst = vec![0u32; 512 * 2];
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!((dst[0], dst[1]), (0x00ff_ffff, 0x00ff_0000));
+        // As ARGB5 the same bits are one lower.
+        reg[MODE_WORDS] = 0x13;
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!(dst[1], 0x00f7_0000);
     }
 
     #[test]
@@ -493,9 +628,8 @@ mod tests {
         reg[GAMMA + 0x0a] = 0xf000_0000;
         reg[GAMMA + 0x14] = 0x00e0_0000;
         reg[GAMMA + 0x1e] = 0x0000_d000;
-        let lut = lookup(&reg, 3);
-        assert_eq!(lut[1], 0x00f0_e0d0);
-        assert_eq!(lookup(&reg, 3 | 1 << 10)[1], 0x000a_141e);
+        assert_eq!(colours(&reg, 3).index[1], 0x00f0_e0d0);
+        assert_eq!(colours(&reg, 3 | 1 << 10).index[1], 0x000a_141e);
     }
 
     #[test]

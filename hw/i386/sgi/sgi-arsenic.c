@@ -19,6 +19,7 @@
 #include "system/memory.h"
 #include "ui/console.h"
 #include "ui/surface.h"
+#include "trace.h"
 #include "sgi-arsenic.h"
 
 #define BLOCK_SIZE 0x81000
@@ -32,6 +33,8 @@
 #define R_TOTALS 0x10004
 #define R_OVERLAY_LIVE 0x20004
 #define R_OVERLAY 0x20008
+#define R_NORMAL_SIZE 0x30000
+#define R_NORMAL_HEIGHT 0x30004
 #define R_NORMAL_LIVE 0x30008
 #define R_NORMAL 0x3000c
 #define R_DID_LIVE 0x40000
@@ -108,6 +111,22 @@ static void arsenic_frame_end(void *opaque)
     s->retrace |= RETRACE_FRAME;
     arsenic_retrace_update(s);
     arsenic_frame_arm(s);
+}
+
+/* What the plane registers describe, for a trace of the guest's mode sets. */
+static void arsenic_trace_plane(SGIArsenicState *s)
+{
+    SGIArsenicMode m;
+    uint32_t code;
+
+    if (!trace_event_get_state_backends(TRACE_SGI_ARSENIC_PLANE)) {
+        return;
+    }
+    code = sgi_arsenic_scanout_mode(s->reg, &m);
+    trace_sgi_arsenic_plane(s->reg[R_NORMAL_SIZE / 4],
+                            s->reg[R_NORMAL_HEIGHT / 4], s->reg[R_NORMAL / 4],
+                            m.mode_word, code, m.width, m.height, m.bits,
+                            m.linear, m.address);
 }
 
 static void arsenic_unimp(hwaddr addr, unsigned size, bool write)
@@ -191,6 +210,7 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case R_NORMAL:
         arsenic_follow(s, R_NORMAL_LIVE, 0, R_NORMAL, 0);
+        arsenic_trace_plane(s);
         break;
     case R_DID:
         arsenic_follow(s, R_DID_LIVE, 16, R_DID, 16);
@@ -198,6 +218,10 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
     case R_PLL:
     case R_TOTALS:
         arsenic_frame_restart(s);
+        break;
+    case R_NORMAL_SIZE:
+    case R_NORMAL_HEIGHT:
+        arsenic_trace_plane(s);
         break;
     }
 }

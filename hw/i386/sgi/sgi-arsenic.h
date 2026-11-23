@@ -37,6 +37,10 @@ enum {
 
 typedef struct SGIArsenicMode {
     uint32_t width, height, flags;
+    uint32_t bits;          /* a pixel in memory */
+    uint32_t linear;
+    uint32_t address;       /* the frame buffer, or the tile list */
+    uint32_t mode_word;
 } SGIArsenicMode;
 
 typedef struct SGIArsenicRows {
