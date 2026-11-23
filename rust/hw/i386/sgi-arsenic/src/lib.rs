@@ -293,6 +293,11 @@ fn pixel(format: Format, c: &Colours, src: &[u8]) -> u32 {
     }
 }
 
+/// A 12-bit two's complement field, sign-extended from bit 11 (inferred).
+fn signed12(v: u32) -> i32 {
+    (v ^ 0x800) as i32 - 0x800
+}
+
 /// Draw the cursor over one row. Glyph value 0 is transparent, and the
 /// cursor does not go through the gamma map.
 fn cursor_row(reg: &[u32], y: usize, row: &mut [u32]) {
@@ -301,8 +306,8 @@ fn cursor_row(reg: &[u32], y: usize, row: &mut [u32]) {
         return;
     }
     let pos = reg[CRS_POS];
-    let cx = i32::from(pos as u16 as i16);
-    let cy = i32::from((pos >> 16) as u16 as i16);
+    let cx = signed12(crs_pos::x::get(pos));
+    let cy = signed12(crs_pos::y::get(pos));
     let colour = |index: usize| reg[CRS_CMAP + index - 1] >> crs_cmap::blue::SHIFT;
     let y = y as i32;
     if crs_ctl::bit1::get(ctl) != 0 {
@@ -724,6 +729,34 @@ mod tests {
         let mut off = vec![0x99u32; 16];
         cursor_row(&reg, 2, &mut off);
         assert_eq!(off, vec![0x99; 16]);
+    }
+
+    #[test]
+    fn cursor_position_is_12_bit_signed() {
+        let mut reg = block();
+        reg[CRS_CTL] = 1;
+        reg[CRS_CMAP] = 0x1100_0000;
+        reg[CRS_CMAP + 1] = 0x0000_2200;
+        reg[CRS_CMAP + 2] = 0x0000_3300;
+        reg[GLYPH] = 0b01_10_11_00 << 24;
+        // x = -2: pixels 2 and 3 of the glyph land on columns 0 and 1.
+        reg[CRS_POS] = 0xffe;
+        let mut row = vec![0x99u32; 8];
+        cursor_row(&reg, 0, &mut row);
+        assert_eq!(row[..3], [0x33, 0x99, 0x99]);
+        // y = -1: glyph row 1 is the first visible row.
+        reg[GLYPH + 2] = 0b11_00_00_00 << 24;
+        reg[CRS_POS] = 0xfff << 16 | 4;
+        row = vec![0x99u32; 8];
+        cursor_row(&reg, 0, &mut row);
+        assert_eq!(row[4..6], [0x33, 0x99]);
+        // The park value is -32 in both fields: the cursor is off screen.
+        reg[CRS_POS] = 0x0fe0_0fe0;
+        for y in 0..40 {
+            row = vec![0x99u32; 64];
+            cursor_row(&reg, y, &mut row);
+            assert_eq!(row, vec![0x99; 64]);
+        }
     }
 
     #[test]

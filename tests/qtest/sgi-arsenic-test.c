@@ -334,6 +334,21 @@ static void scan_out_cursor(void)
     g_free(rgb);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmphex(px(rgb, w, 100, 20), ==, 0);
+    /* Both fields are 12-bit signed: -2, -1 puts glyph row 1 pixel 2 at 0,0. */
+    wr(qts, ARS_CRS_GLYPH_OFFSET + 2 * ARS_CRS_GLYPH_STRIDE, 0x6c000000);
+    wr(qts, ARS_CRS_POS_OFFSET,
+       (-1 & ARS_CRS_POS_Y_MASK) << ARS_CRS_POS_Y_SHIFT |
+       (-2 & ARS_CRS_POS_X_MASK) << ARS_CRS_POS_X_SHIFT);
+    wr(qts, ARS_CRS_CTL_OFFSET, ARS_CRS_CTL_SHOW_INPLACE);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 0, 0), ==, 0x0000ff);
+    g_assert_cmphex(px(rgb, w, 1, 0), ==, 0);
+    /* The parked value is -32 in each field and shows nothing. */
+    wr(qts, ARS_CRS_POS_OFFSET, ARS_CURSOR_PARK_POS);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 0, 0), ==, 0);
     unlink(path);
     qtest_quit(qts);
 }
