@@ -2625,6 +2625,19 @@ static void mgras_test_get_busy_ns(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &ns, errp);
 }
 
+static void mgras_test_get_route(Object *obj, Visitor *v, const char *name,
+                                 void *opaque, Error **errp)
+{
+    size_t n = sgi_mgras_route_counts(NULL, NULL, 0);
+    g_autofree const char **names = g_new(const char *, n);
+    g_autofree uint64_t *counts = g_new(uint64_t, n);
+    uint64_t count;
+
+    sgi_mgras_route_counts(names, counts, n);
+    count = counts[GPOINTER_TO_SIZE(opaque)];
+    visit_type_uint64(v, name, &count, errp);
+}
+
 /* Host-only qtest: frames lent to GPU viewers. */
 static void mgras_test_get_lent(Object *obj, Visitor *v, const char *name,
                                 void *opaque, Error **errp)
@@ -2664,6 +2677,26 @@ static void mgras_test_set_mark_after_wait(Object *obj, bool value,
                                            Error **errp)
 {
     SGI_MGRAS(obj)->test_mark_after_wait = value;
+}
+
+/*
+ * One counter per glDrawPixels route, named as the engine does, with dashes.
+ * The counts are process-wide: every MGRAS device here reports the same.
+ */
+static void mgras_test_add_routes(Object *obj)
+{
+    size_t n = sgi_mgras_route_counts(NULL, NULL, 0);
+    g_autofree const char **names = g_new(const char *, n);
+    g_autofree uint64_t *counts = g_new(uint64_t, n);
+
+    sgi_mgras_route_counts(names, counts, n);
+    for (size_t i = 0; i < n; i++) {
+        g_autofree char *prop = g_strdelimit(
+            g_strdup_printf("x-test-route-%s", names[i]), " ", '-');
+
+        object_property_add(obj, prop, "uint64", NULL, mgras_test_get_route,
+                            NULL, NULL, GSIZE_TO_POINTER(i));
+    }
 }
 
 static void mgras_instance_init(Object *obj)
@@ -2706,6 +2739,7 @@ static void mgras_instance_init(Object *obj)
     object_property_add_uint32_ptr(obj, "x-test-compose-delay-ms",
                                    &s->test_compose_delay_ms,
                                    OBJ_PROP_FLAG_READWRITE);
+    mgras_test_add_routes(obj);
     object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
