@@ -8,6 +8,7 @@ ia64_ss.add(files(
   'exec-access.c',
   'gdbstub.c',
   'arch/alat.c',
+  'arch/alat-log.c',
   'arch/cache-array.c',
   'arch/exception.c',
   'arch/fp.c',

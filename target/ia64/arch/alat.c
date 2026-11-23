@@ -16,6 +16,7 @@
 #include "exec/cpu-common.h"
 #include "system/physmem.h"
 #include "arch/arch.h"
+#include "alat-log.h"
 
 #define IA64_ROTATING_FR_BASE 32
 
@@ -59,13 +60,6 @@ static void ia64_alat_clear(CPUIA64State *env)
     ia64_store_watch_update(env);
 }
 
-/*
- * Each CPU logs its recent stores' physical ranges under an odd-while-in-flight
- * sequence; another CPU replays them into its own ALAT.
- */
-#define IA64_ALAT_LOG_ANY 0            /* size 0: range unknown */
-#define IA64_ALAT_LOG_NONE UINT64_MAX  /* pa: the scope changed no memory */
-
 static bool ia64_ranges_overlap(uint64_t start, uint64_t size,
                                 uint64_t other_start, uint64_t other_size);
 
@@ -88,9 +82,19 @@ static bool ia64_alat_invalidate_overlap(CPUIA64State *env, uint64_t pa,
     return hit;
 }
 
+/* The log's sink: drop what another CPU's store to [pa, pa + size) hits. */
+static bool ia64_alat_sink_store(void *opaque, uint64_t pa, uint64_t size)
+{
+    CPUIA64State *env = opaque;
+
+    return env->alat_state.alat_active_count != 0 &&
+           ia64_alat_invalidate_overlap(env, pa, size);
+}
+
 /* Apply other CPUs' stores; true if any entry was lost. */
 static bool ia64_alat_sync_remote(CPUIA64State *env)
 {
+    const IA64AlatSink sink = { env, ia64_alat_sink_store };
     CPUState *self = env_cpu(env);
     CPUState *cs;
     bool lost = false;
@@ -100,57 +104,16 @@ static bool ia64_alat_sync_remote(CPUIA64State *env)
 
     CPU_FOREACH(cs) {
         IA64CPU *cpu = ia64_cpu_from_cpu_state(cs);
-        uint64_t seq, seen, count, k;
-        unsigned inflight;
-        bool clear = false;
 
-        if (cs == self) {
-            continue;
-        }
-        seq = qatomic_load_acquire(&cpu->alat_write_sequence);
-        seen = env_archcpu(env)->alat_seen_sequence[cs->cpu_index];
-        if (seq == seen) {
-            continue;
-        }
-        /* An odd sequence has logged its range; replay it, and again later. */
-        inflight = seq & 1;
-        seq &= ~1ULL;
-        count = (seq - seen) / 2 + inflight;
-        if (count > IA64_ALAT_STORE_LOG) {
-            clear = true;
-        }
-        for (k = 0; !clear && k < count; k++) {
-            uint64_t slot = ((seen / 2) + k) % IA64_ALAT_STORE_LOG;
-            uint64_t pa = qatomic_read(&cpu->alat_store_log[slot].pa);
-            uint32_t size = qatomic_read(&cpu->alat_store_log[slot].size);
-
-            if (size == IA64_ALAT_LOG_ANY) {
-                clear = true;
-            } else if (pa != IA64_ALAT_LOG_NONE &&
-                       env->alat_state.alat_active_count != 0 &&
-                       ia64_alat_invalidate_overlap(env, pa, size)) {
-                lost = true;
-            }
-        }
-        /*
-         * A writer that lapped the log while we read it: replay is unsafe.
-         * It fills slot seen/2 for store seen/2 + LOG before it publishes the
-         * odd sequence, so even a completed count of LOG may have lost it.
-         */
-        if (!clear) {
-            uint64_t now;
-
-            smp_rmb();          /* the slot reads above, then the recheck */
-            now = qatomic_load_acquire(&cpu->alat_write_sequence);
-            clear = (now + 1) / 2 - seen / 2 >= IA64_ALAT_STORE_LOG;
-        }
-        if (clear) {
+        if (cs != self &&
+            ia64_alat_log_replay(&cpu->alat_log,
+                                 &env_archcpu(env)->alat_seen_sequence[
+                                     cs->cpu_index], &sink, &lost)) {
             if (env->alat_state.alat_active_count != 0) {
                 lost = true;
             }
             ia64_alat_clear(env);
         }
-        env_archcpu(env)->alat_seen_sequence[cs->cpu_index] = seq & ~1ULL;
     }
     return lost;
 }
@@ -449,13 +412,11 @@ void ia64_alat_notify_store(CPUIA64State *env)
     ia64_alat_invala(env);
 }
 
-/* Log the range before publishing the odd sequence, so others know it. */
 void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size)
 {
     IA64CPU *cpu = ia64_cpu_from_cpu_state(env_cpu(env));
-    uint64_t sequence;
     uint64_t pa = 0;
-    uint32_t logged = IA64_ALAT_LOG_ANY;
+    bool probed = false;
 
     /*
      * An I/O store under icount restarts its instruction in a new block
@@ -463,8 +424,6 @@ void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size)
      */
     ia64_alat_write_abort(env);
     env->alat_state.write_active = true;
-    sequence = qatomic_read(&cpu->alat_write_sequence);
-    g_assert(!(sequence & 1));
     /* Only another CPU reads the log, so a lone CPU skips the translation. */
     if (cpu->has_peers && size) {
         CPUTLBEntryFull *full;
@@ -475,38 +434,20 @@ void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size)
                                 cpu_mmu_index(env_cpu(env), false), true,
                                 &host, &full, 0) & TLB_INVALID_MASK)) {
             pa = full->phys_addr | (addr & ~TARGET_PAGE_MASK);
-            logged = size;
+            probed = true;
         }
     }
-    qatomic_set(&cpu->alat_store_log[(sequence / 2) % IA64_ALAT_STORE_LOG].pa,
-                pa);
-    qatomic_set(&cpu->alat_store_log[(sequence / 2) % IA64_ALAT_STORE_LOG].size,
-                logged);
-    /* The log slot is visible before the odd sequence that names it, */
-    smp_wmb();
-    qatomic_set(&cpu->alat_write_sequence, sequence + 1);
-    /* and the odd sequence before the faultable RAM store. */
-    smp_wmb();
+    ia64_alat_log_begin(&cpu->alat_log, cpu->has_peers, probed, pa, size);
 }
 
-/* Publish completion; a canceled scope changed no memory, so say so. */
+/* Close the log entry; a canceled scope changed no memory. */
 static void ia64_alat_write_take_token(CPUIA64State *env, bool changed)
 {
     IA64CPU *cpu = ia64_cpu_from_cpu_state(env_cpu(env));
-    uint64_t sequence = qatomic_read(&cpu->alat_write_sequence);
 
     g_assert(env->alat_state.write_active);
-    g_assert(sequence & 1);
     env->alat_state.write_active = false;
-    if (!changed) {
-        qatomic_set(&cpu->alat_store_log[(sequence / 2) %
-                                         IA64_ALAT_STORE_LOG].pa,
-                    IA64_ALAT_LOG_NONE);
-        qatomic_set(&cpu->alat_store_log[(sequence / 2) %
-                                         IA64_ALAT_STORE_LOG].size, 1);
-    }
-    /* Publish completion only after the RAM store is visible. */
-    qatomic_store_release(&cpu->alat_write_sequence, sequence + 1);
+    ia64_alat_log_end(&cpu->alat_log, changed);
 }
 
 static void ia64_alat_write_finish(CPUIA64State *env, uint64_t addr,

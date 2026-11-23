@@ -3,9 +3,8 @@ testblock = declare_dependency(dependencies: [block], sources: 'iothread.c')
 
 # Unit tests selected by the SGI Meson suite, listed by test name.
 fork_unit_tests = [
-  'test-net-crc', 'test-i960', 'test-ia64-decode', 'test-mips-cp0-cause',
-  'test-sgi-l1-frame',
-  'test-sgi-sn2-l1',
+  'test-net-crc', 'test-i960', 'test-ia64-decode', 'test-ia64-alat-log',
+  'test-mips-cp0-cause', 'test-sgi-l1-frame', 'test-sgi-sn2-l1',
   'test-onewire', 'test-i2c-masters', 'test-i2c-wire', 'test-crime-texture',
   'test-sgi-o2000-module-mgmt', 'test-sgi-o2000-module-mgmt-real',
   'test-sgi-router', 'test-sn0-fabric-routed', 'test-sgi-net-port',
@@ -68,6 +67,7 @@ tests = {
   'test-i960': ['../../hw/coproc/i960/i960.c', migration, io],
   'test-ia64-decode': ['../../target/ia64/decoder.c',
                        '../../target/ia64/decode/decode.c'],
+  'test-ia64-alat-log': ['../../target/ia64/arch/alat-log.c'],
   'test-mips-cp0-cause': [],
   'rcutorture': [],
   'test-rcu-list': [],
