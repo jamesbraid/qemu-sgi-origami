@@ -23,9 +23,7 @@
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_bridge.h"
 #include "hw/misc/sgi-sonic-hdsp.h"
-#ifdef CONFIG_DSP56300_JIT
 #include "sgi-sonic-hdsp-jit.h"
-#endif
 #ifndef CONFIG_DSP56300_JIT
 #define sonic_dsp_jit_clear_idle(...) ((void)0)
 #define sonic_dsp_jit_set_halt(...) ((void)0)
@@ -35,31 +33,9 @@
 #define sonic_dsp_jit_cycles(...) 0u
 #define sonic_dsp_jit_block_cycles(...) 0u
 #define sonic_dsp_jit_steps(...) 0u
-#define sonic_dsp_jit_exit_reason(...) 0u
+#define sonic_dsp_jit_exit_reason(...) SONIC_DSP_JIT_BUDGET
 #define sonic_dsp_jit_idle_period(...) 0u
 #define sonic_dsp_jit_set_step_below(...) ((void)0)
-#endif
-#ifndef CONFIG_DSP56300_JIT
-#define sonic_dsp_jit_cycles(...) 0u
-#define sonic_dsp_jit_exit_reason(...) 0u
-#define sonic_dsp_jit_idle_period(...) 0u
-#define sonic_dsp_jit_set_step_below(...) ((void)0)
-#endif
-#ifndef CONFIG_DSP56300_JIT
-#define sonic_dsp_jit_cycles(...) 0u
-#define sonic_dsp_jit_exit_reason(...) 0u
-#define sonic_dsp_jit_idle_period(...) 0u
-#define sonic_dsp_jit_set_step_below(...) ((void)0)
-#endif
-#ifndef CONFIG_DSP56300_JIT
-#define sonic_dsp_jit_cycles(...) 0u
-#define sonic_dsp_jit_exit_reason(...) 0u
-#define sonic_dsp_jit_idle_period(...) 0u
-#define sonic_dsp_jit_set_step_below(...) ((void)0)
-#endif
-#ifndef CONFIG_DSP56300_JIT
-#define sonic_dsp_jit_cycles(...) 0u
-#define sonic_dsp_jit_exit_reason(...) 0u
 #endif
 #include "migration/vmstate.h"
 #include "migration/blocker.h"
@@ -2844,18 +2820,19 @@ static uint64_t dsp_exact_segment(SonicHDSPDSPState *s, uint64_t pos)
 static int32_t dsp_exact_refill(SonicHDSPDSPState *s)
 {
     uint64_t pos = dsp_pos(s), nxt;
-    unsigned why = sonic_dsp_jit_exit_reason(s->jit);
+    SonicDspJitExit why = sonic_dsp_jit_exit_reason(s->jit);
 
     qatomic_inc(&s->hub->dsp_refills);
     dsp_exact_tick(s, pos);
-    if (why == 1 || why == 4 || pos >= s->exact_goal) {
+    if (why == SONIC_DSP_JIT_IDLE || why == SONIC_DSP_JIT_HALT ||
+        pos >= s->exact_goal) {
         return 0;
     }
-    if (why == 3) {
+    if (why == SONIC_DSP_JIT_STOP) {
         s->run_pos0 += s->exact_goal - pos;
         return 0;
     }
-    if (why == 2) {
+    if (why == SONIC_DSP_JIT_WAIT) {
         nxt = MIN(s->exact_goal, dsp_exact_next_stop(s, pos));
         s->run_pos0 += nxt - pos;
         dsp_exact_tick(s, nxt);
@@ -2866,7 +2843,7 @@ static int32_t dsp_exact_refill(SonicHDSPDSPState *s)
     }
     /* Peers on other threads may pass what it has run. */
     qatomic_store_release(&s->sched_pub, pos << 1);
-    if (why == 2) {
+    if (why == SONIC_DSP_JIT_WAIT) {
         return 1;
     }
     dsp_exact_watch_reset(s);
@@ -2886,7 +2863,7 @@ static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
         uint64_t nxt = dsp_exact_segment(s, pos);
         uint32_t cc0 = sonic_dsp_jit_cycles(s->jit);
         uint64_t steps0 = sonic_dsp_jit_steps(s->jit);
-        unsigned why;
+        SonicDspJitExit why;
 
         dsp_exact_watch_reset(s);
         s->run_pos0 = pos;
@@ -2900,15 +2877,16 @@ static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
             break;
         }
         why = sonic_dsp_jit_exit_reason(s->jit);
-        if (why == 4 || why == 3) {
+        if (why == SONIC_DSP_JIT_HALT || why == SONIC_DSP_JIT_STOP) {
             pos = MAX(pos, s->exact_goal);
-        } else if (why == 1 && dsp_exact_loop_read_timer(s)) {
+        } else if (why == SONIC_DSP_JIT_IDLE &&
+                   dsp_exact_loop_read_timer(s)) {
             qatomic_inc(&s->hub->dsp_park_timer_refused);
-        } else if (why == 1 && dsp_exact_loop_read(s, s->read_periph2,
-                                                   s->periph_cc2)) {
+        } else if (why == SONIC_DSP_JIT_IDLE &&
+                   dsp_exact_loop_read(s, s->read_periph2, s->periph_cc2)) {
             /* A wake could not tell which of the two reads sees it first. */
             qatomic_inc(&s->hub->dsp_park_periph_refused);
-        } else if (why == 1) {
+        } else if (why == SONIC_DSP_JIT_IDLE) {
             bool periph = dsp_exact_loop_read(s, s->read_periph, s->periph_cc);
             bool dma = dsp_dma_enabled(s);
 

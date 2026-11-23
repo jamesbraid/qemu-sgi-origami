@@ -1,0 +1,987 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+index b27bbc9..57d0911 100644
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -109,6 +109,17 @@ typedef uint32_t Dsp56300Reg;
+ 
+ /**
+  * Opaque handle to a DSP instance with JIT engine.
++ *
++ * While `dsp56300_run` or `dsp56300_step` is live on a core (compiled
++ * code, a memory callback or the refill hook is running, or the embedder
++ * keeps the run suspended there), any entry point may be called on that
++ * core except `dsp56300_destroy`, `dsp56300_reset`, `dsp56300_step`,
++ * `dsp56300_run`, `dsp56300_set_state`, `dsp56300_invalidate_cache`,
++ * `dsp56300_dump_profile` and `dsp56300_enable_perf_map`. The others act
++ * through the pointer the run loop publishes in `live`. Destroy, reset,
++ * set_state and invalidate_cache abort if called so, as they free or
++ * replace what the run is using. A callback that P code is fetched
++ * through for stepping or compiling must not call into the core.
+  */
+ typedef struct Dsp56300Jit Dsp56300Jit;
+ 
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+index 2428586..c5a7253 100644
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -52,10 +52,13 @@ pub enum CReg {
+ }
+ 
+ use dsp56300_emu::core::{
+-    DspState, InterruptState, MemSpace, MemoryMap, MemoryRegion, PowerState, RegionKind,
++    DspState, InterruptState, LiveRun, MemSpace, MemoryMap, MemoryRegion, PowerState, RegionKind,
++    read_memory_raw, write_memory_raw,
+ };
+ use dsp56300_emu::jit::{JitEngine, JitStats};
+ use std::ffi::c_void;
++use std::ptr::{addr_of, addr_of_mut};
++use std::sync::atomic::Ordering;
+ 
+ /// Region kind tag for C FFI.
+ #[repr(u32)]
+@@ -171,9 +174,52 @@ unsafe fn convert_create_info(info: *const CCreateInfo) -> MemoryMap {
+ }
+ 
+ /// Opaque handle to a DSP instance with JIT engine.
++///
++/// While `dsp56300_run` or `dsp56300_step` is live on a core (compiled
++/// code, a memory callback or the refill hook is running, or the embedder
++/// keeps the run suspended there), any entry point may be called on that
++/// core except `dsp56300_destroy`, `dsp56300_reset`, `dsp56300_step`,
++/// `dsp56300_run`, `dsp56300_set_state`, `dsp56300_invalidate_cache`,
++/// `dsp56300_dump_profile` and `dsp56300_enable_perf_map`. The others act
++/// through the pointer the run loop publishes in `live`. Destroy, reset,
++/// set_state and invalidate_cache abort if called so, as they free or
++/// replace what the run is using. A callback that P code is fetched
++/// through for stepping or compiling must not call into the core.
+ pub struct DspJit {
+     state: DspState,
+     jit: JitEngine,
++    live: LiveRun,
++}
++
++/// The state to act on: the run's own pointer while one is live, else the
++/// handle's field. Never a reference to the whole handle, which a live run
++/// would alias.
++unsafe fn state_of(dsp: *const DspJit) -> *mut DspState {
++    let live = unsafe { (*addr_of!((*dsp).live)).state.load(Ordering::Relaxed) };
++    if live.is_null() {
++        unsafe { addr_of!((*dsp).state) as *mut DspState }
++    } else {
++        live
++    }
++}
++
++unsafe fn jit_of(dsp: *const DspJit) -> *mut JitEngine {
++    let live = unsafe { (*addr_of!((*dsp).live)).jit.load(Ordering::Relaxed) };
++    if live.is_null() {
++        unsafe { addr_of!((*dsp).jit) as *mut JitEngine }
++    } else {
++        live
++    }
++}
++
++/// For the entry points a live run forbids.
++unsafe fn not_live(dsp: *const DspJit) -> bool {
++    unsafe {
++        (*addr_of!((*dsp).live))
++            .state
++            .load(Ordering::Relaxed)
++            .is_null()
++    }
+ }
+ 
+ /// FFI-safe memory space enum.
+@@ -215,10 +261,13 @@ pub unsafe extern "C" fn dsp56300_create(info: *const CCreateInfo) -> *mut DspJi
+     let pram_size = (map.p_space_end() as usize).min(0x440000);
+     let state = DspState::new(map);
+ 
+-    Box::into_raw(Box::new(DspJit {
++    let dsp = Box::into_raw(Box::new(DspJit {
+         state,
+         jit: JitEngine::new(pram_size),
+-    }))
++        live: LiveRun::default(),
++    }));
++    unsafe { (*dsp).state.live = addr_of!((*dsp).live) };
++    dsp
+ }
+ 
+ /// Destroy a DSP JIT instance.
+@@ -228,6 +277,7 @@ pub unsafe extern "C" fn dsp56300_create(info: *const CCreateInfo) -> *mut DspJi
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_destroy(dsp: *mut DspJit) {
+     if !dsp.is_null() {
++        assert!(unsafe { not_live(dsp) });
+         drop(unsafe { Box::from_raw(dsp) });
+     }
+ }
+@@ -263,6 +313,7 @@ pub unsafe extern "C" fn dsp56300_enable_perf_map(dsp: *mut DspJit) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_reset(dsp: *mut DspJit) {
++    assert!(unsafe { not_live(dsp) });
+     let dsp = unsafe { &mut *dsp };
+     let map = std::mem::take(&mut dsp.state.map);
+     let refill = dsp.state.refill;
+@@ -272,7 +323,9 @@ pub unsafe extern "C" fn dsp56300_reset(dsp: *mut DspJit) {
+     let fit_budget = dsp.state.fit_budget;
+     let idle_report = dsp.state.idle_report;
+     let keep_idle = dsp.state.keep_idle;
++    let live = dsp.state.live;
+     dsp.state = DspState::new(map);
++    dsp.state.live = live;
+     dsp.state.keep_idle = keep_idle;
+     dsp.state.idle_report = idle_report;
+     dsp.state.refill = refill;
+@@ -289,8 +342,15 @@ pub unsafe extern "C" fn dsp56300_reset(dsp: *mut DspJit) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_step(dsp: *mut DspJit) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.execute_one(&mut dsp.jit);
++    debug_assert!(unsafe { not_live(dsp) });
++    let (state, jit) = unsafe {
++        (
++            &mut *addr_of_mut!((*dsp).state),
++            &mut *addr_of_mut!((*dsp).jit),
++        )
++    };
++    state.execute_one(jit);
++    unsafe { end_run(dsp) };
+ }
+ 
+ /// Run for the given number of cycles.
+@@ -299,8 +359,22 @@ pub unsafe extern "C" fn dsp56300_step(dsp: *mut DspJit) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_run(dsp: *mut DspJit, cycles: i32) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.run(&mut dsp.jit, cycles);
++    debug_assert!(unsafe { not_live(dsp) });
++    // Field by field: `live` stays outside the borrows the run holds.
++    let (state, jit) = unsafe {
++        (
++            &mut *addr_of_mut!((*dsp).state),
++            &mut *addr_of_mut!((*dsp).jit),
++        )
++    };
++    state.run(jit, cycles);
++    unsafe { end_run(dsp) };
++}
++
++unsafe fn end_run(dsp: *mut DspJit) {
++    let live = unsafe { &*addr_of!((*dsp).live) };
++    live.state.store(std::ptr::null_mut(), Ordering::Relaxed);
++    live.jit.store(std::ptr::null_mut(), Ordering::Relaxed);
+ }
+ 
+ /// Set the function `dsp56300_run` calls when its budget is spent, with
+@@ -314,8 +388,8 @@ pub unsafe extern "C" fn dsp56300_set_refill(
+     func: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+     opaque: *mut std::ffi::c_void,
+ ) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.refill = func.map(|func| dsp56300_emu::core::Refill { func, opaque });
++    let state = unsafe { &mut *state_of(dsp) };
++    state.refill = func.map(|func| dsp56300_emu::core::Refill { func, opaque });
+ }
+ 
+ /// Check if a halt has been requested.
+@@ -324,8 +398,8 @@ pub unsafe extern "C" fn dsp56300_set_refill(
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_halt_requested(dsp: *const DspJit) -> bool {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.halt_requested
++    let state = unsafe { &*state_of(dsp) };
++    state.halt_requested
+ }
+ 
+ /// Request (or clear) a halt. When `halt` is true, also sets
+@@ -336,10 +410,10 @@ pub unsafe extern "C" fn dsp56300_halt_requested(dsp: *const DspJit) -> bool {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_halt_requested(dsp: *mut DspJit, halt: bool) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.halt_requested = halt;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.halt_requested = halt;
+     if halt {
+-        dsp.state.exit_requested = true;
++        state.exit_requested = true;
+     }
+ }
+ 
+@@ -349,8 +423,8 @@ pub unsafe extern "C" fn dsp56300_set_halt_requested(dsp: *mut DspJit, halt: boo
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_cycle_count(dsp: *const DspJit) -> u32 {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.cycle_count
++    let state = unsafe { &*state_of(dsp) };
++    state.cycle_count
+ }
+ 
+ /// Inside a memory callback, the cycles the running block spent before the
+@@ -361,8 +435,8 @@ pub unsafe extern "C" fn dsp56300_cycle_count(dsp: *const DspJit) -> u32 {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_block_cycles(dsp: *const DspJit) -> u32 {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.block_cycles
++    let state = unsafe { &*state_of(dsp) };
++    state.block_cycles
+ }
+ 
+ /// Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
+@@ -373,8 +447,8 @@ pub unsafe extern "C" fn dsp56300_block_cycles(dsp: *const DspJit) -> u32 {
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_exit_reason(dsp: *const DspJit) -> u32 {
+     use dsp56300_emu::core::RunExit;
+-    let dsp = unsafe { &*dsp };
+-    match dsp.state.exit_reason {
++    let state = unsafe { &*state_of(dsp) };
++    match state.exit_reason {
+         RunExit::Budget => 0,
+         RunExit::Idle => 1,
+         RunExit::Wait => 2,
+@@ -389,8 +463,8 @@ pub unsafe extern "C" fn dsp56300_exit_reason(dsp: *const DspJit) -> u32 {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_idle_skip(dsp: *mut DspJit, on: bool) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.idle_skip = on;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.idle_skip = on;
+ }
+ 
+ /// Read the bit mask of interrupt sources taken since the last call into
+@@ -400,8 +474,8 @@ pub unsafe extern "C" fn dsp56300_set_idle_skip(dsp: *mut DspJit, on: bool) {
+ /// `dsp` must be a valid pointer to a `DspJit`; `out` must hold two words.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_take_interrupts_taken(dsp: *mut DspJit, out: *mut u64) {
+-    let dsp = unsafe { &mut *dsp };
+-    let taken = std::mem::take(&mut dsp.state.interrupts_taken);
++    let state = unsafe { &mut *state_of(dsp) };
++    let taken = std::mem::take(&mut state.interrupts_taken);
+     unsafe {
+         *out = taken[0];
+         *out.add(1) = taken[1];
+@@ -415,8 +489,8 @@ pub unsafe extern "C" fn dsp56300_take_interrupts_taken(dsp: *mut DspJit, out: *
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_keep_idle(dsp: *mut DspJit, on: bool) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.keep_idle = on;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.keep_idle = on;
+ }
+ 
+ /// Forget the idle record: the next idle skip needs two fresh arrivals.
+@@ -425,8 +499,8 @@ pub unsafe extern "C" fn dsp56300_set_keep_idle(dsp: *mut DspJit, on: bool) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_clear_idle(dsp: *mut DspJit) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.clear_idle();
++    let state = unsafe { &mut *state_of(dsp) };
++    state.clear_idle();
+ }
+ 
+ /// The cycle count at which the armed idle record began.
+@@ -435,8 +509,8 @@ pub unsafe extern "C" fn dsp56300_clear_idle(dsp: *mut DspJit) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_idle_mark(dsp: *const DspJit) -> u32 {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.idle_mark()
++    let state = unsafe { &*state_of(dsp) };
++    state.idle_mark()
+ }
+ 
+ /// Whether an idle record is armed (a loop head has been seen once).
+@@ -445,8 +519,8 @@ pub unsafe extern "C" fn dsp56300_idle_mark(dsp: *const DspJit) -> u32 {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_idle_armed(dsp: *const DspJit) -> bool {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.idle_armed()
++    let state = unsafe { &*state_of(dsp) };
++    state.idle_armed()
+ }
+ 
+ /// Whether the loop the last idle skip found loaded from RAM.
+@@ -455,8 +529,8 @@ pub unsafe extern "C" fn dsp56300_idle_armed(dsp: *const DspJit) -> bool {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_idle_reads_ram(dsp: *const DspJit) -> bool {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.idle_ram_reads
++    let state = unsafe { &*state_of(dsp) };
++    state.idle_ram_reads
+ }
+ 
+ /// With the idle skip on, return at an idle poll without spending the rest
+@@ -466,8 +540,8 @@ pub unsafe extern "C" fn dsp56300_idle_reads_ram(dsp: *const DspJit) -> bool {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_idle_report(dsp: *mut DspJit, on: bool) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.idle_report = on;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.idle_report = on;
+ }
+ 
+ /// Below `cycles` of budget, `dsp56300_run` steps instruction by instruction
+@@ -477,8 +551,8 @@ pub unsafe extern "C" fn dsp56300_set_idle_report(dsp: *mut DspJit, on: bool) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_step_below(dsp: *mut DspJit, cycles: i32) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.step_below = cycles;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.step_below = cycles;
+ }
+ 
+ /// The embedder counts its time from the cycle count: `dsp56300_run` and
+@@ -488,8 +562,8 @@ pub unsafe extern "C" fn dsp56300_set_step_below(dsp: *mut DspJit, cycles: i32)
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_budget_absolute(dsp: *mut DspJit, on: bool) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.budget_absolute = on;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.budget_absolute = on;
+ }
+ 
+ /// `dsp56300_run` dispatches a block only when its cycle bound fits the
+@@ -500,8 +574,8 @@ pub unsafe extern "C" fn dsp56300_set_budget_absolute(dsp: *mut DspJit, on: bool
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_fit_budget(dsp: *mut DspJit, on: bool) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.fit_budget = on;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.fit_budget = on;
+ }
+ 
+ /// Instructions `dsp56300_run` has stepped instead of running a block.
+@@ -510,8 +584,8 @@ pub unsafe extern "C" fn dsp56300_set_fit_budget(dsp: *mut DspJit, on: bool) {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_steps(dsp: *const DspJit) -> u64 {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.steps
++    let state = unsafe { &*state_of(dsp) };
++    state.steps
+ }
+ 
+ /// Cycles of one pass of the idle loop `dsp56300_run` last skipped.
+@@ -520,8 +594,8 @@ pub unsafe extern "C" fn dsp56300_steps(dsp: *const DspJit) -> u64 {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_idle_period(dsp: *const DspJit) -> u32 {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.idle_period
++    let state = unsafe { &*state_of(dsp) };
++    state.idle_period
+ }
+ 
+ /// Set the cycle count.
+@@ -530,8 +604,8 @@ pub unsafe extern "C" fn dsp56300_idle_period(dsp: *const DspJit) -> u32 {
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_cycle_count(dsp: *mut DspJit, count: u32) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.cycle_count = count;
++    let state = unsafe { &mut *state_of(dsp) };
++    state.cycle_count = count;
+ }
+ 
+ /// Invalidate the JIT block cache. Call when P-memory is modified externally.
+@@ -540,6 +614,7 @@ pub unsafe extern "C" fn dsp56300_set_cycle_count(dsp: *mut DspJit, count: u32)
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_invalidate_cache(dsp: *mut DspJit) {
++    assert!(unsafe { not_live(dsp) });
+     let dsp = unsafe { &mut *dsp };
+     dsp.jit.invalidate_cache();
+ }
+@@ -568,7 +643,7 @@ pub struct CJitStats {
+ /// `dsp` must be a valid pointer to a `DspJit`; `out` must be writable.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_get_jit_stats(dsp: *const DspJit, out: *mut CJitStats) {
+-    let dsp = unsafe { &*dsp };
++    let jit = unsafe { &*jit_of(dsp) };
+     let JitStats {
+         compiles,
+         compile_ns,
+@@ -586,7 +661,7 @@ pub unsafe extern "C" fn dsp56300_get_jit_stats(dsp: *const DspJit, out: *mut CJ
+         emit_ns: _,
+         codegen_ns: _,
+         finalize_ns: _,
+-    } = dsp.jit.stats;
++    } = jit.stats;
+     unsafe {
+         *out = CJitStats {
+             compiles,
+@@ -611,8 +686,7 @@ pub unsafe extern "C" fn dsp56300_read_memory(
+     space: CMemSpace,
+     addr: u32,
+ ) -> u32 {
+-    let dsp = unsafe { &*dsp };
+-    dsp.state.read_memory(space.to_core(), addr)
++    unsafe { read_memory_raw(state_of(dsp), space.to_core(), addr) }
+ }
+ 
+ /// Write a word to DSP memory.
+@@ -629,16 +703,16 @@ pub unsafe extern "C" fn dsp56300_write_memory(
+     addr: u32,
+     value: u32,
+ ) {
+-    let dsp = unsafe { &mut *dsp };
++    let state = unsafe { state_of(dsp) };
+     let s = space.to_core();
+     if s == MemSpace::P {
+         let masked = value & 0x00FF_FFFF;
+-        let old = dsp.state.map.read_pram(addr);
++        let old = unsafe { &*state }.map.read_pram(addr);
+         if old != masked {
+-            dsp.state.pram_dirty.mark_dirty(addr);
++            unsafe { &mut *state }.pram_dirty.mark_dirty(addr);
+         }
+     }
+-    dsp.state.write_memory(s, addr, value);
++    unsafe { write_memory_raw(state, s, addr, value) };
+ }
+ 
+ /// Read `count` consecutive words from DSP memory into `out`.
+@@ -658,10 +732,10 @@ pub unsafe extern "C" fn dsp56300_read_memory_run(
+     out: *mut u32,
+     count: u32,
+ ) {
+-    let dsp = unsafe { &*dsp };
++    let state = unsafe { state_of(dsp) };
+     let s = space.to_core();
+     for i in 0..count {
+-        unsafe { *out.add(i as usize) = dsp.state.read_memory(s, addr + i) };
++        unsafe { *out.add(i as usize) = read_memory_raw(state, s, addr + i) };
+     }
+ }
+ 
+@@ -679,18 +753,18 @@ pub unsafe extern "C" fn dsp56300_write_memory_run(
+     vals: *const u32,
+     count: u32,
+ ) {
+-    let dsp = unsafe { &mut *dsp };
++    let state = unsafe { state_of(dsp) };
+     let s = space.to_core();
+     for i in 0..count {
+         let value = unsafe { *vals.add(i as usize) };
+         if s == MemSpace::P {
+             let masked = value & 0x00FF_FFFF;
+-            let old = dsp.state.map.read_pram(addr + i);
++            let old = unsafe { &*state }.map.read_pram(addr + i);
+             if old != masked {
+-                dsp.state.pram_dirty.mark_dirty(addr + i);
++                unsafe { &mut *state }.pram_dirty.mark_dirty(addr + i);
+             }
+         }
+-        dsp.state.write_memory(s, addr + i, value);
++        unsafe { write_memory_raw(state, s, addr + i, value) };
+     }
+ }
+ 
+@@ -716,10 +790,10 @@ pub unsafe extern "C" fn dsp56300_raise_interrupt(
+     ipl: u32,
+     level: bool,
+ ) {
+-    let dsp = unsafe { &mut *dsp };
++    let state = unsafe { &mut *state_of(dsp) };
+     // From a callback, ends the block or inline loop running it.
+-    dsp.state.exit_requested = true;
+-    dsp.state
++    state.exit_requested = true;
++    state
+         .interrupts
+         .raise((vector / 2) as usize, ipl.min(3) as i8, level);
+ }
+@@ -730,8 +804,8 @@ pub unsafe extern "C" fn dsp56300_raise_interrupt(
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_lower_interrupt(dsp: *mut DspJit, vector: u32) {
+-    let dsp = unsafe { &mut *dsp };
+-    dsp.state.interrupts.lower((vector / 2) as usize);
++    let state = unsafe { &mut *state_of(dsp) };
++    state.interrupts.lower((vector / 2) as usize);
+ }
+ 
+ /// Whether the interrupt at byte offset `vector` is pending, that is raised
+@@ -741,9 +815,9 @@ pub unsafe extern "C" fn dsp56300_lower_interrupt(dsp: *mut DspJit, vector: u32)
+ /// `dsp` must be a valid pointer to a `DspJit`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_interrupt_pending(dsp: *const DspJit, vector: u32) -> bool {
+-    let dsp = unsafe { &*dsp };
++    let state = unsafe { &*state_of(dsp) };
+     let i = (vector / 2) as usize;
+-    i < 128 && dsp.state.interrupts.pending(i)
++    i < 128 && state.interrupts.pending(i)
+ }
+ 
+ /// Interrupt pipeline state for save/restore.
+@@ -780,9 +854,8 @@ pub struct CDspState {
+ /// `dsp` and `out` must be valid non-null pointers.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_get_state(dsp: *const DspJit, out: *mut CDspState) {
+-    let dsp = unsafe { &*dsp };
+     let out = unsafe { &mut *out };
+-    let s = &dsp.state;
++    let s = unsafe { &*state_of(dsp) };
+     out.pc = s.pc;
+     out.pc_advance = s.pc_advance;
+     out.pc_on_rep = s.pc_on_rep;
+@@ -808,9 +881,9 @@ pub unsafe extern "C" fn dsp56300_get_state(dsp: *const DspJit, out: *mut CDspSt
+ /// `dsp` and `src` must be valid non-null pointers.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn dsp56300_set_state(dsp: *mut DspJit, src: *const CDspState) {
+-    let dsp = unsafe { &mut *dsp };
++    assert!(unsafe { not_live(dsp) });
+     let src = unsafe { &*src };
+-    let s = &mut dsp.state;
++    let s = unsafe { &mut *state_of(dsp) };
+     s.pc = src.pc;
+     s.pc_advance = src.pc_advance;
+     s.pc_on_rep = src.pc_on_rep;
+@@ -1315,6 +1388,117 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn test_callbacks_act_through_the_published_run() {
++        // A memory callback and the refill hook reach the running core
++        // through the pointer the run loop published; it is gone after run.
++        use std::sync::atomic::{AtomicPtr, AtomicU32};
++        static DSP: AtomicPtr<DspJit> = AtomicPtr::new(std::ptr::null_mut());
++        static READS: AtomicU32 = AtomicU32::new(0);
++        static REFILLS: AtomicU32 = AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut c_void, _: u32) -> u32 {
++            let dsp = DSP.load(Ordering::Relaxed);
++            unsafe {
++                assert!(!not_live(dsp));
++                dsp56300_raise_interrupt(dsp, 0x40, 1, false);
++                let at = dsp56300_cycle_count(dsp) + dsp56300_block_cycles(dsp);
++                dsp56300_write_memory(dsp, CMemSpace::X, 0x11, at + 1);
++            }
++            READS.fetch_add(1, Ordering::Relaxed);
++            0
++        }
++        unsafe extern "C" fn write(_: *mut c_void, _: u32, _: u32) {}
++        unsafe extern "C" fn refill(opaque: *mut c_void) -> i32 {
++            let dsp = opaque as *mut DspJit;
++            unsafe {
++                assert!(!not_live(dsp));
++                dsp56300_set_halt_requested(dsp, true);
++            }
++            REFILLS.fetch_add(1, Ordering::Relaxed);
++            100
++        }
++
++        unsafe {
++            let dsp = make_dsp();
++            DSP.store(dsp, Ordering::Relaxed);
++            (*dsp).state.map.x_regions.push(MemoryRegion {
++                start: 0xFFFF80,
++                end: 0x1000000,
++                kind: RegionKind::Callback {
++                    opaque: std::ptr::null_mut(),
++                    read_fn: read,
++                    write_fn: write,
++                },
++            });
++            let prog = [0x44F000, 0xFFFF80, 0x0AF080, 0x000000]; // move x:$ffff80,x0; jmp 0
++            for (a, w) in prog.into_iter().enumerate() {
++                dsp56300_write_memory(dsp, CMemSpace::P, a as u32, w);
++            }
++            dsp56300_set_refill(dsp, Some(refill), dsp as *mut c_void);
++            dsp56300_run(dsp, 50);
++            assert!(not_live(dsp));
++            assert!(READS.load(Ordering::Relaxed) > 0);
++            assert_eq!(REFILLS.load(Ordering::Relaxed), 1);
++            assert!(dsp56300_halt_requested(dsp));
++            assert!(
++                dsp56300_interrupt_pending(dsp, 0x40),
++                "masked at reset: still pending"
++            );
++            assert_ne!(dsp56300_read_memory(dsp, CMemSpace::X, 0x11), 0);
++            dsp56300_destroy(dsp);
++        }
++    }
++
++    #[test]
++    fn test_vector_fetch_from_a_callback_region() {
++        // The vector table in a callback region of P: its fetch, the first
++        // read at the vector, may call into the core through the published
++        // run.
++        use std::sync::atomic::{AtomicPtr, AtomicU32};
++        static DSP: AtomicPtr<DspJit> = AtomicPtr::new(std::ptr::null_mut());
++        static READS: AtomicU32 = AtomicU32::new(0);
++        static AT: AtomicU32 = AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut c_void, addr: u32) -> u32 {
++            if addr == 0x1040 && READS.fetch_add(1, Ordering::Relaxed) == 0 {
++                let dsp = DSP.load(Ordering::Relaxed);
++                unsafe {
++                    assert!(!not_live(dsp));
++                    AT.store(dsp56300_cycle_count(dsp) + 1, Ordering::Relaxed);
++                }
++            }
++            0 // nop
++        }
++        unsafe extern "C" fn write(_: *mut c_void, _: u32, _: u32) {}
++
++        unsafe {
++            let dsp = make_dsp();
++            DSP.store(dsp, Ordering::Relaxed);
++            (*dsp).state.map.p_regions.push(MemoryRegion {
++                start: 0x1000,
++                end: 0x2000,
++                kind: RegionKind::Callback {
++                    opaque: std::ptr::null_mut(),
++                    read_fn: read,
++                    write_fn: write,
++                },
++            });
++            dsp56300_write_memory(dsp, CMemSpace::P, 0, 0x0AF080); // jmp 0
++            dsp56300_write_memory(dsp, CMemSpace::P, 1, 0x000000);
++            (*dsp).state.registers[dsp56300_emu::core::reg::SR] = 0; // unmasked
++            (*dsp).state.registers[dsp56300_emu::core::reg::VBA] = 0x1000;
++            dsp56300_raise_interrupt(dsp, 0x40, 1, false);
++            for _ in 0..20 {
++                dsp56300_run(dsp, 10);
++            }
++            assert!(READS.load(Ordering::Relaxed) > 0);
++            assert_ne!(AT.load(Ordering::Relaxed), 0);
++            let mut taken = [0u64; 2];
++            dsp56300_take_interrupts_taken(dsp, taken.as_mut_ptr());
++            assert_ne!(taken[0] & (1 << 0x20), 0, "vector 0x40 taken");
++            dsp56300_destroy(dsp);
++        }
++    }
++
+     #[test]
+     fn test_c_quickstart() {
+         assert_eq!(unsafe { quickstart_test() }, 0);
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index 7bba7cc..0f60a1d 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -1,6 +1,7 @@
+ //! DSP56300 core state: registers, memory, and constants.
+ 
+ use std::ffi::c_void;
++use std::sync::atomic::{AtomicPtr, Ordering};
+ 
+ // Re-export architectural constants from dsp56300-core
+ pub use dsp56300_core::{
+@@ -575,6 +576,20 @@ pub struct Refill {
+     pub opaque: *mut std::ffi::c_void,
+ }
+ 
++/// Where an embedder reaches the state of a run in progress.
++///
++/// `run()` and a step hold `&mut DspState` while compiled code, a memory
++/// callback or the refill hook runs, and while an embedder keeps a run
++/// suspended there. A reference the embedder formed from its own handle
++/// then would alias that one. Before each such call the run loop publishes
++/// the pointer it passes on, and an embedder acts through it while it is
++/// non-null.
++#[derive(Default)]
++pub struct LiveRun {
++    pub state: AtomicPtr<DspState>,
++    pub jit: AtomicPtr<crate::jit::JitEngine>,
++}
++
+ /// DSP56300 state.
+ pub struct DspState {
+     /// Program counter
+@@ -680,6 +695,8 @@ pub struct DspState {
+     pub(crate) idle_mark: u32,
+     /// A block that stores ran since that branch.
+     pub(crate) idle_stored: bool,
++    /// Where the run loop publishes its pointer, or null (see `LiveRun`).
++    pub live: *const LiveRun,
+ }
+ 
+ impl DspState {
+@@ -738,6 +755,7 @@ impl DspState {
+             idle_top: [0; 2],
+             idle_mark: 0,
+             idle_stored: false,
++            live: std::ptr::null(),
+         }
+     }
+ 
+@@ -935,23 +953,48 @@ impl DspState {
+ 
+     #[inline(always)]
+     pub fn process_pending_interrupts(&mut self) {
++        if !self.interrupts_idle() {
++            self.process_pending_interrupts_slow();
++        }
++    }
++
++    /// Nothing in flight, and nothing raised that can be taken yet.
++    #[inline(always)]
++    pub(crate) fn interrupts_idle(&self) -> bool {
+         // Nothing in flight and nothing raised: the common case per block.
+         if self.interrupts.state == InterruptState::None {
+             let p = &self.interrupts;
+             if !p.has_pending() {
+-                return;
++                return true;
+             }
+             // Still the set that found nothing to take, and still masked.
+             let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
+             if p.pending_bits == p.quiet_bits && p.quiet_ipl < ipl_sr {
+-                return;
++                return true;
+             }
+         }
+-        self.process_pending_interrupts_slow();
++        false
++    }
++
++    /// Publish this state to `live`, leaving the engine pointer the run loop
++    /// published, and return it: for a read that can reach a callback.
++    fn publish_state(&mut self) -> *mut DspState {
++        let live = self.live;
++        let state = self as *mut DspState;
++        if !live.is_null() {
++            unsafe { (*live).state.store(state, Ordering::Relaxed) };
++        }
++        state
++    }
++
++    /// A vector word, which may lie in a callback region of P.
++    fn read_vector(&mut self, addr: u32) -> u32 {
++        let state = self.publish_state();
++        unsafe { read_memory_raw(state, MemSpace::P, addr) }
+     }
+ 
+     #[inline(never)]
+-    fn process_pending_interrupts_slow(&mut self) {
++    pub(crate) fn process_pending_interrupts_slow(&mut self) {
+         // REP is not interruptible
+         if self.loop_rep {
+             return;
+@@ -971,7 +1014,7 @@ impl DspState {
+                     self.pc = self.interrupts.vector_addr;
+ 
+                     // Read instruction at vector to detect fast vs long
+-                    let instr = self.read_memory(MemSpace::P, self.pc);
++                    let instr = self.read_vector(self.pc);
+                     self.detect_long_interrupt(instr);
+ 
+                     self.interrupts.pipeline_stage -= 1;
+@@ -980,7 +1023,7 @@ impl DspState {
+                 3 => {
+                     // Second instruction prefetch (if 2-word instruction)
+                     if self.pc == mask_pc(self.interrupts.vector_addr + 1) {
+-                        let instr = self.read_memory(MemSpace::P, self.pc);
++                        let instr = self.read_vector(self.pc);
+                         self.detect_long_interrupt(instr);
+                     } else if self.interrupts.state != InterruptState::Long
+                         && self.pc == mask_pc(self.interrupts.vector_addr + 2)
+@@ -1127,7 +1170,7 @@ impl DspState {
+         self.interrupts.state = InterruptState::Fast;
+         self.interrupts.fault_budget = INVALID_FAULT_BUDGET;
+ 
+-        let instr = self.read_memory(MemSpace::P, self.pc);
++        let instr = self.read_vector(self.pc);
+         self.detect_long_interrupt(instr);
+         self.interrupts.pipeline_stage = 3;
+     }
+@@ -1531,7 +1574,47 @@ pub unsafe extern "C" fn jit_write_sp(state: *mut DspState, value: u32) {
+ /// # Safety
+ /// `state` must be a valid pointer to a `DspState`.
+ pub unsafe extern "C" fn jit_read_mem(state: *mut DspState, space: MemSpace, address: u32) -> u32 {
+-    unsafe { &*state }.read_memory(space, address)
++    unsafe { read_memory_raw(state, space, address) }
++}
++
++/// `DspState::read_memory` with no borrow of the state live while a
++/// callback runs: the embedder may act on the state from it (`LiveRun`).
++///
++/// # Safety
++/// `state` must be a valid pointer to a `DspState`.
++pub unsafe fn read_memory_raw(state: *const DspState, space: MemSpace, addr: u32) -> u32 {
++    let Some(r) = unsafe { &*state }.map.lookup(space, addr).copied() else {
++        return 0;
++    };
++    let raw = match r.kind {
++        RegionKind::Buffer { base, offset } => unsafe {
++            *base.add((addr - r.start + offset) as usize)
++        },
++        RegionKind::Callback {
++            opaque, read_fn, ..
++        } => unsafe { read_fn(opaque, addr) },
++    };
++    raw & 0x00FF_FFFF
++}
++
++/// `DspState::write_memory` with no borrow of the state live while a
++/// callback runs.
++///
++/// # Safety
++/// `state` must be a valid pointer to a `DspState`.
++pub unsafe fn write_memory_raw(state: *const DspState, space: MemSpace, addr: u32, value: u32) {
++    let Some(r) = unsafe { &*state }.map.lookup(space, addr).copied() else {
++        return;
++    };
++    let value = value & 0x00FF_FFFF;
++    match r.kind {
++        RegionKind::Buffer { base, offset } => unsafe {
++            *base.add((addr - r.start + offset) as usize) = value;
++        },
++        RegionKind::Callback {
++            opaque, write_fn, ..
++        } => unsafe { write_fn(opaque, addr, value) },
++    }
+ }
+ 
+ /// Write memory. Called from JIT-compiled code for runtime-computed addresses.
+@@ -1545,23 +1628,23 @@ pub unsafe extern "C" fn jit_write_mem(
+     address: u32,
+     value: u32,
+ ) {
+-    let state = unsafe { &mut *state };
++    // Each borrow ends before a callback can run (see `read_memory_raw`).
+     if space == MemSpace::P {
+         let masked = value & 0x00FF_FFFF;
+-        let old = state.read_memory(MemSpace::P, address);
++        let old = unsafe { read_memory_raw(state, MemSpace::P, address) };
+         if old != masked {
+-            state.write_memory(MemSpace::P, address, masked);
+-            state.pram_dirty.mark_dirty(address);
++            unsafe { write_memory_raw(state, MemSpace::P, address, masked) };
++            unsafe { &mut *state }.pram_dirty.mark_dirty(address);
+         }
+-    } else if let Some(p) = state.map.p_alias(space, address) {
++    } else if let Some(p) = unsafe { &*state }.map.p_alias(space, address) {
+         // X/Y RAM shared with P: the store may rewrite code.
+         let masked = value & 0x00FF_FFFF;
+-        if state.map.read_pram(p) != masked {
+-            state.write_memory(space, address, masked);
+-            state.pram_dirty.mark_dirty(p);
++        if unsafe { &*state }.map.read_pram(p) != masked {
++            unsafe { write_memory_raw(state, space, address, masked) };
++            unsafe { &mut *state }.pram_dirty.mark_dirty(p);
+         }
+     } else {
+-        state.write_memory(space, address, value)
++        unsafe { write_memory_raw(state, space, address, value) }
+     }
+ }
+ 
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index dfa69ec..e39ec62 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -5,6 +5,7 @@
+ 
+ use std::collections::HashMap;
+ use std::io::Write;
++use std::sync::atomic::Ordering;
+ 
+ use cranelift_codegen::ir::{AbiParam, types};
+ use cranelift_codegen::settings::{self, Configurable};
+@@ -1189,6 +1190,7 @@ impl DspState {
+             let cost = if is_rep { 2 } else { inst_len };
+             let remaining = self.interrupts.fault_budget;
+             if inst_len == 0 || cost > remaining {
++                self.publish(jit);
+                 self.deliver_armed_fault();
+                 // Do NOT run process_pending_interrupts here: delivery
+                 // already did the stage-4 work (saved PC, vector fetch,
+@@ -1208,10 +1210,10 @@ impl DspState {
+ 
+         self.pc_advance = inst_len;
+ 
+-        let consumed = unsafe { func(self as *mut DspState) };
++        let consumed = unsafe { func(self.publish(jit)) };
+ 
+         self.advance_pc();
+-        self.process_pending_interrupts();
++        self.take_interrupts(jit);
+         self.cycle_count += consumed as u32;
+ 
+         consumed
+@@ -1251,6 +1253,31 @@ impl DspState {
+         }
+     }
+ 
++    /// The pointer compiled code or a hook gets, published to `live` first
++    /// so the embedder's callbacks act through it rather than alias `self`.
++    fn publish(&mut self, jit: &mut JitEngine) -> *mut DspState {
++        let live = self.live;
++        let jit = jit as *mut JitEngine;
++        let state = self as *mut DspState;
++        if !live.is_null() {
++            unsafe {
++                (*live).jit.store(jit, Ordering::Relaxed);
++                (*live).state.store(state, Ordering::Relaxed);
++            }
++        }
++        state
++    }
++
++    /// `process_pending_interrupts` in a run: a vector fetch can reach a
++    /// callback, which finds the engine through the pointer published here.
++    #[inline(always)]
++    fn take_interrupts(&mut self, jit: &mut JitEngine) {
++        if !self.interrupts_idle() {
++            self.publish(jit);
++            self.process_pending_interrupts_slow();
++        }
++    }
++
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+         self.give_budget(cycles);
+         loop {
+@@ -1261,6 +1288,7 @@ impl DspState {
+             if self.halt_requested {
+                 break;
+             }
++            self.publish(jit);
+             let more = unsafe { (refill.func)(refill.opaque) };
+             if more <= 0 {
+                 break;
+@@ -1326,7 +1354,7 @@ impl DspState {
+                         self.power_state = PowerState::Normal;
+                         // Exception processing starts at the wake, ahead of
+                         // the code after the WAIT.
+-                        self.process_pending_interrupts();
++                        self.take_interrupts(jit);
+                     } else {
+                         self.cycle_budget = 0;
+                         self.exit_reason = RunExit::Wait;
+@@ -1487,7 +1515,7 @@ impl DspState {
+             // it costs is timed on its own in `dispatch`, and folding it
+             // in here would hide it.
+             let t0 = if profiling { read_ticks() } else { 0 };
+-            let consumed = unsafe { (block.func)(self as *mut DspState) };
++            let consumed = unsafe { (block.func)(self.publish(jit)) };
+             let t1 = if profiling { read_ticks() } else { 0 };
+             self.exit_requested = false;
+             self.loop_limit = crate::emit::INLINE_LOOP_QUANTUM;
+@@ -1541,7 +1569,7 @@ impl DspState {
+                 }
+             }
+ 
+-            self.process_pending_interrupts();
++            self.take_interrupts(jit);
+ 
+             // A short backward branch that finds the registers as they were
+             // last time, with no store in between, is a loop waiting on the
