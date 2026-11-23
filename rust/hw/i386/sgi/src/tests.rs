@@ -235,8 +235,63 @@ fn rectangles_are_cut_at_the_buffer_origin() {
     assert_eq!(row, [52, 53, 54, 0]);
 }
 
+/// Four vertices in the order given, as a fan.
+fn fan(pts: [(i32, i32); 4]) -> Vec<u32> {
+    let mut p = vec![H_PRIM, 0xa000_0000];
+    for (x, y) in pts {
+        p.extend([H_PORT, f(x), f(y)]);
+    }
+    p
+}
+
 fn row_of(r: &Rig, y: u64, xs: std::ops::Range<u64>) -> Vec<u64> {
     xs.filter(|x| r.get(1, *x, y) != 0).collect()
+}
+
+#[test]
+fn a_rectangle_covers_the_same_pixels_in_any_vertex_order() {
+    let corners = [(5, 7), (9, 7), (9, 10), (5, 10)];
+    for start in 0..4 {
+        for reverse in [false, true] {
+            let mut pts: Vec<(i32, i32)> = (0..4).map(|i| corners[(start + i) % 4]).collect();
+            if reverse {
+                pts.reverse();
+            }
+            let mut r = Rig::new();
+            let mut p = setup(FMT8, 0);
+            p.extend([H_COLOUR, 1]);
+            p.extend(fan([pts[0], pts[1], pts[2], pts[3]]));
+            r.run(&p);
+            for y in 6..11 {
+                assert_eq!(
+                    row_of(&r, y, 3..12),
+                    if (7..10).contains(&y) {
+                        vec![5, 6, 7, 8]
+                    } else {
+                        vec![]
+                    }
+                );
+            }
+        }
+    }
+}
+
+/// The fans an NT install draws for one pixel high strips with an end cut
+/// by one pixel. The fill rule is not known; the model takes a pixel whose
+/// centre is inside, and one on a left or top edge in, a right or bottom edge out.
+#[test]
+fn a_one_pixel_strip_with_a_cut_end_fills_by_pixel_centres() {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, 0);
+    p.extend([H_COLOUR, 1]);
+    // The right end slants in: the last centre is on the edge.
+    p.extend(fan([(185, 790), (399, 790), (398, 791), (185, 791)]));
+    // The left end slants in the other way.
+    p.extend(fan([(5, 770), (0, 770), (1, 769), (5, 769)]));
+    r.run(&p);
+    assert_eq!(row_of(&r, 790, 180..402), (185..398).collect::<Vec<_>>());
+    assert_eq!(row_of(&r, 769, 0..8), (0..5).collect::<Vec<_>>());
+    assert!(row_of(&r, 791, 180..402).is_empty());
 }
 
 #[test]

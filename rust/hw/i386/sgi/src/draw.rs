@@ -5,9 +5,9 @@
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::pixel::{colour_to_pixel, compare, pixel_to_test_word, rop, test_mask, Depth};
-use crate::regs::{mode, TYPE_GLYPH};
+use crate::regs::{mode, prim, TYPE_GLYPH};
 use crate::rendering_engine::{
-    color_format, color_test_mode, fb_addr, logic_op, texgen_format, texgen_mode,
+    color_format, color_test_mode, fb_addr, logic_op, prim_mode, texgen_format, texgen_mode,
 };
 use crate::surface::{Desc, Surface};
 
@@ -296,23 +296,64 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) {
 }
 
 pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
-    let Some(r) = quad_rect(st, q) else {
+    if let Some(r) = quad_rect(st, q) {
+        if st.mode & mode::TEXTURE == 0 {
+            fill(st, mem, &r, None);
+        } else {
+            textured(st, mem, &r, q);
+        }
+    } else if st.mode & mode::TEXTURE == 0 && prim_mode::prim_type::get(st.prim) == prim::FAN {
+        fill_fan(st, mem, q);
+    } else {
         mem.log(
             LogKind::Unimp,
             "sgi-cobalt-engine: a quad that is not a rectangle",
         );
-        return;
-    };
-    if st.mode & mode::TEXTURE == 0 {
-        fill(st, mem, &r);
-    } else {
-        textured(st, mem, &r, q);
     }
 }
 
-/// A solid fill, with the 8 by 8 polygon stipple when it is on, of the part
-/// of `r` the window parameters let through.
-fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect) {
+/// Whether the centre of pixel `(x, y)` is inside triangle `v0 v1 v2`. A centre
+/// on a left or top edge counts, one on a right or bottom edge does not.
+fn in_triangle(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32), x: i32, y: i32) -> bool {
+    // Twice the coordinates, so centres are whole numbers.
+    let twice = |p: (i32, i32)| (2 * p.0, 2 * p.1);
+    let cross = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    let (a, mut b, mut c) = (twice(v0), twice(v1), twice(v2));
+    match cross(a, b, c) {
+        0 => return false,
+        n if n < 0 => std::mem::swap(&mut b, &mut c),
+        _ => {}
+    }
+    let centre = (2 * x + 1, 2 * y + 1);
+    [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        match cross(from, to, centre) {
+            n if n > 0 => true,
+            0 => dy < 0 || (dy == 0 && dx > 0),
+            _ => false,
+        }
+    })
+}
+
+/// A fan of four vertices that is not a rectangle, as two triangles.
+fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) {
+    let p: Vec<(i32, i32)> = q.iter().map(|v| xy(st, v)).collect();
+    let bounds = Rect {
+        x0: p.iter().map(|c| c.0).min().unwrap_or(0),
+        y0: p.iter().map(|c| c.1).min().unwrap_or(0),
+        x1: p.iter().map(|c| c.0).max().unwrap_or(0),
+        y1: p.iter().map(|c| c.1).max().unwrap_or(0),
+    };
+    let cover = |x, y| in_triangle(p[0], p[1], p[2], x, y) || in_triangle(p[0], p[2], p[3], x, y);
+    fill(st, mem, &bounds, Some(&cover));
+}
+
+/// A solid fill, with the 8 by 8 polygon stipple when it is on, of the
+/// pixels of `r` that `cover` names, if it does, and the window parameters
+/// let through.
+fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32, i32) -> bool>) {
     let Some(d) = dest(st, mem) else { return };
     let op = logic_op(st);
     let fg = colour_to_pixel(st.colour, d.depth);
@@ -325,15 +366,18 @@ fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect) {
         let mut row = vec![0u8; part.width() * bpp];
         for y in part.y0..part.y1 {
             let at = part.x0 as u32 * bpp as u32;
-            // Reading first is needed for a logic operation or a stipple that
-            // leaves pixels alone.
-            if (op.is_some() || (stipple && !opaque))
+            // Reading first is needed where a pixel is combined with what is
+            // there or left alone.
+            if (op.is_some() || (stipple && !opaque) || cover.is_some())
                 && !read_span(mem, &d.surf, at, y as u32, &mut row)
             {
                 return fault(mem);
             }
             for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
                 let x = part.x0 + i as i32;
+                if cover.is_some_and(|c| !c(x, y)) {
+                    continue;
+                }
                 let src = if stipple {
                     let bit = pattern >> (8 * (y & 7) + (x & 7)) & 1 != 0;
                     match (bit, opaque) {
