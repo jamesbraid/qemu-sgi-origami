@@ -79,9 +79,10 @@ uint64_t HELPER(check_load_alat_fp_addr)(CPUIA64State *env, uint32_t reg,
     return ia64_alat_check_load_fp_addr(env, reg, addr, size, clear);
 }
 
-void HELPER(alat_write_begin)(CPUIA64State *env, uint64_t addr, uint32_t size)
+void HELPER(alat_write_begin)(CPUIA64State *env, uint64_t addr, uint32_t size,
+                              uint32_t mmu_idx)
 {
-    ia64_alat_write_begin(env, addr, size);
+    ia64_alat_write_begin(env, addr, size, mmu_idx);
 }
 
 void HELPER(alat_write_end)(CPUIA64State *env, uint64_t addr, uint32_t size)

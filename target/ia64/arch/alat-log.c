@@ -51,9 +51,12 @@ void ia64_alat_log_begin(IA64AlatLog *log, bool peers, bool probed,
     unsigned slot = (sequence / 2) % IA64_ALAT_STORE_LOG;
 
     g_assert(!(sequence & 1));
-    if (!peers || !size || !probed) {
+    if (!peers || !size) {
         ram = 0;
         size = IA64_ALAT_LOG_ANY;
+    } else if (!probed) {
+        /* A store whose page would fault writes nothing. */
+        ram = IA64_ALAT_LOG_NONE;
     }
     if (peers) {
         uint64_t *mask = &log->chunk_mask[sequence / 2 / IA64_ALAT_STORE_LOG %

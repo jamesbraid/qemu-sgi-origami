@@ -476,13 +476,12 @@ void ia64_alat_notify_store(CPUIA64State *env)
 
 /* The RAM @addr hits (NONE if not RAM); false if the page would fault. */
 static bool ia64_alat_store_ram(CPUIA64State *env, uint64_t addr,
-                                uint32_t size, uint64_t *ram)
+                                uint32_t size, int mmu_idx, uint64_t *ram)
 {
     CPUTLBEntryFull *full;
     void *host;
 
-    if (probe_access_full(env, addr, size, MMU_DATA_STORE,
-                          cpu_mmu_index(env_cpu(env), false), true,
+    if (probe_access_full(env, addr, size, MMU_DATA_STORE, mmu_idx, true,
                           &host, &full, 0) & TLB_INVALID_MASK) {
         return false;
     }
@@ -496,7 +495,8 @@ static bool ia64_alat_store_ram(CPUIA64State *env, uint64_t addr,
     return true;
 }
 
-void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size)
+void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size,
+                           int mmu_idx)
 {
     IA64CPU *cpu = ia64_cpu_from_cpu_state(env_cpu(env));
     uint64_t ram = 0;
@@ -510,7 +510,7 @@ void ia64_alat_write_begin(CPUIA64State *env, uint64_t addr, uint32_t size)
     env->alat_state.write_active = true;
     /* Only another CPU reads the log, so a lone CPU skips the translation. */
     probed = cpu->has_peers && size &&
-             ia64_alat_store_ram(env, addr, size, &ram);
+             ia64_alat_store_ram(env, addr, size, mmu_idx, &ram);
     ia64_alat_log_begin(&cpu->alat_log, cpu->has_peers, probed, ram, size);
 }
 

@@ -171,13 +171,35 @@ static void test_unknown_range_clears_the_reader(void)
     ia64_alat_log_end(log, true);
     g_assert_true(replay(log, &r, &lost));
     reader_init(&r);
-    ia64_alat_log_begin(log, true, false, 0, 8);
-    ia64_alat_log_end(log, true);
-    g_assert_true(replay(log, &r, &lost));
-    reader_init(&r);
     ia64_alat_log_begin(log, true, true, 0x1000, 0);
     ia64_alat_log_end(log, true);
     g_assert_true(replay(log, &r, &lost));
+}
+
+/*
+ * A store whose page would fault writes nothing: a peer that looks while it
+ * is open, or after it aborts, keeps everything, and so does a lap over it.
+ */
+static void test_store_whose_probe_fails_changes_nothing(void)
+{
+    g_autofree IA64AlatLog *log = log_new();
+    Reader r;
+    bool lost;
+
+    reader_init(&r);
+    ia64_alat_log_begin(log, true, false, 0, 8);
+    g_assert_false(replay(log, &r, &lost));
+    g_assert_false(lost);
+    ia64_alat_log_end(log, false);
+    g_assert_false(replay(log, &r, &lost));
+    g_assert_false(lost);
+    g_assert_true(r.entry[0].valid);
+    g_assert_true(r.entry[1].valid);
+    reader_init(&r);
+    stores(log, 1500, 0x2000);
+    ia64_alat_log_begin(log, true, false, 0, 8);
+    g_assert_false(replay(log, &r, &lost));
+    g_assert_true(r.entry[1].valid);
 }
 
 /* The log holds 1023 stores a reader has not seen; a lap drops one granule. */
@@ -289,6 +311,8 @@ int main(int argc, char **argv)
                     test_store_to_non_ram_changes_nothing);
     g_test_add_func("/ia64-alat-log/unknown-range-clears-the-reader",
                     test_unknown_range_clears_the_reader);
+    g_test_add_func("/ia64-alat-log/store-whose-probe-fails-changes-nothing",
+                    test_store_whose_probe_fails_changes_nothing);
     g_test_add_func("/ia64-alat-log/lapped-log-drops-the-written-granule",
                     test_lapped_log_drops_the_written_granule);
     g_test_add_func("/ia64-alat-log/lap-bound-is-63-chunks",

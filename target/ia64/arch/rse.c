@@ -2586,7 +2586,7 @@ uint64_t ia64_rse_cloop_fill_st1(CPUIA64State *env, uint32_t base_reg,
 
         if (ia64_exec_probe_host(env, addr, (int)span, MMU_DATA_STORE, mmu_idx,
                                  &host, ra)) {
-            ia64_alat_write_begin(env, addr, (uint32_t)span);
+            ia64_alat_write_begin(env, addr, (uint32_t)span, mmu_idx);
             memset(host, value, span);
             ia64_alat_write_end(env, addr, (uint32_t)span);
             env->gr[base_reg] = addr + span;

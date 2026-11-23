@@ -71,7 +71,7 @@ uint64_t ia64_exec_load_data(CPUIA64State *env, uint64_t addr, unsigned size,
 void ia64_exec_store_data(CPUIA64State *env, uint64_t addr, uint64_t value,
                           unsigned size, bool big_endian, uintptr_t ra)
 {
-    ia64_alat_write_begin(env, addr, size);
+    ia64_alat_write_begin(env, addr, size, ia64_exec_mmu_index(env, false));
     switch (size) {
     case 1:
         cpu_stb_data_ra(env, addr, value, ra);
@@ -121,7 +121,7 @@ void ia64_exec_store_mmuidx(CPUIA64State *env, uint64_t addr, uint64_t value,
                             unsigned size, bool big_endian, int mmu_idx,
                             uintptr_t ra)
 {
-    ia64_alat_write_begin(env, addr, size);
+    ia64_alat_write_begin(env, addr, size, mmu_idx);
     switch (size) {
     case 1:
         cpu_stb_mmuidx_ra(env, addr, value, mmu_idx, ra);
@@ -219,7 +219,7 @@ Int128 ia64_exec_load_16(CPUIA64State *env, uint64_t addr, MemOpIdx oi,
 void ia64_exec_store_16(CPUIA64State *env, uint64_t addr, Int128 value,
                         MemOpIdx oi, uintptr_t ra)
 {
-    ia64_alat_write_begin(env, addr, 16);
+    ia64_alat_write_begin(env, addr, 16, get_mmuidx(oi));
     cpu_st16_mmu(env, addr, value, oi, ra);
     ia64_alat_write_end(env, addr, 16);
 }
@@ -230,7 +230,7 @@ uint64_t ia64_exec_cmpxchg(CPUIA64State *env, uint64_t addr, uint64_t cmp,
 {
     uint64_t result;
     uint64_t mask;
-    ia64_alat_write_begin(env, addr, size);
+    ia64_alat_write_begin(env, addr, size, get_mmuidx(oi));
     switch (size) {
     case 1:
         mask = UINT8_MAX;
@@ -275,7 +275,7 @@ Int128 ia64_exec_cmpxchg_16(CPUIA64State *env, uint64_t addr, Int128 cmp,
 {
 #if HAVE_CMPXCHG128
     Int128 result;
-    ia64_alat_write_begin(env, addr, invalidation_size);
+    ia64_alat_write_begin(env, addr, invalidation_size, get_mmuidx(oi));
     result = big_endian
                  ? cpu_atomic_cmpxchgo_be_mmu(env, addr, cmp, value, oi, ra)
                  : cpu_atomic_cmpxchgo_le_mmu(env, addr, cmp, value, oi, ra);
