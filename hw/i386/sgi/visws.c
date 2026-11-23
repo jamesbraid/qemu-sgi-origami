@@ -35,6 +35,7 @@
 #include "sgi-piix4-regs.h"
 #include "sgi-arsenic.h"
 #include "sgi-cobalt.h"
+#include "cobalt.h"
 #include "sgi-cobalt-engine.h"
 #include "sgi-lithium.h"
 #include "lithium.h"
@@ -262,8 +263,8 @@ static void visws_init(MachineState *machine)
     object_property_set_link(OBJECT(cobalt), "apic-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(cbd, &error_fatal);
-    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_IC, SGI_COBALT_IC_BASE);
-    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_CPU, SGI_COBALT_CPU_BASE);
+    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_IC, COBALT_APIC_PHYS);
+    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_CPU, COBALT_CPU_PHYS);
     sysbus_mmio_map(cbd, SGI_COBALT_MMIO_MC, SGI_COBALT_MC_BASE);
 
     object_property_add_child(OBJECT(machine), "lithium", OBJECT(lithium));

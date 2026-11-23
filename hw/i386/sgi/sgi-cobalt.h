@@ -13,8 +13,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGICobaltState, SGI_COBALT)
 #define SGI_COBALT_MMIO_IC 0
 #define SGI_COBALT_MMIO_CPU 1
 #define SGI_COBALT_MMIO_MC 2
-#define SGI_COBALT_CPU_BASE 0xc2000000
-#define SGI_COBALT_IC_BASE 0xc4000000
 #define SGI_COBALT_MC_BASE 0xc6000000
 
 /* Interrupt controller entries, and so GPIO inputs, numbered 0 to 29. */

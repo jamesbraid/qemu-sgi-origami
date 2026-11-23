@@ -57,8 +57,7 @@ const IC_KEPT: u32 = IC_VECTOR | IC_MODE | IC_LOGICAL | IC_LEVEL | IC_MASK;
 const ID_ENABLE: u32 = inplace(apic_id::enable::MASK, apic_id::enable::SHIFT);
 const ID_FIELD: u32 = inplace(apic_id::id::MASK, apic_id::id::SHIFT);
 
-// Not in the generated file: the start bit of the cache-operation request.
-const CACHEOP_START: u32 = 1 << 16;
+const CACHEOP_START: u32 = inplace(cpu_cacheop_ctl::start::MASK, cpu_cacheop_ctl::start::SHIFT);
 const REVISION: u32 = 0xa4;
 const CTL_RUN: u32 = inplace(cpu_ctrl::timer_run::MASK, cpu_ctrl::timer_run::SHIFT);
 const CTL_TIMER_MASK: u32 = inplace(cpu_ctrl::timer_mask::MASK, cpu_ctrl::timer_mask::SHIFT);

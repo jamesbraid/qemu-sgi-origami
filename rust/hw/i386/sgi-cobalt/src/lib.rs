@@ -5,12 +5,7 @@
 //!
 //! Every register is rated in `docs/system/i386/sgi/cobalt.rst`.
 
-// Generated: kept as copied, so not reformatted, and prose names lack backticks.
-#[rustfmt::skip]
-#[allow(clippy::doc_markdown)]
 mod cobalt;
-#[rustfmt::skip]
-#[allow(clippy::doc_markdown)]
 mod cobalt_mc;
 pub mod device;
 
