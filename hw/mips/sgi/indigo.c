@@ -2,9 +2,10 @@
 /* Copyright (c) 2026 James Braid */
 /*
  * Indigo R4000 (IP20): one R4000, the memory controller that decodes main
- * memory, and the stock boot PROM. HPC1, INT2 and the chips behind them are
- * placeholders that log every guest access. Parts the catalogue lists come
- * from it; the board is described in docs/system/mips/sgi/ip20.rst.
+ * memory, the interrupt controller and the stock boot PROM. HPC1 and the
+ * chips behind it are placeholders that log every guest access. Parts the
+ * catalogue lists come from it; the board is described in
+ * docs/system/mips/sgi/ip20.rst.
  */
 #include "qemu/osdep.h"
 #include "qemu/datadir.h"
@@ -31,6 +32,7 @@
 /* The first 512 KiB of memory also answers at physical zero. */
 #define INDIGO_RAM_ALIAS  (512 * KiB)
 #define INDIGO_PROM_BASE  0x1fc00000ULL
+#define INDIGO_INT2_BASE  0x1fb801c0ULL
 
 typedef struct IndigoMachineState {
     MachineState parent;
@@ -57,6 +59,26 @@ static const struct {
 static const SGIModelNode *indigo_node(void)
 {
     return sgi_model_find_topology("indigo")->nodes->value;
+}
+
+/*
+ * INT2 overlays the HPC1 placeholder; the MC forwards its four outputs to IP2
+ * to IP5. The MC's graphics-DMA output is INT2's local 0 bit 4.
+ */
+static void indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
+                               DeviceState *mc)
+{
+    DeviceState *int2 = qdev_new("sgi-int2");
+    SysBusDevice *sbd = SYS_BUS_DEVICE(int2);
+
+    object_property_add_child(OBJECT(machine), "int2", OBJECT(int2));
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, INDIGO_INT2_BASE);
+    for (int i = 0; i < 4; i++) {
+        sysbus_connect_irq(sbd, i, qdev_get_gpio_in(mc, i));
+        qdev_connect_gpio_out(mc, i, cpu->env.irq[2 + i]);
+    }
+    qdev_connect_gpio_out(mc, SGI_MC_OUT_DMA_DONE, qdev_get_gpio_in(int2, 4));
 }
 
 static void indigo_cpu_reset(void *opaque)
@@ -188,6 +210,7 @@ static void indigo_init(MachineState *machine)
                                     indigo_placeholders[i].base,
                                     indigo_placeholders[i].size);
     }
+    indigo_create_int2(machine, cpu, mc);
 }
 
 static uint64_t indigo_default_ram(const SGIModelNode *node)

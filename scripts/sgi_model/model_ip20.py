@@ -9,6 +9,7 @@ def compile_ip20(model: dict) -> dict:
         raise CompileError("unsupported IP20 product selection")
     required = {
         "ip20-board": "ip20", "cpu0": "r4000", "mc": "mc", "hpc1": "hpc1",
+        "int2": "int2",
     }
     inventory = {c["id"]: c.get("hardware_kind") for c in model["components"]}
     if inventory != required or len(model["components"]) != len(required):

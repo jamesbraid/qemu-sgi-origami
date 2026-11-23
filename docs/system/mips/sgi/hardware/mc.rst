@@ -514,8 +514,13 @@ while the bit is set. Which processor interrupt each line reaches, and so
 this numbering, is *inferred* from the interrupt routing the Indigo software
 uses.
 
+The ``indigo`` machine feeds INT2's four outputs to input lines 0 to 3 and
+connects output lines 0 to 3 to the processor's IP2 to IP5; lines 4 and 5 are
+left unconnected (:ref:`sgi-ip20-interrupt-wiring`).
+
 A seventh output follows the cause bits of the DMA engine while ``dma_ctl``
-enables its interrupt, for INT2's graphics-DMA input (*software expectation*).
+enables its interrupt, for INT2's graphics-DMA input (*software expectation*);
+the machine connects it to INT2's local 0 bit 4.
 The model does not raise the bus-error interrupt.
 
 .. _sgi-mc-reset:

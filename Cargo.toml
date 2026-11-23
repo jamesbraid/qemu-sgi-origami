@@ -8,6 +8,7 @@ members = [
     "rust/hw/i386/sgi-visws-io",
     "rust/hw/misc/sgi-bic-board-interface",
     "rust/hw/misc/sgi-mc",
+    "rust/hw/misc/sgi-int2",
     "rust/hw/mips/sgi",
     "rust/hw/mips/sgi-crime",
     "rust/hw/mips/sgi-ps2",

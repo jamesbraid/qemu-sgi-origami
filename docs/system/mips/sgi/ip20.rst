@@ -9,10 +9,10 @@ IP20: products
 The ``indigo`` machine (``hw/mips/sgi/indigo.c``) builds the R4000 Indigo
 board, an :term:`IP20 <IP number>` with one R4000 processor, main memory
 and a stock boot :term:`PROM` that the user supplies. The board's memory
-controller is modelled (:doc:`hardware/mc`). Its I/O controller, interrupt
-controller, serial, SCSI, network and clock chips are not: their address
-ranges answer through logging placeholders, so the PROM runs until it first
-needs one of them.
+controller is modelled (:doc:`hardware/mc`), and so are the interrupt
+controller and timer (:doc:`hardware/int2`). Its I/O controller, serial,
+SCSI, network and clock chips are not: their address ranges answer through
+logging placeholders, so the PROM runs until it first needs one of them.
 This page is the hardware contract the machine model in
 ``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
 emulator chose where the hardware is not known, and which sources back each
@@ -172,8 +172,10 @@ Components and connections
      - no
      - *software expectation*
    * - Interrupt controller (INT2) and timer
-     - six lines to the memory controller; an 8254-style timer
-     - no
+     - two local interrupt lines and two timer lines, forwarded to the
+       processor by the memory controller; an 8254 timer block
+       (:doc:`hardware/int2`)
+     - yes
      - *software expectation*
    * - Serial controllers
      - four register blocks on the PBUS; the console
@@ -193,9 +195,9 @@ Components and connections
      - no
      - *established*
 
-The model builds the processor, the memory controller with its memory and the
-PROM. Every other chip is an address range that logs the guest's access
-(:ref:`sgi-ip20-model-limits`).
+The model builds the processor, the memory controller with its memory, INT2
+and the PROM. Every other chip is an address range that logs the guest's
+access (:ref:`sgi-ip20-model-limits`).
 
 .. _sgi-ip20-address-map:
 
@@ -308,17 +310,45 @@ Model limits
 
 - The model maps its RAM through the memory controller's bank registers, so
   main memory is absent until the PROM programs a bank. It also maps the
-  first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``
-  and nothing else.
+  first 512 KiB of RAM again at ``0x00000000``, the PROM at ``0x1fc00000``,
+  INT2 at ``0x1fb801c0`` and nothing else.
 - The graphics slot, both GIO slots, the second HPC1 and the first HPC1 with
   its PBUS are each one logging placeholder (``unimplemented-device``): a read returns zero, a write is
   discarded and each access is logged with ``LOG_UNIMP``. No access is
   silently accepted. Each placeholder is an *approximation*: the real
-  ranges answer with chip registers.
+  ranges answer with chip registers. INT2's 64 bytes lie inside the first
+  HPC1's placeholder and take precedence over it.
 - The EISA ranges, the reserved ranges and the part of the PROM window past
   the image are unmapped, so an access bus-errors. A real board's answer
   there is *unknown*.
-- No interrupt reaches the processor. No guest has booted on this machine.
+- INT2's four outputs reach the processor's IP2 to IP5 through the memory
+  controller, and only while its interrupt-enable bit is set
+  (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
+  graphics-DMA output drives an INT2 source line and nothing drives IP6, so
+  only INT2's timer interrupts and that DMA interrupt can reach the
+  processor. No guest has booted on this machine.
+
+.. _sgi-ip20-interrupt-wiring:
+
+Interrupt wiring
+================
+
+The memory controller page says six INT2 lines enter the controller, which
+forwards them to the processor while its interrupt-enable bit is set
+(*established*), so INT2 does not drive the processor directly. The model
+connects INT2's local 0, local 1 and 8254 counter 0 and 1 outputs to the
+controller's input lines 0 to 3 and its output lines 0 to 3 to IP2 to IP5.
+The processor input each line reaches is *software expectation* for the
+four INT2 outputs (the kernel's dispatch table binds IP2 to local 0, IP3 to
+local 1, IP4 to counter 0 and IP5 to counter 1) and *inferred* for the
+controller's line numbering. The controller's graphics-DMA output drives INT2
+local 0 bit 4 (*software expectation*).
+
+The reviewed pages leave open which two further sources use the controller's
+lines 4 and 5 (they carry no INT2 output), and whether the controller or
+another part raises the bus-error input, IP6. Nothing is connected to either
+output, nothing raises IP6 and IP7 stays the processor's own count and
+compare interrupt. Both are *unknown*.
 
 Tests
 =====
@@ -331,8 +361,11 @@ unmapped address takes a bus error into the general exception vector. It
 checks that each placeholder range logs a read and a write, that the
 identity inputs exist and read back, and that the machine refuses a launch
 with no PROM, a PROM of another size, ``-kernel``, an ``emu-id`` above 4095
-or a memory size the catalogue does not list. It starts no stock PROM.
-:ref:`sgi-mc-tests` covers the memory controller.
+or a memory size the catalogue does not list. It also checks that a raised INT2
+source takes IP2 only once the memory controller's interrupt-enable bit is
+set, and that the controller's bank word reads back. It starts no stock PROM.
+:ref:`sgi-mc-tests` covers the memory controller and
+``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`).
 
 .. _sgi-ip20-unknowns:
 
@@ -352,5 +385,7 @@ Open questions
   with a total above 256 MiB, where the notes report a failure.
 - Where the board keeps its station address and what its host id derives
   from (:ref:`sgi-ip20-identity`).
-- The registers of HPC1 and INT2, which the PROM needs next. No reviewed page
+- What the memory controller's interrupt lines 4 and 5 carry, and which part
+  raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
+- The registers of HPC1, which the PROM needs next. No reviewed page
   describes them.

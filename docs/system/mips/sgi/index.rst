@@ -103,6 +103,7 @@ Processors and system ASICs
    hardware/router
    hardware/sn1-router
    hardware/crime
+   hardware/int2
    hardware/r10000
 
 I/O and system control

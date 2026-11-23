@@ -354,6 +354,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi-int2"
+version = "0.1.0"
+dependencies = [
+ "bql",
+ "common",
+ "hwcore",
+ "migration",
+ "qom",
+ "system",
+ "trace",
+ "util",
+]
+
+[[package]]
 name = "sgi-mc"
 version = "0.1.0"
 dependencies = [
