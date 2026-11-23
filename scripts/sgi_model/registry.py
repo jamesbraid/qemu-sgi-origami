@@ -20,11 +20,12 @@ PRODUCT_MODELS = {
     "altix350": "altix350",
     "magnum": "magnum",
     "altix3000": "altix3300",
+    "altix4700": "altix4700-iru",
 }
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 # Products every one of whose offerings is planned: the model input compiles,
 # but no machine builds it, so the catalogue does not list it.
-PLANNED_PRODUCTS = ("altix3000",)
+PLANNED_PRODUCTS = ("altix3000", "altix4700")
 IMPLEMENTED_TOPOLOGIES = (
     "o2", "o2plus",
     "fuel",
@@ -161,7 +162,7 @@ HOSTID_SOURCES = {
     "octane": "address", "octane2": "address", "fuel": "address",
     "origin200": "address",
     "o2": "o2", "o2plus": "o2",
-    "altix350": "address", "altix3000": "address",
+    "altix350": "address", "altix3000": "address", "altix4700": "address",
     "magnum": "none",
 }
 
@@ -199,6 +200,7 @@ DEVICES = {
     "altix350": {"usb": False, "tablet": False},
     "magnum": {"usb": False, "tablet": False},
     "altix3000": {"usb": False, "tablet": False},
+    "altix4700": {"usb": False, "tablet": False},
 }
 
 _ICOUNT_SHIFTS = list(range(11))
@@ -211,11 +213,11 @@ def clock_record(machine_name: str) -> dict:
     off for the diagnostic that boots an installed disk without it. The
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
-    runs without counting only, so it lists no shift, and so does the
-    Altix 3300. The Magnum lists none either but boots on either clock. The
-    O2 without counting also turns on timer-cpu-time, which its identity chip
-    needs on a loaded host."""
-    if machine_name in ("altix350", "altix3000"):
+    runs without counting only, so it lists no shift, and so do the
+    Altix 3300 and 4700. The Magnum lists none either but boots on either
+    clock. The O2 without counting also turns on timer-cpu-time, which its
+    identity chip needs on a loaded host."""
+    if machine_name in ("altix350", "altix3000", "altix4700"):
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host"],
                 "vm-needs-icount": False}

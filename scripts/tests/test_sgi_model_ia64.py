@@ -12,6 +12,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
+from sgi_model.registry import (
+    IMPLEMENTED_TOPOLOGIES, PLANNED_PRODUCTS, PRODUCT_MODELS, PRODUCT_NAMES,
+)
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 # The guide's drawn ring for each size, as module.port ends.
 RINGS = {
@@ -193,11 +196,14 @@ class IA64CatalogueTests(unittest.TestCase):
                                  [True] + [False] * (size - 1))
 
     def test_single_module_offerings_keep_one_store_and_console(self):
-        for offering in self.catalogue()["offerings"]:
-            if offering["id"] in ("altix350.1", "altix350.2"):
-                self.assertEqual(len(offering["storage"]), 1)
-                self.assertFalse(offering["firmware"]["per-node-flash"])
-                self.assertEqual(len(offering["networks"]), 1)
+        offerings = [o for o in self.catalogue()["offerings"]
+                     if o["id"] in ("altix350.1", "altix350.2")]
+        self.assertEqual([o["id"] for o in offerings],
+                         ["altix350.1", "altix350.2"])
+        for offering in offerings:
+            self.assertEqual(len(offering["storage"]), 1)
+            self.assertFalse(offering["firmware"]["per-node-flash"])
+            self.assertEqual(len(offering["networks"]), 1)
 
     def planes(self):
         catalogue = self.planned()
@@ -259,14 +265,31 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_planned_targets_are_not_in_the_shipped_catalogue(self):
         catalogue = self.catalogue()
+        # The one implemented Altix is listed, so the checks below see input.
+        self.assertEqual([o["id"] for o in catalogue["offerings"]
+                          if o["product"].startswith("altix")],
+                         ["altix350.1", "altix350.2"])
+        self.assertEqual([t["name"] for t in catalogue["topologies"]
+                          if t["product"].startswith("altix")], ["altix350"])
         planned = ("altix350-ring", "altix350-single-plane",
-                   "altix350-dual-plane", "altix3300")
+                   "altix350-dual-plane", "altix3300", "altix4700-iru")
         self.assertFalse([o["id"] for o in catalogue["offerings"]
                           if o["topology"] in planned])
         self.assertFalse([t["name"] for t in catalogue["topologies"]
                           if t["name"] in planned])
         self.assertNotIn("altix3000", {o["product"]
                                        for o in catalogue["offerings"]})
+        # Neither SHub 2 product is listed: the 4700 is planned and the 450
+        # has no model input at all.
+        listed = ({o["product"] for o in catalogue["offerings"]} |
+                  {t["product"] for t in catalogue["topologies"]})
+        self.assertFalse({"altix4700", "altix450"} & listed)
+        self.assertNotIn("altix450", PRODUCT_NAMES)
+        self.assertEqual([n for n in IMPLEMENTED_TOPOLOGIES
+                          if n.startswith("altix")], ["altix350"])
+        self.assertNotIn("shub2", {n["asic-kind"] for t in
+                                   catalogue["topologies"]
+                                   for n in t["nodes"]})
 
     def test_altix3300_brick(self):
         catalogue = self.planned()
@@ -312,6 +335,141 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
                          ["scsi.0", "scsi.1"])
         self.assertEqual(len(offering["networks"]), 1)
+
+    def test_altix4700_iru(self):
+        catalogue = self.planned()
+        topology = self.topology(catalogue, "altix4700-iru")
+        self.assertEqual(topology["product"], "altix4700")
+        self.assertTrue(topology["machine-default"])
+        # One compute blade, two processors, a SHub 2 node.
+        [node] = topology["nodes"]
+        self.assertEqual(node["asic-kind"], "shub2")
+        self.assertEqual((node["module-index"], node["slot"]), (0, 0))
+        self.assertEqual(len(node["cpu-slots"]), 2)
+        self.assertEqual(node["accepted-memory-mib"], [2048])
+        self.assertEqual(node["flash"]["size"], 12 * 1024 * 1024)
+        # The IRU is the one module and carries the L1 and the routers.
+        [module] = topology["modules"]
+        self.assertEqual(module["initial-module-number"], 1)
+        self.assertEqual(module["nodes"], [0])
+        self.assertEqual(len(topology["routers"]), 4)
+        self.assertEqual([r["part"] for r in topology["routers"]],
+                         [0x239] * 4)
+        self.assertEqual([r["module-index"] for r in topology["routers"]],
+                         [0] * 4)
+        self.assertEqual(len({r["serial"] for r in topology["routers"]}), 4)
+        # The blade-to-router ports are unknown, so nothing is cabled.
+        self.assertEqual(topology["cables"], [])
+        [row] = topology["node-populations"]
+        self.assertEqual((row["grade"], row["nodes"], row["routers"],
+                          row["cables"]), ("inferred", [0], [0, 1, 2, 3], []))
+        self.assertEqual(topology["crossbars"], [])
+        self.assertEqual(topology["io-boards"], [])
+
+    def test_altix4700_offering(self):
+        catalogue = self.planned()
+        [offering] = [o for o in catalogue["offerings"]
+                      if o["product"] == "altix4700"]
+        self.assertEqual(offering["id"], "altix4700-iru.2")
+        self.assertEqual(offering["topology"], "altix4700-iru")
+        self.assertEqual(offering["machine-options"],
+                         "altix4700,topology=altix4700-iru,nodes=1")
+        self.assertEqual((offering["target"], offering["nodes"],
+                          offering["smp"]), ("ia64", 1, 2))
+        self.assertEqual(offering["default-cpu-model"], "madison-1600-3m")
+        self.assertEqual(offering["memory-per-node-mib"],
+                         {"default": 2048, "accepted": [2048]})
+        self.assertEqual(offering["clock"]["icount-shifts"], [])
+        self.assertTrue(offering["clock"]["icount-off"])
+        self.assertEqual(offering["hostid-source"], "address")
+        # -bios is the only firmware input until the SHub 2 flash is read.
+        self.assertEqual(offering["storage"], [])
+        self.assertEqual(offering["init-inputs"], [])
+        self.assertEqual(offering["firmware"], {
+            "kind": "snprom", "argument": "-bios",
+            "asset": "assets/firmware/snprom-10.54/shub2snprom.bin",
+            "size": 12 * 1024 * 1024, "per-node-flash": False,
+            "sha256": ("3ea833181fda8968a5297043f2260d2f"
+                       "c255983ecca1d418292ee008b5e2c793")})
+        # One L1 for the IRU; no base I/O blade, so no disk or NIC.
+        self.assertEqual(offering["consoles"], [
+            {"kind": "console", "node": 0, "argument": "-serial chardev:l1",
+             "launcher-name": "l1"}])
+        self.assertEqual(offering["scsi-adapters"], [])
+        self.assertEqual(offering["networks"], [])
+        self.assertEqual(offering["resources"], [])
+
+    def test_the_first_machine_token_is_the_offering_product(self):
+        planned = self.planned()
+        # A product renamed in its model input drops out of the export, so
+        # compare with a literal list, not the registry.
+        self.assertEqual(
+            {o["product"] for o in planned["offerings"]},
+            {"o2", "fuel", "origin200", "origin2000", "origin300",
+             "origin3000", "origin350", "onyx4", "onyx350", "tezro", "onyx2",
+             "octane", "octane2", "o2plus", "magnum", "altix350",
+             "altix3000", "altix4700"})
+        for name, catalogue in (("shipped", self.catalogue()),
+                                ("planned", planned)):
+            self.assertTrue(catalogue["offerings"])
+            for offering in catalogue["offerings"]:
+                with self.subTest(catalogue=name, offering=offering["id"]):
+                    self.assertEqual(
+                        offering["machine-options"].split(",")[0],
+                        offering["product"])
+
+    def test_the_planned_altix_models_name_their_machines(self):
+        # Model file, machine name, and the topology its offerings use.
+        planned = (("altix350-ring", "altix350", "altix350-ring"),
+                   ("altix350-single-plane", "altix350",
+                    "altix350-single-plane"),
+                   ("altix350-dual-plane", "altix350", "altix350-dual-plane"),
+                   ("altix3300", "altix3000", "altix3300"),
+                   ("altix4700-iru", "altix4700", "altix4700-iru"))
+        offerings = self.planned()["offerings"]
+        for file, machine, topology in planned:
+            model = load_checked_system_model(MODELS / f"{file}.yaml",
+                                              model_schema=schema(MODELS))
+            emulation = model["machine"]["emulation"]
+            with self.subTest(model=file):
+                self.assertEqual(emulation["machine_name"], machine)
+                self.assertEqual(emulation["lifecycle"], "planned")
+                self.assertTrue([o for o in offerings
+                                 if o["topology"] == topology and
+                                 o["product"] == machine])
+
+    def test_altix4700_is_a_planned_product_without_a_450(self):
+        self.assertEqual(PRODUCT_MODELS["altix4700"], "altix4700-iru")
+        self.assertEqual(PLANNED_PRODUCTS, ("altix3000", "altix4700"))
+        self.assertNotIn("altix450", PRODUCT_MODELS)
+
+    def iru_model(self):
+        return load_checked_system_model(MODELS / "altix4700-iru.yaml",
+                                         model_schema=schema(MODELS))
+
+    def test_a_blade_must_be_the_fixed_population(self):
+        for identifier in ("blade-shub2", "blade-cpu1", "blade-board"):
+            model = self.iru_model()
+            model["components"] = [c for c in model["components"]
+                                   if c["id"] != identifier]
+            with self.subTest(component=identifier), self.assertRaises(
+                    CompileError):
+                compile_model(model)
+
+    def test_an_iru_router_must_be_the_eight_port_nl4_part(self):
+        model = self.iru_model()
+        router = next(c for c in model["components"]
+                      if c["kind"] == "router-asic")
+        router["identity"]["part"] = "0x3017"
+        with self.assertRaises(CompileError):
+            compile_model(model)
+
+    def test_a_single_blade_iru_has_no_pic_and_no_riser(self):
+        topology = compile_model(self.iru_model())
+        self.assertEqual(topology["scsi_hbas"], [])
+        self.assertEqual(topology["scsi_hba_nodes"], [])
+        self.assertEqual(topology["nic_nodes"], [])
+        self.assertEqual(topology["l1_modules"], [0])
 
     def test_a_row_may_not_reuse_a_port(self):
         model = self.ring_model()

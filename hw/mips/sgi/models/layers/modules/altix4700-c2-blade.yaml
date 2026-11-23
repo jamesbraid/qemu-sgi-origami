@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 4700 two-processor compute blade: one SHub 2 node and its NI0 and NI1.
+# A composition places it in an IRU through the instance's parent.
+layer_version: 1
+layer:
+  kind: module
+  id: altix4700-c2-blade
+  requires: {architecture: ia64, assembly: ip65}
+  data:
+    components:
+    - id: board
+      name: Altix 4700 compute blade
+      kind: board
+      hardware_kind: ip65
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+      notes: That the SHub 2 PROM's board name, IP65, names this blade is inferred.
+    - id: cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    - id: cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    - id: shub2
+      name: SHub 2 node controller
+      kind: node-asic
+      parent: board
+      hardware_kind: shub2
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    - id: numalink-0
+      name: NUMAlink port 0
+      kind: connector
+      parent: board
+      connector:
+        interface: NUMAlink 4
+        location: backplane
+        occupancy: opaque
+        notes: The SHub's first network interface, NI0. Which router port it reaches is unknown.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    - id: numalink-1
+      name: NUMAlink port 1
+      kind: connector
+      parent: board
+      connector:
+        interface: NUMAlink 4
+        location: backplane
+        occupancy: opaque
+        notes: The SHub's second network interface, NI1. Which router port it reaches is unknown.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    buses:
+    - id: numalink-0-cable
+      name: NUMAlink link at port 0
+      kind: fabric
+      master: shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+      notes: The link a composition fits here; one fitted to nothing joins no link.
+    - id: numalink-1-cable
+      name: NUMAlink link at port 1
+      kind: fabric
+      master: shub2
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+      notes: The link a composition fits here; one fitted to nothing joins no link.
+    - id: sysbus
+      name: Processor system interface
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    connections:
+    - component: cpu0
+      bus: sysbus
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    - component: shub2
+      bus: sysbus
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    - {component: shub2, bus: numalink-0-cable, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]}
+    - {component: numalink-0, bus: numalink-0-cable, role: endpoint, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]}
+    - {component: shub2, bus: numalink-1-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]}
+    - {component: numalink-1, bus: numalink-1-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]}

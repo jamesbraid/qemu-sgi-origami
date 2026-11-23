@@ -119,7 +119,7 @@ def _flash(raw: dict) -> dict:
 
 
 def _node(raw: dict) -> dict:
-    if raw["asic_kind"] in ("CRIME", "SHUB", "RC4030"):
+    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030"):
         return {
             "id": raw["id"], "asic-kind": _enum(raw["asic_kind"]),
             # A SHub in a multi-node machine sits in a module.
@@ -576,6 +576,10 @@ def _scsi_node(topology: dict, board: dict) -> dict:
         return {}
     return {"node": topology["xio_attachments"][board["slot_index"]][
         "node_index"]}
+
+
+def _shub2(topology: dict) -> bool:
+    return any(node["asic_kind"] == "SHUB2" for node in topology["nodes"])
 
 
 def _scsi_adapters_for(topology: dict,
@@ -1061,6 +1065,9 @@ def _storage_for(topology: dict, harness: dict, product: dict,
     """
     generation = topology["generation"]
     if generation == "IA64":
+        # The SHub 2 flash layout is unread: the PROM comes from -bios only.
+        if _shub2(topology):
+            return []
         return [{"name": f"node{position}-flash", "size": _IA64_FLASH_BYTES,
                  "read-only": False, "initial": "boot-prom"}
                 for position in range(len(fitted))]
@@ -1158,6 +1165,8 @@ def _init_inputs_for(topology: dict, storage: list[dict]) -> list[dict]:
     `initial` source its `storage` list names."""
     if topology["generation"] == "JAZZ":
         return []
+    if _shub2(topology):
+        return []
     inputs = [{"name": "boot-prom",
                "kind": _INIT_INPUT_KINDS[topology["generation"]],
                "required": True}]
@@ -1247,8 +1256,10 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
     module where it is not the topology's default. The topology name fixes
     the board."""
     if topology["generation"] == "IA64":
-        return (machine_name if nodes == 1 else
-                f"{machine_name},topology={topology['name']},nodes={nodes}")
+        # A product named for its topology needs no options for one node.
+        return (machine_name if nodes == 1 and topology["name"] == machine_name
+                else f"{machine_name},topology={topology['name']},"
+                     f"nodes={nodes}")
     if topology["generation"] == "JAZZ":
         return machine_name
     if topology["generation"] == "IP32":
