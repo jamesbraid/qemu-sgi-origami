@@ -240,12 +240,22 @@ static void audio_init(Object *obj)
                           "sgi-lithium-audio.silence", AUDIO_PAGE);
     memory_region_init_io(&s->words_mr, obj, &words_ops, s,
                           "sgi-lithium-audio.words", AUDIO_PAGE);
-    memory_region_init_ram(&s->window_mr, obj, "sgi-lithium-audio.window",
-                           WINDOW_SIZE, &error_abort);
     sysbus_init_mmio(sbd, &s->regs_mr);
     sysbus_init_mmio(sbd, &s->silence_mr);
     sysbus_init_mmio(sbd, &s->words_mr);
-    sysbus_init_mmio(sbd, &s->window_mr);
+}
+
+/* RAM registers a block by name, so it waits until the device is realized. */
+static void audio_realize(DeviceState *dev, Error **errp)
+{
+    SGILithiumAudioState *s = SGI_LITHIUM_AUDIO(dev);
+
+    if (!memory_region_init_ram(&s->window_mr, OBJECT(dev),
+                                "sgi-lithium-audio.window", WINDOW_SIZE,
+                                errp)) {
+        return;
+    }
+    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->window_mr);
 }
 
 static const VMStateDescription audio_vmstate = {
@@ -268,6 +278,7 @@ static void audio_class_init(ObjectClass *oc, const void *data)
     ResettableClass *rc = RESETTABLE_CLASS(oc);
 
     dc->desc = "SGI Lithium audio engine";
+    dc->realize = audio_realize;
     dc->vmsd = &audio_vmstate;
     rc->phases.hold = audio_reset_hold;
 }
