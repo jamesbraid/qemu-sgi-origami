@@ -413,6 +413,41 @@ fn cpu_window_accesses_are_traced_as_runs_by_window_and_page() {
     );
 }
 
+/// An icon drawn as GDI does: the mask `AND`ed in, then the image `XOR`ed in,
+/// each a host bitmap in a linear buffer copied to the screen under a logic
+/// operation. The result is the image where the icon is and the screen
+/// elsewhere.
+#[test]
+fn an_icon_is_a_host_mask_anded_then_a_host_image_xored() {
+    const HOST: u64 = 0x90_0000;
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    for row in 0..4u64 {
+        r.set_tlb(41 + row, (HOST + row * 4096) >> 12);
+    }
+    for x in 0..8u64 {
+        r.put(1, x, 10, 0x77);
+    }
+    // Pixels 2 to 5 are the icon: mask 0 and image colours there, mask ff
+    // and image 0 elsewhere.
+    let (mask, image) = (
+        [0xffu8, 0xff, 0, 0, 0, 0, 0xff, 0xff],
+        [0u8, 0, 9, 8, 7, 6, 0, 0],
+    );
+    r.ram.bytes[HOST as usize..HOST as usize + 8].copy_from_slice(&mask);
+    r.ram.bytes[HOST as usize + 4096..HOST as usize + 4096 + 8].copy_from_slice(&image);
+    let host = 0x8000_0000 | (11 << 19);
+    let mut p = setup(FMT8, mode::TEXTURE | mode::PIXEL_XFER | mode::LOGIC_OP);
+    for (row, op) in [(0, 1u32), (1, 6)] {
+        p.extend([H_TEX, host, 0, 0, 0, H_BIAS, 0, 0, H_LOGIC, op << 28]);
+        p.extend(copy(0x8000_0000, 8, 1, (0, row), (0, 10)));
+    }
+    r.run(&p);
+    let row: Vec<u32> = (0..8).map(|x| r.get(1, x, 10)).collect();
+    assert_eq!(row, [0x77, 0x77, 9, 8, 7, 6, 0x77, 0x77]);
+    assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
+
 #[test]
 fn fill_crosses_tiles() {
     let mut r = Rig::new();
