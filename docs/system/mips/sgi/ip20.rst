@@ -32,7 +32,17 @@ SGI and MIPS documents:
   memory controller's physical map (its section 4), bank registers and
   error reporting.
 - *MIPS R4000 Microprocessor User's Manual*, :src:`007-2489-001`: the
-  processor's reset exception and Config register.
+  processor's reset exception, Config register and clocks.
+- *IRIS Indigo Workstation Owner's Guide*, :src:`007-9065-050`: the two
+  Indigo names, the declared processor models, the memory sockets and the
+  serial connectors.
+- *Hardware Developer's Handbook*, release 2.0,
+  :src:`sgi-hardware-developer-handbook-2.0`: the memory modules and the
+  I/O panel.
+- Five published hardware inventories (``hinv`` output) of Indigos,
+  :src:`usenet-34875432`, :src:`usenet-1996jun27`, :src:`usenet-26213a`,
+  :src:`usenet-3482cc09` and :src:`usenet-1049818078`: the processor clock
+  and caches.
 
 Reverse-engineering notes, read for this page at commit
 ``f2d9873e4c63a49a7f96b83cd878c20c7ad31a4d`` of the chips repository:
@@ -66,7 +76,7 @@ Products
      - Basis
    * - ``indigo-r4000``
      - one R4000, big-endian
-     - one bank, 32 MiB by default; 4 MiB to 128 MiB
+     - one bank of four SIMMs, 32 MiB by default; 4 MiB to 128 MiB
        (:ref:`sgi-ip20-memory`)
      - the board's address map and the PROM's reset path
 
@@ -88,12 +98,31 @@ The board fits one R4000: the PROM describes its processor node as an R4000
 with an R4000 floating-point unit (:src:`ip20-prom-4.0.5` address
 ``0xbfc45228``, a *software expectation*). The model runs QEMU's
 R4000 definition with MIPS III and the R4000 memory management unit.
-The catalogue lists it at 100 MHz with a 1 MiB secondary cache. Both
-numbers are an *approximation*: no source read for this page states the
-clock or the cache of a shipped board, and the PROM measures its caches
-rather than assuming them (``0xbfc07660``, *software expectation*). The
-model feeds the clock to the processor's clock input, which sets how fast
-Count runs, and does not use the cache size.
+The catalogue lists it at 100 MHz with 8 KiB primary instruction and data
+caches and a 1 MiB secondary cache (*observed*): three inventories report
+exactly that for an R4000 Indigo, :src:`usenet-34875432` (processor
+revision 2.2), :src:`usenet-1996jun27` (revision 3.0) and
+:src:`usenet-26213a` (revision 2.2). The owner's guide declares the model
+"R4000 50 MHz processor" and a second, "R4400 75 MHz processor"
+(:src:`007-9065-050` printed pages 173 and 172, *established*). The R4000
+runs its internal clock at twice the MasterClock input
+(:src:`007-2489-001` printed page 229, *established*), so the declared 50 MHz
+is the input and the 100 MHz the inventories report is the processor
+(*inferred*). A fourth inventory prints 50 MHz for a board with the same
+processor and caches, :src:`usenet-3482cc09`, which fits a release of IRIX
+reporting the input clock (*inferred*; what that release prints is
+*unknown*). The guide's second model has a 75 MHz input, so 150 MHz inside
+(*inferred*, as above), and an inventory of a 150 MHz R4400 in an Indigo shows
+16 KiB primary caches and a 1 MB secondary cache,
+:src:`usenet-1049818078` (*observed*; its author calls the processor an
+upgrade, so it does not show a shipped configuration). The model runs the
+R4000 only and lists no R4400. Draft reverse-engineering notes
+(chips ``25505d6d`` ``platforms/ip20/README.md``) agree
+and add that the PROM times 1024 instructions against the INT2 timer to
+print the speed. The PROM measures its caches rather than assuming them
+(``0xbfc07660``, *software expectation*). The model feeds the clock to the
+processor's clock input, which sets how fast Count runs, and does not use
+the cache size (*approximation*).
 
 The processor leaves reset big-endian (*approximation*): the PROM tests the
 Config register's byte-order bit at reset and runs a byte-order flip
@@ -107,13 +136,31 @@ when its serial EEPROM is erased is *unknown*.
 Memory
 ------
 
+The board has room for 12 SIMMs in three groups, A, B and C, of four
+identical modules each, and a factory-fitted group A of at least four
+(:src:`007-9065-050` printed pages 45 and 46, *established*). The guide
+lists 2, 4 and 8 MB modules, and the Hardware Developer's Handbook lists 4,
+16, 32 and 64 MB for the R4000 board, on a 72-pin SIMM
+(:src:`sgi-hardware-developer-handbook-2.0` printed page 4-67); the two
+disagree, and which sizes the R4000 board shipped is *unknown*.
+
 The memory controller addresses four banks of four identical 36-bit-wide
-SIMMs each, a bank being 4 MiB to 128 MiB (*established*,
-:src:`sgi-mc-1.15-spec`). The model fits one bank. It accepts the sizes
-4, 8, 16, 32, 64 and 128 MiB, powers of two between the specification's
-limits (*inferred*), and defaults to 32 MiB, an *approximation*: no source
-read for this page gives a shipped default. Where several banks are fitted
-the controller places the largest first at ``0x08000000``. The model's
+SIMMs each, a bank being 4 MiB to 128 MiB, and says the smallest system is
+four 256K by 36 SIMMs, 4 MiB, and the largest 512 MiB
+(*established*, :src:`sgi-mc-1.15-spec` printed page 16). That is the chip's
+range. The board has only three groups of sockets, so the controller's
+fourth bank register has no sockets behind it on this board (*inferred*), and
+the most memory a board takes is at most three banks of 128 MiB, 384 MiB
+(*inferred*: the guide's three groups and the specification's largest bank).
+Draft reverse-engineering notes (chips ``25505d6d``
+``platforms/ip20/README.md``) give the same three banks and
+384 MiB from the IRIX headers. The model fits one bank. It accepts
+the sizes 4, 8, 16, 32, 64 and 128 MiB, the controller's whole bank range
+and powers of two (*approximation*: a shipped group is one of those sizes
+only where the SIMMs exist), and defaults to 32 MiB, four 8 MB SIMMs, a group
+the guide names (*established*; that a factory fitted it is *unknown*, so
+the default is an *approximation*). Where several banks are fitted the
+controller places the largest first at ``0x08000000``. The model's
 controller programs and decodes four bank registers, but only bank 0 holds
 RAM, so the machine accepts no total above 128 MiB (:ref:`sgi-mc-banks`).
 
@@ -396,8 +443,10 @@ set, and that the controller's bank word reads back. It starts no stock PROM.
 Open questions
 ==============
 
-- The processor clock and secondary-cache size of a shipped board, and the
-  memory a stock board ships with.
+- What a factory fitted for memory, which SIMM sizes the R4000 board took
+  (the guide and the handbook disagree), and whether the board runs with
+  the 384 MiB its three groups allow (the PROM fails above 256 MiB in the
+  notes' reading).
 - Which memory controller revision the board carries (the notes find
   boards with A, B and C parts; the model uses C). The controller's own
   open questions are in :ref:`sgi-mc-unknowns`.

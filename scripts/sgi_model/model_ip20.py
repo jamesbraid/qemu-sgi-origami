@@ -19,7 +19,7 @@ def compile_ip20(model: dict) -> dict:
             population.get("cpus_per_node") != [1] or
             population.get("dimms_per_node") != [4] or
             population.get("memory_mib_per_node") != [32] or
-            population.get("memory_bank_mib_per_node") != [[32, 0, 0, 0]] or
+            population.get("memory_bank_mib_per_node") != [[32, 0, 0]] or
             model["composition"]["topology"].get(
                 "supported_cpu_populations") != [[1]]):
         raise CompileError("Indigo requires one processor and one bank "

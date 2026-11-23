@@ -1118,6 +1118,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``sgi-gbe-1.1-spec``
    *GBE ASIC spec for REV1.1, 1996-07-18*. Silicon Graphics. Asic spec, cited by page. `<https://bukosek.si/hardware/collection/sgi-o2/o2-GBE-spec.pdf>`__ SHA-256 ``cc9e14e1a70d03eabd35ef27aa96a810c4c17840ecedb7a6bf9883cef3a527e7``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-sgi-hardware-developer-handbook-2-0:
+
+``sgi-hardware-developer-handbook-2.0``
+   *Hardware Developer's Handbook, release 2.0, May 1997*. Silicon Graphics. Manual, cited by page. `<https://ftp.jurassic.nl/pub/irix/doc/devel/hardware_developer_handbook_2.0.pdf>`__ SHA-256 ``3da04c67414ac5794a1f04cb4a207e68919db25d10f518c9b599adb7a3805d8d``. Published; may be quoted.
+
 .. _sgi-ref-sgi-hardware-faq-2000:
 
 ``sgi-hardware-faq-2000``
@@ -1263,6 +1268,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``us-patent-6751698``
    *US patent 6,751,698, Multiprocessor node controller circuit and method (Silicon Graphics)*. United States Patent and Trademark Office. Paper, cited by section. `<https://patents.google.com/patent/US6751698B1/en>`__ Published; may be quoted.
 
+.. _sgi-ref-usenet-1049818078:
+
+``usenet-1049818078``
+   *comp.sys.sgi.admin, 2003-04-08, Re: Yet another silly question...., Message-ID <1049818078.1929@aruba.homeunix.intern>*. Usenet. Capture, cited by line. Message-ID ``<1049818078.1929@aruba.homeunix.intern>``. Public web page; may be quoted.
+
 .. _sgi-ref-usenet-1123184831:
 
 ``usenet-1123184831``
@@ -1278,10 +1288,30 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``usenet-1154846834``
    *Usenet post, Octane2 V12 hinv and gfxinfo, Message-ID <1154846834.587752.145330@m79g2000cwm.googlegroups.com>*. Usenet. Capture, cited by line. Message-ID ``<1154846834.587752.145330@m79g2000cwm.googlegroups.com>``. Public web page; may be quoted.
 
+.. _sgi-ref-usenet-1996jun27:
+
+``usenet-1996jun27``
+   *comp.sys.sgi.admin, 1996-06-27, How to add a few serial ports to a SGI R4000 Indigo?, Message-ID <1996Jun27.181652.20016@arl.mil>*. Usenet. Capture, cited by line. Message-ID ``<1996Jun27.181652.20016@arl.mil>``. Public web page; may be quoted.
+
+.. _sgi-ref-usenet-26213a:
+
+``usenet-26213a``
+   *comp.sys.sgi.admin, 1998-08-19, monitor/graphic resolution, Message-ID <Pine.SGI.3.96.980819173903.26213A-100000@kyzyl.gsfc.nasa.gov>*. Usenet. Capture, cited by line. Message-ID ``<Pine.SGI.3.96.980819173903.26213A-100000@kyzyl.gsfc.nasa.gov>``. Public web page; may be quoted.
+
 .. _sgi-ref-usenet-338549df:
 
 ``usenet-338549df``
    *comp.sys.sgi.graphics, 1997-05-23, Octane MXI gfxinfo beside hinv's Graphics board: MXI*. Usenet. Capture, cited by line. Message-ID ``<338549DF.98CB16C3@delusion.com>``. Public web page; may be quoted.
+
+.. _sgi-ref-usenet-3482cc09:
+
+``usenet-3482cc09``
+   *comp.sys.sgi.admin, 1997-12-01, where can I get a system CD-ROM?, Message-ID <3482CC09.44020AA5@mail.bicos.de>*. Usenet. Capture, cited by line. Message-ID ``<3482CC09.44020AA5@mail.bicos.de>``. Public web page; may be quoted.
+
+.. _sgi-ref-usenet-34875432:
+
+``usenet-34875432``
+   *comp.sys.sgi.admin, 1997-12-04, Problems installing Irix 6.2 on an R4000 Indigo, Message-ID <34875432.63DE@lmco.com>*. Usenet. Capture, cited by line. Message-ID ``<34875432.63DE@lmco.com>``. Public web page; may be quoted.
 
 .. _sgi-ref-usenet-35ab0320:
 

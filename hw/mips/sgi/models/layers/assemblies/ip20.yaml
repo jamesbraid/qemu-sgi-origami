@@ -8,17 +8,31 @@ layer:
   contract: {board_ip: IP20}
   capacity:
     cpu_slots_per_node: 1
-    dimm_slots_per_node: 16
-    memory_banks_per_node: 4
+    dimm_slots_per_node: 12
+    memory_banks_per_node: 3
     dimms_per_bank: 4
     supported_bank_sizes_mib: [4, 8, 16, 32, 64, 128]
-    provenance: derived
-    sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-memory"]
-    notes: The model fits one bank; the others are not modelled.
+    provenance: vendor-document
+    sources:
+    - "007-9065-050 printed page 45: the board has room for up to 12 SIMMs in groups A, B and C, filled four identical modules at a time"
+    - "web:sgi-mc-1.15-spec printed page 16: four banks of four SIMMs, 4 MiB to 128 MiB each, 4 MiB smallest and 512 MiB largest system"
+    - "chips 25505d6d platforms/ip20/README.md (draft, unreviewed): three banks, 4 MiB minimum, 384 MiB maximum"
+    - "qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-memory"
+    notes: >-
+      The sockets and their grouping are the owner's guide's. The bank sizes
+      are the memory controller's range, a limit of the chip. The shipped SIMM
+      sizes are unknown: the guide lists 2, 4 and 8 MB modules, and the
+      Hardware Developer's Handbook 4, 16, 32 and 64 MB for the R4000 board.
+      No source states the board's maximum; three banks of 128 MiB, 384 MiB,
+      follows from the guide and the specification. The model fits one bank.
   memory_kits:
   - id: bank-32
     dimms: 4
     dimm_mib: 8
     banks: [32]
-    provenance: derived
-    sources: ["qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-memory"]
+    provenance: vendor-document
+    sources:
+    - "007-9065-050 printed page 46: four 8 MB SIMMs are a valid group"
+    - "qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-memory"
+    notes: >-
+      A valid group, chosen as the default; what a factory fitted is not stated.
