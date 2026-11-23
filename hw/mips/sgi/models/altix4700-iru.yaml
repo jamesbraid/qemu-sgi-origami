@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+configuration_version: 1
+layers:
+- layers/architectures/ia64.yaml
+- layers/assemblies/ip65.yaml
+- layers/products/altix4700-iru.yaml
+connector_population:
+- component: blade-numalink-0
+  occupancy: empty
+  reason: The router port NI0 reaches is unknown, so the routers stay uncabled.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+- component: blade-numalink-1
+  occupancy: empty
+  reason: The router port NI1 reaches is unknown, so the routers stay uncabled.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+module_instances:
+- model: layers/modules/altix4700-iru.yaml
+  prefix: iru-
+  parent: system
+- model: layers/modules/altix4700-c2-blade.yaml
+  prefix: blade-
+  parent: iru-chassis

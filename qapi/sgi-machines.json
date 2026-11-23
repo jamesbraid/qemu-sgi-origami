@@ -41,12 +41,14 @@
 #
 # @shub: the Altix 350's SHub 1
 #
+# @shub2: the Altix 4700's SHub 2
+#
 # @rc4030: the Jazz machines' RC4030 system controller
 #
 # Since: 11.2
 ##
 { 'enum': 'SGIModelAsicKind',
-  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'rc4030'] }
+  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030'] }
 
 ##
 # @SGIModelProcessor:

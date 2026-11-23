@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Compile the Altix products without Scalable Node topology: one SHub 1
-module, rings and routed layouts of them, and the two-node Altix 3300 brick."""
+"""Compile the Altix products without Scalable Node topology: SHub 1 modules,
+their rings and routed layouts, the Altix 3300 brick and the Altix 4700 IRU."""
 from collections import Counter
 
 from . import synthetic_serial
@@ -8,16 +8,18 @@ from .model_compile import CompileError
 from .model_shared import num
 
 _PRODUCTS = {"altix350", "altix350-ring", "altix350-single-plane",
-             "altix350-dual-plane", "altix3300"}
+             "altix350-dual-plane", "altix3300", "altix4700-iru"}
 # What each fixed board carries below it, by the board's hardware kind.
 _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
                      "isp12160": 1, "bcm5701": 1}),
     "ip41": Counter({"ip41": 1, "madison": 2, "shub": 1}),
+    "ip65": Counter({"ip65": 1, "madison": 2, "shub2": 1}),
     "io9": Counter({"io9": 1, "pic": 1, "ioc4": 1, "isp12160": 1,
                     "bcm5701": 1}),
 }
-_NODE_BOARDS = ("ip57", "ip41")
+_NODE_BOARDS = ("ip57", "ip41", "ip65")
+_ASIC_KINDS = {"shub": "SHUB", "shub2": "SHUB2"}
 _ROUTER_PART = 0x239
 _GRADES = {"established": "ESTABLISHED", "inferred": "INFERRED",
            "unknown": "UNKNOWN"}
@@ -38,7 +40,8 @@ def _inventory(components: dict, board: dict) -> Counter:
         if not more:
             break
         below |= more
-    return Counter(components[i].get("hardware_kind") for i in below)
+    return Counter(components[i].get("hardware_kind") for i in below
+                   if components[i]["kind"] != "connector")
 
 
 def _check_boards(components: dict) -> None:
@@ -156,6 +159,9 @@ def compile_ia64(model: dict) -> dict:
                  model["composition"]["topology"]["supported_cpu_populations"]]
     node_ids = sorted(i for i, c in components.items()
                       if c["kind"] == "node-asic")
+    if any(components[i].get("hardware_kind") not in _ASIC_KINDS
+           for i in node_ids):
+        raise CompileError("Altix nodes are SHub 1 or SHub 2")
     count = len(node_ids)
     if (not count or population.get("nodes") != count or
             population.get("cpus_per_node") != [2] * count or
@@ -176,7 +182,8 @@ def compile_ia64(model: dict) -> dict:
         "name": product, "generation": "IA64",
         "description": emulation["display_description"],
         "nodes": [{
-            "id": cid, "asic_kind": "SHUB",
+            "id": cid,
+            "asic_kind": _ASIC_KINDS[components[cid]["hardware_kind"]],
             "cpu_slots": [{"interface": 0, "slot": slot, "assembly": processor}
                           for slot in (0, 1)],
             "bank_mib": list(population["memory_bank_mib_per_node"][index]),
@@ -191,7 +198,7 @@ def compile_ia64(model: dict) -> dict:
                       if c["kind"] == "storage-hba"],
         "supported_cpu_populations": supported,
     }
-    if count == 1:
+    if count == 1 and product == "altix350":
         result["node_populations"] = _populations(
             model, [], [], 1, supported)
         return result
@@ -215,7 +222,9 @@ def compile_ia64(model: dict) -> dict:
         if serial is None or not synthetic_serial.onewire_serial_marked(serial):
             raise CompileError(f"router '{cid}' has no marked synthetic serial")
         routers.append({
-            "id": cid, "module_index": module_at[module_of[cid]], "slot": 0,
+            "id": cid, "module_index": module_at[module_of[cid]],
+            "slot": sum(module_of[r] == module_of[cid]
+                        for r in router_ids[:len(routers)]),
             "port_count": 8, "part": _ROUTER_PART,
             "revision": identity["hardware_revision"],
             "chip_inputs": identity["chip_inputs"], "serial": serial})

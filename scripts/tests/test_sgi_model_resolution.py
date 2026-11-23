@@ -27,6 +27,9 @@ class ResolutionTests(unittest.TestCase):
             if path.stem in IMPLEMENTED_COMPOSITIONS
         }
         self.assertEqual(set(compiled), set(IMPLEMENTED_TOPOLOGIES))
+        # Both sets come from the registry, so pin the Altix ones by hand.
+        self.assertEqual([n for n in sorted(compiled) if n.startswith("altix")],
+                         ["altix350"])
         for name, model in compiled.items():
             self.assertEqual(model["machine"]["model_role"], "emulation-target")
             self.assertEqual(model["machine"]["emulation"]["lifecycle"], "implemented")

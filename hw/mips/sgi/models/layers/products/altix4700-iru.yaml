@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 4700: the smallest test configuration, one IRU with one compute blade.
+layer_version: 1
+layer:
+  kind: product
+  id: altix4700-iru
+  requires: {assembly: ip65}
+  topology:
+    min_nodes: 1
+    max_nodes: 1
+    supported_cpu_populations: [[2]]
+    node_populations:
+    - node_slots: [1]
+      routers: [iru-router-0, iru-router-1, iru-router-2, iru-router-3]
+      fabric_links: []
+      supported_cpu_populations: [[2]]
+      grade: inferred
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+      notes: >-
+        Not a printed system: the guide prints no system of one compute blade
+        and no base I/O blade. It is the smallest configuration the SHub 2
+        PROM's first console request needs. The routers are fitted and
+        uncabled, because no source gives the router port each blade slot
+        uses.
+    provenance: derived
+    sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+  population:
+    nodes: 1
+    cpus_per_node: [2]
+    provenance: derived
+    sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+  cpu_selection:
+    default: {clock_mhz: 1600, cache_mib: 3}
+    slots: [cpu0, cpu1]
+  memory_kits_per_node: [selected-2g]
+  data:
+    components:
+    - id: system
+      name: Altix 4700 system
+      kind: chassis
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+    machine:
+      name: Altix 4700
+      model_role: emulation-target
+      emulation:
+        machine_name: altix4700
+        display_description: SGI Altix 4700 (IP65), one IRU and one compute blade
+        lifecycle: planned
+        profile: serial
+        emulator_constraints: {accepted_bank_sizes_mib: [2048]}
+        firmware_payload:
+          argument: -bios
+          path: firmware/snprom-10.54/shub2snprom.bin
+          size: '0xc00000'
+          sha256: 3ea833181fda8968a5297043f2260d2fc255983ecca1d418292ee008b5e2c793
+          read_only: true
+          views:
+          - {name: reset-window, address: '0xff400000', payload_offset: '0x0', size: '0xc00000'}
+          provenance: derived
+          sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+          notes: The unmodified SGI SN PROM image for the 4700 and 450, from snprom 10.54 build 70399 (SAL 1.54). That it is the 4700's image is SGI's package statement, not a boot.
+        initial_module_numbers:
+        - {component: iru-chassis, number: 1, reason: "Model choice: a distinct number for the IRU."}
+        synthetic_identities:
+          - component: blade-shub2
+            serial: "0x51454d554e00"
+            reason: Synthetic node identity N0, carrying the "QEMU" marker; not hardware evidence.
+          - component: iru-router-0
+            serial: "0x51454d555200"
+            reason: Synthetic router identity R0, carrying the "QEMU" marker; not hardware evidence.
+          - component: iru-router-1
+            serial: "0x51454d555201"
+            reason: Synthetic router identity R1, carrying the "QEMU" marker; not hardware evidence.
+          - component: iru-router-2
+            serial: "0x51454d555202"
+            reason: Synthetic router identity R2, carrying the "QEMU" marker; not hardware evidence.
+          - component: iru-router-3
+            serial: "0x51454d555203"
+            reason: Synthetic router identity R3, carrying the "QEMU" marker; not hardware evidence.
+      harness:
+        console: l1-uart
+        launch_recipe: ia64
+        prom_dialogue: efi-shell
+        default_cpu_model: madison-1600-3m
+        netboot_adapter: none
+        default_topology: altix4700-iru
+        supported_guests: []
+        install_media: []
