@@ -177,8 +177,9 @@ The ``compatibility-profile`` property selects a profile:
 ``pic-rev3-enclosure-experimental``
   The IX-brick and PX-brick PICs behind the enclosure crossbar
   (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule, the
-  processor word view and 64-bit direct DMA below, and none of the other
-  runtime-profile behaviours.
+  processor word view, the identity bit 0, the timeout and destination
+  slots, the ``+0x7c`` error test and 64-bit direct DMA below, and none of
+  the other runtime-profile behaviours.
 ``pic-rev3-bedrock``
   A synthetic register fixture for qtest, with ``test-fixture=on``. It
   refuses to realize outside qtest.
@@ -409,12 +410,14 @@ for head 1 (OpenBSD ``xbowdevs``; Linux/MIPS ``linux-2.4``
 therefore holds ``0x48``. The model reports revision 3.
 
 Bit 0 is set in the runtime profiles and clear in the fixture, an
-*approximation*. The XBridge specification hardwires bit 0 to one on
+*approximation*; the enclosure profile sets it too, *inferred* from the
+PROM's requirement below. The XBridge specification hardwires bit 0 to one on
 its own identity words :src:`xbridge-asic-spec-0.5 p. 71, 132`,
 *established* for XBridge; no source gives the PIC bit. The stock IP35
-PROM rejects the identity when bit 0 is clear, a *software expectation*
-observed on the model. The physical revision-3 word is *unknown*: a raw
-identity read from a real PIC would settle it.
+PROM rejects the identity when bit 0 is clear and then runs the diagnostic
+of the older Bridge parts, a *software expectation* (:src:`ip35-prom-6.210
+0x1fc42184, 0x1fc4ca98`), observed on the model. The physical revision-3
+word is *unknown*: a raw identity read from a real PIC would settle it.
 
 OpenBSD's IP35 discovery reads the identity with a 32-bit load at head
 base plus 4 (``ip27_machdep.c`` lines 589-632), a *software expectation*.
@@ -521,11 +524,19 @@ kind (reads at ``+0x104`` and ``+0x204`` to ``+0x21c``, writes at
 model that refused them left every base at zero, observed on the model,
 while the same PROM maps the :term:`IOC4` on the Origin 350 model, whose
 profile answers them. No source describes the enclosure PIC's processor
-path. The enclosure keeps the
-fixture rule for the timeout and interrupt destination slots (``+0x28``,
-``+0x30``, ``+0x38``): they are refused, as at 64 bits, so the PROM's
-accesses of those three, and its write at ``+0x7c``, are still refused
-there. The Device registers reset to zero there.
+path. The word view reaches the timeout and interrupt destination slots
+(``+0x28``, ``+0x30``, ``+0x38``) there too, at 32 and 64 bits, and the
+``+0x7c`` write raises the error test below. The stock PROM's register
+diagnostic does all of these with 32-bit accesses, a *software
+expectation*: it writes the host-error number at ``+0x12c``, points the
+destination slots at the processor interface's interrupt register, enables
+status bit 24 through ``+0x10c``, writes ``0xdeadbeef`` to ``+0x7c`` and
+polls ``+0x104`` for exactly ``0x01000000`` (:src:`ip35-prom-6.210 0x1fc4ca98,
+0x1fc4c5e4`). The same diagnostic checks the reset values of the timeout
+slot (``0xfffff``), control (``0x0f00320f``) and Device 0 to 3, which the
+enclosure profile resets to zero, so those six checks fail, observed on the
+model. The model's reset values are unchanged. What the hardware does with
+any of this is *unknown*.
 
 .. _sgi-pic-buses:
 
@@ -1188,9 +1199,10 @@ read-only. The stock IP35 PROM enables status bit 24, which OpenBSD
 names the invalid-address error, then writes the 32-bit word at
 ``+0x7c``, a *software expectation* observed on the model.
 
-In the runtime profiles a 32-bit processor write at ``+0x7c`` stores
-nothing and sets status bit 24. If bit 24 is enabled, every such write
-sends one set packet, even while the status bit stays set. Enabling bit
+In the runtime profiles and the enclosure profile a 32-bit processor
+write at ``+0x7c`` stores nothing and sets status bit 24. If bit 24 is
+enabled, every such write sends one set packet, even while the status bit
+stays set. Enabling bit
 24 later does not replay an earlier error; writing bit 24 to ``0x110``
 clears it. The packet carries ``0x100 | n``, where *n* is the host-error
 field at ``0x128``; values above 127 are refused and logged. The
