@@ -597,6 +597,8 @@ static void test_refusals(void)
                          "topology 'altix350' is not supported");
     expect_startup_error("altix3000,nodes=3", "",
                          "nodes=3 is not supported");
+    expect_startup_error("altix3000,nodes=0", "",
+                         "nodes=0 is not supported");
     /* Outside qtest a bare machine is refused: it has no PROM. */
     expect_startup_error("altix3000", "",
                          "bind node0-flash and node1-flash");
