@@ -20,7 +20,7 @@ running pages.
 .. seealso::
 
    Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`,
-   :ref:`sgi-visws-arsenic`.
+   :ref:`sgi-visws-arsenic`, :ref:`sgi-visws-video-io`.
 
 .. _sgi-visws-sources:
 
@@ -119,7 +119,7 @@ range registers and a local APIC.
 The machine types are ``visws320`` (one or two Pentium II, up to 1 GiB,
 board type 0) and ``visws540`` (one to four Pentium III, up to 2 GiB, board
 type 1). RAM is a multiple of 128 MiB and defaults to 128 MiB. ``-bios`` takes
-the flash image. The machines have no video or IEEE 1394. Audio plays through ``-audiodev``
+the flash image. The machines have video channel registers that move no video and no IEEE 1394. Audio plays through ``-audiodev``
 (:ref:`sgi-visws-lithium`). The
 display is the frame buffer scan-out of :ref:`sgi-visws-arsenic`. Whether the
 PROM's console is it or the first serial port, ``-serial``, follows the
@@ -146,7 +146,7 @@ Lithium contains both PCI bridges and the audio engine (*software
 expectation*, Linux platform notes). Bridge B is bus 0 and bridge A bus 1
 (*software expectation*, PROM 1.1005). The Super I/O is on the
 PIIX4's ISA side (*inferred*, because it is at the usual Super I/O ports and
-no source places it elsewhere). The video paths are not covered here. The 320 guide's text describes one PCI bus holding the PIIX4
+no source places it elsewhere). The video channels are on :ref:`sgi-visws-video-io`. The 320 guide's text describes one PCI bus holding the PIIX4
 and three slots, but its slot table labels two buses, and the kernel finds
 two bridges on every machine. The wiring below comes from the HAL's tables.
 
@@ -232,13 +232,13 @@ Physical address map
      - *observed* for the 320, *approximation* for the 540
    * - ``0xf4000000``
      - 64 MiB
-     - PCI memory of bridge B
-     - *observed*
+     - PCI memory of bridge B, with the same basis
+     - *observed* for the 320, *approximation* for the 540
    * - ``0xf8000000``, ``0xf9000000``, ``0xfa000000``, ``0xfb000000``
      - ``0x80`` bytes mapped each, with a second 8-byte mapping each
-     - Four video port windows (not covered here). The decode extent is
-       *unknown*.
-     - *software expectation*, cobalt 2d-blit-video page, unreviewed, review queued
+     - Four video channel register files (:ref:`sgi-visws-video-io`). The
+       decode extent is *unknown*.
+     - *software expectation*, chips ``809466e7``
    * - ``0xfc000000``
      - 4 KiB
      - Lithium bridge A window
@@ -495,7 +495,8 @@ SCSI driver only to a QLogic ISP1080 (see "Boot devices").
 
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown* and the model has none. The model
-provides no video or audio inputs and outputs, and the board's analog video
+provides no video or audio inputs and outputs: its video channels keep
+registers only (:ref:`sgi-visws-video-io`), and the board's analog video
 option is unsupported.
 
 Interrupt wiring
@@ -1225,8 +1226,8 @@ Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
 cannot run it, and whether it needs ACPI is unverified (chips quotes a Server
-2003 article). The graphics, audio, video input and output, IEEE
-1394 and analog video option are unsupported by this page's contract.
+2003 article). The graphics, audio, IEEE 1394 and analog video option are unsupported by
+this page's contract, and video input and output is on :ref:`sgi-visws-video-io`.
 
 The report and the pause follow these rules (*software expectation*, PROM
 1.1005, chips ``3bed10c1d586``). The CMOS marker bytes ``0x7d`` = ``0xbb`` and

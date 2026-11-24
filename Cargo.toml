@@ -5,6 +5,7 @@ members = [
     "rust/hw/i386/sgi-arsenic",
     "rust/hw/i386/sgi-cobalt-chip",
     "rust/hw/i386/sgi-lithium-audio",
+    "rust/hw/i386/sgi-visws-io",
     "rust/hw/misc/sgi-bic-board-interface",
     "rust/hw/mips/sgi",
     "rust/hw/mips/sgi-crime",

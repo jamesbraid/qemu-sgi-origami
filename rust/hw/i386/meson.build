@@ -2,3 +2,4 @@
 subdir('sgi-arsenic')
 subdir('sgi-cobalt-chip')
 subdir('sgi-lithium-audio')
+subdir('sgi-visws-io')

@@ -23,6 +23,7 @@ Board-specific documentation
    i386/sgi/ns-pc87307
    i386/sgi/piix4
    i386/sgi/rendering-engine
+   i386/sgi/video-io
    i386/sgi/visual-workstation
 
 Architectural features
