@@ -767,6 +767,21 @@ static void assert_flat_view_is_execution_storage(QTestState *qts,
     assert_flat_view_is_execution_storage_in(qts, NULL, address);
 }
 
+/*
+ * Node 0's bank memory goes through its memory unit's router, which reaches
+ * RAM in the unit's bank space at the same offset.
+ */
+static void assert_bank_memory_is_execution_storage(QTestState *qts,
+                                                    uint64_t address)
+{
+    g_autofree char *type = flat_view_region_type_at(qts, address);
+
+    g_assert_cmpstr(type, ==, "container");
+    assert_flat_view_is_execution_storage_in(qts,
+                                             "sgi-bedrock-md-memory-banks",
+                                             address);
+}
+
 static void assert_flat_view_is_io(QTestState *qts, uint64_t address)
 {
     g_autofree char *type = flat_view_region_type_at(qts, address);
@@ -779,20 +794,20 @@ static void test_ram_and_hub_alias(const void *data)
     QTestState *qts = machine_start();
 
     machine_configure_memory(qts);
-    assert_flat_view_is_execution_storage(qts, 0x1000);
-    assert_flat_view_is_execution_storage(qts, 1 * GiB + 0x1000);
+    assert_bank_memory_is_execution_storage(qts, 0x1000);
+    assert_bank_memory_is_execution_storage(qts, 1 * GiB + 0x1000);
     assert_flat_view_is_io(qts, 256 * MiB);
     qtest_writeq(qts, BEDROCK_NODE0 + BEDROCK_MD_MEMORY_CONFIG,
                  BEDROCK_MD_INSTALLED_REMAPPED);
     assert_flat_view_is_io(qts, 0x1000);
-    assert_flat_view_is_execution_storage(qts, 2 * GiB + 0x1000);
-    assert_flat_view_is_execution_storage(qts, 3 * GiB + 0x1000);
+    assert_bank_memory_is_execution_storage(qts, 2 * GiB + 0x1000);
+    assert_bank_memory_is_execution_storage(qts, 3 * GiB + 0x1000);
     machine_configure_memory(qts);
-    assert_flat_view_is_execution_storage(qts, 0x1000);
+    assert_bank_memory_is_execution_storage(qts, 0x1000);
     qtest_system_reset(qts);
     assert_flat_view_is_io(qts, 0x1000);
     machine_configure_memory(qts);
-    assert_flat_view_is_execution_storage(qts, 0x1000);
+    assert_bank_memory_is_execution_storage(qts, 0x1000);
     qtest_writeq(qts, 0x1000, UINT64_C(0x0123456789abcdef));
     g_assert_cmphex(qtest_readq(qts, SPACE_HUB + 0x1000), ==,
                     UINT64_C(0x0123456789abcdef));
@@ -5791,7 +5806,15 @@ static void test_routed_memory_cached_md(const void *data)
     g_assert_cmphex(actual.value, ==, 1);
     g_assert_cmphex(actual.value, ==, callback.value);
     g_assert_cmpuint(actual.ram, ==, 0);
+    /*
+     * The mark, now retired, routes its 4 KiB page through the unit: its
+     * other doublewords stay plain memory (2), and the next page stays RAM.
+     */
+    actual = routed_memory_request(qts, watched, 8, 0, 0, 5);
+    g_assert_cmpuint(actual.ram, ==, 0);
     actual = routed_memory_request(qts, 0x400000, 8, 0, 0, 5);
+    g_assert_cmpuint(actual.ram, ==, 2);
+    actual = routed_memory_request(qts, 0x401000, 8, 0, 0, 5);
     g_assert_cmpuint(actual.ram, ==, 1);
     routed_memory_repeat(qts);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");

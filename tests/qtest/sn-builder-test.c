@@ -7586,13 +7586,15 @@ static void test_compute_memory_projection(gconstpointer opaque)
             for (unsigned cpu = 0; cpu < cpus; cpu++) {
                 for (unsigned bank = 0;
                      bank < G_N_ELEMENTS(addresses); bank++) {
+                    /* Bank memory shows the memory unit's router. */
                     assert_compute_memory_projection(qts, cpu,
-                                                      addresses[bank], "ram");
+                                                      addresses[bank],
+                                                      "container");
                     g_assert_true(qtest_memread_cpu(qts, cpu, addresses[bank],
                                                    bytes, sizeof(bytes)));
                     g_assert_cmphex(ldq_be_p(bytes), ==, values[bank]);
                     assert_compute_memory_projection(qts, cpu,
-                        addresses[bank] - 0x40000 + 0xffffff8, "ram");
+                        addresses[bank] - 0x40000 + 0xffffff8, "container");
                 }
                 /* The uncached attribute-2 window retains fetch-and-op I/O. */
                 assert_compute_memory_projection(qts, cpu,
@@ -7634,7 +7636,7 @@ static void test_compute_memory_projection(gconstpointer opaque)
         assert_compute_direct_aliases(qts, cpus, true);
         for (unsigned cpu = 0; cpu < cpus; cpu++) {
             assert_compute_memory_projection(qts, cpu,
-                                              named + 0x40000, "ram");
+                                              named + 0x40000, "container");
         }
     }
     qtest_quit(qts);

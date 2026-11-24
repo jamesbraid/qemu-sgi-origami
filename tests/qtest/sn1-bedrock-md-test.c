@@ -221,10 +221,15 @@ static void ensure_clock_running(QTestState *s)
     }
 }
 
-static char *flat_view_region_type_at(QTestState *s, uint64_t address)
+/* The region type at @address in the flat view of address space @space. */
+static char *flat_view_region_type_at(QTestState *s, const char *space,
+                                      uint64_t address)
 {
     g_autofree char *mtree = qtest_hmp(s, "info mtree -f");
-    const char *system_view = strstr(mtree, "Root memory region: system");
+    g_autofree char *header = space ?
+        g_strdup_printf(" AS \"%s\", root:", space) :
+        g_strdup("Root memory region: system");
+    const char *system_view = strstr(mtree, header);
     const char *system_view_end;
     const char *line;
 
@@ -259,7 +264,17 @@ static char *flat_view_region_type_at(QTestState *s, uint64_t address)
 static void assert_flat_view_type(QTestState *s, uint64_t address,
                                   const char *expected)
 {
-    g_autofree char *type = flat_view_region_type_at(s, address);
+    g_autofree char *type = flat_view_region_type_at(s, NULL, address);
+
+    g_assert_cmpstr(type, ==, expected);
+}
+
+/* Bank memory is RAM behind the unit's router, in its own view. */
+static void assert_bank_view_type(QTestState *s, uint64_t offset,
+                                  const char *expected)
+{
+    g_autofree char *type =
+        flat_view_region_type_at(s, "sgi-bedrock-md-memory-banks", offset);
 
     g_assert_cmpstr(type, ==, expected);
 }
@@ -556,7 +571,7 @@ static void test_memory_installed_population(void)
     qtest_set_irq_in(s, MD_PATH, "soft-reset", 0, 1);
     qtest_set_irq_in(s, MD_PATH, "soft-reset", 0, 0);
     g_assert_cmphex(qtest_readq(s, MD(0x8)), ==, config);
-    assert_flat_view_type(s, MEMORY(3 * MEMORY_BANK_SIZE), "ram");
+    assert_bank_view_type(s, 3 * MEMORY_BANK_SIZE, "ram");
     g_assert_cmphex(qtest_readq(s, MEMORY(3 * MEMORY_BANK_SIZE)), ==,
                     UINT64_C(0x0123456789abcdef));
     qtest_quit(s);
@@ -1606,38 +1621,65 @@ static void test_parent_exports_directory(void)
     qtest_quit(s);
 }
 
-/* The 4096 ECC and 1024 directory slots of a node make regions on use. */
-static bool md_has_child(QTestState *s, const char *prefix)
+static uint32_t md_routed_pages(QTestState *s)
 {
     g_autoptr(QDict) response = qtest_qmp(s,
-        "{'execute':'qom-list','arguments':{'path':'/machine/peripheral/md'}}");
-    const QListEntry *e;
+        "{'execute':'qom-get','arguments':{'path':'/machine/peripheral/md',"
+        "'property':'x-routed-pages'}}");
 
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(response, "return"), e) {
-        QDict *item = qobject_to(QDict, qlist_entry_obj(e));
-
-        if (g_str_has_prefix(qdict_get_str(item, "name"), prefix)) {
-            return true;
-        }
-    }
-    return false;
+    return qdict_get_int(response, "return");
 }
 
-static void test_injection_regions_made_on_use(void)
+/*
+ * A mark routes its page through the decoder without changing the memory
+ * map, and the page returns to RAM once its retired mark idles out.
+ */
+static void test_marks_keep_memory_map(void)
 {
-    QTestState *s = start("");
+    const uint64_t window = 2 * MEMORY_BANK_SIZE;
+    const uint64_t ecc = ECC(((window + 0x1000) / 8) ^ 7);
+    const uint64_t word = DIRECTORY(((window + 0x2000) >> 3) & 0x3ffffff0);
+    QTestState *s = start_with_installed_memory("");
+    g_autofree char *before = NULL;
+    g_autofree char *marked = NULL;
+    uint64_t config = 0;
 
-    g_assert_false(md_has_child(s, "sgi-bedrock-md-ecc-injection"));
-    g_assert_false(md_has_child(s, "sgi-bedrock-md-directory-injection"));
-    qtest_writeq(s, MD(0x8), memory_bank_config(0, 1));
-    qtest_writeb(s, ECC(7), 0x35);
-    g_assert_cmphex(qtest_readb(s, ECC(7)), ==, 0x35);
-    g_assert_true(md_has_child(s, "sgi-bedrock-md-ecc-injection"));
-    g_assert_false(md_has_child(s, "sgi-bedrock-md-directory-injection"));
-    /* With directory ECC ignored, a non-codeword starts checking its line. */
+    /* The retire timer runs on the virtual clock, which -S holds. */
+    ensure_clock_running(s);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        config |= memory_bank_config(bank, 3);
+    }
+    qtest_writeq(s, MD(0x8), config);
+    qtest_writeq(s, MEMORY(window + 0x1008), UINT64_C(0x1234));
+    before = qtest_hmp(s, "info mtree");
+    /* The check byte of data bit 0: doubleword 0x1000 reads corrected. */
+    qtest_writeb(s, ecc, 0x13);
     qtest_writeq(s, MD(0x40000), 2);
-    qtest_writeq(s, DIRECTORY(0), 0x13579bdf);
-    g_assert_true(md_has_child(s, "sgi-bedrock-md-directory-injection"));
+    qtest_writeq(s, word, 0x13579bdf);
+    marked = qtest_hmp(s, "info mtree");
+    g_assert_cmpstr(marked, ==, before);
+    g_assert_cmpuint(md_routed_pages(s), ==, 2);
+    g_assert_cmphex(qtest_readq(s, MEMORY(window + 0x1008)), ==, 0x1234);
+    g_assert_cmphex(qtest_readq(s, MD(MEMORY_ERROR)), ==, 0);
+    g_assert_cmphex(qtest_readq(s, MEMORY(window + 0x1000)), ==, 1);
+    g_assert_cmphex(qtest_readq(s, MD(MEMORY_ERROR)) & (UINT64_C(1) << 52),
+                    !=, 0);
+    g_assert_cmphex(qtest_readb(s, ecc), ==, 0x13);
+
+    /* The corrected doubleword's page idles out; the marked line's stays. */
+    g_assert_cmpuint(md_routed_pages(s), ==, 2);
+    qtest_clock_step(s, 2000000000);
+    g_assert_cmpuint(md_routed_pages(s), ==, 1);
+    /* A write inside the line lifts its mark, and its page leaves too. */
+    qtest_writeq(s, MEMORY(window + 0x2040), 0);
+    qtest_clock_step(s, 2000000000);
+    g_assert_cmpuint(md_routed_pages(s), ==, 0);
+
+    /* Marked again, the doubleword is routed and checked again. */
+    qtest_writeb(s, ecc, 0);
+    g_assert_cmpuint(md_routed_pages(s), ==, 1);
+    g_assert_cmphex(qtest_readq(s, MEMORY(window + 0x1000)), ==, 0);
+    g_assert_cmphex(qtest_readb(s, ecc), ==, 0);
     qtest_quit(s);
 }
 
@@ -1932,12 +1974,12 @@ static void test_memory_installed_migration(void)
     qtest_writeq(from, 0, UINT64_C(0x0123456789abcdef));
     qtest_writeq(from, MEMORY_BANK_SIZE,
                  UINT64_C(0xfedcba9876543210));
-    assert_flat_view_type(from, 0, "ram");
+    assert_bank_view_type(from, 0, "ram");
     assert_flat_view_type(from, 0x10000000, "i/o");
     ensure_clock_running(from);
     migrate_pair(from, to, uri);
     g_assert_cmphex(qtest_readq(to, SELFTEST_MACHINE(0x8)), ==, config);
-    assert_flat_view_type(to, 0, "ram");
+    assert_bank_view_type(to, 0, "ram");
     assert_flat_view_type(to, 0x10000000, "i/o");
     assert_flat_view_type(to, 2 * MEMORY_BANK_SIZE, "i/o");
     g_assert_cmphex(qtest_readq(to, 0), ==,
@@ -3095,6 +3137,153 @@ static void test_cpu_halfword_stores_top_line(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/*
+ * A guest that keeps reading the doubleword at physical 0x1000 and stores
+ * what it saw, with bit 8 set, at physical 0x100.
+ */
+static char *create_prom_read_loop(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    char *path = NULL;
+    unsigned offset = 0x400;
+    unsigned loop;
+    int fd;
+
+    stl_be_p(image, 0x100000ff); /* beq zero, zero, 0x400 */
+    emit(image, &offset, mips_mfc0(12, 12)); /* mfc0 t4, Status */
+    emit(image, &offset, mips_ori(12, 12, 0x80)); /* ori t4, t4, Status.KX */
+    emit(image, &offset, mips_addiu(13, 0, -5)); /* addiu t5, zero, ~ERL */
+    emit(image, &offset, mips_and(12, 12, 13)); /* and t4, t4, t5 */
+    emit(image, &offset, mips_mtc0(12, 12)); /* mtc0 t4, Status */
+    emit(image, &offset, 0x000000c0); /* ehb */
+    emit_load64(image, &offset, 8, UINT64_C(0x9800000000001000));
+    emit_load64(image, &offset, 10, UINT64_C(0x9000000000000100));
+    loop = offset;
+    emit(image, &offset, mips_ld(9, 8, 0)); /* ld t1, 0(t0) */
+    emit(image, &offset, mips_ori(9, 9, 0x100)); /* ori t1, t1, 0x100 */
+    emit(image, &offset, mips_sd(9, 10, 0)); /* sd t1, 0(t2) */
+    /* beq zero, zero, loop */
+    emit(image, &offset,
+         mips_branch(MIPS_OPC_BEQ, 0, 0, (int)(loop - offset) / 4 - 1));
+    emit(image, &offset, 0);          /* nop */
+
+    fd = g_file_open_tmp("sn1-bedrock-router-XXXXXX.bin", &path, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(write(fd, image, PROM_SIZE), ==, (ssize_t)PROM_SIZE);
+    g_assert_cmpint(close(fd), ==, 0);
+    return path;
+}
+
+static QTestState *router_start(const char *prom, const char *trace)
+{
+    g_autofree char *quoted = g_shell_quote(prom);
+    g_autofree char *log = g_shell_quote(trace);
+    QTestState *s = qtest_initf("-M origin300 -cpu R14000 -smp 2 -bios %s "
+                                "-accel tcg,thread=single -no-shutdown -S "
+                                "-trace enable=sgi_bedrock_md_router_flush "
+                                "-D %s", quoted, log);
+
+    qtest_writeq(s, BEDROCK_NODE0 + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
+    return s;
+}
+
+/* Mark the zero doubleword at physical @address with a single-bit error. */
+static void router_mark(QTestState *s, uint64_t address)
+{
+    qtest_writeb(s, HUB_ECC + ((address / 8) ^ 7), 0x13);
+}
+
+static unsigned int router_flushes(const char *trace)
+{
+    g_autofree char *text = NULL;
+    unsigned int n = 0;
+
+    g_assert_true(g_file_get_contents(trace, &text, NULL, NULL));
+    for (const char *at = text; (at = strstr(at, "router flush queued"));
+         at++) {
+        n++;
+    }
+    return n;
+}
+
+static void wait_for_word(QTestState *s, uint64_t address, uint64_t want)
+{
+    int64_t deadline = g_get_monotonic_time() +
+                       GUEST_DEADLINE_SECONDS * G_TIME_SPAN_SECOND;
+
+    while (qtest_readq(s, address) != want) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(1000);
+    }
+}
+
+/*
+ * A processor that has filled nothing through the router holds no stale
+ * page, so a mark queues no flush for it; once it has filled, the first mark
+ * queues one flush and the rest ride on it.
+ */
+static void test_router_flushes_only_filled_cpus(void)
+{
+    g_autofree char *prom = create_prom_read_loop();
+    g_autofree char *trace = log_file_new();
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    s = router_start(prom, trace);
+
+    for (unsigned page = 2; page < 12; page++) {
+        router_mark(s, page * 0x1000);
+    }
+    g_assert_cmpuint(router_flushes(trace), ==, 0);
+
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_for_word(s, 0x100, 0x100);
+    qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    for (unsigned page = 12; page < 22; page++) {
+        router_mark(s, page * 0x1000);
+    }
+    g_assert_cmpuint(router_flushes(trace), >=, 1);
+    g_assert_cmpuint(router_flushes(trace), <=, 2);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+    g_assert_cmpint(unlink(trace), ==, 0);
+}
+
+/*
+ * A processor reading a page through a cached translation sees a mark placed
+ * on it, also when the flush for that mark was skipped because an earlier one
+ * was still queued.
+ */
+static void test_router_mark_reaches_cached_translation(void)
+{
+    g_autofree char *prom = create_prom_read_loop();
+    g_autofree char *trace = log_file_new();
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    s = router_start(prom, trace);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_for_word(s, 0x100, 0x100);
+
+    qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    router_mark(s, 0x2000);
+    router_mark(s, 0x1000);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_for_word(s, 0x100, 0x101);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+    g_assert_cmpint(unlink(trace), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3175,8 +3364,8 @@ int main(int argc, char **argv)
                    test_directory_compatibility_capacity);
     qtest_add_func("sn1/bedrock-md/directory-installed-absent-bank-compat",
                    test_directory_installed_absent_bank_compat);
-    qtest_add_func("sn1/bedrock-md/injection-regions-made-on-use",
-                   test_injection_regions_made_on_use);
+    qtest_add_func("sn1/bedrock-md/marks-keep-memory-map",
+                   test_marks_keep_memory_map);
     qtest_add_func("sn1/bedrock-md/protection-storage",
                    test_protection_storage);
     qtest_add_func("sn1/bedrock-md/protection-capacity-probe",
@@ -3219,6 +3408,10 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/bedrock-md/ecc-migration", test_ecc_migration);
     qtest_add_func("sn1/bedrock-md/parent-ecc-export",
                    test_parent_exports_ecc);
+    qtest_add_func("sn1/bedrock-md/router-flushes-only-filled-cpus",
+                   test_router_flushes_only_filled_cpus);
+    qtest_add_func("sn1/bedrock-md/router-mark-reaches-cached-translation",
+                   test_router_mark_reaches_cached_translation);
     qtest_add_func("sn1/bedrock-ecc/cpu-halfword-stores",
                    test_cpu_halfword_stores);
     qtest_add_func("sn1/bedrock-ecc/cpu-halfword-stores-top-line",

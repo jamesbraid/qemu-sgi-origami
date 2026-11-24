@@ -1629,10 +1629,39 @@ static void sn1_reset_local_router_class_init(ObjectClass *klass,
 #define SN1_RESET_PROBE_BASE (UINT64_C(1) << 60)
 #define SN1_RESET_PROBE_STRIDE (UINT64_C(1) << 36)
 
+/* The routers that registration covers. */
+enum {
+    SN1_PROBE_RESET,
+    SN1_PROBE_RESET_LOCAL,
+    SN1_PROBE_MD,
+    SN1_PROBE_KINDS,
+};
+
+static IOMMUMemoryRegion *sn1_probe_router(SN1NodeState *node, unsigned kind)
+{
+    SGIBedrockMDState *md = &SGI_BEDROCK(node->bedrock)->md;
+
+    switch (kind) {
+    case SN1_PROBE_RESET:
+        return node->reset_router_ready ? &node->reset_router : NULL;
+    case SN1_PROBE_RESET_LOCAL:
+        return node->reset_router_ready ? &node->reset_local_router : NULL;
+    default:
+        return md->routed_pages ? &md->memory_router : NULL;
+    }
+}
+
+static MemoryRegion *sn1_probe_region(SN1NodeState *node, unsigned kind)
+{
+    return kind == SN1_PROBE_RESET ? &node->reset_probe :
+           kind == SN1_PROBE_RESET_LOCAL ? &node->reset_local_probe :
+                                           &node->md_router_probe;
+}
+
 /*
- * Give every processor its notifier on every node's reset router, under the
- * BQL and before any vCPU runs, so that TCG's later fills find them present
- * and never write the router's notifier list (sn1_reset_notify_flag_changed).
+ * Give every processor its notifier on every node's reset and memory routers,
+ * under the BQL and before any vCPU runs, so that TCG's later fills find them
+ * present and never write a notifier list (sn1_reset_notify_flag_changed).
  * A processor can reach a router other than its own node's through a claim on
  * another node's space once the PROM numbers the nodes, so registering at the
  * local reset window alone would not cover it. The only interface that
@@ -1644,7 +1673,7 @@ static void sn1_reset_local_router_class_init(ObjectClass *klass,
 void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
                                   unsigned int count)
 {
-    unsigned int expected = 0;
+    unsigned int cpus = 0;
     unsigned int i;
     CPUState *cs;
 
@@ -1652,42 +1681,40 @@ void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
         return;
     }
     CPU_FOREACH(cs) {
-        expected += SN1_RESET_INDEXES;
+        cpus++;
     }
 
-    /* Each node's global router, then its processors' node-zero form. */
-    for (unsigned int kind = 0; kind < 2; kind++) {
+    for (unsigned int kind = 0; kind < SN1_PROBE_KINDS; kind++) {
+        int indexes = kind == SN1_PROBE_MD ? 1 : SN1_RESET_INDEXES;
+
         memory_region_transaction_begin();
         for (i = 0; i < count; i++) {
-            SN1NodeState *node = nodes[i];
-            MemoryRegion *router = kind ?
-                MEMORY_REGION(&node->reset_local_router) :
-                MEMORY_REGION(&node->reset_router);
-            MemoryRegion *probe = kind ? &node->reset_local_probe :
-                                         &node->reset_probe;
+            IOMMUMemoryRegion *router = sn1_probe_router(nodes[i], kind);
+            g_autofree char *name = NULL;
 
-            if (!node->reset_router_ready) {
+            if (!router) {
                 continue;
             }
-            memory_region_init_alias(probe, OBJECT(node),
-                                     kind ? "sn1.reset-local-router.probe" :
-                                            "sn1.reset-router.probe",
-                                     router, 0, memory_region_size(router));
+            name = g_strdup_printf("%s.probe",
+                                   memory_region_name(MEMORY_REGION(router)));
+            memory_region_init_alias(sn1_probe_region(nodes[i], kind),
+                                     OBJECT(nodes[i]), name,
+                                     MEMORY_REGION(router), 0,
+                                     memory_region_size(
+                                         MEMORY_REGION(router)));
             memory_region_add_subregion(get_system_memory(),
                                         SN1_RESET_PROBE_BASE +
                                         i * SN1_RESET_PROBE_STRIDE,
-                                        probe);
+                                        sn1_probe_region(nodes[i], kind));
         }
         memory_region_transaction_commit();
 
         for (i = 0; i < count; i++) {
-            SN1NodeState *node = nodes[i];
-            IOMMUMemoryRegion *router = kind ? &node->reset_local_router :
-                                               &node->reset_router;
+            IOMMUMemoryRegion *router = sn1_probe_router(nodes[i], kind);
             unsigned int registered = 0;
             IOMMUNotifier *n;
 
-            if (!node->reset_router_ready) {
+            if (!router) {
                 continue;
             }
             CPU_FOREACH(cs) {
@@ -1695,12 +1722,15 @@ void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
                     if (!cpu_get_address_space(cs, asidx)) {
                         continue;
                     }
-                    for (int index = 0; index < SN1_RESET_INDEXES; index++) {
-                        MemTxAttrs attrs = sn1_reset_index_attrs(index);
+                    for (int index = 0; index < indexes; index++) {
+                        MemTxAttrs attrs = kind == SN1_PROBE_MD ?
+                            MEMTXATTRS_UNSPECIFIED :
+                            sn1_reset_index_attrs(index);
                         int prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
                         hwaddr xlat, plen = 1;
 
-                        g_assert(sn1_reset_attrs_to_index(router, attrs) ==
+                        g_assert(kind == SN1_PROBE_MD ||
+                                 sn1_reset_attrs_to_index(router, attrs) ==
                                  index);
                         WITH_RCU_READ_LOCK_GUARD() {
                             address_space_translate_for_iotlb(cs, asidx,
@@ -1715,21 +1745,20 @@ void sn1_register_reset_notifiers(SN1NodeState *const *nodes,
                 registered++;
             }
             /* One per processor and index, however many views reached it. */
-            if (registered != expected) {
-                error_report("%s: %u reset router notifiers registered, "
+            if (registered != cpus * indexes) {
+                error_report("%s: %u router notifiers registered, "
                              "expected %u",
                              memory_region_name(MEMORY_REGION(router)),
-                             registered, expected);
+                             registered, cpus * indexes);
                 exit(1);
             }
         }
 
         memory_region_transaction_begin();
         for (i = 0; i < count; i++) {
-            MemoryRegion *probe = kind ? &nodes[i]->reset_local_probe :
-                                         &nodes[i]->reset_probe;
+            MemoryRegion *probe = sn1_probe_region(nodes[i], kind);
 
-            if (nodes[i]->reset_router_ready) {
+            if (sn1_probe_router(nodes[i], kind)) {
                 memory_region_del_subregion(get_system_memory(), probe);
                 object_unparent(OBJECT(probe));
             }

@@ -224,6 +224,8 @@ typedef struct SN1NodeState {
     bool reset_claim_changed;
     /* The router's place in the system space while notifiers register. */
     MemoryRegion reset_probe;
+    /* The memory unit's bank router's place there, likewise. */
+    MemoryRegion md_router_probe;
     MemoryRegion reset_memory;
     MemoryRegion reset_prom_alias;
     MemoryRegion reset_ram_alias;

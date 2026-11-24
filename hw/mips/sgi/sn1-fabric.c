@@ -6,6 +6,7 @@
 #include "qemu/bswap.h"
 #include "qemu/module.h"
 #include "hw/mips/sgi/net-cable.h"
+#include "hw/misc/sgi-bedrock-md.h"
 #include "hw/misc/sgi-sn1-router.h"
 #include "system/address-spaces.h"
 #include "system/cpus.h"
@@ -229,9 +230,8 @@ MemTxResult sn1_fabric_packet_target_rw(AddressSpace *as, hwaddr offset,
         rcu_read_lock();
         leaf = address_space_translate(as, offset, &xlat, &span, false,
                                        MEMTXATTRS_UNSPECIFIED);
-        exchange = span == size && leaf && memory_region_is_ram(leaf) &&
-                   !memory_region_is_ram_device(leaf) &&
-                   !memory_region_is_rom(leaf);
+        exchange = span == size && leaf &&
+                   sgi_bedrock_md_leaf_is_memory(leaf, xlat, size);
         result = address_space_read(as, offset, MEMTXATTRS_UNSPECIFIED,
                                     buffer, size);
         if (exchange && result == MEMTX_OK) {
@@ -253,9 +253,9 @@ MemTxResult sn1_fabric_packet_target_rw(AddressSpace *as, hwaddr offset,
         rcu_read_lock();
         leaf = address_space_translate(as, offset, &xlat, &span, true,
                                        MEMTXATTRS_UNSPECIFIED);
-        if (span == size && leaf && memory_region_is_ram(leaf) &&
-            !memory_region_is_ram_device(leaf) &&
-            !memory_region_is_rom(leaf)) {
+        /* A routed page's unmarked doublewords are memory too. */
+        if (span == size && leaf &&
+            sgi_bedrock_md_leaf_is_memory(leaf, xlat, size)) {
             memcpy(swapped, (uint8_t *)buffer + 4, 4);
             memcpy(swapped + 4, buffer, 4);
             buffer = swapped;
