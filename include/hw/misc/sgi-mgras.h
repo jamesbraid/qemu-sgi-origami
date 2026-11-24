@@ -189,6 +189,7 @@ struct SGIMgrasState {
     bool composing;             /* a compose runs with the big lock dropped */
     bool recompose;             /* a row was marked in it: again after */
     bool redo;                  /* so the bottom half marks them all */
+    struct MgrasCompose *compose; /* a compose on a pool thread, until done */
     int32_t cursor_x, cursor_y; /* the glyph's top-left as last reported */
     uint64_t timing_clocks;     /* the frame last given the scan-out */
     uint32_t timing_hz;
@@ -204,6 +205,8 @@ struct SGIMgrasState {
     uint32_t test_pixel_y;
     uint64_t test_composed_rows;
     bool test_mark_in_compose;
+    bool test_mark_after_wait;
+    uint32_t test_compose_delay_ms; /* x-test-compose-delay-ms: slow compose */
 };
 
 /* Whether `name` is a board the "product" property accepts. */
