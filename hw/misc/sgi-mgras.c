@@ -14,6 +14,8 @@
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
+#include "qemu/aio-wait.h"
+#include "block/thread-pool.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/display/sgi/engine-host.h"
 #include "hw/display/sgi/head-guard.h"
@@ -801,6 +803,22 @@ static void mgras_damage(SGIMgrasState *s, const IrisEngineDamage *d)
     }
 }
 
+/* The compose itself, on any thread: rows of the picture into frame. */
+static int mgras_scan_rows(SGIMgrasState *s, IrisMgrasScan *scan,
+                           uint32_t first, uint32_t end, uint32_t *frame,
+                           size_t cap, uint32_t *w, uint32_t *h)
+{
+    if (s->test_mark_in_compose) {
+        /* What a processor's access that marks rows does meanwhile. */
+        s->test_mark_in_compose = false;
+        mgras_frame_dirty(s);
+    }
+    if (s->test_compose_delay_ms) {
+        g_usleep(s->test_compose_delay_ms * 1000);
+    }
+    return sgi_mgras_scan_rows(scan, first, end, frame, cap, w, h);
+}
+
 /* Rows of the engine's picture into s->frame, the big lock let go meanwhile. */
 static int mgras_scan(SGIMgrasState *s, IrisMgrasScan *scan, uint32_t first,
                       uint32_t end, uint32_t *w, uint32_t *h)
@@ -814,12 +832,7 @@ static int mgras_scan(SGIMgrasState *s, IrisMgrasScan *scan, uint32_t first,
     if (locked) {
         bql_unlock();
     }
-    if (s->test_mark_in_compose) {
-        /* What a processor's access that marks rows does meanwhile. */
-        s->test_mark_in_compose = false;
-        mgras_frame_dirty(s);
-    }
-    r = sgi_mgras_scan_rows(scan, first, end, frame, cap, w, h);
+    r = mgras_scan_rows(s, scan, first, end, frame, cap, w, h);
     if (locked) {
         bql_lock();
     }
@@ -827,33 +840,49 @@ static int mgras_scan(SGIMgrasState *s, IrisMgrasScan *scan, uint32_t first,
     return r;
 }
 
-/* Compose the rows marked since the last update; the scan-out resolves them. */
-static void mgras_pre_update(void *opaque)
-{
-    SGIMgrasState *s = opaque;
-    SGIScanoutMode mode;
-    unsigned long first, end;
+/* A compose handed to a pool thread, until its done() has run. */
+typedef struct MgrasCompose {
+    SGIMgrasState *s;
     IrisMgrasScan *scan;
-    uint32_t w = 0, h = 0;
+    uint32_t first, end, w, h;
+    uint32_t *frame;
+    size_t cap;
     int r;
+    bool finished;              /* a pre_update took the result already */
+    QemuEvent ran;
+    void (*done)(void *opaque);
+    void *done_opaque;
+} MgrasCompose;
+
+/* The marked rows' span and a scan source, or NULL: nothing to compose. */
+static IrisMgrasScan *mgras_compose_begin(SGIMgrasState *s,
+                                          unsigned long *first,
+                                          unsigned long *end)
+{
+    IrisMgrasScan *scan;
 
     if (!s->engine || !s->scanout.dirty) {
-        return;
+        return NULL;
     }
     mgras_drain(s);
-    first = find_first_bit(s->scanout.dirty, s->scanout.mode.height);
-    if (first >= s->scanout.mode.height) {
-        return;
+    *first = find_first_bit(s->scanout.dirty, s->scanout.mode.height);
+    if (*first >= s->scanout.mode.height) {
+        return NULL;
     }
-    end = find_last_bit(s->scanout.dirty, s->scanout.mode.height) + 1;
+    *end = find_last_bit(s->scanout.dirty, s->scanout.mode.height) + 1;
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         scan = sgi_mgras_scan_begin(s->engine);
     }
-    if (!scan) {
-        /* An engine with a GPU unit has no scan source; x-gpu refuses it. */
-        return;
-    }
-    r = mgras_scan(s, scan, first, end, &w, &h);
+    /* An engine with a GPU unit has no scan source; x-gpu refuses it. */
+    return scan;
+}
+
+/* After the rows: a size change, the marks made meanwhile, the new mode. */
+static void mgras_compose_end(SGIMgrasState *s, IrisMgrasScan *scan, int r,
+                              uint32_t w, uint32_t h)
+{
+    SGIScanoutMode mode;
+
     if (w && h && (w != s->width || h != s->height)) {
         /* Another size: the whole picture, in a buffer that holds it. */
         if ((uint64_t)w * h > s->frame_cap) {
@@ -881,6 +910,105 @@ static void mgras_pre_update(void *opaque)
         sgi_scanout_set_mode(&s->scanout, &mode);
         sgi_scanout_invalidate_all(&s->scanout);
     }
+}
+
+static void mgras_compose_finish(SGIMgrasState *s, MgrasCompose *c)
+{
+    c->finished = true;
+    s->test_composed_rows += c->end - c->first;
+    mgras_compose_end(s, c->scan, c->r, c->w, c->h);
+}
+
+/* An update that composes takes the one on a pool thread first. */
+static void mgras_compose_wait(SGIMgrasState *s)
+{
+    MgrasCompose *c = s->compose;
+
+    if (c && !c->finished) {
+        qemu_event_wait(&c->ran);
+        mgras_compose_finish(s, c);
+    }
+}
+
+/* Compose the rows marked since the last update; the scan-out resolves them. */
+static void mgras_pre_update(void *opaque)
+{
+    SGIMgrasState *s = opaque;
+    unsigned long first, end;
+    IrisMgrasScan *scan;
+    uint32_t w = 0, h = 0;
+    int r;
+
+    mgras_compose_wait(s);
+    scan = mgras_compose_begin(s, &first, &end);
+    if (!scan) {
+        return;
+    }
+    r = mgras_scan(s, scan, first, end, &w, &h);
+    mgras_compose_end(s, scan, r, w, h);
+}
+
+static int mgras_compose_job(void *opaque)
+{
+    MgrasCompose *c = opaque;
+
+    c->r = mgras_scan_rows(c->s, c->scan, c->first, c->end, c->frame, c->cap,
+                           &c->w, &c->h);
+    qemu_event_set(&c->ran);
+    return 0;
+}
+
+static void mgras_compose_done(void *opaque, int ret)
+{
+    MgrasCompose *c = opaque;
+    SGIMgrasState *s = c->s;
+    bool waited = c->finished;
+
+    if (!waited) {
+        mgras_compose_finish(s, c);
+    }
+    s->compose = NULL;
+    if (waited) {
+        if (s->test_mark_after_wait) {
+            /* What a processor's access does after the waiter's update. */
+            s->test_mark_after_wait = false;
+            mgras_rows_dirty(s, 10, 10);
+        }
+        /* Rows marked since the waiter composed were not: do it now. */
+        mgras_pre_update(s);
+    }
+    c->done(c->done_opaque);
+    qemu_event_destroy(&c->ran);
+    g_free(c);
+}
+
+/* pre_update on a pool thread, so the compose does not hold the timers. */
+static bool mgras_pre_update_async(void *opaque, void (*done)(void *),
+                                   void *done_opaque)
+{
+    SGIMgrasState *s = opaque;
+    unsigned long first, end;
+    MgrasCompose *c;
+    IrisMgrasScan *scan;
+
+    if (s->compose) {
+        return false;
+    }
+    scan = mgras_compose_begin(s, &first, &end);
+    if (!scan) {
+        return false;
+    }
+    c = g_new0(MgrasCompose, 1);
+    *c = (MgrasCompose) {
+        .s = s, .scan = scan, .first = first, .end = end,
+        .frame = s->frame, .cap = s->frame_cap,
+        .done = done, .done_opaque = done_opaque,
+    };
+    qemu_event_init(&c->ran, false);
+    qatomic_set(&s->composing, true);
+    s->compose = c;
+    thread_pool_submit_aio(mgras_compose_job, c, mgras_compose_done, c);
+    return true;
 }
 
 static void mgras_resolve_row(void *opaque, unsigned y, uint32_t *dst)
@@ -942,6 +1070,7 @@ static void mgras_retrace(void *opaque)
 static const SGIHeadOps mgras_scanout_ops = {
     .resolve_row = mgras_resolve_row,
     .pre_update = mgras_pre_update,
+    .pre_update_async = mgras_pre_update_async,
     .retrace = mgras_retrace,
 };
 
@@ -1980,6 +2109,8 @@ static void mgras_unrealize(DeviceState *dev)
     SGIMgrasState *s = SGI_MGRAS(dev);
     SGIMgrasClass *mc = SGI_MGRAS_GET_CLASS(dev);
 
+    /* A compose on a pool thread still holds the frame and calls back. */
+    AIO_WAIT_WHILE_UNLOCKED(NULL, s->compose != NULL);
     if (s->vm_state) {
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;
@@ -2231,6 +2362,17 @@ static void mgras_test_set_mark_in_compose(Object *obj, bool value,
     SGI_MGRAS(obj)->test_mark_in_compose = value;
 }
 
+static bool mgras_test_get_mark_after_wait(Object *obj, Error **errp)
+{
+    return SGI_MGRAS(obj)->test_mark_after_wait;
+}
+
+static void mgras_test_set_mark_after_wait(Object *obj, bool value,
+                                           Error **errp)
+{
+    SGI_MGRAS(obj)->test_mark_after_wait = value;
+}
+
 static void mgras_instance_init(Object *obj)
 {
     SGIMgrasState *s = SGI_MGRAS(obj);
@@ -2261,6 +2403,12 @@ static void mgras_instance_init(Object *obj)
     object_property_add_bool(obj, "x-test-mark-in-compose",
                              mgras_test_get_mark_in_compose,
                              mgras_test_set_mark_in_compose);
+    object_property_add_bool(obj, "x-test-mark-after-wait",
+                             mgras_test_get_mark_after_wait,
+                             mgras_test_set_mark_after_wait);
+    object_property_add_uint32_ptr(obj, "x-test-compose-delay-ms",
+                                   &s->test_compose_delay_ms,
+                                   OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-swaps", &s->swaps_seen,
