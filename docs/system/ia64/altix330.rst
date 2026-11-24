@@ -163,9 +163,10 @@ each of the PIC's two buses, the generated ACPI tables, the boot menu and
 
 The "I/O brick" line, and the brick class the topology table gives both PIC
 segments, are not facts about a 330. They follow from the SHub model's link
-status bit 13, which the model sets as it does for the Altix 350 (an
-*approximation* here). The guide puts the 330's base I/O on the node board (*established*), so what
-its console prints at those points is *unknown*.
+status bit 13, which the model sets because the node's riser PIC is linked as an
+XIO peer, as for the Altix 350 (an *approximation* here). The guide puts the
+330's base I/O on the node board (*established*), so what its console prints at
+those points is *unknown*.
 
 What the PROM complains about on the way is seen in the same model run, and
 none of it stops it:

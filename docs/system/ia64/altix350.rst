@@ -953,7 +953,11 @@ rating, the evidence for and against and what would settle it.
      - ``sgi-l1.c``
      - Inferred from the PROM's receiver and the kernel's console driver; the display and event-subchannel acknowledgements are a software expectation, since the PROM's runtime takes exactly those replies. Against: the real L1 forwards typed input only in a pass-through mode and sends its own events.
      - A trace of the L1's console and event traffic.
-   * - Link status bit 13 reads set, the credit count reads 8, the bus clock select reads 0, the slice record reads 0, the slice-present word has one bit per front-side bus that has a processor and the directory result reads 0
+   * - Link status bit 13 reads 1 when an XIO peer is linked to the node and 0 when none is, and the other bits of the register read as stored
+     - ``sgi-shub.c``
+     - Software expectation for bit 13: the PROM reads it as "an I/O brick is attached" and skips the node's I/O discovery when it is clear (chips ``devices/shub_ii/README.md``). The other bits of an empty port are *unknown*, and the model stores them (an approximation).
+     - The register's definition, or a read of a real SHub with and without an I/O brick.
+   * - The credit count reads 8, the bus clock select reads 0, the slice record reads 0, the slice-present word has one bit per front-side bus that has a processor and the directory result reads 0
      - ``sgi-shub.c``
      - Approximation. For: each is the smallest value the PROM's code accepts. Against: none is sourced as a hardware value.
      - The registers' definitions or a trace of a real SHub.
