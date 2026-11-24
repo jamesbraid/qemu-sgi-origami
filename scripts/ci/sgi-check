@@ -66,6 +66,7 @@ IA64_QTESTS_EXCLUDED = {
 # otherwise skips quietly, so its test device must show up too.
 RUST_DEVICE_QTESTS = ['qtest-mips64/sgi-bic-board-interface-test',
                       'qtest-mips64/dp8573a-test',
+                      'qtest-mips64/sgi-hpc1-dsp-test',
                       'qtest-mips64/sgi-hpc1-test',
                       'qtest-mips64/sgi-int2-test',
                       'qtest-mips64/sgi-lg1-test',

@@ -20,6 +20,7 @@ use system::{
 use util::prelude::*;
 
 use crate::{
+    dsp::{self, Dsp, Release, SRAM_WORDS},
     enet_dma::EnetDma,
     scsi_dma::ScsiDma,
     state::{image_word, Image, Note, Regs, WINDOW, WORDS},
@@ -77,6 +78,9 @@ pub struct Hpc1State {
     /// Sysbus interrupts, after the SCSI two: 2 holds the Ethernet chip in
     /// reset, 3 says its transmit channel runs, 4 is the channel's interrupt.
     enet_out: [InterruptSource; 3],
+    dsp: Migratable<BqlRefCell<Dsp>>,
+    /// The DSP memory: 24-bit words in 32-bit slots.
+    sram: [BqlCell<u32>; SRAM_WORDS],
     /// False for a slot with no controller in it.
     #[property(default = true)]
     present: bool,
@@ -162,6 +166,15 @@ impl Hpc1State {
             trace::trace_sgi_hpc1_empty_slot(off, false);
             return None;
         }
+        if dsp::in_sram(off) {
+            return Some(dsp::sram_read(&self.sram, off, size));
+        }
+        if Dsp::handles(off) {
+            let (value, note) = self.dsp.borrow().read(off, size);
+            trace::trace_sgi_hpc1_access(false, off, size, value);
+            self.log("read", off, note);
+            return Some(value);
+        }
         if ScsiDma::handles(off) {
             return Some(self.scsi.borrow().read(off, size));
         }
@@ -180,6 +193,18 @@ impl Hpc1State {
             return false;
         }
         trace::trace_sgi_hpc1_access(true, off, size, value);
+        if dsp::in_sram(off) {
+            dsp::sram_write(&self.sram, off, size, value);
+            return true;
+        }
+        if Dsp::handles(off) {
+            let (who, note) = self.dsp.borrow_mut().write(off, size, value);
+            if who == Release::Prom {
+                dsp::probe_response(&self.sram);
+            }
+            self.log("write", off, note);
+            return true;
+        }
         if ScsiDma::handles(off) {
             let little = self.regs.borrow().scsi_little();
             if let Some(why) = self.scsi_edit(|d| d.write(off, size, value, little)) {
@@ -224,6 +249,8 @@ impl Hpc1State {
         uninit_field_mut!(*this, nvram).write(Default::default());
         uninit_field_mut!(*this, enet).write(Default::default());
         uninit_field_mut!(*this, enet_out).write(Default::default());
+        uninit_field_mut!(*this, dsp).write(Default::default());
+        uninit_field_mut!(*this, sram).write([const { BqlCell::new(0) }; SRAM_WORDS]);
     }
 
     fn post_init(&self) {
@@ -245,6 +272,8 @@ impl Hpc1State {
         self.regs.borrow_mut().reset();
         self.scsi_edit(ScsiDma::reset);
         self.enet_edit(EnetDma::reset);
+        self.dsp.borrow_mut().reset();
+        self.sram.iter().for_each(|w| w.set(0));
     }
 
     /// Drive the lines to what the loaded state says.
@@ -493,6 +522,8 @@ const VMSTATE_SGI_HPC1: VMStateDescription<Hpc1State> =
             vmstate_of!(Hpc1State, regs),
             vmstate_of!(Hpc1State, scsi),
             vmstate_of!(Hpc1State, enet),
+            vmstate_of!(Hpc1State, dsp),
+            vmstate_of!(Hpc1State, sram),
         })
         .post_load(&Hpc1State::post_load)
         .build();

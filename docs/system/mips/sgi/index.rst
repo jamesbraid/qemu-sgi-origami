@@ -116,6 +116,7 @@ I/O and system control
    hardware/ioc4
    hardware/mace
    hardware/hpc1
+   hardware/hal1
    hardware/z85c30
    hardware/kbd-mouse
    hardware/dp8573a

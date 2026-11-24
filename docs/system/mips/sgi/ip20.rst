@@ -323,7 +323,8 @@ Components and connections
      - PBUS host: SCSI and Ethernet DMA, the serial EEPROM, and the devices
        listed below
      - in part, :doc:`hardware/hpc1`: the endian byte, the parallel buffer
-       pointer, the Ethernet channels, the EEPROM and the board revision
+       pointer, the Ethernet channels, the EEPROM, the board revision and the
+       DSP interface registers and memory
      - *software expectation*
    * - Interrupt controller (INT2) and timer
      - two local interrupt lines and two timer lines, forwarded to the
@@ -355,6 +356,13 @@ Components and connections
    * - SCSI controller
      - a WD33C93 behind the HPC1 (:doc:`hardware/wd33c93`)
      - yes
+     - *software expectation*
+   * - Audio: a DSP56001 with 32 K words of memory, and the HAL1 gate array
+     - behind the HPC1; the PROM runs a revision probe and the power-on chime
+       on the DSP
+     - in part, :ref:`sgi-hpc1-dsp`: the DSP's memory and registers and the
+       PROM's probe, with no DSP and no sound; :doc:`hardware/hal1` is not
+       modelled
      - *software expectation*
    * - GIO graphics slot and option slots
      - 32-bit GIO; graphics probed at the slot base
@@ -428,7 +436,7 @@ add ``0x80000000`` and ``0xa0000000`` to any address below ``0x20000000``.
      - board revision word, read inverted
      - *software expectation*
    * - ``0x1fbe0000``
-     - 32 K words of DSP memory behind the HPC1
+     - 32 K words of DSP memory behind the HPC1 (:ref:`sgi-hpc1-dsp`)
      - *software expectation*
    * - ``0x1fc00000``-``0x1fffffff``
      - boot PROM, 4 MiB window; the PROM is 512 KiB and what the rest of
@@ -582,8 +590,9 @@ Model limits
   dropped write is logged once for each address, up to a cap, with
   ``-d unimp``.
 - The first HPC1 models the endian byte, the parallel pointer, the SCSI and
-  Ethernet channels, the auxiliary byte with the EEPROM and the board
-  revision, and logs the rest of its window as placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
+  Ethernet channels, the auxiliary byte with the EEPROM, the board revision
+  and the DSP interface registers and memory, and logs the rest of its window
+  as placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
   third at ``0x1f980000`` are empty and bus-error. INT2's 64 bytes, the
   two serial controllers' 32 and the clock's 128 lie inside the first
   HPC1's window and take precedence over it.
@@ -593,11 +602,11 @@ Model limits
 - INT2's four outputs reach the processor's IP2 to IP5 through the memory
   controller, whether or not its interrupt-enable bit is set
   (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
-  graphics-DMA output, the serial controllers, the SCSI chip and the HPC1's
-  Ethernet channel drive INT2 source lines and the three GIO lines have no
-  board behind them, so only INT2's timer interrupts and those four sources
-  can reach the processor, besides the controller's own bus-error interrupt
-  on IP6, which a GIO time-out raises. No guest has booted on this machine.
+  graphics-DMA output, the serial controllers, the SCSI chip, the HPC1's
+  Ethernet channel drive INT2 source lines and
+  the three GIO lines have no board behind them, so only INT2's timer
+  interrupts and those four sources can reach the processor, besides the
+  controller's own bus-error interrupt on IP6, which a GIO time-out raises.
 
 .. _sgi-ip20-interrupt-wiring:
 

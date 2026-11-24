@@ -1026,6 +1026,15 @@ web:
     obtain:
       url: null
       message_id: "<Pine.SGI.3.96.980819173903.26213A-100000@kyzyl.gsfc.nasa.gov>"
+  usenet-376577a2:
+    title: "Usenet post offering an R3000 Indigo for sale, with its hinv, Message-ID <376577A2.4A9CD53D@vt.edu>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<376577A2.4A9CD53D@vt.edu>"
   usenet-34875432:
     title: "comp.sys.sgi.admin, 1997-12-04, Problems installing Irix 6.2 on an R4000 Indigo, Message-ID <34875432.63DE@lmco.com>"
     publisher: "Usenet"
@@ -3063,6 +3072,18 @@ firmware:
       distribution: "a chip dump of the board's PROM, 524288 bytes, big-endian as stored, published in the Nekochan PROM collection (2005-05-24)"
       image: container
       sha256: e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f
+  ip20-diagnostics-5.2:
+    title: "IP20 diagnostic monitor"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Indigo R4000 (IP20) system board, the ide image of the Diagnostics 5.2 release"
+    version: "5.2"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Diagnostics 5.2 release, the board's ide image; addresses are virtual addresses in the linked image"
+      image: payload
+      sha256: 744fdebc31843998a3e7d1452873eb8eaf0560c17b8f051da79564ba28fedf14
   ip32-prom-4.18:
     title: "IP32 PROM"
     publisher: Silicon Graphics
