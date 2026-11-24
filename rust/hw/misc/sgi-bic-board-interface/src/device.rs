@@ -6,12 +6,9 @@ use bql::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
+use sgi_dev_common::{tx_result, MEMTX_ERROR};
 use system::bindings::{hwaddr, MemTxResult};
 use util::prelude::*;
-
-/// The two `MemTxResult` values used here; the bindings do not export them.
-const MEMTX_OK: MemTxResult = 0;
-const MEMTX_ERROR: MemTxResult = 1;
 
 /// Offsets in the caller-selected remote Hub-special address space.
 const IDENTITY_OFFSET: hwaddr = 0x3400_0000;
@@ -164,14 +161,6 @@ impl DeviceImpl for BicBoardInterfaceState {
 
 impl ResettablePhasesImpl for BicBoardInterfaceState {
     const ENTER: Option<fn(&Self, ResetType)> = Some(Self::reset_enter);
-}
-
-fn tx_result(ok: bool) -> MemTxResult {
-    if ok {
-        MEMTX_OK
-    } else {
-        MEMTX_ERROR
-    }
 }
 
 /// Read the remote window at `offset`.

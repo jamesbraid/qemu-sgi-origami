@@ -1,48 +1,24 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-use std::{
-    ffi::{c_uint, c_void, CStr, CString},
-    pin::Pin,
-    ptr::NonNull,
-};
+use std::ffi::CStr;
 
 use bql::prelude::*;
-use common::{prelude::*, zeroable::Zeroable};
+use common::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
-use system::{
-    bindings::{self, hwaddr, MemTxAttrs, MemTxResult},
-    prelude::*,
-};
+use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder, DeviceTimer};
+use system::{bindings::hwaddr, prelude::*};
 use util::{prelude::*, timer::CLOCK_VIRTUAL};
 
 use crate::state::{Int2, Reject, WORDS};
 
 ::trace::include_trace!("hw_misc");
 
-/// The two `MemTxResult` values used here; the bindings do not export them.
-const MEMTX_OK: MemTxResult = 0;
-const MEMTX_ERROR: MemTxResult = 1;
-
 /// Registers and the 8254, 16 slots of four bytes.
 const WINDOW: u64 = 0x40;
 /// Source lines: local 0, local 1 and VME status, eight bits each.
 const LINES: u32 = 24;
-
-/// Fires when a counter 0 or 1 output next rises.
-pub struct EdgeTimer {
-    timer: Timer,
-    state: NonNull<Int2State>,
-}
-
-// SAFETY: `state` is only dereferenced to a shared reference.
-unsafe impl Sync for EdgeTimer {}
-
-fn edge_timer_cb(t: &EdgeTimer) {
-    // SAFETY: the device outlives its timer.
-    unsafe { t.state.as_ref() }.refresh();
-}
 
 #[repr(C)]
 #[derive(qom::Object, hwcore::Device)]
@@ -54,62 +30,21 @@ pub struct Int2State {
     out: [InterruptSource; 4],
     /// Bit `n` is the level last driven on `out[n]`.
     driven: BqlCell<u8>,
-    edge: EdgeTimer,
+    /// Fires when a counter 0 or 1 output next rises.
+    edge: DeviceTimer<Int2State>,
     saved: [BqlCell<u64>; WORDS],
 }
 
-/// The memory API's raw ops: the builder cannot return `MEMTX_ERROR`.
-struct RawOps(bindings::MemoryRegionOps);
-
-// SAFETY: the table holds only function pointers and plain numbers.
-unsafe impl Sync for RawOps {}
-
-static INT2_OPS: RawOps = RawOps({
-    let mut ops = bindings::MemoryRegionOps::ZERO;
-    ops.read_with_attrs = Some(int2_read);
-    ops.write_with_attrs = Some(int2_write);
-    ops.endianness = bindings::device_endian::DEVICE_BIG_ENDIAN;
-    // Every register is a byte; a wider access bus-errors.
-    ops.valid.min_access_size = 1;
-    ops.valid.max_access_size = 1;
-    ops.impl_.min_access_size = 1;
-    ops.impl_.max_access_size = 1;
-    ops
-});
-
-unsafe extern "C" fn int2_read(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: *mut u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Int2State>() };
-    match s.read(addr) {
-        Some(v) => {
-            // SAFETY: the memory API passes writable storage.
-            unsafe {
-                data.write(u64::from(v));
-            }
-            MEMTX_OK
-        }
-        None => MEMTX_ERROR,
-    }
-}
-
-unsafe extern "C" fn int2_write(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Int2State>() };
-    s.write(addr, data as u8);
-    MEMTX_OK
-}
+// Every register is a byte; a wider access bus-errors.
+static INT2_OPS: AttrOps<Int2State> = AttrOpsBuilder::<Int2State>::new()
+    .read(&|s: &Int2State, addr, _| s.read(addr).map(u64::from))
+    .write(&|s: &Int2State, addr, data, _| {
+        s.write(addr, data as u8);
+        true
+    })
+    .valid_sizes(1, 1)
+    .impl_sizes(1, 1)
+    .build();
 
 impl Int2State {
     fn now() -> u64 {
@@ -145,14 +80,7 @@ impl Int2State {
             Reject::ReadOnly | Reject::WriteOnly | Reject::ReservedBits => Log::GuestError,
             _ => Log::Unimp,
         };
-        // log_mask_ln! drops all but its first fragment: rust_fwrite returns 0 on success.
-        // SAFETY: qemu_log takes a printf format; the argument is a C string.
-        unsafe {
-            if util::bindings::qemu_loglevel & (kind as c_uint) != 0 {
-                let msg = format!("sgi-int2: {what} at {offset:#x} refused: {why:?}");
-                util::bindings::qemu_log(c"%s\n".as_ptr(), CString::new(msg).unwrap().as_ptr());
-            }
-        }
+        log_ln!(kind, "sgi-int2: {what} at {offset:#x} refused: {why:?}");
     }
 
     fn line_in(&self, line: u32, level: u32) {
@@ -183,47 +111,21 @@ impl Int2State {
         }
         self.driven.set(driven);
         match next {
-            Some(ns) => self.edge.timer.modify_ns(ns),
-            None => self.edge.timer.delete(),
+            Some(ns) => self.edge.modify_ns(ns),
+            None => self.edge.delete(),
         }
     }
 
     unsafe fn init(mut this: ParentInit<Self>) {
-        let mut iomem = uninit_field_mut!(*this, iomem);
-        // SAFETY: the device is the region's owner and opaque, and outlives it.
-        unsafe {
-            bindings::memory_region_init_io(
-                iomem.as_mut_ptr().cast(),
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                &INT2_OPS.0,
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                c"sgi-int2".as_ptr(),
-                WINDOW,
-            );
-        }
+        INT2_OPS.init_io(&mut uninit_field_mut!(*this, iomem), c"sgi-int2", WINDOW);
         uninit_field_mut!(*this, state).write(Default::default());
         uninit_field_mut!(*this, out).write(Default::default());
         uninit_field_mut!(*this, driven).write(Default::default());
         uninit_field_mut!(*this, saved).write(Default::default());
-
-        let state = this.as_ptr();
-        let mut edge = uninit_field_mut!(*this, edge);
-        let edge = edge.write(EdgeTimer {
-            // SAFETY: initialized just below, before it can be armed.
-            timer: unsafe { Timer::new() },
-            state: NonNull::new(state.cast_mut()).unwrap(),
-        });
         // SAFETY: the device is pinned in QOM memory.
-        let edge = unsafe { Pin::new_unchecked(edge) };
-        Timer::init_full(
-            edge,
-            None,
-            CLOCK_VIRTUAL,
-            Timer::NS,
-            0,
-            edge_timer_cb,
-            |t| &mut t.timer,
-        );
+        unsafe {
+            DeviceTimer::init(uninit_field_mut!(*this, edge), Self::refresh);
+        }
     }
 
     fn post_init(&self) {

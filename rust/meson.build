@@ -26,6 +26,7 @@ subdir('hw/core')
 subdir('system')
 subdir('tests')
 subdir('trace')
+subdir('sgi-dev-common')
 subdir('sgi-lg1-engine')
 subdir('hw')
 

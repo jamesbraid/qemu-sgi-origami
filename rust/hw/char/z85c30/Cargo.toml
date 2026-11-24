@@ -20,6 +20,7 @@ qom = { path = "../../../qom" }
 chardev = { path = "../../../chardev" }
 system = { path = "../../../system" }
 hwcore = { path = "../../../hw/core" }
+sgi-dev-common = { path = "../../../sgi-dev-common" }
 trace = { path = "../../../trace" }
 
 [lints]

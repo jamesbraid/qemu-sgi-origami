@@ -3,10 +3,8 @@
 //! The HPC1's Ethernet DMA channels, after docs/system/mips/sgi/hardware/hpc1.rst:
 //! transmit gathers frames for the Seeq chip, receive takes those it passes.
 
-use std::{ffi::c_void, ptr::addr_of};
-
 use migration::prelude::*;
-use system::{bindings as sys, MEMTXATTRS_UNSPECIFIED};
+use sgi_dev_common::dma;
 
 use crate::{
     regs::{
@@ -17,7 +15,6 @@ use crate::{
     state::lane,
 };
 
-const MEMTX_OK: sys::MemTxResult = 0;
 const COUNT: u32 = enet_desc_w0::byte_count::MASK;
 const EOP: u32 = enet_desc_w0::eop::MASK << enet_desc_w0::eop::SHIFT;
 const OWN: u32 = enet_desc_w0::own::MASK << enet_desc_w0::own::SHIFT;
@@ -34,8 +31,6 @@ const TX_ACTIVE: u32 = enet_xmit_status::tx_active::MASK << enet_xmit_status::tx
 const RX_ACTIVE: u32 = enet_rcv_status::rx_active::MASK << enet_rcv_status::rx_active::SHIFT;
 /// The chip status byte sits above the channel bit, with bit 6 given to it.
 const STATUS_KEPT: u8 = 0xbf;
-/// Words of a descriptor the channel reads.
-const DESCRIPTOR: u64 = 12;
 /// Receive drops that are logged before the log goes quiet.
 const DROPS_LOGGED: u32 = 16;
 
@@ -74,59 +69,18 @@ pub struct EnetDma {
     bit2: bool,
 }
 
-fn word(bytes: &[u8], little: bool) -> u32 {
-    let b = [bytes[0], bytes[1], bytes[2], bytes[3]];
-    if little {
-        u32::from_le_bytes(b)
-    } else {
-        u32::from_be_bytes(b)
-    }
-}
-
-/// Read or write guest memory; true when the access completed.
-fn access(addr: u32, buf: &mut [u8], write: bool) -> bool {
-    let (at, len) = (u64::from(addr), buf.len() as u64);
-    let ptr = buf.as_mut_ptr().cast::<c_void>();
-    // SAFETY: `buf` holds `len` bytes.
-    let res = unsafe {
-        if write {
-            sys::address_space_write(
-                addr_of!(sys::address_space_memory),
-                at,
-                MEMTXATTRS_UNSPECIFIED,
-                ptr,
-                len,
-            )
-        } else {
-            sys::address_space_read_full(
-                addr_of!(sys::address_space_memory),
-                at,
-                MEMTXATTRS_UNSPECIFIED,
-                ptr,
-                len,
-            )
-        }
-    };
-    res == MEMTX_OK
-}
-
 impl Desc {
     fn fetch(at: u32, little: bool) -> Option<Desc> {
-        let mut raw = [0u8; DESCRIPTOR as usize];
-        access(at, &mut raw, false).then(|| Desc {
-            w0: word(&raw[0..], little),
-            w1: word(&raw[4..], little),
-            w2: word(&raw[8..], little),
-        })
+        dma::descriptor(u64::from(at), little).map(|[w0, w1, w2]| Desc { w0, w1, w2 })
     }
 
     fn store_w0(at: u32, w0: u32, little: bool) -> bool {
-        let mut raw = if little {
+        let raw = if little {
             w0.to_le_bytes()
         } else {
             w0.to_be_bytes()
         };
-        access(at, &mut raw, true)
+        dma::write(u64::from(at), &raw)
     }
 }
 
@@ -249,7 +203,7 @@ impl EnetDma {
                 self.tx_active = false;
                 return (0, Some("transmit frame too long"));
             }
-            if !access(d.w1 & BUFFER, &mut buf[len..len + n], false) {
+            if !dma::read(u64::from(d.w1 & BUFFER), &mut buf[len..len + n]) {
                 self.tx_active = false;
                 return (0, Some("transmit buffer not readable"));
             }
@@ -328,7 +282,7 @@ impl EnetDma {
         let mut data = [0u8; COUNT as usize + 1];
         data[2..need - 1].copy_from_slice(frame);
         data[need - 1] = status;
-        if !access(d.w1 & BUFFER, &mut data[..need], true) {
+        if !dma::write(u64::from(d.w1 & BUFFER), &data[..need]) {
             self.rx_active = false;
             return (false, Some("receive buffer not writable"));
         }

@@ -19,6 +19,7 @@ bql = { path = "../../../bql" }
 qom = { path = "../../../qom" }
 system = { path = "../../../system" }
 hwcore = { path = "../../../hw/core" }
+sgi-dev-common = { path = "../../../sgi-dev-common" }
 trace = { path = "../../../trace" }
 sgi-lg1-engine = { path = "../../../sgi-lg1-engine" }
 

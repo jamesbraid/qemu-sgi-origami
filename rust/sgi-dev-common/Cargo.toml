@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "sgi-dev-common"
+version = "0.1.0"
+description = "Helpers the SGI Rust device crates share"
+publish = false
+
+edition.workspace = true
+homepage.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+common = { path = "../common" }
+util = { path = "../util" }
+qom = { path = "../qom" }
+system = { path = "../system" }
+
+[lints]
+workspace = true
