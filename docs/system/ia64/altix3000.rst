@@ -146,6 +146,22 @@ two XIO cables are *established* for the PX-brick, whose back panel is the only
 drawing, and *inferred* for the IX-brick. That the IX-brick's outer PICs sit on
 links 12 and 13 is *inferred* from the crossbar.
 
+Which nodes have an I/O brick attached is not settled by a capture. The Altix
+3300 console capture records one line, ``Found I/O brick attached to
+module/001c04/slab/0/node``, on a system with two C-bricks, and reads it as the
+IX-brick hanging from the first C-brick's node 0 (chips
+``platforms/sn2/altix-3000.md@a6676fe9``; the module number is as printed, the
+reading of it as the first C-brick is chips'). That page quotes no such line for
+any other node, and whether the capture printed one is *unknown*. The model
+attaches the IX-brick to both of its nodes, XIO 10 to node 0 and XIO 11 to node
+1, so it offers a peer on a node where the capture shows none: an
+*approximation*. The check that settles it is which nodes print ``Found I/O
+brick`` in a boot log of a 3300, with a single C-brick or two. The SHub's link
+status bit 13, which the PROM reads to decide that a brick is attached, always
+reads 1 today (*approximation*, :doc:`shub`), so every node finds the brick. A
+pending SHub change will make the bit read 1 only when a peer is attached, and a
+node with no peer will then read link down. The wiring is unchanged here.
+
 The IO9 is on bus 1 of the bottom PIC (head 0): the IOC4 at device 1, an
 ISP12160 at device 3 and, with a ``-nic model=bcm570x``, a BCM5701 at device 4.
 Those numbers are *observed* on one console capture of an Altix 3300 with one
@@ -292,6 +308,9 @@ Behaviours and their ratings
    * - XIO 10 on node 0 port A, XIO 11 on node 1 port B
      - *established* for the PX-brick, *inferred* for the IX-brick
      - an IX-brick drawing or capture
+   * - The IX-brick is attached to both nodes
+     - *approximation*; the capture shows ``Found I/O brick`` on one node, and is silent on the rest (*unknown*)
+     - the nodes that print ``Found I/O brick`` in a 3300 boot log
    * - IX-brick PICs on crossbar links 12 and 13
      - *inferred*
      - an IX-brick drawing or capture
