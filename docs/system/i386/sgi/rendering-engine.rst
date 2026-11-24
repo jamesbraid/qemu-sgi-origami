@@ -42,7 +42,7 @@ Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
 (version 5.2.4) function by function. They are unreviewed; a fact that rests
 only on them is *inferred* at best, whatever the driver code establishes.
 The register and field names are those of the cobalt repository's generated
-definitions, copied into ``rust/hw/i386/sgi/src/rendering_engine.rs`` at that
+definitions, copied into ``rust/cobalt-engine-pending/src/rendering_engine.rs`` at that
 commit; the link word is its ``node_link`` word, the pixel-pipe mode word its
 ``pixel_pipe_flags`` and a buffer descriptor its ``tlb_desc``.
 
@@ -335,11 +335,30 @@ is *unknown*, because no trace seen shows a readback with a clip set.
 Reset and migration
 ===================
 
-Reset clears the engine and drops the interrupt line. The migration stream
-holds every register, both tables and the vertices of a primitive in
-progress, and the window parameters. The engine never runs between guest
-accesses, so a stream never holds a half-run node. The stream is version 2;
-the first layout, without the window parameters, is refused.
+Reset clears the engine and drops the interrupt line, and revives an engine
+that stopped on an internal error, except after a fault of a tile thread or
+the GPU back end (see the device fault). The migration stream holds every
+register, both tables and the vertices of a primitive in progress, and the
+window parameters, as one blob the engine writes and reads. The engine never
+runs between guest accesses, so a stream never holds a half-run node. The
+stream is version 3: the shell's own layout, with the engine's state version
+(1) beside the blob. The layouts before the engine moved behind the shared
+engine interface (versions 1 and 2) are refused.
+
+Where the engine lives
+======================
+
+The engine is the Rust crate ``rust/cobalt-engine-pending``, whose name is a
+placeholder, behind the ``BoardEngine`` interface of ``rust/sgi-engine`` and
+built into ``libsgi_gpu.a`` with the other board engines. The device
+``sgi-cobalt-engine`` in ``hw/i386/sgi`` is a C shell over that library. It
+owns the six sysbus regions, the interrupt line, reset and the migration
+stream; the crate owns everything behind the window, including the trace.
+The engine runs inline: a register write does its work before it returns, and
+the engine reaches guest memory through the ``dma-memory`` link on the
+calling thread. A machine with the Visual Workstation therefore needs
+``libsgi_gpu.a``, which meson builds only with cargo and rustc 1.94 or newer:
+configure refuses the machine without it.
 
 Trace and replay
 ================
@@ -371,17 +390,17 @@ pair for each byte written, for example ``A 2 3 W 128 128 0:ff 1:00``.
 That shows the colours and widths a driver writes. Reads show no values.
 The first line is a comment naming the format version.
 
-Replay a trace with ``scripts/sgi-cobalt-replay.py``, which builds the engine
-crate and ``rust/hw/i386/sgi/replay-tool.rs`` with ``rustc`` (the build image
-has it) and runs the tool:
+Replay a trace with ``scripts/sgi-cobalt-replay.py``, which runs the crate's
+``replay`` example with cargo (the build image has it):
 
 .. code-block:: shell
 
    scripts/sgi-cobalt-replay.py build-replay engine.trace \
        --ppm screen.ppm --size 1024x768 --bytes 1
 
-It prints the counts of writes, starts, nodes and mismatches, then every
-distinct thing the model logged, and saves the front buffer. What to look
+It prints the counts of writes, starts, nodes and mismatches, a digest of the
+memory the replay left, then every distinct thing the model logged, and saves
+the front buffer. What to look
 for when a stream fails:
 
 - ``unimplemented: packet at 0x... is not modelled`` names a packet the
@@ -475,8 +494,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
 Tests
 =====
 
-The crate's own tests (``rust/hw/i386/sgi``) cover the arithmetic: every logic
-operation at three depths, rectangle coverage, clear masks, colour keys,
-pattern alignment, overlapping copies, tile addressing and the queue. The
-qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
+The crate's own tests (``rust/cobalt-engine-pending``) cover the arithmetic:
+every logic operation at three depths, rectangle coverage, clear masks,
+colour keys, pattern alignment, overlapping copies, tile addressing and the
+queue. They also run the shared engine interface's conformance clauses and
+replay a recorded run through the interface and through the bare engine,
+which must store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace
+of a guest run, that test replays it the same way.
+The qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
 memory and checks the buffer, the interrupt line, reset and migration.
