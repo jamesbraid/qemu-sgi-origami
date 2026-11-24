@@ -66,6 +66,13 @@ config SGI_COBALT_ENGINE
     depends on I386 && HAVE_RUST && HAVE_SGI_GPU
     select SGI_DISPLAY
 
+# Video in and out, the analog video jack and IEEE 1394 of the Visual
+# Workstation: register-level models in Rust.
+config SGI_VISWS_IO
+    bool
+    default y
+    depends on I386 && HAVE_RUST
+
 config SGI_VISWS
     bool
     default y
@@ -82,3 +89,4 @@ config SGI_VISWS
     select SGI_COBALT_ENGINE
     select SGI_LITHIUM
     select SGI_PIIX4
+    select SGI_VISWS_IO

@@ -15,8 +15,9 @@ Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
 Lithium is the I/O chip of the Visual Workstation 320 and 540. It holds two
 PCI host bridges, A and B, each with a window of its own in physical
 address space, and an audio engine that talks to an AD1843 codec
-(:ref:`sgi-ad1843`). The video input and output windows and the Arsenic link
-also pass through the chip and are not covered here.
+(:ref:`sgi-ad1843`). The video input and output windows are on
+:ref:`sgi-visws-video-io`. The Arsenic link also passes through the chip and
+is not covered here.
 
 SGI never released a Lithium specification. Every register below comes from
 software that drives it, so most ratings are *software expectation*. The
@@ -346,11 +347,11 @@ The PROM maps further windows (*software expectation*, PROM 1.1005). Their roles
      - Four video port windows. SGI's video input and output driver maps
        them, shares one 8-byte block at ``0xff001200`` between them, locks
        user pages and passes physical addresses, so the ports DMA by
-       physical address. The decode extent, the address of each second
-       mapping and the ports' registers are *unknown*, and the ``0xff001200``
-       block lies inside the audio engine's first page, which may be a
-       coincidence of layout (*software expectation* for the addresses,
-       sizes and calls, cobalt 2d-blit-video page, unreviewed, review queued).
+       physical address. The decode extent is *unknown*. The block at
+       ``0xff001200`` is the audio engine's time counter, and the four
+       second mappings are the video time stamp pairs at ``0xff001340``
+       (*software expectation*, chips ``809466e7``). The model keeps the
+       registers and the pairs and moves no video (:ref:`sgi-visws-video-io`).
    * - ``0xff004000``
      - 3 pages
      - Lithium-side block. Not described.
@@ -367,8 +368,8 @@ The PROM maps further windows (*software expectation*, PROM 1.1005). Their roles
      - Lithium-side block. Not described.
 
 The model decodes none of them except the word at ``0xff01c004``, the audio
-pages and the four pages at ``0xff018000``, which accept and keep writes
-(*approximation*), and logs the rest as unimplemented.
+pages, the four pages at ``0xff018000``, which accept and keep writes
+(*approximation*), and the video windows, and logs the rest as unimplemented.
 
 How the processors reach a bridge's I/O range, and whether the split of the
 ports at ``0x8000`` is a decode or only a resource assignment, are *unknown*.

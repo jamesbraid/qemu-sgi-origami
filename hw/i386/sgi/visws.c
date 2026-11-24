@@ -46,6 +46,7 @@
 #include "sgi-cobalt-engine.h"
 #include "sgi-lithium.h"
 #include "lithium.h"
+#include "sgi-video-io.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
@@ -260,6 +261,7 @@ static void visws_init(MachineState *machine)
     DeviceState *lithium = qdev_new(TYPE_SGI_LITHIUM);
     DeviceState *audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
     DeviceState *arsenic = qdev_new(TYPE_SGI_ARSENIC);
+    DeviceState *video = qdev_new(TYPE_SGI_VIDEO_IO);
     DeviceState *engine = qdev_new(TYPE_SGI_COBALT_ENGINE);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
@@ -365,6 +367,15 @@ static void visws_init(MachineState *machine)
                     LITHIUM_AUDIO_PAGE2);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WINDOW,
                     LITHIUM_TABLE_WINDOW_PHYS);
+
+    object_property_add_child(OBJECT(machine), "video-io", OBJECT(video));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(video), &error_fatal);
+    for (unsigned i = 0; i < SGI_VIDEO_IO_CHANNELS; i++) {
+        sysbus_mmio_map(SYS_BUS_DEVICE(video), i,
+                        SGI_VIDEO_IO_BASE + i * SGI_VIDEO_IO_STRIDE);
+    }
+    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(video), SGI_VIDEO_IO_MMIO_PAIRS,
+                            SGI_VIDEO_IO_PAIRS_BASE, 1);
 
     object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
     object_property_set_link(OBJECT(arsenic), "dma-memory", OBJECT(memory),
