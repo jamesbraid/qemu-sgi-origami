@@ -403,10 +403,12 @@ static uint64_t ii_read(void *opaque, hwaddr offset, unsigned size)
     case II_SCRATCH0 + 8: {
         unsigned scratch = (offset - II_SCRATCH0) / 8;
 
+        uint64_t value = qatomic_load_acquire(&s->scratch[scratch]);
+
         trace_sgi_bedrock_io_scratch_read(current_cpu ? current_cpu->cpu_index
                                                       : -1,
-                                          scratch, s->scratch[scratch]);
-        return s->scratch[scratch];
+                                          scratch, value);
+        return value;
     }
     case II_MISC_ERROR_MASK: return s->misc_error_mask;
     case II_CREDIT_TIMEOUT: return s->credit_timeout;
@@ -570,7 +572,7 @@ static void ii_write(void *opaque, hwaddr offset, uint64_t value, unsigned size)
     case II_SCRATCH0 + 8: {
         unsigned scratch = (offset - II_SCRATCH0) / 8;
 
-        s->scratch[scratch] = value;
+        qatomic_store_release(&s->scratch[scratch], value);
         trace_sgi_bedrock_io_scratch_write(current_cpu ? current_cpu->cpu_index
                                                        : -1,
                                            scratch, value);
@@ -1124,6 +1126,30 @@ static const MemoryRegionOps ii_ops = {
     .impl = { .min_access_size = 8, .max_access_size = 8 },
 };
 
+/* A polled read: one acquire load, paired with the write's release store. */
+static MemTxResult ii_scratch_read(void *opaque, hwaddr offset,
+                                   uint64_t *value, unsigned size,
+                                   MemTxAttrs attrs)
+{
+    return ii_register_read(opaque, II_SCRATCH0 + offset, value, size, attrs);
+}
+
+static MemTxResult ii_scratch_write(void *opaque, hwaddr offset,
+                                    uint64_t value, unsigned size,
+                                    MemTxAttrs attrs)
+{
+    BQL_LOCK_GUARD();
+    return ii_register_write(opaque, II_SCRATCH0 + offset, value, size, attrs);
+}
+
+static const MemoryRegionOps ii_scratch_ops = {
+    .read_with_attrs = ii_scratch_read,
+    .write_with_attrs = ii_scratch_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 8, .max_access_size = 8 },
+    .impl = { .min_access_size = 8, .max_access_size = 8 },
+};
+
 static const MemoryRegionOps ii_pio_ops = {
     .read_with_attrs = ii_pio_read,
     .write_with_attrs = ii_pio_write,
@@ -1289,6 +1315,12 @@ static void ii_init(Object *obj)
 
     memory_region_init_io(&s->regs, obj, &ii_ops, s, TYPE_SGI_BEDROCK_IO,
                           SGI_BEDROCK_IO_REG_SIZE);
+    /* Lockless drops the reentrancy guard; no scratch access starts another. */
+    memory_region_init_io(&s->scratch_regs, obj, &ii_scratch_ops, s,
+                          TYPE_SGI_BEDROCK_IO "-scratch",
+                          sizeof(s->scratch));
+    memory_region_enable_lockless_io(&s->scratch_regs);
+    memory_region_add_subregion(&s->regs, II_SCRATCH0, &s->scratch_regs);
     memory_region_init_io(&s->pio, obj, &ii_pio_ops, s,
                           TYPE_SGI_BEDROCK_IO "-pio", SGI_BEDROCK_IO_PIO_SIZE);
     /*

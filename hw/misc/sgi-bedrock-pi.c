@@ -117,9 +117,17 @@ static uint64_t pi_rt_count_at(SGIBedrockPIState *s, int64_t now)
     return (s->rt_base + delta / s->rt_tick_ns) & PI_RT_MASK;
 }
 
+/* A reader without the BQL takes the counter's base under its seqlock. */
 static uint64_t pi_rt_count(SGIBedrockPIState *s)
 {
-    return pi_rt_count_at(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    uint64_t count;
+    unsigned start;
+
+    do {
+        start = seqlock_read_begin(&s->rt_seq);
+        count = pi_rt_count_at(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    } while (seqlock_read_retry(&s->rt_seq, start));
+    return count;
 }
 
 static void pi_arm_rt(SGIBedrockPIState *s, unsigned cpu)
@@ -308,14 +316,18 @@ void sgi_bedrock_pi_set_rt_clock(SGIBedrockPIState *s, bool running,
         return;
     }
     if (!running && !is_running) {
+        seqlock_write_begin(&s->rt_seq);
         s->rt_tick_ns = tick_ns;
+        seqlock_write_end(&s->rt_seq);
         return;
     }
     if (running && !is_running) {
         /* rt_base holds the count it stopped at. */
+        seqlock_write_begin(&s->rt_seq);
         s->rt_tick_ns = tick_ns;
         s->rt_held = false;
         s->rt_base_ns = now;
+        seqlock_write_end(&s->rt_seq);
         pi_rearm_timers(s);
         return;
     }
@@ -324,6 +336,7 @@ void sgi_bedrock_pi_set_rt_clock(SGIBedrockPIState *s, bool running,
      * due before it returns.
      */
     pi_rt_fire_due(s, now);
+    seqlock_write_begin(&s->rt_seq);
     s->rt_base = pi_rt_count_at(s, now);
     s->rt_tick_ns = tick_ns;
     if (running) {
@@ -332,6 +345,7 @@ void sgi_bedrock_pi_set_rt_clock(SGIBedrockPIState *s, bool running,
     } else {
         s->rt_held = true;
     }
+    seqlock_write_end(&s->rt_seq);
     pi_rearm_timers(s);
     sgi_bedrock_pi_recompute(s);
 }
@@ -816,8 +830,8 @@ static uint64_t pi_read_locked(void *opaque, hwaddr offset, unsigned size)
     case PI_RT_COUNTER + 4: {
         uint64_t count = pi_rt_count(s);
 
-        /* Sampled first: a park the report starts cannot change it. */
-        if (s->bedrock) {
+        /* Sampled first; an unlocked read comes only when no park can start. */
+        if (s->bedrock && bql_locked()) {
             sgi_bedrock_rt_counter_read(s->bedrock);
         }
         if (size == 4) {
@@ -1129,8 +1143,10 @@ static void pi_write_locked(void *opaque, hwaddr offset, uint64_t value,
         s->gfx_credit_mode = value & 1;
         return;
     case PI_RT_COUNTER:
+        seqlock_write_begin(&s->rt_seq);
         s->rt_base = value & PI_RT_MASK;
         s->rt_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        seqlock_write_end(&s->rt_seq);
         pi_rearm_timers(s);
         return;
     default:
@@ -1176,14 +1192,20 @@ static bool pi_accepts(void *opaque, hwaddr addr, unsigned size,
  * other access, a pending read made with the BQL already held included,
  * takes the lock as before.
  */
-static bool pi_read_is_lockless(hwaddr offset, unsigned size)
+static bool pi_read_is_lockless(SGIBedrockPIState *s, hwaddr offset,
+                                unsigned size)
 {
+    /* The counter every PROM delay loop polls, under its seqlock. */
+    if (offset == PI_RT_COUNTER || offset == PI_RT_COUNTER + 4) {
+        return !s->bedrock ||
+               sgi_bedrock_rt_counter_read_is_passive(s->bedrock);
+    }
     return size == 8 && (offset == PI_PENDING_0 || offset == PI_PENDING_1);
 }
 
 static uint64_t pi_read(void *opaque, hwaddr offset, unsigned size)
 {
-    if (!bql_locked() && pi_read_is_lockless(offset, size)) {
+    if (!bql_locked() && pi_read_is_lockless(opaque, offset, size)) {
         return pi_read_locked(opaque, offset, size);
     }
 
@@ -1236,9 +1258,11 @@ static void pi_reset_enter(Object *obj, ResetType type)
     s->err_check_enable = 0;
     s->rq_timeout_max = 0;
     s->rq_timeout_scale = 0;
+    seqlock_write_begin(&s->rt_seq);
     s->rt_held = false;
     s->rt_base = 0;
     s->rt_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    seqlock_write_end(&s->rt_seq);
     memset(s->rt_compare, 0, sizeof(s->rt_compare));
     s->profile_compare = 0;
     memset(s->rt_pending, 0, sizeof(s->rt_pending));
@@ -1265,9 +1289,11 @@ static int pi_post_load(void *opaque, int version_id)
 {
     SGIBedrockPIState *s = opaque;
 
+    seqlock_write_begin(&s->rt_seq);
     s->rt_base = s->rt_migrate_count;
     s->rt_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
                     s->rt_migrate_phase_ns;
+    seqlock_write_end(&s->rt_seq);
     pi_rearm_timers(s);
     sgi_bedrock_pi_recompute(s);
     for (unsigned slot = 0; slot < SGI_BEDROCK_PI_PROCESSORS; slot++) {
@@ -1418,7 +1444,7 @@ static void pi_init(Object *obj)
     memory_region_init_io(&s->mmio, obj, &pi_ops, s, TYPE_SGI_BEDROCK_PI,
                           SGI_BEDROCK_PI_SIZE);
     /*
-     * Only a polled pending read goes without the BQL (pi_read()). This also
+     * Only a polled read goes without the BQL (pi_read()). This also
      * drops the memory core's reentrancy guard, which only matters for a
      * device whose access can start one that comes back into it. No access
      * here does: a write changes registers, timers and interrupt lines and

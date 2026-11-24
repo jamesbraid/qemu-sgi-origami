@@ -700,7 +700,7 @@ static void bedrock_park_expire(void *opaque)
         bedrock_park_release(s, slot, outcome);
     }
     if (expired) {
-        s->presence_abandoned = true;
+        qatomic_set(&s->presence_abandoned, true);
     }
     bedrock_park_recheck(s);
 }
@@ -772,7 +772,7 @@ void sgi_bedrock_scratch3_released(SGIBedrockState *s)
 
         if (s->presence_seen[interface] &&
             !s->presence_released[interface]) {
-            s->presence_released[interface] = true;
+            qatomic_set(&s->presence_released[interface], true);
             bedrock_park_recheck(s);
         }
     }
@@ -824,7 +824,7 @@ void sgi_bedrock_rt_compare_written(SGIBedrockState *s,
         !s->hold_scratch1_joined[cslot] || s->presence_posted[cslot]) {
         return;
     }
-    s->presence_posted[cslot] = true;
+    qatomic_set(&s->presence_posted[cslot], true);
 
     /* A partner parked on its own liveness post re-checks. */
     bedrock_park_recheck(s);
@@ -897,6 +897,24 @@ void sgi_bedrock_rt_clocks_update(SGIBedrockState *s)
     }
 }
 
+/* Unlocked: a stale answer only moves a partner park to the next read. */
+bool sgi_bedrock_rt_counter_read_is_passive(SGIBedrockState *s)
+{
+    int cslot = bedrock_hold_current_slot(s);
+    unsigned int interface, first;
+
+    /* Keyed on the reader, as sgi_bedrock_rt_counter_read() is. */
+    if (cslot < 0) {
+        return true;
+    }
+    interface = (unsigned int)cslot / SGI_BEDROCK_PI_PROCESSORS;
+    first = interface * SGI_BEDROCK_PI_PROCESSORS;
+    return qatomic_read(&s->presence_abandoned) ||
+           qatomic_read(&s->presence_released[interface]) ||
+           !qatomic_read(&s->presence_posted[first]) ||
+           !qatomic_read(&s->presence_posted[first + 1]);
+}
+
 void sgi_bedrock_rt_counter_read(SGIBedrockState *s)
 {
     int cslot = bedrock_park_slot(s);
@@ -936,7 +954,7 @@ void sgi_bedrock_hold_reset(SGIBedrockState *s)
         s->hold_scratch1_seen[slot] = false;
         s->hold_scratch1_withheld_valid[slot] = false;
         s->hold_scratch1_joined[slot] = false;
-        s->presence_posted[slot] = false;
+        qatomic_set(&s->presence_posted[slot], false);
         /*
          * A parked processor is halted by this device alone; wake it, or a
          * local reset would leave it stopped for good where no board
@@ -959,9 +977,9 @@ void sgi_bedrock_hold_reset(SGIBedrockState *s)
     for (unsigned int i = 0; i < SGI_BEDROCK_PROCESSORS /
          SGI_BEDROCK_PI_PROCESSORS; i++) {
         s->presence_seen[i] = false;
-        s->presence_released[i] = false;
+        qatomic_set(&s->presence_released[i], false);
     }
-    s->presence_abandoned = false;
+    qatomic_set(&s->presence_abandoned, false);
     s->hold_scratch1_released = false;
 }
 

@@ -37,6 +37,8 @@ typedef bool (*SGIBedrockIOBTELocalRW)(void *opaque, hwaddr address,
 struct SGIBedrockIOState {
     SysBusDevice parent_obj;
     MemoryRegion regs;
+    /* Scratch 0 and 1 over regs, read without the BQL. */
+    MemoryRegion scratch_regs;
     MemoryRegion pio;
     MemoryRegion inbound;
     AddressSpace *dma_as;
