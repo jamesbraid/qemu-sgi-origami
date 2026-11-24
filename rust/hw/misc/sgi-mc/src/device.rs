@@ -574,7 +574,9 @@ impl SgiMcState {
         drop(r);
         trace::trace_sgi_mc_irqs(u64::from(lines), u64::from(enabled));
         for (i, out) in self.outs[..OUT_CPU_IRQS].iter().enumerate() {
-            out.set(enabled && lines & (1 << i) != 0);
+            // INT2's lines pass whatever INT_EN says: the kernel clears it and
+            // still expects the DMA interrupt in Cause.
+            out.set(lines & (1 << i) != 0);
         }
         self.outs[OUT_BUS_ERROR].set(enabled && errors);
     }

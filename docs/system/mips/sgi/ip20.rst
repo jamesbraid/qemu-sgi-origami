@@ -591,7 +591,7 @@ Model limits
   the image are unmapped, so an access bus-errors. A real board's answer
   there is *unknown*.
 - INT2's four outputs reach the processor's IP2 to IP5 through the memory
-  controller, and only while its interrupt-enable bit is set
+  controller, whether or not its interrupt-enable bit is set
   (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
   graphics-DMA output, the serial controllers, the SCSI chip and the HPC1's
   Ethernet channel drive INT2 source lines and the three GIO lines have no
@@ -605,8 +605,10 @@ Interrupt wiring
 ================
 
 The memory controller page says six INT2 lines enter the controller, which
-forwards them to the processor while its interrupt-enable bit is set
-(*established*), so INT2 does not drive the processor directly. The model
+forwards them to the processor (*established*), so INT2 does not drive the
+processor directly. The model forwards them with the interrupt-enable bit
+clear as well, because the IRIX 5.3 graphics start-up clears it and expects
+the DMA interrupt (*approximation*, :ref:`sgi-mc-interrupts`). The model
 connects INT2's local 0, local 1 and 8254 counter 0 and 1 outputs to the
 controller's input lines 0 to 3 and its output lines 0 to 3 to IP2 to IP5.
 The processor input each line reaches is *software expectation* for the
@@ -644,8 +646,9 @@ write to an empty option slot completes and a read of it takes a bus error,
 that the identity inputs exist and read back, and that the machine refuses a launch
 with no PROM, a PROM of another size, ``-kernel``, an ``emu-id`` above 4095
 or a memory size the catalogue does not list. It also checks that a raised INT2
-source takes IP2 only once the memory controller's interrupt-enable bit is
-set, and that the controller's bank word reads back. It starts no stock PROM.
+source takes IP2 with the memory controller's interrupt-enable bit clear, that
+a fill DMA with its interrupt enabled holds IP2 up until ``dma_cause`` is
+cleared, and that the controller's bank word reads back. It starts no stock PROM.
 :ref:`sgi-mc-tests` covers the memory controller,
 ``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`) and
 ``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`),
