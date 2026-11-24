@@ -14404,7 +14404,8 @@ static void test_enclosure_widget_scan(const void *data)
             g_assert_true(nasid_test_cpu_readl(
                 qts, ENC_CPU, ENC_HEAD(enc_widgets[i], head) + 4, &identity));
             g_assert_cmphex(identity, ==, (3u << 28) |
-                            ((head ? 0xd112u : 0xd102u) << 12) | (0x24 << 1));
+                            ((head ? 0xd112u : 0xd102u) << 12) | (0x24 << 1) |
+                            1);
         }
     }
     for (size_t i = 0; i < ARRAY_SIZE(unreachable); i++) {
@@ -14766,10 +14767,9 @@ static uint64_t enc_packets(QTestState *qts, const char *module,
  *
  * - Held input: a cleared PI bit stays clear while INTA is held, with
  *   no packet sent; only a new rising edge sends one.
- * - IP35 PROM values: control and the Device registers reset to zero,
- *   and a four-byte write at +0x7c sets no status bit 24.
+ * - IP35 PROM values: control and the Device registers reset to zero.
  * - Identity: the aligned doubleword and base + 4 read the same value,
- *   with bit zero clear.
+ *   with bit zero set.
  */
 static void test_enclosure_head_policy(const void *data)
 {
@@ -14786,7 +14786,7 @@ static void test_enclosure_head_policy(const void *data)
 
             g_assert_cmphex(enc_readq(qts, base), ==,
                             (3u << 28) | ((head ? 0xd112u : 0xd102u) << 12) |
-                            (0x24 << 1));
+                            (0x24 << 1) | 1);
             g_assert_true(nasid_test_cpu_readl(qts, ENC_CPU, base + 4,
                                                &word));
             g_assert_cmphex(word, ==, enc_readq(qts, base));
@@ -14794,9 +14794,6 @@ static void test_enclosure_head_policy(const void *data)
             for (unsigned int dev = 0; dev < 4; dev++) {
                 g_assert_cmphex(enc_readq(qts, base + 0x200 + dev * 8), ==, 0);
             }
-            enc_writel(qts, base + 0x7c, 1);
-            g_assert_cmphex(enc_readq(qts, base + ENC_INT_STATUS) &
-                            (1u << 24), ==, 0);
             enc_writeq(qts, base + 0x20, 0x5);
             g_assert_cmphex(enc_readq(qts, base + 0x20), ==, 0x5);
         }
@@ -14976,6 +14973,44 @@ static void test_enclosure_cpu_word_view(const void *data)
     g_unlink(prom);
 }
 
+/*
+ * Test 13: the PROM's bridge_sanity steps for one test number, in 32-bit
+ * accesses: an error test at +0x7c reaches +0x104 and the PI.
+ */
+static void test_enclosure_prom_bridge_sanity(const void *data)
+{
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_cards(data, prom);
+    const unsigned int numbers[] = { 7, 19 };
+
+    for (unsigned int pic = 0; pic < 3; pic++) {
+        uint64_t base = ENC_HEAD(enc_widgets[pic], 0);
+        uint64_t modify = enc_pi_destination(qts, 0) & (BIT_ULL(48) - 1);
+
+        enc_writel(qts, base + 0x3c, 0xa5a5a5a5);
+        g_assert_cmphex(enc_cpu_read(qts, base + 0x3c, 4), ==, 0xa5a5a5a5);
+        enc_writel(qts, base + 0x34, modify >> 32);
+        enc_writel(qts, base + 0x3c, (uint32_t)modify);
+        enc_writel(qts, base + 0x10c, 0x01000000);
+        for (unsigned int i = 0; i < ARRAY_SIZE(numbers); i++) {
+            unsigned int n = numbers[i];
+
+            enc_writel(qts, base + 0x12c, n);
+            g_assert_cmphex(enc_cpu_read(qts, base + 0x12c, 4), ==, n);
+            enc_writel(qts, base + 0x7c, 0xdeadbeef);
+            g_assert_cmphex(enc_cpu_read(qts, base + 0x104, 4), ==,
+                            0x01000000);
+            g_assert_cmphex(enc_readq(qts, ENC_PI_PENDING) & BIT_ULL(n), ==,
+                            BIT_ULL(n));
+            enc_writeq(qts, ENC_PI_PENDING_MODIFY, n);
+            enc_writeq(qts, base + ENC_INT_RESET, BIT_ULL(24));
+        }
+        enc_writel(qts, base + 0x10c, 0);
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
 static QTestState *ixbrick_migration_start(const char *prom, bool previous)
 {
     g_autofree char *args = g_strdup_printf(
@@ -15052,6 +15087,7 @@ static const struct {
     { "ioc4-processor-order", test_enclosure_ioc4_keeps_processor_order },
     { "direct64-dma", test_enclosure_direct64_dma },
     { "cpu-word-view", test_enclosure_cpu_word_view },
+    { "prom-bridge-sanity", test_enclosure_prom_bridge_sanity },
 };
 
 static QTestState *nbrick_start(const char *prom, const char *extra)

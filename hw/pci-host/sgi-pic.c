@@ -300,6 +300,12 @@ static bool pic_has_cpu_word_view(const SGIPICState *s)
     return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
 }
 
+/* The identity bit, destination slots and +0x7c test the PROM relies on. */
+static bool pic_has_prom_registers(const SGIPICState *s)
+{
+    return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
+}
+
 static bool pic_uses_linked_transport(const SGIPICState *s)
 {
     return s->linked || pic_uses_runtime_profile(s) ||
@@ -403,7 +409,7 @@ static uint32_t pic_widget_identity(const SGIPICHead *s)
     uint32_t part = s->head ? 0xd112 : 0xd102;
 
     return (3U << 28) | (part << 12) | (0x24U << 1) |
-           (pic_uses_runtime_profile(s->pic) ? 1U : 0U);
+           (pic_has_prom_registers(s->pic) ? 1U : 0U);
 }
 
 static MemTxResult pic_send_typed(SGIPICState *pic, hwaddr address,
@@ -1643,7 +1649,7 @@ static MemTxResult pic_read_result(SGIPICHead *s, hwaddr addr, unsigned size,
     if (size == 8 && !(addr & 7) && pic_defined(addr) &&
         addr < sizeof(s->reg)) {
         if ((addr == 0x28 || addr == 0x30 || addr == 0x38) &&
-            !pic_uses_runtime_profile(s->pic)) {
+            !pic_has_prom_registers(s->pic)) {
             pic_unsupported(s, addr, size, 0, false);
             *out = 0;
             return MEMTX_OK;
@@ -1731,7 +1737,7 @@ static void pic_write_internal(SGIPICHead *s, hwaddr addr, uint64_t value,
         return;
     }
     if ((addr == 0x28 || addr == 0x30 || addr == 0x38) &&
-        !pic_uses_runtime_profile(s->pic)) {
+        !pic_has_prom_registers(s->pic)) {
         pic_unsupported(s, addr, size, value, true);
         return;
     }
@@ -1855,7 +1861,7 @@ static bool pic_cpu_word_slot(SGIPICHead *s, hwaddr addr, hwaddr *slot)
 
     *slot = addr - 4;
     if ((*slot == 0x28 || *slot == 0x30 || *slot == 0x38) &&
-        !pic_uses_runtime_profile(s->pic)) {
+        !pic_has_prom_registers(s->pic)) {
         return false;
     }
     if (*slot >= 0x18000 && *slot < 0x19800) {
@@ -2014,7 +2020,7 @@ static void pic_cpu_write_be(void *opaque, hwaddr addr, uint64_t value,
     }
     head = &s->head[addr / PIC_HEAD_OFFSET];
     addr %= PIC_HEAD_OFFSET;
-    if (pic_uses_runtime_profile(s) && addr == 0x7c && size == 4) {
+    if (pic_has_prom_registers(s) && addr == 0x7c && size == 4) {
         const uint64_t invalid_address = UINT64_C(1) << 24;
 
         REG(head, 0x100) |= invalid_address;

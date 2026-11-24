@@ -4371,6 +4371,23 @@ static void test_shub_cpu_pio_lanes_unchanged(void)
     qtest_quit(qts);
 }
 
+/* The SHub profile keeps its identity bit 0 and its +0x7c error test. */
+static void test_shub_prom_registers_unchanged(void)
+{
+    QTestState *qts = qtest_init(SHUB_ARGS);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    pic_shub_map(qts);
+    qtest_sysbus_mmio_map(qts, PIC_CHILD, 0, CPU_BASE);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 4), ==, 0x3d102049);
+    qtest_writel(qts, CPU_HEAD(0) + 0x10c, 0x01000000);
+    qtest_writel(qts, CPU_HEAD(0) + 0x7c, 0xdeadbeef);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x104), ==, 0x01000000);
+    qtest_writel(qts, CPU_HEAD(0) + 0x3c, 0xa5a5a5a5);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x3c), ==, 0xa5a5a5a5);
+    qtest_quit(qts);
+}
+
 /* The SHub profile keeps the processor word view it shares with the others. */
 static void test_shub_word_view_unchanged(void)
 {
@@ -6210,6 +6227,8 @@ int main(int argc, char **argv)
                    test_shub_force_delay_migration);
     qtest_add_func("/sgi-pic/shub/cpu-pio-lanes-unchanged",
                    test_shub_cpu_pio_lanes_unchanged);
+    qtest_add_func("/sgi-pic/shub/prom-registers-unchanged",
+                   test_shub_prom_registers_unchanged);
     qtest_add_func("/sgi-pic/shub/word-view-unchanged",
                    test_shub_word_view_unchanged);
     qtest_add_func("/sgi-pic/shub/direct64-sense-unchanged",
