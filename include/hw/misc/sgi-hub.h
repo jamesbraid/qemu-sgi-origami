@@ -482,6 +482,8 @@ struct SGIHubState {
 
     /* Graphics node/widget routing, two entries; plain storage. */
     uint32_t io_gfx_init[2];
+    /* Graphics credits each widget owes (sgi_hub_store_gfx_init()). */
+    uint32_t gfx_owed[16];
 
     /*
      * The I/O interface's access protection, widget access, device error

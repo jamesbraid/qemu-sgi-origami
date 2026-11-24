@@ -104,6 +104,7 @@
 #define HUB_IO_GFX_INIT_0       0x400140
 #define HUB_IO_GFX_INIT_1       0x400148
 #define IO_GFX_INIT_MASK        0x1fffffU    /* bits 20:0 */
+#define IO_GFX_INIT_VALID       (1U << 20)
 
 /* Scratch: a 36-bit word of four sub-fields, firmware's private boot state. */
 /*
@@ -3283,6 +3284,25 @@ static void sgi_hub_store_io_scratch(SGIHubState *s, unsigned arg,
     sgi_hub_rt_alive_update(s);
 }
 
+static void sgi_hub_return_gfx_credits(Object *obj, unsigned int widget,
+                                       uint32_t credits);
+
+/* Rewriting a valid entry first settles what its widget still owes. */
+static void sgi_hub_store_gfx_init(SGIHubState *s, unsigned arg, uint64_t val)
+{
+    uint32_t old = s->io_gfx_init[arg];
+    unsigned int widget = old & 0xf;
+    uint32_t owed = s->gfx_owed[widget];
+
+    val &= IO_GFX_INIT_MASK;
+    if ((old & IO_GFX_INIT_VALID) && owed && old != val) {
+        trace_sgi_hub_gfx_settle(arg, widget, owed);
+        s->gfx_owed[widget] = 0;
+        sgi_hub_return_gfx_credits(OBJECT(s), widget, owed);
+    }
+    s->io_gfx_init[arg] = val;
+}
+
 static void sgi_hub_store_widget_control(SGIHubState *s, unsigned arg,
                                          uint64_t val)
 {
@@ -3895,10 +3915,12 @@ static const SGIHubRegDef sgi_hub_registers[] = {
       .flags = HUB_REG_STORE | HUB_REG_DIAG, .wmask = IO_INT_DEST_MASK },
     { .offset = HUB_IO_GFX_INIT_0, .arg = 0,
       .field = offsetof(SGIHubState, io_gfx_init[0]), .width = 4,
-      .flags = HUB_REG_STORE | HUB_REG_DIAG, .wmask = IO_GFX_INIT_MASK },
+      .flags = HUB_REG_STORE | HUB_REG_DIAG, .wmask = IO_GFX_INIT_MASK,
+      .store = sgi_hub_store_gfx_init },
     { .offset = HUB_IO_GFX_INIT_1, .arg = 1,
       .field = offsetof(SGIHubState, io_gfx_init[1]), .width = 4,
-      .flags = HUB_REG_STORE | HUB_REG_DIAG, .wmask = IO_GFX_INIT_MASK },
+      .flags = HUB_REG_STORE | HUB_REG_DIAG, .wmask = IO_GFX_INIT_MASK,
+      .store = sgi_hub_store_gfx_init },
     { .offset = HUB_IO_SCRATCH_0, .arg = 0,
       .field = offsetof(SGIHubState, io_scratch[0]), .width = 8,
       .flags = HUB_REG_STORE | HUB_REG_DIAG | HUB_REG_TRACE_COORD,
@@ -4661,6 +4683,7 @@ static void sgi_hub_reset_enter(Object *obj, ResetType type)
     s->io_scratch[0] = 0;
     s->io_scratch[1] = 0;
     memset(s->io_gfx_init, 0, sizeof(s->io_gfx_init));
+    memset(s->gfx_owed, 0, sizeof(s->gfx_owed));
     /* Protection and the error mask open everything; widget access none. */
     s->io_local_access = ~0ULL;
     s->io_outbound_access = 0;
@@ -5716,6 +5739,29 @@ static int sgi_hub_pre_save(void *opaque)
     return 0;
 }
 
+static bool sgi_hub_gfx_owed_needed(void *opaque)
+{
+    SGIHubState *s = opaque;
+
+    for (unsigned int i = 0; i < ARRAY_SIZE(s->gfx_owed); i++) {
+        if (s->gfx_owed[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const VMStateDescription vmstate_sgi_hub_gfx_owed = {
+    .name = "sgi-hub/gfx-owed",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sgi_hub_gfx_owed_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(gfx_owed, SGIHubState, 16),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_sgi_hub = {
     .name = "sgi-hub",
     .version_id = 33,
@@ -5793,6 +5839,10 @@ static const VMStateDescription vmstate_sgi_hub = {
         VMSTATE_UINT64(io_device_error_mask, SGIHubState),
         VMSTATE_UINT64(io_int_dest, SGIHubState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sgi_hub_gfx_owed,
+        NULL
     }
 };
 
@@ -6070,6 +6120,31 @@ static void sgi_hub_return_gfx_credits(Object *obj, unsigned int widget,
     sgi_pi_gfx_add_credits(&target->pi_gfx, route.slot, credits, "sgi-hub");
 }
 
+/* Owed credits settle at a map rewrite and their repayment is dropped. */
+static void sgi_hub_owe_gfx_credits(Object *obj, unsigned int widget,
+                                    int32_t credits)
+{
+    SGIHubState *s = SGI_HUB(obj);
+    int64_t owed = (int64_t)s->gfx_owed[widget & 0xf] + credits;
+
+    s->gfx_owed[widget & 0xf] = MAX(owed, 0);
+}
+
+static void sgi_hub_repay_gfx_credits(Object *obj, unsigned int widget,
+                                      uint32_t credits)
+{
+    SGIHubState *s = SGI_HUB(obj);
+    uint32_t repaid = MIN(credits, s->gfx_owed[widget & 0xf]);
+
+    if (repaid) {
+        s->gfx_owed[widget & 0xf] -= repaid;
+        sgi_hub_return_gfx_credits(obj, widget, repaid);
+    }
+    if (repaid < credits) {
+        trace_sgi_hub_gfx_repay_settled(widget, credits - repaid);
+    }
+}
+
 static void sgi_hub_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -6105,6 +6180,8 @@ static void sgi_hub_class_init(ObjectClass *oc, const void *data)
     npc->receive = sgi_hub_net_port_receive;
     npc->record_check_error = sgi_hub_net_port_record_check_error;
     gpc->return_credits = sgi_hub_return_gfx_credits;
+    gpc->owe_credits = sgi_hub_owe_gfx_credits;
+    gpc->repay_credits = sgi_hub_repay_gfx_credits;
 }
 
 static const TypeInfo sgi_hub_types[] = {
