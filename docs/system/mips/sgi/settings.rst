@@ -37,6 +37,11 @@ offering's.
      - -M ``io9-ethernet-first``
      - ``off`` (inferred)
 
+``altix330``
+------------
+
+``altix330`` takes no settings.
+
 ``altix350``
 ------------
 

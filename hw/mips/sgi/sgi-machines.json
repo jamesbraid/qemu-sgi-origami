@@ -20,6 +20,102 @@
         }
       ],
       "cpus-per-node": [
+        1
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix330",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1
+      ],
+      "display-name": "Altix 330",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": false,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix330.1",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [],
+      "launch-recipe": "ia64",
+      "machine-options": "altix330",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix330",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 1,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix330"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
         2,
         2
       ],
@@ -111955,6 +112051,80 @@
     }
   ],
   "topologies": [
+    {
+      "cables": [],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Altix 330 (IP67)",
+      "generation": "ia64",
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [],
+      "name": "altix330",
+      "node-populations": [
+        {
+          "cables": [],
+          "grade": "inferred",
+          "nodes": [
+            0
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                1
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "shub",
+          "slave-role": false
+        }
+      ],
+      "product": "altix330",
+      "routers": [],
+      "xio-attachments": [],
+      "xio-slots": []
+    },
     {
       "cables": [
         {

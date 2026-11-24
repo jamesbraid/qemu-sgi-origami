@@ -59,9 +59,9 @@ The model refuses direct kernel loading, any ``-m`` other than 2 GiB and
 ``node0-flash`` of 8 MiB, which holds the PROM itself, so ``-bios`` beside it
 and ``-drive if=pflash`` beside it are refused, as on :ref:`altix350`. With
 neither, the machine refuses to start, except under qtest, where the flash
-starts erased and nothing runs from it. The catalogue marks the machine's
-offering as not implemented, so a bound store has no listed entry to check its
-size against: a store of another size is refused by the flash itself.
+starts erased and nothing runs from it. The catalogue's storage entry for
+``node0-flash`` is 8 MiB: a store of another size is refused by the flash
+itself.
 
 .. _altix330-l1:
 
@@ -163,7 +163,9 @@ console shows the SAL banner, a line that it found an I/O brick attached to the
 module, the memory and processor tests, ``Found 1 objects (1 chipsets, 0 routers, 0 iochipsets)``, the local I/O
 discovery, the runtime and EFI loads, a topology table with one PCI segment for
 each of the PIC's two buses, the generated ACPI tables, the boot menu and
-``Shell>``. Nothing was typed at the shell, and ``-smp 2`` was not run.
+``Shell>``. Nothing was typed at the shell, and ``-smp 2`` was not run. A second run, started
+by the harness launcher from the catalogue's offering, reached ``Shell>`` the same way
+in 74 s on a host at load 167 (in a model run).
 
 The "I/O brick" line, and the brick class the topology table gives both PIC
 segments, are not facts about a 330. They follow from the SHub model's link
@@ -200,9 +202,8 @@ Model limits
   system.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
-- The catalogue holds ``altix330.1`` (one processor, the only population that
-  has run) as a not-implemented offering: ``query-sgi-machines`` does not list
-  it, so the launcher does not know the machine.
+- The catalogue lists one offering, ``altix330.1`` (one processor, the only
+  population that has run). ``-smp 2`` builds but has no offering.
 - ``emu-id`` and ``mac`` are accepted and range-checked, as on the Altix 350,
   so a launch can give them. Nothing reads them: the machine has no NIC, and
   the L1 takes no serial from them, so the PROM's warning that it cannot
