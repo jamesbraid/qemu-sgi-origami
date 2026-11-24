@@ -305,16 +305,23 @@ static bool arsenic_gfx_update(void *opaque)
             qemu_log_mask(LOG_UNIMP, "sgi-arsenic: the window ID plane is not "
                           "scanned out\n");
         }
-        if (code > SGI_ARSENIC_MODE_OK) {
+        if (code == SGI_ARSENIC_MODE_BAD_DEPTH ||
+            code == SGI_ARSENIC_MODE_BAD_WORD) {
             qemu_log_mask(LOG_UNIMP, "sgi-arsenic: %u by %u plane with a "
                           "pixel format that is not scanned out (%u)\n",
                           mode.width, mode.height, code);
+        } else if (code == SGI_ARSENIC_MODE_BAD_SIZE &&
+                   mode.width && mode.height) {
+            qemu_log_mask(LOG_UNIMP, "sgi-arsenic: %u by %u plane is too "
+                          "large to scan out\n", mode.width, mode.height);
         }
     }
     if (code != SGI_ARSENIC_MODE_OK) {
         if (state != s->shown) {
+            /* A mode set writes the totals as 0 first: a size, not a format. */
             arsenic_blank(s, code == SGI_ARSENIC_MODE_OFF ? "Display off" :
-                             "Pixel format not modelled");
+                          code == SGI_ARSENIC_MODE_BAD_SIZE ? "Mode not set" :
+                          "Pixel format not modelled");
         }
         s->shown = state;
         return true;
