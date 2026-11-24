@@ -547,8 +547,10 @@ none``). The picture is what the registers describe at that moment
   byte width in ``0x30000`` rounded up to whole tile columns divided by the
   pixel size (*approximation*: nothing is known to program a wider window).
   A window that is off (``0xffffff``), totals still 0 or a height of 0 draw
-  nothing. The plane is drawn while bit 0 of ``0x3000c`` is set. Sizes over
-  4096 either way are not drawn. A guest that never programs the windows
+  nothing and show a "Mode not set" screen, not logged: the PROM's timing
+  step writes the totals as 0 first (above). The plane is drawn while bit 0
+  of ``0x3000c`` is set. Sizes over 4096 either way are not drawn and are
+  logged. A guest that never programs the windows
   shows nothing; every shipped writer does.
 - **Fetch.** Linear (bit 1 of ``0x3000c``): lines are a tile-column count
   rounded up times 512 bytes apart from the address in 31:9, whatever the

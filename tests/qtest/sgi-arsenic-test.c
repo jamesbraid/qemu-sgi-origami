@@ -528,6 +528,28 @@ static void scan_out_narrow(void)
     qtest_quit(qts);
 }
 
+/* A mode set writes the totals as 0 first: that is not a pixel format. */
+static void scan_out_totals_not_set(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree char *contents = NULL;
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, A_ARS_VT_XYMAX, 0);
+    g_free(screendump(qts, &w, &h, &path));
+    /* A bad mode word, which is a format, logs; the log is in order. */
+    window(qts, W, H);
+    wr(qts, A_ARS_MODE_REGS, 0);
+    g_free(screendump(qts, &w, &h, &path));
+    g_assert_true(log_has("pixel format that is not scanned out (3)"));
+    g_assert_true(g_file_get_contents(log_path, &contents, NULL, NULL));
+    g_assert_null(strstr(contents, "scanned out (4)"));
+    unlink(path);
+    qtest_quit(qts);
+}
+
 /* The retrace period follows the dot clock the guest programs. */
 static void dot_clock_frame(void)
 {
@@ -586,6 +608,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-out-not-ram", scan_out_not_ram);
     qtest_add_func("/sgi-arsenic/scan-out-depths", scan_out_depths);
     qtest_add_func("/sgi-arsenic/scan-out-narrow", scan_out_narrow);
+    qtest_add_func("/sgi-arsenic/scan-out-totals-not-set",
+                   scan_out_totals_not_set);
     qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);
     ret = g_test_run();
