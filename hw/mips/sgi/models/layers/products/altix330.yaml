@@ -26,7 +26,7 @@ layer:
       emulation:
         machine_name: altix330
         display_description: SGI Altix 330 (IP67)
-        lifecycle: planned
+        lifecycle: implemented
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:

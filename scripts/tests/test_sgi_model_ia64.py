@@ -291,7 +291,7 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(
             sorted(o["id"] for o in committed["offerings"]
                    if o["product"].startswith("altix")),
-            ["altix3300.2-2",
+            ["altix330.1", "altix3300.2-2",
              "altix350-dual-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
              "altix350-ring.2-2", "altix350-ring.2-2-2",
              "altix350-ring.2-2-2-2", "altix350-ring.2-2-2-2-2",
@@ -302,7 +302,7 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(
             sorted(t["name"] for t in committed["topologies"]
                    if t["product"].startswith("altix")),
-            ["altix3300", "altix350", "altix350-dual-plane",
+            ["altix330", "altix3300", "altix350", "altix350-dual-plane",
              "altix350-ring", "altix350-single-plane"])
 
     def test_planned_targets_are_not_in_the_shipped_catalogue(self):
@@ -313,13 +313,15 @@ class IA64CatalogueTests(unittest.TestCase):
                   for plane in ("single-plane", "dual-plane")]
         self.assertEqual(sorted(o["id"] for o in catalogue["offerings"]
                                 if o["product"].startswith("altix")),
-                         sorted(["altix3300.2-2", "altix350.1", "altix350.2"]
+                         sorted(["altix330.1", "altix3300.2-2", "altix350.1",
+                                 "altix350.2"]
                                 + rings + planes))
         self.assertEqual(sorted(t["name"] for t in catalogue["topologies"]
                                 if t["product"].startswith("altix")),
-                         ["altix3300", "altix350", "altix350-dual-plane",
-                          "altix350-ring", "altix350-single-plane"])
-        planned = ("altix330", "altix3700bx2", "altix4700-iru")
+                         ["altix330", "altix3300", "altix350",
+                          "altix350-dual-plane", "altix350-ring",
+                          "altix350-single-plane"])
+        planned = ("altix3700bx2", "altix4700-iru")
         self.assertFalse([o["id"] for o in catalogue["offerings"]
                           if o["topology"] in planned])
         self.assertFalse([t["name"] for t in catalogue["topologies"]
@@ -328,12 +330,13 @@ class IA64CatalogueTests(unittest.TestCase):
         # has no model input at all.
         listed = ({o["product"] for o in catalogue["offerings"]} |
                   {t["product"] for t in catalogue["topologies"]})
-        self.assertFalse({"altix330", "altix4700", "altix450"} & listed)
+        self.assertFalse({"altix4700", "altix450"} & listed)
         self.assertNotIn("altix450", PRODUCT_NAMES)
         self.assertEqual(sorted(n for n in IMPLEMENTED_TOPOLOGIES
                                 if n.startswith("altix")),
-                         ["altix3300", "altix350", "altix350-dual-plane",
-                          "altix350-ring", "altix350-single-plane"])
+                         ["altix330", "altix3300", "altix350",
+                          "altix350-dual-plane", "altix350-ring",
+                          "altix350-single-plane"])
         self.assertNotIn("shub2", {n["asic-kind"] for t in
                                    catalogue["topologies"]
                                    for n in t["nodes"]})
@@ -349,8 +352,8 @@ class IA64CatalogueTests(unittest.TestCase):
                          ["node0-flash", "node1-flash"])
         self.assertIn("altix3300", [t["name"] for t in catalogue["topologies"]])
 
-    def test_altix330_module_is_planned_with_one_offering(self):
-        catalogue = self.planned()
+    def test_altix330_is_in_the_shipped_catalogue_with_one_offering(self):
+        catalogue = self.catalogue()
         topology = self.topology(catalogue, "altix330")
         self.assertEqual(topology["product"], "altix330")
         self.assertTrue(topology["machine-default"])
@@ -607,7 +610,7 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_the_altix_models_name_their_machines(self):
         # Model file, machine name, topology its offerings use, lifecycle.
-        planned = (("altix330", "altix330", "altix330", "planned"),
+        planned = (("altix330", "altix330", "altix330", "implemented"),
                    ("altix350-ring", "altix350", "altix350-ring",
                     "implemented"),
                    ("altix350-single-plane", "altix350",
@@ -630,7 +633,7 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_altix4700_is_a_planned_product_without_a_450(self):
         self.assertEqual(PRODUCT_MODELS["altix4700"], "altix4700-iru")
-        self.assertEqual(PLANNED_PRODUCTS, ("altix330", "altix4700"))
+        self.assertEqual(PLANNED_PRODUCTS, ("altix4700",))
         self.assertNotIn("altix450", PRODUCT_MODELS)
 
     def iru_model(self):

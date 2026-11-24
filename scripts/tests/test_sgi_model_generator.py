@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "104226d1b7057a8871f85b6a12ad37e91dac6743d6707fc4b8197967f0292b79"
+    "3de04c3b3c544fa559a152455469f0fcb8ecb094c2cad245e00c5970a9d77977"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -677,7 +677,7 @@ class StorageTests(unittest.TestCase):
                 if offering.get("launch-recipe") == "ia64":
                     self.assertEqual(
                         offering["machine-options"],
-                        "altix350" if offering["nodes"] == 1 else
+                        offering["product"] if offering["nodes"] == 1 else
                         f"{offering['product']},"
                         f"topology={offering['topology']},"
                         f"nodes={offering['nodes']}")
@@ -1895,6 +1895,7 @@ class FuelTests(unittest.TestCase):
             "o2": ["password-clear-input", "rom-at29c040a-protection",
                    "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock",
                    "identity-eprom-file"],
+            "altix330": [],
             "altix350": [],
             "magnum": [],
             "altix3000": ["io9-ethernet-first"],
@@ -1929,7 +1930,8 @@ class FuelTests(unittest.TestCase):
                 # The Origin 300 expansion topologies add their controllers.
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
-            if row["product"] not in ("altix350", "altix3000", "magnum"):
+            if row["product"] not in ("altix330", "altix350", "altix3000",
+                                      "magnum"):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)

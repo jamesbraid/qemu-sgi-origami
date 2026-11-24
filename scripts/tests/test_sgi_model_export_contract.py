@@ -134,6 +134,7 @@ class ExportTests(unittest.TestCase):
             (ROOT / "hw/mips/sgi/sgi-machines.json").read_text())
         targets = {offering["product"]: offering["target"]
                    for offering in catalogue["offerings"]}
+        self.assertEqual(targets.pop("altix330"), "ia64")
         self.assertEqual(targets.pop("altix350"), "ia64")
         self.assertEqual(targets.pop("altix3000"), "ia64")
         self.assertEqual(targets.pop("magnum"), "mips64el")
