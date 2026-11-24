@@ -30,7 +30,9 @@ In the chips repository this page draws on ``devices/lithium/README.md``,
 ``devices/lithium/audio.md``, ``devices/lithium/registers.md``,
 ``software/visws/firmware.md``, ``software/visws/boot-path.md``,
 ``software/visws/nt-hal.md``, ``software/visws/emulator-requirements.md``,
-``platforms/visws/README.md`` and ``platforms/visws/interrupts.md``. These
+``platforms/visws/README.md``, ``platforms/visws/interrupts.md`` and the audio
+questions in ``questions/visws-audio-open.md`` (cited below as "question"
+and its number, at chips ``75fdecc2``). These
 record what Linux, SGI's Linux and Windows audio drivers, SGI's Windows
 layer (the "HAL") and the system firmware (the "PROM") do to this chip. In
 the cobalt repository it draws on ``devices/cobalt-graphics/board-data.md``:
@@ -461,15 +463,12 @@ driver fails to load unless bit 2 of host control, the link failure bit,
 reads clear from reset (*software expectation*, chips audio page). Linux
 takes a host control read-back of exactly ``0x4000``, or with bit 1 set, to
 mean there is no codec (*software expectation*). What a real engine reads
-back is *unknown*. The model accepts the store, resets all audio registers to
-0, and reads host control back as the value written with bit 0 set once bit 14
-is set, with bits 1 and 2 always clear (*approximation*). A 32-bit write to
-a channel control word resets both of that channel's byte-wide pointers
-(*software expectation*, chips audio page), and the model does the same.
-The model's interrupt status and mask are plain storage, codec register 0
-reads 0 after reset, no counter runs, no sample moves, and entry 22 is
-never raised (*approximation*). The RAM window at ``0xff018000`` is 16 KiB
-and its contents are not cleared at reset.
+back is *unknown*. The model accepts the store and reads host control back as
+the value written with bit 0 set once bit 14 is set, with bits 1 and 2 always
+clear (*approximation*). A 32-bit write to a channel control word loads both of
+that channel's byte-wide pointers from the word (*software expectation*, chips
+audio page); the Windows driver's shadow copy always stores zero there. The RAM
+window at ``0xff018000`` is 16 KiB and its contents are not cleared at reset.
 
 The first page holds the following. Offsets are from ``0xff001000``. The
 Windows driver reads and writes the host control, codec command and codec
@@ -490,11 +489,13 @@ data words as 16 bits, and the other registers are 32 bits. The ratings are
      - Interrupt status and mask. Bit 15 link error, bit 3 output trigger,
        bit 2 output underflow, bit 1 input trigger, bit 0 input overflow.
        Linux only: status is cleared by writing ones (*inferred*), and the
-       model clears it so. No event sets a status bit. The mask is plain
-       storage (*approximation*).
+       model clears it so. The model sets bit 2 and bit 0 (below); the
+       trigger bits and bit 15 are never set. The mask is plain storage and
+       resets to 0 (*approximation*).
    * - ``0x18``, ``0x1c``
      - Codec command and data, 16 bits used. The command holds the register
-       number in bits 6:0 and a read flag at bit 7. Bit 15 is busy.
+       number in bits 6:0 and a read flag at bit 7. Bit 15 is busy, which
+       the model never sets (*approximation*).
    * - ``0x100``, ``0x104``, ``0x108``
      - Input channel: ring base, control, configuration.
    * - ``0x10c``, ``0x110``, ``0x114``
@@ -522,13 +523,83 @@ two zeroed words at ``0xff010000 + 0x98`` and ``+0x9c`` (*software
 expectation*). Their function is *unknown*. The Windows driver's table
 lists seven rows of channel registers, ``0x100`` to ``0x150``, and seven
 rows of time stamp and count, ``0x300`` to ``0x334``, and uses two of each.
-That the other five exist in the silicon is *inferred* from the table. The
-model implements the registers above as plain storage with
-the codec command and data registers working, a busy bit that clears on the
-next access, and no sample movement (*approximation*). Sample movement, the
-trigger and interrupt behaviour and the counters are not specified by this
-page, and the model raises no audio interrupt. The audio engine's DMA is
-*unknown* beyond what the table shows.
+That the other five exist in the silicon is *inferred* from the table. The model's behaviour lives in ``rust/hw/i386/sgi-lithium-audio`` (the C
+device owns the pages, guest memory and the host voice) and runs on the
+virtual clock.
+
+*Codec link and registers.* A write of ``0x8000`` to host control holds the
+codec in reset: its registers return to the AD1843 data sheet's reset values
+(:ref:`sgi-ad1843`), and a codec command is refused and logged while the link
+is down or in reset. With reset released and bit 14 set, codec register 0
+reads ``0xc001`` and INIT clears 600 microseconds later, the middle of the
+data sheet's 400 to 800 (the range *established*, the point *approximation*;
+the driver reads at 0, 1 and 2 ms). Clearing PDNI in register 28 clears PDNO
+474 ms later, the data sheet's 470 ms power-up and 4 ms autocalibration (the
+driver waits 486 ms and reads once more after 100 ms); setting PDNI sets it
+5 ms later (*approximation*, the data sheet gives typical times). While INIT
+is set no register accepts a write, and while PDNO is set only registers 16
+to 24, 26 and 28 do (*established*, data sheet). A read of register 1 clears
+it. A write keeps only the bits the data sheet's field tables define, using
+the O2 codec page's masks (*approximation*). The codec does not return its
+mixer registers to their defaults at power-down (*approximation*), and
+registers 29 to 31 read 0.
+
+*Rings.* Input is channel 0 and output channel 1 (*software expectation*, both
+drivers). A ring is flat at ``(base & 0x1fffffff) << 8``, ``64 << size code``
+bytes long, stepped in 32 bytes. A row runs at the sample rate of the clock
+generator that codec register 15 gives its converter: output follows DAC1
+(bits 9:8) and input the ADC (bits 1:0), a selector of 0 meaning the fixed
+48 kHz, and the rate is the value in hertz in register 17, 20 or 23. NT puts
+the ADC on generator 1 and DAC1 on generator 2, Linux the other way, and the
+model honours either (*inferred*, from the data sheet and both drivers). A
+generator that register 28 has not enabled gives no clock, and neither does a
+link that is down (*inferred*). Rates are held to the data sheet's 4 to
+54 kHz and the mode registers' video lock is not modelled (*approximation*).
+An enabled output row advances its read pointer by whole steps at that rate
+while the write pointer is ahead of it, and plays the bytes. When it catches
+up it holds the pointer, sets status bit 2 and keeps no credit for the idle
+time (*approximation*: what a real engine repeats or does with its pointers
+at an underflow is *unknown*, question 3). An enabled input row writes
+silence into the ring (zeros for 16-bit data, ``0x80`` for 8-bit) and
+advances its write pointer, leaving one step free, and sets status bit 0 when
+it would overflow (*approximation*); input from the host is not modelled. The
+trigger pointer and mask are stored and raise nothing (*unknown*, question 2).
+Format 0 is 8-bit unsigned and any other value is taken as 16-bit; the
+converter always runs 16-bit stereo, so the engine widens 8-bit and mono data
+(*software expectation*). Bit 31 of a control word clears the row. A row's
+count word adds the frames moved and its time stamp takes the counter's low
+word at the last step; software may load both (*inferred*). The three odd
+words on the other two pages are plain storage.
+
+*Time counter.* The words at ``0x200`` and ``0x204`` are one 64-bit count of
+microseconds since the machine's reset. It advances from the virtual clock at
+1 MHz, and a store to either word loads that half (*inferred*: chips audio
+page; the time driver zeroes both at load). Reads do not tear across a carry
+(question 9).
+
+*Interrupt.* The sysbus line is high while status and mask share a bit, and
+the Visual Workstation machines wire it to Cobalt entry 22 (*inferred*). The
+mask resets to 0 and no shipped Windows driver changes it.
+
+*Host audio.* The output row plays through the ``audiodev`` property of
+``sgi-lithium-audio``, as 16-bit stereo at the row's rate, while DAC1 is
+powered (register 27 bit 8) and the codec is out of INIT and PDNO; the voice
+is reopened when the rate changes. Volume and mute registers and the other
+converters are not applied (*approximation*). With no property the default
+audio backend is used if there is one, and with none the engine runs silently.
+For example ``-audiodev wav,id=a,path=out.wav -global
+sgi-lithium-audio.audiodev=a``.
+
+*Migration.* The state is versioned and complete, and its times are moved to
+the destination's clock. Samples still waiting for the host voice are not
+carried.
+
+*Guest check.* SGI's Windows NT 4.0 driver (the 1999 build, "Silicon Graphics
+Sound 1.1") and its Windows 2000 driver (5.2.2) install from SGI's media on the
+model, start at the next boot, list a playback and a recording device, play the
+start-up sound and a wav file through ``-audiodev wav`` as 44.1 kHz stereo, and
+let Sound Recorder record (*observed* on the model, not on hardware). Neither
+logged an unmodelled access.
 
 Model limits
 ============
@@ -590,6 +661,30 @@ it.
    * - Interrupt enable reset, what a bit masks, wire encoding
      - *approximation*
      - The specification or a HAL read of the bridge's pending state
-   * - Audio DMA and interrupt behaviour, bit 8 of host control
-     - *unknown*, *approximation*
+   * - What an output ring does at underflow and an input ring at overflow;
+       when the status bits set and whether they show the raw condition
+       (questions 2 and 3)
+     - *approximation*, *unknown*
+     - The audio specification, or a log of a real engine's status word
+   * - The trigger pointer and mask, the interrupt mask's reset value and
+       whether line 22 is the audio line (questions 2 and 8)
+     - *unknown*
+     - The audio specification, or a Linux boot with a log of the status word
+   * - The serial slot field (question 1), channel rows 2 to 6 and the three
+       odd words (question 5), and DMA reach above 4 GiB (question 6)
+     - *unknown*
      - The audio specification
+   * - How long a codec transfer keeps the busy bit, and what happens with the
+       codec absent (question 4). The model never sets busy.
+     - *approximation*, *unknown*
+     - The audio specification
+   * - The counter's unit and base, and torn reads near a carry (question 9)
+     - *inferred*, *unknown*
+     - Two reads of a real machine's counter a known time apart
+   * - Host control bit 8
+     - *unknown*
+     - The audio specification
+   * - Mixer, volume and mute, DAC2, input from the host, and the data
+       sheet's reset-to-default rule at power-down
+     - *approximation*
+     - The data sheet's tables applied to the converters
