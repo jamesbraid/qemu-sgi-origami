@@ -269,18 +269,25 @@ out. A fan with no area, such as four vertices on one line, is not drawn and
 is logged once; whether the hardware draws a line is *unknown*. A textured
 quad that is not a rectangle is not drawn.
 
-The window parameters cut every drawing operation but the clear: their valid
-mask has one bit for each of five rectangles from bit 27, each a minimum and
-an inclusive maximum corner as ``y << 16 | x``, in buffer coordinates after
-the window origin, and a pixel is drawn if it is in any valid rectangle. With
-no bit set nothing is cut (*inferred*). An earlier reading had the display
-driver drawing exactly the rectangles it means to, so that the clip never
-mattered; an NT 4.0 install trace shows fills that run to x 2048 under a clip
-of 248 to 513, which only the engine's clip can cut (*inferred*). The scissor
-and the clip IDs are not applied (*approximation*). The clip cuts every
-destination, including the flat host bitmap the display driver reads the
-screen into; whether the engine cuts a flat buffer in coordinates of its own
-is *unknown*, because no trace seen shows a readback with a clip set.
+The window parameters cut every drawing operation but the clear into a tiled
+buffer: their valid mask has one bit for each of five rectangles from bit 27,
+each a minimum and an inclusive maximum corner as ``y << 16 | x``, in buffer
+coordinates after the window origin, and a pixel is drawn if it is in any
+valid rectangle. With
+no bit set nothing is cut (*inferred*; the display driver's own unclipped fills
+and readbacks send a mask of 0, a *software expectation*). An earlier reading
+had the display driver drawing exactly the rectangles it means to, so that the
+clip never mattered; an NT 4.0 install trace shows fills that run to x 2048
+under a clip of 248 to 513, which only the engine's clip can cut (*inferred*).
+The scissor and the clip IDs are not applied (*approximation*).
+
+The clip does not cut a flat host buffer. The drivers send its vertices in
+buffer coordinates and mean the whole transfer: a readback batch sends a mask
+of 0 and no rectangle, and an OpenGL transfer sends a mask of 0 or the whole
+range, -2048 to 2047, with a full scissor (*software expectation*, cobalt
+commit ``669b9bd``). Not cutting is the model's choice (*approximation*). Which
+coordinates a clip rectangle is in, before or after the origin, is *unknown*;
+no driver decides it for a screen buffer.
 
 .. list-table::
    :header-rows: 1
@@ -475,9 +482,10 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Which pixels a fan that is not a rectangle covers
      - *unknown*
      - Pixel captures of GDI polygon fills from a real machine
-   * - Whether the window parameters cut a draw into a flat host buffer
-     - *unknown*
-     - A trace of a screen readback with a clip set, or the specification
+   * - Whether the window parameters cut a draw into a flat host buffer, and
+       whether a clip rectangle is in coordinates before or after the origin
+     - *approximation*, *unknown*
+     - The specification, or a trace of a readback with a non-zero clip
    * - Stretch sampling position and stipple origin
      - *approximation*
      - Pixel captures of GDI stretches and brushes from a real machine

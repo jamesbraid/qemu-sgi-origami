@@ -70,6 +70,10 @@ impl<'a> Surface<'a> {
         }
     }
 
+    pub fn is_flat(&self) -> bool {
+        self.flat
+    }
+
     fn tile_base(&self, slot: u64) -> Option<u64> {
         let entry = self.tlb.get(usize::try_from(slot).ok()?)?;
         Some((entry & 0xff_ffff) << 12)
