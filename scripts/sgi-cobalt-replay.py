@@ -3,7 +3,7 @@
 """Replay a Cobalt rendering engine trace against the engine model.
 
 A trace is what `-global sgi-cobalt-engine.trace=FILE` writes. This runs the
-replay example of rust/cobalt-engine-pending with cargo:
+replay example of rust/sgi-cobalt with cargo:
 
     scripts/sgi-cobalt-replay.py TARGET_DIR TRACE [--ppm OUT.ppm --size WxH --bytes 1|2|4]
 
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1]
-CRATE = SOURCE / 'rust/cobalt-engine-pending'
+CRATE = SOURCE / 'rust/sgi-cobalt'
 
 
 def main():

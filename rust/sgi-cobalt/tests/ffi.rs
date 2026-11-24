@@ -4,7 +4,7 @@
 use std::ffi::{c_int, c_void, CString};
 use std::ptr::{null, null_mut};
 
-use cobalt_engine_pending::ffi::*;
+use sgi_cobalt::ffi::*;
 use sgi_engine::ffi::*;
 
 unsafe extern "C" fn bus_read(_: *mut c_void, _: u64, buf: *mut u8, len: usize, _: u32) -> c_int {
@@ -29,11 +29,11 @@ fn host() -> IrisEngineHost {
     }
 }
 
-fn config(trace: *const std::ffi::c_char) -> CobaltEnginePendingConfig {
-    CobaltEnginePendingConfig {
+fn config(trace: *const std::ffi::c_char) -> IrisCobaltConfig {
+    IrisCobaltConfig {
         common: IrisEngineConfig {
             abi_version: IRIS_ENGINE_ABI_VERSION,
-            struct_size: std::mem::size_of::<CobaltEnginePendingConfig>() as u32,
+            struct_size: std::mem::size_of::<IrisCobaltConfig>() as u32,
             mode: 0,
             queue_ops: 0,
             gpu: IRIS_ENGINE_GPU_NONE,
@@ -50,7 +50,7 @@ fn config(trace: *const std::ffi::c_char) -> CobaltEnginePendingConfig {
 #[test]
 fn the_constructor_builds_an_engine_the_shared_entries_drive() {
     let host = host();
-    let h = unsafe { cobalt_engine_pending_new(&config(null()), &host) };
+    let h = unsafe { sgi_cobalt_new(&config(null()), &host) };
     assert!(!h.is_null());
     let mut v = 0;
     unsafe {
@@ -65,7 +65,7 @@ fn the_constructor_builds_an_engine_the_shared_entries_drive() {
         // No descriptor backs window 2 yet.
         let mut buf = [0u8; 4];
         assert_eq!(
-            cobalt_engine_pending_aperture(h, 2, 0, buf.as_mut_ptr(), 4, 0),
+            sgi_cobalt_aperture(h, 2, 0, buf.as_mut_ptr(), 4, 0),
             IRIS_ENGINE_ERROR
         );
         iris_engine_free(h);
@@ -76,5 +76,5 @@ fn the_constructor_builds_an_engine_the_shared_entries_drive() {
 fn a_trace_file_that_cannot_be_created_is_no_engine() {
     let host = host();
     let path = CString::new(concat!(env!("CARGO_TARGET_TMPDIR"), "/no/such/dir/trace")).unwrap();
-    assert!(unsafe { cobalt_engine_pending_new(&config(path.as_ptr()), &host) }.is_null());
+    assert!(unsafe { sgi_cobalt_new(&config(path.as_ptr()), &host) }.is_null());
 }

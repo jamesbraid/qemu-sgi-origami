@@ -3,7 +3,7 @@
 //! writes it, against the engine model, and optionally save the front buffer.
 //!
 //! scripts/sgi-cobalt-replay.py runs it with cargo. By hand, from
-//! rust/cobalt-engine-pending:
+//! rust/sgi-cobalt:
 //!
 //!   cargo run --release --example replay -- TRACE [--ppm OUT.ppm --size WIDTHxHEIGHT --bytes 1|2|4]
 //!
@@ -11,8 +11,8 @@
 
 use std::{env, fs, process};
 
-use cobalt_engine_pending::replay::{front_buffer_ppm, replay};
-use cobalt_engine_pending::LogKind;
+use sgi_cobalt::replay::{front_buffer_ppm, replay};
+use sgi_cobalt::LogKind;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();

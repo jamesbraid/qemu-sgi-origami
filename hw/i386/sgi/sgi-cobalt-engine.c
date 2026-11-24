@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * SGI Cobalt rendering engine: the shell around rust/cobalt-engine-pending.
+ * SGI Cobalt rendering engine: the shell around rust/sgi-cobalt.
  * Rated in docs/system/i386/sgi/rendering-engine.rst.
  */
 
@@ -19,7 +19,7 @@
 #include "system/memory.h"
 #include "system/runstate.h"
 #include "hw/display/sgi/engine-host.h"
-#include "cobalt_engine_pending.h"
+#include "sgi_cobalt.h"
 #include "sgi-cobalt-engine.h"
 
 #define COBALT_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
@@ -167,8 +167,7 @@ static uint64_t cobalt_window_read(void *opaque, hwaddr addr, unsigned size)
     SGICobaltAperture *w = opaque;
     uint8_t buf[8] = {};
 
-    cobalt_engine_pending_aperture(w->owner->engine, w->id, addr, buf, size,
-                                   0);
+    sgi_cobalt_aperture(w->owner->engine, w->id, addr, buf, size, 0);
     return ldn_le_p(buf, size);
 }
 
@@ -179,8 +178,7 @@ static void cobalt_window_write(void *opaque, hwaddr addr, uint64_t val,
     uint8_t buf[8];
 
     stn_le_p(buf, size, val);
-    cobalt_engine_pending_aperture(w->owner->engine, w->id, addr, buf, size,
-                                   1);
+    sgi_cobalt_aperture(w->owner->engine, w->id, addr, buf, size, 1);
 }
 
 static const MemoryRegionOps cobalt_window_ops = {
@@ -236,7 +234,7 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
 static void cobalt_realize(DeviceState *dev, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(dev);
-    CobaltEnginePendingConfig cfg;
+    IrisCobaltConfig cfg;
     IrisEngineHost host;
 
     if (!s->dma_mr) {
@@ -246,7 +244,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
     address_space_init(&s->dma_as, s->dma_mr, "sgi-cobalt-engine.dma");
     sgi_engine_log_init();
 
-    cfg = (CobaltEnginePendingConfig) {
+    cfg = (IrisCobaltConfig) {
         .common = {
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(cfg),
@@ -264,7 +262,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
     };
     sgi_engine_host_init(&host, &s->host);
     s->bh = qemu_bh_new_guarded(cobalt_bh, s, &dev->mem_reentrancy_guard);
-    s->engine = cobalt_engine_pending_new(&cfg, &host);
+    s->engine = sgi_cobalt_new(&cfg, &host);
     if (!s->engine) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;

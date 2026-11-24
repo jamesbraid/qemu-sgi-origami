@@ -3936,7 +3936,7 @@ if have_sgi_gpu
                                    include_directories: [sgi_engines,
                                      include_directories(
                                        'rust/ati-r300/include',
-                                       'rust/cobalt-engine-pending/include',
+                                       'rust/sgi-cobalt/include',
                                        'rust/psitech-rad4/include')])
 
   # The SGI crates are standalone cargo workspaces, so rust.test() does not
@@ -3945,9 +3945,9 @@ if have_sgi_gpu
   if not meson.is_cross_build()
     foreach crate : ['idle-detect', 'sgi-engine', 'sgi-gl-math', 'sgi-gpu-core',
                      'sgi-odyssey', 'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4',
-                     'cobalt-engine-pending', 'sgi-gpu']
+                     'sgi-cobalt', 'sgi-gpu']
       # The engine crates are members of the pinned iris checkout's workspace.
-      crate_dir = crate in ['ati-r300', 'psitech-rad4', 'cobalt-engine-pending',
+      crate_dir = crate in ['ati-r300', 'psitech-rad4', 'sgi-cobalt',
                             'sgi-gpu'] ? \
         meson.project_source_root() / 'rust' / crate : \
         meson.project_source_root() / 'subprojects/sgi-engines/crates' / crate

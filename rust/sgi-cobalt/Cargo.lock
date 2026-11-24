@@ -33,15 +33,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "cobalt-engine-pending"
-version = "0.1.0"
-dependencies = [
- "cbindgen",
- "log",
- "sgi-engine",
-]
-
-[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -281,6 +272,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sgi-cobalt"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "log",
+ "sgi-engine",
 ]
 
 [[package]]

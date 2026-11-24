@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The C ABI of the Cobalt engine: constructor and aperture; the rest is `sgi_engine::ffi`.
-//! `include/cobalt_engine_pending.h` is the header, checked against this file by `tools/check-header`.
+//! `include/sgi_cobalt.h` is the header, checked against this file by `tools/check-header`.
 
 #![allow(unsafe_code)]
 
@@ -17,7 +17,7 @@ use crate::board::{open_trace, CobaltEngine};
 /// The Cobalt configuration: the shared part, then the board's.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct CobaltEnginePendingConfig {
+pub struct IrisCobaltConfig {
     pub common: IrisEngineConfig,
     /// A file that gets every guest write, node and stop; NULL for none.
     pub trace_path: *const c_char,
@@ -35,8 +35,8 @@ type Engine = CobaltEngine<CMem>;
 /// `cfg` and `host` point to valid structures; the callbacks, `host->user` and the trace path
 /// stay valid until `iris_engine_free`.
 #[no_mangle]
-pub unsafe extern "C" fn cobalt_engine_pending_new(
-    cfg: *const CobaltEnginePendingConfig,
+pub unsafe extern "C" fn sgi_cobalt_new(
+    cfg: *const IrisCobaltConfig,
     host: *const IrisEngineHost,
 ) -> *mut IrisEngine {
     build(|| {
@@ -65,7 +65,7 @@ pub unsafe extern "C" fn cobalt_engine_pending_new(
 /// # Safety
 /// `h` is a live Cobalt handle and `buf` points to `len` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn cobalt_engine_pending_aperture(
+pub unsafe extern "C" fn sgi_cobalt_aperture(
     h: *mut IrisEngine,
     id: u32,
     off: u64,

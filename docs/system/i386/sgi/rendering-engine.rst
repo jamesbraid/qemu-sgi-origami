@@ -42,7 +42,7 @@ Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
 (version 5.2.4) function by function. They are unreviewed; a fact that rests
 only on them is *inferred* at best, whatever the driver code establishes.
 The register and field names are those of the cobalt repository's generated
-definitions, copied into ``rust/cobalt-engine-pending/src/rendering_engine.rs`` at that
+definitions, copied into ``rust/sgi-cobalt/src/rendering_engine.rs`` at that
 commit; the link word is its ``node_link`` word, the pixel-pipe mode word its
 ``pixel_pipe_flags`` and a buffer descriptor its ``tlb_desc``.
 
@@ -348,17 +348,16 @@ engine interface (versions 1 and 2) are refused.
 Where the engine lives
 ======================
 
-The engine is the Rust crate ``rust/cobalt-engine-pending``, whose name is a
-placeholder, behind the ``BoardEngine`` interface of ``rust/sgi-engine`` and
-built into ``libsgi_gpu.a`` with the other board engines. The device
-``sgi-cobalt-engine`` in ``hw/i386/sgi`` is a C shell over that library. It
-owns the six sysbus regions, the interrupt line, reset and the migration
-stream; the crate owns everything behind the window, including the trace.
-The engine runs inline: a register write does its work before it returns, and
-the engine reaches guest memory through the ``dma-memory`` link on the
-calling thread. A machine with the Visual Workstation therefore needs
-``libsgi_gpu.a``, which meson builds only with cargo and rustc 1.94 or newer:
-configure refuses the machine without it.
+The engine is the Rust crate ``rust/sgi-cobalt``, behind the ``BoardEngine``
+interface of ``rust/sgi-engine`` and built into ``libsgi_gpu.a`` with the other
+board engines. The device ``sgi-cobalt-engine`` in ``hw/i386/sgi`` is a C shell
+over that library. It owns the six sysbus regions, the interrupt line, reset
+and the migration stream; the crate owns everything behind the window,
+including the trace. The engine runs inline: a register write does its work
+before it returns, and the engine reaches guest memory through the
+``dma-memory`` link on the calling thread. A machine with the Visual
+Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
+cargo and rustc 1.94 or newer: configure refuses the machine without it.
 
 Trace and replay
 ================
@@ -494,7 +493,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
 Tests
 =====
 
-The crate's own tests (``rust/cobalt-engine-pending``) cover the arithmetic:
+The crate's own tests (``rust/sgi-cobalt``) cover the arithmetic:
 every logic operation at three depths, rectangle coverage, clear masks,
 colour keys, pattern alignment, overlapping copies, tile addressing and the
 queue. They also run the shared engine interface's conformance clauses and

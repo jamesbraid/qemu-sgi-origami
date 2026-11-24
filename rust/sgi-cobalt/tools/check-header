@@ -1,16 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # Ported from crates/sgi-odyssey/tools/check-header in jamesbraid/iris, commit d353112d (tag qemu-pin-20261119g-engines).
-# Fails if include/cobalt_engine_pending.h has drifted from src/ffi.rs: cbindgen's
+# Fails if include/sgi_cobalt.h has drifted from src/ffi.rs: cbindgen's
 # declarations must equal the header's, and the header must compile as C and
 # C++. Run it where cargo and cbindgen's crate are available, e.g.
-#   a container with cargo, cc and the cbindgen crate: rust/cobalt-engine-pending/tools/check-header
+#   a container with cargo, cc and the cbindgen crate: rust/sgi-cobalt/tools/check-header
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cargo run -q -p cobalt-engine-pending --features header-check --example cbindgen_header > "$tmp/generated.h"
-python3 - include/cobalt_engine_pending.h "$tmp/generated.h" <<'PY'
+cargo run -q -p sgi-cobalt --features header-check --example cbindgen_header > "$tmp/generated.h"
+python3 - include/sgi_cobalt.h "$tmp/generated.h" <<'PY'
 import re, sys
 
 def decls(path):
@@ -38,8 +38,8 @@ for d in bad:
     print(('header only: ' if d in want else 'cbindgen only: ') + d)
 sys.exit(1 if bad else 0)
 PY
-${CC:-cc} -std=gnu11 -Wall -Wextra -Werror -I ../sgi-engine/include -fsyntax-only -x c include/cobalt_engine_pending.h
+${CC:-cc} -std=gnu11 -Wall -Wextra -Werror -I ../sgi-engine/include -fsyntax-only -x c include/sgi_cobalt.h
 if command -v "${CXX:-c++}" >/dev/null; then
-    ${CXX:-c++} -Wall -Wextra -Werror -I ../sgi-engine/include -fsyntax-only -x c++ include/cobalt_engine_pending.h
+    ${CXX:-c++} -Wall -Wextra -Werror -I ../sgi-engine/include -fsyntax-only -x c++ include/sgi_cobalt.h
 fi
-echo "include/cobalt_engine_pending.h matches src/ffi.rs"
+echo "include/sgi_cobalt.h matches src/ffi.rs"
