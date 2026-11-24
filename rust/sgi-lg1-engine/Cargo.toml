@@ -13,3 +13,7 @@ rust-version.workspace = true
 
 [lints]
 workspace = true
+
+# Off by default so the Meson test report holds no ignored cases; see tests.rs.
+[features]
+bench = []

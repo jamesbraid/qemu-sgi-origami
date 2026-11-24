@@ -8,9 +8,9 @@ use crate::{
     Board, FB_BYTES, WORDS,
 };
 
-/// Bytes `Board::save` writes and `Board::load` reads: the frame buffer, then
-/// 36634 bytes of state, padded.
-pub const STATE_BYTES: usize = FB_BYTES + 36 * 1024;
+/// Bytes `Board::save` writes and `Board::load` reads: the frame buffer and the CID plane,
+/// then 36655 bytes of state, padded.
+pub const STATE_BYTES: usize = 2 * FB_BYTES + 36 * 1024;
 
 struct Out<'a>(&'a mut [u8], usize);
 struct In<'a>(&'a [u8], usize);
@@ -43,6 +43,7 @@ impl Board {
     pub fn save(&self, out: &mut [u8]) {
         let mut o = Out(&mut out[..STATE_BYTES], 0);
         o.bytes(&self.fb);
+        o.bytes(&self.cid);
         self.words.iter().for_each(|&w| o.word(w));
         o.bytes(&self.latch);
         for v in [self.pos.x, self.pos.y, self.pos.row_x] {
@@ -56,7 +57,6 @@ impl Board {
             d.rphase,
             d.mask,
             d.bank,
-            d.armed.into(),
             d.lut_command,
         ]);
         d.pal.iter().for_each(|b| o.bytes(b));
@@ -66,6 +66,13 @@ impl Board {
         o.bytes(&v.regs);
         o.bytes(&v.xmap);
         o.bytes(&v.sram);
+        o.word(self.fifo_fill);
+        o.word(self.fifo_at as u32);
+        o.word((self.fifo_at >> 32) as u32);
+        o.bytes(&[v.latch, self.pos.primed.into()]);
+        o.word(self.ls.pat);
+        o.word(self.ls.pos);
+        o.word(self.ls.count);
     }
 
     /// Restore from `save`'s image and dirty the whole picture. A colour-map
@@ -73,6 +80,8 @@ impl Board {
     pub fn load(&mut self, src: &[u8]) -> Result<(), &'static str> {
         let mut i = In(&src[..STATE_BYTES], 0);
         i.bytes(&mut self.fb);
+        i.bytes(&mut self.cid);
+        self.cid.iter_mut().for_each(|c| *c &= 3);
         for w in 0..WORDS {
             self.words[w] = i.word();
         }
@@ -81,7 +90,7 @@ impl Board {
         self.pos.y = i.word() as usize;
         self.pos.row_x = i.word() as usize;
         let d = &mut self.dac;
-        let mut h = [0; 8];
+        let mut h = [0; 7];
         i.bytes(&mut h);
         [
             d.waddr,
@@ -91,8 +100,7 @@ impl Board {
             d.mask,
             d.bank,
             d.lut_command,
-        ] = [h[0], h[1], h[2], h[3], h[4], h[5], h[7]];
-        d.armed = h[6] != 0;
+        ] = h;
         d.pal.iter_mut().for_each(|b| i.bytes(b));
         let v = &mut self.vc1;
         let mut a = [0; 2];
@@ -104,6 +112,14 @@ impl Board {
         i.bytes(&mut v.regs);
         i.bytes(&mut v.xmap);
         i.bytes(&mut v.sram);
+        self.fifo_fill = i.word().min(crate::FIFO_DEPTH);
+        self.fifo_at = u64::from(i.word()) | u64::from(i.word()) << 32;
+        let mut l = [0; 2];
+        i.bytes(&mut l);
+        (self.vc1.latch, self.pos.primed) = (l[0], l[1] != 0);
+        self.ls.pat = i.word();
+        self.ls.pos = i.word() % 32;
+        self.ls.count = i.word().min(256);
         self.dirty.all = true;
         if usize::from(d.bank) >= BANKS || d.wphase >= 3 || d.rphase >= 3 {
             self.dac = Dac::default();

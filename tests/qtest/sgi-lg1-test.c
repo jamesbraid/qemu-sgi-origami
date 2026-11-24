@@ -7,6 +7,7 @@
 #include "libqtest.h"
 #include "sgi-launch.h"
 #include "sgi-migrate.h"
+#include "sgi-mc-regs.h"
 
 #define LG1         UINT64_C(0x1f3f0000)
 #define LG1_HEAD1   UINT64_C(0x1f3f8000)
@@ -15,14 +16,21 @@
 #define GO          0x800
 
 #define COMMAND     0x00
+#define AUX1        0x04
+#define XSTATE      0x08
 #define XSTARTI     0x0c
 #define XSTART      0x14
 #define XENDF       0x18
 #define YSTARTI     0x1c
 #define XYMOVE      0x34
+#define XYWIN       0x47fc
 #define COLORREDI   0x38
 #define COLORRED    0x3c
 #define ZPATTERN    0x60
+#define RWAUX1      0x70
+#define AUX2        0x47a8
+#define LSPATTERN   0x64
+#define RWMASK      0x78
 #define SLOPERED    0x50
 #define XENDI       0x84
 #define YENDI       0x88
@@ -86,6 +94,29 @@ static void paint(QTestState *q, unsigned pixel, uint32_t rgb)
     port(q, RWDAC, 1, rgb >> 16);
     port(q, RWDAC, 1, (rgb >> 8) & 0xff);
     port(q, RWDAC, 1, rgb & 0xff);
+}
+
+/* Entry @index of colour-map @bank gets @rgb. */
+static void paint_bank(QTestState *q, unsigned bank, unsigned index,
+                       uint32_t rgb)
+{
+    port(q, RWDAC, 0, 0x82);
+    port(q, RWDAC, 6, bank << 4 | 0x0f);
+    port(q, RWDAC, 0, index);
+    port(q, RWDAC, 1, rgb >> 16);
+    port(q, RWDAC, 1, (rgb >> 8) & 0xff);
+    port(q, RWDAC, 1, rgb & 0xff);
+}
+
+/* Store @n bytes in VC1 window @sel from address @addr on. */
+static void vc1_put(QTestState *q, unsigned sel, unsigned addr,
+                    const uint8_t *bytes, size_t n)
+{
+    port(q, RWVC1, 5, addr >> 8);
+    port(q, RWVC1, 4, addr & 0xff);
+    for (size_t i = 0; i < n; i++) {
+        port(q, RWVC1, sel, bytes[i]);
+    }
 }
 
 static void video(QTestState *q, bool on)
@@ -218,7 +249,8 @@ static void test_ports(void)
     QTestState *q = start("-device sgi-lg1,board-rev=1,monitor-type=5,"
                           "vc1-rev=3", "");
 
-    g_assert_cmphex(port_read(q, WCLOCK, 4), ==, 1 | 5 << 3);
+    /* Bit 6 reads set with no property: no video option is modelled. */
+    g_assert_cmphex(port_read(q, WCLOCK, 4), ==, 1 | 5 << 3 | 0x40);
     port(q, RWVC1, 5, 0);
     port(q, RWVC1, 4, 5);
     g_assert_cmphex(port_read(q, RWVC1, 3), ==, 3);
@@ -229,14 +261,24 @@ static void test_ports(void)
         port(q, RWVC1, 2, i);
     }
     g_assert_cmphex(port_read(q, RWVC1, 4), ==, 0x37);
+    /* A run of bytes: one discarded GO read, then a GO read for each. */
+    port(q, RWVC1, 4, 0x34);
+    wr(q, CONFIGSEL, 2);
+    rd(q, RWVC1 + GO);
+    for (unsigned i = 1; i <= 3; i++) {
+        g_assert_cmphex(rd(q, RWVC1 + GO), ==, i);
+    }
+    /* Register 0x80 reads the last byte a data window moved. */
+    port(q, RWVC1, 5, 0x30);
+    port(q, RWVC1, 2, 0x5a);
+    port(q, RWVC1, 5, 0);
+    port(q, RWVC1, 4, 0x80);
+    g_assert_cmphex(port_read(q, RWVC1, 0), ==, 0x5a);
+    port(q, RWVC1, 5, 0x12);
     port(q, RWVC1, 4, 0x34);
     for (unsigned i = 1; i <= 3; i++) {
         g_assert_cmphex(port_read(q, RWVC1, 2), ==, i);
     }
-    qtest_quit(q);
-
-    q = start("-device sgi-lg1,video-board=off", "");
-    g_assert_cmphex(port_read(q, WCLOCK, 4), ==, 1 | 0x40);
     qtest_quit(q);
 }
 
@@ -313,12 +355,9 @@ static void test_drawing_on_screen(void)
 }
 
 /*
- * A scroll the way the PROM's console does it, pinning the model's current
- * Y direction: y is the display line from the top, XYMOVE is a screen offset
- * that is added to the destination to find the source, and a copy up moves
- * the picture to lower y. The reviewed page puts the origin at the bottom
- * left (YSTARTI = 767 - y), which would mirror every y here; which is right
- * is open (lg1.rst, "Y direction").
+ * A scroll the way the PROM's console does it: XYMOVE is the source minus
+ * the destination in stored coordinates, so a positive y reads from lower on
+ * the screen.
  */
 static void test_scroll(void)
 {
@@ -344,6 +383,419 @@ static void test_scroll(void)
     g_assert_cmphex(pixel(&s, 0, 179), ==, 0);
     g_assert_cmphex(pixel(&s, 0, 200), ==, 0x102030);
     screen_free(&s);
+
+    /* A negative y reads from higher up: rows 220-224 take rows 200-204. */
+    wr(q, YSTARTI, 220);
+    wr(q, YENDI, 224);
+    wr(q, XYMOVE + GO, 0x7ec);
+    s = screendump(q);
+    g_assert_cmpuint(count_pixels(&s, 0x102030), ==, 1500);
+    g_assert_cmphex(pixel(&s, 0, 220), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 99, 224), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 0, 225), ==, 0);
+    screen_free(&s);
+
+    /*
+     * The X server's bracket for a copy to the left edge: XYWIN's origin four
+     * lower, the coordinates four higher. Columns 2 to 5 take columns 0 to 3.
+     */
+    fill(q, 0, 300, 3, 300, 5);
+    wr(q, XYWIN, 0x07fc0800);
+    wr(q, XSTARTI, 9);
+    wr(q, XENDI, 6);
+    wr(q, YSTARTI, 300);
+    wr(q, YENDI, 300);
+    wr(q, COMMAND, COPY);
+    wr(q, XYMOVE + GO, 0x7fe << 16);
+    wr(q, XYWIN, 0x08000800);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 5, 300), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 6, 300), ==, 0);
+    screen_free(&s);
+
+    /* A span ending past the right edge is clipped after the origin. */
+    fill(q, 0, 400, 3, 400, 5);
+    wr(q, XYWIN, 0x07fc0800);
+    wr(q, XSTARTI, 1020);
+    wr(q, XENDI, 1027);
+    wr(q, YSTARTI, 400);
+    wr(q, YENDI, 400);
+    wr(q, COMMAND, 0x30000121);
+    wr(q, YENDI + GO, 400);
+    wr(q, XYWIN, 0x08000800);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 1016, 400), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 1023, 400), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 1015, 400), ==, 0);
+    screen_free(&s);
+    qtest_quit(q);
+}
+
+/* An L: a full bottom row under two one-pixel rows, drawn row by row. */
+static void l_rows(QTestState *q, unsigned x0, const uint32_t rows[3])
+{
+    wr(q, XSTARTI, x0);
+    wr(q, XENDI, x0 + 4);
+    wr(q, COMMAND + GO, 0);
+    wr(q, COMMAND, GLYPH16);
+    for (unsigned i = 0; i < 3; i++) {
+        wr(q, ZPATTERN + GO, rows[i]);
+    }
+}
+
+/*
+ * Rows advance from YSTARTI toward YENDI. The PROM sends a glyph bottom row
+ * first with YSTARTI = 767 - y and YENDI = 0; NetBSD sends it top row first
+ * with YENDI below YSTARTI. Both must come out upright.
+ */
+static void test_glyph_directions(void)
+{
+    const uint32_t bottom_first[3] = { 0xf8000000, 0x80000000, 0x80000000 };
+    const uint32_t top_first[3] = { 0x80000000, 0x80000000, 0xf8000000 };
+    QTestState *q = start("-device sgi-lg1", "");
+    Screen s;
+
+    paint(q, 5, 0x102030);
+    fill(q, 0, 0, WIDTH - 1, HEIGHT - 1, 0);
+    video(q, true);
+    wr(q, COLORREDI, 5);
+    wr(q, YSTARTI, 300);
+    wr(q, YENDI, 0);
+    l_rows(q, 200, bottom_first);
+    wr(q, YSTARTI, 400);
+    wr(q, YENDI, 402);
+    l_rows(q, 300, top_first);
+    s = screendump(q);
+    g_assert_cmpuint(count_pixels(&s, 0x102030), ==, 14);
+    for (unsigned x0 = 200; x0 <= 300; x0 += 100) {
+        unsigned top = x0 == 200 ? 298 : 400;
+
+        g_assert_cmphex(pixel(&s, x0, top), ==, 0x102030);
+        g_assert_cmphex(pixel(&s, x0 + 1, top), ==, 0);
+        g_assert_cmphex(pixel(&s, x0, top + 1), ==, 0x102030);
+        g_assert_cmphex(pixel(&s, x0 + 4, top + 2), ==, 0x102030);
+        g_assert_cmphex(pixel(&s, x0, top + 3), ==, 0);
+        g_assert_cmphex(pixel(&s, x0, top - 1), ==, 0);
+    }
+    screen_free(&s);
+    qtest_quit(q);
+}
+
+/*
+ * The board-info probe the PROM runs before its own init, with every
+ * register at reset. Outcome 0 is the model's pick (lg1.rst); a command
+ * the model still refuses is the positive control for the log.
+ */
+static void test_board_info_probe(void)
+{
+    g_autofree char *log = g_build_filename(tmpdir, "probe.log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", log);
+    QTestState *q = start("-device sgi-lg1", extra);
+    g_autofree char *text = NULL;
+
+    wr(q, RWMASK, 0xff);
+    wr(q, COMMAND, 0x30200021);
+    wr(q, XSTARTI, 0);
+    wr(q, YSTARTI, 0);
+    wr(q, XENDI, 3);
+    wr(q, YENDI, 0);
+    wr(q, RWAUX1 + GO, 0x01081020);
+    wr(q, COMMAND, 0x30210021);
+    wr(q, AUX1, 0x100);
+    wr(q, RWAUX1 + GO, 0x09090909);
+    wr(q, COMMAND, 0x30200023);
+    rd(q, RWAUX1 + GO);
+    g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x01080909);
+    /* The PROM's next store is a GO alias with the read still latched. */
+    wr(q, CONFIGSEL + GO, 2);
+    wr(q, COMMAND + GO, 0x30000007);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "sgi-lg1: write: Command(30000007)"));
+    g_assert_null(strstr(text, "Command(302"));
+    g_unlink(log);
+}
+
+/* The X server's fill: an empty operation nibble, so XSTATE gives the XOR. */
+static void test_xstate(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+    Screen s;
+
+    paint(q, 0x0a, 0x102030);
+    paint(q, 0x0c, 0x405060);
+    paint(q, 0x06, 0x708090);
+    video(q, true);
+    fill(q, 0, 0, WIDTH - 1, HEIGHT - 1, 0x0a);
+    wr(q, XSTATE, 6 << 24 | 0xff << 16 | 0x0c);
+    wr(q, XSTARTI, 10);
+    wr(q, YSTARTI, 20);
+    wr(q, XENDI, 19);
+    wr(q, COMMAND, 0x329);
+    wr(q, YENDI + GO, 20);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 10, 20), ==, 0x708090);
+    g_assert_cmphex(pixel(&s, 19, 20), ==, 0x708090);
+    g_assert_cmphex(pixel(&s, 20, 20), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 10, 21), ==, 0x102030);
+    screen_free(&s);
+    qtest_quit(q);
+}
+
+/* A PutImage with its operation in the command, then GetImage of it back. */
+static void test_x_image_commands(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+    Screen s;
+
+    paint(q, 1, 0x102030);
+    paint(q, 2, 0x405060);
+    video(q, true);
+    fill(q, 0, 0, WIDTH - 1, HEIGHT - 1, 0);
+    wr(q, RWMASK, 0xff);
+    wr(q, XSTARTI, 10);
+    wr(q, YSTARTI, 20);
+    wr(q, XENDI, 14);
+    wr(q, YENDI, 21);
+    wr(q, COMMAND, 0x302000a9);
+    wr(q, RWAUX1 + GO, 0x01020102);
+    wr(q, RWAUX1 + GO, 0x01000000);
+    wr(q, RWAUX1 + GO, 0x02010201);
+    wr(q, RWAUX1 + GO, 0x02000000);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 10, 20), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 11, 20), ==, 0x405060);
+    g_assert_cmphex(pixel(&s, 14, 20), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 15, 20), ==, 0);
+    g_assert_cmphex(pixel(&s, 10, 21), ==, 0x405060);
+    screen_free(&s);
+    wr(q, YENDI, 21);
+    wr(q, YSTARTI, 20);
+    wr(q, XSTARTI, 10);
+    wr(q, COMMAND, 0x002000ab);
+    rd(q, RWAUX1 + GO); /* the first read is thrown away */
+    g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x01020102);
+    g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x01000000);
+    g_assert_cmphex(rd(q, RWAUX1 + GO), ==, 0x02010201);
+    /* Only plane group 0x20000000 is displayed; another draws nothing. */
+    wr(q, AUX2, 0x40000000);
+    fill(q, 100, 100, 109, 109, 2);
+    wr(q, AUX2, 0x20000000);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 100, 100), ==, 0);
+    screen_free(&s);
+    qtest_quit(q);
+}
+
+/* The hardware cursor: a 32 by 32 glyph of two bit planes in the VC1's SRAM. */
+static void test_cursor(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+    const uint8_t regs[] = { 0x07, 0x00, 0x00, 0xf0, 0x00, 0x59 };
+    const uint8_t plane0[] = { 0x80, 0, 0, 1 };
+    const uint8_t plane1[] = { 0x40, 0, 0, 1 };
+    Screen s;
+
+    paint(q, 5, 0x010101);
+    paint_bank(q, 3, 0x21, 0x102030);
+    paint_bank(q, 3, 0x22, 0x405060);
+    paint_bank(q, 3, 0x23, 0x708090);
+    fill(q, 0, 50, 299, 51, 5);
+    vc1_put(q, 0, 0x20, regs, sizeof(regs));
+    vc1_put(q, 2, 0x700, plane0, sizeof(plane0));
+    vc1_put(q, 2, 0x780, plane1, sizeof(plane1));
+    video(q, true);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 99, 50), ==, 0x010101);
+    g_assert_cmphex(pixel(&s, 100, 50), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 101, 50), ==, 0x405060);
+    g_assert_cmphex(pixel(&s, 102, 50), ==, 0x010101);
+    g_assert_cmphex(pixel(&s, 131, 50), ==, 0x708090);
+    g_assert_cmphex(pixel(&s, 100, 51), ==, 0x010101);
+    screen_free(&s);
+    /* The cursor needs both of SYS_CTL's bits 5 and 4. */
+    port(q, RWVC1, 6, 0xdc);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 100, 50), ==, 0x010101);
+    screen_free(&s);
+    qtest_quit(q);
+}
+
+/* The X server's stippled rectangle: a row for each LSPATTERN GO store. */
+static void test_stippled_fill(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+    Screen s;
+
+    paint(q, 1, 0x102030);
+    paint(q, 2, 0x405060);
+    video(q, true);
+    fill(q, 0, 0, WIDTH - 1, HEIGHT - 1, 0);
+    wr(q, XSTATE, 0x00ff0201);
+    wr(q, XSTARTI, 10);
+    wr(q, YSTARTI, 30);
+    wr(q, XENDI, 13);
+    wr(q, YENDI, 31);
+    wr(q, COMMAND + GO, 0);
+    wr(q, COMMAND, 0x304009a9);
+    wr(q, XENDI + GO, 13);
+    wr(q, LSPATTERN + GO, 0xa0000000);
+    wr(q, LSPATTERN + GO, 0x50000000);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 10, 30), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 11, 30), ==, 0x405060);
+    g_assert_cmphex(pixel(&s, 11, 31), ==, 0x102030);
+    g_assert_cmphex(pixel(&s, 14, 30), ==, 0);
+    screen_free(&s);
+    qtest_quit(q);
+}
+
+/* The X server waits for CONFIGMODE bits 12:8 to fall as the guest runs. */
+static void test_fifo_count(void)
+{
+    QTestState *q = start("-device sgi-lg1", "-icount shift=0");
+    unsigned tries = 0;
+
+    wr(q, CONFIGMODE, 0xc018e000);
+    g_assert_cmphex(rd(q, CONFIGMODE) >> 8 & 0x1f, ==, 0);
+    for (unsigned i = 0; i < 10; i++) {
+        fill(q, 0, 0, 0, 0, 1);
+    }
+    /* Stopped, so the virtual clock has not moved. */
+    g_assert_cmphex(rd(q, CONFIGMODE) >> 8 & 0x1f, ==, 10);
+    qtest_qmp_assert_success(q, "{'execute': 'cont'}");
+    while ((rd(q, CONFIGMODE) >> 8 & 0x1f) && ++tries < 1000) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(rd(q, CONFIGMODE), ==, 0x4018e000);
+    qtest_quit(q);
+}
+
+/*
+ * A full FIFO holds the board's FIFO interrupt up until the guest runs on
+ * and it drains.
+ */
+static void test_fifo_interrupt(void)
+{
+    QTestState *q = start("-device sgi-lg1,id=lg1", "-icount shift=0");
+    unsigned tries = 0;
+
+    qtest_irq_intercept_out_named(q, "/machine/peripheral/lg1", "sysbus-irq");
+    for (unsigned i = 0; i < 30; i++) {
+        fill(q, 0, 0, 0, 0, 1);
+    }
+    g_assert_false(qtest_get_irq(q, 0));
+    for (unsigned i = 0; i < 5; i++) {
+        fill(q, 0, 0, 0, 0, 1);
+    }
+    g_assert_true(qtest_get_irq(q, 0));
+    qtest_qmp_assert_success(q, "{'execute': 'cont'}");
+    while (qtest_get_irq(q, 0) && ++tries < 1000) {
+        g_usleep(1000);
+    }
+    g_assert_false(qtest_get_irq(q, 0));
+    qtest_quit(q);
+}
+
+#define MC_BASE     UINT64_C(0x1fa00000)
+#define INT2_BASE   UINT64_C(0x1fb801c0)
+#define RAM_BASE    UINT64_C(0x08000000)
+
+/* The board's two interrupts reach INT2 through the GIO line gates. */
+static void test_gio_interrupts(void)
+{
+    QTestState *q = start("-device sgi-lg1", "-icount shift=0");
+    unsigned tries = 0;
+
+    /* Line 0 is the FIFO: local 0 bit 0, a level that status does not show. */
+    qtest_irq_intercept_out_named(q, "/machine/int2", "sysbus-irq");
+    qtest_writeb(q, INT2_BASE + 0x07, 0x01);
+    g_assert_false(qtest_get_irq(q, 0));
+    for (unsigned i = 0; i < 35; i++) {
+        fill(q, 0, 0, 0, 0, 1);
+    }
+    g_assert_true(qtest_get_irq(q, 0));
+    g_assert_cmphex(qtest_readb(q, INT2_BASE + 0x03) & 1, ==, 0);
+    qtest_qmp_assert_success(q, "{'execute': 'cont'}");
+    while (qtest_get_irq(q, 0) && ++tries < 1000) {
+        g_usleep(1000);
+    }
+    g_assert_false(qtest_get_irq(q, 0));
+    qtest_writeb(q, INT2_BASE + 0x07, 0);
+    /* Line 2 is the retrace: local 1 bit 7, a latch that port bit 3 arms. */
+    qtest_writeb(q, INT2_BASE + 0x1f, 0x08);
+    video(q, true);
+    for (tries = 0; !(qtest_readb(q, INT2_BASE + 0x0b) & 0x80); tries++) {
+        g_assert_cmpuint(tries, <, 2000);
+        g_usleep(1000);
+    }
+    /* The kernel's acknowledge: clear and set the bit; the frame relatches. */
+    qtest_writeb(q, INT2_BASE + 0x1f, 0);
+    g_assert_cmphex(qtest_readb(q, INT2_BASE + 0x0b) & 0x80, ==, 0);
+    qtest_writeb(q, INT2_BASE + 0x1f, 0x08);
+    for (tries = 0; !(qtest_readb(q, INT2_BASE + 0x0b) & 0x80); tries++) {
+        g_assert_cmpuint(tries, <, 2000);
+        g_usleep(1000);
+    }
+    qtest_quit(q);
+}
+
+/* The pixel DMA of the X server: the MC's engine delivers words to the host-data port. */
+static void test_pixel_dma(void)
+{
+    static const uint8_t pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    /* The qtest accelerator alone, so that the clock can be stepped. */
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-lg1", prom);
+    uint8_t row[12];
+    Screen s;
+
+    qtest_clock_timers(q, true);
+    qtest_writel(q, MC_BASE + MC_MEMCFG0_OFFSET, 0x67200000);
+    paint(q, 3, 0x102030);
+    video(q, true);
+    wr(q, RWMASK, 0xff);
+    wr(q, XSTARTI, 10);
+    wr(q, YSTARTI, 20);
+    wr(q, XENDI, 17);
+    wr(q, YENDI, 20);
+    wr(q, COMMAND, 0x302000a9);
+    qtest_memwrite(q, RAM_BASE + 0x2000, pixels, sizeof(pixels));
+    /*
+ * What the kernel programs for a host-to-board pixel DMA: mode 0x50, GIO
+ * address 0x870.
+ */
+    qtest_writel(q, MC_BASE + MC_DMA_CAUSE_OFFSET, 0);
+    qtest_writel(q, MC_BASE + MC_DMA_CTL_OFFSET, 0);
+    qtest_writel(q, MC_BASE + MC_DMA_MEMADR_OFFSET, RAM_BASE + 0x2000);
+    qtest_writel(q, MC_BASE + MC_DMA_MODE_OFFSET, 0x50);
+    qtest_writel(q, MC_BASE + MC_DMA_SIZE_OFFSET, 1 << 16 | 8);
+    qtest_writel(q, MC_BASE + MC_DMA_STRIDE_OFFSET, 1 << 16);
+    qtest_writel(q, MC_BASE + MC_DMA_GIO_ADRS_OFFSET, LG1 + 0x870);
+    for (int i = 0; i < 100 &&
+         qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET) & MC_DMA_RUN_RUNNING_INPLACE; i++) {
+        qtest_clock_step(q, 1000000);
+    }
+    g_assert_cmphex(qtest_readl(q, MC_BASE + MC_DMA_CAUSE_OFFSET), ==,
+                    MC_DMA_CAUSE_COMPLETE_INPLACE);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 10, 20), ==, 0);
+    g_assert_cmphex(pixel(&s, 12, 20), ==, 0x102030);
+    screen_free(&s);
+    /* GetImage the same pixels back: the run's first word is thrown away. */
+    wr(q, COMMAND, 0x002000ab);
+    wr(q, XSTARTI, 10);
+    qtest_writel(q, MC_BASE + MC_DMA_MEMADR_OFFSET, RAM_BASE + 0x4000);
+    qtest_writel(q, MC_BASE + MC_DMA_MODE_OFFSET, 0x52);
+    qtest_writel(q, MC_BASE + MC_DMA_SIZE_OFFSET, 1 << 16 | 12);
+    qtest_writel(q, MC_BASE + MC_DMA_GIO_ADRS_OFFSET, LG1 + 0x870);
+    for (int i = 0; i < 100 &&
+         qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET) & MC_DMA_RUN_RUNNING_INPLACE; i++) {
+        qtest_clock_step(q, 1000000);
+    }
+    qtest_memread(q, RAM_BASE + 0x4000, row, sizeof(row));
+    g_assert_cmpmem(row + 4, sizeof(pixels), pixels, sizeof(pixels));
     qtest_quit(q);
 }
 
@@ -391,6 +843,37 @@ static void test_colour_map_variants(void)
     port(q, RWDAC, 6, 0x42);
     port(q, RWDAC, 3, 4);
     g_assert_cmphex(port_read(q, RWDAC, 1), ==, 0x11);
+    qtest_quit(q);
+}
+
+/* The X server's tables: a display ID picks its pixels' colour-map bank. */
+static void test_display_ids(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+    const uint8_t frame[] = { 0x20, 0x00 };
+    const uint8_t line[] = { 0, 3, 0, 0, 0x0c, 0x84, 0x19, 0x07 };
+    const uint8_t modes[] = { 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0x03, 0x04 };
+    const uint8_t did_ep[] = { 0x09, 0x00 };
+    Screen s;
+
+    paint(q, 5, 0x010101);
+    paint_bank(q, 1, 5, 0x020202);
+    paint_bank(q, 3, 0x35, 0x030303);
+    video(q, true);
+    fill(q, 0, 0, 299, 0, 5);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 150, 0), ==, 0x010101);
+    screen_free(&s);
+    vc1_put(q, 0, 0x40, did_ep, sizeof(did_ep));
+    vc1_put(q, 2, 0x900, frame, sizeof(frame));
+    vc1_put(q, 2, 0x2000, line, sizeof(line));
+    vc1_put(q, 1, 0, modes, sizeof(modes));
+    vc1_put(q, 1, 14, (const uint8_t[]){ 0x03, 0x3d }, 2);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 99, 0), ==, 0x010101);
+    g_assert_cmphex(pixel(&s, 100, 0), ==, 0x020202);
+    g_assert_cmphex(pixel(&s, 250, 0), ==, 0x030303);
+    screen_free(&s);
     qtest_quit(q);
 }
 
@@ -449,7 +932,18 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lg1/ports", test_ports);
     qtest_add_func("/sgi-lg1/drawing-on-screen", test_drawing_on_screen);
     qtest_add_func("/sgi-lg1/scroll", test_scroll);
+    qtest_add_func("/sgi-lg1/xstate", test_xstate);
+    qtest_add_func("/sgi-lg1/x-image-commands", test_x_image_commands);
+    qtest_add_func("/sgi-lg1/cursor", test_cursor);
+    qtest_add_func("/sgi-lg1/stippled-fill", test_stippled_fill);
+    qtest_add_func("/sgi-lg1/fifo-count", test_fifo_count);
+    qtest_add_func("/sgi-lg1/fifo-interrupt", test_fifo_interrupt);
+    qtest_add_func("/sgi-lg1/gio-interrupts", test_gio_interrupts);
+    qtest_add_func("/sgi-lg1/pixel-dma", test_pixel_dma);
+    qtest_add_func("/sgi-lg1/glyph-directions", test_glyph_directions);
+    qtest_add_func("/sgi-lg1/board-info-probe", test_board_info_probe);
     qtest_add_func("/sgi-lg1/colour-map-variants", test_colour_map_variants);
+    qtest_add_func("/sgi-lg1/display-ids", test_display_ids);
     qtest_add_func("/sgi-lg1/refusals", test_refusals);
     qtest_add_func("/sgi-lg1/migration", test_migration);
     ret = g_test_run();

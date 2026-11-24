@@ -157,12 +157,22 @@ Status and masks
 ================
 
 A status register reads the raw level of its sources and is not gated by
-the mask (*inferred*): the PROM zeroes both masks and then reads status,
+the mask (*inferred*; chips ``2ff3c09d``): the PROM zeroes both masks and then reads status,
 tolerating some set bits, and the kernel ANDs status with the mask in
-software. A part that masked its own status would fit the same code. A
-write to a status register has no known effect (*software expectation*:
-no shipped code makes one). Whether a status read has side effects is
-*unknown*, and the model's has none. The mask registers hold all eight
+software. A part that masked its own status would fit the same code. The
+one exception is the board's FIFO-full condition on local 0 bit 0: the
+part latches it inside, masking it clears it, and status does not show it,
+so the line can be asserted while status bit 0 reads 0 (*inferred*, from the
+kernel's local 0 handler, which takes an interrupt whose status ANDed with
+the mask is zero to be FIFO full). The model hides bit 0
+from local 0 status and asserts the line while that source is high and its
+mask bit is set; whether the part's latch needs a fresh edge after the
+mask is cleared and set again is *unknown*. A
+write to a status register has no known effect: the only shipped code that
+makes one is the 5.3 kernel's graphics probe, which reads local 0 status
+and writes it back with bit 4 cleared (*software expectation*, newport ``5330c10``). The model takes that write without logging an error and
+leaves the level with its source (*approximation*). Whether a status read
+has side effects is *unknown*, and the model's has none. The mask registers hold all eight
 bits written (*software expectation*: the PROM writes a run of patterns
 and reads each back, :src:`ip20-prom-4.0.5` address ``0xbfc03780``). Their power-on value is *inferred* zero, since the
 kernel and the PROM zero them before enabling a source
@@ -193,9 +203,9 @@ drives it).
 Sources and processor lines
 ===========================
 
-Local 0 asserts its processor line while any bit of its status and mask
-is set, and local 1 likewise; the line falls when the source drops its
-request (*inferred*: no shipped code clears a local status bit in INT2,
+Local 0 asserts its processor line while any bit of its source levels and
+mask is set (bit 0 counts although status hides it), and local 1 likewise;
+the line falls when the source drops its request (*inferred*: no shipped code clears a local status bit in INT2,
 since each driver acknowledges in its own device). The four outputs and
 the sources the PROM's and kernel's drivers register on them
 (*software expectation*):
@@ -345,8 +355,9 @@ byte on another lane, of the write-only registers or of an unprogrammed
 counter returns a bus error, and every such access is logged
 (``LOG_GUEST_ERROR`` for a read of a write-only register, ``LOG_UNIMP`` for
 the rest). A write to a place no source describes is logged and dropped,
-as is a write to a status register; a write with a reserved bit set takes
-effect and is logged. The processor carries on. Any access wider than a byte is a bus error: no shipped code
+as is a write to a status register (``LOG_UNIMP`` for local 0, whose
+write-back the kernel makes, ``LOG_GUEST_ERROR`` for the others); a write
+with a reserved bit set takes effect and is logged. The processor carries on. Any access wider than a byte is a bus error: no shipped code
 makes one, and the part's answer is *unknown*.
 
 .. _sgi-int2-migration:
@@ -381,9 +392,10 @@ Tests
 
 ``tests/qtest/sgi-int2-test.c`` starts the ``indigo-r4000`` machine on a
 stand-in PROM and drives INT2 through memory accesses and its GPIO inputs.
-It checks the mask latches, the status registers, the control port's five
-bits and reset; the processor lines for local 0, local 1 and both timers,
-asserted, masked and dropped; the retrace latch and its clear by the
+It checks the mask latches, the status registers, the FIFO-full source
+that asserts local 0 but is absent from its status, and the write-back of
+local 0 status, the control port's five bits and reset; the processor lines
+for local 0, local 1 and both timers, asserted, masked and dropped; the retrace latch and its clear by the
 control bit; the cascade at the kernel's divisors under the qtest virtual
 clock, with the first edges at 5.2 ms and 10.2 ms, the 10 ms repeat, the
 acknowledge strobe, the latch and read-back of counter 2, mode 4 counting

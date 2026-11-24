@@ -753,19 +753,25 @@ static void test_gio_interrupt_lines(void)
     /* Line 2's bit is a latch that the port register's bit 3 arms. */
     qtest_writeb(m->qts, INT2_BASE + 0x1f, 0x08);
     for (int i = 0; i < 3; i++) {
+        /* Local 0 bit 0 is the FIFO-full source: status hides it. */
+        bool hidden = i == 0;
+        int cpu_irq = i < 2 ? 0 : 1;
+
         qtest_writeb(m->qts, line[i].mask, line[i].bit);
         g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
                         ==, 0);
+        g_assert_false(qtest_get_irq(m->qts, cpu_irq));
         /* Any one slot raises the line; it stays up until all let go. */
         qtest_set_irq_in(m->qts, line[i].gate, NULL, 2, 1);
         qtest_set_irq_in(m->qts, line[i].gate, NULL, 0, 1);
         g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
-                        ==, line[i].bit);
-        g_assert_true(qtest_get_irq(m->qts, i < 2 ? 0 : 1));
+                        ==, hidden ? 0 : line[i].bit);
+        g_assert_true(qtest_get_irq(m->qts, cpu_irq));
         qtest_set_irq_in(m->qts, line[i].gate, NULL, 2, 0);
+        g_assert_true(qtest_get_irq(m->qts, cpu_irq));
         if (i < 2) {
             g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
-                            ==, line[i].bit);
+                            ==, hidden ? 0 : line[i].bit);
         }
         qtest_set_irq_in(m->qts, line[i].gate, NULL, 0, 0);
         if (i < 2) {

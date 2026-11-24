@@ -3,6 +3,8 @@
 #include "qemu/osdep.h"
 #include "hw/display/sgi-lg1.h"
 #include "hw/display/sgi/scanout.h"
+#include "hw/misc/sgi-mc.h"
+#include "qom/object.h"
 
 struct SGILg1Scanout {
     SGIScanout scanout;
@@ -26,4 +28,48 @@ SGILg1Scanout *sgi_lg1_scanout_new(DeviceState *dev, SGILg1ResolveFn resolve,
 void sgi_lg1_scanout_invalidate(SGILg1Scanout *l, int first, int count)
 {
     sgi_scanout_invalidate(&l->scanout, first, count);
+}
+
+typedef struct Lg1Gdma {
+    DeviceState *dev;
+    uint32_t base;
+} Lg1Gdma;
+
+static bool lg1_gdma_write(void *opaque, uint32_t gio_addr,
+                           const uint8_t *data, uint32_t len)
+{
+    Lg1Gdma *g = opaque;
+
+    return sgi_lg1_gdma(g->dev, gio_addr - g->base, (uint8_t *)data, len, true);
+}
+
+static bool lg1_gdma_read(void *opaque, uint32_t gio_addr, uint8_t *data,
+                          uint32_t len)
+{
+    Lg1Gdma *g = opaque;
+
+    return sgi_lg1_gdma(g->dev, gio_addr - g->base, data, len, false);
+}
+
+static const SGIMCGdmaOps lg1_gdma_ops = {
+    .write = lg1_gdma_write,
+    .read = lg1_gdma_read,
+};
+
+bool sgi_lg1_gdma_register(DeviceState *dev, uint32_t base, uint32_t size)
+{
+    SGIMCState *mc = SGI_MC(object_resolve_path_type("", "sgi-mc", NULL));
+    Lg1Gdma *g;
+
+    if (!mc) {
+        return false;
+    }
+    g = g_new0(Lg1Gdma, 1);
+    g->dev = dev;
+    g->base = base;
+    if (!sgi_mc_gdma_register_target(mc, base, size, &lg1_gdma_ops, g)) {
+        g_free(g);
+        return false;
+    }
+    return true;
 }

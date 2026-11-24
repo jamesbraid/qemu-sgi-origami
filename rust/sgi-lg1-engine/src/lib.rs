@@ -5,12 +5,13 @@
 
 mod colour;
 mod draw;
+mod paint;
 mod state;
 mod vc1;
 
 use colour::Dac;
-use draw::Pos;
-use vc1::Vc1;
+use draw::{Clip, Pos, Stipple};
+use vc1::{Cursor, Vc1, CURSOR_COLOURS, CURSOR_SIZE};
 
 pub use state::STATE_BYTES;
 
@@ -26,16 +27,37 @@ const GO: u64 = 0x800;
 /// The first configuration register; the drawing registers end below 0x90.
 const CONFIG: u64 = 0x4790;
 const WORDS: usize = 0x40;
+/// All planes writable, so a program that never stores XSTATE (the PROM) draws.
+const XSTATE_RESET: u32 = 0x00ff_0000;
+/// The displayed plane group selected, the value both initialisations store.
+const AUX2_RESET: u32 = 0x2000_0000;
+/// No window offset, the value both initialisations store.
+const XYWIN_RESET: u32 = 0x0800_0800;
 
 const COMMAND: u64 = 0x00;
 const ZPATTERN: u64 = 0x60;
+const XSTATE: u64 = 0x08;
+const LSPATTERN: u64 = 0x64;
+const LSMODE: u64 = 0x68;
+const RWAUX1: u64 = 0x70;
+const RWMASK: u64 = 0x78;
+const SMASK1X: u64 = 0x7c;
+const AUX1: u64 = 0x04;
 const XSTART: u64 = 0x14;
 const XEND: u64 = 0x18;
 const YSTART: u64 = 0x24;
 const YEND: u64 = 0x28;
+const MINORSLOPE: u64 = 0x30;
 const XYMOVE: u64 = 0x34;
 const COLORRED: u64 = 0x3c;
+const COLORGREEN: u64 = 0x44;
+const COLORBLUE: u64 = 0x4c;
+const SLOPERED: u64 = 0x50;
+const SLOPEGREEN: u64 = 0x54;
+const SLOPEBLUE: u64 = 0x58;
 const COLORBACK: u64 = 0x5c;
+const AUX2: u64 = 0x47a8;
+const XYWIN: u64 = 0x47fc;
 const WCLOCK: u64 = 0x47e4;
 const RWDAC: u64 = 0x47e8;
 const CONFIGSEL: u64 = 0x47ec;
@@ -66,11 +88,11 @@ const fn reg(off: u16, slot: u16, mask: u32, shift: u8) -> Reg {
 
 const ALL: u32 = u32::MAX;
 const SMASK: u32 = 0x03ff_03ff;
-const SLOPE: u32 = 0xf_ffff;
+const SLOPE: u32 = 0x1f_ffff;
 
 static REGS: [Reg; 50] = [
     reg(0x00, 0x00, ALL, 0),
-    reg(0x04, 0x04, ALL, 0),
+    reg(0x04, 0x04, 0x3ff, 0),
     reg(0x08, 0x08, ALL, 0),
     reg(0x0c, 0x14, 0xfff, 15),
     reg(0x10, 0x14, 0x7f_ffff, 4),
@@ -126,6 +148,9 @@ static REGS: [Reg; 50] = [
 pub enum Unimp {
     Offset(u64),
     Command(u32),
+    /// A CID match nibble other than 0xf on a screen mask after the first, which the model
+    /// does not apply; the AUX2 that asked for it.
+    ClipCid(u32),
     /// A port (0 clock, 1 colour map, 2 VC1) with a selector it has no register for.
     Port(u8, u8),
 }
@@ -136,10 +161,14 @@ pub struct Config {
     /// Board revision, 3 bits; below 2 the colour map is a Bt479, else a LUT1.
     pub rev: u8,
     pub monitor: u8,
-    pub video_board: bool,
     /// What the VC1's test window reads; software uses `(value & 7) - 1`.
     pub vc1_rev: u8,
 }
+
+/// Commands the chip queues, the entries its FIFO count shows (CONFIGMODE bits 12:8)
+/// and how long one takes to drain; none of the three is sourced.
+const FIFO_DEPTH: u32 = 31;
+const FIFO_DRAIN_NS: u64 = 200;
 
 /// Display lines changed since the last `take_dirty`.
 #[derive(Default)]
@@ -155,10 +184,33 @@ pub struct Board {
     /// What each port last transferred, for the plain-offset read that follows a GO read.
     latch: [u8; 3],
     pos: Pos,
+    /// The working stipple a draw uses, loaded by a no-op GO or by a draw without LSCONTINUE.
+    ls: Stipple,
     fb: Vec<u8>,
+    /// The window-id (CID) plane, plane group 3: two bits a pixel, never displayed.
+    cid: Vec<u8>,
+    /// The screen masks as the running draw sees them, taken from AUX2 when it starts.
+    clip: Clip,
     dac: Dac,
     vc1: Vc1,
     dirty: Dirty,
+    /// Virtual time of the access in progress, and the FIFO's fill at `fifo_at`.
+    now: u64,
+    fifo_fill: u32,
+    fifo_at: u64,
+    /// Which of the reports of what the model leaves out went out; not migrated.
+    noted: u8,
+}
+
+/// A slope write: bit 31 and bits 20:0 count; with bit 31 the value is the
+/// 21-bit two's complement of the magnitude in bits 19:0.
+fn slope(v: u32) -> u32 {
+    let m = v & SLOPE;
+    if v >> 31 != 0 {
+        (m & 0xf_ffff).wrapping_neg() & SLOPE
+    } else {
+        m
+    }
 }
 
 fn slot(off: u64) -> usize {
@@ -175,23 +227,73 @@ fn find(off: u64) -> Option<&'static Reg> {
 
 impl Board {
     pub fn new(cfg: Config) -> Self {
+        let mut words = [0; WORDS];
+        words[slot(XSTATE)] = XSTATE_RESET;
+        words[slot(AUX2)] = AUX2_RESET;
+        words[slot(XYWIN)] = XYWIN_RESET;
         Board {
             cfg,
-            words: [0; WORDS],
+            words,
             latch: [0; 3],
             pos: Pos::default(),
+            ls: Stipple::default(),
             fb: vec![0; FB_BYTES],
+            cid: vec![0; FB_BYTES],
+            clip: Clip::default(),
             dac: Dac::default(),
             vc1: Vc1::default(),
             dirty: Dirty {
                 all: true,
                 rows: None,
             },
+            now: 0,
+            fifo_fill: 0,
+            fifo_at: 0,
+            noted: 0,
         }
     }
 
     pub fn reset(&mut self) {
+        let now = self.now;
         *self = Board::new(self.cfg);
+        self.now = now;
+    }
+
+    /// Tell the board the virtual time of the access that follows.
+    pub fn set_time(&mut self, ns: u64) {
+        self.now = ns;
+        // A migrated stamp from the future would hold the FIFO interrupt up.
+        self.fifo_at = self.fifo_at.min(ns);
+    }
+
+    /// Entries in the FIFO now: one for each drawing command run, one fewer for
+    /// each `FIFO_DRAIN_NS` since the count was taken.
+    fn fifo_level(&self) -> u32 {
+        let drained = self.now.saturating_sub(self.fifo_at) / FIFO_DRAIN_NS;
+        self.fifo_fill
+            .saturating_sub(u32::try_from(drained).unwrap_or(u32::MAX))
+    }
+
+    fn fifo_push(&mut self) {
+        let level = self.fifo_level();
+        if level == 0 {
+            self.fifo_at = self.now;
+        } else {
+            self.fifo_at += self.now.saturating_sub(self.fifo_at) / FIFO_DRAIN_NS * FIFO_DRAIN_NS;
+        }
+        self.fifo_fill = (level + 1).min(FIFO_DEPTH);
+    }
+
+    /// Whether the video output is on; retrace interrupts follow it.
+    pub fn video_on(&self) -> bool {
+        self.vc1.video_on()
+    }
+
+    /// Whether the FIFO interrupt is asserted: the FIFO is full (approximation,
+    /// nothing sources the level), and the virtual time it falls.
+    pub fn fifo_irq(&self) -> Option<u64> {
+        (self.fifo_level() >= FIFO_DEPTH)
+            .then(|| self.fifo_at + u64::from(self.fifo_fill - FIFO_DEPTH + 1) * FIFO_DRAIN_NS)
     }
 
     pub fn set_config(&mut self, cfg: Config) {
@@ -209,8 +311,9 @@ impl Board {
     fn view(&self, r: &Reg) -> u32 {
         let v = (self.word(u64::from(r.slot)) >> r.shift) & r.mask;
         match u64::from(r.off) {
+            XSTATE => v & !0xff | u32::from(self.foreground()),
             0x50 | 0x54 | 0x58 => v | ((v >> 19) & 1) << 20,
-            CONFIGMODE => (v ^ 0x8000_0000) & !0x1f00_0001,
+            CONFIGMODE => (v ^ 0x8000_0000) & !0x1f00_1f01 | self.fifo_level() << 8,
             _ => v,
         }
     }
@@ -233,10 +336,13 @@ impl Board {
         let mut unimp = None;
         if let Some(p) = PORTS.iter().position(|&p| p == at) {
             if go {
+                // One deep: a GO read returns what the previous one fetched.
+                let before = self.latch[p];
                 match self.port_read(p) {
                     Ok(b) => self.latch[p] = b,
                     Err(u) => unimp = Some(u),
                 }
+                return (u32::from(before), unimp);
             }
             return (u32::from(self.latch[p]), unimp);
         }
@@ -249,8 +355,29 @@ impl Board {
     pub fn write(&mut self, off: u64, value: u32) -> Result<(), Unimp> {
         let (r, go) = Self::split(off)?;
         let at = u64::from(r.off);
-        let stored = (value & r.mask) << r.shift;
+        let stored = if matches!(at, 0x50 | 0x54 | 0x58) {
+            slope(value)
+        } else {
+            (value & r.mask) << r.shift
+        };
         self.words[slot(u64::from(r.slot))] = stored;
+        // A new start restarts the position that XYCONTINUE commands run on.
+        match at {
+            0x0c | 0x10 | 0x14 => {
+                let x = ((self.word(XSTART) >> 15) & 0xfff) as usize;
+                (self.pos.x, self.pos.row_x) = (x, x);
+            }
+            0x1c | 0x20 | 0x24 => self.pos.y = ((self.word(YSTART) >> 15) & 0xfff) as usize,
+            _ => {}
+        }
+        if at == COMMAND {
+            self.pos.primed = false;
+        }
+        if at == XSTATE {
+            // Its low byte is COLORREDI's.
+            let c = &mut self.words[slot(COLORRED)];
+            *c = *c & !(0xff << 11) | (value & 0xff) << 11;
+        }
         if let Some(p) = PORTS.iter().position(|&p| p == at) {
             let byte = (value & 0xff) as u8;
             self.latch[p] = byte;
@@ -268,7 +395,8 @@ impl Board {
         let cfg = self.cfg;
         match port {
             0 if sel == 4 => {
-                Ok((cfg.rev & 7) | ((cfg.monitor & 7) << 3) | (u8::from(!cfg.video_board) << 6))
+                // Bit 6 set: no video option is modelled, and a board without one reads it set.
+                Ok((cfg.rev & 7) | ((cfg.monitor & 7) << 3) | 0x40)
             }
             0 => Err(bad),
             1 => self.dac.read(cfg.rev >= 2, sel).ok_or(bad),
@@ -284,7 +412,18 @@ impl Board {
             0 if sel == 2 => false,
             0 => return Err(bad),
             1 => self.dac.write(self.cfg.rev >= 2, sel, byte).ok_or(bad)?,
-            _ => self.vc1.write(sel, byte).ok_or(bad)?,
+            _ => {
+                let before = self.vc1.cursor();
+                let changed = self.vc1.write(sel, byte).ok_or(bad)?;
+                let after = self.vc1.cursor();
+                if before != after {
+                    [before, after]
+                        .into_iter()
+                        .flatten()
+                        .for_each(|c| self.touch_cursor(&c));
+                }
+                changed
+            }
         };
         self.dirty.all |= changed;
         Ok(())
@@ -296,11 +435,23 @@ impl Board {
             out.fill(0);
             return;
         }
-        for (o, &p) in out
-            .iter_mut()
-            .zip(&self.fb[line * WIDTH..(line + 1) * WIDTH])
-        {
-            *o = self.dac.rgb(p);
+        let mut dids = [0; WIDTH];
+        self.vc1.line_dids(line, &mut dids);
+        let modes = self.vc1.modes();
+        let row = &self.fb[line * WIDTH..(line + 1) * WIDTH];
+        for ((o, &p), &did) in out.iter_mut().zip(row).zip(&dids) {
+            let (bank, offset, nibble) = modes[usize::from(did)];
+            let p = nibble.map_or(p, |shift| p >> shift & 0xf);
+            *o = self.dac.rgb(bank, p.wrapping_add(offset));
+        }
+        let cursor = self.vc1.cursor();
+        if let Some((c, codes)) = cursor.and_then(|c| Some((c, self.vc1.cursor_row(&c, line)?))) {
+            for (i, &code) in codes.iter().enumerate().filter(|&(_, &k)| k != 0) {
+                let x = usize::try_from(c.x + i as i32).ok();
+                if let Some(o) = x.and_then(|x| out.get_mut(x)) {
+                    *o = self.dac.entry(3, CURSOR_COLOURS + code);
+                }
+            }
         }
     }
 
@@ -311,6 +462,16 @@ impl Board {
             return Some((0, HEIGHT));
         }
         d.rows.map(|(lo, hi)| (lo, hi - lo + 1))
+    }
+
+    /// Mark the display lines a cursor covers.
+    fn touch_cursor(&mut self, c: &Cursor) {
+        let last = HEIGHT as i32 - 1;
+        let (lo, hi) = (c.y.max(0), (c.y + CURSOR_SIZE as i32 - 1).min(last));
+        if lo <= hi {
+            self.touch(lo as usize);
+            self.touch(hi as usize);
+        }
     }
 
     fn touch(&mut self, y: usize) {

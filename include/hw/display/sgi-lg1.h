@@ -15,4 +15,11 @@ SGILg1Scanout *sgi_lg1_scanout_new(DeviceState *dev, SGILg1ResolveFn resolve,
                                    void *opaque);
 void sgi_lg1_scanout_invalidate(SGILg1Scanout *l, int first, int count);
 
+/* Let the MC's graphics DMA reach the board's port in GIO window @base. */
+bool sgi_lg1_gdma_register(DeviceState *dev, uint32_t base, uint32_t size);
+
+/* In rust/hw/misc/sgi-lg1: one line of a DMA at @off in the board's window. */
+bool sgi_lg1_gdma(DeviceState *dev, uint32_t off, uint8_t *data, uint32_t len,
+                  bool to_board);
+
 #endif

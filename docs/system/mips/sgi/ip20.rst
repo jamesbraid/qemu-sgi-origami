@@ -545,8 +545,11 @@ board's FIFO and retrace and line 1 for option cards (*software
 expectation*: the shipped IRIX 5.3, 6.2 and 6.5 kernel and driver objects,
 per chips ``platforms/ip20/interrupts.md`` and
 ``platforms/ip20/gio.md``). The machine gives each line a three-input OR gate, one input for each
-slot, on INT2's input for its bit, named ``gio-irq0`` to ``gio-irq2``. No board
-drives one yet. How a board's line level maps to a request and where line 2's
+slot, on INT2's input for its bit, named ``gio-irq0`` to ``gio-irq2``. An Entry
+board drives line 0 with its FIFO and line 2 with its retrace
+(:ref:`sgi-lg1-interrupts`), each head on the gate input of its own number
+(*approximation*: the inputs are the three slots, and the two heads of the
+graphics window stand in for the first two). How a board's line level maps to a request and where line 2's
 latch is cleared are INT2's (:ref:`sgi-int2-port`); the GIO clock and
 whether the lines are active low on the bus are *unknown*.
 
