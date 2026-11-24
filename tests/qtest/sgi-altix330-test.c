@@ -262,6 +262,24 @@ static void expect_startup_error(const char *args, const char *text)
     g_assert_nonnull(strstr(err->str, text));
 }
 
+/* The launcher gives every launch emu-id= and --mac as mac=. */
+static void test_identity_inputs(void)
+{
+    QTestState *qts = qtest_init("-machine altix330,emu-id=42,"
+                                 "mac=08:00:69:e1:02:a0");
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': '/machine', 'property': 'emu-id'}}");
+
+    g_assert_cmpint(qdict_get_int(reply, "return"), ==, 42);
+    qobject_unref(reply);
+    reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                      "{'path': '/machine', 'property': 'mac'}}");
+    g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "08:00:69:e1:02:a0");
+    qobject_unref(reply);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
 static void test_refusals(void)
 {
     g_autofree char *flash = g_build_filename(tmp_dir, "flash.raw", NULL);
@@ -280,6 +298,11 @@ static void test_refusals(void)
                             "file.driver=file,file.filename=%s", flash);
 
     expect_startup_error("-smp 3", "Invalid SMP CPUs 3");
+    expect_startup_error("-machine altix330,emu-id=4096",
+                         "emu-id must be 0 to 4095");
+    expect_startup_error("-machine altix330,mac=01:00:5e:00:00:01",
+                         "mac must be a nonzero unicast address");
+    expect_startup_error("-machine altix330,serial=X", "serial");
     expect_startup_error("-numa node,nodeid=0",
                          "NUMA is not supported by this machine-type");
     expect_startup_error("-m 4G", "altix330: the machine requires exactly "
@@ -324,6 +347,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330/numalink/port-configuration",
                    test_numalink_port_configuration);
     qtest_add_func("/sgi-altix330/shub/xio-link-up", test_xio_link_up);
+    qtest_add_func("/sgi-altix330/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix330/refusals", test_refusals);
     ret = g_test_run();
     rmdir(directory);

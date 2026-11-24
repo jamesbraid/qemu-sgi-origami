@@ -22,6 +22,7 @@
 #include "hw/misc/sgi-l1-sn2.h"
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/pci-host/sgi-pic.h"
+#include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-storage.h"
 
 #define TYPE_ALTIX330_MACHINE MACHINE_TYPE_NAME("altix330")
@@ -38,6 +39,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(Altix330State, ALTIX330_MACHINE)
 struct Altix330State {
     MachineState parent_obj;
     SGIXioLink pic_link;
+    /* mac= and emu-id=: checked, then unused, as the machine has no NIC. */
+    char *mac;
+    SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
 };
@@ -191,6 +195,11 @@ static void altix330_class_init(ObjectClass *oc, const void *data)
     mc->no_cdrom = true;
     mc->no_parallel = true;
     mc->no_serial = true;
+    sgi_board_mac_class_add_property(oc, offsetof(Altix330State, mac),
+        "A NIC's station address; the machine has no NIC, so nothing reads "
+        "it");
+    sgi_board_identity_class_add_properties(oc,
+        offsetof(Altix330State, identity), NULL);
     sgi_storage_class_add_property(oc, offsetof(Altix330State, storage),
                                    "node0-flash");
 }

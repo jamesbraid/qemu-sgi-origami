@@ -202,8 +202,12 @@ Model limits
 - One module only, and no NUMAlink peer.
 - The catalogue holds ``altix330.1`` (one processor, the only population that
   has run) as a not-implemented offering: ``query-sgi-machines`` does not list
-  it, so the launcher does not know the machine. The launcher also gives every
-  launch an ``emu-id`` option, which this machine does not take.
+  it, so the launcher does not know the machine.
+- ``emu-id`` and ``mac`` are accepted and range-checked, as on the Altix 350,
+  so a launch can give them. Nothing reads them: the machine has no NIC, and
+  the L1 takes no serial from them, so the PROM's warning that it cannot
+  retrieve the system serial number stays (*approximation*; a real 330's
+  identity record would settle it). ``serial`` and ``hostid`` are not taken.
 
 Tests
 -----
@@ -214,8 +218,9 @@ revision 3 locally and through the global window and that ``SH_SCRATCH2``
 carries the L1's identity; that ``-smp 2`` gives the node two processors; that
 the L1 answers the module and slot requests with brick type ``M`` through the
 node's 16550; that every function of every device on both PIC heads reads all
-ones; that neither NUMAlink port reports a link; and that ``-smp 3``,
-``-numa``, ``-m`` of another size, a short ``-bios``, ``-bios`` beside a bound
+ones; that neither NUMAlink port reports a link; that ``emu-id`` and ``mac``
+read back; and that ``-smp 3``, ``-numa``, ``-m`` of another size, an
+``emu-id`` over 4095, a multicast ``mac``, a ``serial``, a short ``-bios``, ``-bios`` beside a bound
 flash, a flash drive beside a bound flash and a start with no PROM outside
 qtest are refused.
 ``tests/functional/ia64/test_altix330_prom.py`` runs the stock PROM when
