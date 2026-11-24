@@ -913,7 +913,12 @@ the access with ``x-engine-inline``), so the store returns while the pipe
 still has work. The shell takes the credits and interrupts the worker raises
 at its next access or at its bottom half, whichever is first. Command-stream
 stores queue behind the work, up to 65,536 stores, after which the next
-waits; the interrupt cause, interrupt enable, mailbox, retrace tag,
+waits. A charged store also waits while the worker holds 32 stores not yet
+run: their credits go back only as the stores run, and more could take
+IRIX's count of 101 credits past zero (a *software expectation*, with its
+bias of 68). The pipe's FIFO depth, and when it returns a credit, are
+*unknown*; the model's 32 is an *approximation*. While the worker has
+work, the interrupt cause, interrupt enable, mailbox, retrace tag,
 identification, low window word and activity reads act at once, and so
 does a credit read that finds nothing queued (see below);
 every other access waits for the work to finish. Which registers a busy
