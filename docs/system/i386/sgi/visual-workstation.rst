@@ -499,7 +499,9 @@ physical slot number is which device is *unknown*. The model provides
 empty slots at those devices for each product (*approximation*, the
 inference above). A SCSI controller on the 540 is an option card, not a board
 device (*inferred*, because the guides list no SCSI port). The PROM binds a
-SCSI driver only to a QLogic ISP1080 (see "Boot devices").
+SCSI driver only to a QLogic ISP1080 (see "Boot devices"). The model has no
+SCSI controller by default; :ref:`sgi-visws-qlogic-isp1080` is added with
+``-device``.
 
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown*. The model has a

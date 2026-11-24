@@ -28,6 +28,9 @@ covers three of them and the tape drive that sits behind them.
 - The ISP12160, a dual-channel SCSI adapter, is the controller of the
   Origin 300 and Fuel IO8 boards, the Origin 350 IO9 board and the PCI
   carriers. QEMU models it as ``qlogic-isp12160``, PCI revision 6.
+- The ISP1080, a single-channel Ultra2 adapter, is modelled as
+  ``qlogic-isp1080`` for the Visual Workstation, which has no MIPS use. Its
+  differences from the ISP1040 are on :ref:`sgi-visws-qlogic-isp1080`.
 - The ISP2200, a Fibre Channel adapter, is modelled as ``qlogic-isp2200``.
   The Origin 3000 I-brick's ``io7`` board fits one when the topology
   asks for it, and it can also be added with ``-device``. It has its own

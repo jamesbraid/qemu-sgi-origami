@@ -384,6 +384,37 @@ static void wiring_ethernet(const void *data)
     qtest_quit(qts);
 }
 
+/* An ISP1080 card at device 0 of bridge A: the PROM probe, pin A to entry 0. */
+static void wiring_scsi(const void *data)
+{
+    QTestState *qts = start(data, NO_NIC "-device qlogic-isp1080,bus=pci.1,"
+                                  "addr=0");
+    uint32_t ids = port_read(qts, cfg(1, 0, 0, 0));
+
+    intercept_cobalt(qts);
+    g_assert_cmphex(ids, ==, 0x10801077);
+    g_assert_cmphex(port_read(qts, cfg(1, 0, 0, 0x30)), ==, 0);
+    port_write(qts, cfg(1, 0, 0, 0x10), 0x9001);
+    port_write(qts, cfg(1, 0, 0, 0x04), 0x0005);
+    /* Bridge A decodes ports 0x8000 and up; the PROM starts at 0x9000. */
+    qtest_outw(qts, 0x9008, 1);
+    qtest_outw(qts, 0x90c0, 0x1000);
+    qtest_outw(qts, 0x90c0, 0x3000);
+    qtest_outw(qts, 0x90c0, 0x9000);
+    g_assert_cmphex(qtest_inw(qts, 0x9070), ==, 0);
+    g_assert_cmphex(qtest_inw(qts, 0x9072), ==, 0x4953);
+    g_assert_cmphex(qtest_inw(qts, 0x9078), ==, 1);
+
+    /* A completed mailbox command interrupts: enable, then submit a no-op. */
+    qtest_outw(qts, 0x9008, 0x0006);
+    qtest_outw(qts, 0x90c0, 0x5000);
+    g_assert_cmphex(lines(qts), ==, 1 << 0);
+    qtest_outw(qts, 0x90c0, 0x7000);
+    qtest_outw(qts, 0x900c, 0);
+    g_assert_cmphex(lines(qts), ==, 0);
+    qtest_quit(qts);
+}
+
 /* UART 1 reaches the 8259 and the 8259 pair reaches entry 12. */
 static void wiring_8259(const void *data)
 {
@@ -914,6 +945,7 @@ int main(int argc, char **argv)
         { "identity", identity }, { "board-revision", board_revision },
         { "gpio-and-cmos", gpio_and_cmos }, { "cpus", cpus },
         { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
+        { "wiring-scsi", wiring_scsi },
         { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
         { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },
         { "usb-frame-list", usb_frame_list_survives_reset },

@@ -84,6 +84,7 @@ config SGI_VISWS
     select PCKBD
     select PCSPK
     select PFLASH_CFI02
+    select QLOGIC_ISP_SCSI_PCI
     select SGI_ARSENIC
     select SGI_COBALT
     select SGI_COBALT_ENGINE
