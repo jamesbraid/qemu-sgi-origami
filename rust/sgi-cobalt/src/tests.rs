@@ -579,10 +579,10 @@ fn unimp_count(r: &Rig) -> usize {
         .count()
 }
 
-/// Not known from hardware or a trace: the model cuts every destination, flat
-/// buffers included. This pins that choice.
+/// A flat host buffer is not cut by the window clip, whatever rectangle the
+/// driver left in it; the screen still is.
 #[test]
-fn the_window_clip_cuts_a_readback_into_a_linear_buffer() {
+fn the_window_clip_does_not_cut_a_readback_into_a_linear_buffer() {
     const HOST: u64 = 0x90_0000;
     let mut r = Rig::new();
     r.set_desc(11, (41 << 21) | (1 << 19));
@@ -596,7 +596,32 @@ fn the_window_clip_cuts_a_readback_into_a_linear_buffer() {
     p.extend(texel_lines(FMT8, FMT8, &[[0, 8, 0, 8]]));
     r.run(&p);
     let got = &r.ram.bytes[HOST as usize..HOST as usize + 8];
-    assert_eq!(got, &[0x10, 0x11, 0x12, 0x13, 0, 0, 0, 0]);
+    assert_eq!(got, &[0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]);
+}
+
+#[test]
+fn a_fill_into_a_linear_buffer_and_a_mask_of_zero_are_not_cut() {
+    const HOST: u64 = 0x90_0000;
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, HOST >> 12);
+    // A clip of columns 0 to 3 that cuts the screen but not the flat buffer.
+    let mut p = vec![H_CLIP, 0x0800_0000, 0, 3];
+    p.extend([0; 8]);
+    p.extend([H_FORMAT, 0x8000_0000 | FMT8 | (11 << 19), H_MODE, 0]);
+    p.extend([H_COLOUR, 0x5a]);
+    p.extend(rect(0xa000_0000, 0, 0, 8, 1));
+    // The same rectangle on the screen under a valid mask of 0.
+    p.extend([H_CLIP, 0, 0, 3]);
+    p.extend([0; 8]);
+    p.extend(setup(FMT8, 0));
+    p.extend(rect(0xa000_0000, 0, 2, 8, 3));
+    r.run(&p);
+    assert_eq!(
+        &r.ram.bytes[HOST as usize..HOST as usize + 9],
+        &[0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0]
+    );
+    assert_eq!(row_of(&r, 2, 0..12), (0..8).collect::<Vec<u64>>());
 }
 
 #[test]

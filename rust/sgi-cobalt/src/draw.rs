@@ -165,9 +165,11 @@ fn corner(w: u32) -> (i32, i32) {
 
 /// The parts of `r` the window parameters let through: one for each valid
 /// rectangle (five from bit 27, maximum corner inclusive), or `r` if none is.
-fn visible<'a>(st: &'a State, r: &Rect) -> impl Iterator<Item = Rect> + 'a {
+/// A flat host buffer is never cut: the drivers send its vertices in buffer
+/// coordinates and mean the whole transfer.
+fn visible<'a>(st: &'a State, r: &Rect, flat: bool) -> impl Iterator<Item = Rect> + 'a {
     let r = clipped(r);
-    let any = st.clip[0] >> 27 != 0;
+    let any = !flat && st.clip[0] >> 27 != 0;
     (0..if any { 5 } else { 1 }).filter_map(move |j| {
         let r = r?;
         if !any {
@@ -242,7 +244,7 @@ fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
         x1: x + 1,
         y1: y + 1,
     };
-    if visible(st, &one).next().is_none() {
+    if visible(st, &one, d.surf.is_flat()).next().is_none() {
         return;
     }
     let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
@@ -440,7 +442,7 @@ fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32,
     let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
     let pattern = u64::from(st.poly_stipple[0]) | u64::from(st.poly_stipple[1]) << 32;
     let bpp = d.depth.bytes();
-    for part in visible(st, r) {
+    for part in visible(st, r, d.surf.is_flat()) {
         let mut row = vec![0u8; part.width() * bpp];
         for y in part.y0..part.y1 {
             let at = part.x0 as u32 * bpp as u32;
@@ -581,7 +583,7 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let keyed = st.mode & mode::COLOUR_TEST != 0;
     let fg = colour_to_pixel(st.colour, d.depth);
     let bpp = d.depth.bytes();
-    for c in visible(st, r) {
+    for c in visible(st, r, d.surf.is_flat()) {
         let mut row = vec![0u8; c.width() * bpp];
         for y in c.y0..c.y1 {
             let at = c.x0 as u32 * bpp as u32;
