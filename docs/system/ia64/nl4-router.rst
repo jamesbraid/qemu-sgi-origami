@@ -12,8 +12,9 @@ part a SHub reaches over a cable. It has no window in any address space. Its
 registers answer vector requests only, issued by a SHub's vector engine
 (:ref:`sgi-shub`), and it forwards a request on to the next device. It is not
 user-creatable: machine code creates it and joins it to SHubs with
-``sgi-net-cable`` objects, as the ``x-nl4-router-test`` fixture does. No
-machine builds it. The Altix 350 guide prints it in the 16-module layouts
+``sgi-net-cable`` objects, as the ``x-nl4-router-test`` fixture does. The
+``altix3000`` machine builds two of them for the 3700 Bx2's CR-brick
+(:ref:`altix3700bx2`). The Altix 350 guide prints it in the 16-module layouts
 (:ref:`altix350`).
 
 The registers have no published names, so this page names each by what it does

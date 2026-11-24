@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: BSD-3-Clause
+configuration_version: 1
+layers:
+- layers/architectures/ia64.yaml
+- layers/assemblies/ip57.yaml
+- layers/products/altix3700bx2.yaml
+connector_population:
+- component: cbrick-router-a-port-1
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-a-port-6
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-a-port-7
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-a-port-8
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-b-port-1
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-b-port-6
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-b-port-7
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+- component: cbrick-router-b-port-8
+  occupancy: empty
+  reason: A CR-brick's rear connectors are not cabled in this model.
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+module_instances:
+- model: layers/modules/altix-cr-brick.yaml
+  prefix: cbrick-
+  parent: rack
+- model: layers/modules/altix-ix-brick.yaml
+  prefix: ixbrick-
+  parent: rack
+  bus_bindings:
+    host-port-a-xio: cbrick-node1-xio-bus
+    host-port-b-xio: cbrick-node3-xio-bus
+xio_cables:
+- id: node1-xio
+  ends: [cbrick-node1-xio, ixbrick-port-a]
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+  notes: XIO 10, node 1 to the middle PIC's port A.
+- id: node3-xio
+  ends: [cbrick-node3-xio, ixbrick-port-b]
+  provenance: derived
+  sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+  notes: XIO 11, node 3 to the middle PIC's port B.

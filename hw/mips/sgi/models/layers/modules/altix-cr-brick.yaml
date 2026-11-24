@@ -1,0 +1,483 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 3700 Bx2 CR-brick: four SHub 1 nodes, two NL4 routers cabled to them
+# by internal NUMAlink 4 links, one L1, two XIO connectors (nodes 1 and 3) and
+# eight uncabled rear NUMAlink connectors.
+layer_version: 1
+layer:
+  kind: module
+  id: altix-cr-brick
+  requires: {architecture: ia64, assembly: ip57}
+  data:
+    components:
+    - id: chassis
+      name: Altix 3700 Bx2 CR-brick
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: Four nodes, two NL4 routers and one L1. The L1's type letter is inferred from the shipped L1 firmware; the catalogue carries no brick type.
+    - id: l1
+      name: L1 system controller
+      kind: system-controller
+      parent: chassis
+      hardware_kind: l1
+      system_controller: {kind: l1}
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sn2-l1.rst#sgi-sn2-l1]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: One L1 serves the brick, one link for each node. Each router's own L1 is not modelled here; the machine gives each router a console-less one.
+    - id: node0-board
+      name: Altix 3700 Bx2 node 0 board
+      kind: board
+      parent: chassis
+      hardware_kind: ip57
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The node card the guide labels IP57. That it is the Altix 350's board is inferred.
+    - id: node0-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node0-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node0-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node0-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node0-shub
+      name: SHub 1 node controller 0
+      kind: node-asic
+      parent: node0-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-board
+      name: Altix 3700 Bx2 node 1 board
+      kind: board
+      parent: chassis
+      hardware_kind: ip57
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node1-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node1-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-shub
+      name: SHub 1 node controller 1
+      kind: node-asic
+      parent: node1-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-board
+      name: Altix 3700 Bx2 node 2 board
+      kind: board
+      parent: chassis
+      hardware_kind: ip57
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node2-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node2-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-shub
+      name: SHub 1 node controller 2
+      kind: node-asic
+      parent: node2-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-board
+      name: Altix 3700 Bx2 node 3 board
+      kind: board
+      parent: chassis
+      hardware_kind: ip57
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node3-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node3-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-shub
+      name: SHub 1 node controller 3
+      kind: node-asic
+      parent: node3-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-xio
+      name: Node 1 XIO connector
+      kind: connector
+      parent: chassis
+      connector:
+        interface: XIO
+        location: rear panel
+        occupancy: opaque
+        notes: The node's XIO port. The brick at the far end owns the crossbar and its ports; the composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-xio
+      name: Node 3 XIO connector
+      kind: connector
+      parent: chassis
+      connector:
+        interface: XIO
+        location: rear panel
+        occupancy: opaque
+        notes: The node's XIO port. The brick at the far end owns the crossbar and its ports; the composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-a
+      name: NUMAlink 4 router A
+      kind: router-asic
+      parent: chassis
+      hardware_kind: router
+      router_asic: {port_count: 8, role: router}
+      identity: {part: "0x239", hardware_revision: 1, chip_inputs: 0}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The part number is the router chip's. Its revision is the model's own choice, an approximation; no source gives a CR-brick's.
+    - id: router-a-port-1
+      name: Router A rear connector A
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector A of router A; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-a-port-6
+      name: Router A rear connector F
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector F of router A; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-a-port-7
+      name: Router A rear connector G
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector G of router A; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-a-port-8
+      name: Router A rear connector H
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector H of router A; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-b
+      name: NUMAlink 4 router B
+      kind: router-asic
+      parent: chassis
+      hardware_kind: router
+      router_asic: {port_count: 8, role: router}
+      identity: {part: "0x239", hardware_revision: 1, chip_inputs: 0}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The part number is the router chip's. Its revision is the model's own choice, an approximation; no source gives a CR-brick's.
+    - id: router-b-port-1
+      name: Router B rear connector A
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector A of router B; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-b-port-6
+      name: Router B rear connector F
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector F of router B; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-b-port-7
+      name: Router B rear connector G
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector G of router B; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-b-port-8
+      name: Router B rear connector H
+      kind: connector
+      parent: chassis
+      connector:
+        interface: NUMAlink 4
+        location: rear panel, connector H of router B; which row of the panel is unknown
+        occupancy: opaque
+        notes: Not cabled in this model.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    buses:
+    - id: node0-ni0-link
+      name: Node 0 NI0 to router A port 4
+      kind: fabric
+      master: node0-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: Inferred from the guide's block diagram. Which pin of nodes 2 and 3 is NI0 is an approximation.
+    - id: node0-ni1-link
+      name: Node 0 NI1 to router B port 2
+      kind: fabric
+      master: node0-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-ni0-link
+      name: Node 1 NI0 to router A port 3
+      kind: fabric
+      master: node1-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-ni1-link
+      name: Node 1 NI1 to router B port 5
+      kind: fabric
+      master: node1-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-ni0-link
+      name: Node 2 NI0 to router B port 4
+      kind: fabric
+      master: node2-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-ni1-link
+      name: Node 2 NI1 to router A port 2
+      kind: fabric
+      master: node2-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-ni0-link
+      name: Node 3 NI0 to router B port 3
+      kind: fabric
+      master: node3-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-ni1-link
+      name: Node 3 NI1 to router A port 5
+      kind: fabric
+      master: node3-shub
+      link: {kind: midplane}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-xio-bus
+      name: Node 1 XIO
+      kind: xio
+      master: node1-shub
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-xio-bus
+      name: Node 3 XIO
+      kind: xio
+      master: node3-shub
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node0-sysbus
+      name: Node 0 processor system interface
+      kind: sysad
+      master: node0-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node1-sysbus
+      name: Node 1 processor system interface
+      kind: sysad
+      master: node1-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node2-sysbus
+      name: Node 2 processor system interface
+      kind: sysad
+      master: node2-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: node3-sysbus
+      name: Node 3 processor system interface
+      kind: sysad
+      master: node3-cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    - id: router-a-port-1-cable
+      name: Router A rear port 1 cable
+      kind: fabric
+      master: router-a
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-a-port-6-cable
+      name: Router A rear port 6 cable
+      kind: fabric
+      master: router-a
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-a-port-7-cable
+      name: Router A rear port 7 cable
+      kind: fabric
+      master: router-a
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-a-port-8-cable
+      name: Router A rear port 8 cable
+      kind: fabric
+      master: router-a
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-b-port-1-cable
+      name: Router B rear port 1 cable
+      kind: fabric
+      master: router-b
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-b-port-6-cable
+      name: Router B rear port 6 cable
+      kind: fabric
+      master: router-b
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-b-port-7-cable
+      name: Router B rear port 7 cable
+      kind: fabric
+      master: router-b
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: router-b-port-8-cable
+      name: Router B rear port 8 cable
+      kind: fabric
+      master: router-b
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    connections:
+    - {component: node0-shub, bus: node0-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: node0-ni0-link, role: endpoint, fabric_port: 4, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node0-shub, bus: node0-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: node0-ni1-link, role: endpoint, fabric_port: 2, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node1-shub, bus: node1-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: node1-ni0-link, role: endpoint, fabric_port: 3, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node1-shub, bus: node1-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: node1-ni1-link, role: endpoint, fabric_port: 5, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node2-shub, bus: node2-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: node2-ni0-link, role: endpoint, fabric_port: 4, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node2-shub, bus: node2-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: node2-ni1-link, role: endpoint, fabric_port: 2, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node3-shub, bus: node3-ni0-link, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: node3-ni0-link, role: endpoint, fabric_port: 3, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node3-shub, bus: node3-ni1-link, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: node3-ni1-link, role: endpoint, fabric_port: 5, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node1-xio, bus: node1-xio-bus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node3-xio, bus: node3-xio-bus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node0-cpu0, bus: node0-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node0-cpu1, bus: node0-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node0-shub, bus: node0-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node1-cpu0, bus: node1-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node1-cpu1, bus: node1-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node1-shub, bus: node1-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node2-cpu0, bus: node2-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node2-cpu1, bus: node2-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node2-shub, bus: node2-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node3-cpu0, bus: node3-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node3-cpu1, bus: node3-sysbus, role: master, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: node3-shub, bus: node3-sysbus, role: endpoint, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: router-a-port-1-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a-port-1, bus: router-a-port-1-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: router-a-port-6-cable, role: master, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a-port-6, bus: router-a-port-6-cable, role: endpoint, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: router-a-port-7-cable, role: master, fabric_port: 7, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a-port-7, bus: router-a-port-7-cable, role: endpoint, fabric_port: 7, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a, bus: router-a-port-8-cable, role: master, fabric_port: 8, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-a-port-8, bus: router-a-port-8-cable, role: endpoint, fabric_port: 8, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: router-b-port-1-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b-port-1, bus: router-b-port-1-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: router-b-port-6-cable, role: master, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b-port-6, bus: router-b-port-6-cable, role: endpoint, fabric_port: 6, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: router-b-port-7-cable, role: master, fabric_port: 7, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b-port-7, bus: router-b-port-7-cable, role: endpoint, fabric_port: 7, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b, bus: router-b-port-8-cable, role: master, fabric_port: 8, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}
+    - {component: router-b-port-8, bus: router-b-port-8-cable, role: endpoint, fabric_port: 8, provenance: derived, sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]}

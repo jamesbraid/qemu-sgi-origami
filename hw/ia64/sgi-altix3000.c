@@ -1,8 +1,9 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * SGI Altix 3300: one C-brick of two SHub 1 nodes sharing an L1, and one
- * IX-brick on both nodes' XIO links, carrying the IO9.
+ * SGI Altix 3000: a C-brick of two SHub 1 nodes (3300) or a CR-brick of four
+ * and two NL4 routers (3700 Bx2), sharing one L1, and one IX-brick on two of
+ * the nodes' XIO links, carrying the IO9.
  */
 
 #include "qemu/osdep.h"
@@ -23,6 +24,7 @@
 #include "hw/ia64/sgi-sn2-node.h"
 #include "hw/misc/sgi-ioc4.h"
 #include "hw/misc/sgi-l1-sn2.h"
+#include "hw/misc/sgi-nl4-router.h"
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
@@ -33,7 +35,8 @@
 #define TYPE_ALTIX3000_MACHINE MACHINE_TYPE_NAME("altix3000")
 OBJECT_DECLARE_SIMPLE_TYPE(Altix3000State, ALTIX3000_MACHINE)
 
-#define ALTIX3000_MAX_NODES 2
+#define ALTIX3000_MAX_NODES 4
+#define ALTIX3000_MAX_ROUTERS 2
 #define ALTIX3000_NODE_RAM (2 * GiB)
 /* What the L1 answers for the attached IX-brick: '=' (controller type 4). */
 #define ALTIX3000_IO_BRICK_TYPE 0x3d
@@ -52,14 +55,27 @@ enum { PIC_MIDDLE, PIC_BOTTOM, PIC_TOP, PIC_COUNT };
 typedef struct Altix3000Topology {
     const char *name;
     unsigned nodes;
-    /* The L1's type character: '5' for a C-brick (software expectation). */
+    unsigned routers;
+    /* The L1's type character: '5' for a C-brick, '@' for a CR-brick. */
     uint32_t brick_type;
     /* The nodes on XIO 10 and XIO 11. */
     unsigned host[2];
 } Altix3000Topology;
 
 static const Altix3000Topology altix3000_topologies[] = {
-    { "altix3300", 2, 0x35, { 0, 1 } },
+    { "altix3300", 2, 0, 0x35, { 0, 1 } },
+    { "altix3700bx2", 4, 2, 0x40, { 1, 3 } },
+};
+
+/*
+ * CR-brick NI cables: node, NI, router (0 is A), router port (1 is A). The NI
+ * of nodes 2 and 3 is a guess.
+ */
+static const struct {
+    uint8_t node, ni, router, port;
+} altix3700bx2_cables[] = {
+    { 0, 0, 0, 4 }, { 1, 0, 0, 3 }, { 2, 1, 0, 2 }, { 3, 1, 0, 5 },
+    { 2, 0, 1, 4 }, { 3, 0, 1, 3 }, { 0, 1, 1, 2 }, { 1, 1, 1, 5 },
 };
 
 static const char *const altix3000_pic_names[PIC_COUNT] = {
@@ -193,10 +209,71 @@ static void altix3000_add_internal_link(Altix3000State *s,
     qdev_realize_and_unref(cable, NULL, &error_fatal);
 }
 
+/*
+ * The CR-brick's routers, each with an L1 of its own that has no console, and
+ * the NI cables to them. The rear ports stay uncabled.
+ */
+static void altix3000_add_routers(Altix3000State *s, SGISN2NodeState *node[])
+{
+    DeviceState *router[ALTIX3000_MAX_ROUTERS];
+
+    for (unsigned r = 0; r < s->topology->routers; r++) {
+        g_autofree char *name = g_strdup_printf("cbrick-router-%c", 'a' + r);
+        g_autofree char *l1_name = g_strdup_printf("%s-l1", name);
+        DeviceState *l1 = qdev_new(TYPE_SGI_L1_SN2);
+
+        object_property_add_child(OBJECT(s), l1_name, OBJECT(l1));
+        qdev_prop_set_uint32(l1, "brick-type", s->topology->brick_type);
+        qdev_prop_set_uint32(l1, "rack", ALTIX3000_RACK);
+        qdev_prop_set_uint32(l1, "bay", ALTIX3000_BAY);
+        qdev_prop_set_uint32(l1, "partition", ALTIX3000_PARTITION);
+        qdev_realize_and_unref(l1, NULL, &error_fatal);
+        qemu_register_resettable(OBJECT(l1));
+        router[r] = qdev_new(TYPE_SGI_NL4_ROUTER);
+        object_property_add_child(OBJECT(s), name, OBJECT(router[r]));
+        qdev_prop_set_chr(router[r], "chardev",
+                          sgi_l1_sn2_link(SGI_L1_SN2(l1)));
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(altix3700bx2_cables); i++) {
+        unsigned n = altix3700bx2_cables[i].node;
+        unsigned ni = altix3700bx2_cables[i].ni;
+        unsigned port = altix3700bx2_cables[i].port;
+        DeviceState *r = router[altix3700bx2_cables[i].router];
+        DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
+        g_autofree char *name = g_strdup_printf("cbrick-node%u-ni%u-link", n,
+                                                ni);
+        g_autofree char *node_prop = g_strdup_printf("ni%u-cable", ni);
+        g_autofree char *router_prop = g_strdup_printf("port%u-cable", port);
+
+        object_property_add_child(OBJECT(s), name, OBJECT(cable));
+        qdev_prop_set_uint32(cable, "kind", SGI_NET_CABLE_KIND_MIDPLANE);
+        sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0,
+                              OBJECT(sgi_sn2_node_shub(node[n])), ni);
+        sgi_net_cable_set_end(SGI_NET_CABLE(cable), 1, OBJECT(r), port);
+        object_property_set_link(OBJECT(node[n]), node_prop, OBJECT(cable),
+                                 &error_abort);
+        object_property_set_link(OBJECT(r), router_prop, OBJECT(cable),
+                                 &error_abort);
+        qdev_realize_and_unref(cable, NULL, &error_fatal);
+    }
+    for (unsigned r = 0; r < s->topology->routers; r++) {
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(router[r]), &error_fatal);
+    }
+}
+
+/* "node0-flash and node1-flash", or "node0-flash to node3-flash". */
+static char *altix3000_flash_names(unsigned nodes)
+{
+    return nodes == 2 ? g_strdup("node0-flash and node1-flash") :
+           g_strdup_printf("node0-flash to node%u-flash", nodes - 1);
+}
+
 /* Both stores are the PROM itself, so -bios has nothing to fill. */
 static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
 {
     const char *name = MACHINE_GET_CLASS(s)->name;
+    const SGIModelTopology *t = sgi_model_find_topology(s->topology->name);
+    g_autofree char *names = altix3000_flash_names(s->topology->nodes);
     unsigned bound = 0;
 
     for (unsigned i = 0; i < s->topology->nodes; i++) {
@@ -204,20 +281,23 @@ static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
     }
 
     if (MACHINE(s)->firmware) {
-        error_setg(&error_fatal, "%s: -bios is refused; bind node0-flash and "
-                   "node1-flash, each holding the PROM", name);
+        error_setg(&error_fatal, "%s: -bios is refused; bind %s, each holding "
+                   "the PROM", name, names);
     }
     if (bound && drive_get(IF_PFLASH, 0, 0)) {
         error_setg(&error_fatal, "%s: node0-flash and -drive if=pflash both "
                    "back the flash", name);
     }
-    sgi_storage_check(s->storage, name, "altix3000",
-                      sgi_model_find_topology(s->topology->name),
-                      &error_fatal);
+    if (s->storage && !t) {
+        error_setg(&error_fatal, "%s: the %s topology is not in the "
+                   "catalogue, so no flash store can be checked or bound",
+                   name, s->topology->name);
+    }
+    sgi_storage_check(s->storage, name, "altix3000", t, &error_fatal);
     /* Only a qtest may start with no PROM: the generic tests build bare. */
     if (bound < s->topology->nodes && !qtest_enabled()) {
-        error_setg(&error_fatal, "%s: bind node0-flash and node1-flash, each "
-                   "holding the PROM", name);
+        error_setg(&error_fatal, "%s: bind %s, each holding the PROM", name,
+                   names);
     }
 }
 
@@ -239,6 +319,10 @@ static void altix3000_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix3000: the machine requires exactly %u GiB RAM",
                    nodes * 2);
+    }
+    if (machine->smp.cpus != nodes * 2) {
+        error_setg(&error_fatal, "altix3000: the %s topology requires -smp %u",
+                   s->topology->name, nodes * 2);
     }
     if (machine->kernel_filename || machine->initrd_filename ||
         (machine->kernel_cmdline && machine->kernel_cmdline[0])) {
@@ -295,7 +379,11 @@ static void altix3000_init(MachineState *machine)
                                  ALTIX3000_NODE_RAM);
     }
     /* The cable first: one not yet realized reads as down until reset. */
-    altix3000_add_internal_link(s, node);
+    if (s->topology->routers) {
+        altix3000_add_routers(s, node);
+    } else {
+        altix3000_add_internal_link(s, node);
+    }
     for (unsigned i = 0; i < nodes; i++) {
         DeviceState *dev = DEVICE(node[i]);
 
@@ -345,7 +433,8 @@ static void altix3000_set_topology(Object *obj, const char *value,
         }
     }
     error_setg(errp, "altix3000: topology '%s' is not supported; the "
-               "only topology is %s", value, altix3000_topologies[0].name);
+               "topologies are %s and %s", value, altix3000_topologies[0].name,
+               altix3000_topologies[1].name);
 }
 
 static void altix3000_get_nodes(Object *obj, Visitor *v, const char *name,
@@ -389,14 +478,14 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "SGI Altix 3300";
+    mc->desc = "SGI Altix 3000";
     mc->init = altix3000_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->valid_cpu_types = altix3000_valid_cpu_types;
     mc->default_cpus = 4;
     mc->min_cpus = 4;
-    mc->max_cpus = 4;
-    mc->default_ram_size = ALTIX3000_MAX_NODES * ALTIX3000_NODE_RAM;
+    mc->max_cpus = 2 * ALTIX3000_MAX_NODES;
+    mc->default_ram_size = 2 * ALTIX3000_NODE_RAM;
     mc->default_ram_id = "altix3000.ram";
     mc->no_floppy = true;
     mc->no_cdrom = true;
@@ -405,12 +494,11 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "topology", altix3000_get_topology,
                                   altix3000_set_topology);
     object_class_property_set_description(oc, "topology",
-        "Catalogue topology to build: altix3300, one C-brick and one "
-        "IX-brick");
+        "Catalogue topology to build: altix3300 (default) or altix3700bx2");
     object_class_property_add(oc, "nodes", "uint32", NULL, altix3000_get_nodes,
                               altix3000_set_nodes, NULL, NULL);
     object_class_property_set_description(oc, "nodes",
-        "SHub nodes to fit: 2, the C-brick's two");
+        "SHub nodes to fit: the topology's own, 2 or 4");
     object_class_property_add_bool(oc, "io9-ethernet-first",
                                    altix3000_get_io9_ethernet_first,
                                    altix3000_set_io9_ethernet_first);

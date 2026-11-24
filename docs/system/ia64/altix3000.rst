@@ -9,7 +9,9 @@ The ``altix3000`` machine models the smallest Altix 3000, the Altix 3300: one
 C-brick of two SHub 1 nodes, each with two Itanium 2 (Madison) processors and
 2 GiB of memory, and one IX-brick that carries the IO9 base I/O card. The two
 nodes are joined inside the C-brick by one NUMAlink port each and share one L1
-controller. Each node runs the PROM from its own flash and prints through its
+controller. Its second topology is the Altix 3700 Bx2, one CR-brick of four such
+nodes and two NUMAlink 4 routers (:ref:`altix3700bx2`). Everything below is the
+3300 unless it names the Bx2. Each node runs the PROM from its own flash and prints through its
 own 16550, and the two consoles leave through the L1 to the first serial port.
 The machine builds both nodes with the node device the Altix 350 uses
 (:doc:`shub`), so a node behaves as it does there. The machine supplies no PAL,
@@ -45,8 +47,9 @@ Machine
      -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=node1-flash.raw \
      -chardev socket,id=l1,... -serial chardev:l1
 
-``topology`` accepts ``altix3300`` and ``nodes`` accepts 2: a C-brick has two
-nodes, and how C-bricks are cabled to each other is *unknown*. ``-smp`` is 4,
+``topology`` accepts ``altix3300`` and ``altix3700bx2``, and ``nodes`` accepts the
+topology's own count, 2 or 4: a C-brick has two nodes, and how C-bricks are
+cabled to each other is *unknown*. ``-smp`` is 4,
 two processors on each node, and ``-m`` is exactly 4 GiB. The one CPU model is
 the Madison at 1.6 GHz with 3 MiB of cache; that the 3300 offers it is an
 *approximation*, since its processor options are not read. The machine refuses
@@ -248,6 +251,180 @@ Only one C-brick is offered. A 3300 of two or three C-bricks has no routers, and
 how its C-bricks are cabled to each other is *unknown*, as are which node links
 join and which C-brick XIO connectors the IX-brick reaches.
 
+.. _altix3700bx2:
+
+Altix 3700 Bx2
+--------------
+
+The ``altix3700bx2`` topology is one CR-brick and one IX-brick. The CR-brick
+holds four SHub 1 nodes, each with two Itanium 2 processors and 2 GiB of
+memory, two NUMAlink 4 routers and one L1. Nodes 1 and 3 reach the IX-brick by
+XIO. The guide is the Altix 3700 Bx2 user's guide, 007-4377-002; this page
+cites it through the chips repository's page ``platforms/sn2/altix-3700-bx2.md``
+at ``eb8c68aa`` (the CR-brick facts reviewed, the internal wiring table, the
+R-brick paragraph, the SHub revision paragraph and the L1 identity section
+not), and takes no figure from the guide directly.
+
+.. code-block:: shell
+
+   qemu-system-ia64 -M altix3000,topology=altix3700bx2,nodes=4,node0-flash=node0-flash,...,node3-flash=node3-flash \
+     -cpu madison-1600-3m -smp 8 -m 8192 -blockdev ... -chardev socket,id=l1,... -serial chardev:l1
+
+``-smp`` is 8 and ``-m`` is exactly 8 GiB; the machine refuses any other size
+for the topology, and ``nodes`` accepts only the topology's own 4. All four
+stores, ``node0-flash`` to ``node3-flash``, are bound outside qtest, each
+holding the PROM. The machine builds the nodes, the PICs and the IO9 as for the
+3300 above. What the topology adds is below.
+
+CR-brick
+~~~~~~~~
+
+- The CR-brick holds up to four nodes, each a SHub and two processors, and two
+  NL4 router ASICs, each reaching four of the eight rear connectors
+  (*established*, ``platforms/sn2/altix-3700-bx2.md@eb8c68aa``, reviewed). The
+  model fits all four nodes. That a brick holds either none or all eight
+  processors is the design's own reading of the guide's system drawing, not on
+  that page and not reviewed (*inferred*); the page says "up to eight".
+- The node chip is labelled SHub 1.2 on an IP57 node card in the guide's
+  figures (*established*). Only the vendor's package listing is *established*:
+  it names the Bx2 for the SHub 1 PROM image, which chips
+  ``software/firmware/snprom/images.md@16859347`` calls vendor intent, not
+  evidence of a boot. That the Bx2 boots that image is *unknown* until a PROM
+  reaches ``Shell>`` here; the one run stopped (below). Which revision value a SHub
+  1.2 reports is *unknown*, so every node keeps the Altix 350's revision 3, so
+  that all SHub 1 machines take the same side of the PROM's revision tests
+  (*approximation*; the tests are *software expectation* in chips
+  ``software/firmware/snprom/boot-sequence.md@83694df1``, unreviewed). That the
+  IP57 node card is the Altix 350's board is *inferred*.
+- Each node has slab *n*, its own flash, 16550 and L1 link, and the brick's
+  rack 1, bay 1 and partition 0, as in the 3300. Node *n*'s memory is the *n*-th
+  2 GiB of the machine's RAM, and all four reset to NASID 0
+  (*approximation*, as above). The processor is the Madison at 1.6 GHz
+  (*approximation*: the PROM's processor banner against a Bx2 boot log would
+  settle it, and none is held).
+
+Routers and cables
+~~~~~~~~~~~~~~~~~~
+
+The two routers are ``sgi-nl4-router`` devices (:ref:`sgi-nl4-router`) named
+``cbrick-router-a`` and ``cbrick-router-b``. The guide's block diagram draws
+every node's two NI pins, one to each router (``platforms/sn2/altix-3700-bx2.md@eb8c68aa``,
+unreviewed; the lines cannot be checked in the figure's text layer). The model
+cables them as this table, a router port number being its letter from A as 1:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Node, NI
+     - Router A port
+     - Router B port
+   * - node 0, NI0 and NI1
+     - D (4)
+     - B (2)
+   * - node 1, NI0 and NI1
+     - C (3)
+     - E (5)
+   * - node 2, NI0 and NI1
+     - B (2)
+     - D (4)
+   * - node 3, NI0 and NI1
+     - E (5)
+     - C (3)
+
+Read across a row: node 0's NI0 is on router A and its NI1 on router B; for node
+2 the near router is B, so its NI0 is on router B port D and its NI1 on router
+A port B. That each node has one link to each router and the router-port letter
+of each of the eight links is *inferred*. Which pin of nodes 2 and 3 is NI0 is an
+*approximation*: the guide's labels for those two boards could not be matched to
+pins, and treating the pin on the node's own side as NI0 follows nodes 0 and 1.
+A capture of a SHub's NI0 and NI1 link-status registers on a real CR-brick
+would settle it. The eight cables are midplane cables named
+``cbrick-node<n>-ni<k>-link``, and a test can take any one down.
+
+The rear connectors, ports A, F, G and H of each router, are not cabled. The
+guide's rear panel lists the eight in an upper and a lower row; which row
+belongs to which router is *unknown*, and the model assigns none. No CR-brick to
+CR-brick or R-brick cable map is held or read (*unknown*), so no other brick is
+modelled. The routers store the PROM's route tables and do not route by them
+(:ref:`sgi-nl4-router`); a request is forwarded by its route nibbles.
+
+Each router has an ``sgi-l1-sn2`` of its own with no console, set to the
+CR-brick's type letter, rack and bay, and the router's mailbox is wired to its
+link. A test checks the type letter and that a reply arrives; the rack and bay
+equal the L1's defaults, so no test tells them from unset. The real brick has one L1 (the guide, printed page 67,
+*established*), and how the router ASICs' mailboxes reach it is *unknown*, so
+three L1 devices stand for one (*approximation*). Both router L1s answer
+identically, so the PROM sees two routers that report the same module, slot
+and slab (*approximation*); a Bx2 capture or the CR-brick L1's code would
+settle what they should report. The router's revision and its position pins are
+the router device's own (*approximation*).
+
+L1 and consoles
+~~~~~~~~~~~~~~~
+
+One ``sgi-l1-sn2`` with four links serves the brick, link *n* answering slab *n*
+(*inferred* from the 3300's reading). Its all-slab reply names four nodes and
+eight processors. The brick type is ``0x40``, the character ``@``
+(*inferred*): the controller firmware stores that letter for a brick that sets
+up four IP57 nodes and two NL4 routers, and the PROM folds it to the compute
+brick's ``c`` (*software expectation*, ``platforms/sn2/altix-3700-bx2.md@eb8c68aa``,
+unreviewed). No string in the firmware names a CR-brick, so the tie rests on the
+node and router counts, and the real brick's board record is *unknown*. The
+firmware reading excludes ``c`` and the 3300's ``5``, and nothing held tells
+``@`` from another letter; a real Bx2 ``config`` line or board record would
+settle it. The letter is fixed in the machine; a setting to change it is not
+offered. A request
+with controller type 4 answers ``0x3d``, ``=``, as for the 3300 (*software
+expectation*, chips ``devices/l1/host-link.md@b14fd118``).
+
+The model has no L2 (*approximation*): the Bx2 has none, an L1 emulating one
+only when a USB-to-Ethernet adapter is attached (chips
+``devices/l2/README.md@aab9097c``, unreviewed). The L1 answers the PROM's L2
+probe with a non-zero status, so the PROM concludes there is none, and partition
+0 keeps the PROM off the path that would stop on it (*software expectation*,
+same page).
+
+IX-brick
+~~~~~~~~
+
+The IX-brick is the 3300's. XIO 10 joins node 1's XIO port to the crossbar's
+port A and XIO 11 joins node 3's to port B, so only those two nodes see the
+three PICs; nodes 0 and 2 have no XIO port in the model. That nodes 1 and 3 are
+the two the guide brings out is *established* (``platforms/sn2/altix-3700-bx2.md@eb8c68aa``,
+reviewed), and that they take XIO 10 and 11 in that order is *inferred* from the
+PX-brick's drawing. The PX-brick is not modelled. The IO9 numbers, the PIC
+interrupt target and its inferred value are as for the 3300, with node 1 on host
+port A.
+
+.. _altix3700bx2-catalogue:
+
+Altix 3700 Bx2 catalogue entry
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The topology is ``altix3700bx2`` of the product ``altix3000`` and its offering
+``altix3700bx2.2-2-2-2`` has the machine option
+``altix3000,topology=altix3700bx2,nodes=4``. The catalogue module is
+``altix-cr-brick`` (four nodes, two routers, the eight cables and one L1) and
+the IX-brick module is the 3300's; the assembly is ``ip57``, a bare IP57 node
+card. The rear connectors are catalogued and recorded empty. The catalogue lists
+the same eight cables as the machine, and ``altix3700bx2.2-2-2-2`` is the one
+offering, as the brick is taken to hold all eight processors or none.
+
+The offering is ``lifecycle: planned``, so the shipped catalogue omits it, and
+with it the launcher and the storage check: the machine refuses a bound
+``node<n>-flash`` for the topology and starts bare under qtest only. The stock
+PROM was run on it once and stopped (below), so the offering stays out until a
+PROM reaches ``Shell>`` on the model.
+
+- That the Bx2 node chip is a SHub 1 and the PROM the Altix 350's is
+  not shown to boot (above); that SHub 1.2 reports revision 3 is an
+  *approximation*.
+- The four nodes, two routers and eight cables are *inferred* (the node-to-port
+  assignment) with the pin of nodes 2 and 3 an *approximation*.
+- The rear connectors are catalogued, not cabled, and their row is *unknown*.
+- Memory is 2 GiB for each node and the processor the Madison at 1.6 GHz, each
+  an *approximation* as for the 3300.
+
 Tests
 -----
 
@@ -269,6 +446,21 @@ exist in the object tree, and the refusals (``-bios``, ``-numa``, ``-m``,
 ``-smp``, an unbound or shared flash store, a topology or node count the machine
 lacks). Node 1 is reached the way the PROM reaches it, by a vector write that
 gives it NASID 2.
+
+For the Bx2 the same file checks that the four nodes, the two routers and the
+eight cables exist; that each router answers register 0 as part ``0x239`` on the
+port node 0 reaches it by, with the four node ports marked and the rear ports
+not; that out of each of the eight router ports the node and the NI the table
+above gives answer, and that a port without a cable gets no reply; that a cable
+taken down cuts only that NI; that all four L1 links answer their own slab with
+type ``0x40``, the all-slab reply of four nodes and eight processors, and
+``0x3d`` to type 4 requests; that each router's mailbox reaches an L1 and gets a
+reply; that only nodes 1 and 3 reach the IX-brick, on host ports A and B, with
+the PIC identity and the IO9 devices; that an error interrupt follows the id
+stored in ``+0x38`` to node 1 or node 3; that each node has its own 2 GiB; and the
+Bx2's refusals (a node count, ``-m`` and ``-smp`` that do not fit the topology, a
+fourth store on the 3300 and a bound store for the Bx2). Nodes 1 to 3 are
+numbered through router A, as the PROM reaches them.
 
 The generic tests (``qom-test``, ``device-introspect-test``, ``test-hmp``)
 create the machine bare.
@@ -342,6 +534,48 @@ Behaviours and their ratings
    * - Madison 1.6 GHz is the one CPU model
      - *approximation*
      - the 3300's processor options
+   * - Bx2: four nodes and two routers in one CR-brick
+     - *established*
+     - nothing open: the reviewed guide facts
+   * - Bx2: runs the SHub 1 PROM image (the vendor lists it; no boot)
+     - *unknown*
+     - a PROM that reaches ``Shell>`` on the Bx2 model, or a Bx2 boot log
+   * - Bx2: every node's NI0 and NI1 cabled to one port each of the two
+       routers, as the table above gives
+     - *inferred*
+     - a reviewed reading of the guide's figure or a capture of the NI link
+       status registers
+   * - Bx2: which pin of nodes 2 and 3 is NI0
+     - *approximation*
+     - the same capture
+   * - Bx2: which row of rear connectors belongs to which router
+     - *unknown*
+     - the guide's cabling chapter
+   * - Bx2: three L1 devices, each router's with no console, for one L1
+     - *approximation*
+     - a Bx2 capture or the CR-brick L1's code
+   * - Bx2: both router L1s answer the same module, slot and slab
+     - *approximation*
+     - what a CR-brick's routers report
+   * - Bx2: L1 type ``@`` (``0x40``), not ``5``
+     - *inferred*
+     - a real Bx2 ``config`` line or board record
+   * - Bx2: the PROM folds ``@`` to ``c``
+     - *software expectation*
+     - a Bx2 boot log
+   * - Bx2: nodes 1 and 3 on XIO 10 and 11
+     - *inferred*
+     - an IX-brick cabling drawing
+   * - Bx2: every node reports SHub revision 3
+     - *approximation*
+     - a revision read from a SHub 1.2
+   * - Bx2: no L2
+     - *approximation*
+     - a Bx2 with an adapter plugged in
+   * - Bx2: nodes 0 and 2 have no XIO peer and the SHub still reports the II
+       link up
+     - *approximation*
+     - what an XIO port with nothing attached reads
 
 Open
 ----
@@ -400,3 +634,16 @@ naming type ``0x35`` for widgets 12, 13 and 15 of both nodes and its I/O topolog
 table was empty. That run was on a model whose L1 answered ``0x35`` to every
 request. The L1 now answers ``0x3d`` to a type 4 request (above); the stock PROM
 has not been run on it, so what the PROM then attaches is *unknown*.
+
+On the Bx2, one run of the stock PROM with all four flashes stopped before it
+printed anything on the L1 console. Node 0's boot processor read the crossbar's
+identity word at widget 0 of its own XIO port, and the model answered with a bus
+error because no widget is there. The SHub model reports the II link up whether
+or not an XIO peer is cabled (the ``link status bit 13`` approximation in
+``sgi-shub.c``), so nodes 0 and 2, which have no peer, are probed as if they had
+a brick. The PROM survives a failed protected read only when it arrives as a
+machine check (chips ``devices/pic/README.md@83694df1``, *software expectation*),
+which the CPU model does not deliver, so the boot ended there. What a real SHub
+reports for an XIO port with nothing cabled is *unknown*. The run was on a build
+that listed the offering as implemented; the committed offering is
+``lifecycle: planned``, so no PROM-boot claim is made for the Bx2.
