@@ -1109,6 +1109,7 @@ tests/qtest/sgi-scanout-overlay-test.c
 tests/qtest/sgi-restart-le.h
 tests/qtest/sgi-scsi-inquiry-test.h
 tests/qtest/sgi-shub-test.c
+tests/qtest/sgi-shub-test-util.h
 tests/qtest/sgi-shub2-test.c
 tests/qtest/sgi-sn2-node-test.c
 tests/qtest/sgi-sonic-hdsp-image.h
