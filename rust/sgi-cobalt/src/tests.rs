@@ -1067,6 +1067,31 @@ fn glyph_blit_writes_the_colour_where_the_mask_is_not_ff() {
     assert_eq!(r.get(2, 3, 3), 0x1111);
 }
 
+/// Draw-buffer colour type 6 at 8 bpp: the index is in bits 15:8 of the colour.
+#[test]
+fn eight_bit_text_takes_its_index_from_bits_15_to_8() {
+    const TEXT8: u32 = 6 << 27;
+    let mut r = Rig::new();
+    for (x, v) in [(0u64, 0u32), (1, 0xff), (2, 0), (3, 0xff)] {
+        r.put(1, x, 0, v);
+        r.put(1, x, 3, 0x11);
+    }
+    let mut p = setup(TEXT8, mode::TEXTURE | mode::PIXEL_XFER | mode::COLOUR_TEST);
+    p.extend([H_COLOUR, 0xff00]);
+    p.extend([H_TEX, (8 << 27) | FRONT, 0, 0, 0]);
+    p.extend([H_BIAS, 0.5f32.to_bits(), 0.5f32.to_bits()]);
+    p.extend([H_KEY, 0x8a00_0000, 0xff]);
+    p.extend(copy(0x8000_0000, 4, 1, (0, 0), (0, 3)));
+    // Other 8 bpp draws keep the index in bits 7:0.
+    p.extend(setup(FMT8, 0));
+    p.extend([H_COLOUR, 0x7f]);
+    p.extend(rect(0xa000_0000, 0, 5, 2, 6));
+    r.run(&p);
+    let row: Vec<u32> = (0..4).map(|x| r.get(1, x, 3)).collect();
+    assert_eq!(row, [0xff, 0x11, 0xff, 0x11]);
+    assert_eq!([r.get(1, 0, 5), r.get(1, 1, 5)], [0x7f, 0x7f]);
+}
+
 #[test]
 fn stippled_fill() {
     let mut r = Rig::new();

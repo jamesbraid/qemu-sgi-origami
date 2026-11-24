@@ -5,7 +5,7 @@
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::pixel::{colour_to_pixel, compare, pixel_to_test_word, rop, test_mask, Depth};
-use crate::regs::{mode, prim, TYPE_GLYPH};
+use crate::regs::{mode, prim, COLOUR_TYPE_LUMINANCE8, TYPE_GLYPH};
 use crate::rendering_engine::{
     color_format, color_test_mode, fb_addr, logic_op, prim_mode, texgen_format, texgen_mode,
 };
@@ -191,6 +191,16 @@ fn visible<'a>(st: &'a State, r: &Rect, flat: bool) -> impl Iterator<Item = Rect
     })
 }
 
+/// The colour register as a pixel of the draw buffer. Text at 8 bpp sends
+/// the index in bits 15:8 under colour type 6; everything else sends it in 7:0.
+fn foreground(st: &State, depth: Depth) -> u32 {
+    if depth == Depth::B8 && color_format::color_type::get(st.colour_fmt) == COLOUR_TYPE_LUMINANCE8
+    {
+        return (st.colour >> 8) & 0xff;
+    }
+    colour_to_pixel(st.colour, depth)
+}
+
 /// The rectangle clear: 32-byte columns, a byte mask for each column and the
 /// value repeated through it. Corners are `y << 16 | column`, inclusive.
 pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
@@ -266,7 +276,7 @@ fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
 pub fn point<M: Memory>(st: &State, mem: &mut M, v: &Vertex) {
     let (x, y) = xy(st, v);
     let Some(d) = dest(st, mem) else { return };
-    put_pixel(st, mem, x, y, colour_to_pixel(st.colour, d.depth));
+    put_pixel(st, mem, x, y, foreground(st, d.depth));
 }
 
 /// A line in pixel transfer mode: a texel a pixel along the texture
@@ -331,7 +341,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     }
     let d = dest(st, mem)?;
     let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
-    let fg = colour_to_pixel(st.colour, d.depth);
+    let fg = foreground(st, d.depth);
     let bg = colour_to_pixel(st.background, d.depth);
     let stipple = st.mode & mode::LINE_STIPPLE != 0;
     let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
@@ -436,7 +446,7 @@ fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
 fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32, i32) -> bool>) {
     let Some(d) = dest(st, mem) else { return };
     let op = logic_op(st);
-    let fg = colour_to_pixel(st.colour, d.depth);
+    let fg = foreground(st, d.depth);
     let bg = colour_to_pixel(st.background, d.depth);
     let stipple = st.mode & mode::POLY_STIPPLE != 0;
     let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
@@ -581,7 +591,7 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     }
     let op = logic_op(st);
     let keyed = st.mode & mode::COLOUR_TEST != 0;
-    let fg = colour_to_pixel(st.colour, d.depth);
+    let fg = foreground(st, d.depth);
     let bpp = d.depth.bytes();
     for c in visible(st, r, d.surf.is_flat()) {
         let mut row = vec![0u8; c.width() * bpp];

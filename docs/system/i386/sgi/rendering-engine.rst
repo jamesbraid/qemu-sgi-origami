@@ -352,6 +352,13 @@ no driver decides it for a screen buffer.
      - An 8-bit mask texture, type 8, whose texels that pass the colour test
        take the colour register's colour.
      - *inferred*
+   * - Text at 8 bpp
+     - The display driver's cached-glyph route draws with colour type 6 (draw
+       buffer word ``0x30100000``) and sends the palette index shifted left
+       by eight (cobalt commit ``ba21e08``). Under that type the model takes
+       the colour from bits 15:8; every other 8-bit draw takes bits 7:0.
+       Taking bits 7:0 for it draws white text as index 0.
+     - *software expectation* for what is sent, *inferred* for the reading
    * - Logic operations
      - All 16 codes, numbered as the GL enumerants after clear, on pixels of
        8, 16 and 32 bits.
