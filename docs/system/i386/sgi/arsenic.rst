@@ -52,7 +52,9 @@ This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
 commit ``1cc0cc99f375``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
 (the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
 ``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
-and ``devices/cobalt-graphics/README.md``. Those pages read SGI's NT 4.0 display
+and ``devices/cobalt-graphics/README.md``. The visible rectangle and line pitch rules
+are from ``display-engine.md`` at commit ``27c59a5`` ("Frame width, line pitch
+and the visible rectangle"). Those pages read SGI's NT 4.0 display
 miniport and display driver, the Windows 2000 boot video driver and frame
 buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
 disassembly. The floor page's independent review is queued, so a fact that
@@ -121,7 +123,8 @@ programs do (*software expectation*).
    * - ``0x30000`` to ``0x3000c``
      - Normal plane: width in tiles, height in pixels, live copy of the control
        word, control word
-     - width and height *software expectation*, rest *inferred*
+     - width and height *software expectation* as the drivers write them; the
+       shown size is the windows' (*inferred*), rest *inferred*
    * - ``0x40000``, ``0x40004``
      - Per-pixel window ID (DID) plane: live copy and control word
      - *inferred*
@@ -282,11 +285,30 @@ item says otherwise).
   units in bits 4:0 (*software expectation*, NT, Linux and the O2's page agree).
 - **Linear mode.** Bit 1 of ``0x3000c`` selects a linear frame buffer whose
   physical address shifted right 9 sits in the pointer field. Its line pitch is
-  the tile-column count rounded up, times 512 bytes. The PROM and the Windows 2000
-  boot video driver both lay the frame buffer out that way, and Linux and both
-  Windows 2000 drivers set bit 1; SGI's NT 4.0 miniport uses the tile list instead.
-  The hardware's reading of a width that is not a multiple of 512 bytes is
-  *unknown*.
+  the tile-column count rounded up, times 512 bytes (*inferred*: the PROM and the
+  Windows 2000 boot video driver both lay the frame buffer out that way at 640
+  pixels, one with the exact width in ``0x30000`` and one with the rounded-up
+  width, and no register or document states it). Linux and both Windows 2000
+  drivers set bit 1; SGI's NT 4.0 miniport uses the tile list instead. Linux
+  lays its lines out at the visible width in bytes (640, or 800 for the 2.2.10
+  console), which is not that pitch, so its console shears; what the hardware
+  does with that layout is *unknown*.
+- **Visible rectangle.** It comes from the pixel-enable windows, not from the
+  tile registers. Every writer programs ``0x10034`` and ``0x10038`` with the
+  active width less 2 and the active height. The width is ``(OFF - ON) mod
+  total + 2`` and the height runs from vertical blank end (ON) to vertical
+  blank start (OFF) (*inferred*: the formulas are read from NT, Linux and the
+  PROM, the hardware's use of the windows is not documented). There is no start
+  offset register. That the fetch pitch and the shown width are independent
+  is *inferred* from the PROM's 640-pixel mode over a 1024-byte stride. The
+  writers disagree on ``0x30000``: NT, the Windows 2000 frame buffer miniport and
+  the PROM write the exact line length (``0x24`` at 640 pixels, 8 bits), Linux
+  and the Windows 2000 boot video driver write whole columns (``0x40`` at 640
+  and 800). Linux's 640 by 480 console reads ``0x30000`` = ``0x40``,
+  ``0x30004`` = ``0x01e00000`` and ``0x3000c`` = ``0x07800003`` (two columns,
+  height 480, linear at ``0x07800000``). The 2.2.10 kernel was seen writing
+  height 480 for an 800 by 600 console on the model; that is unexplained and
+  unverified (*unknown*).
 - **Pixel byte order.** Red is in the top byte of a 32-bit pixel word in the NT
   table and the Windows 2000 drivers, and in the low byte in Linux. Which is right
   for the hardware, and the little-endian bit of the configuration word (``0x20``
@@ -519,12 +541,18 @@ display front end (a window, or ``screendump`` over QMP with ``-display
 none``). The picture is what the registers describe at that moment
 (*approximation*; the exact timing is not read by any shipped program).
 
-- **Size.** The width is the byte width in ``0x30000`` (tile columns in 12:5,
-  remainder in 32-byte units in 4:0) divided by the pixel size, the height is
-  ``0x30004`` bits 31:16. The plane is drawn while bit 0 of ``0x3000c`` is
-  set. Sizes over 4096 either way are not drawn.
-- **Fetch.** Linear (bit 1 of ``0x3000c``): lines are a tile-column count times
-  512 bytes apart from the address in 31:9. Otherwise 31:9 gives a list of
+- **Size.** The width and height are the pixel-enable windows' (``0x10034``,
+  ``0x10038``) with the totals in ``0x10004`` (*inferred*, above), not
+  ``0x30000`` and ``0x30004``. The width is capped at the fetch pitch, the
+  byte width in ``0x30000`` rounded up to whole tile columns divided by the
+  pixel size (*approximation*: nothing is known to program a wider window).
+  A window that is off (``0xffffff``), totals still 0 or a height of 0 draw
+  nothing. The plane is drawn while bit 0 of ``0x3000c`` is set. Sizes over
+  4096 either way are not drawn. A guest that never programs the windows
+  shows nothing; every shipped writer does.
+- **Fetch.** Linear (bit 1 of ``0x3000c``): lines are a tile-column count
+  rounded up times 512 bytes apart from the address in 31:9, whatever the
+  visible width (*inferred*, above). Otherwise 31:9 gives a list of
   16-bit tile numbers, one per tile, row by row. Tile ``n`` is at
   ``n << 16`` and holds 128 lines of 512 bytes, as the tile geometry above.
   Only RAM is fetched: a line, tile list or tile that is not RAM, an entry
@@ -803,9 +831,16 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Pixel byte order and the little-endian configuration bit
      - *unknown*
      - A frame buffer capture from a real machine
-   * - Linear mode for a width that is not a multiple of 512 bytes
+   * - Linear pitch rule (rounded-up tile columns times 512 bytes), and the
+       windows' modulus (the total, not the total plus one) and inclusive OFF
+     - *inferred*
+     - The specification, or a capture of a real machine at a mode whose width
+       is not a multiple of 512 bytes
+   * - What the hardware shows for Linux's line layout (line length equal to
+       the visible width) and for the 2.2.10 console's height of 480 at
+       800 by 600
      - *unknown*
-     - The specification
+     - A capture of Linux on a real machine, or the specification
    * - What a stop does to scan-out, and the stop-wait sense of the PROM
      - *unknown*
      - A capture of a real machine's stop

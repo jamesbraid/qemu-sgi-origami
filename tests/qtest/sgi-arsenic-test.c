@@ -259,6 +259,17 @@ static void register_walk(void)
     qtest_quit(qts);
 }
 
+/* The pixel-enable windows as the drivers program them: ON near the end of
+ * the 1312 by 800 totals so that the horizontal OFF wraps. */
+static void window(QTestState *qts, unsigned w, unsigned h)
+{
+    wr(qts, A_ARS_VT_XYMAX, 800 << R_ARS_VT_XYMAX_VT_MAXY_SHIFT | 1312);
+    wr(qts, A_ARS_VT_HPIXEN, 1300 << R_ARS_VT_HPIXEN_VT_HPIXEN_ON_SHIFT |
+                             (1300 + w - 2) % 1312);
+    wr(qts, A_ARS_VT_VPIXEN, 30 << R_ARS_VT_VPIXEN_VT_VPIXEN_ON_SHIFT |
+                             (30 + h));
+}
+
 /* The PROM's setup of a 1024 by 768 linear console, with a gamma ramp. */
 static void console_setup(QTestState *qts)
 {
@@ -270,6 +281,7 @@ static void console_setup(QTestState *qts)
     }
     wr(qts, A_ARS_FRM_SIZE_TILE, 0x40);
     wr(qts, A_ARS_FRM_SIZE_PIXEL, 0x03000000);
+    window(qts, W, H);
     wr(qts, A_ARS_FRM_CONTROL, FB | 3);
 }
 
@@ -453,6 +465,7 @@ static void scan_out_depths(void)
     wr(qts, A_ARS_MODE_REGS, 0x17 | 1 << 10);
     wr(qts, A_ARS_FRM_SIZE_TILE, 0x40 | 2 << 13);
     wr(qts, A_ARS_FRM_SIZE_PIXEL, 4 << 16);
+    window(qts, 256, 4);
     qtest_memwrite(qts, FB + 4 * 3, &pix, 4);
     rgb = screendump(qts, &w, &h, &path);
     g_assert_cmpuint(w, ==, 256);
@@ -463,6 +476,7 @@ static void scan_out_depths(void)
     wr(qts, A_ARS_MODE_REGS, 3 | 1 << 10);
     wr(qts, A_ARS_FRM_SIZE_TILE, 0x24);
     wr(qts, A_ARS_FRM_SIZE_PIXEL, 480 << 16);
+    window(qts, 640, 480);
     wr(qts, A_ARS_FRM_CONTROL, 0x1000000 | 1);
     wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 5, 0x0a0b0c00);
     qtest_memwrite(qts, 0x1000000, list, sizeof(list));
@@ -472,6 +486,42 @@ static void scan_out_depths(void)
     g_assert_cmpuint(w, ==, 640);
     g_assert_cmpuint(h, ==, 480);
     g_assert_cmphex(px(rgb, w, 512 + 100, 7), ==, 0x0a0b0c);
+    unlink(path);
+    qtest_quit(qts);
+}
+
+/*
+ * Linux's 640 by 480 console: two whole columns, height 480, linear at
+ * 0x7800000. The shown width is the window's, lines start 1024 bytes apart.
+ */
+static void scan_out_narrow(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *rgb = NULL;
+    uint8_t pix[3] = { 1, 2, 3 };
+    unsigned w, h;
+
+    console_setup(qts);
+    wr(qts, A_ARS_FRM_SIZE_TILE, 0x40);
+    wr(qts, A_ARS_FRM_SIZE_PIXEL, 0x01e00000);
+    window(qts, 640, 480);
+    wr(qts, A_ARS_FRM_CONTROL, 0x07800003);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 1, 0x10000000);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 2, 0x20000000);
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 3, 0x30000000);
+    qtest_memwrite(qts, 0x7800000 + 639, &pix[0], 1);
+    qtest_memwrite(qts, 0x7800000 + 640, &pix[1], 1);
+    qtest_memwrite(qts, 0x7800000 + 1024, &pix[2], 1);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmpuint(w, ==, 640);
+    g_assert_cmpuint(h, ==, 480);
+    g_assert_cmphex(px(rgb, w, 639, 0), ==, 0x100000);
+    /* The byte after the visible 640 is not drawn; line 1 starts at 1024. */
+    g_assert_cmphex(px(rgb, w, 0, 1), ==, 0x300000);
+    for (unsigned x = 0; x < 640; x++) {
+        g_assert_cmphex(px(rgb, w, x, 0) & 0xff0000, !=, 0x200000);
+    }
     unlink(path);
     qtest_quit(qts);
 }
@@ -533,6 +583,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
     qtest_add_func("/sgi-arsenic/scan-out-not-ram", scan_out_not_ram);
     qtest_add_func("/sgi-arsenic/scan-out-depths", scan_out_depths);
+    qtest_add_func("/sgi-arsenic/scan-out-narrow", scan_out_narrow);
     qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);
     ret = g_test_run();
