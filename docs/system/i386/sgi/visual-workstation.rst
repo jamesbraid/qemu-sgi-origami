@@ -682,9 +682,13 @@ overlay on the local APIC's interrupt command register that forwards every
 access to the APIC) and sets the kick period to 1 s. A woken processor then
 runs its start-up before the sender resumes, as parallel processors would,
 and a kick seldom cuts it short (*approximation*: host scheduling only, no
-guest-visible register changes). Other IPIs keep the old turns: ending the
-sender's turn on every IPI handed the thread to a busy processor and stalled
-NT 4.0 at its boot screen. With the 100 ms kick, the PROM lost its second
+guest-visible register changes). The overlay exists only when the processor
+model has a local APIC, and acts on 32-bit writes to the register's low word.
+It is a TCG device: with KVM the in-kernel APIC handles ``0xfee00000``, so
+the overlay is never reached. A write to the register through the x2APIC MSR
+(``0x830``) does not pass through memory and bypasses it. Other IPIs keep
+the old turns: ending the sender's turn on every IPI handed the thread to a
+busy processor and stalled NT 4.0 at its boot screen. With the 100 ms kick, the PROM lost its second
 processor in 4 of 109 PROM-only boots. With both, no Windows 2000 or NT 4.0
 boot reset (80 boots, 20 per system and product; every NT 4.0 boot that
 started both processors reached the logon prompt) and 2 of 200 boots lost the

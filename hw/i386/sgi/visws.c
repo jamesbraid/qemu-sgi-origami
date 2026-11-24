@@ -112,7 +112,8 @@ static void icr_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     memory_region_dispatch_write(opaque, APIC_ICR_LOW + addr, val,
                                  size_memop(size), MEMTXATTRS_UNSPECIFIED);
-    if (current_cpu && !addr && extract32(val, 8, 3) == APIC_DM_SIPI) {
+    if (current_cpu && size == 4 && !addr &&
+        extract32(val, 8, 3) == APIC_DM_SIPI) {
         cpu_exit(current_cpu);
     }
 }
@@ -294,12 +295,15 @@ static void visws_init(MachineState *machine)
     memory_region_add_subregion_overlap(memory, 0, &s->unassigned, -1);
 
     x86_cpus_init(X86_MACHINE(machine), CPU_VERSION_LATEST);
-    memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops,
-                          &X86_CPU(first_cpu)->apic_state->io_memory,
-                          "visws.apic-icr", 0x10);
-    memory_region_add_subregion_overlap(memory,
-                                        APIC_DEFAULT_ADDRESS + APIC_ICR_LOW,
-                                        &s->icr, 0x1001);
+    /* A single processor without an APIC has no ICR to overlay. */
+    if (X86_CPU(first_cpu)->apic_state) {
+        memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops,
+                              &X86_CPU(first_cpu)->apic_state->io_memory,
+                              "visws.apic-icr", 0x10);
+        memory_region_add_subregion_overlap(memory,
+                                            APIC_DEFAULT_ADDRESS +
+                                            APIC_ICR_LOW, &s->icr, 0x1001);
+    }
 
     object_property_add_child(OBJECT(machine), "cobalt", OBJECT(cobalt));
     qdev_prop_set_uint64(cobalt, "ram-size", machine->ram_size);
