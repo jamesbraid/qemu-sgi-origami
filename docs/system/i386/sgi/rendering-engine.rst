@@ -215,6 +215,16 @@ y = offset >> 11, and the one sampled readback below the first row agrees.
 A flat row wider than 2048 bytes, such as one of 1024 pixels at 32 bits, runs
 into the next row; the engine logs that once as unimplemented.
 
+The drivers draw past a descriptor's tile columns only at a mode change, when
+a whole-buffer clear still names the previous mode's descriptor (*software
+expectation*, cobalt commits ``669b9bd`` and ``ba21e08``). The model drops
+what the descriptor does not back and logs ``draw outside the buffer's
+tiles``; clamping, wrapping and ignoring all fit the drivers, so what the
+engine does is *unknown* and the drop is an *approximation*. Bit 18 of a
+format word, span mode, marks the one-row transfers of a flat buffer
+(*inferred*); the model ignores it and keeps the end-exclusive spans of the
+textured line below.
+
 Pixels are 8, 16 or 32 bits from the depth field of a format word (*inferred*).
 At 16 bits red is in bits 15:11, green in 10:6 and blue in 5:1 and at 32 bits
 the colour is ``0xRRGGBBxx`` (*inferred*). Both are stored little-endian
