@@ -17,6 +17,7 @@ Board-specific documentation
    i386/pc
    i386/microvm
    i386/nitro-enclave
+   i386/sgi/analog-video
    i386/sgi/arsenic
    i386/sgi/cobalt
    i386/sgi/lithium

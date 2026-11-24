@@ -47,6 +47,7 @@
 #include "sgi-lithium.h"
 #include "lithium.h"
 #include "sgi-video-io.h"
+#include "sgi-jack.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
@@ -262,6 +263,7 @@ static void visws_init(MachineState *machine)
     DeviceState *audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
     DeviceState *arsenic = qdev_new(TYPE_SGI_ARSENIC);
     DeviceState *video = qdev_new(TYPE_SGI_VIDEO_IO);
+    DeviceState *jack = qdev_new(TYPE_SGI_JACK);
     DeviceState *engine = qdev_new(TYPE_SGI_COBALT_ENGINE);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
@@ -376,6 +378,9 @@ static void visws_init(MachineState *machine)
     }
     sysbus_mmio_map_overlap(SYS_BUS_DEVICE(video), SGI_VIDEO_IO_MMIO_PAIRS,
                             SGI_VIDEO_IO_PAIRS_BASE, 1);
+    object_property_add_child(OBJECT(machine), "jack", OBJECT(jack));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(jack), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(jack), 0, SGI_JACK_BASE);
 
     object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
     object_property_set_link(OBJECT(arsenic), "dma-memory", OBJECT(memory),

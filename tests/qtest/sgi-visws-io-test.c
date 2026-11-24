@@ -11,6 +11,12 @@
 #define PAIR(n) (0xff001340ULL + (n) * 8)
 #define UST_LOW 0xff001200ULL
 #define MS 1000000LL
+#define JACK 0xff005000ULL
+#define J_CMD (JACK + 0x10)
+#define J_DATA (JACK + 0x18)
+#define DECODER 0x48
+#define ENCODER 0x88
+#define EXPANDER 0x40
 
 static QTestState *start(const void *machine)
 {
@@ -86,6 +92,81 @@ static void video_reset(const void *machine)
     qtest_quit(qts);
 }
 
+/* The driver's byte write: start, address, register, continue, value. */
+static void jack_write_reg(QTestState *qts, uint32_t chip, uint32_t reg,
+                           uint32_t val)
+{
+    qtest_writel(qts, J_CMD, 4);
+    qtest_writel(qts, J_DATA, chip);
+    qtest_writel(qts, J_DATA, reg);
+    qtest_writel(qts, J_CMD, 1);
+    qtest_writel(qts, J_DATA, val);
+    qtest_writel(qts, J_CMD, 0);
+}
+
+/* Its byte read: a register number, then a repeated start to receive. */
+static uint32_t jack_read_reg(QTestState *qts, uint32_t chip, uint32_t reg)
+{
+    uint32_t val;
+
+    qtest_writel(qts, J_CMD, 5);
+    qtest_writel(qts, J_DATA, chip);
+    qtest_writel(qts, J_CMD, 1);
+    qtest_writel(qts, J_DATA, reg);
+    qtest_writel(qts, J_CMD, 5);
+    qtest_writel(qts, J_DATA, chip | 1);
+    qtest_writel(qts, J_CMD, 3);
+    val = qtest_readl(qts, J_DATA);
+    qtest_writel(qts, J_CMD, 0);
+    return val;
+}
+
+static void jack_status_idle(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    /* Idle, not busy, acknowledged, no error: after every command. */
+    for (unsigned cmd = 0; cmd < 8; cmd++) {
+        qtest_writel(qts, J_CMD, cmd);
+        g_assert_cmphex(qtest_readl(qts, J_CMD), ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+static void jack_chips(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    jack_write_reg(qts, DECODER, 0x0a, 0x80);
+    jack_write_reg(qts, ENCODER, 0x63, 0x1f);
+    g_assert_cmphex(jack_read_reg(qts, DECODER, 0x0a), ==, 0x80);
+    g_assert_cmphex(jack_read_reg(qts, ENCODER, 0x63), ==, 0x1f);
+    g_assert_cmphex(jack_read_reg(qts, DECODER, 0x1f), ==, 0);
+    /* The expander has no register number: address, then receive. */
+    qtest_writel(qts, J_CMD, 5);
+    qtest_writel(qts, J_DATA, EXPANDER | 1);
+    qtest_writel(qts, J_CMD, 3);
+    g_assert_cmphex(qtest_readl(qts, J_DATA), ==, 0);
+    qtest_quit(qts);
+}
+
+static void jack_words_and_reset(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    qtest_writel(qts, JACK, 0x80);
+    qtest_writel(qts, JACK + 0x1c, 0xdeadbeef);
+    g_assert_cmphex(qtest_readl(qts, JACK), ==, 0x80);
+    g_assert_cmphex(qtest_readl(qts, JACK + 0x1c), ==, 0xdeadbeef);
+    jack_write_reg(qts, DECODER, 0x03, 0x23);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, JACK), ==, 0);
+    g_assert_cmphex(jack_read_reg(qts, DECODER, 0x03), ==, 0);
+    /* Past the window nothing is decoded. */
+    g_assert_cmphex(qtest_readl(qts, JACK + 0x20), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
 static void add(const char *name, void (*fn)(const void *))
 {
     static const char *const machines[] = { "visws320", "visws540" };
@@ -105,5 +186,8 @@ int main(int argc, char **argv)
     add("video-byte-lanes", video_byte_lanes);
     add("video-pairs", video_pairs);
     add("video-reset", video_reset);
+    add("jack-status-idle", jack_status_idle);
+    add("jack-chips", jack_chips);
+    add("jack-words-and-reset", jack_words_and_reset);
     return g_test_run();
 }

@@ -20,7 +20,8 @@ running pages.
 .. seealso::
 
    Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`,
-   :ref:`sgi-visws-arsenic`, :ref:`sgi-visws-video-io`.
+   :ref:`sgi-visws-arsenic`, :ref:`sgi-visws-video-io`,
+   :ref:`sgi-visws-jack`.
 
 .. _sgi-visws-sources:
 
@@ -266,9 +267,9 @@ Physical address map
      - *software expectation*
    * - ``0xff005000``
      - ``0x20``
-     - I2C master of the optional analog video board. Which chip decodes it
-       is not known.
-     - *software expectation*
+     - I2C master of the analog video chips (:ref:`sgi-visws-jack`). Which
+       chip decodes it is *unknown*.
+     - *software expectation*, chips ``7f0a1bd2``
    * - ``0xfff80000``
      - 512 KiB
      - Flash, which holds the reset vector at ``0xfffffff0``
@@ -496,8 +497,8 @@ SCSI driver only to a QLogic ISP1080 (see "Boot devices").
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown* and the model has none. The model
 provides no video or audio inputs and outputs: its video channels keep
-registers only (:ref:`sgi-visws-video-io`), and the board's analog video
-option is unsupported.
+registers only (:ref:`sgi-visws-video-io`), and its analog video chips
+answer an I2C master without a signal (:ref:`sgi-visws-jack`).
 
 Interrupt wiring
 ================
@@ -1226,8 +1227,9 @@ Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
 cannot run it, and whether it needs ACPI is unverified (chips quotes a Server
-2003 article). The graphics, audio, IEEE 1394 and analog video option are unsupported by
-this page's contract, and video input and output is on :ref:`sgi-visws-video-io`.
+2003 article). The graphics, audio and IEEE 1394 are unsupported by this page's
+contract. Video input and output and the analog video chips are on
+:ref:`sgi-visws-video-io` and :ref:`sgi-visws-jack`.
 
 The report and the pause follow these rules (*software expectation*, PROM
 1.1005, chips ``3bed10c1d586``). The CMOS marker bytes ``0x7d`` = ``0xbb`` and

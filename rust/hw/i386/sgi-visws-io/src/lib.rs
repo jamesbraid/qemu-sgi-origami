@@ -3,6 +3,7 @@
 //! at fixed addresses. Each module is plain state behind a C shell, which owns
 //! the MMIO regions and migration. Nothing here reads a clock.
 
+pub mod jack;
 pub mod video;
 
 /// Stores the bytes of `val` that `lanes` selects, one mask bit per byte.
