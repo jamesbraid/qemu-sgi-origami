@@ -2,11 +2,13 @@
  * SPDX-License-Identifier: BSD-3-Clause
  * The Prism TIO on a fixture with a SHub 1 on its port 0: identity, node
  * number, ports, storage rows and refusals, reached by vector request and by
- * NASID, the corelet and big windows, plus reset, migration and properties.
+ * NASID, the corelet and big windows, the coretalk space, plus reset,
+ * migration and properties.
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-shub-test-util.h"
 #include "sgi-migrate.h"
 #include "qobject/qdict.h"
 #include "qobject/qnum.h"
@@ -41,7 +43,12 @@
 #define BIT35           (1ULL << 35)
 #define REVISION        2
 #define CARD            "-device sgi-bridge-dma-test,id=card,addr=0"
+#define PCI_BAR0        0x100000
 #define PCI_BAR1        0x200000
+#define REG_INTERRUPT   0x10
+#define CA_INTA_DEST    0x38
+#define CORETALK        (1ULL << 56)
+#define NODE_RAM        0x3000000000ULL
 #define CARD_CONFIG     0x1010000
 #define LEGACY_WINDOW   0x8000000
 #define CARD_BAR1       0x0123456789abcdefULL
@@ -439,6 +446,7 @@ static void place_card(QTestState *qts)
 {
     uint64_t cfg = widget(2ULL << 28) + CARD_CONFIG;
 
+    qtest_writel(qts, cfg + 0x10, PCI_BAR0);
     qtest_writel(qts, cfg + 0x14, PCI_BAR1);
     qtest_writew(qts, cfg + 0x04, 7);
 }
@@ -511,6 +519,93 @@ static void test_corelets(void)
     g_assert_cmpuint(read_at(qts, widget(10ULL << 30 | PCI_BAR1), 8, NULL), ==,
                      MEMTX_DECODE_ERROR);
     g_assert_cmpuint(refusals(), ==, ++refused);
+    qtest_quit(qts);
+}
+
+/* An address in the TIO's coretalk space, as the fixture maps it. */
+static uint64_t coretalk(uint64_t nasid, unsigned chiplet, uint64_t off)
+{
+    return CORETALK + (nasid << 40 | (uint64_t)chiplet << 38 | off);
+}
+
+static void test_coretalk_memory(void)
+{
+    QTestState *qts = start(NULL, NULL);
+    const uint64_t node[] = { NODE_RAM, NODE_RAM + (2ULL << NASID_SHIFT) };
+    const uint64_t bad[] = {
+        coretalk(3, 0, 0x1000), coretalk(0x800, 0, 0x1000),
+        coretalk(0, 1, 0x1000), coretalk(0, 2, 0x1000),
+        coretalk(0, 0, 1ULL << 36), coretalk(0, 0, 1ULL << 37),
+    };
+    uint64_t v;
+
+    set_nasid(qts, 1);
+    /* Memory of nodes 0 and 2 sits at their cacheable range, offset kept. */
+    for (unsigned n = 0; n < 2; n++) {
+        g_assert_cmpuint(probe(qts, true, coretalk(n * 2, 0, 0x1008), 8,
+                               pattern(n), NULL), ==, MEMTX_OK);
+        g_assert_cmphex(qtest_readq(qts, node[n] + 0x1008), ==, pattern(n));
+    }
+    g_assert_cmpuint(read_at(qts, coretalk(2, 0, 0x100a), 2, &v), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(v, ==, pattern(1) >> 16 & 0xffff);
+    /* Odd and high NASIDs, chiplets 1 and 2, and bits 37:36. */
+    for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+        g_assert_cmpuint(read_at(qts, bad[i], 8, NULL), ==,
+                         MEMTX_DECODE_ERROR);
+        g_assert_cmpuint(refusals(), ==, i + 1);
+    }
+    /* Even NASID 4 passes the checks, but no memory is behind it. */
+    g_assert_cmpuint(read_at(qts, coretalk(4, 0, 0x1000), 8, NULL), !=,
+                     MEMTX_OK);
+    qtest_quit(qts);
+}
+
+/* Slot target: the NASID in bits 63:50, the processor id in 19:4. */
+#define TARGET(nasid, pid) ((uint64_t)(nasid) << 50 | (uint64_t)(pid) << 4)
+#define TRIGGER(slot) coretalk(1, 1, SLOT_TRIGGER + 0x100 * (slot))
+#define SLOT(slot) (0x100 * (slot))
+
+static void test_slot_trigger(void)
+{
+    QTestState *qts = start(",with-tioca=1,peer=1", CARD " -smp 2");
+    const struct { uint64_t addr; bool write; unsigned size, result; } bad[] = {
+        { coretalk(1, 0, SLOT_TRIGGER + SLOT(3)), true, 8, MEMTX_DECODE_ERROR },
+        { coretalk(1, 2, SLOT_TRIGGER + SLOT(3)), true, 8, MEMTX_DECODE_ERROR },
+        { coretalk(1, 3, SLOT_TRIGGER + SLOT(3)), true, 8, MEMTX_DECODE_ERROR },
+        { coretalk(1, 1, SLOT_TARGET + SLOT(3)), true, 8, MEMTX_DECODE_ERROR },
+        { TRIGGER(3), false, 8, MEMTX_ERROR },
+        { TRIGGER(3), true, 4, MEMTX_ERROR },
+        /* Slot 4 targets NASID 6, which no SHub holds. */
+        { TRIGGER(4), true, 8, MEMTX_ERROR },
+    };
+
+    set_nasid(qts, 1);
+    qtest_writeq(qts, global(1, SLOT_TARGET + SLOT(3)), TARGET(0, 0x100));
+    qtest_writeq(qts, global(1, SLOT_TARGET + SLOT(4)), TARGET(6, 0x100));
+    for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+        g_assert_cmpuint(probe(qts, bad[i].write, bad[i].addr, bad[i].size,
+                               0x50ULL << 56, NULL), ==, bad[i].result);
+        g_assert_cmpuint(refusals(), ==, i + 1);
+    }
+    /* Slot 3's target id names processor 1. */
+    g_assert_cmpuint(probe(qts, true, TRIGGER(3), 8, 0x41ULL << 56, NULL), ==,
+                     MEMTX_OK);
+    wait_vector(qts, 1, 0x41);
+    /* NASID 2 is a SHub with no processors: found, then refused by it. */
+    qtest_writeq(qts, global(1, SLOT_TARGET + SLOT(6)), TARGET(2, 0));
+    g_assert_cmpuint(probe(qts, true, TRIGGER(6), 8, 0x43ULL << 56, NULL), ==,
+                     MEMTX_ERROR);
+    g_assert_cmpuint(log_count("sgi-shub: vector 0x43"), ==, 1);
+
+    /* A card's INTA stores its vector at slot 5's trigger, via the TIOCA. */
+    place_card(qts);
+    qtest_writeq(qts, global(1, SLOT_TARGET + SLOT(5)), TARGET(0, 0x100));
+    qtest_writeq(qts, global(1, ITTE + 8), ENTRY(2, 1));
+    qtest_writeq(qts, widget(2ULL << 28) + CA_INTA_DEST,
+                 0x45ULL << 56 | (TRIGGER(5) - CORETALK));
+    qtest_writel(qts, widget(1ULL << 30 | (PCI_BAR0 + REG_INTERRUPT)), 1);
+    wait_vector(qts, 1, 0x45);
     qtest_quit(qts);
 }
 
@@ -616,6 +711,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tio/registers/storage", test_storage);
     qtest_add_func("/sgi-tio/registers/refusals", test_refusals);
     qtest_add_func("/sgi-tio/corelet", test_corelets);
+    qtest_add_func("/sgi-tio/coretalk/memory", test_coretalk_memory);
+    qtest_add_func("/sgi-tio/interrupts/slot-trigger", test_slot_trigger);
     qtest_add_func("/sgi-tio/reset", test_reset);
     qtest_add_func("/sgi-tio/migration", test_migration);
     qtest_add_func("/sgi-tio/properties", test_properties);

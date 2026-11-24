@@ -2,10 +2,12 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * One SHub 1 at NASID 0 on a cable to a TIO's port 0, and with "peer" a second
- * SHub on its port 1. "with-tioca" puts a TIOCA on corelet 2. "probe"
- * ("r,ADDR,SIZE" or "w,ADDR,SIZE,VALUE") makes one system-space access: see
- * "probe-result". "try-realize" ("REVISION,LINK", "-" for unset, "m" for the
- * link set) realizes a spare TIO: "try-result".
+ * SHub on its port 1. With -smp 2 the second processor has id 0x100. Nodes 0
+ * and 2 each have 1 MiB of memory, and the TIO's coretalk space is mapped at
+ * CORETALK_BASE. "with-tioca" puts a TIOCA on corelet 2 that stores into the
+ * coretalk space. "probe" ("r,ADDR,SIZE" or "w,ADDR,SIZE,VALUE") makes one
+ * system-space access: see "probe-result". "try-realize" ("REVISION,LINK", "-"
+ * for unset, "m" for the link set) realizes a spare TIO: "try-result".
  */
 
 #include "qemu/osdep.h"
@@ -29,6 +31,8 @@
 #define TYPE_TIO_TEST_MACHINE MACHINE_TYPE_NAME("x-tio-test")
 
 #define TEST_PEER_NASID 2
+#define TEST_RAM_SIZE 0x100000
+#define CORETALK_BASE (1ULL << 56)
 
 typedef struct TioTestState {
     MachineState parent_obj;
@@ -39,6 +43,8 @@ typedef struct TioTestState {
     uint32_t probe_result;
     uint64_t probe_data;
     uint32_t try_result;
+    MemoryRegion ram[2];
+    MemoryRegion coretalk_alias;
 } TioTestState;
 
 OBJECT_DECLARE_SIMPLE_TYPE(TioTestState, TIO_TEST_MACHINE)
@@ -104,15 +110,19 @@ static void tio_test_init(MachineState *machine)
     DeviceState *tio = qdev_new(TYPE_SGI_TIO);
     DeviceState *cable = qdev_new(TYPE_SGI_NET_CABLE);
     DeviceState *peer = st->peer ? qdev_new(TYPE_SGI_SHUB) : NULL;
-    CPUState *cpu = cpu_create(machine->cpu_type);
+    MemoryRegion *coretalk = MEMORY_REGION(object_resolve_path_component(
+        OBJECT(tio), "sgi-tio.coretalk[0]"));
 
-    ia64_cpu_set_sapic_id(cpu, 0);
-    /* The processor is only qtest's way into memory: let the nodes migrate. */
-    vmstate_unregister(VMSTATE_IF(cpu), qdev_get_vmsd(DEVICE(cpu)), cpu);
+    for (unsigned i = 0; i < machine->smp.cpus; i++) {
+        CPUState *cpu = cpu_create(machine->cpu_type);
+
+        ia64_cpu_set_sapic_id(cpu, i << 8);
+        /* Processors are qtest's way in: let the nodes migrate. */
+        vmstate_unregister(VMSTATE_IF(cpu), qdev_get_vmsd(DEVICE(cpu)), cpu);
+    }
     object_property_add_child(OBJECT(machine), "shub", OBJECT(shub));
     object_property_add_child(OBJECT(machine), "tio", OBJECT(tio));
     object_property_add_child(OBJECT(machine), "cable", OBJECT(cable));
-    qdev_prop_set_bit(shub, "no-cpus", true);
     object_property_set_link(OBJECT(shub), "dma-memory", OBJECT(memory),
                              &error_abort);
     sgi_net_cable_set_end(SGI_NET_CABLE(cable), 0, OBJECT(shub), 1);
@@ -129,8 +139,8 @@ static void tio_test_init(MachineState *machine)
         DeviceState *tioca = qdev_new(TYPE_SGI_TIOCA);
 
         object_property_add_child(OBJECT(machine), "tioca", OBJECT(tioca));
-        object_property_set_link(OBJECT(tioca), "dma-memory", OBJECT(memory),
-                                 &error_abort);
+        object_property_set_link(OBJECT(tioca), "dma-memory",
+                                 OBJECT(coretalk), &error_abort);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(tioca), &error_fatal);
         object_property_set_link(OBJECT(tio), "corelet-2", OBJECT(tioca),
                                  &error_abort);
@@ -157,6 +167,18 @@ static void tio_test_init(MachineState *machine)
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tio), &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(shub), &error_fatal);
+    for (unsigned n = 0; n < 2; n++) {
+        g_autofree char *name = g_strdup_printf("tio-test.ram%u", n);
+
+        memory_region_init_ram(&st->ram[n], NULL, name, TEST_RAM_SIZE,
+                               &error_fatal);
+        memory_region_add_subregion(memory, SGI_SHUB_CACHEABLE_BASE +
+                                    ((uint64_t)n * TEST_PEER_NASID <<
+                                     SGI_SHUB_NASID_SHIFT), &st->ram[n]);
+    }
+    memory_region_init_alias(&st->coretalk_alias, OBJECT(st), "coretalk-alias",
+                             coretalk, 0, 1ULL << 54);
+    memory_region_add_subregion(memory, CORETALK_BASE, &st->coretalk_alias);
     memory_region_add_subregion(memory, SGI_SHUB_LOCAL_MMR_BASE,
                                 sysbus_mmio_get_region(SYS_BUS_DEVICE(shub),
                                                        0));
@@ -200,7 +222,7 @@ static void tio_test_class_init(ObjectClass *oc, const void *data)
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;
     mc->min_cpus = 1;
-    mc->max_cpus = 1;
+    mc->max_cpus = 2;
     mc->default_ram_size = 0;
     mc->no_floppy = true;
     mc->no_cdrom = true;

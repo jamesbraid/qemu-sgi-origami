@@ -30,4 +30,19 @@ static inline void wait_irr(QTestState *qts, unsigned cpu)
     }
 }
 
+/* Whether @vector is pending on processor @cpu. */
+static inline bool irr_has(QTestState *qts, unsigned cpu, unsigned vector)
+{
+    return irr_of(qts, cpu, vector / 64) >> (vector % 64) & 1;
+}
+
+/* Wait for @vector to be pending on processor @cpu; fail if it never is. */
+static inline void wait_vector(QTestState *qts, unsigned cpu, unsigned vector)
+{
+    for (unsigned i = 0; i < 500 && !irr_has(qts, cpu, vector); i++) {
+        g_usleep(10000);
+    }
+    g_assert_true(irr_has(qts, cpu, vector));
+}
+
 #endif
