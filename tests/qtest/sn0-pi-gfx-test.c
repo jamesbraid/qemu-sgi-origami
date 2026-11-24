@@ -147,6 +147,14 @@ static void head_returns(QTestState *qts, uint32_t credits)
         "  'property': 'return', 'value': %u } }", credits);
 }
 
+static void head_set(QTestState *qts, const char *property, int64_t value)
+{
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'qom-set',"
+        "  'arguments': { 'path': '/machine/peripheral/head',"
+        "  'property': %s, 'value': %" PRId64 " } }", property, value);
+}
+
 static uint64_t hub(unsigned int node, uint64_t reg)
 {
     return HUB_BY_NODE + node * NODE_STRIDE + reg;
@@ -352,6 +360,37 @@ static void test_cross_node(const void *d)
     qtest_quit(qts);
 }
 
+/*
+ * Detach zeroes the map entry before it saves the counter: owed credits
+ * are settled at the zero and the head's late repayment is dropped.
+ */
+static void test_map_rewrite_settles_owed_credits(const void *d)
+{
+    QTestState *qts = start(ONE_NODE);
+
+    prime(qts, 0, 0, PI_GFX_PAGE_ENABLE | PAGE, 101);
+    qtest_writeq(qts, hub(0, IO_GFX_INIT(0)), MAP(0, 0, HEAD_WIDGET));
+    run(qts);
+
+    stores(qts, 0, 0, STORE_IO, 5);
+    head_set(qts, "owe", 5);
+    qtest_writeq(qts, hub(0, IO_GFX_INIT(0)), MAP(0, 0, HEAD_WIDGET));
+    g_assert_cmpuint(credit(qts, 0, 0), ==, 96);
+    qtest_writeq(qts, hub(0, IO_GFX_INIT(0)), 0);
+    g_assert_cmpuint(credit(qts, 0, 0), ==, 101);
+    head_set(qts, "repay", 5);
+    g_assert_cmpuint(credit(qts, 0, 0), ==, 101);
+
+    /* Attached again, the ledger starts empty and repays as a return. */
+    qtest_writeq(qts, hub(0, IO_GFX_INIT(0)), MAP(0, 0, HEAD_WIDGET));
+    stores(qts, 0, 0, STORE_IO, 2);
+    head_set(qts, "owe", 2);
+    g_assert_cmpuint(credit(qts, 0, 0), ==, 99);
+    head_set(qts, "repay", 2);
+    g_assert_cmpuint(credit(qts, 0, 0), ==, 101);
+    qtest_quit(qts);
+}
+
 static uint64_t head_taken(QTestState *qts)
 {
     g_autoptr(QDict) response = qtest_qmp(qts,
@@ -432,6 +471,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn0/pi-gfx/wrap-and-interrupt-below-bias", NULL,
                         test_wrap_and_interrupt_below_bias);
     qtest_add_data_func("sn0/pi-gfx/cross-node", NULL, test_cross_node);
+    qtest_add_data_func("sn0/pi-gfx/map-rewrite-settles-owed-credits", NULL,
+                        test_map_rewrite_settles_owed_credits);
     qtest_add_data_func("sn0/pi-gfx/head-returns-only-counted-stores", NULL,
                         test_head_returns_only_counted_stores);
     qtest_add_data_func("sn0/pi-gfx/split-store-returns-one-credit", NULL,

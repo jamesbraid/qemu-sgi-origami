@@ -998,6 +998,22 @@ naming the widget wins; a return no valid entry names logs
 counted. The counter wraps at either end and logs ``LOG_GUEST_ERROR``. A
 guest write replaces the count.
 
+A head that can answer a counted store late tells the Hub the credit is
+owed when the store is charged and repays it when it answers. A write
+that changes a valid map entry first returns the credits its widget
+still owes, under the entry as it stands, and the head's later
+repayments of them are dropped. IRIX 6.5.30 detach zeroes the entry and
+then reads the counter into the flow's saved count, a *software
+expectation*, so a credit returned after the zero would match no entry
+and every later attach would start that many short. Settling at the
+write stands in for a pipe that has answered by then, an *approximation*:
+the counter reads whole at detach while the pipe may still hold the words
+of the credits settled. How soon the pipe answers is *unknown*. The
+owed credits migrate when any are owed. A snapshot from a build without
+this ledger, saved with credits in flight, loads short by those credits
+until the pipe resets, an *approximation* that cannot be repaired at
+load.
+
 When a counted store leaves the counter below the bias, the model sets
 bank 0 bit 1 plus the slot once, and re-arms when the counter rises
 above the bias again. The processor stall that goes with it on the chip

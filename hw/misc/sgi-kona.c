@@ -107,16 +107,23 @@ static uint32_t kona_source_id(SGIKonaState *s, Object *node)
     return 0;
 }
 
-static void kona_return_credits(SGIKonaState *s, uint32_t source,
-                                uint32_t retired)
+/* The node whose map routes a source's credits: its Hub, else "pi". */
+static Object *kona_credit_node(SGIKonaState *s, uint32_t source)
 {
     Object *node = source && source <= SGI_KONA_SOURCES ?
                    s->sources[source - 1] : NULL;
 
+    return node ?: s->pi;
+}
+
+static void kona_return_credits(SGIKonaState *s, uint32_t source,
+                                uint32_t retired)
+{
+    Object *node = kona_credit_node(s, source);
+
     if (!retired) {
         return;
     }
-    node = node ?: s->pi;
     if (!node) {
         if (!s->unlinked_logged) {
             s->unlinked_logged = true;
@@ -125,7 +132,7 @@ static void kona_return_credits(SGIKonaState *s, uint32_t source,
         }
         return;
     }
-    sgi_pi_gfx_return_credits(node, s->parent_obj.slot, retired);
+    sgi_pi_gfx_repay_credits(node, s->parent_obj.slot, retired);
 }
 
 /* Deliver what the engine queued, in order, under the big lock. */
@@ -367,6 +374,8 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
     bool counted = current_cpu ? sgi_pi_gfx_store_counted() :
                    s->test_counted_stores;
     Object *node = sgi_pi_gfx_store_source() ?: s->pi;
+    uint32_t source = current_cpu ? kona_source_id(s, node) : 0;
+    Object *owner = kona_credit_node(s, source);
     KonaWait waited = { 0 };
     int r;
 
@@ -376,14 +385,16 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
                              value, size, kona_trace_vtime());
     kona_frame_changed(s);
     s->stored = true;
+    /* Owed from the Hub's charge, so a map rewrite can settle it. */
+    if (counted && owner) {
+        sgi_pi_gfx_owe_credits(owner, s->parent_obj.slot, 1);
+    }
     for (;;) {
         /*
          * Sticky, so set on each try. An uncharged store still names its
          * Hub, which the credits held for earlier stores go back to.
          */
-        iris_engine_set_source(s->engine,
-                               current_cpu ? kona_source_id(s, node) : 0,
-                               counted);
+        iris_engine_set_source(s->engine, source, counted);
         r = iris_engine_write(s->engine, addr, size * 8, value);
         if (r != IRIS_ENGINE_BUSY) {
             break;
@@ -999,6 +1010,12 @@ static void kona_reset_hold(Object *obj, ResetType type)
     }
     s->fault_reported = false;
     /* The engine dropped the credits it owed, and the sources with them. */
+    for (unsigned i = 0; i < SGI_KONA_SOURCES && s->sources[i]; i++) {
+        sgi_pi_gfx_owe_credits(s->sources[i], s->parent_obj.slot, INT32_MIN);
+    }
+    if (s->pi) {
+        sgi_pi_gfx_owe_credits(s->pi, s->parent_obj.slot, INT32_MIN);
+    }
     memset(s->sources, 0, sizeof(s->sources));
     if (runstate_is_running()) {
         iris_engine_resume(s->engine);
