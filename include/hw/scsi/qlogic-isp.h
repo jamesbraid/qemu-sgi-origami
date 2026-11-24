@@ -10,6 +10,7 @@
 
 #define TYPE_QLOGIC_ISP      "qlogic-isp"
 #define TYPE_QLOGIC_ISP1040  "qlogic-isp1040"
+#define TYPE_QLOGIC_ISP1080  "qlogic-isp1080"
 #define TYPE_QLOGIC_ISP12160 "qlogic-isp12160"
 
 /*

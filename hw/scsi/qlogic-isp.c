@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * QLogic ISP SCSI host adapter family: the single-channel ISP1040 and the
- * dual-channel ISP12160.
+ * QLogic ISP SCSI host adapter family: the single-channel ISP1040 and
+ * ISP1080 and the dual-channel ISP12160.
  *
  * The host hands whole SCSI commands to a request ring and collects
  * completions from a response ring; the guest's microcode download is
@@ -398,6 +398,7 @@ typedef struct QLogicISPInfo {
     bool ram_wraps;                 /* RAM commands fold at the array end */
     bool reject_busy_mailbox;       /* a held result refuses a submission */
     bool a64_ram_load;              /* the 0x0009 RAM load is in the set */
+    bool no_reset_hold;             /* a bus reset's delay holds nothing */
     bool recovery_mailboxes;        /* the 0x0015-0x0017 abort commands */
     bool derived_phase_flags;       /* per-command phase bits, not all-phases */
     uint16_t cfg1_write_mask;       /* bits a bus config 1 write retains */
@@ -1383,7 +1384,9 @@ static void qlogic_isp_mailbox_command(QLogicISPState *s)
          * none. The mailbox stays live and nothing is posted when the hold
          * ends.
          */
-        qlogic_isp_start_hold(&s->chan[channel], s->mailbox[1]);
+        qlogic_isp_start_hold(&s->chan[channel],
+                              QLOGIC_ISP_GET_CLASS(s)->info->no_reset_hold ?
+                              0 : s->mailbox[1]);
         s->mailbox[0] = ISP_MBOX_COMPLETE;
         break;
     }
@@ -3584,6 +3587,25 @@ static const QLogicISPInfo qlogic_isp_infos[] = {
        */
       .latency_wmask = 0xff,
       .fw_version = { 1, 0, 0 } },
+    { .name = TYPE_QLOGIC_ISP1080,
+      .desc = "QLogic ISP1080 Ultra2 SCSI host adapter",
+      /* The revision byte is not read by any known driver: unknown. */
+      .device_id = 0x1080, .revision = 0x04, .nchannels = 1,
+      .cfg0_reports_revision = false, .banked_dma = true,
+      .ram_wraps = true, .recovery_mailboxes = true,
+      .derived_phase_flags = false,
+      /*
+       * PROM 1.1005 sends its first inquiry 1.7 s after a reset delay of 5
+       * and gives up on a held command (inferred: the real part holds nothing).
+       */
+      .no_reset_hold = true,
+      /* The PROM writes the FIFO and burst bits; bit 3 is not a bank. */
+      .cfg1_write_mask = ISP_BUS_CFG1_FIFO_MASK | ISP_BUS_CFG1_BURST_ENABLE |
+                         ISP_BUS_CFG1_BANK1080_MASK,
+      .flat_ram_transfers = true,
+      .missing_target_timeout = true,
+      .latency_wmask = 0xff,
+      .fw_version = { 2, 13, 0 } },
     { .name = TYPE_QLOGIC_ISP12160,
       .desc = "QLogic ISP12160 dual-channel SCSI host adapter",
       .device_id = 0x1216, .revision = 0x06, .nchannels = 2,
