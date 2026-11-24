@@ -259,8 +259,10 @@ static void register_walk(void)
     qtest_quit(qts);
 }
 
-/* The pixel-enable windows as the drivers program them: ON near the end of
- * the 1312 by 800 totals so that the horizontal OFF wraps. */
+/*
+ * The pixel-enable windows as the drivers program them: ON near the end of
+ * the 1312 by 800 totals so that the horizontal OFF wraps.
+ */
 static void window(QTestState *qts, unsigned w, unsigned h)
 {
     wr(qts, A_ARS_VT_XYMAX, 800 << R_ARS_VT_XYMAX_VT_MAXY_SHIFT | 1312);
