@@ -17,12 +17,13 @@ ia64_ss.add(when: 'CONFIG_ALTIX350_TEST_FIXTURES',
                            '../../tests/qtest/fixtures/sgi-ix-brick-test.c',
                            '../../tests/qtest/fixtures/sgi-tioca-test-machine.c'))
 ia64_ss.add(when: 'CONFIG_SGI_IA64_STORAGE',
-            if_true: [files('../mips/sgi/machine-storage.c',
+            if_true: [files('../mips/sgi/board-tod.c',
+                            '../mips/sgi/machine-storage.c',
                             '../mips/sgi/sgi-machines.c'),
                       sgi_machines_embed_c])
-ia64_ss.add(when: 'CONFIG_ALTIX350',
-            if_true: files('sgi-altix350.c'))
+ia64_ss.add(when: 'CONFIG_ALTIX350', if_true: files('sgi-altix350.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX330', if_true: files('sgi-altix330.c'))
+ia64_ss.add(when: 'CONFIG_ALTIX3000', if_true: files('sgi-altix3000.c'))
 # The network port interface and the cable, shared with the MIPS SN machines
 # and built from their tree, as the files above are.
 ia64_ss.add(when: 'CONFIG_SGI_NET_PORT',

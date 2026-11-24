@@ -149,6 +149,9 @@ slow_qtests = {
   # 57 to 116 s at load average 120 to 260 against the 60 s default: three
   # times the slowest.
   'sgi-altix350-test': 360,
+  # 33 s alone, 104 s at load average 300 with three tests running; three
+  # times that, rounded up.
+  'sgi-altix3000-test': 330,
   # 256.6 s in a four-process run of the queue's third qtest share, in the
   # CI container, 2026-11-10; three times that, rounded up. The thorough
   # speed also builds the 256 to 512 processor machines: 565 s and 888 s on
@@ -403,7 +406,9 @@ qtests_ia64 = ['ia64-cpu-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
    ['sgi-altix350-test', 'sgi-shub-test', 'sgi-shub2-test',
     'sgi-sn2-node-test', 'sgi-nl4-router-test', 'sgi-tioca-test'] : []) + \
-  (config_all_devices.has_key('CONFIG_ALTIX330') ? ['sgi-altix330-test'] : [])
+  (config_all_devices.has_key('CONFIG_ALTIX330') ? ['sgi-altix330-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_ALTIX3000') ?
+   ['sgi-altix3000-test'] : [])
 
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \

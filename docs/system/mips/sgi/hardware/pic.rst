@@ -1396,11 +1396,14 @@ The sources disagree about the SCSI and Ethernet device numbers. The porting
 guide's figure labels the Ethernet "Bus 1 Slot 3" and the SCSI "Bus 1 Slot 4".
 The Origin 350's IO9 capture, read with its one-device offset, and the Altix
 hardware listing both put the SCSI at device 3 and the Ethernet at device 4
-(chips ``platforms/sn2/altix-3000.md``, commit ``d2be695``). Nothing held
-settles it, so the order is *unknown*. ``io9-ethernet-first`` selects it: off
-puts the SCSI at 3 and the Ethernet at 4, as the Origin 350 does, and on
-reverses them. The default carries no evidence for the IX-brick, an
-*approximation*. A PCI listing from an IX-brick would settle it.
+(chips ``platforms/sn2/altix-3000.md``, commit ``d2be695``). A console capture
+of an Altix 3300 with one IX-brick, a Usenet post of 2005, lists the IOC4 at
+device 1, the SCSI at 3 and the Ethernet at 4, so the order is *observed* on
+that one capture (chips ``platforms/sn2/altix-3000.md@61e2402a``, a reading
+not yet independently reviewed), as the :ref:`altix3000` page rates it.
+``io9-ethernet-first`` selects it: off puts the SCSI at 3 and the Ethernet at
+4, as the capture does, and on reverses them for debugging. A second post,
+of an Altix with an IO9 of unstated brick type, agrees on devices 1, 3 and 4.
 
 The model wires the IO9's INTx lines as the Altix 350 riser does: INTA and
 INTC of device *d* reach input *d* - 1 of head 0, INTB and INTD reach

@@ -160,6 +160,7 @@ hw/i2c/pcf8584.c
 hw/ia64/Kconfig
 hw/ia64/meson.build
 hw/ia64/sgi-altix330.c
+hw/ia64/sgi-altix3000.c
 hw/ia64/sgi-altix350.c
 hw/ia64/sgi-nl4-router-test.c
 hw/ia64/sgi-shub-test.c
@@ -183,6 +184,7 @@ hw/mips/sgi/board-mac.c
 hw/mips/sgi/board-pci-expansion.c
 hw/mips/sgi/board-pci-shoehorn.c
 hw/mips/sgi/crime-engine.c
+hw/mips/sgi/board-tod.c
 hw/mips/sgi/crime.c
 hw/mips/sgi/initial-flash.c
 hw/mips/sgi/machine-storage.c
@@ -502,6 +504,7 @@ include/hw/mips/sgi/sgi-board-cdrom.h
 include/hw/mips/sgi/sgi-board-identity.h
 include/hw/mips/sgi/sgi-board-mac.h
 include/hw/mips/sgi/sgi-clock.h
+include/hw/mips/sgi/sgi-board-tod.h
 include/hw/mips/sgi/sgi-cpu.h
 include/hw/mips/sgi/sgi-graphics.h
 include/hw/mips/sgi/sgi-machines.h
@@ -1035,6 +1038,7 @@ tests/qtest/r10000-identity-test.c
 tests/qtest/rc4030-reset-test.c
 tests/qtest/scsi-tape-test.c
 tests/qtest/sgi-altix330-test.c
+tests/qtest/sgi-altix3000-test.c
 tests/qtest/sgi-altix350-test.c
 tests/qtest/sgi-bic-board-interface-test.c
 tests/qtest/sgi-board-test.c

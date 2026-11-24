@@ -20,6 +20,23 @@ the product offers a setting under other keys (the Origin 300's
 chassis count, say), the keys shown are the product's first
 offering's.
 
+``altix3000``
+-------------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Kind
+     - Slots
+     - Applied as
+     - Default
+   * - ``io9-ethernet-first``
+     - boolean
+     - none
+     - -M ``io9-ethernet-first``
+     - ``off`` (inferred)
+
 ``altix350``
 ------------
 
@@ -741,6 +758,9 @@ tool never shows a value with nothing behind it.
    * - ``idle-detect``
      - approximated
      - The machine property's own default, off. An approximation: a woken processor resumes up to one poll period after the store that ends its wait (hardware/r10000.rst).
+   * - ``io9-ethernet-first``
+     - inferred
+     - The machine property's own default, off: SCSI at device 3 and Ethernet at 4, as one Usenet console capture of a 3300 shows. altix3000.rst rates that observed; this table has no observed value, so it shows the nearest one below established.
    * - ``l1-controller``
      - approximated
      - A launch choice, so an approximation: the default is today's behaviour, the model's L1, while a real C-brick runs the firmware, which a launch opts into (hardware/l1.rst).

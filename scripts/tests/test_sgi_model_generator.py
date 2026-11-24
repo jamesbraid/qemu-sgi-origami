@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "47e08660bfe0d102f883dae3bbf7eb9401d67aaf37433a939a94fed846095e5a"
+    "ace62dade397550dbedf4490274c56a66df487debed5327944cdbafc58cdea98"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -678,7 +678,8 @@ class StorageTests(unittest.TestCase):
                     self.assertEqual(
                         offering["machine-options"],
                         "altix350" if offering["nodes"] == 1 else
-                        f"altix350,topology={offering['topology']},"
+                        f"{offering['product']},"
+                        f"topology={offering['topology']},"
                         f"nodes={offering['nodes']}")
                     self.assertEqual(offering["storage"], [{
                         "name": f"node{node}-flash", "size": 8388608,
@@ -1896,6 +1897,7 @@ class FuelTests(unittest.TestCase):
                    "identity-eprom-file"],
             "altix350": [],
             "magnum": [],
+            "altix3000": ["io9-ethernet-first"],
         }
         expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
@@ -1927,7 +1929,7 @@ class FuelTests(unittest.TestCase):
                 # The Origin 300 expansion topologies add their controllers.
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
-            if row["product"] not in ("altix350", "magnum"):
+            if row["product"] not in ("altix350", "altix3000", "magnum"):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)

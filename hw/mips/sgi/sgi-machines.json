@@ -20,6 +20,167 @@
         }
       ],
       "cpus-per-node": [
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix3300",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1
+      ],
+      "display-name": "Altix 3300",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix3300.2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix3000,topology=altix3300,nodes=2",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 2,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix3000",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "default": "off",
+          "default-provenance": "inferred",
+          "name": "io9-ethernet-first",
+          "required": false
+        }
+      ],
+      "smp": 4,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [
+        "linux"
+      ],
+      "target": "ia64",
+      "topology": "altix3300"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
         1
       ],
       "default-cpu-model": "madison-1600-3m",
@@ -106495,6 +106656,18 @@
     },
     {
       "allow-empty": false,
+      "description": "Put the IO9's Ethernet at device 3 and its SCSI at 4 on the Altix 3300's IX-brick; the default is the reverse.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "io9-ethernet-first",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "io9-ethernet-first"
+      }
+    },
+    {
+      "allow-empty": false,
       "description": "The processor revision register of the offering's part (the part's own -cpu property: r10000-prid, r12000-prid, r14000-prid or r16000-prid).",
       "identity": false,
       "kind": "integer",
@@ -106716,6 +106889,197 @@
     }
   ],
   "topologies": [
+    {
+      "cables": [
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "midplane",
+          "name": "cbrick-internal-link"
+        }
+      ],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [
+        {
+          "id": "ixbrick-pic-crossbar",
+          "kind": "pic",
+          "module-index": 1,
+          "widget-revision": 3
+        }
+      ],
+      "description": "SGI Altix 3300 (IP41), one C-brick and one IX-brick",
+      "generation": "ia64",
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [
+        {
+          "controller-index": -1,
+          "id": "cbrick-chassis",
+          "initial-module-number": 1,
+          "nodes": [
+            0,
+            1
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "ixbrick-brick",
+          "initial-module-number": 2,
+          "nodes": [],
+          "serial": ""
+        }
+      ],
+      "name": "altix3300",
+      "node-populations": [
+        {
+          "cables": [
+            0
+          ],
+          "grade": "inferred",
+          "nodes": [
+            0,
+            1
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "cbrick-node0-shub",
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "cbrick-node1-shub",
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 1
+        }
+      ],
+      "product": "altix3000",
+      "routers": [],
+      "xio-attachments": [],
+      "xio-cables": [
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node"
+            },
+            {
+              "index": 0,
+              "kind": "crossbar",
+              "port": 10
+            }
+          ],
+          "name": "node0-xio"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "node"
+            },
+            {
+              "index": 0,
+              "kind": "crossbar",
+              "port": 11
+            }
+          ],
+          "name": "node1-xio"
+        }
+      ],
+      "xio-slots": []
+    },
     {
       "cables": [],
       "console": 0,
