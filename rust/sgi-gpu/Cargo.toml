@@ -25,6 +25,7 @@ idle-detect = { path = "../../subprojects/sgi-engines/crates/idle-detect", featu
 sgi-kona = { path = "../../subprojects/sgi-engines/crates/sgi-kona" }
 sgi-mgras = { path = "../../subprojects/sgi-engines/crates/sgi-mgras" }
 ati-r300 = { path = "../ati-r300", features = ["wgpu"] }
+cobalt-engine-pending = { path = "../cobalt-engine-pending" }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"] }
 bytemuck = { version = "1", features = ["derive"] }
 parking_lot = "0.12"

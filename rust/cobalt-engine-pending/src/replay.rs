@@ -14,7 +14,11 @@
 //! followed by the `N` records it walked and one `S` record.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
+use sgi_engine::{BoardEngine, HostMem, MemFault, Swap};
+
+use crate::board::CobaltEngine;
 use crate::engine::Engine;
 use crate::mem::{LogKind, Memory};
 use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, NODE_DATA_OFFSET, NODE_LINK_OFFSET};
@@ -23,10 +27,73 @@ use crate::surface::{Desc, Surface};
 const PAGE: u64 = 4096;
 
 /// Memory that reads zero until written.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sparse {
     pages: HashMap<u64, Box<[u8; PAGE as usize]>>,
     pub log: Vec<(LogKind, String)>,
+}
+
+impl Sparse {
+    /// The pages that hold a non-zero byte, in address order, with a hash of each.
+    pub fn page_hashes(&self) -> Vec<(u64, u64)> {
+        let mut out: Vec<(u64, u64)> = self
+            .pages
+            .iter()
+            .filter(|(_, p)| p.iter().any(|b| *b != 0))
+            .map(|(n, p)| {
+                let h = p.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                    (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+                });
+                (*n, h)
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// One number for all of memory: equal digests mean equal contents.
+    pub fn digest(&self) -> u64 {
+        self.page_hashes()
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, (n, p)| {
+                (h ^ n).wrapping_mul(0x100_0000_01b3) ^ p
+            })
+    }
+
+    /// Aligned 32-bit words whose contents differ between two memories.
+    pub fn differing_words(&self, other: &Sparse) -> usize {
+        let zero = [0u8; PAGE as usize];
+        let mut pages: Vec<&u64> = self.pages.keys().chain(other.pages.keys()).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        pages
+            .into_iter()
+            .map(|n| {
+                let a = self.pages.get(n).map_or(&zero, |p| &**p);
+                let b = other.pages.get(n).map_or(&zero, |p| &**p);
+                a.chunks_exact(4)
+                    .zip(b.chunks_exact(4))
+                    .filter(|(x, y)| x != y)
+                    .count()
+            })
+            .sum()
+    }
+}
+
+/// `Sparse` as the host memory of a `CobaltEngine`, shared with the test that feeds it.
+#[derive(Clone, Default)]
+pub struct SparseHost(Arc<Mutex<Sparse>>);
+
+impl HostMem for SparseHost {
+    fn ram_read(&self, addr: u64, out: &mut [u8], _: Swap) -> Result<(), MemFault> {
+        let mut m = self.0.lock().unwrap();
+        m.read(addr, out).then_some(()).ok_or(MemFault)
+    }
+
+    fn ram_write(&self, addr: u64, data: &[u8], _: Swap) -> Result<(), MemFault> {
+        let mut m = self.0.lock().unwrap();
+        m.write(addr, data).then_some(()).ok_or(MemFault)
+    }
 }
 
 impl Memory for Sparse {
@@ -130,10 +197,54 @@ fn install(e: &Engine, mem: &mut Sparse, pos: u32, link: u32, words: &[u32]) -> 
     put(base + NODE_DATA_OFFSET, &data)
 }
 
-/// Run a trace. Returns the engine and memory as the trace left them.
-pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
-    let recs = parse(text)?;
-    let (mut e, mut mem, mut report) = (Engine::new(), Sparse::default(), Report::default());
+/// What a trace drives: a bare engine over `Sparse`, or the `BoardEngine` over `SparseHost`.
+trait Target {
+    fn write(&mut self, off: u64, v: u32);
+    fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String>;
+    /// The position and cause the engine stopped with.
+    fn stopped(&self) -> (u32, u32);
+}
+
+struct Bare(Engine, Sparse);
+
+impl Target for Bare {
+    fn write(&mut self, off: u64, v: u32) {
+        self.0.write(&mut self.1, off, v);
+    }
+
+    fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
+        install(&self.0, &mut self.1, pos, link, words)
+    }
+
+    fn stopped(&self) -> (u32, u32) {
+        (self.0.st.exec_pos, self.0.st.cause)
+    }
+}
+
+struct Board(CobaltEngine<SparseHost>, SparseHost);
+
+impl Target for Board {
+    fn write(&mut self, off: u64, v: u32) {
+        self.0.write(off as u32, 32, u64::from(v));
+    }
+
+    fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
+        install(
+            self.0.engine(),
+            &mut self.1 .0.lock().unwrap(),
+            pos,
+            link,
+            words,
+        )
+    }
+
+    fn stopped(&self) -> (u32, u32) {
+        (self.0.engine().st.exec_pos, self.0.engine().st.cause)
+    }
+}
+
+fn drive<T: Target>(t: &mut T, recs: &[Rec]) -> Result<Report, String> {
+    let mut report = Report::default();
     let mut i = 0;
     while i < recs.len() {
         let Rec::Write(off, v) = recs[i] else {
@@ -146,27 +257,44 @@ pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
         let starts =
             (off == EXEC && v & EXEC_START != 0) || (off == DOORBELL && v & DOORBELL_KICK != 0);
         if !starts {
-            e.write(&mut mem, off, v);
+            t.write(off, v);
             continue;
         }
         report.starts += 1;
         while let Some(Rec::Node(pos, link, words)) = recs.get(i) {
-            install(&e, &mut mem, *pos, *link, words)?;
+            t.install(*pos, *link, words)?;
             report.nodes += 1;
             i += 1;
         }
-        e.write(&mut mem, off, v);
+        t.write(off, v);
         if let Some(Rec::Stop(pos, cause)) = recs.get(i) {
-            if (e.st.exec_pos, e.st.cause) != (*pos, *cause) {
+            if t.stopped() != (*pos, *cause) {
+                let (at, now) = t.stopped();
                 report.mismatches.push(format!(
-                    "start {}: the trace stopped at {pos:x} with cause {cause:x}, the replay at {:x} with {:x}",
-                    report.starts, e.st.exec_pos, e.st.cause
+                    "start {}: the trace stopped at {pos:x} with cause {cause:x}, the replay at {at:x} with {now:x}",
+                    report.starts
                 ));
             }
             i += 1;
         }
     }
-    Ok((e, mem, report))
+    Ok(report)
+}
+
+/// Run a trace. Returns the engine and memory as the trace left them.
+pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
+    let mut t = Bare(Engine::new(), Sparse::default());
+    let report = drive(&mut t, &parse(text)?)?;
+    Ok((t.0, t.1, report))
+}
+
+/// `replay` through the `BoardEngine` path the shell uses; memory is returned as a copy.
+pub fn replay_board(text: &str) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
+    let host = SparseHost::default();
+    let mut t = Board(CobaltEngine::new(host.clone(), None, 0, None), host);
+    let report = drive(&mut t, &parse(text)?)?;
+    let mem = t.1 .0.lock().unwrap().clone();
+    Ok((t.0, mem, report))
 }
 
 /// The front buffer as a binary PPM of `width` by `height` pixels at `bytes`
@@ -231,5 +359,37 @@ mod tests {
         assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
         let ppm = front_buffer_ppm(&e, &mut mem, 8, 4, 1).unwrap();
         assert_eq!(ppm, screen);
+    }
+
+    /// The shell's path stores the same words as the bare engine.
+    fn same_words_both_ways(log: &str) {
+        let (_, bare, a) = replay(log).unwrap();
+        let (_, board, b) = replay_board(log).unwrap();
+        assert!(a.mismatches.is_empty() && b.mismatches.is_empty());
+        assert_eq!((a.writes, a.starts, a.nodes), (b.writes, b.starts, b.nodes));
+        assert_eq!(bare.differing_words(&board), 0);
+        assert_eq!(bare.digest(), board.digest());
+    }
+
+    #[test]
+    fn a_recorded_run_stores_the_same_words_through_the_board() {
+        same_words_both_ways(&crate::tests::recorded_fill().0);
+    }
+
+    /// COBALT_REPLAY_TRACE names a guest run's trace, too big for the tree.
+    #[test]
+    fn a_guest_trace_stores_the_same_words_through_the_board() {
+        let Some(path) = std::env::var_os("COBALT_REPLAY_TRACE") else {
+            return;
+        };
+        let log = std::fs::read_to_string(path).unwrap();
+        same_words_both_ways(&log);
+        let (_, mem, report) = replay_board(&log).unwrap();
+        eprintln!(
+            "{} starts, {} nodes, memory digest {:016x}",
+            report.starts,
+            report.nodes,
+            mem.digest()
+        );
     }
 }

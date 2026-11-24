@@ -58,17 +58,17 @@ config SGI_ARSENIC
     default y
     depends on I386 && HAVE_RUST
 
-# The engine device is Rust only.
+# The engine is the Rust crate rust/cobalt-engine-pending in libsgi_gpu.a: a
+# build with the machine and without that library is refused by meson.build.
 config SGI_COBALT_ENGINE
     bool
-    default y
-    depends on I386 && HAVE_RUST
-    select X_SGI_COBALT_ENGINE_RUST
+    depends on I386 && HAVE_RUST && HAVE_SGI_GPU
+    select SGI_DISPLAY
 
 config SGI_VISWS
     bool
     default y
-    depends on I386 && HAVE_RUST
+    depends on I386 && HAVE_RUST && HAVE_SGI_GPU
     select APIC
     select EEPRO100_PCI
     select PC

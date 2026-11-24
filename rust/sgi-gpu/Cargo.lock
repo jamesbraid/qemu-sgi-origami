@@ -157,6 +157,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "cobalt-engine-pending"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "sgi-engine",
+]
+
+[[package]]
 name = "cobs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -794,6 +802,7 @@ dependencies = [
  "ash",
  "ati-r300",
  "bytemuck",
+ "cobalt-engine-pending",
  "idle-detect",
  "libc",
  "log",

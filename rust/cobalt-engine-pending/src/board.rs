@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The Cobalt engine behind the shared board engine interface, run inline:
+//! a doorbell write walks its nodes before it returns.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write as _;
+use std::sync::OnceLock;
+
+use sgi_engine::{
+    BoardEngine, Chunk, Event, Fault, HostMem, Idle, Outbox, Pump, Read, Refused, StateSink,
+    StateSource, Swap, Write,
+};
+
+use crate::engine::{Engine, STATE_WORDS};
+use crate::mem::{LogKind, Memory};
+
+const MAGIC: u32 = 0x5442_4f43;
+/// Version of the saved state; the shell's migration stream carries it.
+pub const STATE_VERSION: u32 = 1;
+
+/// The engine's view of one call: guest memory through the bus path, the
+/// trace file and the log.
+struct Guest<'a, M: HostMem> {
+    mem: &'a M,
+    trace: &'a mut Option<File>,
+}
+
+impl<M: HostMem> Memory for Guest<'_, M> {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        self.mem.bus_read(addr, buf, Swap::None).is_ok()
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        self.mem.bus_write(addr, data, Swap::None).is_ok()
+    }
+
+    fn log(&mut self, _kind: LogKind, msg: &str) {
+        log::info!("{msg}");
+    }
+
+    fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    fn trace(&mut self, line: &str) {
+        if let Some(file) = self.trace.as_mut() {
+            // A trace that cannot be written is lost, not a guest error.
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+/// Create the trace file `-global sgi-cobalt-engine.trace` names.
+pub fn open_trace(path: &str) -> std::io::Result<File> {
+    let mut file = File::create(path)?;
+    // A failure here only loses the header line.
+    let _ = writeln!(file, "# sgi-cobalt-engine trace 1");
+    Ok(file)
+}
+
+pub struct CobaltEngine<M: HostMem> {
+    mem: M,
+    eng: Engine,
+    trace: Option<File>,
+    fault: OnceLock<String>,
+    outbox: Outbox,
+    /// The interrupt level as the shell last saw it announced.
+    irq: bool,
+}
+
+impl<M: HostMem> CobaltEngine<M> {
+    /// `notify` is called when an event waits; it only schedules the shell's pump.
+    pub fn new(
+        mem: M,
+        trace: Option<File>,
+        aperture_values: u32,
+        notify: Option<Box<dyn Fn() + Send + Sync>>,
+    ) -> CobaltEngine<M> {
+        let mut eng = Engine::new();
+        eng.aperture_values = aperture_values;
+        CobaltEngine {
+            mem,
+            eng,
+            trace,
+            fault: OnceLock::new(),
+            outbox: Outbox::new(notify),
+            irq: false,
+        }
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.eng
+    }
+
+    fn with_guest<R>(&mut self, f: impl FnOnce(&mut Engine, &mut Guest<'_, M>) -> R) -> R {
+        let mut guest = Guest {
+            mem: &self.mem,
+            trace: &mut self.trace,
+        };
+        f(&mut self.eng, &mut guest)
+    }
+
+    /// Announce a change of the interrupt level.
+    fn sync_irq(&mut self) {
+        let level = self.eng.irq_level();
+        if level != self.irq {
+            self.irq = level;
+            self.outbox.post(Event::Irq);
+        }
+    }
+
+    /// The CPU's access to buffer `id` through its 16 MiB window; false where
+    /// the buffer does not back it (the engine logs that once).
+    pub fn aperture(&mut self, id: usize, off: u64, buf: &mut [u8], write: bool) -> bool {
+        if self.fault.get().is_some() {
+            return false;
+        }
+        self.with_guest(|e, g| e.aperture(g, id, off, buf, write))
+    }
+
+    fn faulted(&self) -> Option<String> {
+        self.fault.get().cloned()
+    }
+}
+
+impl<M: HostMem> BoardEngine for CobaltEngine<M> {
+    type Region = ();
+
+    fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
+        if bits != 32 || self.fault.get().is_some() {
+            return Write::Fault;
+        }
+        self.with_guest(|e, g| e.write(g, u64::from(off), val as u32));
+        self.sync_irq();
+        Write::Done
+    }
+
+    fn push_words(&mut self, _port: u32, _words: &[u32]) -> usize {
+        0
+    }
+
+    fn read(&mut self, off: u32, bits: u32) -> Read {
+        if bits != 32 || self.fault.get().is_some() {
+            return Read::Fault;
+        }
+        Read::Value(u64::from(self.eng.read(u64::from(off))))
+    }
+
+    fn access_waits(&self, _off: u32, _bits: u32, _write: bool) -> bool {
+        false
+    }
+
+    fn run(&mut self, _max_ops: usize) -> usize {
+        0
+    }
+
+    fn advance(&mut self, _now_ns: u64) -> Pump {
+        self.outbox.rearm();
+        Pump {
+            idle: self.wait_idle(0, 0),
+            events: self.outbox.pending(),
+            next_deadline: None,
+            irq_levels: self.irq_levels(),
+        }
+    }
+
+    fn wait_idle(&mut self, _now_ns: u64, _budget_ns: u64) -> Idle {
+        if self.fault.get().is_some() {
+            Idle::Faulted
+        } else {
+            Idle::Yes
+        }
+    }
+
+    fn irq_levels(&self) -> u64 {
+        u64::from(self.fault.get().is_none() && self.eng.irq_level())
+    }
+
+    fn drain_events(&mut self, out: &mut Vec<Event>, max: usize) {
+        self.outbox.drain(out, max);
+    }
+
+    fn events_waiting(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        Some(self.outbox.waiting())
+    }
+
+    fn observe(&mut self, _region: &()) -> Result<(), Fault> {
+        self.faulted().map_or(Ok(()), |f| Err(Fault(f)))
+    }
+
+    fn observe_all(&mut self) -> Result<(), Refused> {
+        self.faulted().map_or(Ok(()), |f| Err(Refused::Faulted(f)))
+    }
+
+    fn quiesce(&mut self, _budget_ns: u64) -> Result<(), Refused> {
+        self.observe_all()
+    }
+
+    fn resume(&mut self) {}
+
+    fn save(&mut self, sink: &mut dyn StateSink) -> Result<(), Refused> {
+        self.observe_all()?;
+        let mut meta = Vec::new();
+        for w in [MAGIC, STATE_VERSION, STATE_WORDS as u32] {
+            meta.extend_from_slice(&w.to_le_bytes());
+        }
+        let mut words = vec![0u32; STATE_WORDS];
+        self.eng.export(&mut words);
+        let state = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        for (name, bytes) in [("meta", meta), ("state", state)] {
+            sink.put(Chunk {
+                name: name.into(),
+                index: 0,
+                bytes,
+            })
+            .map_err(|f| Refused::Faulted(f.0))?;
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, src: &mut dyn StateSource) -> Result<(), Refused> {
+        self.observe_all()?;
+        let mut chunks = HashMap::new();
+        while let Some(c) = src.next().map_err(|f| Refused::Mismatch(f.0))? {
+            chunks.insert(c.name, c.bytes);
+        }
+        let mismatch = |s: &str| Refused::Mismatch(s.into());
+        let meta = chunks
+            .get("meta")
+            .ok_or_else(|| mismatch("no meta chunk"))?;
+        let head: Vec<u32> = meta
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        if head != [MAGIC, STATE_VERSION, STATE_WORDS as u32] {
+            return Err(mismatch("not a Cobalt engine state of this version"));
+        }
+        let state = chunks
+            .get("state")
+            .ok_or_else(|| mismatch("no state chunk"))?;
+        if state.len() != STATE_WORDS * 4 {
+            return Err(mismatch("the Cobalt engine state is the wrong size"));
+        }
+        let words: Vec<u32> = state
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        self.eng.import(&words);
+        self.irq = self.eng.irq_level();
+        self.outbox.post(Event::Irq);
+        Ok(())
+    }
+
+    fn state_version(&self) -> u32 {
+        STATE_VERSION
+    }
+
+    fn reset(&mut self) -> Result<(), Refused> {
+        self.with_guest(|e, g| {
+            e.flush_trace(g);
+            e.reset();
+        });
+        self.fault = OnceLock::new();
+        self.irq = false;
+        self.outbox.clear();
+        self.outbox.post(Event::Irq);
+        Ok(())
+    }
+
+    fn fault(&self) -> Option<String> {
+        self.faulted()
+    }
+
+    fn fail(&self, why: &str) {
+        if self.fault.set(why.to_string()).is_ok() {
+            self.outbox.post(Event::DeviceFault(why.to_string()));
+        }
+    }
+}
