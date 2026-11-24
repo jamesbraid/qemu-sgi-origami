@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! HPC1, the Indigo's peripheral controller: the endian byte, a parallel
-//! pointer, the serial EEPROM and the board revision; the rest is logged.
+//! HPC1, the Indigo's peripheral controller; contract in
+//! docs/system/mips/sgi/hardware/hpc1.rst.
 
 pub mod device;
+pub mod dsp;
 pub mod enet_dma;
 pub mod regs;
 pub mod scsi_dma;

@@ -1328,6 +1328,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``usenet-35ab0320``
    *comp.sys.sgi.graphics, 1998-07-14, three keyboards on a two-rack Onyx2, Message-ID <35AB0320.794B@kyb.tuebingen.mpg.de>*. Usenet. Capture, cited by line. Message-ID ``<35AB0320.794B@kyb.tuebingen.mpg.de>``. Public web page; may be quoted.
 
+.. _sgi-ref-usenet-376577a2:
+
+``usenet-376577a2``
+   *Usenet post offering an R3000 Indigo for sale, with its hinv, Message-ID <376577A2.4A9CD53D@vt.edu>*. Usenet. Capture, cited by line. Message-ID ``<376577A2.4A9CD53D@vt.edu>``. Public web page; may be quoted.
+
 .. _sgi-ref-usenet-396673aa:
 
 ``usenet-396673aa``
@@ -1627,6 +1632,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``io6-prom-6.156``
    *IO6 base I/O PROM*. Silicon Graphics. Firmware, cited by address. For Origin 2000 and Onyx2 IO6 and IO6G BaseIO boards. Version 6.156. Banner ``SGI Version 6.156  built 11:26:28 AM Nov 18, 2003``. Found on IRIX 6.5.30 installation media. Hashed as the payload image. SHA-256 ``bf341a71821541233cb96459f6b99f6f4ecd2cf90f7e9321d918686ee6c25047``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip20-diagnostics-5-2:
+
+``ip20-diagnostics-5.2``
+   *IP20 diagnostic monitor*. Silicon Graphics. Firmware, cited by address. For Indigo R4000 (IP20) system board, the ide image of the Diagnostics 5.2 release. Version 5.2. Found on the Diagnostics 5.2 release, the board's ide image; addresses are virtual addresses in the linked image. Hashed as the payload image. SHA-256 ``744fdebc31843998a3e7d1452873eb8eaf0560c17b8f051da79564ba28fedf14``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-ip20-prom-4-0-5:
 

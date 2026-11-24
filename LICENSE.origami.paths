@@ -88,6 +88,7 @@ docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/hpc1.rst
 docs/system/mips/sgi/hardware/kbd-mouse.rst
+docs/system/mips/sgi/hardware/hal1.rst
 docs/system/mips/sgi/hardware/seeq8003.rst
 docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/z85c30.rst
@@ -1482,6 +1483,7 @@ tests/qtest/sgi-mc-regs.h
 include/hw/misc/sgi-mc.h
 tests/qtest/sgi-hpc1-regs.h
 tests/qtest/sgi-hpc1-test.c
+tests/qtest/sgi-hpc1-dsp-test.c
 tests/qtest/seeq8003-test.c
 tests/qtest/sgi-int2-regs.h
 tests/qtest/sgi-int2-test.c
@@ -1893,6 +1895,7 @@ scripts/sgi-regs-resets.py
 rust/hw/misc/sgi-hpc1/Cargo.toml
 rust/hw/misc/sgi-hpc1/meson.build
 rust/hw/misc/sgi-hpc1/src/device.rs
+rust/hw/misc/sgi-hpc1/src/dsp.rs
 rust/hw/misc/sgi-hpc1/src/enet_dma.rs
 rust/hw/misc/sgi-hpc1/src/lib.rs
 rust/hw/misc/sgi-hpc1/src/regs.rs

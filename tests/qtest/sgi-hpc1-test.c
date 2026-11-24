@@ -683,12 +683,12 @@ static void test_placeholders(void)
     g_autofree char *text = NULL;
     QTestState *qts = start_logged(log);
 
-    /* A polling loop logs once; a walk through the DSP memory is capped. */
+    /* A polling loop logs once; a walk through unmodelled words is capped. */
     for (int i = 0; i < 1000; i++) {
         g_assert_cmphex(rd(qts, HPC1_SCSI_FIFO_PTR_OFFSET), ==, 0);
     }
     wr(qts, HPC1_SCSI_FIFO_PTR_OFFSET, 0);
-    for (unsigned off = 0x60000; off < 0x70000; off += 4) {
+    for (unsigned off = 0x20000; off < 0x30000; off += 4) {
         wr(qts, off, 0xffffff);
     }
     /* INT2's bytes inside the window are not the HPC1's. */

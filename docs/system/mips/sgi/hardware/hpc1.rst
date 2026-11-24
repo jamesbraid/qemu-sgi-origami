@@ -21,9 +21,9 @@ memory) and holds the byte that bit-bangs the serial EEPROM. QEMU models the
 part of it that the stock PROM's first power-on tests and its network boot need
 as ``sgi-hpc1``, a Rust sysbus device in ``rust/hw/misc/sgi-hpc1``: the endian
 and revision byte, the parallel channel's buffer pointer, the SCSI DMA
-channel, the Ethernet channels, the auxiliary byte with the console LED and
-the EEPROM, and the board revision word. Everything else in its window is a
-logged placeholder. The ``indigo-r4000`` machine maps the device
+channel, the Ethernet channels, the DSP interface registers and the DSP
+memory, the auxiliary byte with the console LED and the EEPROM, and the board
+revision word. Everything else in its window is a logged placeholder. The ``indigo-r4000`` machine maps the device
 at physical ``0x1fb80000`` and two empty copies at the other controller
 slots.
 
@@ -50,6 +50,15 @@ Reverse-engineering notes, read for this page at commit
 ``devices/hpc1`` (the page with its review section, the register file and
 its generated headers) and ``questions/hpc1.md``. The register file and
 headers are those of commit ``344122bea5e766dbb89b8e932e82d2b82480e2c8``.
+The DSP interface also follows the audio notes, ``platforms/ip20/audio.md`` and
+``devices/hal1``, at commits ``b39b7aae``, ``d8ac1059``, ``5d33f908`` and
+``3a43be34``, and the revision rule in ``platforms/ip20/vme.md`` at ``d2a8efaa``.
+Those notes mark which facts they read in a shipped binary and which only in
+published source; this page uses the first kind alone. Facts from the stock
+PROM and the Diagnostics 5.2 image are cited by image address
+(:src:`ip20-prom-4.0.5`, :src:`ip20-diagnostics-5.2`); facts from the IRIX
+5.3, 6.2 and 6.5 kernel and driver objects, which have no registry entry, are
+a *software expectation*, "per chips" the commit named where it is used.
 The notes cite the IRIX 6.5 IP20 kernel, drivers and developer headers, a
 disassembly of the stock IP20 PROM, part 070-8116-004
 (:src:`ip20-prom-4.0.5`), and of the later 4.0.5G image, whose EEPROM code
@@ -162,7 +171,7 @@ a read returns zero and a write is dropped, and each is logged
      - *software expectation*
    * - ``0x180``-``0x1b4``
      - DSP interface
-     - placeholder
+     - see :ref:`sgi-hpc1-dsp`
      - *inferred*
    * - ``0x1bc``
      - auxiliary byte: console LED and serial EEPROM
@@ -188,7 +197,7 @@ a read returns zero and a write is dropped, and each is logged
      - *software expectation*
    * - ``0x60000``-``0x7ffff``
      - DSP memory, 24-bit words in 32-bit slots
-     - placeholder
+     - see :ref:`sgi-hpc1-dsp`
      - *software expectation*
    * - the rest of the window
      - no software access known
@@ -622,26 +631,162 @@ the notes grade the rest *unknown*):
 - The descriptors are not written back: what moved shows in the count and
   pointer registers only.
 
+.. _sgi-hpc1-dsp:
+
+DSP interface and memory
+========================
+
+The Indigo's audio is a Motorola DSP56001 with 32 K words of static memory,
+both behind the HPC1 (*software expectation*: the PROM loads a DSP program of
+that family into the memory and starts it). The HPC1 holds the DSP's reset
+and run control, a DMA engine, a pair of handshake words and an interrupt
+block, and decodes the memory as a window of the CPU's address space. The
+audio gate array behind the DSP has no address on this bus (:doc:`hal1`). The
+model keeps the registers and the memory and runs no DSP.
+
+The memory is 32768 words of 24 bits, one to a 32-bit slot, word *n* at
+``+0x60000 + 4n``, physical ``0x1fbe0000``. The PROM stores to it at
+``0xbfbe0000`` and above, and the diagnostic's memory test writes and reads all
+32768 words at four-byte spacing and compares 24 bits (*software expectation*,
+:src:`ip20-prom-4.0.5` address ``0xbfc01f5c`` and :src:`ip20-diagnostics-5.2`
+address ``0x8851e12c``). The model keeps the low 24 bits of each word. The top
+byte of a slot reads zero and a write to it is dropped (*approximation*: no
+reader uses the byte), and a narrower access reaches its lane of the slot.
+The DSP's own view of the memory is *unknown* here beyond the points the PROM
+uses: words 0 to 3 are the communication area, the program text starts at word
+``0x2000`` and the second halves of the PROM's 80 table pairs sit ``0x4000``
+words above the first (*software expectation*, :src:`ip20-prom-4.0.5` address
+``0xbfc43360``). The model gives no word a meaning beyond the probe below.
+Reset empties the memory (*approximation*: the contents at power-on are
+*unknown*).
+
+The registers are 32-bit slots, listed with what the model keeps:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset
+     - Name
+     - Model
+     - Rating
+   * - ``0x180``
+     - DMA word count
+     - stored, 32 bits; the diagnostic writes ``0x30``
+     - *inferred*
+   * - ``0x184``, ``0x188``
+     - DMA memory address, low and high 16 bits
+     - stored, 16 bits each; the diagnostic writes ``(address >> 16) & 0xfff``
+       to the second
+     - *inferred*
+   * - ``0x18c``
+     - DMA address on the DSP side
+     - stored, 16 bits; the diagnostic writes ``0xc030`` for a count of
+       ``0x30``
+     - *inferred*
+   * - ``0x190``
+     - DMA control: bit 0 go, bit 1 direction, bit 2 folded
+     - bits 2 and 1 stored; a store with bit 0 set is logged and the bit
+       reads zero
+     - *inferred*
+   * - ``0x194``
+     - a free-running counter
+     - placeholder, reads zero
+     - *unknown*
+   * - ``0x198``
+     - handshake word the DSP writes for the host
+     - reads zero; a store is refused and logged
+     - *inferred*
+   * - ``0x19c``
+     - handshake word the host writes for the DSP
+     - stored, 16 bits
+     - *inferred*
+   * - ``0x1a0``
+     - interrupt status: bit 0 end of DMA, bit 1 handshake word written, bit
+       2 handshake word read
+     - reads zero; a store clears the bits it stores as zero and keeps the
+       others (*approximation*)
+     - *inferred*
+   * - ``0x1a4``
+     - interrupt enables
+     - stored, bits 2 to 0, and not consulted
+     - *inferred*
+   * - ``0x1b0``
+     - miscellaneous control: bit 0 holds the DSP in reset, bit 3 selects the
+       32 K memory
+     - stored, bits 6 to 0; the store that clears bit 0 releases the DSP
+     - *inferred*
+   * - ``0x1b4``
+     - DMA burst control
+     - stored, 32 bits
+     - *inferred*
+
+The diagnostic runs the handshake and the DMA as the host sees them: it stores
+a 16-bit value to ``+0x19c``, waits for status bit 2, and reads back the
+complement of the value from ``+0x198`` after status bit 1, in two rounds of
+16 values, then a zero that it expects to be answered with 33; it starts a
+transfer of 48 words in each direction with ``+0x190`` at 1 and 3 and waits for
+status bit 0 (*software expectation*, :src:`ip20-diagnostics-5.2` addresses
+``0x8851f7e4``, ``0x8851f588`` and ``0x8851f684``). What answers on the DSP
+side is a DSP program the model does not run. The model never sets a status
+bit, never writes ``+0x198`` and never moves DMA data (*approximation*). The
+diagnostic's DSP
+tests therefore time out and report failure where a real board passes;
+nothing here pretends to succeed. The widths of the stored registers
+come from the notes' register file, which grades them *inferred*; the stores
+above are the model's choice where the notes give none (*approximation*). The
+reset value of every register is *unknown* and the model resets each to zero
+(*approximation*).
+
+The PROM's audio probe runs the DSP program for 50 microseconds. It stores 9
+to ``+0x1b0`` at start-up, then for each probe stores 1, loads the program
+into the memory, sets word 0 to all ones, word 2 to the ``volume`` variable
+and word 3 to the tune number, stores 8, waits 50 microseconds, and reports
+audio present when word 0 reads 1 or 2 in its low 24 bits and bit 7 of word 1
+is clear (*software expectation*, :src:`ip20-prom-4.0.5` addresses
+``0xbfc0089c``, ``0xbfc01f5c`` and ``0xbfc01f78``). The DSP program does the
+rest: it reads the audio gate array's revision, leaves it in word 1, sets word
+0 to 1, and ends with word 0 at 2 at once when word 2 is zero or after
+playing the tune otherwise (*software expectation*, the notes' reading of the
+PROM's program table). The PROM adds an audio controller to its configuration
+tree, with the revision byte as its key, only when the probe succeeds, and
+the IRIX kernel then prints "Iris Audio Processor: revision N" and no "VME
+bus" line, and without it the reverse (*software expectation*, the notes'
+reading of the 5.3 and 6.5 IP20 kernels). Every published hinv of an R4000 or
+R4400 Indigo that lists audio shows revision 10 (*observed*, per the audio notes cited above); an R3000
+Indigo's shows 3 (*observed*, :src:`usenet-376577a2`).
+
+The model stands in for that program. When a store takes bit 0 of ``+0x1b0``
+from set to clear it writes word 1 as 10 and word 0 as 1, or 2 when word 2
+is zero, before the store completes (*approximation*: the 50 microsecond
+wait is therefore always met, a volume that is not zero never reaches 2
+because no tune plays, and a store that clears bit 0 when it was already clear
+does nothing). The value 10 is the revision of the published R4000 boards
+(*observed*), and nothing says it is the revision of the part the PROM's DSP
+program would read.
+
 .. _sgi-hpc1-model-limits:
 
 Model limits
 ============
 
-- The Ethernet and SCSI channels move data. The parallel channel, the DSP
-  interface and the DSP memory are placeholders, so the PROM's DSP paths see
-  zeros. The Ethernet registers that nothing writes (the count, buffer and
-  FIFO registers) are placeholders too.
+- The Ethernet and SCSI channels move data. The parallel channel is a
+  placeholder. The DSP interface keeps its registers and the DSP memory its
+  words, but no DSP runs: no handshake or DMA completes, and the PROM's probe
+  is answered by the model alone
+  (:ref:`sgi-hpc1-dsp`). The
+  Ethernet registers that nothing writes (the count, buffer and FIFO
+  registers) are placeholders too.
 - The chips behind the window other than the SCSI chip, the serial
   controllers, the real-time clock and the Ethernet chip are placeholders: the
   headphone converters. On the ``indigo-r4000`` machine the stock PROM's
-  first accesses to them are at ``+0x1b0``, ``+0xd33``, ``+0xd37``, ``+0x5f``
-  and ``+0x5b``, and it then reaches the DSP memory at ``+0x60000``.
+  first accesses to them are at ``+0xd33``, ``+0xd37``, ``+0x5f`` and
+  ``+0x5b``.
 - The stock PROM reads the EEPROM and writes it back on the model, but has
   not reached the board revision word, which the qtest alone checks.
 - Everything the notes grade *unknown* stays a placeholder or a refusal: the
   reset values, the Ethernet registers nothing writes, the SCSI and parallel
-  registers no code touches, the DSP interface's fields, the width of the
-  parallel pointer above bit 27, the protect register and the descriptor
+  registers no code touches, the DSP interface's reset values and the
+  counter at ``+0x194``, the width of the parallel pointer above bit 27, the protect register and the descriptor
   completion flags.
 - Neither the R3000 board's controller nor an HPC1.5 is modelled.
 
@@ -665,5 +810,10 @@ programmed and write-all words persisted, a reset, the address rules and a
 migration. ``tests/qtest/sgi-wd33c93-test.c`` drives the SCSI
 channel's registers and descriptor chains. ``tests/qtest/seeq8003-test.c``
 drives the Ethernet channels (:ref:`seeq8003-tests`).
+``tests/qtest/sgi-hpc1-dsp-test.c`` checks the DSP memory's 24-bit words, every
+word of it and its byte lanes, the probe's response to the release for a zero
+and a non-zero volume and to the stores that are no release, the stored
+registers and their widths, the logged refusals, reset
+and a migration.
 ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
 placeholders.
