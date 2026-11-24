@@ -196,6 +196,16 @@ static void test_numalink_ports_are_unplugged(void)
     qtest_quit(qts);
 }
 
+/* The module's PIC is on the SHub's XIO link: bit 13 of the II link status. */
+static void test_xio_link_up(void)
+{
+    QTestState *qts = altix330_start("");
+
+    g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + 0x1400128ULL) &
+                    (1ULL << 13), ==, 1ULL << 13);
+    qtest_quit(qts);
+}
+
 /* Each port's configuration register reads its reset value. */
 static void test_numalink_port_configuration(void)
 {
@@ -313,6 +323,7 @@ int main(int argc, char **argv)
                    test_numalink_ports_are_unplugged);
     qtest_add_func("/sgi-altix330/numalink/port-configuration",
                    test_numalink_port_configuration);
+    qtest_add_func("/sgi-altix330/shub/xio-link-up", test_xio_link_up);
     qtest_add_func("/sgi-altix330/refusals", test_refusals);
     ret = g_test_run();
     rmdir(directory);

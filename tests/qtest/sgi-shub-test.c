@@ -46,6 +46,10 @@
 #define NI_STRIDE 0x2000ULL
 #define ROUTE_END 0xf00000000ULL
 #define NO_REPLY 0xdeadbeefdeadbeefULL
+/* The II link control and status word: global form, and the local window's. */
+#define II_LLP_CSR_GLOBAL 0x1c00128ULL
+#define II_LLP_CSR_LOCAL 0x1400128ULL
+#define II_LLP_PEER_BIT (1ULL << 13)
 #define NASID_SHIFT 38
 #define PEER_NASID 2
 #define PIO_WRITE_STATUS 0x120070200ULL
@@ -629,6 +633,39 @@ static void test_lb_error_summary_reads_zero(void)
     qtest_writeq(qts, LOCAL + LB_ERROR_SUMMARY, 1);
     assert_unmodelled(qts);
     qtest_quit(qts);
+}
+
+/* The link reads up only with an XIO peer linked, in both window forms. */
+static void test_llp_status_follows_the_xio_peer(void)
+{
+    static const struct {
+        const char *machine;
+        bool peer;
+    } cases[] = {
+        { "-machine x-shub1-test", false },
+        { "-machine x-shub1-test,xio-peer=on", true },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        QTestState *qts = start_with(cases[i].machine);
+        const uint64_t peer_bit = II_LLP_PEER_BIT * cases[i].peer;
+        const uint64_t regs[] = { LOCAL + II_LLP_CSR_LOCAL,
+                                  GLOBAL + II_LLP_CSR_GLOBAL };
+
+        for (unsigned r = 0; r < ARRAY_SIZE(regs); r++) {
+            g_assert_cmphex(qtest_readq(qts, regs[r]), ==, peer_bit);
+            /* The other bits are the stored cell, bit 13 aside. */
+            qtest_writeq(qts, regs[r], 0x5aa5);
+            g_assert_cmphex(qtest_readq(qts, regs[r]), ==, 0x5aa5 | peer_bit);
+            qtest_writeq(qts, regs[r], ~0ULL);
+            g_assert_cmphex(qtest_readq(qts, regs[r]), ==,
+                            ~II_LLP_PEER_BIT | peer_bit);
+            qtest_writeq(qts, regs[r], 0);
+        }
+        /* The register is stored: no read was refused. */
+        g_assert_cmpuint(unimp_count(), ==, 0);
+        qtest_quit(qts);
+    }
 }
 
 /* The board walk's check: a slave counts, an own-clock node needs enable. */
@@ -1603,6 +1640,8 @@ int main(int argc, char **argv)
     tmp_dir = g_dir_make_tmp("sgi-shub-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
     qtest_add_func("/sgi-shub/junk-bus/uart", test_uart_in_both_windows);
+    qtest_add_func("/sgi-shub/ii/llp-status-follows-the-xio-peer",
+                   test_llp_status_follows_the_xio_peer);
     qtest_add_func("/sgi-shub/two-processors", test_two_processors);
     qtest_add_func("/sgi-shub/uart/ier-rearm", test_uart_ier_rearm);
     qtest_add_func("/sgi-shub/uart/event-bit-20", test_uart_event_bit_20);

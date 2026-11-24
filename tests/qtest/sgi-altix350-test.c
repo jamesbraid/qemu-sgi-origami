@@ -2129,6 +2129,16 @@ static void test_pic_isp12160_cfg1(void)
     qtest_quit(qts);
 }
 
+/* The IO9's PIC is on the SHub's XIO link, so bit 13 of the II link status. */
+static void test_shub_xio_link_up(void)
+{
+    QTestState *qts = altix350_start();
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_assert_cmphex(shub_rd(qts, 0x1400128ULL) & (1ULL << 13), ==, 1ULL << 13);
+    qtest_quit(qts);
+}
+
 static void test_shub_llp_reset_en(void)
 {
     QTestState *qts = altix350_start();
@@ -3174,6 +3184,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/shub/two-processors",
                    test_shub_two_processors);
     qtest_add_func("/sgi-altix350/shub/pi-credits", test_shub_pi_credits);
+    qtest_add_func("/sgi-altix350/shub/xio-link-up", test_shub_xio_link_up);
     qtest_add_func("/sgi-altix350/shub/llp-reset-en", test_shub_llp_reset_en);
     qtest_add_func("/sgi-altix350/uart/interrupt", test_uart_interrupt);
     qtest_add_func("/sgi-altix350/pic/inbound-dma", test_pic_inbound_dma);
