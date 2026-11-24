@@ -53,8 +53,8 @@ commit ``1cc0cc99f375``, files ``devices/cobalt-graphics/framebuffer-driver-floo
 (the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
 ``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
 and ``devices/cobalt-graphics/README.md``. The visible rectangle and line pitch rules
-are from ``display-engine.md`` at commit ``27c59a5`` ("Frame width, line pitch
-and the visible rectangle"). Those pages read SGI's NT 4.0 display
+are from the display engine page at commit ``27c59a5`` ("Frame width, line
+pitch and the visible rectangle"). Those pages read SGI's NT 4.0 display
 miniport and display driver, the Windows 2000 boot video driver and frame
 buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
 disassembly. The floor page's independent review is queued, so a fact that
