@@ -673,6 +673,16 @@ static void smp_wake_prompt(const void *data)
     g_assert_cmphex(smp_wake_boot(data, 2, 0x100000), !=, 0);
 }
 
+/* A processor model with no local APIC leaves the ICR address unclaimed. */
+static void no_apic_icr(const void *data)
+{
+    QTestState *qts = start(data, NO_NIC "-cpu 486 -smp 1");
+
+    g_assert_cmphex(qtest_readl(qts, 0xfee00300), ==, 0xffffffff);
+    qtest_writel(qts, 0xfee00300, 0x000c4600);
+    qtest_quit(qts);
+}
+
 static void port61_refresh_toggles(const void *data)
 {
     QTestState *qts = start(data, "");
@@ -817,7 +827,7 @@ int main(int argc, char **argv)
         { "usb-frame-list", usb_frame_list_survives_reset },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
         { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
-        { "smp-one-thread", smp_one_thread },
+        { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
         { "port61-refresh", port61_refresh_toggles },
     };
     int ret;
