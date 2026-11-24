@@ -28,6 +28,9 @@
 #define PI_PENDING_0 UINT64_C(0x98)
 #define PI_PENDING_1 UINT64_C(0xa0)
 #define PI_RT_COMPARE_A UINT64_C(0x108)
+#define PI_RT_COUNTER_BLOCK UINT64_C(0x30000)
+#define BEDROCK_II UINT64_C(0x400000)
+#define II_SCRATCH0 UINT64_C(0x150)
 
 /* Install node zero's memory as the stock PROM leaves it. */
 #define SN1_MD_MEMORY_CONFIG (SPACE_IO + UINT64_C(0x01800000) + 0x780008)
@@ -203,21 +206,26 @@ static uint64_t bql_acquisitions(QTestState *s)
 
 /*
  * One processor makes POLLED_READS doubleword reads of one register of its
- * own interface. A pending bank is read without the lock; the CPU number
- * register, the control, keeps it and must count at least one acquisition a
- * read, so a profile that misses device locking cannot pass the other two.
+ * own node. A pending bank, the real-time counter and the I/O interface's
+ * scratch words are read without the lock; the CPU number register, the
+ * control, keeps it and must count at least one acquisition a read, so a
+ * profile that misses device locking cannot pass the others.
  */
 #define POLLED_READS 100000u
 #define POLLED_MARK 0x5a
 
 typedef struct PolledRead {
+    uint64_t block; /* from this processor's interface */
     uint64_t offset;
     bool lockless;
 } PolledRead;
 
-static const PolledRead pending_0 = { PI_PENDING_0, true };
-static const PolledRead pending_1 = { PI_PENDING_1, true };
-static const PolledRead cpu_number = { PI_CPU_NUMBER, false };
+static const PolledRead pending_0 = { 0, PI_PENDING_0, true };
+static const PolledRead pending_1 = { 0, PI_PENDING_1, true };
+static const PolledRead rt_counter = { PI_RT_COUNTER_BLOCK, 0x100, true };
+static const PolledRead ii_scratch_0 = { BEDROCK_II, II_SCRATCH0, true };
+static const PolledRead ii_scratch_1 = { BEDROCK_II, II_SCRATCH0 + 8, true };
+static const PolledRead cpu_number = { 0, PI_CPU_NUMBER, false };
 
 static void test_polled_read_lock(const void *data)
 {
@@ -240,9 +248,11 @@ static void test_polled_read_lock(const void *data)
     emit(&p, mips_andi(R_T3, R_T3, 2));
     idle = p.pc;
     emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    emit(&p, mips_lui(R_T3, r->block >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
     emit_li(&p, R_T7, POLLED_READS);
     loop = p.pc;
-    emit(&p, mips_ld(R_T6, R_T0, r->offset));
+    emit(&p, mips_ld(R_T6, R_T1, r->offset));
     emit(&p, mips_daddiu(R_T7, R_T7, -1));
     emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
     emit_finish(&p, POLLED_MARK);
@@ -255,7 +265,7 @@ static void test_polled_read_lock(const void *data)
     wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, POLLED_MARK);
     locks = bql_acquisitions(s);
     g_test_message("big-lock acquisitions over %u reads of 0x%" PRIx64
-                   ": %" PRIu64, POLLED_READS, r->offset, locks);
+                   ": %" PRIu64, POLLED_READS, r->block + r->offset, locks);
 
     if (r->lockless) {
         g_assert_cmpuint(locks, <, POLLED_READS / 10);
@@ -371,6 +381,105 @@ static void test_pending_mailbox_orders_the_word(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/* A posted pair's reader of the other interface's counter keeps the lock. */
+#define BEDROCK_LB UINT64_C(0x600000)
+#define LB_SCRATCH 0x8000 /* t1; scratch 1 is at 8 */
+#define LB_SCRATCH1 0x8
+#define SCRATCH1_RELEASE 0x7f80000u
+#define CROSS_READY 0x77
+#define CROSS_ARRIVED 0x20 /* mailbox word per processor */
+#define CROSS_MARK 0xc5
+
+static void test_cross_interface_counter_keeps_the_lock(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    Program p = { .image = image };
+    unsigned int others, post, spin, go, loop, poll;
+    uint64_t locks;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    emit_prologue(&p);
+    emit_li(&p, R_T3, BEDROCK_LB + LB_SCRATCH);
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit(&p, mips_ld(R_S0, R_T0, PI_CPU_NUMBER));
+    emit_li(&p, R_T5, SCRATCH1_RELEASE);
+    /* The reset barrier; once all have arrived, the release and the joins. */
+    emit(&p, mips_sd(R_ZERO, R_T1, LB_SCRATCH1));
+    others = emit_branch_fwd(&p, OPC_BNE, R_S0, R_ZERO);
+    for (unsigned int cpu = 1; cpu < 4; cpu++) {
+        poll = p.pc;
+        emit(&p, mips_ld(R_T6, R_T2, CROSS_ARRIVED + 8 * cpu));
+        emit_branch(&p, OPC_BEQ, R_T6, R_ZERO, poll);
+    }
+    emit(&p, mips_sd(R_T5, R_T1, LB_SCRATCH1));
+    emit(&p, mips_sd(R_T5, R_T1, LB_SCRATCH1));
+    post = emit_branch_fwd(&p, OPC_BEQ, R_ZERO, R_ZERO);
+    patch_branch(&p, others);
+    emit(&p, mips_dsll(R_T3, R_S0, 3));
+    emit(&p, mips_daddu(R_T3, R_T2, R_T3));
+    emit(&p, mips_ori(R_T4, R_ZERO, 1));
+    emit(&p, mips_sd(R_T4, R_T3, CROSS_ARRIVED));
+    poll = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, LB_SCRATCH1));
+    emit_branch(&p, OPC_BNE, R_T6, R_T5, poll);
+    emit(&p, mips_sd(R_T5, R_T1, LB_SCRATCH1));
+    /* Interface 1 never posts. */
+    emit(&p, mips_andi(R_T3, R_S0, 2));
+    spin = emit_branch_fwd(&p, OPC_BNE, R_T3, R_ZERO);
+    /* Each of interface 0 posts in its own compare register. */
+    patch_branch(&p, post);
+    emit(&p, mips_andi(R_T7, R_S0, 1));
+    emit(&p, mips_dsll(R_T7, R_T7, 3));
+    emit(&p, mips_daddu(R_T7, R_T0, R_T7));
+    emit(&p, mips_ori(R_T3, R_ZERO, 1));
+    emit(&p, mips_sd(R_T3, R_T7, PI_RT_COMPARE_A));
+    go = emit_branch_fwd(&p, OPC_BEQ, R_S0, R_ZERO);
+    patch_branch(&p, spin);
+    emit_branch(&p, OPC_BEQ, R_ZERO, R_ZERO, p.pc);
+    /* Processor 0: report, wait for the go, then poll interface 1. */
+    patch_branch(&p, go);
+    emit(&p, mips_ori(R_T3, R_ZERO, CROSS_READY));
+    emit(&p, mips_sd(R_T3, R_T2, MAILBOX_ACK));
+    poll = p.pc;
+    emit(&p, mips_ld(R_T6, R_T2, MAILBOX_WORD));
+    emit_branch(&p, OPC_BEQ, R_T6, R_ZERO, poll);
+    emit(&p, mips_lui(R_T3, (BEDROCK_PI1 + PI_RT_COUNTER_BLOCK) >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    emit_li(&p, R_T7, POLLED_READS);
+    loop = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0x100));
+    emit(&p, mips_daddiu(R_T7, R_T7, -1));
+    emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
+    emit_finish(&p, CROSS_MARK);
+    prom = write_prom(image);
+
+    s = start(prom, 4);
+    qtest_writeq(s, MAILBOX_PHYS + MAILBOX_WORD, 0);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, MAILBOX_PHYS + MAILBOX_ACK, CROSS_READY);
+    g_free(qtest_hmp(s, "sync-profile on"));
+    g_free(qtest_hmp(s, "sync-profile reset"));
+    qtest_writeq(s, MAILBOX_PHYS + MAILBOX_WORD, 1);
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, CROSS_MARK);
+    locks = bql_acquisitions(s);
+    g_test_message("big-lock acquisitions over %u reads of the other "
+                   "interface's counter: %" PRIu64, POLLED_READS, locks);
+    g_assert_cmpuint(locks, >=, POLLED_READS);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -378,9 +487,17 @@ int main(int argc, char **argv)
                         &pending_0, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/pending-1-stays-off-the-lock",
                         &pending_1, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/rt-counter-stays-off-the-lock",
+                        &rt_counter, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/ii-scratch-0-stays-off-the-lock",
+                        &ii_scratch_0, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/ii-scratch-1-stays-off-the-lock",
+                        &ii_scratch_1, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/cpu-number-keeps-the-lock",
                         &cpu_number, test_polled_read_lock);
     qtest_add_func("sn1/pi-polled-read/pending-mailbox-orders-the-word",
                    test_pending_mailbox_orders_the_word);
+    qtest_add_func("sn1/pi-polled-read/cross-interface-counter-keeps-the-lock",
+                   test_cross_interface_counter_keeps_the_lock);
     return g_test_run();
 }

@@ -380,6 +380,8 @@ void sgi_bedrock_rt_compare_written(SGIBedrockState *s,
                                     unsigned int interface,
                                     unsigned int slot);
 void sgi_bedrock_rt_counter_read(SGIBedrockState *s);
+/* True when no counter read by the current processor can start a park. */
+bool sgi_bedrock_rt_counter_read_is_passive(SGIBedrockState *s);
 
 /*
  * The I/O interface is about to store 'value' in graphics node-widget map

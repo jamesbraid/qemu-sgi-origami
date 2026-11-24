@@ -6,6 +6,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/mips/sgi/pi-gfx.h"
 #include "qemu/notify.h"
+#include "qemu/seqlock.h"
 #include "qemu/thread.h"
 #include "qemu/timer.h"
 
@@ -84,6 +85,8 @@ struct SGIBedrockPIState {
     uint8_t spool_mask;
     uint8_t err_check_enable;
     uint64_t spurious_header[2];
+    /* rt_base, rt_base_ns and rt_held change together under rt_seq. */
+    QemuSeqLock rt_seq;
     uint64_t rt_base;
     int64_t rt_base_ns;
     /* Stopped by the local block: rt_base is then the count it holds. */
