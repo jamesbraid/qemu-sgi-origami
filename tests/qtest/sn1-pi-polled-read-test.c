@@ -381,6 +381,73 @@ static void test_pending_mailbox_orders_the_word(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/* A cache-as-RAM phase wait of one counter second takes no handoff sample. */
+#define PHASE_WINDOW UINT64_C(0x100000)
+#define PHASE_WAIT_TICKS 1250000u /* 1 s at 1.25 MHz */
+#define PHASE_MARK 0xc0
+
+static void test_prom_phase_wait_stays_off_the_lock(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    Program p = { .image = image };
+    unsigned int idle, wait;
+    uint64_t locks;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    emit_prologue(&p);
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 2));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    /* Status.CU1, then FPR 0 bit 1 (dmtc1). */
+    emit(&p, mips_mfc0(R_T4, 12));
+    emit(&p, mips_lui(R_T3, 0x2000));
+    emit(&p, mips_rtype(R_T4, R_T3, R_T4, 0, 0x25));
+    emit(&p, mips_mtc0(R_T4, 12));
+    emit(&p, mips_nop());
+    emit(&p, mips_ori(R_T3, R_ZERO, 2));
+    emit(&p, (0x11u << 26) | (5u << 21) | (R_T3 << 16));
+    /* A cached store and load in the window latch the phase. */
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, PHASE_WINDOW >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit(&p, mips_sd(R_ZERO, R_T2, 0));
+    emit(&p, mips_ld(R_T5, R_T2, 0));
+    /* Wait on the counter: t6 - s0 below PHASE_WAIT_TICKS. */
+    emit(&p, mips_lui(R_T3, PI_RT_COUNTER_BLOCK >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    emit(&p, mips_ld(R_S0, R_T1, 0x100));
+    emit_li(&p, R_T7, PHASE_WAIT_TICKS);
+    wait = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0x100));
+    emit(&p, mips_rtype(R_T6, R_S0, R_T6, 0, 0x2f));         /* dsubu */
+    emit(&p, mips_rtype(R_T6, R_T7, R_T6, 0, 0x2b));         /* sltu */
+    emit_branch(&p, OPC_BNE, R_T6, R_ZERO, wait);
+    emit_finish(&p, PHASE_MARK);
+    prom = write_prom(image);
+
+    s = start(prom, 2);
+    g_free(qtest_hmp(s, "sync-profile on"));
+    g_free(qtest_hmp(s, "sync-profile reset"));
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, PHASE_MARK);
+    locks = bql_acquisitions(s);
+    g_test_message("big-lock acquisitions over a one-second phase wait: %"
+                   PRIu64, locks);
+    /* Sampled, the wait took one each 10 ms, about 100; unsampled, about 16. */
+    g_assert_cmpuint(locks, <, 60);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 /* A posted pair's reader of the other interface's counter keeps the lock. */
 #define BEDROCK_LB UINT64_C(0x600000)
 #define LB_SCRATCH 0x8000 /* t1; scratch 1 is at 8 */
@@ -497,6 +564,8 @@ int main(int argc, char **argv)
                         &cpu_number, test_polled_read_lock);
     qtest_add_func("sn1/pi-polled-read/pending-mailbox-orders-the-word",
                    test_pending_mailbox_orders_the_word);
+    qtest_add_func("sn1/pi-polled-read/prom-phase-wait-stays-off-the-lock",
+                   test_prom_phase_wait_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/cross-interface-counter-keeps-the-lock",
                    test_cross_interface_counter_keeps_the_lock);
     return g_test_run();
