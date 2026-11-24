@@ -147,7 +147,7 @@ fn window_size(reg: &[u32]) -> (usize, usize) {
     } else {
         (h_off + ht - h_on % ht) % ht + 2
     };
-    let height = if vt == 0 {
+    let height = if vt == 0 || v == 0xff_ffff {
         0
     } else {
         (v_off + vt - v_on % vt) % vt
@@ -813,6 +813,34 @@ mod tests {
         window(&mut reg, 640, 480);
         reg[TOTALS] = 0;
         assert_eq!(geometry(&reg).0, MODE_BAD_SIZE);
+    }
+
+    #[test]
+    fn window_is_capped_at_the_pitch_in_pixels_and_off_means_nothing() {
+        // Two columns hold 512 pixels at 16 bits and 256 at 32 bits.
+        for (depth, mode_word, cap) in [(1, 0x1b, 512), (2, 0x17, 256)] {
+            let mut reg = block();
+            linear(&mut reg, 0x40 | (depth << 13), 640, 480);
+            reg[MODE_WORDS] = mode_word;
+            let (code, mode, _) = geometry(&reg);
+            assert_eq!((code, mode.width), (MODE_OK, cap));
+        }
+        // ON equal to OFF is a window two pixels wide and no lines tall.
+        let mut reg = block();
+        linear(&mut reg, 0x40, 640, 480);
+        reg[HPIXEN] = (1300 << 12) | 1300;
+        reg[VPIXEN] = (30 << 12) | 30;
+        let (code, mode, _) = geometry(&reg);
+        assert_eq!((code, mode.width, mode.height), (MODE_BAD_SIZE, 2, 0));
+        // OFF before ON wraps round the 800 lines.
+        reg[VPIXEN] = (700 << 12) | 100;
+        assert_eq!(geometry(&reg).1.height, 200);
+        // The off value (0xffffff) in either window shows nothing.
+        reg[VPIXEN] = 0xff_ffff;
+        assert_eq!(geometry(&reg).1.height, 0);
+        window(&mut reg, 640, 480);
+        reg[HPIXEN] = 0xff_ffff;
+        assert_eq!(geometry(&reg).1.width, 0);
     }
 
     #[test]
