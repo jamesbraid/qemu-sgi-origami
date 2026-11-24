@@ -128,6 +128,30 @@ print the speed. The PROM measures its caches rather than assuming them
 processor's clock input, which sets how fast Count runs, and does not use
 the cache size (*approximation*).
 
+The R4000SC has a secondary cache, so the board sets the R4000's
+``r4000-sc`` property and Config bit 17 (``SC``) reads 0 from every reset
+(*inferred*: the reviewed board notes give ``SC`` = 0 and a joint 1 MiB
+cache for an R4000SC, and that the kernel tests the bit). The R4000
+definition itself keeps ``SC`` = 1, no secondary cache, for the boards
+that fit no such cache; the IRIX 5.3 kernel reads that as no secondary cache
+and panics in its cache flush, and a guest write to Config keeps only bits
+2:0. The cache itself is not modelled, unlike the R10000's
+(:doc:`hardware/r10000`): ``CACHE`` does nothing, the line-size field ``SB``
+keeps the definition's value, and the capacity is not held anywhere in the
+processor, since the R4000's Config has no size field (*approximation*). The
+PROM and the IRIX kernel size the secondary cache the same way: they touch
+addresses at doubling distances, zero one line's tag with ``CACHE`` (Index
+Store Tag), then read the tag at each candidate size back with Index Load Tag
+and stop at the first that reads zero (*software expectation*, the PROM at
+``0xbfc07660``). With ``CACHE`` a no-op the first read always gives zero, so
+each probe returns its smallest candidate: 1024 Kbytes in the PROM's ``hinv``
+and 128 Kbytes in IRIX's, on 5.3 and 6.2. Neither is a measurement, and
+the inventories above show IRIX printing 1 Mbyte on real hardware
+(*observed*), so the IRIX figure is wrong (*approximation*). A model that gave
+IRIX the real figure needs a secondary tag array that cached loads fill and
+the two index operations read and write; the R10000's diagnostic cache is
+the precedent. The R4000SC's real ``SB`` value is *unknown*.
+
 The processor leaves reset big-endian (*approximation*): the PROM tests the
 Config register's byte-order bit at reset and runs a byte-order flip
 routine only when the bit is clear (``0xbfc003f4``, ``0xbfc01320``;

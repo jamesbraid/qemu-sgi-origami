@@ -277,6 +277,9 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
                                  CP0C0_BE, 1, cpu->is_big_endian);
     env->CP0_Config0 = mips_r5000_config_reset(cpu, env->CP0_Config0);
     env->CP0_Config0 = mips_rm7000a_config_reset(cpu, env->CP0_Config0);
+    if (cpu->r4000_sc) {
+        env->CP0_Config0 &= ~(1 << CP0C0_R4K_SC);
+    }
     env->CP0_Config1 = env->cpu_model->CP0_Config1;
     env->CP0_Config2 = env->cpu_model->CP0_Config2;
     env->CP0_Config3 = env->cpu_model->CP0_Config3;
@@ -915,10 +918,19 @@ static const TypeInfo mips_cpu_type_info = {
     .class_init = mips_cpu_class_init,
 };
 
+static const Property r4000_properties[] = {
+    DEFINE_PROP_BOOL("r4000-sc", MIPSCPU, r4000_sc, false),
+};
+
 static void mips_cpu_cpudef_class_init(ObjectClass *oc, const void *data)
 {
     MIPSCPUClass *mcc = MIPS_CPU_CLASS(oc);
+    const mips_def_t *def = data;
+
     mcc->cpu_def = data;
+    if (!strcmp(def->name, "R4000")) {
+        device_class_set_props(DEVICE_CLASS(oc), r4000_properties);
+    }
     mips_r10k_cpu_class_init(oc, data);
     mips_r5000_cpu_class_init(oc, data);
     mips_rm7000a_cpu_class_init(oc, data);

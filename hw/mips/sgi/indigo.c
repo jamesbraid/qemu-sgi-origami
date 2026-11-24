@@ -17,6 +17,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/or-irq.h"
 #include "hw/core/qdev.h"
+#include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/display/sgi-lg1.h"
@@ -527,6 +528,7 @@ static void indigo_init(MachineState *machine)
     const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
     MemoryRegion *system = get_system_memory();
     uint64List *accepted;
+    DeviceState *cpu_dev;
     MIPSCPU *cpu;
     Clock *cpuclk;
     DeviceState *mc;
@@ -561,7 +563,14 @@ static void indigo_init(MachineState *machine)
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);
-    cpu = mips_cpu_create_with_clock(machine->cpu_type, cpuclk, true);
+    /* The board's R4000SC has a secondary cache; IRIX 5.3 tests Config.SC. */
+    cpu_dev = qdev_new(machine->cpu_type);
+    qdev_connect_clock_in(cpu_dev, "clk-in", cpuclk);
+    object_property_set_bool(OBJECT(cpu_dev), "big-endian", true,
+                             &error_fatal);
+    object_property_set_bool(OBJECT(cpu_dev), "r4000-sc", true, &error_fatal);
+    qdev_realize(cpu_dev, NULL, &error_fatal);
+    cpu = MIPS_CPU(cpu_dev);
     cpu_mips_irq_init_cpu(cpu);
     cpu_mips_clock_init(cpu);
     qemu_register_reset(indigo_cpu_reset, cpu);

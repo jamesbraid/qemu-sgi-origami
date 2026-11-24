@@ -1106,6 +1106,7 @@ typedef struct CPUArchState {
  * CP0 Register 16 (before Release 1)
  */
 #define CP0C0_Impl 16    /* 24..16 */
+#define CP0C0_R4K_SC 17  /* R4000: set when there is no secondary cache */
 #define CP0C0_IC   9     /* 11..9 */
 #define CP0C0_DC   6     /*  8..6 */
 #define CP0C0_IB   5
@@ -1602,6 +1603,8 @@ struct ArchCPU {
     /* Properties */
     bool is_big_endian;
     R10KCPUProfile *r10k_profile;
+    /* R4000SC: the board fits a secondary cache, so Config.SC reads 0. */
+    bool r4000_sc;
     /* Required R5000 Config inputs; UINT32_MAX denotes an absent input. */
     uint32_t r5000_ec;
     uint32_t r5000_ep;
