@@ -8,7 +8,8 @@ from .model_compile import CompileError
 from .model_shared import num
 
 _PRODUCTS = {"altix350", "altix350-ring", "altix350-single-plane",
-             "altix350-dual-plane", "altix3300", "altix4700-iru"}
+             "altix350-dual-plane", "altix3300", "altix3700bx2",
+             "altix4700-iru"}
 # What each fixed board carries below it, by the board's hardware kind.
 _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
@@ -18,6 +19,9 @@ _BOARDS = {
     "io9": Counter({"io9": 1, "pic": 1, "ioc4": 1, "isp12160": 1,
                     "bcm5701": 1}),
 }
+# A CR-brick's node card is an IP57 with no riser; only a module that also
+# holds the routers may fit one, so a 350 module missing its riser is refused.
+_CR_NODE_CARD = Counter({"ip57": 1, "madison": 2, "shub": 1})
 _NODE_BOARDS = ("ip57", "ip41", "ip65")
 _ASIC_KINDS = {"shub": "SHUB", "shub2": "SHUB2"}
 _ROUTER_PART = 0x239
@@ -44,12 +48,24 @@ def _inventory(components: dict, board: dict) -> Counter:
                    if components[i]["kind"] != "connector")
 
 
+def _riserless_card(components: dict, board: dict) -> bool:
+    """Whether @board is a CR-brick's node card: a bare IP57 in a module
+    with routers."""
+    module = _above(components, board, "module")
+    return (board.get("hardware_kind") == "ip57" and
+            _inventory(components, board) == _CR_NODE_CARD and
+            any(c["kind"] == "router-asic" and
+                _above(components, c, "module") is module
+                for c in components.values()))
+
+
 def _check_boards(components: dict) -> None:
     """Refuse a board that is not the fixed population the model builds."""
     for board in components.values():
         kind = board.get("hardware_kind")
         if board["kind"] == "board" and kind in _BOARDS and (
-                _inventory(components, board) != _BOARDS[kind]):
+                _inventory(components, board) != _BOARDS[kind] and
+                not _riserless_card(components, board)):
             raise CompileError(
                 f"board '{board['id']}' is not the fixed {kind} population")
     for node in components.values():

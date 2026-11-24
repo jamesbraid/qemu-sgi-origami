@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Altix 3700 Bx2: one CR-brick of four nodes and two routers, and one IX-brick.
+layer_version: 1
+layer:
+  kind: product
+  id: altix3700bx2
+  requires: {assembly: ip57}
+  topology:
+    min_nodes: 4
+    max_nodes: 4
+    supported_cpu_populations: [[2, 2, 2, 2]]
+    node_populations:
+    - node_slots: [1, 2, 3, 4]
+      routers: [cbrick-router-a, cbrick-router-b]
+      fabric_links: [cbrick-node0-ni0-link, cbrick-node1-ni0-link, cbrick-node2-ni1-link, cbrick-node3-ni1-link, cbrick-node2-ni0-link, cbrick-node3-ni0-link, cbrick-node0-ni1-link, cbrick-node1-ni1-link]
+      supported_cpu_populations: [[2, 2, 2, 2]]
+      grade: inferred
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+      notes: >-
+        Each node's two NI pins go to one port on each router, as the guide's
+        block diagram draws them. The node-to-port assignment is read from a
+        picture and is inferred; which pin of nodes 2 and 3 is NI0 is an
+        approximation. The rear ports are not cabled.
+    provenance: derived
+    sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+  population:
+    nodes: 4
+    cpus_per_node: [2, 2, 2, 2]
+    provenance: derived
+    sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+  cpu_selection:
+    default: {clock_mhz: 1600, cache_mib: 3}
+    slots: [node0-cpu0, node0-cpu1, node1-cpu0, node1-cpu1, node2-cpu0, node2-cpu1, node3-cpu0, node3-cpu1]
+  memory_kits_per_node: [selected-2g, selected-2g, selected-2g, selected-2g]
+  data:
+    components:
+    - id: rack
+      name: Altix 3700 Bx2 system
+      kind: chassis
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+    machine:
+      name: Altix 3700 Bx2
+      model_role: emulation-target
+      emulation:
+        machine_name: altix3000
+        display_description: SGI Altix 3700 Bx2 (IP57), one CR-brick and one IX-brick
+        lifecycle: planned
+        profile: serial
+        emulator_constraints: {accepted_bank_sizes_mib: [2048]}
+        firmware_payload:
+          argument: -bios
+          path: firmware/snprom-10.54/shub1snprom.bin
+          size: '0x600000'
+          sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
+          read_only: true
+          views:
+          - {name: reset-window, address: '0xffa00000', payload_offset: '0x0', size: '0x600000'}
+          provenance: derived
+          sources: ["qemu:docs/system/ia64/altix3000.rst#altix3700bx2-catalogue"]
+          notes: The unmodified SGI SN PROM image the Altix 350 boots, from snprom 10.54 build 70399 (SAL 5.04). That the Bx2 runs it is established by the package statement.
+        initial_module_numbers:
+        - {component: cbrick-chassis, number: 1, reason: "Model choice: a distinct number for module 1."}
+        - {component: ixbrick-brick, number: 2, reason: "Model choice: a distinct number for module 2."}
+        synthetic_identities:
+        - component: cbrick-node0-shub
+          serial: "0x51454d554e00"
+          reason: Synthetic node identity N0, carrying the "QEMU" marker; not hardware evidence.
+        - component: cbrick-node1-shub
+          serial: "0x51454d554e01"
+          reason: Synthetic node identity N1, carrying the "QEMU" marker; not hardware evidence.
+        - component: cbrick-node2-shub
+          serial: "0x51454d554e02"
+          reason: Synthetic node identity N2, carrying the "QEMU" marker; not hardware evidence.
+        - component: cbrick-node3-shub
+          serial: "0x51454d554e03"
+          reason: Synthetic node identity N3, carrying the "QEMU" marker; not hardware evidence.
+        - component: cbrick-router-a
+          serial: "0x51454d555200"
+          reason: Synthetic router identity R0, carrying the "QEMU" marker; not hardware evidence.
+        - component: cbrick-router-b
+          serial: "0x51454d555201"
+          reason: Synthetic router identity R1, carrying the "QEMU" marker; not hardware evidence.
+      harness:
+        console: l1-uart
+        launch_recipe: ia64
+        prom_dialogue: efi-shell
+        default_cpu_model: madison-1600-3m
+        netboot_adapter: none
+        default_topology: altix3300
+        supported_guests: [linux]
+        install_media: [disk-image]

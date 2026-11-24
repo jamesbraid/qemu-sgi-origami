@@ -319,7 +319,7 @@ class IA64CatalogueTests(unittest.TestCase):
                                 if t["product"].startswith("altix")),
                          ["altix3300", "altix350", "altix350-dual-plane",
                           "altix350-ring", "altix350-single-plane"])
-        planned = ("altix4700-iru",)
+        planned = ("altix3700bx2", "altix4700-iru")
         self.assertFalse([o["id"] for o in catalogue["offerings"]
                           if o["topology"] in planned])
         self.assertFalse([t["name"] for t in catalogue["topologies"]
@@ -379,7 +379,7 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual((row["grade"], row["nodes"], row["cables"]),
                          ("inferred", [0, 1], [0]))
         [offering] = [o for o in catalogue["offerings"]
-                      if o["product"] == "altix3000"]
+                      if o["topology"] == "altix3300"]
         self.assertEqual(offering["id"], "altix3300.2-2")
         self.assertEqual(offering["machine-options"],
                          "altix3000,topology=altix3300,nodes=2")
@@ -393,6 +393,70 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
                          ["scsi.0", "scsi.1"])
         self.assertEqual(len(offering["networks"]), 1)
+
+    def test_altix3700bx2_cr_brick(self):
+        catalogue = self.planned()
+        topology = self.topology(catalogue, "altix3700bx2")
+        self.assertEqual(topology["product"], "altix3000")
+        self.assertFalse(topology.get("machine-default"))
+        self.assertEqual([n["slot"] for n in topology["nodes"]], [0, 1, 2, 3])
+        self.assertEqual([n["module-index"] for n in topology["nodes"]],
+                         [0] * 4)
+        self.assertEqual([m["nodes"] for m in topology["modules"]],
+                         [[0, 1, 2, 3], []])
+        self.assertEqual([r["id"] for r in topology["routers"]],
+                         ["cbrick-router-a", "cbrick-router-b"])
+        self.assertEqual([(r["part"], r["module-index"], r["slot"])
+                          for r in topology["routers"]],
+                         [(0x239, 0, 0), (0x239, 0, 1)])
+        # (node, NI, router, router port): Figure 5-2's links, read from the
+        # picture, with nodes 2 and 3 on the near router's NI0 as drawn.
+        links = [("node0-ni0", 0, 0, 0, 4), ("node0-ni1", 0, 1, 1, 2),
+                 ("node1-ni0", 1, 0, 0, 3), ("node1-ni1", 1, 1, 1, 5),
+                 ("node2-ni0", 2, 0, 1, 4), ("node2-ni1", 2, 1, 0, 2),
+                 ("node3-ni0", 3, 0, 1, 3), ("node3-ni1", 3, 1, 0, 5)]
+        self.assertEqual(
+            sorted((c["name"], c["kind"], tuple(
+                (e["kind"], e["index"], e["port"]) for e in c["ends"]))
+                for c in topology["cables"]),
+            sorted((f"cbrick-{name}-link", "midplane",
+                    (("node", node, ni), ("router", router, port)))
+                   for name, node, ni, router, port in links))
+        [row] = topology["node-populations"]
+        self.assertEqual((row["grade"], row["nodes"], row["routers"],
+                          sorted(row["cables"])),
+                         ("inferred", [0, 1, 2, 3], [0, 1], list(range(8))))
+        self.assertEqual(
+            [[(e["kind"], e["index"], e.get("port")) for e in c["ends"]]
+             for c in topology["xio-cables"]],
+            [[("node", 1, None), ("crossbar", 0, 0xa)],
+             [("node", 3, None), ("crossbar", 0, 0xb)]])
+        [offering] = [o for o in catalogue["offerings"]
+                      if o["topology"] == "altix3700bx2"]
+        self.assertEqual(offering["id"], "altix3700bx2.2-2-2-2")
+        self.assertEqual(offering["machine-options"],
+                         "altix3000,topology=altix3700bx2,nodes=4")
+        self.assertEqual(offering["smp"], 8)
+        self.assertEqual([s["name"] for s in offering["storage"]],
+                         [f"node{n}-flash" for n in range(4)])
+        self.assertEqual([c["kind"] for c in offering["consoles"]],
+                         ["console"])
+
+    def test_altix3700bx2_is_planned_until_a_prom_reaches_the_shell(self):
+        model = load_checked_system_model(MODELS / "altix3700bx2.yaml",
+                                          model_schema=schema(MODELS))
+        self.assertEqual(model["machine"]["emulation"]["lifecycle"],
+                         "planned")
+        self.assertNotIn("altix3700bx2", [t["name"] for t in
+                                          self.catalogue()["topologies"]])
+
+    def test_a_cr_brick_node_card_must_be_the_fixed_population(self):
+        model = load_checked_system_model(MODELS / "altix3700bx2.yaml",
+                                          model_schema=schema(MODELS))
+        model["components"] = [c for c in model["components"]
+                               if c["id"] != "cbrick-node2-cpu1"]
+        with self.assertRaises(CompileError):
+            compile_model(model)
 
     def test_altix4700_iru(self):
         catalogue = self.planned()
@@ -484,6 +548,7 @@ class IA64CatalogueTests(unittest.TestCase):
                     "altix350-single-plane", "implemented"),
                    ("altix350-dual-plane", "altix350", "altix350-dual-plane",
                     "implemented"),
+                   ("altix3700bx2", "altix3000", "altix3700bx2", "planned"),
                    ("altix4700-iru", "altix4700", "altix4700-iru", "planned"))
         offerings = self.planned()["offerings"]
         for file, machine, topology, lifecycle in planned:
