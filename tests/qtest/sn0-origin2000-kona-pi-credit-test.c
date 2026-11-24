@@ -407,6 +407,59 @@ static void test_owed_credits_migrate(void)
 }
 
 /*
+ * Detach zeroes the map entry before it saves the counter: the held credit
+ * is settled at the zero, and the board's later return is dropped.
+ */
+static void test_detach_settles_held_credits(void)
+{
+    QTestState *qts = start();
+
+    store_word(qts, 1);
+    store_word(qts, 9);
+    g_assert_cmpuint(credit(qts), ==, TOTAL - 1);
+    qtest_writeq(qts, HUB + IO_GFX_INIT(0), 0);
+    g_assert_cmpuint(credit_raw(qts), ==, TOTAL);
+    qtest_writeq(qts, HUB + PI_GFX_PAGE(0), 0);
+    store_word(qts, 0);
+    g_assert_cmpuint(credit(qts), ==, TOTAL);
+    assert_probe_answered(qts);
+
+    qtest_writeq(qts, HUB + PI_GFX_CREDIT(0), TOTAL);
+    qtest_writeq(qts, HUB + PI_GFX_PAGE(0), PI_GFX_PAGE_ENABLE | COMMAND_PAGE);
+    qtest_writeq(qts, HUB + IO_GFX_INIT(0), MAP(0, 0, KONA_WIDGET));
+    store_word(qts, 1);
+    store_word(qts, 9);
+    g_assert_cmpuint(credit(qts), ==, TOTAL - 1);
+    store_word(qts, 0);
+    g_assert_cmpuint(credit(qts), ==, TOTAL);
+    qtest_quit(qts);
+}
+
+#define XBOW_LINK_RESET_KONA \
+    (SPACE_IO + 0x130 + (KONA_WIDGET - 8) * 0x40 + 4)
+
+/*
+ * A board reset drops the credits the engine held, so the Hub must forget
+ * owing them: a later map rewrite must not return them (over-return kills
+ * the pipe). The Hub is not reset, so only the shell can cancel.
+ */
+static void test_board_reset_cancels_owed_credits(void)
+{
+    uint8_t zero[4] = { 0 };
+    QTestState *qts = start();
+
+    store_word(qts, 1);
+    store_word(qts, 9);
+    g_assert_cmpuint(credit(qts), ==, TOTAL - 1);
+    g_assert_true(qtest_memwrite_cpu(qts, 0, XBOW_LINK_RESET_KONA, zero,
+                                     sizeof(zero)));
+    g_assert_cmpuint(credit(qts), ==, TOTAL - 1);
+    qtest_writeq(qts, HUB + IO_GFX_INIT(0), 0);
+    g_assert_cmpuint(credit_raw(qts), ==, TOTAL - 1);
+    qtest_quit(qts);
+}
+
+/*
  * A pipe returns its graphics credits to the Hub whose I/O interface sent
  * it the stores they were charged for, and that Hub's node-widget map
  * routes them on. IRIX on the two-node Onyx2 deskside made node 1 the
@@ -578,6 +631,10 @@ int main(int argc, char **argv)
                    test_straddling_stores_return_credits);
     qtest_add_func("sn0/origin2000/kona-pi-credit/owed-credits-migrate",
                    test_owed_credits_migrate);
+    qtest_add_func("sn0/origin2000/kona-pi-credit/detach-settles-held",
+                   test_detach_settles_held_credits);
+    qtest_add_func("sn0/origin2000/kona-pi-credit/reset-cancels-owed",
+                   test_board_reset_cancels_owed_credits);
     qtest_add_func("sn0/origin2000/kona-pi-credit/storing-hub",
                    test_credits_return_through_the_storing_hub);
     qtest_add_func("sn0/origin2000/kona-pi-credit/hub-sources-migrate",
