@@ -733,6 +733,43 @@ static void pic_in_user_space(const void *data)
     }
 }
 
+/* Boot code that stores CPUID.1's EDX at 0x600. */
+static void cpuid_edx_boot(const Product *p, const char *accel, bool fxsr)
+{
+    /* cli; cpuid(1); mov %edx,0x600; hlt */
+    static const uint8_t code[] = {
+        0xfa, 0x66, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x0f, 0xa2,
+        0x66, 0x89, 0x16, 0x00, 0x06, 0xf4,
+    };
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/cpuid.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf(NO_NIC "-accel %s -bios %s", accel,
+                                            path);
+    QTestState *qts;
+    uint32_t edx;
+
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + WAKE_BOOT_AT, code, sizeof(code));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = start(p, args);
+    for (unsigned i = 0; i < 500 && !(edx = qtest_readl(qts, 0x600)); i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmphex(edx & BIT(24), ==, fxsr ? BIT(24) : 0);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/* The real part has FXSR; KVM cannot give it to a guest that has no SSE. */
+static void cpuid_fxsr(const void *data)
+{
+    cpuid_edx_boot(data, "tcg", true);
+    if (qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK)) {
+        cpuid_edx_boot(data, "kvm", false);
+    }
+}
+
 static void port61_refresh_toggles(const void *data)
 {
     QTestState *qts = start(data, "");
@@ -880,6 +917,7 @@ int main(int argc, char **argv)
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
         { "smp-wake-kvm", smp_wake_kvm }, { "pic-in-user-space", pic_in_user_space },
+        { "cpuid-fxsr", cpuid_fxsr },
         { "smp-one-thread", smp_one_thread },
         { "port61-refresh", port61_refresh_toggles },
     };
