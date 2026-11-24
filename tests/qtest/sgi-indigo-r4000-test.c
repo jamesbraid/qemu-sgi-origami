@@ -51,6 +51,64 @@ static const uint32_t irq_code[] = {
     0x00000000,     /* nop */
 };
 
+/* A fill DMA with its interrupt enabled; stores Cause at three points. */
+static const uint32_t dma_irq_code[] = {
+    0x3c18bfa0,     /* lui   t8, 0xbfa0      the memory controller */
+    0x3c193f20,     /* lui   t9, 0x3f20      bank 0: valid, 128 MiB */
+    0xaf1900c4,     /* sw    t9, 0xc4(t8)    memory configuration 0 */
+    0x3c090010,     /* lui   t1, 0x10 */
+    0x35290012,     /* ori   t1, t1, 0x12   cpuctrl0: reset value, INT_EN clear */
+    0xaf090004,     /* sw    t1, 4(t8) */
+    0x3c0abfb8,     /* lui   t2, 0xbfb8      the first HPC1 */
+    0x340c0010,     /* ori   t4, zero, 0x10 */
+    0xa14c01c7,     /* sb    t4, 0x1c7(t2)   INT2 local 0 mask: bit 4 */
+    0x3c0b0040,     /* lui   t3, 0x40 */
+    0x356b0400,     /* ori   t3, t3, 0x400  Status: BEV, IM2, interrupts off */
+    0x408b6000,     /* mtc0  t3, $12 */
+    0x00000000,     /* nop */
+    0x3c08a800,     /* lui   t0, 0xa800      kseg1 view of RAM_BASE */
+    0x340d0010,     /* ori   t5, zero, 0x10 */
+    0xaf0d016c,     /* sw    t5, 0x16c(t8)   dma_ctl: interrupt enable */
+    0xaf000164,     /* sw    zero, 0x164(t8) dma_cause: 0 */
+    0x3c0d0800,     /* lui   t5, 0x800 */
+    0x35ad0100,     /* ori   t5, t5, 0x100 */
+    0xaf0d2004,     /* sw    t5, 0x2004(t8)  dma_memadr */
+    0x340d005a,     /* ori   t5, zero, 0x5a */
+    0xaf0d2034,     /* sw    t5, 0x2034(t8)  dma_mode: fill */
+    0x3c0d0001,     /* lui   t5, 1 */
+    0xaf0d201c,     /* sw    t5, 0x201c(t8)  dma_stride: zoom 1 */
+    0x3c0d0001,     /* lui   t5, 1 */
+    0x35ad0020,     /* ori   t5, t5, 0x20 */
+    0xaf0d2014,     /* sw    t5, 0x2014(t8)  dma_size: one line of 32 bytes */
+    0x3c0da5a5,     /* lui   t5, 0xa5a5 */
+    0x35ada5a5,     /* ori   t5, t5, 0xa5a5 */
+    0xaf0d202c,     /* sw    t5, 0x202c(t8)  dma_gio_adrs: the fill, and the start */
+    0x8f0e204c,     /* lw    t6, 0x204c(t8)  dma_run */
+    0x31ce0040,     /* andi  t6, t6, 0x40    running */
+    0x15c0fffd,     /* bnez  t6, -3        wait for the fill */
+    0x00000000,     /* nop */
+    0x400f6800,     /* mfc0  t7, $13         Cause at completion */
+    0xad0f0040,     /* sw    t7, 0x40(t0) */
+    0x00000000,     /* nop */
+    0x00000000,     /* nop */
+    0x00000000,     /* nop */
+    0x00000000,     /* nop */
+    0x400f6800,     /* mfc0  t7, $13         Cause a while later */
+    0xad0f0044,     /* sw    t7, 0x44(t0) */
+    0xaf000164,     /* sw    zero, 0x164(t8) dma_cause: 0 */
+    0x00000000,     /* nop */
+    0x00000000,     /* nop */
+    0x00000000,     /* nop */
+    0x00000000,     /* nop */
+    0x400f6800,     /* mfc0  t7, $13         Cause after the clear */
+    0xad0f0048,     /* sw    t7, 0x48(t0) */
+    0x3c0c600d,     /* lui   t4, 0x600d */
+    0x358cf00d,     /* ori   t4, t4, 0xf00d */
+    0xad0c0000,     /* sw    t4, 0(t0)       done */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
 /* Reads Config, writes it, reads it again and stores both reads in RAM. */
 static const uint32_t config_code[] = {
     0x3c18bfa0,     /* lui   t8, 0xbfa0      kseg1 view of the controller */
@@ -138,10 +196,7 @@ static void test_map_and_reset_fetch(void)
     rmdir(dir);
 }
 
-/*
- * INT2's output reaches the processor through the MC: held back while the
- * MC's interrupt-enable bit is clear, taken as IP2 once it is set.
- */
+/* INT2's output reaches IP2 whatever the MC's interrupt-enable bit says. */
 static void test_mc_int2_wiring(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
@@ -154,14 +209,11 @@ static void test_mc_int2_wiring(void)
     qtest_writeb(qts, INT2_BASE + 0x07, 0x01);
     qtest_set_irq_in(qts, "/machine/int2", NULL, 0, 1);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
-    poll_word(qts, RAM_BASE, 0x600df00d);
+    /* The bit is clear, as the MC resets, and the interrupt is taken. */
+    poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
+    g_assert_cmphex(qtest_readl(qts, MC_BASE + 0x04) & 0x2000, ==, 0);
     /* The bank word the program stored reads back through the MC. */
     g_assert_cmphex(qtest_readl(qts, MC_BASE + 0xc4), ==, 0x3f200000);
-    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x20), ==, 0);
-
-    /* cpuctrl0: the reset value with the interrupt-enable bit (13) set. */
-    qtest_writel(qts, MC_BASE + 0x04, 0x00100012 | 0x2000);
-    poll_word(qts, RAM_BASE + 0x20, 0xe0e0e0e0);
     qtest_quit(qts);
     unlink(prom);
     rmdir(dir);
@@ -189,6 +241,26 @@ static const uint32_t gio_code[] = {
     0x1000ffff,     /* b     . */
     0x00000000,     /* nop */
 };
+
+/* A fill DMA's completion holds IP2 up until dma_cause is written 0. */
+static void test_dma_interrupt_reaches_ip2(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
+    g_autofree char *prom = write_code_prom(dir, "dma.bin", PROM_SIZE,
+                                            dma_irq_code,
+                                            ARRAY_SIZE(dma_irq_code));
+    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
+
+    poll_word(qts, RAM_BASE, 0x600df00d);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x40) & 0x400, ==, 0x400);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x44) & 0x400, ==, 0x400);
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x48) & 0x400, ==, 0);
+    /* The fill wrote its constant. */
+    g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x100), ==, 0xa5a5a5a5);
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
 
 static void test_gio_windows(void)
 {
@@ -429,6 +501,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r4000/map-and-reset-fetch",
                    test_map_and_reset_fetch);
     qtest_add_func("/sgi-indigo-r4000/mc-int2-wiring", test_mc_int2_wiring);
+    qtest_add_func("/sgi-indigo-r4000/dma-interrupt-ip2",
+                   test_dma_interrupt_reaches_ip2);
     qtest_add_func("/sgi-indigo-r4000/gio-windows", test_gio_windows);
     qtest_add_func("/sgi-indigo-r4000/config-secondary-cache",
                    test_config_secondary_cache);

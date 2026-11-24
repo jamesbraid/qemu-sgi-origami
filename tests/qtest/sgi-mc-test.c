@@ -580,11 +580,11 @@ static void test_irq_lines(void)
     g_autofree char *path = mc_path(m->qts);
 
     qtest_irq_intercept_out(m->qts, path);
-    /* INT2's lines reach the CPU only once interrupts are enabled. */
+    /* INT2's lines reach the CPU whether INT_EN is set or not. */
     qtest_set_irq_in(m->qts, path, NULL, 0, 1);
     qtest_set_irq_in(m->qts, path, NULL, 3, 1);
     for (int i = 0; i < 6; i++) {
-        g_assert_false(qtest_get_irq(m->qts, i));
+        g_assert_cmpint(qtest_get_irq(m->qts, i), ==, i == 0 || i == 3);
     }
     wr(m, MC_CPUCTRL0_OFFSET, 0x100012 | MC_CPUCTRL0_INT_EN_INPLACE);
     for (int i = 0; i < 6; i++) {
@@ -593,6 +593,8 @@ static void test_irq_lines(void)
     qtest_set_irq_in(m->qts, path, NULL, 0, 0);
     g_assert_false(qtest_get_irq(m->qts, 0));
     wr(m, MC_CPUCTRL0_OFFSET, 0x100012);
+    g_assert_true(qtest_get_irq(m->qts, 3));
+    qtest_set_irq_in(m->qts, path, NULL, 3, 0);
     g_assert_false(qtest_get_irq(m->qts, 3));
 
     /* The DMA-done line follows the cause bits while its interrupt is on. */

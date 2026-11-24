@@ -632,11 +632,16 @@ load. A reset stops it.
 Interrupt lines
 ===============
 
-Six INT2 lines enter the controller, which forwards each to the CPU while the
-interrupt-enable bit of ``cpuctrl0`` is set (*established*,
-:src:`sgi-mc-1.15-spec section 2.8`). The model has six input lines and six
-output lines, line *n* to line *n*, so the output follows the input only
-while the bit is set. Which processor interrupt each line reaches, and so
+Six INT2 lines enter the controller, which forwards each to the CPU
+(*established*, :src:`sgi-mc-1.15-spec section 2.8`). The specification ties
+the forwarding to the interrupt-enable bit of ``cpuctrl0``, but the IRIX 5.3
+graphics start-up clears that bit and still expects INT2's graphics-DMA
+interrupt in the processor's Cause register (*software expectation*: the
+shipped Entry board graphics library, per chips ``platforms/lg1`` at ``dfa44f9``).
+The model has six input lines and six output lines, line *n* to line *n*, and
+forwards them whether the bit is set or not (*approximation*: the two sources
+disagree and the bit is taken to gate only the controller's own bus-error
+interrupt; the question is open for the RE owner). Which processor interrupt each line reaches, and so
 this numbering, is *inferred* from the interrupt routing the Indigo software
 uses.
 
