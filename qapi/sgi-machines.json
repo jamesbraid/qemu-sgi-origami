@@ -1214,8 +1214,9 @@
 # @pic-rev3-enclosure-experimental:
 #     IX-brick and PX-brick software policy: the PIC register layout
 #     at revision 3, the processor byte-lane rule, the processor word
-#     view with its error-test registers, the identity low bit and
-#     64-bit direct DMA, with none of the other IP53 compatibility
+#     view with its error-test registers, the identity low bit, the
+#     reset values of control, timeout and Device 0 to 3 and 64-bit
+#     direct DMA, with none of the other IP53 compatibility
 #     behaviours, and packets carried through the enclosure's
 #     crossbar rather than a direct Bedrock peer.  Hardware remains
 #     unknown.

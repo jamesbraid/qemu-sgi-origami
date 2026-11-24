@@ -306,6 +306,12 @@ static bool pic_has_prom_registers(const SGIPICState *s)
     return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
 }
 
+/* Reset values and masks of control, timeout and Device, as the PROM checks. */
+static bool pic_has_reset_values(const SGIPICState *s)
+{
+    return pic_uses_runtime_profile(s) || pic_uses_enclosure_profile(s);
+}
+
 static bool pic_uses_linked_transport(const SGIPICState *s)
 {
     return s->linked || pic_uses_runtime_profile(s) ||
@@ -1749,11 +1755,11 @@ static void pic_write_internal(SGIPICHead *s, hwaddr addr, uint64_t value,
         pic_unsupported(s, addr, size, value, true);
         return;
     case 0x20:
-        if (pic_uses_runtime_profile(s->pic) &&
+        if (pic_has_reset_values(s->pic) &&
             (value & ~pic_widget_control_mask(s->pic))) {
             pic_unsupported(s, addr, size, value, true);
             value &= pic_widget_control_mask(s->pic);
-        } else if (!pic_uses_runtime_profile(s->pic) && (value & ~0xfULL)) {
+        } else if (!pic_has_reset_values(s->pic) && (value & ~0xfULL)) {
             pic_unsupported(s, addr, size, value, true);
             value &= 0xf;
         }
@@ -1824,13 +1830,13 @@ static void pic_write_internal(SGIPICHead *s, hwaddr addr, uint64_t value,
         }
         return;
     default:
-        if (pic_uses_runtime_profile(s->pic) &&
+        if (pic_has_reset_values(s->pic) &&
             addr >= 0x200 && addr <= 0x218 &&
             (value & ~UINT64_C(0x18583fff))) {
             pic_unsupported(s, addr, size, value, true);
             value &= UINT64_C(0x18583fff);
-        } else if (!pic_uses_runtime_profile(s->pic) &&
-                   addr >= 0x200 && addr <= 0x218 &&
+        } else if (!pic_has_reset_values(s->pic) && addr >= 0x200 &&
+                   addr <= 0x218 &&
                    (value & ~((1U << 19) | (1U << 20) | (1U << 13) |
                               (1U << 12) | (1U << 22) | 0xfff))) {
             pic_unsupported(s, addr, size, value, true);
@@ -2258,7 +2264,7 @@ static void pic_head_reset_hold(Object *obj, ResetType type)
     memset(s->set_requests, 0, sizeof(s->set_requests));
     memset(s->clear_requests, 0, sizeof(s->clear_requests));
     REG(s, 0x00) = pic_widget_identity(s);
-    if (pic_uses_runtime_profile(s->pic)) {
+    if (pic_has_reset_values(s->pic)) {
         static const uint32_t device_reset[] = {
             0x18001000, 0x18001002, 0x18001004, 0x18001005,
         };
