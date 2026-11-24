@@ -31,6 +31,9 @@ const H_STIPPLE: u32 = 0x04a4_2040;
 const H_LINE_REPEAT: u32 = 0x0464_0020;
 const H_LINE_PATTERN: u32 = 0x0484_1020;
 
+/// The sync flag of a link word; the engine does not act on it.
+const LINK_SYNC: u32 = 1 << crate::rendering_engine::link_word::sync::SHIFT;
+
 const FMT8: u32 = 0;
 const FMT16: u32 = 0x1200_0000;
 const FMT32: u32 = 0x2400_0000;
@@ -1161,6 +1164,28 @@ fn an_interrupt_flag_stops_the_engine_after_that_node() {
     r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
     assert_eq!(r.e.st.colour, 3);
     assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
+}
+
+#[test]
+fn a_sync_flag_alone_does_not_stop_the_engine() {
+    let mut r = Rig::new();
+    let a = r.node(&[H_COLOUR, 1], LINK_SYNC);
+    let b = r.node(&[H_COLOUR, 2], 0);
+    r.start(a);
+    // Both nodes ran and the ring ran dry, so this is the idle cause.
+    assert!(!r.owned(a) && !r.owned(b));
+    assert_eq!(r.e.st.colour, 2);
+    assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
+}
+
+#[test]
+fn sync_with_the_interrupt_flag_stops_like_the_interrupt_flag() {
+    let mut r = Rig::new();
+    let a = r.node(&[H_COLOUR, 1], LINK_INTERRUPT | LINK_SYNC);
+    let b = r.node(&[H_COLOUR, 2], 0);
+    r.start(a);
+    assert!(r.owned(b) && r.e.st.colour == 1);
+    assert_eq!(r.e.read(CAUSE), CAUSE_PACKET);
 }
 
 #[test]

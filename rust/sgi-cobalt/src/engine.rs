@@ -536,7 +536,9 @@ impl Engine {
             self.release(mem, base);
             executed = true;
             self.st.exec_pos = link_word::next::get(link);
-            if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
+            // Sync only orders earlier writes, which this model already
+            // finishes before the next node; it is not a stop.
+            if link & LINK_INTERRUPT != 0 {
                 self.st.cause |= CAUSE_PACKET;
                 return;
             }

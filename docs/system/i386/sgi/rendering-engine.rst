@@ -131,13 +131,21 @@ reads exactly that many units after the header (*inferred*).
 Starting at a position, the model reads the link word. A node whose owner bit
 is clear is not run. Otherwise it runs the packets, clears the owner bit in
 dword 0, which is what the driver waits for, moves to the next position and
-goes on. It stops after a node whose link word asks for an interrupt or a
-sync, setting cause bit 30, and when it reaches an unowned node after running
-at least one, setting cause bit 29 (*approximation*; what the two causes tell
-apart in hardware is *unknown*). It stops without a cause when it starts at an
-unowned node, so a driver that restarts an empty queue does not get an
-interrupt storm (*approximation*). The sync flag does nothing more than the
-interrupt flag (*approximation*).
+goes on. It stops after a node whose link word asks for an interrupt, setting
+cause bit 30, and when it reaches an unowned node after running at least one,
+setting cause bit 29. That the engine stops there and the miniport or the
+OpenGL driver restarts it is a *software expectation* (four independent
+readings of the drivers' stop handler, restart, kick and chunk count); which of
+the two causes each stop raises is an *approximation* (bit 30 for the
+interrupt flag, the one that decrements the display driver's chunk count; what
+the two causes tell apart in hardware is *unknown*). It stops without a cause
+when it starts at an unowned node, so a driver that restarts an empty queue
+does not get an interrupt storm (*approximation*). The sync flag is not a stop:
+it orders earlier writes before the node's result, which the model gives by
+finishing each node before the next (*approximation*; the drivers send it
+alone only from the occlusion-query routines, which neither wait nor restart
+the ring, and what hardware does with it is *unknown*). The readings are in
+the cobalt repository, commit ``a984c3f``.
 
 The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
