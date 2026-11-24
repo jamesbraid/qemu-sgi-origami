@@ -817,10 +817,14 @@ static DisplaySurface *sgi_scanout_surface(SGIScanout *s, uint32_t w,
 {
     pixman_image_t *image = pixman_image_create_bits(PIXMAN_x8r8g8b8, w, h,
                                                      s->frame, w * 4);
+    DisplaySurface *surface;
 
     pixman_image_set_destroy_function(image, sgi_scanout_frame_free,
                                       s->frame);
-    return qemu_create_displaysurface_pixman(image);
+    surface = qemu_create_displaysurface_pixman(image);
+    /* The surface took its own reference; drop the creator's. */
+    pixman_image_unref(image);
+    return surface;
 }
 
 /* A frame, dirty map and surface for the mode, when its size changed. */

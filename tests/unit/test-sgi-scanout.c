@@ -92,7 +92,7 @@ DisplaySurface *qemu_create_displaysurface_pixman(pixman_image_t *image)
 
     con.surface_data = (uint8_t *)pixman_image_get_data(image);
     con.placeholder = false;
-    surface->image = image;
+    surface->image = pixman_image_ref(image);
     return surface;
 }
 
