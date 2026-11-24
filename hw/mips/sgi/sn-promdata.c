@@ -173,6 +173,12 @@ static void sn_promdata_poll_cb(void *opaque)
                 continue;
             }
         }
+        /* A sample costs an exit and the BQL; handoff needs the bit clear. */
+        if (!s->fast && (qatomic_read(&s->cpu->env.active_fpu.fpr[0].d) &
+                         SN_PROM_BOOT_STATUS_CACHE_AS_RAM)) {
+            rearm = true;
+            continue;
+        }
         /*
          * A processor that is not running yet has the previous sample still
          * queued; one is enough, however long it stays stopped. Ask about
