@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * One SHub 1 at NASID 0 on a cable to a TIO's port 0, and with "peer" a second
- * SHub on its port 1. "probe" ("r,ADDR,SIZE" or "w,ADDR,SIZE,VALUE") makes one
- * system-space access: see "probe-result". "try-realize" ("REVISION,LINK",
- * "-" for unset, "m" for the link set) realizes a spare TIO: "try-result".
+ * SHub on its port 1. "with-tioca" puts a TIOCA on corelet 2. "probe"
+ * ("r,ADDR,SIZE" or "w,ADDR,SIZE,VALUE") makes one system-space access: see
+ * "probe-result". "try-realize" ("REVISION,LINK", "-" for unset, "m" for the
+ * link set) realizes a spare TIO: "try-result".
  */
 
 #include "qemu/osdep.h"
@@ -19,6 +20,7 @@
 #include "hw/ia64/sgi-sn2-nasid-target.h"
 #include "hw/ia64/sgi-tio.h"
 #include "hw/mips/sgi/net-cable.h"
+#include "hw/pci-host/sgi-tioca.h"
 #include "migration/vmstate.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/visitor.h"
@@ -33,6 +35,7 @@ typedef struct TioTestState {
 
     uint32_t revision;
     uint32_t peer;
+    uint32_t tioca;
     uint32_t probe_result;
     uint64_t probe_data;
     uint32_t try_result;
@@ -122,6 +125,16 @@ static void tio_test_init(MachineState *machine)
     qdev_prop_set_uint8(tio, "revision", st->revision);
     object_property_set_link(OBJECT(tio), "dma-memory", OBJECT(memory),
                              &error_abort);
+    if (st->tioca) {
+        DeviceState *tioca = qdev_new(TYPE_SGI_TIOCA);
+
+        object_property_add_child(OBJECT(machine), "tioca", OBJECT(tioca));
+        object_property_set_link(OBJECT(tioca), "dma-memory", OBJECT(memory),
+                                 &error_abort);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(tioca), &error_fatal);
+        object_property_set_link(OBJECT(tio), "corelet-2", OBJECT(tioca),
+                                 &error_abort);
+    }
     if (peer) {
         DeviceState *cable2 = qdev_new(TYPE_SGI_NET_CABLE);
 
@@ -163,6 +176,8 @@ static void tio_test_instance_init(Object *obj)
     object_property_add_uint32_ptr(obj, "revision", &st->revision,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "peer", &st->peer,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "with-tioca", &st->tioca,
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_str(obj, "probe", NULL, tio_test_probe);
     object_property_add_uint32_ptr(obj, "probe-result", &st->probe_result,

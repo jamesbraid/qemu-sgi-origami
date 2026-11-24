@@ -9,10 +9,11 @@ The TIO is the I/O chip of the SGI Prism's graphics module: a node on the
 NUMAlink network with an odd NASID of its own, two NUMAlink ports and room for
 up to three corelet chips behind it. The ``sgi-tio`` device
 (``hw/ia64/sgi-tio.c``) models its identity word, the node number a PROM writes
-into it, the registers a PROM touches, and the two network ports. No machine
-builds it: the device is tested on the ``x-tio-test`` fixture, which cables a
-SHub 1 at NASID 0 to its port 0 and, on request, a second SHub to its port 1.
-It is not user-creatable.
+into it, the registers a PROM touches, the two network ports, and the windows
+that reach a linked corelet. No machine builds it: the device is tested on the
+``x-tio-test`` fixture, which cables a SHub 1 at NASID 0 to its port 0 and, on
+request, a second SHub to its port 1 and a TIOCA on corelet 2. It is not
+user-creatable.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as in the SGI pages of the manual.
@@ -57,11 +58,14 @@ or with a value above 15, does not realize.
 Connections
 -----------
 
-The device has four properties and no MMIO region. ``revision`` is above.
+The device has seven properties and no MMIO region. ``revision`` is above.
 ``port0-cable`` and ``port1-cable`` are the two NUMAlink ports, each linking an
-``sgi-net-cable``. ``dma-memory`` is the machine's shared memory space, a
-required link; nothing in the device reads it, because no corelet that could
-do DMA is modelled.
+``sgi-net-cable``. ``corelet-0``, ``corelet-1`` and ``corelet-2`` optionally
+link the sysbus device each small window holds, an ``sgi-tioca`` today; the
+model uses its MMIO region 0 as the corelet's 4 GiB widget space, so the
+corelet must be realized first. ``dma-memory`` is the machine's shared memory
+space, a required link; nothing in the device reads it yet, because no corelet
+DMA is modelled.
 
 The ports are called port 0 and port 1. The SHub 2 PROM page above lists
 register-error names for the TIO under two numbered prefixes and infers, from
@@ -82,7 +86,7 @@ reaches it (*software expectation*: the PROM numbers it over the network).
 
 A request by NASID arrives with the node offset: bit 35 set is the TIO's
 register window, called the global window here (*software expectation*), and
-clear is widget space. Widget space has no window in the model and is refused.
+clear is widget space, described under Corelet windows below.
 
 A vector request from a SHub arrives at a port with the remaining route
 nibbles. A non-zero route leaves by port 0 on nibble 1 and by port 1 on nibble
@@ -151,9 +155,10 @@ are those of the chips README.
      - *inferred*
    * - ``0xb000_8800`` + 8 i, i < 8
      - ``itte``
-     - storage of all 64 bits, reset 0, no translation
+     - storage of all 64 bits, reset 0; entries 1 to 6 also translate big
+       windows 1 to 6, see Corelet windows
      - *software expectation* for the accesses, *approximation* for the
-       storage
+       storage and the translation
    * - ``0xb000_be18``
      - FPGA port credit
      - reads 0 and logs one line marked as an approximation; a write is refused
@@ -195,6 +200,38 @@ what would settle it is a hardware read of the word after that clear).
 The PROM's route words are not used to route anything: the SHubs' NASID map
 is the model's own.
 
+Corelet windows
+---------------
+
+Widget space is reached by NASID with bit 35 of the node offset clear. Below
+1 GiB it holds the small windows: corelet n, bits 29:28, owns 256 MiB at
+``n << 28`` (*software expectation*, the PROM's and Linux's use). An access
+reaches a linked corelet's MMIO region 0 at the offset within the window, at
+any width of 1 to 8 bytes, and the corelet's own answer is returned unchanged
+(a TIOCA refuses the widths it does not take). This is the only place the TIO
+passes widths through.
+
+A corelet that is not linked, which includes corelet 3, the FPGA position,
+answers an 8-byte read at the start of its window with 0 and one log line
+marked as an approximation. The PROM looks for three part numbers there and 0
+matches none (*software expectation* for the need, *approximation* for the
+value; what hardware returns is *unknown*). Every other access in that window
+fails with a decode error and the refusal line.
+
+From 1 GiB to 8 GiB the big windows are 1 GiB each, w = offset bits 32:30,
+w = 1 to 7. Window w, 1 to 6, takes ``itte`` entry w. An entry is valid when
+bit 16 is set; bits 13:12 name the corelet and bits 7:0 the corelet address in
+GiB. The access goes to the corelet at ``entry bits 7:0 << 30`` plus the
+offset within the window. An invalid entry, an unlinked corelet or a corelet
+address beyond 4 GiB fails with a decode error (*approximation*; what hardware
+does for an invalid entry is *unknown*). Window 7 and everything from 8 GiB up
+are refused on purpose: Linux says offsets above the seventh window use entry
+0, the PROM writes an entry 7 for that range with no offset bits, and neither
+reading is settled, so the choice lives in one small function. A hardware read
+through each window would settle the entry choice and entry 7. The 4 GiB limit
+is the size of the TIOCA's window (*inferred*). A TIOCA memory BAR sits 1 GiB
+up in its widget space, so it needs one valid entry before it is reachable.
+
 Absent parts and refusals
 -------------------------
 
@@ -221,6 +258,9 @@ misaligned offset or a direction it does not take fails with a bus error
    * - read of ``0x9001_0000`` or ``0x9001_0080``
      - 0
      - *inferred*
+   * - 8-byte read at the start of an unlinked corelet's window
+     - 0, one log line
+     - *approximation*; hardware *unknown*
 
 Reset and migration
 -------------------
@@ -233,10 +273,10 @@ revision are properties and do not migrate.
 Model limits
 ------------
 
-Corelet windows, the translation of widget space through ``itte``, the
-coretalk path that corelet DMA and interrupt stores take, and the delivery of
-an interrupt slot to a processor are not modelled: widget space is refused and
-``itte`` and the slot words are storage. The TIO's own error interrupt is
+The coretalk path that corelet DMA and interrupt stores take, and the delivery
+of an interrupt slot to a processor, are not modelled: the slot words are
+storage. Big window 7 and offsets from 8 GiB up are refused, and ``itte`` has
+no unmap behaviour beyond storage. The TIO's own error interrupt is
 not raised. The TIOCP, the TIOCE and the FPGA port have no model. The
 route words are storage and no routing comes from them. The revision-1 and
 revision-2 bit brackets the PROM writes around ``0xb000_8100`` are stored
@@ -264,7 +304,8 @@ the identity word for three revisions and its refusal to be written, the
 ``node_id`` read-modify-write, a NASID installed and moved by vector request
 and reached by address, the two route nibbles and a third that gets no reply,
 the link status of both ports with the cable up, down and absent, the clear of
-bit 35 in the port status word, a round trip through every storage row and the
-decode errors one word outside each run, every refusal with its log line, reset,
-a save and load that keeps the rows and moves the NASID maps, and the
-validation of the properties.
+bit 35 in the port status word, the corelet ID word and widths of a linked
+and of absent corelets, the big windows through ``itte`` and each way they
+refuse, a round trip through every storage row and the decode errors one word
+outside each run, every refusal with its log line, reset, a save and load that
+keeps the rows and moves the NASID maps, and the validation of the properties.

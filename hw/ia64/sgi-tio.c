@@ -9,6 +9,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
@@ -25,6 +26,14 @@
 #define TIO_LINK_UP             9
 #define TIO_GLOBAL_BIT          BIT_ULL(35)
 #define TIO_SLOTS               8
+#define TIO_CORELETS            3
+#define TIO_WINDOW_SHIFT        28
+#define TIO_BIG_SHIFT           30
+#define TIO_BIG_BASE            (1ULL << TIO_BIG_SHIFT)
+#define TIO_ITTE_VALID          BIT_ULL(16)
+#define TIO_ITTE_CORELET_SHIFT  12
+#define TIO_ITTE_GIB_MASK       0xff
+#define TIO_WIDGET_SIZE         (4ULL << TIO_BIG_SHIFT)
 #define TIO_STORE_WORDS         1677
 
 /* Global window offsets of the rows with a behaviour of their own. */
@@ -106,8 +115,10 @@ struct SGITIOState {
 
     uint8_t revision;
     SGINetCableState *cable[2];
+    SysBusDevice *corelet[TIO_CORELETS];
     MemoryRegion *dma_mr;
     uint64_t net_generation;
+    AddressSpace corelet_as[TIO_CORELETS];
 
     uint64_t node_id;
     uint64_t port_status[2];
@@ -196,6 +207,67 @@ static uint64_t *tio_row_word(SGITIOState *s, TioRow row, unsigned i)
     }
 }
 
+/* One access of 1 to 8 bytes at @addr in corelet @n's widget space. */
+static MemTxResult tio_corelet(SGITIOState *s, unsigned n, hwaddr offset,
+                               hwaddr addr, uint64_t *value, unsigned size,
+                               bool write)
+{
+    uint8_t bytes[8];
+    MemTxResult r;
+
+    if (n >= TIO_CORELETS || !s->corelet[n]) {
+        if (!write && size == 8 && offset == (hwaddr)n << TIO_WINDOW_SHIFT) {
+            qemu_log_mask(LOG_UNIMP, "sgi-tio: read at 0x%" HWADDR_PRIx
+                          " answered 0: no corelet linked: ID word read as 0 "
+                          "(approximation)\n", offset);
+            *value = 0;
+            return MEMTX_OK;
+        }
+        return tio_refuse(offset, size, write, *value, "no corelet linked",
+                          MEMTX_DECODE_ERROR);
+    }
+    if (addr >= TIO_WIDGET_SIZE) {
+        return tio_refuse(offset, size, write, *value,
+                          "beyond the corelet's 4 GiB", MEMTX_DECODE_ERROR);
+    }
+    stn_le_p(bytes, size, *value);
+    r = address_space_rw(&s->corelet_as[n], addr, MEMTXATTRS_UNSPECIFIED,
+                         bytes, size, write);
+    *value = r == MEMTX_OK && !write ? ldn_le_p(bytes, size) : 0;
+    return r;
+}
+
+/* Big window w, 1 to 6, takes itte entry w; entry 7 and 8 GiB up have none. */
+static int tio_big_entry(hwaddr offset)
+{
+    unsigned w = offset >> TIO_BIG_SHIFT;
+
+    return w < TIO_SLOTS - 1 ? w : -1;
+}
+
+/* Widget space: four 256 MiB corelet windows, then big windows by itte. */
+static MemTxResult tio_widget(SGITIOState *s, hwaddr offset, uint64_t *value,
+                              unsigned size, bool write)
+{
+    int e;
+    uint64_t itte;
+
+    if (offset < TIO_BIG_BASE) {
+        return tio_corelet(s, offset >> TIO_WINDOW_SHIFT, offset,
+                           offset & MAKE_64BIT_MASK(0, TIO_WINDOW_SHIFT),
+                           value, size, write);
+    }
+    e = tio_big_entry(offset);
+    if (e < 0 || !(s->itte[e] & TIO_ITTE_VALID)) {
+        return tio_refuse(offset, size, write, *value,
+                          "no valid big window entry", MEMTX_DECODE_ERROR);
+    }
+    itte = s->itte[e];
+    return tio_corelet(s, extract64(itte, TIO_ITTE_CORELET_SHIFT, 2), offset,
+                       (itte & TIO_ITTE_GIB_MASK) << TIO_BIG_SHIFT |
+                       (offset & (TIO_BIG_BASE - 1)), value, size, write);
+}
+
 /* One access by node offset (bit 35 set: the global window), host order. */
 static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
                               unsigned size, bool write)
@@ -206,9 +278,7 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
     uint64_t *word;
 
     if (!(offset & TIO_GLOBAL_BIT)) {
-        return tio_refuse(offset, size, write, in,
-                          "no corelet window: widget space is not decoded",
-                          MEMTX_DECODE_ERROR);
+        return tio_widget(s, offset, value, size, write);
     }
     row = tio_decode(offset & (TIO_GLOBAL_BIT - 1) & ~7ULL, &i);
     if (row == ROW_NONE) {
@@ -370,6 +440,34 @@ static void tio_realize(DeviceState *dev, Error **errp)
     }
     if (!s->dma_mr) {
         error_setg(errp, "sgi-tio: dma-memory is required");
+        return;
+    }
+    for (unsigned n = 0; n < TIO_CORELETS; n++) {
+        SysBusDevice *sbd = s->corelet[n];
+
+        if (sbd && (!DEVICE(sbd)->realized || sbd->num_mmio < 1)) {
+            error_setg(errp, "sgi-tio: corelet-%u must be realized and have "
+                       "an MMIO region", n);
+            return;
+        }
+    }
+    for (unsigned n = 0; n < TIO_CORELETS; n++) {
+        if (s->corelet[n]) {
+            address_space_init(&s->corelet_as[n],
+                               sysbus_mmio_get_region(s->corelet[n], 0),
+                               "sgi-tio.corelet");
+        }
+    }
+}
+
+static void tio_unrealize(DeviceState *dev)
+{
+    SGITIOState *s = SGI_TIO(dev);
+
+    for (unsigned n = 0; n < TIO_CORELETS; n++) {
+        if (s->corelet[n]) {
+            address_space_destroy(&s->corelet_as[n]);
+        }
     }
 }
 
@@ -398,6 +496,12 @@ static const Property tio_properties[] = {
                      TYPE_SGI_NET_CABLE, SGINetCableState *),
     DEFINE_PROP_LINK("port1-cable", SGITIOState, cable[1],
                      TYPE_SGI_NET_CABLE, SGINetCableState *),
+    DEFINE_PROP_LINK("corelet-0", SGITIOState, corelet[0], TYPE_SYS_BUS_DEVICE,
+                     SysBusDevice *),
+    DEFINE_PROP_LINK("corelet-1", SGITIOState, corelet[1], TYPE_SYS_BUS_DEVICE,
+                     SysBusDevice *),
+    DEFINE_PROP_LINK("corelet-2", SGITIOState, corelet[2], TYPE_SYS_BUS_DEVICE,
+                     SysBusDevice *),
     DEFINE_PROP_LINK("dma-memory", SGITIOState, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };
@@ -427,6 +531,7 @@ static void tio_class_init(ObjectClass *oc, const void *data)
 
     dc->desc = "SGI Prism TIO (NUMAlink I/O node)";
     dc->realize = tio_realize;
+    dc->unrealize = tio_unrealize;
     dc->vmsd = &tio_vmstate;
     dc->user_creatable = false;
     device_class_set_props(dc, tio_properties);

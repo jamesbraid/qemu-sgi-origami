@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  * The Prism TIO on a fixture with a SHub 1 on its port 0: identity, node
  * number, ports, storage rows and refusals, reached by vector request and by
- * NASID, plus reset, migration and property validation.
+ * NASID, the corelet and big windows, plus reset, migration and properties.
  */
 
 #include "qemu/osdep.h"
@@ -40,6 +40,11 @@
 #define PORT_STRIDE     0x2000ULL
 #define BIT35           (1ULL << 35)
 #define REVISION        2
+#define CARD            "-device sgi-bridge-dma-test,id=card,addr=0"
+#define PCI_BAR1        0x200000
+#define CARD_CONFIG     0x1010000
+#define LEGACY_WINDOW   0x8000000
+#define CARD_BAR1       0x0123456789abcdefULL
 
 static char *tmp_dir;
 static char *log_path;
@@ -404,7 +409,7 @@ static void test_refusals(void)
     REFUSED(read_at(qts, global(1, SLOT_TRIGGER + 0x300), 8, NULL),
             MEMTX_ERROR);
     REFUSED(probe(qts, true, global(1, SLOT_TRIGGER), 8, 1, NULL), MEMTX_ERROR);
-    /* Widget space is not decoded: bit 35 clear does not reach a register. */
+    /* Widget space holds no register: big window 4 has no valid entry. */
     REFUSED(read_at(qts, (1ULL << NASID_SHIFT) + IDENTITY, 8, NULL),
             MEMTX_DECODE_ERROR);
     /* These read 0 without a refusal, and the absent port says so once. */
@@ -420,6 +425,92 @@ static void test_refusals(void)
     g_assert_cmpuint(log_count("no FPGA port (approximation)"), ==, 1);
     g_assert_cmpuint(refusals(), ==, seen);
 #undef REFUSED
+    qtest_quit(qts);
+}
+
+/* A widget space address of the TIO at NASID 1. */
+static uint64_t widget(uint64_t off)
+{
+    return (1ULL << NASID_SHIFT) + off;
+}
+
+/* What a PROM does to the card behind corelet 2: place BAR 1, enable it. */
+static void place_card(QTestState *qts)
+{
+    uint64_t cfg = widget(2ULL << 28) + CARD_CONFIG;
+
+    qtest_writel(qts, cfg + 0x14, PCI_BAR1);
+    qtest_writew(qts, cfg + 0x04, 7);
+}
+
+/* Entry: bit 16 valid, 13:12 the corelet, 7:0 the widget GiB it maps. */
+#define ENTRY(corelet, gib) (1ULL << 16 | (uint64_t)(corelet) << 12 | (gib))
+
+static void test_corelets(void)
+{
+    QTestState *qts = start(",with-tioca=1", CARD);
+    uint64_t card = widget(2ULL << 28), v = 1;
+    unsigned seen = 0, refused;
+    /* Window w, 1 to 7, reads at w GiB; the BAR is 1 GiB up in the corelet. */
+    static const struct { unsigned w; uint64_t entry; } bad[] = {
+        { 1, 0 }, { 3, 2 << 12 | 1 }, { 4, ENTRY(1, 1) }, { 5, 2 << 12 | 1 },
+        { 6, ENTRY(2, 4) }, { 7, ENTRY(2, 1) },
+    };
+
+    set_nasid(qts, 1);
+    place_card(qts);
+    g_assert_cmpuint(read_at(qts, card, 8, &v), ==, MEMTX_OK);
+    g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1);
+    /* The TIOCA's own refusal of a 4-byte ID read comes back unchanged. */
+    g_assert_cmpuint(read_at(qts, card, 4, NULL), ==, MEMTX_ERROR);
+    /* Corelets 0, 1 and 3 hold nothing: an ID word of 0, and nothing else. */
+    for (unsigned n = 0; n < 4; n++) {
+        uint64_t base = widget((uint64_t)n << 28);
+
+        if (n == 2) {
+            continue;
+        }
+        g_assert_cmpuint(read_at(qts, base, 8, &v), ==, MEMTX_OK);
+        g_assert_cmphex(v, ==, 0);
+        g_assert_cmpuint(log_count("no corelet linked: ID word read as 0"), ==,
+                         ++seen);
+        g_assert_cmpuint(read_at(qts, base + 8, 8, NULL), ==,
+                         MEMTX_DECODE_ERROR);
+        g_assert_cmpuint(read_at(qts, base, 4, NULL), ==, MEMTX_DECODE_ERROR);
+        g_assert_cmpuint(probe(qts, true, base, 8, 1, NULL), ==,
+                         MEMTX_DECODE_ERROR);
+        g_assert_cmpuint(refusals(), ==, 3 * seen);
+    }
+    /* Widths reach the card as they are: BAR 1 holds 0x0123456789abcdef. */
+    card += LEGACY_WINDOW + PCI_BAR1;
+    g_assert_cmpuint(read_at(qts, card + 1, 1, &v), ==, MEMTX_OK);
+    g_assert_cmphex(v, ==, 0xcd);
+    /* A function nobody answers reads all ones, at the width asked. */
+    card = widget(2ULL << 28) + CARD_CONFIG + 0x100;
+    g_assert_cmpuint(read_at(qts, card, 2, &v), ==, MEMTX_OK);
+    g_assert_cmphex(v, ==, 0xffff);
+    g_assert_cmpuint(read_at(qts, card, 4, &v), ==, MEMTX_OK);
+    g_assert_cmphex(v, ==, 0xffffffff);
+
+    qtest_writeq(qts, global(1, ITTE + 8 * 6), ENTRY(2, 1));
+    g_assert_cmpuint(read_at(qts, widget(6ULL << 30 | PCI_BAR1), 8, &v), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(v, ==, CARD_BAR1);
+    /* No or invalid entry, unlinked corelet, past 4 GiB, entry 7. */
+    refused = refusals();
+    for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
+        qtest_writeq(qts, global(1, ITTE + 8 * bad[i].w), bad[i].entry);
+        g_assert_cmpuint(read_at(qts, widget((uint64_t)bad[i].w << 30 |
+                                             PCI_BAR1), 8, NULL), ==,
+                         MEMTX_DECODE_ERROR);
+        g_assert_cmpuint(refusals(), ==, ++refused);
+    }
+    /* Linux sends 8 GiB and up to entry 0; the model has no such entry. */
+    qtest_writeq(qts, global(1, ITTE), ENTRY(2, 1));
+    qtest_writeq(qts, global(1, ITTE + 16), ENTRY(2, 1));
+    g_assert_cmpuint(read_at(qts, widget(10ULL << 30 | PCI_BAR1), 8, NULL), ==,
+                     MEMTX_DECODE_ERROR);
+    g_assert_cmpuint(refusals(), ==, ++refused);
     qtest_quit(qts);
 }
 
@@ -524,6 +615,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tio/ports/link-status", test_link_status);
     qtest_add_func("/sgi-tio/registers/storage", test_storage);
     qtest_add_func("/sgi-tio/registers/refusals", test_refusals);
+    qtest_add_func("/sgi-tio/corelet", test_corelets);
     qtest_add_func("/sgi-tio/reset", test_reset);
     qtest_add_func("/sgi-tio/migration", test_migration);
     qtest_add_func("/sgi-tio/properties", test_properties);
