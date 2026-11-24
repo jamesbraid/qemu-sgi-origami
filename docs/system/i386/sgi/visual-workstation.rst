@@ -119,7 +119,8 @@ range registers and a local APIC.
 The machine types are ``visws320`` (one or two Pentium II, up to 1 GiB,
 board type 0) and ``visws540`` (one to four Pentium III, up to 2 GiB, board
 type 1). RAM is a multiple of 128 MiB and defaults to 128 MiB. ``-bios`` takes
-the flash image. The machines have no video, IEEE 1394 or host audio. The
+the flash image. The machines have no video or IEEE 1394. Audio plays through ``-audiodev``
+(:ref:`sgi-visws-lithium`). The
 display is the frame buffer scan-out of :ref:`sgi-visws-arsenic`. Whether the
 PROM's console is it or the first serial port, ``-serial``, follows the
 firmware environment, below.
