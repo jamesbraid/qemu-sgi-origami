@@ -101,6 +101,8 @@ pub mod prim {
 }
 
 pub const TYPE_GLYPH: u32 = 8;
+/// The colour type of the draw buffer for cached glyph text at 8 bpp.
+pub const COLOUR_TYPE_LUMINANCE8: u32 = 6;
 
 /// The descriptor the display driver draws the screen with.
 pub const FRONT_BUFFER_ID: usize = 2;
