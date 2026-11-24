@@ -5086,6 +5086,54 @@ static bool sgi_machine_create_pic_crossbar(SGIMachineState *s,
 }
 
 /*
+ * The DS1744 timekeeper an IO9 board's policy selects, backed by its nvram<N>
+ * stores; a missing pair leaves it unbacked unless @require_stores refuses.
+ */
+static DeviceState *sgi_machine_build_io9_ds1744(
+    SGIMachineState *s, const SGIModelTopology *t, const SGIModelIoBoard *board,
+    bool require_stores, Error **errp)
+{
+    SGIModelSystemTimekeeper *policy = board->system_timekeeper;
+    const char *data_name, *clock_name;
+    g_autofree char *child_name = g_strdup_printf("ds1744-%s", board->id);
+    DeviceState *rtc;
+
+    if ((board->has_ds1742 && board->ds1742) ||
+        policy->kind != SGI_MODEL_SYSTEM_TIMEKEEPER_KIND_DS1744 ||
+        policy->initial_ip27_fixture ||
+        (policy->has_year_base && policy->year_base != 0 &&
+         policy->year_base != 1968)) {
+        error_setg(errp, "IO9 board '%s' has an unsupported "
+                   "system timekeeper policy", board->id);
+        return NULL;
+    }
+    if (!sgi_machine_nvram_backing(s, t, board, NULL,
+                                   &data_name, &clock_name, errp)) {
+        return NULL;
+    }
+    if (require_stores && (!data_name || !clock_name)) {
+        error_setg(errp, "IO9 board '%s' requires its standard "
+                   "Timekeeper NVRAM and clock stores", board->id);
+        return NULL;
+    }
+    rtc = qdev_new("ds1744");
+    object_property_add_child(OBJECT(s), child_name, OBJECT(rtc));
+    object_unref(OBJECT(rtc));
+    if ((policy->has_year_base &&
+         !object_property_set_uint(OBJECT(rtc), "fresh-year-base",
+                                   policy->year_base, errp)) ||
+        (data_name &&
+         !object_property_set_str(OBJECT(rtc), "drive", data_name, errp)) ||
+        (clock_name &&
+         !object_property_set_str(OBJECT(rtc), "clock-drive", clock_name,
+                                  errp)) ||
+        !sysbus_realize(SYS_BUS_DEVICE(rtc), errp)) {
+        return NULL;
+    }
+    return rtc;
+}
+
+/*
  * An outer PIC of an IX-brick or PX-brick: its own widget on one link
  * to the middle PIC's crossbar port the cable meets, under the same head
  * policy. It is linked before it realizes, so its packets enter the
@@ -5124,6 +5172,7 @@ static bool sgi_machine_instantiate_enclosure_pic(
     /* An IX-brick's IO9 parts sit on this PIC's head, as the record gives. */
     if (record->pci_functions) {
         g_autofree const SGIModelNode **nodes = NULL;
+        MemoryRegion *rtc_clock = NULL;
         size_t node_count;
 
         nodes = sgi_model_node_array(t->nodes, &node_count);
@@ -5132,11 +5181,20 @@ static bool sgi_machine_instantiate_enclosure_pic(
                        "does not have", t->name);
             return false;
         }
+        if (record->system_timekeeper) {
+            DeviceState *rtc = sgi_machine_build_io9_ds1744(s, t, record,
+                                                           false, errp);
+
+            if (!rtc) {
+                return false;
+            }
+            rtc_clock = sysbus_mmio_get_region(SYS_BUS_DEVICE(rtc), 0);
+        }
         for (const SGIModelPciFunctionList *entry = record->pci_functions;
              entry; entry = entry->next) {
             if (!sgi_machine_build_io9_function(
                     s, t, record, entry->value, SGI_PIC(pic),
-                    attachment->node_index, NULL, false, errp)) {
+                    attachment->node_index, rtc_clock, false, errp)) {
                 return false;
             }
         }
@@ -5978,40 +6036,8 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
             continue;
         }
         if (board->system_timekeeper) {
-            SGIModelSystemTimekeeper *policy = board->system_timekeeper;
-            const char *data_name, *clock_name;
-            g_autofree char *child_name = g_strdup_printf(
-                "ds1744-%s", board->id);
-
-            if ((board->has_ds1742 && board->ds1742) ||
-                policy->kind != SGI_MODEL_SYSTEM_TIMEKEEPER_KIND_DS1744 ||
-                policy->initial_ip27_fixture ||
-                (policy->has_year_base && policy->year_base != 0 &&
-                 policy->year_base != 1968)) {
-                error_setg(errp, "IO9 board '%s' has an unsupported "
-                           "system timekeeper policy", board->id);
-                return false;
-            }
-            if (!sgi_machine_nvram_backing(s, t, board, NULL,
-                                           &data_name, &clock_name, errp)) {
-                return false;
-            }
-            if (!data_name || !clock_name) {
-                error_setg(errp, "IO9 board '%s' requires its standard "
-                           "Timekeeper NVRAM and clock stores", board->id);
-                return false;
-            }
-            rtc = qdev_new("ds1744");
-            object_property_add_child(OBJECT(s), child_name, OBJECT(rtc));
-            object_unref(OBJECT(rtc));
-            if ((policy->has_year_base &&
-                 !object_property_set_uint(OBJECT(rtc), "fresh-year-base",
-                                           policy->year_base, errp)) ||
-                !object_property_set_str(OBJECT(rtc), "drive", data_name,
-                                         errp) ||
-                !object_property_set_str(OBJECT(rtc), "clock-drive",
-                                         clock_name, errp) ||
-                !sysbus_realize(SYS_BUS_DEVICE(rtc), errp)) {
+            rtc = sgi_machine_build_io9_ds1744(s, t, board, true, errp);
+            if (!rtc) {
                 return false;
             }
             rtc_clock = sysbus_mmio_get_region(SYS_BUS_DEVICE(rtc), 0);
@@ -9416,9 +9442,10 @@ static bool sgi_machine_preflight_io_descriptors(
 
         if (board->system_timekeeper &&
             board->system_timekeeper->kind ==
-            SGI_MODEL_SYSTEM_TIMEKEEPER_KIND_DS1744 && !io9) {
+            SGI_MODEL_SYSTEM_TIMEKEEPER_KIND_DS1744 && !io9 &&
+            board->preset != SGI_MODEL_IO_BOARD_PRESET_PIC) {
             error_setg(errp, "DS1744 timekeeper is only supported on IO9 "
-                       "boards (found '%s')", board->id);
+                       "and enclosure PIC boards (found '%s')", board->id);
             return false;
         }
 

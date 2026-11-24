@@ -464,7 +464,9 @@
                 "oneOf": [
                   {
                     "required": ["year_base"],
-                    "properties": { "kind": { "const": "m48t35-compatible" } }
+                    "properties": {
+                      "kind": { "enum": ["m48t35-compatible", "ds1744"] }
+                    }
                   },
                   {
                     "not": { "required": ["year_base"] },
@@ -473,7 +475,7 @@
                 ],
                 "properties": {
                   "kind": {
-                    "enum": ["m48t35-compatible", "ds1685"]
+                    "enum": ["m48t35-compatible", "ds1744", "ds1685"]
                   },
                   "year_base": {
                     "const": 1968

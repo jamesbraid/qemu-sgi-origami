@@ -13102,6 +13102,69 @@ static void test_origin3200_pxbrick(void)
     g_unlink(prom);
 }
 
+static void ixbrick_write(QTestState *qts, unsigned int cpu, uint64_t address,
+                          uint64_t value, unsigned int size)
+{
+    uint8_t bytes[8];
+
+    for (unsigned int i = 0; i < size; i++) {
+        bytes[i] = value >> (8 * (size - 1 - i));
+    }
+    g_assert_true(qtest_memwrite_cpu(qts, cpu, address, bytes, size));
+}
+
+static uint8_t ixbrick_readb(QTestState *qts, unsigned int cpu,
+                             uint64_t address)
+{
+    uint8_t byte;
+
+    g_assert_true(qtest_memread_cpu(qts, cpu, address, &byte, 1));
+    return byte;
+}
+
+/*
+ * The IX-brick's IOC4, behind the lower PIC (widget 12) of the node @cpu
+ * sits on, answers a byte read in its timekeeper window and its clock
+ * counts the virtual seconds the test steps. Returns false when no IOC4
+ * answers there, so a caller can probe for the node.
+ */
+static bool ixbrick_timekeeper_runs(QTestState *qts, unsigned int cpu)
+{
+    const uint64_t io = UINT64_C(0x20000000000);
+    const uint64_t widget = io + 12 * UINT64_C(0x1000000);
+    const uint64_t config = widget + 0x20000 + 1 * 0x1000;
+    const uint64_t memory = io + 0x20000000 + 0x01000000;
+    uint32_t id = 0;
+
+    if (!nasid_test_cpu_readl(qts, cpu, config, &id) || id != 0x100a10a9) {
+        return false;
+    }
+    ixbrick_write(qts, cpu, widget + 0x20, 12, 8);
+    ixbrick_write(qts, cpu, widget + 0x80, (UINT64_C(15) << 20) | 1, 8);
+    ixbrick_write(qts, cpu, io + UINT64_C(0x1400160), (UINT64_C(12) << 8) | 2,
+                  8);
+    ixbrick_write(qts, cpu, config + 4, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER,
+                  4);
+    ixbrick_write(qts, cpu, config + 0x10, 0x01000000, 4);
+    /* Set the time to 00 seconds, then let it run. */
+    ixbrick_write(qts, cpu, memory + 0x87ff8, 0x80, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ff9, 0x00, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ffa, 0x00, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ffb, 0x10, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ffc, 0x02, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ffd, 0x25, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ffe, 0x09, 1);
+    ixbrick_write(qts, cpu, memory + 0x87fff, 0x26, 1);
+    ixbrick_write(qts, cpu, memory + 0x87ff8, 0x00, 1);
+    g_assert_cmphex(ixbrick_readb(qts, cpu, memory + 0x87ff9), ==, 0x00);
+    qtest_clock_step(qts, 3 * NANOSECONDS_PER_SECOND);
+    g_assert_cmphex(ixbrick_readb(qts, cpu, memory + 0x87ff9), ==, 0x03);
+    /* The NVRAM below the clock keeps a byte. */
+    ixbrick_write(qts, cpu, memory + 0x80001, 0x5a, 1);
+    g_assert_cmphex(ixbrick_readb(qts, cpu, memory + 0x80001), ==, 0x5a);
+    return true;
+}
+
 /*
  * The Origin 3200 with an IX-brick on the second C-brick: the PX-brick's
  * enclosure plus the IO9 behind widget 12 (bricks.rst, ixbrick).
@@ -13118,11 +13181,12 @@ static void test_origin3200_ixbrick(void)
         { 3, "d3-f0", "qlogic-isp12160" },
         { 4, "d4-f0", "bcm570x" },
     };
+    bool timekeeper = false;
     QTestState *qts;
 
     qts = qtest_initf("-M origin3000,topology=origin3200-with-ixbrick "
                       "-cpu R12000 -smp 8 -m 8192 -bios %s -nodefaults "
-                      "-display none -S", prom);
+                      "-rtc clock=vm -display none -S", prom);
     g_assert_cmpstr(qom_get_str(qts, "/machine/module2/l1", "brick-type"), ==,
                     "ixbrick");
     g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "ixbrick-wc"),
@@ -13144,6 +13208,12 @@ static void test_origin3200_ixbrick(void)
     /* The outer PIC without the IO9 carries no function. */
     g_assert_cmpstr(qom_child_type(qts, "/machine/module2", "ixbrick-wd"),
                     ==, "sgi-pic");
+    g_assert_cmpstr(qom_child_type(qts, "/machine", "ds1744-ixbrick-wc"), ==,
+                    "ds1744");
+    for (unsigned int cpu = 0; cpu < 8 && !timekeeper; cpu++) {
+        timekeeper = ixbrick_timekeeper_runs(qts, cpu);
+    }
+    g_assert_true(timekeeper);
     qtest_quit(qts);
     g_unlink(prom);
 }
@@ -13169,7 +13239,7 @@ static void test_origin3900_ixbrick(void)
 
     qts = qtest_initf("-M origin3000,topology=origin3900-with-ixbrick "
                       "-cpu R16000 -smp 16 -m 8192 -bios %s -nodefaults "
-                      "-display none -S", prom);
+                      "-rtc clock=vm -display none -S", prom);
     g_assert_cmpstr(qom_get_str(qts, "/machine/module1/l1", "brick-type"), ==,
                     "ixbrick");
     g_assert_cmpstr(qom_get_str(qts, "/machine/module0/l1", "io-peer"), ==,
@@ -13182,6 +13252,9 @@ static void test_origin3900_ixbrick(void)
                         parts[i].type);
     }
     g_assert_null(qom_child_type(qts, "/machine", "io9-ixbrick-wc-d2-f0"));
+    g_assert_cmpstr(qom_child_type(qts, "/machine", "ds1744-ixbrick-wc"), ==,
+                    "ds1744");
+    g_assert_true(ixbrick_timekeeper_runs(qts, 0));
     g_assert_true(qtest_qom_get_bool(qts, "/machine/node0/bedrock",
                                      "xio-peer"));
     for (unsigned int w = 0xc; w <= 0xf; w++) {

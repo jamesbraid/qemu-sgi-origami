@@ -841,8 +841,8 @@ it. :doc:`hardware/timekeepers` describes both parts. The Origin 3900 IP53
 and IP59 topologies (``origin3900-ip53``, ``origin3900-ip59`` and
 ``origin3900-memory-node``) have no IOC4. Their I-brick IO7 carries an
 M48T35-compatible clock instead (:doc:`hardware/timekeepers`). The IOC4 of
-``origin3900-with-ixbrick`` is on its IX-brick's IO9, which has no
-timekeeper (:ref:`sgi-sn-origin3900-ixbrick`).
+``origin3900-with-ixbrick`` is on its IX-brick's IO9, which the model gives
+the same DS1744-compatible timekeeper (:ref:`sgi-sn-origin3900-ixbrick`).
 
 .. _sgi-ip53-io-profile:
 

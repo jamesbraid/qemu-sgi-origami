@@ -138,6 +138,18 @@ layer:
             board (030-1812-002) with that tuple prints, so borrowed across
             products; the table row carries machine type 2 where this block
             stores 0. No Cx-brick flash block has been captured.
+        system_timekeepers:
+          ixbrick-wc:
+            kind: ds1744
+            year_base: 1968
+            initial_ip27_fixture: false
+            provenance: derived
+            sources: [qemu:docs/system/mips/sgi/hardware/ioc4.rst, "qemu:hw/mips/sgi/models/layers/modules/ip53-origin350-module.yaml"]
+            notes: >-
+              An approximation: the Origin 350 and Tezro IO9's timekeeper
+              mapped on the IX-brick's IO9 so the PROM and IRIX find a
+              time-of-day chip. Whether a real IX-brick IO9 carries one is
+              unknown.
         # The router answers the model's synthetic diagnostics, which no
         # hardware record settles.
         synthetic_router_diagnostics: true

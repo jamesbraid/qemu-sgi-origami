@@ -2008,8 +2008,11 @@ node; that path and the experimental PIC profile check are unchanged. Not
 modelled: the daughtercard, the brick's other five buses and eleven free
 slots, external SCSI, and which of XIO 10 and 11 an IP35 or IP53 uses
 (*unknown*). Whether the IX-brick's IO9 carries a timekeeper behind its
-IOC4 is also *unknown*: no source read says so, so the model fits none and
-the IOC4's byte-bus window at ``0x80000`` is left unserved. The module letter is unknown for the same reason as the
+IOC4 is *unknown*: no source read says so. The model fits the Origin 350 and
+Tezro IO9's 32 KiB DS1744-compatible part at the IOC4's byte-bus window
+(``0x80000``), backed by an ``nvram`` store, an *approximation*: without it the
+stock PROM's 2.7 million byte reads of that window fail on the model, and
+the guest finds no time-of-day chip. The module letter is unknown for the same reason as the
 PX-brick's, and the L1's ``=`` is a *software expectation*.
 
 .. _sgi-sn-origin3900-ixbrick:
@@ -2050,9 +2053,11 @@ control and Device 0 to 3 that the enclosure profile loads
 profile answers the 4-byte register accesses of the PIC's processor word
 view, as the IP53 runtime profiles do, and the PROM's device-window writes
 are among them, and it sets the identity bit the PROM requires (*inferred*;
-:ref:`sgi-pic-word-view`). IRIX has not been started on this topology. As
-on the Origin 3200 offering, the IO9 has no timekeeper, so the topology has
-no NVRAM store.
+:ref:`sgi-pic-word-view`). IRIX 6.5.30 on the model reaches its login
+prompt with the right date and lists 16 R16000 CPUs in ``hinv`` (*observed*,
+a model run). As on the Origin 3200 offering, the IO9 carries the
+DS1744-compatible timekeeper above, so the topology has an NVRAM store with
+its clock record.
 
 Not modelled: a second I/O brick on one Cx-brick. The Cx-brick's L1 links
 one attached I/O brick, and with two the last one cabled is the one every
