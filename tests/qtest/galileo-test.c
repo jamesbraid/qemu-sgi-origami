@@ -459,10 +459,17 @@ static uint64_t st(void)
 #define COUNT(v)    ((v) >> 33 & 0x7fff)
 #define PARITY(v)   ((v) >> 32 & 1)
 
-static void dma_request(void)
+#define LIST_FIRST (1ULL << 48)
+
+static void dma_request_with(uint64_t bits)
 {
     gio_wr(CH1 + CH_START_OFFSET, START);
-    gio_wr(CH1 + CH_PAGE_LIST, GIO_RAM + 0x120000);
+    gio_wr(CH1 + CH_PAGE_LIST, (GIO_RAM + 0x120000) | bits);
+}
+
+static void dma_request(void)
+{
+    dma_request_with(0);
 }
 
 /* A request's events, the field counter and parity, and its frame. */
@@ -490,30 +497,25 @@ static void test_dma_transfer(void)
     gio_wr(CH1 + CH_STATUS, EVENTS(v));
     dma_request();
 
-    /* A vertical marked as the start, a plain one, then the end alone. */
+    /* A vertical marked as the start, then the end alone. */
     qtest_clock_step(qts, FIELD_NS);
     v = st();
     g_assert_cmphex(EVENTS(v), ==, 0x23);
     g_assert_cmpuint(COUNT(v), ==, count + 1);
     g_assert_cmpuint(PARITY(v), ==, (count + 1) & 1);
     gio_wr(CH1 + CH_STATUS, EVENTS(v));
-    qtest_clock_step(qts, FIELD_NS);
-    v = st();
-    g_assert_cmphex(EVENTS(v), ==, 0x1);
-    g_assert_cmpuint(COUNT(v), ==, count + 2);
-    gio_wr(CH1 + CH_STATUS, EVENTS(v));
     g_assert_cmpuint(sink_get("frames"), ==, 0);
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     v = st();
     g_assert_cmphex(EVENTS(v), ==, 0x8);
-    g_assert_cmpuint(COUNT(v), ==, count + 2);
+    g_assert_cmpuint(COUNT(v), ==, count + 1);
     g_assert_cmpuint(v >> 16 & 0x7ff, ==, 8);
     g_assert_cmpuint(sink_get("frames"), ==, 1);
     gio_wr(CH1 + CH_STATUS, EVENTS(v));
     qtest_clock_step(qts, FIELD_NS / 2);
     v = st();
     g_assert_cmphex(EVENTS(v), ==, 0x1);
-    g_assert_cmpuint(COUNT(v), ==, count + 3);
+    g_assert_cmpuint(COUNT(v), ==, count + 2);
     for (int i = 0; i < 2000 &&
          sink_get("written") < hdr + 6 + 16 * 16 * 2; i++) {
         g_usleep(5000);
@@ -580,10 +582,8 @@ static void test_dma_error(void)
     dma_prepare(NULL);
     gio_wr(CH1 + CH_START_OFFSET, 0);
     gio_wr(CH1 + CH_PAGE_LIST, 0x40000000);
-    for (unsigned i = 0; i < 2; i++) {
-        qtest_clock_step(qts, FIELD_NS);
-        gio_wr(CH1 + CH_STATUS, EVENTS(st()));
-    }
+    qtest_clock_step(qts, FIELD_NS);
+    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x100);
     qtest_quit(qts);
@@ -615,12 +615,12 @@ static void test_dma_grid(void)
     qtest_clock_step(qts, FIELD_NS);
     gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     dma_request();
-    qtest_clock_step(qts, 2 * FIELD_NS);
-    v = st();
-    count = COUNT(v);
-    gio_wr(CH1 + CH_STATUS, EVENTS(v));
+    qtest_clock_step(qts, FIELD_NS);
+    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
-    g_assert_cmphex(EVENTS(st()), ==, 0x8);
+    v = st();
+    g_assert_cmphex(EVENTS(v), ==, 0x8);
+    count = COUNT(v);
 
     /* The end is not cleared at the next field, so no vertical comes. */
     qtest_clock_step(qts, FIELD_NS / 2);
@@ -646,19 +646,17 @@ static void test_dma_masked_end(void)
     gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     dma_request();
     qtest_clock_step(qts, FIELD_NS);
-    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
-    qtest_clock_step(qts, FIELD_NS);
-    g_assert_cmphex(EVENTS(st()), ==, 0x1);
+    g_assert_cmphex(EVENTS(st()), ==, 0x23);
     gio_wr(CH1 + CH_INT_ENABLE, 0x2f1a);
     qtest_clock_step(qts, FIELD_NS);
-    g_assert_cmphex(EVENTS(st()), ==, 0x1);
-    gio_wr(CH1 + CH_STATUS, 0x1);
+    g_assert_cmphex(EVENTS(st()), ==, 0x23);
+    gio_wr(CH1 + CH_STATUS, 0x23);
     qtest_clock_step(qts, FIELD_NS / 8);
     g_assert_cmphex(EVENTS(st()), ==, 0x8);
     qtest_quit(qts);
 }
 
-/* A migration between the second vertical and its end keeps both. */
+/* A migration between the start vertical and its end keeps both. */
 static void test_dma_migrate(void)
 {
     g_autofree char *dir = g_dir_make_tmp("galileo-migrate-XXXXXX", NULL);
@@ -674,11 +672,10 @@ static void test_dma_migrate(void)
     gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     dma_request();
     qtest_clock_step(qts, FIELD_NS);
-    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
-    qtest_clock_step(qts, FIELD_NS);
     v = st();
-    g_assert_cmphex(EVENTS(v), ==, 0x1);
+    g_assert_cmphex(EVENTS(v), ==, 0x23);
     count = COUNT(v);
+    gio_wr(CH1 + CH_STATUS, EVENTS(v));
 
     to = launch("-device sgi-galileo,slot=widget-10,id=galileo "
                 "-incoming defer");
@@ -688,10 +685,7 @@ static void test_dma_migrate(void)
     sgi_migrate_resume(to);
     qts = to;
 
-    v = st();
-    g_assert_cmphex(EVENTS(v), ==, 0x1);
-    g_assert_cmpuint(COUNT(v), ==, count);
-    gio_wr(CH1 + CH_STATUS, 0x1);
+    g_assert_cmphex(EVENTS(st()), ==, 0);
     /* The end timer and the field timer both resume. */
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     v = st();
@@ -760,11 +754,11 @@ static void pixel_near(const uint8_t *f, unsigned x, unsigned y,
 }
 
 /* One request to its end of DMA, clearing each event as the driver does. */
-static void run_request(void)
+static void run_request_with(uint64_t bits)
 {
     bool end = false;
 
-    dma_request();
+    dma_request_with(bits);
     for (int i = 0; i < 24 && !end; i++) {
         uint64_t ev;
 
@@ -776,6 +770,11 @@ static void run_request(void)
         }
     }
     g_assert_true(end);
+}
+
+static void run_request(void)
+{
+    run_request_with(0);
 }
 
 /* The events and counters are playback's; the bytes land at the end. */
@@ -798,17 +797,12 @@ static void test_capture_transfer(void)
     g_assert_cmphex(EVENTS(v), ==, 0x23);
     g_assert_cmpuint(COUNT(v), ==, count + 1);
     gio_wr(CH1 + CH_STATUS, EVENTS(v));
-    qtest_clock_step(qts, FIELD_NS);
-    v = st();
-    g_assert_cmphex(EVENTS(v), ==, 0x1);
-    g_assert_cmpuint(COUNT(v), ==, count + 2);
-    gio_wr(CH1 + CH_STATUS, EVENTS(v));
     qtest_memread(qts, DATA + START, f, 1);
     g_assert_cmphex(f[0], ==, SENTINEL);
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     v = st();
     g_assert_cmphex(EVENTS(v), ==, 0x8);
-    g_assert_cmpuint(COUNT(v), ==, count + 2);
+    g_assert_cmpuint(COUNT(v), ==, count + 1);
     gio_wr(CH1 + CH_STATUS, EVENTS(v));
 
     frame_read(f);
@@ -831,6 +825,34 @@ static void test_capture_transfer(void)
                   1);
     g_assert_cmphex(before, ==, SENTINEL);
     g_assert_cmphex(after, ==, SENTINEL);
+    qtest_quit(qts);
+}
+
+/*
+ * A buffer's pair of requests, the first list marked with bit 48, shows one
+ * frame; the next buffer's request shows the next. A lone request with no
+ * mark steps the source by itself.
+ */
+static void test_capture_pair(void)
+{
+    uint8_t f[FRAME_BYTES];
+
+    start_video();
+    capture_prepare(NULL);
+    run_request_with(LIST_FIRST);
+    frame_read(f);
+    pixel_is(f, 2, 7, 0x00, 0xff, 0xff);
+    run_request();
+    frame_read(f);
+    pixel_is(f, 0, 7, 0x80, 0x80, 0x80);
+    pixel_is(f, 2, 7, 0x00, 0xff, 0xff);
+    run_request();
+    frame_read(f);
+    pixel_is(f, 2, 7, 0x80, 0x80, 0x80);
+    pixel_is(f, 0, 7, 0xff, 0xff, 0xff);
+    run_request();
+    frame_read(f);
+    pixel_is(f, 4, 7, 0x80, 0x80, 0x80);
     qtest_quit(qts);
 }
 
@@ -898,10 +920,8 @@ static void test_capture_error(void)
     capture_prepare(NULL);
     gio_wr(CH1 + CH_START_OFFSET, 0);
     gio_wr(CH1 + CH_PAGE_LIST, 0x40000000);
-    for (unsigned i = 0; i < 2; i++) {
-        qtest_clock_step(qts, FIELD_NS);
-        gio_wr(CH1 + CH_STATUS, EVENTS(st()));
-    }
+    qtest_clock_step(qts, FIELD_NS);
+    gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x200);
     qtest_quit(qts);
@@ -915,10 +935,8 @@ static void test_capture_stride_small(void)
         capture_prepare(NULL);
         gio_wr(CH1 + CH_STRIDE, stride);
         dma_request();
-        for (unsigned i = 0; i < 2; i++) {
-            qtest_clock_step(qts, FIELD_NS);
-            gio_wr(CH1 + CH_STATUS, EVENTS(st()));
-        }
+        qtest_clock_step(qts, FIELD_NS);
+        gio_wr(CH1 + CH_STATUS, EVENTS(st()));
         qtest_clock_step(qts, FIELD_NS / 2 + 1000);
         g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x200);
         qtest_quit(qts);
@@ -1018,7 +1036,7 @@ static void test_playback_no_write(void)
     }
 }
 
-/* A migration between the second vertical and the end keeps the frame count. */
+/* A migration between the start vertical and the end keeps the frame count. */
 static void test_capture_migrate(void)
 {
     g_autofree char *dir = g_dir_make_tmp("galileo-capmig-XXXXXX", NULL);
@@ -1034,9 +1052,6 @@ static void test_capture_migrate(void)
     dma_request();
     qtest_clock_step(qts, FIELD_NS);
     gio_wr(CH1 + CH_STATUS, EVENTS(st()));
-    qtest_clock_step(qts, FIELD_NS);
-    g_assert_cmphex(EVENTS(st()), ==, 0x1);
-    gio_wr(CH1 + CH_STATUS, 0x1);
 
     to = launch("-device sgi-galileo,slot=widget-10,id=galileo "
                 "-incoming defer");
@@ -1060,17 +1075,19 @@ static void test_capture_migrate(void)
 
 /*
  * The driver's cadence, as the status reads see it: a request is a start
- * vertical (0x23), a plain vertical (0x01) and its own end of DMA (0x08),
- * then the next queued request's start vertical. The next request is queued
- * on seeing the start vertical, so the queue is two deep. No vertical comes
- * while a request is in flight except that one, and the end never rides one.
+ * vertical (0x23) and its own end of DMA (0x08) half a field later, then the
+ * next queued request's start vertical a field after the first. The next
+ * request is queued on seeing the start vertical, so the queue is two deep.
+ * The driver queues a frame buffer as two requests, one per field, and
+ * counts two ends before it completes the buffer. No other vertical comes
+ * while a request is in flight, and the end never rides one.
  */
 static void cadence(bool capture)
 {
-    static const uint64_t want[] = { 0x23, 0x01, 0x08, 0x23, 0x01, 0x08 };
+    static const uint64_t want[] = { 0x23, 0x08, 0x23, 0x08 };
     uint8_t f[FRAME_BYTES];
     uint64_t v = 0, last_count = 0;
-    unsigned n = 0;
+    unsigned n = 0, steps = 0;
 
     start_video();
     if (capture) {
@@ -1085,6 +1102,7 @@ static void cadence(bool capture)
         uint64_t ev;
 
         qtest_clock_step(qts, FIELD_NS / 4);
+        steps++;
         v = st();
         ev = EVENTS(v);
         if (!ev) {
@@ -1094,9 +1112,9 @@ static void cadence(bool capture)
         if (want[n] == 0x23) {
             if (n == 0) {
                 dma_request();
+            } else {
+                g_assert_cmpuint(COUNT(v), ==, last_count + 1);
             }
-        } else if (want[n] == 0x01) {
-            g_assert_cmpuint(COUNT(v), ==, last_count + 1);
         } else {
             g_assert_cmpuint(COUNT(v), ==, last_count);
         }
@@ -1105,6 +1123,8 @@ static void cadence(bool capture)
         n++;
     }
     g_assert_cmpuint(n, ==, G_N_ELEMENTS(want));
+    /* Start on the next field, end half a field on, one request per field. */
+    g_assert_cmpuint(steps, <=, 11);
     if (capture) {
         /* Two requests, two frames: the box has stepped once. */
         frame_read(f);
@@ -1153,6 +1173,7 @@ static const struct {
     { "dma-migrate", test_dma_migrate },
     { "capture-transfer", test_capture_transfer },
     { "capture-frames", test_capture_frames },
+    { "capture-pair", test_capture_pair },
     { "capture-stop", test_capture_stop },
     { "capture-abort", test_capture_abort },
     { "capture-error", test_capture_error },

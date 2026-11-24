@@ -500,7 +500,10 @@ static bool gal_request_run(GalState *s, unsigned c, const GalReq *rq)
         off = 0;
     }
     if (capture) {
-        s->capture_frame++;
+        /* A buffer's first list carries bit 48: one frame per pair. */
+        if (!(rq->page_list >> 48 & 1)) {
+            s->capture_frame++;
+        }
     } else {
         gal_put_frame(s, buf, stride, lines);
     }
@@ -597,7 +600,7 @@ static void gal_dma_end_timer(void *opaque)
     }
 }
 
-/* A request is a start vertical, a plain one, then its end: two fields. */
+/* A request is a start vertical, then its end half a field later. */
 static void gal_dma_tick(void *opaque)
 {
     GalState *s = opaque;
@@ -620,18 +623,16 @@ static void gal_dma_tick(void *opaque)
             continue;
         }
         CH_R(ch, CH_STATUS) |= CH_ST_FIELD;
-        if (ch->active) {
-            ch->ending = true;
-            timer_mod(s->end_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                                    s->field_period_ns / 2);
-        } else if (ch->queued) {
+        if (!ch->active && ch->queued) {
             ch->cur = ch->next;
             ch->queued = false;
-            ch->active = true;
+            ch->active = ch->ending = true;
             CH_R(ch, CH_STATUS) |= CH_ST_START | CH_ST_CONSUMED;
             if (CH_R(ch, CH_TRIGGER) == 1) {
                 CH_R(ch, CH_STATUS) |= CH_ST_TRIGGER;
             }
+            timer_mod(s->end_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                    s->field_period_ns / 2);
         }
     }
     gal_irq_update(s);

@@ -305,38 +305,56 @@ status back clears only the events. The counter fields are not events.
 The driver checks the order of the events in each channel (*software
 expectation*): per request, a vertical with bit 5 (status ``0x21``; the model
 adds bit 1 as the descriptor boundary, ``0x23``, and bit 4 when the trigger
-register holds 1, ``0x33``, *approximation*), then a plain vertical
-(``0x01``), then an end of DMA (``0x08``) as its own interrupt before the next
-vertical. An end of DMA that arrives with a vertical (``0x09``), a vertical
-while one is in flight, or an end of DMA with no start before it makes the
-driver abort and set the channel up again. The model keeps them apart: the end
-of DMA is raised half a field after the second vertical, once the guest has
-cleared the vertical, and the next vertical is held back until the end of DMA
-has been cleared, so a slow guest stretches a field (*approximation*). Bit 8
-rides on the end of DMA when the transfer cannot be read (*approximation*: the
-error bits' meaning is *unknown*). The end of DMA waits for the vertical to be
-cleared even when the guest has masked its enable bit, so ``0x09`` is never
-read. Bit 2 and the other bits are never set. GIO line 4 is held high while
-any channel has a status bit that its interrupt enable allows, and falls when
-the guest has cleared them (*approximation*: the line's type is *unknown*; the
-Bridge sends an interrupt on each rising edge).
+register holds 1, ``0x33``, *approximation*), then an end of DMA (``0x08``) as
+its own interrupt before the next vertical. A plain vertical (``0x01``)
+between the two is accepted once; the model sends none, and Smoke 5.0 runs
+without it (*software expectation*: whether the driver needs one in other
+modes is *unknown*). An end of DMA that arrives with a vertical (``0x09``), a
+second vertical while one is in flight, or an end of DMA with no start before
+it makes the driver abort and set the channel up again. The model keeps them
+apart: the end of DMA is raised half a field after the start vertical, once
+the guest has cleared the vertical, and the next vertical is held back until
+the end of DMA has been cleared, so a slow guest stretches a field
+(*approximation*). Bit 8 rides on the end of DMA when the transfer cannot be
+read (*approximation*: the error bits' meaning is *unknown*). The end of DMA
+waits for the vertical to be cleared even when the guest has masked its enable
+bit, so ``0x09`` is never read. Bit 2 and the other bits are never set. GIO
+line 4 is held high while any channel has a status bit that its interrupt
+enable allows, and falls when the guest has cleared them (*approximation*: the
+line's type is *unknown*; the Bridge sends an interrupt on each rising edge).
 
-A request starts on the first field after it is queued, takes two fields
-and the next queued request starts on the third (*approximation*: the real
-timing follows the signal; a triggered start waits for no event). The transfer
-reads the page list: 8-byte entries, the low 32 bits of each a GIO address
-shifted right by 14, so a page is 16 KiB (*inferred*: the driver sets the
-16 KiB page size in the system mode, and the pages read back as the clip's
-frame). Smoke 5.0 queued lists of 86 entries for a 1,399,680-byte frame at
-stride 2880 (*software expectation*); the model reads only the entries the
-three-byte pixels need, 65 for a 720 by 486 frame that starts near the top
-of a page. Bits 63:32 are zero except in the last entry, which the driver
-gives ``0xf`` there (*unknown*, ignored). The list may hold up to 2048
-entries; a longer link to a further page is not followed. The pages are
-read through the Bridge's GIO translation, so the direct map and the
-translation entries the guest set apply. The Bridge's byte swapping for
-the slot is not applied (*approximation*: the swap setting the driver
-chooses is *unknown*).
+A request starts on the first field after it is queued, ends half a field into
+it and the next queued request starts on the next field (*approximation*: the
+real timing follows the signal; a triggered start waits for no event). A
+channel with no request queued sees a plain vertical (``0x01``) in each field
+instead (*approximation*). The one-field length is a *software expectation*
+for capture mode 0, which Smoke 5.0's Input Clip uses: the driver queues each
+frame buffer as two requests, a page list for each of its two fields written
+to the page list register one after the other, the first with bit 48 set, and
+completes the buffer on the second end of DMA, so the video library's
+transfer-complete event comes every two requests. The IMPACT Video
+Programmer's Guide, 007-3182-003, Table 4-1, gives that event once per video
+unit, a field or a frame by capture type; the frame period comes from the
+driver's count and Smoke's runs. The same length for playback and for capture
+mode 4 is *inferred* (mode 4 is counted twice like mode 0; no playback path
+was read), and a buffer with one list, whose count is one, is not shown. Each
+request still moves a whole frame into its page list (*approximation*: what a
+one-field request carries is *unknown*; both lists of a buffer are 86
+entries). A capture advances the source by one frame per pair: a request whose
+list write has bit 48 does not advance it, the next does (*approximation*), so
+the clip runs at the frame rate; two lists of one buffer hold the same frame.
+The transfer reads the page list: 8-byte entries, the low 32 bits of each a
+GIO address shifted right by 14, so a page is 16 KiB (*inferred*: the driver
+sets the 16 KiB page size in the system mode, and the pages read back as the
+clip's frame). Smoke 5.0 queued lists of 86 entries for a 1,399,680-byte frame
+at stride 2880 (*software expectation*); the model reads only the entries the
+three-byte pixels need, 65 for a 720 by 486 frame that starts near the top of
+a page. Bits 63:32 are zero except in the last entry, which the driver gives
+``0xf`` there (*unknown*, ignored). The list may hold up to 2048 entries; a
+longer link to a further page is not followed. The pages are read through the
+Bridge's GIO translation, so the direct map and the translation entries the
+guest set apply. The Bridge's byte swapping for the slot is not applied
+(*approximation*: the swap setting the driver chooses is *unknown*).
 
 The model plays every request out unless the channel is set up to capture
 (:ref:`sgi-galileo-video-in`). A stride under four bytes, less than a pixel,
@@ -537,25 +555,26 @@ counter and parity, the frame in a file sink, an armed trigger), GIO line 4
 with its edge, the write-back that clears it and the enable that masks it, an
 unreachable page list and the trigger abort. It also checks a held vertical
 waiting for the next grid field, the end of DMA never riding a vertical when
-the guest masks its enable bit, and a migration between the second vertical
+the guest masks its enable bit, and a migration between the start vertical
 and its end, after which the counter and both timers resume.
 
-``capture-transfer``, ``capture-frames``, ``capture-stop``,
+``capture-transfer``, ``capture-frames``, ``capture-pair``, ``capture-stop``,
 ``capture-abort``, ``capture-error``, ``capture-stride-small``,
 ``capture-y4m``, ``capture-reset`` and ``capture-migrate`` cover the capture
 direction: the event order and counters, the bytes in guest memory against the
 pattern (across a page boundary, with the bytes around the frame untouched),
-the box stepping between frames, stop, the trigger abort, bit 9 on an
-unreachable list or a stride under a pixel, a Y4M file in colour looping,
-a reset that restarts the frame count, and a migration before the end of DMA
-after which the frame count carries on. ``playback-no-write`` checks the
-other way: a playback setup word, with bit 10 clear, writes nothing into the
-pages of its list. ``tests/unit/test-sgi-video-source.c`` checks the pattern
-and the Y4M reader, including a colour frame in each layout.
+the box stepping between frames and once per marked pair, stop, the trigger
+abort, bit 9 on an unreachable list or a stride under a pixel, a Y4M file in
+colour looping, a reset that restarts the frame count, and a migration before
+the end of DMA after which the frame count carries on. ``playback-no-write``
+checks the other way: a playback setup word, with bit 10 clear, writes nothing
+into the pages of its list. ``tests/unit/test-sgi-video-source.c`` checks the
+pattern and the Y4M reader, including a colour frame in each layout.
 
 ``cadence-playback`` and ``cadence-capture`` walk two queued requests through
-the status reads: ``0x23``, ``0x01``, ``0x08``, ``0x23``, ``0x01``, ``0x08``,
-with the field counter stepping on the verticals only, the next request queued
-on seeing the first start vertical (two deep), and the end of DMA never in the
-same read as a vertical. This is the two-field request rule the video driver
-needs (*software expectation*); one-field modes are not modelled.
+the status reads: ``0x23``, ``0x08``, ``0x23``, ``0x08``, with the field
+counter stepping once per request, the next request queued on seeing the first
+start vertical (two deep), and the end of DMA never in the same read as a
+vertical. A request taking one field, so that a buffer of two requests ends
+once per frame, is what the video driver needs in capture mode 0 (*software
+expectation*; *inferred* for playback).
