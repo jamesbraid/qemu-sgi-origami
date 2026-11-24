@@ -4385,6 +4385,9 @@ static void test_shub_prom_registers_unchanged(void)
     g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x104), ==, 0x01000000);
     qtest_writel(qts, CPU_HEAD(0) + 0x3c, 0xa5a5a5a5);
     g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x3c), ==, 0xa5a5a5a5);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x2c), ==, 0xfffff);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x24), ==, 0x0f00320f);
+    g_assert_cmphex(qtest_readl(qts, CPU_HEAD(0) + 0x204), ==, 0x18001000);
     qtest_quit(qts);
 }
 

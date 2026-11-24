@@ -177,9 +177,10 @@ The ``compatibility-profile`` property selects a profile:
 ``pic-rev3-enclosure-experimental``
   The IX-brick and PX-brick PICs behind the enclosure crossbar
   (:ref:`sgi-sn-family-ixpx`). It takes the processor byte-lane rule, the
-  processor word view, the identity bit 0, the timeout and destination
-  slots, the ``+0x7c`` error test and 64-bit direct DMA below, and none of
-  the other runtime-profile behaviours.
+  processor word view, the reset values of control, timeout and Device 0 to
+  3 (:ref:`enclosure reset values <sgi-pic-enclosure-reset>`), the identity
+  bit 0, the timeout and destination slots, the ``+0x7c`` error test and
+  64-bit direct DMA below, and none of the other runtime-profile behaviours.
 ``pic-rev3-bedrock``
   A synthetic register fixture for qtest, with ``test-fixture=on``. It
   refuses to realize outside qtest.
@@ -234,11 +235,11 @@ processor view's 32-bit word view also reaches the slot.
      - ``0x0f00320f``
      - read/write
      - Write mask ``0x0fc0f20f``. Bits 3:0 are the head's widget number.
-       The runtime profiles keep bits 27:24, 23:22, 15:12, 9 and 3:0 and the
-       fixture profile bits 3:0 only. Under ``pic-rev3-shub-compat`` bits
-       23:22 are not kept, and bit 21 is kept instead: it selects 16 KiB
-       translation pages, which the Linux kernel's attach sets (*software
-       expectation*); the mask is then ``0x0f20f20f``.
+       The runtime and enclosure profiles keep bits 27:24, 23:22, 15:12, 9
+       and 3:0 and the fixture profile bits 3:0 only. Under
+       ``pic-rev3-shub-compat`` bits 23:22 are not kept, and bit 21 is kept
+       instead: it selects 16 KiB translation pages, which the Linux kernel's
+       attach sets (*software expectation*); the mask is then ``0x0f20f20f``.
    * - ``0x028``
      - Request timeout
      - 64, +4
@@ -488,6 +489,29 @@ The runtime reset values are ``0x18001000``, ``0x18001002``,
 0, 2 MiB, 4 MiB and 5 MiB. These are chosen to satisfy the stock PROM, an
 *approximation*.
 
+.. _sgi-pic-enclosure-reset:
+
+The enclosure profile loads the same reset values for control, the timeout
+slot and Device 0 to 3, and keeps the runtime profiles' write masks for
+control and Device. That reverses its earlier rule of leaving the PROM's
+reset values out, for these registers only; held-input reassertion and the
+other IP53 behaviours stay out. It is an *approximation* by the sibling-chip
+rule. The XBridge specification resets control to ``0x0f00320f``, the timeout
+to ``0xfffff`` and Device bits 28, 27 and 12 to one
+(:src:`xbridge-asic-spec-0.5 p. 134-135, 161-163`, *established* for
+XBridge). The Device offsets 0, 2, 4 and 5 are the ones the stock PROM
+compares and the runtime profiles already use; the XBridge specification
+leaves that field's reset to another chapter, so they are *unknown* for a
+real PIC. No PIC specification is held. The PROM compares all of these
+against fixed words in its register self-test (:src:`ip35-prom-6.210
+0x1fc4ca98`), a *software expectation*. It may also store control itself
+before the compare (:src:`ip35-prom-6.210 0x1fc4c5e4`), *inferred*; if it
+does, that compare cannot tell a reset value from the PROM's own store.
+Device bit 12 also makes an unprogrammed short window address PCI memory at
+the base the reset value gives, 0, 2, 4 or 5 MiB. The tests that
+discriminate it are ``enclosure/ixbrick/prom-reset-values`` and
+``enclosure/pxbrick/prom-reset-values`` in the builder tests.
+
 .. _sgi-pic-word-view:
 
 Processor word view
@@ -533,10 +557,9 @@ destination slots at the processor interface's interrupt register, enables
 status bit 24 through ``+0x10c``, writes ``0xdeadbeef`` to ``+0x7c`` and
 polls ``+0x104`` for exactly ``0x01000000`` (:src:`ip35-prom-6.210 0x1fc4ca98,
 0x1fc4c5e4`). The same diagnostic checks the reset values of the timeout
-slot (``0xfffff``), control (``0x0f00320f``) and Device 0 to 3, which the
-enclosure profile resets to zero, so those six checks fail, observed on the
-model. The model's reset values are unchanged. What the hardware does with
-any of this is *unknown*.
+slot, control and Device 0 to 3, which the enclosure profile loads
+(:ref:`enclosure reset values <sgi-pic-enclosure-reset>`). What the
+hardware does with any of this is *unknown*.
 
 .. _sgi-pic-buses:
 
@@ -1274,11 +1297,11 @@ No public source gives a PIC reset table, and the drivers program
 interrupt enables, device maps, the direct map and request RAM
 themselves after firmware. On reset each head clears every register, the
 request RAM, its input state and its held-input sources, then loads the
-identity word and, in the runtime profiles, the control, timeout and
-Device values in the register table. The unsupported-access log limit
-also resets. Each device's ``REQ64#`` width is sampled at the end of
-reset. All reset values are each an *approximation*; warm-reset scope and
-whether request RAM survives reset are *unknown*.
+identity word and, in the runtime profiles and the enclosure profile, the
+control, timeout and Device values in the register table. The
+unsupported-access log limit also resets. Each device's ``REQ64#`` width is
+sampled at the end of reset. All reset values are each an *approximation*;
+warm-reset scope and whether request RAM survives reset are *unknown*.
 
 .. _sgi-pic-migration:
 

@@ -14767,7 +14767,6 @@ static uint64_t enc_packets(QTestState *qts, const char *module,
  *
  * - Held input: a cleared PI bit stays clear while INTA is held, with
  *   no packet sent; only a new rising edge sends one.
- * - IP35 PROM values: control and the Device registers reset to zero.
  * - Identity: the aligned doubleword and base + 4 read the same value,
  *   with bit zero set.
  */
@@ -14790,10 +14789,6 @@ static void test_enclosure_head_policy(const void *data)
             g_assert_true(nasid_test_cpu_readl(qts, ENC_CPU, base + 4,
                                                &word));
             g_assert_cmphex(word, ==, enc_readq(qts, base));
-            g_assert_cmphex(enc_readq(qts, base + 0x20), ==, 0);
-            for (unsigned int dev = 0; dev < 4; dev++) {
-                g_assert_cmphex(enc_readq(qts, base + 0x200 + dev * 8), ==, 0);
-            }
             enc_writeq(qts, base + 0x20, 0x5);
             g_assert_cmphex(enc_readq(qts, base + 0x20), ==, 0x5);
         }
@@ -15011,6 +15006,54 @@ static void test_enclosure_prom_bridge_sanity(const void *data)
     g_unlink(prom);
 }
 
+/*
+ * Test 14: bridge_sanity's compares pass on every head, before and after a
+ * reset; writes keep bits 28:27 and drop reserved ones.
+ */
+static void test_enclosure_prom_reset_values(const void *data)
+{
+    static const uint32_t device[] = {
+        0x18001000, 0x18001002, 0x18001004, 0x18001005,
+    };
+    g_autofree char *prom = cbrick_blank_prom();
+    QTestState *qts = enc_start_cards(data, prom);
+
+    for (unsigned int pass = 0; pass < 2; pass++) {
+        for (unsigned int pic = 0; pic < 3; pic++) {
+            for (unsigned int head = 0; head < 2; head++) {
+                uint64_t base = ENC_HEAD(enc_widgets[pic], head);
+
+                g_assert_cmphex(enc_cpu_read(qts, base + 0x2c, 4) & 0xfffff,
+                                ==, 0xfffff);
+                g_assert_cmphex(enc_cpu_read(qts, base + 0x24, 4), ==,
+                                0x0f00320f);
+                for (unsigned int dev = 0; dev < 4; dev++) {
+                    g_assert_cmphex(enc_cpu_read(qts, base + 0x204 + dev * 8,
+                                                 4), ==, device[dev]);
+                }
+                if (!pass) {
+                    enc_writel(qts, base + 0x24,
+                               (0x0f003200 & ~0xfu) | enc_widgets[pic]);
+                    g_assert_cmphex(enc_cpu_read(qts, base + 0x24, 4) &
+                                    0xffffff00, ==, 0x0f003200);
+                    enc_writel(qts, base + 0x204, 0x98001010);
+                    g_assert_cmphex(enc_cpu_read(qts, base + 0x204, 4), ==,
+                                    0x18001010);
+                    enc_writel(qts, base + 0x24, 0x1f003200 | enc_widgets[pic]);
+                    g_assert_cmphex(enc_cpu_read(qts, base + 0x24, 4), ==,
+                                    0x0f003200 | enc_widgets[pic]);
+                }
+            }
+        }
+        if (!pass) {
+            qtest_system_reset(qts);
+            enc_prom_setup(qts);
+        }
+    }
+    qtest_quit(qts);
+    g_unlink(prom);
+}
+
 static QTestState *ixbrick_migration_start(const char *prom, bool previous)
 {
     g_autofree char *args = g_strdup_printf(
@@ -15088,6 +15131,7 @@ static const struct {
     { "direct64-dma", test_enclosure_direct64_dma },
     { "cpu-word-view", test_enclosure_cpu_word_view },
     { "prom-bridge-sanity", test_enclosure_prom_bridge_sanity },
+    { "prom-reset-values", test_enclosure_prom_reset_values },
 };
 
 static QTestState *nbrick_start(const char *prom, const char *extra)
