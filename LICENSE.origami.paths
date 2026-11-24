@@ -1319,6 +1319,7 @@ scripts/sgi_model/model_ip32.py
 scripts/tests/test_sgi_model_ip32.py
 hw/mips/sgi/models/o2plus.yaml
 hw/mips/sgi/models/layers/products/o2plus.yaml
+hw/mips/sgi/models/altix330.yaml
 hw/mips/sgi/models/altix350.yaml
 hw/mips/sgi/models/altix3300.yaml
 hw/mips/sgi/models/altix350-dual-plane.yaml
@@ -1328,8 +1329,10 @@ hw/mips/sgi/models/altix3700bx2.yaml
 hw/mips/sgi/models/altix4700-iru.yaml
 hw/mips/sgi/models/layers/architectures/ia64.yaml
 hw/mips/sgi/models/layers/assemblies/ip57.yaml
+hw/mips/sgi/models/layers/assemblies/ip67.yaml
 hw/mips/sgi/models/layers/assemblies/ip41.yaml
 hw/mips/sgi/models/layers/assemblies/ip65.yaml
+hw/mips/sgi/models/layers/modules/altix330.yaml
 hw/mips/sgi/models/layers/modules/altix350.yaml
 hw/mips/sgi/models/layers/modules/altix-c-brick.yaml
 hw/mips/sgi/models/layers/modules/altix-ix-brick.yaml
@@ -1337,6 +1340,7 @@ hw/mips/sgi/models/layers/modules/altix-router.yaml
 hw/mips/sgi/models/layers/modules/altix-cr-brick.yaml
 hw/mips/sgi/models/layers/modules/altix4700-c2-blade.yaml
 hw/mips/sgi/models/layers/modules/altix4700-iru.yaml
+hw/mips/sgi/models/layers/products/altix330.yaml
 hw/mips/sgi/models/layers/products/altix350.yaml
 hw/mips/sgi/models/layers/products/altix3300.yaml
 hw/mips/sgi/models/layers/products/altix350-dual-plane.yaml

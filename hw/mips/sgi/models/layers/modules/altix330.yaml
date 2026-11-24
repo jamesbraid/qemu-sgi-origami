@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: module
+  id: altix330-module
+  requires: {architecture: ia64, assembly: ip67}
+  data:
+    components:
+    - id: compute-module
+      name: Altix 330 compute module
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: l1
+      name: L1 system controller
+      kind: system-controller
+      hardware_kind: l1
+      system_controller: {kind: l1}
+      parent: compute-module
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sn2-l1.rst#sgi-sn2-l1]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330-l1"]
+    - id: ip67-board
+      name: Altix 330 node board
+      kind: board
+      parent: compute-module
+      hardware_kind: ip67
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: ip67-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: ip67-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: shub
+      name: SHub 1 node controller
+      kind: node-asic
+      parent: ip67-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: pic
+      name: PIC
+      kind: io-controller
+      parent: ip67-board
+      hardware_kind: pic
+      datasheet_contracts:
+      - qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-identity
+      - qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: numalink-1
+      name: NUMAlink port
+      kind: connector
+      parent: compute-module
+      connector:
+        interface: NUMAlink 4
+        location: rear panel
+        occupancy: opaque
+        notes: The module's one connector, drawn on the SHub's NI1. A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330-numalink"]
+    buses:
+    - id: numalink-1-cable
+      name: NUMAlink cable at the connector
+      kind: fabric
+      master: shub
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330-numalink"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: sysbus
+      name: Processor system interface
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    connections:
+    - component: cpu0
+      bus: sysbus
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - component: shub
+      bus: sysbus
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - {component: shub, bus: numalink-1-cable, role: master, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix330.rst#altix330-numalink"]}
+    - {component: numalink-1, bus: numalink-1-cable, role: endpoint, fabric_port: 1, provenance: derived, sources: ["qemu:docs/system/ia64/altix330.rst#altix330-numalink"]}

@@ -17,6 +17,7 @@ PRODUCT_MODELS = {
     "onyx2": "onyx2-rack",
     "octane": "octane",
     "octane2": "octane2",
+    "altix330": "altix330",
     "altix350": "altix350",
     "magnum": "magnum",
     "altix3000": "altix3300",
@@ -25,7 +26,7 @@ PRODUCT_MODELS = {
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 # Products every one of whose offerings is planned: the model input compiles,
 # but no machine builds it, so the catalogue does not list it.
-PLANNED_PRODUCTS = ("altix4700",)
+PLANNED_PRODUCTS = ("altix330", "altix4700")
 IMPLEMENTED_TOPOLOGIES = (
     "o2", "o2plus",
     "fuel",
@@ -166,7 +167,8 @@ HOSTID_SOURCES = {
     "octane": "address", "octane2": "address", "fuel": "address",
     "origin200": "address",
     "o2": "o2", "o2plus": "o2",
-    "altix350": "address", "altix3000": "address", "altix4700": "address",
+    "altix330": "address", "altix350": "address", "altix3000": "address",
+    "altix4700": "address",
     "magnum": "none",
 }
 
@@ -201,6 +203,7 @@ DEVICES = {
     "onyx350": {"usb": True, "tablet": False},
     "onyx4": {"usb": False, "tablet": False},
     "tezro": {"usb": False, "tablet": False},
+    "altix330": {"usb": False, "tablet": False},
     "altix350": {"usb": False, "tablet": False},
     "magnum": {"usb": False, "tablet": False},
     "altix3000": {"usb": False, "tablet": False},
@@ -218,10 +221,10 @@ def clock_record(machine_name: str) -> dict:
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
     runs without counting only, so it lists no shift, and so do the
-    Altix 3300 and 4700. The Magnum lists none either but boots on either
-    clock. The O2 without counting also turns on timer-cpu-time, which its
+    Altix 330, 3300 and 4700. The Magnum lists none either but boots on
+    either clock. The O2 without counting also turns on timer-cpu-time, which its
     identity chip needs on a loaded host."""
-    if machine_name in ("altix350", "altix3000", "altix4700"):
+    if machine_name in ("altix330", "altix350", "altix3000", "altix4700"):
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host"],
                 "vm-needs-icount": False}

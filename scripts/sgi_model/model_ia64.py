@@ -7,13 +7,14 @@ from . import synthetic_serial
 from .model_compile import CompileError
 from .model_shared import num
 
-_PRODUCTS = {"altix350", "altix350-ring", "altix350-single-plane",
+_PRODUCTS = {"altix330", "altix350", "altix350-ring", "altix350-single-plane",
              "altix350-dual-plane", "altix3300", "altix3700bx2",
              "altix4700-iru"}
 # What each fixed board carries below it, by the board's hardware kind.
 _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
                      "isp12160": 1, "bcm5701": 1}),
+    "ip67": Counter({"ip67": 1, "madison": 2, "shub": 1, "pic": 1}),
     "ip41": Counter({"ip41": 1, "madison": 2, "shub": 1}),
     "ip65": Counter({"ip65": 1, "madison": 2, "shub2": 1}),
     "io9": Counter({"io9": 1, "pic": 1, "ioc4": 1, "isp12160": 1,
@@ -22,7 +23,7 @@ _BOARDS = {
 # A CR-brick's node card is an IP57 with no riser; only a module that also
 # holds the routers may fit one, so a 350 module missing its riser is refused.
 _CR_NODE_CARD = Counter({"ip57": 1, "madison": 2, "shub": 1})
-_NODE_BOARDS = ("ip57", "ip41", "ip65")
+_NODE_BOARDS = ("ip57", "ip67", "ip41", "ip65")
 _ASIC_KINDS = {"shub": "SHUB", "shub2": "SHUB2"}
 _ROUTER_PART = 0x239
 _GRADES = {"established": "ESTABLISHED", "inferred": "INFERRED",
@@ -179,15 +180,18 @@ def compile_ia64(model: dict) -> dict:
            for i in node_ids):
         raise CompileError("Altix nodes are SHub 1 or SHub 2")
     count = len(node_ids)
+    # The 330 is fitted with the one processor its run observed.
+    fitted = [1] if product == "altix330" else [2] * count
     if (not count or population.get("nodes") != count or
-            population.get("cpus_per_node") != [2] * count or
+            population.get("cpus_per_node") != fitted or
             population.get("memory_mib_per_node") != [2048] * count or
             population.get("memory_bank_mib_per_node") != [[2048]] * count or
             emulation["emulator_constraints"]["accepted_bank_sizes_mib"]
-            != [2048] or (product == "altix350" and supported != [[1], [2]])):
+            != [2048] or (product == "altix350" and supported != [[1], [2]])
+            or (product == "altix330" and supported != [[1]])):
         raise CompileError("Altix products require two processors and "
                            "exactly 2048 MiB per node, and one or two "
-                           "processors on the single module")
+                           "processors on the single module (one on a 330)")
     variant = next(v for part in model["processors"]
                    if part["part"] == "madison" for v in part["variants"])
     clock, cache = variant["clock_mhz"], variant["cache_mib"]
@@ -214,9 +218,11 @@ def compile_ia64(model: dict) -> dict:
                       if c["kind"] == "storage-hba"],
         "supported_cpu_populations": supported,
     }
-    if count == 1 and product == "altix350":
+    if count == 1 and product in ("altix330", "altix350"):
         result["node_populations"] = _populations(
             model, [], [], 1, supported)
+        result["nic_nodes"] = [0] * sum(
+            c.get("hardware_kind") == "bcm5701" for c in components.values())
         return result
 
     modules = sorted(i for i, c in components.items() if c["kind"] == "module")
