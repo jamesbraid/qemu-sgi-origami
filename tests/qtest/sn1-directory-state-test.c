@@ -702,6 +702,9 @@ static void test_debugger_read(void)
  * "i/o"): an overlay the memory unit places over a followed line shows as
  * I/O over the RAM.
  */
+/* An unwatched line's page: the memory unit's router, in front of RAM. */
+#define UNWATCHED "container"
+
 static bool flat_view_type_is(QTestState *s, uint64_t address,
                               const char *type)
 {
@@ -779,7 +782,7 @@ static void test_evicted_line_keeps_its_state(void)
     s = start_scenario(&sc, &prom);
     wait_steps(s, 3);
     g_assert_cmphex(result(s, 0x08) & DIRECTORY_FIELDS, ==, POINTER(0));
-    g_assert_true(flat_view_type_is(s, LINE_PHYS, "ram"));
+    g_assert_true(flat_view_type_is(s, LINE_PHYS, UNWATCHED));
     qtest_writeq(s, RESULT_PHYS + RESULT_GO, 1);
     wait_steps(s, sc.nr_steps);
     /* Released and followed again, the word is as the store left it... */
@@ -1164,9 +1167,9 @@ static void test_reset_forgets_watching(void)
     /* The processors restart and wait on a step that never comes. */
     qtest_qmp_assert_success(s, "{'execute':'system_reset'}");
     qtest_writeq(s, SN1_MD_MEMORY_CONFIG, SN1_MD_INSTALLED_PAIR0);
-    g_assert_true(flat_view_type_is(s, LINE_PHYS, "ram"));
+    g_assert_true(flat_view_type_is(s, LINE_PHYS, UNWATCHED));
     qtest_readq(s, LINE_DIRECTORY);
-    g_assert_true(flat_view_type_is(s, LINE_PHYS, "ram"));
+    g_assert_true(flat_view_type_is(s, LINE_PHYS, UNWATCHED));
     finish(s, prom);
 }
 
@@ -1209,7 +1212,7 @@ static void test_loadvm_forgets_watching(void)
     g_assert_true(flat_view_type_is(s, LINE_PHYS, "i/o"));
     g_free(qtest_hmp(s, "stop"));
     g_free(qtest_hmp(s, "loadvm clean"));
-    g_assert_true(flat_view_type_is(s, LINE_PHYS, "ram"));
+    g_assert_true(flat_view_type_is(s, LINE_PHYS, UNWATCHED));
     g_assert_cmphex(result(s, RESULT_STEP), ==, 0);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     wait_steps(s, sc.nr_steps);
@@ -1378,7 +1381,7 @@ static void test_naming_is_spent_on_watching(void)
         return;
     }
     s = run_scenario(&sc, &prom);
-    g_assert_true(flat_view_type_is(s, LINE_PHYS, "ram"));
+    g_assert_true(flat_view_type_is(s, LINE_PHYS, UNWATCHED));
     g_assert_cmphex(result(s, 0x18) & DIRECTORY_FIELDS, ==, UNOWNED);
     finish(s, prom);
 }
@@ -1423,7 +1426,7 @@ static void test_released_line_state_migrates(void)
                      "-accel tcg,thread=multi -no-shutdown -S "
                      "-incoming defer", sc.cpus, quoted);
     wait_steps(s, 3);
-    g_assert_true(flat_view_type_is(s, LINE_PHYS, "ram"));
+    g_assert_true(flat_view_type_is(s, LINE_PHYS, UNWATCHED));
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     qtest_qmp_assert_success(s,

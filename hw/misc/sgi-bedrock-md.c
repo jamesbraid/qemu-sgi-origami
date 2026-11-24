@@ -8,12 +8,17 @@
 #include "migration/vmstate.h"
 #include "migration/qemu-file.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "qemu/log.h"
 #include "qemu/bitmap.h"
 #include "qemu/cutils.h"
 #include "qemu/error-report.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
+#include "hw/core/boards.h"
 #include "hw/core/cpu.h"
+#include "exec/cputlb.h"
+#include "system/tcg.h"
 #include "trace.h"
 
 enum {
@@ -32,6 +37,10 @@ enum {
 #define MD_MEMORY_BANK_SIZE UINT64_C(0x40000000)
 #define MD_DIRECTORY_BANK_SIZE (MD_MEMORY_BANK_SIZE / 8)
 #define MD_ECC_BANK_SIZE (MD_MEMORY_BANK_SIZE / 8)
+#define TYPE_SGI_BEDROCK_MD_ROUTER "sgi-bedrock-md-router"
+/* The router's unit: at least the processors' TLB page. */
+#define MD_ROUTE_PAGE 4096
+#define MD_ROUTE_PAGES (SGI_BEDROCK_MD_MEMORY_SIZE / MD_ROUTE_PAGE)
 #define MD_ECC_ADMITTED_HALFWORD_LOW 0x04000006
 #define MD_ECC_ADMITTED_HALFWORD_HIGH 0x08000006
 /*
@@ -89,6 +98,7 @@ static void md_update_memory_aliases(SGIBedrockMDState *s);
 static void md_ecc_injections_place(SGIBedrockMDState *s);
 static void md_directory_injections_place(SGIBedrockMDState *s);
 static void md_retired_flush_all(SGIBedrockMDState *s);
+static void md_routes_update(SGIBedrockMDState *s);
 static void md_node_memory_written(SGIBedrockMDState *s, uint64_t raw,
                                    unsigned size);
 static uint64_t md_directory_word_written(SGIBedrockMDState *s,
@@ -462,6 +472,7 @@ static void md_update_memory_aliases(SGIBedrockMDState *s)
         uint64_t bank_size;
 
         memory_region_set_enabled(&s->memory_alias[software_bank], false);
+        memory_region_set_enabled(&s->router_alias[software_bank], false);
         s->bank_alias_size[software_bank] = 0;
         if (!md_memory_bank_enabled(s, locational_bank) ||
             size_code == 0 || size_code > 5 ||
@@ -477,13 +488,16 @@ static void md_update_memory_aliases(SGIBedrockMDState *s)
                                        bank_base);
         memory_region_set_size(&s->memory_alias[software_bank], bank_size);
         memory_region_set_enabled(&s->memory_alias[software_bank], true);
+        memory_region_set_size(&s->router_alias[software_bank], bank_size);
+        memory_region_set_enabled(&s->router_alias[software_bank], true);
         s->bank_alias_base[software_bank] = bank_base;
         s->bank_alias_size[software_bank] = bank_size;
     }
-    /* A retired overlay's place follows the old mapping. */
+    /* A retired route follows the old mapping. */
     md_retired_flush_all(s);
     md_ecc_injections_place(s);
     md_directory_injections_place(s);
+    md_routes_update(s);
     md_watched_pages_place(s);
     memory_region_transaction_commit();
 }
@@ -888,19 +902,8 @@ static void md_directory_error_latch(SGIBedrockMDState *s, int kind,
 }
 
 /*
- * Placing or removing an overlay is a memory map change, and each one
- * rebuilds the flat view of every address space. The stock PROM's memory
- * test marks and clears the same few hundred doublewords and lines over
- * and over: one four-processor Origin 300 boot placed 6630 overlays and
- * removed as many, for 310 distinct doublewords and lines, and the
- * rebuilds stretched the test from about ten seconds to two to four
- * minutes on a loaded host. So lifting a mark retires its slot rather than
- * removing its overlay: a retired slot's overlay stays placed and passes
- * every access through as the memory beneath would, marking the same
- * doubleword or line again reactivates it without a map change, and an
- * overlay is removed once it has idled for a second, together with any
- * other that has by then, in one change. None of this is visible to the
- * guest.
+ * Routing a page flushes every TLB, so a lifted mark keeps its page routed
+ * until it has idled for a second; the decoder serves unmarked data as RAM.
  */
 #define MD_RETIRED_IDLE_NS NANOSECONDS_PER_SECOND
 
@@ -945,12 +948,25 @@ static void md_directory_injection_deactivate(
     }
 }
 
+/* The software-bank address the bank aliases give the raw offset @raw. */
+static bool md_window_address(const SGIBedrockMDState *s, uint64_t raw,
+                              uint64_t *address)
+{
+    for (unsigned bank = 0; bank < 8; bank++) {
+        if (s->bank_alias_size[bank] &&
+            raw >= s->bank_alias_base[bank] &&
+            raw - s->bank_alias_base[bank] < s->bank_alias_size[bank]) {
+            *address = bank * MD_MEMORY_BANK_SIZE +
+                       (raw - s->bank_alias_base[bank]);
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
- * Place an overlay over the memory the raw offset @raw backs, at the
- * software-bank address the bank aliases give it, or leave it unplaced when
- * no enabled bank reaches it. A bank-select change moves it. A checked
- * doubleword sits above a checked line, and a watched line above both,
- * since its own accesses go through the checks of either.
+ * Place an overlay over the memory the raw offset @raw backs, or leave it
+ * unplaced when no enabled bank reaches it. A bank-select change moves it.
  */
 static bool md_overlay_place(SGIBedrockMDState *s, MemoryRegion *mr,
                              uint64_t raw, uint64_t *address, bool *placed,
@@ -960,19 +976,151 @@ static bool md_overlay_place(SGIBedrockMDState *s, MemoryRegion *mr,
         memory_region_del_subregion(&s->ecc_overlay, mr);
         *placed = false;
     }
-    for (unsigned bank = 0; bank < 8; bank++) {
-        if (s->bank_alias_size[bank] &&
-            raw >= s->bank_alias_base[bank] &&
-            raw - s->bank_alias_base[bank] < s->bank_alias_size[bank]) {
-            *address = bank * MD_MEMORY_BANK_SIZE +
-                       (raw - s->bank_alias_base[bank]);
-            memory_region_add_subregion_overlap(&s->ecc_overlay, *address,
-                                                mr, priority);
-            *placed = true;
-            return true;
+    if (!md_window_address(s, raw, address)) {
+        return false;
+    }
+    memory_region_add_subregion_overlap(&s->ecc_overlay, *address, mr,
+                                        priority);
+    *placed = true;
+    return true;
+}
+
+static void md_router_flush_cpu(CPUState *cpu, run_on_cpu_data data)
+{
+    tlb_flush(cpu);
+}
+
+/*
+ * Flush each TLB on its own vCPU thread, as a memory map commit does; TCG's
+ * IOMMU notifier would flush other vCPUs' TLBs from this thread.
+ */
+static void md_router_unmap(SGIBedrockMDState *s)
+{
+    CPUState *cpu;
+
+    if (!tcg_enabled()) {
+        return;
+    }
+    /* Pairs with the barrier in md_router_translate(); orders the route. */
+    smp_mb();
+    CPU_FOREACH(cpu) {
+        /* No fill since the last flush: no stale page to drop. */
+        if (cpu->cpu_index < s->router_filled_len &&
+            !qatomic_xchg(&s->router_filled[cpu->cpu_index], 0)) {
+            continue;
+        }
+        trace_sgi_bedrock_md_router_flush(cpu->cpu_index);
+        async_run_on_cpu(cpu, md_router_flush_cpu, RUN_ON_CPU_NULL);
+    }
+}
+
+/*
+ * Bank memory reaches the processors through the router, which TCG asks once
+ * per TLB fill: a routed page goes to the decoder, any other to RAM.
+ */
+static IOMMUTLBEntry md_router_translate(IOMMUMemoryRegion *iommu,
+                                         hwaddr addr, IOMMUAccessFlags flags,
+                                         int index)
+{
+    SGIBedrockMDState *s = container_of(iommu, SGIBedrockMDState,
+                                        memory_router);
+    uint64_t page = addr / MD_ROUTE_PAGE;
+    bool routed;
+
+    /* Mark the filling vCPU, then read the route; unmap sets, then reads. */
+    if (current_cpu && current_cpu->cpu_index < s->router_filled_len &&
+        !qatomic_read(&s->router_filled[current_cpu->cpu_index])) {
+        qatomic_set(&s->router_filled[current_cpu->cpu_index], 1);
+        /* Pairs with the barrier in md_router_unmap(). */
+        smp_mb();
+    }
+    routed = s->routed_pages &&
+             (qatomic_read(&s->routed_pages[BIT_WORD(page)]) &
+              BIT_MASK(page));
+
+    return (IOMMUTLBEntry) {
+        .target_as = routed ? &s->checked_as : &s->banks_as,
+        .iova = page * MD_ROUTE_PAGE,
+        .translated_addr = page * MD_ROUTE_PAGE,
+        .addr_mask = MD_ROUTE_PAGE - 1,
+        .perm = IOMMU_RW,
+    };
+}
+
+/* TCG calls this unconditionally; every reference takes the one index. */
+static int md_router_attrs_to_index(IOMMUMemoryRegion *iommu, MemTxAttrs attrs)
+{
+    return 0;
+}
+
+/*
+ * TCG adds a vCPU's notifier on its first fill, without the BQL; the board
+ * adds them all before any vCPU runs (sn1_register_reset_notifiers()).
+ */
+static int md_router_notify_flag_changed(IOMMUMemoryRegion *iommu,
+                                         IOMMUNotifierFlag old,
+                                         IOMMUNotifierFlag new, Error **errp)
+{
+    if (!bql_locked()) {
+        error_setg(errp, "%s: notifier registered by a running vCPU",
+                   memory_region_name(MEMORY_REGION(iommu)));
+        return -EINVAL;
+    }
+    return 0;
+}
+
+/* Route the page holding raw offset @raw through the decoder. */
+static bool md_route_place(SGIBedrockMDState *s, uint64_t raw)
+{
+    uint64_t address;
+    uint64_t page;
+
+    if (!s->routed_pages || !md_window_address(s, raw, &address)) {
+        return false;
+    }
+    page = address / MD_ROUTE_PAGE;
+    if (!test_bit(page, s->routed_pages)) {
+        set_bit_atomic(page, s->routed_pages);
+        md_router_unmap(s);
+    }
+    return true;
+}
+
+/* Rebuild the routes from the placed slots, after some were unplaced. */
+static void md_routes_update(SGIBedrockMDState *s)
+{
+    g_autofree unsigned long *routes = NULL;
+    bool changed = false;
+    uint64_t address;
+
+    if (!s->routed_pages) {
+        return;
+    }
+    routes = bitmap_new(MD_ROUTE_PAGES);
+    for (unsigned i = 0; i < SGI_BEDROCK_MD_ECC_INJECTIONS; i++) {
+        if (s->ecc_injection[i].placed &&
+            md_window_address(s, s->ecc_injection[i].raw * 8, &address)) {
+            set_bit(address / MD_ROUTE_PAGE, routes);
         }
     }
-    return false;
+    for (unsigned i = 0; i < SGI_BEDROCK_MD_DIRECTORY_INJECTIONS; i++) {
+        SGIBedrockMDDirectoryInjection *line = &s->directory_injection[i];
+
+        if (line->placed &&
+            md_window_address(s, (uint64_t)line->index * MD_DIRECTORY_LINE,
+                              &address)) {
+            set_bit(address / MD_ROUTE_PAGE, routes);
+        }
+    }
+    for (size_t word = 0; word < BITS_TO_LONGS(MD_ROUTE_PAGES); word++) {
+        if (routes[word] != s->routed_pages[word]) {
+            qatomic_set(&s->routed_pages[word], routes[word]);
+            changed = true;
+        }
+    }
+    if (changed) {
+        md_router_unmap(s);
+    }
 }
 
 static void md_directory_injection_unplace(
@@ -985,12 +1133,11 @@ static void md_directory_injection_unplace(
             g_hash_table_remove(s->directory_retired_by_index,
                                 &injection->index);
         }
-        memory_region_del_subregion(&s->ecc_overlay, &injection->mr);
         injection->placed = false;
     }
 }
 
-/* Lift a line's mark, keeping its overlay placed for the next one. */
+/* Lift a line's mark, keeping its page routed for the next one. */
 static void md_directory_injection_retire(
     SGIBedrockMDState *s, SGIBedrockMDDirectoryInjection *injection)
 {
@@ -1003,25 +1150,11 @@ static void md_directory_injection_retire(
     }
 }
 
-static const MemoryRegionOps md_directory_overlay_ops;
-
 static void md_directory_injection_place(
     SGIBedrockMDState *s, SGIBedrockMDDirectoryInjection *injection)
 {
-    /* The region is made on first use: a node has 1024 slots, few ever used. */
-    if (!injection->mr_ready) {
-        g_autofree char *name = g_strdup_printf(
-            TYPE_SGI_BEDROCK_MD "-directory-injection%u",
-            (unsigned)(injection - s->directory_injection));
-
-        memory_region_init_io(&injection->mr, OBJECT(s),
-                              &md_directory_overlay_ops, injection, name,
-                              MD_DIRECTORY_LINE);
-        injection->mr_ready = true;
-    }
-    md_overlay_place(s, &injection->mr,
-                     (uint64_t)injection->index * MD_DIRECTORY_LINE,
-                     &injection->address, &injection->placed, 0);
+    injection->placed = md_route_place(
+        s, (uint64_t)injection->index * MD_DIRECTORY_LINE);
 }
 
 static void md_directory_injections_place(SGIBedrockMDState *s)
@@ -1046,15 +1179,14 @@ static void md_directory_injection_clear(SGIBedrockMDState *s,
 
 static void md_directory_injections_clear(SGIBedrockMDState *s)
 {
-    memory_region_transaction_begin();
     for (unsigned i = 0; i < SGI_BEDROCK_MD_DIRECTORY_INJECTIONS; i++) {
         md_directory_injection_unplace(&s->directory_injection[i]);
         md_directory_injection_deactivate(s, &s->directory_injection[i]);
     }
-    memory_region_transaction_commit();
+    md_routes_update(s);
 }
 
-/* A slot neither marked nor placed, removing every retired overlay if none. */
+/* A slot neither marked nor placed, removing every retired route if none. */
 static SGIBedrockMDDirectoryInjection *
 md_directory_injection_free(SGIBedrockMDState *s)
 {
@@ -1182,81 +1314,6 @@ static MemTxResult md_directory_checked_read(
 }
 
 /*
- * An access to a retired slot's overlay does what it would do with the
- * overlay gone: a marked line beneath is still checked and still rewritten
- * by a write, and anything else is plain node memory.
- */
-static MemTxResult md_retired_read(SGIBedrockMDState *s, uint64_t raw,
-                                   uint64_t *value, unsigned size,
-                                   MemTxAttrs attrs)
-{
-    SGIBedrockMDDirectoryInjection *line =
-        md_directory_injection_find(s, raw / MD_DIRECTORY_LINE);
-    MemTxResult result;
-
-    if (line) {
-        return md_directory_checked_read(line, raw % MD_DIRECTORY_LINE, value,
-                                         size, attrs);
-    }
-    switch (size) {
-    case 1:
-        *value = address_space_ldub(&s->node_as, raw, attrs, &result);
-        break;
-    case 2:
-        *value = address_space_lduw_be(&s->node_as, raw, attrs, &result);
-        break;
-    case 4:
-        *value = address_space_ldl_be(&s->node_as, raw, attrs, &result);
-        break;
-    default:
-        *value = address_space_ldq_be(&s->node_as, raw, attrs, &result);
-        break;
-    }
-    return result;
-}
-
-static MemTxResult md_retired_write(SGIBedrockMDState *s, uint64_t raw,
-                                    uint64_t value, unsigned size,
-                                    MemTxAttrs attrs)
-{
-    MemTxResult result;
-
-    switch (size) {
-    case 1:
-        address_space_stb(&s->node_as, raw, value, attrs, &result);
-        break;
-    case 2:
-        address_space_stw_be(&s->node_as, raw, value, attrs, &result);
-        break;
-    case 4:
-        address_space_stl_be(&s->node_as, raw, value, attrs, &result);
-        break;
-    default:
-        address_space_stq_be(&s->node_as, raw, value, attrs, &result);
-        break;
-    }
-    if (result == MEMTX_OK) {
-        md_node_memory_written(s, raw, size);
-    }
-    return result;
-}
-
-static MemTxResult md_directory_overlay_read(void *opaque, hwaddr offset,
-                                             uint64_t *value, unsigned size,
-                                             MemTxAttrs attrs)
-{
-    SGIBedrockMDDirectoryInjection *injection = opaque;
-
-    if (!injection->active) {
-        return md_retired_read(injection->md,
-                               (uint64_t)injection->index *
-                               MD_DIRECTORY_LINE + offset,
-                               value, size, attrs);
-    }
-    return md_directory_checked_read(injection, offset, value, size, attrs);
-}
-
-/*
  * A write to any part of a marked line rewrites its directory entry, as the
  * unit does on every access it serves:
  * the stored word keeps its bits and gets a fresh check field, so the line is
@@ -1275,43 +1332,6 @@ static void md_directory_line_written(SGIBedrockMDState *s, uint32_t index)
         md_directory_injection_clear(s, index);
     }
 }
-
-static MemTxResult md_directory_overlay_write(void *opaque, hwaddr offset,
-                                              uint64_t value, unsigned size,
-                                              MemTxAttrs attrs)
-{
-    SGIBedrockMDDirectoryInjection *injection = opaque;
-    SGIBedrockMDState *s = injection->md;
-    uint64_t raw = (uint64_t)injection->index * MD_DIRECTORY_LINE + offset;
-    MemTxResult result;
-
-    switch (size) {
-    case 1:
-        address_space_stb(&s->node_as, raw, value, attrs, &result);
-        break;
-    case 2:
-        address_space_stw_be(&s->node_as, raw, value, attrs, &result);
-        break;
-    case 4:
-        address_space_stl_be(&s->node_as, raw, value, attrs, &result);
-        break;
-    default:
-        address_space_stq_be(&s->node_as, raw, value, attrs, &result);
-        break;
-    }
-    if (result == MEMTX_OK) {
-        md_node_memory_written(s, raw, size);
-    }
-    return result;
-}
-
-static const MemoryRegionOps md_directory_overlay_ops = {
-    .read_with_attrs = md_directory_overlay_read,
-    .write_with_attrs = md_directory_overlay_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-};
 
 /*
  * The memory ECC code's column table: the syndrome each of the 64 data bits
@@ -1440,12 +1460,11 @@ static void md_ecc_injection_unplace(SGIBedrockMDECCInjection *injection)
         if (!injection->active) {
             g_hash_table_remove(s->ecc_retired_by_raw, &injection->raw);
         }
-        memory_region_del_subregion(&s->ecc_overlay, &injection->mr);
         injection->placed = false;
     }
 }
 
-/* Lift a doubleword's mark, keeping its overlay placed for the next one. */
+/* Lift a doubleword's mark, keeping its page routed for the next one. */
 static void md_ecc_injection_retire(SGIBedrockMDState *s,
                                     SGIBedrockMDECCInjection *injection)
 {
@@ -1457,29 +1476,10 @@ static void md_ecc_injection_retire(SGIBedrockMDState *s,
     }
 }
 
-static const MemoryRegionOps md_ecc_overlay_ops;
-
-/*
- * A raw doubleword shows through whichever software bank's alias covers it;
- * the overlay goes at that software-bank
- * address so the processor's read of the doubleword is the one checked. A
- * bank-select change moves it.
-*/
 static void md_ecc_injection_place(SGIBedrockMDState *s,
                                    SGIBedrockMDECCInjection *injection)
 {
-    /* The region is made on first use: a node has 4096 slots, few ever used. */
-    if (!injection->mr_ready) {
-        g_autofree char *name = g_strdup_printf(
-            TYPE_SGI_BEDROCK_MD "-ecc-injection%u",
-            (unsigned)(injection - s->ecc_injection));
-
-        memory_region_init_io(&injection->mr, OBJECT(s),
-                              &md_ecc_overlay_ops, injection, name, 8);
-        injection->mr_ready = true;
-    }
-    md_overlay_place(s, &injection->mr, injection->raw * 8,
-                     &injection->address, &injection->placed, 1);
+    injection->placed = md_route_place(s, injection->raw * 8);
 }
 
 static void md_ecc_injections_place(SGIBedrockMDState *s)
@@ -1502,15 +1502,14 @@ static void md_ecc_injection_clear(SGIBedrockMDState *s, uint64_t raw)
 
 static void md_ecc_injections_clear(SGIBedrockMDState *s)
 {
-    memory_region_transaction_begin();
     for (unsigned i = 0; i < SGI_BEDROCK_MD_ECC_INJECTIONS; i++) {
         md_ecc_injection_unplace(&s->ecc_injection[i]);
         md_ecc_injection_deactivate(s, &s->ecc_injection[i]);
     }
-    memory_region_transaction_commit();
+    md_routes_update(s);
 }
 
-/* A slot neither marked nor placed, removing every retired overlay if none. */
+/* A slot neither marked nor placed, removing every retired route if none. */
 static SGIBedrockMDECCInjection *md_ecc_injection_free(SGIBedrockMDState *s)
 {
     for (unsigned attempt = 0; attempt < 2; attempt++) {
@@ -1527,15 +1526,13 @@ static SGIBedrockMDECCInjection *md_ecc_injection_free(SGIBedrockMDState *s)
 }
 
 /*
- * Remove the retired overlays idle since @before, all of them for
- * INT64_MAX, in one map change. Returns when the next one comes due, or
- * INT64_MAX when none is left.
+ * Unroute the retired slots idle since @before, all of them for INT64_MAX.
+ * Returns when the next one comes due, or INT64_MAX when none is left.
  */
 static int64_t md_retired_flush(SGIBedrockMDState *s, int64_t before)
 {
     int64_t next = INT64_MAX;
 
-    memory_region_transaction_begin();
     for (unsigned i = 0; i < SGI_BEDROCK_MD_ECC_INJECTIONS; i++) {
         SGIBedrockMDECCInjection *injection = &s->ecc_injection[i];
 
@@ -1560,7 +1557,7 @@ static int64_t md_retired_flush(SGIBedrockMDState *s, int64_t before)
             next = MIN(next, line->retired_ns + MD_RETIRED_IDLE_NS);
         }
     }
-    memory_region_transaction_commit();
+    md_routes_update(s);
     return next;
 }
 
@@ -1723,34 +1720,16 @@ static MemTxResult md_ecc_checked_read(SGIBedrockMDECCInjection *injection,
     return MEMTX_OK;
 }
 
-static MemTxResult md_ecc_overlay_read(void *opaque, hwaddr offset,
-                                       uint64_t *value, unsigned size,
-                                       MemTxAttrs attrs)
-{
-    SGIBedrockMDECCInjection *injection = opaque;
-
-    if (!injection->active) {
-        return md_retired_read(injection->md, injection->raw * 8 + offset,
-                               value, size, attrs);
-    }
-    return md_ecc_checked_read(injection, injection->address, offset, value,
-                               size, attrs);
-}
-
 /* A write regenerates the ECC, so the doubleword no longer needs checking. */
-static MemTxResult md_ecc_overlay_write(void *opaque, hwaddr offset,
-                                        uint64_t value, unsigned size,
-                                        MemTxAttrs attrs)
+static MemTxResult md_ecc_checked_write(SGIBedrockMDECCInjection *injection,
+                                        hwaddr offset, uint64_t value,
+                                        unsigned size, MemTxAttrs attrs)
 {
-    SGIBedrockMDECCInjection *injection = opaque;
     SGIBedrockMDState *s = injection->md;
     uint64_t raw = injection->raw;
     MemTxResult result;
     uint64_t data;
 
-    if (!injection->active) {
-        return md_retired_write(s, raw * 8 + offset, value, size, attrs);
-    }
     data = address_space_ldq_be(&s->node_as, raw * 8, attrs, &result);
     if (result != MEMTX_OK) {
         return result;
@@ -1765,14 +1744,6 @@ static MemTxResult md_ecc_overlay_write(void *opaque, hwaddr offset,
     md_node_memory_written(s, raw * 8, 8);
     return MEMTX_OK;
 }
-
-static const MemoryRegionOps md_ecc_overlay_ops = {
-    .read_with_attrs = md_ecc_overlay_read,
-    .write_with_attrs = md_ecc_overlay_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
-};
 
 /*
  * Installed ECC bytes follow the same software-to-locational bank mapping as
@@ -2371,8 +2342,7 @@ static SGIBedrockMDECCInjection *md_ecc_injection_within(SGIBedrockMDState *s,
 }
 
 /*
- * Node memory was written outside the overlays' own paths, by the decoder or
- * a fetch-and-op store: the write
+ * Node memory was written by the decoder or a fetch-and-op store: the write
  * regenerated the ECC of the doublewords it covered and rewrote the directory
  * entry of every line it touched.
 */
@@ -2448,7 +2418,7 @@ static MemTxResult md_memory_write(void *opaque, hwaddr offset, uint64_t value,
     }
     injection = md_ecc_injection_within(s, raw_offset, size);
     if (injection) {
-        return md_ecc_overlay_write(injection, raw_offset % 8, value, size,
+        return md_ecc_checked_write(injection, raw_offset % 8, value, size,
                                     attrs);
     }
     switch (size) {
@@ -2488,6 +2458,44 @@ static const MemoryRegionOps md_memory_ops = {
         .unaligned = true,
     },
 };
+
+bool sgi_bedrock_md_leaf_is_memory(MemoryRegion *leaf, hwaddr offset,
+                                   hwaddr size)
+{
+    SGIBedrockMDState *s;
+    unsigned bank = offset / MD_MEMORY_BANK_SIZE;
+    uint64_t within = offset % MD_MEMORY_BANK_SIZE;
+    uint64_t raw;
+
+    assert(bql_locked());
+    if (memory_region_is_ram(leaf)) {
+        return !memory_region_is_ram_device(leaf) &&
+               !memory_region_is_rom(leaf);
+    }
+    if (leaf->ops != &md_memory_ops || !size || bank >= 8) {
+        return false;
+    }
+    s = leaf->opaque;
+    if (within >= s->bank_alias_size[bank] ||
+        size > s->bank_alias_size[bank] - within) {
+        return false;
+    }
+    raw = s->bank_alias_base[bank] + within;
+    for (uint64_t dw = raw / 8; dw <= (raw + size - 1) / 8; dw++) {
+        if (md_ecc_injection_find(s, dw) ||
+            g_hash_table_contains(s->ecc_retired_by_raw, &dw)) {
+            return false;
+        }
+    }
+    for (uint32_t line = raw / MD_DIRECTORY_LINE;
+         line <= (raw + size - 1) / MD_DIRECTORY_LINE; line++) {
+        if (md_directory_injection_find(s, line) ||
+            g_hash_table_contains(s->directory_retired_by_index, &line)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /*
  * Directory state on processor requests.
@@ -3740,7 +3748,7 @@ static int md_post_load(void *opaque, int version_id)
     g_hash_table_remove_all(s->ecc_retired_by_raw);
     g_hash_table_remove_all(s->directory_retired_by_index);
     timer_del(s->retired_timer);
-    /* The stream carries marks, not retired overlays: none survives it. */
+    /* The stream carries marks, not retired routes: none survives it. */
     md_retired_flush_all(s);
     /* The stream carries which lines are watched, not where they sit. */
     memory_region_transaction_begin();
@@ -4164,7 +4172,17 @@ static void md_init(Object *obj)
                           SGI_BEDROCK_MD_MEMORY_SIZE);
     memory_region_add_subregion(&s->memory_mr, 0, &s->memory_mmio);
     memory_region_add_subregion_overlap(&s->memory_mr, 0, &s->memory_live, 1);
-    /* Checked doublewords sit above the bank aliases inside the window. */
+    memory_region_init_iommu(&s->memory_router, sizeof(s->memory_router),
+                             TYPE_SGI_BEDROCK_MD_ROUTER, obj,
+                             TYPE_SGI_BEDROCK_MD "-memory-router",
+                             SGI_BEDROCK_MD_MEMORY_SIZE);
+    memory_region_init(&s->memory_banks, obj,
+                       TYPE_SGI_BEDROCK_MD "-memory-banks",
+                       SGI_BEDROCK_MD_MEMORY_SIZE);
+    memory_region_init_alias(&s->memory_checked, obj,
+                             TYPE_SGI_BEDROCK_MD "-memory-checked",
+                             &s->memory_mmio, 0, SGI_BEDROCK_MD_MEMORY_SIZE);
+    /* Watched pages sit above the bank routes inside the window. */
     memory_region_init(&s->ecc_overlay, obj, TYPE_SGI_BEDROCK_MD "-ecc-overlay",
                        SGI_BEDROCK_MD_MEMORY_SIZE);
     memory_region_add_subregion_overlap(&s->memory_live, 0, &s->ecc_overlay, 2);
@@ -4248,15 +4266,33 @@ static void md_realize(DeviceState *dev, Error **errp)
     for (unsigned bank = 0; bank < 8; bank++) {
         g_autofree char *name =
             g_strdup_printf(TYPE_SGI_BEDROCK_MD "-memory-bank%u", bank);
+        g_autofree char *route =
+            g_strdup_printf(TYPE_SGI_BEDROCK_MD "-memory-route%u", bank);
 
+        /* node_root, not node_mr: banks_as is rooted at memory_banks. */
         memory_region_init_alias(&s->memory_alias[bank], OBJECT(s), name,
-                                 s->node_mr, 0, 1);
+                                 &s->node_root, 0, 1);
         memory_region_set_enabled(&s->memory_alias[bank], false);
         memory_region_set_unmergeable(&s->memory_alias[bank], true);
+        memory_region_add_subregion(&s->memory_banks,
+                                    bank * MD_MEMORY_BANK_SIZE,
+                                    &s->memory_alias[bank]);
+        memory_region_init_alias(&s->router_alias[bank], OBJECT(s), route,
+                                 MEMORY_REGION(&s->memory_router),
+                                 bank * MD_MEMORY_BANK_SIZE, 1);
+        memory_region_set_enabled(&s->router_alias[bank], false);
+        memory_region_set_unmergeable(&s->router_alias[bank], true);
         memory_region_add_subregion_overlap(&s->memory_live,
                                             bank * MD_MEMORY_BANK_SIZE,
-                                            &s->memory_alias[bank], 1);
+                                            &s->router_alias[bank], 1);
     }
+    address_space_init(&s->banks_as, &s->memory_banks,
+                       TYPE_SGI_BEDROCK_MD "-memory-banks");
+    address_space_init(&s->checked_as, &s->memory_checked,
+                       TYPE_SGI_BEDROCK_MD "-memory-checked");
+    s->routed_pages = bitmap_new(MD_ROUTE_PAGES);
+    s->router_filled_len = current_machine ? current_machine->smp.max_cpus : 0;
+    s->router_filled = g_new0(uint8_t, s->router_filled_len);
     s->memory_alias_initialized = true;
     md_update_memory_aliases(s);
     s->directory_entries = node_size / 128;
@@ -4280,8 +4316,15 @@ static void md_unrealize(DeviceState *dev)
     if (s->memory_alias_initialized) {
         for (unsigned bank = 0; bank < 8; bank++) {
             memory_region_del_subregion(&s->memory_live,
+                                        &s->router_alias[bank]);
+            memory_region_del_subregion(&s->memory_banks,
                                         &s->memory_alias[bank]);
         }
+        address_space_destroy(&s->banks_as);
+        address_space_destroy(&s->checked_as);
+        g_clear_pointer(&s->routed_pages, g_free);
+        g_clear_pointer(&s->router_filled, g_free);
+        s->router_filled_len = 0;
         s->memory_alias_initialized = false;
     }
     if (s->node_as_initialized) {
@@ -4319,6 +4362,17 @@ static const Property md_properties[] = {
                      TYPE_MEMORY_REGION, MemoryRegion *),
 };
 
+/* The pages routed through the decoder now, for tests. */
+static void md_get_routed_pages(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    SGIBedrockMDState *s = SGI_BEDROCK_MD(obj);
+    uint32_t pages = s->routed_pages ?
+                     bitmap_count_one(s->routed_pages, MD_ROUTE_PAGES) : 0;
+
+    visit_type_uint32(v, name, &pages, errp);
+}
+
 static void md_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -4331,6 +4385,8 @@ static void md_class_init(ObjectClass *klass, const void *data)
     dc->unrealize = md_unrealize;
     rc->phases.enter = md_reset_enter;
     device_class_set_props(dc, md_properties);
+    object_class_property_add(klass, "x-routed-pages", "uint32", NULL,
+                              md_get_routed_pages, NULL, NULL, NULL);
 }
 
 static void md_finalize(Object *obj)
@@ -4359,8 +4415,24 @@ static const TypeInfo md_info = {
     .instance_finalize = md_finalize, .class_init = md_class_init,
 };
 
+static void md_router_class_init(ObjectClass *klass, const void *data)
+{
+    IOMMUMemoryRegionClass *imrc = IOMMU_MEMORY_REGION_CLASS(klass);
+
+    imrc->attrs_to_index = md_router_attrs_to_index;
+    imrc->translate = md_router_translate;
+    imrc->notify_flag_changed = md_router_notify_flag_changed;
+}
+
+static const TypeInfo md_router_info = {
+    .name = TYPE_SGI_BEDROCK_MD_ROUTER,
+    .parent = TYPE_IOMMU_MEMORY_REGION,
+    .class_init = md_router_class_init,
+};
+
 static void md_register_types(void)
 {
     type_register_static(&md_info);
+    type_register_static(&md_router_info);
 }
 type_init(md_register_types)

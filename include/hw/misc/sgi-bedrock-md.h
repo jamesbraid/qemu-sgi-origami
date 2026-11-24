@@ -22,8 +22,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIBedrockMDState, SGI_BEDROCK_MD)
 #define SGI_BEDROCK_MD_STORAGE 14
 /*
  * Doublewords whose backdoor-written ECC byte disagrees with their data. Each
- * is overlaid on the memory window so a read is checked; a data write
- * regenerates the ECC and lifts the overlay. The stock PROM's memory test
+ * routes its page through the unit's decoder so a read is checked; a data
+ * write regenerates the ECC and lifts the mark. The stock PROM's memory test
  * holds 259 at once on a two-bank node, so the bound leaves an eight-bank
  * node room to spare.
 */
@@ -36,31 +36,25 @@ typedef struct SGIBedrockState SGIBedrockState;
 typedef struct SGIBedrockMDTable SGIBedrockMDTable;
 
 typedef struct SGIBedrockMDECCInjection {
-    MemoryRegion mr;
-    bool mr_ready;
     SGIBedrockMDState *md;
-    uint64_t address;
     uint64_t raw;
     bool active;
+    /* Whether the slot's page is routed through the decoder. */
     bool placed;
-    /* When a placed slot's mark was lifted; its overlay idles from here. */
+    /* When a placed slot's mark was lifted; its route idles from here. */
     int64_t retired_ns;
 } SGIBedrockMDECCInjection;
 
 /*
  * Memory lines whose directory word, written through the backdoor with
- * directory ECC ignored, is not a codeword. Each is overlaid on the memory
- * window so a read of the line checks the word and a write rewrites it; the
- * overlay covers the whole 128-byte line. The stock PROM's directory walk
- * holds 45 at once on a two-bank node.
+ * directory ECC ignored, is not a codeword. Each routes its page through the
+ * unit's decoder so a read of the line checks the word and a write rewrites
+ * it. The stock PROM's directory walk holds 45 at once on a two-bank node.
 */
 #define SGI_BEDROCK_MD_DIRECTORY_INJECTIONS 1024
 
 typedef struct SGIBedrockMDDirectoryInjection {
-    MemoryRegion mr;
-    bool mr_ready;
     SGIBedrockMDState *md;
-    uint64_t address;
     uint64_t offset;
     uint32_t index;
     bool active;
@@ -131,6 +125,17 @@ struct SGIBedrockMDState {
     MemoryRegion memory_mr;
     MemoryRegion memory_mmio;
     MemoryRegion memory_live;
+    /* Sends each bank page to RAM, or to the decoder while it is routed. */
+    IOMMUMemoryRegion memory_router;
+    MemoryRegion router_alias[8];
+    MemoryRegion memory_banks;
+    MemoryRegion memory_checked;
+    AddressSpace banks_as;
+    AddressSpace checked_as;
+    unsigned long *routed_pages;
+    /* By vCPU: it has filled a page through memory_router since a flush. */
+    uint8_t *router_filled;
+    unsigned router_filled_len;
     MemoryRegion memory_alias[8];
     MemoryRegion fetchop_mmio;
     MemoryRegion ecc_overlay;
@@ -141,7 +146,7 @@ struct SGIBedrockMDState {
     GHashTable *ecc_injection_by_raw;
     GHashTable *directory_injection_by_index;
     /*
-     * Slots whose mark was lifted but whose overlay is still placed, by
+     * Slots whose mark was lifted but whose page is still routed, by
      * doubleword and by line, and the timer that removes the idle ones.
      * Host-side only: nothing here changes what the guest sees.
      */
@@ -251,6 +256,12 @@ bool sgi_bedrock_md_processor_request(SGIBedrockMDState *s, uint16_t pointer,
                                       uint64_t address, uint64_t index_mask);
 uint64_t sgi_bedrock_md_ecc_store_value(hwaddr offset, uint64_t value,
                                         unsigned size);
+/*
+ * Whether @leaf at @offset is plain bank memory: RAM, or the decoder serving
+ * a routed page's unmarked doublewords. Called with the lock held.
+ */
+bool sgi_bedrock_md_leaf_is_memory(MemoryRegion *leaf, hwaddr offset,
+                                   hwaddr size);
 /* The memory ECC code's check byte for one doubleword of data. */
 uint8_t sgi_bedrock_md_ecc_compute(uint64_t data);
 /* A directory word with its check field regenerated, in the given flavor. */

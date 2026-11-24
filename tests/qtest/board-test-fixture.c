@@ -49,6 +49,7 @@
 #include "hw/pci-host/sgi-bridge.h"
 #include "hw/pci-host/sgi-xbridge.h"
 #include "hw/misc/sgi-bedrock-io.h"
+#include "hw/misc/sgi-bedrock-md.h"
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/pci/pci.h"
 #include "migration/vmstate.h"
@@ -106,7 +107,7 @@ struct SGIBoardTestFixtureState {
     Object *memory_cpu_owner;
     uint64_t memory_value;
     MemTxResult memory_result;
-    bool memory_ram;
+    unsigned memory_ram;
 };
 
 /* Test-only composition of two XBridge ports, with no graphics device. */
@@ -544,12 +545,14 @@ static void board_test_fixture_memory_request(Object *obj, const char *request,
     attrs.mips_uncached = cca == 2;
     as = mode & 2 ? &s->memory_callback_as :
         cpu_get_address_space(qemu_get_cpu(cpu), 0);
-    {
-        MemoryRegionSection section = memory_region_find(as->root, address,
-                                                         size);
+    /* 1 for RAM, 2 for a routed page's plain memory, as the fabric sees. */
+    WITH_RCU_READ_LOCK_GUARD() {
+        hwaddr xlat, len = size;
+        MemoryRegion *mr = address_space_translate(as, address, &xlat, &len,
+                                                   mode & 1, attrs);
 
-        s->memory_ram = section.mr && memory_region_is_ram(section.mr);
-        memory_region_unref(section.mr);
+        s->memory_ram = memory_region_is_ram(mr) ? 1 :
+                        sgi_bedrock_md_leaf_is_memory(mr, xlat, size) ? 2 : 0;
     }
     stq_be_p(bytes, value);
     s->memory_result = address_space_rw(as, address, attrs, bytes, size,
