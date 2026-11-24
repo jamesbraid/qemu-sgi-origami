@@ -22,6 +22,7 @@ docs/system/ia64/nl4-router.rst
 docs/system/ia64/shub.rst
 docs/system/mips/magnum.rst
 docs/system/ia64/shub2.rst
+docs/system/ia64/tio.rst
 docs/system/ia64/tioca.rst
 docs/system/mips/sgi/hardware/galileo.rst
 docs/system/mips/sgi/hardware/scsi-cdrom.rst
@@ -172,6 +173,7 @@ hw/ia64/sgi-sn2-fabric.c
 hw/ia64/sgi-sn2-nasid-target.c
 hw/ia64/sgi-sn2-node-test.c
 hw/ia64/sgi-sn2-node.c
+hw/ia64/sgi-tio.c
 hw/input/psitech-rad4-km.c
 hw/input/sgi-ioc3-kbc.c
 hw/input/wacom-iv.c
@@ -487,6 +489,7 @@ include/hw/ia64/sgi-shub2.h
 include/hw/ia64/sgi-sn2-fabric.h
 include/hw/ia64/sgi-sn2-nasid-target.h
 include/hw/ia64/sgi-sn2-node.h
+include/hw/ia64/sgi-tio.h
 include/hw/input/psitech-rad4-km.h
 include/hw/input/sgi-ioc3-kbc.h
 include/hw/mips/r10k-coherence.h
@@ -1112,6 +1115,7 @@ tests/qtest/sgi-sonic-hdsp-image.h
 tests/qtest/sgi-sonic-hdsp-test.c
 tests/qtest/sgi-synthetic-serial-test.c
 tests/qtest/sgi-test.h
+tests/qtest/sgi-tio-test.c
 tests/qtest/sgi-tioca-test.c
 tests/qtest/sgi-wait.h
 tests/qtest/sn-builder-fault-test.c
@@ -1279,6 +1283,7 @@ tests/qtest/sgi-register-reset-test.c
 hw/mips/sgi/mace-serial-dma.c
 hw/mips/sgi/mace-serial-dma.h
 tests/qtest/fixtures/sgi-serial-peer.c
+tests/qtest/fixtures/sgi-tio-test-machine.c
 tests/qtest/fixtures/sgi-tioca-test-machine.c
 tests/qtest/sgi-mace-serial-dma-test.c
 tests/qtest/sgi-o2-platform-inputs-test.c

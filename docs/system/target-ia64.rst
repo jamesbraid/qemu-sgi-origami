@@ -40,6 +40,7 @@ host still see only system memory.
    ia64/shub
    ia64/shub2
    ia64/nl4-router
+   ia64/tio
    ia64/tioca
 
 .. _ia64-device-tlb-purge:

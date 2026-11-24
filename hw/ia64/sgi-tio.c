@@ -1,0 +1,457 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * The Prism's TIO: a NUMAlink I/O node with an odd NASID of its own. It
+ * answers the registers the SHub 1 PROM touches and refuses everything else,
+ * visibly. docs/system/ia64/tio.rst rates each behaviour.
+ */
+
+#include "qemu/osdep.h"
+#include "qapi/error.h"
+#include "qemu/bitops.h"
+#include "qemu/log.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/resettable.h"
+#include "migration/vmstate.h"
+#include "hw/ia64/sgi-tio.h"
+#include "hw/ia64/sgi-sn2-nasid-target.h"
+#include "hw/mips/sgi-net-port.h"
+#include "hw/mips/sgi/net-cable.h"
+
+#define TIO_PART                0x4422
+#define TIO_REVISION_SHIFT      28
+#define TIO_NASID_SHIFT         32
+#define TIO_NASID_MASK          0x3fff
+#define TIO_LINK_UP             9
+#define TIO_GLOBAL_BIT          BIT_ULL(35)
+#define TIO_SLOTS               8
+#define TIO_STORE_WORDS         1677
+
+/* Global window offsets of the rows with a behaviour of their own. */
+#define TIO_IDENTITY            0x100000000ULL
+#define TIO_NODE_ID             0x90060e80ULL
+
+typedef enum {
+    ROW_NONE,
+    ROW_IDENTITY,
+    ROW_NODE_ID,
+    ROW_LINK,
+    ROW_PORT_STATUS,
+    ROW_SLOT_TARGET,
+    ROW_SLOT_IN_USE,
+    ROW_TRIGGER,
+    ROW_STATUS,
+    ROW_ITTE,
+    ROW_FPGA_CREDIT,
+    ROW_STORE,
+} TioRow;
+
+/* count words from base, step apart; a ROW_STORE run takes store slots. */
+static const struct TioRun {
+    uint32_t base;
+    uint16_t count;
+    uint16_t step;
+    TioRow row;
+} tio_runs[] = {
+    { 0xd0000000, 2, 0x2000, ROW_LINK },
+    { 0xd0000048, 2, 0x2000, ROW_PORT_STATUS },
+    { 0x90001080, TIO_SLOTS, 0x100, ROW_SLOT_TARGET },
+    { 0x90001800, TIO_SLOTS, 0x80, ROW_SLOT_IN_USE },
+    { 0x90001000, TIO_SLOTS, 0x100, ROW_TRIGGER },
+    { 0x90010000, 2, 0x80, ROW_STATUS },
+    { 0xb0008800, TIO_SLOTS, 8, ROW_ITTE },
+    { 0xb000be18, 1, 8, ROW_FPGA_CREDIT },
+    /* Node bit vectors. */
+    { 0x90060000, 4, 0x80, ROW_STORE },
+    { 0x90060280, 4, 0x80, ROW_STORE },
+    { 0x90060800, 4, 0x80, ROW_STORE },
+    { 0x90060a00, 4, 0x80, ROW_STORE },
+    { 0xb0008880, 4, 8, ROW_STORE },
+    { 0xb00088a0, 4, 8, ROW_STORE },
+    /* Per port routing tables and words, then the shared pair of tables. */
+    { 0xd0024000, 513, 8, ROW_STORE },
+    { 0xd0026000, 513, 8, ROW_STORE },
+    { 0xd0000020, 2, 0x2000, ROW_STORE },
+    { 0xd0030490, 2, 0x200, ROW_STORE },
+    { 0xd00304b0, 2, 0x200, ROW_STORE },
+    { 0xd00304c0, 2, 0x200, ROW_STORE },
+    { 0xd0030500, 2, 0x200, ROW_STORE },
+    { 0xd0030520, 2, 0x200, ROW_STORE },
+    { 0xd0020000, 513, 8, ROW_STORE },
+};
+
+/* Single storage words, sorted; they take the first store slots. */
+static const uint32_t tio_words[] = {
+    0x90000300, 0x90000480, 0x90000500, 0x90000980, 0x90000a00, 0x90010008,
+    0x90010088, 0x90038180, 0x90050280, 0x90050300, 0x90050380, 0x90050400,
+    0x90050480, 0x90050508, 0x90050588, 0x90050600, 0x90060700, 0x90060f00,
+    0x90071000, 0x90071100, 0x90071380, 0x90071900, 0x90071a00, 0x901c0000,
+    0x901d0080, 0x901d0100, 0xb0000008, 0xb0000018, 0xb0000020, 0xb0000028,
+    0xb0002008, 0xb0002020, 0xb0002040, 0xb0002048, 0xb0004008, 0xb0004020,
+    0xb0004040, 0xb0004048, 0xb0004060, 0xb0004068, 0xb0006008, 0xb0006020,
+    0xb0006040, 0xb0006048, 0xb0006060, 0xb0006068, 0xb0006100, 0xb0008008,
+    0xb0008020, 0xb0008040, 0xb0008048, 0xb0008050, 0xb0008058, 0xb0008060,
+    0xb0008100, 0xb000a008, 0xb000a020, 0xb000a060, 0xb000a068, 0xb000b008,
+    0xb000b018, 0xb000b020, 0xb000e008, 0xb000e018, 0xb000e020, 0xd0040008,
+    0xd0040028, 0xd0040040, 0xd0040060, 0xd0040130, 0xd0040140, 0xd0040150,
+    0xd0040160, 0xd0040170, 0xd0040208, 0xd0040218, 0xd0040228, 0xd0040238,
+    0xd0040240, 0xd0040250, 0xd0040260, 0xd0040270, 0xd0040508, 0xd0040518,
+    0xd0040528, 0xd0040538, 0xd0040540, 0xd0040550, 0xd0040560, 0xd0040570,
+    0xd0040580, 0xd0040590, 0xd0040608, 0xd0040618, 0xd0040628, 0xd0040638,
+    0xd0040640, 0xd0040650, 0xd0040660, 0xd0040670, 0xd0040680, 0xd0040690,
+};
+
+struct SGITIOState {
+    SysBusDevice parent_obj;
+
+    uint8_t revision;
+    SGINetCableState *cable[2];
+    MemoryRegion *dma_mr;
+    uint64_t net_generation;
+
+    uint64_t node_id;
+    uint64_t port_status[2];
+    uint64_t slot_target[TIO_SLOTS];
+    uint64_t slot_in_use[TIO_SLOTS];
+    uint64_t itte[TIO_SLOTS];
+    uint64_t store[TIO_STORE_WORDS];
+};
+
+static unsigned tio_nasid(SGITIOState *s)
+{
+    return (s->node_id >> TIO_NASID_SHIFT) & TIO_NASID_MASK;
+}
+
+/* Fail an access the model does not take, and say so. */
+static MemTxResult tio_refuse(hwaddr offset, unsigned size, bool write,
+                              uint64_t value, const char *why, MemTxResult r)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-tio: unsupported %s at 0x%" HWADDR_PRIx
+                  " size %u value 0x%" PRIx64 ": %s\n",
+                  write ? "write" : "read", offset, size, value, why);
+    return r;
+}
+
+static int tio_word_cmp(const void *a, const void *b)
+{
+    return *(const uint32_t *)a > *(const uint32_t *)b ? 1 :
+           *(const uint32_t *)a < *(const uint32_t *)b ? -1 : 0;
+}
+
+/* The row at global window offset @off and its index (a store slot, or n). */
+static TioRow tio_decode(hwaddr off, unsigned *index)
+{
+    unsigned slot = ARRAY_SIZE(tio_words);
+    const uint32_t *word;
+    uint32_t key = off;
+
+    *index = 0;
+    if (off == TIO_IDENTITY) {
+        return ROW_IDENTITY;
+    }
+    if (off == TIO_NODE_ID) {
+        return ROW_NODE_ID;
+    }
+    if (off >> 32) {
+        return ROW_NONE;
+    }
+    word = bsearch(&key, tio_words, ARRAY_SIZE(tio_words), sizeof(key),
+                   tio_word_cmp);
+    if (word) {
+        *index = word - tio_words;
+        return ROW_STORE;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(tio_runs); i++) {
+        const struct TioRun *run = &tio_runs[i];
+        uint32_t n = (key - run->base) / run->step;
+
+        if (key >= run->base && !((key - run->base) % run->step) &&
+            n < run->count) {
+            *index = run->row == ROW_STORE ? slot + n : n;
+            return run->row;
+        }
+        if (run->row == ROW_STORE) {
+            slot += run->count;
+        }
+    }
+    return ROW_NONE;
+}
+
+static uint64_t *tio_row_word(SGITIOState *s, TioRow row, unsigned i)
+{
+    switch (row) {
+    case ROW_PORT_STATUS:
+        return &s->port_status[i];
+    case ROW_SLOT_TARGET:
+        return &s->slot_target[i];
+    case ROW_SLOT_IN_USE:
+        return &s->slot_in_use[i];
+    case ROW_ITTE:
+        return &s->itte[i];
+    case ROW_STORE:
+        g_assert(i < TIO_STORE_WORDS);
+        return &s->store[i];
+    default:
+        g_assert_not_reached();
+    }
+}
+
+/* One access by node offset (bit 35 set: the global window), host order. */
+static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
+                              unsigned size, bool write)
+{
+    uint64_t in = *value;
+    unsigned i;
+    TioRow row;
+    uint64_t *word;
+
+    if (!(offset & TIO_GLOBAL_BIT)) {
+        return tio_refuse(offset, size, write, in,
+                          "no corelet window: widget space is not decoded",
+                          MEMTX_DECODE_ERROR);
+    }
+    row = tio_decode(offset & (TIO_GLOBAL_BIT - 1) & ~7ULL, &i);
+    if (row == ROW_NONE) {
+        return tio_refuse(offset, size, write, in, "register not modelled",
+                          MEMTX_DECODE_ERROR);
+    }
+    if (size != 8 || (offset & 7)) {
+        return tio_refuse(offset, size, write, in,
+                          "registers take aligned 8-byte accesses",
+                          MEMTX_ERROR);
+    }
+    *value = 0;
+    switch (row) {
+    case ROW_IDENTITY:
+    case ROW_LINK:
+    case ROW_STATUS:
+        if (write) {
+            return tio_refuse(offset, size, write, in, "register is read-only",
+                              MEMTX_ERROR);
+        }
+        if (row == ROW_IDENTITY) {
+            *value = (uint64_t)TIO_PART << 12 |
+                     (uint64_t)s->revision << TIO_REVISION_SHIFT;
+        } else if (row == ROW_LINK) {
+            Object *peer;
+            unsigned peer_index;
+
+            *value = sgi_net_port_neighbor(OBJECT(s), i, &peer, &peer_index) ?
+                     TIO_LINK_UP : 0;
+        }
+        return MEMTX_OK;
+    case ROW_NODE_ID: {
+        unsigned old = tio_nasid(s);
+
+        if (write) {
+            s->node_id = in;
+            if (tio_nasid(s) != old) {
+                sgi_sn2_nasid_changed();
+            }
+        } else {
+            *value = s->node_id;
+        }
+        return MEMTX_OK;
+    }
+    case ROW_TRIGGER:
+        return tio_refuse(offset, size, write, in,
+                          "an interrupt trigger is not a global window "
+                          "register", MEMTX_ERROR);
+    case ROW_FPGA_CREDIT:
+        if (write) {
+            return tio_refuse(offset, size, write, in, "register is read-only",
+                              MEMTX_ERROR);
+        }
+        qemu_log_mask(LOG_UNIMP, "sgi-tio: read at 0x%" HWADDR_PRIx " answered "
+                      "0: no FPGA port (approximation)\n", offset);
+        return MEMTX_OK;
+    default:
+        word = tio_row_word(s, row, i);
+        if (write) {
+            *word = in;
+        } else {
+            *value = *word;
+        }
+        return MEMTX_OK;
+    }
+}
+
+static unsigned tio_target_nasid(Object *obj)
+{
+    return tio_nasid(SGI_TIO(obj));
+}
+
+static MemTxResult tio_target_access(Object *obj, SGIShubState *from,
+                                     unsigned slice, hwaddr offset,
+                                     uint64_t *value, unsigned size,
+                                     bool write)
+{
+    return tio_access(SGI_TIO(obj), offset, value, size, write);
+}
+
+static SGINetPacketResult tio_net_receive(Object *port, unsigned index,
+                                          SGINetPacket *packet, Error **errp)
+{
+    SGITIOState *s = SGI_TIO(port);
+    unsigned exit = packet->vector & 0xf;
+    hwaddr offset = packet->addr | TIO_GLOBAL_BIT;
+    bool write = packet->op == SGI_NET_PACKET_WRITE;
+    uint64_t value = packet->data;
+
+    if (packet->vector) {
+        /* Nibble 1 leaves by port 0, 2 by port 1 (inferred, as the SHub's). */
+        if (exit != 1 && exit != 2) {
+            return SGI_NET_PACKET_NONE;
+        }
+        return sgi_net_port_forward(port, index, exit - 1, packet, errp);
+    }
+    packet->source = tio_nasid(s);
+    if (!write && packet->op != SGI_NET_PACKET_READ) {
+        tio_refuse(offset, 8, false, 0, "packet is neither a read nor a write",
+                   MEMTX_ERROR);
+        return SGI_NET_PACKET_ERROR;
+    }
+    if (tio_access(s, offset, &value, 8, write)) {
+        return SGI_NET_PACKET_ERROR;
+    }
+    packet->value = value;
+    return SGI_NET_PACKET_OK;
+}
+
+static const char *tio_net_describe(Object *port, unsigned index)
+{
+    return index == 0 ? "the TIO's port 0" : "the TIO's port 1";
+}
+
+static bool tio_net_forwards(Object *port, unsigned index)
+{
+    return true;
+}
+
+static bool tio_net_neighbor(Object *port, unsigned index, Object **peer_port,
+                             unsigned *peer_index)
+{
+    SGITIOState *s = SGI_TIO(port);
+
+    return index < 2 && s->cable[index] &&
+           sgi_net_cable_neighbor(s->cable[index], port, index, peer_port,
+                                  peer_index);
+}
+
+/* Nothing is cached here; pass the flood on, once, to the wired peers. */
+static void tio_net_peer_changed(Object *port, unsigned index)
+{
+    SGITIOState *s = SGI_TIO(port);
+
+    sgi_sn2_nasid_changed();
+    if (s->net_generation == sgi_net_port_flood_current()) {
+        return;
+    }
+    s->net_generation = sgi_net_port_flood_current();
+    for (unsigned p = 0; p < 2; p++) {
+        Object *peer;
+        unsigned peer_index;
+
+        if (s->cable[p] &&
+            sgi_net_cable_other_end(s->cable[p], port, p, &peer,
+                                    &peer_index)) {
+            sgi_net_port_peer_changed(peer, peer_index);
+        }
+    }
+}
+
+static void tio_realize(DeviceState *dev, Error **errp)
+{
+    SGITIOState *s = SGI_TIO(dev);
+
+    if (s->revision > 15) {
+        error_setg(errp, "sgi-tio: revision is required: 0 to 15");
+        return;
+    }
+    if (!s->dma_mr) {
+        error_setg(errp, "sgi-tio: dma-memory is required");
+    }
+}
+
+static void tio_reset_hold(Object *obj, ResetType type)
+{
+    SGITIOState *s = SGI_TIO(obj);
+
+    memset(s->port_status, 0, sizeof(s->port_status));
+    memset(s->slot_target, 0, sizeof(s->slot_target));
+    memset(s->slot_in_use, 0, sizeof(s->slot_in_use));
+    memset(s->itte, 0, sizeof(s->itte));
+    memset(s->store, 0, sizeof(s->store));
+    s->node_id = (uint64_t)s->revision << TIO_REVISION_SHIFT;
+    sgi_sn2_nasid_changed();
+}
+
+static int tio_post_load(void *opaque, int version_id)
+{
+    sgi_sn2_nasid_changed();
+    return 0;
+}
+
+static const Property tio_properties[] = {
+    DEFINE_PROP_UINT8("revision", SGITIOState, revision, 0xff),
+    DEFINE_PROP_LINK("port0-cable", SGITIOState, cable[0],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
+    DEFINE_PROP_LINK("port1-cable", SGITIOState, cable[1],
+                     TYPE_SGI_NET_CABLE, SGINetCableState *),
+    DEFINE_PROP_LINK("dma-memory", SGITIOState, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
+};
+
+static const VMStateDescription tio_vmstate = {
+    .name = "sgi-tio",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = tio_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(node_id, SGITIOState),
+        VMSTATE_UINT64_ARRAY(port_status, SGITIOState, 2),
+        VMSTATE_UINT64_ARRAY(slot_target, SGITIOState, TIO_SLOTS),
+        VMSTATE_UINT64_ARRAY(slot_in_use, SGITIOState, TIO_SLOTS),
+        VMSTATE_UINT64_ARRAY(itte, SGITIOState, TIO_SLOTS),
+        VMSTATE_UINT64_ARRAY(store, SGITIOState, TIO_STORE_WORDS),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void tio_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    ResettableClass *rc = RESETTABLE_CLASS(oc);
+    SGINetPortClass *npc = SGI_NET_PORT_CLASS(oc);
+    SGISn2NasidTargetClass *ntc = SGI_SN2_NASID_TARGET_CLASS(oc);
+
+    dc->desc = "SGI Prism TIO (NUMAlink I/O node)";
+    dc->realize = tio_realize;
+    dc->vmsd = &tio_vmstate;
+    dc->user_creatable = false;
+    device_class_set_props(dc, tio_properties);
+    rc->phases.hold = tio_reset_hold;
+    npc->describe = tio_net_describe;
+    npc->forwards = tio_net_forwards;
+    npc->neighbor = tio_net_neighbor;
+    npc->peer_changed = tio_net_peer_changed;
+    npc->receive = tio_net_receive;
+    ntc->nasid = tio_target_nasid;
+    ntc->access = tio_target_access;
+}
+
+static const TypeInfo tio_types[] = {
+    {
+        .name = TYPE_SGI_TIO,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(SGITIOState),
+        .class_init = tio_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_SGI_NET_PORT },
+            { TYPE_SGI_SN2_NASID_TARGET },
+            { }
+        },
+    },
+};
+
+DEFINE_TYPES(tio_types)
