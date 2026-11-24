@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 [package]
-name = "sgi-cobalt"
+name = "sgi-cobalt-chip"
 version = "0.1.0"
 description = "SGI Cobalt system chip of the Visual Workstation"
 publish = false
