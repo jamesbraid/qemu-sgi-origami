@@ -33,11 +33,8 @@
 #define TYPE_ALTIX3000_MACHINE MACHINE_TYPE_NAME("altix3000")
 OBJECT_DECLARE_SIMPLE_TYPE(Altix3000State, ALTIX3000_MACHINE)
 
-#define ALTIX3000_NODES 2
+#define ALTIX3000_MAX_NODES 2
 #define ALTIX3000_NODE_RAM (2 * GiB)
-#define ALTIX3000_TOPOLOGY "altix3300"
-/* The C-brick's L1 type, '5' (software expectation of the L1 and PROM). */
-#define ALTIX3000_BRICK_TYPE 0x35
 /* What the L1 answers for the attached IX-brick: '=' (controller type 4). */
 #define ALTIX3000_IO_BRICK_TYPE 0x3d
 /* The node's place in the rack: the L1 reports it and SH_SCRATCH2 holds it. */
@@ -52,18 +49,33 @@ OBJECT_DECLARE_SIMPLE_TYPE(Altix3000State, ALTIX3000_MACHINE)
 
 enum { PIC_MIDDLE, PIC_BOTTOM, PIC_TOP, PIC_COUNT };
 
+typedef struct Altix3000Topology {
+    const char *name;
+    unsigned nodes;
+    /* The L1's type character: '5' for a C-brick (software expectation). */
+    uint32_t brick_type;
+    /* The nodes on XIO 10 and XIO 11. */
+    unsigned host[2];
+} Altix3000Topology;
+
+static const Altix3000Topology altix3000_topologies[] = {
+    { "altix3300", 2, 0x35, { 0, 1 } },
+};
+
 static const char *const altix3000_pic_names[PIC_COUNT] = {
     "pic-middle", "pic-bottom", "pic-top",
 };
 
 struct Altix3000State {
     MachineState parent_obj;
-    char *topology;
+    const Altix3000Topology *topology;
+    /* nodes= as given; init refuses a count the topology lacks. */
     uint32_t nodes;
+    bool nodes_given;
     bool io9_ethernet_first;
-    MemoryRegion node_ram[ALTIX3000_NODES];
+    MemoryRegion node_ram[ALTIX3000_MAX_NODES];
     DeviceState *l1;
-    SGIXioLink host_link[ALTIX3000_NODES];
+    SGIXioLink host_link[2];
     SGIXioLink outer_link[2];
     /* mac= and emu-id=: the NIC's station address when -nic gives none. */
     char *mac;
@@ -116,23 +128,24 @@ static DeviceState *altix3000_add_ix_brick(Altix3000State *s,
     sgi_pic_enable_enclosure_crossbar(SGI_PIC(middle), 1ULL << 32,
                                       &error_fatal);
     sgi_pic_enclosure_add_host_b(SGI_PIC(middle), &error_fatal);
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
-        g_autofree char *name = g_strdup_printf("node%u-xio", i);
+    for (unsigned i = 0; i < 2; i++) {
+        unsigned n = s->topology->host[i];
+        g_autofree char *name = g_strdup_printf("node%u-xio", n);
 
         sgi_xio_link_init(&s->host_link[i], OBJECT(s), name,
-                          OBJECT(sgi_sn2_node_shub(node[i])), 0,
+                          OBJECT(sgi_sn2_node_shub(node[n])), 0,
                           OBJECT(middle), ALTIX3000_HOST_PORT + i);
         sgi_xio_link_connect(&s->host_link[i], &error_fatal);
     }
     sysbus_realize(SYS_BUS_DEVICE(middle), &error_fatal);
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
+    for (unsigned i = 0; i < 2; i++) {
         sgi_xio_link_connect(&s->host_link[i], &error_fatal);
     }
     bottom = altix3000_add_outer_pic(s, middle, PIC_BOTTOM,
                                      ALTIX3000_BOTTOM_PORT);
     altix3000_add_outer_pic(s, middle, PIC_TOP, ALTIX3000_TOP_PORT);
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
-        SGIShubState *shub = sgi_sn2_node_shub(node[i]);
+    for (unsigned i = 0; i < 2; i++) {
+        SGIShubState *shub = sgi_sn2_node_shub(node[s->topology->host[i]]);
 
         for (unsigned w = 0; w < ARRAY_SIZE(widgets); w++) {
             memory_region_add_subregion(
@@ -171,7 +184,7 @@ static void altix3000_add_internal_link(Altix3000State *s,
     object_property_add_child(OBJECT(s), "cbrick-internal-link",
                               OBJECT(cable));
     qdev_prop_set_uint32(cable, "kind", SGI_NET_CABLE_KIND_MIDPLANE);
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
+    for (unsigned i = 0; i < 2; i++) {
         sgi_net_cable_set_end(SGI_NET_CABLE(cable), i,
                               OBJECT(sgi_sn2_node_shub(node[i])), 0);
         object_property_set_link(OBJECT(node[i]), "ni0-cable", OBJECT(cable),
@@ -184,7 +197,11 @@ static void altix3000_add_internal_link(Altix3000State *s,
 static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
 {
     const char *name = MACHINE_GET_CLASS(s)->name;
-    unsigned bound = !!flash[0] + !!flash[1];
+    unsigned bound = 0;
+
+    for (unsigned i = 0; i < s->topology->nodes; i++) {
+        bound += !!flash[i];
+    }
 
     if (MACHINE(s)->firmware) {
         error_setg(&error_fatal, "%s: -bios is refused; bind node0-flash and "
@@ -195,10 +212,10 @@ static void altix3000_check_flash(Altix3000State *s, const char *const flash[])
                    "back the flash", name);
     }
     sgi_storage_check(s->storage, name, "altix3000",
-                      sgi_model_find_topology(ALTIX3000_TOPOLOGY),
+                      sgi_model_find_topology(s->topology->name),
                       &error_fatal);
     /* Only a qtest may start with no PROM: the generic tests build bare. */
-    if (bound < ALTIX3000_NODES && !qtest_enabled()) {
+    if (bound < s->topology->nodes && !qtest_enabled()) {
         error_setg(&error_fatal, "%s: bind node0-flash and node1-flash, each "
                    "holding the PROM", name);
     }
@@ -208,13 +225,20 @@ static void altix3000_init(MachineState *machine)
 {
     Altix3000State *s = ALTIX3000_MACHINE(machine);
     MemoryRegion *memory = get_system_memory();
-    const char *flash[ALTIX3000_NODES];
-    SGISN2NodeState *node[ALTIX3000_NODES];
+    const unsigned nodes = s->topology->nodes;
+    const char *flash[ALTIX3000_MAX_NODES];
+    SGISN2NodeState *node[ALTIX3000_MAX_NODES];
     SGISN2Fabric *fabric = sgi_sn2_fabric_new(memory);
 
-    if (machine->ram_size != ALTIX3000_NODES * ALTIX3000_NODE_RAM) {
+    if (s->nodes_given && s->nodes != nodes) {
+        error_setg(&error_fatal, "altix3000: nodes=%u is not supported; the "
+                   "%s topology has %u nodes", s->nodes, s->topology->name,
+                   nodes);
+    }
+    if (machine->ram_size != nodes * ALTIX3000_NODE_RAM) {
         error_setg(&error_fatal,
-                   "altix3000: the machine requires exactly 4 GiB RAM");
+                   "altix3000: the machine requires exactly %u GiB RAM",
+                   nodes * 2);
     }
     if (machine->kernel_filename || machine->initrd_filename ||
         (machine->kernel_cmdline && machine->kernel_cmdline[0])) {
@@ -225,7 +249,7 @@ static void altix3000_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix3000: an Itanium 2 CPU model is required");
     }
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
+    for (unsigned i = 0; i < nodes; i++) {
         g_autofree char *item = g_strdup_printf("node%u-flash", i);
 
         flash[i] = sgi_storage_node(s->storage, item);
@@ -243,12 +267,15 @@ static void altix3000_init(MachineState *machine)
     if (serial_hd(0)) {
         qdev_prop_set_chr(s->l1, "chardev", serial_hd(0));
     }
-    qdev_prop_set_uint32(s->l1, "links", ALTIX3000_NODES);
-    qdev_prop_set_uint32(s->l1, "brick-type", ALTIX3000_BRICK_TYPE);
+    qdev_prop_set_uint32(s->l1, "links", nodes);
+    qdev_prop_set_uint32(s->l1, "brick-type", s->topology->brick_type);
     qdev_prop_set_uint32(s->l1, "io-brick-type", ALTIX3000_IO_BRICK_TYPE);
-    qdev_prop_set_uint32(s->l1, "cpus", machine->smp.cpus / ALTIX3000_NODES);
-    qdev_prop_set_uint32(s->l1, "link1-cpus",
-                         machine->smp.cpus / ALTIX3000_NODES);
+    qdev_prop_set_uint32(s->l1, "cpus", machine->smp.cpus / nodes);
+    for (unsigned i = 1; i < nodes; i++) {
+        g_autofree char *prop = g_strdup_printf("link%u-cpus", i);
+
+        qdev_prop_set_uint32(s->l1, prop, machine->smp.cpus / nodes);
+    }
     qdev_prop_set_uint32(s->l1, "rack", ALTIX3000_RACK);
     qdev_prop_set_uint32(s->l1, "bay", ALTIX3000_BAY);
     qdev_prop_set_uint32(s->l1, "partition", ALTIX3000_PARTITION);
@@ -256,7 +283,7 @@ static void altix3000_init(MachineState *machine)
     /* The L1 is released with the nodes, after their SHubs have been reset. */
     qemu_register_resettable(OBJECT(s->l1));
 
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
+    for (unsigned i = 0; i < nodes; i++) {
         g_autofree char *name = g_strdup_printf("node%u", i);
         g_autofree char *ram = g_strdup_printf("altix3000.node%u.ram", i);
 
@@ -269,13 +296,12 @@ static void altix3000_init(MachineState *machine)
     }
     /* The cable first: one not yet realized reads as down until reset. */
     altix3000_add_internal_link(s, node);
-    for (unsigned i = 0; i < ALTIX3000_NODES; i++) {
+    for (unsigned i = 0; i < nodes; i++) {
         DeviceState *dev = DEVICE(node[i]);
 
         qdev_prop_set_uint32(dev, "index", i);
         qdev_prop_set_string(dev, "shub-type", TYPE_SGI_SHUB);
-        qdev_prop_set_uint32(dev, "nr-cpus",
-                             machine->smp.cpus / ALTIX3000_NODES);
+        qdev_prop_set_uint32(dev, "nr-cpus", machine->smp.cpus / nodes);
         qdev_prop_set_string(dev, "cpu-type", machine->cpu_type);
         object_property_set_link(OBJECT(dev), "ram", OBJECT(&s->node_ram[i]),
                                  &error_abort);
@@ -304,7 +330,7 @@ static const char *const altix3000_valid_cpu_types[] = {
 
 static char *altix3000_get_topology(Object *obj, Error **errp)
 {
-    return g_strdup(ALTIX3000_MACHINE(obj)->topology);
+    return g_strdup(ALTIX3000_MACHINE(obj)->topology->name);
 }
 
 static void altix3000_set_topology(Object *obj, const char *value,
@@ -312,19 +338,21 @@ static void altix3000_set_topology(Object *obj, const char *value,
 {
     Altix3000State *s = ALTIX3000_MACHINE(obj);
 
-    if (strcmp(value, ALTIX3000_TOPOLOGY)) {
-        error_setg(errp, "altix3000: topology '%s' is not supported; the "
-                   "only topology is %s", value, ALTIX3000_TOPOLOGY);
-        return;
+    for (unsigned i = 0; i < ARRAY_SIZE(altix3000_topologies); i++) {
+        if (!strcmp(value, altix3000_topologies[i].name)) {
+            s->topology = &altix3000_topologies[i];
+            return;
+        }
     }
-    g_free(s->topology);
-    s->topology = g_strdup(value);
+    error_setg(errp, "altix3000: topology '%s' is not supported; the "
+               "only topology is %s", value, altix3000_topologies[0].name);
 }
 
 static void altix3000_get_nodes(Object *obj, Visitor *v, const char *name,
                                 void *opaque, Error **errp)
 {
-    uint32_t value = ALTIX3000_MACHINE(obj)->nodes;
+    Altix3000State *s = ALTIX3000_MACHINE(obj);
+    uint32_t value = s->nodes_given ? s->nodes : s->topology->nodes;
 
     visit_type_uint32(v, name, &value, errp);
 }
@@ -333,18 +361,10 @@ static void altix3000_set_nodes(Object *obj, Visitor *v, const char *name,
                                 void *opaque, Error **errp)
 {
     Altix3000State *s = ALTIX3000_MACHINE(obj);
-    uint32_t value;
 
-    if (!visit_type_uint32(v, name, &value, errp)) {
-        return;
+    if (visit_type_uint32(v, name, &s->nodes, errp)) {
+        s->nodes_given = true;
     }
-    if (value != ALTIX3000_NODES) {
-        error_setg(errp, "altix3000: nodes=%u is not supported; the "
-                   "%s topology has %d nodes", value, ALTIX3000_TOPOLOGY,
-                   ALTIX3000_NODES);
-        return;
-    }
-    s->nodes = value;
 }
 
 static bool altix3000_get_io9_ethernet_first(Object *obj, Error **errp)
@@ -362,8 +382,7 @@ static void altix3000_instance_init(Object *obj)
 {
     Altix3000State *s = ALTIX3000_MACHINE(obj);
 
-    s->topology = g_strdup(ALTIX3000_TOPOLOGY);
-    s->nodes = ALTIX3000_NODES;
+    s->topology = &altix3000_topologies[0];
 }
 
 static void altix3000_class_init(ObjectClass *oc, const void *data)
@@ -377,7 +396,7 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
     mc->default_cpus = 4;
     mc->min_cpus = 4;
     mc->max_cpus = 4;
-    mc->default_ram_size = ALTIX3000_NODES * ALTIX3000_NODE_RAM;
+    mc->default_ram_size = ALTIX3000_MAX_NODES * ALTIX3000_NODE_RAM;
     mc->default_ram_id = "altix3000.ram";
     mc->no_floppy = true;
     mc->no_cdrom = true;
@@ -403,10 +422,12 @@ static void altix3000_class_init(ObjectClass *oc, const void *data)
         "from emu-id)");
     sgi_board_identity_class_add_properties(oc,
         offsetof(Altix3000State, identity), NULL);
-    sgi_storage_class_add_property(oc, offsetof(Altix3000State, storage),
-                                   "node0-flash");
-    sgi_storage_class_add_property(oc, offsetof(Altix3000State, storage),
-                                   "node1-flash");
+    for (unsigned i = 0; i < ALTIX3000_MAX_NODES; i++) {
+        g_autofree char *item = g_strdup_printf("node%u-flash", i);
+
+        sgi_storage_class_add_property(oc, offsetof(Altix3000State, storage),
+                                       item);
+    }
 }
 
 static const TypeInfo altix3000_type = {
