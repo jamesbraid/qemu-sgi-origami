@@ -916,9 +916,8 @@ int main(int argc, char **argv)
         { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
-        { "smp-wake-kvm", smp_wake_kvm }, { "pic-in-user-space", pic_in_user_space },
+        { "pic-in-user-space", pic_in_user_space },
         { "cpuid-fxsr", cpuid_fxsr },
-        { "smp-one-thread", smp_one_thread },
         { "port61-refresh", port61_refresh_toggles },
     };
     int ret;
