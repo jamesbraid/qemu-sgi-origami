@@ -42,6 +42,9 @@
 #define A_SILENCE A_LITHIUM_SILENCE_WORD
 #define A_PAST_REGS (A_LITHIUM_COMM2_CFG + 4)
 
+#define MS 1000000ULL
+#define US 1000ULL
+#define RING 0x10000
 #define EDU_ID 0x010000ed
 #define EDU_VENDOR_DEVICE 0x11e81234
 #define EDU_IRQ_RAISE 0x60
@@ -550,26 +553,89 @@ static void audio_host_control(void)
     qtest_quit(qts);
 }
 
+static void codec_set(QTestState *qts, unsigned reg, uint16_t val)
+{
+    qtest_writew(qts, AUDIO + A_DATA, val);
+    qtest_writew(qts, AUDIO + A_CMD, reg);
+}
+
+static uint16_t codec_get(QTestState *qts, unsigned reg)
+{
+    qtest_writew(qts, AUDIO + A_CMD, 0x80 | reg);
+    return qtest_readw(qts, AUDIO + A_DATA);
+}
+
+static void audio_link(QTestState *qts)
+{
+    qtest_writew(qts, AUDIO, 0x8000);
+    qtest_writew(qts, AUDIO, 0);
+    qtest_writew(qts, AUDIO, 0x4000);
+}
+
+/* The driver's start-up: link, INIT, power-up, then the converters. */
+static void audio_ready(QTestState *qts)
+{
+    audio_link(qts);
+    qtest_clock_step(qts, 2 * MS);
+    codec_set(qts, 26, 0x0195);
+    codec_set(qts, 28, 0x4400);
+    qtest_clock_step(qts, 480 * MS);
+    codec_set(qts, 27, 0x01d3);
+    codec_set(qts, 28, 0x5c00);
+    codec_set(qts, 15, 0x0205);
+}
+
 static void audio_codec_port(void)
 {
     QTestState *qts = start("");
 
-    qtest_writew(qts, AUDIO, 0x4000);
-    /* Status register 0 reads clear, so the start-up loop ends at once. */
+    /* Without the link a codec access is refused. */
     qtest_writew(qts, AUDIO + A_CMD, 0x80);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0);
+    assert_logged();
+    audio_link(qts);
+    /* Status register 0 reads INIT and PDNO, and the port is never busy. */
+    g_assert_cmphex(codec_get(qts, 0), ==, 0xc001);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x80);
+    /* A write while INIT is set is refused. */
+    codec_set(qts, 26, 0x0195);
+    assert_logged();
+    qtest_clock_step(qts, MS);
     /* A write: data first, then the register number. */
-    qtest_writew(qts, AUDIO + A_DATA, 0x0195);
-    qtest_writew(qts, AUDIO + A_CMD, 26);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x8000 | 26);
+    codec_set(qts, 26, 0x0195);
     g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 26);
     /* A read: the read flag and the number, then the data. */
     qtest_writew(qts, AUDIO + A_DATA, 0);
-    qtest_writew(qts, AUDIO + A_CMD, 0x80 | 26);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0x0195);
+    g_assert_cmphex(codec_get(qts, 26), ==, 0x0195);
     g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x80 | 26);
-    qtest_writew(qts, AUDIO + A_CMD, 0x80 | 27);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0);
+    /* Everything else holds the data sheet's reset value. */
+    g_assert_cmphex(codec_get(qts, 27), ==, 0x00c0);
+    g_assert_cmphex(codec_get(qts, 3), ==, 0x8888);
+    g_assert_cmphex(codec_get(qts, 17), ==, 48000);
+    g_assert_cmphex(codec_get(qts, 28), ==, 0xc400);
+    qtest_quit(qts);
+}
+
+static void audio_codec_timing(void)
+{
+    QTestState *qts = start("");
+
+    audio_link(qts);
+    qtest_clock_step(qts, 599 * US);
+    g_assert_cmphex(codec_get(qts, 0), ==, 0xc001);
+    qtest_clock_step(qts, 1 * US);
+    g_assert_cmphex(codec_get(qts, 0), ==, 0x4001);
+    /* Clearing PDNI starts the 470 ms power-up and 4 ms autocalibration. */
+    codec_set(qts, 28, 0x4400);
+    qtest_clock_step(qts, 473 * MS);
+    g_assert_cmphex(codec_get(qts, 0), ==, 0x4001);
+    qtest_clock_step(qts, 1 * MS);
+    g_assert_cmphex(codec_get(qts, 0), ==, 0x0001);
+    /* Reset puts INIT and PDNO back and the registers at their defaults. */
+    codec_set(qts, 27, 0x01d3);
+    g_assert_cmphex(codec_get(qts, 27), ==, 0x01d3);
+    audio_link(qts);
+    g_assert_cmphex(codec_get(qts, 0), ==, 0xc001);
+    g_assert_cmphex(codec_get(qts, 27), ==, 0x00c0);
     qtest_quit(qts);
 }
 
@@ -601,19 +667,15 @@ static void audio_storage(void)
     g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_UST_LOW), ==, 5);
     g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_UST_HIGH), ==, 6);
 
-    /* The pointers are bytes; a whole-word control store zeroes them. */
+    /* The pointers are bytes; a whole-word control store loads both. */
     qtest_writeb(qts, AUDIO + A_IN_CTL, 0x12);
     qtest_writeb(qts, AUDIO + A_IN_CTL + 1, 0x34);
     g_assert_cmphex(qtest_readw(qts, AUDIO + A_IN_CTL), ==, 0x3412);
     qtest_writel(qts, AUDIO + A_IN_CTL, 0x5000abcd);
-    g_assert_cmphex(qtest_readl(qts, AUDIO + A_IN_CTL), ==, 0x50000000);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_IN_CTL), ==, 0x5000abcd);
     qtest_writeb(qts, AUDIO + A_OUT_CTL, 0x56);
     qtest_writel(qts, AUDIO + A_OUT_CTL, 0x70000000);
     g_assert_cmphex(qtest_readl(qts, AUDIO + A_OUT_CTL), ==, 0x70000000);
-    /* Enabling a channel moves no samples, and says so. */
-    qtest_writel(qts, AUDIO + A_OUT_CTL, 0x78000000);
-    assert_logged();
-    g_assert_cmphex(qtest_readl(qts, AUDIO + A_OUT_CTL), ==, 0x78000000);
 
     qtest_writel(qts, SILENCE + A_SILENCE, 0x80808080);
     g_assert_cmphex(qtest_readl(qts, SILENCE + A_SILENCE), ==, 0x80808080);
@@ -631,6 +693,184 @@ static void audio_storage(void)
     assert_logged();
     qtest_writel(qts, WORDS, 1);
     assert_logged();
+    qtest_quit(qts);
+}
+
+/* A ring at RING, as the NT driver programs it: 16-bit stereo, 8 KiB. */
+static void audio_ring(QTestState *qts, unsigned row, uint32_t cfg)
+{
+    const uint64_t base = AUDIO + (row ? A_LITHIUM_COMM2_BASE :
+                                         A_LITHIUM_COMM1_BASE);
+
+    qtest_writel(qts, base, RING >> 8 | 1 << 29);
+    qtest_writel(qts, base + 8, cfg);
+    qtest_writel(qts, base + 4, 7 << 28 | R_LITHIUM_COMM1_CTL_DMA_ENABLE_MASK);
+}
+
+static void audio_output_ring(void)
+{
+    QTestState *qts = start("");
+    uint8_t data[2048];
+
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        data[i] = i * 37;
+    }
+    qtest_memwrite(qts, RING, data, sizeof(data));
+    audio_ready(qts);
+    audio_ring(qts, 1, 1 | 4 | 8);
+    /* The driver hands over 64 steps (2 KiB) with a one-byte store. */
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 64);
+    /* 5 ms at 48 kHz is 240 frames of 4 bytes: 30 steps of 32 bytes. */
+    qtest_clock_step(qts, 5 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 30);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL), ==, 64);
+    g_assert_cmpuint(qtest_readl(qts, AUDIO + A_LITHIUM_AUDIO2_MSC), ==, 240);
+    g_assert_cmpuint(qtest_readl(qts, AUDIO + A_LITHIUM_AUDIO2_UST), ==,
+                     qtest_readl(qts, AUDIO + A_LITHIUM_UST_LOW));
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_INTR_STATUS), ==, 0);
+    /* The ring runs dry at the driver's pointer and says so. */
+    qtest_clock_step(qts, 20 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 64);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_INTR_STATUS), ==, 4);
+    /* Dry time is not repaid when data arrives. */
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 70);
+    qtest_clock_step(qts, 1 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 70);
+    /* Link down stops the clock. */
+    qtest_writew(qts, AUDIO, 0);
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 100);
+    qtest_clock_step(qts, 20 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 70);
+    qtest_quit(qts);
+}
+
+/* The Linux assignment: DAC1 on generator 1, the ADC on generator 2. */
+static void audio_rate_generators(void)
+{
+    QTestState *qts = start("");
+
+    audio_ready(qts);
+    codec_set(qts, 17, 24000);
+    codec_set(qts, 20, 12000);
+    audio_ring(qts, 1, 1 | 4 | 8);
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 200);
+    /* NT: DAC1 on generator 2, 12 kHz: 10 ms is 120 frames, 15 steps. */
+    qtest_clock_step(qts, 10 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 15);
+    codec_set(qts, 15, 0x010a);
+    qtest_clock_step(qts, 10 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 15 + 30);
+    /* A generator that is switched off gives no clock. */
+    codec_set(qts, 28, 0x4400);
+    qtest_clock_step(qts, 10 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 15 + 30);
+    qtest_quit(qts);
+}
+
+static void audio_input_ring(void)
+{
+    QTestState *qts = start("");
+    uint8_t ones[512], back[512];
+
+    memset(ones, 0xff, sizeof(ones));
+    qtest_memwrite(qts, RING, ones, sizeof(ones));
+    audio_ready(qts);
+    audio_ring(qts, 0, 1 | 4);
+    /* 1 ms is 48 frames of 4 bytes: 6 steps of silence into the ring. */
+    qtest_clock_step(qts, 1 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_IN_CTL), ==, 6);
+    qtest_memread(qts, RING, back, sizeof(back));
+    for (unsigned i = 0; i < sizeof(back); i++) {
+        g_assert_cmphex(back[i], ==, i < 192 ? 0 : 0xff);
+    }
+    /* With nobody reading, the ring fills to one step short and overflows. */
+    qtest_clock_step(qts, 200 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_IN_CTL), ==, 255);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_INTR_STATUS), ==, 1);
+    qtest_quit(qts);
+}
+
+/* Cobalt line 22 follows status and mask; the status clears with ones. */
+static void audio_interrupt(void)
+{
+    QTestState *qts = start("");
+
+    qtest_irq_intercept_out_named(qts, "/machine/lithium-audio",
+                                  "sysbus-irq");
+    audio_ready(qts);
+    audio_ring(qts, 1, 1 | 4 | 8);
+    qtest_clock_step(qts, 1 * MS);
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_LITHIUM_INTR_STATUS), ==, 4);
+    g_assert_false(qtest_get_irq(qts, 0));
+    qtest_writel(qts, AUDIO + A_MASK, 4);
+    g_assert_true(qtest_get_irq(qts, 0));
+    qtest_writel(qts, AUDIO + A_LITHIUM_INTR_STATUS, 1);
+    g_assert_true(qtest_get_irq(qts, 0));
+    qtest_writel(qts, AUDIO + A_LITHIUM_INTR_STATUS, 0xffffffff);
+    g_assert_false(qtest_get_irq(qts, 0));
+    qtest_quit(qts);
+}
+
+static void audio_time_counter(void)
+{
+    QTestState *qts = start("");
+    uint32_t low = qtest_readl(qts, AUDIO + A_LITHIUM_UST_LOW);
+
+    g_assert_cmpuint(low, ==, 0);
+    qtest_clock_step(qts, 1 * MS);
+    g_assert_cmpuint(qtest_readl(qts, AUDIO + A_LITHIUM_UST_LOW), ==, 1000);
+    /* The time driver stores zero to both words at load. */
+    qtest_writel(qts, AUDIO + A_LITHIUM_UST_LOW, 0xfffffff0);
+    qtest_writel(qts, AUDIO + A_LITHIUM_UST_HIGH, 3);
+    qtest_clock_step(qts, 16 * US);
+    g_assert_cmpuint(qtest_readl(qts, AUDIO + A_LITHIUM_UST_LOW), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, AUDIO + A_LITHIUM_UST_HIGH), ==, 4);
+    qtest_system_reset(qts);
+    g_assert_cmpuint(qtest_readl(qts, AUDIO + A_LITHIUM_UST_HIGH), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The host hears the ring: a wav file of what the ring held is not silent. */
+static void audio_play_to_wav(void)
+{
+    g_autofree char *wav = g_strdup_printf("%s/play.wav", tmp_dir);
+    g_autofree char *args = g_strdup_printf(
+        "-audiodev wav,id=a,path=%s -global sgi-lithium-audio.audiodev=a", wav);
+    QTestState *qts = start(args);
+    g_autofree char *contents = NULL;
+    uint8_t data[2048];
+    gsize len;
+    bool loud = false;
+
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        data[i] = (i & 2) ? 0x40 : 0xc0;
+    }
+    qtest_memwrite(qts, RING, data, sizeof(data));
+    audio_ready(qts);
+    audio_ring(qts, 1, 1 | 4 | 8);
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 64);
+    qtest_clock_step(qts, 30 * MS);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(wav, &contents, &len, NULL));
+    g_assert_cmpuint(len, >, 44 + 1024);
+    for (gsize i = 44; i < len; i++) {
+        loud |= contents[i] != 0;
+    }
+    g_assert_true(loud);
+    unlink(wav);
+}
+
+/* Without a host backend the engine still runs and the ring still drains. */
+static void audio_play_to_none(void)
+{
+    QTestState *qts = start("-audiodev none,id=a "
+                            "-global sgi-lithium-audio.audiodev=a");
+
+    audio_ready(qts);
+    audio_ring(qts, 1, 1 | 4 | 8);
+    qtest_writeb(qts, AUDIO + A_OUT_CTL, 64);
+    qtest_clock_step(qts, 5 * MS);
+    g_assert_cmpuint(qtest_readb(qts, AUDIO + A_OUT_CTL + 1), ==, 30);
     qtest_quit(qts);
 }
 
@@ -662,9 +902,11 @@ static void migration(void)
     qtest_writel(from, WIN_B + R_58, 0x81f);
     qtest_writel(from, WIN_A + A_LITHIUM_BRIDGE_40, 0x01000020);
     qtest_writel(from, WIN_A + A_LITHIUM_CFG_ADDR, cfg(7, 3, 0, 0));
-    qtest_writew(from, AUDIO, 0x4000);
-    qtest_writew(from, AUDIO + A_DATA, 0x0195);
-    qtest_writew(from, AUDIO + A_CMD, 26);
+    audio_ready(from);
+    audio_ring(from, 1, 1 | 4 | 8);
+    qtest_writeb(from, AUDIO + A_OUT_CTL, 64);
+    qtest_clock_step(from, 3 * MS);
+    qtest_writel(from, AUDIO + A_LITHIUM_UST_HIGH, 9);
     qtest_writel(from, WINDOW, 0xfeedface);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
@@ -679,9 +921,14 @@ static void migration(void)
     g_assert_cmphex(qtest_readl(to, WIN_A + A_LITHIUM_CFG_DATA), ==,
                     EDU_VENDOR_DEVICE);
     g_assert_cmphex(qtest_readw(to, AUDIO), ==, 0x4001);
-    g_assert_cmphex(qtest_readw(to, AUDIO + A_CMD), ==, 0x8000 | 26);
-    qtest_writew(to, AUDIO + A_CMD, 0x80 | 26);
-    g_assert_cmphex(qtest_readw(to, AUDIO + A_DATA), ==, 0x0195);
+    g_assert_cmphex(codec_get(to, 26), ==, 0x0195);
+    g_assert_cmphex(codec_get(to, 15), ==, 0x0205);
+    g_assert_cmphex(codec_get(to, 0), ==, 0x0001);
+    g_assert_cmpuint(qtest_readl(to, AUDIO + A_LITHIUM_UST_HIGH), ==, 9);
+    /* A running ring carries on from where it was. */
+    g_assert_cmpuint(qtest_readb(to, AUDIO + A_OUT_CTL + 1), ==, 18);
+    qtest_clock_step(to, 2 * MS);
+    g_assert_cmpuint(qtest_readb(to, AUDIO + A_OUT_CTL + 1), ==, 30);
     g_assert_cmphex(qtest_readl(to, WINDOW), ==, 0xfeedface);
     qtest_quit(from);
     qtest_quit(to);
@@ -764,7 +1011,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lithium/bus-master", bus_master);
     qtest_add_func("/sgi-lithium/audio-host-control", audio_host_control);
     qtest_add_func("/sgi-lithium/audio-codec-port", audio_codec_port);
+    qtest_add_func("/sgi-lithium/audio-codec-timing", audio_codec_timing);
     qtest_add_func("/sgi-lithium/audio-storage", audio_storage);
+    qtest_add_func("/sgi-lithium/audio-output-ring", audio_output_ring);
+    qtest_add_func("/sgi-lithium/audio-rate-generators", audio_rate_generators);
+    qtest_add_func("/sgi-lithium/audio-input-ring", audio_input_ring);
+    qtest_add_func("/sgi-lithium/audio-interrupt", audio_interrupt);
+    qtest_add_func("/sgi-lithium/audio-time-counter", audio_time_counter);
+    qtest_add_func("/sgi-lithium/audio-play-to-wav", audio_play_to_wav);
+    qtest_add_func("/sgi-lithium/audio-play-to-none", audio_play_to_none);
     qtest_add_func("/sgi-lithium/audio-window", audio_window);
     qtest_add_func("/sgi-lithium/port-bus-order", port_bus_order);
     qtest_add_func("/sgi-lithium/bus-master-limit", bus_master_limit);

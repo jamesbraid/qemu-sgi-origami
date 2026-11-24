@@ -48,6 +48,8 @@ static void lithium_test_init(MachineState *machine)
     audio = qdev_new(TYPE_SGI_LITHIUM_AUDIO);
     object_property_add_child(OBJECT(machine), "lithium-audio",
                               OBJECT(audio));
+    object_property_set_link(OBJECT(audio), "dma-memory", OBJECT(memory),
+                             &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(audio), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(audio), SGI_LITHIUM_AUDIO_MMIO_REGS,
                     LITHIUM_AUDIO_PHYS);
