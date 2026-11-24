@@ -6,8 +6,8 @@
  * with src/ffi.rs by tools/check-header.
  */
 
-#ifndef COBALT_ENGINE_PENDING_H
-#define COBALT_ENGINE_PENDING_H
+#ifndef SGI_COBALT_H
+#define SGI_COBALT_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -19,13 +19,13 @@ extern "C" {
 #endif
 
 /* The Cobalt configuration: the shared part, then the board's. */
-typedef struct CobaltEnginePendingConfig {
+typedef struct IrisCobaltConfig {
     IrisEngineConfig common;
     /* A file that gets every guest write, node and stop; NULL for none. */
     const char *trace_path;
     /* How many writes of each CPU window run the trace shows the value of. */
     uint32_t aperture_values;
-} CobaltEnginePendingConfig;
+} IrisCobaltConfig;
 
 /*
  * Start an engine. Free it with iris_engine_free. It reaches the guest
@@ -33,8 +33,8 @@ typedef struct CobaltEnginePendingConfig {
  * register write's work before the write returns. NULL on bad arguments or
  * a trace file that cannot be created (the reason goes to the log).
  */
-IrisEngine *cobalt_engine_pending_new(const CobaltEnginePendingConfig *cfg,
-                                      const IrisEngineHost *host);
+IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
+                            const IrisEngineHost *host);
 
 /*
  * A CPU access to buffer id through its aperture window: len bytes at window
@@ -42,8 +42,8 @@ IrisEngine *cobalt_engine_pending_new(const CobaltEnginePendingConfig *cfg,
  * where the buffer does not back the access (reads give zeros there, stores
  * are dropped).
  */
-int cobalt_engine_pending_aperture(IrisEngine *h, uint32_t id, uint64_t off,
-                                   uint8_t *buf, size_t len, int write);
+int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
+                        uint8_t *buf, size_t len, int write);
 
 #ifdef __cplusplus
 }

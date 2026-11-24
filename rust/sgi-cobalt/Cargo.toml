@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Standalone workspace, like rust/sgi-gpu: QEMU's root workspace is resolved
-# crate by crate through meson wraps. The crate name is a placeholder until
-# James names the engine.
+# crate by crate through meson wraps.
 [workspace]
 
 [package]
-name = "cobalt-engine-pending"
+name = "sgi-cobalt"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.94"
