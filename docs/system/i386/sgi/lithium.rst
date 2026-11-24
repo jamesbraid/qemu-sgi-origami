@@ -365,11 +365,12 @@ The PROM maps further windows (*software expectation*, PROM 1.1005). Their roles
      - Lithium-side block. The word at ``+0x04`` selects the generation.
    * - ``0xfe000000``
      - 1 page
-     - Lithium-side block. Not described.
+     - The IEEE 1394 link's window. Which chip decodes it is *unknown*
+       (:ref:`sgi-visws-ieee1394`).
 
 The model decodes none of them except the word at ``0xff01c004``, the audio
 pages, the four pages at ``0xff018000``, which accept and keep writes
-(*approximation*), and the video windows, and logs the rest as unimplemented.
+(*approximation*), the video windows and the IEEE 1394 window, and logs the rest as unimplemented.
 
 How the processors reach a bridge's I/O range, and whether the split of the
 ports at ``0x8000`` is a decode or only a resource assignment, are *unknown*.

@@ -20,6 +20,7 @@ Board-specific documentation
    i386/sgi/analog-video
    i386/sgi/arsenic
    i386/sgi/cobalt
+   i386/sgi/ieee1394
    i386/sgi/lithium
    i386/sgi/ns-pc87307
    i386/sgi/piix4

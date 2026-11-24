@@ -21,7 +21,7 @@ running pages.
 
    Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`,
    :ref:`sgi-visws-arsenic`, :ref:`sgi-visws-video-io`,
-   :ref:`sgi-visws-jack`.
+   :ref:`sgi-visws-jack`, :ref:`sgi-visws-ieee1394`.
 
 .. _sgi-visws-sources:
 
@@ -120,7 +120,8 @@ range registers and a local APIC.
 The machine types are ``visws320`` (one or two Pentium II, up to 1 GiB,
 board type 0) and ``visws540`` (one to four Pentium III, up to 2 GiB, board
 type 1). RAM is a multiple of 128 MiB and defaults to 128 MiB. ``-bios`` takes
-the flash image. The machines have video channel registers that move no video and no IEEE 1394. Audio plays through ``-audiodev``
+the flash image. The machines have video channel and IEEE 1394 registers that
+move no video and no data. Audio plays through ``-audiodev``
 (:ref:`sgi-visws-lithium`). The
 display is the frame buffer scan-out of :ref:`sgi-visws-arsenic`. Whether the
 PROM's console is it or the first serial port, ``-serial``, follows the
@@ -252,6 +253,11 @@ Physical address map
      - 8 MiB each
      - One further window per bridge, A then B. Role not traced.
      - *software expectation*, PROM 1.1005
+   * - ``0xfe000000``
+     - 4 KiB
+     - IEEE 1394 link window (:ref:`sgi-visws-ieee1394`). Which chip decodes
+       it is *unknown*.
+     - *software expectation*, chips ``7f0a1bd2``
    * - ``0xfee00000``
      - 4 KiB
      - Local APIC of each processor
@@ -276,16 +282,17 @@ Physical address map
      - *software expectation*
 
 The PROM also maps ``0xfe000000``, ``0xff004000``, ``0xff018000`` and
-``0xff01c000``, Lithium-side blocks whose uses are not described, and the
+``0xff01c000``, Lithium-side blocks whose uses are mostly not described, and the
 word at ``0xff01c004`` selects the Lithium generation (*software
 expectation*, PROM 1.1005; :ref:`sgi-visws-lithium`). The PROM puts the legacy
 BIOS image at ``0xf8000`` to ``0xfffff`` with plain stores and no chipset
 shadow-control write, so the first megabyte is plain RAM (*inferred*). The
 PROM's revision text prints the top nibble of the dword at ``0xfe000000``
 as the 1394 figure, when its bus speed code is 100 (*software expectation*,
-PROM 1.1005, unreviewed). The model leaves ``0xfe000000`` and ``0xff004000``
-unassigned, so that read returns ones, and maps the others (see "Machine
-wiring"). Any other physical address that
+PROM 1.1005, unreviewed). The model maps ``0xfe000000`` as the IEEE 1394
+window (:ref:`sgi-visws-ieee1394`), where that read returns 0, leaves
+``0xff004000`` unassigned, so that read returns ones, and maps the others (see
+"Machine wiring"). Any other physical address that
 nothing claims reads as all ones and drops writes (*approximation*, logged
 as unimplemented), and the model decodes no legacy VGA range, whose
 existence is *unknown*.
@@ -495,7 +502,8 @@ device (*inferred*, because the guides list no SCSI port). The PROM binds a
 SCSI driver only to a QLogic ISP1080 (see "Boot devices").
 
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
-expectation*). Where the 1394 controller sits is *unknown* and the model has none. The model
+expectation*). Where the 1394 controller sits is *unknown*. The model has a
+register window and PHY control word for it (:ref:`sgi-visws-ieee1394`) and
 provides no video or audio inputs and outputs: its video channels keep
 registers only (:ref:`sgi-visws-video-io`), and its analog video chips
 answer an I2C master without a signal (:ref:`sgi-visws-jack`).
@@ -1227,9 +1235,9 @@ Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
 cannot run it, and whether it needs ACPI is unverified (chips quotes a Server
-2003 article). The graphics, audio and IEEE 1394 are unsupported by this page's
-contract. Video input and output and the analog video chips are on
-:ref:`sgi-visws-video-io` and :ref:`sgi-visws-jack`.
+2003 article). The graphics and audio are unsupported by this page's
+contract. Video input and output, the analog video chips and IEEE 1394 are on
+:ref:`sgi-visws-video-io`, :ref:`sgi-visws-jack` and :ref:`sgi-visws-ieee1394`.
 
 The report and the pause follow these rules (*software expectation*, PROM
 1.1005, chips ``3bed10c1d586``). The CMOS marker bytes ``0x7d`` = ``0xbb`` and

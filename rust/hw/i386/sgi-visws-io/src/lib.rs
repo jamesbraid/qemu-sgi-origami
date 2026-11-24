@@ -4,6 +4,7 @@
 //! the MMIO regions and migration. Nothing here reads a clock.
 
 pub mod jack;
+pub mod link1394;
 pub mod video;
 
 /// Stores the bytes of `val` that `lanes` selects, one mask bit per byte.
