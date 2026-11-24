@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* SGI Cobalt rendering engine (rust/hw/i386/sgi-cobalt-engine). */
+/* SGI Cobalt rendering engine (sgi-cobalt-engine.c). */
 #ifndef HW_I386_SGI_SGI_COBALT_ENGINE_H
 #define HW_I386_SGI_SGI_COBALT_ENGINE_H
 
+#include "hw/core/sysbus.h"
+#include "qom/object.h"
+
 #define TYPE_SGI_COBALT_ENGINE "sgi-cobalt-engine"
+OBJECT_DECLARE_SIMPLE_TYPE(SGICobaltEngineState, SGI_COBALT_ENGINE)
 
 /* Sysbus MMIO regions and where the machine maps them. */
 #define SGI_COBALT_ENGINE_MMIO_REGS 0
@@ -23,5 +27,9 @@
 
 /* The sysbus interrupt is the engine interrupt, Cobalt entry 25. */
 #define SGI_COBALT_ENGINE_LINE 25
+
+#define SGI_COBALT_ENGINE_WINDOW_SIZE 0x19000
+#define SGI_COBALT_ENGINE_APERTURE_SIZE 0x1000000
+#define SGI_COBALT_ENGINE_WINDOWS 5
 
 #endif

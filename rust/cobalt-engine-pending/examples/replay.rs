@@ -2,21 +2,17 @@
 //! Replay a trace of the rendering engine, as -global sgi-cobalt-engine.trace
 //! writes it, against the engine model, and optionally save the front buffer.
 //!
-//! scripts/sgi-cobalt-replay.py builds and runs it. By hand, from
-//! rust/hw/i386/sgi, with no cargo needed:
+//! scripts/sgi-cobalt-replay.py runs it with cargo. By hand, from
+//! rust/cobalt-engine-pending:
 //!
-//!   rustc --edition 2021 -O --crate-type rlib --crate-name sgi_cobalt_engine \
-//!       src/lib.rs -o /tmp/libsgi_cobalt_engine.rlib
-//!   rustc --edition 2021 -O replay-tool.rs --extern \
-//!       sgi_cobalt_engine=/tmp/libsgi_cobalt_engine.rlib -o /tmp/replay
-//!   /tmp/replay TRACE [--ppm OUT.ppm --size WIDTHxHEIGHT --bytes 1|2|4]
+//!   cargo run --release --example replay -- TRACE [--ppm OUT.ppm --size WIDTHxHEIGHT --bytes 1|2|4]
 //!
 //! It exits 1 if the replay stopped anywhere the trace did not.
 
 use std::{env, fs, process};
 
-use sgi_cobalt_engine::replay::{front_buffer_ppm, replay};
-use sgi_cobalt_engine::LogKind;
+use cobalt_engine_pending::replay::{front_buffer_ppm, replay};
+use cobalt_engine_pending::LogKind;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -44,6 +40,7 @@ fn main() {
         report.nodes,
         report.mismatches.len()
     );
+    println!("memory digest {:016x}", mem.digest());
     for m in &report.mismatches {
         println!("mismatch: {m}");
     }

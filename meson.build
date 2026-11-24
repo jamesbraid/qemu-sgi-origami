@@ -3936,6 +3936,7 @@ if have_sgi_gpu
                                    include_directories: [sgi_engines,
                                      include_directories(
                                        'rust/ati-r300/include',
+                                       'rust/cobalt-engine-pending/include',
                                        'rust/psitech-rad4/include')])
 
   # The SGI crates are standalone cargo workspaces, so rust.test() does not
@@ -3943,9 +3944,11 @@ if have_sgi_gpu
   # build with no GPU driver skips the cases that need one.
   if not meson.is_cross_build()
     foreach crate : ['idle-detect', 'sgi-engine', 'sgi-gl-math', 'sgi-gpu-core',
-                     'sgi-odyssey', 'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4', 'sgi-gpu']
+                     'sgi-odyssey', 'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4',
+                     'cobalt-engine-pending', 'sgi-gpu']
       # The engine crates are members of the pinned iris checkout's workspace.
-      crate_dir = crate in ['ati-r300', 'psitech-rad4', 'sgi-gpu'] ? \
+      crate_dir = crate in ['ati-r300', 'psitech-rad4', 'cobalt-engine-pending',
+                            'sgi-gpu'] ? \
         meson.project_source_root() / 'rust' / crate : \
         meson.project_source_root() / 'subprojects/sgi-engines/crates' / crate
       # One thread for the GPU core: its .cargo/config.toml asks for it, so

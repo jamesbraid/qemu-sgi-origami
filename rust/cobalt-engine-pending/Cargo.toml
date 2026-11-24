@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Standalone workspace, like rust/sgi-gpu: QEMU's root workspace is resolved
+# crate by crate through meson wraps. The crate name is a placeholder until
+# James names the engine.
+[workspace]
+
+[package]
+name = "cobalt-engine-pending"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+description = "SGI Visual Workstation rendering engine (Cobalt): packet queue and 2D operations, behind the shared board engine interface"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# `tools/check-header`: cbindgen compares the C header with src/ffi.rs.
+header-check = ["dep:cbindgen"]
+
+[dependencies]
+sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
+log = "0.4"
+cbindgen = { version = "0.29", optional = true, default-features = false }
+
+[dev-dependencies]
+sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", features = ["conformance", "fault-injection"] }
+
+[[example]]
+name = "cbindgen_header"
+required-features = ["header-check"]
