@@ -157,7 +157,7 @@ The machine builds one :ref:`SN2 node <altix350-sn2-node>` at
 ``/machine/node0`` and adds the IO9 riser to it. The node owns the SHub
 (``/machine/node0/shub``), the junk-bus UART (``/machine/node0/uart``), the
 processors (``/machine/node0/cpu0`` and ``cpu1``), the flash and the address
-views. The L1 (``/machine/l1``) and the riser's PIC (``/machine/pic``) stay
+views. The L1 (``/machine/node0-l1``) and the riser's PIC (``/machine/pic``) stay
 children of the machine. The table is the processors' view of the node.
 
 ======================= ===================== ====================================
@@ -1386,23 +1386,63 @@ processor reads back the ``cr.lid`` bits 31:16 it was given.
 Multi-module topologies
 -----------------------
 
-The model inputs describe three more topologies of the ``altix350``
-product, each built of the module above joined by NUMAlink 4 cables, with
-the wiring recorded ahead of any machine that builds it. The ``altix350``
-machine builds one module and has no ``topology`` or ``nodes`` option, so a
-selection of these is refused when started.
+``-M altix350,topology=T,nodes=N`` builds N modules joined by NUMAlink 4
+cables. ``T`` is ``altix350`` (one module, the default), ``altix350-ring`` (2
+to 8 modules), ``altix350-single-plane`` or ``altix350-dual-plane`` (16
+modules each); ``nodes`` defaults to the most the topology prints and any
+other count is refused with the counts it does print. ``-smp`` and ``-m`` are
+totals: two processors and 2 GiB for every module of a ring or plane, one or
+two processors for a single module. QEMU refuses ``-numa`` ("NUMA is not
+supported by this machine-type"), since the PROM builds its own NUMA
+description from what it discovers.
 
-The shipped catalogue lists none of these topologies: each model input marks
-its target ``planned``, and the catalogue lists only what the tree builds. The
-change that makes a topology launchable moves it into the catalogue.
+Each module has its own flash store, ``node0-flash`` to ``node15-flash``.
+Outside qtest a topology of several modules needs every store bound and
+refuses ``-bios``, which fills one flash only, and ``-drive if=pflash`` beside
+a bound ``node0-flash``. A qtest may start every module with an erased flash,
+or node 0 from a pflash drive: an *approximation*, since no source says how a
+drive would name a later module.
+
+.. code-block:: shell
+
+   qemu-system-ia64 -M altix350,topology=altix350-ring,nodes=2,node0-flash=node0-flash,node1-flash=node1-flash \
+       -cpu madison-1600-3m -smp 4 -m 4G \
+       -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=vm0/node0-flash.raw \
+       -blockdev driver=raw,node-name=node1-flash,file.driver=file,file.filename=vm0/node1-flash.raw \
+       -serial chardev:l1 -serial chardev:l1_node1 ...
+
+The machine reads each topology's cables, routers and module numbers from the
+catalogue, so the wiring below is the catalogue's and the qtests compare it with
+the printed tables. The catalogue lists the seven rings and the two layouts as
+offerings, ``altix350-ring.2-2`` to ``altix350-ring.2-2-2-2-2-2-2-2``,
+``altix350-single-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2`` and the same for
+``altix350-dual-plane``, each with an empty list of supported guests: only PROM
+boots of them are recorded, so no offering names a guest.
 
 A module adds its L1 and two NUMAlink 4 connectors to the single module. The
 connectors are the SHub's two network interfaces: port 0, NI0, is the left
 rear connector and port 1, NI1, the right (007-4660-001 Figure 1-27, printed
-page 48). Each module's riser takes the next ``-nic`` and the next station
-address, its ISP12160 the next two buses, and its L1 the next serial line. A
-module's processors are two and its memory is 2 GiB, as for the single module.
-A node's slab is its position in its module's node list, which is *inferred*.
+page 48). Each module is one node: its own SHub, two processors, 2 GiB, flash,
+junk-bus 16550, IO9 riser and L1. When a ``-nic`` names ``bcm570x``, every
+riser has a BCM5701 at device 4 with the station address offset by its module,
+and the risers take the ``-nic`` options in module order; a riser past the
+last ``-nic`` keeps its NIC with no network backend, its link down
+(in a model run: the qtest starts three modules on two ``-nic`` and finds three
+NICs). Without a ``-nic`` no riser has one, as on the single module. QEMU
+allows eight ``-nic`` options, so a 16-module layout has at most eight backed
+NICs. Each riser also takes the next ``-drive if=ide`` channel (index ``2n``
+and ``2n+1`` for module ``n+1``), and gives its ISP12160 the next two buses
+(``scsi.0`` and ``scsi.1`` for module 1, ``scsi.2`` and ``scsi.3`` for module
+2). Module 1's PCI buses keep the one-module machine's names
+(``pic-head-0.0``), and module ``n`` after it has ``pic<n-1>-head-0.0``. Its
+L1 takes the next ``-serial`` line, and a node sits alone on its L1: slab 0 on
+that L1's one link. That the slab is the node's position in its module's node
+list is *inferred*. The L1 and ``SH_SCRATCH2`` name module ``n`` as rack 1,
+bay ``n``, the catalogue's module number: a model choice, an *approximation*,
+since no source gives the module identifiers of a cabled system. Each SHub
+resets to NASID 0 and the PROM numbers them (*software expectation*), so until
+then every claim collides and only each node's own memory answers, as
+:ref:`altix350-sn2-node` describes.
 
 Rings
 ~~~~~
@@ -1444,7 +1484,8 @@ layouts differ from the pattern of the others.
      - 2-11
      - 1.0-3.1, 1.1-2.0, 2.1-4.0, 3.0-5.1, 4.1-6.0, 5.0-7.1, 6.1-8.0, 7.0-8.1
 
-Whether the PROM's crawl discovers these wirings is *unknown*.
+Whether the PROM's crawl discovers these wirings is *unknown*; the two-module
+boots under Open below show node 0 at ``Shell>`` and node 1 stopping earlier.
 
 Sixteen modules
 ~~~~~~~~~~~~~~~
@@ -1453,8 +1494,11 @@ The guide prints router cable tables for 16 modules only, so layouts of 8 to 15
 modules are neither recorded nor modelled. The two printed layouts use
 NUMAlink 4 routers of eight ports, connectors A to H being ports 1 to 8, and
 modules paired on NUMAlink 0: 1 with 5, 2 with 6, 3 with 7, 4 with 8, 9 with 13,
-10 with 14, 11 with 15 and 12 with 16. The router part is the one the PROM
-reads (``0x239``). That a router's pins make it an ordinary router is an
+10 with 14, 11 with 15 and 12 with 16. Each router is an ``sgi-nl4-router``
+with an L1 of its own for its mailbox, named as its catalogue module number
+(17 and 18), with no console line since no processor runs behind it: that L1's
+answers are a stand-in choice, an *approximation*, as :ref:`sgi-nl4-router`
+describes. The router part is the one the PROM reads (``0x239``). That a router's pins make it an ordinary router is an
 *approximation*, since no source gives them for either plane.
 
 Single plane
@@ -1472,7 +1516,73 @@ Dual plane
     them is *unknown*.
 
 Memory is 2 GiB for each module, an *approximation* as for the single module,
-so the 16-module offerings need 32 GiB of host memory.
+so a 16-module layout asks for 32 GiB of guest RAM, and a host with less
+memory refuses it (``Cannot set up 32 GiB of guest memory``) unless the RAM is
+a ``memory-backend-ram`` with ``reserve=off``, which the qtest uses. Starting a 16-module
+layout under qtest took 30 to 70 s of wall time on a host at load average 250,
+mostly in re-rendering the processors' address views as each node is added
+(in a model run, not profiled).
+
+Open
+~~~~
+
+Two-module PROM boots, each a measurement of the tree named, none of a real
+machine. All use the stock PROM (SAL 5.04, SHA256 ``51ccf9ad...4617``) written
+into both flash stores by ``qemu-sgi-machine-init``, ``-M
+altix350,topology=altix350-ring,nodes=2,node0-flash=...,node1-flash=...``,
+``-cpu madison-1600-3m -smp 4 -m 4G``, no ``-nic``, and one boot at a time.
+
+- This change, built from 0870946baf15, whose code is the same as this
+  commit's (they differ only in this page, the commit message and a Python
+  test): a fast ``-O2`` build without ``debug_tcg`` or diagnostic patches,
+  ``-accel tcg,thread=multi``, ``-d unimp,guest_errors``, host load 68 to 139
+  when each boot started, 20 boots started by the evidence driver, one at a
+  time. ``tools/origami run`` cannot start this topology on the current trunk,
+  so the boots have no run ids. Node 0 printed ``Loading EFI`` and reached
+  ``Shell>`` in 58 to 70 s in the driver's results for all 20, which classed
+  none as a PAL fault, a halt in the PAL or a peer timeout (in a model run). No unpatched
+  control was run. The node 0 and node 1 consoles were kept raw for boots 1 to
+  3 only. For boots 4 to 20 the evidence is the driver's last-line fields:
+  node 0's last console line was ``Shell>`` and node 1's the end of local I/O
+  discovery. The full ``-d unimp,guest_errors`` logs of the 20 boots, 2.4 M
+  approximation-warning lines each, were not kept, only a 17-line stderr tail
+  of boot 1, so refused accesses during the boots are not shown either way.
+  Both nodes print non-fatal EEPROM-read failure messages in the kept
+  consoles, two lines each in all three boots: node 0 for NASID 0 in both,
+  node 1 for NASID 0 and then NASID 2. Their cause is *unknown*. This is
+  evidence for that tip, not acceptance of the final stack.
+- An older composition of the ring (three ALAT commits, two SHub commits and
+  the earlier multi-module commit on an older base, default accelerator),
+  20 boots at host load 107 to 631: 19 reached ``Shell>`` in 303 to 397 s and
+  one took a PAL fault after 44 s (in a model run; evidence directory
+  ``altix-stage12-alat-trial-20261122``). The same composition without the
+  three ALAT commits took 14 PAL faults in 20 boots, all at one signature, and
+  3 peer timeouts. With them, 80 boots stopped once both nodes' processor
+  tests had passed and showed no PAL fault, so they say nothing about later
+  stages (in a model run; ``diag-ia64-ring-residual-2026-11-23``).
+- Older still, before the SHub read ``SH_LB_ERROR_SUMMARY`` as zero, one run
+  stopped in node 0 on a bus error loading that register. With that and the
+  slave node's RTC fix, three runs on older compositions ended twice in the
+  PROM's fatal-error exit and once in a peer timeout (in a model run, host load
+  about 200; those captures are not kept with this page).
+
+Node 1's console ended after ``Discovering local I/O on nasid 2 ... DONE`` in
+all 20 boots, with no ``Loading EFI`` or ``Shell>``, watched for 60 s after
+node 0's ``Shell>``. What it does later was not observed. The chips
+repository (``software/firmware/snprom/smp-and-timers.md``, revision
+7107d637) reads the SHub 1 PROM image as choosing one boot processor,
+the present one with the lowest NASID and slice, and parking every other
+processor in a polling loop before EFI: a *software expectation* for the
+code. That this holds across both modules, so node 1 parks and prints no
+shell, is *inferred*. What a processor that is not the boot master prints is
+*unknown*, and so is what real hardware or a SHub 2 node does. Nothing here is
+measured for more than two modules, and no four- or 16-module PROM run was
+tried.
+
+Whether the PROM's discovery found the printed wiring is *unknown*, and no
+Linux boot on two modules was tried. The single module is unchanged:
+``-smp 2`` reaches ``Shell>`` and prints ``Found 1 objects (1 chipsets, 0 routers, 0
+iochipsets)`` and ``2 CPUs on 1 nodes found.`` (in a model run).
 
 Tests
 -----
@@ -1491,6 +1601,22 @@ comparator gate, stored cells and two processors on a fixture machine, and the
 machine test above the rest of its registers. ``tests/qtest/ia64-cpu-test.c``
 covers the processor. A CPU-target build is required
 to run them.
+
+``tests/qtest/sgi-altix350-multimodule-test.c`` holds the multi-module cases.
+They start each ring size and each 16-module layout with erased flashes and no
+PROM, and check from the qtest's view that the modules and routers exist, that
+the cables are exactly those printed above with every end used once, that each
+module's node and L1 name its bay and slab 0, and that, once node 0 has
+numbered the others by vector writes along the cables, module ``k`` answers at
+NASID ``2k`` with its own identity word and its own memory, and that each
+router answers its chip word as part ``0x239``. A cable wired to the wrong
+port reaches another module, so its identity or memory is wrong. A
+three-module case with two ``-nic`` checks each riser's NIC and station
+address, its PIC buses, ISP12160 buses, IDE channel, flash store and L1 serial
+line, and that the third NIC has no backend. Further cases check that claims
+wait for unique NASIDs, that a ring survives one down cable and is cut by two,
+and that a topology, node count, ``-m``, ``-smp``, ``-bios`` or flash binding
+the machine does not build is refused with its reason.
 
 ``tests/functional/ia64/test_altix350_prom.py`` boots the stock PROM to the end
 of its processor test and to its EFI shell prompt. ``ALTIX350_PROM`` names

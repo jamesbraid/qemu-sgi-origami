@@ -1886,7 +1886,13 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError(
             "ip53-discovery requires an explicit L1 or IOC4 console policy"
         )
-    if (not harness["supported_guests"] and
+    # A topology may author an empty list of its own: it is built and its
+    # firmware boots, but no guest has run on it.
+    guests = list(harness["supported_guests"])
+    no_guest_run = model_harness.get("supported_guests") == []
+    if no_guest_run:
+        guests = []
+    if (not guests and not no_guest_run and
             machine_name not in PLANNED_PRODUCTS + _UNCLAIMED_PRODUCTS):
         raise ValueError(
             f"{machine_name} lists no supported guest; a launcher refuses a "
@@ -1993,7 +1999,7 @@ def _offerings_for(model: dict, topology: dict,
                 "prom-dialogue": harness["prom_dialogue"],
                 "netboot-adapter": netboot,
                 **diagnostic,
-                "supported-guests": list(harness["supported_guests"]),
+                "supported-guests": guests,
                 "install-media": list(harness["install_media"]),
                 # A topology of a shared product may fit another part than
                 # the product's default topology does (the Origin 3900's

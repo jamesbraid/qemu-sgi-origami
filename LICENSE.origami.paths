@@ -1039,7 +1039,9 @@ tests/qtest/rc4030-reset-test.c
 tests/qtest/scsi-tape-test.c
 tests/qtest/sgi-altix330-test.c
 tests/qtest/sgi-altix3000-test.c
+tests/qtest/sgi-altix350-multimodule-test.c
 tests/qtest/sgi-altix350-test.c
+tests/qtest/sgi-altix350-test.h
 tests/qtest/sgi-bic-board-interface-test.c
 tests/qtest/sgi-board-test.c
 tests/qtest/sgi-bridge-bus-test.c

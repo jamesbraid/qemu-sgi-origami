@@ -82,7 +82,7 @@ layer:
       emulation:
         machine_name: altix350
         display_description: SGI Altix 350 (IP57), two to eight modules in a ring
-        lifecycle: planned
+        lifecycle: implemented
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:

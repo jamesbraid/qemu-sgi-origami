@@ -92,6 +92,9 @@ IMPLEMENTED_TOPOLOGIES = (
     "altix350",
     "magnum",
     "altix3300",
+    "altix350-ring",
+    "altix350-single-plane",
+    "altix350-dual-plane",
 )
 
 # The compositions that declare variants, by file name, each compiling to
