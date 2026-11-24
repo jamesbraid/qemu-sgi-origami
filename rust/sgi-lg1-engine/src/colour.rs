@@ -13,9 +13,8 @@ pub struct Dac {
     pub raddr: u8,
     pub rphase: u8,
     pub mask: u8,
-    /// The bank selectors 0 and 1 address; only bank 0 is displayed.
+    /// The bank selectors 0, 1 and 3 address; a window's mode word picks the one it shows.
     pub bank: u8,
-    pub armed: bool,
     pub lut_command: u8,
     pub pal: [[u8; 768]; BANKS],
 }
@@ -29,7 +28,6 @@ impl Default for Dac {
             rphase: 0,
             mask: 0,
             bank: 0,
-            armed: false,
             lut_command: 0,
             pal: [[0; 768]; BANKS],
         }
@@ -52,13 +50,12 @@ impl Dac {
             0 => {
                 self.waddr = v;
                 self.wphase = 0;
-                self.armed = !lut1 && v == COMMAND_ADDRESS;
             }
             1 => {
                 let at = usize::from(self.waddr) * 3 + usize::from(self.wphase);
                 self.pal[usize::from(self.bank)][at] = v;
                 step(&mut self.waddr, &mut self.wphase);
-                changed = self.bank == 0;
+                changed = true;
             }
             2 => {
                 self.mask = v;
@@ -73,9 +70,12 @@ impl Dac {
                 self.bank = v >> 6;
             }
             6 => {
-                if self.armed {
+                // The address register names the control register this byte lands in.
+                if self.waddr == COMMAND_ADDRESS {
                     self.bank = (v >> 4) & 3;
                 }
+                self.waddr = self.waddr.wrapping_add(1);
+                self.wphase = 0;
             }
             _ => return None,
         }
@@ -98,8 +98,13 @@ impl Dac {
         })
     }
 
-    pub fn rgb(&self, pixel: u8) -> u32 {
-        let e = &self.pal[0][usize::from(pixel & self.mask) * 3..][..3];
+    /// The colour of `index` through the pixel mask, in `bank`.
+    pub fn rgb(&self, bank: usize, index: u8) -> u32 {
+        self.entry(bank, index & self.mask)
+    }
+
+    pub fn entry(&self, bank: usize, index: u8) -> u32 {
+        let e = &self.pal[bank][usize::from(index) * 3..][..3];
         u32::from(e[0]) << 16 | u32::from(e[1]) << 8 | u32::from(e[2])
     }
 }

@@ -521,8 +521,21 @@ static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
 
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0,
-                    INDIGO_LG1_BASE + s->lg1_heads * INDIGO_LG1_SIZE);
+    uint64_t base = INDIGO_LG1_BASE + s->lg1_heads * INDIGO_LG1_SIZE;
+
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
+    /* FIFO is GIO line 0, retrace line 2; one gate input per head. */
+    for (int i = 0; i < 2; i++) {
+        g_autofree char *name = g_strdup_printf("gio-irq%d", i * 2);
+        Object *gate = object_resolve_path_component(OBJECT(s), name);
+
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
+                           qdev_get_gpio_in(DEVICE(gate), s->lg1_heads));
+    }
+    if (!sgi_lg1_gdma_register(dev, base, INDIGO_LG1_SIZE)) {
+        error_setg(errp, "indigo: no graphics DMA window for the Entry board");
+        return;
+    }
     s->lg1[s->lg1_heads++] = dev;
 }
 

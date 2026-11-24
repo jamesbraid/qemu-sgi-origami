@@ -18,6 +18,8 @@ pub const OUT_LOCAL1: usize = 1;
 pub const OUT_TIMER0: usize = 2;
 pub const OUT_TIMER1: usize = 3;
 
+/// Local 0 bit 0, the board FIFO-full condition: it drives the output but status never shows it.
+const FIFO_FULL: u8 = 0x01;
 /// Idle VME status: bit 0 is the retrace status, which reads set with no interrupt.
 const VME_STATUS_IDLE: u8 = 0x01;
 /// The five port bits; the generated register has no whole-register mask.
@@ -98,6 +100,7 @@ impl Int2 {
 
     pub fn status(&self, group: usize) -> u8 {
         match group {
+            LOCAL0 => self.levels[LOCAL0] & !FIFO_FULL,
             LOCAL1 => (self.levels[LOCAL1] & 0x7f) | u8::from(self.retrace) << 7,
             g => self.levels[g],
         }
@@ -106,7 +109,7 @@ impl Int2 {
     /// The four CPU interrupt lines.
     pub fn outputs(&self) -> [bool; 4] {
         [
-            self.status(LOCAL0) & self.mask[LOCAL0] != 0,
+            self.levels[LOCAL0] & self.mask[LOCAL0] != 0,
             self.status(LOCAL1) & self.mask[LOCAL1] != 0,
             self.timer.pending[0],
             self.timer.pending[1],
@@ -143,9 +146,9 @@ impl Int2 {
             return Some(Reject::OffLane);
         }
         match offset {
-            regs::local0_status::OFFSET
-            | regs::local1_status::OFFSET
-            | regs::vme_status::OFFSET => return Some(Reject::ReadOnly),
+            // The kernel writes local 0 status back with bit 4 cleared; the effect is unknown.
+            regs::local0_status::OFFSET => return Some(Reject::Unknown),
+            regs::local1_status::OFFSET | regs::vme_status::OFFSET => return Some(Reject::ReadOnly),
             regs::local0_mask::OFFSET => self.mask[LOCAL0] = value,
             regs::local1_mask::OFFSET => self.mask[LOCAL1] = value,
             regs::vme0_mask::OFFSET => self.vme_mask[0] = value,

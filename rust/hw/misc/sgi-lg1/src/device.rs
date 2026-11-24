@@ -6,6 +6,8 @@
 use std::{
     collections::HashSet,
     ffi::{c_int, c_uint, c_void, CStr},
+    pin::Pin,
+    ptr::NonNull,
 };
 
 use bql::prelude::*;
@@ -18,7 +20,10 @@ use system::{
     bindings::{self, device_endian, hwaddr, MemTxAttrs, MemTxResult},
     prelude::*,
 };
-use util::prelude::*;
+use util::{
+    prelude::*,
+    timer::{Timer, CLOCK_VIRTUAL},
+};
 
 ::trace::include_trace!("hw_misc");
 
@@ -38,6 +43,26 @@ macro_rules! log_ln {
 }
 
 const MEMTX_OK: MemTxResult = 0;
+/// The host-data port, RWAUX1's GO alias, where the pixel DMA's lines land.
+const HOST_DATA: u64 = 0x870;
+
+/// One retrace pulse for each frame, at 60 Hz: no source gives the monitor's rate.
+const RETRACE_NS: u64 = 1_000_000_000 / 60;
+
+/// Fires when the FIFO interrupt falls or the next retrace is due.
+pub struct Tick {
+    timer: Timer,
+    state: NonNull<Lg1State>,
+}
+
+// SAFETY: `state` is only dereferenced to a shared reference.
+unsafe impl Sync for Tick {}
+
+fn tick_cb(t: &Tick) {
+    // SAFETY: the device outlives its timer.
+    unsafe { t.state.as_ref() }.refresh();
+}
+
 /// The most distinct refused accesses logged, so a polling loop cannot fill the log.
 const LOG_LIMIT: usize = 256;
 
@@ -62,15 +87,17 @@ pub struct Lg1State {
     snapshot: [BqlCell<u8>; STATE_BYTES],
     scanout: BqlCell<*mut c_void>,
     logged: BqlRefCell<HashSet<(bool, Unimp)>>,
+    /// Sysbus interrupts: 0 is the FIFO (a level), 1 the retrace (a pulse).
+    out: [InterruptSource; 2],
+    fifo_high: BqlCell<bool>,
+    next_retrace: BqlCell<u64>,
+    tick: Tick,
     #[property(rename = "board-rev", default = 1)]
     board_rev: u32,
     #[property(rename = "monitor-type", default = 0)]
     monitor_type: u32,
     #[property(rename = "vc1-rev", default = 2)]
     vc1_rev: u32,
-    /// False sets the "no video board" bit the clock port reports.
-    #[property(rename = "video-board", default = true)]
-    video_board: bool,
 }
 
 impl Lg1State {
@@ -95,22 +122,72 @@ impl Lg1State {
 
     fn read(&self, off: hwaddr) -> u32 {
         let mut board = self.board.borrow_mut();
+        board.set_time(CLOCK_VIRTUAL.get_ns());
         let (value, unimp) = board.read(off);
         if let Some(u) = unimp {
             self.log(false, u);
         }
         trace::trace_sgi_lg1_access(false, off, value);
         self.flush(&mut board);
+        drop(board);
+        self.refresh();
         value
     }
 
     fn write(&self, off: hwaddr, value: u32) {
         let mut board = self.board.borrow_mut();
+        board.set_time(CLOCK_VIRTUAL.get_ns());
         trace::trace_sgi_lg1_access(true, off, value);
         if let Err(u) = board.write(off, value) {
             self.log(true, u);
         }
         self.flush(&mut board);
+        drop(board);
+        self.refresh();
+    }
+
+    /// One line of the memory controller's graphics DMA: the board's host-data
+    /// port, four pixels to a word as a run of RWAUX1 GO accesses.
+    fn dma(&self, off: u64, buf: &mut [u8], to_board: bool) -> bool {
+        if off != HOST_DATA || buf.len() % 4 != 0 {
+            return false;
+        }
+        for chunk in buf.chunks_exact_mut(4) {
+            if to_board {
+                self.write(
+                    off,
+                    u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                );
+            } else {
+                chunk.copy_from_slice(&self.read(off).to_be_bytes());
+            }
+        }
+        true
+    }
+
+    /// Drive the FIFO level, pulse the retrace if it is due, and arm the next event.
+    fn refresh(&self) {
+        let now = CLOCK_VIRTUAL.get_ns();
+        let mut board = self.board.borrow_mut();
+        board.set_time(now);
+        let (video, fall) = (board.video_on(), board.fifo_irq());
+        drop(board);
+        if self.fifo_high.get() != fall.is_some() {
+            self.fifo_high.set(fall.is_some());
+            self.out[0].set(fall.is_some());
+        }
+        if now >= self.next_retrace.get() {
+            self.next_retrace.set(now + RETRACE_NS);
+            if video {
+                self.out[1].set(true);
+                self.out[1].set(false);
+            }
+        }
+        let next = fall.map_or_else(
+            || self.next_retrace.get(),
+            |f| f.min(self.next_retrace.get()),
+        );
+        self.tick.timer.modify_ns(next);
     }
 
     unsafe fn init(mut this: ParentInit<Self>) {
@@ -127,23 +204,40 @@ impl Lg1State {
             );
         }
         uninit_field_mut!(*this, snapshot).write([const { BqlCell::new(0) }; STATE_BYTES]);
-        uninit_field_mut!(*this, board)
-            .write(BqlRefCell::new(Board::new(Self::config(0, 0, 0, true))));
+        let blank = Board::new(Self::config(0, 0, 0));
+        uninit_field_mut!(*this, board).write(BqlRefCell::new(blank));
         uninit_field_mut!(*this, scanout).write(BqlCell::new(std::ptr::null_mut()));
         uninit_field_mut!(*this, logged).write(Default::default());
+        uninit_field_mut!(*this, out).write(Default::default());
+        uninit_field_mut!(*this, fifo_high).write(Default::default());
+        uninit_field_mut!(*this, next_retrace).write(Default::default());
+        let state = this.as_ptr();
+        let mut tick = uninit_field_mut!(*this, tick);
+        let tick = tick.write(Tick {
+            // SAFETY: initialized just below, before it can be armed.
+            timer: unsafe { Timer::new() },
+            state: NonNull::new(state.cast_mut()).unwrap(),
+        });
+        // SAFETY: the device is pinned in QOM memory.
+        let tick = unsafe { Pin::new_unchecked(tick) };
+        Timer::init_full(tick, None, CLOCK_VIRTUAL, Timer::NS, 0, tick_cb, |t| {
+            &mut t.timer
+        });
     }
 
-    fn config(rev: u32, monitor: u32, vc1_rev: u32, video_board: bool) -> Config {
+    fn config(rev: u32, monitor: u32, vc1_rev: u32) -> Config {
         Config {
             rev: rev as u8,
             monitor: monitor as u8,
-            video_board,
             vc1_rev: vc1_rev as u8,
         }
     }
 
     fn post_init(&self) {
         self.init_mmio(&self.iomem);
+        for irq in &self.out {
+            self.init_irq(irq);
+        }
     }
 
     fn realize(&self) -> util::Result<()> {
@@ -157,12 +251,7 @@ impl Lg1State {
             (2..=7).contains(&self.vc1_rev),
             "sgi-lg1: vc1-rev must be 2 to 7"
         );
-        let cfg = Self::config(
-            self.board_rev,
-            self.monitor_type,
-            self.vc1_rev,
-            self.video_board,
-        );
+        let cfg = Self::config(self.board_rev, self.monitor_type, self.vc1_rev);
         self.board.borrow_mut().set_config(cfg);
         // SAFETY: the opaque is this device, which outlives its console.
         let scanout = unsafe {
@@ -174,6 +263,7 @@ impl Lg1State {
         };
         self.scanout.set(scanout);
         self.init_gpio_in(1, Self::graphics_reset);
+        self.refresh();
         Ok(())
     }
 
@@ -183,6 +273,8 @@ impl Lg1State {
             let mut board = self.board.borrow_mut();
             board.reset();
             self.flush(&mut board);
+            drop(board);
+            self.refresh();
         }
     }
 
@@ -190,6 +282,8 @@ impl Lg1State {
         let mut board = self.board.borrow_mut();
         board.reset();
         self.flush(&mut board);
+        drop(board);
+        self.refresh();
     }
 
     fn pre_save(&self) -> Result<(), migration::Infallible> {
@@ -207,6 +301,8 @@ impl Lg1State {
         let image: Vec<u8> = self.snapshot.iter().map(BqlCell::get).collect();
         let loaded = board.load(&image);
         self.flush(&mut board);
+        drop(board);
+        self.refresh();
         if let Err(why) = loaded {
             log_ln!(
                 Log::GuestError,
@@ -323,3 +419,21 @@ impl ResettablePhasesImpl for Lg1State {
 }
 
 impl SysBusDeviceImpl for Lg1State {}
+
+/// One line of the MC's graphics DMA at @off; false if the board does not answer.
+///
+/// # Safety
+///
+/// `dev` must point to an Entry board and `data` to `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_lg1_gdma(
+    dev: *const Lg1State,
+    off: u32,
+    data: *mut u8,
+    len: u32,
+    to_board: bool,
+) -> bool {
+    // SAFETY: the caller passes a valid device and buffer.
+    let (dev, buf) = unsafe { (&*dev, std::slice::from_raw_parts_mut(data, len as usize)) };
+    dev.dma(u64::from(off), buf, to_board)
+}

@@ -191,6 +191,22 @@ static void test_cpu_lines(void)
     qtest_quit(qts);
 }
 
+/* FIFO-full (local 0 bit 0) asserts the line but is not in status. */
+static void test_fifo_full_is_not_in_status(void)
+{
+    QTestState *qts = start("");
+
+    source(qts, SRC_LOCAL0, 0, 1);
+    g_assert_cmphex(rd(qts, INT2_LOCAL0_STATUS_OFFSET), ==, 0);
+    g_assert_false(qtest_get_irq(qts, IRQ_LOCAL0));
+    wr(qts, INT2_LOCAL0_MASK_OFFSET, INT2_LOCAL0_FIFO);
+    g_assert_true(qtest_get_irq(qts, IRQ_LOCAL0));
+    g_assert_cmphex(rd(qts, INT2_LOCAL0_STATUS_OFFSET), ==, 0);
+    wr(qts, INT2_LOCAL0_MASK_OFFSET, 0);
+    g_assert_false(qtest_get_irq(qts, IRQ_LOCAL0));
+    qtest_quit(qts);
+}
+
 static void test_retrace_latch(void)
 {
     QTestState *qts = start("");
@@ -305,7 +321,7 @@ static void test_refused_accesses(void)
     static const char *want[] = {
         "read at 0x27 refused: Unknown",
         "read at 0x23 refused: WriteOnly",
-        "write at 0x3 refused: ReadOnly",
+        "write at 0xb refused: ReadOnly",
         "write at 0x30 refused: OffLane",
         "read at 0x2b refused: Unknown",
         "write at 0x1f refused: ReservedBits",
@@ -316,7 +332,7 @@ static void test_refused_accesses(void)
 
     rd(qts, INT2_ERROR_STATUS_OFFSET);
     rd(qts, INT2_TIMER_ACK_OFFSET);
-    wr(qts, INT2_LOCAL0_STATUS_OFFSET, 1);
+    wr(qts, INT2_LOCAL1_STATUS_OFFSET, 1);
     wr(qts, 0x30, 2);
     rd(qts, 0x2b);
     wr(qts, INT2_PORT_CONFIG_OFFSET, 0xe0);
@@ -328,6 +344,27 @@ static void test_refused_accesses(void)
     for (size_t i = 0; i < ARRAY_SIZE(want); i++) {
         g_assert_nonnull(strstr(text, want[i]));
     }
+}
+
+/* The kernel reads local 0 status and writes it back with bit 4 cleared. */
+static void test_local0_status_write_back(void)
+{
+    g_autofree char *log = g_build_filename(tmpdir, "refused.log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d guest_errors,unimp -D %s",
+                                             log);
+    g_autofree char *text = NULL;
+    QTestState *qts = start(extra);
+
+    source(qts, SRC_LOCAL0, 4, 1);
+    g_assert_cmphex(rd(qts, INT2_LOCAL0_STATUS_OFFSET), ==, INT2_LOCAL0_GDMA);
+    wr(qts, INT2_LOCAL0_STATUS_OFFSET,
+       rd(qts, INT2_LOCAL0_STATUS_OFFSET) & ~INT2_LOCAL0_GDMA);
+    /* The effect is unknown, so the level stays with its source. */
+    g_assert_cmphex(rd(qts, INT2_LOCAL0_STATUS_OFFSET), ==, INT2_LOCAL0_GDMA);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "write at 0x3 refused: Unknown"));
+    g_assert_null(strstr(text, "ReadOnly"));
 }
 
 /* Run @code on the processor; return the marker the guest left in memory. */
@@ -434,10 +471,14 @@ int main(int argc, char **argv)
     tmpdir = g_dir_make_tmp("sgi-int2-XXXXXX", NULL);
     qtest_add_func("/sgi-int2/registers", test_registers);
     qtest_add_func("/sgi-int2/cpu-lines", test_cpu_lines);
+    qtest_add_func("/sgi-int2/fifo-full-is-not-in-status",
+                   test_fifo_full_is_not_in_status);
     qtest_add_func("/sgi-int2/retrace-latch", test_retrace_latch);
     qtest_add_func("/sgi-int2/timer-cascade", test_timer_cascade);
     qtest_add_func("/sgi-int2/timer-modes", test_timer_modes);
     qtest_add_func("/sgi-int2/refused-accesses", test_refused_accesses);
+    qtest_add_func("/sgi-int2/local0-status-write-back",
+                   test_local0_status_write_back);
     qtest_add_func("/sgi-int2/bus-errors", test_bus_errors);
     qtest_add_func("/sgi-int2/migration", test_migration);
     ret = g_test_run();
