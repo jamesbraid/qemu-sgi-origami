@@ -5,6 +5,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-shub-test-util.h"
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 
@@ -158,9 +159,6 @@ static void test_uart_ier_rearm(void)
     g_assert_cmphex(qtest_readb(qts, iir) & 0x0f, ==, 0x02);
     qtest_quit(qts);
 }
-
-/* One IRR word of processor N, from the all-processor register dump. */
-static uint64_t irr_of(QTestState *qts, unsigned cpu, unsigned word);
 
 /*
  * The UART's interrupt line latches bit 20 of the event register and, with
@@ -482,19 +480,6 @@ static void test_blind_cells(void)
     qtest_quit(qts);
 }
 
-/* One IRR word of processor N, from the all-processor register dump. */
-static uint64_t irr_of(QTestState *qts, unsigned cpu, unsigned word)
-{
-    g_autofree char *regs = qtest_hmp(qts, "info registers -a");
-    g_autofree char *tag = g_strdup_printf("CPU#%u", cpu);
-    const char *line = strstr(regs, tag);
-
-    g_assert_nonnull(line);
-    line = strstr(line, "SAPIC IRR: ");
-    g_assert_nonnull(line);
-    return g_ascii_strtoull(line + strlen("SAPIC IRR: ") + word * 17, NULL, 16);
-}
-
 /* An interrupt message's pid picks the processor; slice presence has both. */
 static void test_two_processors(void)
 {
@@ -532,13 +517,6 @@ static void test_scratch2_reset(void)
 static uint64_t event_of(QTestState *qts)
 {
     return qtest_readq(qts, LOCAL + EVENT);
-}
-
-static void wait_irr(QTestState *qts, unsigned cpu)
-{
-    for (unsigned i = 0; i < 500 && irr_of(qts, cpu, 0) == 0; i++) {
-        g_usleep(10000);
-    }
 }
 
 /* With slice links, only the SHub's own processors are presence and targets. */
