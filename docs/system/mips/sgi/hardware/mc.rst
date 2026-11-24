@@ -20,8 +20,8 @@ watchdog, refresh, arbitration, error, semaphore and graphics DMA registers
 (*established*, :src:`sgi-mc-1.15-spec`). QEMU models it as the
 ``sgi-mc`` device (``rust/hw/misc/sgi-mc``). The device decodes main memory
 from its bank registers, runs the counters from the virtual clock and
-implements the DMA engine's memory fill that the :term:`PROM` uses to clear
-memory. Facts are rated as described in :ref:`sgi-ratings`.
+runs the graphics DMA engine, which the :term:`PROM` uses to clear memory and
+boards use through a GIO port. Facts are rated as described in :ref:`sgi-ratings`.
 
 .. _sgi-mc-sources:
 
@@ -32,7 +32,11 @@ Sources
   describes revisions A and B of the chip, names the Indigo in several
   register notes, and does not describe the graphics DMA registers: its DMA
   section points at a separate document that no source held for this page
-  contains.
+  contains. Its pages 3, 12, 24 and 25 name the engine, its slave side and
+  its registers.
+- The IRIX 6.5 kernel's virtual-DMA object and graphics driver for the IP20, and
+  the 4.0.5D and 4.0.5G PROMs, as a *software expectation*: the registers
+  they write, in which order and with which values, and what they read back.
 - The stock Indigo PROM 4.0.5D Rev A, :src:`ip20-prom-4.0.5`, as a *software
   expectation*: the order and values of its stores to the controller, and what
   it expects to read back.
@@ -196,7 +200,9 @@ select, is the big-endian value here (*inferred*).
      - 32
      - ``0``
      - read; read/write
-     - GIO error address and status. Nothing sets them in the model.
+     - GIO error address and status. A GIO time-out sets bit 10 of the status
+       and latches the address (:ref:`sgi-mc-errors`); any write to the status
+       clears it.
    * - ``0x104``
      - ``sys_semaphore``
      - 32
@@ -220,13 +226,15 @@ select, is the big-endian value here (*inferred*).
      - 32
      - not specified; model 0
      - read/write
-     - DMA cause bits (:ref:`sgi-mc-dma`). Any write clears them.
+     - DMA cause bits (:ref:`sgi-mc-dma`). A write stores the low six bits.
    * - ``0x16c``
      - ``dma_ctl``
      - 32
      - not specified; model 0
      - read/write
-     - Stored whole. Only the translate and interrupt-enable bits act.
+     - Stored whole. Only the interrupt-enable (4), translate (8) and, with
+       translate, the entry-size and page-size bits (0, 1) act
+       (:ref:`sgi-mc-dma`).
    * - ``0x1004``
      - ``rpss_ctr``
      - 32
@@ -238,7 +246,8 @@ select, is the big-endian value here (*inferred*).
      - 32
      - not specified; model 0
      - read/write
-     - DMA memory address; advances as a fill runs.
+     - DMA memory address; advances as a transfer runs and holds the faulting
+       address after a stop.
    * - ``0x200c``, ``0x2074``
      - ``dma_memadrd``, ``dma_memadrds``
      - 32
@@ -262,19 +271,21 @@ select, is the big-endian value here (*inferred*).
      - 32
      - not specified; model 0
      - read/write
-     - GIO address, or the constant of a fill.
+     - GIO address, or the constant of a fill. A write does not start a
+       transfer.
    * - ``0x202c``
      - ``dma_gio_adrs``
      - 32
      - n/a
      - write
-     - Stores the constant and starts the DMA.
+     - Stores the GIO address or constant and starts the DMA.
    * - ``0x2034``
      - ``dma_mode``
      - 32
      - not specified; model 0
      - read/write
-     - Transfer mode; fill (bit 3) and increment (bit 4) act.
+     - Transfer mode; direction (bit 1), fill (bit 3) and increment (bit 4)
+       act.
    * - ``0x203c``
      - ``dma_count``
      - 32
@@ -286,14 +297,15 @@ select, is the big-endian value here (*inferred*).
      - 32
      - not specified; model 0
      - read/write
-     - Resume or stop of a virtual DMA: stored, and the write is logged.
+     - A zero stops a running transfer, a one resumes a stopped one or starts
+       one from the registers (:ref:`sgi-mc-dma`).
    * - ``0x204c``
      - ``dma_run``
      - 32
      - not specified; model 0
      - read
-     - The cause bits and a running bit that always reads clear. A write is
-       ignored and logged.
+     - The cause bits and, in bit 6, a running bit. A write is ignored and
+       logged.
 
 The DMA TLB has four entries and there are sixteen user semaphores, one in
 each 4 KiB page.
@@ -312,7 +324,7 @@ each 4 KiB page.
      - 32
      - not specified; model 0
      - read/write
-     - Four DMA TLB entries, stored with no effect.
+     - Four DMA TLB entries (:ref:`sgi-mc-dma`).
    * - ``0x18c + 0x10 * n``
      - ``dma_tlb_lo[n]``
      - 32
@@ -468,38 +480,152 @@ address, when the CPU uses the wrong byte-order address of a register or
 reads or writes memory no valid bank covers. Writing the register with any
 value clears every bit (*established*, :src:`sgi-mc-1.15-spec section 5.15`).
 That a write to unmapped memory is an error as well is *inferred*. The
-parity, SysCmd and bad-data bits are never set, since the model has no parity,
-and the GIO error registers are never set either. A DMA access to memory no
-bank covers sets only the DMA cause (:ref:`sgi-mc-dma`).
+parity, SysCmd and bad-data bits are never set, since the model has no parity.
+A DMA access to memory no bank covers sets only the DMA cause
+(:ref:`sgi-mc-dma`).
+
+A GIO access that no board answers times out. The controller sets bit 10
+(``time``) of ``gio_err_stat`` and latches the address in ``gio_err_addr``
+(*established*, :src:`sgi-mc-1.15-spec section 5.17`), and raises its
+bus-error interrupt. A write to ``gio_err_stat`` with any value clears the
+status (*software expectation*: the PROM stores zero to it at
+:src:`ip20-prom-4.0.5` address ``0xbfc0042c``). The specification says
+accesses to unused regions bus-error on a read and raise only the interrupt on a
+write (:src:`sgi-mc-1.15-spec section 4`); the machine applies that to the
+empty option slots (*inferred*: the specification states it for unused
+regions of the physical map, not for a GIO time-out). The model latches on
+every such access whether or not ``abort_en`` is set. With it clear the chip
+hangs instead (*established*, :src:`sgi-mc-1.15-spec section 5.2`), which the
+model does not reproduce (*approximation*). A second time-out overwrites the
+address and keeps the status; whether the chip does is *unknown*. A time-out
+writes no log line, so a guest that probes in a loop cannot flood the log.
+The machine calls ``sgi_mc_gio_timeout()``; the graphics window never does
+(:ref:`sgi-ip20-gio`). The other ``gio_err_stat`` bits, for parity errors and
+for a write to the PROM, are never set.
 
 .. _sgi-mc-dma:
 
-Graphics DMA fill
-=================
+Graphics DMA
+============
 
-The PROM clears memory after sizing it with the DMA engine in fill mode: it
-stores the translate-off control, a zero cause, the start address, the mode
-(long burst, incrementing, fill, graphics to host), the count and the stride
-(zoom 1, stride 0), the size (32 KiB lines, total over 32 KiB of them) and a
-zero fill constant in the start register, then polls the running bit of
-``dma_run`` until it clears (*software expectation*, :src:`ip20-prom-4.0.5`
-addresses ``0xbfc00b28`` to ``0xbfc00bb8``).
+The engine moves a rectangle of bytes between main memory and one GIO
+address, the graphics board's DMA port. The processor describes the transfer,
+starts it, and reads a status bit or takes an interrupt when it ends; the
+memory address may be virtual, translated by a TLB in the controller and the
+page tables in memory (*established*, :src:`sgi-mc-1.15-spec section 1.1`).
+The specification gives only register names and offsets
+(:src:`sgi-mc-1.15-spec` pages 24 and 25) and refers to a programmer's guide
+no source holds, so everything below on how the registers behave is a
+*software expectation* of the IRIX 6.5 kernel's virtual-DMA object, its GR2
+driver and the two PROMs, except where marked.
 
-The model runs that fill. A store to ``dma_gio_adrs`` writes the 32-bit
-constant, repeated as big-endian words, over each line of ``dma_size`` and
-steps by the stride between lines; ``dma_memadr`` ends at the byte after the
-last line. The fill finishes within the store, so ``dma_run`` never reads
-running. On success the complete bit (3) of the cause register is set; on an
-access to memory no bank covers the DMA stops and sets the bad-memory bit (4).
-The cause bits, the translate and interrupt-enable bits of ``dma_ctl`` and the
-fill and increment bits of ``dma_mode`` are a *software expectation* of the
-notes' sources; that a fill needs those bits and ignores the rest, and that
-any write clears the cause, are an *approximation*.
+**Programming.** The kernel clears ``dma_cause``, writes ``dma_ctl``,
+``dma_memadr``, ``dma_mode``, ``dma_size`` and ``dma_stride``, and writes
+``dma_gio_adrs`` last, which starts the transfer; it then polls bit 6 of
+``dma_run`` up to 500000 times at one microsecond, restarting the count after
+each repaired fault. The PROM's memory clear does the same with mode ``0x5a``,
+a fill constant of zero and 32 KiB lines. A write to ``dma_gio_adr`` alone
+does not start anything; a one in ``dma_stdma`` after it does.
 
-Anything else is logged with ``LOG_UNIMP`` and changes no memory: a transfer
-with virtual addresses, one that is not an incrementing fill, a zoom other than
-one, a resume or stop through ``dma_stdma``, and a write to either "set
-defaults" register. What the hardware does for them is *unknown* here.
+**Geometry.** ``dma_size`` holds the width in bytes in bits 15:0 and the
+number of lines in bits 31:16. ``dma_stride`` holds a signed stride in bits
+15:0, counted from the end of one line to the start of the next, so a
+negative one walks bottom to top and zero is contiguous; the kernel writes 1 to
+the zoom field in bits 31:16 and a stride of zero for a single line. Software
+splits a transfer over 65535 bytes into lines of 32 KiB. The model walks
+exactly that. A zoom above one is refused and logged (*approximation*: what
+the zoom and ``dma_count`` do is not in any binary), and ``dma_count`` is only
+stored. The memory side has byte granularity and any start address.
+
+**Mode.** The values in use are ``0x54`` (host to board), ``0x56`` (board to
+host) and ``0x5a`` (the PROM's fill). The model reads bit 1 as the direction,
+bit 3 as fill and bit 4 as incrementing addresses (*inferred*, from which
+values the PROM, the kernel and the GR2 driver write for which job), so a
+value that differs only in the sync, snoop and long-burst bits, such as
+``0x50`` and ``0x52``, runs the same way. Fill writes the 32-bit constant in ``dma_gio_adrs`` to memory with each byte taking
+the lane of its own address; with zero, the only value any held code writes, the
+lanes do not matter (*approximation* otherwise). A clear increment bit,
+which no held code uses, is refused and logged, and so is a set bit 9 of
+``dma_ctl`` (*approximation*). The sync bit is taken as always satisfied,
+and snoop and long burst change nothing, since the model has no cache to keep
+coherent (*approximation*).
+
+**Translation.** With bit 8 of ``dma_ctl`` set the address is virtual. The
+four pairs of ``dma_tlb_hi`` and ``dma_tlb_lo`` each cover one 4 MiB segment:
+the high word, masked with ``0xffc00000``, is the segment's address, and the low
+word is the physical address of its page of 4-byte entries divided by 64 with
+the valid bit at bit 1. The engine reads the entry for each 4 KiB page from
+memory as a big-endian word with the page frame number in bits 25:6, valid at
+bit 1 and dirty at bit 2, and adds the offset in the page. The kernel keeps its
+own flags in the bits above the frame, which the engine ignores. The GR2
+driver's entries on IRIX 5.3 carry them in bits 31:27, such as ``0xf823aa5e``
+(*software expectation*), and its transfers succeed on a board, so the
+hardware ignoring bits above 25 is *inferred*: no board measurement exists. The
+kernel always
+fills the segment after the last one it uses with a low word of 2, which the
+model needs no special case for. A segment with no valid pair stops the
+transfer with ``tlb_miss``; an entry with valid clear with ``pte_invalid``; a
+table or frame with no memory behind it with ``table_not_memory`` or ``phys_not_memory``; a write to
+memory through an entry without dirty with ``pte_not_dirty``, which the kernel's fault
+handler also refuses for a board-to-host fault (all *software
+expectation*). Whether a read of memory needs dirty is *unknown*; the model
+does not ask for it, and treats a fill as a write. 8-byte entries, which the
+diagnostics and the 4.0.5G PROM program with a layout nothing shows, and
+16 KiB pages, are refused and logged (*approximation*). A stopped transfer
+leaves the faulting address in ``dma_memadr``, where the kernel looks for
+it. After the repair, a zero to ``dma_cause`` and a one to ``dma_stdma`` resume
+at the line that stopped; the model restarts that line (*approximation*: the
+working registers that hold a real engine's place are *unknown*), and a
+write of zero to ``dma_stdma`` stops a running transfer without setting
+``complete``. A write to ``dma_gio_adrs`` always starts afresh.
+
+**Status.** ``dma_cause`` bits 0 to 5 are ``pte_invalid``, ``tlb_miss``,
+``pte_not_dirty``, ``complete``, ``phys_not_memory`` and ``table_not_memory``, and ``dma_run`` shows the same
+bits and the running bit in bit 6 (*software expectation*: the shipped
+diagnostics print a message for each). ``dma_cause`` stores what software
+writes to its low six bits, so it can clear one at a time. A transfer sets
+``complete`` when its last line moves; a stop for a fault leaves ``complete``
+clear.
+
+**The board side.** A board registers a window of the GIO address space
+with ``sgi_mc_gdma_register_target()`` and two callbacks. Each line is one
+transaction at the programmed address, carrying all the line's bytes in memory
+order: ``write`` for host to board, ``read`` to fill a board-to-host line, and a
+false return means the board did not answer. The GR2 driver programs the
+address of the board's DMA port and never advances it, and the model does not
+either (*software expectation*; whether the register advances for a slave
+that counts addresses is *unknown*). With no board at the address the
+access is a GIO time-out (:ref:`sgi-mc-errors`): the error is latched and the
+transfer ends with no cause bit. A board that answers and refuses a line ends
+the transfer with no cause bit as well but latches no time-out
+(*approximation*: what a real engine does is *unknown*). Changing
+``dma_size`` or ``dma_ctl`` while a transfer runs makes the next slice read the
+new values, since each slice re-reads the registers; this is memory-safe and
+not a hardware claim (*approximation*). The test board
+``sgi-mc-gdma-test`` implements the callbacks over a window of RAM.
+
+**Time.** A transfer moves at most 64 KiB, in whole lines, and then lets the
+machine run: the next slice comes after 4 nanoseconds a byte of virtual time,
+the specification's peak of 266 MB/s (:src:`sgi-mc-1.15-spec section 2.4`).
+The first slice follows the start by a microsecond, so ``running`` is set
+when the start store returns and a transfer does not hold the host
+however large the guest asks for (*approximation*: the real rate depends on
+the GIO clock and the memory timing registers). The PROM's 128 MiB memory
+clear therefore takes about half a second of virtual time. Everything the
+engine touches is main memory behind a valid bank, so a table entry or frame
+aimed at a register window is a bad-memory stop, not an access to the
+device. Log lines for refused features stop after 16.
+
+**Not modelled, and stored.** ``dma_gio_mask`` and ``dma_gio_sub``, the cache
+line, slave limit and TLB limit fields of ``dma_ctl``, ``dma_count`` and the two
+"set defaults" registers (a write is logged and ignored; the specification's
+page 25 calls ``dma_memadrds`` a GIO address, which its name contradicts, and
+nothing settles which). Every register
+resets to zero, which is an *approximation*: no source gives a reset value and
+the PROM and kernel write every register they use.
+
+The engine's state is migrated and a running transfer carries on after the
+load. A reset stops it.
 
 .. _sgi-mc-interrupts:
 
@@ -520,8 +646,34 @@ left unconnected (:ref:`sgi-ip20-interrupt-wiring`).
 
 A seventh output follows the cause bits of the DMA engine while ``dma_ctl``
 enables its interrupt, for INT2's graphics-DMA input (*software expectation*);
-the machine connects it to INT2's local 0 bit 4.
-The model does not raise the bus-error interrupt.
+the machine connects it to INT2's local 0 bit 4. An error stop raises it too
+(*approximation*: no binary shows that it does). The GR2 driver runs the engine
+with the interrupt off and polls.
+
+The ninth output is the bus-error interrupt. It is high while any bit of
+``gio_err_stat`` is set and the interrupt-enable bit of ``cpuctrl0`` is set,
+and falls when the status is cleared (*inferred*: the specification names
+``gio_err_stat`` as the cause of the bus-error interrupt and the enable bit
+as the gate for every interrupt the controller writes to the processor,
+:src:`sgi-mc-1.15-spec sections 5.1 and 5.17`). The machine connects it to
+IP6 (:ref:`sgi-ip20-interrupt-wiring`). Errors in ``cpu_err_stat`` do not
+raise it yet, which is an *approximation*.
+
+.. _sgi-mc-graphics-reset:
+
+Graphics reset
+==============
+
+Bit 10 of ``cpuctrl0`` (``grr``) is low to hold the graphics system in reset
+(*established*, :src:`sgi-mc-1.15-spec section 5.1`). It is low after
+reset, the PROM's first store leaves it low, and before it probes for a board
+the PROM clears the bit, waits and sets it, which releases the reset
+(*software expectation*, :src:`ip20-prom-4.0.5` addresses ``0xbfc03674`` and
+``0xbfc0f5ec``). The tenth output is that line, high while the reset is
+asserted. It changes only when the bit does, so a store that leaves the
+bit alone does not assert it again. A board connected to it resets itself on
+the rising edge. How long the line must be low for a board to reset, and
+what each board does in reset, is *unknown*: the model acts on the edge.
 
 .. _sgi-mc-reset:
 
@@ -570,15 +722,16 @@ Model limits
 - The serial EEPROM behind ``eerom`` is not modelled: its data-in bit reads
   zero, and a write is logged with ``LOG_UNIMP``. The byte-order flip the PROM
   makes through it never runs, because the model's processor starts big-endian.
-- Watchdog expiry, the PROM-write bus error, GIO errors and parity errors do
-  not occur. A write to the PROM window is dropped by the machine whatever
+- Watchdog expiry, the PROM-write bus error and parity errors do not occur,
+  and the only GIO error is the time-out. A write to the PROM window is dropped by the machine whatever
   ``prom_wr_en`` says, without a log line.
-- Only the incrementing, untranslated fill of the DMA engine runs.
+- The DMA engine runs incrementing transfers with 4-byte, 4 KiB-page entries and
+  no zoom (:ref:`sgi-mc-dma`).
 - ``lock_memory``, ``eisa_lock``, ``gio64_arb``, the timing registers and the
-  DMA mask, substitution and TLB registers are stored and have no effect.
+  DMA mask and substitution registers are stored and have no effect.
 - Memory is one bank. A second bank in the model is a property of the device
   that no machine sets.
-- The controller does not set the processor's bus-error interrupt.
+- Errors in ``cpu_err_stat`` do not raise the bus-error interrupt.
 
 .. _sgi-mc-tests:
 
@@ -589,9 +742,18 @@ Tests
 stopped and checks, from the values on this page, the reset values, both byte-order
 addresses, what each register stores, the refused accesses, the semaphores,
 the counters against stepped virtual time, the PROM's bank probe for every
-RAM size, the bank windows and overlap, the DMA fill, the interrupt lines and a
-migration round trip. ``tests/qtest/sgi-indigo-r4000-test.c`` runs a stand-in PROM
-that programs bank 0 and uses the RAM it maps. Neither test runs the stock PROM.
+RAM size, the bank windows and overlap, the DMA fill, the interrupt lines, the
+GIO time-out and its interrupt, the graphics window that latches nothing, a
+flood of guest-chosen option-slot accesses, the graphics reset line and the
+three GIO lines into INT2, and a migration round trip.
+``tests/qtest/sgi-indigo-r4000-test.c`` runs a stand-in PROM that programs
+bank 0 and uses the RAM it maps. ``tests/qtest/sgi-mc-dma-test.c`` drives the
+DMA engine against the ``sgi-mc-gdma-test`` board: lines both ways with strides,
+translation across scattered pages, every stop and the repair, stop and
+resume, a missing or refusing board, the interrupt, a 4 GiB transfer that
+must stay a slice at a time, random registers and tables aimed at the
+controller's own registers, reset and migration. None of them runs the
+stock PROM.
 
 .. _sgi-mc-unknowns:
 
@@ -602,8 +764,13 @@ Open questions
 - What a valid bank window with no SIMM behind it returns, and which status
   bit an overlap of two banks sets.
 - The layout of ``dma_count``, ``dma_gio_mask`` and ``dma_gio_sub``, the
-  other fields of ``dma_ctl``, what the "set defaults" registers set, and how
-  a virtual DMA behaves.
+  other fields of ``dma_ctl``, what the "set defaults" registers set, the
+  layout of an 8-byte table entry, and the reset values of the DMA registers.
+- Whether a second GIO time-out overwrites the latched address, and whether
+  a write that times out latches the status as a read does.
+- Whether a bank whose base lies below ``0x08000000`` takes memory at the
+  bottom of the map, and whether it wins over the 512 KiB alias there
+  (:ref:`sgi-ip20-address-map`).
 - Whether a bad register offset, or a write to a read-only register, bus-errors.
 - Whether the write-only registers can be read.
 - How an EEPROM-programmed ``cpuctrl0`` little-endian bit and ``gio64_arb``

@@ -657,8 +657,10 @@ sgi_mc_reg_write(uint64_t off, uint32_t value) "off=0x%" PRIx64 " value=0x%08x"
 sgi_mc_bank_map(uint64_t bank, uint64_t start, uint64_t end) "bank=%" PRIu64 " [0x%" PRIx64 ", 0x%" PRIx64 ")"
 sgi_mc_bank_unmap(uint64_t bank) "bank=%" PRIu64
 sgi_mc_empty_access(uint64_t addr, uint64_t write) "addr=0x%" PRIx64 " write=%" PRIu64
-sgi_mc_dma_fill(uint64_t addr, uint64_t width, uint64_t height) "addr=0x%" PRIx64 " width=%" PRIu64 " height=%" PRIu64
+sgi_mc_dma_start(uint64_t mode, uint64_t size) "mode=0x%" PRIx64 " size=0x%" PRIx64
+sgi_mc_dma_slice(uint64_t bytes, uint64_t cause) "bytes=%" PRIu64 " cause=0x%" PRIx64
 sgi_mc_irqs(uint64_t lines, uint64_t enabled) "lines=0x%" PRIx64 " enabled=%" PRIu64
+sgi_mc_gio_timeout(uint64_t addr) "addr=0x%" PRIx64
 
 # sgi-hpc1 (rust/hw/misc/sgi-hpc1)
 sgi_hpc1_access(bool write, uint64_t offset, unsigned size, uint32_t value) "write=%d offset 0x%" PRIx64 " size %u value 0x%08x"

@@ -554,6 +554,10 @@ config SGI_MC
     depends on HAVE_RUST
     select X_SGI_MC_RUST
 
+config SGI_MC_GDMA_TEST
+    bool
+    default y if SGI_MC && TEST_DEVICES
+
 config SGI_HPC1
     bool
     default y if SGI_DEVICES

@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! SGI MC memory controller of the Indigo R4000, after docs/system/mips/sgi/
-//! hardware/mc.rst. It holds the register window at 0x1fa00000, decodes the
-//! four SIMM banks onto the machine's RAM, answers the RPSS counter from the
-//! virtual clock, and runs the graphics DMA engine's memory fill.
-//!
-//! Not implemented: the serial EEPROM behind `eerom`, watchdog expiry, the
-//! PROM-write bus error, GIO errors, virtual-address and non-fill DMA, DMA
-//! resume and the two "set defaults" registers. A guest request for one that
-//! it can make is logged.
+//! SGI MC memory controller of the Indigo R4000 (see hardware/mc.rst): the
+//! register window, the SIMM bank decode, the RPSS counter and the graphics DMA.
 
 use std::{
     ffi::{c_uint, c_void, CStr},
-    ptr::addr_of,
+    pin::Pin,
+    ptr::{addr_of, NonNull},
 };
 
 use bql::prelude::*;
@@ -25,10 +19,14 @@ use system::{
     prelude::*,
     MEMTXATTRS_UNSPECIFIED,
 };
-use util::{prelude::*, timer::CLOCK_VIRTUAL};
+use util::{
+    prelude::*,
+    timer::{Timer, CLOCK_VIRTUAL},
+};
 
 use crate::{
     banks::{self, Piece, Word, MAX_PIECES, MAX_WINDOW, MIB},
+    gdma::{self, Bus, Engine, Outcome, Params},
     regs::{self, *},
     resets,
 };
@@ -71,7 +69,9 @@ const RPSS_DIVIDER_MASK: u32 = (rpss_divider::inc::MASK << rpss_divider::inc::SH
 const OUT_CPU_IRQS: usize = 6;
 const OUT_DMA_DONE: usize = 6;
 const OUT_RESET_REQUEST: usize = 7;
-const OUT_COUNT: usize = 8;
+const OUT_BUS_ERROR: usize = 8;
+const OUT_GFX_RESET: usize = 9;
+const OUT_COUNT: usize = 10;
 
 /// Bits of a register the model stores; the rest read as zero.
 macro_rules! mask {
@@ -143,6 +143,10 @@ pub struct Regs {
     dog_t0: u64,
     /// INT2's six lines into the MC.
     int_in: u32,
+    /// The graphics DMA engine: running, lines left, where the next starts.
+    gdma_running: u32,
+    gdma_lines: u32,
+    gdma_addr: u32,
 }
 
 impl Regs {
@@ -210,6 +214,38 @@ impl Regs {
             .then_some((rel / semaphore::STRIDE) as usize)
     }
 
+    fn engine(&self) -> Engine {
+        Engine {
+            running: self.gdma_running != 0,
+            lines_left: self.gdma_lines,
+            addr: self.gdma_addr,
+        }
+    }
+
+    fn set_engine(&mut self, e: Engine) {
+        self.gdma_running = u32::from(e.running);
+        self.gdma_lines = e.lines_left;
+        self.gdma_addr = e.addr;
+    }
+
+    fn gdma_params(&self) -> Params {
+        let mut tlb = [(0, 0); 4];
+        for (t, (hi, lo)) in tlb
+            .iter_mut()
+            .zip(self.dma_tlb_hi.iter().zip(&self.dma_tlb_lo))
+        {
+            *t = (*hi, *lo);
+        }
+        Params {
+            ctl: self.dma_ctl,
+            mode: self.dma_mode,
+            size: self.dma_size,
+            stride: self.dma_stride,
+            gio_adr: self.dma_gio_adr,
+            tlb,
+        }
+    }
+
     fn rpss(&self, now: u64) -> u32 {
         let div = u64::from(rpss_divider::div::get(self.rpss_divider)) + 1;
         let inc = u64::from(rpss_divider::inc::get(self.rpss_divider));
@@ -273,6 +309,43 @@ struct Bank {
     piece: [MemoryRegion; MAX_PIECES],
 }
 
+/// Runs the next slice of a graphics DMA transfer.
+pub struct GdmaTimer {
+    timer: Timer,
+    state: NonNull<SgiMcState>,
+}
+
+// SAFETY: `state` is only dereferenced to a shared reference.
+unsafe impl Sync for GdmaTimer {}
+
+fn gdma_timer_cb(t: &GdmaTimer) {
+    // SAFETY: the device outlives its timer.
+    unsafe { t.state.as_ref() }.gdma_slice();
+}
+
+/// A board's side of the engine's GIO transactions, registered by the machine.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SgiMcGdmaOps {
+    pub write: Option<unsafe extern "C" fn(*mut c_void, u32, *const u8, u32) -> bool>,
+    pub read: Option<unsafe extern "C" fn(*mut c_void, u32, *mut u8, u32) -> bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    base: u32,
+    size: u32,
+    ops: SgiMcGdmaOps,
+    opaque: *mut c_void,
+}
+
+/// The most GIO windows boards can register.
+const MAX_TARGETS: usize = 4;
+/// Delay before a started transfer's first slice.
+const GDMA_START_NS: u64 = 1000;
+/// DMA log lines for the device's whole life, so a looping guest cannot flood.
+const DMA_LOG_CAP: u32 = 16;
+
 #[repr(C)]
 #[derive(qom::Object, hwcore::Device)]
 pub struct SgiMcState {
@@ -284,6 +357,13 @@ pub struct SgiMcState {
     regs: Migratable<BqlRefCell<Regs>>,
     outs: [InterruptSource; OUT_COUNT],
     ram: BqlCell<*mut sys::MemoryRegion>,
+    gdma_timer: GdmaTimer,
+    targets: BqlRefCell<Vec<Target>>,
+    /// One line of a transfer, kept to save allocating for each.
+    line: BqlRefCell<Vec<u8>>,
+    dma_logs: BqlCell<u32>,
+    /// The graphics reset line as last driven; only a change reaches a board.
+    gfx_reset: BqlCell<bool>,
     /// Set while the DMA engine writes memory, so its misses are not the CPU's.
     dma_active: BqlCell<bool>,
     #[property(rename = "bank0-mib", default = 0)]
@@ -359,7 +439,7 @@ impl SgiMcState {
                 sys_semaphore::OFFSET => std::mem::replace(&mut r.sys_semaphore, 1),
                 dma_cause::OFFSET => r.dma_cause,
                 rpss_ctr::OFFSET => r.rpss(now),
-                dma_run::OFFSET => r.dma_cause,
+                dma_run::OFFSET => r.dma_cause | (r.gdma_running << 6),
                 dma_memadrd::OFFSET | dma_gio_adrs::OFFSET | dma_memadrds::OFFSET => {
                     log_ln!(
                         Log::GuestError,
@@ -396,7 +476,7 @@ impl SgiMcState {
                     "sgi-mc: no serial EEPROM behind eerom: {value:#x}"
                 );
             } else if off == dma_stdma::OFFSET {
-                log_ln!(Log::Unimp, "sgi-mc: DMA resume and stop are not modelled");
+                self.gdma_stdma(value);
             } else if off == dma_ctl::OFFSET {
                 self.update_dma_irq();
             }
@@ -422,17 +502,21 @@ impl SgiMcState {
                 }
                 dogc::OFFSET => r.dog_t0 = now,
                 cpu_err_stat::OFFSET => r.cpu_err_stat = 0,
-                gio_err_stat::OFFSET => r.gio_err_stat = 0,
+                gio_err_stat::OFFSET => {
+                    r.gio_err_stat = 0;
+                    drop(r);
+                    self.update_cpu_irqs();
+                }
                 sys_semaphore::OFFSET => r.sys_semaphore = value & 1,
                 dma_cause::OFFSET => {
-                    r.dma_cause = 0;
+                    r.dma_cause = value & DMA_CAUSE_BITS;
                     drop(r);
                     self.update_dma_irq();
                 }
                 dma_gio_adrs::OFFSET => {
                     r.dma_gio_adr = value;
                     drop(r);
-                    self.dma_start();
+                    self.gdma_start();
                 }
                 dma_memadrd::OFFSET | dma_memadrds::OFFSET => {
                     log_ln!(
@@ -476,6 +560,7 @@ impl SgiMcState {
         if cpuctrl0::int_en::get(value) != int_en_before {
             self.update_cpu_irqs();
         }
+        self.update_gfx_reset();
         if value & CPUCTRL0_STROBES != 0 {
             self.outs[OUT_RESET_REQUEST].pulse();
         }
@@ -485,11 +570,31 @@ impl SgiMcState {
         let r = self.regs.borrow();
         let enabled = cpuctrl0::int_en::get(r.cpuctrl0) != 0;
         let lines = r.int_in;
+        let errors = r.gio_err_stat != 0;
         drop(r);
         trace::trace_sgi_mc_irqs(u64::from(lines), u64::from(enabled));
         for (i, out) in self.outs[..OUT_CPU_IRQS].iter().enumerate() {
             out.set(enabled && lines & (1 << i) != 0);
         }
+        self.outs[OUT_BUS_ERROR].set(enabled && errors);
+    }
+
+    /// The graphics reset line is high while `grr` is clear, which asserts it.
+    fn update_gfx_reset(&self) {
+        let asserted = cpuctrl0::grr::get(self.regs.borrow().cpuctrl0) == 0;
+        if self.gfx_reset.replace(asserted) != asserted {
+            self.outs[OUT_GFX_RESET].set(asserted);
+        }
+    }
+
+    /// A GIO access nothing answered timed out: latch it for the error interrupt.
+    fn gio_timeout(&self, phys: u64) {
+        let mut r = self.regs.borrow_mut();
+        r.gio_err_addr = phys as u32;
+        r.gio_err_stat = gio_err_stat::time::set(r.gio_err_stat, 1);
+        drop(r);
+        trace::trace_sgi_mc_gio_timeout(phys);
+        self.update_cpu_irqs();
     }
 
     fn int_in(&self, line: u32, level: u32) {
@@ -506,60 +611,96 @@ impl SgiMcState {
         self.outs[OUT_DMA_DONE].set(raise);
     }
 
-    /// Run the DMA engine's memory fill; every other transfer is refused.
-    fn dma_start(&self) {
-        let r = self.regs.borrow();
-        let (mode, size, stride) = (r.dma_mode, r.dma_size, r.dma_stride);
-        let (fill, start, ctl) = (r.dma_gio_adr, r.dma_memadr, r.dma_ctl);
-        drop(r);
-        let width = u64::from(dma_size::width::get(size));
-        let height = dma_size::height::get(size);
-        let step = i64::from(dma_stride::stride::get(stride) as u16 as i16);
-        let unsupported = if dma_ctl::tlb_translate::get(ctl) != 0 {
-            Some("virtual addresses")
-        } else if dma_mode::fill::get(mode) == 0 || dma_mode::increment::get(mode) == 0 {
-            Some("anything but an incrementing fill")
-        } else if dma_stride::zoom::get(stride) != 1 {
-            Some("a zoom other than one")
-        } else {
-            None
-        };
-        if let Some(what) = unsupported {
+    fn dma_unimp(&self, what: &str) {
+        let n = self.dma_logs.get();
+        if n < DMA_LOG_CAP {
+            self.dma_logs.set(n + 1);
             log_ln!(Log::Unimp, "sgi-mc: DMA with {what} is not modelled");
+        }
+    }
+
+    fn gdma_arm(&self, ns: u64) {
+        self.gdma_timer.timer.modify_ns(Self::now() + ns);
+    }
+
+    /// Start a transfer from the registers; a feature nothing models is refused.
+    fn gdma_start(&self) {
+        let mut r = self.regs.borrow_mut();
+        let p = r.gdma_params();
+        let mut e = Engine::default();
+        if let Some(what) = p.unsupported() {
+            r.set_engine(e);
+            drop(r);
+            self.gdma_timer.timer.delete();
+            self.dma_unimp(what);
             return;
         }
-        trace::trace_sgi_mc_dma_fill(u64::from(start), width, u64::from(height));
-        let line: Vec<u8> = (0..width)
-            .map(|i| (fill >> (24 - 8 * (i % 4))) as u8)
-            .collect();
-        let mut at = u64::from(start);
-        let mut cause = dma_cause::complete::set(0, 1);
-        self.dma_active.set(true);
-        for line_no in 0..height {
-            // SAFETY: `line` holds `width` bytes and lives across the call.
-            let res = unsafe {
-                sys::address_space_write(
-                    addr_of!(sys::address_space_memory),
-                    at,
-                    MEMTXATTRS_UNSPECIFIED,
-                    line.as_ptr().cast::<c_void>(),
-                    width,
-                )
-            };
-            if res != MEMTX_OK {
-                cause = dma_cause::phys_not_memory::set(0, 1);
-                break;
+        e.start(&p, r.dma_memadr);
+        r.set_engine(e);
+        drop(r);
+        trace::trace_sgi_mc_dma_start(u64::from(p.mode), u64::from(p.size));
+        self.gdma_arm(GDMA_START_NS);
+    }
+
+    /// Zero stops a running transfer, keeping its place; one resumes it, or
+    /// starts one from the registers when none is waiting.
+    fn gdma_stdma(&self, value: u32) {
+        let mut r = self.regs.borrow_mut();
+        let mut e = r.engine();
+        if value & 1 == 0 {
+            if e.running {
+                e.running = false;
+                r.set_engine(e);
+                self.gdma_timer.timer.delete();
             }
-            // The stride is the gap between lines, so none follows the last.
-            let gap = if line_no + 1 < height { step } else { 0 };
-            at = at.wrapping_add_signed(width as i64 + gap) & 0xffff_ffff;
+        } else if !e.running {
+            if e.lines_left > 0 {
+                e.running = true;
+                r.set_engine(e);
+                drop(r);
+                self.gdma_arm(GDMA_START_NS);
+            } else {
+                drop(r);
+                self.gdma_start();
+            }
         }
+    }
+
+    /// Move one slice of the running transfer and arm the next.
+    fn gdma_slice(&self) {
+        let (p, mut e) = {
+            let r = self.regs.borrow();
+            (r.gdma_params(), r.engine())
+        };
+        if !e.running {
+            return;
+        }
+        self.dma_active.set(true);
+        let (bytes, out) = e.slice(&p, &mut McBus(self), &mut self.line.borrow_mut());
         self.dma_active.set(false);
-        let mut regs = self.regs.borrow_mut();
-        regs.dma_memadr = at as u32;
-        regs.dma_cause |= cause;
-        drop(regs);
+        let (cause, memadr) = match out {
+            Outcome::More => (0, e.addr),
+            Outcome::Done => (gdma::CAUSE_COMPLETE, e.addr),
+            Outcome::Stopped { cause, addr } => (cause, addr),
+        };
+        trace::trace_sgi_mc_dma_slice(bytes, u64::from(cause));
+        let mut r = self.regs.borrow_mut();
+        r.set_engine(e);
+        r.dma_memadr = memadr;
+        r.dma_cause |= cause;
+        drop(r);
         self.update_dma_irq();
+        if e.running {
+            self.gdma_arm(GDMA_START_NS.max(bytes * gdma::NS_PER_BYTE));
+        }
+    }
+
+    fn target(&self, adr: u32) -> Option<Target> {
+        self.targets
+            .borrow()
+            .iter()
+            .find(|t| adr.checked_sub(t.base).is_some_and(|o| o < t.size))
+            .copied()
     }
 
     fn enable(mr: &MemoryRegion, on: bool) {
@@ -636,12 +777,12 @@ impl SgiMcState {
     }
 
     fn sink_access(&self, base: u64, addr: hwaddr) -> MemTxResult {
-        log_ln!(
-            Log::GuestError,
-            "sgi-mc: access to memory with no valid bank at {:#x}",
-            base + addr
-        );
         if !self.dma_active.get() {
+            log_ln!(
+                Log::GuestError,
+                "sgi-mc: access to memory with no valid bank at {:#x}",
+                base + addr
+            );
             self.latch_error(base + addr);
         }
         MEMTX_ERROR
@@ -746,6 +887,26 @@ impl SgiMcState {
     unsafe fn init(mut this: ParentInit<Self>) {
         uninit_field_mut!(*this, regs).write(Default::default());
         uninit_field_mut!(*this, outs).write(Default::default());
+        uninit_field_mut!(*this, targets).write(Default::default());
+        uninit_field_mut!(*this, line).write(Default::default());
+        let state = this.as_ptr();
+        let mut gdma = uninit_field_mut!(*this, gdma_timer);
+        let gdma = gdma.write(GdmaTimer {
+            // SAFETY: initialized just below, before it can be armed.
+            timer: unsafe { Timer::new() },
+            state: NonNull::new(state.cast_mut()).unwrap(),
+        });
+        // SAFETY: the device is pinned in QOM memory.
+        let gdma = unsafe { Pin::new_unchecked(gdma) };
+        Timer::init_full(
+            gdma,
+            None,
+            CLOCK_VIRTUAL,
+            Timer::NS,
+            0,
+            gdma_timer_cb,
+            |t| &mut t.timer,
+        );
     }
 
     fn post_init(&self) {
@@ -760,12 +921,14 @@ impl SgiMcState {
     }
 
     fn reset_hold(&self, _type: ResetType) {
+        self.gdma_timer.timer.delete();
         let mut r = self.regs.borrow_mut();
         r.reset(Self::now());
         let cfg = r.memcfg;
         drop(r);
         self.remap(cfg);
         self.update_cpu_irqs();
+        self.update_gfx_reset();
         self.update_dma_irq();
     }
 
@@ -773,7 +936,12 @@ impl SgiMcState {
         let cfg = self.regs.borrow().memcfg;
         self.remap(cfg);
         self.update_cpu_irqs();
+        let asserted = cpuctrl0::grr::get(self.regs.borrow().cpuctrl0) == 0;
+        self.gfx_reset.set(asserted);
         self.update_dma_irq();
+        if self.regs.borrow().gdma_running != 0 {
+            self.gdma_arm(GDMA_START_NS);
+        }
         Ok(())
     }
 
@@ -900,30 +1068,36 @@ unsafe extern "C" fn empty_write(
 
 /// The overlap of two valid banks: no access completes.
 unsafe extern "C" fn overlap_read(
-    _opaque: *mut c_void,
+    opaque: *mut c_void,
     addr: hwaddr,
     _data: *mut u64,
     _size: c_uint,
     _attrs: MemTxAttrs,
 ) -> MemTxResult {
-    log_ln!(
-        Log::GuestError,
-        "sgi-mc: read in overlapping banks at {addr:#x}"
-    );
+    // SAFETY: the region was created with the device as its opaque.
+    if !unsafe { &*opaque.cast::<SgiMcState>() }.dma_active.get() {
+        log_ln!(
+            Log::GuestError,
+            "sgi-mc: read in overlapping banks at {addr:#x}"
+        );
+    }
     MEMTX_ERROR
 }
 
 unsafe extern "C" fn overlap_write(
-    _opaque: *mut c_void,
+    opaque: *mut c_void,
     addr: hwaddr,
     _data: u64,
     _size: c_uint,
     _attrs: MemTxAttrs,
 ) -> MemTxResult {
-    log_ln!(
-        Log::GuestError,
-        "sgi-mc: write in overlapping banks at {addr:#x}"
-    );
+    // SAFETY: the region was created with the device as its opaque.
+    if !unsafe { &*opaque.cast::<SgiMcState>() }.dma_active.get() {
+        log_ln!(
+            Log::GuestError,
+            "sgi-mc: write in overlapping banks at {addr:#x}"
+        );
+    }
     MEMTX_ERROR
 }
 
@@ -1010,6 +1184,9 @@ impl_vmstate_struct!(
             vmstate_of!(RegsMigration, rpss_t0),
             vmstate_of!(RegsMigration, dog_t0),
             vmstate_of!(RegsMigration, int_in),
+            vmstate_of!(RegsMigration, gdma_running),
+            vmstate_of!(RegsMigration, gdma_lines),
+            vmstate_of!(RegsMigration, gdma_addr),
         })
         .build()
 );
@@ -1046,4 +1223,110 @@ impl SysBusDeviceImpl for SgiMcState {}
 pub unsafe extern "C" fn sgi_mc_set_ram(s: *const SgiMcState, ram: *mut sys::MemoryRegion) {
     // SAFETY: the caller passes a valid device.
     unsafe { &*s }.ram.set(ram);
+}
+
+/// A GIO access nothing answered: latch the address, raise the error interrupt.
+///
+/// # Safety
+///
+/// `s` must point to a realized MC.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_mc_gio_timeout(s: *const SgiMcState, addr: u64) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.gio_timeout(addr);
+}
+
+/// The engine's view of the machine: main memory behind the banks, and GIO.
+struct McBus<'a>(&'a SgiMcState);
+
+impl Bus for McBus<'_> {
+    fn backed(&self, phys: u64, len: u64) -> bool {
+        let end = phys.saturating_add(len);
+        [LOW_WINDOW, HIGH_WINDOW]
+            .iter()
+            .any(|w| phys >= w.0 && end <= w.1)
+    }
+
+    fn read(&mut self, phys: u64, buf: &mut [u8]) -> bool {
+        // SAFETY: `buf` is valid for its length for the call.
+        let res = unsafe {
+            sys::address_space_read_full(
+                addr_of!(sys::address_space_memory),
+                phys,
+                MEMTXATTRS_UNSPECIFIED,
+                buf.as_mut_ptr().cast::<c_void>(),
+                buf.len() as hwaddr,
+            )
+        };
+        res == MEMTX_OK
+    }
+
+    fn write(&mut self, phys: u64, buf: &[u8]) -> bool {
+        // SAFETY: `buf` is valid for its length for the call.
+        let res = unsafe {
+            sys::address_space_write(
+                addr_of!(sys::address_space_memory),
+                phys,
+                MEMTXATTRS_UNSPECIFIED,
+                buf.as_ptr().cast::<c_void>(),
+                buf.len() as hwaddr,
+            )
+        };
+        res == MEMTX_OK
+    }
+
+    fn gio_write(&mut self, adr: u32, data: &[u8]) -> bool {
+        let Some(t) = self.0.target(adr) else {
+            self.0.gio_timeout(u64::from(adr));
+            return false;
+        };
+        // SAFETY: the board registered the callback with this opaque.
+        t.ops
+            .write
+            .is_some_and(|f| unsafe { f(t.opaque, adr, data.as_ptr(), data.len() as u32) })
+    }
+
+    fn gio_read(&mut self, adr: u32, data: &mut [u8]) -> bool {
+        let Some(t) = self.0.target(adr) else {
+            self.0.gio_timeout(u64::from(adr));
+            return false;
+        };
+        // SAFETY: the board registered the callback with this opaque.
+        t.ops
+            .read
+            .is_some_and(|f| unsafe { f(t.opaque, adr, data.as_mut_ptr(), data.len() as u32) })
+    }
+}
+
+/// Register a board's GIO window with the DMA engine; false if it is refused.
+///
+/// # Safety
+///
+/// `s` must point to an MC and `ops` to a table whose callbacks stay valid
+/// with `opaque` for the machine's life.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_mc_gdma_register_target(
+    s: *const SgiMcState,
+    base: u32,
+    size: u32,
+    ops: *const SgiMcGdmaOps,
+    opaque: *mut c_void,
+) -> bool {
+    // SAFETY: the caller passes a valid device and table.
+    let (s, ops) = unsafe { (&*s, *ops) };
+    let mut targets = s.targets.borrow_mut();
+    let end = u64::from(base) + u64::from(size);
+    let clash = targets.iter().any(|t| {
+        u64::from(base) < u64::from(t.base) + u64::from(t.size) && u64::from(t.base) < end
+    });
+    if size == 0 || clash || targets.len() >= MAX_TARGETS {
+        return false;
+    }
+    targets.push(Target {
+        base,
+        size,
+        ops,
+        opaque,
+    });
+    true
 }
