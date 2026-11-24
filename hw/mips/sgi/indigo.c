@@ -62,6 +62,13 @@
 /* The Ethernet chip's eight registers, and its interrupt in INT2 local 0. */
 #define INDIGO_ENET_OFFSET 0x100
 #define INDIGO_INT2_ENET 3
+/*
+ * The GIO bus's three interrupt lines, shared by the slots, and their INT2
+ * inputs.
+ */
+#define INDIGO_GIO_LINES  3
+#define INDIGO_GIO_SLOTS  3
+static const unsigned indigo_gio_int2_input[INDIGO_GIO_LINES] = { 0, 6, 15 };
 /* The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head. */
 #define INDIGO_GFX_BASE   0x1f000000ULL
 #define INDIGO_GFX_SIZE   (4 * MiB)
@@ -77,10 +84,14 @@
 #define INDIGO_HPC1_SECOND_BASE 0x1fb00000ULL
 #define INDIGO_HPC1_THIRD_BASE  0x1f980000ULL
 
-/* A GIO window that drops writes: each address is logged once, up to a cap. */
+/*
+ * A GIO window that drops writes, logged once per address; @mc gets
+ * time-outs.
+ */
 typedef struct IndigoGioWindow {
     const char *what;
     hwaddr base;
+    SGIMCState *mc;
     unsigned logged;
     GHashTable *seen;
 } IndigoGioWindow;
@@ -94,6 +105,7 @@ typedef struct IndigoMachineState {
     IndigoGioWindow gfx_window;
     IndigoGioWindow option_window;
     unsigned lg1_heads;
+    DeviceState *lg1[INDIGO_LG1_HEADS];
     /* mac=, or NULL for the derived default. */
     char *mac;
     SGIBoardIdentityInputs identity;
@@ -119,6 +131,9 @@ static void indigo_gio_drop_write(void *opaque, hwaddr addr, uint64_t data,
     IndigoGioWindow *w = opaque;
     hwaddr at = w->base + addr;
 
+    if (w->mc) {
+        sgi_mc_gio_timeout(w->mc, at);
+    }
     if (w->logged > INDIGO_GIO_LOG_CAP ||
         !g_hash_table_add(w->seen, GUINT_TO_POINTER((guint)(at >> 2)))) {
         return;
@@ -132,11 +147,14 @@ static void indigo_gio_drop_write(void *opaque, hwaddr addr, uint64_t data,
                   "at 0x%" HWADDR_PRIx " dropped\n", data, w->what, at);
 }
 
-/* An empty option slot times out on a read: a bus error on the CPU. */
+/* An empty option slot times out: a read bus-errors, a write does not. */
 static MemTxResult indigo_gio_empty_read(void *opaque, hwaddr addr,
                                          uint64_t *data, unsigned size,
                                          MemTxAttrs attrs)
 {
+    IndigoGioWindow *w = opaque;
+
+    sgi_mc_gio_timeout(w->mc, w->base + addr);
     return MEMTX_ERROR;
 }
 
@@ -155,7 +173,7 @@ static const MemoryRegionOps indigo_gio_empty_ops = {
 };
 
 /* Below the boards and the HPC1 windows, which map over them. */
-static void indigo_create_gio(IndigoMachineState *s)
+static void indigo_create_gio(IndigoMachineState *s, DeviceState *mc)
 {
     MemoryRegion *system = get_system_memory();
 
@@ -165,6 +183,7 @@ static void indigo_create_gio(IndigoMachineState *s)
     };
     s->option_window = (IndigoGioWindow) {
         .what = "option slots", .base = INDIGO_OPTION_BASE,
+        .mc = SGI_MC(mc),
         .seen = g_hash_table_new(NULL, NULL),
     };
     memory_region_init_io(&s->gio_graphics, OBJECT(s), &indigo_gio_window_ops,
@@ -278,7 +297,8 @@ static bool indigo_blank_address(const uint8_t *a)
 
 /*
  * INT2 overlays the first HPC1's window; the MC forwards its four outputs to
- * IP2 to IP5. The MC's graphics-DMA output is INT2's local 0 bit 4.
+ * IP2 to IP5. The MC's graphics-DMA output is INT2's local 0 bit 4 and its
+ * bus-error interrupt is IP6.
  */
 static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
                                        DeviceState *mc)
@@ -294,7 +314,23 @@ static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
         qdev_connect_gpio_out(mc, i, cpu->env.irq[2 + i]);
     }
     qdev_connect_gpio_out(mc, SGI_MC_OUT_DMA_DONE, qdev_get_gpio_in(int2, 4));
+    qdev_connect_gpio_out(mc, SGI_MC_OUT_BUS_ERROR, cpu->env.irq[6]);
     return int2;
+}
+
+/* Each GIO line is the OR of its slots' outputs; no board drives one yet. */
+static void indigo_create_gio_irqs(MachineState *machine, DeviceState *int2)
+{
+    for (int i = 0; i < INDIGO_GIO_LINES; i++) {
+        g_autofree char *name = g_strdup_printf("gio-irq%d", i);
+        DeviceState *gate = qdev_new(TYPE_OR_IRQ);
+
+        qdev_prop_set_uint16(gate, "num-lines", INDIGO_GIO_SLOTS);
+        object_property_add_child(OBJECT(machine), name, OBJECT(gate));
+        qdev_realize_and_unref(gate, NULL, &error_fatal);
+        qdev_connect_gpio_out(gate, 0,
+                              qdev_get_gpio_in(int2, indigo_gio_int2_input[i]));
+    }
 }
 
 /* -serial 0 is connector 1 (block 1, channel B), -serial 1 connector 2. */
@@ -427,6 +463,16 @@ static void indigo_cpu_reset(void *opaque)
     cpu_reset(CPU(opaque));
 }
 
+/* The graphics reset line goes to every Entry board plugged in. */
+static void indigo_gfx_reset(void *opaque, int n, int level)
+{
+    IndigoMachineState *s = opaque;
+
+    for (unsigned i = 0; i < s->lg1_heads; i++) {
+        qemu_set_irq(qdev_get_gpio_in(s->lg1[i], 0), level);
+    }
+}
+
 /* A warm restart or system init written to the controller. */
 static void indigo_reset_request(void *opaque, int n, int level)
 {
@@ -476,7 +522,8 @@ static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
 
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0,
-                    INDIGO_LG1_BASE + s->lg1_heads++ * INDIGO_LG1_SIZE);
+                    INDIGO_LG1_BASE + s->lg1_heads * INDIGO_LG1_SIZE);
+    s->lg1[s->lg1_heads++] = dev;
 }
 
 static void indigo_instance_finalize(Object *obj)
@@ -583,18 +630,21 @@ static void indigo_init(MachineState *machine)
     sysbus_mmio_map(SYS_BUS_DEVICE(mc), 0, INDIGO_MC_BASE);
     qdev_connect_gpio_out(mc, SGI_MC_OUT_RESET_REQUEST,
                           qemu_allocate_irq(indigo_reset_request, NULL, 0));
+    qdev_connect_gpio_out(mc, SGI_MC_OUT_GFX_RESET,
+                          qemu_allocate_irq(indigo_gfx_reset, s, 0));
     memory_region_init_alias(&s->ram_alias, OBJECT(machine),
                              "indigo.ram-alias", machine->ram, 0,
                              INDIGO_RAM_ALIAS);
     memory_region_add_subregion(system, 0, &s->ram_alias);
 
-    indigo_create_gio(s);
+    indigo_create_gio(s, mc);
     indigo_bind_nvram(s, indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE,
                                             true));
     indigo_create_hpc1(machine, "hpc1-second", INDIGO_HPC1_SECOND_BASE,
                        false);
     indigo_create_hpc1(machine, "hpc1-third", INDIGO_HPC1_THIRD_BASE, false);
     int2 = indigo_create_int2(machine, cpu, mc);
+    indigo_create_gio_irqs(machine, int2);
     indigo_create_scc(machine, int2);
     indigo_create_rtc(machine);
     indigo_create_scsi(machine, int2);
@@ -655,6 +705,7 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     hc->pre_plug = indigo_pre_plug;
     hc->plug = indigo_plug;
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
+    machine_class_allow_dynamic_sysbus_dev(mc, "sgi-mc-gdma-test");
 }
 
 static const TypeInfo indigo_machine_types[] = {

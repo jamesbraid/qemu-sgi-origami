@@ -477,6 +477,7 @@ hw/misc/sgi-hub.c
 hw/misc/sgi-ioc3.c
 hw/misc/sgi-ioc4.c
 hw/misc/sgi-gpu-test.c
+hw/misc/sgi-mc-gdma-test.c
 hw/misc/sgi-kona.c
 hw/misc/sgi-kona-gvo.c
 hw/misc/sgi-l1-pbay.c
@@ -1471,6 +1472,7 @@ tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-kbd-mouse-test.c
 tests/qtest/sgi-lg1-test.c
 tests/qtest/sgi-mc-test.c
+tests/qtest/sgi-mc-dma-test.c
 tests/qtest/sgi-wd33c93-test.c
 hw/scsi/wd33c93.c
 include/hw/scsi/wd33c93.h

@@ -195,6 +195,24 @@ static void test_registers(void)
     qtest_quit(q);
 }
 
+/* The memory controller's graphics reset line clears every board. */
+static void test_graphics_reset(void)
+{
+    const uint64_t cpuctrl0 = UINT64_C(0x1fa00004);
+    QTestState *q = start("-device sgi-lg1 -device sgi-lg1", "");
+
+    qtest_writel(q, cpuctrl0, 0x100412);
+    wr(q, XENDI, 0xf234);
+    qtest_writel(q, LG1_HEAD1 + XENDI, 0xf234);
+    /* Deasserting the line leaves the boards alone. */
+    qtest_writel(q, cpuctrl0, 0x100412);
+    g_assert_cmphex(rd(q, XENDF), ==, 0x234 << 11);
+    qtest_writel(q, cpuctrl0, 0x100012);
+    g_assert_cmphex(rd(q, XENDF), ==, 0);
+    g_assert_cmphex(qtest_readl(q, LG1_HEAD1 + XENDF), ==, 0);
+    qtest_quit(q);
+}
+
 static void test_ports(void)
 {
     QTestState *q = start("-device sgi-lg1,board-rev=1,monitor-type=5,"
@@ -427,6 +445,7 @@ int main(int argc, char **argv)
     g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
     qtest_add_func("/sgi-lg1/probe-and-windows", test_probe_and_windows);
     qtest_add_func("/sgi-lg1/registers", test_registers);
+    qtest_add_func("/sgi-lg1/graphics-reset", test_graphics_reset);
     qtest_add_func("/sgi-lg1/ports", test_ports);
     qtest_add_func("/sgi-lg1/drawing-on-screen", test_drawing_on_screen);
     qtest_add_func("/sgi-lg1/scroll", test_scroll);

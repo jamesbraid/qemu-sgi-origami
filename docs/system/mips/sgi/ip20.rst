@@ -386,10 +386,13 @@ add ``0x80000000`` and ``0xa0000000`` to any address below ``0x20000000``.
      - Contents
      - Rating
    * - ``0x00000000``-``0x0007ffff``
-     - the first 512 KiB of main memory again, for the exception vectors; the
-       model maps it whether or not a bank is programmed, and whether the
-       alias reaches further is *unknown*
-     - *approximation*
+     - the 512 KiB at ``0x08000000`` seen again, for the exception vectors
+       (*established*, :src:`sgi-mc-1.15-spec section 4`). The model maps the
+       first 512 KiB of its RAM here whether or not a bank is programmed
+       (*approximation*). Whether the alias reaches further is *unknown*:
+       the specification gives 512 KiB and gives this range to the EISA
+       memory map above it
+     - *established*, *approximation*
    * - ``0x00080000``-``0x07ffffff``
      - EISA I/O and memory in the controller's map; the Indigo has no EISA
        bus, and what an access returns is *unknown*
@@ -519,22 +522,37 @@ such read with zero, which is neither ``0xdeadbeef`` nor the Entry probe's
 value, and drops every such write (*approximation*). It does not latch a
 GIO error or raise the memory controller's interrupt for them.
 
-A read of an empty option slot is a GIO time-out: the controller records the
-failure in its GIO error status and address and raises a data bus error on
-the processor; a write raises only the controller's interrupt
+A read of an empty option slot is a GIO time-out: the controller sets the
+``time`` bit (10) of ``gio_err_stat``, latches the address in
+``gio_err_addr`` and raises its bus-error interrupt, and the processor takes
+a data bus error; a write raises the interrupt and no exception
 (*established* for the status bit by the controller's specification;
-*inferred* for the bus error on a read and the lack of one on a write).
-IRIX and NetBSD probe with a read that must fault, so the model bus-errors
-every read of ``0x1f400000``-``0x1f9fffff`` and drops every write
-(*software expectation*). The memory controller model sets neither the
-status bit (``gio_err_stat`` bit 10) nor ``gio_err_addr`` for these reads,
-and raises no interrupt (:doc:`hardware/mc`); the HPC1 windows at
-``0x1f980000`` and ``0x1fb00000`` map over the slots and bus-error on their
-own. Latching the status and address when a read times out, raising the
-error interrupt, and clearing the status on any write (which it already
-does) is the part the controller model would take on; until then a guest that
-reads an option slot sees a bus error with no status behind it
-(*approximation*).
+*inferred* for the bus error on a read and the lack of one on a write, which
+the specification states for unused regions of the map). The model does this
+for every access in ``0x1f400000``-``0x1f9fffff``, whatever ``abort_en``
+says (:ref:`sgi-mc-errors`), and drops the write's data
+(*software expectation*: NetBSD and IRIX probe a slot with a read that must
+fault). A write completes, so only the interrupt and the status tell the
+guest. Nothing in the graphics window latches or raises anything. The
+HPC1 windows at ``0x1f980000`` and ``0x1fb00000`` map over the slots and
+bus-error on their own, without a GIO error (*approximation*: a real empty
+slot would time out).
+
+The three GIO interrupt lines are shared by the graphics slot and both
+option slots: line 0 is INT2's local 0 bit 0, line 1 local 0 bit 6 and
+line 2 local 1 bit 7, and the uses, line 0 and line 2 for the graphics
+board's FIFO and retrace and line 1 for option cards (*software
+expectation*: the shipped IRIX 5.3, 6.2 and 6.5 kernel and driver objects,
+per chips ``platforms/ip20/interrupts.md`` and
+``platforms/ip20/gio.md``). The machine gives each line a three-input OR gate, one input for each
+slot, on INT2's input for its bit, named ``gio-irq0`` to ``gio-irq2``. No board
+drives one yet. How a board's line level maps to a request and where line 2's
+latch is cleared are INT2's (:ref:`sgi-int2-port`); the GIO clock and
+whether the lines are active low on the bus are *unknown*.
+
+The graphics reset the memory controller drives (:ref:`sgi-mc-graphics-reset`)
+reaches every Entry board, which resets itself on assertion
+(:ref:`sgi-lg1-reset`). A GR2 board will take the same line.
 
 .. _sgi-ip20-launch:
 
@@ -556,9 +574,10 @@ Model limits
   ``0x1fb80e00``, the Ethernet controller's registers at ``0x1fb80100`` and
   nothing else.
 - The graphics window answers a read that no board claims with zero and
-  drops a write, and the option slots take a write and bus-error a read
-  (:ref:`sgi-ip20-gio`). A dropped write is logged once for each address,
-  up to a cap, with ``-d unimp``.
+  drops a write, and the option slots take a write and bus-error a read,
+  with the controller's GIO time-out for each (:ref:`sgi-ip20-gio`). A
+  dropped write is logged once for each address, up to a cap, with
+  ``-d unimp``.
 - The first HPC1 models the endian byte, the parallel pointer, the SCSI and
   Ethernet channels, the auxiliary byte with the EEPROM and the board
   revision, and logs the rest of its window as placeholders (:ref:`sgi-hpc1-model-limits`). The second HPC1 slot and a
@@ -572,9 +591,10 @@ Model limits
   controller, and only while its interrupt-enable bit is set
   (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
   graphics-DMA output, the serial controllers, the SCSI chip and the HPC1's
-  Ethernet channel drive INT2 source lines and nothing drives IP6, so only
-  INT2's timer interrupts and those four sources can reach the processor. No
-  guest has booted on this machine.
+  Ethernet channel drive INT2 source lines and the three GIO lines have no
+  board behind them, so only INT2's timer interrupts and those four sources
+  can reach the processor, besides the controller's own bus-error interrupt
+  on IP6, which a GIO time-out raises. No guest has booted on this machine.
 
 .. _sgi-ip20-interrupt-wiring:
 
@@ -597,11 +617,16 @@ interrupt outputs, ORed, drive INT2 local 0 bit 5 (*software expectation*,
 (:ref:`sgi-hpc1-lines`), as the kernel registers them (*software
 expectation*: vectors 2 and 3).
 
+The controller's bus-error interrupt output is IP6 (*inferred*: the kernel's
+dispatch table binds IP6 to the bus error and the GIO notes name the
+controller as the interrupting part, but no reviewed page says which pin it
+is). The three GIO lines enter INT2 as local 0 bits 0 and 6 and local 1 bit 7
+(:ref:`sgi-ip20-gio`).
+
 The reviewed pages leave open which two further sources use the controller's
-lines 4 and 5 (they carry no INT2 output), and whether the controller or
-another part raises the bus-error input, IP6. Nothing is connected to either
-output, nothing raises IP6 and IP7 stays the processor's own count and
-compare interrupt. Both are *unknown*.
+lines 4 and 5 (they carry no INT2 output), and whether another part also
+raises IP6. Nothing is connected to either input line and IP7 stays the
+processor's own count and compare interrupt. Both are *unknown*.
 
 Tests
 =====
@@ -641,7 +666,9 @@ Open questions
   boards with A, B and C parts; the model uses C). The controller's own
   open questions are in :ref:`sgi-mc-unknowns`.
 - The real-time clock part: a DP8572A or a DP8573.
-- Whether the alias at physical zero reaches past 512 KiB.
+- Whether the alias at physical zero reaches past 512 KiB (a guest that
+  wants memory at physical zero and at 6 MiB is not met by the model; see
+  :ref:`sgi-mc-unknowns`).
 - What the EISA ranges and the part of the PROM window past 512 KiB answer
   on this board.
 - Which bank layouts of more than one bank boot, and the PROM's behaviour
@@ -651,5 +678,6 @@ Open questions
   where the other boards of the family keep it is *unknown*.
 - Which serial controller channel is connector 2 of the two the owner's guide
   labels (:ref:`z85c30-console`).
-- What the memory controller's interrupt lines 4 and 5 carry, and which part
-  raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
+- What the memory controller's interrupt lines 4 and 5 carry, and whether a
+  part other than the controller also raises IP6
+  (:ref:`sgi-ip20-interrupt-wiring`).

@@ -16,6 +16,14 @@
 #define PROM_SIZE   524288
 #define MIB         UINT64_C(0x100000)
 #define ERR_ADDR    (MC_CPU_ERR_STAT_ADDR_INPLACE)
+#define GIO_TIME    (MC_GIO_ERR_STAT_TIME_INPLACE)
+#define GFX_BASE    UINT64_C(0x1f000000)
+#define OPTION_BASE UINT64_C(0x1f400000)
+#define OPTION_END  UINT64_C(0x1fa00000)
+#define SLOT1_TOP   UINT64_C(0x1f980000)
+#define INT2_BASE   UINT64_C(0x1fb801c0)
+#define OUT_BUS_ERROR   8
+#define OUT_GFX_RESET   9
 
 /* Bank 0 words: a probe window, the same with two sub-banks, a sized bank. */
 #define BANK0_PROBE     UINT32_C(0x3f200000)
@@ -39,6 +47,8 @@ static Mc *mc_start(unsigned ram_mib, const char *extra)
     m->qts = qtest_initf("-M indigo-r4000 -m %uM -bios %s "
                          "-d guest_errors,unimp,invalid_mem -D %s %s",
                          ram_mib, m->prom, m->log, extra);
+    /* A stopped machine keeps the virtual clock's timers off. */
+    qtest_clock_timers(m->qts, true);
     return m;
 }
 
@@ -89,6 +99,16 @@ static bool take_bank_error(Mc *m, uint64_t *addr)
     }
     wr(m, MC_CPU_ERR_STAT_OFFSET, 0);
     return set;
+}
+
+/* The DMA engine moves a slice of a transfer per timer tick. */
+static void dma_wait(Mc *m)
+{
+    for (int i = 0; i < 4000 && rd(m, MC_DMA_RUN_OFFSET) &
+                                MC_DMA_RUN_RUNNING_INPLACE; i++) {
+        qtest_clock_step(m->qts, 1000000);
+    }
+    g_assert_cmphex(rd(m, MC_DMA_RUN_OFFSET) & MC_DMA_RUN_RUNNING_INPLACE, ==, 0);
 }
 
 static void test_reset_values(void)
@@ -229,11 +249,9 @@ static void test_stored_fields(void)
                         ==, 0x2000 + n);
     }
 
-    /* The eerom EEPROM and DMA resume are logged, not silently accepted. */
-    wr(m, MC_DMA_STDMA_OFFSET, 1);
+    /* The eerom EEPROM is logged, not silently accepted. */
     log = mc_finish(m);
     g_assert_nonnull(strstr(log, "no serial EEPROM"));
-    g_assert_nonnull(strstr(log, "DMA resume and stop are not modelled"));
 }
 
 static void test_rejected_accesses(void)
@@ -475,7 +493,8 @@ static void test_dma_fill(void)
     wr(m, MC_DMA_SIZE_OFFSET, (total << 1) | 0x8000);
     wr(m, MC_DMA_GIO_ADRS_OFFSET, 0);
     g_assert_cmphex(rd(m, MC_DMA_RUN_OFFSET) & MC_DMA_RUN_RUNNING_INPLACE,
-                    ==, 0);
+                    ==, MC_DMA_RUN_RUNNING_INPLACE);
+    dma_wait(m);
     g_assert_cmphex(rd(m, MC_DMA_CAUSE_OFFSET), ==,
                     MC_DMA_CAUSE_COMPLETE_INPLACE);
     g_assert_cmphex(rd(m, MC_DMA_MEMADR_OFFSET), ==, RAM_BASE + total);
@@ -490,6 +509,7 @@ static void test_dma_fill(void)
     wr(m, MC_DMA_STRIDE_OFFSET, 0x10010);
     wr(m, MC_DMA_SIZE_OFFSET, (2u << 16) | 0x20);
     wr(m, MC_DMA_GIO_ADRS_OFFSET, 0xdeadbeef);
+    dma_wait(m);
     g_assert_cmphex(ram_rd(m, RAM_BASE + 0x1000), ==, 0xdeadbeef);
     g_assert_cmphex(ram_rd(m, RAM_BASE + 0x101c), ==, 0xdeadbeef);
     g_assert_cmphex(ram_rd(m, RAM_BASE + 0x1020), ==, 0);
@@ -504,24 +524,33 @@ static void test_dma_fill(void)
     wr(m, MC_DMA_STRIDE_OFFSET, 0x10000);
     wr(m, MC_DMA_SIZE_OFFSET, (1u << 16) | 0x20);
     wr(m, MC_DMA_GIO_ADRS_OFFSET, 0);
+    dma_wait(m);
     g_assert_cmphex(rd(m, MC_DMA_CAUSE_OFFSET), ==,
                     MC_DMA_CAUSE_PHYS_NOT_MEMORY_INPLACE);
 
-    /* Everything but an incrementing, untranslated fill is logged and left. */
+    /* A decrementing or 8-byte-entry transfer is logged and left. */
     wr(m, MC_DMA_CAUSE_OFFSET, 0);
     wr(m, MC_DMA_MEMADR_OFFSET, RAM_BASE + 0x2000);
     wr(m, MC_DMA_SIZE_OFFSET, (1u << 16) | 0x20);
-    wr(m, MC_DMA_MODE_OFFSET, 0x52);
+    wr(m, MC_DMA_MODE_OFFSET, 0x4a);
     wr(m, MC_DMA_GIO_ADRS_OFFSET, 0x5555aaaa);
     wr(m, MC_DMA_MODE_OFFSET, 0x5a);
-    wr(m, MC_DMA_CTL_OFFSET, MC_DMA_CTL_TLB_TRANSLATE_INPLACE);
+    wr(m, MC_DMA_CTL_OFFSET, MC_DMA_CTL_TLB_TRANSLATE_INPLACE | 1);
     wr(m, MC_DMA_GIO_ADRS_OFFSET, 0x5555aaaa);
+    dma_wait(m);
     g_assert_cmphex(ram_rd(m, RAM_BASE + 0x2000), ==, 0);
     g_assert_cmphex(rd(m, MC_DMA_CAUSE_OFFSET), ==, 0);
 
+    /* A zero stored to dma_cause clears it and one bit can be left. */
+    wr(m, MC_DMA_CAUSE_OFFSET, 0x3f);
+    wr(m, MC_DMA_CAUSE_OFFSET, 0x3f & ~MC_DMA_CAUSE_TLB_MISS_INPLACE);
+    g_assert_cmphex(rd(m, MC_DMA_CAUSE_OFFSET), ==,
+                    0x3f & ~MC_DMA_CAUSE_TLB_MISS_INPLACE);
+    wr(m, MC_DMA_CAUSE_OFFSET, 0);
+
     log = mc_finish(m);
-    g_assert_nonnull(strstr(log, "anything but an incrementing fill"));
-    g_assert_nonnull(strstr(log, "virtual addresses"));
+    g_assert_nonnull(strstr(log, "a decrementing address"));
+    g_assert_nonnull(strstr(log, "8-byte entries or 16 KiB pages"));
 }
 
 /* The qom path of the controller, found by its type. */
@@ -574,6 +603,7 @@ static void test_irq_lines(void)
     wr(m, MC_DMA_SIZE_OFFSET, (1u << 16) | 0x20);
     wr(m, MC_DMA_GIO_ADRS_OFFSET, 0);
     g_assert_false(qtest_get_irq(m->qts, 6));
+    dma_wait(m);
     wr(m, MC_DMA_CTL_OFFSET, MC_DMA_CTL_IRQ_ENABLE_INPLACE);
     g_assert_true(qtest_get_irq(m->qts, 6));
     wr(m, MC_DMA_CAUSE_OFFSET, 0);
@@ -584,6 +614,166 @@ static void test_irq_lines(void)
     wr(m, MC_CPUCTRL0_OFFSET, 0x100012 | MC_CPUCTRL0_WR_ST_INPLACE);
     g_assert_cmpuint(qtest_get_irq_raise_count(m->qts, 7), ==, 1);
     g_assert_cmphex(rd(m, MC_CPUCTRL0_OFFSET), ==, 0x100012);
+    g_free(mc_finish(m));
+}
+
+/* The option slots time out: status and address latch, the interrupt rises. */
+static void test_gio_timeout(void)
+{
+    Mc *m = mc_start(32, "-S");
+    g_autofree char *path = mc_path(m->qts);
+
+    qtest_irq_intercept_out(m->qts, path);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_STAT_OFFSET), ==, 0);
+    qtest_readl(m->qts, OPTION_BASE);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_STAT_OFFSET), ==, GIO_TIME);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_ADDR_OFFSET), ==, OPTION_BASE);
+    /* The interrupt reaches the processor only while INT_EN is set. */
+    g_assert_false(qtest_get_irq(m->qts, OUT_BUS_ERROR));
+    wr(m, MC_CPUCTRL0_OFFSET, 0x100012 | MC_CPUCTRL0_INT_EN_INPLACE);
+    g_assert_true(qtest_get_irq(m->qts, OUT_BUS_ERROR));
+    /* A store to the status register clears it and drops the interrupt. */
+    wr(m, MC_GIO_ERR_STAT_OFFSET, 0);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_STAT_OFFSET), ==, 0);
+    g_assert_false(qtest_get_irq(m->qts, OUT_BUS_ERROR));
+    /* A write times out too: the same latch and interrupt. */
+    qtest_writel(m->qts, SLOT1_TOP - 4, 1);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_STAT_OFFSET), ==, GIO_TIME);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_ADDR_OFFSET), ==, SLOT1_TOP - 4);
+    g_assert_true(qtest_get_irq(m->qts, OUT_BUS_ERROR));
+    wr(m, MC_GIO_ERR_STAT_OFFSET, 0);
+    /* The address register is read-only. */
+    wr(m, MC_GIO_ERR_ADDR_OFFSET, 0x1234);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_ADDR_OFFSET), ==, SLOT1_TOP - 4);
+    g_free(mc_finish(m));
+}
+
+/* The graphics window completes with data and latches nothing. */
+static void test_gio_graphics_window(void)
+{
+    Mc *m = mc_start(32, "-S");
+    g_autofree char *path = mc_path(m->qts);
+
+    qtest_irq_intercept_out(m->qts, path);
+    wr(m, MC_CPUCTRL0_OFFSET, 0x100012 | MC_CPUCTRL0_INT_EN_INPLACE);
+    g_assert_cmphex(qtest_readl(m->qts, GFX_BASE + 0x6a07c), ==, 0);
+    g_assert_cmphex(qtest_readl(m->qts, GFX_BASE + 0x3f0014), ==, 0);
+    g_assert_cmphex(qtest_readl(m->qts, OPTION_BASE - 4), ==, 0);
+    qtest_writel(m->qts, GFX_BASE + 0x6a07c, 0x12345678);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_STAT_OFFSET), ==, 0);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_ADDR_OFFSET), ==, 0);
+    g_assert_cmphex(rd(m, MC_CPU_ERR_STAT_OFFSET), ==, 0);
+    g_assert_false(qtest_get_irq(m->qts, OUT_BUS_ERROR));
+    g_free(mc_finish(m));
+}
+
+/* Guest-chosen addresses and widths across the slots: no hang, no log flood. */
+static void test_gio_hostile(void)
+{
+    Mc *m = mc_start(32, "-S");
+    g_autofree char *log = NULL;
+    uint64_t addr = OPTION_BASE;
+    unsigned lines = 0;
+
+    for (int i = 0; i < 4000; i++) {
+        addr = OPTION_BASE + (addr * 6364136223846793005ull + i) %
+               (OPTION_END - OPTION_BASE);
+        switch (i % 4) {
+        case 0:
+            qtest_readb(m->qts, addr);
+            break;
+        case 1:
+            qtest_readw(m->qts, addr & ~1ull);
+            break;
+        case 2:
+            qtest_readl(m->qts, addr & ~3ull);
+            break;
+        default:
+            qtest_writel(m->qts, addr & ~3ull, i);
+            break;
+        }
+        if (i % 500 == 0) {
+            wr(m, MC_GIO_ERR_STAT_OFFSET, 0);
+        }
+    }
+    /* The last bytes below the empty HPC1 slot at 0x1f980000. */
+    qtest_readq(m->qts, SLOT1_TOP - 8);
+    qtest_readb(m->qts, SLOT1_TOP - 1);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_STAT_OFFSET), ==, GIO_TIME);
+    g_assert_cmphex(rd(m, MC_GIO_ERR_ADDR_OFFSET) & ~0xfu, ==,
+                    (SLOT1_TOP - 8) & ~0xfu);
+    log = mc_finish(m);
+    for (const char *p = log; (p = strchr(p, '\n')); p++) {
+        lines++;
+    }
+    /* Reads log nothing; the dropped writes are capped. */
+    g_assert_cmpuint(lines, <=, 70);
+}
+
+/* Pulsing cpuctrl0.grr low asserts the graphics reset line once. */
+static void test_gfx_reset_line(void)
+{
+    Mc *m = mc_start(32, "-S");
+    g_autofree char *path = mc_path(m->qts);
+    uint32_t idle = 0x100012 | MC_CPUCTRL0_GRR_INPLACE;
+
+    qtest_irq_intercept_out(m->qts, path);
+    wr(m, MC_CPUCTRL0_OFFSET, idle);
+    g_assert_false(qtest_get_irq(m->qts, OUT_GFX_RESET));
+    wr(m, MC_CPUCTRL0_OFFSET, idle & ~MC_CPUCTRL0_GRR_INPLACE);
+    g_assert_true(qtest_get_irq(m->qts, OUT_GFX_RESET));
+    g_assert_cmpuint(qtest_get_irq_raise_count(m->qts, OUT_GFX_RESET), ==, 1);
+    /* Other stores while it is held low are not new assertions. */
+    wr(m, MC_CPUCTRL0_OFFSET, idle & ~MC_CPUCTRL0_GRR_INPLACE);
+    g_assert_cmpuint(qtest_get_irq_raise_count(m->qts, OUT_GFX_RESET), ==, 1);
+    wr(m, MC_CPUCTRL0_OFFSET, idle);
+    g_assert_false(qtest_get_irq(m->qts, OUT_GFX_RESET));
+    wr(m, MC_CPUCTRL0_OFFSET, idle & ~MC_CPUCTRL0_GRR_INPLACE);
+    g_assert_cmpuint(qtest_get_irq_raise_count(m->qts, OUT_GFX_RESET), ==, 2);
+    g_free(mc_finish(m));
+}
+
+/* Each GIO line is shared by the three slots and drives its INT2 source. */
+static void test_gio_interrupt_lines(void)
+{
+    static const struct {
+        const char *gate;
+        uint64_t status, mask;
+        uint8_t bit;
+    } line[] = {
+        { "/machine/gio-irq0", INT2_BASE + 0x03, INT2_BASE + 0x07, 0x01 },
+        { "/machine/gio-irq1", INT2_BASE + 0x03, INT2_BASE + 0x07, 0x40 },
+        { "/machine/gio-irq2", INT2_BASE + 0x0b, INT2_BASE + 0x0f, 0x80 },
+    };
+    Mc *m = mc_start(32, "-S");
+    g_autofree char *path = mc_path(m->qts);
+
+    qtest_irq_intercept_out(m->qts, path);
+    wr(m, MC_CPUCTRL0_OFFSET, 0x100012 | MC_CPUCTRL0_INT_EN_INPLACE);
+    /* Line 2's bit is a latch that the port register's bit 3 arms. */
+    qtest_writeb(m->qts, INT2_BASE + 0x1f, 0x08);
+    for (int i = 0; i < 3; i++) {
+        qtest_writeb(m->qts, line[i].mask, line[i].bit);
+        g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
+                        ==, 0);
+        /* Any one slot raises the line; it stays up until all let go. */
+        qtest_set_irq_in(m->qts, line[i].gate, NULL, 2, 1);
+        qtest_set_irq_in(m->qts, line[i].gate, NULL, 0, 1);
+        g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
+                        ==, line[i].bit);
+        g_assert_true(qtest_get_irq(m->qts, i < 2 ? 0 : 1));
+        qtest_set_irq_in(m->qts, line[i].gate, NULL, 2, 0);
+        if (i < 2) {
+            g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
+                            ==, line[i].bit);
+        }
+        qtest_set_irq_in(m->qts, line[i].gate, NULL, 0, 0);
+        if (i < 2) {
+            g_assert_cmphex(qtest_readb(m->qts, line[i].status) & line[i].bit,
+                            ==, 0);
+        }
+        qtest_writeb(m->qts, line[i].mask, 0);
+    }
     g_free(mc_finish(m));
 }
 
@@ -660,6 +850,11 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-mc/bank-windows", test_bank_windows);
     qtest_add_func("/sgi-mc/dma-fill", test_dma_fill);
     qtest_add_func("/sgi-mc/irq-lines", test_irq_lines);
+    qtest_add_func("/sgi-mc/gio-timeout", test_gio_timeout);
+    qtest_add_func("/sgi-mc/gio-graphics-window", test_gio_graphics_window);
+    qtest_add_func("/sgi-mc/gio-hostile", test_gio_hostile);
+    qtest_add_func("/sgi-mc/gfx-reset-line", test_gfx_reset_line);
+    qtest_add_func("/sgi-mc/gio-interrupt-lines", test_gio_interrupt_lines);
     qtest_add_func("/sgi-mc/system-init-resets", test_system_init_resets);
     qtest_add_func("/sgi-mc/migration", test_migration);
     return g_test_run();

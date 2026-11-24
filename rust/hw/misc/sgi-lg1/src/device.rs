@@ -173,7 +173,17 @@ impl Lg1State {
             )
         };
         self.scanout.set(scanout);
+        self.init_gpio_in(1, Self::graphics_reset);
         Ok(())
+    }
+
+    /// The memory controller asserting the graphics reset line clears the board.
+    fn graphics_reset(&self, _line: u32, level: u32) {
+        if level != 0 {
+            let mut board = self.board.borrow_mut();
+            board.reset();
+            self.flush(&mut board);
+        }
     }
 
     fn reset_hold(&self, _type: ResetType) {

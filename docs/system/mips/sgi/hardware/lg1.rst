@@ -12,7 +12,7 @@ Used in :ref:`sgi-ip20`, in the graphics slot of the R4000 Indigo.
 
    Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which holds
    the interrupt lines the board would use, and :doc:`mc`, which reports
-   GIO errors.
+   GIO errors and drives the board's reset line.
 
 The LG1 is the Indigo's Entry graphics board: a REX1 raster engine, a VC1
 video controller with its SRAM, a colour map, a pixel clock generator and
@@ -407,7 +407,8 @@ through the pixel mask, and the whole picture is black while ``SYS_CTL``
 bit 2 is clear. Lines are resolved when the console updates, so drawing
 and colour-map changes show on the next update. The retrace interrupt on
 GIO line 2 and the FIFO interrupt on line 0 that IRIX uses are not raised
-(*approximation*).
+(*approximation*): nothing drives the machine's ``gio-irq0`` or ``gio-irq2``
+gates (:ref:`sgi-ip20-gio`).
 
 .. _sgi-lg1-prom-console:
 
@@ -433,7 +434,10 @@ Reset and migration
 ===================
 
 Reset clears the registers, the colour map, the VC1 and the frame buffer.
-Migration carries the frame buffer and the rest of the board's state in
+The memory controller's graphics reset line (:ref:`sgi-mc-graphics-reset`)
+does the same when it is asserted, and nothing when it is released
+(*inferred*: the PROM clears the bit and sets it again before it probes for a
+board, and what a real board keeps through it is *unknown*). Migration carries the frame buffer and the rest of the board's state in
 version 1; the configuration properties come from the command line on both
 sides, and the console is repainted on load.
 
