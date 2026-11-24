@@ -694,6 +694,45 @@ static void no_apic_icr(const void *data)
     qtest_quit(qts);
 }
 
+/* Boot code that programs the master 8259's mask and then marks RAM. */
+static void pic_mask_boot(const Product *p, const char *accel)
+{
+    static const uint8_t code[] = {
+        0xfa, 0xb0, 0x55, 0xe6, 0x21,       /* cli; mov $0x55,%al; out %al,$0x21 */
+        0xc6, 0x06, 0x00, 0x06, 0x0d,       /* movb $0xd,0x600 */
+        0xf4,                               /* hlt */
+    };
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/pic.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf(NO_NIC "-accel %s -bios %s", accel,
+                                            path);
+    g_autofree char *pic = NULL;
+    QTestState *qts;
+
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + WAKE_BOOT_AT, code, sizeof(code));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = start(p, args);
+    for (unsigned i = 0; i < 500 && qtest_readb(qts, 0x600) != 0x0d; i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmphex(qtest_readb(qts, 0x600), ==, 0x0d);
+    /* The 8259 pair feeds a Cobalt entry, so it has to be ours. */
+    pic = qtest_hmp(qts, "info pic");
+    g_assert_true(strstr(pic, " imr=0x55 "));
+    qtest_quit(qts);
+    unlink(path);
+}
+
+static void pic_in_user_space(const void *data)
+{
+    pic_mask_boot(data, "tcg");
+    if (qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK)) {
+        pic_mask_boot(data, "kvm");
+    }
+}
+
 static void port61_refresh_toggles(const void *data)
 {
     QTestState *qts = start(data, "");
@@ -840,6 +879,8 @@ int main(int argc, char **argv)
         { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
+        { "smp-wake-kvm", smp_wake_kvm }, { "pic-in-user-space", pic_in_user_space },
+        { "smp-one-thread", smp_one_thread },
         { "port61-refresh", port61_refresh_toggles },
     };
     int ret;

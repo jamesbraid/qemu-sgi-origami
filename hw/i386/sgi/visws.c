@@ -512,6 +512,8 @@ static void visws_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 128 * MiB;
     mc->default_cpus = 1;
     mc->min_cpus = 1;
+    /* The PIIX4's 8259s and the PIT stay in user space, so KVM gets no PIC. */
+    mc->default_kernel_irqchip_split = true;
 }
 
 static void visws320_class_init(ObjectClass *oc, const void *data)
