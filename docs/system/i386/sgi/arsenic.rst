@@ -310,11 +310,14 @@ item says otherwise).
   height 480 for an 800 by 600 console on the model; that is unexplained and
   unverified (*unknown*).
 - **Pixel byte order.** Red is in the top byte of a 32-bit pixel word in the NT
-  table and the Windows 2000 drivers, and in the low byte in Linux. Which is right
-  for the hardware, and the little-endian bit of the configuration word (``0x20``
-  of ``0x018``), are *unknown*. On the rendering-engine side SGI's NT display
-  driver uses colour format word ``0`` for 8 bits per pixel (an index),
-  ``0x12000000`` for 16 bits (red in bits 15:11, green 10:6, blue 5:1, the
+  table and the Windows 2000 drivers, and in the low byte in Linux; the 16-bit
+  layout is the same in all three. The model keeps NT's order, because the NT
+  and Windows 2000 drivers shipped and ran at 32 bits on the real machine and
+  Linux's 32-bit mode was reported broken (*inferred*, cobalt commit
+  ``ba21e08``). Which is right for the hardware, and the little-endian bit of
+  the configuration word (``0x20`` of ``0x018``), are *unknown*. On the
+  rendering-engine side SGI's NT display driver uses colour format word ``0``
+  for 8 bits per pixel (an index), ``0x12000000`` for 16 bits (red in bits 15:11, green 10:6, blue 5:1, the
   spare bit at bit 0, so white is ``0xfffe``) and ``0x24000000`` for 32 bits
   (``0xRRGGBBxx``, white ``0xffffff00``). That fixes the engine's own byte
   order, and the order the display back end scans out stays *unknown*
@@ -568,7 +571,10 @@ none``). The picture is what the registers describe at that moment
   bits 9:5 of the mode word). 16 bits with type 6 is red in 15:11, green in
   10:6 and blue in 5:1, and with type 4 red in 14:10, green in 9:5 and blue
   in 4:0. 32 bits with type 5 is red in 31:24, green in 23:16 and blue in
-  15:8. Words are read little-endian from memory. A true-colour pixel goes
+  15:8. Words are read little-endian from memory. Showing a 15 or 16-bit
+  pixel at 8 bits a channel widens each component by replicating its top bits;
+  no shipped software or published source says what the chip does
+  (*approximation*, *unknown*, cobalt commit ``ba21e08``). A true-colour pixel goes
   through the colour map a channel at a time when the mode word selects a map
   other than the first. Every colour then goes through the gamma map at
   ``0x60000``, one entry per channel value, unless bit 10 of the mode word is
