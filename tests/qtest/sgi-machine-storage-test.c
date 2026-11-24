@@ -408,6 +408,11 @@ static void test_settings_name_properties(void)
         g_autofree char *cpu = g_strdup_printf(
             "%s-mips64-cpu", qdict_get_str(offering, "default-cpu-model"));
 
+        /* Another target's machine does not exist in this binary. */
+        if (!g_str_equal(qdict_get_str(offering, "target"), "mips64")) {
+            continue;
+        }
+
         if (!type_built(qts, machine)) {
             continue;
         }
