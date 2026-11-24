@@ -296,6 +296,12 @@ static void visws_init(MachineState *machine)
                           s, "visws.unassigned", 4 * GiB);
     memory_region_add_subregion_overlap(memory, 0, &s->unassigned, -1);
 
+    if (kvm_enabled()) {
+        /* The host runs FXRSTOR and faults on a non-SSE guest's junk MXCSR. */
+        static GlobalProperty no_fxsr = { TYPE_X86_CPU, "fxsr", "off" };
+
+        qdev_prop_register_global(&no_fxsr);
+    }
     x86_cpus_init(X86_MACHINE(machine), CPU_VERSION_LATEST);
     /* A single processor without an APIC has no ICR to overlay. */
     if (X86_CPU(first_cpu)->apic_state) {
