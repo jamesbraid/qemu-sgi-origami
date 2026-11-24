@@ -20,11 +20,13 @@
 #include "hw/ia64/sgi-sn2-nasid-target.h"
 #include "hw/mips/sgi-net-port.h"
 #include "hw/mips/sgi/net-cable.h"
+#include "hw/misc/sgi-xio-link.h"
 #include "qapi/visitor.h"
 #include "qapi/qapi-builtin-type-infos.h"
 
 #define TYPE_SHUB_TEST_MACHINE MACHINE_TYPE_NAME("x-shub1-test")
 #define TYPE_SHUB_TEST_TARGET "x-shub1-test-target"
+#define TYPE_SHUB_TEST_XIO_PEER "x-shub1-test-xio-peer"
 OBJECT_DECLARE_SIMPLE_TYPE(ShubTestTarget, SHUB_TEST_TARGET)
 
 /* What the target's reads return, xor the offset the access carried. */
@@ -75,6 +77,9 @@ typedef struct ShubTestState {
     bool peer2;
     /* A NASID target on NI1, at target_nasid. */
     bool target;
+    /* An XIO leaf on the SHub's I/O link, joined as a machine joins a PIC. */
+    bool xio_peer;
+    SGIXioLink xio_link;
     uint32_t target_nasid;
     MemoryRegion ram[3];
     Notifier nasid_notifier;
@@ -161,6 +166,16 @@ static bool shub_test_get_target(Object *obj, Error **errp)
 static void shub_test_set_target(Object *obj, bool value, Error **errp)
 {
     SHUB_TEST_MACHINE(obj)->target = value;
+}
+
+static bool shub_test_get_xio_peer(Object *obj, Error **errp)
+{
+    return SHUB_TEST_MACHINE(obj)->xio_peer;
+}
+
+static void shub_test_set_xio_peer(Object *obj, bool value, Error **errp)
+{
+    SHUB_TEST_MACHINE(obj)->xio_peer = value;
 }
 
 static bool shub_test_get_peer2(Object *obj, Error **errp)
@@ -368,6 +383,56 @@ static void shub_test_add_target(ShubTestState *st, DeviceState *dev)
     qdev_realize_and_unref(target, NULL, &error_fatal);
 }
 
+/* A leaf XIO port with a packet face and nothing behind it. */
+typedef struct ShubTestXioPeer {
+    DeviceState parent_obj;
+
+    MemoryRegion face;
+} ShubTestXioPeer;
+
+static void shub_test_xio_peer_init(Object *obj)
+{
+    ShubTestXioPeer *p = (ShubTestXioPeer *)obj;
+
+    memory_region_init(&p->face, obj, "x-shub1-test-xio-peer.face", 0x1000);
+}
+
+static MemoryRegion *shub_test_xio_peer_face(Object *port, unsigned index)
+{
+    return &((ShubTestXioPeer *)port)->face;
+}
+
+static void shub_test_xio_peer_class_init(ObjectClass *oc, const void *data)
+{
+    SGIXioPortClass *pc = SGI_XIO_PORT_CLASS(oc);
+
+    pc->packet_face = shub_test_xio_peer_face;
+}
+
+static const TypeInfo shub_test_xio_peer_type = {
+    .name = TYPE_SHUB_TEST_XIO_PEER,
+    .parent = TYPE_DEVICE,
+    .instance_size = sizeof(ShubTestXioPeer),
+    .instance_init = shub_test_xio_peer_init,
+    .class_init = shub_test_xio_peer_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_SGI_XIO_PORT },
+        { }
+    },
+};
+
+/* The SHub's link to a leaf peer, joined as a machine joins a PIC. */
+static void shub_test_add_xio_peer(ShubTestState *st, DeviceState *dev)
+{
+    DeviceState *peer = qdev_new(TYPE_SHUB_TEST_XIO_PEER);
+
+    object_property_add_child(OBJECT(st), "xio-leaf", OBJECT(peer));
+    sgi_xio_link_init(&st->xio_link, OBJECT(st), "xio-link", OBJECT(dev), 0,
+                      OBJECT(peer), 0);
+    qdev_realize_and_unref(peer, NULL, &error_fatal);
+    sgi_xio_link_connect(&st->xio_link, &error_fatal);
+}
+
 /* As a node does: a mapped window re-renders when its NASID moves. */
 static void shub_test_map_window(MemoryRegion *memory, DeviceState *shub)
 {
@@ -404,6 +469,9 @@ static void shub_test_init(MachineState *machine)
     }
     if (st->target) {
         shub_test_add_target(st, dev);
+    }
+    if (st->xio_peer) {
+        shub_test_add_xio_peer(st, dev);
     }
     st->nasid_notifier.notify = shub_test_nasid_changed;
     sgi_shub_add_nasid_notifier(SGI_SHUB(dev), &st->nasid_notifier);
@@ -482,6 +550,8 @@ static void shub_test_class_init(ObjectClass *oc, const void *data)
                                    shub_test_set_peer2);
     object_class_property_add_bool(oc, "nasid-target", shub_test_get_target,
                                    shub_test_set_target);
+    object_class_property_add_bool(oc, "xio-peer", shub_test_get_xio_peer,
+                                   shub_test_set_xio_peer);
     mc->init = shub_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->default_cpus = 1;
@@ -506,6 +576,7 @@ static void shub_test_register_types(void)
 {
     type_register_static(&shub_test_type);
     type_register_static(&shub_test_target_type);
+    type_register_static(&shub_test_xio_peer_type);
 }
 
 type_init(shub_test_register_types)

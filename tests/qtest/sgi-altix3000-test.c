@@ -112,6 +112,19 @@ static void test_node_identity(void)
     qtest_quit(qts);
 }
 
+/* Each node's XIO link reaches the IX-brick: bit 13 of the II link status. */
+static void test_xio_link_up_on_both_nodes(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0x1400128ULL) & (1ULL << 13), ==,
+                    1ULL << 13);
+    number_node1(qts);
+    g_assert_cmphex(qtest_readq(qts, NODE_WINDOW(NODE1_NASID) + 0x1c00128ULL) &
+                    (1ULL << 13), ==, 1ULL << 13);
+    qtest_quit(qts);
+}
+
 static unsigned qom_uint(QTestState *qts, const char *path, const char *name)
 {
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
@@ -617,6 +630,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix3000/node-identity", test_node_identity);
     qtest_add_func("/sgi-altix3000/machine-parts", test_machine_parts);
     qtest_add_func("/sgi-altix3000/internal-link", test_internal_link);
+    qtest_add_func("/sgi-altix3000/xio-link-up",
+                   test_xio_link_up_on_both_nodes);
     qtest_add_func("/sgi-altix3000/l1/both-links",
                    test_l1_answers_both_links);
     qtest_add_func("/sgi-altix3000/l1/ix-brick-type",

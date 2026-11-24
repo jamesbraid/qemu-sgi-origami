@@ -953,9 +953,12 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return MEMTX_OK;
     case K_LLP_CSR:
         /* Bit 13 (llp_stat bit 1): the PROM reads an I/O brick attached. */
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-shub: link status bit 13 is an approximation\n");
-        *data = s->slot[SHUB_SLOT_LLP_CSR].value | (1ULL << 13);
+        qemu_log_mask(LOG_UNIMP, "sgi-shub: link status bit 13 follows the "
+                      "XIO peer, an approximation\n");
+        *data = s->slot[SHUB_SLOT_LLP_CSR].value & ~(1ULL << 13);
+        if (s->xio_peer) {
+            *data |= 1ULL << 13;
+        }
         return MEMTX_OK;
     case K_NI_STAT:
         *data = shub_ni_linked(s, n) ? SHUB_NI_LLP_LINKED : 0;
@@ -2188,6 +2191,14 @@ static MemoryRegion *shub_xio_packet_face_get(Object *port, unsigned int index)
     return sgi_shub_xio_packet_face(SGI_SHUB(port));
 }
 
+/* The SHub has one I/O interface, so every link index is the same port. */
+static bool shub_xio_connect(Object *port, unsigned int index,
+                             const SGIXioPeer *peer, Error **errp)
+{
+    SGI_SHUB(port)->xio_peer = true;
+    return true;
+}
+
 static MemTxResult shub_xio_packet_rw(Object *port, unsigned int index,
                                       hwaddr address, void *buffer,
                                       size_t size, bool write,
@@ -2338,6 +2349,7 @@ static void shub_class_init(ObjectClass *oc, const void *data)
     pc->describe = shub_xio_describe;
     pc->packet_face = shub_xio_packet_face_get;
     pc->packet_rw = shub_xio_packet_rw;
+    pc->connect = shub_xio_connect;
     npc->describe = shub_net_describe;
     npc->forwards = shub_net_forwards;
     npc->neighbor = shub_net_neighbor;

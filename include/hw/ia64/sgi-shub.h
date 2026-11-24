@@ -153,6 +153,8 @@ struct SGIShubState {
     bool uart_line;
     /* Widget-originated packets: a PIC's interrupt writes (SHub 1). */
     MemoryRegion xio_packet;
+    /* An XIO peer is linked: wiring, so neither reset nor migrated. */
+    bool xio_peer;
 
     /* Links: the processor on each slice; none set (and no-cpus off): all. */
     CPUState *slice_cpu[4];

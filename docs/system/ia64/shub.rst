@@ -276,8 +276,12 @@ core as a bus error. Access is little endian.
        offset.
    * - ``llp_control_status``
      - ``0x1c0_0128``
-     - Stored, but bit 13 always reads 1: the link is up and the PROM finds an
-       I/O brick attached.
+     - Stored, except bit 13: it reads 1 while an XIO peer is linked to the
+       SHub's I/O interface and 0 when none is, whatever was written. The PROM
+       reads it as an I/O brick being attached and skips I/O discovery on a
+       node that reads 0 (*software expectation*: chips ``devices/shub_ii/README.md``,
+       "Skips on a single node"). The other bits of an empty port are
+       *unknown*; the model returns them as stored (*approximation*).
    * - ``error_clear``, and the unnamed word at ``0x1_1007_1080``
      - ``0x1c0_01f8``, ``0x1_1007_1080``
      - Write-only, accepted and ignored. Reads are refused.
@@ -663,7 +667,9 @@ Ratings
   and releases by writing 0, and two processors could not share a lock any
   other way. Whether the status read sets bits beyond bit 0 is *unknown*.
 - The I/O interface registers the PROM sets up are stored and read back, and
-  ``llp_control_status`` always reports the link up. All of that is an
+  ``llp_control_status`` bit 13 follows the XIO peer (see the table). The peer
+  is recorded when the machine joins the link, which is construction, not guest
+  state, so a reset keeps it and a migration rebuilds it. All of that is an
   *approximation*: the PROM tolerates any other value, and no source gives
   the cells' reset values or side effects. The local-window form of the II
   block is *inferred* to be the same registers.
