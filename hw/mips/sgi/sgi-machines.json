@@ -39754,6 +39754,18 @@
           "name": "nvram0-clock",
           "read-only": false,
           "size": 16
+        },
+        {
+          "initial": "zero",
+          "name": "nvram1",
+          "read-only": false,
+          "size": 32768
+        },
+        {
+          "initial": "zero",
+          "name": "nvram1-clock",
+          "read-only": false,
+          "size": 16
         }
       ],
       "supported-guests": [
@@ -96464,6 +96476,18 @@
           "name": "node3-flash",
           "read-only": false,
           "size": 16777216
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 32768
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0-clock",
+          "read-only": false,
+          "size": 16
         }
       ],
       "supported-guests": [
@@ -121966,7 +121990,12 @@
           "populated": true,
           "preset": "pic",
           "revision": 5,
-          "serial": 89358092033026
+          "serial": 89358092033026,
+          "system-timekeeper": {
+            "initial-ip27-fixture": false,
+            "kind": "ds1744",
+            "year-base": 1968
+          }
         },
         {
           "attachment": 4,
@@ -441504,7 +441533,12 @@
           "populated": true,
           "preset": "pic",
           "revision": 5,
-          "serial": 89358092033026
+          "serial": 89358092033026,
+          "system-timekeeper": {
+            "initial-ip27-fixture": false,
+            "kind": "ds1744",
+            "year-base": 1968
+          }
         },
         {
           "attachment": 2,

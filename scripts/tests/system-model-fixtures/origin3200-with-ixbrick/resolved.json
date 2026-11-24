@@ -2030,6 +2030,17 @@
             "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/dev/dsrtc.c lines 169 to 174"
           ],
           "year_base": 1968
+        },
+        "ixbrick-wc": {
+          "initial_ip27_fixture": false,
+          "kind": "ds1744",
+          "notes": "An approximation: the Origin 350 and Tezro IO9's timekeeper mapped on the IX-brick's IO9 so the PROM and IRIX find a time-of-day chip. Whether a real IX-brick IO9 carries one is unknown.",
+          "provenance": "derived",
+          "sources": [
+            "qemu:docs/system/mips/sgi/hardware/ioc4.rst",
+            "qemu:hw/mips/sgi/models/layers/modules/ip53-origin350-module.yaml"
+          ],
+          "year_base": 1968
         }
       }
     },

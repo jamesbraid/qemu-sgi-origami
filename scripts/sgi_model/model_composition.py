@@ -1558,7 +1558,10 @@ def validate_system_timekeepers(model: dict[str, Any]) -> None:
                     seen.add(cid)
                     component = components[cid]
                 return False
-            has_ioc3 = any(c.get("hardware_kind") == "ioc3" and within(c)
+            # An IX-brick's PIC board keeps its clock beside its IOC4.
+            wanted = ("ioc4" if fitted.get("hardware_kind") == "pic-outer"
+                      else "ioc3")
+            has_ioc3 = any(c.get("hardware_kind") == wanted and within(c)
                            for c in components.values())
         elif (fitted.get("kind") == "subfunction"
               and parent.get("kind") == "pci-host-bridge"):
@@ -1580,6 +1583,10 @@ def validate_system_timekeepers(model: dict[str, Any]) -> None:
             # The DS1685 keeps its own century, so it has no year base.
             supported = (policy.get("kind") == "ds1685"
                          and "year_base" not in policy
+                         and policy.get("initial_ip27_fixture") is False)
+        elif fitted.get("hardware_kind") == "pic-outer":
+            supported = (policy.get("kind") == "ds1744"
+                         and policy.get("year_base") == 1968
                          and policy.get("initial_ip27_fixture") is False)
         else:
             supported = (policy.get("kind") == "m48t35-compatible"

@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "aaebc1040605197e1abdd59cb9ae1362c883cf79174096fe377df55395550eee"
+    "793587df26db0550db731c50a5ef003eebff4262d78ed0ae4d7905b12cb477cb"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -763,7 +763,7 @@ class StorageTests(unittest.TestCase):
         image, so a new machine's NVRAM file starts from it too. A
         selected system Timekeeper turns that fixture off. The IP53
         DS1744-compatible profiles start their backed image from zeroes.
-        An Origin 3900 whose one I/O brick is an IX-brick has none."""
+        An IX-brick's IO9 timekeeper starts from zeroes too."""
         ds1744_products = {"origin350", "onyx350", "onyx4", "tezro"}
         for offering in self.catalogue["offerings"]:
             nvram = {item["initial"] for item in offering["storage"]
@@ -777,8 +777,6 @@ class StorageTests(unittest.TestCase):
                 or offering.get("launch-recipe") == "ip32"
                 else set()
                 if offering.get("launch-recipe") in ("ip53-discovery", "ia64")
-                # The IX-brick's IO9 has no timekeeper (bricks.rst).
-                or offering["topology"] == "origin3900-with-ixbrick"
                 else {"zero"})
             with self.subTest(options=offering["machine-options"]):
                 self.assertEqual(nvram, expected)
