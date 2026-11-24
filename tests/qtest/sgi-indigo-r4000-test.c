@@ -11,6 +11,7 @@
 #define PROM_BASE   UINT64_C(0x1fc00000)
 #define PROM_SIZE   524288
 #define RAM_BASE    UINT64_C(0x08000000)
+#define CONFIG_SC   (1u << 17)
 #define MC_BASE     UINT64_C(0x1fa00000)
 #define INT2_BASE   UINT64_C(0x1fb801c0)
 #define HPC1_BASE   UINT64_C(0x1fb80000)
@@ -46,6 +47,26 @@ static const uint32_t irq_code[] = {
     0x3c0a600d,     /* lui   t2, 0x600d */
     0x354af00d,     /* ori   t2, t2, 0xf00d */
     0xad0a0000,     /* sw    t2, 0(t0) */
+    0x1000ffff,     /* b     . */
+    0x00000000,     /* nop */
+};
+
+/* Reads Config, writes it, reads it again and stores both reads in RAM. */
+static const uint32_t config_code[] = {
+    0x3c18bfa0,     /* lui   t8, 0xbfa0      kseg1 view of the controller */
+    0x3c193f20,     /* lui   t9, 0x3f20      bank 0: valid, 128 MiB */
+    0xaf1900c4,     /* sw    t9, 0xc4(t8)    memory configuration 0 */
+    0x3c08a800,     /* lui   t0, 0xa800      kseg1 view of RAM_BASE */
+    0x40098000,     /* mfc0  t1, $16         Config */
+    0xad090040,     /* sw    t1, 0x40(t0) */
+    0x240a0007,     /* li    t2, 7           every bit a guest may write */
+    0x408a8000,     /* mtc0  t2, $16 */
+    0x00000000,     /* nop */
+    0x400b8000,     /* mfc0  t3, $16 */
+    0xad0b0044,     /* sw    t3, 0x44(t0) */
+    0x3c0c600d,     /* lui   t4, 0x600d */
+    0x358cf00d,     /* ori   t4, t4, 0xf00d */
+    0xad0c0000,     /* sw    t4, 0(t0)       done */
     0x1000ffff,     /* b     . */
     0x00000000,     /* nop */
 };
@@ -196,6 +217,61 @@ static bool hpc1_present(QTestState *qts, const char *name)
 
     qobject_unref(resp);
     return present;
+}
+
+/* Config.SC (bit 17) reads 0 from reset and a write cannot set it. */
+static void test_config_secondary_cache(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
+    g_autofree char *prom = write_code_prom(dir, "config.bin", PROM_SIZE,
+                                            config_code,
+                                            ARRAY_SIZE(config_code));
+    QTestState *qts = qtest_initf("-M indigo-r4000 -bios %s -accel tcg", prom);
+
+    for (int pass = 0; pass < 2; pass++) {
+        poll_word(qts, RAM_BASE, 0x600df00d);
+        g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x40) & CONFIG_SC, ==, 0);
+        g_assert_cmphex(qtest_readl(qts, RAM_BASE + 0x44) & CONFIG_SC, ==, 0);
+        qtest_writel(qts, RAM_BASE, 0);
+        qtest_writel(qts, RAM_BASE + 0x40, CONFIG_SC);
+        qtest_writel(qts, RAM_BASE + 0x44, CONFIG_SC);
+        qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    }
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static uint32_t cpu_config0(QTestState *qts)
+{
+    g_autofree char *regs = qtest_hmp(qts, "info registers");
+    const char *at = strstr(regs, "Config0 0x");
+
+    g_assert_nonnull(at);
+    return g_ascii_strtoull(at + strlen("Config0 0x"), NULL, 16);
+}
+
+/* Config.SC stays 1 on a board that does not ask for the R4000SC. */
+static void test_cpu_secondary_cache_property(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r4000-XXXXXX", NULL);
+    g_autofree char *bios = write_prom(dir, "bios.bin", 4096);
+
+    for (int fitted = 0; fitted < 2; fitted++) {
+        QTestState *qts = qtest_initf("-M malta -cpu R4000%s -bios %s -S "
+                                      "-accel tcg",
+                                      fitted ? ",r4000-sc=on" : "",
+                                      bios);
+
+        g_assert_cmphex(cpu_config0(qts) & CONFIG_SC, ==,
+                        fitted ? 0 : CONFIG_SC);
+        qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+        g_assert_cmphex(cpu_config0(qts) & CONFIG_SC, ==,
+                        fitted ? 0 : CONFIG_SC);
+        qtest_quit(qts);
+    }
+    unlink(bios);
+    rmdir(dir);
 }
 
 /* The first HPC1 is built and answers; the other two slots are empty. */
@@ -354,6 +430,10 @@ int main(int argc, char **argv)
                    test_map_and_reset_fetch);
     qtest_add_func("/sgi-indigo-r4000/mc-int2-wiring", test_mc_int2_wiring);
     qtest_add_func("/sgi-indigo-r4000/gio-windows", test_gio_windows);
+    qtest_add_func("/sgi-indigo-r4000/config-secondary-cache",
+                   test_config_secondary_cache);
+    qtest_add_func("/sgi-indigo-r4000/cpu-secondary-cache-property",
+                   test_cpu_secondary_cache_property);
     qtest_add_func("/sgi-indigo-r4000/hpc1-slots", test_hpc1_slots);
     qtest_add_func("/sgi-indigo-r4000/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-indigo-r4000/nvram-store", test_nvram_store);
