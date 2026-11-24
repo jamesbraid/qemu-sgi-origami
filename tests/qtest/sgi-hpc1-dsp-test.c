@@ -13,6 +13,7 @@
 #define SRAM_WORDS  HPC1_DSP_SRAM_COUNT
 #define RESET_HELD  0x1
 #define RUN_32K     0x8
+#define STATUS_HS   0x2
 /* INT2 local 1 status, a byte register. */
 #define LOCAL1      (HPC1 + 0x1c0 + INT2_LOCAL1_STATUS_OFFSET)
 
@@ -56,6 +57,15 @@ static unsigned count(const char *text, const char *needle)
         n++;
     }
     return n;
+}
+
+/* The loader's sequence: reset, a ring address in word 0, then run. */
+static void irix_run(QTestState *qts)
+{
+    wr(qts, HPC1_DSP_MISC_OFFSET, 9);
+    set_word(qts, 0, 0x1a2b3c);
+    set_word(qts, 1, 0x1);
+    wr(qts, HPC1_DSP_MISC_OFFSET, RUN_32K);
 }
 
 /* The PROM's sequence around the probe: load, clear the state, release. */
@@ -143,6 +153,37 @@ static void test_revision_probe(void)
     qtest_quit(qts);
 }
 
+static void test_irix_alive(void)
+{
+    QTestState *qts = start("");
+
+    /* A release with a ring address in word 0 is IRIX's: an alive reply. */
+    irix_run(qts);
+    g_assert_cmphex(rd(qts, HPC1_DSP_HAND_TX_OFFSET), ==, 0xffff);
+    g_assert_cmphex(rd(qts, HPC1_DSP_INT_STATUS_OFFSET), ==, STATUS_HS);
+    g_assert_cmphex(qtest_readb(qts, LOCAL1) & INT2_LOCAL1_DSP, ==,
+                    INT2_LOCAL1_DSP);
+    /* The PROM's answer is not given: the words stay as IRIX left them. */
+    g_assert_cmphex(word(qts, 0), ==, 0x1a2b3c);
+    g_assert_cmphex(word(qts, 1), ==, 1);
+    /* Storing the others' bits set and bit 1 clear drops the line. */
+    wr(qts, HPC1_DSP_INT_STATUS_OFFSET, 0xfffffffd);
+    g_assert_cmphex(rd(qts, HPC1_DSP_INT_STATUS_OFFSET), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, LOCAL1) & INT2_LOCAL1_DSP, ==, 0);
+    /* The reply word stays readable, as the handler reads it after. */
+    g_assert_cmphex(rd(qts, HPC1_DSP_HAND_TX_OFFSET), ==, 0xffff);
+    /* A store that leaves bit 1 set keeps the line up. */
+    irix_run(qts);
+    wr(qts, HPC1_DSP_INT_STATUS_OFFSET, 0xfffffffb);
+    g_assert_cmphex(rd(qts, HPC1_DSP_INT_STATUS_OFFSET), ==, STATUS_HS);
+    wr(qts, HPC1_DSP_INT_STATUS_OFFSET, 0);
+    g_assert_cmphex(qtest_readb(qts, LOCAL1) & INT2_LOCAL1_DSP, ==, 0);
+    /* Nothing else completes: a DMA start never sets end-of-DMA. */
+    wr(qts, HPC1_DSP_DMA_CTRL_OFFSET, 1);
+    g_assert_cmphex(rd(qts, HPC1_DSP_INT_STATUS_OFFSET), ==, 0);
+    qtest_quit(qts);
+}
+
 static void test_registers(void)
 {
     static const struct { unsigned off; uint32_t mask; } kept[] = {
@@ -225,6 +266,7 @@ static void test_migration(void)
     QTestState *to = start("-incoming defer");
 
     probe(from, 0x40);
+    irix_run(from);
     set_word(from, SRAM_WORDS - 1, 0xc0ffee);
     wr(from, HPC1_DSP_PBUS_ADDR_OFFSET, 0xc030);
     qtest_qmp_assert_success(to,
@@ -233,8 +275,12 @@ static void test_migration(void)
     sgi_wait_migration(to, "completed");
     qtest_qmp_assert_success(to, "{'execute': 'cont'}");
 
-    g_assert_cmphex(word(to, 0), ==, 1);
+    g_assert_cmphex(word(to, 0), ==, 0x1a2b3c);
     g_assert_cmphex(word(to, 2), ==, 0x40);
+    g_assert_cmphex(rd(to, HPC1_DSP_INT_STATUS_OFFSET), ==, STATUS_HS);
+    g_assert_cmphex(rd(to, HPC1_DSP_HAND_TX_OFFSET), ==, 0xffff);
+    g_assert_cmphex(qtest_readb(to, LOCAL1) & INT2_LOCAL1_DSP, ==,
+                    INT2_LOCAL1_DSP);
     g_assert_cmphex(word(to, SRAM_WORDS - 1), ==, 0xc0ffee);
     g_assert_cmphex(rd(to, HPC1_DSP_PBUS_ADDR_OFFSET), ==, 0xc030);
     g_assert_cmphex(rd(to, HPC1_DSP_MISC_OFFSET), ==, RUN_32K);
@@ -253,6 +299,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hpc1-dsp/memory-words", test_memory_words);
     qtest_add_func("/sgi-hpc1-dsp/revision-probe", test_revision_probe);
     qtest_add_func("/sgi-hpc1-dsp/every-word", test_every_word);
+    qtest_add_func("/sgi-hpc1-dsp/irix-alive", test_irix_alive);
     qtest_add_func("/sgi-hpc1-dsp/registers", test_registers);
     qtest_add_func("/sgi-hpc1-dsp/refused", test_refused);
     qtest_add_func("/sgi-hpc1-dsp/reset", test_reset);

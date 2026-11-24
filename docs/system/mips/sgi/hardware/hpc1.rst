@@ -541,8 +541,9 @@ Output lines
 The device's sysbus outputs, in order, are the model's own numbering and not
 the board's wiring: 0 holds the SCSI chip in reset, 1 is high while the SCSI
 channel runs, 2 holds the Ethernet chip in reset, 3 is high while the Ethernet
-transmit channel runs and 4 is the Ethernet channel's interrupt, which the
-machine connects to INT2 local 0 bit 3 (*software expectation*). The SCSI
+transmit channel runs, 4 is the Ethernet channel's interrupt, which the
+machine connects to INT2 local 0 bit 3 (*software expectation*), and 5 is the
+DSP interrupt, connected to INT2 local 1 bit 4 (*software expectation*). The SCSI
 chip's interrupt does not pass through the HPC1.
 
 .. _sgi-hpc1-migration:
@@ -694,7 +695,8 @@ The registers are 32-bit slots, listed with what the model keeps:
      - *unknown*
    * - ``0x198``
      - handshake word the DSP writes for the host
-     - reads zero; a store is refused and logged
+     - reads zero until an IRIX release sets it to ``0xffff``; a store is
+       refused and logged
      - *inferred*
    * - ``0x19c``
      - handshake word the host writes for the DSP
@@ -703,8 +705,8 @@ The registers are 32-bit slots, listed with what the model keeps:
    * - ``0x1a0``
      - interrupt status: bit 0 end of DMA, bit 1 handshake word written, bit
        2 handshake word read
-     - reads zero; a store clears the bits it stores as zero and keeps the
-       others (*approximation*)
+     - reads zero until an IRIX release sets bit 1; a store clears the bits
+       it stores as zero and keeps the others (*approximation*)
      - *inferred*
    * - ``0x1a4``
      - interrupt enables
@@ -728,8 +730,8 @@ transfer of 48 words in each direction with ``+0x190`` at 1 and 3 and waits for
 status bit 0 (*software expectation*, :src:`ip20-diagnostics-5.2` addresses
 ``0x8851f7e4``, ``0x8851f588`` and ``0x8851f684``). What answers on the DSP
 side is a DSP program the model does not run. The model never sets a status
-bit, never writes ``+0x198`` and never moves DMA data (*approximation*). The
-diagnostic's DSP
+bit, never writes ``+0x198`` and never moves DMA data (*approximation*), apart
+from the one reply to an IRIX release described below. The diagnostic's DSP
 tests therefore time out and report failure where a real board passes;
 nothing here pretends to succeed. The widths of the stored registers
 come from the notes' register file, which grades them *inferred*; the stores
@@ -764,6 +766,37 @@ does nothing). The value 10 is the revision of the published R4000 boards
 (*observed*), and nothing says it is the revision of the part the PROM's DSP
 program would read.
 
+The IRIX 5.3 and 6.5 audio drivers, when the PROM found audio, release the DSP
+in the same way but wait for it. A boot script runs a loader in the foreground
+before the login prompt. The loader writes about 6400 words of DSP program into
+the memory and asks the driver to run it. The driver stores 9 to ``+0x1b0``,
+waits 50 microseconds, writes six words of ring addresses and sizes into the
+memory's first words, stores 8, and sleeps with no timeout and no way for a
+signal to wake it until the DSP interrupts with a value of 30 or more in
+``+0x198``. The interrupt handler reads ``+0x198``, stores ``0xfffffffd`` to
+``+0x1a0`` and wakes the sleeper. The driver stores zero to ``+0x1a0`` and
+``+0x1a4`` once at start-up and nothing else in ``+0x180`` to ``+0x1b4``
+(*software expectation*, the notes' reading of the 5.3 and 6.5 IP20 audio
+driver objects). The DSP program's first act is to store ``0xffff`` to its
+side of ``+0x198`` (*inferred*, the notes' decoding of the microcode). The
+interrupt is the DSP line, INT2 local 1 bit 4 (:ref:`sgi-int2-lines`).
+
+The model gives that one reply and no other. When a store takes bit 0 of
+``+0x1b0`` from set to clear and SRAM word 0 does not hold all ones, which is
+what the PROM stores there and a ring address is not, ``+0x198`` becomes
+``0xffff``, status bit 1 sets and the interrupt line follows the bit until
+software clears it (*approximation*: a synthetic alive reply). The command
+ring the driver builds is never read or answered, so an audio application
+that sets a parameter blocks as the driver would without a DSP, and the model
+plays no sound. The test on word 0 tells the two callers apart by what each
+leaves there, not by anything the hardware does (*approximation*), so a
+release with word 0 left at zero counts as IRIX's. The enable register's
+polarity is *unknown* and the line ignores it. Without the reply the boot of
+an installed IRIX 5.3 disk stalls at that wait from its second start, since
+the loader runs only once the audio device nodes exist. What IRIX needs from
+the DSP beyond that reply, including the microcode's later behaviour, is
+*unknown*.
+
 .. _sgi-hpc1-model-limits:
 
 Model limits
@@ -772,7 +805,7 @@ Model limits
 - The Ethernet and SCSI channels move data. The parallel channel is a
   placeholder. The DSP interface keeps its registers and the DSP memory its
   words, but no DSP runs: no handshake or DMA completes, and the PROM's probe
-  is answered by the model alone
+  and IRIX's wait for the DSP are answered by the model alone
   (:ref:`sgi-hpc1-dsp`). The
   Ethernet registers that nothing writes (the count, buffer and FIFO
   registers) are placeholders too.
@@ -812,8 +845,9 @@ channel's registers and descriptor chains. ``tests/qtest/seeq8003-test.c``
 drives the Ethernet channels (:ref:`seeq8003-tests`).
 ``tests/qtest/sgi-hpc1-dsp-test.c`` checks the DSP memory's 24-bit words, every
 word of it and its byte lanes, the probe's response to the release for a zero
-and a non-zero volume and to the stores that are no release, the stored
-registers and their widths, the logged refusals, reset
+and a non-zero volume and to the stores that are no release, IRIX's alive
+reply with its status bit, handshake word and interrupt line, their
+clearing, the stored registers and their widths, the logged refusals, reset
 and a migration.
 ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
 placeholders.

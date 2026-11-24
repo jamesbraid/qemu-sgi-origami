@@ -79,6 +79,8 @@ pub struct Hpc1State {
     /// reset, 3 says its transmit channel runs, 4 is the channel's interrupt.
     enet_out: [InterruptSource; 3],
     dsp: Migratable<BqlRefCell<Dsp>>,
+    /// Sysbus interrupt 5, after the Ethernet three: the DSP's interrupt.
+    dsp_out: InterruptSource,
     /// The DSP memory: 24-bit words in 32-bit slots.
     sram: [BqlCell<u32>; SRAM_WORDS],
     /// False for a slot with no controller in it.
@@ -198,10 +200,12 @@ impl Hpc1State {
             return true;
         }
         if Dsp::handles(off) {
-            let (who, note) = self.dsp.borrow_mut().write(off, size, value);
+            let word0 = self.sram[0].get();
+            let (who, note) = self.dsp.borrow_mut().write(off, size, value, word0);
             if who == Release::Prom {
                 dsp::probe_response(&self.sram);
             }
+            self.dsp_out.set(self.dsp.borrow().irq());
             self.log("write", off, note);
             return true;
         }
@@ -250,6 +254,7 @@ impl Hpc1State {
         uninit_field_mut!(*this, enet).write(Default::default());
         uninit_field_mut!(*this, enet_out).write(Default::default());
         uninit_field_mut!(*this, dsp).write(Default::default());
+        uninit_field_mut!(*this, dsp_out).write(Default::default());
         uninit_field_mut!(*this, sram).write([const { BqlCell::new(0) }; SRAM_WORDS]);
     }
 
@@ -261,6 +266,7 @@ impl Hpc1State {
         for irq in &self.enet_out {
             self.init_irq(irq);
         }
+        self.init_irq(&self.dsp_out);
     }
 
     fn realize(&self) -> util::Result<()> {
@@ -273,6 +279,7 @@ impl Hpc1State {
         self.scsi_edit(ScsiDma::reset);
         self.enet_edit(EnetDma::reset);
         self.dsp.borrow_mut().reset();
+        self.dsp_out.set(false);
         self.sram.iter().for_each(|w| w.set(0));
     }
 
@@ -282,6 +289,7 @@ impl Hpc1State {
         for (out, level) in self.enet_out.iter().zip([reset, run, int]) {
             out.set(level);
         }
+        self.dsp_out.set(self.dsp.borrow().irq());
         // The store must agree with the EEPROM that came across.
         self.persist(None);
         Ok(())
