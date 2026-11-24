@@ -59,9 +59,11 @@ The model refuses direct kernel loading, any ``-m`` other than 2 GiB and
 ``node0-flash`` of 8 MiB, which holds the PROM itself, so ``-bios`` beside it
 and ``-drive if=pflash`` beside it are refused, as on :ref:`altix350`. With
 neither, the machine refuses to start, except under qtest, where the flash
-starts erased and nothing runs from it. The catalogue does not list the
-machine, so the bound store has no entry to check its size against: a store of
-another size is refused by the flash itself.
+starts erased and nothing runs from it. The catalogue marks the machine's
+offering as not implemented, so a bound store has no listed entry to check its
+size against: a store of another size is refused by the flash itself.
+
+.. _altix330-l1:
 
 The L1
 ------
@@ -138,6 +140,8 @@ The PIC's device numbers and interrupt wiring on the 330 are *unknown*, so no
 interrupt line is wired to anything. No device id is fixed anywhere in the
 model; a capture of a module's PCI space must supply each one.
 
+.. _altix330-numalink:
+
 NUMAlink
 --------
 
@@ -196,8 +200,10 @@ Model limits
   system.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
-- Not in the catalogue: ``query-sgi-machines`` does not list the machine and
-  the launcher does not know it.
+- The catalogue holds ``altix330.1`` (one processor, the only population that
+  has run) as a not-implemented offering: ``query-sgi-machines`` does not list
+  it, so the launcher does not know the machine. The launcher also gives every
+  launch an ``emu-id`` option, which this machine does not take.
 
 Tests
 -----

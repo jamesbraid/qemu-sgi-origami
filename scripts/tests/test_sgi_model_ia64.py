@@ -319,7 +319,7 @@ class IA64CatalogueTests(unittest.TestCase):
                                 if t["product"].startswith("altix")),
                          ["altix3300", "altix350", "altix350-dual-plane",
                           "altix350-ring", "altix350-single-plane"])
-        planned = ("altix3700bx2", "altix4700-iru")
+        planned = ("altix330", "altix3700bx2", "altix4700-iru")
         self.assertFalse([o["id"] for o in catalogue["offerings"]
                           if o["topology"] in planned])
         self.assertFalse([t["name"] for t in catalogue["topologies"]
@@ -328,7 +328,7 @@ class IA64CatalogueTests(unittest.TestCase):
         # has no model input at all.
         listed = ({o["product"] for o in catalogue["offerings"]} |
                   {t["product"] for t in catalogue["topologies"]})
-        self.assertFalse({"altix4700", "altix450"} & listed)
+        self.assertFalse({"altix330", "altix4700", "altix450"} & listed)
         self.assertNotIn("altix450", PRODUCT_NAMES)
         self.assertEqual(sorted(n for n in IMPLEMENTED_TOPOLOGIES
                                 if n.startswith("altix")),
@@ -348,6 +348,71 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual([s["name"] for s in offering["storage"]],
                          ["node0-flash", "node1-flash"])
         self.assertIn("altix3300", [t["name"] for t in catalogue["topologies"]])
+
+    def test_altix330_module_is_planned_with_one_offering(self):
+        catalogue = self.planned()
+        topology = self.topology(catalogue, "altix330")
+        self.assertEqual(topology["product"], "altix330")
+        self.assertTrue(topology["machine-default"])
+        self.assertEqual(
+            [(n["asic-kind"], len(n["cpu-slots"]), n["flash"]["size"])
+             for n in topology["nodes"]], [("shub", 2, 6291456)])
+        self.assertEqual(topology["node-populations"][0][
+            "supported-cpu-populations"], [{"cpus-per-node": [1]}])
+        self.assertEqual((topology["cables"], topology["routers"],
+                          topology["crossbars"], topology["io-boards"]),
+                         ([], [], [], []))
+        [offering] = [o for o in catalogue["offerings"]
+                      if o["product"] == "altix330"]
+        self.assertEqual(
+            (offering["id"], offering["smp"], offering["target"],
+             offering["machine-options"], offering["nodes"]),
+            ("altix330.1", 1, "ia64", "altix330", 1))
+        # Nothing behind the PIC is modelled: no disk, no NIC, no guest.
+        self.assertEqual(
+            (offering["scsi-adapters"], offering["networks"],
+             offering["supported-guests"], offering["install-media"]),
+            ([], [], [], []))
+        self.assertEqual(offering["storage"], [{
+            "name": "node0-flash", "size": 8388608,
+            "read-only": False, "initial": "boot-prom"}])
+        self.assertEqual(offering["serial-lines"], [
+            {"name": "l1", "chardev": "l1", "kind": "console",
+             "node": 0, "serial": 0}])
+        self.assertEqual(offering["memory-per-node-mib"],
+                         {"default": 2048, "accepted": [2048]})
+        self.assertEqual((offering["default-cpu-model"],
+                          offering["processor"]["id"]),
+                         ("madison-1600-3m", "madison-1600-3m"))
+        self.assertEqual(
+            offering["firmware"]["sha256"],
+            "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617")
+
+    def test_altix330_refuses_what_it_does_not_have(self):
+        def refused(change):
+            model = copy.deepcopy(self.model330())
+            change(model)
+            with self.assertRaises(CompileError):
+                compile_model(model)
+
+        def drop(identifier):
+            return lambda m: m.update(components=[
+                c for c in m["components"] if c["id"] != identifier])
+
+        def second_processor(model):
+            model["composition"]["topology"][
+                "supported_cpu_populations"] = [[1], [2]]
+
+        def two_fitted(model):
+            model["composition"]["population"]["cpus_per_node"] = [2]
+
+        for change in (drop("pic"), drop("cpu1"), second_processor,
+                       two_fitted):
+            refused(change)
+
+    def model330(self):
+        return load_checked_system_model(MODELS / "altix330.yaml",
+                                         model_schema=schema(MODELS))
 
     def test_altix3300_brick(self):
         catalogue = self.planned()
@@ -529,7 +594,7 @@ class IA64CatalogueTests(unittest.TestCase):
             {o["product"] for o in planned["offerings"]},
             {"o2", "fuel", "origin200", "origin2000", "origin300",
              "origin3000", "origin350", "onyx4", "onyx350", "tezro", "onyx2",
-             "octane", "octane2", "o2plus", "magnum", "altix350",
+             "octane", "octane2", "o2plus", "magnum", "altix330", "altix350",
              "altix3000", "altix4700"})
         for name, catalogue in (("shipped", self.catalogue()),
                                 ("planned", planned)):
@@ -542,7 +607,8 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_the_altix_models_name_their_machines(self):
         # Model file, machine name, topology its offerings use, lifecycle.
-        planned = (("altix350-ring", "altix350", "altix350-ring",
+        planned = (("altix330", "altix330", "altix330", "planned"),
+                   ("altix350-ring", "altix350", "altix350-ring",
                     "implemented"),
                    ("altix350-single-plane", "altix350",
                     "altix350-single-plane", "implemented"),
@@ -564,7 +630,7 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_altix4700_is_a_planned_product_without_a_450(self):
         self.assertEqual(PRODUCT_MODELS["altix4700"], "altix4700-iru")
-        self.assertEqual(PLANNED_PRODUCTS, ("altix4700",))
+        self.assertEqual(PLANNED_PRODUCTS, ("altix330", "altix4700"))
         self.assertNotIn("altix450", PRODUCT_MODELS)
 
     def iru_model(self):
