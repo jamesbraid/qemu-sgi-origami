@@ -1,0 +1,151 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-visws-ieee1394:
+
+==================================================
+IEEE 1394: a register window beside the chipset
+==================================================
+
+Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
+
+.. seealso::
+
+   Platform page: :ref:`sgi-visws-board`. System side: :ref:`sgi-visws-cobalt`.
+
+Both products have two IEEE 1394 ports. SGI's Windows 2000 driver for them,
+``Sgi1394.sys`` (Digital Origin, 1999), is not an OpenHCI driver and finds no
+PCI device: it maps one fixed 4 KiB window and connects one interrupt. SGI
+never released a specification, so every register below comes from that driver
+and most ratings are *software expectation*. The model keeps the window and
+the PHY control word and has no bus. The rating words, the sources and the
+meaning of "the model" are on the board page (:ref:`sgi-visws-sources`).
+
+Sources
+=======
+
+In the chips repository this page draws on ``software/visws/ieee1394.md`` at
+chips ``7f0a1bd2``, ``software/visws/boot-path.md`` (the PROM's revision text)
+and ``platforms/visws/README.md``. The owner's guides list two 1394 ports on
+each product and say Windows NT 4.0 does not support 1394.
+
+Which products have it
+======================
+
+Both owner's guides list two IEEE 1394 ports as standard (*software
+expectation*), and the one driver pack covers both. The model provides the
+window on ``visws320`` and ``visws540``. Windows NT 4.0 has no driver for it.
+
+The window
+==========
+
+The driver maps ``0x1000`` bytes at ``0xfe000000``, uncached, and uses 32-bit
+accesses (*software expectation*). Which chip decodes it is *unknown*. The
+PROM reads the dword at ``0xfe000000`` on every boot whenever its CPU bus code
+is not 66, which is every boot of a 540 and some of a 320, and prints the top
+nibble as the "1394" figure of its revision text when the code is 100
+(*software expectation*, PROM 1.1005). The model's window reads 0 until
+written, so that figure is 0 (*approximation*). A real board's value is
+*unknown*.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Offset
+     - Use by the driver (*software expectation*)
+   * - ``+0x00``
+     - Node status. Read in the interrupt handler's log, never written.
+   * - ``+0x10``
+     - Link control. The driver sets bit 31 and clears it again.
+   * - ``+0x18``
+     - PHY control, below.
+   * - ``+0x20``
+     - Cycle timer, read for a log line.
+   * - ``+0x100``, ``+0x110``, ``+0x128``
+     - Interrupt status, interrupt clear and interrupt mask. The driver writes
+       ``0xffffffff`` to the clear word and ``0x7f0f6003`` to the mask word
+       when it starts.
+   * - ``+0x200``, ``+0x300``, ``+0x400``
+     - Control words of three DMA contexts, apparently asynchronous receive,
+       asynchronous transmit and isochronous transmit (*inferred*), with
+       descriptor and pointer words around them.
+
+The model keeps every word of the window and returns what was written, except
+the PHY control word, in any byte lanes (*approximation*). Nothing sets an
+interrupt bit and no context runs.
+
+PHY control
+===========
+
+The driver reads and writes the PHY through the word at ``+0x18``, which has
+the OpenHCI PhyControl layout at a different offset (*software expectation*).
+It sets bit 14 to write the register in bits 11:8 with the byte in bits 7:0,
+and waits for bits 14 and 15 to clear. It sets bit 15 to read, waits for bit
+31, and takes the byte from bits 23:16. A driver that never saw those bits
+clear would wait forever in its idle poll.
+
+The model finishes each request as it is written: bits 14 and 15 always read
+0, a read leaves bit 31 set with the register's byte in bits 23:16, and a
+write request clears bit 31 (*approximation*). The PHY has 16 byte registers,
+addressed by bits 11:8, that reset to 0 and keep what is written
+(*approximation*). A real PHY's reset values, such as the gap count, are
+*unknown*.
+
+Interrupt
+=========
+
+The driver connects level 20 on the internal bus, level-sensitive and shared
+(*software expectation*), which the HAL turns into Cobalt entry 20
+(*inferred*). The device has an interrupt output that the machine wires to
+entry 20, and the model never raises it (*approximation*).
+
+Model limits
+============
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 16 44
+
+   * - Behaviour
+     - Rating
+     - What would settle it
+   * - No bus, self identification, DMA context or interrupt; no cable, no
+       camera. The driver loads and starts and cannot enumerate a bus.
+     - *approximation*
+     - A specification, and a decision on a peer
+   * - Reset values of the window, the top nibble the PROM prints
+     - *unknown*
+     - A reading of the PROM's use of it, or the specification
+   * - PHY control completing at once, the PHY's reset values and its register
+       count
+     - *approximation*
+     - The specification, or a log of a real driver run
+   * - Which ASIC decodes ``0xfe000000``, and whether the second port is a
+       second link
+     - *unknown*
+     - Lithium or Cobalt documentation
+   * - Entry 20 as the driver's level
+     - *inferred*
+     - A HAL reading that ties the level to the entry
+
+Guest check
+===========
+
+On ``visws540`` the PROM reads the dword at ``0xfe000000`` twice while it
+boots, and with no model there both reads were logged as unclaimed memory
+(on the model). With the window they are not.
+
+SGI's ``Sgi1394.sys`` was copied into a Windows 2000 guest on ``visws320``
+and registered as a system-start driver by hand, because the pack has no
+installer. After the restart the window held ``0xffffffff`` at ``+0x110``,
+``0x7f0f6003`` at ``+0x128`` and the context control words, which are the
+values the driver's start-up writes, and the desktop still drew (*observed* on
+the model). The bus manager service and a camera were not run. Windows NT 4.0
+has no 1394 driver.
+
+Tests
+=====
+
+``tests/qtest/sgi-visws-io-test.c`` covers the window's words, the PHY control
+word and registers, the interrupt line staying low and reset, on both
+products. The state has unit tests in ``rust/hw/i386/sgi-visws-io``.

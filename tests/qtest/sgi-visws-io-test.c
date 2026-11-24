@@ -17,6 +17,11 @@
 #define DECODER 0x48
 #define ENCODER 0x88
 #define EXPANDER 0x40
+#define LINK 0xfe000000ULL
+#define L_PHY (LINK + 0x18)
+#define PHY_RD_REQ (1u << 15)
+#define PHY_WR_REQ (1u << 14)
+#define PHY_RD_DONE (1u << 31)
 
 static QTestState *start(const void *machine)
 {
@@ -167,6 +172,67 @@ static void jack_words_and_reset(const void *machine)
     qtest_quit(qts);
 }
 
+static void link_window(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    /* The PROM's read of the top nibble: all zero until written. */
+    g_assert_cmphex(qtest_readl(qts, LINK), ==, 0);
+    /* The driver's start-up writes, to link control, mask and contexts. */
+    qtest_writel(qts, LINK + 0x10, 0x80000000);
+    qtest_writel(qts, LINK + 0x128, 0x7f0f6003);
+    qtest_writel(qts, LINK + 0x200, 0xb);
+    qtest_writel(qts, LINK + 0xffc, 0x55aa);
+    g_assert_cmphex(qtest_readl(qts, LINK + 0x10), ==, 0x80000000);
+    g_assert_cmphex(qtest_readl(qts, LINK + 0x128), ==, 0x7f0f6003);
+    g_assert_cmphex(qtest_readl(qts, LINK + 0x200), ==, 0xb);
+    g_assert_cmphex(qtest_readl(qts, LINK + 0xffc), ==, 0x55aa);
+    g_assert_cmphex(qtest_readl(qts, LINK + 0x1000), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+static uint32_t phy_read(QTestState *qts, uint32_t reg)
+{
+    uint32_t v;
+
+    qtest_writel(qts, L_PHY, PHY_RD_REQ | reg << 8);
+    v = qtest_readl(qts, L_PHY);
+    g_assert_cmphex(v & PHY_RD_DONE, ==, PHY_RD_DONE);
+    g_assert_cmphex(v & (PHY_RD_REQ | PHY_WR_REQ), ==, 0);
+    return v >> 16 & 0xff;
+}
+
+static void link_phy_control(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    /* A write request reads back idle, so the driver's poll ends. */
+    qtest_writel(qts, L_PHY, PHY_WR_REQ | 1 << 8 | 0x3f);
+    g_assert_cmphex(qtest_readl(qts, L_PHY) &
+                    (PHY_RD_REQ | PHY_WR_REQ | PHY_RD_DONE), ==, 0);
+    qtest_writel(qts, L_PHY, PHY_WR_REQ | 5 << 8 | 0xa5);
+    g_assert_cmphex(phy_read(qts, 1), ==, 0x3f);
+    g_assert_cmphex(phy_read(qts, 5), ==, 0xa5);
+    g_assert_cmphex(phy_read(qts, 2), ==, 0);
+    qtest_quit(qts);
+}
+
+static void link_irq_and_reset(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    /* Cobalt entry 20 stays low even with the driver's mask written. */
+    qtest_irq_intercept_in(qts, "/machine/cobalt");
+    qtest_writel(qts, LINK + 0x128, 0x7f0f6003);
+    qtest_writel(qts, LINK + 0x100, 0xffffffff);
+    g_assert_false(qtest_get_irq(qts, 20));
+    qtest_writel(qts, L_PHY, PHY_WR_REQ | 3 << 8 | 9);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, LINK + 0x128), ==, 0);
+    g_assert_cmphex(phy_read(qts, 3), ==, 0);
+    qtest_quit(qts);
+}
+
 static void add(const char *name, void (*fn)(const void *))
 {
     static const char *const machines[] = { "visws320", "visws540" };
@@ -189,5 +255,8 @@ int main(int argc, char **argv)
     add("jack-status-idle", jack_status_idle);
     add("jack-chips", jack_chips);
     add("jack-words-and-reset", jack_words_and_reset);
+    add("link-window", link_window);
+    add("link-phy-control", link_phy_control);
+    add("link-irq-and-reset", link_irq_and_reset);
     return g_test_run();
 }

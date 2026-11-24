@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  * SGI Visual Workstation 320 and 540.
  *
- * See docs/system/i386/sgi/visual-workstation.rst. The 3D engine, video, IEEE
- * 1394 are not modelled.
+ * See docs/system/i386/sgi/visual-workstation.rst. Video in and out and IEEE
+ * 1394 have registers only.
  */
 
 #include "qemu/osdep.h"
@@ -48,6 +48,7 @@
 #include "lithium.h"
 #include "sgi-video-io.h"
 #include "sgi-jack.h"
+#include "sgi-ieee1394.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
@@ -264,6 +265,7 @@ static void visws_init(MachineState *machine)
     DeviceState *arsenic = qdev_new(TYPE_SGI_ARSENIC);
     DeviceState *video = qdev_new(TYPE_SGI_VIDEO_IO);
     DeviceState *jack = qdev_new(TYPE_SGI_JACK);
+    DeviceState *link1394 = qdev_new(TYPE_SGI_IEEE1394);
     DeviceState *engine = qdev_new(TYPE_SGI_COBALT_ENGINE);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
@@ -381,6 +383,11 @@ static void visws_init(MachineState *machine)
     object_property_add_child(OBJECT(machine), "jack", OBJECT(jack));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(jack), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(jack), 0, SGI_JACK_BASE);
+    object_property_add_child(OBJECT(machine), "ieee1394", OBJECT(link1394));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(link1394), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(link1394), 0, SGI_IEEE1394_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(link1394), 0,
+                       qdev_get_gpio_in(cobalt, SGI_IEEE1394_LINE));
 
     object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
     object_property_set_link(OBJECT(arsenic), "dma-memory", OBJECT(memory),
