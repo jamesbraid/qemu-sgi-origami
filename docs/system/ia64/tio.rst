@@ -1,0 +1,270 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-tio:
+
+TIO: the NUMAlink I/O node
+==========================
+
+The TIO is the I/O chip of the SGI Prism's graphics module: a node on the
+NUMAlink network with an odd NASID of its own, two NUMAlink ports and room for
+up to three corelet chips behind it. The ``sgi-tio`` device
+(``hw/ia64/sgi-tio.c``) models its identity word, the node number a PROM writes
+into it, the registers a PROM touches, and the two network ports. No machine
+builds it: the device is tested on the ``x-tio-test`` fixture, which cables a
+SHub 1 at NASID 0 to its port 0 and, on request, a second SHub to its port 1.
+It is not user-creatable.
+
+Facts are rated *established*, *observed*, *software expectation*,
+*inferred*, *approximation* or *unknown*, as in the SGI pages of the manual.
+Linux's headers and the PROM's accesses are *software expectation* here, even
+where the chips repository grades a definition *established*: they say what
+software computes, not what the chip does. No TIO specification is held and no
+hardware has been read, so no register has a known reset value. Where the page
+says the PROM, it means the SHub 1 PROM, SAL 5.04, as read in the chips
+repository (``devices/tio/prom-access-shub1.md``, below).
+
+Sources
+-------
+
+- chips ``devices/tio/prom-access-shub1.md`` at ``66230170`` (SAL 5.04 only,
+  not independently reviewed): every register the PROM reads or writes on a TIO,
+  its widths, and the order it does them in. Each row taken from it is a
+  *software expectation* of that image, not a fact about the chip.
+- chips ``devices/tio/README.md`` and ``devices/tio/registers.md`` at
+  ``8a3a3fd``: Linux's names, offsets and fields for the chip. Reviewed for
+  names, offsets and fields; not for access directions or reset values.
+- chips ``devices/tio/prom-access.md`` at ``dca9a3a5``: the same reading for
+  the SHub 2 PROM, used only for the extent of the table pair at
+  ``0xd002_0000`` and the port numbering below.
+- A user-posted boot console of a Prism running Linux 2.4.21 on SAL 4.33
+  with X3 graphics cards, in its section that lists the six graphics-pipe
+  I/O addresses. Its provenance is unverified, and it is not the
+  configuration modelled, which is SAL 5.04, X2-class cards and TIO revision
+  2.
+
+Identity
+--------
+
+The identity word is the Crosstalk widget layout: revision in bits 31:28, part
+number in 27:12 and manufacturer in 11:1. The part is ``0x4422`` (*software
+expectation*, the PROM's widget walk). The revision is the ``revision``
+property and reads back in bits 31:28 of both the identity word and ``node_id``
+(*unknown*: no source says where the chip keeps it; revision 2 is the
+configuration's *approximation*). The manufacturer and bit 0 read 0
+(*unknown*). The property is required and has no default: a device without it,
+or with a value above 15, does not realize.
+
+Connections
+-----------
+
+The device has four properties and no MMIO region. ``revision`` is above.
+``port0-cable`` and ``port1-cable`` are the two NUMAlink ports, each linking an
+``sgi-net-cable``. ``dma-memory`` is the machine's shared memory space, a
+required link; nothing in the device reads it, because no corelet that could
+do DMA is modelled.
+
+The ports are called port 0 and port 1. The SHub 2 PROM page above lists
+register-error names for the TIO under two numbered prefixes and infers, from
+the pattern of its error clears, that they are the two ports (*inferred*). It
+describes a different PROM and chip, so the model does not take the numbering
+over (*unknown* for this TIO).
+
+The TIO is a NASID target: a SHub reaches it by the NASID in bits 48:38 of an
+address. It holds the NASID in bits 45:32 of ``node_id`` and tells the SHubs
+when it changes, on reset and on a state load. A SHub forwards an access to a
+TIO only for an odd NASID (*software expectation*, the PROM's numbering). That
+NASIDs of TIOs are odd and those of SHubs even is *observed* for the SHubs
+and *inferred* for the TIOs, on the SAL 4.33 capture: its four processors sit
+at NASIDs 0, 2, 4 and 6, and its six TIOCA I/O addresses, decoded by hand,
+give NASIDs 7, 1, 3, 5, 9 and 11. Before the PROM writes
+``node_id`` the TIO holds NASID 0, which is even, so no access by NASID
+reaches it (*software expectation*: the PROM numbers it over the network).
+
+A request by NASID arrives with the node offset: bit 35 set is the TIO's
+register window, called the global window here (*software expectation*), and
+clear is widget space. Widget space has no window in the model and is refused.
+
+A vector request from a SHub arrives at a port with the remaining route
+nibbles. A non-zero route leaves by port 0 on nibble 1 and by port 1 on nibble
+2, as a SHub's route does; any other nibble gets no reply. The numbering is
+*inferred* for the TIO. A zero route ends at the TIO: the request's address is
+a global window offset, and a read or write there reaches the rows below (that
+the vector form reaches the same registers as the global window is *inferred*;
+no source decodes the accessor). An exchange or an unknown request type is
+refused. The TIO's answer carries its NASID as the source.
+
+Registers
+---------
+
+Every access is 8 bytes and 8-byte aligned. Every reset value is *unknown*, so
+every word that no PROM write fixes resets to 0 (*approximation*; no test can
+tell). Offsets are into the global window. The names ``node_id`` and ``itte``
+are those of the chips README.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset
+     - Name or role
+     - Model
+     - Rating
+   * - ``0x1_0000_0000``
+     - identity
+     - read-only, see Identity; a write is refused with a bus error
+     - part *software expectation*; the rest as under Identity
+   * - ``0x9006_0e80``
+     - ``node_id``
+     - storage with reset ``revision << 28``. The PROM's one read-modify-write
+       puts the NASID in bits 45:32 and a power of two in 53:48 and leaves
+       bits 47:46 and 31:0 alone; the model keeps all 64 bits. A change of
+       bits 45:32 moves every SHub's NASID map
+     - *software expectation*
+   * - ``0xd000_0000`` and ``0xd000_2000``
+     - link status of port 0 and port 1
+     - read-only: 9 when the port has a neighbour over an up cable, else 0; a
+       write is refused. The PROM tests the low nibble of port 0
+     - low nibble of port 0 *software expectation*; the rest of the word and
+       port 1 *approximation* (the SHub's own link word reads 9 when linked)
+   * - ``0xd000_0048`` and ``0xd000_2048``
+     - port status
+     - storage, reset 0. The PROM clears bit 35 with a write when it reads it
+       set and writes 0 here in its set-up tables
+     - *software expectation* for the accesses, *approximation* for the
+       storage; what would settle it is a hardware read after that clear
+   * - ``0x9000_1080`` + ``0x100`` i, i < 8
+     - interrupt slot target
+     - storage; the NASID is meant to sit in bits 63:50 and the processor id
+       in 19:4, which nothing in the model reads
+     - *software expectation* for the storage, *inferred* for the fields
+   * - ``0x9000_1800`` + ``0x80`` i, i < 8
+     - interrupt slot in use
+     - storage; the model does not act on it
+     - *software expectation*
+   * - ``0x9000_1000`` + ``0x100`` i, i < 8
+     - interrupt slot trigger
+     - refused with a bus error: the PROM hands the address to a bridge, so it
+       is a bus address and not a global window register
+     - *inferred* (that a write there raises the interrupt)
+   * - ``0x9001_0000``, ``0x9001_0080``
+     - status words
+     - read 0; a write is refused with a bus error
+     - *inferred*
+   * - ``0xb000_8800`` + 8 i, i < 8
+     - ``itte``
+     - storage of all 64 bits, reset 0, no translation
+     - *software expectation* for the accesses, *approximation* for the
+       storage
+   * - ``0xb000_be18``
+     - FPGA port credit
+     - reads 0 and logs one line marked as an approximation; a write is refused
+       with a bus error
+     - read *approximation*; that a non-zero value means a port exists is
+       *inferred*
+
+The remaining rows are storage that accepts an 8-byte read or write and keeps
+the value (*approximation*: they are *software expectation* for the access, and
+no test can tell the storage from hardware).
+
+- Node bit vectors: ``0x9006_0000``, ``0x9006_0280``, ``0x9006_0800`` and
+  ``0x9006_0a00``, each plus ``0x80`` i, i < 4; ``0xb000_8880`` and
+  ``0xb000_88a0``, each plus 8 i, i < 4.
+- Single words: ``0x9006_0700``, ``0x9006_0f00``, ``0x901c_0000``,
+  ``0x901d_0080``, ``0x901d_0100``, ``0x9003_8180``, ``0x9007_1a00``,
+  ``0xb000_6100``, ``0xb000_8100``, ``0x9000_0300``, ``0x9000_0480``,
+  ``0x9000_0500``, ``0x9000_0980`` and ``0x9000_0a00``.
+- Routing words, per port n = 0, 1: ``0xd002_4000`` + ``0x2000`` n up to and
+  including ``0xd002_5008`` + ``0x2000`` n (two tables of 256 entries and the
+  word after them), ``0xd000_0020`` + ``0x2000`` n, and ``0xd003_0490``,
+  ``0xd003_04b0``, ``0xd003_04c0``, ``0xd003_0500`` and ``0xd003_0520``, each
+  plus ``0x200`` n. Once: ``0xd002_0000`` up to and including
+  ``0xd002_1008``. The extent of the last, 256 entries per table, comes from
+  the SHub 2 PROM page; a refusal inside it in a run is the cue to extend it
+  with evidence.
+- The PROM's two early set-up tables: 88 more words, listed in the device's
+  sorted table, ``0x9001_0008`` to ``0xd004_0690``. The two port status words in
+  those tables follow the port status row.
+
+The model keeps ``0x901c_0000`` as plain storage. The PROM only writes 0 there
+and no reader is known, so a counter would be invented (*approximation*; what
+would settle it is a reader of the word in firmware or Linux, or a hardware
+read that shows it advance, and then the period). The port status word at
+``+0x48`` is storage rather than the all-zero error word the SHub has at that
+offset, because the PROM's clear of bit 35 has to be visible (*approximation*;
+what would settle it is a hardware read of the word after that clear).
+
+The PROM's route words are not used to route anything: the SHubs' NASID map
+is the model's own.
+
+Absent parts and refusals
+-------------------------
+
+An access the model does not take fails and is logged once under ``-d unimp``
+as ``sgi-tio: unsupported`` with the direction, the node offset, the width and
+the value. An offset no row decodes, in the global window or in widget space,
+fails with a decode error. A row that exists but gets a width other than 8, a
+misaligned offset or a direction it does not take fails with a bus error
+(*approximation*: an unknown access stays visible; what hardware answers is
+*unknown*). The two answers that are not refusals are listed here.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Access
+     - Result
+     - Rating
+   * - read of ``0xb000_be18``
+     - 0, one log line
+     - *approximation*; hardware *unknown*
+   * - read of port 1's link status with no cable
+     - 0
+     - *approximation*
+   * - read of ``0x9001_0000`` or ``0x9001_0080``
+     - 0
+     - *inferred*
+
+Reset and migration
+-------------------
+
+Reset clears every row and sets ``node_id`` to ``revision << 28``, then moves
+the SHubs' NASID maps. A state load keeps ``node_id``, every storage word,
+``itte`` and the slot words, and moves the maps too. The cable links and the
+revision are properties and do not migrate.
+
+Model limits
+------------
+
+Corelet windows, the translation of widget space through ``itte``, the
+coretalk path that corelet DMA and interrupt stores take, and the delivery of
+an interrupt slot to a processor are not modelled: widget space is refused and
+``itte`` and the slot words are storage. The TIO's own error interrupt is
+not raised. The TIOCP, the TIOCE and the FPGA port have no model. The
+route words are storage and no routing comes from them. The revision-1 and
+revision-2 bit brackets the PROM writes around ``0xb000_8100`` are stored
+without effect. The packet source is set but nothing reads it yet, and the
+refusal of an exchange or invalid packet at a zero route, the guard that
+stops a change notice looping round a ring of cables and the forwarding of a
+nibble other than 1 and 2 have no test. There is no L1, no slot letter and no catalogue entry.
+
+Which corelet holds a Prism's TIOCA is open (*unknown* for SAL 5.04). The SAL
+4.33 capture's six TIOCA I/O addresses all decode to the same offset,
+``0x2300_0000``: corelet 2 and the I/O window at ``+0x300_0000`` (*observed*
+addresses, decoded by hand, SAL 4.33 and X3 cards only). Whether a graphics
+module carries one TIOCA or two is open as well (*unknown*: the capture's six
+TIOCA buses over three graphics modules suggest two, *inferred*, from X3
+hardware). How the PROM finds a TIO and its host node, and how its brick
+answers the L1, decide whether a boot reaches a TIO at all and are *unknown*.
+Any choice a fixture makes on these is a test input, not a statement about
+hardware.
+
+Tests
+-----
+
+``tests/qtest/sgi-tio-test.c`` runs on the ``x-tio-test`` fixture. It covers
+the identity word for three revisions and its refusal to be written, the
+``node_id`` read-modify-write, a NASID installed and moved by vector request
+and reached by address, the two route nibbles and a third that gets no reply,
+the link status of both ports with the cable up, down and absent, the clear of
+bit 35 in the port status word, a round trip through every storage row and the
+decode errors one word outside each run, every refusal with its log line, reset,
+a save and load that keeps the rows and moves the NASID maps, and the
+validation of the properties.
