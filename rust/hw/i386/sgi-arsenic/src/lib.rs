@@ -10,8 +10,8 @@ mod regs;
 use regs::{
     cmap, crs_cmap, crs_ctl, crs_glyph, crs_pos, did_control, dotclock,
     enums::{did_buffer_mode, did_pixel_type, frame_depth},
-    frm_control, frm_size_pixel, frm_size_tile, gmap, mode_regs, ovr_control, pixel_rgb8,
-    pixel_rgba5, vt_xymax,
+    frm_control, frm_size_tile, gmap, mode_regs, ovr_control, pixel_rgb8,
+    pixel_rgba5, vt_hpixen, vt_vpixen, vt_xymax,
 };
 
 /// Words in the register block, `0x81000` bytes: the model's choice, the
@@ -25,9 +25,10 @@ const fn word(offset: u64) -> usize {
 
 const PLL: usize = word(dotclock::OFFSET);
 const TOTALS: usize = word(vt_xymax::OFFSET);
+const HPIXEN: usize = word(vt_hpixen::OFFSET);
+const VPIXEN: usize = word(vt_vpixen::OFFSET);
 const OVERLAY_CTL: usize = word(ovr_control::OFFSET);
 const NORMAL_SIZE: usize = word(frm_size_tile::OFFSET);
-const NORMAL_HEIGHT: usize = word(frm_size_pixel::OFFSET);
 const NORMAL_CTL: usize = word(frm_control::OFFSET);
 const DID_CTL: usize = word(did_control::OFFSET);
 const MODE_WORDS: usize = word(mode_regs::OFFSET);
@@ -116,11 +117,25 @@ impl Format {
 struct Geometry {
     width: usize,
     height: usize,
+    /// Tile columns a line spans; the line pitch is this times 512 bytes.
     columns: usize,
     linear: bool,
     base: u64,
     mode_word: u32,
     format: Format,
+}
+
+/// The visible width and height the pixel-enable windows give, 0 for a
+/// window that is off (0xffffff) or while the totals are still 0.
+fn window_size(reg: &[u32]) -> (usize, usize) {
+    let totals = reg[TOTALS];
+    let (ht, vt) = (vt_xymax::vt_maxx::get(totals), vt_xymax::vt_maxy::get(totals));
+    let (h, v) = (reg[HPIXEN], reg[VPIXEN]);
+    let (on, off) = (vt_hpixen::vt_hpixen_on::get(h), vt_hpixen::vt_hpixen_off::get(h));
+    let width = if ht == 0 || h == 0xff_ffff { 0 } else { (off + ht - on % ht) % ht + 2 };
+    let (on, off) = (vt_vpixen::vt_vpixen_on::get(v), vt_vpixen::vt_vpixen_off::get(v));
+    let height = if vt == 0 { 0 } else { (off + vt - on % vt) % vt };
+    (width as usize, height as usize)
 }
 
 /// The mode the registers describe, or why they describe none.
@@ -148,9 +163,11 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     }
     let whole = frm_size_tile::frm_width_tile::get(size) as usize;
     let remainder = frm_size_tile::frm_rhs::get(size) as usize;
-    let height = frm_size_pixel::fb_height_pix::get(reg[NORMAL_HEIGHT]) as usize;
-    let width_bytes = whole * TILE_BYTES + remainder * 32;
-    let width = width_bytes >> depth;
+    let columns = whole + usize::from(remainder != 0);
+    // The shown rectangle is the pixel-enable windows, not the tile registers.
+    let (width, height) = window_size(reg);
+    // A line cannot show more than the fetch pitch holds.
+    let width = width.min((columns * TILE_BYTES) >> depth);
     mode.width = width as u32;
     mode.height = height as u32;
     if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
@@ -174,7 +191,7 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     let geometry = Geometry {
         width,
         height,
-        columns: whole + usize::from(remainder != 0),
+        columns,
         linear,
         base: u64::from(address),
         mode_word,
@@ -538,6 +555,9 @@ pub unsafe extern "C" fn sgi_arsenic_timing(reg: *const u32, out: *mut Timing) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use regs::frm_size_pixel;
+
+    const NORMAL_HEIGHT: usize = word(frm_size_pixel::OFFSET);
 
     const W: usize = 1024;
     const H: usize = 768;
@@ -546,12 +566,21 @@ mod tests {
         vec![0; REG_WORDS]
     }
 
+    /// Program the pixel-enable windows as the drivers do: the horizontal ON
+    /// is near the end of the 1312 total so that OFF wraps.
+    fn window(reg: &mut [u32], w: u32, h: u32) {
+        reg[TOTALS] = 800 << 12 | 1312;
+        reg[HPIXEN] = 1300 << 12 | (1300 + w - 2) % 1312;
+        reg[VPIXEN] = 30 << 12 | (30 + h);
+    }
+
     /// The PROM's console: 1024 by 768, linear at 0x2000000, enabled.
     fn prom(reg: &mut [u32]) {
         reg[NORMAL_SIZE] = 0x40;
         reg[NORMAL_HEIGHT] = 0x0300_0000;
         reg[NORMAL_CTL] = 0x0200_0003;
         reg[MODE_WORDS] = 3;
+        window(reg, 1024, 768);
     }
 
     fn ram(mem: &[u8]) -> impl FnMut(u64, &mut [u8]) -> bool + '_ {
@@ -576,7 +605,7 @@ mod tests {
         reg[NORMAL_SIZE] |= 2 << 13;
         assert_eq!(geometry(&reg).0, MODE_BAD_DEPTH);
         reg[NORMAL_SIZE] = 0x40 | 0x10;
-        assert_eq!(geometry(&reg).1.width, 1024 + 512);
+        assert_eq!(geometry(&reg).1.width, 1024);
     }
 
     #[test]
@@ -586,6 +615,7 @@ mod tests {
         reg[NORMAL_HEIGHT] = 480 << 16;
         reg[NORMAL_CTL] = 0x86_9001;
         reg[MODE_WORDS] = 3;
+        window(&mut reg, 640, 480);
         let (code, mode, g) = geometry(&reg);
         assert_eq!(
             (code, mode.width, mode.height, mode.linear),
@@ -605,6 +635,7 @@ mod tests {
         // 32 bits a pixel: 0xRRGGBBxx, 256 pixels over 1024 bytes.
         reg[NORMAL_SIZE] = 0x40 | 2 << 13;
         reg[NORMAL_HEIGHT] = 2 << 16;
+        window(&mut reg, 256, 2);
         reg[MODE_WORDS] = 0x17;
         let mut mem = vec![0u8; 0x2000000 + 4096];
         mem[0x2000000..0x2000004].copy_from_slice(&0x1122_3300u32.to_le_bytes());
@@ -616,6 +647,7 @@ mod tests {
         reg[NORMAL_SIZE] = 0x40 | 1 << 13;
         reg[MODE_WORDS] = 0x1b;
         mem[0x2000000..0x2000004].copy_from_slice(&[0xfe, 0xff, 0x00, 0xf8]);
+        window(&mut reg, 512, 2);
         dst = vec![0u32; 512 * 2];
         sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
         assert_eq!((dst[0], dst[1]), (0x00ff_ffff, 0x00ff_0000));
@@ -700,23 +732,68 @@ mod tests {
         assert_eq!(dst[(3 * TILE_LINES + 4) * W + 6], 0x0003_0000);
     }
 
-    #[test]
-    fn partial_tile_column_is_a_multiple_of_32_bytes() {
-        let mut reg = block();
-        prom(&mut reg);
-        reg[NORMAL_SIZE] = 0x20 | 0x08;
-        reg[NORMAL_HEIGHT] = 4 << 16;
+    /// A linear frame over a bypassed gamma map, colours 1 to 3 as 1, 2, 3.
+    fn linear(reg: &mut [u32], size: u32, w: u32, h: u32) {
+        prom(reg);
+        reg[NORMAL_SIZE] = size;
+        reg[NORMAL_HEIGHT] = h << 16;
+        reg[NORMAL_CTL] = 0x0780_0003;
         reg[MODE_WORDS] |= 1 << 10;
-        reg[CMAP + 1] = 0x0900_0000;
-        let mut mem = vec![0u8; 0x2000000 + 2 * 512 * 4];
-        // Past the 768 visible bytes of line 0, and the start of line 1.
-        mem[0x2000000 + 768] = 1;
-        mem[0x2000000 + 1024] = 1;
-        let mut sc = Scanout::default();
-        let mut dst = vec![0u32; 768 * 4];
-        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
-        assert_eq!(dst.iter().filter(|p| **p != 0).count(), 1);
-        assert_eq!(dst[768], 0x0009_0000);
+        for i in 1..4 {
+            reg[CMAP + i] = (i as u32) << 24;
+        }
+        window(reg, w, h);
+    }
+
+    fn shown(reg: &[u32], mem: &[u8]) -> (Mode, Vec<u32>) {
+        let (code, mode, _) = geometry(reg);
+        assert_eq!(code, MODE_OK);
+        let mut dst = vec![0u32; (mode.width * mode.height) as usize];
+        Scanout::default().compose(reg, &mut ram(mem), &mut dst).unwrap();
+        (mode, dst)
+    }
+
+    #[test]
+    fn narrow_modes_are_fetched_at_the_tile_column_pitch() {
+        // Linux's 640 (rounded register), the firmware's 640 and 800 (exact
+        // register) and Linux's 800: all two columns, 1024 bytes a line.
+        for (size, w) in [(0x40, 640), (0x24, 640), (0x29, 800), (0x40, 800)] {
+            let mut reg = block();
+            linear(&mut reg, size, w, 480);
+            let mut mem = vec![0u8; 0x0780_0000 + 1024 * 480];
+            let at = |x: usize, y: usize| 0x0780_0000 + y * 1024 + x;
+            mem[at(w as usize - 1, 0)] = 1;
+            mem[at(w as usize, 0)] = 2;
+            mem[at(0, 1)] = 3;
+            let (mode, dst) = shown(&reg, &mem);
+            assert_eq!((mode.width, mode.height), (w, 480));
+            let w = w as usize;
+            assert_eq!((dst[w - 1], dst[w]), (0x0001_0000, 0x0003_0000));
+            assert!(!dst.contains(&0x0002_0000));
+        }
+    }
+
+    #[test]
+    fn timing_windows_decide_the_size_not_the_tile_registers() {
+        let mut reg = block();
+        // The registers say 640 by 480; the windows say 700 by 600.
+        linear(&mut reg, 0x24, 640, 480);
+        window(&mut reg, 700, 600);
+        let mut mem = vec![0u8; 0x0780_0000 + 1024 * 600];
+        mem[0x0780_0000 + 599 * 1024 + 699] = 1;
+        let (mode, dst) = shown(&reg, &mem);
+        assert_eq!((mode.width, mode.height), (700, 600));
+        assert_eq!(dst[700 * 600 - 1], 0x0001_0000);
+        // A window wider than the fetch pitch shows the pitch.
+        reg[NORMAL_SIZE] = 0x20;
+        window(&mut reg, 640, 480);
+        assert_eq!(geometry(&reg).1.width, 512);
+        // Windows that are off, or totals not yet written, show nothing.
+        reg[VPIXEN] = 0xff_ffff;
+        assert_eq!(geometry(&reg).0, MODE_BAD_SIZE);
+        window(&mut reg, 640, 480);
+        reg[TOTALS] = 0;
+        assert_eq!(geometry(&reg).0, MODE_BAD_SIZE);
     }
 
     #[test]
