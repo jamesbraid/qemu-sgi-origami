@@ -41,6 +41,7 @@
 #include "exec/page-protection.h"
 #include "hw/core/cpu.h"
 #include "exec/cpu-common.h"
+#include "exec/cputlb.h"
 #include "exec/cpu-interrupt.h"
 #include "exec/tb-flush.h"
 #include "hw/core/qdev-clock.h"
@@ -1407,11 +1408,22 @@ static int sn1_reset_notify_flag_changed(IOMMUMemoryRegion *iommu,
     return 0;
 }
 
+/* Only a filled memory reference needs a flush, as TCG's own notifier keeps. */
+static void sn1_reset_note_user(SN1NodeState *node, int index)
+{
+    if (index == SN1_RESET_MEMORY && current_cpu &&
+        current_cpu->cpu_index < node->reset_user_bits) {
+        set_bit_atomic(current_cpu->cpu_index, node->reset_users);
+    }
+}
+
 static IOMMUTLBEntry sn1_reset_translate(IOMMUMemoryRegion *iommu,
                                          hwaddr addr, IOMMUAccessFlags flags,
                                          int index)
 {
     SN1NodeState *node = container_of(iommu, SN1NodeState, reset_router);
+
+    sn1_reset_note_user(node, index);
 
     return (IOMMUTLBEntry) {
         .target_as = index == SN1_RESET_PROM ?
@@ -1423,21 +1435,38 @@ static IOMMUTLBEntry sn1_reset_translate(IOMMUMemoryRegion *iommu,
     };
 }
 
+static void sn1_reset_flush_cpu(CPUState *cpu, run_on_cpu_data data)
+{
+    tlb_flush(cpu);
+}
+
+/* TCG's notifier would flush from this thread; each CPU flushes its own. */
+static void sn1_reset_routers_unmap(SN1NodeState *node)
+{
+    unsigned int words = BITS_TO_LONGS(node->reset_user_bits);
+
+    if (!tcg_enabled()) {
+        return;
+    }
+    for (unsigned int i = 0; i < words; i++) {
+        unsigned long users = qatomic_xchg(&node->reset_users[i], 0);
+
+        while (users) {
+            int bit = ctzl(users);
+            CPUState *cpu = qemu_get_cpu(i * BITS_PER_LONG + bit);
+
+            users &= users - 1;
+            if (cpu) {
+                async_run_on_cpu(cpu, sn1_reset_flush_cpu, RUN_ON_CPU_NULL);
+            }
+        }
+    }
+}
+
 static void sn1_reset_local_unmap(SN1NodeState *node)
 {
-    IOMMUTLBEvent event = {
-        .type = IOMMU_NOTIFIER_UNMAP,
-        .entry = {
-            .target_as = &node->reset_claim_as,
-            .iova = 0,
-            .addr_mask = UINT64_MAX,
-            .perm = IOMMU_NONE,
-        },
-    };
-
     if (node->reset_router_ready) {
-        memory_region_notify_iommu(&node->reset_local_router,
-                                   SN1_RESET_MEMORY, event);
+        sn1_reset_routers_unmap(node);
     }
 }
 
@@ -1468,6 +1497,7 @@ static IOMMUTLBEntry sn1_reset_local_translate(IOMMUMemoryRegion *iommu,
         .perm = IOMMU_RW,
     };
 
+    sn1_reset_note_user(node, index);
     if (index == SN1_RESET_PROM) {
         return entry;
     }
@@ -1514,22 +1544,11 @@ static void sn1_reset_memory_commit(MemoryListener *listener)
 {
     SN1NodeState *node = container_of(listener, SN1NodeState,
                                       reset_memory_listener);
-    IOMMUTLBEvent event = {
-        .type = IOMMU_NOTIFIER_UNMAP,
-        .entry = {
-            .target_as = &node->reset_memory_as,
-            .iova = 0,
-            .addr_mask = UINT64_MAX,
-            .perm = IOMMU_NONE,
-        },
-    };
 
     if (node->reset_memory_changed) {
         node->reset_memory_changed = false;
-        memory_region_notify_iommu(&node->reset_router, SN1_RESET_MEMORY,
-                                    event);
-        /* This node's processors reach the same banks while it is 0. */
-        sn1_reset_local_unmap(node);
+        /* Both routers, since this node's processors reach the banks at 0. */
+        sn1_reset_routers_unmap(node);
     }
 }
 
@@ -1555,6 +1574,8 @@ static void sn1_node_map_reset(SN1NodeState *node, MemoryRegion *prom)
     address_space_init(&node->reset_prom_as, prom, "sn1.reset-prom");
     address_space_init(&node->reset_memory_as, &node->reset_memory,
                        "sn1.reset-memory");
+    node->reset_user_bits = MACHINE(qdev_get_machine())->smp.max_cpus;
+    node->reset_users = bitmap_new(node->reset_user_bits);
     node->reset_memory_listener = (MemoryListener) {
         .name = "sn1.reset-memory",
         .region_add = sn1_reset_memory_changed,
@@ -4243,6 +4264,7 @@ static void sn1_node_instance_finalize(Object *obj)
     g_free(node->prom_views);
     g_free(node->xbridge_widgets);
     g_free(node->pic_widgets);
+    g_free(node->reset_users);
     g_free(node->prom_view_names[0]);
     g_free(node->prom_view_names[1]);
 }
