@@ -13,10 +13,11 @@ config SGI_COBALT_TEST_FIXTURE
     depends on TEST_DEVICES && SGI_COBALT
     select APIC
 
+# The audio engine's logic is Rust.
 config SGI_LITHIUM
     bool
     default y
-    depends on I386
+    depends on I386 && HAVE_RUST
     select PCI
 
 # The x-lithium-test machine is a qtest fixture, so it is built with them only.
