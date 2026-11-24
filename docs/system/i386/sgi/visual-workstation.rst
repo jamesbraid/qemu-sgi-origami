@@ -973,6 +973,19 @@ for both kernels). Whether a real PIIX4 needs the special cycle is
 *unknown*. The power button raises ISA IRQ 9 when the enable bit is set
 (*approximation*).
 
+NT 4.0 reaches the HAL's power-off path only when the Winlogon value
+``PowerdownAfterShutdown`` under ``HKLM\SOFTWARE\Microsoft\Windows
+NT\CurrentVersion`` is ``1``. The installed system has ``0``, and Start >
+Shut Down then stops at "It is now safe to turn off your computer" with no
+write to the CMOS, ``0xfb5`` or ``0xf84`` (a trace of every region write, 150 s
+after the button). With ``1`` the same guest writes CMOS byte ``0x61`` =
+``0x5a``, ``0xfb5`` = ``0xbf`` and ``0xf84`` = ``0x2000`` and QEMU exits
+within about ten seconds (``visws320`` with one processor, NT 4.0 on SGI's
+HAL). The ``0xfb5`` write is the HAL's
+read-modify-write of bit 0, which it does below board revision ``0x20``; the
+model's revision ``0x11`` takes that branch and the latch reset value
+``0xbf`` already has the bit set (*software expectation*, HAL).
+
 The PIIX4's integrated 8254 timer, DMA controllers and DMA register ports,
 which the PROM initialises with writes to ports ``0x08``, ``0x0b``, ``0xd0``,
 ``0xd2``, ``0xd4`` and ``0xd6``, are the standard parts (*inferred*).
