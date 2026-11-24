@@ -95,6 +95,13 @@ typedef struct SGIHeadOps {
     void (*pre_update)(void *opaque);
 
     /*
+     * Optional: pre_update off the main loop, for a display-shm sample. True:
+     * started, and done() runs there when it ends; an update meanwhile waits.
+     */
+    bool (*pre_update_async)(void *opaque, void (*done)(void *done_opaque),
+                             void *done_opaque);
+
+    /*
      * A row of pixels between guest bytes and native plane words.
      * to_plane: src is guest bytes, dst is 'pixels' uint32_t native words.
      * Otherwise src is 'pixels' uint32_t native words and dst guest bytes.

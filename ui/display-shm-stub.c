@@ -28,6 +28,15 @@ void dshm_head_sample_start(DShmHead *h)
 {
 }
 
+void dshm_head_sample_defer(DShmHead *h)
+{
+}
+
+void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
+                             void *opaque)
+{
+}
+
 void dshm_head_changed(DShmHead *h, int first, int count)
 {
 }
