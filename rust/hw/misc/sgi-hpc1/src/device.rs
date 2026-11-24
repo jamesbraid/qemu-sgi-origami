@@ -9,14 +9,12 @@ use std::{
 };
 
 use bql::prelude::*;
-use common::{prelude::*, zeroable::Zeroable};
+use common::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
-use system::{
-    bindings::{self, device_endian, hwaddr, MemTxAttrs, MemTxResult},
-    prelude::*,
-};
+use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder};
+use system::{bindings::hwaddr, prelude::*};
 use util::prelude::*;
 
 use crate::{
@@ -28,23 +26,6 @@ use crate::{
 
 ::trace::include_trace!("hw_misc");
 
-/// `log_mask_ln!` drops all but its first fragment, because `rust_fwrite`
-/// returns 0 on success and `write_all` takes that for a failed write.
-macro_rules! log_ln {
-    ($mask:expr, $($arg:tt)*) => {{
-        let _: Log = $mask;
-        // SAFETY: qemu_loglevel is a plain flag word.
-        if unsafe { util::bindings::qemu_loglevel & ($mask as std::os::raw::c_uint) } != 0 {
-            if let Some(mut log) = util::log::LogGuard::new() {
-                let line = format!("{}\n", format_args!($($arg)*));
-                let _ = std::io::Write::write(&mut log, line.as_bytes());
-            }
-        }
-    }};
-}
-
-const MEMTX_OK: MemTxResult = 0;
-const MEMTX_ERROR: MemTxResult = 1;
 /// The most distinct accesses logged, so a polling loop cannot fill the log.
 const LOG_LIMIT: usize = 256;
 
@@ -234,18 +215,7 @@ impl Hpc1State {
     }
 
     unsafe fn init(mut this: ParentInit<Self>) {
-        let mut iomem = uninit_field_mut!(*this, iomem);
-        // SAFETY: the device is the region's owner and opaque, and outlives it.
-        unsafe {
-            bindings::memory_region_init_io(
-                iomem.as_mut_ptr().cast(),
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                &HPC1_OPS.0,
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                c"sgi-hpc1".as_ptr(),
-                WINDOW,
-            );
-        }
+        HPC1_OPS.init_io(&mut uninit_field_mut!(*this, iomem), c"sgi-hpc1", WINDOW);
         uninit_field_mut!(*this, regs).write(Default::default());
         uninit_field_mut!(*this, logged).write(Default::default());
         uninit_field_mut!(*this, scsi).write(Default::default());
@@ -303,61 +273,13 @@ impl Hpc1State {
     }
 }
 
-/// The memory API's raw ops: the builder cannot return `MEMTX_ERROR`.
-struct RawOps(bindings::MemoryRegionOps);
-
-// SAFETY: the table holds only function pointers and plain numbers.
-unsafe impl Sync for RawOps {}
-
-static HPC1_OPS: RawOps = RawOps({
-    let mut ops = bindings::MemoryRegionOps::ZERO;
-    ops.read_with_attrs = Some(hpc1_read);
-    ops.write_with_attrs = Some(hpc1_write);
-    ops.endianness = device_endian::DEVICE_BIG_ENDIAN;
-    // Registers are 32-bit slots, with byte and halfword lanes inside them.
-    ops.valid.min_access_size = 1;
-    ops.valid.max_access_size = 4;
-    ops.impl_.min_access_size = 1;
-    ops.impl_.max_access_size = 4;
-    ops
-});
-
-unsafe extern "C" fn hpc1_read(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: *mut u64,
-    size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Hpc1State>() };
-    match s.read(addr, size) {
-        Some(v) => {
-            // SAFETY: the memory core passes writable storage.
-            unsafe {
-                data.write(u64::from(v));
-            }
-            MEMTX_OK
-        }
-        None => MEMTX_ERROR,
-    }
-}
-
-unsafe extern "C" fn hpc1_write(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: u64,
-    size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Hpc1State>() };
-    if s.write(addr, size, data as u32) {
-        MEMTX_OK
-    } else {
-        MEMTX_ERROR
-    }
-}
+// Registers are 32-bit slots, with byte and halfword lanes inside them.
+static HPC1_OPS: AttrOps<Hpc1State> = AttrOpsBuilder::<Hpc1State>::new()
+    .read(&|s: &Hpc1State, addr, size| s.read(addr, size).map(u64::from))
+    .write(&|s: &Hpc1State, addr, data, size| s.write(addr, size, data as u32))
+    .valid_sizes(1, 4)
+    .impl_sizes(1, 4)
+    .build();
 
 /// Move up to `len` bytes of the SCSI chip's data through the channel and
 /// return how many moved; fewer means the channel stopped.

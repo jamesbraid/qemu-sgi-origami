@@ -1937,6 +1937,13 @@ rust/sgi-lg1-engine/src/vc1.rs
 rust/hw/misc/seeq8003/Cargo.toml
 rust/hw/misc/seeq8003/meson.build
 rust/hw/misc/seeq8003/src/lib.rs
+rust/sgi-dev-common/Cargo.toml
+rust/sgi-dev-common/meson.build
+rust/sgi-dev-common/src/dma.rs
+rust/sgi-dev-common/src/lib.rs
+rust/sgi-dev-common/src/log.rs
+rust/sgi-dev-common/src/mmio.rs
+rust/sgi-dev-common/src/timer.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak

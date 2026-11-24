@@ -3,10 +3,10 @@
 //! The HPC1's SCSI DMA channel, after docs/system/mips/sgi/hardware/hpc1.rst:
 //! it walks a descriptor chain for the WD33C93's bytes.
 
-use std::{cmp::min, ffi::c_void, ptr::addr_of};
+use std::cmp::min;
 
 use migration::prelude::*;
-use system::{bindings as sys, MEMTXATTRS_UNSPECIFIED};
+use sgi_dev_common::dma;
 
 use crate::{
     regs::{
@@ -15,9 +15,6 @@ use crate::{
     state::lane,
 };
 
-const MEMTX_OK: sys::MemTxResult = 0;
-/// A descriptor is three hardware words; a fourth in its slot is software's.
-const DESCRIPTOR: u64 = 12;
 /// Descriptors with no bytes in a row that one transfer follows before the
 /// channel gives up. The page names no limit; a real chain has none empty.
 const EMPTY_LIMIT: u32 = 16;
@@ -93,33 +90,15 @@ impl ScsiDma {
 
     /// Load the descriptor `next_desc` points to.
     fn fetch(&mut self, little: bool) -> Option<&'static str> {
-        let mut raw = [0u8; DESCRIPTOR as usize];
-        // SAFETY: `raw` holds the DESCRIPTOR bytes asked for.
-        let res = unsafe {
-            sys::address_space_read_full(
-                addr_of!(sys::address_space_memory),
-                u64::from(self.next_desc & ADDRESS),
-                MEMTXATTRS_UNSPECIFIED,
-                raw.as_mut_ptr().cast::<c_void>(),
-                DESCRIPTOR,
-            )
-        };
-        if res != MEMTX_OK {
+        let Some([w0, w1, w2]) = dma::descriptor(u64::from(self.next_desc & ADDRESS), little)
+        else {
             self.ctrl &= !ACTIVE;
             return Some("descriptor not readable");
-        }
-        let word = |i: usize| {
-            let b = [raw[4 * i], raw[4 * i + 1], raw[4 * i + 2], raw[4 * i + 3]];
-            if little {
-                u32::from_le_bytes(b)
-            } else {
-                u32::from_be_bytes(b)
-            }
         };
-        self.bc = word(0);
-        self.eochain = scsi_desc_w1::eochain::get(word(1)) != 0;
-        self.cbp = scsi_desc_w1::buffer::get(word(1));
-        self.next_desc = scsi_desc_w2::next::get(word(2));
+        self.bc = w0;
+        self.eochain = scsi_desc_w1::eochain::get(w1) != 0;
+        self.cbp = scsi_desc_w1::buffer::get(w1);
+        self.next_desc = scsi_desc_w2::next::get(w2);
         None
     }
 
@@ -159,28 +138,13 @@ impl ScsiDma {
             }
             empty = 0;
             let n = min(u64::from(self.bc & COUNT), (buf.len() - done) as u64);
-            // SAFETY: `buf[done..]` holds at least `n` bytes.
-            let res = unsafe {
-                let at = buf.as_mut_ptr().add(done).cast::<c_void>();
-                if to_memory {
-                    sys::address_space_write(
-                        addr_of!(sys::address_space_memory),
-                        u64::from(self.cbp),
-                        MEMTXATTRS_UNSPECIFIED,
-                        at,
-                        n,
-                    )
-                } else {
-                    sys::address_space_read_full(
-                        addr_of!(sys::address_space_memory),
-                        u64::from(self.cbp),
-                        MEMTXATTRS_UNSPECIFIED,
-                        at,
-                        n,
-                    )
-                }
+            let at = &mut buf[done..done + n as usize];
+            let ok = if to_memory {
+                dma::write(u64::from(self.cbp), at)
+            } else {
+                dma::read(u64::from(self.cbp), at)
             };
-            if res != MEMTX_OK {
+            if !ok {
                 self.ctrl &= !ACTIVE;
                 note = Some("buffer not accessible");
                 break;

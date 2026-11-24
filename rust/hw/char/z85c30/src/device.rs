@@ -3,43 +3,22 @@
 //! One Z85C30 as the Indigo's HPC1 wires it: sixteen bytes, one register to a
 //! 32-bit slot in the byte lane at offset 3, channel B at the low addresses.
 
-use std::{
-    ffi::{c_uint, c_void, CStr},
-    ptr::NonNull,
-};
+use std::ffi::CStr;
 
 use bql::prelude::*;
 use chardev::prelude::*;
-use common::{prelude::*, zeroable::Zeroable};
+use common::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
-use system::{
-    bindings::{self, device_endian, hwaddr, MemTxAttrs, MemTxResult},
-    prelude::*,
-};
+use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder, BackRef};
+use system::{bindings::hwaddr, prelude::*};
 use util::prelude::*;
 
 use crate::state::{Scc, A, B};
 
 ::trace::include_trace!("hw_char");
 
-/// `log_mask_ln!` drops all but its first fragment, because `rust_fwrite`
-/// returns 0 on success and `write_all` takes that for a failed write.
-macro_rules! log_ln {
-    ($mask:expr, $($arg:tt)*) => {{
-        let _: Log = $mask;
-        // SAFETY: qemu_loglevel is a plain flag word.
-        if unsafe { util::bindings::qemu_loglevel & ($mask as std::os::raw::c_uint) } != 0 {
-            if let Some(mut log) = util::log::LogGuard::new() {
-                let line = format!("{}\n", format_args!($($arg)*));
-                let _ = std::io::Write::write(&mut log, line.as_bytes());
-            }
-        }
-    }};
-}
-
-const MEMTX_OK: MemTxResult = 0;
 const BLOCK: u64 = 0x10;
 /// The byte lane of a register slot the controller answers in.
 const LANE: hwaddr = 3;
@@ -48,17 +27,13 @@ const LOGGED_LANE: u32 = 1 << 16;
 
 /// Hands a chardev's callbacks the chip and the channel they belong to.
 pub struct Port {
-    chip: NonNull<Z85c30State>,
+    chip: BackRef<Z85c30State>,
     channel: usize,
 }
 
-// SAFETY: `chip` is only dereferenced to a shared reference.
-unsafe impl Sync for Port {}
-
 impl Port {
     fn chip(&self) -> &Z85c30State {
-        // SAFETY: the chip owns its ports and outlives its chardev handlers.
-        unsafe { self.chip.as_ref() }
+        self.chip.get()
     }
 
     fn can_receive(&self) -> u32 {
@@ -177,25 +152,18 @@ impl Z85c30State {
     }
 
     unsafe fn init(mut this: ParentInit<Self>) {
-        let mut iomem = uninit_field_mut!(*this, iomem);
-        // SAFETY: the device is the region's owner and opaque, and outlives it.
-        unsafe {
-            bindings::memory_region_init_io(
-                iomem.as_mut_ptr().cast(),
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                &Z85C30_OPS.0,
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                c"z85c30".as_ptr(),
-                BLOCK,
-            );
-        }
+        Z85C30_OPS.init_io(&mut uninit_field_mut!(*this, iomem), c"z85c30", BLOCK);
         uninit_field_mut!(*this, state).write(Default::default());
         uninit_field_mut!(*this, irq).write(Default::default());
         uninit_field_mut!(*this, driven).write(Default::default());
         uninit_field_mut!(*this, logged).write(Default::default());
-        let chip = NonNull::new(this.as_ptr().cast_mut()).unwrap();
-        uninit_field_mut!(*this, ports)
-            .write([Port { chip, channel: B }, Port { chip, channel: A }]);
+        let chip = this.as_ptr();
+        // SAFETY: the chip owns its ports and outlives its chardev handlers.
+        let port = |channel| Port {
+            chip: unsafe { BackRef::new(chip) },
+            channel,
+        };
+        uninit_field_mut!(*this, ports).write([port(B), port(A)]);
     }
 
     fn post_init(&self) {
@@ -233,53 +201,16 @@ impl Z85c30State {
     }
 }
 
-/// The memory API's raw ops: the builder cannot return `MEMTX_ERROR`.
-struct RawOps(bindings::MemoryRegionOps);
-
-// SAFETY: the table holds only function pointers and plain numbers.
-unsafe impl Sync for RawOps {}
-
-static Z85C30_OPS: RawOps = RawOps({
-    let mut ops = bindings::MemoryRegionOps::ZERO;
-    ops.read_with_attrs = Some(z85c30_read);
-    ops.write_with_attrs = Some(z85c30_write);
-    ops.endianness = device_endian::DEVICE_BIG_ENDIAN;
-    // Every shipped access is a byte; a wider one bus-errors.
-    ops.valid.min_access_size = 1;
-    ops.valid.max_access_size = 1;
-    ops.impl_.min_access_size = 1;
-    ops.impl_.max_access_size = 1;
-    ops
-});
-
-unsafe extern "C" fn z85c30_read(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: *mut u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Z85c30State>() };
-    // SAFETY: the memory core passes writable storage.
-    unsafe {
-        data.write(u64::from(s.read(addr)));
-    }
-    MEMTX_OK
-}
-
-unsafe extern "C" fn z85c30_write(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Z85c30State>() };
-    s.write(addr, data as u8);
-    MEMTX_OK
-}
+// Every shipped access is a byte; a wider one bus-errors.
+static Z85C30_OPS: AttrOps<Z85c30State> = AttrOpsBuilder::<Z85c30State>::new()
+    .read(&|s: &Z85c30State, addr, _| Some(u64::from(s.read(addr))))
+    .write(&|s: &Z85c30State, addr, data, _| {
+        s.write(addr, data as u8);
+        true
+    })
+    .valid_sizes(1, 1)
+    .impl_sizes(1, 1)
+    .build();
 
 qom_isa!(Z85c30State: SysBusDevice, DeviceState, Object);
 

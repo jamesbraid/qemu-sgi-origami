@@ -94,6 +94,7 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
  "system",
  "trace",
  "util",
@@ -367,6 +368,17 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
+ "system",
+ "util",
+]
+
+[[package]]
+name = "sgi-dev-common"
+version = "0.1.0"
+dependencies = [
+ "common",
+ "qom",
  "system",
  "util",
 ]
@@ -380,6 +392,7 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
  "system",
  "trace",
  "util",
@@ -394,6 +407,7 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
  "system",
  "trace",
  "util",
@@ -412,6 +426,7 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
  "sgi-lg1-engine",
  "system",
  "trace",
@@ -431,6 +446,7 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
  "system",
  "trace",
  "util",
@@ -610,6 +626,7 @@ dependencies = [
  "hwcore",
  "migration",
  "qom",
+ "sgi-dev-common",
  "system",
  "trace",
  "util",

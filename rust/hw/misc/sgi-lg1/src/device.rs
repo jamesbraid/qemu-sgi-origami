@@ -6,62 +6,25 @@
 use std::{
     collections::HashSet,
     ffi::{c_int, c_uint, c_void, CStr},
-    pin::Pin,
-    ptr::NonNull,
 };
 
 use bql::prelude::*;
-use common::{prelude::*, zeroable::Zeroable};
+use common::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
+use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder, DeviceTimer};
 use sgi_lg1_engine::{Board, Config, Unimp, HEIGHT, STATE_BYTES, WIDTH, WINDOW};
-use system::{
-    bindings::{self, device_endian, hwaddr, MemTxAttrs, MemTxResult},
-    prelude::*,
-};
-use util::{
-    prelude::*,
-    timer::{Timer, CLOCK_VIRTUAL},
-};
+use system::{bindings::hwaddr, prelude::*};
+use util::{prelude::*, timer::CLOCK_VIRTUAL};
 
 ::trace::include_trace!("hw_misc");
 
-/// `log_mask_ln!` drops all but its first fragment, because `rust_fwrite`
-/// returns 0 on success and `write_all` takes that for a failed write.
-macro_rules! log_ln {
-    ($mask:expr, $($arg:tt)*) => {{
-        let _: Log = $mask;
-        // SAFETY: qemu_loglevel is a plain flag word.
-        if unsafe { util::bindings::qemu_loglevel & ($mask as std::os::raw::c_uint) } != 0 {
-            if let Some(mut log) = util::log::LogGuard::new() {
-                let line = format!("{}\n", format_args!($($arg)*));
-                let _ = std::io::Write::write(&mut log, line.as_bytes());
-            }
-        }
-    }};
-}
-
-const MEMTX_OK: MemTxResult = 0;
 /// The host-data port, RWAUX1's GO alias, where the pixel DMA's lines land.
 const HOST_DATA: u64 = 0x870;
 
 /// One retrace pulse for each frame, at 60 Hz: no source gives the monitor's rate.
 const RETRACE_NS: u64 = 1_000_000_000 / 60;
-
-/// Fires when the FIFO interrupt falls or the next retrace is due.
-pub struct Tick {
-    timer: Timer,
-    state: NonNull<Lg1State>,
-}
-
-// SAFETY: `state` is only dereferenced to a shared reference.
-unsafe impl Sync for Tick {}
-
-fn tick_cb(t: &Tick) {
-    // SAFETY: the device outlives its timer.
-    unsafe { t.state.as_ref() }.refresh();
-}
 
 /// The most distinct refused accesses logged, so a polling loop cannot fill the log.
 const LOG_LIMIT: usize = 256;
@@ -91,7 +54,8 @@ pub struct Lg1State {
     out: [InterruptSource; 2],
     fifo_high: BqlCell<bool>,
     next_retrace: BqlCell<u64>,
-    tick: Tick,
+    /// Fires when the FIFO interrupt falls or the next retrace is due.
+    tick: DeviceTimer<Lg1State>,
     #[property(rename = "board-rev", default = 1)]
     board_rev: u32,
     #[property(rename = "monitor-type", default = 0)]
@@ -187,22 +151,11 @@ impl Lg1State {
             || self.next_retrace.get(),
             |f| f.min(self.next_retrace.get()),
         );
-        self.tick.timer.modify_ns(next);
+        self.tick.modify_ns(next);
     }
 
     unsafe fn init(mut this: ParentInit<Self>) {
-        let mut iomem = uninit_field_mut!(*this, iomem);
-        // SAFETY: the device is the region's owner and opaque, and outlives it.
-        unsafe {
-            bindings::memory_region_init_io(
-                iomem.as_mut_ptr().cast(),
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                &LG1_OPS.0,
-                MaybeUninitField::parent_mut(&mut iomem).cast(),
-                c"sgi-lg1".as_ptr(),
-                WINDOW,
-            );
-        }
+        LG1_OPS.init_io(&mut uninit_field_mut!(*this, iomem), c"sgi-lg1", WINDOW);
         uninit_field_mut!(*this, snapshot).write([const { BqlCell::new(0) }; STATE_BYTES]);
         let blank = Board::new(Self::config(0, 0, 0));
         uninit_field_mut!(*this, board).write(BqlRefCell::new(blank));
@@ -211,18 +164,10 @@ impl Lg1State {
         uninit_field_mut!(*this, out).write(Default::default());
         uninit_field_mut!(*this, fifo_high).write(Default::default());
         uninit_field_mut!(*this, next_retrace).write(Default::default());
-        let state = this.as_ptr();
-        let mut tick = uninit_field_mut!(*this, tick);
-        let tick = tick.write(Tick {
-            // SAFETY: initialized just below, before it can be armed.
-            timer: unsafe { Timer::new() },
-            state: NonNull::new(state.cast_mut()).unwrap(),
-        });
         // SAFETY: the device is pinned in QOM memory.
-        let tick = unsafe { Pin::new_unchecked(tick) };
-        Timer::init_full(tick, None, CLOCK_VIRTUAL, Timer::NS, 0, tick_cb, |t| {
-            &mut t.timer
-        });
+        unsafe {
+            DeviceTimer::init(uninit_field_mut!(*this, tick), Self::refresh);
+        }
     }
 
     fn config(rev: u32, monitor: u32, vc1_rev: u32) -> Config {
@@ -335,53 +280,17 @@ unsafe extern "C" fn lg1_resolve(opaque: *mut c_void, line: c_uint, dst: *mut u3
         .resolve_row((line as usize).min(HEIGHT), out);
 }
 
-/// The memory API's raw ops, in 32-bit big-endian accesses only: shipped
-/// software never touches the board with another width.
-struct RawOps(bindings::MemoryRegionOps);
-
-// SAFETY: the table holds only function pointers and plain numbers.
-unsafe impl Sync for RawOps {}
-
-static LG1_OPS: RawOps = RawOps({
-    let mut ops = bindings::MemoryRegionOps::ZERO;
-    ops.read_with_attrs = Some(lg1_read);
-    ops.write_with_attrs = Some(lg1_write);
-    ops.endianness = device_endian::DEVICE_BIG_ENDIAN;
-    ops.valid.min_access_size = 4;
-    ops.valid.max_access_size = 4;
-    ops.impl_.min_access_size = 4;
-    ops.impl_.max_access_size = 4;
-    ops
-});
-
-unsafe extern "C" fn lg1_read(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: *mut u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Lg1State>() };
-    // SAFETY: the memory core passes writable storage.
-    unsafe {
-        data.write(u64::from(s.read(addr)));
-    }
-    MEMTX_OK
-}
-
-unsafe extern "C" fn lg1_write(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<Lg1State>() };
-    s.write(addr, data as u32);
-    MEMTX_OK
-}
+/// 32-bit big-endian accesses only: shipped software never touches the board
+/// with another width.
+static LG1_OPS: AttrOps<Lg1State> = AttrOpsBuilder::<Lg1State>::new()
+    .read(&|s: &Lg1State, addr, _| Some(u64::from(s.read(addr))))
+    .write(&|s: &Lg1State, addr, data, _| {
+        s.write(addr, data as u32);
+        true
+    })
+    .valid_sizes(4, 4)
+    .impl_sizes(4, 4)
+    .build();
 
 qom_isa!(Lg1State: SysBusDevice, DeviceState, Object);
 

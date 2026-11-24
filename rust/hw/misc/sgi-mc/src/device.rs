@@ -3,26 +3,19 @@
 //! SGI MC memory controller of the Indigo R4000 (see hardware/mc.rst): the
 //! register window, the SIMM bank decode, the RPSS counter and the graphics DMA.
 
-use std::{
-    ffi::{c_uint, c_void, CStr},
-    pin::Pin,
-    ptr::{addr_of, NonNull},
-};
+use std::ffi::{c_void, CStr};
 
 use bql::prelude::*;
-use common::{prelude::*, Zeroable};
+use common::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
+use sgi_dev_common::{dma, log_ln, AttrOps, AttrOpsBuilder, DeviceTimer};
 use system::{
-    bindings::{self as sys, device_endian, hwaddr, MemTxAttrs, MemTxResult},
+    bindings::{self as sys, hwaddr},
     prelude::*,
-    MEMTXATTRS_UNSPECIFIED,
 };
-use util::{
-    prelude::*,
-    timer::{Timer, CLOCK_VIRTUAL},
-};
+use util::{prelude::*, timer::CLOCK_VIRTUAL};
 
 use crate::{
     banks::{self, Piece, Word, MAX_PIECES, MAX_WINDOW, MIB},
@@ -32,24 +25,6 @@ use crate::{
 };
 
 ::trace::include_trace!("hw_misc");
-
-/// `log_mask_ln!` drops all but its first fragment, because `rust_fwrite`
-/// returns 0 on success and `write_all` takes that for a failed write.
-macro_rules! log_ln {
-    ($mask:expr, $($arg:tt)*) => {{
-        let _: Log = $mask;
-        // SAFETY: qemu_loglevel is a plain flag word.
-        if unsafe { util::bindings::qemu_loglevel & ($mask as std::os::raw::c_uint) } != 0 {
-            if let Some(mut log) = util::log::LogGuard::new() {
-                let line = format!("{}\n", format_args!($($arg)*));
-                let _ = std::io::Write::write(&mut log, line.as_bytes());
-            }
-        }
-    }};
-}
-
-const MEMTX_OK: MemTxResult = 0;
-const MEMTX_ERROR: MemTxResult = 1;
 
 /// Physical base of the register window, for the address latched on an error.
 const WINDOW_BASE: u64 = 0x1fa0_0000;
@@ -309,20 +284,6 @@ struct Bank {
     piece: [MemoryRegion; MAX_PIECES],
 }
 
-/// Runs the next slice of a graphics DMA transfer.
-pub struct GdmaTimer {
-    timer: Timer,
-    state: NonNull<SgiMcState>,
-}
-
-// SAFETY: `state` is only dereferenced to a shared reference.
-unsafe impl Sync for GdmaTimer {}
-
-fn gdma_timer_cb(t: &GdmaTimer) {
-    // SAFETY: the device outlives its timer.
-    unsafe { t.state.as_ref() }.gdma_slice();
-}
-
 /// A board's side of the engine's GIO transactions, registered by the machine.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -357,7 +318,8 @@ pub struct SgiMcState {
     regs: Migratable<BqlRefCell<Regs>>,
     outs: [InterruptSource; OUT_COUNT],
     ram: BqlCell<*mut sys::MemoryRegion>,
-    gdma_timer: GdmaTimer,
+    /// Runs the next slice of a graphics DMA transfer.
+    gdma_timer: DeviceTimer<SgiMcState>,
     targets: BqlRefCell<Vec<Target>>,
     /// One line of a transfer, kept to save allocating for each.
     line: BqlRefCell<Vec<u8>>,
@@ -622,7 +584,7 @@ impl SgiMcState {
     }
 
     fn gdma_arm(&self, ns: u64) {
-        self.gdma_timer.timer.modify_ns(Self::now() + ns);
+        self.gdma_timer.modify_ns(Self::now() + ns);
     }
 
     /// Start a transfer from the registers; a feature nothing models is refused.
@@ -633,7 +595,7 @@ impl SgiMcState {
         if let Some(what) = p.unsupported() {
             r.set_engine(e);
             drop(r);
-            self.gdma_timer.timer.delete();
+            self.gdma_timer.delete();
             self.dma_unimp(what);
             return;
         }
@@ -653,7 +615,7 @@ impl SgiMcState {
             if e.running {
                 e.running = false;
                 r.set_engine(e);
-                self.gdma_timer.timer.delete();
+                self.gdma_timer.delete();
             }
         } else if !e.running {
             if e.lines_left > 0 {
@@ -778,7 +740,8 @@ impl SgiMcState {
         }
     }
 
-    fn sink_access(&self, base: u64, addr: hwaddr) -> MemTxResult {
+    /// An access to memory with no valid bank always bus-errors.
+    fn sink_access(&self, base: u64, addr: hwaddr) {
         if !self.dma_active.get() {
             log_ln!(
                 Log::GuestError,
@@ -787,7 +750,16 @@ impl SgiMcState {
             );
             self.latch_error(base + addr);
         }
-        MEMTX_ERROR
+    }
+
+    /// An access in the overlap of two valid banks always bus-errors.
+    fn overlap_access(&self, what: &str, addr: hwaddr) {
+        if !self.dma_active.get() {
+            log_ln!(
+                Log::GuestError,
+                "sgi-mc: {what} in overlapping banks at {addr:#x}"
+            );
+        }
     }
 
     fn init_regions(&self) -> util::Result<()> {
@@ -817,16 +789,16 @@ impl SgiMcState {
             sys::memory_region_init_io(
                 self.iomem.as_mut_ptr(),
                 owner,
-                &REG_OPS,
+                REG_OPS.raw(),
                 opaque,
                 c"sgi-mc.regs".as_ptr(),
                 WINDOW_SIZE,
             );
             for (i, (mr, w)) in self.sink.iter().zip([LOW_WINDOW, HIGH_WINDOW]).enumerate() {
                 let ops = if i == 0 {
-                    &SINK_LOW_OPS
+                    SINK_LOW_OPS.raw()
                 } else {
-                    &SINK_HIGH_OPS
+                    SINK_HIGH_OPS.raw()
                 };
                 sys::memory_region_init_io(
                     mr.as_mut_ptr(),
@@ -851,7 +823,7 @@ impl SgiMcState {
                 sys::memory_region_init_io(
                     bank.empty.as_mut_ptr(),
                     owner,
-                    &EMPTY_OPS,
+                    EMPTY_OPS.raw(),
                     opaque,
                     name(format!("sgi-mc.bank{n}-empty")).as_ptr(),
                     MAX_WINDOW,
@@ -874,7 +846,7 @@ impl SgiMcState {
                 sys::memory_region_init_io(
                     ov.as_mut_ptr(),
                     owner,
-                    &OVERLAP_OPS,
+                    OVERLAP_OPS.raw(),
                     opaque,
                     name(format!("sgi-mc.overlap{i}")).as_ptr(),
                     4 * MIB,
@@ -891,24 +863,10 @@ impl SgiMcState {
         uninit_field_mut!(*this, outs).write(Default::default());
         uninit_field_mut!(*this, targets).write(Default::default());
         uninit_field_mut!(*this, line).write(Default::default());
-        let state = this.as_ptr();
-        let mut gdma = uninit_field_mut!(*this, gdma_timer);
-        let gdma = gdma.write(GdmaTimer {
-            // SAFETY: initialized just below, before it can be armed.
-            timer: unsafe { Timer::new() },
-            state: NonNull::new(state.cast_mut()).unwrap(),
-        });
         // SAFETY: the device is pinned in QOM memory.
-        let gdma = unsafe { Pin::new_unchecked(gdma) };
-        Timer::init_full(
-            gdma,
-            None,
-            CLOCK_VIRTUAL,
-            Timer::NS,
-            0,
-            gdma_timer_cb,
-            |t| &mut t.timer,
-        );
+        unsafe {
+            DeviceTimer::init(uninit_field_mut!(*this, gdma_timer), Self::gdma_slice);
+        }
     }
 
     fn post_init(&self) {
@@ -923,7 +881,7 @@ impl SgiMcState {
     }
 
     fn reset_hold(&self, _type: ResetType) {
-        self.gdma_timer.timer.delete();
+        self.gdma_timer.delete();
         let mut r = self.regs.borrow_mut();
         r.reset(Self::now());
         let cfg = r.memcfg;
@@ -957,176 +915,61 @@ impl SgiMcState {
 
 /// Register window: 32-bit big-endian accesses only; other widths are refused
 /// by the memory core.
-unsafe extern "C" fn reg_read(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: *mut u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<SgiMcState>() };
-    match s.read(addr) {
-        Some(v) => {
-            // SAFETY: the memory core passes writable storage.
-            unsafe {
-                data.write(u64::from(v));
-            }
-            MEMTX_OK
-        }
-        None => MEMTX_ERROR,
-    }
-}
+static REG_OPS: AttrOps<SgiMcState> = AttrOpsBuilder::<SgiMcState>::new()
+    .read(&|s: &SgiMcState, addr, _| s.read(addr).map(u64::from))
+    .write(&|s: &SgiMcState, addr, data, _| s.write(addr, data as u32))
+    .valid_sizes(4, 4)
+    .impl_sizes(4, 4)
+    .build();
 
-unsafe extern "C" fn reg_write(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    data: u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<SgiMcState>() };
-    if s.write(addr, data as u32) {
-        MEMTX_OK
-    } else {
-        MEMTX_ERROR
-    }
-}
-
-unsafe extern "C" fn sink_read(
-    opaque: *mut c_void,
-    base: u64,
-    addr: hwaddr,
-    data: *mut u64,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    let s = unsafe { &*opaque.cast::<SgiMcState>() };
-    // SAFETY: the memory core passes writable storage.
-    unsafe {
-        data.write(0);
-    }
-    s.sink_access(base, addr)
+/// Memory-like windows take any width up to 8 bytes, in pieces of up to 4.
+const fn ram_like() -> AttrOpsBuilder<SgiMcState> {
+    AttrOpsBuilder::<SgiMcState>::new()
+        .valid_sizes(1, 8)
+        .impl_sizes(1, 4)
 }
 
 macro_rules! sink_ops {
-    ($ops:ident, $read:ident, $write:ident, $window:expr) => {
-        unsafe extern "C" fn $read(
-            opaque: *mut c_void,
-            addr: hwaddr,
-            data: *mut u64,
-            _size: c_uint,
-            _attrs: MemTxAttrs,
-        ) -> MemTxResult {
-            // SAFETY: the region was created with the device as its opaque
-            // and QEMU passes a valid data pointer.
-            unsafe { sink_read(opaque, $window.0, addr, data) }
-        }
-
-        unsafe extern "C" fn $write(
-            opaque: *mut c_void,
-            addr: hwaddr,
-            _data: u64,
-            _size: c_uint,
-            _attrs: MemTxAttrs,
-        ) -> MemTxResult {
-            // SAFETY: the region was created with the device as its opaque.
-            unsafe { &*opaque.cast::<SgiMcState>() }.sink_access($window.0, addr)
-        }
-
-        static $ops: sys::MemoryRegionOps = ram_like_ops($read, $write);
+    ($window:expr) => {
+        ram_like()
+            .read(&|s: &SgiMcState, addr, _| {
+                s.sink_access($window.0, addr);
+                None
+            })
+            .write(&|s: &SgiMcState, addr, _, _| {
+                s.sink_access($window.0, addr);
+                false
+            })
+            .build()
     };
 }
 
-sink_ops!(SINK_LOW_OPS, sink_low_read, sink_low_write, LOW_WINDOW);
-sink_ops!(SINK_HIGH_OPS, sink_high_read, sink_high_write, HIGH_WINDOW);
+static SINK_LOW_OPS: AttrOps<SgiMcState> = sink_ops!(LOW_WINDOW);
+static SINK_HIGH_OPS: AttrOps<SgiMcState> = sink_ops!(HIGH_WINDOW);
 
 /// A valid bank window nothing is fitted behind: reads zero, drops writes.
-unsafe extern "C" fn empty_read(
-    _opaque: *mut c_void,
-    addr: hwaddr,
-    data: *mut u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    trace::trace_sgi_mc_empty_access(addr, 0);
-    // SAFETY: the memory core passes writable storage.
-    unsafe {
-        data.write(0);
-    }
-    MEMTX_OK
-}
-
-unsafe extern "C" fn empty_write(
-    _opaque: *mut c_void,
-    addr: hwaddr,
-    _data: u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    trace::trace_sgi_mc_empty_access(addr, 1);
-    MEMTX_OK
-}
+static EMPTY_OPS: AttrOps<SgiMcState> = ram_like()
+    .read(&|_: &SgiMcState, addr, _| {
+        trace::trace_sgi_mc_empty_access(addr, 0);
+        Some(0)
+    })
+    .write(&|_: &SgiMcState, addr, _, _| {
+        trace::trace_sgi_mc_empty_access(addr, 1);
+        true
+    })
+    .build();
 
 /// The overlap of two valid banks: no access completes.
-unsafe extern "C" fn overlap_read(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    _data: *mut u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    if !unsafe { &*opaque.cast::<SgiMcState>() }.dma_active.get() {
-        log_ln!(
-            Log::GuestError,
-            "sgi-mc: read in overlapping banks at {addr:#x}"
-        );
-    }
-    MEMTX_ERROR
-}
-
-unsafe extern "C" fn overlap_write(
-    opaque: *mut c_void,
-    addr: hwaddr,
-    _data: u64,
-    _size: c_uint,
-    _attrs: MemTxAttrs,
-) -> MemTxResult {
-    // SAFETY: the region was created with the device as its opaque.
-    if !unsafe { &*opaque.cast::<SgiMcState>() }.dma_active.get() {
-        log_ln!(
-            Log::GuestError,
-            "sgi-mc: write in overlapping banks at {addr:#x}"
-        );
-    }
-    MEMTX_ERROR
-}
-
-const fn ram_like_ops(
-    read: unsafe extern "C" fn(*mut c_void, hwaddr, *mut u64, c_uint, MemTxAttrs) -> MemTxResult,
-    write: unsafe extern "C" fn(*mut c_void, hwaddr, u64, c_uint, MemTxAttrs) -> MemTxResult,
-) -> sys::MemoryRegionOps {
-    let mut ops = sys::MemoryRegionOps::ZERO;
-    ops.read_with_attrs = Some(read);
-    ops.write_with_attrs = Some(write);
-    ops.endianness = device_endian::DEVICE_BIG_ENDIAN;
-    ops.valid.min_access_size = 1;
-    ops.valid.max_access_size = 8;
-    ops.impl_.min_access_size = 1;
-    ops.impl_.max_access_size = 4;
-    ops
-}
-
-static REG_OPS: sys::MemoryRegionOps = {
-    let mut ops = ram_like_ops(reg_read, reg_write);
-    ops.valid.min_access_size = 4;
-    ops.valid.max_access_size = 4;
-    ops.impl_.min_access_size = 4;
-    ops
-};
-static EMPTY_OPS: sys::MemoryRegionOps = ram_like_ops(empty_read, empty_write);
-static OVERLAP_OPS: sys::MemoryRegionOps = ram_like_ops(overlap_read, overlap_write);
+static OVERLAP_OPS: AttrOps<SgiMcState> = ram_like()
+    .read(&|s: &SgiMcState, addr, _| {
+        s.overlap_access("read", addr);
+        None
+    })
+    .write(&|s: &SgiMcState, addr, _, _| {
+        s.overlap_access("write", addr);
+        false
+    })
+    .build();
 
 qom_isa!(SgiMcState: SysBusDevice, DeviceState, Object);
 
@@ -1250,31 +1093,11 @@ impl Bus for McBus<'_> {
     }
 
     fn read(&mut self, phys: u64, buf: &mut [u8]) -> bool {
-        // SAFETY: `buf` is valid for its length for the call.
-        let res = unsafe {
-            sys::address_space_read_full(
-                addr_of!(sys::address_space_memory),
-                phys,
-                MEMTXATTRS_UNSPECIFIED,
-                buf.as_mut_ptr().cast::<c_void>(),
-                buf.len() as hwaddr,
-            )
-        };
-        res == MEMTX_OK
+        dma::read(phys, buf)
     }
 
     fn write(&mut self, phys: u64, buf: &[u8]) -> bool {
-        // SAFETY: `buf` is valid for its length for the call.
-        let res = unsafe {
-            sys::address_space_write(
-                addr_of!(sys::address_space_memory),
-                phys,
-                MEMTXATTRS_UNSPECIFIED,
-                buf.as_ptr().cast::<c_void>(),
-                buf.len() as hwaddr,
-            )
-        };
-        res == MEMTX_OK
+        dma::write(phys, buf)
     }
 
     fn gio_write(&mut self, adr: u32, data: &[u8]) -> bool {
