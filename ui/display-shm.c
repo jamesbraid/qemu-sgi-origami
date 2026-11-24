@@ -916,8 +916,8 @@ static void run_sample(DShmHead *h, bool numbered)
         h->ops->sample(h->opaque);
     }
     h->sample_open = false;
-    if (h->gpu_pending) {
-        /* a GPU draw is out: its publish ends the sample */
+    if (h->gpu_pending || h->deferred) {
+        /* a GPU draw or the source's own work is out: its end ends it */
         h->in_sample = false;
         return;
     }
@@ -927,10 +927,38 @@ static void run_sample(DShmHead *h, bool numbered)
     h->in_sample = false;
 }
 
+void dshm_head_sample_defer(DShmHead *h)
+{
+    if (h && h->d && h->in_sample) {
+        h->deferred = true;
+    }
+}
+
+void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
+                             void *opaque)
+{
+    /* A mode change or the head's removal discarded the sample meanwhile. */
+    if (!h || !h->d || !h->deferred) {
+        return;
+    }
+    h->deferred = false;
+    h->in_sample = true;
+    finish(opaque);
+    h->sample_open = false;
+    if (h->completed_seq != h->sample_seq) {
+        finish_sample(h);
+    }
+    h->in_sample = false;
+    if (h->bh && qatomic_read(&h->unsampled) && dshm_head_demand(h)) {
+        qemu_bh_schedule(h->bh);
+    }
+}
+
 void dshm_head_do_sample(DShmHead *h)
 {
     /* a sample may drop the big lock to wait: do not start one inside it */
-    if (!h->present || h->held || h->in_sample || h->gpu_pending) {
+    if (!h->present || h->held || h->in_sample || h->gpu_pending ||
+        h->deferred) {
         return;
     }
     if (h->hold_armed) {
@@ -2132,6 +2160,7 @@ void dshm_head_set_mode(DShmHead *h, uint32_t width, uint32_t height,
     h->held = false;
     h->completed_seq = h->sample_seq;
     h->gpu_pending = 0;
+    h->deferred = false;
     h->waiting_retrace = false;
     if (h->idx == UINT_MAX) {
         return;
@@ -2224,6 +2253,7 @@ void dshm_head_remove(DShmHead *h)
     h->opaque = NULL;
     h->gpu_ops = NULL;
     h->gpu_pending = 0;
+    h->deferred = false;
     if (h->idx == UINT_MAX || !h->present) {
         return;
     }

@@ -64,6 +64,11 @@ void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
 void dshm_head_marked(DShmHead *h);
 /* Sampling step 2: the flag clears before the marks are read. */
 void dshm_head_sample_start(DShmHead *h);
+/* From the sample hook: the sample then ends in dshm_head_sample_resume(). */
+void dshm_head_sample_defer(DShmHead *h);
+/* Main loop: run finish() as the rest of the deferred sample, then end it. */
+void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
+                             void *opaque);
 /* Lines first .. first + count - 1 differed from the reference frame. */
 void dshm_head_changed(DShmHead *h, int first, int count);
 /* Lines the sample produced, for the statistics. */

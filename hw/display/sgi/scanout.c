@@ -271,15 +271,14 @@ static bool sgi_scanout_resolve_published(SGIScanout *s, unsigned long line)
     return false;
 }
 
-void sgi_scanout_update(SGIScanout *s)
+/* An update after the family's pre_update: resolve the dirty lines. */
+static void sgi_scanout_resolve_dirty(void *opaque)
 {
+    SGIScanout *s = opaque;
     unsigned long h, y, end;
     unsigned resolved = 0, changed = 0;
     bool published;
 
-    if (s->ops->pre_update) {
-        s->ops->pre_update(s->opaque);
-    }
     if (!s->frame) {
         return;
     }
@@ -323,6 +322,14 @@ void sgi_scanout_update(SGIScanout *s)
         s->cursor_drawn_first = first;
         s->cursor_drawn_last = last;
     }
+}
+
+void sgi_scanout_update(SGIScanout *s)
+{
+    if (s->ops->pre_update) {
+        s->ops->pre_update(s->opaque);
+    }
+    sgi_scanout_resolve_dirty(s);
 }
 
 static void sgi_scanout_host_cursor(SGIScanout *s)
@@ -628,12 +635,24 @@ static void sgi_scanout_gpu_sample(SGIScanout *s)
     }
 }
 
+static void sgi_scanout_dshm_composed(void *opaque)
+{
+    SGIScanout *s = opaque;
+
+    dshm_head_sample_resume(s->dshm, sgi_scanout_resolve_dirty, s);
+}
+
 static void sgi_scanout_dshm_sample(void *opaque)
 {
     SGIScanout *s = opaque;
 
     if (s->gpu && s->frame && s->gpu->ops->usable(s->gpu->opaque)) {
         sgi_scanout_gpu_sample(s);
+        return;
+    }
+    if (s->ops->pre_update_async &&
+        s->ops->pre_update_async(s->opaque, sgi_scanout_dshm_composed, s)) {
+        dshm_head_sample_defer(s->dshm);
         return;
     }
     sgi_scanout_update(s);

@@ -268,6 +268,7 @@ struct DShmHead {
     bool lend_off;              /* the source cannot lend GPU images now */
     uint32_t gpu_next_id;
     uint32_t gpu_pending;       /* the image whose draw ends the sample */
+    bool deferred;              /* the source finishes the sample later */
     bool waiting_retrace;
     QEMUBH *bh;
     unsigned skipped;
