@@ -371,6 +371,11 @@ static void wiring_ethernet(const void *data)
     port_write(qts, cfg(1, 3, 0, 0x04), 0x0006);
     qtest_writeb(qts, MEM_A + 3, 0x02);     /* software interrupt */
     g_assert_cmphex(lines(qts), ==, 1 << 3);
+    /* Windows' ISR ignores an interrupt while the mask byte reads nonzero. */
+    g_assert_cmphex(qtest_readl(qts, MEM_A) >> 24, ==, 0);
+    qtest_writeb(qts, MEM_A + 3, 0x03);
+    g_assert_cmphex(qtest_readb(qts, MEM_A + 3), ==, 0x01);
+    qtest_writeb(qts, MEM_A + 3, 0x02);
     qtest_writeb(qts, MEM_A + 1, 0x04);     /* acknowledge */
     g_assert_cmphex(lines(qts), ==, 0);
     /* The USB function uses pin D, which bridge B routes to entry 7. */

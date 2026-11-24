@@ -465,6 +465,14 @@ register range, a 1 MiB range and 32 I/O ports (*observed*). SGI's driver
 matches PCI 8086:1229 revisions 1 and 2 (*software expectation*). The
 Ethernet's INTA is Cobalt line 3.
 
+The model is QEMU's stock ``i82557b`` with one change: the software interrupt
+bit in byte 3 of the control block reads back as 0, in both the memory and the
+I/O window. Windows 2000's Intel driver (``e100bnt5.sys``) tests its interrupt
+by setting that bit, and its interrupt routine ignores any interrupt while
+byte 3 reads nonzero (*software expectation*), so the stock model, which
+stores the bit, left the card at "cannot start (Code 10)". That a real chip
+reads the bit as 0 is *inferred* from the driver working on one.
+
 **Bridge B, bus 0.** The PIIX4 is device 4 (*software expectation*). Its
 functions are the ISA bridge (function 0), the power management function
 (function 3), the USB controller (function 2, pin D) and IDE
