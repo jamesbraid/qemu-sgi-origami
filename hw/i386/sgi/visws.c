@@ -30,10 +30,12 @@
 #include "net/net.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
+#include "system/kvm.h"
 #include "system/reset.h"
 #include "system/system.h"
 #include "qemu/datadir.h"
 #include "cpu.h"
+#include "kvm/kvm_i386.h"
 #include "pc87307.h"
 #include "sgi-piix4.h"
 #include "sgi-piix4-regs.h"
@@ -479,7 +481,13 @@ static void visws_reset(MachineState *machine, ResetType type)
     qemu_devices_reset(type);
     /* The local APICs reset after the devices, as on the PC. */
     CPU_FOREACH(cs) {
-        x86_cpu_after_reset(X86_CPU(cs));
+        X86CPU *cpu = X86_CPU(cs);
+
+        x86_cpu_after_reset(cpu);
+        /* KVM ignores a start-up IPI until an INIT; the PROM sends no INIT. */
+        if (kvm_enabled() && !cpu_is_bsp(cpu)) {
+            kvm_arch_do_init_vcpu(cpu);
+        }
     }
 }
 

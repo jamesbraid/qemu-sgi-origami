@@ -606,12 +606,13 @@ static const uint8_t wake_stub[] = {
 #define ENTRY(i) (0x1e02 + 20 * (i))
 
 /* Returns the boot processor's ECX: what was left of the spin for 0xaa. */
-static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin)
+static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin,
+                              const char *accel)
 {
     g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
     g_autofree char *path = g_strdup_printf("%s/wake.bin", tmp_dir);
-    g_autofree char *args = g_strdup_printf(NO_NIC "-smp %u -accel tcg "
-                                            "-bios %s", cpus, path);
+    g_autofree char *args = g_strdup_printf(NO_NIC "-smp %u -accel %s "
+                                            "-bios %s", cpus, accel, path);
     QTestState *qts;
     uint32_t sig[2];
     g_autofree char *regs = NULL;
@@ -656,8 +657,8 @@ static void smp_wake(const void *data)
         g_test_skip("no TCG");
         return;
     }
-    smp_wake_boot(data, 1, 0x01000000);
-    smp_wake_boot(data, 2, 0x01000000);
+    smp_wake_boot(data, 1, 0x01000000, "tcg");
+    smp_wake_boot(data, 2, 0x01000000, "tcg");
 }
 
 /*
@@ -670,7 +671,17 @@ static void smp_wake_prompt(const void *data)
         g_test_skip("no TCG");
         return;
     }
-    g_assert_cmphex(smp_wake_boot(data, 2, 0x100000), !=, 0);
+    g_assert_cmphex(smp_wake_boot(data, 2, 0x100000, "tcg"), !=, 0);
+}
+
+/* KVM ignores a start-up IPI until an INIT, which the PROM never sends. */
+static void smp_wake_kvm(const void *data)
+{
+    if (!qtest_has_accel("kvm") || access("/dev/kvm", R_OK | W_OK)) {
+        g_test_skip("no KVM");
+        return;
+    }
+    smp_wake_boot(data, 2, 0x01000000, "kvm");
 }
 
 /* A processor model with no local APIC leaves the ICR address unclaimed. */
@@ -827,6 +838,7 @@ int main(int argc, char **argv)
         { "usb-frame-list", usb_frame_list_survives_reset },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
         { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
+        { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
         { "port61-refresh", port61_refresh_toggles },
     };
