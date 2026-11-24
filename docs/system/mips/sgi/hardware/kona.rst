@@ -474,10 +474,11 @@ strobe are described after the table.
 
 Any other offset reads zero and drops writes; the engine's dropped and
 refused accesses reach the QEMU log under ``-d unimp,guest_errors``.
-Accessing the interrupt-cause register drains queued completion reasons: the
-access usually posts the next waiting reason before it answers, when the worker
-is between stores, and otherwise the worker posts it a moment after, an
-*approximation* of the timing, which no source gives.
+Accessing the interrupt-cause register drains queued completion reasons: when
+the worker has run every store the access posts the next waiting reason before
+it answers, waiting for the worker to end its run if it must, and otherwise the
+worker posts it a moment after, an *approximation* of the timing, which no
+source gives.
 
 The widget control register's bits 25:22 give the widget a pipe's DMA and
 interrupt packets go to (*software expectation*, from the pipe-manager
