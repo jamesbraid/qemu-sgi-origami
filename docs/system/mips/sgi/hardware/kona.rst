@@ -879,7 +879,11 @@ sent them, whose map names that processor's slot (:ref:`sgi-hub-graphics`).
 The shell names the Hub of each store to the engine by a number it assigns
 in order of first use, and the engine returns the credits tagged with that
 number, which the shell turns back into the Hub; a store with no sender, a
-qtest's, is not charged and settles to the ``pi`` link.
+qtest's, is not charged and settles to the ``pi`` link. The shell tells
+that Hub the credit is owed when it is charged and repays it when the
+engine returns it, so a Hub that has its map entry rewritten meanwhile
+settles it, an *approximation* rated on the Hub page
+(:ref:`sgi-hub-graphics`); a board reset cancels what is owed.
 
 The engine keeps the credits it holds per Hub and returns one per charged
 store once the words the store carried are taken: at once for a word a framer
