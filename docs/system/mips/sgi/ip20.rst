@@ -15,7 +15,8 @@ controller and timer (:doc:`hardware/int2`) and the serial controllers
 SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`) and the
 Ethernet controller with the HPC1's Ethernet channels
 (:doc:`hardware/seeq8003`). An Entry graphics board can be fitted
-(:doc:`hardware/lg1`). Most of its I/O controller is not modelled: its
+(:doc:`hardware/lg1`). The keyboard and mouse are serial devices on the first
+controller (:doc:`hardware/kbd-mouse`). Most of its I/O controller is not modelled: its
 address ranges answer through logging placeholders, so the PROM runs until it
 first needs one of them.
 This page is the hardware contract the machine model in
@@ -336,6 +337,11 @@ Components and connections
        ``z85c30`` device, with the channels of both serial connectors
        attached
      - *software expectation*
+   * - Keyboard and mouse
+     - serial devices on the first controller's channels A and B
+     - yes, :doc:`hardware/kbd-mouse`, fed from the host's keyboard and
+       pointer
+     - *software expectation*
    * - Real-time clock
      - a National Semiconductor DP857x part; which member is *unknown*,
        the published sources naming two
@@ -461,12 +467,16 @@ through (:doc:`hardware/hpc1`), so the PROM passes it. It then tests the
 serial controllers (:doc:`hardware/z85c30`) and prints on the console
 channel, its power-on test messages first, through the control port. On the
 model, with that channel attached, the PROM rewrites its blank NVRAM, passes
-its SCSI test and lists the disks and CD-ROM on the bus in ``hinv``, prints
-"Cannot connect to keyboard -- check the cable." because no keyboard model
-exists, and then offers its maintenance menu and :term:`Command Monitor` on
-the serial line. Only a failed SCSI test, with no disk or CD-ROM attached,
-makes it report "Diagnostics failed." and wait at a prompt for a key. From
-the monitor ``boot -f dksc(0,4,8)sashARCS`` loads the standalone shell from
+its SCSI test and lists the disks and CD-ROM on the bus in ``hinv``, finds the
+keyboard (:doc:`hardware/kbd-mouse`) and passes its keyboard and mouse test,
+and then offers its maintenance menu and :term:`Command Monitor` on the serial
+line. Only a failed SCSI test, with no disk or CD-ROM attached, makes it report
+"Diagnostics failed." and wait at a prompt for a key. With an Entry
+board fitted the PROM draws its prompts and the menu on the board's screen
+instead, and the keyboard and mouse drive it: the screen shows the
+prompt, the menu a key opens and the Command Monitor a click on the last
+entry opens. From the monitor
+``boot -f dksc(0,4,8)sashARCS`` loads the standalone shell from
 an IRIX 4.0.5 CD-ROM at SCSI ID 4, which needs 512-byte blocks, and
 ``boot -f bootp()server:file`` fetches a file over BOOTP and TFTP (observed
 by hand, not by a test).
@@ -613,7 +623,8 @@ set, and that the controller's bank word reads back. It starts no stock PROM.
 ``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`),
 ``tests/qtest/z85c30-test.c`` and ``tests/qtest/sgi-indigo-r4000-scc-test.c``
 the serial controllers (:doc:`hardware/z85c30`),
-``tests/qtest/seeq8003-test.c`` the Ethernet controller and the HPC1's
+``tests/qtest/sgi-kbd-mouse-test.c`` the keyboard and mouse
+(:ref:`sgi-kbd-mouse-tests`), ``tests/qtest/seeq8003-test.c`` the Ethernet controller and the HPC1's
 channels (:ref:`seeq8003-tests`) and ``tests/qtest/sgi-lg1-test.c`` the
 Entry board (:doc:`hardware/lg1`).
 
@@ -639,9 +650,6 @@ Open questions
   its station address in the serial EEPROM (:ref:`seeq8003-station`);
   where the other boards of the family keep it is *unknown*.
 - Which serial controller channel is connector 2 of the two the owner's guide
-  labels, and which are the keyboard and the mouse
-  (:ref:`z85c30-console`).
+  labels (:ref:`z85c30-console`).
 - What the memory controller's interrupt lines 4 and 5 carry, and which part
   raises the bus-error input IP6 (:ref:`sgi-ip20-interrupt-wiring`).
-- The registers behind the HPC1 whose absence fails the PROM's tests: the
-  keyboard and mouse channels'. No reviewed page describes them.

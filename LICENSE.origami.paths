@@ -87,6 +87,7 @@ docs/system/mips/sgi/hardware/mc.rst
 docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/hpc1.rst
+docs/system/mips/sgi/hardware/kbd-mouse.rst
 docs/system/mips/sgi/hardware/seeq8003.rst
 docs/system/mips/sgi/hardware/int2.rst
 docs/system/mips/sgi/hardware/z85c30.rst
@@ -248,6 +249,7 @@ hw/ia64/sgi-sn2-node.c
 hw/ia64/sgi-tio.c
 hw/input/psitech-rad4-km.c
 hw/input/sgi-ioc3-kbc.c
+hw/input/sgi-kbd-mouse.c
 hw/input/wacom-iv.c
 hw/mips/origami-model-formats.json
 hw/mips/sgi/baseio-flash.c
@@ -568,6 +570,7 @@ include/hw/ia64/sgi-sn2-node.h
 include/hw/ia64/sgi-tio.h
 include/hw/input/psitech-rad4-km.h
 include/hw/input/sgi-ioc3-kbc.h
+include/hw/input/sgi-kbd-mouse.h
 include/hw/mips/r10k-coherence.h
 include/hw/mips/sgi-net-port.h
 include/hw/mips/sgi/baseio-flash.h
@@ -1465,6 +1468,7 @@ hw/mips/sgi/indigo.c
 tests/qtest/sgi-indigo-r4000-scc-test.c
 tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
+tests/qtest/sgi-kbd-mouse-test.c
 tests/qtest/sgi-lg1-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-wd33c93-test.c
@@ -1908,6 +1912,11 @@ rust/hw/char/z85c30/meson.build
 rust/hw/char/z85c30/src/device.rs
 rust/hw/char/z85c30/src/lib.rs
 rust/hw/char/z85c30/src/state.rs
+rust/hw/mips/sgi-kbd-mouse/Cargo.toml
+rust/hw/mips/sgi-kbd-mouse/meson.build
+rust/hw/mips/sgi-kbd-mouse/src/keyboard.rs
+rust/hw/mips/sgi-kbd-mouse/src/lib.rs
+rust/hw/mips/sgi-kbd-mouse/src/mouse.rs
 rust/hw/misc/sgi-lg1/Cargo.toml
 rust/hw/misc/sgi-lg1/meson.build
 rust/hw/misc/sgi-lg1/src/device.rs
