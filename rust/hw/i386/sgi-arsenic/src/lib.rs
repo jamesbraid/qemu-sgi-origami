@@ -10,8 +10,8 @@ mod regs;
 use regs::{
     cmap, crs_cmap, crs_ctl, crs_glyph, crs_pos, did_control, dotclock,
     enums::{did_buffer_mode, did_pixel_type, frame_depth},
-    frm_control, frm_size_tile, gmap, mode_regs, ovr_control, pixel_rgb8,
-    pixel_rgba5, vt_hpixen, vt_vpixen, vt_xymax,
+    frm_control, frm_size_tile, gmap, mode_regs, ovr_control, pixel_rgb8, pixel_rgba5, vt_hpixen,
+    vt_vpixen, vt_xymax,
 };
 
 /// Words in the register block, `0x81000` bytes: the model's choice, the
@@ -129,12 +129,29 @@ struct Geometry {
 /// window that is off (0xffffff) or while the totals are still 0.
 fn window_size(reg: &[u32]) -> (usize, usize) {
     let totals = reg[TOTALS];
-    let (ht, vt) = (vt_xymax::vt_maxx::get(totals), vt_xymax::vt_maxy::get(totals));
+    let (ht, vt) = (
+        vt_xymax::vt_maxx::get(totals),
+        vt_xymax::vt_maxy::get(totals),
+    );
     let (h, v) = (reg[HPIXEN], reg[VPIXEN]);
-    let (on, off) = (vt_hpixen::vt_hpixen_on::get(h), vt_hpixen::vt_hpixen_off::get(h));
-    let width = if ht == 0 || h == 0xff_ffff { 0 } else { (off + ht - on % ht) % ht + 2 };
-    let (on, off) = (vt_vpixen::vt_vpixen_on::get(v), vt_vpixen::vt_vpixen_off::get(v));
-    let height = if vt == 0 { 0 } else { (off + vt - on % vt) % vt };
+    let (h_on, h_off) = (
+        vt_hpixen::vt_hpixen_on::get(h),
+        vt_hpixen::vt_hpixen_off::get(h),
+    );
+    let (v_on, v_off) = (
+        vt_vpixen::vt_vpixen_on::get(v),
+        vt_vpixen::vt_vpixen_off::get(v),
+    );
+    let width = if ht == 0 || h == 0xff_ffff {
+        0
+    } else {
+        (h_off + ht - h_on % ht) % ht + 2
+    };
+    let height = if vt == 0 {
+        0
+    } else {
+        (v_off + vt - v_on % vt) % vt
+    };
     (width as usize, height as usize)
 }
 
@@ -569,9 +586,9 @@ mod tests {
     /// Program the pixel-enable windows as the drivers do: the horizontal ON
     /// is near the end of the 1312 total so that OFF wraps.
     fn window(reg: &mut [u32], w: u32, h: u32) {
-        reg[TOTALS] = 800 << 12 | 1312;
-        reg[HPIXEN] = 1300 << 12 | (1300 + w - 2) % 1312;
-        reg[VPIXEN] = 30 << 12 | (30 + h);
+        reg[TOTALS] = (800 << 12) | 1312;
+        reg[HPIXEN] = (1300 << 12) | ((1300 + w - 2) % 1312);
+        reg[VPIXEN] = (30 << 12) | (30 + h);
     }
 
     /// The PROM's console: 1024 by 768, linear at 0x2000000, enabled.
@@ -749,7 +766,9 @@ mod tests {
         let (code, mode, _) = geometry(reg);
         assert_eq!(code, MODE_OK);
         let mut dst = vec![0u32; (mode.width * mode.height) as usize];
-        Scanout::default().compose(reg, &mut ram(mem), &mut dst).unwrap();
+        Scanout::default()
+            .compose(reg, &mut ram(mem), &mut dst)
+            .unwrap();
         (mode, dst)
     }
 
