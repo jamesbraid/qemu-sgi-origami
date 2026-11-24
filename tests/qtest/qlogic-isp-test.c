@@ -31,6 +31,7 @@
 
 #define QLOGIC_ISP_VENDOR_ID    0x1077
 #define QLOGIC_ISP_DEVICE_ID    0x1020
+#define QLOGIC_ISP1080_DEVICE_ID 0x1080
 #define QLOGIC_ISP_REVISION     0x05
 #define ISP_BUS_CFG0_HWREV      0x0006
 
@@ -3520,6 +3521,111 @@ static void test_clear_keeps_a_completion_the_handler_missed(
     g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_BUS_STATUS), ==, 0);
 }
 
+/* The Visual Workstation's PROM reads these: part, class, pin, no ROM. */
+static void test_identity_1080(void *obj, void *data, QGuestAllocator *alloc)
+{
+    QQlogicIsp *isp = obj;
+    QPCIDevice *dev = &isp->dev;
+
+    g_assert_cmphex(qpci_config_readw(dev, PCI_VENDOR_ID), ==,
+                    QLOGIC_ISP_VENDOR_ID);
+    g_assert_cmphex(qpci_config_readw(dev, PCI_DEVICE_ID), ==,
+                    QLOGIC_ISP1080_DEVICE_ID);
+    g_assert_cmphex(qpci_config_readw(dev, PCI_CLASS_DEVICE), ==, 0x0100);
+    g_assert_cmphex(qpci_config_readb(dev, PCI_INTERRUPT_PIN), ==, 0x01);
+
+    /* A ROM would make the PROM run its legacy BIOS task. */
+    qpci_config_writel(dev, PCI_ROM_ADDRESS, 0xfffffffe);
+    g_assert_cmphex(qpci_config_readl(dev, PCI_ROM_ADDRESS), ==, 0);
+}
+
+/*
+ * The PROM's probe over port I/O: soft reset, then the three host commands
+ * 0x1000, 0x3000 and 0x9000, then mailbox 0 reads zero and mailboxes 1 to 4
+ * read "ISP  " and 1.
+ */
+static void test_prom_probe_1080(void *obj, void *data, QGuestAllocator *alloc)
+{
+    static const uint16_t cmds[] = { 0x1000, 0x3000, 0x9000 };
+    QQlogicIsp *isp = obj;
+    QPCIDevice *dev = &isp->dev;
+    QPCIBar io;
+    int i;
+
+    qpci_device_enable(dev);
+    io = qpci_iomap(dev, 0, NULL);
+
+    qpci_io_writew(dev, io, ISP_REG_BUS_CTRL, ISP_BUS_CTRL_SOFT_RESET);
+    for (i = 0; i < ARRAY_SIZE(cmds); i++) {
+        qpci_io_writew(dev, io, ISP_REG_HOST_CMD, cmds[i]);
+    }
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_MAILBOX(0)), ==, 0);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_MAILBOX(1)), ==, 0x4953);
+    g_assert_true(qpci_io_readw(dev, io, ISP_MAILBOX(2)) == 0x5020 ||
+                  qpci_io_readw(dev, io, ISP_MAILBOX(2)) == 0);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_MAILBOX(3)), ==, 0x2020);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_MAILBOX(4)), ==, 1);
+
+    qpci_iounmap(dev, io);
+}
+
+/*
+ * The 1080 family banks its window with bits 9:8 (NetBSD's accessors) and
+ * has no flat DMA blocks, so bus configuration 1 bit 3 is not stored while
+ * the FIFO threshold and burst bits are.
+ */
+static void test_banks_1080(void *obj, void *data, QGuestAllocator *alloc)
+{
+    QQlogicIsp *isp = obj;
+    QPCIDevice *dev = &isp->dev;
+    QPCIBar io;
+
+    qpci_device_enable(dev);
+    io = qpci_iomap(dev, 0, NULL);
+
+    qpci_io_writew(dev, io, ISP_REG_SXP_RISC_BASE, 0x1234);
+    qpci_io_writew(dev, io, ISP_REG_BUS_CFG1, 0x0300);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_BUS_CFG1), ==, 0x0300);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_SXP_RISC_BASE), ==, 0);
+    qpci_io_writew(dev, io, ISP_REG_SXP_RISC_BASE, 0x7890);
+    qpci_io_writew(dev, io, ISP_REG_BUS_CFG1, 0);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_SXP_RISC_BASE), ==, 0x1234);
+    qpci_io_writew(dev, io, ISP_REG_BUS_CFG1, 0x0300);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_SXP_RISC_BASE), ==, 0x7890);
+
+    qpci_io_writew(dev, io, ISP_REG_BUS_CFG1, ISP_BUS_CFG1_BANK_SELECT |
+                   ISP_BUS_CFG1_FIFO_MASK | ISP_BUS_CFG1_BURST_ENABLE);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_BUS_CFG1), ==,
+                    ISP_BUS_CFG1_FIFO_MASK | ISP_BUS_CFG1_BURST_ENABLE);
+    qpci_io_writew(dev, io, ISP_REG_DMA_CMD_CFG, ISP_DMA_CFG_BURST_ENABLE);
+    g_assert_cmphex(qpci_io_readw(dev, io, ISP_REG_DMA_CMD_CFG), ==, 0);
+
+    qpci_io_writew(dev, io, ISP_REG_BUS_CTRL, ISP_BUS_CTRL_SOFT_RESET);
+    qpci_iounmap(dev, io);
+}
+
+/* A reset delay of 5 s does not hold the 1080's bus: the PROM would give up. */
+static void test_bus_reset_delay_holds_nothing_1080(void *obj, void *data,
+                                                    QGuestAllocator *alloc)
+{
+    QQlogicIsp *isp = obj;
+    QPCIDevice *dev = &isp->dev;
+    QPCIBar io;
+    QTestState *qts;
+    uint64_t resp_addr;
+
+    qpci_device_enable(dev);
+    io = qpci_iomap(dev, 0, NULL);
+    qts = dev->bus->qts;
+
+    resp_addr = isp_send_to_absent_target(dev, io, alloc, 40, 5);
+    qtest_clock_step(qts, 40 * ISP_MS_NS);
+    g_assert_true(isp_completion_posted(qts, resp_addr));
+    qlogic_isp_ack(dev, io);
+
+    qpci_iounmap(dev, io);
+}
+
 static void qlogic_isp_register_nodes(void)
 {
     QOSGraphEdgeOptions opts = {
@@ -3541,6 +3647,27 @@ static void qlogic_isp_register_nodes(void)
     qos_node_consumes("qlogic-isp1040", "pci-bus", &opts);
     qos_node_consumes("qlogic-isp1040", "sgi-pci-bus", &opts);
     qos_node_produces("qlogic-isp1040", "pci-device");
+
+    qos_node_create_driver("qlogic-isp1080", qlogic_isp_create);
+    qos_node_consumes("qlogic-isp1080", "pci-bus", &opts);
+    qos_node_consumes("qlogic-isp1080", "sgi-pci-bus", &opts);
+    qos_node_produces("qlogic-isp1080", "pci-device");
+
+    qos_add_test("identity", "qlogic-isp1080", test_identity_1080, NULL);
+    qos_add_test("prom-probe", "qlogic-isp1080", test_prom_probe_1080, NULL);
+    qos_add_test("banks", "qlogic-isp1080", test_banks_1080, NULL);
+    qos_add_test("bus-reset-delay-holds-nothing", "qlogic-isp1080",
+                 test_bus_reset_delay_holds_nothing_1080, NULL);
+    qos_add_test("reset-signature", "qlogic-isp1080",
+                 test_reset_signature, NULL);
+    qos_add_test("soft-reset", "qlogic-isp1080", test_soft_reset, NULL);
+    qos_add_test("mailbox-nop", "qlogic-isp1080", test_mailbox_nop, NULL);
+    qos_add_test("firmware-download", "qlogic-isp1080",
+                 test_firmware_download, NULL);
+    qos_add_test("inquiry-data-transfer", "qlogic-isp1080",
+                 test_inquiry_data_transfer, NULL);
+    qos_add_test("write-four-pages", "qlogic-isp1080",
+                 test_write_four_pages, &write_opts);
 
     qos_add_test("identity", "qlogic-isp1040", test_identity, NULL);
     qos_add_test("latency-timer", "qlogic-isp1040", test_latency_timer,
