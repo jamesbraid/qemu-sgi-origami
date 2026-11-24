@@ -3,7 +3,7 @@
  * SGI Visual Workstation 320 and 540.
  *
  * See docs/system/i386/sgi/visual-workstation.rst. The 3D engine, video, IEEE
- * 1394 and host audio are not modelled.
+ * 1394 are not modelled.
  */
 
 #include "qemu/osdep.h"
@@ -343,7 +343,11 @@ static void visws_init(MachineState *machine)
         sysbus_mmio_get_region(lbd, SGI_LITHIUM_MMIO_PCI_IO_B));
     object_property_add_child(OBJECT(machine), "lithium-audio",
                               OBJECT(audio));
+    object_property_set_link(OBJECT(audio), "dma-memory", OBJECT(memory),
+                             &error_abort);
     sysbus_realize_and_unref(abd, &error_fatal);
+    sysbus_connect_irq(abd, 0,
+                       qdev_get_gpio_in(cobalt, SGI_LITHIUM_AUDIO_LINE));
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_REGS,
                     LITHIUM_AUDIO_PHYS);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_SILENCE,

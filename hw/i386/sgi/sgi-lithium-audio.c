@@ -1,37 +1,38 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * SGI Lithium audio engine: host control, the codec port and plain storage.
+ * SGI Lithium audio engine: the MMIO pages, guest memory and the host voice.
  *
- * Every register is rated in docs/system/i386/sgi/lithium.rst. No samples
- * move and there is no host audio output.
+ * Every register is rated in docs/system/i386/sgi/lithium.rst. The codec
+ * link, the DMA rings, the time counter and the interrupt status are in
+ * rust/hw/i386/sgi-lithium-audio, which sees only the virtual clock.
  */
 
 #include "qemu/osdep.h"
+#include "qemu/audio.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "migration/vmstate.h"
+#include "system/memory.h"
 #include "hw/core/registerfields.h"
 #include "hw/core/resettable.h"
 #include "sgi-lithium.h"
+#include "sgi-lithium-audio.h"
 #include "lithium.h"
 
 /* Not in the generated file. */
 #define AUDIO_PAGE 0x1000
 
 #define REGS_SPAN (A_LITHIUM_AUDIO2_MSC + 4)
-#define CODEC_REGS (1 << R_LITHIUM_CODEC_COMMAND_ADDR_LENGTH)
-
-#define HOST_LINK_ENABLE R_LITHIUM_HOST_CTL_LINK_ENABLE_MASK
-#define HOST_READY R_LITHIUM_HOST_CTL_LINK_READY_MASK
-#define HOST_NO_BITS (R_LITHIUM_HOST_CTL_LINK_CODEC_MASK | \
-                      R_LITHIUM_HOST_CTL_LINK_FAILURE_MASK)
-#define CODEC_READ R_LITHIUM_CODEC_COMMAND_DIR_MASK
-#define CODEC_BUSY R_LITHIUM_CODEC_COMMAND_BUSY_MASK
-#define CTL_ENABLE R_LITHIUM_COMM1_CTL_DMA_ENABLE_MASK
-#define CTL_POINTERS (R_LITHIUM_COMM1_CTL_WPTR_MASK | \
-                      R_LITHIUM_COMM1_CTL_RPTR_MASK)
+#define CTL_ENABLE R_LITHIUM_COMM2_CTL_DMA_ENABLE_MASK
+#define RING_MAX (8 * KiB)
+#define TICK_NS (1 * SCALE_MS)
+#define FIFO_MAX (64 * KiB)
 
 struct SGILithiumAudioState {
     SysBusDevice parent_obj;
@@ -40,13 +41,25 @@ struct SGILithiumAudioState {
     MemoryRegion silence_mr;
     MemoryRegion words_mr;
     MemoryRegion window_mr;
-    uint8_t regs[REGS_SPAN];
+    MemoryRegion *dma_mr;
+    AddressSpace dma_as;
+    qemu_irq irq;
+    AudioBackend *audio_be;
+    SWVoiceOut *voice;
+    uint32_t voice_rate;
+    QEMUTimer *timer;
+    SGILithiumAudioCore core;
+    /* The clock when the state was saved, so a restore can re-base times. */
+    int64_t save_now;
     /* Both words are write-only in the definitions; kept readable here. */
     uint8_t silence[4];     /* silence_word, on the second page */
     uint8_t words[LITHIUM_DMA_POINTER_COPY_COUNT *
                   LITHIUM_DMA_POINTER_COPY_STRIDE];     /* third page */
-    uint16_t codec[CODEC_REGS];
-    bool busy;
+    /* Samples waiting for the host voice; not migrated. */
+    uint8_t fifo[FIFO_MAX];
+    uint32_t fifo_len;
+    uint8_t ring[RING_MAX];
+    uint8_t pcm[RING_MAX * 4];
 };
 
 static void audio_unimp(const char *what, hwaddr addr, unsigned size,
@@ -89,20 +102,116 @@ static bool regs_known(hwaddr off)
            (off >= A_LITHIUM_AUDIO1_UST && off < REGS_SPAN);
 }
 
-static uint32_t host_control(SGILithiumAudioState *s)
+static int64_t audio_now(void)
 {
-    uint32_t val = ldl_le_p(s->regs + A_LITHIUM_HOST_CTL) & ~HOST_NO_BITS;
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
 
-    /* Reading ready once the link is enabled is an approximation. */
-    return val | (val & HOST_LINK_ENABLE ? HOST_READY : 0);
+static void audio_flush(SGILithiumAudioState *s)
+{
+    while (s->voice && s->fifo_len) {
+        size_t done = audio_be_write(s->audio_be, s->voice, s->fifo,
+                                     s->fifo_len);
+
+        if (!done) {
+            break;
+        }
+        s->fifo_len -= done;
+        memmove(s->fifo, s->fifo + done, s->fifo_len);
+    }
+}
+
+/* The backend has room: hand over what the ring produced meanwhile. */
+static void audio_output(void *opaque, int avail)
+{
+    audio_flush(opaque);
+}
+
+static void audio_voice_update(SGILithiumAudioState *s)
+{
+    uint32_t rate = sgi_lithium_audio_rate(&s->core, 1);
+    bool play = s->audio_be && rate && (s->core.chan[1].ctl & CTL_ENABLE);
+
+    if (play && (!s->voice || s->voice_rate != rate)) {
+        struct audsettings as = {
+            .freq = rate,
+            .nchannels = 2,
+            .fmt = AUDIO_FORMAT_S16,
+            .big_endian = false,
+        };
+
+        s->voice = audio_be_open_out(s->audio_be, s->voice,
+                                     "sgi-lithium-audio", s, audio_output,
+                                     &as);
+        s->voice_rate = rate;
+        s->fifo_len = 0;
+    }
+    if (s->voice && audio_be_is_active_out(s->audio_be, s->voice) != play) {
+        audio_be_set_active_out(s->audio_be, s->voice, play);
+        if (!play) {
+            s->fifo_len = 0;
+        }
+    }
+}
+
+static void audio_move(SGILithiumAudioState *s, const SGILithiumAudioMove *m,
+                       bool audible)
+{
+    MemTxResult res;
+
+    if (m->chan == 0) {
+        sgi_lithium_audio_silence_in(m->cfg, s->ring, m->len);
+        res = address_space_write(&s->dma_as, m->addr, MEMTXATTRS_UNSPECIFIED,
+                                  s->ring, m->len);
+    } else {
+        res = address_space_read(&s->dma_as, m->addr, MEMTXATTRS_UNSPECIFIED,
+                                 s->ring, m->len);
+        if (res == MEMTX_OK && audible && s->voice) {
+            size_t n = sgi_lithium_audio_convert_out(m->cfg, s->ring, m->len,
+                                                     s->pcm);
+
+            if (n <= FIFO_MAX - s->fifo_len) {
+                memcpy(s->fifo + s->fifo_len, s->pcm, n);
+                s->fifo_len += n;
+            }
+        }
+    }
+    if (res != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-lithium-audio: ring at 0x%"
+                      PRIx64 " is not memory\n", m->addr);
+    }
+}
+
+/* Bring the engine up to now and apply what changed. */
+static void audio_sync(SGILithiumAudioState *s)
+{
+    int64_t now = audio_now();
+    SGILithiumAudioMoves moves;
+    bool audible;
+
+    sgi_lithium_audio_advance(&s->core, now, &moves);
+    audio_voice_update(s);
+    audible = sgi_lithium_audio_audible(&s->core, now);
+    for (unsigned i = 0; i < moves.n; i++) {
+        audio_move(s, &moves.mv[i], audible);
+    }
+    audio_flush(s);
+    qemu_set_irq(s->irq, sgi_lithium_audio_irq(&s->core));
+    if (sgi_lithium_audio_busy(&s->core)) {
+        timer_mod(s->timer, now + TICK_NS);
+    } else {
+        timer_del(s->timer);
+    }
+}
+
+static void audio_timer(void *opaque)
+{
+    audio_sync(opaque);
 }
 
 static uint64_t regs_read(void *opaque, hwaddr addr, unsigned size)
 {
     SGILithiumAudioState *s = opaque;
-    uint8_t bytes[4] = { };
-    uint32_t word;
-    hwaddr base = addr & ~3;
 
     for (unsigned i = 0; i < size; i++) {
         if (!regs_known(addr + i)) {
@@ -110,23 +219,17 @@ static uint64_t regs_read(void *opaque, hwaddr addr, unsigned size)
             return 0;
         }
     }
-    memcpy(bytes, s->regs + base, 4);
-    if (base == A_LITHIUM_HOST_CTL) {
-        stl_le_p(bytes, host_control(s));
-    } else if (base == A_LITHIUM_CODEC_COMMAND && s->busy) {
-        stw_le_p(bytes, lduw_le_p(bytes) | CODEC_BUSY);
-    }
-    if (base >= A_LITHIUM_CODEC_COMMAND && base <= A_LITHIUM_CODEC_DATA) {
-        s->busy = false;
-    }
-    word = ldl_le_p(bytes);
-    return extract32(word, (addr & 3) * 8, size * 8);
+    audio_sync(s);
+    return extract32(sgi_lithium_audio_read(&s->core, audio_now(), addr & ~3),
+                     (addr & 3) * 8, size * 8);
 }
 
 static void regs_write(void *opaque, hwaddr addr, uint64_t val,
                        unsigned size)
 {
     SGILithiumAudioState *s = opaque;
+    uint32_t lanes = ((1u << size) - 1) << (addr & 3);
+    uint32_t fx;
 
     for (unsigned i = 0; i < size; i++) {
         if (!regs_known(addr + i)) {
@@ -134,41 +237,14 @@ static void regs_write(void *opaque, hwaddr addr, uint64_t val,
             return;
         }
     }
-    for (unsigned i = 0; i < size; i++) {
-        uint8_t byte = val >> (8 * i);
-
-        if (addr + i >= A_LITHIUM_INTR_STATUS &&
-            addr + i < A_LITHIUM_INTR_STATUS + 4) {
-            s->regs[addr + i] &= ~byte;     /* inferred from the drivers */
-        } else {
-            s->regs[addr + i] = byte;
-        }
+    audio_sync(s);
+    fx = sgi_lithium_audio_write(&s->core, audio_now(), addr & ~3,
+                                 (uint32_t)val << ((addr & 3) * 8), lanes);
+    if (fx & SGI_LITHIUM_AUDIO_FX_CODEC_DROPPED) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-lithium-audio: codec access "
+                      "refused: link down, INIT, power-down or bad register\n");
     }
-    if (addr >= A_LITHIUM_CODEC_COMMAND && addr <= A_LITHIUM_CODEC_DATA + 3) {
-        s->busy = false;
-    }
-    if (addr <= A_LITHIUM_CODEC_COMMAND &&
-        addr + size > A_LITHIUM_CODEC_COMMAND) {
-        unsigned reg = FIELD_EX8(s->regs[A_LITHIUM_CODEC_COMMAND],
-                                 LITHIUM_CODEC_COMMAND,
-                                 ADDR);
-
-        if (s->regs[A_LITHIUM_CODEC_COMMAND] & CODEC_READ) {
-            stw_le_p(s->regs + A_LITHIUM_CODEC_DATA, s->codec[reg]);
-        } else {
-            s->codec[reg] = lduw_le_p(s->regs + A_LITHIUM_CODEC_DATA);
-        }
-        s->busy = true;
-    }
-    if (size == 4 &&
-        (addr == A_LITHIUM_COMM1_CTL || addr == A_LITHIUM_COMM2_CTL)) {
-        /* A whole-word store of the control word sets both pointers to 0. */
-        stl_le_p(s->regs + addr, (uint32_t)val & ~CTL_POINTERS);
-        if (val & CTL_ENABLE) {
-            audio_unimp("sample transfer of an enabled channel", addr, size,
-                        true);
-        }
-    }
+    audio_sync(s);
 }
 
 static const MemoryRegionOps regs_ops = {
@@ -240,11 +316,13 @@ static void audio_reset_hold(Object *obj, ResetType type)
 {
     SGILithiumAudioState *s = SGI_LITHIUM_AUDIO(obj);
 
-    memset(s->regs, 0, sizeof(s->regs));
+    sgi_lithium_audio_reset(&s->core, audio_now());
     memset(s->silence, 0, sizeof(s->silence));
     memset(s->words, 0, sizeof(s->words));
-    memset(s->codec, 0, sizeof(s->codec));
-    s->busy = false;
+    s->fifo_len = 0;
+    if (s->timer) {
+        audio_sync(s);
+    }
 }
 
 static void audio_init(Object *obj)
@@ -261,6 +339,7 @@ static void audio_init(Object *obj)
     sysbus_init_mmio(sbd, &s->regs_mr);
     sysbus_init_mmio(sbd, &s->silence_mr);
     sysbus_init_mmio(sbd, &s->words_mr);
+    sysbus_init_irq(sbd, &s->irq);
 }
 
 /* RAM registers a block by name, so it waits until the device is realized. */
@@ -268,26 +347,109 @@ static void audio_realize(DeviceState *dev, Error **errp)
 {
     SGILithiumAudioState *s = SGI_LITHIUM_AUDIO(dev);
 
+    if (!s->dma_mr) {
+        error_setg(errp, "sgi-lithium-audio: the dma-memory link is not set");
+        return;
+    }
+    g_assert(sgi_lithium_audio_core_size() == sizeof(s->core));
+    g_assert(sgi_lithium_audio_moves_size() == sizeof(SGILithiumAudioMoves));
     if (!memory_region_init_ram(&s->window_mr, OBJECT(dev),
                                 "sgi-lithium-audio.window",
                                 LITHIUM_TABLE_WINDOW_SIZE, errp)) {
         return;
     }
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->window_mr);
+    address_space_init(&s->dma_as, s->dma_mr, "sgi-lithium-audio.dma");
+    /* With no backend to be had the engine still runs, silently. */
+    if (!audio_be_check(&s->audio_be, NULL)) {
+        s->audio_be = NULL;
+    }
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, audio_timer, s);
 }
+
+static void audio_unrealize(DeviceState *dev)
+{
+    SGILithiumAudioState *s = SGI_LITHIUM_AUDIO(dev);
+
+    if (s->voice) {
+        audio_be_close_out(s->audio_be, s->voice);
+    }
+    timer_free(s->timer);
+    address_space_destroy(&s->dma_as);
+}
+
+static int audio_pre_save(void *opaque)
+{
+    SGILithiumAudioState *s = opaque;
+
+    s->save_now = audio_now();
+    return 0;
+}
+
+/* The destination's virtual clock need not match the source's: move every time. */
+static int audio_post_load(void *opaque, int version_id)
+{
+    SGILithiumAudioState *s = opaque;
+    int64_t delta = audio_now() - s->save_now;
+    SGILithiumAudioCore *c = &s->core;
+
+    c->ust_epoch_ns += delta;
+    c->init_at += c->init_at < 0 ? 0 : delta;
+    c->power_at += c->power_at < 0 ? 0 : delta;
+    for (unsigned i = 0; i < 2; i++) {
+        c->chan[i].last_ns += delta;
+    }
+    audio_sync(s);
+    return 0;
+}
+
+static const VMStateDescription audio_channel_vmstate = {
+    .name = "sgi-lithium-audio-channel",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(credit, SGILithiumAudioChannel),
+        VMSTATE_INT64(last_ns, SGILithiumAudioChannel),
+        VMSTATE_UINT32(base, SGILithiumAudioChannel),
+        VMSTATE_UINT32(ctl, SGILithiumAudioChannel),
+        VMSTATE_UINT32(cfg, SGILithiumAudioChannel),
+        VMSTATE_UINT32(stamp, SGILithiumAudioChannel),
+        VMSTATE_UINT32(count, SGILithiumAudioChannel),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription audio_vmstate = {
     .name = "sgi-lithium-audio",
     .version_id = 1,
     .minimum_version_id = 1,
+    .pre_save = audio_pre_save,
+    .post_load = audio_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_BUFFER(regs, SGILithiumAudioState),
+        VMSTATE_INT64(save_now, SGILithiumAudioState),
+        VMSTATE_UINT64(core.ust_base, SGILithiumAudioState),
+        VMSTATE_INT64(core.ust_epoch_ns, SGILithiumAudioState),
+        VMSTATE_INT64(core.init_at, SGILithiumAudioState),
+        VMSTATE_INT64(core.power_at, SGILithiumAudioState),
+        VMSTATE_STRUCT_ARRAY(core.chan, SGILithiumAudioState, 2, 1,
+                             audio_channel_vmstate, SGILithiumAudioChannel),
+        VMSTATE_UINT32(core.host_ctl, SGILithiumAudioState),
+        VMSTATE_UINT32(core.intr_status, SGILithiumAudioState),
+        VMSTATE_UINT32(core.intr_mask, SGILithiumAudioState),
+        VMSTATE_UINT32(core.cmd, SGILithiumAudioState),
+        VMSTATE_UINT32(core.data, SGILithiumAudioState),
+        VMSTATE_UINT32(core.power_down, SGILithiumAudioState),
+        VMSTATE_UINT16_ARRAY(core.codec, SGILithiumAudioState, 32),
         VMSTATE_BUFFER(silence, SGILithiumAudioState),
         VMSTATE_BUFFER(words, SGILithiumAudioState),
-        VMSTATE_UINT16_ARRAY(codec, SGILithiumAudioState, CODEC_REGS),
-        VMSTATE_BOOL(busy, SGILithiumAudioState),
         VMSTATE_END_OF_LIST()
     }
+};
+
+static const Property audio_properties[] = {
+    DEFINE_PROP_LINK("dma-memory", SGILithiumAudioState, dma_mr,
+                     TYPE_MEMORY_REGION, MemoryRegion *),
+    DEFINE_AUDIO_PROPERTIES(SGILithiumAudioState, audio_be),
 };
 
 static void audio_class_init(ObjectClass *oc, const void *data)
@@ -296,7 +458,9 @@ static void audio_class_init(ObjectClass *oc, const void *data)
     ResettableClass *rc = RESETTABLE_CLASS(oc);
 
     dc->desc = "SGI Lithium audio engine";
+    device_class_set_props(dc, audio_properties);
     dc->realize = audio_realize;
+    dc->unrealize = audio_unrealize;
     dc->vmsd = &audio_vmstate;
     rc->phases.hold = audio_reset_hold;
 }
