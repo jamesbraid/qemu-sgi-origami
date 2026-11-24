@@ -157,10 +157,11 @@ attaches the IX-brick to both of its nodes, XIO 10 to node 0 and XIO 11 to node
 1, so it offers a peer on a node where the capture shows none: an
 *approximation*. The check that settles it is which nodes print ``Found I/O
 brick`` in a boot log of a 3300, with a single C-brick or two. The SHub's link
-status bit 13, which the PROM reads to decide that a brick is attached, always
-reads 1 today (*approximation*, :doc:`shub`), so every node finds the brick. A
-pending SHub change will make the bit read 1 only when a peer is attached, and a
-node with no peer will then read link down. The wiring is unchanged here.
+status bit 13, which the PROM reads to decide that a brick is attached, reads 1
+only when an XIO peer is linked to the node (*software expectation*,
+:doc:`shub`). Both nodes of this model have a peer, so both read link up and
+both find the brick. A node with no peer reads link down. The wiring is
+unchanged here.
 
 The IO9 is on bus 1 of the bottom PIC (head 0): the IOC4 at device 1, an
 ISP12160 at device 3 and, with a ``-nic model=bcm570x``, a BCM5701 at device 4.
