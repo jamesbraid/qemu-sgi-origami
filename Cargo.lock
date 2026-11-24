@@ -400,6 +400,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi-kbd-mouse"
+version = "0.1.0"
+
+[[package]]
 name = "sgi-lg1"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "sgi-kbd-mouse"
+version = "0.1.0"
+description = "Protocol state of the SGI Indigo serial keyboard and mouse"
+publish = false
+
+edition.workspace = true
+homepage.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

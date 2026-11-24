@@ -119,9 +119,8 @@ the notes' port table):
 The model attaches a character device to a channel through the ``chrA`` and
 ``chrB`` properties of each controller. The machine gives the second
 controller's channel B the first ``-serial`` line, the console, and its
-channel A the second. The first controller's channels have no backend: the
-keyboard and mouse need their own devices, which speak the protocols below
-and attach through the same properties (*approximation*).
+channel A the second. The first controller's channels carry the keyboard and
+the mouse, which attach through the same properties (:doc:`kbd-mouse`).
 
 .. _z85c30-registers:
 
@@ -285,13 +284,10 @@ That this channel is connector 1 is *inferred* from those two. The PROM
 configures it for 9600 baud, eight bits and no parity. The catalogue lists
 connector 1 as the console line ``serial-1`` and connector 2 as ``serial-2``.
 
-The keyboard runs at 600 baud with eight data bits, odd parity and one stop
-bit, and the mouse at 4800 baud with eight data bits and no parity. The
-keyboard sends one byte for each key event, bit 7 set for a release, and
-answers the host's reset byte ``0x10`` with ``0xaa`` or ``0x6e`` and an id;
-the mouse sends five-byte packets (*software expectation*, from the notes).
-The model has no keyboard or mouse device yet, so the stock PROM's keyboard
-test fails on the model (*approximation*).
+The keyboard is channel A and the mouse channel B of the first controller
+(*software expectation*, from the notes). Their protocols are on
+:doc:`kbd-mouse`, and the model attaches both through the controller's
+``chrA`` and ``chrB`` properties.
 
 .. _z85c30-reset:
 
@@ -330,8 +326,7 @@ Model limits
   (:ref:`z85c30-clock`).
 - The interrupt acknowledge, vectors and the interrupt under service latch
   are not modelled (:ref:`z85c30-interrupts`).
-- The keyboard and the mouse have no device, and the third controller is not
-  fitted (:ref:`z85c30-identity`).
+- The third controller is not fitted (:ref:`z85c30-identity`).
 - Reset values are zero and not sourced (:ref:`z85c30-reset`).
 
 Tests

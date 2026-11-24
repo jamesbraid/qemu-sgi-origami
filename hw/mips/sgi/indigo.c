@@ -21,6 +21,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/display/sgi-lg1.h"
+#include "hw/input/sgi-kbd-mouse.h"
 #include "hw/misc/sgi-hpc1.h"
 #include "hw/misc/sgi-mc.h"
 #include "hw/net/seeq8003.h"
@@ -296,10 +297,7 @@ static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
     return int2;
 }
 
-/*
- * The first HPC1's serial blocks. -serial 0 is connector 1, the console, on
- * block 1's channel B; -serial 1 is connector 2 on channel A (approximation).
- */
+/* -serial 0 is connector 1 (block 1, channel B), -serial 1 connector 2. */
 static void indigo_create_scc(MachineState *machine, DeviceState *int2)
 {
     DeviceState *gate = qdev_new(TYPE_OR_IRQ);
@@ -313,7 +311,9 @@ static void indigo_create_scc(MachineState *machine, DeviceState *int2)
         DeviceState *scc = qdev_new("z85c30");
         SysBusDevice *sbd = SYS_BUS_DEVICE(scc);
 
-        if (i == 1) {
+        if (i == 0) {
+            sgi_kbd_mouse_attach(scc);
+        } else if (i == 1) {
             qdev_prop_set_chr(scc, "chrB", serial_hd(0));
             qdev_prop_set_chr(scc, "chrA", serial_hd(1));
         }
