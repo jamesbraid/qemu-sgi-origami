@@ -14,6 +14,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
+#include "hw/ia64/sgi-shub.h"
 #include "hw/ia64/sgi-tio.h"
 #include "hw/ia64/sgi-sn2-nasid-target.h"
 #include "hw/mips/sgi-net-port.h"
@@ -35,6 +36,15 @@
 #define TIO_ITTE_GIB_MASK       0xff
 #define TIO_WIDGET_SIZE         (4ULL << TIO_BIG_SHIFT)
 #define TIO_STORE_WORDS         1677
+#define TIO_CORETALK_BITS       54
+#define TIO_CORETALK_NASID_SHIFT 40
+#define TIO_CHIPLET_SHIFT       38
+#define TIO_CHIPLET_LOCAL       1
+#define TIO_MEMORY_NASIDS       BIT(11)
+#define TIO_TARGET_NASID_SHIFT  50
+#define TIO_TARGET_PID_SHIFT    4
+#define TIO_TARGET_PID_BITS     16
+#define TIO_VECTOR_SHIFT        56
 
 /* Global window offsets of the rows with a behaviour of their own. */
 #define TIO_IDENTITY            0x100000000ULL
@@ -117,6 +127,8 @@ struct SGITIOState {
     SGINetCableState *cable[2];
     SysBusDevice *corelet[TIO_CORELETS];
     MemoryRegion *dma_mr;
+    MemoryRegion coretalk;
+    AddressSpace dma_as;
     uint64_t net_generation;
     AddressSpace corelet_as[TIO_CORELETS];
 
@@ -346,6 +358,104 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
     }
 }
 
+static bool tio_shub_match(Object *port, unsigned index, void *opaque)
+{
+    return object_dynamic_cast(port, TYPE_SGI_SHUB) &&
+           sgi_shub_nasid(SGI_SHUB(port)) == *(unsigned *)opaque;
+}
+
+/* The one SHub over up cables that holds @nasid; none or several is NULL. */
+static SGIShubState *tio_find_shub(SGITIOState *s, unsigned nasid)
+{
+    Object *found = NULL;
+
+    return sgi_net_port_find(OBJECT(s), tio_shub_match, &nasid, &found,
+                             NULL) == 1 ? SGI_SHUB(found) : NULL;
+}
+
+/* A store to a slot's trigger raises the slot's vector on its processor. */
+static MemTxResult tio_trigger(SGITIOState *s, hwaddr addr, uint64_t *value,
+                               unsigned size, bool write)
+{
+    unsigned chiplet = extract64(addr, TIO_CHIPLET_SHIFT, 2), slot;
+    uint64_t target, in = *value;
+    SGIShubState *shub;
+
+    if (chiplet != TIO_CHIPLET_LOCAL ||
+        tio_decode(addr & (BIT_ULL(TIO_CHIPLET_SHIFT) - 1), &slot) !=
+        ROW_TRIGGER) {
+        return tio_refuse(addr, size, write, in, "not an interrupt trigger",
+                          MEMTX_DECODE_ERROR);
+    }
+    if (!write || size != 8) {
+        return tio_refuse(addr, size, write, in,
+                          "a trigger takes 8-byte writes", MEMTX_ERROR);
+    }
+    target = s->slot_target[slot];
+    shub = tio_find_shub(s, target >> TIO_TARGET_NASID_SHIFT);
+    if (!shub) {
+        return tio_refuse(addr, size, write, in,
+                          "no single SHub holds the slot's target NASID",
+                          MEMTX_ERROR);
+    }
+    return sgi_shub_deliver_vector(shub, extract64(target, TIO_TARGET_PID_SHIFT,
+                                                   TIO_TARGET_PID_BITS),
+                                   in >> TIO_VECTOR_SHIFT) ? MEMTX_OK :
+                                                             MEMTX_ERROR;
+}
+
+/*
+ * Coretalk: NASID 53:40, chiplet 39:38, node offset 37:0. Our own NASID
+ * reaches the interrupt triggers; any other even NASID is that node's memory.
+ */
+static MemTxResult tio_coretalk(SGITIOState *s, hwaddr addr, uint64_t *value,
+                                unsigned size, bool write)
+{
+    unsigned nasid = addr >> TIO_CORETALK_NASID_SHIFT;
+    hwaddr node = addr & (BIT_ULL(TIO_CHIPLET_SHIFT) - 1);
+    uint8_t bytes[8];
+    MemTxResult r;
+
+    if (nasid == tio_nasid(s)) {
+        return tio_trigger(s, addr, value, size, write);
+    }
+    if (extract64(addr, TIO_CHIPLET_SHIFT, 2) || node >> 36 || nasid & 1 ||
+        nasid >= TIO_MEMORY_NASIDS) {
+        return tio_refuse(addr, size, write, *value,
+                          "no memory path to this coretalk address",
+                          MEMTX_DECODE_ERROR);
+    }
+    stn_le_p(bytes, size, *value);
+    r = address_space_rw(&s->dma_as, (hwaddr)nasid << SGI_SHUB_NASID_SHIFT |
+                         SGI_SHUB_CACHEABLE_BASE | node,
+                         MEMTXATTRS_UNSPECIFIED, bytes, size, write);
+    *value = r == MEMTX_OK && !write ? ldn_le_p(bytes, size) : 0;
+    return r;
+}
+
+static MemTxResult tio_coretalk_read(void *opaque, hwaddr addr,
+                                     uint64_t *data, unsigned size,
+                                     MemTxAttrs attrs)
+{
+    *data = 0;
+    return tio_coretalk(opaque, addr, data, size, false);
+}
+
+static MemTxResult tio_coretalk_write(void *opaque, hwaddr addr,
+                                      uint64_t data, unsigned size,
+                                      MemTxAttrs attrs)
+{
+    return tio_coretalk(opaque, addr, &data, size, true);
+}
+
+static const MemoryRegionOps tio_coretalk_ops = {
+    .read_with_attrs = tio_coretalk_read,
+    .write_with_attrs = tio_coretalk_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static unsigned tio_target_nasid(Object *obj)
 {
     return tio_nasid(SGI_TIO(obj));
@@ -458,6 +568,7 @@ static void tio_realize(DeviceState *dev, Error **errp)
                                "sgi-tio.corelet");
         }
     }
+    address_space_init(&s->dma_as, s->dma_mr, "sgi-tio.dma");
 }
 
 static void tio_unrealize(DeviceState *dev)
@@ -469,6 +580,15 @@ static void tio_unrealize(DeviceState *dev)
             address_space_destroy(&s->corelet_as[n]);
         }
     }
+    address_space_destroy(&s->dma_as);
+}
+
+static void tio_instance_init(Object *obj)
+{
+    SGITIOState *s = SGI_TIO(obj);
+
+    memory_region_init_io(&s->coretalk, obj, &tio_coretalk_ops, s,
+                          "sgi-tio.coretalk", 1ULL << TIO_CORETALK_BITS);
 }
 
 static void tio_reset_hold(Object *obj, ResetType type)
@@ -550,6 +670,7 @@ static const TypeInfo tio_types[] = {
         .name = TYPE_SGI_TIO,
         .parent = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(SGITIOState),
+        .instance_init = tio_instance_init,
         .class_init = tio_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { TYPE_SGI_NET_PORT },

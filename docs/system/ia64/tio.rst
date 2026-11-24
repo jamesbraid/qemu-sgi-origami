@@ -12,7 +12,8 @@ up to three corelet chips behind it. The ``sgi-tio`` device
 into it, the registers a PROM touches, the two network ports, and the windows
 that reach a linked corelet. No machine builds it: the device is tested on the
 ``x-tio-test`` fixture, which cables a SHub 1 at NASID 0 to its port 0 and, on
-request, a second SHub to its port 1 and a TIOCA on corelet 2. It is not
+request, a second SHub to its port 1, a second processor and a TIOCA on
+corelet 2, with memory for nodes 0 and 2. It is not
 user-creatable.
 
 Facts are rated *established*, *observed*, *software expectation*,
@@ -64,8 +65,10 @@ The device has seven properties and no MMIO region. ``revision`` is above.
 link the sysbus device each small window holds, an ``sgi-tioca`` today; the
 model uses its MMIO region 0 as the corelet's 4 GiB widget space, so the
 corelet must be realized first. ``dma-memory`` is the machine's shared memory
-space, a required link; nothing in the device reads it yet, because no corelet
-DMA is modelled.
+space, a required link: the memory behind coretalk addresses (see Coretalk
+space). The device also makes one memory region, ``sgi-tio.coretalk`` (QOM
+child ``sgi-tio.coretalk[0]``), which a machine links as a corelet's own
+``dma-memory``.
 
 The ports are called port 0 and port 1. The SHub 2 PROM page above lists
 register-error names for the TIO under two numbered prefixes and infers, from
@@ -137,8 +140,8 @@ are those of the chips README.
        storage; what would settle it is a hardware read after that clear
    * - ``0x9000_1080`` + ``0x100`` i, i < 8
      - interrupt slot target
-     - storage; the NASID is meant to sit in bits 63:50 and the processor id
-       in 19:4, which nothing in the model reads
+     - storage; a trigger store reads the target NASID from bits 63:50 and the
+       processor id from 19:4
      - *software expectation* for the storage, *inferred* for the fields
    * - ``0x9000_1800`` + ``0x80`` i, i < 8
      - interrupt slot in use
@@ -147,7 +150,8 @@ are those of the chips README.
    * - ``0x9000_1000`` + ``0x100`` i, i < 8
      - interrupt slot trigger
      - refused with a bus error: the PROM hands the address to a bridge, so it
-       is a bus address and not a global window register
+       is a coretalk address and not a global window register, see Coretalk
+       space
      - *inferred* (that a write there raises the interrupt)
    * - ``0x9001_0000``, ``0x9001_0080``
      - status words
@@ -232,6 +236,45 @@ through each window would settle the entry choice and entry 7. The 4 GiB limit
 is the size of the TIOCA's window (*inferred*). A TIOCA memory BAR sits 1 GiB
 up in its widget space, so it needs one valid entry before it is reachable.
 
+Coretalk space
+--------------
+
+A corelet's DMA and interrupt stores reach the TIO as coretalk addresses: the
+NASID in bits 53:40, a chiplet number in 39:38 and the node offset in 37:0
+(*software expectation* for the form, from Linux's DMA view of a SHub 1 node
+and the chips README's address views; what the chip does is *unknown*). The
+``sgi-tio.coretalk`` region is 2^54 bytes and takes accesses of 1 to 8 bytes
+at any alignment. A machine links it as the corelet's ``dma-memory``.
+
+An address whose NASID is not the TIO's own is a memory address. It needs an
+even NASID below 2^11, chiplet 0 and bits 37:36 clear, and goes to the TIO's
+``dma-memory`` at ``NASID << 38`` plus ``0x30_0000_0000`` plus the offset,
+the node's cacheable memory range, laid out as the SHub's block transfer
+addresses are (*approximation*: nothing says a multi-node machine's DMA
+reaches memory this way). Each access is its own transaction with no cache.
+Any other address fails with a decode error and the refusal line.
+
+An address with the TIO's own NASID is an interrupt trigger. A store of 8
+bytes with chiplet 1 and node offset ``0x9000_1000`` + ``0x100`` i, i < 8,
+takes the vector from bits 63:56 of the data and the NASID and processor id
+from slot i's target word. The TIO finds the one SHub over its up cables that
+holds that NASID and raises the vector on the processor with that id, as an
+interrupt message to that SHub does. That a trigger store raises the interrupt
+is *inferred*, since what a TIOCA stores there when its pin rises is itself
+*unknown* (see ``tioca.rst``). Chiplet 1 is *inferred* from the PROM's marker
+bit on local registers, and the chiplet the PROM's own bridge address carries
+is open. Another chiplet or offset fails with a decode error. A read or a
+width other than 8 fails with a bus error. A target NASID that no SHub, or
+several, hold fails with a bus error and a refusal line; a processor id no
+processor has, or a reserved vector, fails with a bus error and the SHub's
+own line. All of these are *approximation*. A TIO has no memory, so a
+memory-looking offset with its own NASID is a trigger miss, not memory. Until
+the PROM numbers the TIO it holds NASID 0, so coretalk NASID 0 is its own and
+not node 0's memory.
+
+The TIO's own error interrupt, vector ``0x36``, and the TIOCA's error
+interrupt are not raised.
+
 Absent parts and refusals
 -------------------------
 
@@ -261,6 +304,9 @@ misaligned offset or a direction it does not take fails with a bus error
    * - 8-byte read at the start of an unlinked corelet's window
      - 0, one log line
      - *approximation*; hardware *unknown*
+   * - coretalk address with no memory path, or not a trigger
+     - decode error, refusal line
+     - *approximation*
 
 Reset and migration
 -------------------
@@ -273,17 +319,29 @@ revision are properties and do not migrate.
 Model limits
 ------------
 
-The coretalk path that corelet DMA and interrupt stores take, and the delivery
-of an interrupt slot to a processor, are not modelled: the slot words are
-storage. Big window 7 and offsets from 8 GiB up are refused, and ``itte`` has
-no unmap behaviour beyond storage. The TIO's own error interrupt is
-not raised. The TIOCP, the TIOCE and the FPGA port have no model. The
-route words are storage and no routing comes from them. The revision-1 and
-revision-2 bit brackets the PROM writes around ``0xb000_8100`` are stored
-without effect. The packet source is set but nothing reads it yet, and the
-refusal of an exchange or invalid packet at a zero route, the guard that
-stops a change notice looping round a ring of cables and the forwarding of a
-nibble other than 1 and 2 have no test. There is no L1, no slot letter and no catalogue entry.
+Coretalk memory is a per-access path with no alias, so a large DMA is slow
+(*approximation*, as are the NASID and chiplet limits above). The slot in-use
+words are storage and act on nothing. Big window 7 and offsets from 8 GiB up
+are refused, and ``itte`` has no unmap behaviour beyond storage. The TIO's own
+error interrupt and the TIOCA's are not raised. The TIOCP, the TIOCE and the
+FPGA port have no model. The route words are storage and no routing comes from
+them. The revision-1 and revision-2 bit brackets the PROM writes around
+``0xb000_8100`` are stored without effect. The packet source is set but
+nothing reads it yet, and the refusal of an exchange or invalid packet at a
+zero route, the guard that stops a change notice looping round a ring of
+cables, the forwarding of a nibble other than 1 and 2, the refusal of a
+trigger whose target NASID several SHubs hold, and coretalk NASID 0 reaching
+the triggers of a TIO not yet numbered have no test. There is no L1, no slot
+letter and no catalogue entry.
+
+A SHub 2 is not found by the trigger lookup, since it is not a subtype of
+``sgi-shub``, so a TIO on a SHub 2 node cannot raise interrupts yet (*unknown*:
+no SHub 2 consumer). Only the start of a memory access is checked against the
+36-bit offset edge, so an unaligned access starting in the last 7 bytes below
+it runs into the next NASID's range; it needs 64 GiB of RAM at both places
+(*inferred*: from the code, no hardware evidence). A ninth trigger slot would
+change nothing, since the in-use run decodes ``0x9000_1800`` first, so no test
+can tell it apart.
 
 Which corelet holds a Prism's TIOCA is open (*unknown* for SAL 5.04). The SAL
 4.33 capture's six TIOCA I/O addresses all decode to the same offset,
@@ -306,6 +364,10 @@ and reached by address, the two route nibbles and a third that gets no reply,
 the link status of both ports with the cable up, down and absent, the clear of
 bit 35 in the port status word, the corelet ID word and widths of a linked
 and of absent corelets, the big windows through ``itte`` and each way they
-refuse, a round trip through every storage row and the decode errors one word
-outside each run, every refusal with its log line, reset, a save and load that
-keeps the rows and moves the NASID maps, and the validation of the properties.
+refuse, coretalk stores and loads to the memory of two nodes and each kind of
+address it refuses, interrupt triggers that reach the processor their slot and
+id name and each way they refuse, a card's INTA stored by a TIOCA and delivered
+to a processor, a round trip through every storage row and the decode errors
+one word outside each run, every refusal with its log line, reset, a save and
+load that keeps the rows and moves the NASID maps, and the validation of the
+properties.
