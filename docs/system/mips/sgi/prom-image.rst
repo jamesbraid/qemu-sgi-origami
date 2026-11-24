@@ -242,6 +242,11 @@ identifiers, each an *approximation*.
      - 8 MiB, 16 bits wide, 64 KiB sectors
      - ``0x0001``/``0x227e``, unlock ``0x555``/``0x2aa``
      - ``node0-flash``, 8 MiB
+   * - ``altix3000`` (:ref:`altix3000`)
+     - ``cfi.pflash02``, behind each SHub
+     - 8 MiB, 16 bits wide, 64 KiB sectors
+     - ``0x0001``/``0x227e``, unlock ``0x555``/``0x2aa``
+     - ``node<N>-flash``, 8 MiB each
 
 Every machine applies one binding rule (``machine-storage.c``):
 

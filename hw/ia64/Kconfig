@@ -42,6 +42,16 @@ config ALTIX330
     select SGI_SN2_NODE
     select SGI_L1
 
+config ALTIX3000
+    bool
+    imply TEST_DEVICES
+    select SGI_IA64_STORAGE
+    select SGI_SHUB
+    select SGI_SN2_NODE
+    select SGI_PIC
+    select SGI_NET_CABLE
+    select SGI_L1
+
 # The PCI bus-master fixture, built into the emulator for test builds only.
 config ALTIX350_TEST_FIXTURES
     bool

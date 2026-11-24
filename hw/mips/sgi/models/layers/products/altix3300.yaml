@@ -45,7 +45,7 @@ layer:
       emulation:
         machine_name: altix3000
         display_description: SGI Altix 3300 (IP41), one C-brick and one IX-brick
-        lifecycle: planned
+        lifecycle: implemented
         profile: serial
         emulator_constraints: {accepted_bank_sizes_mib: [2048]}
         firmware_payload:

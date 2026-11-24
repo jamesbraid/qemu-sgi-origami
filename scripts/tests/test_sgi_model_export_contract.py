@@ -135,6 +135,7 @@ class ExportTests(unittest.TestCase):
         targets = {offering["product"]: offering["target"]
                    for offering in catalogue["offerings"]}
         self.assertEqual(targets.pop("altix350"), "ia64")
+        self.assertEqual(targets.pop("altix3000"), "ia64")
         self.assertEqual(targets.pop("magnum"), "mips64el")
         self.assertEqual(set(targets.values()), {"mips64"})
 

@@ -1,0 +1,646 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * Altix 3300 machine tests. Node 1 is numbered by a vector write, as the
+ * PROM does.
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "qapi/error.h"
+#include "qemu/bswap.h"
+#include "qemu/host-utils.h"
+#include "qemu/units.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+
+#define FLASH_BASE 0xffa00000ULL
+#define FLASH_SIZE (6 * MiB)
+#define FLASH_FILE_SIZE (8 * MiB)
+#define LOCAL 0x8000000000ULL
+#define GLOBAL 0x800000000ULL
+#define NASID_SHIFT 38
+#define NODE1_NASID 2
+#define NODE_WINDOW(nasid) (GLOBAL + ((uint64_t)(nasid) << NASID_SHIFT))
+#define SCRATCH2 0x1101d0100ULL
+#define SHUB_ID 0x110060580ULL
+#define CHIP_WORD 0x100000000ULL
+#define NI_LLP_STAT 0x150000000ULL
+#define NI_STRIDE 0x2000ULL
+#define VEC_DATA 0x110066000ULL
+#define VEC_PARMS 0x110066080ULL
+#define VEC_ROUTE 0x110066100ULL
+#define VEC_RDDATA 0x110074000ULL
+#define VEC_STATUS 0x110074100ULL
+#define VEC_START (1ULL << 62)
+#define VEC_BUSY (1ULL << 63)
+#define ROUTE_END 0xf00000000ULL
+#define NO_REPLY 0xdeadbeefdeadbeefULL
+#define PROM_FLASH 0x7ff800000ULL
+#define UART 0x7fed40000ULL
+#define UART_LSR 0x28
+#define CACHEABLE 0x3000000000ULL
+#define NODE_RAM(nasid) \
+    (((uint64_t)(nasid) << NASID_SHIFT) | CACHEABLE)
+/* A widget's 16 MiB window in a node's global window, by the node's NASID. */
+#define WIDGET(nasid, w) (NODE_WINDOW(nasid) + ((uint64_t)(w) << 24))
+#define CFG(nasid, w, dev) (WIDGET(nasid, w) + 0x20000 + (dev) * 0x1000)
+#define PIC_HEAD_OFFSET 0x800000ULL
+#define IX_BOTTOM 12
+#define IX_TOP 13
+#define IX_MIDDLE 15
+#define MACHINE "altix3000,topology=altix3300,nodes=2"
+#define SIZES "-smp 4 -m 4G"
+
+static char *flash_path[2];
+
+static QTestState *start_with(const char *extra)
+{
+    QTestState *qts = qtest_initf("-machine %s %s %s", MACHINE, SIZES, extra);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    return qts;
+}
+
+static QTestState *start(void)
+{
+    return start_with("");
+}
+
+/* Send a vector request out of NI0; true when a reply came. */
+static bool vec_request(QTestState *qts, uint64_t route, uint64_t addr,
+                        bool write, uint64_t data, uint64_t *value)
+{
+    uint64_t parms = VEC_BUSY | VEC_START | 0x1c8ULL << 35 | addr | write;
+
+    qtest_writeq(qts, LOCAL + VEC_STATUS, 0);
+    qtest_writeq(qts, LOCAL + VEC_RDDATA, NO_REPLY);
+    qtest_writeq(qts, LOCAL + VEC_DATA, data);
+    qtest_writeq(qts, LOCAL + VEC_ROUTE, route);
+    qtest_writeq(qts, LOCAL + VEC_PARMS, parms);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + VEC_PARMS) & VEC_BUSY, ==, 0);
+    if (!(qtest_readq(qts, LOCAL + VEC_STATUS) >> 63)) {
+        return false;
+    }
+    *value = qtest_readq(qts, LOCAL + VEC_RDDATA);
+    return true;
+}
+
+/* Number node 1 the way the PROM does: a vector write of its ID word. */
+static void number_node1(QTestState *qts)
+{
+    uint64_t value;
+
+    g_assert_true(vec_request(qts, ROUTE_END, SHUB_ID, true,
+                              0x30000000ULL | (uint64_t)NODE1_NASID << 32,
+                              &value));
+}
+
+static void test_node_identity(void)
+{
+    QTestState *qts = start();
+
+    /* Rack 1, bay 1, partition 0 and the slab: node 1 is slab 1. */
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SCRATCH2), ==, 0x0410006c);
+    number_node1(qts);
+    g_assert_cmphex(qtest_readq(qts, NODE_WINDOW(NODE1_NASID) + SCRATCH2), ==,
+                    0x0411006c);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + SCRATCH2), ==, 0x0410006c);
+    number_node1(qts);
+    g_assert_cmphex(qtest_readq(qts, NODE_WINDOW(NODE1_NASID) + SCRATCH2), ==,
+                    0x0411006c);
+    qtest_quit(qts);
+}
+
+static unsigned qom_uint(QTestState *qts, const char *path, const char *name)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': %s, 'property': %s}}", path, name);
+    unsigned value = qdict_get_int(reply, "return");
+
+    qobject_unref(reply);
+    return value;
+}
+
+/* Both nodes, the cable and the L1 exist, and node 1 has its own link. */
+static void test_machine_parts(void)
+{
+    QTestState *qts = start();
+    QDict *reply;
+    QList *cpus;
+
+    g_assert_cmpuint(qom_uint(qts, "/machine/node0", "slab"), ==, 0);
+    g_assert_cmpuint(qom_uint(qts, "/machine/node1", "slab"), ==, 1);
+    g_assert_cmpuint(qom_uint(qts, "/machine/node0", "nr-cpus"), ==, 2);
+    g_assert_cmpuint(qom_uint(qts, "/machine/node1", "nr-cpus"), ==, 2);
+    g_assert_cmpuint(qom_uint(qts, "/machine/l1", "links"), ==, 2);
+    g_assert_cmpuint(qom_uint(qts, "/machine/l1", "brick-type"), ==, 0x35);
+    reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                      "{'path': '/machine/cbrick-internal-link', "
+                      "'property': 'down'}}");
+    g_assert_false(qdict_get_bool(reply, "return"));
+    qobject_unref(reply);
+    reply = qtest_qmp(qts, "{'execute': 'query-cpus-fast'}");
+    cpus = qdict_get_qlist(reply, "return");
+    g_assert_cmpuint(qlist_size(cpus), ==, 4);
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+/* NI0 is the C-brick's internal link on both nodes, NI1 is uncabled. */
+static void test_internal_link(void)
+{
+    QTestState *qts = start();
+    uint64_t word;
+
+    for (unsigned port = 0; port < 2; port++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + NI_LLP_STAT +
+                                    port * NI_STRIDE) & 0xf, ==,
+                        port ? 0 : 9);
+    }
+    /* Node 1 answers its chip word: a SHub 1, still at NASID 0 after reset. */
+    g_assert_true(vec_request(qts, ROUTE_END, CHIP_WORD, false, 0, &word));
+    g_assert_cmphex(word >> 12 & 0xffff, ==, 0x4363);
+    g_assert_cmphex(word >> 32 & 0x7ff, ==, 0);
+    number_node1(qts);
+    for (unsigned port = 0; port < 2; port++) {
+        uint64_t status = NODE_WINDOW(NODE1_NASID) + NI_LLP_STAT +
+                          port * NI_STRIDE;
+
+        g_assert_cmphex(qtest_readq(qts, status) & 0xf, ==, port ? 0 : 9);
+    }
+    /* The cable down takes node 1 off the network. */
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': '/machine/cbrick-internal-link', 'property': 'down', "
+        "'value': true}}");
+    g_assert_false(vec_request(qts, ROUTE_END, CHIP_WORD, false, 0, &word));
+    qtest_quit(qts);
+}
+
+static void put_escaped(uint8_t *wire, unsigned *n, uint8_t byte)
+{
+    if (byte == 0x7e || byte == 0x7d) {
+        wire[(*n)++] = 0x7d;
+        byte ^= 0x20;
+    }
+    wire[(*n)++] = byte;
+}
+
+/* HDLC-style frame with the L1's CRC, as the PROM sends it. */
+static unsigned encode_frame(uint8_t *wire, const uint8_t *payload,
+                             unsigned len)
+{
+    uint16_t crc = 0xffff;
+    unsigned n = 0;
+
+    wire[n++] = 0x7e;
+    for (unsigned i = 0; i < len; i++) {
+        crc ^= revbit8(payload[i]) << 8;
+        for (unsigned bit = 0; bit < 8; bit++) {
+            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+        }
+        put_escaped(wire, &n, payload[i]);
+    }
+    put_escaped(wire, &n, revbit8(crc >> 8) ^ 0xff);
+    put_escaped(wire, &n, revbit8(crc) ^ 0xff);
+    wire[n++] = 0x7e;
+    return n;
+}
+
+/* Send @code to the 16550 at @uart for controller type @controller. */
+static void l1_expect(QTestState *qts, uint64_t uart, unsigned controller,
+                      uint16_t code, unsigned count, const uint32_t *value)
+{
+    uint8_t request[8] = { 5, controller << 4 | 0x0f, 0xff, 0xf0, 0x06,
+                           code >> 8, code & 0xff };
+    uint8_t reply[6 + 5 * 6] = { 0x25, 0, 0, 0, 0, count };
+    uint8_t wire[96], want[96];
+    unsigned n = encode_frame(wire, request, sizeof(request));
+    unsigned m;
+
+    for (unsigned i = 0; i < count; i++) {
+        stl_be_p(reply + 6 + i * 5 + 1, value[i]);
+    }
+    m = encode_frame(want, reply, 6 + count * 5);
+    for (unsigned i = 0; i < n; i++) {
+        qtest_writeb(qts, uart, wire[i]);
+    }
+    for (unsigned i = 0; i < m; i++) {
+        g_assert_cmphex(qtest_readb(qts, uart + UART_LSR) & 1, ==, 1);
+        g_assert_cmphex(qtest_readb(qts, uart), ==, want[i]);
+    }
+    g_assert_cmphex(qtest_readb(qts, uart + UART_LSR) & 1, ==, 0);
+}
+
+/* Each node's link answers as its own slab, in a brick of type 0x35. */
+static void test_l1_answers_both_links(void)
+{
+    QTestState *qts = start();
+    uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
+
+    number_node1(qts);
+    for (unsigned slab = 0; slab < 2; slab++) {
+        /* All-slab reply: two nodes, four processors, then each presence. */
+        const uint32_t all[] = { 2, 4, 5, 5, 5, 5 };
+        const uint32_t module[] = { 1 << 6 | 1, 0x35 };
+        const uint32_t slot[] = { 0, 0x35 };
+        const uint32_t id[] = { slab };
+
+        l1_expect(qts, uart[slab], 0, 0x0003, 2, module);
+        l1_expect(qts, uart[slab], 0, 0x0013, 2, slot);
+        l1_expect(qts, uart[slab], 0, 0x000e, 1, id);
+        l1_expect(qts, uart[slab], 0, 0x0010, 6, all);
+    }
+    qtest_quit(qts);
+}
+
+/* A type 4 request is the attached IX-brick's: its type is '=', not '5'. */
+static void test_l1_answers_ix_brick_type(void)
+{
+    QTestState *qts = start();
+    uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
+
+    number_node1(qts);
+    for (unsigned slab = 0; slab < 2; slab++) {
+        const uint32_t module[] = { 1 << 6 | 1, 0x3d };
+        const uint32_t slot[] = { 0, 0x3d };
+
+        l1_expect(qts, uart[slab], 4, 0x0003, 2, module);
+        l1_expect(qts, uart[slab], 4, 0x0013, 2, slot);
+    }
+    qtest_quit(qts);
+}
+
+/* A flash file: erased below the PROM, @seed's pattern at its start. */
+static char *make_flash(unsigned seed)
+{
+    g_autofree uint8_t *data = g_malloc(FLASH_FILE_SIZE);
+    char *path = NULL;
+    int fd = g_file_open_tmp("altix3000-flash-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    memset(data, 0xff, 2 * MiB);
+    for (unsigned i = 0; i < FLASH_SIZE; i++) {
+        data[2 * MiB + i] = seed + (i & 0xff);
+    }
+    g_assert_true(g_file_set_contents(path, (char *)data, FLASH_FILE_SIZE,
+                                      NULL));
+    return path;
+}
+
+static char *bound_args(const char *path0, const char *path1)
+{
+    return g_strdup_printf(
+        ",node0-flash=node0-flash,node1-flash=node1-flash -blockdev "
+        "driver=raw,node-name=node0-flash,file.driver=file,file.filename=%s "
+        "-blockdev "
+        "driver=raw,node-name=node1-flash,file.driver=file,file.filename=%s",
+        path0, path1);
+}
+
+static QTestState *start_bound(const char *path0, const char *path1)
+{
+    g_autofree char *extra = bound_args(path0, path1);
+    QTestState *qts = qtest_initf("-machine " MACHINE "%s " SIZES, extra);
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    return qts;
+}
+
+/* Each node's flash is its own store, behind its own SHub. */
+static void test_each_node_has_its_own_flash(void)
+{
+    const uint64_t flash = PROM_FLASH + 0x200000;
+    QTestState *qts = start_bound(flash_path[0], flash_path[1]);
+    uint8_t word[8], expect[8];
+    g_autofree char *after = NULL;
+    gsize length;
+
+    number_node1(qts);
+    /* Node 0's reset window shows its own file, a pattern from seed 0x10. */
+    for (unsigned i = 0; i < 8; i++) {
+        expect[i] = 0x10 + i;
+    }
+    qtest_memread(qts, FLASH_BASE, word, sizeof(word));
+    g_assert_cmpmem(word, sizeof(word), expect, sizeof(expect));
+    qtest_memread(qts, LOCAL + flash, word, sizeof(word));
+    g_assert_cmpmem(word, sizeof(word), expect, sizeof(expect));
+    /* Node 1's, through its global window, is the other file, seed 0x20. */
+    for (unsigned i = 0; i < 8; i++) {
+        expect[i] = 0x20 + i;
+    }
+    qtest_memread(qts, NODE_WINDOW(NODE1_NASID) + flash, word, sizeof(word));
+    g_assert_cmpmem(word, sizeof(word), expect, sizeof(expect));
+    /* Program one word of node 1's erased area through the AMD cycles. */
+    qtest_writew(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH + 2 * 0x555, 0xaa);
+    qtest_writew(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH + 2 * 0x2aa, 0x55);
+    qtest_writew(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH + 2 * 0x555, 0xa0);
+    qtest_writew(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH + 0x1000, 0x1234);
+    g_assert_cmphex(qtest_readw(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH +
+                                0x1000), ==, 0x1234);
+    g_assert_cmphex(qtest_readw(qts, LOCAL + PROM_FLASH + 0x1000), ==, 0xffff);
+    qtest_quit(qts);
+    /* The word reached node 1's file and not node 0's. */
+    g_assert_true(g_file_get_contents(flash_path[1], &after, &length, NULL));
+    g_assert_cmpuint(length, ==, FLASH_FILE_SIZE);
+    g_assert_cmphex(lduw_le_p(after + 0x1000), ==, 0x1234);
+    g_clear_pointer(&after, g_free);
+    g_assert_true(g_file_get_contents(flash_path[0], &after, &length, NULL));
+    g_assert_cmphex(lduw_le_p(after + 0x1000), ==, 0xffff);
+}
+
+/* With no firmware under qtest, both flashes start erased. */
+static void test_no_firmware(void)
+{
+    QTestState *qts = start();
+    uint8_t data[16], erased[16];
+
+    memset(erased, 0xff, sizeof(erased));
+    qtest_memread(qts, FLASH_BASE, data, sizeof(data));
+    g_assert_cmpmem(data, sizeof(data), erased, sizeof(erased));
+    number_node1(qts);
+    qtest_memread(qts, NODE_WINDOW(NODE1_NASID) + PROM_FLASH, data,
+                  sizeof(data));
+    g_assert_cmpmem(data, sizeof(data), erased, sizeof(erased));
+    qtest_quit(qts);
+}
+
+/* Node 1's memory is the machine's second 2 GiB, claimed at its NASID. */
+static void test_memory_split(void)
+{
+    QTestState *qts = start();
+    uint64_t one = 0x1111111111111111ULL, two = 0x2222222222222222ULL;
+    uint64_t back;
+
+    number_node1(qts);
+    qtest_writeq(qts, NODE_RAM(0) + 0x1000, one);
+    qtest_writeq(qts, NODE_RAM(NODE1_NASID) + 0x1000, two);
+    /* Each reads back its own, so node 1 is not an alias of node 0. */
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM(0) + 0x1000), ==, one);
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM(NODE1_NASID) + 0x1000), ==, two);
+    /* Node 0's own memory is also at 0, whatever the NASID. */
+    qtest_memread(qts, 0x1000, &back, sizeof(back));
+    g_assert_cmphex(back, ==, one);
+    /* The last words of each node's 2 GiB, one past node 0's end. */
+    qtest_writeq(qts, NODE_RAM(0) + 2 * GiB - 8, one);
+    qtest_writeq(qts, NODE_RAM(NODE1_NASID) + 0x0, two);
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM(0) + 2 * GiB - 8), ==, one);
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM(NODE1_NASID)), ==, two);
+    qtest_quit(qts);
+}
+
+/* The IO9's three functions on the bottom PIC's bus 1, in either order. */
+static void io9_enumerates(bool ethernet_first)
+{
+    unsigned scsi = ethernet_first ? 4 : 3;
+    unsigned ethernet = ethernet_first ? 3 : 4;
+    QTestState *qts = qtest_initf(
+        "-machine " MACHINE ",io9-ethernet-first=%s " SIZES
+        " -nic user,model=bcm570x",
+        ethernet_first ? "on" : "off");
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    number_node1(qts);
+    for (unsigned node = 0; node < 2; node++) {
+        unsigned nasid = node ? NODE1_NASID : 0;
+
+        g_assert_cmphex(qtest_readl(qts, CFG(nasid, IX_BOTTOM, 1)), ==,
+                        0x100a10a9);
+        g_assert_cmphex(qtest_readl(qts, CFG(nasid, IX_BOTTOM, scsi)), ==,
+                        0x12161077);
+        g_assert_cmphex(qtest_readl(qts, CFG(nasid, IX_BOTTOM, ethernet)), ==,
+                        0x164514e4);
+        g_assert_cmphex(qtest_readl(qts, CFG(nasid, IX_BOTTOM, 2)), ==,
+                        0xffffffff);
+        /* The other PICs hold no IO9. */
+        for (unsigned dev = 1; dev < 5; dev++) {
+            g_assert_cmphex(qtest_readl(qts, CFG(nasid, IX_TOP, dev)), ==,
+                            0xffffffff);
+            g_assert_cmphex(qtest_readl(qts, CFG(nasid, IX_MIDDLE, dev)), ==,
+                            0xffffffff);
+        }
+    }
+    qtest_quit(qts);
+}
+
+static void test_io9_scsi_first(void)
+{
+    io9_enumerates(false);
+}
+
+static void test_io9_ethernet_first(void)
+{
+    io9_enumerates(true);
+}
+
+/* Both XIO links reach the one crossbar, whose three PICs answer. */
+static void test_ix_brick_behind_both_nodes(void)
+{
+    static const unsigned pics[] = { IX_BOTTOM, IX_TOP, IX_MIDDLE };
+    QTestState *qts = start();
+
+    number_node1(qts);
+    for (unsigned node = 0; node < 2; node++) {
+        unsigned nasid = node ? NODE1_NASID : 0;
+
+        /* The crossbar names the link the access came in by (10 or 11). */
+        g_assert_cmphex(qtest_readl(qts, WIDGET(nasid, 0)) >> 12 & 0xffff, ==,
+                        0xd100);
+        g_assert_cmphex(qtest_readl(qts, WIDGET(nasid, 0) + 8) >> 6 & 0xf, ==,
+                        10 + node);
+        for (unsigned i = 0; i < ARRAY_SIZE(pics); i++) {
+            uint32_t head0 = qtest_readl(qts, WIDGET(nasid, pics[i]));
+            uint32_t head1 = qtest_readl(qts, WIDGET(nasid, pics[i]) +
+                                         PIC_HEAD_OFFSET);
+
+            g_assert_cmphex(head0 >> 12 & 0xffff, ==, 0xd102);
+            g_assert_cmphex(head1 >> 12 & 0xffff, ==, 0xd112);
+            g_assert_cmphex((head0 & 0xffe) >> 1, ==, 0x24);
+            g_assert_cmphex((head1 & 0xffe) >> 1, ==, 0x24);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/* Every PIC leaves its interrupts by host port A, widget id 0xa (inferred). */
+static void test_pic_interrupt_widget(void)
+{
+    static const char *const pics[] = {
+        "pic-middle", "pic-bottom", "pic-top",
+    };
+    QTestState *qts = start();
+    unsigned host = qom_uint(qts, "/machine/pic-middle", "pxbow-host-widget");
+
+    g_assert_cmpuint(host, ==, 0xa);
+    for (unsigned i = 0; i < ARRAY_SIZE(pics); i++) {
+        g_autofree char *path = g_strdup_printf("/machine/%s", pics[i]);
+
+        g_assert_cmpuint(qom_uint(qts, path, "pxbow-host-widget"), ==, host);
+    }
+    qtest_quit(qts);
+}
+
+/* The first IRR word of processor N, from the all-processor register dump. */
+static uint64_t irr_of(QTestState *qts, unsigned cpu)
+{
+    g_autofree char *regs = qtest_hmp(qts, "info registers -a");
+    g_autofree char *tag = g_strdup_printf("CPU#%u", cpu);
+    const char *line = strstr(regs, tag);
+
+    g_assert_nonnull(line);
+    line = strstr(line, "SAPIC IRR: ");
+    g_assert_nonnull(line);
+    return g_ascii_strtoull(line + strlen("SAPIC IRR: "), NULL, 16);
+}
+
+/* The host widget id in +0x38 bits 51:48 aims the error interrupt. */
+static void test_pic_error_interrupt_host(void)
+{
+    const uint64_t w = WIDGET(0, IX_BOTTOM);
+    const uint64_t target[2] = {
+        1ULL << 47 | 0x110000000ULL,
+        1ULL << 47 | (uint64_t)NODE1_NASID << 36 | 0x110000000ULL,
+    };
+    QTestState *qts = start();
+
+    number_node1(qts);
+    for (unsigned host = 0; host < 2; host++) {
+        uint64_t irr = 0;
+        int64_t deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+
+        qtest_writeq(qts, w + 0x38, target[host]);
+        qtest_writeq(qts, w + 0x38, (uint64_t)(0xa + host) << 48 |
+                     target[host]);
+        qtest_writeq(qts, w + 0x128, 0x3c + host);
+        qtest_writeq(qts, w + 0x108, 1U << 24);
+        qtest_writel(qts, w + 0x78, 0xdeadbeef);
+        /* The IRR is set on the target's own thread: it is the only state. */
+        while (!(irr = irr_of(qts, host * 2)) &&
+               g_get_monotonic_time() < deadline) {
+            g_usleep(10000);
+        }
+        g_assert_cmphex(irr, ==, 1ULL << (0x3c + host));
+        /* Only the first interrupt is on node 0, and node 1 had none yet. */
+        g_assert_cmphex(irr_of(qts, 0), ==, 1ULL << 0x3c);
+        g_assert_cmphex(irr_of(qts, 2), ==, host ? 1ULL << 0x3d : 0);
+    }
+    qtest_quit(qts);
+}
+
+/* Expect a startup failure with this stderr text; a start gets "quit". */
+static void expect_startup_error(const char *machine_args, const char *args,
+                                 const char *text)
+{
+    g_autofree char *cmd = g_strdup_printf("%s -machine %s -display none "
+                                           "-S -monitor stdio %s",
+                                           getenv("QTEST_QEMU_BINARY"),
+                                           machine_args, args);
+    static const char quit[] = "quit\n";
+    g_auto(GStrv) argv = NULL;
+    GSpawnFlags flags = G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL;
+    g_autoptr(GString) err = g_string_new(NULL);
+    char buf[512];
+    GPid pid;
+    int in_fd, err_fd, status;
+    ssize_t n;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL, flags, NULL, NULL,
+                                           &pid, &in_fd, NULL, &err_fd, NULL));
+    /* A refused start exits first, so a short write is no failure. */
+    signal(SIGPIPE, SIG_IGN);
+    n = qemu_write_full(in_fd, quit, strlen(quit));
+    g_assert_cmpint(n, <=, strlen(quit));
+    close(in_fd);
+    while ((n = read(err_fd, buf, sizeof(buf))) > 0) {
+        g_string_append_len(err, buf, n);
+    }
+    close(err_fd);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_spawn_close_pid(pid);
+    g_assert_true(WIFEXITED(status));
+    g_assert_cmpint(WEXITSTATUS(status), !=, 0);
+    if (!strstr(err->str, text)) {
+        g_test_message("stderr: %s", err->str);
+    }
+    g_assert_nonnull(strstr(err->str, text));
+}
+
+static void test_refusals(void)
+{
+    g_autofree char *args = NULL;
+
+    /* -bios has nothing to fill: both PROMs are in the stores. */
+    args = g_strdup_printf("-bios %s", flash_path[0]);
+    expect_startup_error("altix3000", args, "-bios is refused");
+    g_clear_pointer(&args, g_free);
+    /* The machine core refuses it: the machine has no NUMA hooks. */
+    expect_startup_error("altix3000", "-numa node,nodeid=0,cpus=0-3",
+                         "NUMA is not supported by this machine-type");
+    expect_startup_error("altix3000", "-m 2G",
+                         "the machine requires exactly 4 GiB RAM");
+    expect_startup_error("altix3000,topology=altix350", "",
+                         "topology 'altix350' is not supported");
+    expect_startup_error("altix3000,nodes=3", "",
+                         "nodes=3 is not supported");
+    /* Outside qtest a bare machine is refused: it has no PROM. */
+    expect_startup_error("altix3000", "",
+                         "bind node0-flash and node1-flash");
+    /* One store is not enough either. */
+    args = g_strdup_printf("-blockdev driver=raw,node-name=node0-flash,"
+                           "file.driver=file,file.filename=%s",
+                           flash_path[0]);
+    expect_startup_error("altix3000,node0-flash=node0-flash", args,
+                         "bind node0-flash and node1-flash");
+    g_clear_pointer(&args, g_free);
+    /* Two items on one node would corrupt each other. */
+    args = g_strdup_printf("-blockdev driver=raw,node-name=node0-flash,"
+                           "file.driver=file,file.filename=%s",
+                           flash_path[0]);
+    expect_startup_error("altix3000,node0-flash=node0-flash,"
+                         "node1-flash=node0-flash", args,
+                         "both name 'node0-flash'");
+    g_clear_pointer(&args, g_free);
+    expect_startup_error("altix3000", "-smp 2",
+                         "Invalid SMP CPUs 2");
+}
+
+int main(int argc, char **argv)
+{
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    flash_path[0] = make_flash(0x10);
+    flash_path[1] = make_flash(0x20);
+
+    qtest_add_func("/sgi-altix3000/node-identity", test_node_identity);
+    qtest_add_func("/sgi-altix3000/machine-parts", test_machine_parts);
+    qtest_add_func("/sgi-altix3000/internal-link", test_internal_link);
+    qtest_add_func("/sgi-altix3000/l1/both-links",
+                   test_l1_answers_both_links);
+    qtest_add_func("/sgi-altix3000/l1/ix-brick-type",
+                   test_l1_answers_ix_brick_type);
+    qtest_add_func("/sgi-altix3000/flash/per-node",
+                   test_each_node_has_its_own_flash);
+    qtest_add_func("/sgi-altix3000/flash/no-firmware", test_no_firmware);
+    qtest_add_func("/sgi-altix3000/memory-split", test_memory_split);
+    qtest_add_func("/sgi-altix3000/ix-brick/crossbar",
+                   test_ix_brick_behind_both_nodes);
+    qtest_add_func("/sgi-altix3000/ix-brick/io9-scsi-first",
+                   test_io9_scsi_first);
+    qtest_add_func("/sgi-altix3000/ix-brick/io9-ethernet-first",
+                   test_io9_ethernet_first);
+    qtest_add_func("/sgi-altix3000/ix-brick/interrupt-widget",
+                   test_pic_interrupt_widget);
+    qtest_add_func("/sgi-altix3000/ix-brick/error-interrupt-host",
+                   test_pic_error_interrupt_host);
+    qtest_add_func("/sgi-altix3000/refusals", test_refusals);
+
+    ret = g_test_run();
+    g_unlink(flash_path[0]);
+    g_unlink(flash_path[1]);
+    g_free(flash_path[0]);
+    g_free(flash_path[1]);
+    return ret;
+}

@@ -25,7 +25,7 @@ PRODUCT_MODELS = {
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 # Products every one of whose offerings is planned: the model input compiles,
 # but no machine builds it, so the catalogue does not list it.
-PLANNED_PRODUCTS = ("altix3000", "altix4700")
+PLANNED_PRODUCTS = ("altix4700",)
 IMPLEMENTED_TOPOLOGIES = (
     "o2", "o2plus",
     "fuel",
@@ -91,6 +91,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "tezro-rack-ip59",
     "altix350",
     "magnum",
+    "altix3300",
 )
 
 # The compositions that declare variants, by file name, each compiling to

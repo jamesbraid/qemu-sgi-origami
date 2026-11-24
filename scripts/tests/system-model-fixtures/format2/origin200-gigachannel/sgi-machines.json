@@ -2262,6 +2262,18 @@
     },
     {
       "allow-empty": false,
+      "description": "Put the IO9's Ethernet at device 3 and its SCSI at 4 on the Altix 3300's IX-brick; the default is the reverse.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "io9-ethernet-first",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "io9-ethernet-first"
+      }
+    },
+    {
+      "allow-empty": false,
       "description": "The processor revision register of the offering's part (the part's own -cpu property: r10000-prid, r12000-prid, r14000-prid or r16000-prid).",
       "identity": false,
       "kind": "integer",

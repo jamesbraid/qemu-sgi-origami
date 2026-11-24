@@ -91,6 +91,10 @@ SETTING_DEFINITIONS: list[dict] = [
                 "plain", "The Octane board's flash select input."),
     _definition("flash-strap", "boolean", "machine", "flash-strap",
                 "plain", "The Octane board's flash strap input."),
+    _definition("io9-ethernet-first", "boolean", "machine",
+                "io9-ethernet-first", "plain",
+                "Put the IO9's Ethernet at device 3 and its SCSI at 4 on the "
+                "Altix 3300's IX-brick; the default is the reverse."),
     _definition("prid", "integer", "cpu", "prid", "plain",
                 "The processor revision register of the offering's part "
                 "(the part's own -cpu property: r10000-prid, r12000-prid, "
@@ -204,6 +208,11 @@ DEFAULT_BASIS = {
     "flash-strap": (
         "The Octane board's flash record in the model file, a model "
         "choice; see ip30.rst."),
+    "io9-ethernet-first": (
+        "The machine property's own default, off: SCSI at device 3 and "
+        "Ethernet at 4, as one Usenet console capture of a 3300 shows. "
+        "altix3000.rst rates that observed; this table has no observed "
+        "value, so it shows the nearest one below established."),
     "debug-switches": (
         "The sgi-l1 device's own default; the stock :term:`PROM`'s read of the "
         "word is marked in hardware/l1.rst."),
@@ -280,6 +289,9 @@ def default_provenance(product: str, name: str, value: str) -> str:
         return {"0xf14": "established", "0xf24": "established",
                 "0xe35": "inferred"}[value]
     if name in ("prid", "fpu-id", "rm-count"):
+        return "inferred"
+    if name == "io9-ethernet-first":
+        # One Usenet capture: observed, which this vocabulary lacks.
         return "inferred"
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
@@ -450,6 +462,8 @@ def offering_settings(offering: dict, topology: dict,
             chosen.append(_entry(
                 name, default="on" if flash.get(name[6:]) else "off"))
         chosen += prid_entries()
+    elif product == "altix3000":
+        chosen.append(_entry("io9-ethernet-first", default="off"))
     elif product in ("o2", "o2plus"):
         chosen += [_entry("password-clear-input", default="0"),
                    _entry("rom-at29c040a-protection", default="disabled"),
