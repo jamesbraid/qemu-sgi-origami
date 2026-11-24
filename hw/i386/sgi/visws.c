@@ -40,6 +40,7 @@
 #include "sgi-piix4.h"
 #include "sgi-piix4-regs.h"
 #include "sgi-arsenic.h"
+#include "sgi-i82557.h"
 #include "sgi-cobalt.h"
 #include "cobalt.h"
 #include "sgi-cobalt-engine.h"
@@ -444,6 +445,7 @@ static void visws_init(MachineState *machine)
 
         qdev_set_nic_properties(DEVICE(nic), nd);
         pci_realize_and_unref(nic, bus_a, &error_fatal);
+        sgi_i82557_fix_scb(nic);
     }
 
     if (flash_drive) {
