@@ -152,6 +152,9 @@ slow_qtests = {
   # 33 s alone, 104 s at load average 300 with three tests running; three
   # times that, rounded up.
   'sgi-altix3000-test': 330,
+  # The 16-module layouts take 90 to 240 s each at load average 200: the
+  # sum of the cases, rounded up.
+  'sgi-altix350-multimodule-test': 900,
   # 256.6 s in a four-process run of the queue's third qtest share, in the
   # CI container, 2026-11-10; three times that, rounded up. The thorough
   # speed also builds the 256 to 512 processor machines: 565 s and 888 s on
@@ -404,8 +407,9 @@ sgi_pic_qtests = \
 
 qtests_ia64 = ['ia64-cpu-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
-   ['sgi-altix350-test', 'sgi-shub-test', 'sgi-shub2-test',
-    'sgi-sn2-node-test', 'sgi-nl4-router-test', 'sgi-tioca-test'] : []) + \
+   ['sgi-altix350-test', 'sgi-altix350-multimodule-test', 'sgi-shub-test',
+    'sgi-shub2-test', 'sgi-sn2-node-test', 'sgi-nl4-router-test',
+    'sgi-tioca-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX330') ? ['sgi-altix330-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX3000') ?
    ['sgi-altix3000-test'] : [])

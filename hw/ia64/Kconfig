@@ -34,6 +34,7 @@ config ALTIX350
     select QLOGIC_ISP_SCSI_PCI
     select SGI_L1
     select OR_IRQ
+    select SGI_NL4_ROUTER
 
 config ALTIX330
     bool

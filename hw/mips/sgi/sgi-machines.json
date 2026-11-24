@@ -178,6 +178,5072 @@
           "kind": "console",
           "launcher-name": "l1",
           "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        },
+        {
+          "argument": "-serial chardev:l1_node4",
+          "kind": "system-controller",
+          "launcher-name": "l1-node4",
+          "node": 4
+        },
+        {
+          "argument": "-serial chardev:l1_node5",
+          "kind": "system-controller",
+          "launcher-name": "l1-node5",
+          "node": 5
+        },
+        {
+          "argument": "-serial chardev:l1_node6",
+          "kind": "system-controller",
+          "launcher-name": "l1-node6",
+          "node": 6
+        },
+        {
+          "argument": "-serial chardev:l1_node7",
+          "kind": "system-controller",
+          "launcher-name": "l1-node7",
+          "node": 7
+        },
+        {
+          "argument": "-serial chardev:l1_node8",
+          "kind": "system-controller",
+          "launcher-name": "l1-node8",
+          "node": 8
+        },
+        {
+          "argument": "-serial chardev:l1_node9",
+          "kind": "system-controller",
+          "launcher-name": "l1-node9",
+          "node": 9
+        },
+        {
+          "argument": "-serial chardev:l1_node10",
+          "kind": "system-controller",
+          "launcher-name": "l1-node10",
+          "node": 10
+        },
+        {
+          "argument": "-serial chardev:l1_node11",
+          "kind": "system-controller",
+          "launcher-name": "l1-node11",
+          "node": 11
+        },
+        {
+          "argument": "-serial chardev:l1_node12",
+          "kind": "system-controller",
+          "launcher-name": "l1-node12",
+          "node": 12
+        },
+        {
+          "argument": "-serial chardev:l1_node13",
+          "kind": "system-controller",
+          "launcher-name": "l1-node13",
+          "node": 13
+        },
+        {
+          "argument": "-serial chardev:l1_node14",
+          "kind": "system-controller",
+          "launcher-name": "l1-node14",
+          "node": 14
+        },
+        {
+          "argument": "-serial chardev:l1_node15",
+          "kind": "system-controller",
+          "launcher-name": "l1-node15",
+          "node": 15
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 dual plane",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-dual-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-dual-plane,nodes=16",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net4",
+          "default": false,
+          "index": 4,
+          "interface": "eth4",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:04",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 4
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net5",
+          "default": false,
+          "index": 5,
+          "interface": "eth5",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:05",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 5
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net6",
+          "default": false,
+          "index": 6,
+          "interface": "eth6",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:06",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 6
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net7",
+          "default": false,
+          "index": 7,
+          "interface": "eth7",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:07",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 7
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net8",
+          "default": false,
+          "index": 8,
+          "interface": "eth8",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:08",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 8
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net9",
+          "default": false,
+          "index": 9,
+          "interface": "eth9",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:09",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 9
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net10",
+          "default": false,
+          "index": 10,
+          "interface": "eth10",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0a",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 10
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net11",
+          "default": false,
+          "index": 11,
+          "interface": "eth11",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0b",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 11
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net12",
+          "default": false,
+          "index": 12,
+          "interface": "eth12",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0c",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 12
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net13",
+          "default": false,
+          "index": 13,
+          "interface": "eth13",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0d",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 13
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net14",
+          "default": false,
+          "index": 14,
+          "interface": "eth14",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0e",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 14
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net15",
+          "default": false,
+          "index": 15,
+          "interface": "eth15",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0f",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 15
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 16,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.8",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.9",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.10",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.11",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.12",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.13",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.14",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.15",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.16",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.17",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.18",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.19",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.20",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.21",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.22",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.23",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.24",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.25",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.26",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.27",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.28",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.29",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.30",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.31",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        },
+        {
+          "chardev": "l1_node4",
+          "kind": "system-controller",
+          "name": "l1-node4",
+          "node": 4,
+          "serial": 4
+        },
+        {
+          "chardev": "l1_node5",
+          "kind": "system-controller",
+          "name": "l1-node5",
+          "node": 5,
+          "serial": 5
+        },
+        {
+          "chardev": "l1_node6",
+          "kind": "system-controller",
+          "name": "l1-node6",
+          "node": 6,
+          "serial": 6
+        },
+        {
+          "chardev": "l1_node7",
+          "kind": "system-controller",
+          "name": "l1-node7",
+          "node": 7,
+          "serial": 7
+        },
+        {
+          "chardev": "l1_node8",
+          "kind": "system-controller",
+          "name": "l1-node8",
+          "node": 8,
+          "serial": 8
+        },
+        {
+          "chardev": "l1_node9",
+          "kind": "system-controller",
+          "name": "l1-node9",
+          "node": 9,
+          "serial": 9
+        },
+        {
+          "chardev": "l1_node10",
+          "kind": "system-controller",
+          "name": "l1-node10",
+          "node": 10,
+          "serial": 10
+        },
+        {
+          "chardev": "l1_node11",
+          "kind": "system-controller",
+          "name": "l1-node11",
+          "node": 11,
+          "serial": 11
+        },
+        {
+          "chardev": "l1_node12",
+          "kind": "system-controller",
+          "name": "l1-node12",
+          "node": 12,
+          "serial": 12
+        },
+        {
+          "chardev": "l1_node13",
+          "kind": "system-controller",
+          "name": "l1-node13",
+          "node": 13,
+          "serial": 13
+        },
+        {
+          "chardev": "l1_node14",
+          "kind": "system-controller",
+          "name": "l1-node14",
+          "node": 14,
+          "serial": 14
+        },
+        {
+          "chardev": "l1_node15",
+          "kind": "system-controller",
+          "name": "l1-node15",
+          "node": 15,
+          "serial": 15
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 32,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node4-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node5-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node6-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node7-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node8-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node9-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node10-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node11-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node12-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node13-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node14-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node15-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-dual-plane"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        },
+        {
+          "argument": "-serial chardev:l1_node4",
+          "kind": "system-controller",
+          "launcher-name": "l1-node4",
+          "node": 4
+        },
+        {
+          "argument": "-serial chardev:l1_node5",
+          "kind": "system-controller",
+          "launcher-name": "l1-node5",
+          "node": 5
+        },
+        {
+          "argument": "-serial chardev:l1_node6",
+          "kind": "system-controller",
+          "launcher-name": "l1-node6",
+          "node": 6
+        },
+        {
+          "argument": "-serial chardev:l1_node7",
+          "kind": "system-controller",
+          "launcher-name": "l1-node7",
+          "node": 7
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2-2-2-2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=8",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net4",
+          "default": false,
+          "index": 4,
+          "interface": "eth4",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:04",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 4
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net5",
+          "default": false,
+          "index": 5,
+          "interface": "eth5",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:05",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 5
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net6",
+          "default": false,
+          "index": 6,
+          "interface": "eth6",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:06",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 6
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net7",
+          "default": false,
+          "index": 7,
+          "interface": "eth7",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:07",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 7
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 8,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.8",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.9",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.10",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.11",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.12",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.13",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.14",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.15",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        },
+        {
+          "chardev": "l1_node4",
+          "kind": "system-controller",
+          "name": "l1-node4",
+          "node": 4,
+          "serial": 4
+        },
+        {
+          "chardev": "l1_node5",
+          "kind": "system-controller",
+          "name": "l1-node5",
+          "node": 5,
+          "serial": 5
+        },
+        {
+          "chardev": "l1_node6",
+          "kind": "system-controller",
+          "name": "l1-node6",
+          "node": 6,
+          "serial": 6
+        },
+        {
+          "chardev": "l1_node7",
+          "kind": "system-controller",
+          "name": "l1-node7",
+          "node": 7,
+          "serial": 7
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 16,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node4-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node5-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node6-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node7-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        },
+        {
+          "argument": "-serial chardev:l1_node4",
+          "kind": "system-controller",
+          "launcher-name": "l1-node4",
+          "node": 4
+        },
+        {
+          "argument": "-serial chardev:l1_node5",
+          "kind": "system-controller",
+          "launcher-name": "l1-node5",
+          "node": 5
+        },
+        {
+          "argument": "-serial chardev:l1_node6",
+          "kind": "system-controller",
+          "launcher-name": "l1-node6",
+          "node": 6
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2-2-2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=7",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net4",
+          "default": false,
+          "index": 4,
+          "interface": "eth4",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:04",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 4
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net5",
+          "default": false,
+          "index": 5,
+          "interface": "eth5",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:05",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 5
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net6",
+          "default": false,
+          "index": 6,
+          "interface": "eth6",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:06",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 6
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 7,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.8",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.9",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.10",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.11",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.12",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.13",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        },
+        {
+          "chardev": "l1_node4",
+          "kind": "system-controller",
+          "name": "l1-node4",
+          "node": 4,
+          "serial": 4
+        },
+        {
+          "chardev": "l1_node5",
+          "kind": "system-controller",
+          "name": "l1-node5",
+          "node": 5,
+          "serial": 5
+        },
+        {
+          "chardev": "l1_node6",
+          "kind": "system-controller",
+          "name": "l1-node6",
+          "node": 6,
+          "serial": 6
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 14,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node4-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node5-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node6-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        },
+        {
+          "argument": "-serial chardev:l1_node4",
+          "kind": "system-controller",
+          "launcher-name": "l1-node4",
+          "node": 4
+        },
+        {
+          "argument": "-serial chardev:l1_node5",
+          "kind": "system-controller",
+          "launcher-name": "l1-node5",
+          "node": 5
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2-2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=6",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net4",
+          "default": false,
+          "index": 4,
+          "interface": "eth4",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:04",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 4
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net5",
+          "default": false,
+          "index": 5,
+          "interface": "eth5",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:05",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 5
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 6,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.8",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.9",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.10",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.11",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        },
+        {
+          "chardev": "l1_node4",
+          "kind": "system-controller",
+          "name": "l1-node4",
+          "node": 4,
+          "serial": 4
+        },
+        {
+          "chardev": "l1_node5",
+          "kind": "system-controller",
+          "name": "l1-node5",
+          "node": 5,
+          "serial": 5
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 12,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node4-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node5-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        },
+        {
+          "argument": "-serial chardev:l1_node4",
+          "kind": "system-controller",
+          "launcher-name": "l1-node4",
+          "node": 4
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=5",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net4",
+          "default": false,
+          "index": 4,
+          "interface": "eth4",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:04",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 4
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 5,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.8",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.9",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        },
+        {
+          "chardev": "l1_node4",
+          "kind": "system-controller",
+          "name": "l1-node4",
+          "node": 4,
+          "serial": 4
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 10,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node4-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=4",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 4,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 8,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=3",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 3,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 6,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1
+      ],
+      "display-name": "Altix 350 ring",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-ring.2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-ring,nodes=2",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 2,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 4,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-ring"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        },
+        {
+          "argument": "-serial chardev:l1_node2",
+          "kind": "system-controller",
+          "launcher-name": "l1-node2",
+          "node": 2
+        },
+        {
+          "argument": "-serial chardev:l1_node3",
+          "kind": "system-controller",
+          "launcher-name": "l1-node3",
+          "node": 3
+        },
+        {
+          "argument": "-serial chardev:l1_node4",
+          "kind": "system-controller",
+          "launcher-name": "l1-node4",
+          "node": 4
+        },
+        {
+          "argument": "-serial chardev:l1_node5",
+          "kind": "system-controller",
+          "launcher-name": "l1-node5",
+          "node": 5
+        },
+        {
+          "argument": "-serial chardev:l1_node6",
+          "kind": "system-controller",
+          "launcher-name": "l1-node6",
+          "node": 6
+        },
+        {
+          "argument": "-serial chardev:l1_node7",
+          "kind": "system-controller",
+          "launcher-name": "l1-node7",
+          "node": 7
+        },
+        {
+          "argument": "-serial chardev:l1_node8",
+          "kind": "system-controller",
+          "launcher-name": "l1-node8",
+          "node": 8
+        },
+        {
+          "argument": "-serial chardev:l1_node9",
+          "kind": "system-controller",
+          "launcher-name": "l1-node9",
+          "node": 9
+        },
+        {
+          "argument": "-serial chardev:l1_node10",
+          "kind": "system-controller",
+          "launcher-name": "l1-node10",
+          "node": 10
+        },
+        {
+          "argument": "-serial chardev:l1_node11",
+          "kind": "system-controller",
+          "launcher-name": "l1-node11",
+          "node": 11
+        },
+        {
+          "argument": "-serial chardev:l1_node12",
+          "kind": "system-controller",
+          "launcher-name": "l1-node12",
+          "node": 12
+        },
+        {
+          "argument": "-serial chardev:l1_node13",
+          "kind": "system-controller",
+          "launcher-name": "l1-node13",
+          "node": 13
+        },
+        {
+          "argument": "-serial chardev:l1_node14",
+          "kind": "system-controller",
+          "launcher-name": "l1-node14",
+          "node": 14
+        },
+        {
+          "argument": "-serial chardev:l1_node15",
+          "kind": "system-controller",
+          "launcher-name": "l1-node15",
+          "node": 15
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "altix350",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "display-name": "Altix 350 single plane",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "altix350-single-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image"
+      ],
+      "launch-recipe": "ia64",
+      "machine-options": "altix350,topology=altix350-single-plane,nodes=16",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net1",
+          "default": false,
+          "index": 1,
+          "interface": "eth1",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:01",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 1
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net2",
+          "default": false,
+          "index": 2,
+          "interface": "eth2",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:02",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 2
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net3",
+          "default": false,
+          "index": 3,
+          "interface": "eth3",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:03",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 3
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net4",
+          "default": false,
+          "index": 4,
+          "interface": "eth4",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:04",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 4
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net5",
+          "default": false,
+          "index": 5,
+          "interface": "eth5",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:05",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 5
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net6",
+          "default": false,
+          "index": 6,
+          "interface": "eth6",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:06",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 6
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net7",
+          "default": false,
+          "index": 7,
+          "interface": "eth7",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:07",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 7
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net8",
+          "default": false,
+          "index": 8,
+          "interface": "eth8",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:08",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 8
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net9",
+          "default": false,
+          "index": 9,
+          "interface": "eth9",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:09",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 9
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net10",
+          "default": false,
+          "index": 10,
+          "interface": "eth10",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0a",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 10
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net11",
+          "default": false,
+          "index": 11,
+          "interface": "eth11",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0b",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 11
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net12",
+          "default": false,
+          "index": 12,
+          "interface": "eth12",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0c",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 12
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net13",
+          "default": false,
+          "index": 13,
+          "interface": "eth13",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0d",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 13
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net14",
+          "default": false,
+          "index": 14,
+          "interface": "eth14",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0e",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 14
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        },
+        {
+          "argument": "-netdev ...,id=net15",
+          "default": false,
+          "index": 15,
+          "interface": "eth15",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:0f",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 15
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 16,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "altix350",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.2",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.3",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.4",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.5",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.6",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.7",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.8",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.9",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.10",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.11",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.12",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.13",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.14",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.15",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.16",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.17",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.18",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.19",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.20",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.21",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.22",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.23",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.24",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.25",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.26",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.27",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.28",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.29",
+          "targets": [],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.30",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.31",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        },
+        {
+          "chardev": "l1_node2",
+          "kind": "system-controller",
+          "name": "l1-node2",
+          "node": 2,
+          "serial": 2
+        },
+        {
+          "chardev": "l1_node3",
+          "kind": "system-controller",
+          "name": "l1-node3",
+          "node": 3,
+          "serial": 3
+        },
+        {
+          "chardev": "l1_node4",
+          "kind": "system-controller",
+          "name": "l1-node4",
+          "node": 4,
+          "serial": 4
+        },
+        {
+          "chardev": "l1_node5",
+          "kind": "system-controller",
+          "name": "l1-node5",
+          "node": 5,
+          "serial": 5
+        },
+        {
+          "chardev": "l1_node6",
+          "kind": "system-controller",
+          "name": "l1-node6",
+          "node": 6,
+          "serial": 6
+        },
+        {
+          "chardev": "l1_node7",
+          "kind": "system-controller",
+          "name": "l1-node7",
+          "node": 7,
+          "serial": 7
+        },
+        {
+          "chardev": "l1_node8",
+          "kind": "system-controller",
+          "name": "l1-node8",
+          "node": 8,
+          "serial": 8
+        },
+        {
+          "chardev": "l1_node9",
+          "kind": "system-controller",
+          "name": "l1-node9",
+          "node": 9,
+          "serial": 9
+        },
+        {
+          "chardev": "l1_node10",
+          "kind": "system-controller",
+          "name": "l1-node10",
+          "node": 10,
+          "serial": 10
+        },
+        {
+          "chardev": "l1_node11",
+          "kind": "system-controller",
+          "name": "l1-node11",
+          "node": 11,
+          "serial": 11
+        },
+        {
+          "chardev": "l1_node12",
+          "kind": "system-controller",
+          "name": "l1-node12",
+          "node": 12,
+          "serial": 12
+        },
+        {
+          "chardev": "l1_node13",
+          "kind": "system-controller",
+          "name": "l1-node13",
+          "node": 13,
+          "serial": 13
+        },
+        {
+          "chardev": "l1_node14",
+          "kind": "system-controller",
+          "name": "l1-node14",
+          "node": 14,
+          "serial": 14
+        },
+        {
+          "chardev": "l1_node15",
+          "kind": "system-controller",
+          "name": "l1-node15",
+          "node": 15,
+          "serial": 15
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 32,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node2-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node3-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node4-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node5-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node6-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node7-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node8-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node9-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node10-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node11-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node12-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node13-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node14-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node15-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "altix350-single-plane"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
         }
       ],
       "cpus-per-node": [
@@ -107078,6 +112144,3303 @@
           "name": "node1-xio"
         }
       ],
+      "xio-slots": []
+    },
+    {
+      "cables": [
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m01-0-m05-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m02-0-m06-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m03-0-m07-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 7,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m04-0-m08-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 8,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 12,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m09-0-m13-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 9,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 13,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m10-0-m14-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 10,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 14,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m11-0-m15-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 11,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 15,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m12-0-m16-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 1
+            },
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-1-m05-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 2
+            },
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-2-m06-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 3
+            },
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-3-m07-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 4
+            },
+            {
+              "index": 7,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-4-m08-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 5
+            },
+            {
+              "index": 8,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-5-m09-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 6
+            },
+            {
+              "index": 9,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-6-m10-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 7
+            },
+            {
+              "index": 10,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-7-m11-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 8
+            },
+            {
+              "index": 11,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-8-m12-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 1
+            },
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-1-m01-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 2
+            },
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-2-m02-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 3
+            },
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-3-m03-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 4
+            },
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-4-m04-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 5
+            },
+            {
+              "index": 12,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-5-m13-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 6
+            },
+            {
+              "index": 13,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-6-m14-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 7
+            },
+            {
+              "index": 14,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-7-m15-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "router",
+              "port": 8
+            },
+            {
+              "index": 15,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r2-8-m16-1"
+        }
+      ],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Altix 350 (IP57), 16 modules on two routers",
+      "generation": "ia64",
+      "io-boards": [],
+      "junk-uart": -1,
+      "modules": [
+        {
+          "controller-index": -1,
+          "id": "m01-compute-module",
+          "initial-module-number": 1,
+          "nodes": [
+            0
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m02-compute-module",
+          "initial-module-number": 2,
+          "nodes": [
+            1
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m03-compute-module",
+          "initial-module-number": 3,
+          "nodes": [
+            2
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m04-compute-module",
+          "initial-module-number": 4,
+          "nodes": [
+            3
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m05-compute-module",
+          "initial-module-number": 5,
+          "nodes": [
+            4
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m06-compute-module",
+          "initial-module-number": 6,
+          "nodes": [
+            5
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m07-compute-module",
+          "initial-module-number": 7,
+          "nodes": [
+            6
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m08-compute-module",
+          "initial-module-number": 8,
+          "nodes": [
+            7
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m09-compute-module",
+          "initial-module-number": 9,
+          "nodes": [
+            8
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m10-compute-module",
+          "initial-module-number": 10,
+          "nodes": [
+            9
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m11-compute-module",
+          "initial-module-number": 11,
+          "nodes": [
+            10
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m12-compute-module",
+          "initial-module-number": 12,
+          "nodes": [
+            11
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m13-compute-module",
+          "initial-module-number": 13,
+          "nodes": [
+            12
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m14-compute-module",
+          "initial-module-number": 14,
+          "nodes": [
+            13
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m15-compute-module",
+          "initial-module-number": 15,
+          "nodes": [
+            14
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m16-compute-module",
+          "initial-module-number": 16,
+          "nodes": [
+            15
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "r1-brick",
+          "initial-module-number": 17,
+          "nodes": [],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "r2-brick",
+          "initial-module-number": 18,
+          "nodes": [],
+          "serial": ""
+        }
+      ],
+      "name": "altix350-dual-plane",
+      "node-populations": [
+        {
+          "cables": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ],
+          "grade": "inferred",
+          "nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "routers": [
+            0,
+            1
+          ],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m01-shub",
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m02-shub",
+          "module-index": 1,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m03-shub",
+          "module-index": 2,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m04-shub",
+          "module-index": 3,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m05-shub",
+          "module-index": 4,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m06-shub",
+          "module-index": 5,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m07-shub",
+          "module-index": 6,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m08-shub",
+          "module-index": 7,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m09-shub",
+          "module-index": 8,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m10-shub",
+          "module-index": 9,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m11-shub",
+          "module-index": 10,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m12-shub",
+          "module-index": 11,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m13-shub",
+          "module-index": 12,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m14-shub",
+          "module-index": 13,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m15-shub",
+          "module-index": 14,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m16-shub",
+          "module-index": 15,
+          "slave-role": false,
+          "slot": 0
+        }
+      ],
+      "product": "altix350",
+      "routers": [
+        {
+          "chip-inputs": 0,
+          "id": "r1-router",
+          "module-index": 16,
+          "part": 569,
+          "revision": 1,
+          "serial": 89358092030464,
+          "slot": 0
+        },
+        {
+          "chip-inputs": 0,
+          "id": "r2-router",
+          "module-index": 17,
+          "part": 569,
+          "revision": 1,
+          "serial": 89358092030465,
+          "slot": 0
+        }
+      ],
+      "xio-attachments": [],
+      "xio-slots": []
+    },
+    {
+      "cables": [
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-1-0-2-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-1-1-2-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-1-0-3-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-1-1-2-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-2-1-3-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-1-1-3-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-2-1-4-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-3-0-4-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-2-1-4-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-3-0-5-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-4-1-5-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-4-1-6-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-5-0-6-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-5-0-7-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-6-1-7-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 1
+            },
+            {
+              "index": 7,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-6-1-8-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 7,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-7-0-8-1"
+        }
+      ],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Altix 350 (IP57), two to eight modules in a ring",
+      "generation": "ia64",
+      "io-boards": [],
+      "junk-uart": -1,
+      "modules": [
+        {
+          "controller-index": -1,
+          "id": "m1-compute-module",
+          "initial-module-number": 1,
+          "nodes": [
+            0
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m2-compute-module",
+          "initial-module-number": 2,
+          "nodes": [
+            1
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m3-compute-module",
+          "initial-module-number": 3,
+          "nodes": [
+            2
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m4-compute-module",
+          "initial-module-number": 4,
+          "nodes": [
+            3
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m5-compute-module",
+          "initial-module-number": 5,
+          "nodes": [
+            4
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m6-compute-module",
+          "initial-module-number": 6,
+          "nodes": [
+            5
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m7-compute-module",
+          "initial-module-number": 7,
+          "nodes": [
+            6
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m8-compute-module",
+          "initial-module-number": 8,
+          "nodes": [
+            7
+          ],
+          "serial": ""
+        }
+      ],
+      "name": "altix350-ring",
+      "node-populations": [
+        {
+          "cables": [
+            0,
+            1
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        },
+        {
+          "cables": [
+            2,
+            3,
+            4
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1,
+            2
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        },
+        {
+          "cables": [
+            0,
+            5,
+            6,
+            7
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        },
+        {
+          "cables": [
+            2,
+            3,
+            8,
+            9,
+            10
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        },
+        {
+          "cables": [
+            2,
+            3,
+            8,
+            9,
+            11,
+            12
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        },
+        {
+          "cables": [
+            2,
+            3,
+            8,
+            9,
+            11,
+            13,
+            14
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        },
+        {
+          "cables": [
+            2,
+            3,
+            8,
+            9,
+            11,
+            13,
+            15,
+            16
+          ],
+          "grade": "established",
+          "nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m1-shub",
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m2-shub",
+          "module-index": 1,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m3-shub",
+          "module-index": 2,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m4-shub",
+          "module-index": 3,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m5-shub",
+          "module-index": 4,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m6-shub",
+          "module-index": 5,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m7-shub",
+          "module-index": 6,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m8-shub",
+          "module-index": 7,
+          "slave-role": false,
+          "slot": 0
+        }
+      ],
+      "product": "altix350",
+      "routers": [],
+      "xio-attachments": [],
+      "xio-slots": []
+    },
+    {
+      "cables": [
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m01-0-m05-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m02-0-m06-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 2,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m03-0-m07-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 3,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 7,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m04-0-m08-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 8,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 12,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m09-0-m13-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 9,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 13,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m10-0-m14-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 10,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 14,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m11-0-m15-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 11,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 15,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-m12-0-m16-0"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 1
+            },
+            {
+              "index": 4,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-1-m05-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 2
+            },
+            {
+              "index": 5,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-2-m06-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 3
+            },
+            {
+              "index": 6,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-3-m07-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 4
+            },
+            {
+              "index": 7,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-4-m08-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 5
+            },
+            {
+              "index": 8,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-5-m09-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 6
+            },
+            {
+              "index": 9,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-6-m10-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 7
+            },
+            {
+              "index": 10,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-7-m11-1"
+        },
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "router",
+              "port": 8
+            },
+            {
+              "index": 11,
+              "kind": "node",
+              "port": 1
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-r1-8-m12-1"
+        }
+      ],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Altix 350 (IP57), 16 modules on one router",
+      "generation": "ia64",
+      "io-boards": [],
+      "junk-uart": -1,
+      "modules": [
+        {
+          "controller-index": -1,
+          "id": "m01-compute-module",
+          "initial-module-number": 1,
+          "nodes": [
+            0
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m02-compute-module",
+          "initial-module-number": 2,
+          "nodes": [
+            1
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m03-compute-module",
+          "initial-module-number": 3,
+          "nodes": [
+            2
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m04-compute-module",
+          "initial-module-number": 4,
+          "nodes": [
+            3
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m05-compute-module",
+          "initial-module-number": 5,
+          "nodes": [
+            4
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m06-compute-module",
+          "initial-module-number": 6,
+          "nodes": [
+            5
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m07-compute-module",
+          "initial-module-number": 7,
+          "nodes": [
+            6
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m08-compute-module",
+          "initial-module-number": 8,
+          "nodes": [
+            7
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m09-compute-module",
+          "initial-module-number": 9,
+          "nodes": [
+            8
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m10-compute-module",
+          "initial-module-number": 10,
+          "nodes": [
+            9
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m11-compute-module",
+          "initial-module-number": 11,
+          "nodes": [
+            10
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m12-compute-module",
+          "initial-module-number": 12,
+          "nodes": [
+            11
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m13-compute-module",
+          "initial-module-number": 13,
+          "nodes": [
+            12
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m14-compute-module",
+          "initial-module-number": 14,
+          "nodes": [
+            13
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m15-compute-module",
+          "initial-module-number": 15,
+          "nodes": [
+            14
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m16-compute-module",
+          "initial-module-number": 16,
+          "nodes": [
+            15
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "r1-brick",
+          "initial-module-number": 17,
+          "nodes": [],
+          "serial": ""
+        }
+      ],
+      "name": "altix350-single-plane",
+      "node-populations": [
+        {
+          "cables": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "grade": "inferred",
+          "nodes": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "routers": [
+            0
+          ],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m01-shub",
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m02-shub",
+          "module-index": 1,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m03-shub",
+          "module-index": 2,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m04-shub",
+          "module-index": 3,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m05-shub",
+          "module-index": 4,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m06-shub",
+          "module-index": 5,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m07-shub",
+          "module-index": 6,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m08-shub",
+          "module-index": 7,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m09-shub",
+          "module-index": 8,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m10-shub",
+          "module-index": 9,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m11-shub",
+          "module-index": 10,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m12-shub",
+          "module-index": 11,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m13-shub",
+          "module-index": 12,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m14-shub",
+          "module-index": 13,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m15-shub",
+          "module-index": 14,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m16-shub",
+          "module-index": 15,
+          "slave-role": false,
+          "slot": 0
+        }
+      ],
+      "product": "altix350",
+      "routers": [
+        {
+          "chip-inputs": 0,
+          "id": "r1-router",
+          "module-index": 16,
+          "part": 569,
+          "revision": 1,
+          "serial": 89358092030464,
+          "slot": 0
+        }
+      ],
+      "xio-attachments": [],
       "xio-slots": []
     },
     {

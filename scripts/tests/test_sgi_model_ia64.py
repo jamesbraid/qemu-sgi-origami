@@ -38,7 +38,7 @@ def shipped_catalogue():
 @functools.cache
 def full_catalogue():
     """The catalogue with every planned Altix target implemented: the shipped
-    one lists none of them, since no machine builds them."""
+    one lists only those a machine builds."""
     with tempfile.TemporaryDirectory() as directory:
         copy_of = pathlib.Path(directory) / "models"
         shutil.copytree(MODELS, copy_of)
@@ -263,18 +263,63 @@ class IA64CatalogueTests(unittest.TestCase):
                 self.assertEqual(cables, [(port, module, 1) for port, module
                                           in enumerate(modules, 1)])
 
+    def test_the_built_layouts_are_in_the_shipped_catalogue(self):
+        offerings = {o["id"] for o in self.catalogue()["offerings"]}
+        self.assertEqual(
+            {o for o in offerings if o.startswith("altix350-")},
+            {f"altix350-ring.{'-'.join(['2'] * n)}" for n in range(2, 9)} |
+            {f"altix350-{plane}.{'-'.join(['2'] * 16)}"
+             for plane in ("single-plane", "dual-plane")})
+
+    def test_multi_module_offerings_name_no_guest(self):
+        # Only PROM boots of them are recorded; the one module has Linux logins.
+        guests = {o["id"]: o["supported-guests"]
+                  for o in self.catalogue()["offerings"]
+                  if o["topology"].startswith("altix350")}
+        for identifier, names in guests.items():
+            with self.subTest(offering=identifier):
+                self.assertEqual(names, ["linux"] if identifier in (
+                    "altix350.1", "altix350.2") else [])
+        self.assertEqual(len(guests), 11)
+
+    def test_the_committed_catalogue_lists_the_altix_machines(self):
+        # Reads the file the emulator embeds, not the renderer's output.
+        committed = json.loads(
+            (MODELS.parent / "sgi-machines.json").read_text())
+        self.assertTrue(committed["offerings"])
+        self.assertTrue(committed["topologies"])
+        self.assertEqual(
+            sorted(o["id"] for o in committed["offerings"]
+                   if o["product"].startswith("altix")),
+            ["altix3300.2-2",
+             "altix350-dual-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
+             "altix350-ring.2-2", "altix350-ring.2-2-2",
+             "altix350-ring.2-2-2-2", "altix350-ring.2-2-2-2-2",
+             "altix350-ring.2-2-2-2-2-2", "altix350-ring.2-2-2-2-2-2-2",
+             "altix350-ring.2-2-2-2-2-2-2-2",
+             "altix350-single-plane.2-2-2-2-2-2-2-2-2-2-2-2-2-2-2-2",
+             "altix350.1", "altix350.2"])
+        self.assertEqual(
+            sorted(t["name"] for t in committed["topologies"]
+                   if t["product"].startswith("altix")),
+            ["altix3300", "altix350", "altix350-dual-plane",
+             "altix350-ring", "altix350-single-plane"])
+
     def test_planned_targets_are_not_in_the_shipped_catalogue(self):
         catalogue = self.catalogue()
-        # The implemented Altix machines are listed, so the checks below see
-        # input.
-        self.assertEqual([o["id"] for o in catalogue["offerings"]
-                          if o["product"].startswith("altix")],
-                         ["altix3300.2-2", "altix350.1", "altix350.2"])
-        self.assertEqual([t["name"] for t in catalogue["topologies"]
-                          if t["product"].startswith("altix")],
-                         ["altix3300", "altix350"])
-        planned = ("altix350-ring", "altix350-single-plane",
-                   "altix350-dual-plane", "altix4700-iru")
+        # The implemented Altixes are listed, so the checks below see input.
+        rings = [f"altix350-ring.{'-'.join(['2'] * n)}" for n in range(2, 9)]
+        planes = [f"altix350-{plane}.{'-'.join(['2'] * 16)}"
+                  for plane in ("single-plane", "dual-plane")]
+        self.assertEqual(sorted(o["id"] for o in catalogue["offerings"]
+                                if o["product"].startswith("altix")),
+                         sorted(["altix3300.2-2", "altix350.1", "altix350.2"]
+                                + rings + planes))
+        self.assertEqual(sorted(t["name"] for t in catalogue["topologies"]
+                                if t["product"].startswith("altix")),
+                         ["altix3300", "altix350", "altix350-dual-plane",
+                          "altix350-ring", "altix350-single-plane"])
+        planned = ("altix4700-iru",)
         self.assertFalse([o["id"] for o in catalogue["offerings"]
                           if o["topology"] in planned])
         self.assertFalse([t["name"] for t in catalogue["topologies"]
@@ -285,9 +330,10 @@ class IA64CatalogueTests(unittest.TestCase):
                   {t["product"] for t in catalogue["topologies"]})
         self.assertFalse({"altix4700", "altix450"} & listed)
         self.assertNotIn("altix450", PRODUCT_NAMES)
-        self.assertEqual([n for n in IMPLEMENTED_TOPOLOGIES
-                          if n.startswith("altix")],
-                         ["altix350", "altix3300"])
+        self.assertEqual(sorted(n for n in IMPLEMENTED_TOPOLOGIES
+                                if n.startswith("altix")),
+                         ["altix3300", "altix350", "altix350-dual-plane",
+                          "altix350-ring", "altix350-single-plane"])
         self.assertNotIn("shub2", {n["asic-kind"] for t in
                                    catalogue["topologies"]
                                    for n in t["nodes"]})
@@ -430,21 +476,23 @@ class IA64CatalogueTests(unittest.TestCase):
                         offering["machine-options"].split(",")[0],
                         offering["product"])
 
-    def test_the_planned_altix_models_name_their_machines(self):
-        # Model file, machine name, and the topology its offerings use.
-        planned = (("altix350-ring", "altix350", "altix350-ring"),
+    def test_the_altix_models_name_their_machines(self):
+        # Model file, machine name, topology its offerings use, lifecycle.
+        planned = (("altix350-ring", "altix350", "altix350-ring",
+                    "implemented"),
                    ("altix350-single-plane", "altix350",
-                    "altix350-single-plane"),
-                   ("altix350-dual-plane", "altix350", "altix350-dual-plane"),
-                   ("altix4700-iru", "altix4700", "altix4700-iru"))
+                    "altix350-single-plane", "implemented"),
+                   ("altix350-dual-plane", "altix350", "altix350-dual-plane",
+                    "implemented"),
+                   ("altix4700-iru", "altix4700", "altix4700-iru", "planned"))
         offerings = self.planned()["offerings"]
-        for file, machine, topology in planned:
+        for file, machine, topology, lifecycle in planned:
             model = load_checked_system_model(MODELS / f"{file}.yaml",
                                               model_schema=schema(MODELS))
             emulation = model["machine"]["emulation"]
             with self.subTest(model=file):
                 self.assertEqual(emulation["machine_name"], machine)
-                self.assertEqual(emulation["lifecycle"], "planned")
+                self.assertEqual(emulation["lifecycle"], lifecycle)
                 self.assertTrue([o for o in offerings
                                  if o["topology"] == topology and
                                  o["product"] == machine])
