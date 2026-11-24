@@ -116,7 +116,12 @@ L1 for each C-brick (printed page 33, *established*).
 
 The model sends both nodes' console text through the L1 to the first serial
 port in arrival order with no node tag. The L1 starts outside console mode, and
-Ctrl-D on the serial port enters it (*software expectation*, L1 1.62.1). Which
+Ctrl-D on the serial port enters it (*software expectation*, L1 1.62.1). Until
+then the serial port stays empty although the PROM runs: a launcher run of the 3300
+without the byte left it at zero bytes and a run with it printed the PROM
+transcript (in a model run). The launcher's PROM run sends the byte to a brick L1 with
+more than one link, with the guest stopped until it is sent, so the console starts
+at the first banner (in a model run, one run each of the 3300 and the Bx2). Which
 node of the pair becomes the partition master and what a node that is not the
 master prints on the master-only stream are *unknown*.
 
@@ -289,9 +294,9 @@ CR-brick
   figures (*established*). Only the vendor's package listing is *established*:
   it names the Bx2 for the SHub 1 PROM image, which chips
   ``software/firmware/snprom/images.md@16859347`` calls vendor intent, not
-  evidence of a boot. That the Bx2 boots that image is *unknown* until a PROM
-  reaches ``Shell>`` here; the one run stopped (below). Which revision value a SHub
-  1.2 reports is *unknown*, so every node keeps the Altix 350's revision 3, so
+  evidence of a boot. The image reached ``Shell>`` on the model in one launcher run
+  of a build that listed the offering as implemented (in a model run, below). Which
+  revision value a SHub 1.2 reports is *unknown*, so every node keeps the Altix 350's revision 3, so
   that all SHub 1 machines take the same side of the PROM's revision tests
   (*approximation*; the tests are *software expectation* in chips
   ``software/firmware/snprom/boot-sequence.md@83694df1``, unreviewed). That the
@@ -539,7 +544,13 @@ Behaviours and their ratings
      - nothing open: the reviewed guide facts
    * - Bx2: runs the SHub 1 PROM image (the vendor lists it; no boot)
      - *unknown*
-     - a PROM that reaches ``Shell>`` on the Bx2 model, or a Bx2 boot log
+     - a Bx2 boot log
+   * - Bx2: the model boots the SHub 1 PROM image to ``Shell>``
+     - one model run, which rates nothing about hardware
+     - nothing open for the model; says nothing about a real Bx2
+   * - Bx2: the PROM counts one router where the model has two
+     - *unknown*
+     - what a real Bx2 PROM reports for its routers
    * - Bx2: every node's NI0 and NI1 cabled to one port each of the two
        routers, as the table above gives
      - *inferred*
@@ -635,15 +646,14 @@ table was empty. That run was on a model whose L1 answered ``0x35`` to every
 request. The L1 now answers ``0x3d`` to a type 4 request (above); the stock PROM
 has not been run on it, so what the PROM then attaches is *unknown*.
 
-On the Bx2, one run of the stock PROM with all four flashes stopped before it
-printed anything on the L1 console. Node 0's boot processor read the crossbar's
-identity word at widget 0 of its own XIO port, and the model answered with a bus
-error because no widget is there. The SHub model reports the II link up whether
-or not an XIO peer is cabled (the ``link status bit 13`` approximation in
-``sgi-shub.c``), so nodes 0 and 2, which have no peer, are probed as if they had
-a brick. The PROM survives a failed protected read only when it arrives as a
-machine check (chips ``devices/pic/README.md@83694df1``, *software expectation*),
-which the CPU model does not deliver, so the boot ended there. What a real SHub
-reports for an XIO port with nothing cabled is *unknown*. The run was on a build
-that listed the offering as implemented; the committed offering is
-``lifecycle: planned``, so no PROM-boot claim is made for the Bx2.
+On the Bx2, an earlier run of the stock PROM stopped before it printed anything:
+node 0's boot processor read the crossbar's identity word at widget 0 of its own
+XIO port and the model answered with a bus error, because the SHub reported the II
+link up with no peer cabled. The link status now follows the linked peer (the
+``link status bit 13`` software expectation in ``sgi-shub.c``), nodes 0 and 2 read
+it down, and that stop is gone. Two later runs of the stock PROM with the
+offering set implemented in the build reached ``Shell>`` about 60 to 105 s after the
+guest started once the launcher had sent Ctrl-D (in a model run); the PROM counted
+one router where the model has two (in a model run). The runs that printed
+nothing on the serial port had the L1 outside console mode and were not stalls. The committed offering is ``lifecycle: planned``, so
+the shipped catalogue still makes no PROM-boot claim for the Bx2.
