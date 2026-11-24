@@ -603,9 +603,9 @@ Model limits
   controller, whether or not its interrupt-enable bit is set
   (:ref:`sgi-ip20-interrupt-wiring`). Only the memory controller's
   graphics-DMA output, the serial controllers, the SCSI chip, the HPC1's
-  Ethernet channel drive INT2 source lines and
+  Ethernet channel and the HPC1's DSP interface drive INT2 source lines and
   the three GIO lines have no board behind them, so only INT2's timer
-  interrupts and those four sources can reach the processor, besides the
+  interrupts and those five sources can reach the processor, besides the
   controller's own bus-error interrupt on IP6, which a GIO time-out raises.
 
 .. _sgi-ip20-interrupt-wiring:
@@ -629,7 +629,8 @@ interrupt outputs, ORed, drive INT2 local 0 bit 5 (*software expectation*,
 :ref:`z85c30-interrupts`), the SCSI chip's interrupt drives bit 2
 (:doc:`hardware/wd33c93`) and the HPC1's Ethernet channel interrupt bit 3
 (:ref:`sgi-hpc1-lines`), as the kernel registers them (*software
-expectation*: vectors 2 and 3).
+expectation*: vectors 2 and 3). The HPC1's DSP interrupt drives INT2 local 1
+bit 4, the kernel's vector 12 (*software expectation*, :ref:`sgi-hpc1-dsp`).
 
 The controller's bus-error interrupt output is IP6 (*inferred*: the kernel's
 dispatch table binds IP6 to the bus error and the GIO notes name the
@@ -696,3 +697,6 @@ Open questions
 - What the memory controller's interrupt lines 4 and 5 carry, and whether a
   part other than the controller also raises IP6
   (:ref:`sgi-ip20-interrupt-wiring`).
+- What the IRIX audio driver needs from the DSP beyond the model's one alive
+  reply (:ref:`sgi-hpc1-dsp`). The driver waits for it, and the microcode's
+  later behaviour is *unknown*.

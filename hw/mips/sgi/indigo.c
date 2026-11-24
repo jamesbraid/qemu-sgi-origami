@@ -69,6 +69,8 @@
 #define INDIGO_GIO_LINES  3
 #define INDIGO_GIO_SLOTS  3
 static const unsigned indigo_gio_int2_input[INDIGO_GIO_LINES] = { 0, 6, 15 };
+/* The DSP's interrupt is INT2 local 1 bit 4, source line 8 + 4. */
+#define INDIGO_INT2_DSP 12
 /* The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head. */
 #define INDIGO_GFX_BASE   0x1f000000ULL
 #define INDIGO_GFX_SIZE   (4 * MiB)
@@ -375,6 +377,15 @@ static void indigo_create_rtc(MachineState *machine)
                     INDIGO_HPC1_BASE + INDIGO_RTC_OFFSET);
 }
 
+/* The first HPC1's DSP interrupt, INT2 local 1 bit 4. */
+static void indigo_wire_dsp(MachineState *machine, DeviceState *int2)
+{
+    Object *hpc1 = object_resolve_path_component(OBJECT(machine), "hpc1");
+
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_DSP_IRQ,
+                       qdev_get_gpio_in(int2, INDIGO_INT2_DSP));
+}
+
 /* The SCSI controller over the first HPC1's window; INT2 local 0 bit 2. */
 static void indigo_create_scsi(MachineState *machine, DeviceState *int2)
 {
@@ -660,6 +671,7 @@ static void indigo_init(MachineState *machine)
     indigo_create_gio_irqs(machine, int2);
     indigo_create_scc(machine, int2);
     indigo_create_rtc(machine);
+    indigo_wire_dsp(machine, int2);
     indigo_create_scsi(machine, int2);
     indigo_create_enet(machine, int2);
 }

@@ -10,6 +10,7 @@
 #define SGI_HPC1_OUT_ENET_RESET    2
 #define SGI_HPC1_OUT_ENET_TX_RUN   3
 #define SGI_HPC1_OUT_ENET_IRQ      4
+#define SGI_HPC1_OUT_DSP_IRQ       5
 
 /*
  * The serial EEPROM's store. The machine loads the 256 bytes of the store

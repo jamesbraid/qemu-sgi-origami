@@ -2,7 +2,8 @@
 
 //! The HPC1's DSP interface registers and the DSP memory behind them, after
 //! docs/system/mips/sgi/hardware/hpc1.rst. No DSP core runs: when the DSP is
-//! released from reset the memory answers the PROM's revision probe.
+//! released from reset the memory answers the PROM's revision probe, and
+//! the interrupt block gives IRIX's loader an "alive" reply.
 
 use bql::BqlCell;
 use migration::prelude::*;
@@ -22,6 +23,11 @@ const WORD_MASK: u32 = 0xff_ffff;
 /// The revision byte the probe reads; every published R4000 Indigo `hinv` shows 10.
 const REVISION: u32 = 10;
 const RESET_BIT: u32 = dsp_misc::reset::MASK << dsp_misc::reset::SHIFT;
+/// SRAM word 0 at the release: the PROM stores all ones, IRIX a ring address.
+const PROM_MARK: u32 = WORD_MASK;
+/// The handshake word IRIX waits for; 30 or more says the DSP is up.
+const ALIVE: u32 = 0xffff;
+const STATUS_HANDSHAKE: u32 = 0x2;
 const GO: u32 = dsp_dma_ctrl::go::MASK << dsp_dma_ctrl::go::SHIFT;
 /// First and last register of the block; the offsets between them with no
 /// register behind them are placeholders.
@@ -42,11 +48,12 @@ const KEPT: [(u64, u32); 9] = [
     (dsp_burst::OFFSET, u32::MAX),
 ];
 
-/// Whether a store released the DSP from reset.
+/// Who released the DSP, judged by SRAM word 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Release {
     No,
     Prom,
+    Irix,
 }
 
 #[derive(Default, ToMigrationState)]
@@ -69,6 +76,13 @@ impl Dsp {
         KEPT.iter().position(|&(o, _)| o == off & !3)
     }
 
+    /// The interrupt line: status bit 1. The enables are not consulted, as
+    /// their polarity is unknown.
+    pub fn irq(&self) -> bool {
+        self.status & STATUS_HANDSHAKE != 0
+    }
+
+    /// Only an IRIX release sets a status bit or a handshake word.
     pub fn read(&self, off: u64, size: u32) -> (u32, Option<Note>) {
         let (mask, shift) = lane(off, size);
         match Self::slot(off) {
@@ -79,8 +93,15 @@ impl Dsp {
         }
     }
 
-    /// Returns whether a store released the DSP, and what to log.
-    pub fn write(&mut self, off: u64, size: u32, value: u32) -> (Release, Option<Note>) {
+    /// Returns who a store released the DSP for, and what to log; an IRIX
+    /// release gets the microcode's first "alive" word and interrupt.
+    pub fn write(
+        &mut self,
+        off: u64,
+        size: u32,
+        value: u32,
+        word0: u32,
+    ) -> (Release, Option<Note>) {
         let (mask, shift) = lane(off, size);
         let Some(n) = Self::slot(off) else {
             return match off & !3 {
@@ -98,7 +119,14 @@ impl Dsp {
         self.kept[n] = new & KEPT[n].1;
         let started = off & !3 == dsp_dma_ctrl::OFFSET && new & GO != 0;
         let released = off & !3 == dsp_misc::OFFSET && old & RESET_BIT != 0 && new & RESET_BIT == 0;
-        let who = if released { Release::Prom } else { Release::No };
+        let who = match (released, word0 & WORD_MASK == PROM_MARK) {
+            (false, _) => Release::No,
+            (true, true) => Release::Prom,
+            (true, false) => {
+                (self.hand_tx, self.status) = (ALIVE, self.status | STATUS_HANDSHAKE);
+                Release::Irix
+            }
+        };
         (who, started.then_some(Note::Unimplemented))
     }
 }
