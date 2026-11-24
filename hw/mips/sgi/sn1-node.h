@@ -237,6 +237,9 @@ typedef struct SN1NodeState {
     MemoryListener reset_memory_listener;
     bool reset_router_ready;
     bool reset_memory_changed;
+    /* CPUs that filled a memory reference through the routers since a flush. */
+    unsigned long *reset_users;
+    unsigned int reset_user_bits;
     SN1PromView prom_view_local_high;
     char *prom_view_names[2];
 
