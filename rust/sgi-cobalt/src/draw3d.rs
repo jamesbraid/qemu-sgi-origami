@@ -27,7 +27,7 @@ use crate::engine::State;
 use crate::mem::Memory;
 use crate::pixel::{colour_to_pixel, compare, depth16_encode, Depth};
 use crate::regs::mode;
-use crate::rendering_engine::{depth_test, draw_mode as m, sz_format};
+use crate::rendering_engine::{depth_test, draw_mode as m, prim_mode, sz_format};
 use crate::surface::Surface;
 
 /// What a draw skipped or ignored, as a key and message for the engine to log once.
@@ -192,6 +192,8 @@ struct Target<'a> {
     depth: Option<(Surface<'a>, DepthFormat)>,
     test: bool,
     write: bool,
+    /// The scissor box, first and last pixel of each axis.
+    scissor: [i64; 4],
 }
 
 impl<'a> Target<'a> {
@@ -225,12 +227,14 @@ impl<'a> Target<'a> {
         } else {
             None
         };
+        let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
         Some(Target {
             st,
             colour,
             depth,
             test,
             write,
+            scissor: [lo.0, lo.1, hi.0, hi.1].map(i64::from),
         })
     }
 
@@ -319,20 +323,32 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[[u
     if area == 0 {
         return;
     }
+    // On the screen, with y down, a triangle runs counter-clockwise when its area is negative.
+    let front = (area < 0) == (prim_mode::front_face::get(st.prim) != 0);
+    if prim_mode::cull_face::get(st.prim) & if front { 1 } else { 2 } != 0 {
+        return;
+    }
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = i128::from(area.abs());
     let Some(target) = Target::new(st, mem, notes) else {
         return;
     };
     let smooth = st.mode & mode::SMOOTH != 0;
+    let [sx0, sy0, sx1, sy1] = target.scissor;
     let edges = [(a, b), (b, c), (c, a)].map(|(p, q)| {
         let (dx, dy) = (q.x - p.x, q.y - p.y);
         (p, dx, dy, dy < 0 || (dy == 0 && dx > 0))
     });
     let xs = [a.x, b.x, c.x];
     let ys = [a.y, b.y, c.y];
-    let (x0, x1) = (ceil64(min(&xs)).max(0), max(&xs).div_euclid(64).min(EDGE));
-    let (y0, y1) = (ceil64(min(&ys)).max(0), max(&ys).div_euclid(64).min(EDGE));
+    let (x0, x1) = (
+        ceil64(min(&xs)).max(0).max(sx0),
+        max(&xs).div_euclid(64).min(EDGE).min(sx1),
+    );
+    let (y0, y1) = (
+        ceil64(min(&ys)).max(0).max(sy0),
+        max(&ys).div_euclid(64).min(EDGE).min(sy1),
+    );
     for y in y0..=y1 {
         let mut e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.y) - dy * (x0 * 64 - p.x));
         for x in x0..=x1 {

@@ -1603,6 +1603,7 @@ pub fn recorded_fill() -> (String, Vec<u8>) {
     (log, ppm)
 }
 
+mod clip;
 mod depth;
 mod raster;
 mod threed;
