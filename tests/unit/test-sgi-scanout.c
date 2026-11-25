@@ -54,11 +54,16 @@ static struct {
 } con;
 
 static int fake_console;
+static const GraphicHwOps *console_ops;
+static void *console_opaque;
+static unsigned console_updates_done;
 
 QemuConsole *qemu_graphic_console_create(DeviceState *dev, uint32_t head,
                                          const GraphicHwOps *ops,
                                          void *opaque)
 {
+    console_ops = ops;
+    console_opaque = opaque;
     return (QemuConsole *)&fake_console;
 }
 
@@ -115,6 +120,11 @@ void qemu_console_update(QemuConsole *c, int x, int y, int w, int h)
     Update u = { .y = y, .h = h };
 
     g_array_append_val(con.updates, u);
+}
+
+void qemu_console_hw_update_done(QemuConsole *c)
+{
+    console_updates_done++;
 }
 
 void qemu_console_set_mouse(QemuConsole *c, int x, int y, bool on)
@@ -1637,6 +1647,82 @@ static void test_overlay_lend(void)
     head_free(h);
 }
 
+/* A GPU head's frame is read on the family's thread, held here until done. */
+static unsigned reads;
+static void (*read_done)(void *);
+static void *read_done_opaque;
+
+static bool mark_in_read;
+
+static bool read_async(void *opaque, void (*done)(void *), void *done_opaque)
+{
+    reads++;
+    read_done = done;
+    read_done_opaque = done_opaque;
+    if (mark_in_read) {
+        /* What another thread does after the read's snapshot. */
+        sgi_scanout_invalidate(&((Head *)opaque)->scanout, 1, 1);
+        mark_in_read = false;
+    }
+    return true;
+}
+
+static const SGIHeadOps read_head_ops = {
+    .resolve_row = head_resolve_row,
+    .pre_update_async = read_async,
+};
+
+static void read_finish(void)
+{
+    read_done(read_done_opaque);
+}
+
+/* Requests during a read join it; a draw during it earns one more read. */
+static void test_gpu_readback_requests(void)
+{
+    Head *h = head_new_ops(false, &read_head_ops);
+    SGIScanout *s = &h->scanout;
+
+    reads = console_updates_done = 0;
+    sgi_scanout_set_mode(s, &small);
+    sgi_scanout_set_gpu(s, &fake_gpu_ops, NULL);
+
+    g_assert_false(console_ops->gfx_update(console_opaque));
+    g_assert_cmpuint(reads, ==, 1);
+    for (unsigned i = 0; i < 50; i++) {
+        g_assert_false(console_ops->gfx_update(console_opaque));
+    }
+    read_finish();
+    g_assert_cmpuint(reads, ==, 1);
+    g_assert_cmpuint(console_updates_done, ==, 1);
+
+    g_assert_false(console_ops->gfx_update(console_opaque));
+    sgi_scanout_invalidate(s, 1, 1);
+    for (unsigned i = 0; i < 50; i++) {
+        g_assert_false(console_ops->gfx_update(console_opaque));
+    }
+    read_finish();
+    g_assert_cmpuint(reads, ==, 3);
+    g_assert_cmpuint(console_updates_done, ==, 1);
+    for (unsigned i = 0; i < 50; i++) {
+        g_assert_false(console_ops->gfx_update(console_opaque));
+    }
+    read_finish();
+    g_assert_cmpuint(reads, ==, 3);
+    g_assert_cmpuint(console_updates_done, ==, 2);
+
+    /* A mark made inside the family's call, as the read starts, counts. */
+    mark_in_read = true;
+    g_assert_false(console_ops->gfx_update(console_opaque));
+    g_assert_false(console_ops->gfx_update(console_opaque));
+    read_finish();
+    g_assert_cmpuint(reads, ==, 5);
+    g_assert_cmpuint(console_updates_done, ==, 2);
+    read_finish();
+    g_assert_cmpuint(console_updates_done, ==, 3);
+    head_free(h);
+}
+
 static void test_migration(void)
 {
     migration_case(&mgras_1280x1024_60);
@@ -1677,6 +1763,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-scanout/overlay-wide-cursor",
                     test_overlay_wide_cursor);
     g_test_add_func("/sgi-scanout/overlay-lend", test_overlay_lend);
+    g_test_add_func("/sgi-scanout/gpu-readback-requests",
+                    test_gpu_readback_requests);
     g_test_add_func("/sgi-scanout/migration", test_migration);
     g_test_add_func("/sgi-scanout/migration-fields", test_migration_fields);
     return g_test_run();
