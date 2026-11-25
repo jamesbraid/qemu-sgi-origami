@@ -35,6 +35,17 @@ pub struct State {
     pub background: u32,
     pub mode: u32,
     pub colour_fmt: u32,
+    /// The geometry run beside the draw flags: the model-view-projection and
+    /// normal matrices and the viewport, as float bits.
+    pub mvp: [u32; 16],
+    pub nmat: [u32; 9],
+    pub viewport: [u32; 6],
+    /// The current colour (red, green, blue, alpha floats) and whether it,
+    /// not the colour register, was written last.
+    pub cur_colour: [u32; 4],
+    pub colour_float: u32,
+    pub depth_fmt: u32,
+    pub depth_test: u32,
     pub tex_param: [u32; 4],
     pub tex_env: [u32; 2],
     pub key: [u32; 2],
@@ -52,10 +63,18 @@ pub struct State {
     /// The last vertex of a line strip, kept across packets.
     pub last: [u32; 4],
     pub have_last: bool,
+    /// How the primitive being assembled is drawn: 0 not decided, 1 by the
+    /// 2D operations, 2 by the 3D path.
+    pub route: u32,
+    /// The 3D vertices as x, y (1/64 pixel), depth, colour and a valid flag,
+    /// how many are held, and the triangles a strip has made.
+    pub v3: [[u32; 5]; 3],
+    pub n3: u32,
+    pub k3: u32,
 }
 
 /// Words a snapshot takes.
-pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65;
+pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56;
 
 impl State {
     fn new() -> State {
@@ -79,6 +98,13 @@ impl State {
             background: 0,
             mode: 0,
             colour_fmt: 0,
+            mvp: [0; 16],
+            nmat: [0; 9],
+            viewport: [0; 6],
+            cur_colour: [0; 4],
+            colour_float: 0,
+            depth_fmt: 0,
+            depth_test: 0,
             tex_param: [0; 4],
             tex_env: [0; 2],
             key: [0; 2],
@@ -93,6 +119,10 @@ impl State {
             nverts: 0,
             last: [0; 4],
             have_last: false,
+            route: 0,
+            v3: [[0; 5]; 3],
+            n3: 0,
+            k3: 0,
         }
     }
 
@@ -117,7 +147,18 @@ impl State {
             &mut self.line_repeat,
             &mut self.origin,
             &mut self.nverts,
+            &mut self.colour_float,
+            &mut self.depth_fmt,
+            &mut self.depth_test,
+            &mut self.route,
+            &mut self.n3,
+            &mut self.k3,
         ];
+        v.extend(self.mvp.iter_mut());
+        v.extend(self.nmat.iter_mut());
+        v.extend(self.viewport.iter_mut());
+        v.extend(self.cur_colour.iter_mut());
+        v.extend(self.v3.iter_mut().flatten());
         v.extend(self.clip.iter_mut());
         v.extend(self.scissor.iter_mut());
         v.extend(self.tex_param.iter_mut());
@@ -468,6 +509,10 @@ impl Engine {
         put(header::MODE, &[s.mode]);
         put(header::COLOUR_FORMAT, &[s.colour_fmt]);
         put(header::COLOUR, &[s.colour]);
+        // After the colour register: a restore ends with the one written last.
+        if s.colour_float != 0 {
+            put(header::CUR_COLOUR, &s.cur_colour);
+        }
         put(header::BACKGROUND, &[s.background]);
         put(header::TEX_ENV, &s.tex_env);
         put(header::COLOUR_TEST, &s.key);
@@ -480,6 +525,11 @@ impl Engine {
         put(header::PRIM_MODE, &[s.prim]);
         put(header::DRAW_FLAGS, &[s.xform]);
         put(header::SCISSOR, &s.scissor);
+        put(header::MVP, &s.mvp);
+        put(header::NORMAL_MATRIX, &s.nmat);
+        put(header::VIEWPORT, &s.viewport);
+        put(header::DEPTH_BUF, &[s.depth_fmt]);
+        put(header::DEPTH_TEST, &[s.depth_test]);
         // The bias sits where the driver edits it.
         let bias = [header::BIAS, s.bias[0], s.bias[1]];
         image[BIAS_DWORD..BIAS_DWORD + 3].copy_from_slice(&bias);
@@ -627,13 +677,16 @@ impl Engine {
             }
         };
         match a {
-            addr::DRAW_FLAGS => {
-                s.xform = p.first().copied().unwrap_or(0);
-                if s.xform & 0xc000_0000 != 0 {
-                    self.unimp(mem, a, "sgi-cobalt-engine: 3D transform is not modelled");
+            a if addr::GEOMETRY.contains(&a) => {
+                self.geometry(a, p);
+                if self.st.xform & 0xc000_0000 != 0 {
+                    self.unimp(
+                        mem,
+                        0x001,
+                        "sgi-cobalt-engine: 3D transform is not modelled",
+                    );
                 }
             }
-            addr::BIAS => p1(&mut s.bias),
             addr::LINE_REPEAT => s.line_repeat = p.first().copied().unwrap_or(0),
             addr::LINE_PATTERN => s.line_pattern = p.first().copied().unwrap_or(0),
             addr::POLY_STIPPLE => p1(&mut s.poly_stipple),
@@ -641,9 +694,19 @@ impl Engine {
                 s.prim = p.first().copied().unwrap_or(0);
                 s.nverts = 0;
                 s.have_last = false;
+                (s.route, s.n3, s.k3) = (0, 0, 0);
             }
             addr::PORT_A | addr::PORT_B => self.vertex(mem, a, inst, p),
-            addr::COLOUR => s.colour = p.first().copied().unwrap_or(0),
+            addr::COLOUR => {
+                s.colour = p.first().copied().unwrap_or(0);
+                s.colour_float = 0;
+            }
+            addr::CUR_COLOUR => {
+                p1(&mut s.cur_colour);
+                s.colour_float = 1;
+            }
+            addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
+            addr::DEPTH_TEST => s.depth_test = p.first().copied().unwrap_or(0),
             addr::MODE => s.mode = p.first().copied().unwrap_or(0),
             addr::SCISSOR => p1(&mut s.scissor),
             addr::COLOUR_FORMAT => s.colour_fmt = p.first().copied().unwrap_or(0),
@@ -665,6 +728,22 @@ impl Engine {
             _ => {
                 let msg = format!("sgi-cobalt-engine: packet at {a:#x} is not modelled");
                 self.unimp(mem, a, &msg);
+            }
+        }
+    }
+
+    /// A write of the geometry run: payload dword `k` of a packet at `a` is
+    /// word `a - 1 + k` of draw flags, matrices, viewport and bias.
+    fn geometry(&mut self, a: u32, p: &[u32]) {
+        let s = &mut self.st;
+        for (k, v) in p.iter().enumerate() {
+            match a as usize - 1 + k {
+                0 => s.xform = *v,
+                i @ 1..=16 => s.mvp[i - 1] = *v,
+                i @ 17..=25 => s.nmat[i - 17] = *v,
+                i @ 26..=31 => s.viewport[i - 26] = *v,
+                i @ 32..=33 => s.bias[i - 32] = *v,
+                _ => {}
             }
         }
     }
