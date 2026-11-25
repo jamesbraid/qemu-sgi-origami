@@ -913,7 +913,7 @@ static void mgras_set_size(SGIMgrasState *s, uint32_t w, uint32_t h)
 static void mgras_compose_end(SGIMgrasState *s, IrisMgrasScan *scan, int r,
                               uint32_t w, uint32_t h)
 {
-    if (w && h && (w != s->width || h != s->height)) {
+    if (!s->gpu_enabled && w && h && (w != s->width || h != s->height)) {
         /* Another size: the whole picture, in a buffer that holds it. */
         mgras_frame_fit(s, w, h);
         r = mgras_scan(s, scan, 0, h, &w, &h);
@@ -936,6 +936,9 @@ static void mgras_compose_finish(SGIMgrasState *s, MgrasCompose *c)
 {
     c->finished = true;
     s->test_composed_rows += c->end - c->first;
+    if (s->gpu_enabled && c->r == IRIS_ENGINE_OK) {
+        s->cpu_frames++;
+    }
     mgras_compose_end(s, c->scan, c->r, c->w, c->h);
 }
 
@@ -991,11 +994,11 @@ static void mgras_pre_update(void *opaque)
     uint32_t w = 0, h = 0;
     int r;
 
+    mgras_compose_wait(s);
     if (s->gpu_enabled) {
         mgras_pre_update_gpu(s);
         return;
     }
-    mgras_compose_wait(s);
     scan = mgras_compose_begin(s, &first, &end);
     if (!scan) {
         return;
@@ -1024,6 +1027,9 @@ static void mgras_compose_done(void *opaque, int ret)
         mgras_compose_finish(s, c);
     }
     s->compose = NULL;
+    if (s->lend_resize) {
+        qemu_bh_schedule(s->bh);
+    }
     if (waited) {
         if (s->test_mark_after_wait) {
             /* What a processor's access does after the waiter's update. */
@@ -1038,6 +1044,66 @@ static void mgras_compose_done(void *opaque, int ret)
     g_free(c);
 }
 
+static void mgras_readback_bh(void *opaque)
+{
+    mgras_compose_done(opaque, 0);
+}
+
+/* The glue's thread: the frame is read; the main loop takes it. */
+static void mgras_readback_done(void *opaque, bool ok)
+{
+    MgrasCompose *c = opaque;
+
+    c->r = ok ? IRIS_ENGINE_OK : IRIS_ENGINE_ERROR;
+    qemu_event_set(&c->ran);
+    aio_bh_schedule_oneshot(qemu_get_aio_context(), mgras_readback_bh, c);
+}
+
+static bool mgras_readback_queue(SGIMgrasState *s, MgrasCompose *c)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    c->frame = s->frame;
+    c->cap = s->frame_cap;
+    return sgi_gpu_engine_lend_readback(s->engine_lend, c->frame, c->cap,
+                                        &c->w, &c->h, mgras_readback_done, c);
+}
+
+/* x-gpu: read the picture back on the glue's thread, no lock held meanwhile. */
+static bool mgras_readback_begin(SGIMgrasState *s, void (*done)(void *),
+                                 void *done_opaque)
+{
+    MgrasCompose *c;
+    bool queued;
+
+    if (!s->engine || !s->engine_lend || !s->scanout.dirty) {
+        return false;
+    }
+    mgras_drain(s);
+    if (find_first_bit(s->scanout.dirty, s->scanout.mode.height) >=
+        s->scanout.mode.height) {
+        return false;
+    }
+    c = g_new0(MgrasCompose, 1);
+    c->s = s;
+    c->done = done;
+    c->done_opaque = done_opaque;
+    qemu_event_init(&c->ran, false);
+    qatomic_set(&s->composing, true);
+    s->compose = c;
+    queued = mgras_readback_queue(s, c);
+    if (!queued && (uint64_t)c->w * c->h > s->frame_cap) {
+        mgras_frame_fit(s, c->w, c->h);
+        queued = mgras_readback_queue(s, c);
+    }
+    if (!queued) {
+        qatomic_set(&s->composing, false);
+        s->compose = NULL;
+        qemu_event_destroy(&c->ran);
+        g_free(c);
+    }
+    return queued;
+}
+
 /* pre_update on a pool thread, so the compose does not hold the timers. */
 static bool mgras_pre_update_async(void *opaque, void (*done)(void *),
                                    void *done_opaque)
@@ -1047,8 +1113,11 @@ static bool mgras_pre_update_async(void *opaque, void (*done)(void *),
     MgrasCompose *c;
     IrisMgrasScan *scan;
 
-    if (s->compose || s->gpu_enabled) {
+    if (s->compose) {
         return false;
+    }
+    if (s->gpu_enabled) {
+        return mgras_readback_begin(s, done, done_opaque);
     }
     scan = mgras_compose_begin(s, &first, &end);
     if (!scan) {
@@ -1092,6 +1161,11 @@ static void mgras_lend_resize(SGIMgrasState *s)
 {
     uint32_t w, h;
 
+    /* The worker is writing the frame: mgras_compose_done() comes back. */
+    if (s->compose) {
+        s->lend_resize = true;
+        return;
+    }
     if (mgras_lend_size(s, &w, &h)) {
         mgras_frame_fit(s, w, h);
         mgras_set_size(s, w, h);

@@ -58,6 +58,14 @@ bool sgi_gpu_engine_lend_compose(SgiGpuEngineLend *l, SgiGpuFrame *frame,
                                  uint64_t *generation,
                                  void (*done)(void *opaque, bool ok),
                                  void *opaque);
+/*
+ * Read the engine's picture (0x00RRGGBB) into out, cap words, on the worker;
+ * done runs there. False: *w, *h hold its size. One at a time, out kept.
+ */
+bool sgi_gpu_engine_lend_readback(SgiGpuEngineLend *l, uint32_t *out,
+                                  size_t cap, uint32_t *w, uint32_t *h,
+                                  void (*done)(void *opaque, bool ok),
+                                  void *opaque);
 /* Frames composed for display images so far. */
 uint64_t sgi_gpu_engine_lend_frames(const SgiGpuEngineLend *l);
 
