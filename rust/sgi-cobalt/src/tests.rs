@@ -1609,5 +1609,6 @@ mod fragment;
 mod light;
 mod lines;
 mod raster;
+mod texture;
 mod threed;
 mod xfer;

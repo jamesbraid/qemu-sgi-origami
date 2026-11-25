@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Texture sampling in the 3D path, pinned by words from an independent
+//! restatement of the arithmetic (a small Python script, not in this tree).
+
+use super::*;
+
+const H_FLAGS: u32 = 0x0021_0020;
+const H_VIEWPORT: u32 = 0x0362_a0c0;
+const H_ENV: u32 = 0x91ea_2040;
+/// Port A with a colour, a w and a texture coordinate.
+const H_PORT_ALL: u32 = 0x18a3_307a;
+const TEXTURE2: u64 = 0x81_0000;
+const TEX_TYPE4: u32 = FMT32 | 12 << 19;
+const WHITE: [f32; 4] = [1.0; 4];
+
+/// Texel `(x, y)` of the 4 by 4 test texture, which sits at row 24 of its tile.
+fn tex4(x: u32, y: u32) -> u32 {
+    let (n, r) = (4 * y + x, (20 * (4 * y + x) + 10) & 255);
+    r << 24 | (255 - r) << 16 | ((3 * r) & 255) << 8 | (0x80 + n)
+}
+
+/// The four words of the texture packet: type 4 texels, filters, wrap modes
+/// (repeat 0, clamp 1, clamp to edge 2), map size, levels and fraction bits.
+fn tex_words(min: u32, mag: u32, wrap: u32, log2: u32, hi: u32, border: u32) -> [u32; 4] {
+    let mode = min << 29 | mag << 28 | wrap << 26 | wrap << 24 | log2 << 20 | log2 << 16;
+    [TEX_TYPE4, mode, hi << 28 | 3 << 21, border]
+}
+
+fn put32(r: &mut Rig, base: u64, row: u64, x: u64, word: u32) {
+    let at = (base + row * 128 + x * 4) as usize;
+    r.ram.bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+}
+
+fn rig4() -> Rig {
+    let mut r = Rig::new();
+    r.set_desc(13, (42 << 21) | (1 << 14));
+    r.set_tlb(42, TEXTURE2 >> 12);
+    for y in 0..4 {
+        for x in 0..4 {
+            put32(&mut r, TEXTURE, 24 + y, x, tex4(x as u32, y as u32));
+        }
+    }
+    r
+}
+
+/// One triangle of `v` = (x, y, s, t, w), clip coordinates being `x * w`
+/// under the viewport map when `clip`, textured, colour `c`, drawn as `env`.
+fn draw(r: &mut Rig, tex: [u32; 4], env: [u32; 2], clip: bool, c: [f32; 4], v: [[f32; 5]; 3]) {
+    let mut p = vec![H_VIEWPORT];
+    p.extend([1.0, 1.0, 1.0, 0.0, 0.0, 0.0].map(f32::to_bits));
+    p.extend([H_FLAGS, if clip { 0x8000_0000 } else { 0 }]);
+    p.extend(setup(FMT32, mode::TEXTURE));
+    p.push(H_TEX);
+    p.extend(tex);
+    p.extend([H_ENV, env[0], env[1], H_PRIM, 3 << 29]);
+    for [x, y, s, t, w] in v {
+        let k = if clip { w } else { 1.0 };
+        p.push(H_PORT_ALL);
+        p.extend(c.map(f32::to_bits));
+        p.extend([w, x * k, y * k, s, t].map(f32::to_bits));
+    }
+    r.run(&p);
+}
+
+const REPLACE: [u32; 2] = [3 << 29 | 1 << 25, 0];
+
+/// The triangle (0, 0), (16, 0), (0, 16) with `s` at its corners and `t` flat.
+fn tri(s: [f32; 3], t: f32, w: [f32; 3]) -> [[f32; 5]; 3] {
+    [
+        [0.0, 0.0, s[0], t, w[0]],
+        [16.0, 0.0, s[1], t, w[1]],
+        [0.0, 16.0, s[2], t, w[2]],
+    ]
+}
+
+#[test]
+fn filters_and_wrap_modes_pick_the_texels_the_restatement_does() {
+    // Row 1, x = 0, 3, 4, 5, 8, 11, 12, 14, nearest then linear, for repeat,
+    // clamp (to a border colour) and clamp to the edge.
+    #[rustfmt::skip]
+    let want: [[[u32; 8]; 2]; 3] = [
+        [[0x827d8686, 0x9669c287, 0x5aa50e84, 0x5aa50e84, 0x827d8686, 0x9669c287, 0x5aa50e84, 0x6e914a85],
+         [0x807f6686, 0x9e61c087, 0x807f7386, 0x629d2584, 0x807f6686, 0x9e61c087, 0x807f7386, 0x6c933785]],
+        [[0x11223344, 0x11223344, 0x5aa50e84, 0x5aa50e84, 0x827d8686, 0x9669c287, 0x11223344, 0x11223344],
+         [0x11223344, 0x11223344, 0x39602c64, 0x629d2584, 0x807f6686, 0x9e61c087, 0x57427a66, 0x11223344]],
+        [[0x5aa50e84, 0x5aa50e84, 0x5aa50e84, 0x5aa50e84, 0x827d8686, 0x9669c287, 0x9669c287, 0x9669c287],
+         [0x629d2584, 0x629d2584, 0x629d2584, 0x629d2584, 0x807f6686, 0x9e61c087, 0x9e61c087, 0x9e61c087]],
+    ];
+    for (wrap, by_filter) in want.iter().enumerate() {
+        for (filter, want) in by_filter.iter().enumerate() {
+            let mut r = rig4();
+            let tex = tex_words(filter as u32, filter as u32, wrap as u32, 2, 0, 0x1122_3344);
+            let t = if filter == 0 { 0.375 } else { 0.4 };
+            draw(
+                &mut r,
+                tex,
+                REPLACE,
+                false,
+                WHITE,
+                tri([-0.5, 1.5, -0.5], t, [1.0; 3]),
+            );
+            let got: Vec<u32> = [0, 3, 4, 5, 8, 11, 12, 14]
+                .iter()
+                .map(|&x| r.get(4, x, 1))
+                .collect();
+            assert_eq!(got, want, "wrap {wrap} filter {filter}");
+        }
+    }
+}
+
+#[test]
+fn the_environment_functions_combine_the_fragment_with_each_base_format() {
+    // Fragment 0xc06030a0, environment colour 0x8020c0e0; modulate, decal,
+    // blend, replace and add for RGB, RGBA, luminance, alpha, intensity and
+    // luminance-alpha. Decal without colour is ignored: the fragment stays.
+    #[rustfmt::skip]
+    let want: [(u32, u32, u32, [u32; 5]); 6] = [
+        (4, 2, 0x4080c020, [0x303024a0, 0x4080c0a0, 0xb0409ca0, 0x4080c0a0, 0xffe0f0a0]),
+        (4, 2, 0x4080c020, [0x30302414, 0xb06442a0, 0xb0409c14, 0x4080c020, 0xffe0f014]),
+        (6, 0, 0xa0,       [0x783c1ea0, 0xc06030a0, 0x98388aa0, 0xa0a0a0a0, 0xffffd0a0]),
+        (8, 0, 0x60,       [0xc060303c, 0xc06030a0, 0xc060303c, 0xc0603060, 0xc060303c]),
+        (8, 0, 0x60,       [0x4824123c, 0xc06030a0, 0xa84866b8, 0x60606060, 0xffc0903c]),
+        (7, 1, 0x50b0,     [0x85422132, 0xc06030a0, 0x94349332, 0xb0b0b050, 0xffffe032]),
+    ];
+    let frag = [0xc0, 0x60, 0x30, 0xa0].map(|b| b as f32 / 255.0);
+    for (class, (ty, depth, texel, row)) in want.into_iter().enumerate() {
+        for (func, want) in row.into_iter().enumerate() {
+            let mut r = Rig::new();
+            put32(&mut r, TEXTURE, 30, 0, texel);
+            let tex = [ty << 27 | depth << 25 | 12 << 19, 0, 0, 0];
+            let env = [(func as u32) << 29 | (class as u32) << 25, 0x8020_c0e0];
+            draw(&mut r, tex, env, false, frag, tri([0.0; 3], 0.0, [1.0; 3]));
+            assert_eq!(r.get(4, 2, 2), want, "class {class} function {func}");
+        }
+    }
+}
+
+#[test]
+fn packed_and_host_order_texels_and_a_point_are_sampled() {
+    for (ty, depth, texel, want) in [
+        (2, 1, 0xf81f, 0xff00_7bff),
+        (3, 1, 0xf0a5, 0xff00_aa55),
+        (5, 2, 0x4433_2211, 0x1122_3344),
+    ] {
+        let mut r = Rig::new();
+        put32(&mut r, TEXTURE, 30, 0, texel);
+        let tex = [ty << 27 | depth << 25 | 12 << 19, 0, 0, 0];
+        draw(
+            &mut r,
+            tex,
+            REPLACE,
+            false,
+            WHITE,
+            tri([0.0; 3], 0.0, [1.0; 3]),
+        );
+        assert_eq!(r.get(4, 2, 2), want, "type {ty}");
+    }
+    // A point takes the texel at its own coordinate.
+    let mut r = rig4();
+    let mut p = setup(FMT32, mode::TEXTURE);
+    p.push(H_TEX);
+    p.extend(tex_words(0, 0, 0, 2, 0, 0));
+    p.extend([H_ENV, REPLACE[0], 0, H_PRIM, 0, H_PORT_ALL]);
+    p.extend(WHITE.map(f32::to_bits));
+    p.extend([1.0, 6.0, 5.0, 0.75, 0.25].map(f32::to_bits));
+    r.run(&p);
+    assert_eq!(r.get(4, 6, 5), tex4(3, 1));
+}
+
+#[test]
+fn texture_coordinates_are_divided_by_w_across_a_triangle() {
+    // w 1, 2 and 4 at the corners, clip coordinates under a unit viewport.
+    let mut r = rig4();
+    let tex = tex_words(0, 0, 0, 2, 0, 0);
+    draw(
+        &mut r,
+        tex,
+        REPLACE,
+        true,
+        WHITE,
+        tri([0.0, 1.0, 0.0], 0.375, [1.0, 2.0, 4.0]),
+    );
+    let got: Vec<u32> = [0, 1, 2, 3, 5, 8, 12]
+        .iter()
+        .map(|&x| r.get(4, x, 1))
+        .collect();
+    assert_eq!(
+        got,
+        [0x5aa50e84, 0x5aa50e84, 0x5aa50e84, 0x5aa50e84, 0x5aa50e84, 0x6e914a85, 0x827d8686]
+    );
+}
+
+#[test]
+fn level_k_comes_from_the_next_descriptor_and_small_levels_share_its_tile() {
+    // A 32 by 32 texture: level 0 in descriptor 12; levels 1 to 5, of 16 down
+    // to 1 texel a side, in descriptor 13 from rows 0, 16, 24, 28 and 30.
+    let mut r = rig4();
+    let colour = |k: u32| (0x10 * (k + 1)) << 24 | 0xff;
+    for (y, x) in (0..32).flat_map(|y| (0..32).map(move |x| (y, x))) {
+        put32(&mut r, TEXTURE, y, x, colour(0));
+    }
+    for (k, (row, side)) in [(0, 16), (16, 8), (24, 4), (28, 2), (30, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        for (y, x) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
+            put32(&mut r, TEXTURE2, row + y, x, colour(k as u32 + 1));
+        }
+    }
+    // A footprint of 2^k texels a pixel selects level k (nearest mipmap).
+    let tex = [TEX_TYPE4, 2 << 29 | 5 << 20 | 5 << 16, 5 << 28 | 3 << 21, 0];
+    for k in 0..6u32 {
+        let s = (1 << k) as f32 / 2.0;
+        let mut v = tri([0.0, s, 0.0], 0.5, [1.0; 3]);
+        v.iter_mut().for_each(|p| p[0] += 20.0 * k as f32);
+        draw(&mut r, tex, REPLACE, false, WHITE, v);
+        assert_eq!(r.get(4, 20 * k as u64 + 2, 1), colour(k), "level {k}");
+    }
+}
+
+#[test]
+fn the_level_of_detail_rounds_or_blends_by_the_filter_and_its_fraction_bits() {
+    // An 8 by 8 texture whose four levels, all in one shared tile at rows 16,
+    // 24, 28 and 30, are red, green, blue and grey; 1.5 and 3 texels a pixel.
+    let levels = [0xff00_00ff, 0x00ff_00ff, 0x0000_ffff, 0x8080_80ff];
+    #[rustfmt::skip]
+    let want = [
+        (3.0, [0x00ff00ff, 0x00ff00ff, 0x808000ff, 0x808000ff]),
+        (6.0, [0x0000ffff, 0x0000ffff, 0x008080ff, 0x008080ff]),
+    ];
+    for (s, want) in want {
+        for (i, want) in want.into_iter().enumerate() {
+            let mut r = rig4();
+            for (k, (row, side)) in [(16, 8), (24, 4), (28, 2), (30, 1)].into_iter().enumerate() {
+                for (y, x) in (0..side).flat_map(|y| (0..side).map(move |x| (y, x))) {
+                    put32(&mut r, TEXTURE, row + y, x, levels[k]);
+                }
+            }
+            let code = 2 + i as u32;
+            let tex = [
+                TEX_TYPE4,
+                code << 29 | 3 << 20 | 3 << 16,
+                3 << 28 | 3 << 21,
+                0,
+            ];
+            draw(
+                &mut r,
+                tex,
+                REPLACE,
+                false,
+                WHITE,
+                tri([0.0, s, 0.0], 0.5, [1.0; 3]),
+            );
+            assert_eq!(r.get(4, 2, 1), want, "footprint {s} filter {code}");
+        }
+    }
+}
+
+#[test]
+fn a_smaller_level_takes_the_coordinate_scaled_to_its_size_and_a_flat_one_magnifies() {
+    // The 4 by 4 texture with a 2 by 2 level 1 at rows 28 and 29: 2 texels a
+    // pixel is level 1, whose texel is the pixel's own x, then wrapped.
+    let mut r = rig4();
+    for (y, x, c) in [
+        (28, 0, 0x1111_11ff),
+        (28, 1, 0x2222_22ff),
+        (29, 0, 0x3333_33ff),
+        (29, 1, 0x4444_44ff),
+    ] {
+        put32(&mut r, TEXTURE, y, x, c);
+    }
+    let tex = [TEX_TYPE4, 2 << 29 | 2 << 20 | 2 << 16, 2 << 28 | 3 << 21, 0];
+    draw(
+        &mut r,
+        tex,
+        REPLACE,
+        false,
+        WHITE,
+        tri([0.0, 8.0, 0.0], 0.375, [1.0; 3]),
+    );
+    let got: Vec<u32> = (0..4).map(|x| r.get(4, x, 1)).collect();
+    assert_eq!(got, [0x1111_11ff, 0x2222_22ff, 0x1111_11ff, 0x2222_22ff]);
+    // No change of coordinate is no minification: level 0 whatever the filter.
+    let mut r = rig4();
+    draw(
+        &mut r,
+        tex,
+        REPLACE,
+        false,
+        WHITE,
+        tri([0.5; 3], 0.375, [1.0; 3]),
+    );
+    assert_eq!(r.get(4, 2, 1), tex4(2, 1));
+}
+
+#[test]
+fn an_unmodelled_texture_is_logged_once_and_the_fragment_keeps_its_colour() {
+    // Type 14 is YUV; decal needs a colour or alpha channel to blend.
+    for (tex, env) in [
+        ([14 << 27 | 1 << 25 | 12 << 19, 0, 0, 0], REPLACE),
+        ([6 << 27 | 12 << 19, 0, 0, 0], [1 << 29 | 2 << 25, 0]),
+    ] {
+        let mut r = Rig::new();
+        draw(&mut r, tex, env, false, WHITE, tri([0.0; 3], 0.0, [1.0; 3]));
+        draw(&mut r, tex, env, false, WHITE, tri([0.0; 3], 0.0, [1.0; 3]));
+        assert_eq!(
+            (r.get(4, 2, 2), unimp_count(&r)),
+            (0xffff_ffff, 1),
+            "{:?}",
+            r.ram.log
+        );
+    }
+}

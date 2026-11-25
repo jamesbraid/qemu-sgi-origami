@@ -20,9 +20,10 @@ controller. SGI's Windows NT 4.0 display driver sends every GDI and
 DirectDraw operation to it, so that driver cannot draw one pixel without a
 model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
 the kernel driver maps, the queue the engine walks, the buffers it draws
-into, the 2D operations the display driver uses and the unlit 3D path
-(points, lines and triangles with a depth test). Lighting, texture
-filtering, blending, stencil, fog and video in and out are not modelled.
+into, the 2D operations the display driver uses, pixel transfers and the 3D path
+(points, lines and triangles with lighting, textures and the fragment
+stages). Polygon offset, dither, polygon stipple and video in and out are not
+modelled.
 
 No document describes this block and no public driver drives it, so every
 behaviour here is read from SGI's drivers and none is measured on a
@@ -535,7 +536,8 @@ What the model chooses:
 - Coverage is the edge function with the top-left rule, y down (the 2D
   rule). Colour and depth interpolate in screen space by the exact edge
   weights (no perspective correction, whatever w is), a channel rounding half
-  up and depth truncating. Flat shading takes the last vertex.
+  up and depth truncating. Flat shading takes the last vertex. Texture
+  coordinates are the exception: see 3D texturing.
 - Window z becomes ``z * 0x3fffffff`` and 24-bit depth is that shifted right
   6, 16-bit depth that shifted right 14 then encoded by truncation, which are
   the driver's own clear values. A 16-bit fragment is compared with the stored
@@ -560,10 +562,10 @@ What the model chooses:
   to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
   drawn.
 
-Texture, polygon offset, dither and polygon stipple are not modelled:
-the model draws without them and logs each once (``unimplemented: 3D ... is
-not modelled``). Lighting and the fragment stages have page sections of their
-own below.
+Polygon offset, dither and polygon stipple are not modelled: the model draws
+without them and logs each once (``unimplemented: 3D ... is not modelled``).
+Lighting, the fragment stages and texturing have page sections of their own
+below.
 
 3D lighting
 ===========
@@ -670,7 +672,7 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
 
 A fragment from a 3D triangle, line or point passes these stages in order,
 which is GL's order and not the mode word's bit order (*approximation*): the
-colour sum, fog, the alpha test, the stencil and depth tests and the depth
+texture, the colour sum, fog, the alpha test, the stencil and depth tests and the depth
 write, blend or logic operation, the colour mask, then the store. Each stage is on when its
 pixel-pipe mode word bit is set.
 
@@ -788,6 +790,80 @@ pixel-pipe mode word bit is set.
      - *inferred*
      - ``a_logic_operation_combines_the_pixels_and_replaces_a_blend``,
        ``the_colour_mask_keeps_the_buffer_bits_it_clears``
+
+3D texturing
+============
+
+A 3D primitive with mode bit 18 set and bit 19 clear is textured. The texture
+packet (header ``0x93cc0080``) and the environment packet (``0x91ea2040``) say
+how, and the fragment colour goes through the environment function before the
+colour sum. The words are the driver's (*software expectation*, cobalt
+``textures`` at ``ba21e08``): the first has the linear bit in 31, the type
+in 30:27, the depth in 26:25 and the descriptor id of level 0 in 24:19; the
+second the minification filter in 31:29 (nearest, linear, then nearest or
+linear from the nearest level, and from two levels), the magnification filter
+in 28, the T and S wrap modes in 27:26 and 25:24 (repeat 0, clamp to the
+border colour 1, clamp to the edge 2) and the log2 of the level-0 height and
+width in 23:20 and 19:16; the third the highest level in 31:28, the lowest in
+27:24 and the fraction bits of the level of detail in 23:21; the fourth the
+border colour, red in the top byte, which the driver sends only with a clamp.
+The words of the catalogue's textured quad, ``0x24600000 0x30660000 0x600000``,
+are a 64 by 64 type 4 level at descriptor 12 with linear filters, and
+``0x00660000`` for nearest. The environment word has the function in 31:29
+(modulate 0, decal 1, blend 2, replace 3, add 4) and the base format in 28:25
+(RGB 0, RGBA 1, luminance 2, alpha 3, intensity 4, luminance-alpha 5), the
+second word the environment colour. The base format, not the type, says whether
+a texel has alpha: RGB and luminance take 255, alpha takes colour 0. What the
+engine does with the words is *inferred* where the pages say and *unknown*
+elsewhere, and everything below is the model's own reference arithmetic,
+integers only, so that a back end on another processor agrees (*approximation*).
+
+- A vertex's s and t are the two texture words of its packet, or the current
+  texture coordinate (``0x0cc``) when it has none; r and q are not used. Its
+  w is the clip w under draw flags ``10`` and ``11`` and 1 in window mode. The
+  vertex keeps ``q = round(2^28 / w)``, at least 1 and at most 2^36, and
+  ``s`` and ``t`` rounded to Q16 within 2^30.
+- A pixel's position in Q16 texels of level 0 is
+  ``floor(sum(wt * q * (s << mapw)) / sum(wt * q))`` over the vertices, ``wt``
+  being the exact edge weights: perspective-correct. A point and a line use
+  the same sum with their own weights and always the magnification filter on
+  level 0.
+- The level of detail is ``256 * log2(rho)`` less 4096, rounded down, with
+  ``rho`` the largest of the four texel steps of the position one pixel along
+  x and along y, in Q16. It is worked out only when the filters differ with the
+  footprint. A level of detail of 0 or less, or no step, magnifies. Otherwise
+  it keeps the fraction bits of the third word, is clamped to the lowest and
+  highest level, and picks the minification filter's level: the nearest
+  integer for the one-level filters, and for the two-level ones the level
+  below and the one above, blended by the fraction in eighths of 256, rounded
+  half up. Filters without mipmaps use level 0.
+- Level k, of ``max(1, size >> k)`` texels a side, is in descriptor
+  ``id + min(k, kc)``, with ``kc`` the levels whose longer side is 32 or more.
+  A level from ``kc`` on, 16 texels or less on a side, shares that descriptor's
+  128-byte rows from row ``32 - 2 * longer side``, so 16, 8, 4, 2 and 1 start
+  at rows 0, 16, 24, 28 and 30 (*inferred*, cobalt ``opengl-texture-levels``
+  at ``aae42e1``: the driver builds consecutive descriptors and fills the tile
+  at those rows, and no reading shows the engine's rule). A texel is at
+  ``x * bytes`` of its row, in the tiles of the descriptor (*approximation*:
+  the order inside a tile is *unknown*).
+- The nearest filter takes the texel of ``u >> 16``. The linear filter takes
+  the four texels around ``u - 0.5`` with 8-bit weights (the fraction's top
+  byte) and sums them as ``(sum + 32768) >> 16`` a channel. Repeat takes the
+  coordinate modulo the size, clamp to the edge the nearest texel, and clamp
+  the border colour for each texel outside.
+- Types 2 to 8 are texels as the pixel transfers read them (see Pixel
+  transfers); any other type, a filter code above 5, wrap code 3, a base format
+  above 5 or decal on luminance, alpha, intensity or luminance-alpha (which GL
+  leaves undefined) logs once and draws untextured. The texel is classed
+  first, and the functions work on bytes with a product rounded to the nearest
+  byte as the blend does (``(a * b + 127) / 255``). Modulate multiplies colour
+  and alpha. Decal replaces the colour of an RGB texel and mixes by the
+  texel's alpha for RGBA. Blend mixes the fragment towards the environment
+  colour by the texel (``(f * (255 - t) + c * t + 127) / 255``) and multiplies
+  the alpha, or for intensity mixes it. Replace takes the texel, keeping the
+  fragment's alpha for RGB and luminance. Add sums the colour, saturating,
+  and multiplies the alpha; the environment colour the driver sends with it is
+  not used (*unknown*). An alpha texel leaves the fragment's colour alone.
 
 Reset and migration
 ===================
@@ -1006,8 +1082,20 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A trace of the miniport's swap copy and of the driver's overlapping
        copy; the specification
-   * - Texturing beyond copies and patterns, polygon offset, dither and
-       stipple of 3D primitives, and video in and out
+   * - 3D texturing: the sampling position, filter weights and level of
+       detail arithmetic, the shared small-level rows, the base-format rules
+       of the environment functions and perspective correction
+     - *approximation*
+     - Pinning tests in ``tests/texture.rs``; a GL test of a receding
+       checkerboard, a magnified 2 by 2 texture and mipmap levels in order
+       of distance, under SGI's driver
+   * - Texture borders, a texture of 565 or colour-index texels, YUV texels,
+       the ``r`` and ``q`` coordinates, what the ADD function does with the
+       environment colour, and a missing middle level
+     - *unknown*
+     - A texture of each, under SGI's driver; the specification
+   * - Polygon offset, dither and stipple of 3D primitives, and video in and
+       out
      - not covered here
      - A later page. The 3D path logs each once and ignores it
 
@@ -1027,7 +1115,11 @@ comparison function, culling, rejects, the scissor and window clip, points
 and lines, and for lighting (the lit cube face of SGI's driver, two-sided and
 separate specular), fog, the colour sum, the alpha test, blend, logic
 operation, colour mask and stencil, each pinned by exact pixel values from an
-independent restatement of the arithmetic. Pixel transfers have pinning tests
+independent restatement of the arithmetic. Texturing has pinning tests for the
+wrap modes and filters, every environment function on every base format, packed
+and host-order texels, perspective correction, the descriptor chain with the
+shared small-level rows, and the level of detail for each mipmap filter. Pixel
+transfers have pinning tests
 for the byte order of host types, the matrix rounding and clamp, 16-bit and
 32-bit conversion, depth words read and written raw, the three-pass RGB draw,
 the coverage of a copy by two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``

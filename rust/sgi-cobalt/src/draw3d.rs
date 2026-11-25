@@ -15,6 +15,7 @@ use crate::rendering_engine::{
     color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, stencil_mode, sz_format,
 };
 use crate::surface::Surface;
+use crate::texture::{Coords, Sampler, TexVert};
 
 /// What a draw skipped or ignored, as a key and message for the engine to log once.
 pub type Notes = Vec<(u32, &'static str)>;
@@ -27,18 +28,21 @@ pub struct Attr {
     pub w: Option<u32>,
     pub colour: Option<[u32; 4]>,
     pub normal: Option<[u32; 3]>,
-    pub st: (u32, u32),
+    pub st: Option<(u32, u32)>,
 }
 
 /// Words of a vertex in window space: x, y, depth, colour, back colour,
-/// secondary colour, fog value and a valid flag.
-pub const WIN: usize = 8;
+/// secondary colour, fog value, a valid flag, the texture coordinates and w.
+pub const WIN: usize = 11;
 pub type Win = [u32; WIN];
 const COLOUR: usize = 3;
 const BACK: usize = 4;
 const SECOND: usize = 5;
 const FOG: usize = 6;
 const VALID: usize = 7;
+const S: usize = 8;
+const T: usize = 9;
+const W: usize = 10;
 
 /// A vertex in window space: x and y in 1/64 pixel, depth as `z * 0x3fffffff`,
 /// colour as red in the top byte, secondary colour as red in 31:24 and the
@@ -51,6 +55,7 @@ struct Vertex {
     rgba: u32,
     sec: u32,
     fog: u32,
+    tex: TexVert,
 }
 
 /// A fragment before the per-fragment tests. A pixel transfer carries the
@@ -61,6 +66,7 @@ pub(crate) struct Frag {
     pub sec: u32,
     pub fog: u32,
     pub raw: Option<u32>,
+    pub tc: Option<Coords>,
 }
 
 /// The depth range of a window z of 1.0.
@@ -72,10 +78,9 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 4] = [
+const IGNORED: [(u32, &str); 3] = [
     (1 << m::en_depth_offset::SHIFT, "polygon offset"),
     (1 << m::en_dither::SHIFT, "dither"),
-    (1 << m::en_texture::SHIFT, "texture"),
     (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
 ];
 
@@ -108,22 +113,30 @@ fn byte(bits: u32) -> u32 {
 pub fn window(st: &State, a: &Attr, rgba: u32, back: u32) -> Win {
     let mut w = [0; WIN];
     (w[COLOUR], w[BACK], w[SECOND], w[FOG]) = (rgba, back, st.cur_second, st.cur_fog);
-    if let Some([x, y, z]) = place(st, a) {
-        (w[0], w[1], w[2], w[VALID]) = (x as u32, y as u32, z as u32, 1);
+    (w[S], w[T], w[W]) = match a.st {
+        Some((s, t)) => (s, t, 1.0f32.to_bits()),
+        None => (st.cur_tex[0], st.cur_tex[1], 1.0f32.to_bits()),
+    };
+    if let Some(([x, y, z], cw)) = place(st, a) {
+        (w[0], w[1], w[2], w[VALID], w[W]) = (x as u32, y as u32, z as u32, 1, cw.to_bits());
     }
     w
 }
 
-fn place(st: &State, a: &Attr) -> Option<[i32; 3]> {
-    let [x, y, z] = position(st, a)?;
+/// The vertex's window x, y and z, and the w its texture coordinates divide by.
+fn place(st: &State, a: &Attr) -> Option<([i32; 3], f32)> {
+    let ([x, y, z], cw) = position(st, a)?;
     let (ox, oy) = origin(st);
     let z = f64::from(z);
     z.is_finite().then_some(())?;
-    Some([
-        snap(x, ox)?,
-        snap(y, oy)?,
-        (z.clamp(0.0, 1.0) * Z_ONE) as i32,
-    ])
+    Some((
+        [
+            snap(x, ox)?,
+            snap(y, oy)?,
+            (z.clamp(0.0, 1.0) * Z_ONE) as i32,
+        ],
+        cw,
+    ))
 }
 
 /// A window coordinate in 1/64 pixel, rounded half up, plus the origin; none
@@ -133,12 +146,13 @@ pub(crate) fn snap(v: f32, o: i32) -> Option<i32> {
     (s.abs() <= LIMIT * 64.0).then(|| s as i32 + o * 64)
 }
 
-/// Window x, y and z before the origin; none for a vertex behind the eye.
-fn position(st: &State, a: &Attr) -> Option<[f32; 3]> {
+/// Window x, y and z before the origin, and clip w (1 in window mode); none
+/// for a vertex behind the eye.
+fn position(st: &State, a: &Attr) -> Option<([f32; 3], f32)> {
     let f = f32::from_bits;
     let (x, y, z) = (f(a.x), f(a.y), a.z.map_or(0.0, f));
     if st.xform >> 30 == 0 {
-        return Some([x, y, z]);
+        return Some(([x, y, z], 1.0));
     }
     let w = a.w.map_or(1.0, f);
     let [cx, cy, cz, cw] = if st.xform >> 30 & 1 != 0 {
@@ -154,11 +168,14 @@ fn position(st: &State, a: &Attr) -> Option<[f32; 3]> {
         return None;
     }
     let v = |i: usize| f(st.viewport[i]);
-    Some([
-        cx / cw * v(0) + v(3),
-        cy / cw * v(1) + v(4),
-        cz / cw * v(2) + v(5),
-    ])
+    Some((
+        [
+            cx / cw * v(0) + v(3),
+            cy / cw * v(1) + v(4),
+            cz / cw * v(2) + v(5),
+        ],
+        cw,
+    ))
 }
 
 fn unpack(w: &Win) -> Option<Vertex> {
@@ -169,6 +186,7 @@ fn unpack(w: &Win) -> Option<Vertex> {
         rgba: w[COLOUR],
         sec: w[SECOND],
         fog: w[FOG],
+        tex: TexVert::new(w[S], w[T], w[W]),
     })
 }
 
@@ -218,6 +236,7 @@ pub(crate) struct Target<'a> {
     st: &'a State,
     xfer: bool,
     pub(crate) colour: Option<Dest<'a>>,
+    tex: Option<Sampler<'a>>,
     depth: Option<(Surface<'a>, DepthFormat)>,
     test: bool,
     write: bool,
@@ -256,6 +275,9 @@ impl<'a> Target<'a> {
         if xfer && st.mode & beyond != 0 {
             notes.push((0x8_0500, "depth, stencil and fog tests"));
         }
+        let tex = (st.mode & mode::TEXTURE != 0 && !xfer)
+            .then(|| Sampler::new(st))
+            .and_then(|s| s.map_err(|what| notes.push((0x8_0600, what))).ok());
         let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
             None
         } else {
@@ -314,6 +336,7 @@ impl<'a> Target<'a> {
             st,
             xfer,
             colour,
+            tex,
             depth,
             test,
             write,
@@ -330,8 +353,11 @@ impl<'a> Target<'a> {
 
     /// The fragment's colour after the colour sum and fog, and whether the
     /// alpha test keeps it.
-    fn shade(&self, f: &Frag) -> Option<u32> {
+    fn shade(&self, f: &Frag, texel: Option<[u8; 4]>) -> Option<u32> {
         let mut c = f.rgba;
+        if let (Some(t), Some(ct)) = (&self.tex, texel) {
+            c = u32::from_be_bytes(t.environment(c.to_be_bytes(), ct));
+        }
         if self.colour_sum {
             c = add_saturating(c, f.sec);
         }
@@ -371,7 +397,14 @@ impl<'a> Target<'a> {
         if !flat && !in_window(self.st, x as i32, y as i32) {
             return true;
         }
-        let Some(rgba) = self.shade(f) else {
+        let texel = match (&self.tex, &f.tc) {
+            (Some(t), Some(c)) => match t.sample(mem, c) {
+                Some(ct) => Some(ct),
+                None => return false,
+            },
+            _ => None,
+        };
+        let Some(rgba) = self.shade(f, texel) else {
             return true;
         };
         if let Some((surf, fmt)) = &self.depth {
@@ -510,9 +543,11 @@ fn ceil64(v: i64) -> i64 {
 }
 
 /// What `scan` tells its caller about a pixel: the weight of each vertex in
-/// `area` parts.
+/// `area` parts, and how each weight changes a pixel along x and along y.
 pub(crate) struct Cover {
     pub w: [i128; 3],
+    pub dx: [i128; 3],
+    pub dy: [i128; 3],
 }
 
 /// Call `f` for each pixel whose integer coordinate is in the triangle `a b c`
@@ -533,6 +568,8 @@ pub(crate) fn scan(
     let (y0, y1) = (ceil64(min(&ys)).max(by0), max(&ys).div_euclid(64).min(by1));
     // The weight of a vertex is the edge function of the edge opposite it.
     let perm = |v: [i128; 3]| [v[1], v[2], v[0]];
+    let dx = perm(edges.map(|(_, _, dy, _)| -i128::from(dy) * 64));
+    let dy = perm(edges.map(|(_, dx, _, _)| i128::from(dx) * 64));
     for y in y0..=y1 {
         let mut e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.1) - dy * (x0 * 64 - p.0));
         for x in x0..=x1 {
@@ -546,6 +583,8 @@ pub(crate) fn scan(
                     y,
                     &Cover {
                         w: perm(e.map(i128::from)),
+                        dx,
+                        dy,
                     },
                 );
             }
@@ -608,6 +647,10 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                 sec,
                 fog,
                 raw: None,
+                tc: target
+                    .tex
+                    .as_ref()
+                    .map(|t| t.coords(cover, &[a.tex, b.tex, c.tex])),
             };
             missed |= !target.pixel(mem, x, y, &f);
         },
@@ -648,6 +691,7 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
         sec: v.sec,
         fog: v.fog,
         raw: None,
+        tc: target.tex.as_ref().map(|t| t.point(&[1], &[v.tex])),
     };
     if !target.pixel(mem, nearest(v.x), nearest(v.y), &f) {
         fault(mem);
@@ -680,6 +724,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
                 sec: if smooth { a.sec } else { b.sec },
                 fog: a.fog,
                 raw: None,
+                tc: target.tex.as_ref().map(|t| t.point(&[1], &[a.tex])),
             }
         } else {
             let mean = |words: [u32; 2], bytes: &[u32]| mean(&words, &[n - k, k], n, bytes);
@@ -697,6 +742,10 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
                 },
                 fog: mean([a.fog, b.fog], &[0]),
                 raw: None,
+                tc: target
+                    .tex
+                    .as_ref()
+                    .map(|t| t.point(&[n - k, k], &[a.tex, b.tex])),
             }
         };
         missed |= !target.pixel(mem, x, y, &f);

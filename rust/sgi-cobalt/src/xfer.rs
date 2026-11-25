@@ -115,6 +115,7 @@ impl<'a> Xfer<'a> {
             sec: 0,
             fog: self.st.cur_fog,
             raw: Some(pixel),
+            tc: None,
         })
     }
 

@@ -64,6 +64,7 @@ pub mod addr {
     pub const LIGHT_COL: u32 = 0x065;
     pub const LIGHT_SCALAR: u32 = 0x089;
     pub const SECOND: u32 = 0x0c8;
+    pub const TEX_COORD: u32 = 0x0cc;
     pub const FOG_VALUE: u32 = 0x0c9;
     pub const NORMAL: u32 = 0x0cd;
     pub const LINE_REPEAT: u32 = 0x023;
