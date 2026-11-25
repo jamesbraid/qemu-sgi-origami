@@ -93,6 +93,8 @@ pub mod mode {
     pub const POLY_STIPPLE: u32 = 1 << f::en_poly_stipple::SHIFT;
     pub const LINE_STIPPLE: u32 = 1 << f::en_line_stipple::SHIFT;
     pub const DEPTH_TEST: u32 = 1 << f::en_depth_test::SHIFT;
+    pub const DEPTH_WRITE: u32 = 1 << f::en_depth_mask::SHIFT;
+    pub const COLOUR_DISCARD: u32 = 1 << f::en_color_discard::SHIFT;
     pub const SMOOTH: u32 = 1 << f::en_smooth_shade::SHIFT;
 }
 

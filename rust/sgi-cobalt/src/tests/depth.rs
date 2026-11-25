@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Depth: the two buffer formats, the test functions and the write.
+
+use super::*;
+
+const H_PORT_B_COLOUR: u32 = 0x18c3_3062;
+const H_DEPTH_BUF: u32 = 0x930a_b020;
+const H_DEPTH_TEST: u32 = 0x936a_e020;
+const TRIANGLES: u32 = 3 << 29;
+const TEST: u32 = 1 << 29;
+const WRITE: u32 = 1 << 30;
+const DISCARD: u32 = 1 << 27;
+const DEPTH: u64 = 0xc0_0000;
+const DEPTH_ID: u32 = 5;
+const FMT_24: u32 = 6 << 29;
+const FMT_16: u32 = 1 << 29;
+
+fn fx(v: f32) -> u32 {
+    v.to_bits()
+}
+
+/// A rig with a depth buffer shaped like the screen, as descriptor 5.
+fn rig() -> Rig {
+    let mut r = Rig::new();
+    r.set_desc(5, (80 << 21) | (3 << 14) | (1 << 13) | (2 << 10));
+    for i in 0..24 {
+        r.set_tlb(80 + i, (DEPTH >> 12) + i * 16);
+    }
+    r
+}
+
+fn depth_addr(bytes: u64, x: u64, y: u64) -> usize {
+    let (bx, tile) = (x * bytes, (y / 128) * 3 + x * bytes / 512);
+    (DEPTH + tile * 0x10000 + (y % 128) * 512 + bx % 512) as usize
+}
+
+fn put_depth(r: &mut Rig, bytes: u64, x: u64, y: u64, v: u32) {
+    let a = depth_addr(bytes, x, y);
+    r.ram.bytes[a..a + bytes as usize].copy_from_slice(&v.to_le_bytes()[..bytes as usize]);
+}
+
+fn get_depth(r: &Rig, bytes: u64, x: u64, y: u64) -> u32 {
+    let a = depth_addr(bytes, x, y);
+    let mut b = [0u8; 4];
+    b[..bytes as usize].copy_from_slice(&r.ram.bytes[a..a + bytes as usize]);
+    u32::from_le_bytes(b)
+}
+
+/// A triangle covering pixel (4, 4) with each vertex at `z`: the state, then
+/// the three vertices.
+fn draw(mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
+    let mut p = vec![H_FORMAT, FMT32 | FRONT, H_MODE, mode];
+    p.extend([H_DEPTH_BUF, fmt | DEPTH_ID << 23, H_DEPTH_TEST, func << 29]);
+    p.extend([H_PRIM, TRIANGLES]);
+    for ((x, y), z) in [(2.0, 2.0), (8.0, 2.0), (2.0, 8.0)].into_iter().zip(zs) {
+        p.push(H_PORT_B_COLOUR);
+        p.extend([1.0, 1.0, 1.0, 1.0, x, y, z].map(fx));
+    }
+    p
+}
+
+#[test]
+fn a_24_bit_depth_is_truncated_from_the_window_z_and_keeps_the_stencil_byte() {
+    let mut r = rig();
+    put_depth(&mut r, 4, 4, 4, 0xab00_0000);
+    r.run(&draw(TEST | WRITE, FMT_24, 7, [0.5; 3]));
+    assert_eq!(get_depth(&r, 4, 4, 4), 0xab7f_ffff);
+    assert_eq!(r.get(4, 4, 4), 0xffff_ffff);
+}
+
+#[test]
+fn depth_is_interpolated_by_the_same_weights_as_colour() {
+    let mut r = rig();
+    // Vertices (2,2), (8,2), (2,8): pixel (5, 2) is half way along the top.
+    r.run(&draw(TEST | WRITE, FMT_24, 7, [0.0, 1.0, 0.0]));
+    assert_eq!(get_depth(&r, 4, 5, 2), 0x7f_ffff);
+}
+
+#[test]
+fn every_function_passes_the_fragments_the_gl_table_says() {
+    // The fragment's depth for z = 0.25, and a stored depth below, equal to
+    // and above it.
+    let frag = (0.25f64 * 1_073_741_823.0) as u32 >> 6;
+    for func in 0..8u32 {
+        for (stored, rel) in [(frag - 1000, -1), (frag, 0), (frag + 1000, 1)] {
+            let mut r = rig();
+            put_depth(&mut r, 4, 4, 4, stored);
+            r.run(&draw(TEST | WRITE, FMT_24, func, [0.25; 3]));
+            // rel is the fragment against the stored depth.
+            let pass = match func {
+                0 => false,
+                1 => rel > 0,
+                2 => rel == 0,
+                3 => rel >= 0,
+                4 => rel < 0,
+                5 => rel != 0,
+                6 => rel <= 0,
+                _ => true,
+            };
+            assert_eq!(r.get(4, 4, 4) != 0, pass, "func {func} rel {rel}");
+            assert_eq!(get_depth(&r, 4, 4, 4), if pass { frag } else { stored });
+        }
+    }
+}
+
+#[test]
+fn a_test_without_the_write_leaves_depth_alone_and_a_write_without_the_test_always_stores() {
+    let mut r = rig();
+    put_depth(&mut r, 4, 4, 4, 0x40_0000);
+    r.run(&draw(TEST, FMT_24, 7, [0.25; 3]));
+    assert_eq!(get_depth(&r, 4, 4, 4), 0x40_0000);
+    assert_ne!(r.get(4, 4, 4), 0);
+    let mut r = rig();
+    put_depth(&mut r, 4, 4, 4, 0x10_0000);
+    r.run(&draw(WRITE, FMT_24, 0, [0.25; 3]));
+    assert_eq!(get_depth(&r, 4, 4, 4), 0x3f_ffff);
+}
+
+#[test]
+fn a_discarded_colour_still_updates_depth() {
+    let mut r = rig();
+    r.run(&draw(TEST | WRITE | DISCARD, FMT_24, 7, [0.25; 3]));
+    assert_eq!(r.get(4, 4, 4), 0);
+    assert_eq!(get_depth(&r, 4, 4, 4), 0x3f_ffff);
+}
+
+#[test]
+fn a_16_bit_depth_is_stored_as_a_code_and_compared_as_one() {
+    let mut r = rig();
+    put_depth(&mut r, 2, 4, 4, 0xffff);
+    r.run(&draw(TEST | WRITE, FMT_16, 1, [0.5; 3]));
+    // 0.5 is 0x7fff of 16 bits, in the first band: 0x7fff >> 2.
+    assert_eq!(get_depth(&r, 2, 4, 4), 0x1fff);
+    assert_ne!(r.get(4, 4, 4), 0);
+    // The same depth again: less fails, less or equal passes.
+    r.put(4, 4, 4, 0);
+    r.run(&draw(TEST | WRITE, FMT_16, 1, [0.5; 3]));
+    assert_eq!(r.get(4, 4, 4), 0);
+    r.run(&draw(TEST | WRITE, FMT_16, 3, [0.5; 3]));
+    assert_ne!(r.get(4, 4, 4), 0);
+}
+
+#[test]
+fn a_clear_value_in_a_16_bit_buffer_is_not_encoded() {
+    // A clear to 0.5 stores the linear 0x7fff, a code far above the 0x1fff the
+    // test makes of 0.5, so a fragment at 0.5 passes less (and the driver's
+    // read-back decodes the clear to 0.9375).
+    let mut r = rig();
+    put_depth(&mut r, 2, 4, 4, 0x7fff);
+    r.run(&draw(TEST | WRITE, FMT_16, 1, [0.5; 3]));
+    assert_eq!(get_depth(&r, 2, 4, 4), 0x1fff);
+}
+
+#[test]
+fn a_depth_test_without_a_usable_buffer_passes_and_is_logged() {
+    let mut r = rig();
+    r.run(&draw(TEST | WRITE, 0, 1, [0.5; 3]));
+    assert_ne!(r.get(4, 4, 4), 0);
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}
