@@ -252,6 +252,10 @@ impl<'a> Target<'a> {
 
     /// Test and store one fragment; false if a tile is not backed.
     fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, z: u32, rgba: u32) -> bool {
+        let [sx0, sy0, sx1, sy1] = self.scissor;
+        if x < sx0 || x > sx1.min(EDGE) || y < sy0 || y > sy1.min(EDGE) {
+            return true;
+        }
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
             return true;
         };
