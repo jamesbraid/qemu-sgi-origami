@@ -1303,11 +1303,11 @@ fn class_11_packets_load_table_entries_and_descriptors() {
 #[test]
 fn unmodelled_packets_are_skipped_and_logged_once() {
     let mut r = Rig::new();
-    // A light colour packet, twice: 9 payload dwords each.
+    // A polygon offset packet, twice: 2 payload dwords each.
     let mut p = Vec::new();
     for _ in 0..2 {
-        p.push(0x0ca9_6120);
-        p.extend([0u32; 9]);
+        p.push(0x932a_c040);
+        p.extend([0u32; 2]);
     }
     p.extend([H_COLOUR, 4]);
     r.run(&p);

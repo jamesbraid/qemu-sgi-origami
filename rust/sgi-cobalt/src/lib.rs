@@ -8,6 +8,7 @@ mod draw;
 mod draw3d;
 mod engine;
 pub mod ffi;
+mod light;
 mod mem;
 mod pixel;
 mod regs;

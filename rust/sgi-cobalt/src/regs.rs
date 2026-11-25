@@ -53,7 +53,19 @@ pub const LINK_INTERRUPT: u32 = 1 << g::link_word::intr::SHIFT;
 pub mod addr {
     /// The geometry run, draw flags to bias: `B` 0x10 to 0x31, `A` 0x001 to 0x022.
     pub const GEOMETRY: std::ops::RangeInclusive<u32> = 0x001..=0x022;
+    /// The lighting run: mode word, scene ambient, the eight material blocks,
+    /// `B` 0x60 to 0x7f. The current colour follows at 0x049.
+    pub const LIGHTING: std::ops::RangeInclusive<u32> = 0x029..=0x048;
+    pub const DIFFUSE_FRONT: u32 = 0x036;
+    pub const DIFFUSE_BACK: u32 = 0x03d;
     pub const CUR_COLOUR: u32 = 0x049;
+    /// The three banked light blocks; the instance field picks the light.
+    pub const LIGHT_VEC: u32 = 0x04d;
+    pub const LIGHT_COL: u32 = 0x065;
+    pub const LIGHT_SCALAR: u32 = 0x089;
+    pub const SECOND: u32 = 0x0c8;
+    pub const FOG_VALUE: u32 = 0x0c9;
+    pub const NORMAL: u32 = 0x0cd;
     pub const LINE_REPEAT: u32 = 0x023;
     pub const LINE_PATTERN: u32 = 0x024;
     pub const POLY_STIPPLE: u32 = 0x025;
@@ -68,8 +80,12 @@ pub mod addr {
     pub const DEPTH_TEST: u32 = 0x49b;
     pub const BACKGROUND: u32 = 0x48e;
     pub const TEX_ENV: u32 = 0x48f;
+    pub const FOG_COLOUR: u32 = 0x491;
     pub const COLOUR_TEST: u32 = 0x492;
+    pub const BLEND: u32 = 0x494;
     pub const LOGIC_OP: u32 = 0x496;
+    pub const COLOUR_MASK: u32 = 0x497;
+    pub const STENCIL: u32 = 0x49c;
     pub const TEX_PARAM: u32 = 0x49e;
     pub const CHAIN: u32 = 0x4b8;
     pub const TEX_ID: u32 = 0x4ba;
