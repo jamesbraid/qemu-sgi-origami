@@ -49,6 +49,8 @@ struct SGICobaltEngineState {
     IrisEngine *engine;
     SGIEngineHostCtx host;
     QEMUBH *bh;
+    /* Runs the pump when a parked engine is due to look at its node again. */
+    QEMUTimer *poll_timer;
     VMChangeStateEntry *vm_state;
     bool in_pump;
     bool fault_reported;
@@ -87,6 +89,11 @@ static void cobalt_pump(SGICobaltEngineState *s)
     s->in_pump = true;
     iris_engine_advance(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
                         &pump);
+    if (pump.has_deadline) {
+        timer_mod(s->poll_timer, pump.next_deadline);
+    } else {
+        timer_del(s->poll_timer);
+    }
     while ((n = iris_engine_drain_events(s->engine, ev, ARRAY_SIZE(ev)))) {
         for (size_t i = 0; i < n; i++) {
             if (ev[i].kind == IRIS_ENGINE_EVENT_DEVICE_FAULT) {
@@ -99,6 +106,11 @@ static void cobalt_pump(SGICobaltEngineState *s)
 }
 
 static void cobalt_bh(void *opaque)
+{
+    cobalt_pump(opaque);
+}
+
+static void cobalt_poll_timer(void *opaque)
 {
     cobalt_pump(opaque);
 }
@@ -141,7 +153,10 @@ static uint64_t cobalt_regs_read(void *opaque, hwaddr addr, unsigned size)
     return val;
 }
 
-/* A write's work is done, and its interrupt raised, before it returns. */
+/*
+ * A write's work is done, and its interrupt raised, before it returns; the
+ * pump then arms the poll timer if the write left the engine parked.
+ */
 static void cobalt_regs_write(void *opaque, hwaddr addr, uint64_t val,
                               unsigned size)
 {
@@ -150,7 +165,7 @@ static void cobalt_regs_write(void *opaque, hwaddr addr, uint64_t val,
     if (iris_engine_write(s->engine, addr, 32, val) != IRIS_ENGINE_OK) {
         cobalt_check_fault(s);
     }
-    cobalt_update_irq(s);
+    cobalt_pump(s);
 }
 
 static const MemoryRegionOps cobalt_regs_ops = {
@@ -262,8 +277,11 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
     };
     sgi_engine_host_init(&host, &s->host);
     s->bh = qemu_bh_new_guarded(cobalt_bh, s, &dev->mem_reentrancy_guard);
+    s->poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cobalt_poll_timer, s);
     s->engine = sgi_cobalt_new(&cfg, &host);
     if (!s->engine) {
+        timer_free(s->poll_timer);
+        s->poll_timer = NULL;
         qemu_bh_delete(s->bh);
         s->bh = NULL;
         address_space_destroy(&s->dma_as);
@@ -282,6 +300,7 @@ static void cobalt_unrealize(DeviceState *dev)
     qemu_del_vm_change_state_handler(s->vm_state);
     iris_engine_free(s->engine);
     s->engine = NULL;
+    timer_free(s->poll_timer);
     qemu_bh_delete(s->bh);
     address_space_destroy(&s->dma_as);
     g_free(s->saved_state);

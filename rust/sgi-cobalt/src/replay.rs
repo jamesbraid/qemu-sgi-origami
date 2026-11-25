@@ -7,11 +7,13 @@
 //! - `N position link word...`: a node the engine walked, with its link word
 //!   and the packet words that followed its header unit;
 //! - `S position cause`: where the engine stopped and the cause bits then;
+//! - `P position`: a parked engine found its node owned on a timed look
+//!   (format 2; a format 1 trace has none);
 //! - `A id page R|W count bytes`: a run of CPU window accesses to one 4 KB
 //!   page of window `id`, which a replay skips.
 //!
-//! Lines starting with `#` are comments. A write that starts the engine is
-//! followed by the `N` records it walked and one `S` record.
+//! Lines starting with `#` are comments. A write that starts the engine, and
+//! a `P` record, is followed by the `N` records it walked and one `S` record.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -130,6 +132,7 @@ enum Rec {
     Write(u64, u32),
     Node(u32, u32, Vec<u32>),
     Stop(u32, u32),
+    Poll(u32),
 }
 
 #[derive(Debug, Default)]
@@ -157,6 +160,7 @@ fn parse(text: &str) -> Result<Vec<Rec>, String> {
             Some("W") => out.push(Rec::Write(hex(it.next(), n)?, hex(it.next(), n)? as u32)),
             // Aperture runs are counts, not accesses, so there is nothing to replay.
             Some("A") => {}
+            Some("P") => out.push(Rec::Poll(hex(it.next(), n)? as u32)),
             Some("S") => out.push(Rec::Stop(
                 hex(it.next(), n)? as u32,
                 hex(it.next(), n)? as u32,
@@ -200,6 +204,7 @@ fn install(e: &Engine, mem: &mut Sparse, pos: u32, link: u32, words: &[u32]) -> 
 /// What a trace drives: a bare engine over `Sparse`, or the `BoardEngine` over `SparseHost`.
 trait Target {
     fn write(&mut self, off: u64, v: u32);
+    fn poll(&mut self);
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String>;
     /// The position and cause the engine stopped with.
     fn stopped(&self) -> (u32, u32);
@@ -210,6 +215,10 @@ struct Bare(Engine, Sparse);
 impl Target for Bare {
     fn write(&mut self, off: u64, v: u32) {
         self.0.write(&mut self.1, off, v);
+    }
+
+    fn poll(&mut self) {
+        self.0.poll(&mut self.1);
     }
 
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
@@ -226,6 +235,10 @@ struct Board(CobaltEngine<SparseHost>, SparseHost);
 impl Target for Board {
     fn write(&mut self, off: u64, v: u32) {
         self.0.write(off as u32, 32, u64::from(v));
+    }
+
+    fn poll(&mut self) {
+        self.0.poll();
     }
 
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
@@ -247,26 +260,36 @@ fn drive<T: Target>(t: &mut T, recs: &[Rec]) -> Result<Report, String> {
     let mut report = Report::default();
     let mut i = 0;
     while i < recs.len() {
-        let Rec::Write(off, v) = recs[i] else {
-            return Err(format!(
-                "record {i}: a node or stop with no write before it"
-            ));
+        let start = match recs[i] {
+            Rec::Write(off, v) => {
+                report.writes += 1;
+                let starts = (off == EXEC && v & EXEC_START != 0)
+                    || (off == DOORBELL && v & DOORBELL_KICK != 0);
+                if !starts {
+                    t.write(off, v);
+                    i += 1;
+                    continue;
+                }
+                Some((off, v))
+            }
+            Rec::Poll(_) => None,
+            _ => {
+                return Err(format!(
+                    "record {i}: a node or stop with no write before it"
+                ))
+            }
         };
         i += 1;
-        report.writes += 1;
-        let starts =
-            (off == EXEC && v & EXEC_START != 0) || (off == DOORBELL && v & DOORBELL_KICK != 0);
-        if !starts {
-            t.write(off, v);
-            continue;
-        }
         report.starts += 1;
         while let Some(Rec::Node(pos, link, words)) = recs.get(i) {
             t.install(*pos, *link, words)?;
             report.nodes += 1;
             i += 1;
         }
-        t.write(off, v);
+        match start {
+            Some((off, v)) => t.write(off, v),
+            None => t.poll(),
+        }
         if let Some(Rec::Stop(pos, cause)) = recs.get(i) {
             if t.stopped() != (*pos, *cause) {
                 let (at, now) = t.stopped();
@@ -374,6 +397,29 @@ mod tests {
     #[test]
     fn a_recorded_run_stores_the_same_words_through_the_board() {
         same_words_both_ways(&crate::tests::recorded_fill().0);
+    }
+
+    /// The shell is asked back only while the engine is parked, and polls when due.
+    #[test]
+    fn a_parked_board_names_a_deadline_and_polls_at_it() {
+        use crate::board::POLL_NS;
+        let host = SparseHost::default();
+        let mut b = CobaltEngine::new(host.clone(), None, 0, None);
+        for (off, v) in [(0xc000, 0x5200), (0x8000, 0x100), (0x10020, 0x6000_0000)] {
+            b.write(off, 32, v);
+        }
+        assert_eq!(b.advance(5).next_deadline, None);
+        b.write(EXEC as u32, 32, u64::from(EXEC_START));
+        assert_eq!(b.advance(10).next_deadline, Some(10 + POLL_NS));
+        // A node of no packets, owned, whose next is unowned.
+        host.0
+            .lock()
+            .unwrap()
+            .write(0x10_0000, &(1u32 | (4 << 12)).to_le_bytes());
+        assert_eq!(b.advance(9 + POLL_NS).next_deadline, Some(10 + POLL_NS));
+        let p = b.advance(10 + POLL_NS);
+        assert_eq!((p.next_deadline, p.irq_levels), (None, 1));
+        assert_eq!(b.engine().st.exec_pos, 4);
     }
 
     /// COBALT_REPLAY_TRACE names a guest run's trace, too big for the tree.
