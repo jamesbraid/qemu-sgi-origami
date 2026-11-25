@@ -840,6 +840,17 @@ impl Engine {
                     }
                 }
             }
+            prim::POINT => draw3d::point(s, mem, &mut notes, &w),
+            prim::LINE | prim::LINE_STRIP => {
+                if n == 0 {
+                    s.v3[0] = w;
+                    s.n3 = 1;
+                } else {
+                    draw3d::line(s, mem, &mut notes, &[s.v3[0], w]);
+                    // A strip goes on from here, a list of lines starts afresh.
+                    (s.v3[0], s.n3) = (w, u32::from(ty == prim::LINE_STRIP));
+                }
+            }
             _ => {
                 let msg = format!("sgi-cobalt-engine: primitive type {ty} is not modelled");
                 self.unimp(mem, 0x3_0000 + ty, &msg);
