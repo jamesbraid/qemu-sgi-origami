@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Texture sampling for 3D primitives. The reference arithmetic is in the
+//! "3D texturing" section of docs/system/i386/sgi/rendering-engine.rst.
+
+use crate::draw::{read_span, surface};
+use crate::draw3d::Cover;
+use crate::engine::State;
+use crate::mem::Memory;
+use crate::pixel::{texel_to_rgba, Depth};
+use crate::rendering_engine::{
+    texenv_mode as env, texgen_format as fmt, texgen_lod as lod, texgen_mode as md,
+};
+
+/// 1/w is kept in Q28, and at most this: a vertex nearer than 1/256 of the
+/// eye gets no more precision.
+const Q_MAX: i128 = 1 << 36;
+/// A texture coordinate is kept in Q16, within 16384 repeats.
+const S_MAX: f64 = (1u64 << 30) as f64;
+
+/// The environment functions and base formats of the environment word.
+const MODULATE: u32 = 0;
+const DECAL: u32 = 1;
+const BLEND: u32 = 2;
+const REPLACE: u32 = 3;
+const RGB: u32 = 0;
+const RGBA: u32 = 1;
+const LUMINANCE: u32 = 2;
+const ALPHA: u32 = 3;
+const INTENSITY: u32 = 4;
+
+/// A vertex's texture inputs: 1/w in Q28, s and t in Q16.
+#[derive(Clone, Copy, Debug)]
+pub struct TexVert {
+    q: i128,
+    s: i128,
+    t: i128,
+}
+
+impl TexVert {
+    pub fn new(s: u32, t: u32, w: u32) -> TexVert {
+        let q16 = |bits: u32| {
+            let v = f64::from(f32::from_bits(bits)) * 65536.0 + 0.5;
+            i128::from(v.floor().clamp(-S_MAX, S_MAX) as i64)
+        };
+        TexVert {
+            q: recip(w),
+            s: q16(s),
+            t: q16(t),
+        }
+    }
+}
+
+/// `2^28 / w` for the float `w` above zero, rounded half up, in integers.
+fn recip(w: u32) -> i128 {
+    let (e, m) = (w >> 23 & 0xff, w & 0x7f_ffff);
+    let mant = u128::from(if e == 0 { m } else { m | 1 << 23 });
+    // w is mant * 2^(e - 150), so the quotient is 2^(178 - e) / mant.
+    let shift = 178 - e.max(1) as i32;
+    if mant == 0 || shift > 120 {
+        return Q_MAX;
+    }
+    let num = 1u128 << shift.max(0);
+    (((2 * num + mant) / (2 * mant)) as i128).clamp(1, Q_MAX)
+}
+
+/// A position in Q16 texels of level 0 and the level of detail (256 log2 of
+/// the texels a pixel), none to magnify.
+#[derive(Clone, Copy)]
+pub struct Coords {
+    u: i128,
+    v: i128,
+    lod: Option<i64>,
+}
+
+/// `256 * log2(x)`, rounded down, for `x` above zero.
+fn log2_q8(x: u128) -> i64 {
+    let n = 127 - i64::from(x.leading_zeros());
+    let mut m = if n <= 63 {
+        x << (63 - n)
+    } else {
+        x >> (n - 63)
+    };
+    let mut bits = 0;
+    for _ in 0..8 {
+        m = (m * m) >> 63;
+        bits <<= 1;
+        if m >= 1 << 64 {
+            bits |= 1;
+            m >>= 1;
+        }
+    }
+    n * 256 + bits
+}
+
+/// The texture of the state's texture words, ready to sample.
+pub struct Sampler<'a> {
+    st: &'a State,
+    ty: u32,
+    depth: Depth,
+    linear: bool,
+    id: u32,
+    class: u32,
+    func: u32,
+    wrap: [u32; 2],
+    log2: [u32; 2],
+    min: u32,
+    mag: bool,
+    lo: i64,
+    hi: i64,
+    frac: u32,
+    border: [u8; 4],
+}
+
+/// Texel bytes of a base format: alpha is 1 for the formats without it and
+/// the colour 0 for alpha alone.
+fn classed(c: [u8; 4], class: u32) -> [u8; 4] {
+    match class {
+        RGB | LUMINANCE => [c[0], c[1], c[2], 255],
+        ALPHA => [0, 0, 0, c[3]],
+        _ => c,
+    }
+}
+
+/// `(a * b + 127) / 255`, the nearest byte of the product.
+fn mul(a: u8, b: u8) -> u8 {
+    ((u32::from(a) * u32::from(b) + 127) / 255) as u8
+}
+
+/// `(a * (255 - t) + b * t + 127) / 255`.
+fn mix(a: u8, b: u8, t: u8) -> u8 {
+    ((u32::from(a) * (255 - u32::from(t)) + u32::from(b) * u32::from(t) + 127) / 255) as u8
+}
+
+impl<'a> Sampler<'a> {
+    /// The sampler, or what the texture words ask for that is not modelled.
+    pub fn new(st: &'a State) -> Result<Sampler<'a>, &'static str> {
+        let (f, m, l) = (st.tex_param[0], st.tex_param[1], st.tex_param[2]);
+        let ty = fmt::tex_type::get(f);
+        let depth = Depth::from_field(fmt::buf_depth::get(f));
+        let (class, func) = (
+            env::r#type::get(st.tex_env[0]),
+            env::func::get(st.tex_env[0]),
+        );
+        let (min, wrap) = (
+            md::min_filter::get(m),
+            [md::wrap_s::get(m), md::wrap_t::get(m)],
+        );
+        let log2 = [md::map_width::get(m), md::map_height::get(m)];
+        if texel_to_rgba(ty, 0).is_none() || depth.is_none() {
+            return Err("texture type");
+        }
+        if min > 5 || wrap.contains(&3) || class > 5 || func > 4 || log2.iter().any(|&v| v > 12) {
+            return Err("texture filter, wrap or environment code");
+        }
+        if func == DECAL && class != RGB && class != RGBA {
+            return Err("decal of a texture without colour or alpha");
+        }
+        let top = i64::from(log2[0].max(log2[1]));
+        let hi = i64::from(lod::max_level::get(l)).min(top);
+        Ok(Sampler {
+            st,
+            ty,
+            depth: depth.unwrap_or(Depth::B8),
+            linear: fmt::linear::get(f) != 0,
+            id: fmt::desc_id::get(f),
+            class,
+            func,
+            wrap,
+            log2,
+            min,
+            mag: md::mag_filter::get(m) != 0,
+            lo: i64::from(lod::min_level::get(l)).min(hi),
+            hi,
+            frac: lod::lod_frac_size::get(l).min(8),
+            border: classed(st.tex_param[3].to_be_bytes(), class),
+        })
+    }
+
+    /// The position the vertices' texture inputs give at weights `w`.
+    fn at(&self, w: &[i128], v: &[TexVert]) -> (i128, i128) {
+        let den: i128 = w.iter().zip(v).map(|(w, v)| w * v.q).sum();
+        if den <= 0 {
+            return (0, 0);
+        }
+        let [su, sv] = self.log2;
+        let num = |axis: fn(&TexVert) -> i128, sh: u32| -> i128 {
+            w.iter()
+                .zip(v)
+                .map(|(w, v)| w * v.q * (axis(v) << sh))
+                .sum()
+        };
+        (
+            num(|v| v.s, su).div_euclid(den),
+            num(|v| v.t, sv).div_euclid(den),
+        )
+    }
+
+    /// The position at a point of a primitive that has no screen-space
+    /// derivative: the magnification filter on level 0.
+    pub fn point(&self, w: &[i128], v: &[TexVert]) -> Coords {
+        let (u, v) = self.at(w, v);
+        Coords { u, v, lod: None }
+    }
+
+    /// Whether the filters differ between magnifying and minifying, so a
+    /// pixel needs its level of detail.
+    fn wants_lod(&self) -> bool {
+        self.min >= 2 || (self.min & 1 != 0) != self.mag
+    }
+
+    /// The position at a triangle's pixel, with the level of detail from the
+    /// larger of the four texel steps one pixel along x and y makes.
+    pub fn coords(&self, c: &Cover, v: &[TexVert; 3]) -> Coords {
+        let (u0, v0) = self.at(&c.w, v);
+        let lod = self.wants_lod().then(|| {
+            let step = |d: &[i128; 3]| {
+                let w: [i128; 3] = std::array::from_fn(|i| c.w[i] + d[i]);
+                let (u, v) = self.at(&w, v);
+                [(u - u0).abs(), (v - v0).abs()]
+            };
+            let rho = [step(&c.dx), step(&c.dy)]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(0);
+            if rho == 0 {
+                -1 << 20
+            } else {
+                log2_q8(rho as u128) - 16 * 256
+            }
+        });
+        Coords { u: u0, v: v0, lod }
+    }
+
+    /// The texel `(x, y)` of level `k`, in the texture's own layout.
+    fn texel<M: Memory>(&self, mem: &mut M, k: i64, x: i64, y: i64) -> Option<[u8; 4]> {
+        let top = i64::from(self.log2[0].max(self.log2[1]));
+        // Levels with a longer side of 32 or more have a descriptor each; the
+        // smaller ones share the next, each from its own start row.
+        let big = (top - 4).max(0);
+        let (id, row0) = if k < big {
+            (self.id + k as u32, 0)
+        } else {
+            (self.id + big as u32, 32 - 2 * (1u32 << (top - k)))
+        };
+        if id > 63 {
+            return None;
+        }
+        let s = surface(self.st, id as usize, self.linear)?;
+        let mut b = [0u8; 4];
+        let n = self.depth.bytes();
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return None;
+        };
+        if !read_span(mem, &s, x * n as u32, y + row0, &mut b[..n]) {
+            return None;
+        }
+        texel_to_rgba(self.ty, self.depth.load(&b[..n])).map(|c| classed(c, self.class))
+    }
+
+    /// A texel by the wrap modes: repeat, clamp to the border colour or to the edge.
+    fn fetch<M: Memory>(&self, mem: &mut M, k: i64, x: i64, y: i64) -> Option<[u8; 4]> {
+        let wrap = |i: i64, size: i64, code: u32| match code {
+            0 => Some(i & (size - 1)),
+            1 => (0..size).contains(&i).then_some(i),
+            _ => Some(i.clamp(0, size - 1)),
+        };
+        let size = |axis: usize| 1i64 << (i64::from(self.log2[axis]) - k).max(0);
+        match (
+            wrap(x, size(0), self.wrap[0]),
+            wrap(y, size(1), self.wrap[1]),
+        ) {
+            (Some(x), Some(y)) => self.texel(mem, k, x, y),
+            _ => Some(self.border),
+        }
+    }
+
+    /// Level `k` at the position: the nearest texel, or four texels weighted
+    /// by 8-bit fractions, rounded half up.
+    fn level<M: Memory>(&self, mem: &mut M, k: i64, c: &Coords, linear: bool) -> Option<[u8; 4]> {
+        let [su, sv] = [
+            k.min(i64::from(self.log2[0])),
+            k.min(i64::from(self.log2[1])),
+        ];
+        let (u, v) = (c.u >> su, c.v >> sv);
+        if !linear {
+            return self.fetch(mem, k, (u >> 16) as i64, (v >> 16) as i64);
+        }
+        let (u, v) = (u - 32768, v - 32768);
+        let (x, y) = ((u >> 16) as i64, (v >> 16) as i64);
+        let (fx, fy) = ((u >> 8 & 255) as u32, (v >> 8 & 255) as u32);
+        let t = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+        let wt = [
+            (256 - fx) * (256 - fy),
+            fx * (256 - fy),
+            (256 - fx) * fy,
+            fx * fy,
+        ];
+        let mut out = [0u8; 4];
+        let mut sum = [0u32; 4];
+        for ((x, y), w) in t.into_iter().zip(wt) {
+            let c = self.fetch(mem, k, x, y)?;
+            for (s, c) in sum.iter_mut().zip(c) {
+                *s += w * u32::from(c);
+            }
+        }
+        for (o, s) in out.iter_mut().zip(sum) {
+            *o = ((s + 32768) >> 16) as u8;
+        }
+        Some(out)
+    }
+
+    /// The texel colour: the magnification filter at level 0 up to a texel a
+    /// pixel, else the minification filter. None if a tile is not backed.
+    pub fn sample<M: Memory>(&self, mem: &mut M, c: &Coords) -> Option<[u8; 4]> {
+        let Some(lam) = c.lod.filter(|&l| l > 0) else {
+            return self.level(mem, self.lo, c, self.mag);
+        };
+        let keep = 8 - self.frac;
+        let lam = ((lam >> keep) << keep).clamp(self.lo * 256, self.hi * 256);
+        let linear = self.min & 1 != 0;
+        match self.min {
+            0 | 1 => self.level(mem, self.lo, c, linear),
+            2 | 3 => self.level(mem, (lam + 128) >> 8, c, linear),
+            _ => {
+                let (k, w) = (lam >> 8, (lam & 255) as u32);
+                let a = self.level(mem, k, c, linear)?;
+                if w == 0 {
+                    return Some(a);
+                }
+                let b = self.level(mem, (k + 1).min(self.hi), c, linear)?;
+                Some(std::array::from_fn(|i| {
+                    ((u32::from(a[i]) * (256 - w) + u32::from(b[i]) * w + 128) >> 8) as u8
+                }))
+            }
+        }
+    }
+
+    /// The fragment colour `cf` after the environment function with texel `ct`.
+    pub fn environment(&self, cf: [u8; 4], ct: [u8; 4]) -> [u8; 4] {
+        let cc = self.st.tex_env[1].to_be_bytes();
+        let class = self.class;
+        // An alpha texture leaves the colour alone whatever the function.
+        let colour = |f: &dyn Fn(u8, u8, u8) -> u8| {
+            [0, 1, 2].map(|i| {
+                if class == ALPHA {
+                    cf[i]
+                } else {
+                    f(cf[i], ct[i], cc[i])
+                }
+            })
+        };
+        let (c, a) = match self.func {
+            MODULATE => (colour(&|f, t, _| mul(f, t)), mul(cf[3], ct[3])),
+            DECAL if class == RGB => (colour(&|_, t, _| t), cf[3]),
+            DECAL => (colour(&|f, t, _| mix(f, t, ct[3])), cf[3]),
+            BLEND => {
+                let alpha = if class == INTENSITY {
+                    mix(cf[3], cc[3], ct[3])
+                } else {
+                    mul(cf[3], ct[3])
+                };
+                (colour(&|f, t, c| mix(f, c, t)), alpha)
+            }
+            REPLACE => (
+                colour(&|_, t, _| t),
+                if class == RGB || class == LUMINANCE {
+                    cf[3]
+                } else {
+                    ct[3]
+                },
+            ),
+            _ => (colour(&|f, t, _| f.saturating_add(t)), mul(cf[3], ct[3])),
+        };
+        [c[0], c[1], c[2], a]
+    }
+}

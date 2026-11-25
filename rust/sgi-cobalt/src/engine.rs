@@ -70,6 +70,8 @@ pub struct State {
     pub bias: [u32; 2],
     /// The colour matrix packet: four rows of coefficients and bias, then the clamp bounds.
     pub cmat: [u32; 22],
+    /// The current texture coordinate (s, t, r, q), which a vertex without its own takes.
+    pub cur_tex: [u32; 4],
     pub poly_stipple: [u32; 2],
     pub line_pattern: u32,
     pub line_repeat: u32,
@@ -93,7 +95,8 @@ pub struct State {
 }
 
 /// Words a snapshot takes.
-pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22;
+pub const STATE_WORDS: usize =
+    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9;
 
 impl State {
     fn new() -> State {
@@ -139,6 +142,7 @@ impl State {
             logic: 0,
             bias: [0; 2],
             cmat: [0; 22],
+            cur_tex: [0; 4],
             poly_stipple: [0; 2],
             line_pattern: 0,
             line_repeat: 0,
@@ -204,6 +208,7 @@ impl State {
         v.extend(self.key.iter_mut());
         v.extend(self.bias.iter_mut());
         v.extend(self.cmat.iter_mut());
+        v.extend(self.cur_tex.iter_mut());
         v.extend(self.poly_stipple.iter_mut());
         v
     }
@@ -749,6 +754,7 @@ impl Engine {
                 }
             }
             addr::NORMAL => p1(&mut s.cur_normal),
+            addr::TEX_COORD => p1(&mut s.cur_tex),
             addr::SECOND => s.cur_second = p.first().copied().unwrap_or(0),
             addr::FOG_VALUE => s.cur_fog = p.first().copied().unwrap_or(0),
             addr::FOG_COLOUR => s.fog_colour = p.first().copied().unwrap_or(0),
@@ -838,7 +844,8 @@ impl Engine {
         if self.st.route == 2 {
             return self.vertex3(mem, &v);
         }
-        let v = [v.x, v.y, v.st.0, v.st.1];
+        let (s, t) = v.st.unwrap_or((0, 0));
+        let v = [v.x, v.y, s, t];
         let ty = prim_mode::prim_type::get(self.st.prim);
         match ty {
             prim::POINT => draw::point(&self.st, mem, &v),
@@ -1080,9 +1087,9 @@ fn parse_vertex(a: u32, inst: u32, p: &[u32]) -> Attr {
     let z = (a == addr::PORT_B).then(|| take(1)[0]);
     let st = if inst & 8 != 0 {
         let t = take(2);
-        (t[0], t[1])
+        Some((t[0], t[1]))
     } else {
-        (0, 0)
+        None
     };
     Attr {
         x: *x,
