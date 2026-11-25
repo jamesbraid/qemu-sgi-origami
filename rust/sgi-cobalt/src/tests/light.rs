@@ -282,6 +282,33 @@ fn the_normal_is_scaled_to_unit_length_only_when_the_mode_word_says_so() {
 }
 
 #[test]
+fn the_eye_normal_is_floored_not_rounded() {
+    // Multiples of 1/512 leave a half in the last Q16 place of some products;
+    // from a separate restatement of the arithmetic. Rounding gives 0x140e18ff.
+    let mut l = Lit::new(LIGHT0);
+    l.nmat = [
+        -0.425_781_25,
+        -0.367_187_5,
+        0.621_093_75,
+        -0.394_531_25,
+        0.628_906_25,
+        -0.101_562_5,
+        0.636_718_75,
+        0.949_218_75,
+        -0.796_875,
+    ];
+    l.normal = Some([-0.367_187_5, -0.029_296_875, -229.0 / 512.0]);
+    l.lights[0] = Light {
+        l: [0.375, 0.375, 0.875],
+        diffuse: [1.0; 3],
+        scalar: 1.0,
+        ..OFF
+    };
+    l.front.diffuse = [0.75, 0.5, 0.875, 1.0];
+    assert_eq!(front(&l), 0x140d_18ff);
+}
+
+#[test]
 fn a_vertex_without_a_normal_takes_the_current_normal() {
     let mut l = Lit::new(LIGHT0 | NORMALISE | SPECULAR);
     l.normal = None;
@@ -290,19 +317,20 @@ fn a_vertex_without_a_normal_takes_the_current_normal() {
 }
 
 #[test]
-fn emission_and_the_host_colour_reach_the_colour() {
+fn emission_the_host_colour_and_the_alpha_sum_reach_the_colour() {
     let mut l = Lit::new(0);
     l.front.emission = [0.1, 0.2, 0.3];
     l.front.diffuse = [0.0, 0.0, 0.0, 0.5];
     assert_eq!(front(&l), 0x1933_4c80);
-    // The host colour comes from the current colour. Red is 1.4 less 0.3, above 1;
-    // clamping first would leave 0.7.
+    // The host colour comes from the current colour, and its alpha adds to the
+    // diffuse alpha. Red is 1.4 less 0.3, above 1; clamping first would leave 0.7.
     let mut l = Lit::new(0);
+    l.front.diffuse[3] = 0.5;
     l.scene = [2.0, 0.5, 0.5];
     l.front.ambient = [0.7; 3];
     l.extra = vec![H_CUR_COLOUR];
-    l.extra.extend(fl(&[-0.3, 0.25, 0.0, 0.0]));
-    assert_eq!(front(&l), 0xff99_59ff);
+    l.extra.extend(fl(&[-0.3, 0.25, 0.0, 0.25]));
+    assert_eq!(front(&l), 0xff99_59bf);
     // A vertex's own colour is the host colour too.
     let mut l = Lit::new(0);
     l.scene = [1.0; 3];
