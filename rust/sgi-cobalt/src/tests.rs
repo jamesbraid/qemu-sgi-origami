@@ -1308,6 +1308,18 @@ fn a_dump_or_a_position_write_ends_the_wait() {
 }
 
 #[test]
+fn a_waiting_engine_stops_when_its_node_leaves_the_pool() {
+    let mut r = Rig::new();
+    r.start(0);
+    assert_eq!(r.e.st.parked, 1);
+    // The pool now points past the end of memory.
+    r.set_tlb(0, 0xf_ffff);
+    r.e.poll(&mut r.ram);
+    assert_eq!(r.e.st.parked, 0);
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}
+
+#[test]
 fn the_interrupt_line_follows_cause_and_enable() {
     let mut r = Rig::new();
     r.e.st.cause = CAUSE_PACKET;
