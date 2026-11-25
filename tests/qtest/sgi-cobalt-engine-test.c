@@ -716,6 +716,20 @@ static void parked_node_after_long_wait(void)
     qtest_quit(qts);
 }
 
+/* A timed look at the engine's own window is a bad node. */
+static void parked_look_at_own_window(void)
+{
+    QTestState *qts = start("");
+
+    buffers(qts);
+    go(qts, 0);
+    wr(qts, TLB(0), ENGINE >> 12);
+    qtest_clock_step(qts, POLL_NS * 3);
+    g_assert_true(log_has("left the packet pool"));
+    g_assert_true(log_lacks("while another was running"));
+    qtest_quit(qts);
+}
+
 static void bad_pool(void)
 {
     QTestState *qts = start("");
@@ -830,6 +844,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
     qtest_add_func("/sgi-cobalt-engine/parked-node-after-long-wait",
                    parked_node_after_long_wait);
+    qtest_add_func("/sgi-cobalt-engine/parked-look-at-own-window",
+                   parked_look_at_own_window);
     qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
     qtest_add_func("/sgi-cobalt-engine/reset", reset);
     qtest_add_func("/sgi-cobalt-engine/migration", migration);

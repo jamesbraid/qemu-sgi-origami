@@ -110,9 +110,16 @@ static void cobalt_bh(void *opaque)
     cobalt_pump(opaque);
 }
 
+/* Like a register write, a timed look may not reach the engine's own window. */
 static void cobalt_poll_timer(void *opaque)
 {
-    cobalt_pump(opaque);
+    SGICobaltEngineState *s = opaque;
+    MemReentrancyGuard *guard = &DEVICE(s)->mem_reentrancy_guard;
+    bool was_engaged = guard->engaged_in_io;
+
+    guard->engaged_in_io = true;
+    cobalt_pump(s);
+    guard->engaged_in_io = was_engaged;
 }
 
 static void cobalt_notify(void *opaque)
