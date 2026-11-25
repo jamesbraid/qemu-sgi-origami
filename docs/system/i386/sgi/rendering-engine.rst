@@ -478,8 +478,9 @@ green, blue and alpha bytes, and a buffer type turns them back.
 
 A source word goes to a buffer of the same depth unchanged when the matrix is
 off and the type is 9 or 10, or is 0, 2, 3 or 4 and the buffer's colour type is
-the same or no colour type (*approximation*: it holds for every pair the driver
-sends). The engine does no depth conversion: a read of depth returns the
+the same or no colour type (*approximation*: it holds for the pairs the
+readings define; whether a copy of a type 2 colour buffer sends type 3, which
+the model converts, is *unknown*). The engine does no depth conversion: a read of depth returns the
 buffer's words, and the driver decodes the 16-bit code with its own table
 (*inferred*, cobalt ``opengl-depth-stencil-fog.md`` at ``aae42e1``). Every
 other pair goes through the four channels: bytes widened by bit replication,
@@ -504,9 +505,12 @@ A fragment of a transfer meets the colour test (the colour key and the alpha
 test word, on the converted colour), the logic operation, the colour mask and
 the blend of 3D fragments (*inferred*: the driver keeps bits 31:21 of the mode
 word for a draw), then the scissor and the window clip, neither of which cuts a
-flat host buffer. Draw-pixels keeps the depth test, stencil and fog bits too;
-a transfer has no depth, so those bits are logged once and ignored
-(*approximation*).
+flat host buffer. Draw-pixels keeps the depth test, stencil and fog bits too.
+The driver sends z (port B's raster-position depth, when the depth test
+applies) and a fog value before each batch (*software expectation*, cobalt
+``opengl-pixel-transfers`` at ``ba21e08``) and the model drops them: those
+bits are logged once and ignored (*approximation*; what the engine does with
+them is *unknown*).
 
 3D drawing
 ==========
@@ -763,7 +767,9 @@ pixel-pipe mode word bit is set.
 - Colour mask (bit 26). Header ``0x92eaa020``, a 32-bit mask with red in the
   top byte; a pixel bit where the mask is clear keeps the buffer's value. At
   16 bits the mask is read in the buffer's layout through the top five bits
-  of each channel (*inferred*). A mask of zero is mode bit 27, which discards
+  of each channel (*inferred*), so bit 0, the alpha bit of a 5551 pixel, is
+  never in it: a masked 16-bit store, a transfer's too, always keeps the
+  buffer's bit 0 (*approximation*). A mask of zero is mode bit 27, which discards
   colour and is separate.
 
 .. list-table::
