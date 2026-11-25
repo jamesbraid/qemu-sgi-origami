@@ -90,6 +90,10 @@ the guest rows.
        runs a few synthetic instructions from the boot flash window.
    * - O2
      - Nothing; qtests only.
+   * - Indigo
+     - The stock PROM reinitialises its NVRAM, reaches the System
+       Maintenance Menu and enters the :term:`Command Monitor`
+       (:test:`indigo_prom`). Nothing past the PROM is booted.
    * - Origin 200
      - The stock PROM boot in a matrix of populations
        (:test:`origin200_prom`) and with a GIGAchannel cabinet

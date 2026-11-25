@@ -983,6 +983,7 @@ tests/functional/mips64/smdk-matrix
 tests/functional/mips64/test_gdb_registers.py
 tests/functional/mips64/test_graphics_matrix.py
 tests/functional/mips64/test_graphics_matrix_thorough.py
+tests/functional/mips64/test_indigo_prom.py
 tests/functional/mips64/test_irix_diag.py
 tests/functional/mips64/test_irix_diag_origin200.py
 tests/functional/mips64/test_irix_diag_origin2000_one_node.py

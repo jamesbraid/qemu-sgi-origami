@@ -82,6 +82,10 @@ test_mips64_timeouts = {
   # Two stock-PROM boots to "ALL DIAGS PASSED", each a few minutes on a
   # loaded host; 900 is the test class's own budget per boot.
   'origin200_gigachannel_prom' : 1800,
+  # Two stock Indigo PROM boots to the menu, one on into the Command
+  # Monitor. The budget bounds a hang: twice test_indigo_prom.py's 240s
+  # class timeout plus 120s.
+  'indigo_prom' : 600,
   # One stock-PROM boot each to the command monitor's hinv -v, a few
   # minutes on a loaded host; 900 is each test class's own budget.
   'onyx2_deskside_prom' : 900,
@@ -338,6 +342,7 @@ tests_mips64_system_quick = [
 ]
 
 tests_mips64_system_thorough = [
+  'indigo_prom',
   'origin200_prom',
   'origin200_record_replay',
   'origin200_gigachannel_prom',
