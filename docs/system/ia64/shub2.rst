@@ -9,9 +9,10 @@ The ``sgi-shub2`` device is the node controller of the second chip generation
 of the Itanium 2 NUMAlink machines, the one in the Altix 4700 and Altix 450
 (the 4700's compute blades are SHub 2 based, *established*). No machine uses
 it. It exists as a device and as the ``x-shub2-test`` test fixture, and it
-models the rows that identify the chip and the node and the local registers
-the firmware uses before its first console message. Every other offset is
-refused and logged, never answered. It is a separate device from the SHub 1
+models the rows that identify the chip and the node, the local registers
+the firmware uses before its first console message, and the four words of its
+link to the L1 controller. Every other offset is refused and logged, never
+answered. It is a separate device from the SHub 1
 (:ref:`sgi-shub`): the two share no registers, no reset values and no ratings.
 
 Facts are rated *established*, *observed*, *software expectation*,
@@ -34,7 +35,8 @@ Sources
   ``devices/shub/shub2-to-shell.md`` at ``43d1fe04``, review pending), for
   the interrupt configuration pairs and the per-port words, and the
   initial-write tables of ``devices/shub/shub2.md`` at ``43d1fe04`` (review
-  pending), for the registers the firmware only writes.
+  pending), for the registers the firmware only writes and for the L1 link
+  words.
 - Linux v5.3 ``arch/ia64/include/asm/sn/addrs.h``, for the local and global
   window offsets ``SH2_LOCAL_MMR_OFFSET`` (``0x2_0000_0000``) and
   ``SH2_GLOBAL_MMR_OFFSET`` (``0x3_0000_0000``), and ``shub_mmr.h`` for the
@@ -78,6 +80,12 @@ Board connections
     Links to the processor on slice 0 and slice 1. Slice presence reads from
     them alone, and reads 0 with none linked. Slice i is the numbering the
     firmware tests (*inferred*).
+
+``chardev``
+    Chardev property, unset by default: the L1 link. The four link words
+    send to it and receive from it. With none set the device has no L1 (see
+    the L1 link rows below). The ``x-shub2-test`` fixture takes the id of a
+    ``-chardev`` in its own ``l1-chardev`` property.
 
 ``sgi_shub2_nasid()`` returns the NASID now in the node identification word.
 ``sgi_shub2_add_nasid_notifier()`` adds a notifier that runs with the device
@@ -307,8 +315,7 @@ Offsets below ``0x1_0000``, such as ``0xd8``, are literal offsets and not the
 memory configuration registers at ``0x1_0000`` and above.
 
 Deferred rows. These belong to later packages and are refused here unless
-this page lists them above: the L1 link words at ``0x1003_8000`` to
-``0x1003_8200``; the memory configuration, directory and self-test registers,
+this page lists them above: the memory configuration, directory and self-test registers,
 including the memory engine's command word at ``0x2_0088`` (the firmware sets
 its bit 50); the credit register at ``0x1_00d8`` is storage here, and whether
 it reads back 2 after the firmware's write is a test of the package that
@@ -324,6 +331,77 @@ the memory error summary and its alias (chips ``devices/shub/shub2.md`` at
 ``43d1fe04``, section 4), but ``0xc0`` is an initial-write row here, refused
 until written, so the memory-test package must reclassify both.
 
+L1 link rows
+~~~~~~~~~~~~
+
+The four link words follow the scheme of the NUMAlink 4 router's L1 mailbox
+(:ref:`sgi-sn2-l1`, "Mailbox front end"): the firmware sends a frame as
+64-bit words of eight bytes, first byte in bits 7:0, padded with ``0x7e``, and
+takes the reply the same way. The rows are in both windows.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 30 36 20
+
+   * - Offset
+     - What it is
+     - Model behavior
+     - Rating
+   * - ``0x1003_8000``
+     - L1 transmit word
+     - Each write passes its eight bytes, first byte from bits 7:0, to the
+       ``chardev``. A read is refused.
+     - *software expectation*; the refused read is the model's choice, since
+       nothing reads it
+   * - ``0x1003_8080``
+     - L1 transmit status, bit 0 busy
+     - Reads 0 whenever the link can take a word, which is always. Writes are
+       refused.
+     - *software expectation* for the polarity; never busy is an
+       *approximation*
+   * - ``0x1003_8100``
+     - L1 receive word
+     - The next eight reply bytes, first byte in bits 7:0. The word stays
+       until it is released. A read with no word waiting is refused, and so
+       is a write.
+     - *software expectation*
+   * - ``0x1003_8180``
+     - L1 receive status, bit 0 a word waiting
+     - Reads as stated. A write of 0 releases the word, or does nothing when
+       none waits (the firmware writes 0 at bring-up). Any other value is
+       refused and releases nothing.
+     - *software expectation*
+   * - ``0x1003_8200``
+     - Rack and slot word supplied by the L1 side. The first stage reads it
+       only when the PAL call chooses a PAL pair, and spins for ever if bit
+       39 is set and bit 3 of PAL's ``r33`` is set (first stage, reason 3)
+     - Reads 0. Writes are refused.
+     - bit 39 clear is the *software expectation*; the other bits are an
+       *approximation*
+
+Reply bytes come from the ``chardev`` into a queue of 512 bytes, which is not
+read from the link while it is full, so a long reply waits in the link and is
+not lost. The device presents the queue eight bytes at a time, padding a short
+last word with ``0x7e``, and holds one word until it is released; the status
+reads 1 while a word is held. A word is presented as soon as one byte has
+arrived, so a frame the L1 sends in several writes can reach the firmware
+with padding inside it, as with the router's front end. The padding follows
+that front end; when a word becomes ready is an *approximation*.
+
+With no ``chardev``, a transmit word is dropped and logged once as
+``sgi-shub2: L1 transmit word dropped, no L1 is attached``, the receive status
+stays 0 and the receive word is refused. The firmware waits 3 s for each
+request and then takes an error path. The model never relies on that: a
+machine attaches an L1 that answers, and the no-link case exists for the
+device qtests. The firmware's error path for a silent L1 is not read for
+SHub 2.
+
+What a machine must supply is an L1 that answers: the firmware's requests and
+the frames they use are the L1 device's (:ref:`sgi-sn2-l1`), and the device
+needs no change. The node builder today refuses a SHub 2 node and gives an L1
+link only to the SHub 1's junk-bus UART. For a SHub 2 node it must realize the
+hub with this property set to the L1 link's chardev and add no UART.
+
 Refusals
 --------
 
@@ -331,8 +409,8 @@ An access the model does not implement is logged and fails, as in the SHub 1
 model. The failure is ``MEMTX_DECODE_ERROR`` where no row is at the offset, and
 ``MEMTX_ERROR`` where a row is but the access is not one it takes: a width other
 than 8 bytes (16 bits for a progress port), a write to a read-only row, a read
-of a write-only row, a value the row does not take, or a read of a row that is
-refused until written. Each refusal logs one line under
+of a write-only row, a value the row does not take, a read of the L1 receive
+word with none waiting, or a read of a row that is refused until written. Each refusal logs one line under
 ``-d unimp``, of the form ``sgi-shub2: unsupported write at 0x... size N value
 0x...: reason``. Nothing is stored, a refused read returns no made-up value,
 and the processor sees the same bus error as for any other refused access:
@@ -355,12 +433,13 @@ Reset and migration
 A reset sets the node identification word to 0, which returns the global window
 to its base address and runs the notifiers, and returns every plain row, the
 election word, the locks, the clock control and the counter to 0. It clears
-the valid flag of every row that is refused until written. Progress and event
+the valid flag of every row that is refused until written, and drops the L1
+reply queue and the word held. Progress and event
 writes leave no state. The device state is saved with a
 ``VMStateDescription`` holding the node identification word, every stored word
 and valid flag, the election word, the locks, the clock control and the
-counter's base time and count, and a restore moves the global window to the
-saved NASID. The IA-64 processor cannot migrate, so no machine built on
+counter's base time and count, and the L1 reply queue and the word held, and a
+restore moves the global window to the saved NASID. The IA-64 processor cannot migrate, so no machine built on
 this device can.
 
 Model limits
@@ -373,12 +452,14 @@ Model limits
   are each an *approximation*. The model's value is stated in
   the table; what the chip returns is *unknown*.
 - **Not modelled.** Every other register: the memory and directory
-  registers, the network interface link words, the L1 link, the vector
-  engine, the Linux interrupt, event and purge rows, and the remote region.
-  Each is refused. The interrupt pairs are storage and raise nothing, and the
-  initial-write registers have no effect. No remote region, DMA memory link,
-  chardev or cable exists on the device.
-- **No new properties.** The local rows add no property to the device.
+  registers, the network interface link words, the vector engine, the Linux
+  interrupt, event and purge rows, and the remote region. Each is refused.
+  The interrupt pairs are storage and raise nothing, and the initial-write
+  registers have no effect. No remote region, DMA memory link or cable exists
+  on the device. The L1 link has no timing: a word goes out at once and a
+  reply word is ready as soon as its bytes arrive.
+- **Properties.** ``chardev`` and ``address-mode`` (and the two slice links)
+  are the only ones.
 - **Progress and event writes** go to the ``-d unimp`` log, the only log
   channel the device has, because ``hw/ia64`` has no trace events.
 
@@ -414,3 +495,15 @@ while stopped and while running, continuity across control writes), the
 progress ports and copy and the event clear words each have a test of the
 behaviour above. They do not prove any hardware value: they test the model
 against this page.
+
+The L1 link is tested over a unix socket the test serves and the device
+connects to as its ``chardev``: a written word arrives as eight bytes in order
+through either window, a reply of 16 bytes is two words with the status set
+and then clear after the writes of 0, a five-byte reply is padded with
+``0x7e``, a write of 0 with nothing waiting is accepted and any other value
+is refused without releasing, a read of the receive word with nothing waiting
+is refused, the transmit status stays 0 and refuses writes, the rack and slot
+word reads 0 and refuses writes, a reset drops the held word and the queued
+bytes, and a 1200-byte reply comes through in order. With no ``chardev`` the
+status stays 0 and two transmit words log one line. The tests do not prove
+that real firmware finds the link usable: no firmware runs against it.

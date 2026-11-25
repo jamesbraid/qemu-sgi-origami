@@ -5,6 +5,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qemu/bswap.h"
 #include "qobject/qdict.h"
 
 #define LOCAL 0x200000000ULL
@@ -26,6 +27,12 @@
 /* The clock control the PROM writes: enabled, count 4, so 50 ns a tick. */
 #define RTC_CTL_PROM 0x100000041ULL
 
+#define L1_TX_DATA 0x10038000ULL
+#define L1_TX_STATUS 0x10038080ULL
+#define L1_RX_DATA 0x10038100ULL
+#define L1_RX_STATUS 0x10038180ULL
+#define RACK_SLOT 0x10038200ULL
+
 /* MemTxResult values, as the fixture's probe reports them. */
 #define TX_OK 0
 #define TX_ERROR 1
@@ -39,12 +46,18 @@ static char *tmp_dir;
 static char *unimp_log;
 static unsigned unimp_serial;
 
-static QTestState *start_smp(const char *args, unsigned cpus)
+static QTestState *start_full(const char *args, unsigned cpus,
+                              const char *extra)
 {
     g_free(unimp_log);
     unimp_log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, unimp_serial++);
-    return qtest_initf("-machine x-shub2-test%s%s -smp %u -d unimp -D %s",
-                       args[0] ? "," : "", args, cpus, unimp_log);
+    return qtest_initf("-machine x-shub2-test%s%s -smp %u -d unimp -D %s %s",
+                       args[0] ? "," : "", args, cpus, unimp_log, extra);
+}
+
+static QTestState *start_smp(const char *args, unsigned cpus)
+{
+    return start_full(args, cpus, "");
 }
 
 static QTestState *start(const char *args)
@@ -873,6 +886,296 @@ static void test_event_clear(void)
     qtest_quit(qts);
 }
 
+/* A machine whose L1 link is a unix socket this test serves and accepts on. */
+typedef struct L1 {
+    QTestState *qts;
+    int listen_fd, fd;
+    char *path;
+} L1;
+
+static void l1_start(L1 *l1)
+{
+    g_autofree char *extra = NULL;
+
+    l1->path = g_strdup_printf("%s/l1-%u.sock", tmp_dir, unimp_serial);
+    l1->listen_fd = qtest_socket_server(l1->path);
+    extra = g_strdup_printf("-chardev socket,id=l1,path=%s", l1->path);
+    l1->qts = start_full("l1-chardev=l1", 1, extra);
+    l1->fd = accept(l1->listen_fd, NULL, NULL);
+    g_assert_cmpint(l1->fd, >=, 0);
+}
+
+static void l1_stop(L1 *l1)
+{
+    qtest_quit(l1->qts);
+    close(l1->fd);
+    close(l1->listen_fd);
+    unlink(l1->path);
+    g_free(l1->path);
+}
+
+/* Bytes the device sent, or fewer when none arrive within @ms. */
+static unsigned l1_read(L1 *l1, uint8_t *buf, unsigned n, int ms)
+{
+    unsigned got = 0;
+
+    while (got < n) {
+        GPollFD pfd = { .fd = l1->fd, .events = G_IO_IN };
+        ssize_t r;
+
+        if (g_poll(&pfd, 1, ms) <= 0) {
+            break;
+        }
+        r = read(l1->fd, buf + got, n - got);
+        g_assert_cmpint(r, >, 0);
+        got += r;
+    }
+    return got;
+}
+
+static void l1_send(L1 *l1, const uint8_t *buf, unsigned n)
+{
+    g_assert_cmpint(write(l1->fd, buf, n), ==, n);
+}
+
+/* The reply bytes reach the device from the main loop: poll the status. */
+static bool l1_wait_word(QTestState *qts)
+{
+    for (unsigned i = 0; i < 500; i++) {
+        if (qtest_readq(qts, LOCAL + L1_RX_STATUS) & 1) {
+            return true;
+        }
+        g_usleep(10000);
+    }
+    return false;
+}
+
+static uint64_t l1_take(QTestState *qts)
+{
+    uint64_t word;
+
+    g_assert_true(l1_wait_word(qts));
+    word = qtest_readq(qts, LOCAL + L1_RX_DATA);
+    qtest_writeq(qts, LOCAL + L1_RX_STATUS, 0);
+    return word;
+}
+
+/* A word goes out as its eight bytes, first byte from bits 7:0. */
+static void test_l1_transmit_word(void)
+{
+    static const uint8_t first[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    static const uint8_t second[] = {
+        0x7e, 0xaa, 0x7d, 0x20, 0, 0xff, 0x7e, 9
+    };
+    uint8_t got[16];
+    L1 l1;
+
+    l1_start(&l1);
+    qtest_writeq(l1.qts, LOCAL + L1_TX_DATA, 0x0807060504030201ULL);
+    g_assert_cmpuint(l1_read(&l1, got, 8, 5000), ==, 8);
+    g_assert_cmpmem(got, 8, first, 8);
+    /* The other window reaches the same row; the bytes are not altered. */
+    qtest_writeq(l1.qts, GLOBAL + L1_TX_DATA, ldq_le_p(second));
+    g_assert_cmpuint(l1_read(&l1, got, 8, 5000), ==, 8);
+    g_assert_cmpmem(got, 8, second, 8);
+    /* Nothing else is sent, and the word is not readable back. */
+    g_assert_cmpuint(l1_read(&l1, got, 1, 100), ==, 0);
+    g_assert_cmpuint(probe(l1.qts, false, LOCAL + L1_TX_DATA, 8, 0), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(probe(l1.qts, true, LOCAL + L1_TX_DATA, 4, 1), ==,
+                     TX_ERROR);
+    l1_stop(&l1);
+}
+
+/* Reply bytes come out eight to a word, first byte in bits 7:0. */
+static void test_l1_receive_words(void)
+{
+    uint8_t reply[16];
+    L1 l1;
+
+    for (unsigned i = 0; i < sizeof(reply); i++) {
+        reply[i] = 0x10 + i;
+    }
+    l1_start(&l1);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    l1_send(&l1, reply, sizeof(reply));
+    g_assert_true(l1_wait_word(l1.qts));
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_DATA), ==,
+                    0x1716151413121110ULL);
+    /* The word stays until it is released, in either window. */
+    g_assert_cmphex(qtest_readq(l1.qts, GLOBAL + L1_RX_DATA), ==,
+                    0x1716151413121110ULL);
+    g_assert_cmphex(qtest_readq(l1.qts, GLOBAL + L1_RX_STATUS), ==, 1);
+    qtest_writeq(l1.qts, LOCAL + L1_RX_STATUS, 0);
+    /* The second word is next, and releasing it leaves none waiting. */
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 1);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_DATA), ==,
+                    0x1f1e1d1c1b1a1918ULL);
+    qtest_writeq(l1.qts, LOCAL + L1_RX_STATUS, 0);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    g_assert_cmpuint(probe(l1.qts, false, LOCAL + L1_RX_DATA, 8, 0), ==,
+                     TX_ERROR);
+    l1_stop(&l1);
+}
+
+/* A reply that stops short of a word is padded with the frame flag. */
+static void test_l1_partial_word(void)
+{
+    static const uint8_t reply[] = { 1, 2, 3, 4, 5 };
+    L1 l1;
+
+    l1_start(&l1);
+    l1_send(&l1, reply, sizeof(reply));
+    g_assert_cmphex(l1_take(l1.qts), ==, 0x7e7e7e0504030201ULL);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    l1_stop(&l1);
+}
+
+/* A word is read only while one waits; writes to the status are the release. */
+static void test_l1_status_rules(void)
+{
+    static const uint8_t reply[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    L1 l1;
+
+    l1_start(&l1);
+    /* Nothing waits: reading the word is refused, releasing is accepted. */
+    g_assert_cmpuint(probe(l1.qts, false, LOCAL + L1_RX_DATA, 8, 0), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(log_count("no L1 reply word is waiting"), ==, 1);
+    g_assert_cmpuint(probe(l1.qts, true, LOCAL + L1_RX_STATUS, 8, 0), ==,
+                     TX_OK);
+    g_assert_cmpuint(log_count("unsupported"), ==, 1);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    /* Any other write is refused and does not release a waiting word. */
+    l1_send(&l1, reply, sizeof(reply));
+    g_assert_true(l1_wait_word(l1.qts));
+    g_assert_cmpuint(probe(l1.qts, true, LOCAL + L1_RX_STATUS, 8, 1), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(probe(l1.qts, true, GLOBAL + L1_RX_STATUS, 4, 0), ==,
+                     TX_ERROR);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 1);
+    g_assert_cmpuint(probe(l1.qts, true, LOCAL + L1_RX_DATA, 8, 1), ==,
+                     TX_ERROR);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_DATA), ==,
+                    0x0807060504030201ULL);
+    l1_stop(&l1);
+}
+
+/* A word goes out at once, so the transmit status never reads busy. */
+static void test_l1_transmit_status(void)
+{
+    L1 l1;
+
+    l1_start(&l1);
+    g_assert_cmpuint(probe(l1.qts, false, LOCAL + L1_TX_STATUS, 8, 0), ==,
+                     TX_OK);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_TX_STATUS), ==, 0);
+    qtest_writeq(l1.qts, LOCAL + L1_TX_DATA, 0x7e7e7e7e7e7e7e7eULL);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_TX_STATUS), ==, 0);
+    g_assert_cmphex(qtest_readq(l1.qts, GLOBAL + L1_TX_STATUS), ==, 0);
+    g_assert_cmpuint(probe(l1.qts, true, LOCAL + L1_TX_STATUS, 8, 0), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(probe(l1.qts, true, GLOBAL + L1_TX_STATUS, 8, 1), ==,
+                     TX_ERROR);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_TX_STATUS), ==, 0);
+    l1_stop(&l1);
+}
+
+/* Reading is accepted, bit 39 is clear and a write is refused. */
+static void test_l1_rack_slot_word(void)
+{
+    QTestState *qts = start("");
+
+    for (unsigned w = 0; w < 2; w++) {
+        uint64_t base = w ? GLOBAL : LOCAL;
+
+        g_assert_cmpuint(probe(qts, false, base + RACK_SLOT, 8, 0), ==, TX_OK);
+        g_assert_cmphex(qtest_readq(qts, base + RACK_SLOT), ==, 0);
+        g_assert_cmpuint(probe(qts, true, base + RACK_SLOT, 8, 1ULL << 39), ==,
+                         TX_ERROR);
+        g_assert_cmphex(qtest_readq(qts, base + RACK_SLOT) >> 39 & 1, ==, 0);
+    }
+    g_assert_cmpuint(log_count("register is read-only"), ==, 2);
+    qtest_quit(qts);
+}
+
+/* Offsets beside the L1 rows are not registers. */
+static void test_l1_neighbours_refused(void)
+{
+    static const uint64_t beside[] = {
+        0x10037f80, 0x10038008, 0x10038088, 0x10038108, 0x10038188,
+        0x10038208, 0x10038280,
+    };
+    QTestState *qts = start("");
+
+    for (unsigned i = 0; i < ARRAY_SIZE(beside); i++) {
+        g_assert_cmpuint(probe(qts, false, LOCAL + beside[i], 8, 0), ==,
+                         TX_DECODE_ERROR);
+        g_assert_cmpuint(probe(qts, true, GLOBAL + beside[i], 8, 0), ==,
+                         TX_DECODE_ERROR);
+    }
+    qtest_quit(qts);
+}
+
+/* With no L1 a word is dropped, logged once, and no reply ever waits. */
+static void test_l1_absent(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeq(qts, LOCAL + L1_TX_DATA, 0x0807060504030201ULL);
+    qtest_writeq(qts, GLOBAL + L1_TX_DATA, 0x0807060504030201ULL);
+    g_assert_cmpuint(log_count("L1 transmit word dropped"), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + L1_RX_STATUS), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + L1_TX_STATUS), ==, 0);
+    g_assert_cmpuint(probe(qts, false, LOCAL + L1_RX_DATA, 8, 0), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + L1_RX_STATUS, 8, 0), ==, TX_OK);
+    qtest_quit(qts);
+}
+
+/* Reset drops the word the firmware was looking at and the bytes behind it. */
+static void test_l1_reset(void)
+{
+    uint8_t reply[20], fresh[8];
+    L1 l1;
+
+    for (unsigned i = 0; i < sizeof(reply); i++) {
+        reply[i] = 0x30 + i;
+    }
+    for (unsigned i = 0; i < sizeof(fresh); i++) {
+        fresh[i] = 0xa0 + i;
+    }
+    l1_start(&l1);
+    l1_send(&l1, reply, sizeof(reply));
+    g_assert_true(l1_wait_word(l1.qts));
+    qtest_system_reset(l1.qts);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    g_assert_cmpuint(probe(l1.qts, false, LOCAL + L1_RX_DATA, 8, 0), ==,
+                     TX_ERROR);
+    /* The queued bytes went with it: the next word is the new reply. */
+    l1_send(&l1, fresh, sizeof(fresh));
+    g_assert_cmphex(l1_take(l1.qts), ==, 0xa7a6a5a4a3a2a1a0ULL);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    l1_stop(&l1);
+}
+
+/* More reply than the queue holds waits in the link and arrives in order. */
+static void test_l1_long_reply(void)
+{
+    uint8_t reply[1200];
+    L1 l1;
+
+    for (unsigned i = 0; i < sizeof(reply); i++) {
+        reply[i] = i * 7 + i / 256;
+    }
+    l1_start(&l1);
+    l1_send(&l1, reply, sizeof(reply));
+    for (unsigned w = 0; w < sizeof(reply) / 8; w++) {
+        g_assert_cmphex(l1_take(l1.qts), ==, ldq_le_p(reply + 8 * w));
+    }
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + L1_RX_STATUS), ==, 0);
+    l1_stop(&l1);
+}
+
 /*
  * A machine the device refuses to realize exits with its message. One that
  * starts never exits, so a missing refusal is killed and fails the check.
@@ -961,6 +1264,16 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/progress-ports", test_progress_ports);
     qtest_add_func("/sgi-shub2/local/progress-copy", test_progress_copy);
     qtest_add_func("/sgi-shub2/local/event-clear", test_event_clear);
+    qtest_add_func("/sgi-shub2/l1/transmit-word", test_l1_transmit_word);
+    qtest_add_func("/sgi-shub2/l1/receive-words", test_l1_receive_words);
+    qtest_add_func("/sgi-shub2/l1/partial-word", test_l1_partial_word);
+    qtest_add_func("/sgi-shub2/l1/status-rules", test_l1_status_rules);
+    qtest_add_func("/sgi-shub2/l1/transmit-status", test_l1_transmit_status);
+    qtest_add_func("/sgi-shub2/l1/rack-slot-word", test_l1_rack_slot_word);
+    qtest_add_func("/sgi-shub2/l1/neighbours", test_l1_neighbours_refused);
+    qtest_add_func("/sgi-shub2/l1/absent", test_l1_absent);
+    qtest_add_func("/sgi-shub2/l1/reset", test_l1_reset);
+    qtest_add_func("/sgi-shub2/l1/long-reply", test_l1_long_reply);
     ret = g_test_run();
     for (unsigned i = 0; i < unimp_serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/unimp-%u.log", tmp_dir, i);

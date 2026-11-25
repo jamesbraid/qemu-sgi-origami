@@ -8,6 +8,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/cutils.h"
+#include "chardev/char.h"
 #include "hw/core/boards.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
@@ -21,6 +22,7 @@ typedef struct Shub2TestState {
     MachineState parent_obj;
 
     char *slice_cpus;
+    char *l1_chardev;
     uint8_t address_mode;
     Notifier nasid_notifier;
     uint32_t nasid_notified;
@@ -69,6 +71,21 @@ static void shub2_test_set_slice_cpus(Object *obj, const char *value,
     st->slice_cpus = g_strdup(value);
 }
 
+/* "l1-chardev": the id of the -chardev the SHub 2's L1 link uses. */
+static char *shub2_test_get_l1_chardev(Object *obj, Error **errp)
+{
+    return g_strdup(SHUB2_TEST_MACHINE(obj)->l1_chardev);
+}
+
+static void shub2_test_set_l1_chardev(Object *obj, const char *value,
+                                      Error **errp)
+{
+    Shub2TestState *st = SHUB2_TEST_MACHINE(obj);
+
+    g_free(st->l1_chardev);
+    st->l1_chardev = g_strdup(value);
+}
+
 /*
  * "probe": "r|w,address,size[,value]". Does the access and keeps its
  * MemTxResult in "probe-result", which a qtest read cannot show.
@@ -112,6 +129,14 @@ static void shub2_test_init(MachineState *machine)
     object_property_add_child(OBJECT(st), "shub", OBJECT(dev));
     shub2_test_link_slices(st, dev, cpus, machine->smp.cpus);
     qdev_prop_set_uint8(dev, "address-mode", st->address_mode);
+    if (st->l1_chardev) {
+        Chardev *chr = qemu_chr_find(st->l1_chardev);
+
+        if (!chr) {
+            error_setg(&error_fatal, "no chardev '%s'", st->l1_chardev);
+        }
+        qdev_prop_set_chr(dev, "chardev", chr);
+    }
     st->nasid_notifier.notify = shub2_test_nasid_changed;
     sgi_shub2_add_nasid_notifier(SGI_SHUB2(dev), &st->nasid_notifier);
     sysbus_realize_and_unref(sbd, &error_fatal);
@@ -143,6 +168,9 @@ static void shub2_test_class_init(ObjectClass *oc, const void *data)
     mc->desc = "SGI SHub 2 test fixture";
     object_class_property_add_str(oc, "slice-cpus", shub2_test_get_slice_cpus,
                                   shub2_test_set_slice_cpus);
+    object_class_property_add_str(oc, "l1-chardev",
+                                  shub2_test_get_l1_chardev,
+                                  shub2_test_set_l1_chardev);
     object_class_property_add_str(oc, "probe", NULL, shub2_test_set_probe);
     mc->init = shub2_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";

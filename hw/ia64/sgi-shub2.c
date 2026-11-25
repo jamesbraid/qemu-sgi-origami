@@ -1,9 +1,9 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * SGI SHub 2: the identity words and the local registers the firmware uses
- * before its first console message. Any other offset is refused and logged,
- * never answered.
+ * SGI SHub 2: the identity words, the local registers the firmware uses
+ * before its first console message and the L1 word link. Any other offset is
+ * refused and logged, never answered.
  */
 
 #include "qemu/osdep.h"
@@ -11,8 +11,10 @@
 #include "qemu/log.h"
 #include "qemu/bitops.h"
 #include "qemu/timer.h"
+#include "chardev/char-fe.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "hw/ia64/sgi-shub2.h"
@@ -56,6 +58,11 @@ typedef enum {
     K_PROGRESS_PORT,    /* 16-bit stores, traced */
     K_PROGRESS_COPY,
     K_EVENT_CLEAR,      /* write-only, traced */
+    K_L1_TX_DATA,       /* write-only: eight bytes to the L1 link */
+    K_L1_TX_STATUS,
+    K_L1_RX_DATA,
+    K_L1_RX_STATUS,
+    K_RACK_SLOT,
 } Shub2Kind;
 
 /* @count instances (0 is one) at @offset + n * @stride. */
@@ -89,6 +96,13 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0xf0000000, K_PROGRESS_PORT, 4, 0x10000),
     ROWS(0x10030000, K_PROGRESS_COPY, 4, 0x80),
     ROWS(0x10010008, K_EVENT_CLEAR, 2, 0x80),
+
+    /* The L1 link: transmit word and status, receive word and status. */
+    ROW(0x10038000, K_L1_TX_DATA),
+    ROW(0x10038080, K_L1_TX_STATUS),
+    ROW(0x10038100, K_L1_RX_DATA),
+    ROW(0x10038180, K_L1_RX_STATUS),
+    ROW(0x10038200, K_RACK_SLOT),
 
     ROW(0x10020000, K_UNTIL_WRITTEN),
     ROW(0x000100d8, K_UNTIL_WRITTEN),
@@ -261,7 +275,8 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
     }
     if (!write && ((*row)->kind == K_ELECT_ALIAS ||
                    (*row)->kind == K_LOCK_RELEASE ||
-                   (*row)->kind == K_EVENT_CLEAR)) {
+                   (*row)->kind == K_EVENT_CLEAR ||
+                   (*row)->kind == K_L1_TX_DATA)) {
         return shub2_refuse(offset, size, write, value,
                             "register is not readable", MEMTX_ERROR);
     }
@@ -272,7 +287,10 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
     /* The identity kinds before K_NODE are read-only. */
     if (write && ((*row)->kind <= K_PROCESSOR_TYPE ||
                   (*row)->kind == K_PROGRESS_COPY ||
-                  (*row)->kind == K_LOCK_TAKE)) {
+                  (*row)->kind == K_LOCK_TAKE ||
+                  (*row)->kind == K_L1_TX_STATUS ||
+                  (*row)->kind == K_L1_RX_DATA ||
+                  (*row)->kind == K_RACK_SLOT)) {
         return shub2_refuse(offset, size, write, value,
                             "register is read-only", MEMTX_ERROR);
     }
@@ -288,6 +306,66 @@ static uint64_t shub2_rtc_count(SGIShub2State *s)
         return s->rtc_base_count;
     }
     return s->rtc_base_count + ns / SHUB2_RTC_PERIOD_NS(s->rtc_ctl);
+}
+
+/* Present the next eight reply bytes, padded with the frame flag. */
+static void shub2_l1_refill(SGIShub2State *s)
+{
+    unsigned n = MIN(8, s->l1_rx_len);
+
+    if (s->l1_rx_full || !n) {
+        return;
+    }
+    s->l1_rx_word = 0x7e7e7e7e7e7e7e7eULL;
+    for (unsigned i = 0; i < n; i++) {
+        s->l1_rx_word = deposit64(s->l1_rx_word, 8 * i, 8, s->l1_rx[i]);
+    }
+    s->l1_rx_len -= n;
+    memmove(s->l1_rx, s->l1_rx + n, s->l1_rx_len);
+    s->l1_rx_full = true;
+}
+
+static int shub2_l1_can_read(void *opaque)
+{
+    SGIShub2State *s = opaque;
+
+    return sizeof(s->l1_rx) - s->l1_rx_len;
+}
+
+static void shub2_l1_receive(void *opaque, const uint8_t *buf, int size)
+{
+    SGIShub2State *s = opaque;
+
+    memcpy(s->l1_rx + s->l1_rx_len, buf, size);
+    s->l1_rx_len += size;
+    shub2_l1_refill(s);
+}
+
+/* The firmware sends a frame as 64-bit words, first byte in bits 7:0. */
+static void shub2_l1_send(SGIShub2State *s, uint64_t word)
+{
+    uint8_t bytes[8];
+
+    if (!qemu_chr_fe_backend_connected(&s->l1_chr)) {
+        if (!s->l1_tx_noted) {
+            s->l1_tx_noted = true;
+            qemu_log_mask(LOG_UNIMP, "sgi-shub2: L1 transmit word dropped, "
+                          "no L1 is attached\n");
+        }
+        return;
+    }
+    stq_le_p(bytes, word);
+    qemu_chr_fe_write_all(&s->l1_chr, bytes, sizeof(bytes));
+}
+
+/* Drop the word held and take the next one, if its bytes have arrived. */
+static void shub2_l1_release(SGIShub2State *s)
+{
+    s->l1_rx_full = false;
+    shub2_l1_refill(s);
+    if (qemu_chr_fe_backend_connected(&s->l1_chr)) {
+        qemu_chr_fe_accept_input(&s->l1_chr);
+    }
 }
 
 unsigned sgi_shub2_nasid(SGIShub2State *s)
@@ -359,8 +437,20 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
         *data = s->lock[n];
         s->lock[n] = 1;
         break;
+    case K_L1_TX_STATUS:    /* never busy: a word goes out at once */
+    case K_RACK_SLOT:
     case K_PROCESSOR_TYPE:
     case K_PROGRESS_COPY:
+        break;
+    case K_L1_RX_STATUS:
+        *data = s->l1_rx_full;
+        break;
+    case K_L1_RX_DATA:
+        if (!s->l1_rx_full) {
+            return shub2_refuse(offset, size, false, 0,
+                                "no L1 reply word is waiting", MEMTX_ERROR);
+        }
+        *data = s->l1_rx_word;
         break;
     default:
         g_assert_not_reached();
@@ -428,6 +518,17 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
     case K_EVENT_CLEAR:
         shub2_note("event clear", offset, value);
         break;
+    case K_L1_TX_DATA:
+        shub2_l1_send(s, value);
+        break;
+    case K_L1_RX_STATUS:
+        /* Only the release is known: a write of 0 takes the word. */
+        if (value) {
+            return shub2_refuse(offset, size, true, value, "value not known",
+                                MEMTX_ERROR);
+        }
+        shub2_l1_release(s);
+        break;
     default:
         g_assert_not_reached();
     }
@@ -455,6 +556,12 @@ static void shub2_reset_hold(Object *obj, ResetType type)
     s->rtc_ctl = 0;
     s->rtc_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->rtc_base_count = 0;
+    s->l1_rx_len = 0;
+    s->l1_rx_word = 0;
+    s->l1_rx_full = false;
+    if (qemu_chr_fe_backend_connected(&s->l1_chr)) {
+        qemu_chr_fe_accept_input(&s->l1_chr);
+    }
 }
 
 static void shub2_realize(DeviceState *dev, Error **errp)
@@ -466,6 +573,8 @@ static void shub2_realize(DeviceState *dev, Error **errp)
                    s->address_mode);
         return;
     }
+    qemu_chr_fe_set_handlers(&s->l1_chr, shub2_l1_can_read, shub2_l1_receive,
+                             NULL, NULL, s, NULL, true);
 }
 
 static void shub2_init(Object *obj)
@@ -487,19 +596,25 @@ static void shub2_init(Object *obj)
 
 static const Property shub2_properties[] = {
     DEFINE_PROP_UINT8("address-mode", SGIShub2State, address_mode, 0),
+    DEFINE_PROP_CHR("chardev", SGIShub2State, l1_chr),
     SHUB2_SLICE_CPU(0),
     SHUB2_SLICE_CPU(1),
 };
 
 static int shub2_post_load(void *opaque, int version_id)
 {
-    shub2_global_remap(opaque);
+    SGIShub2State *s = opaque;
+
+    if (s->l1_rx_len > sizeof(s->l1_rx)) {
+        return -EINVAL;
+    }
+    shub2_global_remap(s);
     return 0;
 }
 
 static const VMStateDescription shub2_vmstate = {
     .name = "sgi-shub2",
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 1,
     .post_load = shub2_post_load,
     .fields = (const VMStateField[]) {
@@ -512,6 +627,10 @@ static const VMStateDescription shub2_vmstate = {
         VMSTATE_UINT64_V(rtc_ctl, SGIShub2State, 2),
         VMSTATE_INT64_V(rtc_base_ns, SGIShub2State, 2),
         VMSTATE_UINT64_V(rtc_base_count, SGIShub2State, 2),
+        VMSTATE_UINT8_ARRAY_V(l1_rx, SGIShub2State, SGI_SHUB2_L1_RX_SIZE, 3),
+        VMSTATE_UINT32_V(l1_rx_len, SGIShub2State, 3),
+        VMSTATE_UINT64_V(l1_rx_word, SGIShub2State, 3),
+        VMSTATE_BOOL_V(l1_rx_full, SGIShub2State, 3),
         VMSTATE_END_OF_LIST()
     },
 };
