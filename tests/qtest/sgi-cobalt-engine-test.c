@@ -248,6 +248,70 @@ static void triangle_by_dma(void)
     qtest_quit(qts);
 }
 
+/*
+ * A lit, blended triangle: one light facing the normal, diffuse material
+ * (0.5, 0.25, 0.125) at alpha 0.5, blended source alpha over one minus source
+ * alpha into a buffer pixel that holds 0x4080c0ff.
+ */
+static void lit_blended_triangle_by_dma(void)
+{
+    QTestState *qts = start("");
+    const float viewport[6] = { 8, -8, 1, 4, 4, 0 };
+    const float material[7] = { 0, 0, 0, 0.5, 0.25, 0.125, 0.5 };
+    const float light_colour[9] = { 0, 0, 0, 1, 1, 1, 0, 0, 0 };
+    const float light_vector[6] = { 0, 0, 1, 0, 0, 1 };
+    const float xy[3][2] = { { 0, 0 }, { 2, 0 }, { 0, -2 } };
+    uint32_t p[128];
+    size_t n = 0;
+    uint32_t dst = cpu_to_le32(0x4080c0ff);
+
+    p[n++] = 0x0362a0c0;
+    for (unsigned i = 0; i < 6; i++) {
+        p[n++] = f(viewport[i]);
+    }
+    p[n++] = 0x00210020; p[n++] = 0x80000000;
+    p[n++] = 0x91aa0020; p[n++] = 0x24000000 | 2 << 19;
+    p[n++] = 0x80003020; p[n++] = 1 << 23;
+    p[n++] = 0x928a7040; p[n++] = 0x54000000; p[n++] = 0;
+    /* An identity normal matrix, lighting with light 0 and normalising. */
+    p[n++] = 0x02421120;
+    for (unsigned i = 0; i < 9; i++) {
+        p[n++] = f(i % 4 ? 0 : 1);
+    }
+    p[n++] = 0x05260020; p[n++] = 0x0c800000;
+    p[n++] = 0x0666a0e0;
+    for (unsigned i = 0; i < 7; i++) {
+        p[n++] = f(material[i]);
+    }
+    p[n++] = 0x09a900c0;
+    for (unsigned i = 0; i < 6; i++) {
+        p[n++] = f(light_vector[i]);
+    }
+    p[n++] = 0x0ca96120;
+    for (unsigned i = 0; i < 9; i++) {
+        p[n++] = f(light_colour[i]);
+    }
+    p[n++] = 0x1129f020; p[n++] = f(1);
+    p[n++] = 0x18002020; p[n++] = 3 << 29;
+    for (unsigned i = 0; i < 3; i++) {
+        /* Port A, with a normal and a w, then x and y. */
+        p[n++] = 0x18a33074;
+        p[n++] = f(0); p[n++] = f(0); p[n++] = f(1);
+        p[n++] = f(1);
+        p[n++] = f(xy[i][0]);
+        p[n++] = f(xy[i][1]);
+    }
+    g_assert_cmpuint(n, <=, ARRAY_SIZE(p));
+
+    buffers(qts);
+    qtest_memwrite(qts, screen_at(4 * 8, 8), &dst, 4);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    g_assert_cmphex(pixel32(qts, 8, 8), ==, 0x606070bf);
+    g_assert_cmphex(pixel32(qts, 3, 8), ==, 0);
+    qtest_quit(qts);
+}
+
 static void clear_by_dma(void)
 {
     QTestState *qts = start("");
@@ -584,6 +648,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/fill-by-dma", fill_by_dma);
     qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
     qtest_add_func("/sgi-cobalt-engine/triangle-by-dma", triangle_by_dma);
+    qtest_add_func("/sgi-cobalt-engine/lit-blended-triangle-by-dma",
+                   lit_blended_triangle_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
                    interrupt_and_chain);
     qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
