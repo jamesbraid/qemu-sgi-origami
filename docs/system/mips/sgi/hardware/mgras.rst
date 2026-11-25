@@ -1472,6 +1472,35 @@ realize, as does an adapter that does not open. Without it every board draws on
 the CPU, on the engine's worker thread or, under ``x-engine-inline``, inside
 the access that queues the work.
 
+The engine is built on the host device that exports the shared-memory
+display's GPU images, so a viewer that imports them (:ref:`display-shm`) is
+lent the picture: the engine composes straight into an image made at the
+picture's size, with no readback and no CPU scan-out. The CPU frame is made
+only for a viewer on shared memory, a screendump or a console, by reading the
+whole picture back (the CPU path's compose of only the marked rows does not
+apply). The wait for the GPU and the copy run on another thread, so the main
+loop goes on and the console update, screendump or sample that asked finishes
+when the frame has arrived. The compose is still submitted under the big lock
+and the device lock. On an RTX 4090 with draws streaming that held the big lock
+5.6 ms per readback on average and 8.8 to 19.8 ms at most before the change,
+and 1.0 to 1.3 ms and 4.9 to 14.6 ms after (the submit plus the completion
+work). The submit is not bounded: it waits for the engine's current batch,
+and on a software adapter with a cold shader cache for the driver, 44 s on
+lavapipe. A tap's per-retrace update waits for a read in flight, under the big
+lock, and then reads back under it as well. If the adapter cannot export its
+images the viewer gets shared memory, as for every board. A video option
+board's overlay turns the lend off while a window is on
+(:ref:`sgi-mgras-video-overlay`).
+
+A lent frame shows what the board has submitted to the GPU and waits for none
+of its queued work, as the CPU frame does not either. A draw that spans two
+batches can show half of itself for one frame. Each batch ends with the
+engine's damage marks, which wake the viewer, so the next frame has the rest.
+The marks are the same ones the CPU frame composes by; the lent compose is
+always the whole picture, whatever rows they name. A loss of the GPU device
+stops the machine, and because the engine shares the display's device, a loss
+from display work also faults the engine.
+
 .. _sgi-mgras-raster:
 
 Raster engine
@@ -1955,10 +1984,12 @@ Display and timing
 The engine composes the picture from its pixel memory and the state of the
 display control bus: the window IDs, the XMAP modes, the colour maps, the DAC
 and the cursor. The shell asks it for the finished frame, 8 bits per
-component, when the engine has drawn or a bus register changed and the console
-next updates, and gives it to the scan-out unchanged. The size of the frame
-is the display's: the shell sets the console's mode again when the engine
-reports another.
+component, when the engine has drawn or a bus store changed the picture and
+the console next updates, and gives it to the scan-out unchanged. A store that
+leaves every stored value the picture reads as it was, such as an index or an
+entry written over itself, changes nothing. The size of the frame is the
+display's: the shell sets the console's mode again when the engine reports
+another.
 
 Display path
 ------------
@@ -2036,15 +2067,13 @@ writes and gr4's names (:ref:`sgi-mgras-dcb`). The glyph is two bit planes in
 the VC3 SRAM at the address in register 1, 32x32 or, with bit 3, 64x64, and
 its colours 1 to 3 are colour map entries at the XMAP configuration's cursor
 base. The engine draws the cursor into the picture, so a console that shows
-the shell's frame shows it. The engine reports no cursor position, so the
-shell follows the VC3's index-and-data word at ``0x072038``: a 32-bit write
-of register 2 or 3 stores its value, and the shell reports the two as the
-glyph's top-left pixel (the registers less 31) to the shared-memory display
-(:ref:`sgi-display-shm`) once at the next retrace, because the two
-coordinates are separate writes. The shell follows only that word, not the
-separate index and data ports, and reports even while the display is off, an
-*approximation*. The cursor registers are not migrated, so a load reports no
-position until the guest writes one.
+the shell's frame shows it. The engine also reports the glyph's top-left
+pixel (the registers less 31, signed) and whether it is shown; the shell reads
+it at each retrace and, when it has moved, reports it to the shared-memory
+display (:ref:`display-shm`), once, because the two coordinates are
+separate writes. It reports whether or not the cursor is shown, and even while
+the display is off, an *approximation*. A reset reports no position until the
+guest moves the cursor.
 
 The size of the picture follows the VC3's tables: its height is the number of
 lines in the main window-ID frame table, and its width is chosen by that
@@ -2133,6 +2162,25 @@ restarts the retrace phase only when the period changes. Deriving the period
 only at the enable write and running the stock period in those cases are each
 an *approximation*. A real SI's retrace rate under the stock timing would
 settle the period.
+
+.. _sgi-mgras-video-overlay:
+
+Video overlay
+-------------
+
+The Octane's video board composites up to three preview windows over the
+graphics screen on the video board itself, *inferred*. Each is a rectangle in
+the screen's 1280x1024 pixels and lines, top-left origin, *inferred*, holding
+the video input's frame, zoomed 2x to 7x or decimated 1/2 to 1/8 with signed
+offsets and a start line that choose the part shown, *inferred*. Its enable
+bit and the register encodings are *unknown*, so a model of the board supplies
+the rectangle, the enable, the source offset, the fraction and the frame
+through the scan-out's overlay interface (:ref:`sgi-video-io`) and the engine
+and this shell are not involved. The scan-out composites on the CPU and turns
+the head's GPU lend off while a window is on, an *approximation*, and samples
+the nearest video pixel, an *approximation* since the board's filter is
+*unknown*. A head with no video board attached
+resolves exactly as before.
 
 .. _sgi-mgras-dual-re:
 
@@ -2249,6 +2297,8 @@ Model limits
   *approximation* (:ref:`sgi-mgras-raster-model`).
 - A video option board has the option window's byte interface and no more;
   the shell models no video data path.
+- A video board's preview windows are composited by the scan-out on the CPU,
+  which turns the GPU lend off while one is on (:ref:`sgi-mgras-video-overlay`).
 - Block copy has no known payload grammar and no engine test exercises one,
   so whether the engine runs it is *unknown*.
 - FIFO occupancy, bus status and DMA status always read 0. HQ status reads
@@ -2269,8 +2319,6 @@ Model limits
   is 8 bits per component whatever the gamma RAM holds.
 - The engine's pixel memory, TRAM layout and display-size table are its own
   (:ref:`sgi-mgras-raster`, :ref:`sgi-mgras-tram`, :ref:`sgi-mgras-display`).
-- The shell follows the cursor registers through the VC3's index-and-data
-  word only (:ref:`sgi-mgras-display`).
 - Without ``board-record=on`` the serial-number master reads done with no
   chip, unlike a real board.
 - An access at a width the shell does not accept, or at an offset it does
