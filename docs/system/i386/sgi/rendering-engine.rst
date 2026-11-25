@@ -429,7 +429,8 @@ glyphs, keep the 2D rules above.
   16 (*approximation*). No culling. The direction bits of the primitive mode
   word, which the driver sets for an overlapping copy, are ignored, so the
   second triangle sees what the first wrote (*unknown*; the driver copies an
-  overlap through a scratch image instead).
+  overlap through a scratch image instead). A triangle over 4096 pixels wide
+  or tall is not drawn and is logged once.
 - A linear buffer, the texture word's bit 31 or the draw buffer word's bit 31
   and its descriptor, is a run of 2048-byte rows through the page list; the
   texel ``(s, t)`` is byte ``t * 2048 + s * bytes`` (*inferred*; see Buffers).
