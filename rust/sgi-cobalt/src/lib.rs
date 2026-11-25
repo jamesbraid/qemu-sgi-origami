@@ -5,6 +5,7 @@
 
 pub mod board;
 mod draw;
+mod draw3d;
 mod engine;
 pub mod ffi;
 mod mem;

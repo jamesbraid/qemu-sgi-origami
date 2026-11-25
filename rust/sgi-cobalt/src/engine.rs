@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use crate::draw;
+use crate::draw3d::{self, Attr};
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::rendering_engine::{link_word, prim_mode};
@@ -677,16 +678,7 @@ impl Engine {
             }
         };
         match a {
-            a if addr::GEOMETRY.contains(&a) => {
-                self.geometry(a, p);
-                if self.st.xform & 0xc000_0000 != 0 {
-                    self.unimp(
-                        mem,
-                        0x001,
-                        "sgi-cobalt-engine: 3D transform is not modelled",
-                    );
-                }
-            }
+            a if addr::GEOMETRY.contains(&a) => self.geometry(a, p),
             addr::LINE_REPEAT => s.line_repeat = p.first().copied().unwrap_or(0),
             addr::LINE_PATTERN => s.line_pattern = p.first().copied().unwrap_or(0),
             addr::POLY_STIPPLE => p1(&mut s.poly_stipple),
@@ -749,27 +741,14 @@ impl Engine {
     }
 
     fn vertex<M: Memory>(&mut self, mem: &mut M, a: u32, inst: u32, p: &[u32]) {
-        let mut k = 0;
-        if inst & 2 != 0 {
-            k += 4;
+        let v = parse_vertex(a, inst, p);
+        if self.st.route == 0 {
+            self.st.route = if self.three_d(&v) { 2 } else { 1 };
         }
-        if inst & 4 != 0 {
-            k += 3;
+        if self.st.route == 2 {
+            return self.vertex3(mem, &v);
         }
-        if inst & 16 != 0 {
-            k += 1;
-        }
-        let (x, y) = (p[k], p[k + 1]);
-        k += 2;
-        if a == addr::PORT_B {
-            k += 1;
-        }
-        let (s, t) = if inst & 8 != 0 {
-            (p[k], p[k + 1])
-        } else {
-            (0, 0)
-        };
-        let v = [x, y, s, t];
+        let v = [v.x, v.y, v.st.0, v.st.1];
         let ty = prim_mode::prim_type::get(self.st.prim);
         match ty {
             prim::POINT => draw::point(&self.st, mem, &v),
@@ -808,6 +787,67 @@ impl Engine {
                 let msg = format!("sgi-cobalt-engine: primitive type {ty} is not modelled");
                 self.unimp(mem, 0x3_0000 + ty, &msg);
             }
+        }
+    }
+
+    /// Whether the primitive that starts with this vertex is drawn by the 3D
+    /// path: it is transformed, a triangle, depth tested or lit with a colour
+    /// of its own. The 2D drivers send none of these.
+    fn three_d(&self, v: &Attr) -> bool {
+        let s = &self.st;
+        s.xform >> 30 != 0
+            || prim_mode::prim_type::get(s.prim) == prim::TRIANGLES
+            || s.mode & mode::DEPTH_TEST != 0
+            || (s.colour_float != 0 && s.mode & mode::TEXTURE == 0)
+            || v.colour.is_some()
+    }
+
+    /// Assemble a triangle, line or point from 3D vertices.
+    fn vertex3<M: Memory>(&mut self, mem: &mut M, v: &Attr) {
+        let s = &mut self.st;
+        let rgba = match v.colour {
+            Some(c) => draw3d::pack_colour(c),
+            None if s.colour_float != 0 => draw3d::pack_colour(s.cur_colour),
+            None => s.colour,
+        };
+        let w = draw3d::window(s, v, rgba);
+        let ty = prim_mode::prim_type::get(s.prim);
+        let n = s.n3 as usize;
+        let mut notes = draw3d::Notes::new();
+        match ty {
+            prim::TRIANGLES | prim::STRIP | prim::FAN => {
+                if n < 3 {
+                    s.v3[n] = w;
+                    s.n3 += 1;
+                } else {
+                    // A strip slides along, a fan keeps its first vertex.
+                    if ty == prim::STRIP {
+                        s.v3[0] = s.v3[1];
+                    }
+                    s.v3[1] = s.v3[2];
+                    s.v3[2] = w;
+                    s.k3 += 1;
+                }
+                if s.n3 == 3 {
+                    let mut t = s.v3;
+                    // Each other triangle of a strip runs the other way.
+                    if ty == prim::STRIP && s.k3 & 1 != 0 {
+                        t.swap(0, 1);
+                    }
+                    draw3d::triangle(s, mem, &mut notes, &t);
+                    if ty == prim::TRIANGLES {
+                        s.n3 = 0;
+                    }
+                }
+            }
+            _ => {
+                let msg = format!("sgi-cobalt-engine: primitive type {ty} is not modelled");
+                self.unimp(mem, 0x3_0000 + ty, &msg);
+            }
+        }
+        for (key, what) in notes {
+            let msg = format!("sgi-cobalt-engine: 3D {what} is not modelled");
+            self.unimp(mem, key, &msg);
         }
     }
 
@@ -884,6 +924,37 @@ fn set_half(e: &mut u64, off: u64, v: u32) {
         *e = (*e & !0xffff_ffff) | u64::from(v);
     } else {
         *e = (*e & 0xffff_ffff) | (u64::from(v) << 32);
+    }
+}
+
+/// A vertex packet's payload by its instance mask: colour, normal, w, then x
+/// and y, z for port B, and the texture coordinate last.
+fn parse_vertex(a: u32, inst: u32, p: &[u32]) -> Attr {
+    let mut k = 0;
+    let mut take = |n: usize| {
+        k += n;
+        &p[k - n..k]
+    };
+    let colour = (inst & 2 != 0).then(|| <[u32; 4]>::try_from(take(4)).unwrap_or_default());
+    if inst & 4 != 0 {
+        take(3);
+    }
+    let w = (inst & 16 != 0).then(|| take(1)[0]);
+    let [x, y] = take(2) else { unreachable!() };
+    let z = (a == addr::PORT_B).then(|| take(1)[0]);
+    let st = if inst & 8 != 0 {
+        let t = take(2);
+        (t[0], t[1])
+    } else {
+        (0, 0)
+    };
+    Attr {
+        x: *x,
+        y: *y,
+        z,
+        w,
+        colour,
+        st,
     }
 }
 

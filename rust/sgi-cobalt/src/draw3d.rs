@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The 3D path: vertices to window coordinates, and filled triangles.
+//!
+//! The arithmetic is the model's own reference, rated approximation in
+//! docs/system/i386/sgi/rendering-engine.rst; no document or measurement
+//! gives the hardware's. In order:
+//!
+//! - A vertex is placed in f32 (no fused multiply-add): object coordinates
+//!   by the model-view-projection matrix (column-major, summed x, y, z, w),
+//!   then clip coordinates by the viewport as `x / w * scale + offset`.
+//!   Window coordinates are sent as they are. The window origin is added
+//!   after.
+//! - Coordinates snap to 1/64 pixel, rounding half up. A pixel is sampled at
+//!   its integer coordinate, as the viewport's 0.492 and 0.508 offsets imply.
+//! - A pixel is covered when it is inside all three edges. On an edge it is
+//!   covered when the edge is a top edge (horizontal, running right) or a left
+//!   edge (running up), y running down the screen.
+//! - Colour channels and depth are interpolated by the edge function values
+//!   as exact integer weights, in screen space. A channel rounds half up, depth
+//!   truncates. Flat shading takes the last vertex.
+//! - Colour is 8 bits a channel, from the float `trunc(255 * c + 0.5)`,
+//!   stored in the colour buffer's own layout. 16-bit colour truncates.
+
+use crate::draw::{corner, dest, fault, origin, write_span, Dest};
+use crate::engine::State;
+use crate::mem::Memory;
+use crate::pixel::{colour_to_pixel, Depth};
+use crate::regs::mode;
+use crate::rendering_engine::draw_mode as m;
+
+/// What a draw skipped or ignored, as a key and message for the engine to log once.
+pub type Notes = Vec<(u32, &'static str)>;
+
+/// A vertex packet's attributes. Absent ones are `None`.
+pub struct Attr {
+    pub x: u32,
+    pub y: u32,
+    pub z: Option<u32>,
+    pub w: Option<u32>,
+    pub colour: Option<[u32; 4]>,
+    pub st: (u32, u32),
+}
+
+/// A vertex in window space: x and y in 1/64 pixel, colour as red in the top byte.
+#[derive(Clone, Copy, Debug)]
+struct Vertex {
+    x: i64,
+    y: i64,
+    rgba: u32,
+}
+
+/// The depth range of a window z of 1.0.
+const Z_ONE: f64 = 1_073_741_823.0;
+/// Pixels beyond this either side of the origin are not drawn: the model's
+/// own limit on the internal coordinate, which nothing shipped approaches.
+const LIMIT: f64 = 32768.0;
+/// The largest pixel coordinate drawn: buffers address 4k by 4k.
+const EDGE: i64 = 4095;
+
+/// State a 3D draw does not model: its enable bit and what to call it in the log.
+const IGNORED: [(u32, &str); 12] = [
+    (1 << m::en_stencil_test::SHIFT, "stencil test"),
+    (1 << m::en_depth_offset::SHIFT, "polygon offset"),
+    (1 << m::en_color_mask::SHIFT, "partial colour write mask"),
+    (1 << m::en_dither::SHIFT, "dither"),
+    (1 << m::en_logic_op::SHIFT, "logic operation"),
+    (1 << m::en_blend::SHIFT, "blend"),
+    (1 << m::en_color_test::SHIFT, "alpha test"),
+    (1 << m::en_fog::SHIFT, "fog"),
+    (1 << m::en_texture::SHIFT, "texture"),
+    (1 << m::en_second_color::SHIFT, "separate specular colour"),
+    (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
+    (1 << m::en_depth_test::SHIFT, "depth test"),
+];
+
+/// A colour of four floats as bytes, red in the top byte.
+pub fn pack_colour(c: [u32; 4]) -> u32 {
+    let byte = |v: u32| (f32::from_bits(v).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    byte(c[0]) << 24 | byte(c[1]) << 16 | byte(c[2]) << 8 | byte(c[3])
+}
+
+/// The vertex as the five words the engine holds: x, y, depth, colour, valid.
+/// Not valid where the coordinates cannot be placed.
+pub fn window(st: &State, a: &Attr, rgba: u32) -> [u32; 5] {
+    match place(st, a) {
+        Some([x, y, z]) => [x as u32, y as u32, z as u32, rgba, 1],
+        None => [0, 0, 0, rgba, 0],
+    }
+}
+
+fn place(st: &State, a: &Attr) -> Option<[i32; 3]> {
+    let [x, y, z] = position(st, a)?;
+    let (ox, oy) = origin(st);
+    let snap = |v: f32, o: i32| {
+        let s = (f64::from(v) * 64.0 + 0.5).floor();
+        (s.abs() <= LIMIT * 64.0).then(|| s as i32 + o * 64)
+    };
+    let z = f64::from(z);
+    z.is_finite().then_some(())?;
+    Some([
+        snap(x, ox)?,
+        snap(y, oy)?,
+        (z.clamp(0.0, 1.0) * Z_ONE) as i32,
+    ])
+}
+
+/// Window x, y and z before the origin; none for a vertex behind the eye.
+fn position(st: &State, a: &Attr) -> Option<[f32; 3]> {
+    let f = f32::from_bits;
+    let (x, y, z) = (f(a.x), f(a.y), a.z.map_or(0.0, f));
+    if st.xform >> 30 == 0 {
+        return Some([x, y, z]);
+    }
+    let w = a.w.map_or(1.0, f);
+    let [cx, cy, cz, cw] = if st.xform >> 30 & 1 != 0 {
+        let col = |i: usize| {
+            let m = |k: usize| f(st.mvp[4 * k + i]);
+            m(0) * x + m(1) * y + m(2) * z + m(3) * w
+        };
+        [col(0), col(1), col(2), col(3)]
+    } else {
+        [x, y, z, w]
+    };
+    if !(cw > 0.0 && cw.is_finite()) {
+        return None;
+    }
+    let v = |i: usize| f(st.viewport[i]);
+    Some([
+        cx / cw * v(0) + v(3),
+        cy / cw * v(1) + v(4),
+        cz / cw * v(2) + v(5),
+    ])
+}
+
+fn unpack(w: &[u32; 5]) -> Option<Vertex> {
+    (w[4] == 1).then_some(Vertex {
+        x: i64::from(w[0] as i32),
+        y: i64::from(w[1] as i32),
+        rgba: w[3],
+    })
+}
+
+/// Where the draw writes.
+struct Target<'a> {
+    st: &'a State,
+    colour: Dest<'a>,
+}
+
+impl<'a> Target<'a> {
+    fn new<M: Memory>(st: &'a State, mem: &mut M, notes: &mut Notes) -> Option<Target<'a>> {
+        for (bit, what) in IGNORED {
+            if st.mode & bit != 0 {
+                let key = 0x8_0000 + bit.trailing_zeros();
+                notes.push((key, what));
+            }
+        }
+        let colour = dest(st, mem)?;
+        if colour.depth == Depth::B8 {
+            notes.push((0x8_0100, "3D drawing into an 8-bit buffer"));
+            return None;
+        }
+        Some(Target { st, colour })
+    }
+
+    /// Store one pixel; false if its tile is not backed.
+    fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, rgba: u32) -> bool {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return true;
+        };
+        let d = &self.colour;
+        let flat = d.surf.is_flat();
+        if !flat && !in_window(self.st, x as i32, y as i32) {
+            return true;
+        }
+        let mut b = [0u8; 4];
+        d.depth.store(colour_to_pixel(rgba, d.depth), &mut b);
+        write_span(
+            mem,
+            &d.surf,
+            x * d.depth.bytes() as u32,
+            y,
+            &b[..d.depth.bytes()],
+        )
+    }
+}
+
+/// Whether the window parameters let pixel `(x, y)` through.
+fn in_window(st: &State, x: i32, y: i32) -> bool {
+    let valid = st.clip[0] >> 27;
+    valid == 0
+        || (0..5).any(|j| {
+            let (lo, hi) = (corner(st.clip[1 + 2 * j]), corner(st.clip[2 + 2 * j]));
+            valid >> j & 1 != 0 && (lo.0..=hi.0).contains(&x) && (lo.1..=hi.1).contains(&y)
+        })
+}
+
+fn ceil64(v: i64) -> i64 {
+    -(-v).div_euclid(64)
+}
+
+/// Draw a triangle: its three vertices in assembly order, the last the one
+/// that gives a flat colour.
+pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[[u32; 5]; 3]) {
+    let [Some(v0), Some(v1), Some(v2)] = tri.map(|w| unpack(&w)) else {
+        return;
+    };
+    let area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
+    if area == 0 {
+        return;
+    }
+    let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
+    let area = i128::from(area.abs());
+    let Some(target) = Target::new(st, mem, notes) else {
+        return;
+    };
+    let smooth = st.mode & mode::SMOOTH != 0;
+    let edges = [(a, b), (b, c), (c, a)].map(|(p, q)| {
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        (p, dx, dy, dy < 0 || (dy == 0 && dx > 0))
+    });
+    let xs = [a.x, b.x, c.x];
+    let ys = [a.y, b.y, c.y];
+    let (x0, x1) = (ceil64(min(&xs)).max(0), max(&xs).div_euclid(64).min(EDGE));
+    let (y0, y1) = (ceil64(min(&ys)).max(0), max(&ys).div_euclid(64).min(EDGE));
+    for y in y0..=y1 {
+        let mut e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.y) - dy * (x0 * 64 - p.x));
+        for x in x0..=x1 {
+            let inside = edges
+                .iter()
+                .zip(e)
+                .all(|(&(_, _, _, top_left), e)| e > 0 || (e == 0 && top_left));
+            if inside {
+                // The weight of a vertex is the edge function of the edge opposite it.
+                let w = [e[1], e[2], e[0]].map(i128::from);
+                let mix = |va: i64, vb: i64, vc: i64| {
+                    w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
+                };
+                let rgba = if smooth {
+                    let ch = |sh: u32| {
+                        let byte = |v: Vertex| i64::from(v.rgba >> sh & 0xff);
+                        ((2 * mix(byte(a), byte(b), byte(c)) + area) / (2 * area)) as u32
+                    };
+                    ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
+                } else {
+                    v2.rgba
+                };
+                if !target.pixel(mem, x, y, rgba) {
+                    fault(mem);
+                    return;
+                }
+            }
+            for (e, &(_, _, dy, _)) in e.iter_mut().zip(&edges) {
+                *e -= dy * 64;
+            }
+        }
+    }
+}
+
+fn min(v: &[i64]) -> i64 {
+    v.iter().copied().min().unwrap_or(0)
+}
+
+fn max(v: &[i64]) -> i64 {
+    v.iter().copied().max().unwrap_or(0)
+}
