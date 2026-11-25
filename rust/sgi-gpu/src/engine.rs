@@ -12,6 +12,8 @@ use sgi_engine::{BoardEngine, Fault, GpuLoss};
 use sgi_gpu_core::Gpu;
 use sgi_kona::dev::kona::engine::KonaEngine;
 use sgi_kona::ffi::IrisKonaConfig;
+use sgi_mgras::dev::mgras::engine::MgrasEngine;
+use sgi_mgras::ffi::IrisMgrasConfig;
 use sgi_odyssey::dev::odyssey::engine::VproEngine;
 use sgi_odyssey::ffi::IrisVproConfig;
 
@@ -60,6 +62,15 @@ pub unsafe extern "C" fn sgi_gpu_kona_engine_new(cfg: *const IrisKonaConfig, hos
     build_on(gpu, |g, loss| unsafe { sgi_kona::ffi::new_on(cfg, host, g, loss) })
 }
 
+/// As `sgi_gpu_vpro_engine_new` for `sgi_mgras_new`.
+///
+/// # Safety
+/// As `sgi_mgras_new`; `gpu` is from `sgi_gpu_open`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_mgras_engine_new(cfg: *const IrisMgrasConfig, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
+    build_on(gpu, |g, loss| unsafe { sgi_mgras::ffi::new_on(cfg, host, g, loss) })
+}
+
 /// A number that changes whenever the VPro engine's picture may have, as `frame_generation`; 0 if
 /// `engine` is not a VPro's. Needs no GPU.
 ///
@@ -75,6 +86,7 @@ pub unsafe extern "C" fn sgi_gpu_vpro_frame_generation(engine: *mut IrisEngine) 
 enum Kind {
     Vpro,
     Kona,
+    Mgras,
 }
 
 /// What the lend asks of an engine's head 0, object-safe where `BoardEngine` is not.
@@ -118,6 +130,7 @@ fn with_engine<R>(l: &SgiGpuEngineLend, f: impl FnOnce(&mut dyn LendEngine) -> R
     match l.kind {
         Kind::Vpro => unsafe { call::<VproEngine, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
         Kind::Kona => unsafe { call::<KonaEngine<CMem>, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
+        Kind::Mgras => unsafe { call::<MgrasEngine<CMem>, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
     }
     out
 }
@@ -187,6 +200,15 @@ pub unsafe extern "C" fn sgi_gpu_vpro_lend_new(engine: *mut IrisEngine, gpu: *mu
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_kona_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
     lend_new(engine, gpu, Kind::Kona)
+}
+
+/// As `sgi_gpu_vpro_lend_new` for an MGRAS engine (`sgi_gpu_mgras_engine_new`).
+///
+/// # Safety
+/// As `sgi_gpu_vpro_lend_new`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_mgras_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
+    lend_new(engine, gpu, Kind::Mgras)
 }
 
 /// Stop using the engine, before the shell frees it; later calls find nothing to compose.
@@ -345,6 +367,23 @@ mod tests {
         assert!(!handle.is_null());
         assert_eq!(unsafe { iris_engine_write(handle, 0, 32, 1) }, IRIS_ENGINE_OK);
         let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Kona, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
+        refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
+        lend.engine = Raw(std::ptr::null_mut());
+        unsafe { iris_engine_free(handle) };
+    }
+
+    /// The same for an MGRAS engine built the way the shell builds it: it shows 1280 by 1024 until the VC3 is loaded.
+    #[test]
+    fn an_mgras_engine_refuses_wrong_sizes_and_takes_its_own() {
+        use sgi_engine::ffi::{iris_engine_free, IrisEngineConfig, IrisEngineHost, IRIS_ENGINE_ABI_VERSION};
+        let host = IrisEngineHost { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisEngineHost>() as u32, user: std::ptr::null_mut(), ram_read: Some(no_ram_read), ram_write: Some(no_ram_write), bus_read: None, bus_write: None, notify: None };
+        let loss = GpuLoss::new();
+        let Ok(gpu) = Gpu::new(&GpuOptions::default(), loss.callback()) else { return };
+        let common = IrisEngineConfig { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisMgrasConfig>() as u32, mode: 0, queue_ops: 0, gpu: 0, gpu_backend: std::ptr::null(), lent_ptr: std::ptr::null_mut(), lent_len: 0, reserved: [0; 4] };
+        let cfg = IrisMgrasConfig { common, board: 0, flags: 0, jit: -1, bdvers: [0; 2], cmap_rev: [0; 2], ge_revision: 0, pp1_revision: 0 };
+        let handle = unsafe { sgi_mgras::ffi::new_on(&cfg, &host, Arc::clone(&gpu), loss) };
+        assert!(!handle.is_null());
+        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Mgras, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
         refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
         lend.engine = Raw(std::ptr::null_mut());
         unsafe { iris_engine_free(handle) };

@@ -7,6 +7,7 @@
 #define HW_DISPLAY_SGI_GPU_ENGINE_H
 
 #include "sgi_kona.h"
+#include "sgi_mgras.h"
 #include "sgi_odyssey.h"
 #include "hw/display/sgi-gpu.h"
 
@@ -20,6 +21,10 @@ IrisEngine *sgi_gpu_vpro_engine_new(const IrisVproConfig *cfg,
 IrisEngine *sgi_gpu_kona_engine_new(const IrisKonaConfig *cfg,
                                     const IrisEngineHost *host, SgiGpu *gpu);
 
+/* As sgi_gpu_vpro_engine_new() for sgi_mgras_new(). */
+IrisEngine *sgi_gpu_mgras_engine_new(const IrisMgrasConfig *cfg,
+                                     const IrisEngineHost *host, SgiGpu *gpu);
+
 /* Changes whenever the VPro engine's picture may have; 0 if not a VPro's. */
 uint64_t sgi_gpu_vpro_frame_generation(IrisEngine *engine);
 
@@ -29,6 +34,8 @@ void sgi_gpu_unwatch_engine(SgiGpu *gpu, IrisEngine *engine);
 SgiGpuEngineLend *sgi_gpu_vpro_lend_new(IrisEngine *engine, SgiGpu *gpu);
 /* As sgi_gpu_vpro_lend_new for a KONA engine. */
 SgiGpuEngineLend *sgi_gpu_kona_lend_new(IrisEngine *engine, SgiGpu *gpu);
+/* As sgi_gpu_vpro_lend_new for an MGRAS engine. */
+SgiGpuEngineLend *sgi_gpu_mgras_lend_new(IrisEngine *engine, SgiGpu *gpu);
 /* Before freeing the engine: later updates find nothing to lend. */
 void sgi_gpu_engine_lend_detach(SgiGpuEngineLend *l);
 /* Waits for every queued compose. */
