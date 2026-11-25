@@ -131,3 +131,30 @@ fn a_wide_line_is_logged_once_and_drawn_one_pixel_wide() {
     assert_eq!(drawn(&r, 0..8, 0..8).len(), 5);
     assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
 }
+
+#[test]
+fn points_and_lines_stay_inside_the_scissor_box_and_the_buffer_edge() {
+    // The box is x 2 to 5, y 2 to 5, the maximum corner included.
+    let scissor = |mut p: Vec<u32>| {
+        let mut q = vec![0x84e4_4040, 2 << 16 | 2, 5 << 16 | 5];
+        q.append(&mut p);
+        q
+    };
+    let mut r = Rig::new();
+    r.run(&scissor(vertices(
+        0,
+        LINES,
+        &[(RED, 0.0, 3.0), (RED, 9.0, 3.0)],
+    )));
+    assert_eq!(drawn(&r, 0..10, 0..10), [(2, 3), (3, 3), (4, 3), (5, 3)]);
+    let mut r = Rig::new();
+    r.run(&scissor(vertices(0, POINT, &[(RED, 6.0, 3.0)])));
+    assert!(drawn(&r, 0..10, 0..10).is_empty());
+    // Past the 4095 edge a point is dropped without a fault, even where the
+    // scissor box reaches further.
+    let mut r = Rig::new();
+    let mut p = vec![0x84e4_4040, 0, 0x1fff_1fff];
+    p.extend(vertices(0, POINT, &[(RED, 5000.0, 3.0)]));
+    r.run(&p);
+    assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
