@@ -412,7 +412,9 @@ qtests_ia64 = ['ia64-cpu-test'] + sgi_pic_qtests + \
     'sgi-tio-test', 'sgi-tioca-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX330') ? ['sgi-altix330-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX3000') ?
-   ['sgi-altix3000-test'] : [])
+   ['sgi-altix3000-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_ALTIX4700') ?
+   ['sgi-altix4700-test'] : [])
 
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \

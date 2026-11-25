@@ -59,6 +59,13 @@ config ALTIX3000
     select SGI_NL4_ROUTER
     select SGI_L1
 
+config ALTIX4700
+    bool
+    select SGI_IA64_STORAGE
+    select SGI_SN2_NODE
+    select SGI_NL4_ROUTER
+    select SGI_L1
+
 # The PCI bus-master fixture, built into the emulator for test builds only.
 config ALTIX350_TEST_FIXTURES
     bool

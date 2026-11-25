@@ -7,11 +7,109 @@ Altix 4700
 
 The Altix 4700 is the SHub 2 generation of the Altix line: compute blades in a
 10U individual rack unit (IRU) that joins them through routers on its
-backplane. This page records the catalogue entry the model input compiles to
-for the smallest test configuration. The shipped catalogue does not list it:
-the model input marks the target ``planned``, and the catalogue lists only what
-the tree builds. The change that adds the ``altix4700`` machine moves the entry
-into the catalogue.
+backplane. The ``altix4700`` machine builds the smallest configuration the
+stock SHub 2 PROM's first console request needs, so that the PROM can run from
+reset. No such run has happened yet. It cannot boot an operating system, and no claim is made that one runs on it.
+The shipped catalogue does not list the offering: the model input marks the
+target ``planned``, and the catalogue lists only what the tree builds and has
+run to the EFI shell.
+
+.. _altix4700-machine:
+
+The machine
+-----------
+
+``-machine altix4700,topology=altix4700-iru,nodes=1`` builds one SHub 2 node
+(:ref:`sgi-shub2`) with one compute blade of two processors, the IRU's L1, and four
+NUMAlink 4 routers. The machine refuses everything else:
+
+- ``nodes`` other than 1 and any topology other than ``altix4700-iru``, because
+  the neighbour behaviour of the SHub 2 is *unknown* (nothing reads what a SHub
+  2 does with a peer), and no other layout is modelled;
+- any ``-m`` other than 2 GiB, an *approximation* (SHub 2 memory discovery is
+  not read), and any ``-smp`` other than 2;
+- ``-numa``, with the generic message of a machine that has no NUMA support;
+- direct kernel loading;
+- starting without ``-bios``, except under qtest. ``-bios`` is the only
+  firmware input: a flash store is *unknown* (the SHub 2 flash layout has not
+  been read), so a 4700 has no ``node0-flash``. The image is at most 12 MiB and
+  is mapped at ``0xff400000``; a shorter one reads as erased past its end.
+
+The processor is ``madison-1600-3m``, an *approximation*: which processors
+shipped in 4700 blades is *unknown*. It was checked against the PROM's first
+stage. The stage keys its table on CPUID register 3, and the model's
+``0x1f010504`` is one of the family ``0x1f`` rows it lists (*software
+expectation*, chips ``software/firmware/snprom/images.md``). The stage takes a
+different path when CPUID register 2 holds its simulator marker, and the model
+reads 0 there, found by reading ``target/ia64/arch/system.c``.
+
+``emu-id=`` and ``mac=`` are accepted and checked, then unused: the machine has
+no NIC.
+
+The L1
+------
+
+One ``sgi-l1-sn2`` serves the IRU, with a link for the node, brick type ``c``
+(the IRU's type letter, *established* by the L1 and L2 Controller Software
+User's Guide, 007-3938-005), rack 1, bay 1 and partition 0. The node's SHub 2
+word link is wired to that link before the hub is realized, and the SHub 1's
+16550 is not built. The rack and bay are an *approximation*: they are the
+guide's own example IRU name (rack 001, type ``c``, slot 01), not values
+derived for this blade, and a test fixes them. The IRU controller's own slot
+numbering, or an IRU controller image, would settle them. The node's own rack
+and bay properties are set to the same values and a SHub 2 node does not use
+them. The L1's answers are the brick
+L1's, an *approximation* for an IRU: no IRU controller image is held. The
+4700 has no hardware L2 and the model has none.
+
+The routers
+-----------
+
+The four routers are built and not cabled, and both network interfaces of the
+SHub 2 stay uncabled. The router port each blade slot uses is *unknown*, so
+no cable can be drawn from the guides. The routers have no L1 mailbox
+connection: the PROM does not reach one before its first console request
+(*software expectation*).
+
+Reset
+-----
+
+A machine reset resets the L1, then the SHub 2, then the four routers, then
+the rest of the system. A processor is not reset by it: the model resets each
+processor once, when it is realized (*observed*, from the ``resettable_phase_*``
+and ``cpu_reset`` trace events of a stopped machine given ``system_reset``,
+where ``cpu_reset`` fired twice, both before the first machine reset). The
+order on a real IRU is *unknown*. Whether the SHub 2 should reset before the
+L1, and whether the processors should reset with the machine, is open for the
+machine's owner, and this page does not settle it.
+
+Checkpoint: the first console request
+-------------------------------------
+
+The functional test ``test_altix4700_prom.py`` (thorough, skipped without
+``ALTIX4700_PROM``) runs the 10.54 image from reset with ``-d
+unimp,guest_errors`` and the L1 display trace event. It asserts one thing:
+that the PROM's request to display "Prom starting..." reaches the L1 whole,
+which needs the word link's byte order, padding and frame check to be right.
+It then records where the PROM goes on to stop: the last L1 text, the last
+progress code, the progress ports written and the first access the model
+refuses. It does not assert the EFI shell.
+
+This checkpoint is open. No run is recorded here yet, because the image was
+not available on the host when this page was written, and nothing about the
+PROM's behaviour on this machine has been observed. The first run's stop, the
+time it took and the first refused access are *unknown* until a run happens,
+and the page records them then. A skipped functional test is not
+a pass.
+
+What blocks Linux
+-----------------
+
+Linux needs a disk, and the 4700's disk is on the base I/O (IA) blade, which
+the configuration lacks. That blade's chips and the SHub 2 registers its TIO
+presents are *unknown*, so no disk path exists. This is the last blocker for
+Linux on this product, not a limit on scope, and nothing in the model stands
+in for it.
 
 .. _altix4700-catalogue:
 

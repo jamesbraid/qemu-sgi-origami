@@ -1,0 +1,318 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * Altix 4700 tests: the IRU's one compute blade on a SHub 2 node, its L1 and
+ * routers, started with a stub PROM. Test bytes are never executed.
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "qapi/error.h"
+#include "qemu/bswap.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+#include "qemu/units.h"
+
+#define PROM_BASE 0xff400000ULL
+#define SHUB2_LOCAL 0x200000000ULL
+#define SHUB2_CHIP_WORD 0x0ULL
+#define SHUB2_CHIP_WORD_VALUE 0x254000ULL
+#define L1_TX_DATA 0x10038000ULL
+#define L1_RX_DATA 0x10038100ULL
+#define L1_RX_STATUS 0x10038180ULL
+#define MACHINE "altix4700,topology=altix4700-iru,nodes=1"
+
+static char *tmp_dir;
+static char *stub_bios;
+
+static void assert_running(QTestState *qts)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-status'}");
+    QDict *status = qdict_get_qdict(reply, "return");
+
+    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
+    qobject_unref(reply);
+}
+
+static QTestState *altix4700_start(void)
+{
+    return qtest_initf("-machine " MACHINE " -bios %s", stub_bios);
+}
+
+static void test_machine_is_listed(void)
+{
+    QTestState *qts = altix4700_start();
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-machines'}");
+    QList *machines = qdict_get_qlist(reply, "return");
+    bool found = false;
+
+    for (const QListEntry *e = qlist_first(machines); e; e = qlist_next(e)) {
+        found |= !g_strcmp0(qdict_get_str(qobject_to(QDict, qlist_entry_obj(e)),
+                                          "name"), "altix4700");
+    }
+    g_assert_true(found);
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+/* The hub is a SHub 2, part 0x254, and the stub PROM is in its reset window. */
+static void test_shub2_identity_and_prom(void)
+{
+    QTestState *qts = altix4700_start();
+    uint8_t data[16];
+
+    g_assert_cmphex(qtest_readq(qts, SHUB2_LOCAL + SHUB2_CHIP_WORD), ==,
+                    SHUB2_CHIP_WORD_VALUE);
+    qtest_memread(qts, PROM_BASE, data, sizeof(data));
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        g_assert_cmphex(data[i], ==, i);
+    }
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+static void test_two_processors(void)
+{
+    QTestState *qts = altix4700_start();
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-cpus-fast'}");
+
+    g_assert_cmpint(qlist_size(qdict_get_qlist(reply, "return")), ==, 2);
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+/* The IRU has exactly four routers, and the compute blade's node is node0. */
+static void test_iru_children(void)
+{
+    QTestState *qts = altix4700_start();
+    static const char *const names[] = {
+        "node0", "l1", "router0", "router1", "router2", "router3",
+    };
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-list', 'arguments': "
+                             "{'path': '/machine'}}");
+    QList *props = qdict_get_qlist(reply, "return");
+    unsigned routers = 0;
+
+    for (const QListEntry *e = qlist_first(props); e; e = qlist_next(e)) {
+        routers += g_str_has_prefix(qdict_get_str(
+            qobject_to(QDict, qlist_entry_obj(e)), "name"), "router");
+    }
+    g_assert_cmpuint(routers, ==, 4);
+    for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
+        bool found = false;
+
+        for (const QListEntry *e = qlist_first(props); e;
+             e = qlist_next(e)) {
+            found |= !g_strcmp0(qdict_get_str(
+                qobject_to(QDict, qlist_entry_obj(e)), "name"), names[i]);
+        }
+        g_assert_true(found);
+    }
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+static uint8_t reverse_byte(uint8_t v)
+{
+    v = (v >> 4) | (v << 4);
+    v = ((v & 0xcc) >> 2) | ((v & 0x33) << 2);
+    return ((v & 0xaa) >> 1) | ((v & 0x55) << 1);
+}
+
+static void put_escaped(uint8_t *wire, unsigned *n, uint8_t byte)
+{
+    if (byte == 0x7e || byte == 0x7d) {
+        wire[(*n)++] = 0x7d;
+        byte ^= 0x20;
+    }
+    wire[(*n)++] = byte;
+}
+
+/* HDLC-style frame with the L1's CRC, as the PROM sends it. */
+static unsigned encode_frame(uint8_t *wire, const uint8_t *payload,
+                             unsigned len)
+{
+    uint16_t crc = 0xffff;
+    unsigned n = 0;
+
+    wire[n++] = 0x7e;
+    for (unsigned i = 0; i < len; i++) {
+        crc ^= reverse_byte(payload[i]) << 8;
+        for (unsigned bit = 0; bit < 8; bit++) {
+            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+        }
+        put_escaped(wire, &n, payload[i]);
+    }
+    put_escaped(wire, &n, reverse_byte(crc >> 8) ^ 0xff);
+    put_escaped(wire, &n, reverse_byte(crc) ^ 0xff);
+    wire[n++] = 0x7e;
+    return n;
+}
+
+/*
+ * Send request @command (no arguments) at index 5 through the SHub 2's word
+ * link, eight bytes to a word, and check the reply: success, two integers,
+ * @first then @second.
+ */
+static void l1_expect_pair(QTestState *qts, uint16_t command, uint32_t first,
+                           uint32_t second)
+{
+    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, command >> 8, command, 0 };
+    uint8_t reply[16] = { 0x25, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    uint8_t wire[64], expect[64];
+    unsigned n, expect_len;
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+    stl_be_p(reply + 7, first);
+    stl_be_p(reply + 12, second);
+    n = encode_frame(wire, request, sizeof(request));
+    memset(wire + n, 0x7e, 8 - n % 8);
+    for (unsigned i = 0; i < n; i += 8) {
+        qtest_writeq(qts, SHUB2_LOCAL + L1_TX_DATA, ldq_le_p(wire + i));
+    }
+    expect_len = encode_frame(expect, reply, sizeof(reply));
+    for (unsigned i = 0; i < expect_len; i += 8) {
+        uint8_t word[8];
+
+        while (!qtest_readq(qts, SHUB2_LOCAL + L1_RX_STATUS)) {
+            g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+            g_usleep(1000);
+        }
+        stq_le_p(word, qtest_readq(qts, SHUB2_LOCAL + L1_RX_DATA));
+        g_assert_cmpmem(word, MIN(8, expect_len - i), expect + i,
+                        MIN(8, expect_len - i));
+        qtest_writeq(qts, SHUB2_LOCAL + L1_RX_STATUS, 0);
+    }
+    g_assert_cmpuint(qtest_readq(qts, SHUB2_LOCAL + L1_RX_STATUS), ==, 0);
+}
+
+/* The word link reaches the IRU's L1: rack 1, bay 1, brick type 'c'. */
+static void test_l1_word_link(void)
+{
+    QTestState *qts = altix4700_start();
+
+    l1_expect_pair(qts, 0x0003, (1 << 6) | 1, 'c');
+    l1_expect_pair(qts, 0x0013, 0, 'c');
+    qtest_quit(qts);
+}
+
+/* Expect a startup failure with this stderr text; a start gets "quit". */
+static void expect_startup_error(const char *machine, const char *args,
+                                 const char *text)
+{
+    g_autofree char *cmd = g_strdup_printf("%s -machine %s -display none "
+                                           "-S -monitor stdio %s",
+                                           getenv("QTEST_QEMU_BINARY"),
+                                           machine, args);
+    static const char quit[] = "quit\n";
+    g_auto(GStrv) argv = NULL;
+    GSpawnFlags flags = G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL;
+    g_autoptr(GString) err = g_string_new(NULL);
+    char buf[512];
+    GPid pid;
+    int in_fd, err_fd, status;
+    ssize_t n;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL, flags, NULL, NULL,
+                                           &pid, &in_fd, NULL, &err_fd, NULL));
+    /* A refused start exits first, so a short write is no failure. */
+    signal(SIGPIPE, SIG_IGN);
+    n = qemu_write_full(in_fd, quit, strlen(quit));
+    g_assert_cmpint(n, <=, strlen(quit));
+    close(in_fd);
+    while ((n = read(err_fd, buf, sizeof(buf))) > 0) {
+        g_string_append_len(err, buf, n);
+    }
+    close(err_fd);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_spawn_close_pid(pid);
+    g_assert_true(WIFEXITED(status));
+    g_assert_cmpint(WEXITSTATUS(status), !=, 0);
+    g_assert_nonnull(strstr(err->str, text));
+}
+
+/* The launcher gives every launch emu-id= and --mac as mac=. */
+static void test_identity_inputs(void)
+{
+    QTestState *qts = qtest_init("-machine altix4700,emu-id=42,"
+                                 "mac=08:00:69:e1:02:a0");
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': '/machine', 'property': 'emu-id'}}");
+
+    g_assert_cmpint(qdict_get_int(reply, "return"), ==, 42);
+    qobject_unref(reply);
+    reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                      "{'path': '/machine', 'property': 'mac'}}");
+    g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "08:00:69:e1:02:a0");
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+static void test_refusals(void)
+{
+    g_autofree char *big = g_build_filename(tmp_dir, "big.bin", NULL);
+    g_autofree char *args = NULL;
+    g_autofree uint8_t *data = g_malloc0(13 * MiB);
+
+    g_assert_true(g_file_set_contents(big, (char *)data, 13 * MiB, NULL));
+
+    /* This runs outside qtest, where a bare machine is refused. */
+    expect_startup_error("altix4700", "", "no boot PROM: pass -bios");
+    args = g_strdup_printf("-bios %s -numa node,nodeid=0", stub_bios);
+    expect_startup_error("altix4700", args,
+                         "NUMA is not supported by this machine-type");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -m 4G", stub_bios);
+    expect_startup_error("altix4700", args, "altix4700: the machine requires "
+                         "exactly 2 GiB RAM");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -smp 3", stub_bios);
+    expect_startup_error("altix4700", args, "Invalid SMP CPUs 3");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -smp 1", stub_bios);
+    expect_startup_error("altix4700", args, "Invalid SMP CPUs 1");
+    g_free(args);
+    args = g_strdup_printf("-bios %s", stub_bios);
+    expect_startup_error("altix4700,nodes=2", args, "altix4700: nodes=2 is "
+                         "not supported");
+    expect_startup_error("altix4700,topology=altix4700-bx", args,
+                         "topology 'altix4700-bx' is not supported");
+    expect_startup_error("altix4700,emu-id=4096", args,
+                         "emu-id must be 0 to 4095");
+    g_free(args);
+    args = g_strdup_printf("-bios %s", big);
+    expect_startup_error("altix4700", args, "-bios is at most a 12 MiB");
+    g_unlink(big);
+}
+
+int main(int argc, char **argv)
+{
+    g_autofree char *directory = NULL;
+    uint8_t stub[4096];
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    directory = g_dir_make_tmp("sgi-altix4700-test-XXXXXX", NULL);
+    g_assert_nonnull(directory);
+    tmp_dir = directory;
+    for (unsigned i = 0; i < sizeof(stub); i++) {
+        stub[i] = i;
+    }
+    stub_bios = g_build_filename(tmp_dir, "stub.bin", NULL);
+    g_assert_true(g_file_set_contents(stub_bios, (char *)stub, sizeof(stub),
+                                      NULL));
+
+    qtest_add_func("/sgi-altix4700/machine-is-listed", test_machine_is_listed);
+    qtest_add_func("/sgi-altix4700/shub2/identity-and-prom",
+                   test_shub2_identity_and_prom);
+    qtest_add_func("/sgi-altix4700/two-processors", test_two_processors);
+    qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
+    qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
+    qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
+    qtest_add_func("/sgi-altix4700/refusals", test_refusals);
+    ret = g_test_run();
+    g_unlink(stub_bios);
+    g_free(stub_bios);
+    rmdir(directory);
+    return ret;
+}
