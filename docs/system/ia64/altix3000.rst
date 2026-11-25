@@ -445,6 +445,24 @@ method, so the L1's reset action runs before the SHubs' whichever order they
 are registered in (*inferred*, from the order the three reset phases run in).
 The order on a real brick is *unknown*.
 
+A guest ``reboot`` does not reach a machine reset today: the kernel prints
+"Restarting system." and QEMU exits within seconds, with no PROM banner and no
+machine reset (in a model run on the 3300 with SUSE Linux Enterprise Server 9 and
+the ProPack 4 SP3 kernel, one run; the Bx2 was not run). The cause is
+*inferred*. The PROM's reset path stores ``0x8000000000000005`` to
+``SH_IPI_INT`` (``0x110000380``), which is delivery type 5, taken to be INIT.
+The SHub models only type 0 and refuses the store, so the processor checkstops
+and the default panic action quits QEMU. The :ref:`Altix 350 page
+<altix350>` has the same finding. A document, or a finding in the PROM,
+of what it writes there and what it expects of an INIT or NMI would settle it.
+
+After a machine reset the model's multi-link L1 comes up at its prompt, outside
+console mode, so the serial port stays empty until Ctrl-D is sent (in a model run
+of the L1's reset method; that no banner followed a later reset until the byte
+was sent is *inferred* from one throwaway 3300 run). What a real brick's L1
+does after a reset is *unknown*. A real machine's L1 behaviour after a reset,
+or the L1 firmware's rule for console mode, would settle it.
+
 Tests
 -----
 

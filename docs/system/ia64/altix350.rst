@@ -772,6 +772,17 @@ runs before the SHub's whichever order the two are registered in (*inferred*,
 from the order the three reset phases run in). The order on a real module is
 *unknown*.
 
+A guest ``reboot`` does not reach a machine reset today: the kernel prints
+"Restarting system." and QEMU exits within seconds, with no PROM banner and no
+machine reset (in a model run: Red Hat Enterprise Linux 5.11 in three runs and SUSE
+Linux Enterprise Server 9 with the ProPack 4 SP3 kernel in one). The cause is
+*inferred*. The PROM's reset path stores ``0x8000000000000005`` (``0x...1005``
+with ProPack) to ``SH_IPI_INT`` (``0x110000380``). That is delivery type 5,
+taken to be INIT. The SHub models only type 0 and refuses the store ("only the
+interrupt delivery type is modelled"), so the processor checkstops and the
+default panic action quits QEMU. A document, or a finding in the PROM, of what
+it writes there and what it expects of an INIT or NMI would settle it.
+
 Unsupported accesses
 --------------------
 
