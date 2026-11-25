@@ -238,13 +238,15 @@ impl<'a> Target<'a> {
             None
         };
         let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
+        // The driver sends the scissor before the origin, so it moves with it.
+        let (ox, oy) = origin(st);
         Some(Target {
             st,
             colour,
             depth,
             test,
             write,
-            scissor: [lo.0, lo.1, hi.0, hi.1].map(i64::from),
+            scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
         })
     }
 
