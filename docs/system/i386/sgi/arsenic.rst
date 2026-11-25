@@ -40,7 +40,8 @@ O2 page's field tables are the best available description of them and were not
 tested on this machine.
 
 SGI never released an Arsenic specification, so the ratings are mostly
-*software expectation*, and no register has a known reset value. The rating
+*software expectation*, and no register has a known reset value; the model's
+reset choices are in Model limits. The rating
 words, the other sources with their commits, the firmware images and the
 meaning of "the model" are on the board page (:ref:`sgi-visws-sources`). The
 terms "PROM", "HAL" and "Linux" are defined there.
@@ -152,7 +153,9 @@ The mode-word table at ``0x48000``, the 10-bit gamma map, the cursor and the
 capture block are only stored. Reset values of every register are *unknown*:
 nothing reads a register before it writes it, except the identification word,
 the low nibble of ``0x000`` and the word at ``0x01c``, so any starting state
-with the freeze bit and the live bits clear is acceptable.
+with the freeze bit and the live bits clear is acceptable. The model resets
+every register to 0 except the two scan-line interrupt registers, which it
+parks (*approximation*).
 
 Extent and access widths
 ------------------------
@@ -841,6 +844,11 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Bit 25 and the low nibble of ``0x000``, and the revision the model reads
      - *approximation*, *unknown*
      - The specification, or a boot log from a real machine
+   * - The reset value of the two scan-line interrupt registers: both parked at
+       ``0xffffff``, so no line latches a bit until software arms one
+     - *approximation*
+     - A read of ``0x10020`` and ``0x10024`` from a real machine before the
+       PROM writes them
    * - Retrace register bits above 3, its write semantics, whether each
        latched bit is a new edge on line 24, and when bit 1 latches with
        interrupt 1 parked
