@@ -528,6 +528,9 @@ static GlobalProperty visws_compat[] = {
     { ACCEL_CLASS_NAME("tcg"), "thread", "single" },
     /* A turn ended by the kick timer can cut a woken processor's start-up. */
     { ACCEL_CLASS_NAME("tcg"), "rr-kick-period-ns", "1000000000" },
+    /* The PROM parses CPUID[2] as a P6 descriptor list and faults on QEMU's. */
+    { TYPE_X86_CPU, "x-cpuid2-eax", "0x03020101" },
+    { TYPE_X86_CPU, "x-cpuid2-edx", "0x0c040843" },
     { "PIIX4_PM", "memory-hotplug-support", "off" },
     { "PIIX4_PM", "acpi-pci-hotplug-with-bridge-support", "off" },
     { "PIIX4_PM", "acpi-root-pci-hotplug", "off" },
