@@ -263,9 +263,6 @@ static bool sn2_node_check(SGISN2NodeState *s, Error **errp)
         error_setg(errp, "sgi-sn2-node: address-mode %u is above %d",
                    s->address_mode, SN2_SHUB2_MAX_ADDRESS_MODE);
         return false;
-    } else if (s->l1) {
-        error_setg(errp, "sgi-sn2-node: an sgi-shub2 node has no L1 link yet");
-        return false;
     } else if (s->flash_node) {
         error_setg(errp, "sgi-sn2-node: an sgi-shub2 node has no flash store");
         return false;
@@ -543,6 +540,9 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
     };
     s->map = &s->shub2_map;
     qdev_prop_set_uint8(hub, "address-mode", v);
+    if (s->l1) {
+        qdev_prop_set_chr(hub, "chardev", sgi_l1_sn2_link_at(s->l1, s->slab));
+    }
     if (!sysbus_realize(SYS_BUS_DEVICE(hub), errp)) {
         return false;
     }
