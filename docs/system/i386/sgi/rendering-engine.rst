@@ -2,9 +2,9 @@
 
 .. _sgi-visws-rendering-engine:
 
-==============================================
-Rendering engine: packet queue and 2D drawing
-==============================================
+========================================================
+Rendering engine: packet queue, 2D drawing and triangles
+========================================================
 
 Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540.
 
@@ -20,9 +20,9 @@ controller. SGI's Windows NT 4.0 display driver sends every GDI and
 DirectDraw operation to it, so that driver cannot draw one pixel without a
 model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
 the kernel driver maps, the queue the engine walks, the buffers it draws
-into and the 2D operations the display driver uses. The geometry front end,
-lighting, texture filtering, the 3D pixel pipe and video in and out are not
-modelled.
+into, the 2D operations the display driver uses and the unlit 3D path
+(points, lines and triangles with a depth test). Lighting, texture
+filtering, blending, stencil, fog and video in and out are not modelled.
 
 No document describes this block and no public driver drives it, so every
 behaviour here is read from SGI's drivers and none is measured on a
@@ -43,7 +43,10 @@ Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
 only on them is *inferred* at best, whatever the driver code establishes.
 The register and field names are those of the cobalt repository's generated
 definitions, copied into ``rust/sgi-cobalt/src/rendering_engine.rs`` at that
-commit; the link word is its ``node_link`` word, the pixel-pipe mode word its
+commit. The 3D path also draws on ``software/windows/opengl-triangle-path.md``
+(commit ``7b06314``), ``opengl-depth-stencil-fog.md`` (``aae42e1``),
+``opengl-swap-points-formats-faces.md`` (``8a82c9b``) and
+``engine-clip-degenerate-and-line-ends.md`` (``ba21e08``); the link word is its ``node_link`` word, the pixel-pipe mode word its
 ``pixel_pipe_flags`` and a buffer descriptor its ``tlb_desc``.
 
 Window
@@ -184,7 +187,11 @@ texture parameters, stipple, line pattern and repeat, window origin, primitive
 mode, transform flags, scissor), then the bias packet at dword 199, and sets
 cause bit 31 (*approximation*). It leaves the long chain packet alone. The form
 is the model's own, since what the engine saves, and how much of the 208 dwords
-it covers, is *unknown*. 3D state is not kept, so it is not saved.
+it covers, is *unknown*. The model also writes the model-view-projection and
+normal matrices, the viewport, the depth buffer descriptor and the depth test
+word, and the current colour while it is the one written last, so a switch
+keeps them. State of the 3D pixel pipe the model does not apply (lights,
+materials, texture, blend, stencil, fog) is not kept, so it is not saved.
 
 Packets
 =======
@@ -289,7 +296,8 @@ and readbacks send a mask of 0, a *software expectation*). An earlier reading
 had the display driver drawing exactly the rectangles it means to, so that the
 clip never mattered; an NT 4.0 install trace shows fills that run to x 2048
 under a clip of 248 to 513, which only the engine's clip can cut (*inferred*).
-The scissor and the clip IDs are not applied (*approximation*).
+The clip IDs are not applied, and neither is the scissor to a 2D operation
+(*approximation*); the 3D path applies the scissor.
 
 The clip does not cut a flat host buffer. The drivers send its vertices in
 buffer coordinates and mean the whole transfer: a readback batch sends a mask
@@ -364,6 +372,80 @@ no driver decides it for a screen buffer.
        8, 16 and 32 bits.
      - *inferred*
 
+3D drawing
+==========
+
+A primitive goes to the 3D path when its draw flags select a transform
+(bits 31:30), its type is triangles, the depth test is enabled, or it carries
+a colour of its own: a colour in a vertex packet, or the current colour
+(header ``0x09280080``) written after the colour register, with no texture on.
+SGI's display driver sends none of these, so its fills and copies keep the 2D
+rules above (*approximation*: the hardware has no such switch that the
+readings show, and a GL host fill in window coordinates with no depth test,
+no colour packet and a strip or fan type is drawn by the 2D rules). Everything
+below is the model's own reference arithmetic, written at the top of
+``rust/sgi-cobalt/src/draw3d.rs``; no document or measurement gives the
+hardware's, so each item is an *approximation* unless it says otherwise.
+
+What the readings fix (*software expectation*, from the cobalt pages above):
+
+- Draw flags ``00`` send window coordinates, ``10`` clip coordinates for the
+  engine's viewport map and ``11`` object coordinates for the model-view-
+  projection matrix and then the viewport. Only these three are ever written.
+  The matrix is 16 floats column by column, the viewport three scales then
+  three offsets. A vertex packet's instance bits say which of colour, normal,
+  w and texture coordinate it carries, in that order before x and y; port B
+  adds z.
+- The viewport offset carries -1024 and a sub-pixel constant (0.492 in x,
+  0.508 in y), the y scale is negative, and the miniport adds 1024 to the
+  window origin.
+- Bit 12 of the primitive mode word is ``GL_CCW``, bits 13 and 14 cull front
+  and back faces. A strip's alternate triangles run the other way.
+- A depth buffer is 16 bits (a three-bit exponent of leading ones and a
+  13-bit mantissa) or 24 bits (depth in the low three bytes, stencil in the
+  top byte). A clear writes raw words, which the 16-bit read-back does not
+  round-trip.
+
+What the model chooses:
+
+- A missing z is 0 and a missing w is 1 under ``10`` and ``11``; z is not used
+  in window mode without a depth test (*inferred*, from the driver's own
+  ``glVertex2`` handling). The window origin is added after the viewport map
+  (*inferred*: the 1024s cancel only that way). The bias pair is the texture
+  window offset and not in the position chain (*inferred*).
+- A pixel is sampled at its integer coordinate, not at a half: with that
+  convention the 0.492 offset turns the GL pixel ``floor(x)`` into
+  ``round(x - 0.492)``, and a half-pixel convention would shift every image by
+  half a pixel (*inferred*). Coordinates snap to 1/64 pixel, rounding half
+  up. The 2D fan fill above samples at half pixels and keeps doing so, since
+  its trace evidence is for integer coordinates only.
+- Coverage is the edge function with the top-left rule, y down (the 2D
+  rule). Colour and depth interpolate in screen space by the exact edge
+  weights (no perspective correction, whatever w is), a channel rounding half
+  up and depth truncating. Flat shading takes the last vertex.
+- Window z becomes ``z * 0x3fffffff`` and 24-bit depth is that shifted right
+  6, 16-bit depth that shifted right 14 then encoded by truncation, which are
+  the driver's own clear values. A 16-bit fragment is compared with the stored
+  word as a code. Test and write are independent mode bits; a depth test with
+  no buffer of a known format passes and is logged once.
+- A triangle with no area, a vertex whose w is not above zero or a
+  coordinate beyond 32768 pixels, draws nothing. The model does not clip.
+  Pixels left of x 0 or above y 0 or past 4095 are not drawn. The scissor box
+  (maximum corner included) and the window clip rectangles apply to each
+  pixel, and a flat host buffer is not cut by the window clip.
+- A point is the pixel its vertex rounds to. A line is one pixel wide with
+  both end pixels, with colour and depth interpolated along the longer axis.
+  Width above 1, anti-aliasing and line stipple are logged once and ignored.
+- Colour is 8 bits a channel from ``trunc(255 * c + 0.5)``, stored in the
+  buffer's own layout: red in the top byte at 32 bits, 16-bit colour truncated
+  to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
+  drawn.
+
+Blend, alpha test, fog, texture, logic operation, stencil, polygon offset,
+dither, the partial colour mask, polygon stipple and the separate specular
+colour are not modelled: the model draws without them and logs each once
+(``unimplemented: 3D ... is not modelled``).
+
 Reset and migration
 ===================
 
@@ -374,7 +456,7 @@ register, both tables and the vertices of a primitive in progress, and the
 window parameters, as one blob the engine writes and reads. The engine never
 runs between guest accesses, so a stream never holds a half-run node. The
 stream is version 3: the shell's own layout, with the engine's state version
-(1) beside the blob. The layouts before the engine moved behind the shared
+(2) beside the blob. The layouts before the engine moved behind the shared
 engine interface (versions 1 and 2) are refused.
 
 Where the engine lives
@@ -493,9 +575,44 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A guest that sends them; the display driver's copies use whole
        numbers, where the bias makes no difference
-   * - Scissor and clip IDs
+   * - Clip IDs, and the scissor on 2D operations
      - *approximation*
      - A guest that depends on them
+   * - Pixel sampling at integer coordinates, the 1/64 snap rounding half up
+       and top-left ties
+     - *approximation*
+     - The pinning tests in ``tests/raster.rs``; a GL fan of 16 triangles
+       around a point with additive blend writing each covered pixel once, and
+       pixel captures from a real machine
+   * - Interpolation of colour and depth in screen space with exact integer
+       weights, rounding half up (depth truncated), no perspective correction
+     - *approximation*
+     - Pinning tests on gradients; a textured plane receding to 10:1, and
+       whether the engine corrects colour for w
+   * - Flat colour from the last vertex; which colour register a primitive
+       with no colour packet reads; the rule that sends a primitive to the 3D
+       path
+     - *approximation*
+     - The OpenGL driver's packet streams for flat fills with no depth test; a
+       register that says which colour is current
+   * - No clipping, rejecting a primitive for w at or below zero or a
+       coordinate beyond 32768 pixels
+     - *approximation*
+     - A capture of the engine's own clip, or a guest drawing under the
+       clip-volume hint across the eye plane
+   * - Which winding bit 12 calls front with y down, and each strip triangle
+       judged by its own facing
+     - *inferred*
+     - A GL test with culling on, run under SGI's driver
+   * - 16-bit depth by truncated code, compared as a code; raw clear words not
+       encoded; depth write taken from bit 30 alone
+     - *approximation*
+     - Depth read-back of a cleared buffer; whether a depth store with only
+       the test bit (the driver's ``0x28000000``) writes
+   * - Points and one-pixel lines: Bresenham with both ends, interpolation
+       along the longer axis, width and ends of wide lines
+     - *approximation*, *unknown*
+     - A capture of GL lines; how the engine draws a wide line
    * - Which pixels a fan that is not a rectangle covers
      - *unknown*
      - Pixel captures of GDI polygon fills from a real machine
@@ -518,10 +635,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        returns
      - *unknown*
      - The specification, or a read of the windows on a real machine
-   * - Anything in 3D: geometry, lighting, texturing beyond copies and
-       patterns, blending, depth and stencil, and video in and out
+   * - Lighting, texturing beyond copies and patterns, blending, alpha test,
+       fog, stencil, polygon offset, dither, logic operations and stipple of
+       3D primitives, and video in and out
      - not covered here
-     - A later page
+     - A later page. The 3D path logs each once and ignores it
 
 Tests
 =====
@@ -533,5 +651,9 @@ queue. They also run the shared engine interface's conformance clauses and
 replay a recorded run through the interface and through the bare engine,
 which must store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace
 of a guest run, that test replays it the same way.
-The qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
-memory and checks the buffer, the interrupt line, reset and migration.
+The 3D path has pinning tests for coverage and the edge rule, snapping,
+shading, the viewport and matrix paths, depth in both formats and every
+comparison function, culling, rejects, the scissor and window clip, points
+and lines. The qtest ``sgi-cobalt-engine-test`` drives the device with
+packets in guest memory and checks the buffer, the interrupt line, reset and
+migration, and draws one shaded triangle through the doorbell.
