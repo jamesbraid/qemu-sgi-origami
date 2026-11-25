@@ -71,6 +71,7 @@ struct SGIGr2State {
     QEMUTimer *fifo_fall;
     VMChangeStateEntry *vm_state;
     QemuCond wake;
+    bool bh_pending;
     bool in_pump;
     bool fault_reported;
     unsigned progress;          /* notifications, for the stall limit */
@@ -224,9 +225,12 @@ static void gr2_pump(SGIGr2State *s)
     s->in_pump = false;
 }
 
+/* Under icount each vCPU qemu_bh_schedule() ends the slice: schedule once. */
 static void gr2_kick(SGIGr2State *s)
 {
-    qemu_bh_schedule(s->bh);
+    if (!qatomic_xchg(&s->bh_pending, true)) {
+        qemu_bh_schedule(s->bh);
+    }
 }
 
 static void gr2_notify(void *opaque)
@@ -242,6 +246,7 @@ static void gr2_bh(void *opaque)
 {
     SGIGr2State *s = opaque;
 
+    qatomic_set(&s->bh_pending, false);
     gr2_pump(s);
 }
 
