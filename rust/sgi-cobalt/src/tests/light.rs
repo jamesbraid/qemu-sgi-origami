@@ -90,8 +90,9 @@ struct Lit {
     /// The viewport, and the vertices as x, y, z, w.
     viewport: [f32; 6],
     verts: [[f32; 4]; 3],
-    /// The draw flags, and the pixel to read.
+    /// The draw flags, the pixel-pipe mode word, and the pixel to read.
     flags: u32,
+    pipe: u32,
     at: (u64, u64),
     /// A vector block for light 1 before each vertex.
     vec1: Option<[[f32; 6]; 3]>,
@@ -131,6 +132,7 @@ impl Lit {
                 [2.0, 30.0, 0.0, 1.0],
             ],
             flags: 0x8000_0000,
+            pipe: 0,
             at: (8, 8),
             vec1: None,
             extra: Vec::new(),
@@ -174,7 +176,7 @@ impl Lit {
     /// The pixel `at` after drawing the triangle, front facing or, with its
     /// last two vertices swapped, back facing.
     fn pixel(&self, back_facing: bool) -> u32 {
-        let mut p = setup(FMT32, 0);
+        let mut p = setup(FMT32, self.pipe);
         p.push(H_VIEWPORT);
         p.extend(fl(&self.viewport));
         p.extend([H_FLAGS, self.flags]);
@@ -484,4 +486,16 @@ fn object_coordinates_get_eye_normals_from_the_same_matrix() {
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]));
     assert_eq!(front(&l), front(&clip));
+}
+
+#[test]
+fn separate_specular_adds_the_hosts_secondary_colour_after_the_lighting() {
+    // The driver clears lighting bit 25, sets pixel-pipe bit 17 and sends the
+    // specular sum itself before each vertex.
+    let plain = front(&Lit::new(LIGHT0 | NORMALISE));
+    let mut l = Lit::new(LIGHT0 | NORMALISE);
+    l.pipe = 1 << 17;
+    l.extra = vec![0x190b_1020, 0x2040_6000];
+    assert_eq!(plain, 0x854a_2fff);
+    assert_eq!(front(&l), 0xa58a_8fff);
 }
