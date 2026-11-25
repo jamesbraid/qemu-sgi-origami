@@ -525,7 +525,9 @@ draw-pixels, copy, read-back and glyph blit sets it with the texture bit),
 is never 3D whatever else its mode word keeps, such as a depth test bit or
 transform flags (*approximation*: the hardware has no such switch that the
 readings show, and a GL host fill in window coordinates with no depth test,
-no colour packet and a strip or fan type is drawn by the 2D rules). Everything
+no colour packet and a strip or fan type is drawn by the 2D rules). The route
+is decided at the first vertex after a primitive-mode packet and holds for the
+rest of that primitive. Everything
 below is the model's own reference arithmetic, written at the top of
 ``rust/sgi-cobalt/src/draw3d.rs``; no document or measurement gives the
 hardware's, so each item is an *approximation* unless it says otherwise.
@@ -656,10 +658,11 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
   the readings).
 - With two-sided lighting each vertex is lit twice, with the front material
   and the normal, and with the back material and the reversed normal, and a
-  triangle takes the colour of the side it faces (*inferred*: the readings
-  name only the flag and the two material sets; a buffer pair, not a face, is
-  what "front and back" means in the driver's fill routine, cobalt commit
-  ``8a82c9b``).
+  triangle takes the colour of the side it faces (*unknown*: the readings
+  name only the flag and the two material sets, and cobalt
+  ``opengl-triangle-path`` says what the engine does with the second set
+  is unknown; a buffer pair, not a face, is what "front and back" means in
+  the driver's fill routine, cobalt commit ``8a82c9b``).
 - A diffuse block sent with instance 1, which the driver does only for
   ``glColorMaterial`` of ambient and diffuse, also sets that side's ambient
   colour to its red, green and blue (*inferred*, cobalt ``7b06314``).
@@ -693,8 +696,9 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
      - ``emission_the_host_colour_and_the_alpha_sum_reach_the_colour``; a lit scene with a
        host colour that pushes a channel past 1 under SGI's driver
    * - Two-sided: back material and reversed normal
-     - *inferred*
-     - ``two_sided_lighting_lights_a_back_facing_triangle_with_the_back_material``
+     - *unknown*
+     - ``two_sided_lighting_lights_a_back_facing_triangle_with_the_back_material``;
+       a lit two-sided scene under SGI's driver, or the specification
    * - Instance 1 on a diffuse block sets the ambient colour
      - *inferred*
      - ``instance_one_on_the_diffuse_block_makes_the_ambient_follow_it``
@@ -712,17 +716,21 @@ pixel-pipe mode word bit is set.
   vertex (header ``0x190b1020``, three bytes in bits 31:8, red first) and
   sets this bit with lighting bit 25 clear, which is GL's separate specular
   colour: the engine adds the colour after texturing (*inferred*, cobalt
-  ``opengl-triangle-path.md`` at ``7b06314``). The model interpolates it like
+  ``opengl-triangle-path`` at ``7b06314``). The model interpolates it like
   the colour (flat shading takes the last vertex's) and adds it to red, green
   and blue, each saturating at 255, leaving alpha alone.
-- Fog (bit 21). The driver sends GL's fog factor ``f`` as ``trunc(255 * f)``
-  before each vertex (header ``0x192b2020``; observed ``0xe6``, ``0x99`` and
-  ``0x33`` for 0.9, 0.6 and 0.2) and the fog colour as three bytes in bits
+- Fog (bit 21). The driver sends GL's fog factor ``f`` as a byte before each
+  vertex (header ``0x192b2020``; observed ``0xe6``, ``0x99`` and ``0x33`` for
+  0.9, 0.6 and 0.2) and the fog colour as three bytes in bits
   31:8 (``0x922a4020``), so the engine blends towards the colour as GL does
-  (*inferred*, cobalt ``opengl-depth-stencil-fog.md`` at ``aae42e1``). The
+  (*inferred*, cobalt ``opengl-depth-stencil-fog`` at ``aae42e1``). The
   model interpolates the value in screen space like the colour, even under
   flat shading, and blends red, green and blue as ``(F * c + (255 - F) * fog
-  + 127) / 255``; alpha is not fogged (*approximation*).
+  + 127) / 255``; alpha is not fogged (*approximation*). Open question: the
+  cobalt readings give the byte as ``trunc(255 * f)``, which is ``0xe5`` for
+  0.9, but ``0xe6`` was captured for a linear fog of start 2 and end 12 on a
+  quad at z of -3 (``f`` 0.9), so the driver's rounding on that path is
+  *unknown*. The model takes the byte as sent and does not compute it.
 - Alpha test (bit 22). Header ``0x924a5040``: word 1 holds the channel
   enables in bits 31:28 (the OpenGL driver sends 8, the alpha byte, the
   low byte of the colour) and the comparison in bits 27:25 as the depth test
@@ -779,8 +787,8 @@ pixel-pipe mode word bit is set.
    * - Behaviour
      - Rating
      - Test that fails if it changes
-   * - Fog value is the fog amount of GL's factor (255 is no fog) and blends
-       by the formula above, rounding to the nearest byte, after the sum
+   * - Fog value is GL's fog factor scaled to 0 to 255 (255 is no fog) and
+       blends by the formula above, rounding to the nearest byte, after the sum
      - *approximation*
      - ``fog_blends_the_fog_colour_by_the_interpolated_value``,
        ``the_secondary_colour_is_added_after_the_colour_and_saturates``
@@ -861,7 +869,7 @@ integers only, so that a back end on another processor agrees (*approximation*).
   ``floor(sum(wt * q * (s << mapw)) / sum(wt * q))`` over the vertices, ``wt``
   being the exact edge weights: perspective-correct. A point and a line use
   the same sum with their own weights and always the magnification filter on
-  level 0.
+  the lowest level (word 3, bits 27:24).
 - The level of detail is ``256 * log2(rho)`` less 4096, rounded down, with
   ``rho`` the largest of the four texel steps of the position one pixel along
   x and along y, in Q16. It is worked out only when the filters differ with the
@@ -870,7 +878,12 @@ integers only, so that a back end on another processor agrees (*approximation*).
   highest level, and picks the minification filter's level: the nearest
   integer for the one-level filters, and for the two-level ones the level
   below and the one above, blended by the fraction in eighths of 256, rounded
-  half up. Filters without mipmaps use level 0.
+  half up. Magnification and the filters without mipmaps use the lowest
+  level, which the driver sets to 0 for the filters without mipmaps (cobalt
+  ``textures`` shows it forcing both level limits to 0 there, which it
+  would not need to do if the engine ignored them: *inferred*). What the
+  engine samples when magnifying a mip mapped texture whose lowest level is
+  above 0 is *unknown*.
 - Level k, of ``max(1, size >> k)`` texels a side, is in descriptor
   ``id + min(k, kc)``, with ``kc`` the levels whose longer side is 32 or more.
   A level from ``kc`` on, 16 texels or less on a side, shares that descriptor's
@@ -897,7 +910,9 @@ integers only, so that a back end on another processor agrees (*approximation*).
   the alpha, or for intensity mixes it. Replace takes the texel, keeping the
   fragment's alpha for RGB and luminance. Add sums the colour, saturating,
   and multiplies the alpha; the environment colour the driver sends with it is
-  not used (*unknown*). An alpha texel leaves the fragment's colour alone.
+  not used (*unknown*). Open question: the driver masks that colour by base
+  format for Add (cobalt ``textures.md``), which suggests the engine uses it;
+  the model's behaviour is unchanged. An alpha texel leaves the fragment's colour alone.
 
 Reset and migration
 ===================
@@ -1133,6 +1148,14 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - Pinning tests in ``tests/texture.rs``; a GL test of a receding
        checkerboard, a magnified 2 by 2 texture and mipmap levels in order
        of distance, under SGI's driver
+   * - Coordinate limits of the texture position: the sum is held in 128 bits,
+       and its worst case is between 2^125 and 1.5 times 2^126, depending on
+       the count (an area of 2^47 from vertices 2^23 sixty-fourths of a pixel
+       apart, a 1/w of 2^36, a coordinate of 2^30 shifted by a map size of
+       2^12), under 2^127 by a factor of 2 to 4
+     - *approximation*
+     - Widen the vertex limit, the clamps or the map size only with that
+       sum worked again
    * - Texture borders, a texture of 565 or colour-index texels, YUV texels,
        the ``r`` and ``q`` coordinates, what the ADD function does with the
        environment colour, and a missing middle level
