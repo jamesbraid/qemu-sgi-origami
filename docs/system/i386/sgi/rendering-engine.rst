@@ -799,7 +799,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - What a chain packet does besides loading the chain registers
      - *unknown*
      - The specification
-   * - What the engine saves at the dump offset, and in what form
+   * - What the engine saves at the dump offset, and in what form. The model
+       saves the 2D and geometry registers and none of the lighting run, the
+       light blocks, the fog, blend, colour mask and stencil words or the
+       current normal: with them the 208-dword node would overflow, and an
+       OpenGL context that relies on the engine keeping them across a switch
+       would lose them
      - *approximation*
      - The specification; a capture of a real switch of an OpenGL context
    * - Whether work runs between guest accesses, and how long it takes
