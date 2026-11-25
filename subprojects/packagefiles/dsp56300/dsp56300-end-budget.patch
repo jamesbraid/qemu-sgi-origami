@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -443,6 +443,15 @@ void dsp56300_set_budget_absolute(Dsp56300Jit *dsp, bool on);
+  */
+ void dsp56300_set_fit_budget(Dsp56300Jit *dsp, bool on);
+ 
++/**
++ * From a callback: end the budget `cycles` clocks after the access if that
++ * is sooner, returning from the block after the accessing instruction.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`, with its run live.
++ */
++void dsp56300_end_budget_by(Dsp56300Jit *dsp, int32_t cycles);
++
+ /**
+  * Have `dsp56300_run` store the core's clock at `clock` before each block
+  * or step it dispatches, as `(*base + cycle_count - *base_cc) << 1`, with a
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -581,6 +581,21 @@ unsafe fn end_run(dsp: *mut DspJit) {
+     state.fit_budget = on;
+ }
+ 
++/// From a callback: end the budget `cycles` clocks after the access if that
++/// is sooner, returning from the block after the accessing instruction.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`, with its run live.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_end_budget_by(dsp: *mut DspJit, cycles: i32) {
++    let state = unsafe { &mut *state_of(dsp) };
++    let end = (state.block_cycles as i64 + cycles.max(0) as i64).min(i32::MAX as i64) as i32;
++    if end < state.cycle_budget {
++        state.cycle_budget = end;
++        state.exit_requested = true;
++    }
++}
++
+ /// Have `dsp56300_run` store the core's clock at `clock` before each block
+ /// or step it dispatches, as `(*base + cycle_count - *base_cc) << 1`, with a
+ /// release store. `*base` and `*base_cc` are read at each store, so a
+@@ -1492,6 +1507,49 @@ fn test_interrupt_raised_by_store_taken_promptly() {
+         }
+     }
+ 
++    #[test]
++    fn test_end_budget_by_ends_the_run_after_the_access() {
++        // A store's callback asks for the run to end 3 clocks after it: with
++        // fit budget on, it stops at the first boundary there, not at 1000.
++        use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
++        static DSP: AtomicPtr<DspJit> = AtomicPtr::new(std::ptr::null_mut());
++        static AT: AtomicU32 = AtomicU32::new(0);
++        unsafe extern "C" fn read(_: *mut c_void, _: u32) -> u32 {
++            0
++        }
++        unsafe extern "C" fn write(_: *mut c_void, _: u32, _: u32) {
++            let dsp = DSP.load(Ordering::Relaxed);
++            unsafe {
++                AT.store(dsp56300_cycle_count(dsp) + dsp56300_block_cycles(dsp), Ordering::Relaxed);
++                dsp56300_end_budget_by(dsp, 3);
++            }
++        }
++
++        unsafe {
++            let dsp = make_dsp();
++            DSP.store(dsp, Ordering::Relaxed);
++            (*dsp).state.map.x_regions.push(MemoryRegion {
++                start: 0xFFFF80,
++                end: 0x1000000,
++                kind: RegionKind::Callback {
++                    opaque: std::ptr::null_mut(),
++                    read_fn: read,
++                    write_fn: write,
++                },
++            });
++            dsp56300_set_fit_budget(dsp, true);
++            // Two nops, move x0,x:$ffff80, then nops to the end of P.
++            dsp56300_write_memory(dsp, CMemSpace::P, 2, 0x447000);
++            dsp56300_write_memory(dsp, CMemSpace::P, 3, 0xFFFF80);
++            dsp56300_run(dsp, 1000);
++            let at = AT.load(Ordering::Relaxed);
++            let cc = dsp56300_cycle_count(dsp);
++            assert!(at > 0, "the store did not call out");
++            assert_eq!(cc, at + 3, "access at {at}");
++            dsp56300_destroy(dsp);
++        }
++    }
++
+     #[test]
+     fn test_callbacks_act_through_the_published_run() {
+         // A memory callback and the refill hook reach the running core

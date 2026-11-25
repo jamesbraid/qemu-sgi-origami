@@ -3,7 +3,7 @@
 diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
 --- a/crates/emu/src/jit.rs
 +++ b/crates/emu/src/jit.rs
-@@ -1156,6 +1156,9 @@ impl DspState {
+@@ -1173,6 +1173,9 @@ impl DspState {
                      let can_wake = self.interrupts.takeable(ipl_sr);
                      if can_wake {
                          self.power_state = PowerState::Normal;
@@ -16,9 +16,9 @@ diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
 diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
 --- a/crates/emu/tests/emu/infra.rs
 +++ b/crates/emu/tests/emu/infra.rs
-@@ -3186,3 +3186,26 @@ fn test_fast_interrupt_two_word_instruction_returns() {
-     assert_eq!(s.interrupts.state, InterruptState::None);
-     assert!(s.pc < 0x11);
+@@ -3467,3 +3467,26 @@ fn test_refill_hook_clears_the_idle_record_per_stretch() {
+     assert!(hook.flagged);
+     assert_eq!(s.registers[reg::A0], 1);
  }
 +
 +#[test]

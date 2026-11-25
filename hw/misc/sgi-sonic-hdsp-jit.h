@@ -34,12 +34,24 @@ uint32_t sonic_dsp_jit_idle_period(SonicDspJit *j);
 void sonic_dsp_jit_set_step_below(SonicDspJit *j, int32_t cycles);
 /* Dispatch a block only if its bound fits: a run ends at its deadline. */
 void sonic_dsp_jit_set_fit_budget(SonicDspJit *j, bool on);
+/* In a callback: end the run's stretch @cycles after the access, if sooner. */
+void sonic_dsp_jit_end_budget_by(SonicDspJit *j, int32_t cycles);
 /*
  * Store (*base + cycles - *base_cc) << 1 at @clock before each dispatch; a
  * callback may change *base and *base_cc. Not while the core runs.
  */
 void sonic_dsp_jit_set_clock_pub(SonicDspJit *j, uint64_t *clock,
                                  uint64_t *base, uint32_t *base_cc);
+/*
+ * Past *at, run only through boundaries where a source of level *ipl (below
+ * 0: none) cannot be taken; the clock is as for the clock above. Not while
+ * the core runs.
+ */
+void sonic_dsp_jit_set_irq_gate(SonicDspJit *j, uint64_t *at, int32_t *ipl,
+                                uint64_t *base, uint32_t *base_cc);
+/* At the gate: the clocks of the instruction it stopped after unarbitrated. */
+uint32_t sonic_dsp_jit_gate_owed(SonicDspJit *j);
+void sonic_dsp_jit_take_owed(SonicDspJit *j);
 uint64_t sonic_dsp_jit_steps(SonicDspJit *j);
 /* Compiled blocks dispatched, the run loop's unit of work. */
 uint64_t sonic_dsp_jit_blocks(SonicDspJit *j);
@@ -57,6 +69,7 @@ typedef enum SonicDspJitExit {
     SONIC_DSP_JIT_WAIT,         /* in WAIT, nothing to wake it */
     SONIC_DSP_JIT_STOP,         /* in STOP */
     SONIC_DSP_JIT_HALT,         /* a halt was requested */
+    SONIC_DSP_JIT_GATE,         /* at its gate, where IRQC could be taken */
 } SonicDspJitExit;
 uint32_t sonic_dsp_jit_exit_reason(SonicDspJit *j);
 void sonic_dsp_jit_irq_raise(SonicDspJit *j, uint32_t vector, unsigned ipl,

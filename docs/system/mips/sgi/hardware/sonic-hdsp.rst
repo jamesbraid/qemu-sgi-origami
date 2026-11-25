@@ -2262,11 +2262,22 @@ shared RAM and the timer-1 edge into IRQC by core time instead of by
 host scheduling. Each core runs as a coroutine; before such an access it is
 suspended until every other core has passed the access's time, and the
 engine always resumes the core that is furthest behind, lower-numbered
-cores first on a tie. DSP 3, whose IRQC DSP 0's timer pin drives, does not
-run past DSP 0, nor, while DSP 0 is parked, past a core that could wake it;
-when DSP 3's own write wakes DSP 0, DSP 3 runs on to the end of its stretch
-before the edge reaches it (an *approximation*: the stretch ends at the
-next event of DSP 0 or at the slice's end, so the edge is at most one 100 us
+cores first on a tie. DSP 3, whose IRQC DSP 0's timer pin drives, runs past
+DSP 0, or, while DSP 0 is parked, past a core that could wake it, only
+through instruction boundaries where IRQC cannot be taken: the status
+register's mask is above IRQC's level or IPRC disables it (or selects level
+triggering, which the model does not deliver), and no interrupt is in
+flight. DSP 3's own IPRC write waits like a shared access, so DSP 0's
+earlier edges meet the old setting (``exact/irqc-iprc``). It stops at the
+first boundary past that point where IRQC could be taken, and arbitrates
+there once DSP 0 has passed it, with the edges raised before that
+boundary's instruction began, as a run stopped at DSP 0's bound would; on
+DSP 3 an SR write (a REP of one included) or RTI is a block of its own and a
+block whose first instruction calls out ends after it, so that instruction
+is known (``exact/irqc-gate``). When DSP 3's own write wakes DSP 0, DSP 3
+runs on to the end of its stretch before the edge reaches it (an
+*approximation*: the stretch ends at the next event of DSP 0 or at the
+slice's end, so the edge is at most one 100 us
 slice late, *inferred* from the scheduler; ``exact/dsp3-wake`` measures up to
 761 counts, 19 us, about one 48 kHz frame, as the write's place in the slice
 varies, with DSP 3 spinning busily). A core whose loop changes
@@ -2293,9 +2304,10 @@ stretch that ends at one of them runs a block only when the block's
 longest path fits before the event, and steps the instructions of the one
 that does not, so the event is taken at the first instruction boundary at
 or after its time. A run that ends at the end of a slice, or where DSP 3
-meets DSP 0's bound, ends the same way, so where a run is cut changes
-nothing the guest sees. An inlined DO or REP ends at the last pass that fits,
-short of the instructions after it in the block; a REP stopped that way
+meets DSP 0's bound with IRQC open, ends the same way, so where a run is
+cut changes nothing the guest sees. An inlined DO or REP ends at the last
+pass that fits, short of the instructions after it in the block; a REP
+stopped that way
 finishes from compiled code, its interrupts held as on the part. The
 option does not support migration, because the JIT blocks it, and refuses
 ``x-essi1-chain``. Every access, timer read included, is ordered at the

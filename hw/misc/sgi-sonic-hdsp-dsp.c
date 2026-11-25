@@ -28,6 +28,9 @@
 #define sonic_dsp_jit_clear_idle(...) ((void)0)
 #define sonic_dsp_jit_set_halt(...) ((void)0)
 #define sonic_dsp_jit_set_clock_pub(...) ((void)0)
+#define sonic_dsp_jit_set_irq_gate(...) ((void)0)
+#define sonic_dsp_jit_gate_owed(...) 0u
+#define sonic_dsp_jit_take_owed(...) ((void)0)
 #define sonic_dsp_jit_idle_reads_ram(...) false
 #define sonic_dsp_jit_idle_armed(...) false
 #define sonic_dsp_jit_idle_mark(...) 0u
@@ -188,6 +191,8 @@ static uint32_t dsp_order_read(SonicHDSPDSPState *s, unsigned word);
 static void dsp_order_write(SonicHDSPDSPState *s, unsigned word, uint32_t val);
 static uint64_t dsp_order_park(SonicHDSPDSPState *s);
 static void dsp_exact_timers(SonicHDSPDSPState *s);
+static void dsp_exact_restop(SonicHDSPDSPState *s);
+static uint64_t dsp_exact_timer_due(const SonicHDSPDSPState *s, unsigned n);
 static void dsp_exact_wake_now(SonicHDSPDSPState *s);
 static uint64_t dsp_exact_now(SonicHDSPDSPState *s);
 static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word);
@@ -224,6 +229,8 @@ static void dsp_core_reset(SonicHDSPDSPState *s, uint32_t boot_pc)
     dsp_sched_stop(s);
     s->exact_parked = false;
     s->exact_ev_init = false;
+    s->gate_at = UINT64_MAX;
+    s->gate_held = s->gate_owed = s->gate_late = false;
     s->mail_n = 0;
     s->irq_key = 0;
 #ifdef CONFIG_DSP56300_JIT
@@ -1041,6 +1048,9 @@ static void essi_write(SonicHDSPDSPState *s, unsigned n, unsigned off,
                       "offset 0x%x\n", s->index, n, off);
         break;
     }
+    if (off == 0x5 || off == 0x6) {
+        dsp_exact_restop(s);        /* a port started here slots from here */
+    }
     dsp_update_irqs(s);
     dma_service(s);
 }
@@ -1236,6 +1246,15 @@ static void dsp_irq_pin_edge(SonicHDSPDSPState *s, unsigned pin)
     dsp_irq_raise(s, 0x10 + 2 * pin, (field & 3) - 1);
 }
 
+/* The level IRQC's edges are raised at, or -1: what DSP 3's gate weighs. */
+static void dsp_gate_ipl(SonicHDSPDSPState *s)
+{
+    unsigned field = (s->ipr_c >> 6) & 7;
+
+    qatomic_set(&s->gate_ipl, (field & 3) && (field & 4) ? (field & 3) - 1 :
+                                                            -1);
+}
+
 /* A timer in GPIO output mode drives its pin from the data bit. */
 static bool timer_tio_level(uint32_t tcsr)
 {
@@ -1376,6 +1395,9 @@ static void timer_write(SonicHDSPDSPState *s, unsigned n, unsigned reg,
         break;
     }
     dsp_update_irqs(s);
+    if (s->exact_running && dsp_exact_timer_due(s, n) != UINT64_MAX) {
+        dsp_exact_restop(s);
+    }
     dma_service(s);
 }
 
@@ -1617,6 +1639,7 @@ static void periph_write(SonicHDSPDSPState *s, uint32_t a, uint32_t val)
         case 0: {
             uint32_t old = d->dcr;
 
+            dsp_exact_timers(s);        /* a timer it waits on counts to now */
             d->dcr = val;
             if ((val & DCR_DE) && !(old & DCR_DE)) {
                 s->dtd &= ~(1u << ch);
@@ -1629,6 +1652,9 @@ static void periph_write(SonicHDSPDSPState *s, uint32_t a, uint32_t val)
                 if (field) {
                     dsp_irq_raise(s, 0x18 + 2 * ch, field - 1);
                 }
+            }
+            if (val & DCR_DE) {
+                dsp_exact_restop(s);    /* a timer request may now be due */
             }
             break;
         }
@@ -1671,7 +1697,12 @@ static void periph_write(SonicHDSPDSPState *s, uint32_t a, uint32_t val)
                       "transmit not modelled\n", s->index);
         return;
     case 0xffffff:
+        /* DSP 3 may be past DSP 0: its earlier edges see the old IRQC. */
+        if (s->index == 3 && !dsp_exact_sync(s)) {
+            return;
+        }
         s->ipr_c = val;
+        dsp_gate_ipl(s);
         dsp_update_irqs(s);
         return;
     case 0xfffffe:
@@ -1699,6 +1730,7 @@ static void dsp_periph_reset(void *opaque)
     SonicHDSPDSPState *s = opaque;
 
     s->ipr_c = s->ipr_p = 0;
+    dsp_gate_ipl(s);
     memset(s->dma, 0, sizeof(s->dma));
     memset(s->timer, 0, sizeof(s->timer));
     s->dtd = 0x3f;
@@ -2201,6 +2233,11 @@ static void dsp_realize(PCIDevice *d, Error **errp)
         sonic_dsp_jit_set_budget_absolute(s->jit, s->hub->dsp_exact);
         /* A run cut anywhere ends where an uncut one passes: same blocks. */
         sonic_dsp_jit_set_fit_budget(s->jit, s->hub->dsp_exact);
+        s->gate_at = UINT64_MAX;
+        if (s->hub->dsp_exact && s->index == 3) {
+            sonic_dsp_jit_set_irq_gate(s->jit, &s->gate_at, &s->gate_ipl,
+                                       &s->run_pos0, &s->run_cc0);
+        }
         /* The core's registers live in the JIT, outside vmstate. */
         error_setg(&s->migration_blocker, "sgi-sonic-hdsp: dsp-engine=jit "
                    "does not support migration");
@@ -2268,6 +2305,7 @@ static int dsp_post_load(void *opaque, int version_id)
 {
     SonicHDSPDSPState *s = opaque;
 
+    dsp_gate_ipl(s);
     if (s->tx_count > SONIC_DSP_FIFO_DEPTH ||
         s->tx_hold_count > SONIC_DSP_HOLD_DEPTH ||
         s->rx_count > SONIC_DSP_FIFO_DEPTH ||
@@ -2727,31 +2765,35 @@ static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word)
  * a DMA channel, or ~0: a parked core wakes there. Timers count lazily from
  * timer_clk, two clocks to an event.
  */
+/* Timer @n's next compare or overflow that raises or requests anything. */
+static uint64_t dsp_exact_timer_due(const SonicHDSPDSPState *s, unsigned n)
+{
+    const SonicDspTimer *t = &s->timer[n];
+    bool dma = false;
+    uint64_t ev = UINT64_MAX;
+
+    if (!timer_counts(t)) {
+        return UINT64_MAX;      /* no event can come of it */
+    }
+    for (unsigned c = 0; c < SONIC_DSP_NDMA; c++) {
+        dma |= (s->dma[c].dcr & DCR_DE) &&
+               ((s->dma[c].dcr >> 11) & 0x1f) == 0x10 + n;
+    }
+    if ((t->tcsr & TCSR_TCIE) || dma) {
+        ev = ((t->tcpr - t->tcr) & 0xffffff) + 1;
+    }
+    if (t->tcsr & TCSR_TOIE) {
+        ev = MIN(ev, (0xffffff - t->tcr) + 1);
+    }
+    return ev == UINT64_MAX ? ev : s->timer_clk + 2 * ev - s->cyc_rem;
+}
+
 static uint64_t dsp_exact_timer_deadline(const SonicHDSPDSPState *s)
 {
     uint64_t best = UINT64_MAX;
 
     for (unsigned n = 0; n < SONIC_DSP_NTIMER; n++) {
-        const SonicDspTimer *t = &s->timer[n];
-        bool dma = false;
-        uint64_t ev = UINT64_MAX;
-
-        if (!timer_counts(t)) {
-            continue;       /* no event can come of it */
-        }
-        for (unsigned c = 0; c < SONIC_DSP_NDMA; c++) {
-            dma |= (s->dma[c].dcr & DCR_DE) &&
-                   ((s->dma[c].dcr >> 11) & 0x1f) == 0x10 + n;
-        }
-        if ((t->tcsr & TCSR_TCIE) || dma) {
-            ev = ((t->tcpr - t->tcr) & 0xffffff) + 1;
-        }
-        if (t->tcsr & TCSR_TOIE) {
-            ev = MIN(ev, (0xffffff - t->tcr) + 1);
-        }
-        if (ev != UINT64_MAX) {
-            best = MIN(best, s->timer_clk + 2 * ev - s->cyc_rem);
-        }
+        best = MIN(best, dsp_exact_timer_due(s, n));
     }
     return best;
 }
@@ -2873,24 +2915,33 @@ static void dsp_exact_clock_pub(SonicHDSPDSPState *s)
  */
 static int32_t dsp_exact_refill(SonicHDSPDSPState *s)
 {
-    uint64_t pos = dsp_pos(s), nxt;
+    uint64_t pos = dsp_pos(s), nxt, end;
     SonicDspJitExit why = sonic_dsp_jit_exit_reason(s->jit);
 
     qatomic_inc(&s->hub->dsp_refills);
     dsp_exact_tick(s, pos);
     if (why == SONIC_DSP_JIT_IDLE || why == SONIC_DSP_JIT_HALT ||
-        pos >= s->exact_goal) {
+        why == SONIC_DSP_JIT_GATE || pos >= s->exact_goal) {
+        s->gate_held = why == SONIC_DSP_JIT_GATE;
+        if (s->gate_held && sonic_dsp_jit_gate_owed(s->jit)) {
+            s->gate_owed = true;
+            s->gate_prev = pos - sonic_dsp_jit_gate_owed(s->jit);
+        }
         return 0;
     }
+    /* In WAIT or STOP an edge could wake it: its time stops at the gate. */
+    end = MIN(s->exact_goal, MAX(s->gate_at, pos));
     if (why == SONIC_DSP_JIT_STOP) {
-        s->run_pos0 += s->exact_goal - pos;
+        s->run_pos0 += end - pos;
+        s->gate_held = end < s->exact_goal;
         return 0;
     }
     if (why == SONIC_DSP_JIT_WAIT) {
-        nxt = MIN(s->exact_goal, dsp_exact_next_stop(s, pos));
+        nxt = MIN(end, dsp_exact_next_stop(s, pos));
         s->run_pos0 += nxt - pos;
         dsp_exact_tick(s, nxt);
-        if (nxt >= s->exact_goal) {
+        if (nxt >= end) {
+            s->gate_held = end < s->exact_goal;
             return 0;
         }
         pos = nxt;
@@ -2932,8 +2983,13 @@ static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
             break;
         }
         why = sonic_dsp_jit_exit_reason(s->jit);
-        if (why == SONIC_DSP_JIT_HALT || why == SONIC_DSP_JIT_STOP) {
+        if (s->gate_held) {
+            break;              /* until DSP 0 passes it */
+        } else if (why == SONIC_DSP_JIT_HALT || why == SONIC_DSP_JIT_STOP) {
             pos = MAX(pos, s->exact_goal);
+        } else if (why == SONIC_DSP_JIT_IDLE &&
+                   !sonic_dsp_jit_idle_armed(s->jit)) {
+            /* The refill changed a request: run on to arbitrate it. */
         } else if (why == SONIC_DSP_JIT_IDLE &&
                    dsp_exact_loop_read_timer(s)) {
             qatomic_inc(&s->hub->dsp_park_timer_refused);
@@ -2961,6 +3017,7 @@ static void dsp_exact_run(SonicHDSPDSPState *s, uint64_t cycles)
             }
             qatomic_inc(&s->hub->dsp_parks);
             dsp_sched_park(s, pos);
+            pos = s->clk_pos;   /* a wake there may resume it at a later pass */
             break;
         }
     }
@@ -3005,7 +3062,8 @@ static uint64_t sched_unpack(uint64_t pub)
 /*
  * The core's own thread publishes its bound: the earliest clock at which it
  * could next act on a peer. A parked core's is its park_until, lowered to
- * park_pos while it has mail it has not taken.
+ * park_pos while it has mail it has not taken or is still checking, as it
+ * parks, for a write it missed.
  */
 static void dsp_sched_publish(SonicHDSPDSPState *s)
 {
@@ -3028,6 +3086,20 @@ static void dsp_sched_publish(SonicHDSPDSPState *s)
     qemu_spin_unlock(&s->mail_lock);
 }
 
+/* x-dsp-order-hold-ns (test only): hold this thread where a peer may look. */
+static void dsp_hold(SonicHDSPState *h)
+{
+    int64_t until;
+
+    if (!h->order_hold_ns) {
+        return;
+    }
+    until = get_clock() + h->order_hold_ns;
+    while (get_clock() < until) {
+        cpu_relax();
+    }
+}
+
 /*
  * Park, seen by peers on other threads from now. On one thread no peer acts
  * between the core's last resume and its park, so a change to a watched word
@@ -3047,17 +3119,21 @@ static void dsp_sched_park(SonicHDSPDSPState *s, uint64_t pos)
     if (s->watch_all) {
         qatomic_or(&h->io_watch_all, bit);
     }
-    qatomic_store_release(&s->sched_pub, sched_pack(s->park_until, true));
+    /* Bound at pos until it stays parked: peers' threads may end a slice. */
+    qatomic_store_release(&s->sched_pub, sched_pack(pos, true));
     smp_mb();               /* pairs with dsp_exact_wake_word's */
     if (h->order && !s->watch_all) {
         uint64_t at;
 
         /* A writer posting under a word's lock takes this one after it. */
         qemu_spin_unlock(&s->mail_lock);
+        dsp_hold(h);        /* test only: peers read the bound meanwhile */
         at = dsp_order_park(s);
         if (at != UINT64_MAX) {
             qatomic_inc(&h->dsp_word_wakes);
             dsp_exact_wake(s, at, 0);
+        } else {
+            dsp_sched_publish(s);
         }
         return;
     }
@@ -3071,6 +3147,8 @@ static void dsp_sched_park(SonicHDSPDSPState *s, uint64_t pos)
     if (missed) {
         qatomic_inc(&h->dsp_word_wakes);
         dsp_exact_wake(s, pos, 0);
+    } else {
+        dsp_sched_publish(s);
     }
 }
 
@@ -3124,7 +3202,11 @@ dsp_sched_apply_mail(SonicHDSPDSPState *s)
     qatomic_set(&s->mail_n, 0);
     qemu_spin_unlock(&s->mail_lock);
     for (unsigned i = 0; i < n; i++) {
-        if (m[i].word == SONIC_DSP_MAIL_EDGE) {
+        if (m[i].word == SONIC_DSP_MAIL_EDGE && s->gate_owed &&
+            m[i].at > s->gate_prev) {
+            s->gate_late = true;        /* raised after that arbitration */
+            s->gate_late_at = m[i].at;
+        } else if (m[i].word == SONIC_DSP_MAIL_EDGE) {
             s->exact_at = m[i].at;
             dsp_irq_pin_edge(s, 2);
             s->exact_at = 0;
@@ -3276,14 +3358,8 @@ static void dsp_order_lock(SonicHDSPState *h, SonicDspWord *d)
 /* x-dsp-order-hold-ns (test only): widen the step a peer must not split. */
 static void dsp_order_hold(SonicHDSPState *h, SonicDspWord *d)
 {
-    int64_t until;
-
-    if (!h->order_hold_ns || d->state != DSP_WORD_CHECKED) {
-        return;
-    }
-    until = get_clock() + h->order_hold_ns;
-    while (get_clock() < until) {
-        cpu_relax();
+    if (d->state == DSP_WORD_CHECKED) {
+        dsp_hold(h);
     }
 }
 
@@ -3461,8 +3537,9 @@ static uint64_t dsp_order_park(SonicHDSPDSPState *s)
 }
 
 /*
- * DSP 3's IRQC is driven by DSP 0's TIO1: DSP 3 may not pass DSP 0's bound,
- * nor, while DSP 0 is parked, that of a core which could wake it.
+ * DSP 3's IRQC is driven by DSP 0's TIO1: DSP 3 passes DSP 0's bound, or,
+ * while DSP 0 is parked, that of a core which could wake it, only while IRQC
+ * cannot be taken (the JIT's gate).
  */
 static uint64_t dsp_sched_limit(const SonicHDSPDSPState *s)
 {
@@ -3494,9 +3571,12 @@ static void coroutine_fn dsp_sched_co(void *opaque)
     SonicHDSPDSPState *s = opaque;
 
     while (!s->sched_quit) {
-        uint64_t target = MIN(s->hub->exact_target, dsp_sched_limit(s));
+        uint64_t target = s->hub->exact_target, lim = dsp_sched_limit(s);
 
-        if (!s->exact_parked && s->clk_pos < target) {
+        s->gate_at = lim < target ? lim : UINT64_MAX;
+        if (!s->exact_parked && s->clk_pos < target &&
+            (s->clk_pos < lim || !s->gate_held)) {
+            s->gate_held = false;
             dsp_exact_run(s, target - s->clk_pos);
         }
         if (!s->sched_quit) {
@@ -3542,6 +3622,25 @@ static void dsp_sched_parked(SonicHDSPDSPState *s)
     }
 }
 
+/*
+ * DSP 0 has passed where DSP 3 stopped at its gate: arbitrate there with the
+ * edges raised before its last instruction, then raise the later one.
+ */
+static void dsp_gate_resolve(SonicHDSPDSPState *s)
+{
+    if (!s->gate_owed) {
+        return;
+    }
+    s->gate_owed = false;
+    sonic_dsp_jit_take_owed(s->jit);
+    if (s->gate_late) {
+        s->gate_late = false;
+        s->exact_at = s->gate_late_at;
+        dsp_irq_pin_edge(s, 2);
+        s->exact_at = 0;
+    }
+}
+
 /* Act for @s at its bound: its parked event, or its run until it yields. */
 static void dsp_sched_act(SonicHDSPDSPState *s)
 {
@@ -3554,6 +3653,7 @@ static void dsp_sched_act(SonicHDSPDSPState *s)
     }
     if (!s->sched_wait) {
         dsp_sched_take_mail(s);
+        dsp_gate_resolve(s);
     }
     if (!s->sched_co) {
         s->sched_co = qemu_coroutine_create(dsp_sched_co, s);
@@ -3689,7 +3789,7 @@ static void dsp_sched_work(SonicHDSPState *h, unsigned cores,
                     continue;
                 }
                 at = s->clk_pos;
-                ready = at < dsp_sched_limit(s);
+                ready = !s->gate_held || at < dsp_sched_limit(s);
             }
             busy = true;
             if (ready && (!best || at < bb)) {
@@ -3736,6 +3836,12 @@ static void dsp_sched_run(SonicHDSPState *h, uint64_t target)
     dsp_sched_work(h, h->dsp_workers > 1 ? h->workers[0].cores : ~0u, target);
     while (qatomic_load_acquire(&h->workers_busy)) {
         dsp_sched_pause(&spins);
+    }
+    for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
+        if (h->dsp[n] && h->dsp[n]->gate_owed) {
+            dsp_sched_take_mail(h->dsp[n]);
+            dsp_gate_resolve(h->dsp[n]);    /* every edge before it is in */
+        }
     }
     if (qatomic_xchg(&h->xint_deferred, false)) {
         sonic_hdsp_update_irq(h);
@@ -3854,6 +3960,20 @@ static void dsp_workers_stop(SonicHDSPState *h)
     }
     g_free(h->workers);
     h->workers = NULL;
+}
+
+/* A timer write can bring the core's next event before its stretch's end. */
+static void dsp_exact_restop(SonicHDSPDSPState *s)
+{
+#ifdef CONFIG_DSP56300_JIT
+    if (s->exact_running && s->in_access) {
+        uint64_t now = dsp_pos(s);
+
+        sonic_dsp_jit_end_budget_by(s->jit,
+                                    MIN(dsp_exact_segment(s, now) - now,
+                                        INT32_MAX));
+    }
+#endif
 }
 
 /* Timers are counted lazily: up to the core's time when one is touched. */
