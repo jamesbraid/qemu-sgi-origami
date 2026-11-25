@@ -160,6 +160,7 @@ Storage and buses
    hardware/aic7880
    hardware/lucent-ohci
    hardware/nec-usb-hcd
+   hardware/mptsas1064
    hardware/tsb12lv22
 
 Graphics

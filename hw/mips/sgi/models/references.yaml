@@ -264,6 +264,14 @@ documents:
     rights: published
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/4000/007-4653-001/pdf/007-4653-001.pdf
+  007-4790-001:
+    title: "SGI Altix 330 System User's Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/4000/007-4790-001/pdf/007-4790-001.pdf
   007-4643-003:
     title: "Silicon Graphics Tezro Visual Workstation Hardware User's Guide Rackmount Configuration"
     publisher: Silicon Graphics

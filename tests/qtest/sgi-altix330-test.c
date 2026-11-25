@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * Altix 330 tests: the module's node, L1 and empty PIC, started with no
- * firmware. Test bytes are never executed.
+ * Altix 330 tests: the module's node, L1 and PIC with its SAS controller,
+ * started with no firmware. Test bytes are never executed.
  */
 
 #include "qemu/osdep.h"
@@ -30,6 +30,21 @@
 
 #define UART_GLOBAL 0xffed40000ULL
 #define UART_LSR 0x28
+
+/* The SAS controller is device 1 of head 0; BAR 1 is placed at PCI 0x100000. */
+#define SAS_CFG PIC_CFG(0, 1)
+#define SAS_BAR 0x100000
+#define SAS_MMIO (PIC_WIDGET + 0x200000 + SAS_BAR)
+#define PIC_STATUS (PIC_WIDGET + 0x100)
+#define MPT_DOORBELL 0x00
+#define MPT_INT_STATUS 0x30
+#define MPT_INT_MASK 0x34
+#define MPT_REQUEST_FIFO 0x40
+#define MPT_REPLY_FIFO 0x44
+#define MPT_STATE_MASK 0xf8000000
+#define MPT_STATE_READY 0x10000000
+#define MPT_STATE_OPERATIONAL 0x20000000
+#define MPT_HANDSHAKE 0x42000000
 
 static char *tmp_dir;
 
@@ -160,7 +175,7 @@ static void test_l1_identity(void)
     qtest_quit(qts);
 }
 
-/* Both PCI buses of the PIC are empty: every configuration read is all ones. */
+/* Only the SAS controller is fitted: every other function reads all ones. */
 static void test_pic_buses_are_empty(void)
 {
     QTestState *qts = altix330_start("");
@@ -171,12 +186,382 @@ static void test_pic_buses_are_empty(void)
             for (unsigned function = 0; function < 8; function++) {
                 uint64_t cfg = PIC_CFG(head, device) + function * 0x100;
 
+                if (head == 0 && device == 1 && function == 0) {
+                    continue;
+                }
                 g_assert_cmphex(qtest_readw(qts, cfg), ==, 0xffff);
                 g_assert_cmphex(qtest_readl(qts, cfg), ==, 0xffffffff);
             }
         }
     }
     assert_running(qts);
+    qtest_quit(qts);
+}
+
+static uint32_t sas_rd(QTestState *qts, unsigned reg)
+{
+    return qtest_readl(qts, SAS_MMIO + reg);
+}
+
+static void sas_wr(QTestState *qts, unsigned reg, uint32_t value)
+{
+    qtest_writel(qts, SAS_MMIO + reg, value);
+}
+
+static void sas_enable(QTestState *qts, bool bus_master)
+{
+    qtest_writel(qts, SAS_CFG + 0x14, SAS_BAR);
+    qtest_writel(qts, SAS_CFG + 4, bus_master ? 6 : 2);
+}
+
+/*
+ * Send @n request words over the doorbell and read the reply's halfwords into
+ * @reply; return how many. The reply's third byte is its length in dwords.
+ */
+static unsigned sas_handshake(QTestState *qts, const uint32_t *words,
+                              unsigned n, uint16_t *reply)
+{
+    unsigned size = 2;
+
+    sas_wr(qts, MPT_INT_STATUS, 0);
+    sas_wr(qts, MPT_DOORBELL, MPT_HANDSHAKE | (n << 16));
+    g_assert_cmphex(sas_rd(qts, MPT_INT_STATUS) & 1, ==, 1);
+    g_assert_cmphex(sas_rd(qts, MPT_DOORBELL) & 0x08000000, ==, 0x08000000);
+    sas_wr(qts, MPT_INT_STATUS, 0);
+    for (unsigned i = 0; i < n; i++) {
+        sas_wr(qts, MPT_DOORBELL, words[i]);
+    }
+    for (unsigned i = 0; i < size; i++) {
+        reply[i] = sas_rd(qts, MPT_DOORBELL) & 0xffff;
+        if (i == 1) {
+            size = (reply[1] & 0xff) * 2;
+        }
+        sas_wr(qts, MPT_INT_STATUS, 0);
+    }
+    /* The IOC closes the handshake with one more event. */
+    g_assert_cmphex(sas_rd(qts, MPT_INT_STATUS) & 1, ==, 1);
+    sas_wr(qts, MPT_INT_STATUS, 0);
+    g_assert_cmphex(sas_rd(qts, MPT_DOORBELL) & 0x08000000, ==, 0);
+    return size;
+}
+
+static uint32_t reply32(const uint16_t *reply, unsigned byte)
+{
+    return reply[byte / 2] | (uint32_t)reply[byte / 2 + 1] << 16;
+}
+
+/* Reply halfword n is byte 2n of the reply struct in hw/scsi/mpi.h. */
+static void sas_facts(QTestState *qts, uint16_t *reply)
+{
+    const uint32_t request[3] = { 0x03000000, 0, 0x1234 };
+
+    g_assert_cmpuint(sas_handshake(qts, request, 3, reply), ==, 40);
+    g_assert_cmphex(reply[1] >> 8, ==, 3);
+    g_assert_cmphex(reply32(reply, 8), ==, 0x1234);
+    g_assert_cmphex(reply[7], ==, 0);
+}
+
+static void sas_port_facts(QTestState *qts, unsigned port, uint16_t *reply)
+{
+    const uint32_t request[3] = { 0x05000000, port << 16, 0x4321 };
+
+    g_assert_cmpuint(sas_handshake(qts, request, 3, reply), ==, 20);
+    g_assert_cmphex(reply32(reply, 8), ==, 0x4321);
+}
+
+/*
+ * Let widget 15 write node memory: entries 1 and 2 of head 0's table map PCI
+ * 0x40001000 and 0x40002000 to node memory 0x300000 and 0x301000.
+ */
+static void sas_map_node_memory(QTestState *qts)
+{
+    qtest_writeq(qts, SHUB_LOCAL_MMR + 0x1c00118ULL, 0xff01);
+    qtest_writeq(qts, PIC_WIDGET + 0x20, 15);
+    qtest_writeq(qts, PIC_WIDGET + 0x10000 + 8, 0x300000 | 1);
+    qtest_writeq(qts, PIC_WIDGET + 0x10000 + 16, 0x301000 | 1);
+}
+
+/* Read a configuration page over the doorbell into node memory 0x300000. */
+static void sas_config_read(QTestState *qts, uint8_t type, uint8_t number,
+                            uint8_t ext_type, uint32_t address,
+                            uint8_t *page, unsigned len)
+{
+    const uint32_t request[10] = {
+        0x04000001, ext_type << 16, 0x55, 0, 0, type << 24 | number << 16,
+        address, 0xd1000000 | len, 0x40001000, 0
+    };
+    uint16_t reply[256];
+
+    sas_handshake(qts, request, 10, reply);
+    g_assert_cmphex(reply[7], ==, 0);
+    qtest_memread(qts, 0x300000, page, len);
+}
+
+/* The Linux driver reads 1000:0050 and one function of the SCSI class. */
+static void test_sas_pci_config(void)
+{
+    QTestState *qts = altix330_start("");
+    uint32_t reg;
+
+    g_assert_cmphex(qtest_readl(qts, SAS_CFG), ==, 0x00501000);
+    reg = qtest_readl(qts, SAS_CFG + 8);
+    g_assert_cmphex(reg >> 8, ==, 0x010000);
+    /* The revision and subsystem ids are the model's choices, pinned. */
+    g_assert_cmphex(reg & 0xff, ==, 0x04);
+    g_assert_cmphex(qtest_readl(qts, SAS_CFG + 0x2c), ==, 0xffffffff);
+    /* INTA, and not a multifunction header. */
+    g_assert_cmphex((qtest_readl(qts, SAS_CFG + 0x3c) >> 8) & 0xff, ==, 1);
+    g_assert_cmphex((qtest_readl(qts, SAS_CFG + 0xc) >> 16) & 0x80, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SAS_CFG + 0x100), ==, 0xffffffff);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+static uint32_t sas_bar_size(QTestState *qts, unsigned reg, uint32_t is_io)
+{
+    uint32_t mask;
+
+    qtest_writel(qts, SAS_CFG + reg, 0xffffffff);
+    mask = qtest_readl(qts, SAS_CFG + reg);
+    qtest_writel(qts, SAS_CFG + reg, 0);
+    g_assert_cmphex(mask & 1, ==, is_io);
+    return ~(mask & ~0xfu) + 1;
+}
+
+/*
+ * BAR 1 holds the registers, up to RequestHiPriFifo at 0x48. The sizes are
+ * the model's choices, pinned.
+ */
+static void test_sas_memory_bar(void)
+{
+    QTestState *qts = altix330_start("");
+
+    g_assert_cmphex(sas_bar_size(qts, 0x10, 1), ==, 0x100);
+    g_assert_cmphex(sas_bar_size(qts, 0x14, 0), ==, 0x4000);
+    g_assert_cmphex(sas_bar_size(qts, 0x18, 0), ==, 0x10000);
+    sas_enable(qts, false);
+    sas_wr(qts, 0x48, 0);
+    g_assert_cmphex(sas_rd(qts, 0x48), ==, 0);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+/* MakeIocReady continues at once from READY with the doorbell idle. */
+static void test_sas_ready_at_power_up(void)
+{
+    QTestState *qts = altix330_start("");
+
+    sas_enable(qts, false);
+    g_assert_cmphex(sas_rd(qts, MPT_DOORBELL) & MPT_STATE_MASK, ==,
+                    MPT_STATE_READY);
+    g_assert_cmphex(sas_rd(qts, MPT_INT_STATUS), ==, 0);
+    /* Nothing is queued: the reply FIFO reads all ones. */
+    g_assert_cmphex(sas_rd(qts, MPT_REPLY_FIFO), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+/* What the driver checks in IOCFacts before it will use the part. */
+static void test_sas_ioc_facts(void)
+{
+    QTestState *qts = altix330_start("");
+    uint16_t reply[256];
+
+    sas_enable(qts, false);
+    sas_facts(qts, reply);
+    g_assert_cmpuint(reply[1] & 0xff, >, 6);
+    g_assert_cmpuint(reply[11] & 0xff, !=, 0);
+    g_assert_cmphex((reply[11] >> 8) & 1, ==, 0);
+    g_assert_cmpuint(reply[13], !=, 0);
+    g_assert_cmpuint(reply[18], !=, 0);
+    g_assert_cmpuint(reply[15] & 0x0f00, <=, 0x0300);
+    /* The model never decodes RequestHiPriFifo, so it must not claim it. */
+    g_assert_cmphex(reply32(reply, 0x34) & 1, ==, 0);
+    qtest_quit(qts);
+}
+
+/* Every port the part reports answers, as an initiator with a SCSI id. */
+static void test_sas_port_facts(void)
+{
+    QTestState *qts = altix330_start("");
+    uint16_t reply[256], facts[256];
+
+    sas_enable(qts, false);
+    sas_facts(qts, facts);
+    for (unsigned port = 0; port < (facts[19] & 0xff); port++) {
+        sas_port_facts(qts, port, reply);
+        g_assert_cmphex(reply[10] >> 8, ==, 0x30);
+        g_assert_cmpuint(reply[12], !=, 0);
+        g_assert_cmphex(reply[13] & 0x0e, ==, 0x08);
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * The model's values where the 330 differs or none is known. A change here is
+ * the departures moving; the page lists each.
+ */
+static void test_sas_model_departures(void)
+{
+    QTestState *qts = altix330_start("");
+    uint16_t reply[256], facts[256];
+
+    sas_enable(qts, false);
+    sas_facts(qts, facts);
+    g_assert_cmpuint(facts[19] & 0xff, ==, 8);
+    g_assert_cmphex(facts[15], ==, 0x2102);
+    g_assert_cmphex(reply32(facts, 0x38), ==, 0x01329200);
+    g_assert_cmpuint(facts[18], ==, 128);
+    g_assert_cmphex(facts[0], ==, 0x0105);
+    g_assert_cmphex(facts[10] & 0xff, ==, 0x22);
+    g_assert_cmpuint(facts[11] & 0xff, ==, 13);
+    g_assert_cmpuint(facts[12], ==, 128);
+    g_assert_cmpuint(facts[13], ==, 128);
+    sas_port_facts(qts, 0, reply);
+    g_assert_cmpuint(reply[11], ==, 8);
+    g_assert_cmpuint(reply[12], ==, 8);
+    /* Port 8 is past the eight ports and answers with no port type. */
+    sas_port_facts(qts, 8, reply);
+    g_assert_cmphex(reply[10] >> 8, ==, 0);
+    g_assert_cmphex(reply[13], ==, 0);
+    qtest_quit(qts);
+}
+
+#define MPT_INFO_END_DEVICE_SSP 0x401   /* end device, SSP target */
+
+/*
+ * Configuration pages as the model serves them: eight phys, an SSP disk
+ * where the 330's is SATA, the parent's strings and a QEMU-OUI SAS address.
+ */
+static void test_sas_config_pages(void)
+{
+    QTestState *qts = altix330_start(
+        "-drive if=scsi,index=0,driver=null-co,size=1048576");
+    static const struct {
+        unsigned offset, width;
+        const char *text;
+    } strings[] = {
+        { 4, 16, "QEMU MPT Fusion" }, { 20, 8, "2.5" },
+        { 28, 16, "QEMU MPT Fusion" }, { 44, 16, "QEMU" },
+        { 60, 16, "0000111122223333" },
+    };
+    uint8_t page[256];
+
+    sas_enable(qts, true);
+    sas_map_node_memory(qts);
+    /* SAS IO Unit page 0: NumPhys at byte 12, then 16-byte phy entries. */
+    sas_config_read(qts, 0x0f, 0, 0x10, 0, page, 144);
+    g_assert_cmpuint(page[12], ==, 8);
+    g_assert_cmphex(ldl_le_p(page + 16 + 4), ==, MPT_INFO_END_DEVICE_SSP);
+    g_assert_cmpuint(page[16 + 7 * 16], ==, 7);
+    /* SAS Device page 0 of target 0: DeviceInfo at byte 28. */
+    sas_config_read(qts, 0x0f, 0, 0x12, 1 << 28, page, 36);
+    g_assert_cmphex(ldl_le_p(page + 28), ==, MPT_INFO_END_DEVICE_SSP);
+    sas_config_read(qts, 0x09, 0, 0, 0, page, 76);
+    for (unsigned i = 0; i < ARRAY_SIZE(strings); i++) {
+        /* The terminator too, unless the string fills its field. */
+        size_t n = MIN(strlen(strings[i].text) + 1, strings[i].width);
+
+        g_assert_cmpmem(page + strings[i].offset, n, strings[i].text, n);
+    }
+    /* Manufacturing page 5: QEMU's OUI with bus, slot and function. */
+    sas_config_read(qts, 0x09, 5, 0, 0, page, 24);
+    g_assert_cmphex(ldq_le_p(page + 4) >> 36, ==, 0x3525400);
+    g_assert_cmphex(ldq_le_p(page + 4) & 0xffff, ==, 0x0100);
+    qtest_quit(qts);
+}
+
+/* A request frame in node memory is answered in the frame the driver gave. */
+static void test_sas_reply_frame_written_back(void)
+{
+    QTestState *qts = altix330_start("");
+    const uint32_t init[11] = { 0x02000004, (8 << 8) | (1 << 16), 0x77, 0x50 };
+    uint16_t reply[256];
+    uint8_t frame[0x50] = { 0 };
+
+    sas_enable(qts, true);
+    sas_map_node_memory(qts);
+    sas_handshake(qts, init, 11, reply);
+    g_assert_cmphex(sas_rd(qts, MPT_DOORBELL) & MPT_STATE_MASK, ==,
+                    MPT_STATE_OPERATIONAL);
+
+    sas_wr(qts, MPT_REPLY_FIFO, 0x40001000);
+    frame[3] = 3;
+    stl_le_p(frame + 8, 0x5678);
+    qtest_memwrite(qts, 0x301000, frame, 12);
+    memset(frame, 0, sizeof(frame));
+    sas_wr(qts, MPT_REQUEST_FIFO, 0x40002000);
+    /* An address reply: bit 31 and the frame's address shifted right by one. */
+    g_assert_cmphex(sas_rd(qts, MPT_REPLY_FIFO), ==, 0xa0000800);
+    qtest_memread(qts, 0x300000, frame, sizeof(frame));
+    g_assert_cmpuint(frame[3], ==, 3);
+    g_assert_cmphex(ldl_le_p(frame + 8), ==, 0x5678);
+    g_assert_cmphex(sas_rd(qts, MPT_REPLY_FIFO), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+/* INTA of device 1 reaches PIC input 0, as the PROM's rule has it. */
+static void test_sas_interrupt_reaches_pic(void)
+{
+    QTestState *qts = altix330_start("");
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    sas_enable(qts, false);
+    g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 0);
+    /* Unmask the doorbell interrupt, then start a handshake to raise it. */
+    sas_wr(qts, MPT_INT_MASK, 0);
+    sas_wr(qts, MPT_DOORBELL, MPT_HANDSHAKE | (3 << 16));
+    g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 1);
+    sas_wr(qts, MPT_INT_STATUS, 0);
+    /* The status is latched: a clear write re-latches it from the pin. */
+    qtest_writeq(qts, PIC_WIDGET + 0x110, 0xff);
+    g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 0);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+static void test_sas_interrupt_masked(void)
+{
+    QTestState *qts = altix330_start("");
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    sas_enable(qts, false);
+    g_assert_cmphex(sas_rd(qts, MPT_INT_MASK), ==, 9);
+    sas_wr(qts, MPT_DOORBELL, MPT_HANDSHAKE | (3 << 16));
+    g_assert_cmphex(sas_rd(qts, MPT_INT_STATUS) & 1, ==, 1);
+    g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 0);
+    sas_wr(qts, MPT_INT_MASK, 0);
+    g_assert_cmphex(qtest_readq(qts, PIC_STATUS) & 0xff, ==, 1);
+    qtest_quit(qts);
+}
+
+/* The legacy -drive if=scsi lands on the controller's bus. */
+static void test_sas_scsi_drive(void)
+{
+    QTestState *qts = altix330_start(
+        "-drive if=scsi,index=0,driver=null-co,size=1048576");
+    g_autofree char *tree = qtest_hmp(qts, "info qtree");
+    g_auto(GStrv) lines = g_strsplit(tree, "\n", -1);
+    int sas = -1, bus = -1;
+    bool found = false;
+
+    /* The qtree nests by indentation: the disk must sit under the SAS bus. */
+    for (unsigned i = 0; lines[i]; i++) {
+        int indent = strspn(lines[i], " ");
+        const char *text = g_strchomp(lines[i]) + indent;
+
+        sas = indent <= sas ? -1 : sas;
+        bus = indent <= bus ? -1 : bus;
+        if (g_str_has_prefix(text, "dev: mptsas1064,")) {
+            sas = indent;
+        } else if (sas >= 0 && indent == sas + 2 &&
+                   !strcmp(text, "bus: scsi.0")) {
+            bus = indent;
+        } else if (bus >= 0 && indent == bus + 2 &&
+                   g_str_has_prefix(text, "dev: scsi-hd,")) {
+            found = true;
+        }
+    }
+    g_assert_true(found);
     qtest_quit(qts);
 }
 
@@ -342,6 +727,22 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330/l1/identity", test_l1_identity);
     qtest_add_func("/sgi-altix330/pic/buses-are-empty",
                    test_pic_buses_are_empty);
+    qtest_add_func("/sgi-altix330/sas/pci-config", test_sas_pci_config);
+    qtest_add_func("/sgi-altix330/sas/memory-bar", test_sas_memory_bar);
+    qtest_add_func("/sgi-altix330/sas/ready-at-power-up",
+                   test_sas_ready_at_power_up);
+    qtest_add_func("/sgi-altix330/sas/ioc-facts", test_sas_ioc_facts);
+    qtest_add_func("/sgi-altix330/sas/port-facts", test_sas_port_facts);
+    qtest_add_func("/sgi-altix330/sas/model-departures",
+                   test_sas_model_departures);
+    qtest_add_func("/sgi-altix330/sas/reply-frame-written-back",
+                   test_sas_reply_frame_written_back);
+    qtest_add_func("/sgi-altix330/sas/interrupt-reaches-pic",
+                   test_sas_interrupt_reaches_pic);
+    qtest_add_func("/sgi-altix330/sas/config-pages", test_sas_config_pages);
+    qtest_add_func("/sgi-altix330/sas/interrupt-masked",
+                   test_sas_interrupt_masked);
+    qtest_add_func("/sgi-altix330/sas/scsi-drive", test_sas_scsi_drive);
     qtest_add_func("/sgi-altix330/numalink/ports-are-unplugged",
                    test_numalink_ports_are_unplugged);
     qtest_add_func("/sgi-altix330/numalink/port-configuration",
