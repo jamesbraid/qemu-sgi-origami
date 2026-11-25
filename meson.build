@@ -3908,7 +3908,7 @@ if have_sgi_gpu
                   crate_dir / 'Cargo.toml',
                   '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
            env: {'RUST_TEST_THREADS': crate == 'sgi-gpu-core' ? '1' : '8'},
-           suite: ['unit', 'rust'], is_parallel: false,
+           suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
            timeout: 3600)
     endforeach
   endif
