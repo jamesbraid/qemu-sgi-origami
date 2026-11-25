@@ -155,7 +155,7 @@ static void altix330_init(MachineState *machine)
     qdev_prop_set_uint32(l1, "bay", ALTIX330_BAY);
     qdev_prop_set_uint32(l1, "partition", ALTIX330_PARTITION);
     qdev_realize_and_unref(l1, NULL, &error_fatal);
-    /* The node's L1 is released with it, after the SHub has been reset. */
+    /* Registered before the sysbus root, so a reset enters the L1 first. */
     qemu_register_resettable(OBJECT(l1));
 
     node = SGI_SN2_NODE(qdev_new(TYPE_SGI_SN2_NODE));

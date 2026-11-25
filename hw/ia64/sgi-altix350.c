@@ -318,7 +318,7 @@ static DeviceState *altix350_add_l1(Altix350State *s, const char *name,
     qdev_prop_set_uint32(l1, "bay", bay);
     qdev_prop_set_uint32(l1, "partition", ALTIX350_PARTITION);
     qdev_realize_and_unref(l1, NULL, &error_fatal);
-    /* An L1 is released with its node, after the SHub has been reset. */
+    /* Registered before the sysbus root, so a reset enters the L1s first. */
     qemu_register_resettable(OBJECT(l1));
     return l1;
 }
