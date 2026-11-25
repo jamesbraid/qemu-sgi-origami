@@ -69,6 +69,9 @@ fn fog_blends_the_fog_colour_by_the_interpolated_value() {
         draw(FOG, &fog, same([1.0, 0.0, 0.0, 0.5], 0, 128)),
         0xc040_4c80
     );
+    // 127 / 255 is just under half a step and rounds down; adding 128 would round it up.
+    let faint = [127.0 / 255.0, 0.0, 0.0, 0.5];
+    assert_eq!(draw(FOG, &[H_FOG_COLOUR, 0], same(faint, 0, 1)), 0x80);
     // Without the enable bit the value and colour are ignored.
     assert_eq!(draw(0, &fog, same(red, 0, 0)), 0xff00_0080);
 }
