@@ -396,6 +396,43 @@ static void test_fifo_line(void)
     qtest_quit(q);
 }
 
+/* One CPU for both processes defers the main loop, so a stale timer shows. */
+static void test_fifo_line_timer_shared_cpu(void)
+{
+    const unsigned drain_ns = 121;
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-gr2", prom);
+
+#ifdef CONFIG_LINUX
+    cpu_set_t cpu, all;
+
+    g_assert_cmpint(sched_getaffinity(0, sizeof(all), &all), ==, 0);
+    CPU_ZERO(&cpu);
+    CPU_SET(sched_getcpu(), &cpu);
+    g_assert_cmpint(sched_setaffinity(0, sizeof(cpu), &cpu), ==, 0);
+    g_assert_cmpint(sched_setaffinity(qtest_pid(q), sizeof(cpu), &cpu), ==, 0);
+#endif
+    run(q);
+    qtest_clock_timers(q, true);
+    qtest_irq_intercept_out_named(q, "/machine/int2", "sysbus-irq");
+    qtest_writeb(q, INT2_MASK0, 0x01);
+    for (int i = 0; i < 150; i++) {
+        wr(q, FIFO_FULL, 40);
+        for (int j = 0; j < 45; j++) {
+            wr(q, COLOR, 0);
+        }
+        wr(q, FIFO_FULL, 44);
+        qtest_clock_step(q, 2 * drain_ns);
+        g_assert_cmpuint(line0(q), ==, 0);
+        qtest_clock_step(q, 63 * drain_ns);
+    }
+    qtest_quit(q);
+#ifdef CONFIG_LINUX
+    sched_setaffinity(0, sizeof(all), &all);
+#endif
+}
+
 static uint64_t tap_frames(QTestState *q)
 {
     QDict *rsp = qtest_qmp(q, "{'execute': 'qom-get', 'arguments': "
@@ -430,6 +467,41 @@ static uint64_t frames_in_a_second(QTestState *q)
 
     qtest_clock_step(q, 1000000000);
     return tap_frames(q) - before;
+}
+
+/* The line falls on the engine's deadline with no register access at all. */
+static void test_fifo_line_timer(void)
+{
+    const unsigned drain_ns = 121;
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-gr2", prom);
+
+    run(q);
+    qtest_clock_timers(q, true);
+    qtest_irq_intercept_out_named(q, "/machine/int2", "sysbus-irq");
+    qtest_writeb(q, INT2_MASK0, 0x01);
+    wr(q, FIFO_FULL, 40);
+    for (int i = 0; i < 40; i++) {
+        wr(q, COLOR, 0);
+    }
+    /* Only the clock moves from here: no status read arms or pumps. */
+    g_assert_cmpuint(line0(q), ==, 1);
+    qtest_clock_step(q, drain_ns - 1);
+    g_assert_cmpuint(line0(q), ==, 1);
+    qtest_clock_step(q, 1);
+    g_assert_cmpuint(line0(q), ==, 0);
+
+    /* A threshold store that leaves the line up moves the deadline in. */
+    for (int i = 0; i < 6; i++) {
+        wr(q, COLOR, 0);
+    }
+    g_assert_cmpuint(line0(q), ==, 1);
+    wr(q, FIFO_FULL, 44);
+    g_assert_cmpuint(line0(q), ==, 1);
+    qtest_clock_step(q, 2 * drain_ns);
+    g_assert_cmpuint(line0(q), ==, 0);
+    qtest_quit(q);
 }
 
 /* The retrace is 60 Hz until the VC1 is programmed, then the monitor's. */
@@ -835,6 +907,9 @@ int main(int argc, char **argv)
                    test_window_and_option_slots);
     qtest_add_func("/sgi-gr2/gio-interrupts", test_gio_interrupts);
     qtest_add_func("/sgi-gr2/fifo-line", test_fifo_line);
+    qtest_add_func("/sgi-gr2/fifo-line-timer", test_fifo_line_timer);
+    qtest_add_func("/sgi-gr2/fifo-line-timer-shared-cpu",
+                   test_fifo_line_timer_shared_cpu);
     qtest_add_func("/sgi-gr2/retrace-period", test_retrace_period);
     qtest_add_func("/sgi-gr2/retrace-status", test_retrace_status);
     qtest_add_func("/sgi-gr2/graphics-reset", test_graphics_reset);

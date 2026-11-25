@@ -344,6 +344,10 @@ static void gr2_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 
     if (!s->fault_reported && gr2_access(s, true, addr, size * 8, &val)) {
         gr2_after_access(s);
+        /* A store with the line up moves its fall deadline: re-arm at once. */
+        if (iris_engine_irq_levels(s->engine) & IRIS_GR2_IRQ_FIFO) {
+            gr2_pump(s);
+        }
         /* A write may start work; a busy engine is already polled. */
         if (!timer_pending(s->poll)) {
             gr2_kick(s);
