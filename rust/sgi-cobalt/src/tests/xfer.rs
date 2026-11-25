@@ -203,6 +203,16 @@ fn a_read_converts_to_the_hosts_layout_and_depth_words_come_back_raw() {
         &r.ram.bytes[HOST as usize + 4096..][..4],
         &[0x56, 0x34, 0x12, 0x80]
     );
+    // A destination type that is no colour type takes the source word as it is.
+    r.put(1, 0, 0, 0x5a);
+    r.run(&xfer(
+        host_dest(1, 0),
+        FMT8 | FRONT,
+        0,
+        &[],
+        &[[0, 1, 3, 0, 1, 0]],
+    ));
+    assert_eq!(r.ram.bytes[HOST as usize + 3 * 2048], 0x5a);
     assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
 }
 
