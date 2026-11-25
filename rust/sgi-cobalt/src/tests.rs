@@ -1255,6 +1255,46 @@ fn the_doorbell_resumes_at_a_node_that_became_owned() {
 }
 
 #[test]
+fn a_parked_engine_runs_a_node_the_driver_closes_later() {
+    let mut r = Rig::build(true);
+    let a = r.node(&[H_COLOUR, 1], 0);
+    let b = r.node(&[H_COLOUR, 2], 0);
+    let at = POOL as usize + b as usize * 32;
+    r.ram.bytes[at] &= !1;
+    r.start(a);
+    r.e.write(&mut r.ram, CAUSE, 0);
+    // The driver's restart at the node it has not closed yet: no cause, it waits.
+    r.start(b);
+    r.e.poll(&mut r.ram);
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked, r.e.st.colour), (0, 1, 1));
+    // It closes the node with a plain store and rings nothing.
+    r.ram.bytes[at] |= 1;
+    r.e.poll(&mut r.ram);
+    assert!(!r.owned(b));
+    assert_eq!(
+        (r.e.read(CAUSE), r.e.st.parked, r.e.st.colour),
+        (CAUSE_IDLE, 0, 2)
+    );
+    let log = r.ram.trace.take().unwrap().join("\n");
+    assert!(log.contains(&format!("P {b:x}\nN {b:x} ")), "{log}");
+    let (e, _, report) = crate::replay::replay(&log).unwrap();
+    assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
+    assert_eq!(e.st.colour, 2);
+}
+
+#[test]
+fn a_dump_or_a_position_write_ends_the_wait() {
+    for (off, v) in [(CTX_DUMP, 0x1234), (EXEC, 0x40)] {
+        let mut r = Rig::new();
+        r.start(0);
+        r.e.write(&mut r.ram, off, v);
+        r.node(&[H_COLOUR, 1], 0);
+        r.e.poll(&mut r.ram);
+        assert!(r.owned(0) && r.e.st.parked == 0);
+    }
+}
+
+#[test]
 fn the_interrupt_line_follows_cause_and_enable() {
     let mut r = Rig::new();
     r.e.st.cause = CAUSE_PACKET;

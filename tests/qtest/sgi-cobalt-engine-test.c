@@ -32,6 +32,7 @@
 #define LINK_INTERRUPT 2
 #define APERTURE(id) (0x80000000ULL + ((uint64_t)(id) << 24))
 #define POOL_FLUSH 0xc0000000ULL
+#define POLL_NS 100000
 
 static char *tmp_dir;
 static char *log_path;
@@ -468,6 +469,27 @@ static void interrupt_and_chain(void)
     qtest_quit(qts);
 }
 
+/* A start at a node not yet closed waits; a plain store closing it is seen. */
+static void parked_node(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 1, 0, 0, 2, 2);
+
+    qtest_irq_intercept_in(qts, COBALT);
+    buffers(qts);
+    go(qts, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    node(qts, 0, p, n, 0);
+    qtest_clock_step(qts, POLL_NS - 1);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 1);
+    qtest_clock_step(qts, 1);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
+    g_assert_true(qtest_get_irq(qts, LINE));
+    qtest_quit(qts);
+}
+
 static bool log_lacks(const char *text)
 {
     g_autofree char *contents = NULL;
@@ -666,7 +688,7 @@ static void trace_file(void)
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
     /* The guest's writes, the node it queued and where the engine stopped. */
-    g_assert_true(g_str_has_prefix(text, "# sgi-cobalt-engine trace 1\n"));
+    g_assert_true(g_str_has_prefix(text, "# sgi-cobalt-engine trace 2\n"));
     g_assert_nonnull(strstr(text, "\nW 10000 800\n"));
     g_assert_nonnull(strstr(text, "\nN 0 80019 91aa0020 100000 80003020 0 "
                                   "18e84020 21 "));
@@ -758,6 +780,7 @@ int main(int argc, char **argv)
                    textured_quad_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
                    interrupt_and_chain);
+    qtest_add_func("/sgi-cobalt-engine/parked-node", parked_node);
     qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
     qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
     qtest_add_func("/sgi-cobalt-engine/reset", reset);

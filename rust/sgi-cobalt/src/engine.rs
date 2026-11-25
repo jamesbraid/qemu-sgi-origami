@@ -92,11 +92,13 @@ pub struct State {
     pub v3: [[u32; WIN]; 3],
     pub n3: u32,
     pub k3: u32,
+    /// 1 while a start or doorbell waits at a node that is not yet owned.
+    pub parked: u32,
 }
 
 /// Words a snapshot takes.
 pub const STATE_WORDS: usize =
-    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9;
+    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9 + 1;
 
 impl State {
     fn new() -> State {
@@ -156,6 +158,7 @@ impl State {
             v3: [[0; WIN]; 3],
             n3: 0,
             k3: 0,
+            parked: 0,
         }
     }
 
@@ -190,6 +193,7 @@ impl State {
             &mut self.cur_fog,
             &mut self.fog_colour,
             &mut self.cmask,
+            &mut self.parked,
         ];
         v.extend(self.mvp.iter_mut());
         v.extend(self.nmat.iter_mut());
@@ -449,6 +453,7 @@ impl Engine {
             EXEC => {
                 self.st.exec_pos = v >> EXEC_POS_SHIFT;
                 self.st.exec_low = v & 0xfff;
+                self.st.parked = 0;
                 if v & EXEC_START != 0 {
                     self.run(mem);
                 }
@@ -467,6 +472,8 @@ impl Engine {
             CHAIN_THIS => self.st.chain_this = v,
             TEX_ID => self.st.tex_id = v,
             CTX_DUMP => {
+                // The driver reads the dump's bit 31 as "saved and stopped".
+                self.st.parked = 0;
                 self.st.dump = v;
                 self.save_context(mem);
                 self.st.cause |= CAUSE_DUMP_DONE;
@@ -586,8 +593,23 @@ impl Engine {
         }
     }
 
+    /// A parked engine looks at its node again and runs it once it is owned.
+    pub fn poll<M: Memory>(&mut self, mem: &mut M) {
+        let mut w = [0u8; 4];
+        let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
+        if self.st.parked == 0 || !self.pool_read(mem, base, &mut w) || w[0] & 1 == 0 {
+            return;
+        }
+        if mem.tracing() {
+            let line = format!("P {:x}", self.st.exec_pos);
+            self.trace(mem, &line);
+        }
+        self.run(mem);
+    }
+
     fn walk<M: Memory>(&mut self, mem: &mut M) {
         let mut executed = false;
+        self.st.parked = 0;
         for _ in 0..MAX_NODES {
             if self.st.exec_pos == POS_NONE {
                 return;
@@ -605,6 +627,8 @@ impl Engine {
             if link & LINK_OWNED == 0 {
                 if executed {
                     self.st.cause |= CAUSE_IDLE;
+                } else {
+                    self.st.parked = 1;
                 }
                 return;
             }

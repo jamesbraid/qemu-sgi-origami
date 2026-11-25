@@ -17,7 +17,10 @@ use crate::mem::{LogKind, Memory};
 
 const MAGIC: u32 = 0x5442_4f43;
 /// Version of the saved state; the shell's migration stream carries it.
-pub const STATE_VERSION: u32 = 3;
+pub const STATE_VERSION: u32 = 4;
+
+/// How often a parked engine looks at its node again, in virtual ns.
+pub const POLL_NS: u64 = 100_000;
 
 /// The engine's view of one call: guest memory through the bus path, the
 /// trace file and the log.
@@ -55,7 +58,7 @@ impl<M: HostMem> Memory for Guest<'_, M> {
 pub fn open_trace(path: &str) -> std::io::Result<File> {
     let mut file = File::create(path)?;
     // A failure here only loses the header line.
-    let _ = writeln!(file, "# sgi-cobalt-engine trace 1");
+    let _ = writeln!(file, "# sgi-cobalt-engine trace 2");
     Ok(file)
 }
 
@@ -67,6 +70,8 @@ pub struct CobaltEngine<M: HostMem> {
     outbox: Outbox,
     /// The interrupt level as the shell last saw it announced.
     irq: bool,
+    /// When a parked engine next looks at its node.
+    poll_due: Option<u64>,
 }
 
 impl<M: HostMem> CobaltEngine<M> {
@@ -86,6 +91,7 @@ impl<M: HostMem> CobaltEngine<M> {
             fault: OnceLock::new(),
             outbox: Outbox::new(notify),
             irq: false,
+            poll_due: None,
         }
     }
 
@@ -122,6 +128,27 @@ impl<M: HostMem> CobaltEngine<M> {
     fn faulted(&self) -> Option<String> {
         self.fault.get().cloned()
     }
+
+    /// Look again at the node a parked engine waits on.
+    pub fn poll(&mut self) {
+        if self.fault.get().is_none() {
+            self.with_guest(|e, g| e.poll(g));
+            self.sync_irq();
+        }
+    }
+
+    /// Poll when due; the deadline exists only while the engine is parked.
+    fn advance_poll(&mut self, now_ns: u64) {
+        if self.poll_due.is_some_and(|t| now_ns >= t) {
+            self.poll();
+            self.poll_due = None;
+        }
+        if self.fault.get().is_some() || self.eng.st.parked == 0 {
+            self.poll_due = None;
+        } else if self.poll_due.is_none() {
+            self.poll_due = Some(now_ns + POLL_NS);
+        }
+    }
 }
 
 impl<M: HostMem> BoardEngine for CobaltEngine<M> {
@@ -155,12 +182,13 @@ impl<M: HostMem> BoardEngine for CobaltEngine<M> {
         0
     }
 
-    fn advance(&mut self, _now_ns: u64) -> Pump {
+    fn advance(&mut self, now_ns: u64) -> Pump {
         self.outbox.rearm();
+        self.advance_poll(now_ns);
         Pump {
             idle: self.wait_idle(0, 0),
             events: self.outbox.pending(),
-            next_deadline: None,
+            next_deadline: self.poll_due,
             irq_levels: self.irq_levels(),
         }
     }
@@ -263,6 +291,7 @@ impl<M: HostMem> BoardEngine for CobaltEngine<M> {
         });
         self.fault = OnceLock::new();
         self.irq = false;
+        self.poll_due = None;
         self.outbox.clear();
         self.outbox.post(Event::Irq);
         Ok(())

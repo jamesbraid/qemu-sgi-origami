@@ -144,9 +144,20 @@ OpenGL driver restarts it is a *software expectation* (four independent
 readings of the drivers' stop handler, restart, kick and chunk count); which of
 the two causes each stop raises is an *approximation* (bit 30 for the
 interrupt flag, the one that decrements the display driver's chunk count; what
-the two causes tell apart in hardware is *unknown*). It stops without a cause
-when it starts at an unowned node, so a driver that restarts an empty queue
-does not get an interrupt storm (*approximation*). The sync flag is not a stop:
+the two causes tell apart in hardware is *unknown*).
+
+A start at an unowned node raises no cause: the engine waits there and runs
+the node once its owner bit is set, with no further register write. The
+drivers expect this (*inferred*, software expectation): the stop handler
+restarts the engine at the unowned node it stopped at, and the OpenGL driver
+closes its next node with a plain store and asks for no restart unless the
+node before it carried the interrupt flag. Under SGI's OpenGL driver on
+Windows 2000 and NT 4.0 the guest froze with the engine waiting at a node
+the driver had closed in memory (*observed*). The model looks at the waiting
+node's link word again every 100 microseconds of virtual time; how often the
+hardware looks, and what the idle count in ``exec_ctl`` bits 10:0 does, are
+*unknown*, and the period is an *approximation*. A context dump write or a
+write to ``exec_ctl`` ends the wait. The sync flag is not a stop:
 it orders earlier writes before the node's result, which the model gives by
 finishing each node before the next (*approximation*; the drivers send it
 alone only from the occlusion-query routines, which neither wait nor restart
@@ -157,7 +168,8 @@ The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
 owner bit and for the serial it reads from the chain registers, and a model
 that never cleared the bit would hang the driver (*inferred*). The engine
-does not run on its own clock (*approximation*).
+does not run on its own clock, except for the look at a waiting node
+(*approximation*).
 
 A chain packet (header ``0x97000020``, ``0x97000040`` or ``0x97000060``) writes
 its payload to the chain registers: the next position, the node's own
@@ -910,8 +922,11 @@ is a guest write to the window, as hex offset and value. An ``N`` line is a
 node the engine walked: its position, its link word and the packet words
 after the header unit. An ``S`` line is where the engine stopped and the
 cause bits then. A start or doorbell write is followed by its ``N`` lines and
-one ``S`` line. An ``A`` line is a run of CPU window accesses: the window id,
-the 4 KB page of the window as hex, ``R`` or ``W``, the number of accesses and
+one ``S`` line. A ``P`` line, with the position, is a waiting engine that
+found its node owned on its timed look; its ``N`` lines and ``S`` line follow
+it in the same way, and the replay runs the look there. Looks that find
+nothing are not written. An ``A`` line is a run of CPU window accesses: the
+window id, the 4 KB page of the window as hex, ``R`` or ``W``, the number of accesses and
 the bytes they moved. Accesses to one page in one direction are one line, and
 any other line ends the run, so a run still open when QEMU exits is lost. The
 replay skips ``A`` lines. They show whether a guest draws through the windows:
@@ -921,7 +936,8 @@ each write run the offset in the page and the value of its first N writes,
 as ``offset:value`` in hex with the most significant byte first, one digit
 pair for each byte written, for example ``A 2 3 W 128 128 0:ff 1:00``.
 That shows the colours and widths a driver writes. Reads show no values.
-The first line is a comment naming the format version.
+The first line is a comment naming the format version: 2 since ``P`` lines
+were added, and version 1 traces, which have none, replay as before.
 
 Replay a trace with ``scripts/sgi-cobalt-replay.py``, which runs the crate's
 ``replay`` example with cargo (the build image has it):
@@ -952,8 +968,8 @@ for when a stream fails:
   the same position and no cause bits, each after a doorbell ``W 10008``: the
   engine found an unowned node, so the driver and the model disagree on who
   owns it or where the link word is. A guest that waits for an interrupt
-  shows a last ``S`` line with cause ``0``, or an interrupt flag the model
-  did not raise.
+  shows a last ``S`` line with cause ``0`` and no ``P`` line after it, or an
+  interrupt flag the model did not raise.
 - A mismatch line means the replay stopped somewhere the recorded run did not.
   The trace holds what the model did when it was recorded, so a mismatch
   shows that a change to the model altered the queue's behaviour, not that
@@ -992,6 +1008,10 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Whether work runs between guest accesses, and how long it takes
      - *approximation*
      - A measurement on a real machine
+   * - How often a waiting engine looks at its node, and what the idle
+       count in ``exec_ctl`` does
+     - *approximation*, *unknown*
+     - The specification
    * - Pixel order inside a tile and the byte order of 16 and 32-bit pixels
      - *approximation*
      - A frame buffer capture from a real machine
@@ -1124,6 +1144,7 @@ for the byte order of host types, the matrix rounding and clamp, 16-bit and
 32-bit conversion, depth words read and written raw, the three-pass RGB draw,
 the coverage of a copy by two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``
 drives the device with packets in guest memory and checks the buffer, the
-interrupt line, reset and migration, and draws one shaded triangle, one lit
-translucent triangle and the catalogue's textured quad through the doorbell: a
-64 by 64 host image uploaded as 64 textured lines, then a fan sampling it.
+interrupt line, the timed look of a waiting engine, reset and migration, and
+draws one shaded triangle, one lit translucent triangle and the catalogue's
+textured quad through the doorbell: a 64 by 64 host image uploaded as 64
+textured lines, then a fan sampling it.
