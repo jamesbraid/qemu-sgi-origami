@@ -95,6 +95,7 @@ config SGI_INDIGO
     select SGI_BOARD_CDROM
     select WD33C93
     select SGI_LG1
+    imply SGI_GR2
     select SEEQ8003
     select UNIMP
     default y

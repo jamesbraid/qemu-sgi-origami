@@ -637,7 +637,8 @@ Six INT2 lines enter the controller, which forwards each to the CPU
 the forwarding to the interrupt-enable bit of ``cpuctrl0``, but the IRIX 5.3
 graphics start-up clears that bit and still expects INT2's graphics-DMA
 interrupt in the processor's Cause register (*software expectation*: the
-shipped Entry board graphics library, per chips ``platforms/lg1`` at ``dfa44f9``).
+shipped Entry board graphics library, per newport ``cd06ff3``
+``platforms/lg1/prototype-hp2-warning.md``).
 The model has six input lines and six output lines, line *n* to line *n*, and
 forwards them whether the bit is set or not (*approximation*: the two sources
 disagree and the bit is taken to gate only the controller's own bus-error

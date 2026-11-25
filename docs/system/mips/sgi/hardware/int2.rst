@@ -188,15 +188,20 @@ alone.
 Local 1 bit 7 is not a plain level; see :ref:`sgi-int2-port`.
 
 The VME status register shows VME request levels in bits 1 to 7 and, in
-bit 0, the vertical-retrace status, which reads 1 when no retrace
-interrupt is active (*software expectation*, from the graphics driver's
-polling of it). The VME 0 and VME 1 masks are named as the
-gates of local 0 bit 7 and local 1 bit 3 (*software expectation*), but how
-the gate works and whether status bit 0 follows the retrace are *unknown*.
-The model keeps the two masks as latches that gate nothing, lets bit 7 of
-local 0 and bit 3 of local 1 follow their GPIO inputs, and reads bit 0 of
-VME status as 1 until its line is driven low (*approximation*: nothing
-drives it).
+bit 0, the graphics slot's vertical status. Bit 0 reads 1 during vertical
+blanking and 0 while lines are scanned out (*software expectation*, chips
+``f140699c`` ``devices/int2``): the 5.3 retrace handler polls it up to ten
+times, a microsecond apart, for a 1, the 4.0.5D PROM bounds its wait for it at
+20000 polls, and the 4.0.5G PROM's Express test spins on it with no bound. The
+bit stays high for the blanking interval, under 1 ms at 60 Hz (*inferred*: the
+frame's line count is an assumed total). The VME 0 and VME 1 masks are named as
+the gates of local 0 bit 7 and local 1 bit 3 (*software expectation*), but how
+the gate works is *unknown*. The model keeps the two masks as latches that gate
+nothing, lets bit 7 of local 0 and bit 3 of local 1 follow their GPIO inputs,
+and reads bit 0 of VME status as 1 until its line is driven low. The Express
+board drives that line from its retrace tick (:ref:`sgi-gr2-retrace-status`).
+The Entry board does not, so the bit stays at 1 with it, and nothing reads it
+there (*approximation*: whether the board drives the line is *unknown*).
 
 .. _sgi-int2-lines:
 

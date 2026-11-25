@@ -162,3 +162,18 @@ families:
       - {product: entry, name: Entry,
          description: "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits"}
     settings: []
+
+  # The Indigo's Express boards (GR2), which fill the GIO graphics window.
+  - family: gr2
+    device: sgi-gr2
+    name: Express
+    products:
+      - {product: xs24, name: Express XS24,
+         description: "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024"}
+      - {product: xz, name: Express XZ,
+         description: "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024"}
+      - {product: elan, name: Express Elan,
+         description: "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024"}
+      - {product: xs, name: Express XS,
+         description: "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024"}
+    settings: []

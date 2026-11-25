@@ -95,6 +95,12 @@ config SGI_DISPLAY
     bool
     default y if SGI_DEVICES
 
+# The Indigo's Express board: a shell around the GR2 engine (sgi-gr2).
+config SGI_GR2
+    bool
+    depends on HAVE_SGI_GPU
+    select SGI_DISPLAY
+
 config SGI_O2_GBE
     bool
     default y if SGI_DEVICES

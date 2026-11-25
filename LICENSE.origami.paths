@@ -95,6 +95,7 @@ docs/system/mips/sgi/hardware/z85c30.rst
 docs/system/mips/sgi/hardware/dp8573a.rst
 docs/system/mips/sgi/hardware/wd33c93.rst
 docs/system/mips/sgi/hardware/lg1.rst
+docs/system/mips/sgi/hardware/gr2.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
@@ -220,6 +221,7 @@ hw/display/sgi/scanout-test-tap.c
 hw/display/sgi/scanout.c
 hw/display/sgi/sgi-ram.c
 hw/display/sgi-lg1-scanout.c
+hw/display/sgi-gr2.c
 hw/display/sgi/trace-events
 hw/display/sgi/trace.h
 hw/display/sgi/video-file.c
@@ -554,6 +556,7 @@ include/hw/display/sgi/scanout-overlay.h
 include/hw/display/sgi/scanout.h
 include/hw/display/sgi/sgi-ram.h
 include/hw/display/sgi-lg1.h
+include/hw/display/sgi-gr2.h
 include/hw/display/sgi/video-io.h
 include/hw/display/sgi/video-port.h
 include/hw/display/sgi/video-source.h
@@ -1473,6 +1476,7 @@ tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-kbd-mouse-test.c
 tests/qtest/sgi-lg1-test.c
+tests/qtest/sgi-gr2-test.c
 tests/qtest/sgi-mc-test.c
 tests/qtest/sgi-mc-dma-test.c
 tests/qtest/sgi-wd33c93-test.c

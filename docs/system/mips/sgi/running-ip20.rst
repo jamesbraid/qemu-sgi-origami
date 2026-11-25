@@ -9,7 +9,7 @@ The ``indigo-r4000`` machine builds one IP20 board with one R4000 processor,
 main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
 (:doc:`ip20`). It models the memory controller, INT2 and its timer, the first
 HPC1 with its serial controllers, real-time clock, SCSI controller and
-Ethernet controller, and an optional Entry graphics board; the rest of the
+Ethernet controller, and an optional Entry or Express graphics board; the rest of the
 board is logging placeholders. The stock PROM, run by hand, reaches its
 monitor and the standalone shell from a CD-ROM (:ref:`sgi-ip20-firmware`);
 :test:`indigo_prom` starts it to the monitor, with an Entry board as well on the
@@ -57,7 +57,8 @@ boots an IRIX 4.0.5 CD-ROM only with 512-byte blocks::
     -drive file=irix.iso,format=raw,if=none,id=cd,readonly=on \
     -device scsi-cd,bus=scsi.0,scsi-id=4,drive=cd,logical_block_size=512,physical_block_size=512
 
-``-device sgi-lg1`` fits an Entry graphics board (:doc:`hardware/lg1`), and
+``-device sgi-lg1`` fits an Entry graphics board (:doc:`hardware/lg1`),
+``-device sgi-gr2`` an Express board (:doc:`hardware/gr2`), and
 ``-nic user,model=seeq8003`` gives the Ethernet controller a network.
 
 To keep the serial EEPROM in a file, create it with

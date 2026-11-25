@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "b92ce09c293435312de15604bcff80d8c07e000f51777c5afcb8b34b6f49bda6"
+    "ad9b19f883ce429096e7a79f896c19adf4a0c514077637a9e1b51417afd542ac"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1868,7 +1868,7 @@ class FuelTests(unittest.TestCase):
         self.assertEqual(properties, {
             "sgi-odyssey": "x-gpu", "sgi-kona": "x-gpu",
             "sgi-mgras": "x-gpu", "psitech-rad4": None,
-            "ati-r300": "x-gpu", "sgi-lg1": None})
+            "ati-r300": "x-gpu", "sgi-lg1": None, "sgi-gr2": None})
 
     def test_settings_follow_what_each_machine_binds(self):
         """The Bedrock board values are offered only where a Bedrock, an

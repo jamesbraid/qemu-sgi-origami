@@ -1,0 +1,822 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * The Indigo's Express (GR2) board through its GIO graphics window, against
+ * the real engine.
+ */
+#include "qemu/osdep.h"
+#ifdef CONFIG_LINUX
+#include <sched.h>
+#endif
+#include "qemu/bswap.h"
+#include "libqtest.h"
+#include "qobject/qdict.h"
+#include "sgi-launch.h"
+#include "sgi-migrate.h"
+#include "sgi-mc-regs.h"
+
+#define GR2         UINT64_C(0x1f000000)
+#define MC_BASE     UINT64_C(0x1fa00000)
+#define INT2_BASE   UINT64_C(0x1fb801c0)
+#define RAM_BASE    UINT64_C(0x08000000)
+#define PROM_SIZE   524288
+
+#define SHRAM       0x00000
+#define UCODE_READY 0x1fffc
+#define FIFO        0x40000
+#define DATA        0x4077c
+#define INIT        0x40644
+#define COLOR       0x40648
+#define RECTI2D     0x40654
+#define CTX_SAVE    0x40784
+#define CTX_RESTORE 0x40788
+#define CTX_SWITCH  0x407c0
+#define GE_WINDOW   0x68000
+#define GE_REV      0x683f4
+#define HQ          0x6a000
+#define STATUS      (HQ + 0x40)
+#define NUMGE       (HQ + 0x44)
+#define FIN1        (HQ + 0x48)
+#define FIN2        (HQ + 0x4c)
+#define DMASYNC     (HQ + 0x50)
+#define FULL_TMO    (HQ + 0x54)
+#define EMPTY_TMO   (HQ + 0x58)
+#define FIFO_FULL   (HQ + 0x5c)
+#define FIFO_EMPTY  (HQ + 0x60)
+#define GEDMA       (HQ + 0x68)
+#define HQ_GEPC     (HQ + 0x6c)
+#define GEPC        (HQ + 0x70)
+#define UNSTALL     (HQ + 0x78)
+#define PROBE_WORD  (HQ + 0x7c)
+#define REFRESH     (HQ + 0x80)
+#define FIN3        0x6b000
+#define FIN3_ALIAS  (HQ + 0x100)
+#define PORT0       0x6c000
+#define PORT1       0x6c004
+#define PORT2       0x6c008
+#define PORT3       0x6c00c
+
+#define FIN3_BIT    (1u << 0)
+#define FIN2_BIT    (1u << 1)
+#define FIN1_BIT    (1u << 2)
+#define LOWATER     (1u << 13)
+#define CTX_MAGIC   0x474c4358
+
+static char *tmpdir;
+
+static QTestState *start(const char *board, const char *extra)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+
+    return qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S -display none "
+                       "%s %s", prom, board, extra);
+}
+
+/* The engine's threads run only while the machine does. */
+static void run(QTestState *q)
+{
+    qtest_qmp_assert_success(q, "{'execute': 'cont'}");
+}
+
+static void wr(QTestState *q, unsigned off, uint32_t v)
+{
+    qtest_writel(q, GR2 + off, v);
+}
+
+static uint32_t rd(QTestState *q, unsigned off)
+{
+    return qtest_readl(q, GR2 + off);
+}
+
+/* Wait for status bit @bit to be @set; the engine's threads run on. */
+static void wait_status(QTestState *q, uint32_t bit, bool set)
+{
+    for (int i = 0; i < 5000; i++) {
+        if (!!(rd(q, STATUS) & bit) == set) {
+            return;
+        }
+        g_usleep(1000);
+    }
+    g_assert_not_reached();
+}
+
+/* The kernel's microcode start: the program counters, fin2, the class word. */
+static void ucode_start(QTestState *q, uint32_t class)
+{
+    wr(q, GEPC, 0);
+    wr(q, UNSTALL, 0);
+    wr(q, FIN2, 0);
+    wr(q, DATA, class);
+}
+
+static void test_probe(void)
+{
+    static const struct {
+        const char *product;
+        unsigned ges;
+        unsigned port3;
+    } boards[] = {
+        { "xs24", 1, 0x15 }, { "xz", 2, 0x15 }, { "elan", 4, 0x15 },
+        { "xs", 1, 0x3d },
+    };
+
+    for (int b = 0; b < ARRAY_SIZE(boards); b++) {
+        g_autofree char *dev = g_strdup_printf("-device sgi-gr2,product=%s",
+                                               boards[b].product);
+        QTestState *q = start(dev, "");
+        unsigned found = 0;
+
+        g_assert_cmphex(rd(q, PROBE_WORD), ==, 0xdeadbeef);
+        /* The kernel's byte loads, whatever the lane. */
+        g_assert_cmphex(qtest_readb(q, GR2 + PORT0), ==, 0xdd);
+        g_assert_cmphex(qtest_readb(q, GR2 + PORT0 + 1), ==, 0xdd);
+        g_assert_cmphex(qtest_readb(q, GR2 + PORT1), ==, 0x04);
+        g_assert_cmphex(qtest_readb(q, GR2 + PORT2), ==, 0x34);
+        g_assert_cmphex(qtest_readb(q, GR2 + PORT3), ==, boards[b].port3);
+        g_assert_cmphex(rd(q, PORT0), ==, 0xdd);
+        /* The kernel's five-word write and read-back in each GE slot. */
+        for (int slot = 0; slot < 8; slot++) {
+            static const unsigned words[] = { 0x0, 0x7c, 0xfc, 0x17c, 0x1fc };
+            bool answers = true;
+
+            for (int i = 0; i < ARRAY_SIZE(words); i++) {
+                wr(q, GE_WINDOW + 0x400 * slot + words[i],
+                   0x5a000000 + 0x100 * slot + i);
+            }
+            for (int i = 0; i < ARRAY_SIZE(words); i++) {
+                answers &= rd(q, GE_WINDOW + 0x400 * slot + words[i]) ==
+                           0x5a000000 + 0x100 * slot + i;
+            }
+            found += answers;
+            if (!answers) {
+                g_assert_cmphex(rd(q, GE_WINDOW + 0x400 * slot), ==, 0);
+            }
+        }
+        g_assert_cmpuint(found, ==, boards[b].ges);
+        /* Revision bits 7:5 of the word at +0x683f4. */
+        wr(q, GE_REV, 0);
+        g_assert_cmphex(rd(q, GE_REV) >> 5 & 7, ==, 1);
+        qtest_quit(q);
+    }
+}
+
+static void test_monitor_ports(void)
+{
+    QTestState *q = start("-device sgi-gr2,monitor-type=5", "");
+
+    g_assert_cmphex(qtest_readb(q, GR2 + PORT1), ==, 0x05);
+    g_assert_cmphex(qtest_readb(q, GR2 + PORT2), ==, 0x34 | 0x02);
+    qtest_quit(q);
+}
+
+static void test_status_and_finish_flags(void)
+{
+    QTestState *q = start("-device sgi-gr2", "");
+
+    /* Revision 0, no flags, and the low-water bit. */
+    g_assert_cmphex(rd(q, STATUS), ==, LOWATER);
+    g_assert_cmphex(rd(q, HQ_GEPC) >> 16, ==, 0);
+    wr(q, FIN1, 1);
+    g_assert_cmphex(rd(q, STATUS), ==, LOWATER | FIN1_BIT);
+    wr(q, FIN2, 1);
+    wr(q, FIN3, 1);
+    g_assert_cmphex(rd(q, STATUS), ==,
+                    LOWATER | FIN1_BIT | FIN2_BIT | FIN3_BIT);
+    /* NetBSD's address for the same flag. */
+    g_assert_cmphex(rd(q, FIN3_ALIAS), ==, 1);
+    wr(q, FIN3_ALIAS, 0);
+    g_assert_cmphex(rd(q, STATUS), ==, LOWATER | FIN1_BIT | FIN2_BIT);
+    wr(q, FIN1, 0);
+    wr(q, FIN2, 0);
+    wr(q, FIN3, 0);
+    g_assert_cmphex(rd(q, STATUS), ==, LOWATER);
+    qtest_quit(q);
+}
+
+/* The kernel's six HQ2 initialisation stores, which the engine takes twice. */
+static void test_hq2_init_stores(void)
+{
+    QTestState *q = start("-device sgi-gr2,product=xz", "");
+
+    for (int pass = 0; pass < 2; pass++) {
+        wr(q, NUMGE, 2);
+        wr(q, REFRESH, 0x10);
+        wr(q, FULL_TMO, 100);
+        wr(q, EMPTY_TMO, 255);
+        wr(q, FIFO_FULL, 40);
+        wr(q, FIFO_EMPTY, 1);
+        g_assert_cmpuint(rd(q, NUMGE), ==, 2);
+        g_assert_cmpuint(rd(q, REFRESH), ==, 0x10);
+        g_assert_cmpuint(rd(q, FULL_TMO), ==, 100);
+        g_assert_cmpuint(rd(q, EMPTY_TMO), ==, 255);
+        g_assert_cmpuint(rd(q, FIFO_FULL), ==, 40);
+        g_assert_cmpuint(rd(q, FIFO_EMPTY), ==, 1);
+    }
+    /* The microcode-ready flag is plain shared RAM, 0 at power-on. */
+    g_assert_cmpuint(rd(q, UCODE_READY), ==, 0);
+    wr(q, UCODE_READY, 1);
+    wr(q, SHRAM + 0x10, 0x12345678);
+    g_assert_cmpuint(rd(q, UCODE_READY), ==, 1);
+    g_assert_cmphex(rd(q, SHRAM + 0x10), ==, 0x12345678);
+    qtest_quit(q);
+}
+
+/* The text port's first commands are consumed and leave the board quiet. */
+static void test_text_port_setup(void)
+{
+    QTestState *q = start("-device sgi-gr2", "");
+
+    wr(q, GEPC, 0);
+    wr(q, UNSTALL, 0);
+    wr(q, INIT, 0);
+    wr(q, COLOR, 0);
+    wr(q, RECTI2D, 0);
+    wr(q, DATA, 0);
+    wr(q, DATA, 0);
+    wr(q, DATA, 1279);
+    wr(q, DATA, 1023);
+    wr(q, UCODE_READY, 1);
+    /* Nothing sets a finish flag but the start sequence. */
+    g_assert_cmphex(rd(q, STATUS) & (FIN1_BIT | FIN2_BIT | FIN3_BIT), ==, 0);
+    qtest_quit(q);
+}
+
+/* The kernel's start: the class word after unstall lets the poll finish. */
+static void test_ucode_start(void)
+{
+    QTestState *q = start("-device sgi-gr2", "");
+
+    run(q);
+    wr(q, FIN2, 0);
+    g_assert_cmphex(rd(q, STATUS) & FIN2_BIT, ==, 0);
+    ucode_start(q, 0);
+    wait_status(q, FIN2_BIT, true);
+    wr(q, FIN2, 0);
+    g_assert_cmphex(rd(q, STATUS) & FIN2_BIT, ==, 0);
+    /* A second start, as a second run of the sequence makes. */
+    ucode_start(q, 0);
+    wait_status(q, FIN2_BIT, true);
+    qtest_quit(q);
+}
+
+static void test_widths(void)
+{
+    QTestState *q = start("-device sgi-gr2", "");
+
+    wr(q, SHRAM + 0x20, 0x11223344);
+    g_assert_cmphex(qtest_readw(q, GR2 + SHRAM + 0x20), ==, 0x3344);
+    g_assert_cmphex(qtest_readb(q, GR2 + SHRAM + 0x20), ==, 0x44);
+    qtest_writeb(q, GR2 + SHRAM + 0x24, 0xab);
+    g_assert_cmphex(rd(q, SHRAM + 0x24), ==, 0xab);
+    qtest_writew(q, GR2 + SHRAM + 0x28, 0xbeef);
+    g_assert_cmphex(rd(q, SHRAM + 0x28), ==, 0xbeef);
+    /* A doubleword store is two words, the first at the lower address. */
+    qtest_writeq(q, GR2 + SHRAM + 0x30, UINT64_C(0xdeadbeef01234567));
+    g_assert_cmphex(rd(q, SHRAM + 0x30), ==, 0xdeadbeef);
+    g_assert_cmphex(rd(q, SHRAM + 0x34), ==, 0x01234567);
+    g_assert_cmphex(qtest_readq(q, GR2 + SHRAM + 0x30), ==,
+                    UINT64_C(0xdeadbeef01234567));
+    /* An offset no region decodes reads zero. */
+    wr(q, 0x3f0000, 0x12345678);
+    g_assert_cmphex(rd(q, 0x3f0000), ==, 0);
+    g_assert_cmphex(rd(q, 0x3f8000), ==, 0);
+    qtest_quit(q);
+}
+
+/* The window covers the Entry's probes; empty option slots time out. */
+static void test_window_and_option_slots(void)
+{
+    const uint64_t gio_err_stat = MC_BASE + MC_GIO_ERR_STAT_OFFSET;
+    QTestState *q = start("-device sgi-gr2", "");
+
+    g_assert_cmphex(qtest_readl(q, GR2 + 0x3f0000 + 0x14), ==, 0);
+    g_assert_cmphex(qtest_readl(q, gio_err_stat), ==, 0);
+    qtest_readl(q, 0x1f400000);
+    g_assert_cmphex(qtest_readl(q, gio_err_stat), ==,
+                    MC_GIO_ERR_STAT_TIME_INPLACE);
+    qtest_quit(q);
+}
+
+#define INT2_STATUS1 (INT2_BASE + 0x0b)
+#define INT2_MASK0   (INT2_BASE + 0x07)
+#define INT2_PORT    (INT2_BASE + 0x1f)
+
+/* Line 2, the retrace, reaches INT2 local 1 bit 7; line 0: test_fifo_line. */
+static void test_gio_interrupts(void)
+{
+    QTestState *q = start("-device sgi-gr2", "-icount shift=0");
+    unsigned tries;
+
+    qtest_irq_intercept_out_named(q, "/machine/int2", "sysbus-irq");
+    qtest_writeb(q, INT2_MASK0, 0x01);
+    /* With the power-on threshold of 0, commands do not raise the FIFO line. */
+    for (int i = 0; i < 100; i++) {
+        wr(q, COLOR, 0);
+        wr(q, 0x40650, 0);
+        wr(q, DATA, 0);
+        wr(q, DATA, 0);
+    }
+    g_assert_false(qtest_get_irq(q, 0));
+    qtest_qmp_assert_success(q, "{'execute': 'cont'}");
+    qtest_writeb(q, INT2_PORT, 0x08);
+    for (tries = 0; !(qtest_readb(q, INT2_STATUS1) & 0x80); tries++) {
+        g_assert_cmpuint(tries, <, 5000);
+        g_usleep(1000);
+    }
+    /* The kernel's acknowledge: clear and set bit 3; the next frame latches. */
+    qtest_writeb(q, INT2_PORT, 0);
+    g_assert_cmphex(qtest_readb(q, INT2_STATUS1) & 0x80, ==, 0);
+    qtest_writeb(q, INT2_PORT, 0x08);
+    for (tries = 0; !(qtest_readb(q, INT2_STATUS1) & 0x80); tries++) {
+        g_assert_cmpuint(tries, <, 5000);
+        g_usleep(1000);
+    }
+    g_assert_false(qtest_get_irq(q, 0));
+    qtest_quit(q);
+}
+
+/* The FIFO count in status bits 12:6, in words. */
+static unsigned fifo_count(QTestState *q)
+{
+    return (rd(q, STATUS) >> 6) & 0x7f;
+}
+
+/* INT2's local 0 output: status hides the FIFO level, so look at the line. */
+static unsigned line0(QTestState *q)
+{
+    return qtest_get_irq(q, 0);
+}
+
+/* GIO line 0 rises at the FIFO threshold and falls as time drains the count. */
+static void test_fifo_line(void)
+{
+    const unsigned drain_ns = 121;
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-gr2", prom);
+
+    run(q);
+    qtest_clock_timers(q, true);
+    qtest_irq_intercept_out_named(q, "/machine/int2", "sysbus-irq");
+    qtest_writeb(q, INT2_MASK0, 0x01);
+    g_assert_cmpuint(line0(q), ==, 0);
+    wr(q, FIFO_FULL, 40);
+    for (int i = 0; i < 39; i++) {
+        wr(q, COLOR, 0);
+    }
+    g_assert_cmpuint(fifo_count(q), ==, 39);
+    g_assert_cmpuint(line0(q), ==, 0);
+    wr(q, COLOR, 0);
+    g_assert_cmpuint(fifo_count(q), ==, 40);
+    g_assert_cmpuint(line0(q), ==, 1);
+
+    /* One drained word puts the count under the threshold. */
+    qtest_clock_step(q, drain_ns - 1);
+    g_assert_cmpuint(line0(q), ==, 1);
+    g_assert_cmpuint(fifo_count(q), ==, 40);
+    /* The line falls on the engine's deadline, before anything reads status. */
+    qtest_clock_step(q, 1);
+    g_assert_cmpuint(line0(q), ==, 0);
+    g_assert_cmpuint(fifo_count(q), ==, 39);
+
+    /* The handler's way out: a threshold above the count lowers the line. */
+    wr(q, COLOR, 0);
+    g_assert_cmpuint(line0(q), ==, 1);
+    wr(q, FIFO_FULL, 41);
+    g_assert_cmpuint(line0(q), ==, 0);
+
+    /* The count stops at 63 and a full drain empties it. */
+    for (int i = 0; i < 100; i++) {
+        wr(q, COLOR, 0);
+    }
+    g_assert_cmpuint(fifo_count(q), ==, 63);
+    g_assert_cmpuint(line0(q), ==, 1);
+    qtest_clock_step(q, 63 * drain_ns);
+    g_assert_cmpuint(line0(q), ==, 0);
+    g_assert_cmpuint(fifo_count(q), ==, 0);
+    qtest_quit(q);
+}
+
+static uint64_t tap_frames(QTestState *q)
+{
+    QDict *rsp = qtest_qmp(q, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': '/machine/peripheral/gr2', "
+                           "'property': 'x-test-tap-frames'}}");
+    uint64_t frames = qdict_get_int(rsp, "return");
+
+    qobject_unref(rsp);
+    return frames;
+}
+
+/* A VC1 programmed for 1280 by 1024, the way the init sequences do. */
+static void program_vc1(QTestState *q)
+{
+    static const struct { unsigned reg; bool sram; uint32_t val; } w[] = {
+        { 0x9f0, true, 0 }, { 0x9f2, true, 1280 },
+        { 0x40, false, 0xb00 }, { 0x42, false, 0xb00 + 2 * 1024 },
+        { 0x14, false, 0 },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(w); i++) {
+        wr(q, 0x6c050, w[i].reg & 0xff);
+        wr(q, 0x6c054, w[i].reg >> 8);
+        wr(q, w[i].sram ? 0x6c048 : 0x6c040, w[i].val);
+    }
+}
+
+/* Frames the retrace delivers over one second of virtual time. */
+static uint64_t frames_in_a_second(QTestState *q)
+{
+    uint64_t before = tap_frames(q);
+
+    qtest_clock_step(q, 1000000000);
+    return tap_frames(q) - before;
+}
+
+/* The retrace is 60 Hz until the VC1 is programmed, then the monitor's. */
+static void test_retrace_period(void)
+{
+    static const struct { const char *args; unsigned hz; } modes[] = {
+        { "monitor-type=0", 60 }, { "monitor-type=1", 72 },
+    };
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+
+    for (int i = 0; i < ARRAY_SIZE(modes); i++) {
+        QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display "
+                                    "none -device sgi-gr2,id=gr2,%s", prom,
+                                    modes[i].args);
+
+        run(q);
+        qtest_clock_timers(q, true);
+        qtest_qmp_assert_success(q, "{'execute': 'qom-set', 'arguments': "
+            "{'path': '/machine/peripheral/gr2', 'property': 'x-test-tap', "
+            "'value': true}}");
+        g_assert_cmpuint(frames_in_a_second(q), ==, 60);
+        program_vc1(q);
+        /* The first frame after the store takes the new period. */
+        qtest_clock_step(q, 100000000);
+        g_assert_cmpuint(frames_in_a_second(q), ==, modes[i].hz);
+        qtest_quit(q);
+    }
+}
+
+/* INT2's VME status bit 0 reads 1 for the blanking share after a retrace. */
+static void test_retrace_status(void)
+{
+    const uint64_t vme_status = INT2_BASE + 0x13;
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-gr2", prom);
+    unsigned high = 0, edges = 0, last = qtest_readb(q, vme_status) & 1;
+
+    run(q);
+    qtest_clock_timers(q, true);
+    /* Scan-out until the first retrace. */
+    g_assert_cmpuint(last, ==, 0);
+    for (int i = 0; i < 400; i++) {
+        unsigned now;
+
+        qtest_clock_step(q, 100000);
+        now = qtest_readb(q, vme_status) & 1;
+        high += now;
+        edges += now != last;
+        last = now;
+    }
+    /* 40 ms is 2.4 frames: a rise and a fall each, blank well under 1 ms. */
+    g_assert_cmpuint(edges, >=, 4);
+    g_assert_cmpuint(high, >=, 6);
+    g_assert_cmpuint(high, <=, 30);
+    qtest_quit(q);
+}
+
+static void test_graphics_reset(void)
+{
+    const uint64_t cpuctrl0 = MC_BASE + 4;
+    QTestState *q = start("-device sgi-gr2", "");
+
+    wr(q, NUMGE, 2);
+    wr(q, UCODE_READY, 1);
+    wr(q, FIN1, 1);
+    /* Deasserting the line leaves the board alone. */
+    qtest_writel(q, cpuctrl0, 0x100412);
+    g_assert_cmpuint(rd(q, NUMGE), ==, 2);
+    qtest_writel(q, cpuctrl0, 0x100012);
+    g_assert_cmpuint(rd(q, NUMGE), ==, 0);
+    g_assert_cmpuint(rd(q, UCODE_READY), ==, 0);
+    g_assert_cmphex(rd(q, STATUS), ==, LOWATER);
+    g_assert_cmphex(rd(q, PROBE_WORD), ==, 0xdeadbeef);
+    qtest_quit(q);
+}
+
+/* One graphics DMA line the way the kernel programs it, run to the end. */
+static void gdma_run(QTestState *q, unsigned mode, uint32_t mem, uint32_t gio,
+                     unsigned bytes)
+{
+    qtest_writel(q, MC_BASE + MC_DMA_CAUSE_OFFSET, 0);
+    qtest_writel(q, MC_BASE + MC_DMA_CTL_OFFSET, 0);
+    qtest_writel(q, MC_BASE + MC_DMA_MEMADR_OFFSET, mem);
+    qtest_writel(q, MC_BASE + MC_DMA_MODE_OFFSET, mode);
+    qtest_writel(q, MC_BASE + MC_DMA_SIZE_OFFSET, 1 << 16 | bytes);
+    qtest_writel(q, MC_BASE + MC_DMA_STRIDE_OFFSET, 1 << 16);
+    qtest_writel(q, MC_BASE + MC_DMA_GIO_ADRS_OFFSET, gio);
+    for (int i = 0; i < 100; i++) {
+        uint32_t run = qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET);
+
+        if (!(run & MC_DMA_RUN_RUNNING_INPLACE)) {
+            break;
+        }
+        qtest_clock_step(q, 1000000);
+    }
+}
+
+/* A GL context switch: the outgoing context's image waits to be saved. */
+static void switch_context(QTestState *q, uint32_t id)
+{
+    wr(q, FIN2, 0);
+    wr(q, CTX_SWITCH, id);
+    wr(q, DATA, 0);
+    wr(q, DATA, 0);
+    wait_status(q, FIN2_BIT, true);
+}
+
+/* The kernel's context save and restore move words through the MC's DMA. */
+static void test_context_dma(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    /* The qtest accelerator alone, so that the clock can be stepped. */
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-gr2", prom);
+    uint8_t pattern[64], image[64];
+    uint32_t words;
+
+    run(q);
+    qtest_clock_timers(q, true);
+    qtest_writel(q, MC_BASE + MC_MEMCFG0_OFFSET, 0x67200000);
+    switch_context(q, 1);
+    switch_context(q, 2);
+    words = rd(q, SHRAM + 0xc08);
+    g_assert_cmpuint(words, >=, 16);
+
+    /* Board to host: the kernel's save, mode 0x56 on the data port. */
+    memset(pattern, 0xa5, sizeof(pattern));
+    qtest_memwrite(q, RAM_BASE + 0x2000, pattern, sizeof(pattern));
+    wr(q, DMASYNC, 2);
+    wr(q, FIN2, 0);
+    wr(q, CTX_SAVE, 0);
+    gdma_run(q, 0x56, RAM_BASE + 0x2000, GR2 + GEDMA, sizeof(image));
+    g_assert_cmphex(qtest_readl(q, MC_BASE + MC_DMA_CAUSE_OFFSET), ==,
+                    MC_DMA_CAUSE_COMPLETE_INPLACE);
+    qtest_memread(q, RAM_BASE + 0x2000, image, sizeof(image));
+    g_assert_cmphex(ldl_be_p(image), ==, CTX_MAGIC);
+    wait_status(q, FIN2_BIT, true);
+
+    /* Host to board: a restore of 16 words, which finishes on the last. */
+    qtest_memwrite(q, RAM_BASE + 0x4000, image, sizeof(image));
+    wr(q, DMASYNC, 2);
+    wr(q, FIN2, 0);
+    wr(q, CTX_RESTORE, 16);
+    gdma_run(q, 0x54, RAM_BASE + 0x4000, GR2 + GEDMA, 32);
+    g_assert_cmphex(qtest_readl(q, MC_BASE + MC_DMA_CAUSE_OFFSET), ==,
+                    MC_DMA_CAUSE_COMPLETE_INPLACE);
+    g_usleep(20000);
+    g_assert_cmphex(rd(q, STATUS) & FIN2_BIT, ==, 0);
+    gdma_run(q, 0x54, RAM_BASE + 0x4020, GR2 + GEDMA, 32);
+    wait_status(q, FIN2_BIT, true);
+    qtest_quit(q);
+}
+
+/* A refused line ends the transfer with no cause bit and no GIO time-out. */
+static void assert_refused(QTestState *q)
+{
+    g_assert_cmphex(qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET) &
+                    MC_DMA_RUN_RUNNING_INPLACE, ==, 0);
+    g_assert_cmphex(qtest_readl(q, MC_BASE + MC_DMA_CAUSE_OFFSET), ==, 0);
+    g_assert_cmphex(qtest_readl(q, MC_BASE + MC_GIO_ERR_STAT_OFFSET) &
+                    MC_GIO_ERR_STAT_TIME_INPLACE, ==, 0);
+}
+
+/* A line at another offset or of part of a word is refused and logged. */
+static void test_dma_refusals(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_autofree char *log = g_build_filename(tmpdir, "dma.log", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-d guest_errors -D %s -device sgi-gr2",
+                                prom, log);
+    g_autofree char *text = NULL;
+
+    qtest_clock_timers(q, true);
+    qtest_writel(q, MC_BASE + MC_MEMCFG0_OFFSET, 0x67200000);
+    gdma_run(q, 0x54, RAM_BASE + 0x2000, GR2 + GEDMA + 4, 8);
+    assert_refused(q);
+    gdma_run(q, 0x54, RAM_BASE + 0x2000, GR2 + GEDMA, 6);
+    assert_refused(q);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text,
+                            "graphics DMA of 8 bytes at 0x6a06c refused"));
+    g_assert_nonnull(strstr(text,
+                            "graphics DMA of 6 bytes at 0x6a068 refused"));
+    g_unlink(log);
+}
+
+/* A read with nothing queued is refused rather than waited on. */
+static void test_dma_empty_port(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_autofree char *log = g_build_filename(tmpdir, "empty.log", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-d guest_errors -D %s -device sgi-gr2",
+                                prom, log);
+    g_autofree char *text = NULL;
+
+    run(q);
+    qtest_clock_timers(q, true);
+    qtest_writel(q, MC_BASE + MC_MEMCFG0_OFFSET, 0x67200000);
+    gdma_run(q, 0x56, RAM_BASE + 0x2000, GR2 + GEDMA, 32);
+    assert_refused(q);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "data port stopped after 0 of 8 words"));
+    g_unlink(log);
+}
+
+static void test_screendump_size(void)
+{
+    g_autofree char *path = g_build_filename(tmpdir, "screen.ppm", NULL);
+    static const struct {
+        const char *args;
+        const char *header;
+    } modes[] = {
+        { "-device sgi-gr2", "P6\n1280 1024\n255\n" },
+        { "-device sgi-gr2,monitor-type=6", "P6\n1024 768\n255\n" },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(modes); i++) {
+        QTestState *q = start(modes[i].args, "");
+        char *file;
+        gsize size;
+
+        qtest_qmp_assert_success(q,
+            "{'execute':'screendump','arguments':{'filename':%s}}", path);
+        g_assert_true(g_file_get_contents(path, &file, &size, NULL));
+        g_assert_cmpuint(size, >, strlen(modes[i].header));
+        g_assert_cmpmem(file, strlen(modes[i].header), modes[i].header,
+                        strlen(modes[i].header));
+        g_free(file);
+        g_unlink(path);
+        qtest_quit(q);
+    }
+}
+
+/* The catalogue's slot and products, and the one board of the window. */
+static void test_slots(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = start("-device sgi-gr2,slot=head-0,product=elan", "");
+    const char *head1[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-gr2,slot=head-1", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *product[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-gr2,product=other", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *twice[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-gr2", "-device", "sgi-gr2", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *entry_after[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-gr2", "-device", "sgi-lg1", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *entry_before[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-lg1,slot=head-1", "-device", "sgi-gr2", "-display",
+        "none", "-S", "-qmp", "stdio", NULL,
+    };
+
+    g_assert_cmphex(rd(q, PROBE_WORD), ==, 0xdeadbeef);
+    qtest_quit(q);
+
+    assert_qtest_launch_rejected(head1, "takes sgi-lg1, not sgi-gr2");
+    assert_qtest_launch_rejected(product,
+                                 "does not offer sgi-gr2 product=other");
+    assert_qtest_launch_rejected(twice, "already holds");
+    assert_qtest_launch_rejected(entry_after, "Express board");
+    assert_qtest_launch_rejected(entry_before, "Express board");
+}
+
+static void test_migration(void)
+{
+    g_autofree char *socket = g_build_filename(tmpdir, "gr2.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = start("-device sgi-gr2,product=xz", "");
+    QTestState *to = start("-device sgi-gr2,product=xz", "-incoming defer");
+
+    run(from);
+    wr(from, NUMGE, 2);
+    wr(from, FIFO_FULL, 40);
+    wr(from, SHRAM + 0x100, 0x600df00d);
+    wr(from, UCODE_READY, 1);
+    ucode_start(from, 0);
+    wait_status(from, FIN2_BIT, true);
+    qtest_qmp_assert_success(to,
+        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+
+    g_assert_cmpuint(rd(to, NUMGE), ==, 2);
+    g_assert_cmpuint(rd(to, FIFO_FULL), ==, 40);
+    g_assert_cmphex(rd(to, SHRAM + 0x100), ==, 0x600df00d);
+    g_assert_cmpuint(rd(to, UCODE_READY), ==, 1);
+    g_assert_cmphex(rd(to, STATUS) & FIN2_BIT, ==, FIN2_BIT);
+    g_assert_cmphex(rd(to, PROBE_WORD), ==, 0xdeadbeef);
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(socket);
+}
+
+/* The saved state holds no FIFO count: queued words do not cross. */
+static void test_migration_fifo(void)
+{
+    g_autofree char *socket = g_build_filename(tmpdir, "gr2-fifo.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_autofree char *cmd = g_strdup_printf(
+        "-M indigo-r4000 -bios %s -S -display none -device sgi-gr2", prom);
+    g_autofree char *cmd_to = g_strdup_printf("%s -incoming defer", cmd);
+    QTestState *from = qtest_init(cmd);
+    QTestState *to = qtest_init(cmd_to);
+
+    run(from);
+    qtest_clock_timers(from, true);
+    qtest_irq_intercept_out_named(from, "/machine/int2", "sysbus-irq");
+    qtest_irq_intercept_out_named(to, "/machine/int2", "sysbus-irq");
+    qtest_writeb(from, INT2_MASK0, 0x01);
+    wr(from, FIFO_FULL, 40);
+    for (int i = 0; i < 41; i++) {
+        wr(from, COLOR, 0);
+    }
+    g_assert_cmpuint(fifo_count(from), ==, 41);
+    g_assert_cmpuint(line0(from), ==, 1);
+    qtest_qmp_assert_success(to,
+        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+
+    /* The words are gone, the threshold is not, and the line is unmasked. */
+    g_assert_cmpuint(qtest_readb(to, INT2_MASK0), ==, 0x01);
+    g_assert_cmpuint(rd(to, FIFO_FULL), ==, 40);
+    g_assert_cmpuint(fifo_count(to), ==, 0);
+    g_assert_cmpuint(line0(to), ==, 0);
+    for (int i = 0; i < 40; i++) {
+        wr(to, COLOR, 0);
+    }
+    g_assert_cmpuint(fifo_count(to), ==, 40);
+    g_assert_cmpuint(line0(to), ==, 1);
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(socket);
+}
+
+int main(int argc, char **argv)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    tmpdir = g_dir_make_tmp("sgi-gr2-XXXXXX", NULL);
+    prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
+    qtest_add_func("/sgi-gr2/probe", test_probe);
+    qtest_add_func("/sgi-gr2/monitor-ports", test_monitor_ports);
+    qtest_add_func("/sgi-gr2/status-and-finish-flags",
+                   test_status_and_finish_flags);
+    qtest_add_func("/sgi-gr2/hq2-init-stores", test_hq2_init_stores);
+    qtest_add_func("/sgi-gr2/text-port-setup", test_text_port_setup);
+    qtest_add_func("/sgi-gr2/ucode-start", test_ucode_start);
+    qtest_add_func("/sgi-gr2/widths", test_widths);
+    qtest_add_func("/sgi-gr2/window-and-option-slots",
+                   test_window_and_option_slots);
+    qtest_add_func("/sgi-gr2/gio-interrupts", test_gio_interrupts);
+    qtest_add_func("/sgi-gr2/fifo-line", test_fifo_line);
+    qtest_add_func("/sgi-gr2/retrace-period", test_retrace_period);
+    qtest_add_func("/sgi-gr2/retrace-status", test_retrace_status);
+    qtest_add_func("/sgi-gr2/graphics-reset", test_graphics_reset);
+    qtest_add_func("/sgi-gr2/context-dma", test_context_dma);
+    qtest_add_func("/sgi-gr2/dma-refusals", test_dma_refusals);
+    qtest_add_func("/sgi-gr2/dma-empty-port", test_dma_empty_port);
+    qtest_add_func("/sgi-gr2/screendump-size", test_screendump_size);
+    qtest_add_func("/sgi-gr2/slots", test_slots);
+    qtest_add_func("/sgi-gr2/migration", test_migration);
+    qtest_add_func("/sgi-gr2/migration-fifo", test_migration_fifo);
+    ret = g_test_run();
+    unlink(prom);
+    rmdir(tmpdir);
+    return ret;
+}

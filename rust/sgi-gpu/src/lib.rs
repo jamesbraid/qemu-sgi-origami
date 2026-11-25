@@ -26,6 +26,7 @@ mod vpro;
 pub use sgi_engine::ffi as engine_ffi;
 pub use sgi_kona::ffi as kona_ffi;
 pub use sgi_mgras::ffi as mgras_ffi;
+pub use sgi_gr2::ffi as gr2_ffi;
 pub use sgi_odyssey::ffi as vpro_ffi;
 pub use psitech_rad4::ffi as psitech_rad4_ffi;
 pub use ati_r300::ffi as ati_r300_ffi;

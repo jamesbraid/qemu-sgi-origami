@@ -14,8 +14,8 @@ controller and timer (:doc:`hardware/int2`) and the serial controllers
 (:doc:`hardware/z85c30`), the real-time clock (:doc:`hardware/dp8573a`), the
 SCSI controller with the HPC1's SCSI channel (:doc:`hardware/wd33c93`) and the
 Ethernet controller with the HPC1's Ethernet channels
-(:doc:`hardware/seeq8003`). An Entry graphics board can be fitted
-(:doc:`hardware/lg1`). The keyboard and mouse are serial devices on the first
+(:doc:`hardware/seeq8003`). An Entry graphics board (:doc:`hardware/lg1`) or an
+Express graphics board (:doc:`hardware/gr2`) can be fitted. The keyboard and mouse are serial devices on the first
 controller (:doc:`hardware/kbd-mouse`). Most of its I/O controller is not modelled: its
 address ranges answer through logging placeholders, so the PROM runs until it
 first needs one of them.
@@ -373,6 +373,11 @@ Components and connections
      - yes, :doc:`hardware/lg1`, a ``-device`` in graphics slot ``head-0`` or
        ``head-1``
      - *software expectation*
+   * - Express graphics board (GR2)
+     - HQ2, GE7, RE3, VC1 and XMAP5 chips filling the graphics slot; optional
+     - yes, :doc:`hardware/gr2`, a ``-device`` that takes the whole graphics
+       window
+     - *software expectation*
 
 The model builds the processor, the memory controller with its memory, the
 first HPC1's core and its SCSI and Ethernet channels, INT2, two serial
@@ -414,7 +419,8 @@ add ``0x80000000`` and ``0xa0000000`` to any address below ``0x20000000``.
      - *established* for the map, *inferred* for the write
    * - ``0x1f000000``-``0x1f3fffff``
      - graphics slot, 4 MiB; Entry boards at ``0x1f3f0000`` and
-       ``0x1f3f8000`` (:ref:`sgi-ip20-gio`)
+       ``0x1f3f8000``, or one Express board filling it
+       (:ref:`sgi-ip20-gio`)
      - *established*
    * - ``0x1f400000``-``0x1f9fffff``
      - GIO slot 0 (2 MiB) then GIO slot 1 (4 MiB); no card is modelled
@@ -559,13 +565,17 @@ slot, on INT2's input for its bit, named ``gio-irq0`` to ``gio-irq2``. An Entry
 board drives line 0 with its FIFO and line 2 with its retrace
 (:ref:`sgi-lg1-interrupts`), each head on the gate input of its own number
 (*approximation*: the inputs are the three slots, and the two heads of the
-graphics window stand in for the first two). How a board's line level maps to a request and where line 2's
+graphics window stand in for the first two). An Express board drives the same
+two lines (:ref:`sgi-gr2-interrupts`) on the first input
+(*approximation*) and drives INT2's VME status bit 0 with its retrace status
+(:ref:`sgi-gr2-retrace-status`). How a board's line level maps to a request and where line 2's
 latch is cleared are INT2's (:ref:`sgi-int2-port`); the GIO clock and
 whether the lines are active low on the bus are *unknown*.
 
 The graphics reset the memory controller drives (:ref:`sgi-mc-graphics-reset`)
 reaches every Entry board, which resets itself on assertion
-(:ref:`sgi-lg1-reset`). A GR2 board will take the same line.
+(:ref:`sgi-lg1-reset`), and an Express board, which does the same
+(:ref:`sgi-gr2-reset`).
 
 .. _sgi-ip20-launch:
 

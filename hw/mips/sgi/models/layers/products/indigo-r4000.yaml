@@ -19,16 +19,19 @@ layer:
     default: {clock_mhz: 100, cache_mib: 1}
     slots: [cpu0]
   memory_kits_per_node: [bank-32]
-  # The GIO graphics window's two head addresses; the board is optional.
+  # The GIO graphics window: an Entry board in either of two heads, or one
+  # Express board that takes the first slot and the whole window. The board
+  # is optional.
   graphics:
     max_pipes: 2
     max_pipes_sources:
     - "qemu:docs/system/mips/sgi/hardware/lg1.rst#sgi-lg1-identity"
+    - "qemu:docs/system/mips/sgi/hardware/gr2.rst#sgi-gr2-identity"
     - "qemu:docs/system/mips/sgi/ip20.rst#sgi-ip20-gio"
     headless: true
     slots:
       - name: head-0
-        description: "The first head of the GIO graphics window, at 0x1f3f0000"
+        description: "The first head of the GIO graphics window, at 0x1f3f0000, or an Express board filling the window from 0x1f000000"
         placement: {slot: head-0}
         families:
           - family: lg1
@@ -38,6 +41,33 @@ layer:
                 limitations:
                   - "reset values and revision defaults are approximations"
                   - "drawing commands beyond those the Entry board page lists are not modelled"
+          - family: gr2
+            products:
+              - product: xs24
+                fidelity: approximated
+                pairing: established
+                limitations:
+                  - "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly"
+                  - "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+              - product: xz
+                fidelity: approximated
+                pairing: established
+                limitations:
+                  - "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly"
+                  - "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+              - product: elan
+                fidelity: approximated
+                pairing: established
+                limitations:
+                  - "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly"
+                  - "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+              - product: xs
+                fidelity: approximated
+                pairing: established
+                limitations:
+                  - "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly"
+                  - "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one"
+                  - "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
       - name: head-1
         description: "The second head of the GIO graphics window, at 0x1f3f8000"
         placement: {slot: head-1}
@@ -49,6 +79,9 @@ layer:
                 limitations:
                   - "reset values and revision defaults are approximations"
                   - "drawing commands beyond those the Entry board page lists are not modelled"
+        refusals:
+          - family: gr2
+            reason: "an Express board fills the whole graphics window and takes the first slot"
   data:
     machine:
       name: Indigo R4000 functional profile

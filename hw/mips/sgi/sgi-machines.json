@@ -116316,7 +116316,7 @@
         "slots": [
           {
             "changeable": false,
-            "description": "The first head of the GIO graphics window, at 0x1f3f0000",
+            "description": "The first head of the GIO graphics window, at 0x1f3f0000, or an Express board filling the window from 0x1f000000",
             "families": [
               {
                 "device": "sgi-lg1",
@@ -116332,6 +116332,62 @@
                     ],
                     "name": "Entry",
                     "product": "entry",
+                    "settings": []
+                  }
+                ]
+              },
+              {
+                "device": "sgi-gr2",
+                "family": "gr2",
+                "name": "Express",
+                "products": [
+                  {
+                    "description": "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express XS24",
+                    "pairing": "established",
+                    "product": "xs24",
+                    "settings": []
+                  },
+                  {
+                    "description": "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express XZ",
+                    "pairing": "established",
+                    "product": "xz",
+                    "settings": []
+                  },
+                  {
+                    "description": "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express Elan",
+                    "pairing": "established",
+                    "product": "elan",
+                    "settings": []
+                  },
+                  {
+                    "description": "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
+                    ],
+                    "name": "Express XS",
+                    "pairing": "established",
+                    "product": "xs",
                     "settings": []
                   }
                 ]
@@ -116373,6 +116429,12 @@
               {
                 "name": "slot",
                 "value": "head-1"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "gr2",
+                "reason": "an Express board fills the whole graphics window and takes the first slot"
               }
             ]
           }

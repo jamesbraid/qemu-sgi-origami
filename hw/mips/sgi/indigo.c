@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 James Braid */
 /* Indigo R4000 (IP20), described in docs/system/mips/sgi/ip20.rst. */
 #include "qemu/osdep.h"
+#include CONFIG_DEVICES
 #include "qemu/cutils.h"
 #include "qemu/datadir.h"
 #include "qemu/log.h"
@@ -20,6 +21,7 @@
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/display/sgi-gr2.h"
 #include "hw/display/sgi-lg1.h"
 #include "hw/input/sgi-kbd-mouse.h"
 #include "hw/misc/sgi-hpc1.h"
@@ -72,7 +74,12 @@
 static const unsigned indigo_gio_int2_input[INDIGO_GIO_LINES] = { 0, 6, 15 };
 /* The DSP's interrupt is INT2 local 1 bit 4, source line 8 + 4. */
 #define INDIGO_INT2_DSP 12
-/* The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head. */
+/* The Express board's retrace status is INT2's VME status bit 0, line 16. */
+#define INDIGO_INT2_RETRACE_STATUS 16
+/*
+ * The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head,
+ * and an Express board fills it.
+ */
 #define INDIGO_GFX_BASE   0x1f000000ULL
 #define INDIGO_GFX_SIZE   (4 * MiB)
 #define INDIGO_LG1_BASE   0x1f3f0000ULL
@@ -110,6 +117,8 @@ typedef struct IndigoMachineState {
     SGIGraphicsPipes pipes;
     /* The Entry board at each head of the graphics window, by head. */
     DeviceState *lg1[INDIGO_LG1_HEADS];
+    /* The Express board, which takes the whole window. */
+    DeviceState *gr2;
     /* mac=, or NULL for the derived default. */
     char *mac;
     SGIBoardIdentityInputs identity;
@@ -476,10 +485,14 @@ static void indigo_cpu_reset(void *opaque)
     cpu_reset(CPU(opaque));
 }
 
-/* The graphics reset line goes to every Entry board plugged in. */
+/* The graphics reset line goes to every graphics board plugged in. */
 static void indigo_gfx_reset(void *opaque, int n, int level)
 {
     IndigoMachineState *s = opaque;
+
+    if (s->gr2) {
+        qemu_set_irq(qdev_get_gpio_in(s->gr2, 0), level);
+    }
 
     for (unsigned i = 0; i < INDIGO_LG1_HEADS; i++) {
         if (s->lg1[i]) {
@@ -512,25 +525,52 @@ static bool indigo_hostids(Object *obj, GArray *ids, Error **errp)
     return true;
 }
 
-/* An Entry board is a -device, checked against the catalogue's head slots. */
+/* A graphics board is a -device, checked against the catalogue's slots. */
 static const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
                                                         DeviceState *dev)
 {
-    return object_dynamic_cast(OBJECT(dev), TYPE_SGI_LG1) ?
+    return object_dynamic_cast(OBJECT(dev), TYPE_SGI_LG1) ||
+           object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2) ?
            HOTPLUG_HANDLER(machine) : NULL;
+}
+
+/* The Express decodes the whole window, so it takes no Entry board with it. */
+static bool indigo_window_free(IndigoMachineState *s, bool express,
+                               Error **errp)
+{
+    if (express && (s->gr2 || s->lg1[0] || s->lg1[1])) {
+        error_setg(errp, "indigo: the Express board fills the graphics "
+                   "window, which already holds another graphics board");
+        return false;
+    }
+    if (!express && s->gr2) {
+        error_setg(errp, "indigo: the graphics window holds an Express "
+                   "board, which leaves no room for an Entry board");
+        return false;
+    }
+    return true;
 }
 
 static void indigo_pre_plug(const HotplugHandler *hotplug_dev,
                             DeviceState *dev, Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
-    SGIModelGraphicsFamilyKind family = SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1;
+    bool express = object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2);
+    SGIModelGraphicsFamilyKind family = express ?
+        SGI_MODEL_GRAPHICS_FAMILY_KIND_GR2 : SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1;
     const SGIModelGraphicsSlot *slot;
     g_autofree char *name = object_property_get_str(OBJECT(dev), "slot",
                                                     &error_abort);
 
-    /* Without slot=, the board takes the first free head. */
-    if (!*name) {
+    if (!indigo_window_free(s, express, errp)) {
+        return;
+    }
+    /* Without slot=, an Express board takes head-0, an Entry the first free. */
+    if (!*name && express) {
+        g_free(name);
+        name = g_strdup("head-0");
+        object_property_set_str(OBJECT(dev), "slot", name, &error_abort);
+    } else if (!*name) {
         unsigned head = 0;
 
         while (head < INDIGO_LG1_HEADS && s->lg1[head]) {
@@ -555,15 +595,49 @@ static void indigo_pre_plug(const HotplugHandler *hotplug_dev,
     }
 }
 
+/* The Express board's FIFO is GIO line 0 and its retrace line 2. */
+static void indigo_plug_express(IndigoMachineState *s, DeviceState *dev,
+                                Error **errp)
+{
+#ifdef CONFIG_SGI_GR2
+    /* Register first: a refusal leaves nothing mapped or wired to undo. */
+    if (!sgi_gr2_gdma_register(dev, INDIGO_GFX_BASE)) {
+        error_setg(errp, "indigo: no graphics DMA window for the Express "
+                   "board");
+        return;
+    }
+#endif
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, INDIGO_GFX_BASE);
+    for (int i = 0; i < 2; i++) {
+        g_autofree char *name = g_strdup_printf("gio-irq%d", i * 2);
+        Object *gate = object_resolve_path_component(OBJECT(s), name);
+
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
+                           qdev_get_gpio_in(DEVICE(gate), 0));
+    }
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 2,
+                       qdev_get_gpio_in(DEVICE(object_resolve_path_component(
+                           OBJECT(s), "int2")), INDIGO_INT2_RETRACE_STATUS));
+    sgi_graphics_pipes_plug(&s->pipes, dev);
+    s->gr2 = dev;
+}
+
 static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
                         Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
-    const SGIModelGraphicsSlot *slot =
-        sgi_graphics_pipe_slot(s->pipes.graphics, dev,
-                               SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1);
-    int head = sgi_graphics_slot_position(s->pipes.graphics, slot->name);
-    uint64_t base = INDIGO_LG1_BASE + head * INDIGO_LG1_SIZE;
+    const SGIModelGraphicsSlot *slot;
+    int head;
+    uint64_t base;
+
+    if (object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2)) {
+        indigo_plug_express(s, dev, errp);
+        return;
+    }
+    slot = sgi_graphics_pipe_slot(s->pipes.graphics, dev,
+                                  SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1);
+    head = sgi_graphics_slot_position(s->pipes.graphics, slot->name);
+    base = INDIGO_LG1_BASE + head * INDIGO_LG1_SIZE;
 
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
     /* FIFO is GIO line 0, retrace line 2; one gate input per head. */
@@ -766,6 +840,7 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     hc->pre_plug = indigo_pre_plug;
     hc->plug = indigo_plug;
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_GR2);
     machine_class_allow_dynamic_sysbus_dev(mc, "sgi-mc-gdma-test");
 }
 
