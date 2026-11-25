@@ -463,8 +463,10 @@ static void interrupt_and_chain(void)
     g_assert_true(qtest_get_irq(qts, LINE));
     wr(qts, CAUSE, 0);
     g_assert_false(qtest_get_irq(qts, LINE));
-    /* The doorbell runs the node it stopped before. */
+    /* A doorbell leaves it stopped; a start where it stopped runs the node. */
     wr(qts, DOORBELL, 0x400);
+    g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32) & LINK_OWNED, ==, 1);
+    go(qts, 256);
     g_assert_cmphex(qtest_readl(qts, POOL + 256 * 32) & LINK_OWNED, ==, 0);
     qtest_quit(qts);
 }

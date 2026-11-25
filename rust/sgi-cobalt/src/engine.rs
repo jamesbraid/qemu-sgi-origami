@@ -455,12 +455,13 @@ impl Engine {
                 self.st.exec_low = v & 0xfff;
                 self.st.parked = 0;
                 if v & EXEC_START != 0 {
-                    self.run(mem);
+                    self.run(mem, false);
                 }
             }
+            // Only a waiting engine answers; a stopped one waits for a start.
             DOORBELL => {
-                if v & DOORBELL_KICK != 0 {
-                    self.run(mem);
+                if v & DOORBELL_KICK != 0 && self.st.parked != 0 {
+                    self.run(mem, true);
                 }
             }
             // A zero written to a bit clears it; a one leaves it.
@@ -536,9 +537,9 @@ impl Engine {
 
     /// Walk the nodes from the current position until one is not owned or
     /// one asks to stop; the work is done before the register write that
-    /// started it returns.
-    fn run<M: Memory>(&mut self, mem: &mut M) {
-        self.walk(mem);
+    /// started it returns. A doorbell that finds nothing is an idle stop.
+    fn run<M: Memory>(&mut self, mem: &mut M, kick: bool) {
+        self.walk(mem, kick);
         if mem.tracing() {
             let line = format!("S {:x} {:x}", self.st.exec_pos, self.st.cause);
             self.trace(mem, &line);
@@ -604,10 +605,10 @@ impl Engine {
             let line = format!("P {:x}", self.st.exec_pos);
             self.trace(mem, &line);
         }
-        self.run(mem);
+        self.run(mem, false);
     }
 
-    fn walk<M: Memory>(&mut self, mem: &mut M) {
+    fn walk<M: Memory>(&mut self, mem: &mut M, kick: bool) {
         let mut executed = false;
         self.st.parked = 0;
         for _ in 0..MAX_NODES {
@@ -625,7 +626,7 @@ impl Engine {
             }
             let link = le32(&w);
             if link & LINK_OWNED == 0 {
-                if executed {
+                if executed || kick {
                     self.st.cause |= CAUSE_IDLE;
                 } else {
                     self.st.parked = 1;
