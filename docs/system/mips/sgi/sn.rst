@@ -156,11 +156,12 @@ The catalogue
 -------------
 
 The catalogue is ``hw/mips/sgi/sgi-machines.json``, embedded in the
-emulator and parsed on first use by ``hw/mips/sgi/sgi-machines.c``. The
-``query-sgi-machines`` QMP command returns the embedded copy verbatim
-(``SGIMachines`` in ``qapi/sgi-machines.json``), so a package build can
-read the catalogue from the binary it ships. The document has two
-sections:
+emulator one record at a time and parsed record by record by
+``hw/mips/sgi/sgi-machines.c``: a start parses each machine class's default
+topology, and others on demand. The ``query-sgi-machines`` QMP command
+returns the whole embedded catalogue (``SGIMachines`` in
+``qapi/sgi-machines.json``), so a package build can read the catalogue from
+the binary it ships. The document has two sections:
 
 - ``topologies`` are what the builder reads. Each names every node,
   module, fabric link, I/O board and controller of one configuration.

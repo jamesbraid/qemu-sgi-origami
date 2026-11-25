@@ -4,10 +4,8 @@
 
 system_ss.add(when: 'CONFIG_SGI_BOARD_MAC', if_true: files('board-mac.c'))
 
-# sgi-machines.json is a tracked source embedded here as a C string constant,
-# the same way ui/shader/meson.build turns a GLSL source file into one, so
-# sgi-machines.c parses the embedded bytes rather than reading the file at run
-# time.
+# sgi-machines.json is embedded as one C string per record, as
+# ui/shader/meson.build does for GLSL, and parsed from there at run time.
 sgi_machines_embed = find_program('../../../scripts/sgi-machines-embed.py')
 sgi_machines_embed_c = custom_target('sgi-machines-embed.c.inc',
     output: 'sgi-machines-embed.c.inc',

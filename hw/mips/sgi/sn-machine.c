@@ -1597,7 +1597,7 @@ static const SGIModelTopology *sgi_machine_chassis(MachineState *machine)
     if (!name || !smc->product) {
         return NULL;
     }
-    return sgi_model_product_topology(sgi_machines(), smc->product, name);
+    return sgi_model_find_product_topology(smc->product, name);
 }
 
 static bool sgi_machine_preflight_io_descriptors(
@@ -2943,7 +2943,7 @@ unsigned int sgi_machine_product_max_cpus(const char *product)
     unsigned int max_cpus = 0;
     const SGIModelTopologyList *entry;
 
-    for (entry = sgi_machines()->topologies; entry; entry = entry->next) {
+    for (entry = sgi_model_partial_topologies(); entry; entry = entry->next) {
         const SGIModelTopology *t = entry->value;
         const SGIModelNodePopulationList *row;
 
@@ -2970,7 +2970,7 @@ unsigned int sgi_machine_product_min_cpus(const char *product)
     unsigned int min_cpus = UINT_MAX;
     const SGIModelTopologyList *entry;
 
-    for (entry = sgi_machines()->topologies; entry; entry = entry->next) {
+    for (entry = sgi_model_partial_topologies(); entry; entry = entry->next) {
         const SGIModelTopology *t = entry->value;
         const SGIModelNodePopulationList *row;
 
@@ -10108,7 +10108,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
 
         error_free(local_err);
 
-        for (entry = sgi_machines()->topologies; entry;
+        for (entry = sgi_model_partial_topologies(); entry;
              entry = entry->next) {
             if (sgi_model_topology_matches_product(entry->value,
                                                    smc->product)) {
@@ -12802,8 +12802,8 @@ static bool sgi_machine_storage_bindable(const SGIMachineClass *smc,
                                          const char *name)
 {
     const SGIModelTopology *t = smc->default_topology ?
-        sgi_model_product_topology(sgi_machines(), smc->product,
-                                   smc->default_topology) : NULL;
+        sgi_model_find_product_topology(smc->product,
+                                        smc->default_topology) : NULL;
     unsigned int index;
     const char *end;
 
@@ -12856,7 +12856,7 @@ void sgi_machine_class_add_storage(ObjectClass *oc)
     const SGIModelOfferingList *entry;
 
     g_assert(smc->product);
-    for (entry = sgi_machines()->offerings; entry; entry = entry->next) {
+    for (entry = sgi_model_partial_offerings(); entry; entry = entry->next) {
         const SGIModelStorageItemList *item;
 
         if (!g_str_equal(entry->value->product, smc->product)) {
@@ -12880,8 +12880,8 @@ static void sgi_machine_instance_init(Object *obj)
     MachineState *machine = MACHINE(obj);
     SGIMachineClass *smc = SGI_MACHINE_GET_CLASS(obj);
     const SGIModelTopology *t = smc->default_topology ?
-        sgi_model_product_topology(sgi_machines(), smc->product,
-                                   smc->default_topology) : NULL;
+        sgi_model_find_product_topology(smc->product,
+                                        smc->default_topology) : NULL;
 
     SGI_MACHINE(obj)->debug_leds = true;
     /*
@@ -13362,9 +13362,9 @@ static const char *origin200_get_default_cpu_type(const MachineState *ms)
     if (!s->processor_name) {
         return sgi_origin200_cpu_types[0];
     }
-    t = sgi_model_product_topology(sgi_machines(), "origin200",
-                                   s->topology_name ? s->topology_name :
-                                   SGI_MACHINE_GET_CLASS(s)->default_topology);
+    t = sgi_model_find_product_topology(
+        "origin200", s->topology_name ? s->topology_name :
+        SGI_MACHINE_GET_CLASS(s)->default_topology);
     for (entry = t ? t->processor_options : NULL; entry;
          entry = entry->next) {
         if (g_str_equal(entry->value->assembly->id, s->processor_name) &&
@@ -13386,9 +13386,9 @@ const char *sgi_machine_processor_cpu_type(const MachineState *ms,
     if (!s->processor_name) {
         return fallback;
     }
-    t = sgi_model_product_topology(sgi_machines(), product,
-                                   s->topology_name ? s->topology_name :
-                                   SGI_MACHINE_GET_CLASS(s)->default_topology);
+    t = sgi_model_find_product_topology(
+        product, s->topology_name ? s->topology_name :
+        SGI_MACHINE_GET_CLASS(s)->default_topology);
     for (entry = t ? t->processor_options : NULL; entry;
          entry = entry->next) {
         if (g_str_equal(entry->value->assembly->id, s->processor_name)) {

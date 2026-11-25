@@ -151,13 +151,14 @@ static const SGIModelTopology *octane_model(const char *product,
 {
     const char *selected = name ? name : sgi_model_default_topology(product);
     const SGIModelTopology *chassis = selected ?
-        sgi_model_product_topology(sgi_machines(), product, selected) : NULL;
+        sgi_model_find_product_topology(product, selected) : NULL;
     const SGIModelTopology *model;
 
     if (!chassis) {
         g_autoptr(GString) names = g_string_new(NULL);
 
-        for (const SGIModelTopologyList *entry = sgi_machines()->topologies;
+        for (const SGIModelTopologyList *entry =
+                 sgi_model_partial_topologies();
              entry; entry = entry->next) {
             if (sgi_model_topology_matches_product(entry->value, product)) {
                 g_string_append_printf(names, "%s%s", names->len ? ", " : "",
@@ -1362,7 +1363,7 @@ static void octane_class_add_properties(ObjectClass *oc, const char *product)
             "Capacity of this HEART bank in bytes; setting any bank "
             "leaves the unset ones empty (default: -m's fewest banks)");
     }
-    for (const SGIModelOfferingList *entry = sgi_machines()->offerings;
+    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
          entry; entry = entry->next) {
         if (!g_str_equal(entry->value->product, product)) {
             continue;
@@ -1383,7 +1384,7 @@ static unsigned int octane_max_cpus(const char *product)
 {
     unsigned int max_cpus = 0;
 
-    for (const SGIModelOfferingList *entry = sgi_machines()->offerings;
+    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
          entry; entry = entry->next) {
         if (g_str_equal(entry->value->product, product)) {
             max_cpus = MAX(max_cpus, entry->value->smp);

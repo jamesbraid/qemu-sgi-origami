@@ -1649,7 +1649,7 @@ static void o2_set_identity_inputs(DeviceState *mace, O2MachineState *s,
 
 static const SGIModelTopology *o2_topology(const char *product)
 {
-    return sgi_model_product_topology(sgi_machines(), product, product);
+    return sgi_model_find_product_topology(product, product);
 }
 
 /*
@@ -2767,7 +2767,7 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     mc->no_cdrom = true;
     mc->auto_create_sdcard = false;
     sgi_board_cdrom_class_init(mc);
-    for (const SGIModelOfferingList *entry = sgi_machines()->offerings;
+    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
          entry; entry = entry->next) {
         if (!g_str_equal(entry->value->product, product)) {
             continue;
@@ -2803,8 +2803,8 @@ static void o2_machine_register(void)
 
     type_register_static(&private_router_type);
     /* One type per catalogue IP32 product; -M o2plus: remove next version. */
-    for (const SGIModelOfferingList *entry = sgi_machines()->offerings; entry;
-         entry = entry->next) {
+    for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
+         entry; entry = entry->next) {
         const SGIModelOffering *offering = entry->value;
         char *product;
         TypeInfo info;
