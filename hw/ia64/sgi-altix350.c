@@ -32,7 +32,6 @@
 #include "hw/misc/sgi-ioc4.h"
 #include "hw/scsi/qlogic-isp.h"
 #include "hw/pci/pci.h"
-#include "hw/core/or-irq.h"
 #include "migration/vmstate.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/net-cable.h"
@@ -153,7 +152,6 @@ static void altix350_add_io9_riser(Altix350State *s, SGISN2NodeState *node,
     SGIShubState *shub = sgi_sn2_node_shub(node);
     SGIPICState *pic;
     PCIDevice *isp, *ioc4, *nic;
-    DeviceState *head;
     NICInfo *nd;
     /* The PIC's name makes its buses' names: module 0 keeps pic-head-0.0. */
     g_autofree char *name = module ? g_strdup_printf("pic%u", module) :
@@ -222,29 +220,7 @@ static void altix350_add_io9_riser(Altix350State *s, SGISN2NodeState *node,
         qdev_prop_set_macaddr(DEVICE(nic), "mac", address.a);
         pci_realize_and_unref(nic, sgi_pic_pci_bus(pic, 0), &error_fatal);
     }
-    /*
-     * PROM rule: INTA and INTC of device d go to input d - 1, INTB and INTD
-     * to (d + 3) & 7. An OR gate joins the two lines on each input.
-     */
-    head = sgi_pic_head_device(pic, 0);
-    for (unsigned input = 0; input < 8; input++) {
-        unsigned dev = input < 4 ? input + 1 : input - 3;
-        unsigned first = input < 4 ? 0 : 1;
-        DeviceState *gate = qdev_new(TYPE_OR_IRQ);
-        g_autofree char *gate_name =
-            g_strdup_printf("%s-intx-or[%u]", name, input);
-
-        object_property_add_child(OBJECT(s), gate_name, OBJECT(gate));
-        object_unref(OBJECT(gate));
-        qdev_prop_set_uint16(gate, "num-lines", 2);
-        qdev_realize(gate, NULL, &error_fatal);
-        qdev_connect_gpio_out(gate, 0, qdev_get_gpio_in(head, input));
-        for (unsigned k = 0; k < 2; k++) {
-            qdev_connect_gpio_out_named(head, "pci-intx",
-                                        dev * PCI_NUM_PINS + first + 2 * k,
-                                        qdev_get_gpio_in(gate, k));
-        }
-    }
+    sgi_pic_wire_prom_intx(pic, 0, OBJECT(s), name);
 }
 
 /* The catalogue's altix350 topology @name, resolved to its @nodes modules. */
