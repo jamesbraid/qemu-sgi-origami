@@ -61,6 +61,10 @@ struct SGIBedrockFlashState {
     */
     DeviceState *flash[SGI_BEDROCK_FLASH_POSITIONS];
     MemoryRegion *flash_mmio[SGI_BEDROCK_FLASH_POSITIONS];
+    /* Each part's bytes, read without the BQL while @array is set. */
+    const uint8_t *storage[SGI_BEDROCK_FLASH_POSITIONS];
+    /* The part was in read array when last seen under the BQL. */
+    bool array[SGI_BEDROCK_FLASH_POSITIONS];
 
     SGIBedrockFlashWindow window[SGI_BEDROCK_FLASH_WINDOWS];
 
