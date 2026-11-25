@@ -454,7 +454,7 @@ What the model chooses:
   to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
   drawn.
 
-Texture, stencil, polygon offset, dither and polygon stipple are not modelled:
+Texture, polygon offset, dither and polygon stipple are not modelled:
 the model draws without them and logs each once (``unimplemented: 3D ... is
 not modelled``). Lighting and the fragment stages have page sections of their
 own below.
@@ -564,8 +564,8 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
 
 A fragment from a 3D triangle, line or point passes these stages in order,
 which is GL's order and not the mode word's bit order (*approximation*): the
-colour sum, fog, the alpha test, the depth test and write, blend or logic
-operation, the colour mask, then the store. Each stage is on when its
+colour sum, fog, the alpha test, the stencil and depth tests and the depth
+write, blend or logic operation, the colour mask, then the store. Each stage is on when its
 pixel-pipe mode word bit is set.
 
 - Colour sum (bit 17). SGI's driver sends a secondary colour before each
@@ -586,9 +586,24 @@ pixel-pipe mode word bit is set.
 - Alpha test (bit 22). Header ``0x924a5040``: word 1 holds the channel
   enables in bits 31:28 (the OpenGL driver sends 8, the alpha byte, the
   low byte of the colour) and the comparison in bits 27:25 as the depth test
-  numbers it, word 2 the reference (*inferred*, cobalt ``packet-set.md``).
+  numbers it, word 2 the reference (*inferred*, cobalt ``packet-set``).
   The test compares the fogged, summed fragment colour's enabled bytes with
   the reference, and a fragment that fails touches neither depth nor colour.
+- Stencil (bit 31). Header ``0x938af040``: word 1 holds the reference in
+  bits 7:0, the read mask in 15:8, the function in 19:16 (numbered as the
+  depth test is) and the operations in 23:20 (stencil fails), 27:24 (stencil
+  passes, depth fails) and 31:28 (both pass); word 2 holds the write mask in
+  its low byte. The operations are keep 0, zero 1, replace 2 (with the
+  reference), increment 3 and decrement 4 (both stopping at 255 and 0) and
+  invert 5. The stored byte is the top byte of a 24-bit depth word, whose low
+  three bytes are the depth (*established*, cobalt
+  ``opengl-depth-stencil-fog`` at ``aae42e1``; the codes *inferred*). The
+  test is ``reference & mask`` against ``stored & mask``; a fragment it
+  rejects, or that fails the depth test, changes the stencil byte only, in
+  the bits the write mask names, and draws no colour. A 16-bit depth buffer
+  has no stencil byte in any reading, so the test is skipped there and logged
+  once (*unknown*). The stencil test runs before the depth test, as in GL
+  (*approximation*).
 - Blend (bit 23). Header ``0x928a7040``: word 1 holds the destination factor
   in bits 31:28, the source factor in 27:24 and the equation in 23:20, word 2
   the constant colour with red in 31:24 and alpha in 7:0. Equations are add 0,
@@ -638,6 +653,17 @@ pixel-pipe mode word bit is set.
    * - Alpha test comparison codes
      - *inferred*
      - ``the_alpha_test_compares_the_fragments_alpha_with_the_reference``
+   * - Stencil codes, the three operation paths, read and write masks, and
+       the stencil test before the depth test
+     - *inferred*
+     - ``the_stencil_test_compares_the_masked_reference_with_the_stored_byte``,
+       ``each_stencil_operation_runs_on_its_own_path``,
+       ``the_stencil_write_mask_limits_the_bits_an_operation_changes``
+   * - Stencil with a 16-bit depth buffer
+     - *unknown*
+     - ``a_stencil_test_alone_leaves_depth_alone_and_without_24_bits_is_logged``;
+       a pixel format that offers stencil with 16-bit depth, or the
+       specification
    * - Blend factor and equation codes
      - *inferred*
      - ``blend_source_factors_scale_the_source_alone``,
@@ -855,8 +881,8 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        returns
      - *unknown*
      - The specification, or a read of the windows on a real machine
-   * - Texturing beyond copies and patterns, stencil, polygon offset, dither
-       and stipple of 3D primitives, and video in and out
+   * - Texturing beyond copies and patterns, polygon offset, dither and
+       stipple of 3D primitives, and video in and out
      - not covered here
      - A later page. The 3D path logs each once and ignores it
 

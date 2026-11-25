@@ -7,11 +7,12 @@ use crate::draw::{read_span, surface};
 use crate::engine::State;
 use crate::mem::Memory;
 use crate::pixel::{
-    blend, colour_to_pixel, compare, depth16_encode, pixel_to_test_word, rop, test_mask, Depth,
+    blend, colour_to_pixel, compare, depth16_encode, pixel_to_test_word, rop, stencil_op,
+    test_mask, Depth,
 };
 use crate::regs::mode;
 use crate::rendering_engine::{
-    color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, sz_format,
+    color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, stencil_mode, sz_format,
 };
 use crate::surface::Surface;
 
@@ -69,8 +70,7 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 5] = [
-    (1 << m::en_stencil_test::SHIFT, "stencil test"),
+const IGNORED: [(u32, &str); 4] = [
     (1 << m::en_depth_offset::SHIFT, "polygon offset"),
     (1 << m::en_dither::SHIFT, "dither"),
     (1 << m::en_texture::SHIFT, "texture"),
@@ -225,6 +225,8 @@ struct Target<'a> {
     blend: Option<(u32, u32)>,
     logic: Option<u32>,
     mask: Option<u32>,
+    /// The stencil words, when the test is on and the depth buffer holds a stencil byte.
+    stencil: Option<[u32; 2]>,
     /// The scissor box, first and last pixel of each axis.
     scissor: [i64; 4],
 }
@@ -251,7 +253,8 @@ impl<'a> Target<'a> {
             st.mode & mode::DEPTH_TEST != 0,
             st.mode & mode::DEPTH_WRITE != 0,
         );
-        let depth = if test || write {
+        let stencil_on = st.mode & mode::STENCIL_TEST != 0;
+        let depth = if test || write || stencil_on {
             let found = depth_buffer(st);
             if found.is_none() {
                 notes.push((0x8_0101, "depth test without a depth buffer"));
@@ -260,6 +263,13 @@ impl<'a> Target<'a> {
         } else {
             None
         };
+        let stencil = stencil_on.then_some(st.stencil).filter(|_| {
+            let held = matches!(depth, Some((_, DepthFormat::Fixed24)));
+            if !held {
+                notes.push((0x8_0102, "stencil test without a 24-bit depth buffer"));
+            }
+            held
+        });
         let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
         // The driver sends the scissor before the origin, so it moves with it.
         let (ox, oy) = origin(st);
@@ -295,6 +305,7 @@ impl<'a> Target<'a> {
             blend: (st.mode & mode::BLEND != 0 && !logic).then_some((st.blend[0], st.blend[1])),
             logic: logic.then_some(logic_op::op::get(st.logic)),
             mask,
+            stencil,
             scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
         })
     }
@@ -340,19 +351,36 @@ impl<'a> Target<'a> {
             let word = u32::from_le_bytes(b);
             let frag = fmt.fragment(f.z);
             let func = depth_test::func::get(self.st.depth_test);
-            if self.test && !compare(func, frag, fmt.stored(word)) {
-                return true;
+            let (mut out, mut passed) = (word, true);
+            if let Some(s) = &self.stencil {
+                let (r, m) = (
+                    stencil_mode::r#ref::get(s[0]),
+                    stencil_mode::mask::get(s[0]),
+                );
+                if !compare(stencil_mode::func::get(s[0]), r & m, out >> 24 & m) {
+                    out = stencil_update(out, stencil_mode::sfail::get(s[0]), s);
+                    passed = false;
+                }
             }
-            if self.write
-                && !write_span(
-                    mem,
-                    surf,
-                    x * n as u32,
-                    y,
-                    &fmt.merge(word, frag).to_le_bytes()[..n],
-                )
-            {
+            if passed && self.test && !compare(func, frag, fmt.stored(word)) {
+                if let Some(s) = &self.stencil {
+                    out = stencil_update(out, stencil_mode::dpfail::get(s[0]), s);
+                }
+                passed = false;
+            }
+            if passed {
+                if let Some(s) = &self.stencil {
+                    out = stencil_update(out, stencil_mode::dppass::get(s[0]), s);
+                }
+                if self.write {
+                    out = fmt.merge(out, frag);
+                }
+            }
+            if out != word && !write_span(mem, surf, x * n as u32, y, &out.to_le_bytes()[..n]) {
                 return false;
+            }
+            if !passed {
+                return true;
             }
         }
         let Some(d) = &self.colour else { return true };
@@ -396,6 +424,14 @@ fn mean(words: &[u32], w: &[i128], total: i128, bytes: &[u32]) -> u32 {
             .sum();
         out | (((2 * sum + total) / (2 * total)) as u32) << sh
     })
+}
+
+/// The depth word with its stencil byte changed by operation `code`, only in
+/// the bits the write mask names.
+fn stencil_update(word: u32, code: u32, s: &[u32; 2]) -> u32 {
+    let (old, wm) = (word >> 24, s[1] & 0xff);
+    let new = stencil_op(code, old, stencil_mode::r#ref::get(s[0]));
+    (word & 0x00ff_ffff) | ((old & !wm | new & wm) << 24)
 }
 
 /// The red, green and blue bytes of `a` plus those of `b`, each at most 255;

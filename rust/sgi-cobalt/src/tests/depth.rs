@@ -190,3 +190,105 @@ fn a_fragment_the_alpha_test_rejects_writes_neither_depth_nor_colour() {
     r.run(&p);
     assert_eq!((r.get(4, 4, 4), get_depth(&r, 4, 4, 4)), (0, 0xab00_0000));
 }
+
+const STENCIL: u32 = 1 << 31;
+
+/// The stencil packet's words: reference, read mask, function, the three
+/// operations (stencil fails, depth fails, both pass) and the write mask.
+fn stencil(r: u32, mask: u32, func: u32, ops: [u32; 3], write: u32) -> [u32; 3] {
+    let w = r | mask << 8 | func << 16 | ops[0] << 20 | ops[1] << 24 | ops[2] << 28;
+    [0x938a_f040, w, write]
+}
+
+/// Draw over pixel (4, 4) holding depth 0x123456 and stencil `old`: the
+/// depth test passes for a `depth_func` of 7 and fails for 0.
+fn stenciled(old: u32, s: [u32; 3], depth_func: u32, mode: u32) -> (Rig, u32) {
+    let mut r = rig();
+    put_depth(&mut r, 4, 4, 4, old << 24 | 0x12_3456);
+    let mut p = s.to_vec();
+    p.extend(draw(mode | STENCIL, FMT_24, depth_func, [0.5; 3]));
+    r.run(&p);
+    let word = get_depth(&r, 4, 4, 4);
+    (r, word)
+}
+
+#[test]
+fn the_stencil_test_compares_the_masked_reference_with_the_stored_byte() {
+    for func in 0..8u32 {
+        for (reference, rel) in [(0x3f, -1), (0x40, 0), (0x41, 1)] {
+            // Increment where the test passes, keep where it fails.
+            let s = stencil(reference, 0xff, func, [0, 0, 3], 0xff);
+            let (r, word) = stenciled(0x40, s, 7, 0);
+            let pass = match func {
+                0 => false,
+                1 => rel < 0,
+                2 => rel == 0,
+                3 => rel <= 0,
+                4 => rel > 0,
+                5 => rel != 0,
+                6 => rel >= 0,
+                _ => true,
+            };
+            assert_eq!(
+                word >> 24,
+                if pass { 0x41 } else { 0x40 },
+                "func {func} ref {reference:#x}"
+            );
+            assert_eq!(r.get(4, 4, 4) != 0, pass);
+        }
+    }
+    // The read mask applies to both: 0x4f and 0x4a are equal in the high nibble.
+    let s = stencil(0x4f, 0xf0, 2, [0, 0, 3], 0xff);
+    assert_eq!(stenciled(0x4a, s, 7, 0).1 >> 24, 0x4b);
+}
+
+#[test]
+fn each_stencil_operation_runs_on_its_own_path() {
+    // Old byte 0x7f and reference 0xa5: keep, zero, replace, increment,
+    // decrement and invert.
+    let results = [0x7f, 0x00, 0xa5, 0x80, 0x7e, 0x80];
+    for (op, want) in results.into_iter().enumerate() {
+        let op = op as u32;
+        // Stencil fails (never), depth fails (stencil always, depth never),
+        // both pass.
+        let paths = [
+            (stencil(0xa5, 0xff, 0, [op, 0, 0], 0xff), 7, false),
+            (stencil(0xa5, 0xff, 7, [0, op, 0], 0xff), 0, false),
+            (stencil(0xa5, 0xff, 7, [0, 0, op], 0xff), 7, true),
+        ];
+        for (k, (s, depth_func, drawn)) in paths.into_iter().enumerate() {
+            let (r, word) = stenciled(0x7f, s, depth_func, TEST | WRITE);
+            assert_eq!(word >> 24, want, "op {op} path {k}");
+            assert_eq!(r.get(4, 4, 4) != 0, drawn, "op {op} path {k}");
+            // Depth is written only where both pass.
+            assert_eq!(word & 0xff_ffff, if drawn { 0x7f_ffff } else { 0x12_3456 });
+        }
+    }
+    // Increment stops at 255 and decrement at 0.
+    let up = stencil(0, 0xff, 7, [0, 0, 3], 0xff);
+    assert_eq!(stenciled(0xff, up, 7, 0).1 >> 24, 0xff);
+    let down = stencil(0, 0xff, 7, [0, 0, 4], 0xff);
+    assert_eq!(stenciled(0x00, down, 7, 0).1 >> 24, 0x00);
+}
+
+#[test]
+fn the_stencil_write_mask_limits_the_bits_an_operation_changes() {
+    // Replace 0xf0 with 0xa5 through the mask 0x0f.
+    let s = stencil(0xa5, 0xff, 7, [0, 0, 2], 0x0f);
+    assert_eq!(stenciled(0xf0, s, 7, 0).1 >> 24, 0xf5);
+}
+
+#[test]
+fn a_stencil_test_alone_leaves_depth_alone_and_without_24_bits_is_logged() {
+    let s = stencil(0, 0xff, 7, [0, 0, 5], 0xff);
+    let (r, word) = stenciled(0x0f, s, 7, 0);
+    assert_eq!((word, r.get(4, 4, 4) != 0), (0xf012_3456, true));
+    // A 16-bit buffer has no stencil byte: the test is skipped and logged once.
+    let mut r = rig();
+    let mut p = s.to_vec();
+    p.extend(draw(TEST | WRITE | STENCIL, FMT_16, 7, [0.5; 3]));
+    p.extend(draw(TEST | WRITE | STENCIL, FMT_16, 7, [0.5; 3]));
+    r.run(&p);
+    assert_ne!(r.get(4, 4, 4), 0);
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}

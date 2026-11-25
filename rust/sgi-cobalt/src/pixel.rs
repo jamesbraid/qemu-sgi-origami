@@ -135,6 +135,19 @@ pub fn blend(word: u32, k: u32, s: u32, d: u32) -> u32 {
     })
 }
 
+/// A stencil operation on the stored byte `s` with reference `r`: keep, zero,
+/// replace, increment, decrement (both clamped) or invert; a bad code keeps.
+pub fn stencil_op(code: u32, s: u32, r: u32) -> u32 {
+    match code {
+        1 => 0,
+        2 => r,
+        3 => (s + 1).min(255),
+        4 => s.saturating_sub(1),
+        5 => !s & 0xff,
+        _ => s,
+    }
+}
+
 /// A colour sent to the colour register, as the pixel it stores. 16-bit
 /// colours arrive spread to the 32-bit layout (red 31:27, green 23:19,
 /// blue 15:11) and are stored as red 15:11, green 10:6, blue 5:1.

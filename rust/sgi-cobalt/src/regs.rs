@@ -115,6 +115,7 @@ pub mod mode {
     pub const SECOND_COLOUR: u32 = 1 << f::en_second_color::SHIFT;
     pub const FOG: u32 = 1 << f::en_fog::SHIFT;
     pub const BLEND: u32 = 1 << f::en_blend::SHIFT;
+    pub const STENCIL_TEST: u32 = 1 << f::en_stencil_test::SHIFT;
     pub const COLOUR_MASK: u32 = 1 << f::en_color_mask::SHIFT;
 }
 
