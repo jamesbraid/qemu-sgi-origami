@@ -370,6 +370,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
         ceil64(min(&ys)).max(0).max(sy0),
         max(&ys).div_euclid(64).min(EDGE).min(sy1),
     );
+    let mut missed = false;
     for y in y0..=y1 {
         let mut e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.y) - dy * (x0 * 64 - p.x));
         for x in x0..=x1 {
@@ -393,15 +394,15 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                 } else {
                     v2.rgba
                 };
-                if !target.pixel(mem, x, y, z, rgba) {
-                    fault(mem);
-                    return;
-                }
+                missed |= !target.pixel(mem, x, y, z, rgba);
             }
             for (e, &(_, _, dy, _)) in e.iter_mut().zip(&edges) {
                 *e -= dy * 64;
             }
         }
+    }
+    if missed {
+        fault(mem);
     }
 }
 
@@ -451,6 +452,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
     let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
     let n = i128::from(dx.max(-dy));
     let (mut x, mut y, mut err) = (x0, y0, dx + dy);
+    let mut missed = false;
     for k in 0..=n {
         let mix = |va: i64, vb: i64| i128::from(va) * (n - k) + i128::from(vb) * k;
         let (z, rgba) = if n == 0 {
@@ -467,9 +469,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
             };
             ((mix(a.z.into(), b.z.into()) / n) as u32, rgba)
         };
-        if !target.pixel(mem, x, y, z, rgba) {
-            return fault(mem);
-        }
+        missed |= !target.pixel(mem, x, y, z, rgba);
         let e2 = 2 * err;
         if e2 >= dy {
             err += dy;
@@ -479,6 +479,9 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
             err += dx;
             y += sy;
         }
+    }
+    if missed {
+        fault(mem);
     }
 }
 
