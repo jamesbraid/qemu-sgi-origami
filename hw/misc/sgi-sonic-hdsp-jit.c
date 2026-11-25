@@ -177,10 +177,31 @@ void sonic_dsp_jit_set_fit_budget(SonicDspJit *j, bool on)
     dsp56300_set_fit_budget((Dsp56300Jit *)j, on);
 }
 
+void sonic_dsp_jit_end_budget_by(SonicDspJit *j, int32_t cycles)
+{
+    dsp56300_end_budget_by((Dsp56300Jit *)j, cycles);
+}
+
 void sonic_dsp_jit_set_clock_pub(SonicDspJit *j, uint64_t *clock,
                                  uint64_t *base, uint32_t *base_cc)
 {
     dsp56300_set_clock_pub((Dsp56300Jit *)j, clock, base, base_cc);
+}
+
+void sonic_dsp_jit_set_irq_gate(SonicDspJit *j, uint64_t *at, int32_t *ipl,
+                                uint64_t *base, uint32_t *base_cc)
+{
+    dsp56300_set_irq_gate((Dsp56300Jit *)j, at, ipl, base, base_cc);
+}
+
+uint32_t sonic_dsp_jit_gate_owed(SonicDspJit *j)
+{
+    return dsp56300_gate_owed((Dsp56300Jit *)j);
+}
+
+void sonic_dsp_jit_take_owed(SonicDspJit *j)
+{
+    dsp56300_take_owed((Dsp56300Jit *)j);
 }
 
 uint64_t sonic_dsp_jit_steps(SonicDspJit *j)

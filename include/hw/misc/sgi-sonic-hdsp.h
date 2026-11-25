@@ -177,6 +177,13 @@ struct SonicHDSPDSPState {
     uint32_t mail_n;
     bool exact_ev_init;         /* frame count and slots placed on the clock */
     uint64_t exact_goal;        /* clock the current run is to reach */
+    uint64_t gate_at;           /* DSP 3: past here only while IRQC is masked */
+    int32_t gate_ipl;           /* IRQC's level from IPR_C, or -1 */
+    bool gate_held;             /* stopped where IRQC could be taken */
+    bool gate_owed;             /* ... before arbitrating there */
+    bool gate_late;             /* an edge for after that arbitration */
+    uint64_t gate_prev;         /* edges up to here come before it */
+    uint64_t gate_late_at;      /* ... and its time */
     bool exact_parked;          /* waiting in an idle poll, no events */
     uint64_t park_pos;          /* where its poll loop was found */
     uint64_t park_until;        /* when a timer event wakes it, or ~0 */

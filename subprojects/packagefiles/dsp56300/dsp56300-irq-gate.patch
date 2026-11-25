@@ -1,0 +1,812 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -341,7 +341,7 @@ uint32_t dsp56300_block_cycles(const Dsp56300Jit *dsp);
+ 
+ /**
+  * Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
+- * skipped, 2 WAIT, 3 STOP, 4 halt.
++ * skipped, 2 WAIT, 3 STOP, 4 halt, 5 the gate (`dsp56300_set_irq_gate`).
+  *
+  * # Safety
+  * `dsp` must be a valid pointer to a `DspJit`.
+@@ -443,6 +443,56 @@ void dsp56300_set_budget_absolute(Dsp56300Jit *dsp, bool on);
+  */
+ void dsp56300_set_fit_budget(Dsp56300Jit *dsp, bool on);
+ 
++/**
++ * Have `dsp56300_run` store the core's clock at `clock` before each block
++ * or step it dispatches, as `(*base + cycle_count - *base_cc) << 1`, with a
++ * release store. `*base` and `*base_cc` are read at each store, so a
++ * callback may change them. A null `clock` stops it.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`. Not callable while a run is
++ * live, from a callback included. Non-null pointers must be aligned and
++ * stay valid while set; other threads may only read `*clock`.
++ */
++void dsp56300_set_clock_pub(Dsp56300Jit *dsp, uint64_t *clock, uint64_t *base, uint32_t *base_cc);
++
++/**
++ * Have `dsp56300_run` go past the clock at `*at` only through boundaries
++ * where an interrupt source of level `*ipl` (below 0: none) could not be
++ * taken, and stop where one could, with exit reason 5. The core's clock is
++ * `*base + cycle_count - *base_cc`. All three are read at each boundary, so
++ * a callback may change them. A null `at` removes the gate.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`. Not callable while a run is
++ * live, from a callback included. Non-null pointers must be aligned and
++ * stay valid while set.
++ */
++void dsp56300_set_irq_gate(Dsp56300Jit *dsp,
++                           uint64_t *at,
++                           int32_t *ipl,
++                           uint64_t *base,
++                           uint32_t *base_cc);
++
++/**
++ * After exit reason 5: the cycles of the instruction the core stopped after
++ * without arbitrating, or 0. The edges raised before that instruction
++ * began belong before `dsp56300_take_owed`, later ones after it.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++uint32_t dsp56300_gate_owed(const Dsp56300Jit *dsp);
++
++/**
++ * Arbitrate the interrupts the core owes from its stop at the gate.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`. Not callable while a run is
++ * live.
++ */
++void dsp56300_take_owed(Dsp56300Jit *dsp);
++
+ /**
+  * Instructions `dsp56300_run` has stepped instead of running a block.
+  *
+@@ -533,6 +583,38 @@ void dsp56300_write_memory_run(Dsp56300Jit *dsp,
+                                const uint32_t *vals,
+                                uint32_t count);
+ 
++/**
++ * Raise the interrupt at byte offset `vector` in the vector table (0x10,
++ * 0x12, ... as the manual lists them) at priority `ipl`: 0 to 2 for a
++ * maskable source, 3 for a non-maskable one. An edge request (`level`
++ * false) is cleared when the core takes it. A level request stays pending
++ * until `dsp56300_lower_interrupt`, so the core takes it again after the
++ * handler returns while the condition holds. Safe to call from a memory
++ * callback: the interrupt pipeline is not a register the compiled code
++ * caches across the call.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_raise_interrupt(Dsp56300Jit *dsp, uint32_t vector, uint32_t ipl, bool level);
++
++/**
++ * Withdraw the interrupt at byte offset `vector` and end its level.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_lower_interrupt(Dsp56300Jit *dsp, uint32_t vector);
++
++/**
++ * Whether the interrupt at byte offset `vector` is pending, that is raised
++ * and not yet taken.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++bool dsp56300_interrupt_pending(const Dsp56300Jit *dsp, uint32_t vector);
++
+ /**
+  * Copy all scalar sync state from the JIT into `out`.
+  *
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -323,8 +323,10 @@ pub unsafe extern "C" fn dsp56300_reset(dsp: *mut DspJit) {
+     let fit_budget = dsp.state.fit_budget;
+     let idle_report = dsp.state.idle_report;
+     let keep_idle = dsp.state.keep_idle;
++    let irq_gate = dsp.state.irq_gate;
+     let live = dsp.state.live;
+     dsp.state = DspState::new(map);
++    dsp.state.irq_gate = irq_gate;
+     dsp.state.live = live;
+     dsp.state.keep_idle = keep_idle;
+     dsp.state.idle_report = idle_report;
+@@ -440,7 +442,7 @@ pub unsafe extern "C" fn dsp56300_block_cycles(dsp: *const DspJit) -> u32 {
+ }
+ 
+ /// Why the last `dsp56300_run` returned: 0 budget spent, 1 idle poll
+-/// skipped, 2 WAIT, 3 STOP, 4 halt.
++/// skipped, 2 WAIT, 3 STOP, 4 halt, 5 the gate (`dsp56300_set_irq_gate`).
+ ///
+ /// # Safety
+ /// `dsp` must be a valid pointer to a `DspJit`.
+@@ -454,6 +456,7 @@ pub unsafe extern "C" fn dsp56300_exit_reason(dsp: *const DspJit) -> u32 {
+         RunExit::Wait => 2,
+         RunExit::Stop => 3,
+         RunExit::Halt => 4,
++        RunExit::Gate => 5,
+     }
+ }
+ 
+@@ -610,6 +613,75 @@ pub unsafe extern "C" fn dsp56300_set_clock_pub(
+     };
+ }
+ 
++/// Have `dsp56300_run` go past the clock at `*at` only through boundaries
++/// where an interrupt source of level `*ipl` (below 0: none) could not be
++/// taken, and stop where one could, with exit reason 5. The core's clock is
++/// `*base + cycle_count - *base_cc`. All three are read at each boundary, so
++/// a callback may change them. A null `at` removes the gate.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`. Not callable while a run is
++/// live, from a callback included. Non-null pointers must be aligned and
++/// stay valid while set.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_irq_gate(
++    dsp: *mut DspJit,
++    at: *mut u64,
++    ipl: *mut i32,
++    base: *mut u64,
++    base_cc: *mut u32,
++) {
++    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
++    debug_assert!(unsafe { not_live(dsp) });
++    let dsp = unsafe { &mut *dsp };
++    dsp.jit.split_mask = !at.is_null();
++    dsp.jit.invalidate_cache();
++    let state = &mut dsp.state;
++    state.irq_gate = if at.is_null() {
++        None
++    } else {
++        Some(unsafe {
++            dsp56300_emu::core::IrqGate {
++                at: AtomicU64::from_ptr(at),
++                ipl: AtomicI32::from_ptr(ipl),
++                base: AtomicU64::from_ptr(base),
++                base_cc: AtomicU32::from_ptr(base_cc),
++            }
++        })
++    };
++}
++
++/// After exit reason 5: the cycles of the instruction the core stopped after
++/// without arbitrating, or 0. The edges raised before that instruction
++/// began belong before `dsp56300_take_owed`, later ones after it.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_gate_owed(dsp: *const DspJit) -> u32 {
++    let state = unsafe { &*state_of(dsp) };
++    state.gate_owed
++}
++
++/// Arbitrate the interrupts the core owes from its stop at the gate.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`. Not callable while a run is
++/// live.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_take_owed(dsp: *mut DspJit) {
++    assert!(unsafe { not_live(dsp) });
++    // Field by field, as a run: `live` stays outside the borrows.
++    let (state, jit) = unsafe {
++        (
++            &mut *addr_of_mut!((*dsp).state),
++            &mut *addr_of_mut!((*dsp).jit),
++        )
++    };
++    state.take_owed(jit);
++    unsafe { end_run(dsp) };
++}
++
+ /// Instructions `dsp56300_run` has stepped instead of running a block.
+ ///
+ /// # Safety
+@@ -1633,4 +1705,37 @@ mod tests {
+             dsp56300_destroy(dsp);
+         }
+     }
++
++    #[test]
++    fn test_take_owed_leaves_run_unpublished() {
++        // A gated stop's arbitration outside a run must leave it as step
++        // does, or the next reset finds a run still live.
++        use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
++        static AT: AtomicU64 = AtomicU64::new(10);
++        static IPL: AtomicI32 = AtomicI32::new(0);
++        static BASE: AtomicU64 = AtomicU64::new(0);
++        static BASE_CC: AtomicU32 = AtomicU32::new(0);
++        unsafe {
++            let dsp = make_dsp();
++            let mut prog = vec![0x0001F8u32]; // ori #1,mr
++            prog.extend([0u32; 20]);
++            prog.push(0x00FCB8); // andi #$fc,mr
++            prog.extend([0u32; 20]);
++            prog.push(0x0C0000);
++            for (a, w) in prog.iter().enumerate() {
++                dsp56300_write_memory(dsp, CMemSpace::P, a as u32, *w);
++            }
++            dsp56300_set_fit_budget(dsp, true);
++            BASE_CC.store((*dsp).state.cycle_count, Ordering::Relaxed);
++            dsp56300_set_irq_gate(dsp, AT.as_ptr(), IPL.as_ptr(), BASE.as_ptr(), BASE_CC.as_ptr());
++            dsp56300_run(dsp, 200);
++            assert_eq!(dsp56300_exit_reason(dsp), 5);
++            assert!(dsp56300_gate_owed(dsp) > 0);
++            dsp56300_raise_interrupt(dsp, 0x40, 0, false);
++            dsp56300_take_owed(dsp);
++            assert!(not_live(dsp));
++            dsp56300_reset(dsp);
++            dsp56300_destroy(dsp);
++        }
++    }
+ }
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -566,6 +566,9 @@ pub enum RunExit {
+     Stop,
+     /// A halt was requested.
+     Halt,
++    /// The core reached its `IrqGate` where the source could be taken, or
++    /// where the next dispatch could make it so.
++    Gate,
+ }
+ 
+ /// Called by `run()` when its budget is spent: returns more cycles to keep
+@@ -600,6 +603,18 @@ pub struct ClockPub {
+     pub base_cc: &'static std::sync::atomic::AtomicU32,
+ }
+ 
++/// A clock past which `run()` goes on only while one interrupt source could
++/// not be taken: the core's position is `base + cycle_count - base_cc`, as
++/// in `ClockPub`. `at` of `u64::MAX` is no gate; `ipl` below 0 is a source
++/// that cannot be raised. All live with the embedder and are read afresh.
++#[derive(Clone, Copy)]
++pub struct IrqGate {
++    pub at: &'static std::sync::atomic::AtomicU64,
++    pub ipl: &'static std::sync::atomic::AtomicI32,
++    pub base: &'static std::sync::atomic::AtomicU64,
++    pub base_cc: &'static std::sync::atomic::AtomicU32,
++}
++
+ /// DSP56300 state.
+ pub struct DspState {
+     /// Program counter
+@@ -659,6 +674,14 @@ pub struct DspState {
+     /// dispatches, for peers on other threads that wait on it. None: not
+     /// stored.
+     pub clock_pub: Option<ClockPub>,
++    /// Where `run()` stops short of a boundary the gated source could be
++    /// taken at (see `IrqGate`). None: no gate.
++    pub irq_gate: Option<IrqGate>,
++    /// Stopped at the gate before arbitrating at that boundary: the cycles
++    /// of the instruction that ended there (0: none owed).
++    pub gate_owed: u32,
++    /// The gate as a cycle count, placed at each budget; None: no gate.
++    pub gate_cc: Option<u32>,
+     /// Instructions `run()` stepped instead of running a block.
+     pub steps: u64,
+     /// Bit n: interrupt source n was taken since the embedder last cleared it.
+@@ -751,6 +774,9 @@ impl DspState {
+             budget_absolute: false,
+             fit_budget: false,
+             clock_pub: None,
++            irq_gate: None,
++            gate_owed: 0,
++            gate_cc: None,
+             steps: 0,
+             interrupts_taken: [0; 2],
+             halt_requested: false,
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -72,7 +72,7 @@ impl<'a> Emitter<'a> {
+         read_fn: unsafe extern "C" fn(*mut std::ffi::c_void, u32) -> u32,
+         addr: Value,
+     ) -> Value {
+-        self.called_out = true;
++        self.note_call_out();
+         self.emit_store_block_cycles();
+         if self.in_plain && self.callback_pcs.last() != Some(&self.cur_inst_pc) {
+             self.callback_pcs.push(self.cur_inst_pc);
+@@ -113,7 +113,7 @@ impl<'a> Emitter<'a> {
+         addr: Value,
+         val: Value,
+     ) {
+-        self.called_out = true;
++        self.note_call_out();
+         self.emit_store_block_cycles();
+         if self.in_plain && self.callback_pcs.last() != Some(&self.cur_inst_pc) {
+             self.callback_pcs.push(self.cur_inst_pc);
+@@ -189,6 +189,9 @@ impl<'a> Emitter<'a> {
+             return self.emit_write_mem_helper(space, addr_val, masked);
+         }
+         if let Some(region) = self.map.lookup(space, addr) {
++            if matches!(region.kind, RegionKind::Callback { .. }) {
++                self.note_write_out(space);
++            }
+             let masked = self.mask24(val);
+             match region.kind {
+                 RegionKind::Buffer { base, offset } => {
+@@ -238,7 +241,7 @@ impl<'a> Emitter<'a> {
+     /// `jit_read_mem(state, space, addr)`: the run-time region walk, for
+     /// addresses outside the space's RAM.
+     fn emit_read_mem_helper(&mut self, space: MemSpace, addr: Value) -> Value {
+-        self.called_out = true;
++        self.note_call_out();
+         self.emit_store_block_cycles();
+         let fn_ptr = self.builder.ins().iconst(
+             self.ptr_ty,
+@@ -261,7 +264,8 @@ impl<'a> Emitter<'a> {
+     /// `jit_write_mem(state, space, addr, val)` for X/Y addresses outside
+     /// the space's RAM.
+     fn emit_write_mem_helper(&mut self, space: MemSpace, addr: Value, val: Value) {
+-        self.called_out = true;
++        self.note_call_out();
++        self.note_write_out(space);
+         self.emit_store_block_cycles();
+         let fn_ptr = self
+             .builder
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -458,6 +458,14 @@ pub struct Emitter<'a> {
+     pub(crate) callback_pcs: Vec<u32>,
+     /// Set while a plain instruction is emitted, so only those are split.
+     in_plain: bool,
++    /// End the block before an instruction that can change SR's mask, so
++    /// one that does is a block of its own.
++    split_mask: bool,
++    /// The block's first instruction; whether it calls out, and whether a
++    /// later one may write X space outside RAM (where IPR_C is).
++    start_pc: u32,
++    calls_out_first: bool,
++    x_write_later: bool,
+     /// End the block before this instruction (it touches a callback).
+     split_before: Option<u32>,
+ }
+@@ -566,6 +574,10 @@ impl<'a> Emitter<'a> {
+             called_out: false,
+             callback_pcs: Vec::new(),
+             in_plain: false,
++            split_mask: false,
++            start_pc: 0,
++            calls_out_first: false,
++            x_write_later: false,
+             split_before: None,
+         }
+     }
+@@ -586,6 +598,23 @@ impl<'a> Emitter<'a> {
+         Some((self.pending_cycles + self.cycles_flushed - self.loop_end) as u32)
+     }
+ 
++    /// Whether the block's first instruction calls out, and whether a later
++    /// one may write X space outside RAM.
++    pub fn calls_out(&self) -> (bool, bool) {
++        (self.calls_out_first, self.x_write_later)
++    }
++
++    /// Note a call out from the instruction being emitted.
++    pub(super) fn note_call_out(&mut self) {
++        self.called_out = true;
++        self.calls_out_first |= self.cur_inst_pc == self.start_pc;
++    }
++
++    /// Note a write outside RAM: in X space it may reach a peripheral.
++    pub(super) fn note_write_out(&mut self, space: MemSpace) {
++        self.x_write_later |= space == MemSpace::X && self.cur_inst_pc != self.start_pc;
++    }
++
+     /// Most cycles one run of the code emitted so far can take: every
+     /// cycle charged on any path, summed. None once an inline loop is in.
+     pub fn cycle_bound(&self) -> Option<u32> {
+@@ -603,6 +632,11 @@ impl<'a> Emitter<'a> {
+         self.loop_quantum = cycles;
+     }
+ 
++    /// See `split_mask`.
++    pub fn set_split_mask(&mut self, on: bool) {
++        self.split_mask = on;
++    }
++
+     /// Spill the fault shadow BUDGET for the instruction being emitted to
+     /// `DspState::fault_budget_hint`, so a stack-error post inside the
+     /// upcoming helper call can record it. Budgets are stream words
+@@ -1859,6 +1893,7 @@ impl<'a> Emitter<'a> {
+         let p_end = self.map.p_space_end();
+         let mut pc = start_pc;
+         let mut count = 0u32;
++        self.start_pc = start_pc;
+         let mut ended_with_terminator = false;
+         // Open forward-skip merge targets, innermost last (mirrors
+         // emit_do_inline). Every mid-loop `break` below happens with this
+@@ -1952,6 +1987,7 @@ impl<'a> Emitter<'a> {
+                 if Self::may_arm_stack_fault(&target)
+                     || Self::is_rep_instruction(&target)
+                     || Self::is_do_instruction(&target)
++                    || (self.split_mask && Self::writes_sr(&target))
+                 {
+                     self.emit_instruction(&inst, pc, next_word);
+                     self.emit_rep_first_call_arm(pc);
+@@ -2009,6 +2045,10 @@ impl<'a> Emitter<'a> {
+                 }
+             } else {
+                 let is_terminator = Self::is_block_terminator(&inst);
++                let sets_mask = Self::writes_sr(&inst) || matches!(inst, Instruction::Rti);
++                if sets_mask && self.split_mask && count > 0 && open_skips.is_empty() {
++                    break;
++                }
+ 
+                 // Emit the instruction IR
+                 let arm_mark = self.fault_arm_sites;
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -52,6 +52,11 @@ struct CompiledBlock {
+     max_cycles: Option<u32>,
+     /// Most cycles a dispatch can take after its last inline loop ends.
+     tail_cycles: Option<u32>,
++    /// The first instruction calls out (a peripheral write may change what
++    /// the rest of the block can be interrupted by).
++    first_callback: bool,
++    /// A later instruction may write X space outside RAM.
++    later_callback: bool,
+ }
+ 
+ /// Code cache: flat array indexed by start_pc.
+@@ -295,6 +300,8 @@ pub struct JitEngine {
+     /// compiles. A property of the engine, never of a run() call - see
+     /// `emit_loop_preemption_check`.
+     loop_quantum: i32,
++    /// See `Emitter::set_split_mask`: on with an `IrqGate`.
++    pub split_mask: bool,
+     /// Instruction cap for the blocks this engine compiles. `MAX_BLOCK_LEN`
+     /// except in the bench that measures what the cap costs.
+     max_block_len: u32,
+@@ -352,7 +359,7 @@ pub struct JitStats {
+ /// A retained translation: the words it was compiled from, the function,
+ /// and whether the block ended at the instruction cap rather than at a
+ /// terminator.
+-type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>, Option<u32>);
++type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>, Option<u32>, bool, bool);
+ 
+ /// Whether PRAM still holds `words` starting at `start_pc`. Two translations
+ /// of a range are interchangeable exactly when its words are unchanged, so
+@@ -399,6 +406,7 @@ impl JitEngine {
+             translations: HashMap::new(),
+             translation_count: 0,
+             loop_quantum: crate::emit::INLINE_LOOP_QUANTUM,
++            split_mask: false,
+             max_block_len: MAX_BLOCK_LEN,
+             compile_sc: false,
+             stats: JitStats::default(),
+@@ -474,6 +482,7 @@ impl JitEngine {
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+             let mut emitter = Emitter::new(builder, self.ptr_ty, &state.map);
+             emitter.set_loop_quantum(self.loop_quantum);
++            emitter.set_split_mask(self.split_mask);
+             emitter.set_sc(self.compile_sc);
+             emitter.emit_rep_continuation(target_pc);
+             let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
+@@ -925,6 +934,7 @@ impl JitEngine {
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+             let mut emitter = Emitter::new(builder, self.ptr_ty, map);
+             emitter.set_loop_quantum(self.loop_quantum);
++            emitter.set_split_mask(self.split_mask);
+             emitter.set_sc(self.compile_sc);
+             // Single-instruction functions are cached by opcode and reused
+             // at other addresses; fault shadow budgets are opcode
+@@ -964,7 +974,9 @@ impl JitEngine {
+     ) -> CompiledBlock {
+         self.compile_sc = sc;
+         if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+-            for (words, func, ends_open, no_stores, reads_ram, max_cycles, tail_cycles) in candidates {
++            for (words, func, ends_open, no_stores, reads_ram, max_cycles, tail_cycles, first_callback, later_callback) in
++                candidates
++            {
+                 if pram_matches(map, start_pc, words) {
+                     self.stats.cache_hits += 1;
+                     return CompiledBlock {
+@@ -977,6 +989,8 @@ impl JitEngine {
+                         reads_ram: *reads_ram,
+                         max_cycles: *max_cycles,
+                         tail_cycles: *tail_cycles,
++                        first_callback: *first_callback,
++                        later_callback: *later_callback,
+                     };
+                 }
+             }
+@@ -1004,6 +1018,8 @@ impl JitEngine {
+                 block.reads_ram,
+                 block.max_cycles,
+                 block.tail_cycles,
++                block.first_callback,
++                block.later_callback,
+             ));
+         self.translation_count += 1;
+         self.stats.retained = self.translation_count as u64;
+@@ -1023,6 +1039,8 @@ impl JitEngine {
+         let mut reads_ram;
+         let mut max_cycles;
+         let mut tail_cycles;
++        let mut first_callback;
++        let mut later_callback;
+         let mut split = None;
+         let t_emit = std::time::Instant::now();
+         loop {
+@@ -1039,6 +1057,7 @@ impl JitEngine {
+             let builder = FunctionBuilder::new(&mut self.ctx.func, &mut self.func_ctx);
+             let mut emitter = Emitter::new(builder, self.ptr_ty, map);
+             emitter.set_loop_quantum(self.loop_quantum);
++            emitter.set_split_mask(self.split_mask);
+             emitter.set_sc(self.compile_sc);
+             emitter.set_split_before(split);
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
+@@ -1046,6 +1065,7 @@ impl JitEngine {
+             reads_ram = emitter.read_ram();
+             max_cycles = emitter.cycle_bound();
+             tail_cycles = emitter.tail_bound();
++            (first_callback, later_callback) = emitter.calls_out();
+             // An access to a callback region is an interaction with the
+             // outside, so it starts a block: compile again, cut before the
+             // first such instruction that is not the block's first.
+@@ -1073,6 +1093,8 @@ impl JitEngine {
+             reads_ram,
+             max_cycles,
+             tail_cycles,
++            first_callback,
++            later_callback,
+         }
+     }
+ 
+@@ -1209,11 +1231,16 @@ impl DspState {
+         }
+ 
+         self.pc_advance = inst_len;
++        let past = matches!(self.gate_left(), Some(l) if l <= 0);
+ 
+         let consumed = unsafe { func(self.publish(jit)) };
+ 
+         self.advance_pc();
+-        self.take_interrupts(jit);
++        if past && !self.gate_closed() {
++            self.gate_owed = consumed.max(1) as u32;
++        } else {
++            self.take_interrupts(jit);
++        }
+         self.cycle_count += consumed as u32;
+ 
+         consumed
+@@ -1250,6 +1277,8 @@ impl DspState {
+             reads_ram: true,
+             max_cycles: None,
+             tail_cycles: Some(0),
++            first_callback: false,
++            later_callback: true,
+         }
+     }
+ 
+@@ -1278,6 +1307,56 @@ impl DspState {
+         }
+     }
+ 
++    /// The cycle count at the gate, from the embedder's clock: it and the
++    /// base change only between budgets.
++    fn gate_place(&mut self) {
++        use std::sync::atomic::Ordering::Relaxed;
++        self.gate_cc = self.irq_gate.and_then(|g| {
++            let at = g.at.load(Relaxed);
++            let ran = self.cycle_count.wrapping_sub(g.base_cc.load(Relaxed));
++            let left = at.wrapping_sub(g.base.load(Relaxed) + ran as u64) as i64;
++            (at != u64::MAX && left.unsigned_abs() <= i32::MAX as u64)
++                .then(|| self.cycle_count.wrapping_add(left as u32))
++        });
++    }
++
++    /// Clocks from the core's position to its gate (at or below 0: at or
++    /// past it), or None without one.
++    #[inline(always)]
++    fn gate_left(&self) -> Option<i64> {
++        self.gate_cc.map(|g| g.wrapping_sub(self.cycle_count) as i32 as i64)
++    }
++
++    /// Whether arbitration here could not take the gated source: it is masked
++    /// by SR or cannot be raised, and no interrupt is in flight.
++    fn gate_closed(&self) -> bool {
++        use std::sync::atomic::Ordering::Relaxed;
++        let Some(g) = self.irq_gate else { return true };
++        let ipl = g.ipl.load(Relaxed);
++        let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i32;
++        self.interrupts.state == InterruptState::None && (ipl < 0 || (ipl < 3 && ipl < ipl_sr))
++    }
++
++    /// At or past the gate: whether this boundary is where the run stops.
++    #[inline(always)]
++    fn gate_reached(&self) -> bool {
++        matches!(self.gate_left(), Some(l) if l <= 0)
++    }
++
++    /// Arbitration at the gate's first open boundary waits for the edges
++    /// before it: the embedder runs `take_owed` once they are raised.
++    pub fn take_owed(&mut self, jit: &mut JitEngine) {
++        if self.gate_owed != 0 {
++            self.gate_owed = 0;
++            self.take_interrupts(jit);
++        }
++    }
++
++    fn gate_stop(&mut self) {
++        self.cycle_budget = 0;
++        self.exit_reason = RunExit::Gate;
++    }
++
+     pub fn run(&mut self, jit: &mut JitEngine, cycles: i32) {
+         self.give_budget(cycles);
+         loop {
+@@ -1309,6 +1388,7 @@ impl DspState {
+ 
+     fn run_budget(&mut self, jit: &mut JitEngine) {
+         self.exit_reason = RunExit::Budget;
++        self.gate_place();
+         if !self.keep_idle {
+             self.idle = None; // the host may have changed memory since the last run
+         }
+@@ -1319,11 +1399,25 @@ impl DspState {
+             let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
+             let takeable = self.interrupts.takeable(ipl_sr);
+             if takeable && self.power_state == PowerState::Normal && !self.loop_rep {
++                if self.gate_reached() && !self.gate_closed() {
++                    self.gate_stop();
++                    return;
++                }
+                 self.cycle_budget -= self.step_one(jit);
++                if self.gate_owed != 0 {
++                    self.gate_stop();
++                    return;
++                }
+             }
+         }
+ 
+         while self.cycle_budget > 0 && !self.halt_requested {
++            // Past the gate only where the source stays masked: what it
++            // missed there is taken where the run resumes, as before.
++            if self.gate_owed != 0 || (self.gate_reached() && !self.gate_closed()) {
++                self.gate_stop();
++                break;
++            }
+             if let Some(c) = self.clock_pub {
+                 use std::sync::atomic::Ordering::{Relaxed, Release};
+                 let ran = self.cycle_count.wrapping_sub(c.base_cc.load(Relaxed));
+@@ -1491,8 +1585,27 @@ impl DspState {
+ 
+             let block = cached.unwrap();
+             if self.fit_budget {
++                let mut lim = self.cycle_budget;
++                // A block runs past the gate only if nothing in it can unmask
++                // the source; else the gate is its goal.
++                if let Some(left) = self.gate_left() {
++                    let m = block.max_cycles.unwrap_or(u32::MAX) as i64;
++                    if m <= left {
++                        // Ends short of the gate: nothing in it can pass.
++                    } else if block.later_callback || !self.gate_closed() {
++                        if left <= 0 {
++                            self.gate_stop();
++                            break;
++                        }
++                        lim = lim.min(left.min(i32::MAX as i64) as i32);
++                    } else if block.first_callback && m > left {
++                        // Its call out may change the source's level: the
++                        // block returns after it and the gate is weighed again.
++                        self.exit_requested = true;
++                    }
++                }
+                 match block.max_cycles {
+-                    Some(m) if m as i64 > self.cycle_budget as i64 => {
++                    Some(m) if m as i64 > lim as i64 => {
+                         let consumed = self.step_one(jit);
+                         self.idle = None; // the step path's stores are not tracked
+                         self.cycle_budget -= consumed;
+@@ -1500,10 +1613,7 @@ impl DspState {
+                         continue;
+                     }
+                     // The tail after the last loop runs whole: stop the loop short of it.
+-                    None => {
+-                        self.loop_limit =
+-                            self.cycle_budget - block.tail_cycles.unwrap_or(0) as i32
+-                    }
++                    None => self.loop_limit = lim - block.tail_cycles.unwrap_or(0) as i32,
+                     Some(_) => {}
+                 }
+             }
+@@ -1574,6 +1684,14 @@ impl DspState {
+                 }
+             }
+ 
++            // One instruction (a mask change, or a call out the block ended
++            // after) opened the gate past it: arbitrate once the edges are in.
++            if matches!(self.gate_left(), Some(l) if l < 0) && !self.gate_closed() {
++                self.gate_owed = consumed.max(1) as u32;
++                self.idle = None;
++                self.gate_stop();
++                break;
++            }
+             self.take_interrupts(jit);
+ 
+             // A short backward branch that finds the registers as they were
+@@ -1620,7 +1738,10 @@ impl DspState {
+         }
+         if self.halt_requested {
+             self.exit_reason = RunExit::Halt;
++        } else if self.gate_owed != 0 {
++            self.exit_reason = RunExit::Gate;
+         }
++        self.gate_cc = None; // a step outside a run has no gate
+     }
+ }
+ 
+@@ -2585,6 +2706,52 @@ mod tests {
+         assert_eq!(CLOCK.load(Ordering::Acquire), 0);
+     }
+ 
++    #[test]
++    fn test_irq_gate_passes_only_masked() {
++        use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
++        static AT: AtomicU64 = AtomicU64::new(10);
++        static IPL: AtomicI32 = AtomicI32::new(0);
++        static BASE: AtomicU64 = AtomicU64::new(0);
++        static BASE_CC: AtomicU32 = AtomicU32::new(0);
++        // ori #1,mr; 20 nops; andi #$fc,mr; nops; jmp 0
++        let mut prog = vec![0x0001F8];
++        prog.extend([0u32; 20]);
++        let unmask = prog.len() as u32;
++        prog.push(0x00FCB8);
++        prog.extend([0u32; 20]);
++        prog.push(0x0C0000);
++        let run = |first: u32, ipl: i32| {
++            let mut jit = JitEngine::new(PRAM_SIZE);
++            jit.split_mask = true;
++            let mut xram = [0u32; XRAM_SIZE];
++            let mut yram = [0u32; YRAM_SIZE];
++            let mut pram = [0u32; PRAM_SIZE];
++            pram[..prog.len()].copy_from_slice(&prog);
++            pram[0] = first;
++            let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++            s.idle_skip = false;
++            s.fit_budget = true;
++            IPL.store(ipl, Ordering::Relaxed);
++            BASE_CC.store(s.cycle_count, Ordering::Relaxed);
++            s.irq_gate = Some(crate::core::IrqGate { at: &AT, ipl: &IPL, base: &BASE, base_cc: &BASE_CC });
++            s.run(&mut jit, 200);
++            (s.exit_reason, s.pc, s.cycle_count.wrapping_sub(BASE_CC.load(Ordering::Relaxed)), s.gate_owed)
++        };
++        // Masked from the start: past the gate to the andi, unarbitrated after it.
++        let (why, pc, ran, owed) = run(0x0001F8, 0);
++        assert_eq!(why, RunExit::Gate);
++        assert_eq!(pc, unmask + 1);
++        assert!(owed > 0 && ran > 20, "{ran} {owed}");
++        // A source that cannot be raised: the whole budget.
++        let (why, _, ran, _) = run(0x0001F8, -1);
++        assert_eq!(why, RunExit::Budget, "{ran}");
++        assert!(ran >= 200, "{ran}");
++        // Unmasked from the start: the first boundary at or past the gate.
++        let (why, _, ran, owed) = run(0x00FCB8, 0);
++        assert_eq!(why, RunExit::Gate);
++        assert!(ran >= 10 && ran < 14 && owed == 0, "{ran} {owed}");
++    }
++
+     #[test]
+     fn test_jit_engine_default() {
+         let jit = JitEngine::default();
