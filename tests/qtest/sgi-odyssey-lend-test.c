@@ -167,7 +167,7 @@ static bool next_frame(Viewer *v, VFrame *f)
     return next_frame_within(v, f, V_WAIT_MS);
 }
 
-static char *start(void)
+static char *start_on(bool gpu)
 {
     g_autofree char *dir = g_dir_make_tmp("odyssey-lend-XXXXXX", NULL);
     g_autofree char *args = NULL;
@@ -175,14 +175,20 @@ static char *start(void)
 
     args = g_strdup_printf(
         "-M octane2 -m 256M -cpu %s -bios %s -display none -serial none "
-        "-monitor none -global sgi-odyssey.x-gpu=on "
-        "-device display-shm,path=%s", OCTANE2_CPU, prom_path, sock);
+        "-monitor none -global sgi-odyssey.x-gpu=%s "
+        "-device display-shm,path=%s", OCTANE2_CPU, prom_path,
+        gpu ? "on" : "off", sock);
     /* Set here, not in main(): gpu_available() would skip on an abort. */
     g_setenv("SGI_GPU_CLOSE_CHECK", "1", true);
     qts = qtest_init(args);
     display_identity();
     set_pixel(5, 100, 0x3ff00ff0);
     return sock;
+}
+
+static char *start(void)
+{
+    return start_on(true);
 }
 
 static void finish(char *sock)
@@ -371,6 +377,49 @@ static void test_lent_frame_beside_a_held_slice(void)
     g_usleep(G_USEC_PER_SEC / 4);
     g_assert_true(next_frame_within(v, &f, 3000));
     v_release(v, &f);
+    v_close(v);
+    finish(sock);
+}
+
+/* A sample waits for a retrace, which only a clock step brings. */
+static bool frame_on_retraces(Viewer *v, VFrame *f)
+{
+    for (unsigned i = 0; i < 50; i++) {
+        qtest_clock_step(qts, 20 * 1000 * 1000);
+        if (v_frame(v, f, 20)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * A plain request waits for a change, as a viewer that follows the guest does:
+ * each pixel stored while the board is busy must bring a frame by itself.
+ */
+static void test_cpu_frames_beside_a_held_slice(void)
+{
+    static const uint32_t colour[] = { 0x3ff00000, 0x000ffc00, 0x000003ff };
+    static const uint32_t shown[] = { 0xff0000, 0x00ff00, 0x0000ff };
+    char *sock = start_on(false);
+    Viewer *v = v_open(sock, (VOpts) { .credit = 1 });
+    VFrame f;
+
+    g_assert_true(next_frame(v, &f));
+    v_release(v, &f);
+    qom_set("x-test-hold-slice-ms", 4000);
+    qtest_writel(qts, VPRO_SHORT + ODSY_FIFO, 0);
+    for (unsigned i = 0; i < ARRAY_SIZE(colour); i++) {
+        uint64_t seen = f.serial;
+
+        set_pixel(9 + i, 200, colour[i]);
+        v_request(v, 0, DSHM_REQ_FRAME, seen, 0, 0);
+        g_assert_true(frame_on_retraces(v, &f));
+        g_assert_cmpuint(f.serial, >, seen);
+        g_assert_cmphex(v_px(v, &f, 9 + i, 200), ==, shown[i]);
+        v_release(v, &f);
+    }
+    qom_set("x-test-hold-slice-ms", 0);
     v_close(v);
     finish(sock);
 }
@@ -914,6 +963,8 @@ int main(int argc, char **argv)
                    test_stores_beside_lent_frames);
     qtest_add_func("sgi-odyssey-lend/lent-frame-beside-a-held-slice",
                    test_lent_frame_beside_a_held_slice);
+    qtest_add_func("sgi-odyssey-lend/cpu-frames-beside-a-held-slice",
+                   test_cpu_frames_beside_a_held_slice);
     if (g_getenv("SGI_ODYSSEY_LEND_BENCH")) {
         qtest_add_func("sgi-odyssey-lend/bench", test_bench);
     }
