@@ -15,6 +15,9 @@ type Vertex = [u32; 4];
 
 /// Longest line drawn, so wild coordinates cannot stall the host.
 const MAX_LINE: u32 = 8192;
+/// Widest or tallest triangle drawn: the 4k screen is the largest source, and
+/// a flat host buffer has no other bound.
+const MAX_SIDE: i64 = 4096 * 64;
 
 /// Source types stored unchanged: colours unless the buffer's colour type
 /// differs, and depth words whatever the buffer's type.
@@ -195,6 +198,11 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, t: &[Vert
     let (p0, p1, p2) = (wide(p0), wide(p1), wide(p2));
     let area = (p1.0 - p0.0) * (p2.1 - p0.1) - (p1.1 - p0.1) * (p2.0 - p0.0);
     if area == 0 {
+        return;
+    }
+    let span = |a: i64, b: i64, c: i64| a.max(b).max(c) - a.min(b).min(c);
+    if span(p0.0, p1.0, p2.0) > MAX_SIDE || span(p0.1, p1.1, p2.1) > MAX_SIDE {
+        notes.push((0x7_0002, "triangle over 4096 pixels"));
         return;
     }
     let st_q = t.map(|v| [i128::from(q16(v[2])), i128::from(q16(v[3]))]);

@@ -355,3 +355,25 @@ fn a_scaled_copy_takes_the_floor_of_the_coordinate_plus_the_bias() {
     let got: Vec<u32> = (0..4).map(|x| r.get(4, 8 + x, 4)).collect();
     assert_eq!(got, [0x0101_0101, 0x0202_0202, 0x0202_0202, 0x0303_0303]);
 }
+
+#[test]
+fn a_triangle_wider_than_the_screen_is_logged_once_and_not_drawn() {
+    // A read of 8-bit screen texels into the flat buffer: 4096 pixels wide
+    // draws, 4097 does not, however thin the triangle is.
+    for (w, drawn) in [(4096, true), (4097, false), (30_000, false)] {
+        let mut r = rig();
+        r.put(1, 0, 0, 0xaa);
+        let mut p = xfer(host_dest(0, 0), FMT8 | FRONT, 0, &[], &[]);
+        p.extend([H_PRIM, 3 << 29]);
+        for (x, y) in [(0, 0), (w, 0), (0, 1)] {
+            p.extend([H_PORT_TEX, f(x), f(y), f(x), f(0)]);
+        }
+        r.run(&p);
+        assert_eq!(
+            r.ram.bytes[HOST as usize],
+            if drawn { 0xaa } else { 0 },
+            "{w}"
+        );
+        assert_eq!(unimp_count(&r), usize::from(!drawn), "{w} {:?}", r.ram.log);
+    }
+}
