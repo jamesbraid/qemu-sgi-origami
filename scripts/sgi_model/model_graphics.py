@@ -29,7 +29,7 @@ GRAPHICS_PRODUCTS_FILE = "graphics-products.yaml"
 
 _NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 _SLOT_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-_FAMILIES = ("mgras", "odyssey", "kona", "psitech", "voyager")
+_FAMILIES = ("mgras", "odyssey", "kona", "psitech", "voyager", "lg1")
 _FIDELITY = {"validated", "implemented", "approximated"}
 _PAIRING = {"established", "inferred"}
 

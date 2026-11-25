@@ -133,8 +133,10 @@ The first board is at physical ``0x1f3f0000`` and a second head at
 (*software expectation*). The register file ends below ``0x5000``, the size
 the kernel maps for a program, and NetBSD maps ``0x7fff`` bytes
 (*software expectation*). The model gives each board a 32 KiB window
-(*approximation*) and takes the head from the order of ``-device``: the
-first at ``0x1f3f0000``, the second at ``0x1f3f8000``, no third. Every
+(*approximation*). The catalogue lists the heads as the graphics slots
+``head-0`` at ``0x1f3f0000`` and ``head-1`` at ``0x1f3f8000``, no third, and
+``slot=`` names one; without it a board takes the first free head, in the
+order of ``-device``. ``product=`` takes the one product, ``entry``. Every
 shipped access to the board is a 32-bit load or store (*software
 expectation*); the model refuses any other width with a bus error
 (*approximation*).
@@ -1193,9 +1195,9 @@ around the 9-pixel font (*software expectation*, from the PROM image). The 80 by
 9 by 17 cells is taken only if that word is 0. The PROM writes ``XYWIN``,
 ``CONFIGMODE`` and ``AUX2`` once, then clears ``AUX1`` and sets ``RWMASK``,
 and never writes the screen masks, so the model stores them without effect
-and draws one 8-bit plane group (*inferred*). The PROM waits for a keyboard or the mouse
-for its Continue button after its diagnostics fail; no keyboard or mouse
-model exists, so the model goes no further.
+and draws one 8-bit plane group (*inferred*). The PROM waits for a key or a click on
+its Continue button after its diagnostics fail; the keyboard and mouse
+(:doc:`kbd-mouse`) drive it on the model (:ref:`sgi-ip20-firmware`).
 
 The 4.0.5G PROM runs register tests that 4.0.5D does not: the REX1's ``AUX1``
 (ten bits) and the VC1's register widths (:ref:`sgi-lg1-vc1`). With ``sgi-lg1`` fitted
@@ -1240,8 +1242,8 @@ Model limits
   of the pixel with ``DBLSRC``, the GL's rectangle copy (``0x30280329``),
   the cursor's crosshair and special modes, the VC1's timing tables as anything but stored bytes, the X server's
   path through the register page.
-- A second head is a second ``-device``; it is not tied to the first in
-  any way.
+- A second head is a second ``-device``, in the other slot; it is not tied
+  to the first in any way.
 - Every reset value, the values the board returns for its revision, monitor
   and VC1 revision, and the two properties' defaults are approximations
   (*approximation*).
@@ -1267,8 +1269,12 @@ every command through the console's screendump so that the frame buffer,
 the colour map and the scan-out agree, glyph rows in both step directions,
 a scroll each way, the board-info probe and that it logs nothing, the pixel mask and the banks of both
 colour-map variants, two display IDs on two banks, the cursor and its clipping,
-the stippled fill, GetImage's discarded first read, the refusal of a bad ``vc1-rev`` and a migration of the
-drawn board. ``tests/qtest/sgi-indigo-r4000-test.c`` checks the GIO windows.
+the stippled fill, GetImage's discarded first read, the FIFO count and its
+interrupt, the retrace and FIFO interrupts reaching INT2 through the GIO line
+gates, the pixel DMA in both directions and its refusals, the refusal of a
+narrow access and of a bad ``board-rev``, ``monitor-type`` or ``vc1-rev``, the
+two catalogue slots and a migration of the drawn board.
+``tests/qtest/sgi-indigo-r4000-test.c`` checks the GIO windows.
 
 .. _sgi-lg1-pixel-dma:
 

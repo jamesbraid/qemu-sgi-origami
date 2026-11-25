@@ -3,9 +3,10 @@
  * SGI graphics pipes against the machine catalogue.
  *
  * A pipe is one -device of its family's device type (sgi-mgras,
- * sgi-odyssey, sgi-kona, psitech-rad4, ati-r300), placed in a slot by the
- * properties QEMU already has for it: slot= for an XIO board, bus= and
- * addr= for a PCI card. Each topology's catalogue record
+ * sgi-odyssey, sgi-kona, psitech-rad4, ati-r300, sgi-lg1), placed in a
+ * slot by the properties QEMU already has for it: slot= for an XIO board
+ * or an Entry head, bus= and addr= for a PCI card. Each topology's
+ * catalogue record
  * (SGIModelGraphics, qapi/sgi-machines.json) lists its slots, what each
  * offers, the pipe the machine fits by default and the reason for every
  * combination it refuses. An SGI machine checks every pipe against that

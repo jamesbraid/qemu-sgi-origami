@@ -5,12 +5,13 @@
 
 use std::{
     collections::HashSet,
-    ffi::{c_int, c_uint, c_void, CStr},
+    ffi::{c_char, c_int, c_uint, c_void, CStr},
+    ptr::addr_of,
 };
 
 use bql::prelude::*;
 use common::prelude::*;
-use hwcore::prelude::*;
+use hwcore::{prelude::*, QDevProp};
 use migration::{self, prelude::*};
 use qom::prelude::*;
 use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder, DeviceTimer};
@@ -39,6 +40,17 @@ extern "C" {
     fn sgi_lg1_scanout_invalidate(scanout: *mut c_void, first: c_int, count: c_int);
 }
 
+/// A string property QEMU owns: `-device` sets it, the machine's catalogue
+/// check reads it, and the board never does.
+#[repr(transparent)]
+pub struct StrProp(*mut c_char);
+
+// SAFETY: qdev_prop_string is the property type of a `char *` field.
+unsafe impl QDevProp for StrProp {
+    const BASE_INFO: *const hwcore::bindings::PropertyInfo =
+        addr_of!(hwcore::bindings::qdev_prop_string);
+}
+
 #[repr(C)]
 #[derive(qom::Object, hwcore::Device)]
 pub struct Lg1State {
@@ -62,6 +74,11 @@ pub struct Lg1State {
     monitor_type: u32,
     #[property(rename = "vc1-rev", default = 2)]
     vc1_rev: u32,
+    /// The catalogue slot and product of the machine's graphics record.
+    #[property(rename = "slot")]
+    slot: StrProp,
+    #[property(rename = "product")]
+    product: StrProp,
 }
 
 impl Lg1State {
@@ -114,6 +131,11 @@ impl Lg1State {
     /// port, four pixels to a word as a run of RWAUX1 GO accesses.
     fn dma(&self, off: u64, buf: &mut [u8], to_board: bool) -> bool {
         if off != HOST_DATA || buf.len() % 4 != 0 {
+            log_ln!(
+                Log::GuestError,
+                "sgi-lg1: graphics DMA of {} bytes at {off:#x} refused",
+                buf.len()
+            );
             return false;
         }
         for chunk in buf.chunks_exact_mut(4) {

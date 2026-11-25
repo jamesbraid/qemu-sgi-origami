@@ -153,3 +153,12 @@ families:
         values:
           - {value: vga, description: "a CRT on the VGA connector",
              evidence: "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"}
+
+  # The Indigo's Entry board (LG1), a head of the GIO graphics window.
+  - family: lg1
+    device: sgi-lg1
+    name: Entry
+    products:
+      - {product: entry, name: Entry,
+         description: "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits"}
+    settings: []

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Compile the fixed Indigo R4000 population without Scalable Node topology."""
+import copy
+
+from . import model_graphics
 from .model_compile import CompileError
 from .model_shared import num
 
@@ -38,7 +41,7 @@ def compile_ip20(model: dict) -> dict:
         "flash": {"kind": "OPERATOR_PROM", "size": num(payload["size"])},
         "slave_role": False,
     }
-    return {
+    topology = {
         "name": model["composition"]["product"], "generation": "IP20",
         "description": model["machine"]["emulation"]["display_description"],
         "nodes": [node], "modules": [], "routers": [], "links": [],
@@ -49,3 +52,8 @@ def compile_ip20(model: dict) -> dict:
             "xio_slots": [], "supported_cpu_populations": [[1]],
             "grade": "INFERRED"}],
     }
+    graphics = model["machine"].get("graphics")
+    if graphics:
+        topology["graphics"] = copy.deepcopy(graphics)
+        model_graphics.attach_slot_requirements(topology)
+    return topology
