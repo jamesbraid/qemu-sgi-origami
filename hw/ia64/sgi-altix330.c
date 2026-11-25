@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI Altix 330: one SHub 1 module on the IP67 board, with its L1 and base
- * I/O PIC. No I/O part has a part number, so both PIC buses are empty.
+ * I/O PIC. Only the SAS controller is fitted: no other part is identified.
  */
 
 #include "qemu/osdep.h"
@@ -22,6 +22,8 @@
 #include "hw/misc/sgi-l1-sn2.h"
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/pci-host/sgi-pic.h"
+#include "hw/pci/pci.h"
+#include "hw/scsi/scsi.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-storage.h"
 
@@ -48,9 +50,9 @@ struct Altix330State {
 
 /*
  * The base I/O PIC on the SHub's XIO port, wired as the Altix 350's riser PIC
- * is; no device is fitted to either bus.
+ * is.
  */
-static void altix330_add_pic(Altix330State *s, SGISN2NodeState *node)
+static SGIPICState *altix330_add_pic(Altix330State *s, SGISN2NodeState *node)
 {
     SGIShubState *shub = sgi_sn2_node_shub(node);
     DeviceState *dev = qdev_new(TYPE_SGI_PIC);
@@ -73,6 +75,19 @@ static void altix330_add_pic(Altix330State *s, SGISN2NodeState *node)
                                 sgi_pic_pxbow_widget_zero(pic));
     memory_region_add_subregion(sgi_shub_widget_window(shub, 15), 0,
                                 sgi_pic_routed_widget(pic, 15, &error_fatal));
+    return pic;
+}
+
+/* The SAS controller: device 1 of head 0, bus 01 in the guest (inferred). */
+static void altix330_add_sas(Altix330State *s, SGIPICState *pic)
+{
+    PCIDevice *sas = pci_new(PCI_DEVFN(1, 0), "mptsas1064");
+
+    pci_realize_and_unref(sas, sgi_pic_pci_bus(pic, 0), &error_fatal);
+    /* The controller's SCSI bus is its only child bus. */
+    scsi_bus_legacy_handle_cmdline(
+        SCSI_BUS(QLIST_FIRST(&DEVICE(sas)->child_bus)));
+    sgi_pic_wire_prom_intx(pic, 0, OBJECT(s), "pic");
 }
 
 static void altix330_init(MachineState *machine)
@@ -170,7 +185,7 @@ static void altix330_init(MachineState *machine)
     }
     qdev_realize_and_unref(DEVICE(node), NULL, &error_fatal);
     sgi_sn2_fabric_add_node(sgi_sn2_fabric_new(memory), node);
-    altix330_add_pic(s, node);
+    altix330_add_sas(s, altix330_add_pic(s, node));
 }
 
 static const char *const altix330_valid_cpu_types[] = {

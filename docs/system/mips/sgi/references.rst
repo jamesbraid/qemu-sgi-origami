@@ -328,6 +328,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4669-003``
    *SGI 10-Gigabit Ethernet Network Adapter User's Guide*. Silicon Graphics. Manual, cited by section. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4669-003/pdf/007-4669-003.pdf>`__ SHA-256 ``2683bdb7438480a3f369b46011d047c13ff3cace6f193efe48ce87fe1700c7fa``. Published; may be quoted.
 
+.. _sgi-ref-007-4790-001:
+
+``007-4790-001``
+   *SGI Altix 330 System User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4790-001/pdf/007-4790-001.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-099-0123-003:
 
 ``099-0123-003``

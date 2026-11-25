@@ -8,10 +8,10 @@ Altix 330
 The ``altix330`` machine models one SGI Altix 330 module: a SHub 1 on the IP67
 node board, one or two Itanium 2 (Madison) processors, an L1 controller and
 the PIC that carries the board's base I/O. It builds the node, the L1 and the
-PIC from the same models as :ref:`altix350`, and puts nothing on either PCI bus
-of the PIC. The board's disk, Ethernet, USB and DVD controllers are not
-modelled, so the machine can run the PROM and cannot boot a disk. No claim is
-made that any operating system runs on it.
+PIC from the same models as :ref:`altix350`, and puts the SAS controller
+(:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0. The board's
+Ethernet, USB and DVD controllers are not modelled, so no network or DVD is
+present. No claim is made that any operating system runs on it.
 
 Behaviour that no source describes is an *approximation* or *inferred*. The
 table near the end of the page lists the parts that are left out and why.
@@ -97,9 +97,10 @@ is *inferred* too: bus ``01`` for B0 (where the console puts the LSI part) and
 bus ``02`` for B1 (where it puts the Broadcom part) follow the figure's
 placement of those parts, not a PIC register.
 
-Both heads are empty. A configuration read of any device on either head
-completes with all ones, which is the PIC model's rule for an empty slot and
-an *approximation* here, since no source says what a 330's PIC returns.
+Head 0 carries the SAS controller at device 1 and head 1 is empty. A
+configuration read of any other device or function on either head completes
+with all ones, which is the PIC model's rule for an empty slot and an
+*approximation* here, since no source says what a 330's PIC returns.
 
 What the board carries behind the PIC is known only in part:
 
@@ -114,9 +115,10 @@ What the board carries behind the PIC is known only in part:
        (*observed*: a 2005 Linux boot console from a real module, as
        recorded in chips ``700b9bdd``). Its PCI ids
        (``1000:0050``) are *inferred* from Linux's tables.
-     - Absent. The tree's ``mptsas`` model covers the SAS1068, which is not
-       this part, so the 1064's device behaviour has no source: a stated
-       gap.
+     - Present at device 1 of head 0 as the ``mptsas1064`` type, the tree's
+       ``mptsas`` SAS1068 model under the 1064's PCI identity. Several values it
+       reports differ from the real part's, an *approximation* each; the
+       device page lists them.
    * - Broadcom dual GigE, B1
      - Two functions of one device at ``0000:02:01.0`` and ``.1`` are
        *inferred* from interrupt lines; no driver line names the part. Its
@@ -136,9 +138,12 @@ What the board carries behind the PIC is known only in part:
        in the console; the numbers are Linux's, not the PIC's.
      - Absent. A bridge is a device with ids of its own, and none is held.
 
-The PIC's device numbers and interrupt wiring on the 330 are *unknown*, so no
-interrupt line is wired to anything. No device id is fixed anywhere in the
-model; a capture of a module's PCI space must supply each one.
+The PIC's device numbers and interrupt wiring on the 330 are *unknown* beyond
+the SAS controller's device 1 (*observed*). Head 0's INTx lines are joined by
+the PROM's rule for the Altix 350's PIC, which is *inferred* for the 330's
+(slot 1's INTA reaches input 0). Head 1's lines are wired to nothing. No other
+device id is fixed in the model; a capture of a module's PCI space must
+supply each one.
 
 .. _altix330-numalink:
 
@@ -197,9 +202,9 @@ one is held.
 Model limits
 ------------
 
-- No SAS/SATA, Ethernet, USB or IDE controller, no bridges and no riser: see
-  the table above. The machine has no disk and cannot boot an operating
-  system.
+- No Ethernet, USB or IDE controller and no bridges: see the table above.
+  The SAS controller takes ``-drive if=scsi`` disks; no catalogue offering
+  names one and the launcher gives the machine none.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
 - The catalogue lists one offering, ``altix330.1`` (one processor, the only
@@ -218,10 +223,12 @@ qtest, and checks that it builds with an erased flash; that ``SH_SHUB_ID`` reads
 revision 3 locally and through the global window and that ``SH_SCRATCH2``
 carries the L1's identity; that ``-smp 2`` gives the node two processors; that
 the L1 answers the module and slot requests with brick type ``M`` through the
-node's 16550; that every function of every device on both PIC heads reads all
-ones; that neither NUMAlink port reports a link; that ``emu-id`` and ``mac``
-read back; and that ``-smp 3``, ``-numa``, ``-m`` of another size, an
-``emu-id`` over 4095, a multicast ``mac``, a ``serial``, a short ``-bios``, ``-bios`` beside a bound
+node's 16550; that every function of every device on both PIC heads but the
+SAS controller's reads all ones; that the controller's identity, registers,
+doorbell handshake, DMA and interrupt behave as its page says; that neither
+NUMAlink port reports a link; that ``emu-id`` and ``mac`` read back; and that
+``-smp 3``, ``-numa``, ``-m`` of another size, an ``emu-id`` over 4095, a
+multicast ``mac``, a ``serial``, a short ``-bios``, ``-bios`` beside a bound
 flash, a flash drive beside a bound flash and a start with no PROM outside
 qtest are refused.
 ``tests/functional/ia64/test_altix330_prom.py`` runs the stock PROM when
