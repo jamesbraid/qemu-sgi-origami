@@ -384,6 +384,83 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[[u
     }
 }
 
+/// The pixel a window coordinate falls in: the nearest centre, half up.
+fn nearest(v: i64) -> i64 {
+    (v + 32).div_euclid(64)
+}
+
+/// Note the line and point state that is not modelled.
+fn line_notes(st: &State, notes: &mut Notes) {
+    if prim_mode::line_width::get(st.prim) != 1 {
+        notes.push((0x8_0200, "line width"));
+    }
+    if prim_mode::aa_line::get(st.prim) != 0 {
+        notes.push((0x8_0201, "anti-aliased line"));
+    }
+    if st.mode & mode::LINE_STIPPLE != 0 {
+        notes.push((0x8_0202, "line stipple"));
+    }
+}
+
+/// A point: the pixel its vertex rounds to.
+pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[u32; 5]) {
+    line_notes(st, notes);
+    let Some(v) = unpack(w) else { return };
+    let Some(target) = Target::new(st, mem, notes) else {
+        return;
+    };
+    if !target.pixel(mem, nearest(v.x), nearest(v.y), v.z, v.rgba) {
+        fault(mem);
+    }
+}
+
+/// A line one pixel wide, both end pixels included, with colour and depth
+/// interpolated along the longer axis. Flat shading takes the last vertex.
+pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[[u32; 5]; 2]) {
+    line_notes(st, notes);
+    let [Some(a), Some(b)] = w.map(|w| unpack(&w)) else {
+        return;
+    };
+    let Some(target) = Target::new(st, mem, notes) else {
+        return;
+    };
+    let smooth = st.mode & mode::SMOOTH != 0;
+    let (x0, y0, x1, y1) = (nearest(a.x), nearest(a.y), nearest(b.x), nearest(b.y));
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+    let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    let n = i128::from(dx.max(-dy));
+    let (mut x, mut y, mut err) = (x0, y0, dx + dy);
+    for k in 0..=n {
+        let mix = |va: i64, vb: i64| i128::from(va) * (n - k) + i128::from(vb) * k;
+        let (z, rgba) = if n == 0 {
+            (a.z, if smooth { a.rgba } else { b.rgba })
+        } else {
+            let ch = |sh: u32| {
+                let c = |v: Vertex| i64::from(v.rgba >> sh & 0xff);
+                ((2 * mix(c(a), c(b)) + n) / (2 * n)) as u32
+            };
+            let rgba = if smooth {
+                ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
+            } else {
+                b.rgba
+            };
+            ((mix(a.z.into(), b.z.into()) / n) as u32, rgba)
+        };
+        if !target.pixel(mem, x, y, z, rgba) {
+            return fault(mem);
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
 fn min(v: &[i64]) -> i64 {
     v.iter().copied().min().unwrap_or(0)
 }
