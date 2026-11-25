@@ -11,6 +11,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "qemu/units.h"
+#include "sgi-ia64-reset-walk.h"
 
 #define PROM_BASE 0xff400000ULL
 #define SHUB2_LOCAL 0x200000000ULL
@@ -285,6 +286,28 @@ static void test_refusals(void)
     g_unlink(big);
 }
 
+/*
+ * A machine reset enters the L1, then the SHub 2, then the four routers, and
+ * never a processor, which was reset once, at realize.
+ */
+static void test_reset_order(void)
+{
+    g_autofree char *args = g_strdup_printf("-machine " MACHINE " -bios %s",
+                                            stub_bios);
+    ResetWalk w;
+
+    reset_walk_run(args, &w);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub2", 0), >, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 4);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-nl4-router", 0), >,
+                     reset_walk_at(w.enter, "sgi-shub2", 0));
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(w.cpu_resets, ==, 2);
+    g_ptr_array_free(w.enter, TRUE);
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *directory = NULL;
@@ -310,6 +333,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
+    qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
     ret = g_test_run();
     g_unlink(stub_bios);
     g_free(stub_bios);

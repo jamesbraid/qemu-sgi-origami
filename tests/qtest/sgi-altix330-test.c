@@ -11,6 +11,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "qemu/units.h"
+#include "sgi-ia64-reset-walk.h"
 
 #define FLASH_BASE 0xffa00000ULL
 #define SHUB_LOCAL_MMR 0x8000000000ULL
@@ -709,6 +710,23 @@ static void test_refusals(void)
     g_unlink(short_bios);
 }
 
+/*
+ * A machine reset enters the L1 first and never a processor, which was reset
+ * once, at realize.
+ */
+static void test_reset_order(void)
+{
+    ResetWalk w;
+
+    reset_walk_run("-machine altix330", &w);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(w.cpu_resets, ==, 1);
+    g_ptr_array_free(w.enter, TRUE);
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *directory = NULL;
@@ -750,6 +768,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330/shub/xio-link-up", test_xio_link_up);
     qtest_add_func("/sgi-altix330/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix330/refusals", test_refusals);
+    qtest_add_func("/sgi-altix330/reset-order", test_reset_order);
     ret = g_test_run();
     rmdir(directory);
     return ret;

@@ -215,6 +215,19 @@ Model limits
   retrieve the system serial number stays (*approximation*; a real 330's
   identity record would settle it). ``serial`` and ``hostid`` are not taken.
 
+Reset
+-----
+
+A machine reset enters the L1 first and the SHub after it, and no processor
+(*observed*; ``tests/qtest/sgi-altix330-test.c`` reads the order from the
+``resettable_phase_enter_exec`` trace events). The L1 is on no bus, so the
+board registers it for reset itself, ahead of the system bus. The processor is
+reset once, when it is realized (*observed*: one ``cpu_reset`` event, before
+the first machine reset). The L1 has only an enter method and the SHub only a
+hold method, so the L1's reset action runs before the SHub's whichever order
+the two are registered in (*inferred*, from the order the three reset phases
+run in). The order on a real 330 is *unknown*.
+
 Tests
 -----
 
@@ -226,7 +239,8 @@ the L1 answers the module and slot requests with brick type ``M`` through the
 node's 16550; that every function of every device on both PIC heads but the
 SAS controller's reads all ones; that the controller's identity, registers,
 doorbell handshake, DMA and interrupt behave as its page says; that neither
-NUMAlink port reports a link; that ``emu-id`` and ``mac`` read back; and that
+NUMAlink port reports a link; that ``emu-id`` and ``mac`` read back; that a
+machine reset enters the L1 first and no processor; and that
 ``-smp 3``, ``-numa``, ``-m`` of another size, an ``emu-id`` over 4095, a
 multicast ``mac``, a ``serial``, a short ``-bios``, ``-bios`` beside a bound
 flash, a flash drive beside a bound flash and a start with no PROM outside
