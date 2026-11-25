@@ -82,8 +82,9 @@ the second (*approximation*). Offsets are from the base.
        The idle count in the low bits is kept and ignored.
      - *inferred*
    * - ``0x10008``
-     - ``doorbell``. A write with bit 10 set makes the engine look again at the
-       node it stopped at.
+     - ``doorbell``. A write with bit 10 set makes a waiting engine look again
+       at its node, and stop with cause bit 29 when that node is still not
+       owned. A stopped engine ignores it (see Queue).
      - *inferred*
    * - ``0x10018``
      - ``int_cause``, the interrupt cause. A zero written to a bit clears it and a one leaves
@@ -157,7 +158,21 @@ the driver had closed in memory (*observed*). The model looks at the waiting
 node's link word again every 100 microseconds of virtual time; how often the
 hardware looks, and what the idle count in ``exec_ctl`` bits 10:0 does, are
 *unknown*, and the period is an *approximation*. A context dump write or a
-write to ``exec_ctl`` ends the wait. The sync flag is not a stop:
+write to ``exec_ctl`` ends the wait. A doorbell that finds the node still
+unowned stops the engine with cause bit 29 instead (*inferred*): the miniport
+rings it from its timer, and when suspending a node, only while the node in
+the engine has no interrupt-flagged work left, and its stop handler is what
+switches to the next ready node. Without that stop, Quake II and a GL
+program that exits without drawing froze with the miniport ringing the
+doorbell a hundred times a second and display driver nodes waiting
+(*observed*). A doorbell to an engine that has stopped, after an
+interrupt flag or the idle cause, does nothing until software starts it
+again (*inferred*). The miniport rings it while its stop handler has not yet
+run, and that handler retires one queued item of the resource manager's
+node for every stop it sees; running a second node on the doorbell gave a
+second stop with nothing queued, and Windows 2000 (Quake II) and NT 4.0
+(GL test 1) stopped with STOP 0xA in the miniport (*observed*). The sync
+flag is not a stop:
 it orders earlier writes before the node's result, which the model gives by
 finishing each node before the next (*approximation*; the drivers send it
 alone only from the occlusion-query routines, which neither wait nor restart
@@ -964,12 +979,12 @@ for when a stream fails:
   ``8000`` and ``c000`` just before, and for the ``N`` line's link word
   against its word count: a node that is one unit short or long points at the
   length reading under Model limits.
-- A guest that hangs shows in the live trace as a run of ``S`` lines with
-  the same position and no cause bits, each after a doorbell ``W 10008``: the
-  engine found an unowned node, so the driver and the model disagree on who
-  owns it or where the link word is. A guest that waits for an interrupt
-  shows a last ``S`` line with cause ``0`` and no ``P`` line after it, or an
-  interrupt flag the model did not raise.
+- A guest that hangs shows in the live trace as a run of doorbells
+  ``W 10008`` each followed by an ``S`` line at the same position with cause
+  ``20000000``: the engine keeps finding an unowned node, so the driver and
+  the model disagree on who owns it or where the link word is. A guest that
+  waits for an interrupt shows a last ``S`` line with cause ``0`` and no
+  ``P`` line after it, or an interrupt flag the model did not raise.
 - A mismatch line means the replay stopped somewhere the recorded run did not.
   The trace holds what the model did when it was recorded, so a mismatch
   shows that a change to the model altered the queue's behaviour, not that
@@ -1008,10 +1023,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Whether work runs between guest accesses, and how long it takes
      - *approximation*
      - A measurement on a real machine
-   * - How often a waiting engine looks at its node, and what the idle
-       count in ``exec_ctl`` does
+   * - How often a waiting engine looks at its node, what the idle count in
+       ``exec_ctl`` does, whether a doorbell at an unowned node stops
+       with cause bit 29, and whether a stopped engine ignores a doorbell
      - *approximation*, *unknown*
-     - The specification
+     - The specification, or the miniport's timer and suspend paths read
+       for what they wait for after the doorbell
    * - Pixel order inside a tile and the byte order of 16 and 32-bit pixels
      - *approximation*
      - A frame buffer capture from a real machine

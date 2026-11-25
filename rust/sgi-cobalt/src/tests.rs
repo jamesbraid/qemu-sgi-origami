@@ -1210,8 +1210,10 @@ fn an_interrupt_flag_stops_the_engine_after_that_node() {
     // A write of zero to the cause clears it and drops the line.
     r.e.write(&mut r.ram, CAUSE, 0);
     assert!(!r.e.irq_level());
-    // Restarting where it stopped runs the rest.
+    // A doorbell leaves a stopped engine alone; a start where it stopped runs the rest.
     r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+    assert!(r.owned(c));
+    r.start(c);
     assert_eq!(r.e.st.colour, 3);
     assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
 }
@@ -1283,6 +1285,17 @@ fn a_parked_engine_runs_a_node_the_driver_closes_later() {
 }
 
 #[test]
+fn a_doorbell_at_a_node_still_open_is_an_idle_stop() {
+    let mut r = Rig::new();
+    r.start(0);
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked), (0, 1));
+    // The miniport's timer rings to have the waiting engine report.
+    r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked), (CAUSE_IDLE, 0));
+    assert!(r.e.irq_level());
+}
+
+#[test]
 fn a_dump_or_a_position_write_ends_the_wait() {
     for (off, v) in [(CTX_DUMP, 0x1234), (EXEC, 0x40)] {
         let mut r = Rig::new();
@@ -1321,7 +1334,7 @@ fn start_without_the_start_bit_only_moves_the_position() {
     assert!(r.owned(a));
     assert_eq!(r.e.read(EXEC) >> 12, a);
     r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
-    assert!(!r.owned(a));
+    assert!(r.owned(a));
 }
 
 #[test]
