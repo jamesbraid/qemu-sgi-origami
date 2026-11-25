@@ -432,7 +432,12 @@ What the model chooses:
   coordinate beyond 32768 pixels, draws nothing. The model does not clip.
   Pixels left of x 0 or above y 0 or past 4095 are not drawn. The scissor box
   (maximum corner included) and the window clip rectangles apply to each
-  pixel, and a flat host buffer is not cut by the window clip.
+  pixel, and a flat host buffer is not cut by the window clip. The scissor is
+  in the driver's own space, before the window origin: the box plus the origin
+  is the screen rectangle (*inferred*; the first triangle of our first
+  OpenGL test program under SGI's driver on Windows 2000 sends scissor (-1024,
+  -1024) to (-705, -785), origin (1048, 1067) and window clip (24, 43) to
+  (343, 282)).
 - A point is the pixel its vertex rounds to. A line is one pixel wide with
   both end pixels, with colour and depth interpolated along the longer axis.
   Width above 1, anti-aliasing and line stipple are logged once and ignored.

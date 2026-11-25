@@ -139,6 +139,58 @@ fn the_scissor_box_includes_its_maximum_corner() {
     );
 }
 
+/// The first triangle of the driver's first OpenGL program: its window clip,
+/// origin and scissor words (cobalt trace of Windows 2000), a 320 by 240 viewport.
+fn captured_triangle(with_scissor: bool) -> Vec<u32> {
+    let mut p = vec![H_CLIP, 0x0800_0000, 0x002b_0018, 0x011a_0157];
+    p.extend([0; 8]);
+    p.extend([H_ORIGIN, 0x042b_0418]);
+    if with_scissor {
+        p.extend([H_SCISSOR, 0xfc00_fc00, 0xfcef_fd3f]);
+    }
+    p.push(H_VIEWPORT);
+    let (x, y, z) = (160.0 - 1024.0 - 0.492, 120.0 - 1024.0 - 0.508, 0.499_999_97);
+    p.extend([160.0, -120.0, z, x, y, z].map(fx));
+    p.extend(setup(FMT32, 0x0201_0000));
+    p.extend([H_FLAGS, 0x8000_0000, H_PRIM, 0x6000_1000]);
+    for (x, y) in [(-0.7, -0.6), (0.7, -0.6), (0.0, 0.7)] {
+        p.push(H_PORT_CLIP);
+        p.extend([1.0, 0.2, 0.1, 1.0, 1.0, x, y].map(fx));
+    }
+    p
+}
+
+#[test]
+fn the_scissor_the_driver_sends_is_in_its_own_space_before_the_origin() {
+    // The scissor, moved by the origin, is the window clip rectangle: it
+    // must not cut the triangle, which fits the window.
+    let (mut with, mut without) = (Rig::new(), Rig::new());
+    with.run(&captured_triangle(true));
+    without.run(&captured_triangle(false));
+    let drawn = count(&without, 0..300, 0..384);
+    assert!(drawn > 10_000, "{drawn}");
+    assert_eq!(count(&with, 0..300, 0..384), drawn);
+}
+
+#[test]
+fn the_scissor_moves_with_the_origin() {
+    // A box of x 2 to 5 at an origin of 10 is x 12 to 15 on the screen.
+    let mut p = vec![H_ORIGIN, 10, H_SCISSOR, 2 << 16 | 2, 5 << 16 | 5];
+    p.extend(prim(TRIANGLES, &[(0.0, 0.0), (30.0, 0.0), (0.0, 30.0)]));
+    let mut r = Rig::new();
+    r.run(&p);
+    assert_eq!(count(&r, 0..40, 0..40), 16);
+    assert_eq!(
+        (
+            r.get(4, 11, 4),
+            r.get(4, 12, 4),
+            r.get(4, 15, 4),
+            r.get(4, 16, 4)
+        ),
+        (0, 0xffff_ffff, 0xffff_ffff, 0)
+    );
+}
+
 #[test]
 fn the_window_clip_rectangles_cut_a_triangle() {
     // One valid rectangle, x 8 to 11 and y 2 to 3, the maximum included.
