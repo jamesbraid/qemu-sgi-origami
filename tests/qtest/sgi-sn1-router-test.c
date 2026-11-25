@@ -8,6 +8,7 @@
 #include "sgi-test.h"
 #include "sgi-migrate.h"
 #include "sgi-l1-test.h"
+#include "sgi-launch.h"
 
 #define BASE 0x10000000
 #define FIX "/machine/peripheral/test"
@@ -2214,6 +2215,153 @@ static void test_revision_overflow(void)
                           "-device sgi-sn1-router,chip-revision=256"));
 }
 
+#define SN2_ARGS "-M none -cpu R10000 " \
+    "-device sgi-sn1-router-sn2-test,id=r%s " \
+    "-device sgi-sn1-router-test,id=test,router=r"
+
+static void test_sn2_mode(void)
+{
+    const char *modes[] = { ",sn2-mode=1", ",sn2-mode=2" };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(modes); i++) {
+        g_autofree char *args = g_strdup_printf(SN2_ARGS, modes[i]);
+        QTestState *s = qtest_init(args);
+
+        /* Refused on the Origin 3000 router, storage in SN2 mode. */
+        qtest_writeq(s, BASE + 0x18, 0xfedcba9876543210ULL);
+        g_assert_cmpuint(get(s, "failure"), ==, 0);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==,
+                        0xfedcba9876543210ULL);
+        qtest_writeq(s, BASE + bank[2] + 8, 0x4000000002ULL);
+        g_assert_cmpuint(get(s, "failure"), ==, 0);
+        g_assert_cmphex(qtest_readq(s, BASE + bank[2] + 8), ==,
+                        0x4000000002ULL);
+        qtest_writeq(s, BASE + bank[2] + 0x200, 0x8000010000000a5aULL);
+        g_assert_cmphex(qtest_readq(s, BASE + bank[2] + 0x200), ==,
+                        0x8000010000000a5aULL);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x50000), ==, 0);
+        qtest_writeq(s, BASE + 0x50000, 1);
+        g_assert_cmpuint(get(s, "failure"), ==, 5);
+        /* A 16550 scratch register at index 7 of the UART window. */
+        qtest_writeq(s, BASE + 0x278, 0x5a);
+        g_assert_cmphex(qtest_readq(s, BASE + 0x278), ==, 0x5a);
+        qtest_quit(s);
+    }
+}
+
+static void test_sn2_mode_off(void)
+{
+    g_autofree char *args = g_strdup_printf(SN2_ARGS, "");
+    QTestState *s = qtest_init(args);
+
+    qtest_writeq(s, BASE + 0x18, 1);
+    g_assert_cmpuint(get(s, "failure"), ==, 4);
+    qtest_writeq(s, BASE + bank[2] + 8, 1);
+    g_assert_cmpuint(get(s, "failure"), ==, 4);
+    qtest_readq(s, BASE + 0x50000);
+    g_assert_cmpuint(get(s, "failure"), ==, 4);
+    qtest_writeq(s, BASE + bank[2] + 0x200, 0xfffff5);
+    g_assert_cmphex(qtest_readq(s, BASE + bank[2] + 0x200), ==, 5);
+    qtest_readq(s, BASE + 0x278);
+    g_assert_cmpuint(get(s, "failure"), ==, 4);
+    qtest_quit(s);
+}
+
+static void sn2_migrate(const char *to_mode, const char *refusal)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn1-router-sn2-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "socket", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *from_args = g_strdup_printf(SN2_ARGS, ",sn2-mode=1");
+    g_autofree char *to_args = g_strdup_printf(SN2_ARGS " -incoming defer",
+                                               to_mode);
+    QTestState *from = qtest_init(from_args);
+    QTestState *to = qtest_init(to_args);
+
+    qtest_writeq(from, BASE + 0x18, 0xfedcba9876543210ULL);
+    qtest_writeq(from, BASE + 0x100, 0x77);
+    qtest_readq(from, BASE + 0x518);
+    qtest_writeq(from, BASE + bank[3] + 8, 0x4000000003ULL);
+    qtest_writeq(from, BASE + bank[3] + 0x200, 0x8000010000000a5aULL);
+    qtest_writeq(from, BASE + bank[0] + 0x100, 0xabcdef);
+    qtest_writeq(from, BASE + 0x278, 0x5a);
+    qtest_writeq(from, BASE + 0x258, 0x83);
+    qtest_writeq(from, BASE + 0x240, 13);
+    qtest_writeq(from, BASE + 0x258, 0x03);
+    qtest_qmp_assert_success(to, "{'execute':'migrate-incoming','arguments':"
+        "{'uri':%s,'exit-on-error':false}}", uri);
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    if (!refusal) {
+        sgi_wait_migration(to, "completed");
+        g_assert_cmphex(qtest_readq(to, BASE + 0x18), ==,
+                        0xfedcba9876543210ULL);
+        g_assert_cmphex(qtest_readq(to, BASE + 0x100), ==, 0x77);
+        g_assert_cmphex(qtest_readq(to, BASE + 0x518), ==, 1);
+        g_assert_cmphex(qtest_readq(to, BASE + bank[3] + 8), ==,
+                        0x4000000003ULL);
+        g_assert_cmphex(qtest_readq(to, BASE + bank[3] + 0x200), ==,
+                        0x8000010000000a5aULL);
+        g_assert_cmphex(qtest_readq(to, BASE + bank[0] + 0x100), ==, 0xabcdef);
+        g_assert_cmphex(qtest_readq(to, BASE + 0x278), ==, 0x5a);
+        g_assert_cmphex(qtest_readq(to, BASE + 0x258), ==, 0x03);
+        qtest_writeq(to, BASE + 0x258, 0x83);
+        g_assert_cmphex(qtest_readq(to, BASE + 0x240), ==, 13);
+    } else {
+        QDict *status;
+
+        sgi_wait_migration(to, "failed");
+        status = qtest_qmp_assert_success_ref(to,
+            "{'execute':'query-migrate'}");
+        g_assert_nonnull(strstr(qdict_get_str(status, "error-desc"),
+                                refusal));
+        qobject_unref(status);
+    }
+    qtest_quit(to);
+    qtest_quit(from);
+    g_unlink(socket);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void test_sn2_migration(void)
+{
+    sn2_migrate(",sn2-mode=1", NULL);
+}
+
+/* The destination refuses the SN2 subsection before the UART loads. */
+static void test_sn2_migration_refused(void)
+{
+    sn2_migrate("", "pre load hook failed for: 'sgi-sn1-router/sn2'");
+}
+
+static void test_sn2_mode_refusals(void)
+{
+    static const char *const diag = "SN2 mode and synthetic diagnostics "
+        "cannot be combined";
+    const char *l1_args[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000",
+        "-display", "none", "-S", "-qmp", "stdio",
+        "-device", "sgi-l1,id=l1,brick-type=router",
+        "-device", "sgi-l1-uart,id=uart,controller=l1",
+        "-device", "sgi-sn1-router-sn2-test,sn2-mode=1,l1-uart=uart", NULL
+    };
+    const char *after[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000",
+        "-display", "none", "-S", "-qmp", "stdio",
+        "-device", "sgi-sn1-router-sn2-test,sn2-mode=3", NULL
+    };
+    const char *before[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000",
+        "-display", "none", "-S", "-qmp", "stdio",
+        "-device", "sgi-sn1-router-sn2-test,sn2-mode=4", NULL
+    };
+
+    assert_qtest_launch_rejected(l1_args,
+                                 "SN2 mode and l1-uart cannot be combined");
+    assert_qtest_launch_rejected(after, diag);
+    assert_qtest_launch_rejected(before, diag);
+}
+
 static void test_uart(void)
 {
     QTestState *s = qtest_init("-M none -cpu R10000 "
@@ -2850,6 +2998,13 @@ int main(int argc, char **argv)
                    test_route_table_words);
     qtest_add_func("/sgi/sn1-router/route-table-words-synthetic",
                    test_route_table_words_synthetic);
+    qtest_add_func("/sgi/sn1-router/sn2-mode", test_sn2_mode);
+    qtest_add_func("/sgi/sn1-router/sn2-mode-off", test_sn2_mode_off);
+    qtest_add_func("/sgi/sn1-router/sn2-mode-refusals",
+                   test_sn2_mode_refusals);
+    qtest_add_func("/sgi/sn1-router/sn2-mode-migration", test_sn2_migration);
+    qtest_add_func("/sgi/sn1-router/sn2-mode-migration-refused",
+                   test_sn2_migration_refused);
     qtest_add_func("/sgi/sn1-router/migration", test_migration);
     qtest_add_data_func(
         "/sgi/sn1-router/migration-profile/ordinary-destination",

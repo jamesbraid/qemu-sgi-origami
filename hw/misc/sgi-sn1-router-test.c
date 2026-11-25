@@ -237,10 +237,59 @@ static const TypeInfo silent_info = {
     },
 };
 
+/*
+ * sn2-mode calls the enable functions: 1 SN2 mode, 2 it twice, 3 and 4 add
+ * the synthetic diagnostics after and before it.
+ */
+#define TYPE_SGI_SN1_ROUTER_SN2_TEST "sgi-sn1-router-sn2-test"
+
+static void sn2_test_set_mode(Object *obj, Visitor *v, const char *name,
+                              void *opaque, Error **errp)
+{
+    SGISN1RouterState *r = SGI_SN1_ROUTER(obj);
+    uint64_t mode;
+
+    if (!visit_type_uint64(v, name, &mode, errp)) {
+        return;
+    }
+    switch (mode) {
+    case 1:
+        sgi_sn1_router_enable_sn2_mode(r);
+        break;
+    case 2:
+        sgi_sn1_router_enable_sn2_mode(r);
+        sgi_sn1_router_enable_sn2_mode(r);
+        break;
+    case 3:
+        sgi_sn1_router_enable_sn2_mode(r);
+        sgi_sn1_router_enable_synthetic_diagnostics(r);
+        break;
+    case 4:
+        sgi_sn1_router_enable_synthetic_diagnostics(r);
+        sgi_sn1_router_enable_sn2_mode(r);
+        break;
+    default:
+        error_setg(errp, "sn2-mode is 1 to 4");
+    }
+}
+
+static void sn2_test_class_init(ObjectClass *oc, const void *data)
+{
+    object_class_property_add(oc, "sn2-mode", "uint64", NULL, NULL,
+                              sn2_test_set_mode, NULL, NULL);
+}
+
+static const TypeInfo sn2_test_info = {
+    .name = TYPE_SGI_SN1_ROUTER_SN2_TEST,
+    .parent = TYPE_SGI_SN1_ROUTER,
+    .class_init = sn2_test_class_init,
+};
+
 static void test_register(void)
 {
     type_register_static(&test_info);
     type_register_static(&silent_info);
+    type_register_static(&sn2_test_info);
 }
 
 type_init(test_register)

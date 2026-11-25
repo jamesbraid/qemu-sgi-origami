@@ -1522,6 +1522,7 @@ hw/misc/sgi-xio-link.c
 hw/misc/sgi-kona-flash-image.c
 hw/misc/sgi-l1-env.c
 hw/misc/sgi-sn0-module-management.c
+hw/misc/sgi-sn1-router-sn2.c
 hw/misc/sgi-sn1-router-test.c
 hw/misc/sgi-sn1-router.c
 hw/misc/sgi-vice-msp.c
@@ -1540,6 +1541,7 @@ include/hw/misc/sgi-xio-link.h
 include/hw/misc/sgi-kona-flash.h
 include/hw/misc/sgi-l1-env.h
 include/hw/misc/sgi-sn0-module-management.h
+include/hw/misc/sgi-sn1-router-sn2.h
 include/hw/misc/sgi-sn1-router.h
 include/hw/misc/sgi-vice-msp.h
 include/hw/nvram/sgi-elsc-nvram.h
