@@ -31,6 +31,9 @@
  * allocates.
  */
 #define BLOCK_SIZE 0x81000
+/* Bit n of the retrace word latches at scan-line interrupt n's line. */
+#define ARS_RETRACE_LINE_BITS 0xf
+#define ARS_VT_INTR_PARKED 0xffffff
 
 struct SGIArsenicState {
     SysBusDevice parent_obj;
@@ -67,12 +70,44 @@ static uint32_t arsenic_line(SGIArsenicState *s)
     return (now - s->epoch_ns) / t.line_ns % t.lines;
 }
 
+/* The line of scan-line interrupt n; one at or past the total is parked. */
+static uint32_t arsenic_intr_y(SGIArsenicState *s, unsigned n)
+{
+    uint32_t r = s->reg[(n < 2 ? A_ARS_VT_INTR01 : A_ARS_VT_INTR23) / 4];
+
+    return n & 1 ? FIELD_EX32(r, ARS_VT_INTR01, INTR1_Y) :
+                   FIELD_EX32(r, ARS_VT_INTR01, INTR0_Y);
+}
+
+/* The retrace bits that latch at a line: interrupt 1 parked ends the frame. */
+static uint32_t arsenic_line_bits(SGIArsenicState *s, uint32_t line,
+                                  uint32_t lines)
+{
+    uint32_t bits = 0;
+
+    for (unsigned n = 0; n < 4; n++) {
+        if (arsenic_intr_y(s, n) == line) {
+            bits |= BIT(n);
+        }
+    }
+    if (line == 0 && arsenic_intr_y(s, 1) >= lines) {
+        bits |= R_ARS_RETRACE_STATUS_FRAME_END_MASK;
+    }
+    return bits;
+}
+
+/* Arm the timer for the next line that latches a retrace bit. */
 static void arsenic_frame_arm(SGIArsenicState *s)
 {
     SGIArsenicTiming t = arsenic_timing(s);
+    int64_t pos = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->epoch_ns) /
+                  (int64_t)t.line_ns;
+    int64_t next = pos + 1;
 
-    timer_mod(s->frame_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                              (int64_t)t.lines * t.line_ns);
+    while (!arsenic_line_bits(s, next % t.lines, t.lines)) {
+        next++;
+    }
+    timer_mod(s->frame_timer, s->epoch_ns + next * (int64_t)t.line_ns);
 }
 
 /* A new dot clock or frame size starts the frame over. */
@@ -84,16 +119,27 @@ static void arsenic_frame_restart(SGIArsenicState *s)
 
 static void arsenic_retrace_update(SGIArsenicState *s)
 {
-    qemu_set_irq(s->irq,
-                 !!(s->retrace & R_ARS_RETRACE_STATUS_FRAME_END_MASK));
+    qemu_set_irq(s->irq, !!(s->retrace & ARS_RETRACE_LINE_BITS));
 }
 
-/* The frame ends and the retrace bit latches until software clears it. */
+/* A retrace bit latches at its line until software clears it. */
 static void arsenic_frame_end(void *opaque)
 {
     SGIArsenicState *s = opaque;
+    SGIArsenicTiming t = arsenic_timing(s);
+    int64_t pos = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->epoch_ns) /
+                  (int64_t)t.line_ns;
+    uint32_t bits = 0;
 
-    s->retrace |= R_ARS_RETRACE_STATUS_FRAME_END_MASK;
+    /* A late timer latches the line it was armed for, the last one passed. */
+    for (int64_t k = pos; !bits && k > pos - t.lines; k--) {
+        bits = arsenic_line_bits(s, k % t.lines, t.lines);
+    }
+    /* The driver connects line 24 latched: each new bit is a new edge. */
+    if (bits & ~s->retrace) {
+        qemu_irq_lower(s->irq);
+    }
+    s->retrace |= bits;
     arsenic_retrace_update(s);
     arsenic_frame_arm(s);
 }
@@ -218,6 +264,10 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
     case A_ARS_DOTCLOCK:
     case A_ARS_VT_XYMAX:
         arsenic_frame_restart(s);
+        break;
+    case A_ARS_VT_INTR01:
+    case A_ARS_VT_INTR23:
+        arsenic_frame_arm(s);
         break;
     case A_ARS_FRM_SIZE_TILE:
     case A_ARS_FRM_SIZE_PIXEL:
@@ -361,6 +411,8 @@ static void arsenic_reset_hold(Object *obj, ResetType type)
     SGIArsenicState *s = SGI_ARSENIC(obj);
 
     memset(s->reg, 0, sizeof(s->reg));
+    s->reg[A_ARS_VT_INTR01 / 4] = ARS_VT_INTR_PARKED;
+    s->reg[A_ARS_VT_INTR23 / 4] = ARS_VT_INTR_PARKED;
     s->retrace = 0;
     s->frozen_line = 0;
     arsenic_retrace_update(s);

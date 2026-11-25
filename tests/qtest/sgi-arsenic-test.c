@@ -208,6 +208,35 @@ static void retrace(void)
     qtest_quit(qts);
 }
 
+/* Bit n of the retrace word latches at scan-line interrupt n's line. */
+static void scan_line_interrupts(void)
+{
+    QTestState *qts = start();
+    const int64_t line = 16667;
+
+    qtest_irq_intercept_in(qts, COBALT);
+    /* 100 lines; interrupt 0 at line 40, interrupt 1 parked. */
+    wr(qts, A_ARS_VT_XYMAX,
+       100 << R_ARS_VT_XYMAX_VT_MAXY_SHIFT |
+           1000 << R_ARS_VT_XYMAX_VT_MAXX_SHIFT);
+    wr(qts, A_ARS_VT_INTR01, 40 << R_ARS_VT_INTR01_INTR0_Y_SHIFT | 0xfff);
+    qtest_clock_step(qts, 39 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 0);
+    qtest_clock_step(qts, 2 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 1);
+    g_assert_true(qtest_get_irq(qts, 24));
+    /* Parked, interrupt 1 latches at the frame end; armed, at its line. */
+    qtest_clock_step(qts, 60 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 3);
+    qtest_writel(qts, RETRACE, 0);
+    wr(qts, A_ARS_VT_INTR01, 0xfff000 | 70);
+    qtest_clock_step(qts, 60 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 0);
+    qtest_clock_step(qts, 10 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 2);
+    qtest_quit(qts);
+}
+
 /* The PROM's walk of 40 registers: set, clear and two patterns under a mask. */
 static void register_walk(void)
 {
@@ -601,6 +630,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/colour-map-fifo", colour_map_fifo);
     qtest_add_func("/sgi-arsenic/scan-line", scan_line);
     qtest_add_func("/sgi-arsenic/retrace", retrace);
+    qtest_add_func("/sgi-arsenic/scan-line-interrupts",
+                   scan_line_interrupts);
     qtest_add_func("/sgi-arsenic/register-walk", register_walk);
     qtest_add_func("/sgi-arsenic/scan-out-linear", scan_out_linear);
     qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
