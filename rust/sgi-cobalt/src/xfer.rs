@@ -156,10 +156,10 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, v0: &Vertex, 
         return;
     }
     let n = n as i32;
+    // Q16 and exact weights, as the triangle takes its coordinate.
     let at = |a: u32, b: u32, bias: u32, k: i32| {
-        let (a, b) = (f64::from(f32::from_bits(a)), f64::from(f32::from_bits(b)));
-        let t = a + (b - a) * f64::from(k) / f64::from(n) + f64::from(f32::from_bits(bias));
-        t.floor() as i64
+        let (n, k) = (i64::from(n), i64::from(k));
+        ((q16(a) * (n - k) + q16(b) * k).div_euclid(n) + q16(bias)) >> 16
     };
     let mut missed = false;
     for k in 0..n {
