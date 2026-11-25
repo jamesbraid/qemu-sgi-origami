@@ -75,13 +75,18 @@ Reset
 -----
 
 A machine reset resets the L1, then the SHub 2, then the four routers, then
-the rest of the system. A processor is not reset by it: the model resets each
-processor once, when it is realized (*observed*, from the ``resettable_phase_*``
-and ``cpu_reset`` trace events of a stopped machine given ``system_reset``,
-where ``cpu_reset`` fired twice, both before the first machine reset). The
-order on a real IRU is *unknown*. Whether the SHub 2 should reset before the
-L1, and whether the processors should reset with the machine, is open for the
-machine's owner, and this page does not settle it.
+the rest of the system (*observed*; ``tests/qtest/sgi-altix4700-test.c`` reads
+the order from the ``resettable_phase_enter_exec`` trace events). The L1 is on
+no bus, so the machine registers it for reset itself, ahead of the system bus,
+and the bus's devices follow, the latest realized first. A processor is not
+reset by it: the model resets each processor once, when it is realized
+(*observed*: ``cpu_reset`` fired twice, both before the first machine reset,
+and no processor appears in the reset). The L1 has only an enter method and the
+SHub 2 only a hold method, so the L1's reset action runs before the SHub 2's
+whichever order the two are registered in (*inferred*, from the order the three
+reset phases run in). The order on a real IRU is *unknown*. Whether the
+processors should reset with the machine is open for the machine's owner, and
+this page does not settle it.
 
 Checkpoint: the first console request
 -------------------------------------

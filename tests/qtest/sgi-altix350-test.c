@@ -13,6 +13,7 @@
 #include "qemu/units.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "sgi-altix350-test.h"
+#include "sgi-ia64-reset-walk.h"
 
 #define FLASH_BASE 0xffa00000ULL
 #define FLASH_SIZE (6 * MiB)
@@ -3044,6 +3045,23 @@ static void test_uart_slot_beyond_the_registers_is_refused(void)
     qtest_quit(qts);
 }
 
+/*
+ * A machine reset enters every module's L1 first and never a processor, which
+ * was reset once, at realize.
+ */
+static void test_reset_order(void)
+{
+    ResetWalk w;
+
+    reset_walk_run("-machine altix350", &w);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(w.cpu_resets, ==, 1);
+    g_ptr_array_free(w.enter, TRUE);
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *directory = NULL;
@@ -3263,6 +3281,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/shub/rtc-wrap",
                    test_shub_rtc_wraps_at_55_bits);
     qtest_add_func("/sgi-altix350/shub/reset", test_shub_reset_restores_state);
+    qtest_add_func("/sgi-altix350/reset-order", test_reset_order);
     ret = g_test_run();
     unlink(image_path);
     for (unsigned i = 0; i < unimp_serial; i++) {

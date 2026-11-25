@@ -1076,6 +1076,7 @@ tests/qtest/sgi-graphics-pipes-test.c
 tests/qtest/sgi-heart-cpu-test.c
 tests/qtest/sgi-heart-test.c
 tests/qtest/sgi-idle-detect-test.c
+tests/qtest/sgi-ia64-reset-walk.h
 tests/qtest/sgi-ioc3-eth-test.c
 tests/qtest/sgi-ioc4-test.c
 tests/qtest/sgi-kona-fence.h

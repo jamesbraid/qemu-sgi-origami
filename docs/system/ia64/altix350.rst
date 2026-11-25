@@ -756,6 +756,22 @@ operands never take SWA. This is an *approximation*: the PAL's own test expects 
 instructions and nothing says which others Madison sends there. It is
 traced as ``ia64_fp_swa_estimated``.
 
+Reset
+-----
+
+A machine reset enters every L1 first, then the devices on the system bus with
+the SHubs among them, and no processor (*observed*:
+``tests/qtest/sgi-altix350-test.c`` reads the order of one module from the
+``resettable_phase_enter_exec`` trace events, and a hand run of the 16-module
+single-plane layout entered its 17 L1s, the routers' included, before anything
+else). An L1 is on no bus, so the board registers it for reset itself, ahead of
+the system bus. Each processor is reset once, when it is realized (*observed*:
+one ``cpu_reset`` event for each, before the first machine reset). An L1 has
+only an enter method and a SHub only a hold method, so the L1's reset action
+runs before the SHub's whichever order the two are registered in (*inferred*,
+from the order the three reset phases run in). The order on a real module is
+*unknown*.
+
 Unsupported accesses
 --------------------
 
@@ -1599,7 +1615,8 @@ that firmware writes and unsupported accesses are refused and logged.
 The same test covers the flash options: a ``-drive if=pflash`` file and a bound
 ``node0-flash`` each show a built file's variable area and firmware, a word
 programmed through the bound flash reaches its file, the machine boots on the
-state ``qemu-sgi-machine-init`` creates, and the refusals above hold.
+state ``qemu-sgi-machine-init`` creates, and the refusals above hold. It also
+checks that a machine reset enters the L1 first and no processor.
 ``tests/qtest/sgi-shub-test.c`` covers the SHub's junk-bus UART, flash,
 comparator gate, stored cells and two processors on a fixture machine, and the
 machine test above the rest of its registers. ``tests/qtest/ia64-cpu-test.c``

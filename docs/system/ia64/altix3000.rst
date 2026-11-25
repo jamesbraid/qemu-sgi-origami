@@ -430,6 +430,21 @@ PROM reaches ``Shell>`` on the model.
 - Memory is 2 GiB for each node and the processor the Madison at 1.6 GHz, each
   an *approximation* as for the 3300.
 
+Reset
+-----
+
+A machine reset enters the brick's L1 first (on the Bx2 the two routers' L1s
+follow it), then the SHubs, then on the Bx2 the two routers, and no processor
+(*observed* on both topologies; ``tests/qtest/sgi-altix3000-test.c`` reads the
+order from the ``resettable_phase_enter_exec`` trace events). An L1 is on no
+bus, so the board registers it for reset itself, ahead of the system bus,
+whose devices follow, the latest realized first. Each processor is reset once,
+when it is realized (*observed*: one ``cpu_reset`` event for each, before the
+first machine reset). An L1 has only an enter method and a SHub only a hold
+method, so the L1's reset action runs before the SHubs' whichever order they
+are registered in (*inferred*, from the order the three reset phases run in).
+The order on a real brick is *unknown*.
+
 Tests
 -----
 
@@ -447,7 +462,8 @@ links, that both heads of every PIC read the PIC identity with manufacturer
 ``0x24`` and device id ``0xd102`` (head 0) or ``0xd112`` (head 1), which public
 PIC definitions give (:doc:`../mips/sgi/hardware/pic`, *software expectation*;
 chips ``devices/pic/README.md@d8d595b5``), that both nodes, the L1 links and the cable
-exist in the object tree, and the refusals (``-bios``, ``-numa``, ``-m``,
+exist in the object tree, that a machine reset enters the L1s, then the
+SHubs, then the Bx2's routers, and no processor, and the refusals (``-bios``, ``-numa``, ``-m``,
 ``-smp``, an unbound or shared flash store, a topology or node count the machine
 lacks). Node 1 is reached the way the PROM reaches it, by a vector write that
 gives it NASID 2.

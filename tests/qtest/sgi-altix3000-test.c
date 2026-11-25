@@ -12,6 +12,7 @@
 #include "qemu/units.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "sgi-ia64-reset-walk.h"
 
 #define FLASH_BASE 0xffa00000ULL
 #define FLASH_SIZE (6 * MiB)
@@ -953,6 +954,36 @@ static void test_refusals(void)
     g_clear_pointer(&args, g_free);
 }
 
+/*
+ * A machine reset enters the brick's L1s, then the SHubs, then the routers,
+ * and never a processor, which was reset once, at realize.
+ */
+static void test_reset_order(void)
+{
+    ResetWalk w;
+
+    reset_walk_run("-machine " MACHINE " " SIZES, &w);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-shub"), ==, 2);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(w.cpu_resets, ==, 4);
+    g_ptr_array_free(w.enter, TRUE);
+    /* The Bx2's router L1s follow the brick's, then its SHubs, then routers. */
+    reset_walk_run("-machine " BX2_MACHINE " " BX2_SIZES, &w);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 3);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 2), ==, 2);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-shub"), ==, 4);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 2);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 2);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 3), <,
+                     reset_walk_at(w.enter, "sgi-nl4-router", 0));
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(w.cpu_resets, ==, 8);
+    g_ptr_array_free(w.enter, TRUE);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -996,6 +1027,7 @@ int main(int argc, char **argv)
                    test_bx2_pic_error_interrupt_host);
     qtest_add_func("/sgi-altix3000/bx2/memory-split", test_bx2_memory_split);
     qtest_add_func("/sgi-altix3000/refusals", test_refusals);
+    qtest_add_func("/sgi-altix3000/reset-order", test_reset_order);
 
     ret = g_test_run();
     g_unlink(flash_path[0]);
