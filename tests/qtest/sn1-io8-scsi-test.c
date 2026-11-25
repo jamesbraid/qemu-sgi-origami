@@ -1141,6 +1141,8 @@ static void test_completion_raises_head_f_pin(const void *data)
 #define HEAD_E_WINDOW(dev) (IO_WIDGET(HEAD_E_WIDGET) + \
                             ((dev) == 1 ? 0x400000 : 0x600000))
 #define NI_CARD_PIN_REG 32
+#define IOC3_INT_ENABLE_SET 0x20
+#define IOC3_INT_KEYBOARD (1U << 22)
 
 /* Map the card's BAR and route head E input @pin to the Bedrock. */
 static void head_e_route_card(QTestState *qts, unsigned device, unsigned bar,
@@ -1216,6 +1218,36 @@ static void test_head_e_option_card_intx(const void *data)
                      0xff, ==, 1U << c->head_input);
     qtest_writel(qts, HEAD_E_WINDOW(c->device) + NI_CARD_PIN_REG, 0);
     g_assert_cmpuint(head_e_pin_status(qts, c->head_input), ==, 0);
+
+    qtest_quit(qts);
+}
+
+/*
+ * An IOC3 sends its SuperIO line out on INTB, so a key press with the
+ * keyboard interrupt enabled reaches head E input device ^ 4 (5 or 6).
+ */
+static void test_head_e_ioc3_card_raises_intb(const void *data)
+{
+    unsigned device = GPOINTER_TO_UINT(data);
+    unsigned pin = device ^ 4;
+    g_autofree char *prom = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf(MACHINE_ARGS " -bios %s -device sgi-ioc3,"
+                                  "bus=head-e.0,addr=%u", prom, device);
+    QDict *resp;
+
+    head_e_route_card(qts, device, PCI_BAR0, pin);
+    qtest_writel(qts, HEAD_E_WINDOW(device) + IOC3_INT_ENABLE_SET,
+                 IOC3_INT_KEYBOARD);
+    g_assert_cmpuint(head_e_pin_status(qts, pin), ==, 0);
+
+    resp = qtest_qmp(qts, "{ 'execute': 'input-send-event', 'arguments': "
+                     "{ 'events': [ { 'type': 'key', 'data': { 'down': true, "
+                     "'key': { 'type': 'qcode', 'data': 'a' } } } ] } }");
+    g_assert_true(qdict_haskey(resp, "return"));
+    qobject_unref(resp);
+    g_assert_cmpuint(head_e_pin_status(qts, pin), ==, 1);
+    g_assert_cmpuint(widget_reg_read(qts, HEAD_E_WIDGET, XBRIDGE_INT_STATUS) &
+                     0xff, ==, 1U << pin);
 
     qtest_quit(qts);
 }
@@ -1606,6 +1638,10 @@ int main(int argc, char **argv)
         qtest_add_data_func("origin300/head-e/device2-intb", &head_e_intb,
                             test_head_e_option_card_intx);
     }
+    qtest_add_data_func("origin300/head-e/ioc3-card-device1-intb",
+                        GUINT_TO_POINTER(1), test_head_e_ioc3_card_raises_intb);
+    qtest_add_data_func("origin300/head-e/ioc3-card-device2-intb",
+                        GUINT_TO_POINTER(2), test_head_e_ioc3_card_raises_intb);
     qtest_add_data_func("origin300/io8-scsi/io8bt-command-register", NULL,
                         test_io8bt_command_register);
     qtest_add_data_func("origin300/io8-scsi/io8bt-latency-timer", NULL,

@@ -924,11 +924,19 @@ Which of the guide's slot labels is device 1 is *unknown*. A riser
 schematic, or an owner's log with a dual-function card in an option slot
 and its interrupt counts, would settle both.
 
+An ``sgi-ioc3`` in an option slot (:ref:`sgi-pci-expansion-cad-duo`) sends
+its SuperIO interrupt, the keyboard and mouse among it, out on its INTB, so
+the map carries it to input 5 or 6. The Ethernet is its INTA. No such card
+has been observed in an Origin 300 (*approximation*).
+
 In ``tests/qtest/sn1-io8-scsi-test.c``,
 ``origin300/head-e/option-card-raises-its-pin`` raises device 1 INTA and
 ``origin300/head-e/device2-inta`` and ``origin300/head-e/device2-intb``
-raise device 2 INTA and INTB, each checking the one input of the map. They
-check the model against the map, not the map against a board.
+raise device 2 INTA and INTB, each checking the one input of the map.
+``origin300/head-e/ioc3-card-device1-intb`` and
+``origin300/head-e/ioc3-card-device2-intb`` raise an IOC3's SuperIO line
+with a keystroke and check input 5 and 6. They check the model against the
+map, not the map against a board.
 
 Past the head F inputs the XBridge sends the interrupt write the guest
 programmed, and the crossbar routes it to the Bedrock host port, widget

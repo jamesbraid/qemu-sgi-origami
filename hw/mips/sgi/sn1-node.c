@@ -54,7 +54,9 @@
 #include "hw/misc/sgi-bedrock.h"
 #include "hw/misc/sgi-bedrock-flash.h"
 #include "hw/misc/sgi-bedrock-pi.h"
+#include "hw/misc/sgi-ioc3.h"
 #include "hw/misc/sgi-l1.h"
+#include "hw/pci/pci.h"
 #include "migration/vmstate.h"
 #include "net/net.h"
 #include "system/address-spaces.h"
@@ -116,6 +118,8 @@
 #define SN1_BEDROCK_NODE_SIZE UINT64_C(0x800000)
 #define SN1_HUB_REMOTE_REGISTERS_ADDRESS UINT64_C(0x10030000000)
 #define SN1_XBRIDGE_HOST_PORT 0xa
+#define SN1_HEAD_E_WIDGET 0xe
+#define SN1_OPTION_INTB 1
 
 static const struct {
     uint64_t address;
@@ -2871,6 +2875,33 @@ static void sn1_option_intx_clear(SN1NodeState *node)
     }
 }
 
+/*
+ * An IOC3 card in a head E option slot has no board to take its SuperIO
+ * interrupt, so it leaves on the card's INTB, which the option map routes.
+ */
+static void sn1_option_wire_card(PCIBus *bus, PCIDevice *dev, void *opaque)
+{
+    SN1NodeState *node = opaque;
+    unsigned int device = PCI_SLOT(dev->devfn);
+
+    if (!object_dynamic_cast(OBJECT(dev), TYPE_SGI_IOC3) ||
+        qdev_get_gpio_out_connector(DEVICE(dev), NULL, 0)) {
+        return;
+    }
+    qdev_connect_gpio_out(DEVICE(dev), 0,
+                          node->option_intx_inputs[device * PCI_NUM_PINS +
+                                                   SN1_OPTION_INTB]);
+}
+
+static void sn1_option_cards_done(Notifier *notifier, void *data)
+{
+    SN1NodeState *node = container_of(notifier, SN1NodeState,
+                                      option_card_notifier);
+
+    pci_for_each_device(sn1_node_xbridge_pci_bus(node, SN1_HEAD_E_WIDGET), 0,
+                        sn1_option_wire_card, node);
+}
+
 static void sn1_option_intx_connect(SN1NodeState *node)
 {
     if (!node->option_intx_selected) {
@@ -2886,6 +2917,8 @@ static void sn1_option_intx_connect(SN1NodeState *node)
         qdev_connect_gpio_out_named(node->xbridge, "head-e-pci-intx", raw,
                                     node->option_intx_inputs[raw]);
     }
+    node->option_card_notifier.notify = sn1_option_cards_done;
+    qemu_add_machine_init_done_notifier(&node->option_card_notifier);
 }
 
 static bool sn1_node_is_cx(const SN1NodeState *node)
@@ -4116,6 +4149,10 @@ static void sn1_node_instance_finalize(Object *obj)
 {
     SN1NodeState *node = SN1_NODE(obj);
 
+    /* A failed realize skips unrealize, so the notifier goes here. */
+    if (node->option_card_notifier.notify) {
+        qemu_remove_machine_init_done_notifier(&node->option_card_notifier);
+    }
     g_free(node->prom_views);
     g_free(node->xbridge_widgets);
     g_free(node->pic_widgets);
