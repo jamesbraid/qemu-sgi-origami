@@ -33,6 +33,7 @@
 #define APERTURE(id) (0x80000000ULL + ((uint64_t)(id) << 24))
 #define POOL_FLUSH 0xc0000000ULL
 #define POLL_NS 100000
+#define POLL_CAP_NS (32 * POLL_NS)
 
 static char *tmp_dir;
 static char *log_path;
@@ -699,6 +700,22 @@ static void trace_file(void)
     unlink(path);
 }
 
+/* After a long wait a node closed late is still run within the cap. */
+static void parked_node_after_long_wait(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 1, 0, 0, 2, 2);
+
+    buffers(qts);
+    go(qts, 0);
+    qtest_clock_step(qts, 50 * 1000 * 1000);
+    node(qts, 0, p, n, 0);
+    qtest_clock_step(qts, POLL_CAP_NS);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    qtest_quit(qts);
+}
+
 static void bad_pool(void)
 {
     QTestState *qts = start("");
@@ -811,6 +828,8 @@ int main(int argc, char **argv)
                    interrupt_and_chain);
     qtest_add_func("/sgi-cobalt-engine/parked-node", parked_node);
     qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
+    qtest_add_func("/sgi-cobalt-engine/parked-node-after-long-wait",
+                   parked_node_after_long_wait);
     qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
     qtest_add_func("/sgi-cobalt-engine/reset", reset);
     qtest_add_func("/sgi-cobalt-engine/migration", migration);

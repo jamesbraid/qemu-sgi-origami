@@ -14,6 +14,7 @@ use sgi_engine::{
 
 use crate::engine::{Engine, STATE_WORDS};
 use crate::mem::{LogKind, Memory};
+use crate::regs::{CTX_DUMP, DOORBELL, EXEC};
 
 const MAGIC: u32 = 0x5442_4f43;
 /// Version of the saved state; the shell's migration stream carries it.
@@ -21,6 +22,16 @@ pub const STATE_VERSION: u32 = 4;
 
 /// How often a parked engine looks at its node again, in virtual ns.
 pub const POLL_NS: u64 = 100_000;
+/// Looks that find nothing before the gap starts doubling, and how often it does.
+const POLL_FAST_MISSES: u32 = 32;
+const POLL_DOUBLINGS: u32 = 5;
+/// The longest gap between two looks: 3.2 ms.
+pub const POLL_CAP_NS: u64 = POLL_NS << POLL_DOUBLINGS;
+
+/// The gap after `misses` looks in a row found nothing.
+fn poll_gap(misses: u32) -> u64 {
+    POLL_NS << misses.saturating_sub(POLL_FAST_MISSES).min(POLL_DOUBLINGS)
+}
 
 /// The engine's view of one call: guest memory through the bus path, the
 /// trace file and the log.
@@ -72,6 +83,8 @@ pub struct CobaltEngine<M: HostMem> {
     irq: bool,
     /// When a parked engine next looks at its node.
     poll_due: Option<u64>,
+    /// Looks in a row that found the node unowned; not saved, a load starts over.
+    misses: u32,
 }
 
 impl<M: HostMem> CobaltEngine<M> {
@@ -92,6 +105,7 @@ impl<M: HostMem> CobaltEngine<M> {
             outbox: Outbox::new(notify),
             irq: false,
             poll_due: None,
+            misses: 0,
         }
     }
 
@@ -129,24 +143,34 @@ impl<M: HostMem> CobaltEngine<M> {
         self.fault.get().cloned()
     }
 
-    /// Look again at the node a parked engine waits on.
-    pub fn poll(&mut self) {
+    /// Look again at the node a parked engine waits on; true when it ran.
+    pub fn poll(&mut self) -> bool {
+        let mut ran = false;
         if self.fault.get().is_none() {
-            self.with_guest(|e, g| e.poll(g));
+            ran = self.with_guest(|e, g| e.poll(g));
             self.sync_irq();
         }
+        ran
     }
 
-    /// Poll when due; the deadline exists only while the engine is parked.
+    /// Poll when due; the deadline exists only while the engine is parked. The
+    /// gap grows with the looks in a row that found nothing.
     fn advance_poll(&mut self, now_ns: u64) {
+        let mut gap = POLL_NS;
         if self.poll_due.is_some_and(|t| now_ns >= t) {
-            self.poll();
+            if self.poll() {
+                self.misses = 0;
+            } else {
+                self.misses = self.misses.saturating_add(1);
+                gap = poll_gap(self.misses);
+            }
             self.poll_due = None;
         }
         if self.fault.get().is_some() || self.eng.st.parked == 0 {
             self.poll_due = None;
+            self.misses = 0;
         } else if self.poll_due.is_none() {
-            self.poll_due = Some(now_ns + POLL_NS);
+            self.poll_due = Some(now_ns + gap);
         }
     }
 }
@@ -159,6 +183,11 @@ impl<M: HostMem> BoardEngine for CobaltEngine<M> {
             return Write::Fault;
         }
         self.with_guest(|e, g| e.write(g, u64::from(off), val as u32));
+        // A start, a doorbell or a dump begins a new wait, at the short gap.
+        if [EXEC, DOORBELL, CTX_DUMP].contains(&u64::from(off)) {
+            self.poll_due = None;
+            self.misses = 0;
+        }
         self.sync_irq();
         Write::Done
     }
@@ -278,6 +307,7 @@ impl<M: HostMem> BoardEngine for CobaltEngine<M> {
         self.irq = self.eng.irq_level();
         // A deadline set before the load belongs to the old timeline.
         self.poll_due = None;
+        self.misses = 0;
         self.outbox.post(Event::Irq);
         Ok(())
     }
@@ -294,6 +324,7 @@ impl<M: HostMem> BoardEngine for CobaltEngine<M> {
         self.fault = OnceLock::new();
         self.irq = false;
         self.poll_due = None;
+        self.misses = 0;
         self.outbox.clear();
         self.outbox.post(Event::Irq);
         Ok(())

@@ -594,28 +594,29 @@ impl Engine {
         }
     }
 
-    /// A parked engine looks at its node again and runs it once it is owned.
-    /// A node it can no longer read stops it.
-    pub fn poll<M: Memory>(&mut self, mem: &mut M) {
+    /// A parked engine looks at its node again and runs it once it is owned;
+    /// true when it ran. A node it can no longer read stops it.
+    pub fn poll<M: Memory>(&mut self, mem: &mut M) -> bool {
         let mut w = [0u8; 4];
         let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
         if self.st.parked == 0 {
-            return;
+            return false;
         }
         if !self.pool_read(mem, base, &mut w) {
             self.st.parked = 0;
             let msg = "sgi-cobalt-engine: the node a waiting engine looks at left the packet pool; the engine stops";
             self.unimp(mem, 0xa_0000, msg);
-            return;
+            return false;
         }
         if w[0] & 1 == 0 {
-            return;
+            return false;
         }
         if mem.tracing() {
             let line = format!("P {:x}", self.st.exec_pos);
             self.trace(mem, &line);
         }
         self.run(mem, false);
+        true
     }
 
     fn walk<M: Memory>(&mut self, mem: &mut M, kick: bool) {

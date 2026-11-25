@@ -1051,6 +1051,17 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *approximation*, *unknown*
      - The specification, or the miniport's timer and suspend paths read
        for what they wait for after the doorbell
+   * - The gap between a waiting engine's looks. The first 33 are 100
+       microseconds apart, then the gap doubles five times to 3.2
+       milliseconds and stays there until a start, a doorbell or a context
+       dump write begins the wait again, so a node the driver closes late in a
+       long wait is run up to 3.2 milliseconds after it is closed, not up to
+       100 microseconds. The back-off bounds the host cost of an engine a
+       guest leaves waiting: 10,000 timer callbacks a second of virtual
+       time cost about 0.07 host core on the model (about 7 microseconds a
+       callback, measured at the PROM's idle loop), 312 a second at the cap
+     - *approximation*
+     - A measurement of a real engine's look, or the specification
    * - Pixel order inside a tile and the byte order of 16 and 32-bit pixels
      - *approximation*
      - A frame buffer capture from a real machine
