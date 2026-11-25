@@ -276,6 +276,8 @@ impl<M: HostMem> BoardEngine for CobaltEngine<M> {
             .collect();
         self.eng.import(&words);
         self.irq = self.eng.irq_level();
+        // A deadline set before the load belongs to the old timeline.
+        self.poll_due = None;
         self.outbox.post(Event::Irq);
         Ok(())
     }

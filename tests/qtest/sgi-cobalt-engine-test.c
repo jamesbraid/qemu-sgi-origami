@@ -762,6 +762,33 @@ static void migration(void)
     unlink(uri + 5);
 }
 
+/* A waiting engine stays waiting across migration and looks at its node. */
+static void migration_parked(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate-parked", tmp_dir);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+    uint32_t p[32];
+    size_t n = fill8(p, 3, 4, 4, 6, 5);
+
+    qtest_irq_intercept_in(to, COBALT);
+    buffers(from);
+    go(from, 0);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    node(to, 0, p, n, 0);
+    qtest_clock_step(to, POLL_NS);
+    g_assert_cmphex(qtest_readl(to, POOL) & LINK_OWNED, ==, 0);
+    g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_IDLE);
+    g_assert_true(qtest_get_irq(to, LINE));
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -787,6 +814,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
     qtest_add_func("/sgi-cobalt-engine/reset", reset);
     qtest_add_func("/sgi-cobalt-engine/migration", migration);
+    qtest_add_func("/sgi-cobalt-engine/migration-parked", migration_parked);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
