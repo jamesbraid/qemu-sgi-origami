@@ -311,3 +311,53 @@ fn an_unmodelled_texture_is_logged_once_and_the_fragment_keeps_its_colour() {
         );
     }
 }
+
+/// Triangle `v` of (x, y, s, t, w) drawn textured; each `(x, y, want)` pixel is checked.
+fn pinned(
+    mut r: Rig,
+    tex: [u32; 4],
+    env: [u32; 2],
+    clip: bool,
+    v: [[f32; 5]; 3],
+    at: &[(u64, u64, u32)],
+) {
+    draw(&mut r, tex, env, clip, WHITE, v);
+    for &(x, y, want) in at {
+        assert_eq!(r.get(4, x, y), want, "({x}, {y})");
+    }
+}
+
+/// Words from the restatement for cases the other tests do not reach: a 1/w
+/// that is not a power of two, the clamps on s and 1/w, a border classed as
+/// RGB, filters that differ for magnification and minification.
+#[test]
+#[rustfmt::skip]
+fn rounding_clamps_and_filter_choices_at_the_edges_match_the_restatement() {
+    let nearest = tex_words(0, 0, 0, 2, 0, 0);
+    let edge = tex_words(0, 0, 2, 2, 0, 0);
+    let border = tex_words(0, 0, 1, 2, 0, 0x1122_3344);
+    // 1/w of 1.5 is rounded to nearest, not truncated.
+    pinned(rig4(), nearest, REPLACE, true, [[0., 0., 0.25, 0., 1.5], [16., 0., 1., 0.25, 5.], [0., 16., 0., 0.25, 5.]],
+        &[(10, 0, 0x1ee1_5a81), (9, 4, 0x1ee1_5a81)]);
+    // A coordinate keeps 16384 repeats, and a 1/w at most 2^36.
+    pinned(rig4(), edge, REPLACE, false, [[0., 0., 0., 0., 1.], [23., 0., 1e6, 0., 1.], [0., 23., 0., 1e6, 1.]],
+        &[(1, 0, 0x46b9_d283), (0, 1, 0xfa05_ee8c), (1, 1, 0x36c9_a28f)]);
+    pinned(rig4(), nearest, REPLACE, true, [[0., 0., 0., 0.25, 1.], [16., 0., 1., 0.25, 1.], [0., 16., 0., 0.25, 1e-4]],
+        &[(5, 1, 0x5aa5_0e84), (7, 1, 0x5aa5_0e84)]);
+    // A border colour is classed like a texel: RGB has alpha 255 (modulate, RGB).
+    pinned(rig4(), border, [0, 0], false, tri([-0.5, 1.5, -0.5], 0.25, [1.0; 3]), &[(0, 0, 0x1122_33ff), (1, 0, 0x1122_33ff)]);
+    // 2 texels a pixel minifies: nearest for the one filter, linear for the other.
+    for (min, mag, want) in [(0, 1, [0x5aa5_0e84, 0x827d_8686]), (1, 0, [0x609f_6d84; 2])] {
+        pinned(rig4(), tex_words(min, mag, 0, 2, 0, 0), REPLACE, false, tri([0.0, 8.0, 0.0], 0.3, [1.0; 3]),
+            &[(0, 0, want[0]), (1, 0, want[1])]);
+    }
+    // An 8 by 2 map, level 2 (2 by 1) from 4 texels a pixel: each axis shifts by its own size.
+    let mut r = rig4();
+    for (k, (row, w, h)) in [(16, 8, 2), (24, 4, 1), (28, 2, 1), (30, 1, 1)].into_iter().enumerate() {
+        for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
+            put32(&mut r, TEXTURE, row + y, x, 0x1010_1010 * (k as u32 + 1) + 0x0100_0001 * x as u32 + 0x0002_0200 * y as u32);
+        }
+    }
+    let mips = [TEX_TYPE4, 2 << 29 | 1 << 20 | 3 << 16, 3 << 28 | 3 << 21, 0];
+    pinned(r, mips, REPLACE, false, tri([0.0, 6.0, 0.0], 0.75, [1.0; 3]), &[(1, 0, 0x3030_3030), (4, 0, 0x3130_3031)]);
+}
