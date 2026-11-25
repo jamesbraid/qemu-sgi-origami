@@ -221,3 +221,107 @@ fn the_lighting_state_survives_export_and_import() {
     assert!(other.st == r.e.st);
     assert_eq!(other.st.lamp[3][5], 6);
 }
+
+const H_CUR_COLOUR_PACKET: u32 = 0x0928_0080;
+
+fn transfer_line(extra: u32) -> Vec<u32> {
+    let mut p = vec![
+        H_FORMAT,
+        FMT32 | FRONT,
+        H_MODE,
+        mode::TEXTURE | mode::PIXEL_XFER | extra,
+    ];
+    p.extend([
+        H_TEX,
+        FMT32 | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0,
+        0,
+        H_PRIM,
+        0x2000_8000,
+    ]);
+    p.extend([H_PORT_TEX, f(4), f(1), f(4), f(20)]);
+    p.extend([H_PORT_TEX, f(12), f(1), f(12), f(20)]);
+    p
+}
+
+#[test]
+fn a_pixel_transfer_stays_off_the_3d_path_whatever_its_mode_word_keeps() {
+    // Draw-pixels keeps the context's depth test bit, a copy the colour
+    // written last, a flags word the transform bits: none sends it to 3D.
+    let texels = |extra: u32, before: &[u32]| {
+        let mut r = Rig::new();
+        for x in 0..8u64 {
+            r.put(4, 4 + x, 20, (0x1000_0000 * (x as u32 + 1)) | 0xff);
+        }
+        let mut p = before.to_vec();
+        p.extend(transfer_line(extra));
+        r.run(&p);
+        (0..8).map(|x| r.get(4, 4 + x, 1)).collect::<Vec<_>>()
+    };
+    let plain = texels(0, &[]);
+    assert_eq!(plain[3], 0x4000_00ff);
+    assert_eq!(texels(mode::DEPTH_TEST, &[]), plain);
+    assert_eq!(texels(0, &[H_CUR_COLOUR_PACKET, 1, 2, 3, 4]), plain);
+    assert_eq!(texels(0, &[H_FLAGS, 0x8000_0000]), plain);
+}
+
+#[test]
+fn a_triangle_primitive_is_3d_and_a_texture_keeps_a_current_colour_2d() {
+    // Type 3 draws in the colour register, which the 2D rules cannot do.
+    let mut r = Rig::new();
+    let mut p = vec![H_FORMAT, FMT32 | FRONT, H_MODE, 0, H_COLOUR, 0x1122_3344];
+    p.extend([H_PRIM, 3 << 29]);
+    for (x, y) in [(2, 2), (30, 2), (2, 30)] {
+        p.extend([H_PORT, f(x), f(y)]);
+    }
+    r.run(&p);
+    assert_eq!(r.get(4, 8, 8), 0x1122_3344);
+    // A pattern fill after a current colour is still the 2D pattern fill.
+    let mut r = Rig::new();
+    for y in 0..8u64 {
+        for x in 0..8u64 {
+            r.ram.bytes[TEXTURE as usize + (y * 128 + x) as usize] = (y * 16 + x + 1) as u8;
+        }
+    }
+    let mut p = vec![H_CUR_COLOUR_PACKET, 1, 2, 3, 4];
+    p.extend(setup(FMT8, mode::TEXTURE));
+    p.extend([
+        H_TEX,
+        FMT8 | (12 << 19),
+        0x33_0000,
+        0,
+        0,
+        H_BIAS,
+        0,
+        0,
+        H_PRIM,
+        0x8000_0000,
+    ]);
+    for (x, y) in [(13, 21), (22, 21), (22, 25), (13, 25)] {
+        let (s, t) = ((2 * x + 1) as f32 / 16.0, (2 * y + 1) as f32 / 16.0);
+        p.extend([H_PORT_TEX, f(x), f(y), s.to_bits(), t.to_bits()]);
+    }
+    r.run(&p);
+    assert_eq!(r.get(1, 14, 22), (6 * 16 + 6 + 1) as u32);
+}
+
+#[test]
+fn draw_flags_alone_send_a_primitive_to_the_3d_path() {
+    // A strip of colourless vertices under the viewport map: the 2D rules
+    // would fill (2, 2) to (6, 6), the viewport (scale 2) fills 4 to 12.
+    let mut r = Rig::new();
+    let mut p = vec![H_VIEWPORT];
+    p.extend([f(2), f(2), f(1), f(0), f(0), f(0)]);
+    p.extend([H_FLAGS, 0x8000_0000, H_COLOUR, 0x1122_3344]);
+    p.extend(setup(FMT32, 0));
+    p.extend([H_PRIM, 4 << 29]);
+    for (x, y) in [(2, 2), (2, 6), (6, 2), (6, 6)] {
+        p.extend([H_PORT, f(x), f(y)]);
+    }
+    r.run(&p);
+    assert_eq!((r.get(4, 3, 3), r.get(4, 8, 8)), (0, 0x1122_3344));
+}
