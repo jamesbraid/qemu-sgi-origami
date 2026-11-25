@@ -1002,7 +1002,7 @@ rating, the evidence for and against and what would settle it.
      - Approximation. For: the packet carries no processor field, and the PROM programs the two config registers with the pids of slice 0 and slice 2, so the register layout and the roles come from its stores. Against: whether the real II also reads the config's other fields (agent, type, base) for delivery is not modelled, and a pid no processor has stops the guest.
      - The II's behaviour for a config pid no processor answers, or a capture of a packet's delivery.
    * - SH_SCRATCH2 holds the node's identity after reset: rack in bits 34:26 (and rack >> 6 in 35:32), bay in 25:20, slab 0 in 18:16, partition in 15:8 and ``0x6c`` in 7:0, from the L1's ``rack``, ``bay`` and ``partition`` properties (``0x0410006c`` for rack 1, bay 1, partition 0)
-     - ``sgi-l1.c`` (pushes at reset release), ``sgi-shub.c``, ``altix350.c``
+     - ``sgi-sn2-node.c`` (gives the SHub the word at realize), ``sgi-shub.c`` (loads it at reset), ``altix350.c``
      - Approximation for the values: the mechanism and layout come from the shipped L1 firmware, the rack, bay and partition are a choice. The same properties give the L1's rack, bay and partition replies, so the two cannot disagree. The register is plain storage, so the SAL's later read-modify-write that sets bits 41:39 after the processor election keeps the identity fields.
      - A real node's rack, bay and partition, or a read of its SCRATCH2.
    * - The node's 16550 raises the transmit-empty interrupt again when the enable is written while it is already set and the transmitter is empty

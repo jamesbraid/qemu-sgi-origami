@@ -364,7 +364,7 @@ static void altix3000_init(MachineState *machine)
     qdev_prop_set_uint32(s->l1, "bay", ALTIX3000_BAY);
     qdev_prop_set_uint32(s->l1, "partition", ALTIX3000_PARTITION);
     qdev_realize_and_unref(s->l1, NULL, &error_fatal);
-    /* The L1 is released with the nodes, after their SHubs have been reset. */
+    /* Registered before the sysbus root, so a reset enters the L1s first. */
     qemu_register_resettable(OBJECT(s->l1));
 
     for (unsigned i = 0; i < nodes; i++) {
