@@ -643,9 +643,11 @@ pixel-pipe mode word bit is set.
      - ``fog_blends_the_fog_colour_by_the_interpolated_value``,
        ``the_secondary_colour_is_added_after_the_colour_and_saturates``
    * - Colour sum saturating per channel, alpha untouched, interpolated with
-       the colour
+       the colour; the driver's separate specular is this sum after lighting
+       with its specular bit clear
      - *approximation*
-     - ``the_secondary_colour_is_added_after_the_colour_and_saturates``
+     - ``the_secondary_colour_is_added_after_the_colour_and_saturates``,
+       ``separate_specular_adds_the_hosts_secondary_colour_after_the_lighting``
    * - Alpha test after fog and before depth
      - *approximation*
      - ``the_alpha_test_runs_after_fog``,
