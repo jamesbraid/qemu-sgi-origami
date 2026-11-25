@@ -193,6 +193,61 @@ static void fill_by_dma(void)
     qtest_quit(qts);
 }
 
+static uint32_t pixel32(QTestState *qts, unsigned x, unsigned y)
+{
+    uint32_t v;
+
+    qtest_memread(qts, screen_at(4 * x, y), &v, 4);
+    return le32_to_cpu(v);
+}
+
+/*
+ * A smooth shaded triangle in clip coordinates, through the viewport:
+ * window (4, 4), (20, 4) and (4, 20), red, green and blue.
+ */
+static void triangle_by_dma(void)
+{
+    QTestState *qts = start("");
+    const float cols[3][4] = {
+        { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 },
+    };
+    const float xy[3][2] = { { 0, 0 }, { 2, 0 }, { 0, -2 } };
+    const float viewport[6] = { 8, -8, 1, 4, 4, 0 };
+    uint32_t p[64];
+    size_t n = 0;
+
+    p[n++] = 0x0362a0c0;
+    for (unsigned i = 0; i < 6; i++) {
+        p[n++] = f(viewport[i]);
+    }
+    p[n++] = 0x00210020; p[n++] = 0x80000000;
+    p[n++] = 0x91aa0020; p[n++] = 0x24000000 | 2 << 19;
+    p[n++] = 0x80003020; p[n++] = 1 << 16;
+    p[n++] = 0x18002020; p[n++] = 3 << 29;
+    for (unsigned i = 0; i < 3; i++) {
+        /* Port A, with a colour and a w, then x and y. */
+        p[n++] = 0x18a33072;
+        for (unsigned c = 0; c < 4; c++) {
+            p[n++] = f(cols[i][c]);
+        }
+        p[n++] = f(1);
+        p[n++] = f(xy[i][0]);
+        p[n++] = f(xy[i][1]);
+    }
+
+    buffers(qts);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    g_assert_cmphex(pixel32(qts, 4, 4), ==, 0xff0000ff);
+    g_assert_cmphex(pixel32(qts, 3, 4), ==, 0);
+    g_assert_cmphex(pixel32(qts, 11, 12), !=, 0);
+    /* The slanted edge is not covered, a top edge pixel is. */
+    g_assert_cmphex(pixel32(qts, 12, 12), ==, 0);
+    g_assert_cmphex(pixel32(qts, 12, 4), !=, 0);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    qtest_quit(qts);
+}
+
 static void clear_by_dma(void)
 {
     QTestState *qts = start("");
@@ -528,6 +583,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/aperture-sizes", aperture_sizes);
     qtest_add_func("/sgi-cobalt-engine/fill-by-dma", fill_by_dma);
     qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
+    qtest_add_func("/sgi-cobalt-engine/triangle-by-dma", triangle_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
                    interrupt_and_chain);
     qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
