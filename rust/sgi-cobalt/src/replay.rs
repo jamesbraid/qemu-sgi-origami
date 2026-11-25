@@ -422,6 +422,26 @@ mod tests {
         assert_eq!(b.engine().st.exec_pos, 4);
     }
 
+    /// A load drops the deadline of the process it replaces, so a snapshot older
+    /// than this process does not delay the first look by the difference.
+    #[test]
+    fn a_load_forgets_the_old_poll_deadline() {
+        use crate::board::POLL_NS;
+        let host = SparseHost::default();
+        let mut b = CobaltEngine::new(host.clone(), None, 0, None);
+        for (off, v) in [(0xc000, 0x5200), (0x8000, 0x100), (0x10020, 0x6000_0000)] {
+            b.write(off, 32, v);
+        }
+        b.write(EXEC as u32, 32, u64::from(EXEC_START));
+        assert_eq!(b.advance(10).next_deadline, Some(10 + POLL_NS));
+        let mut chunks: Vec<sgi_engine::Chunk> = Vec::new();
+        b.save(&mut chunks).unwrap();
+        let later = 1_000_000_000;
+        assert_eq!(b.advance(later).next_deadline, Some(later + POLL_NS));
+        b.load(&mut sgi_engine::VecSource::new(chunks)).unwrap();
+        assert_eq!(b.advance(20).next_deadline, Some(20 + POLL_NS));
+    }
+
     /// COBALT_REPLAY_TRACE names a guest run's trace, too big for the tree.
     #[test]
     fn a_guest_trace_stores_the_same_words_through_the_board() {
