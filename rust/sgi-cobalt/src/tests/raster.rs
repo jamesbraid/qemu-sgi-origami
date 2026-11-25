@@ -236,3 +236,22 @@ fn state_the_model_ignores_is_logged_once_and_the_triangle_still_draws() {
     assert_eq!(drawn(&r, 2, 0..8), vec![2, 3, 4, 5]);
     assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
 }
+
+#[test]
+fn a_colour_float_becomes_a_byte_by_exact_arithmetic() {
+    // 0.7 and 0.9 as f32 are just below 0.7 and 0.9, but 255 * c + 0.5 in
+    // f32 rounds up to 179 and 230; exactly they are 178 and 229.
+    let c = [0.7, 0.9, 0.5, 1.0];
+    let mut p = setup(FMT32, 0);
+    p.extend([H_PRIM, TRIANGLES]);
+    for (x, y) in [(2.0, 2.0), (30.0, 2.0), (2.0, 30.0)] {
+        p.push(H_PORT_COLOUR);
+        p.extend(cv(c, x, y));
+    }
+    let r = run(&p);
+    assert_eq!(r.get(4, 8, 8), 0xb2e5_80ff);
+    // Out of range, not a number and the smallest values.
+    let pack = |v: [f32; 4]| crate::draw3d::pack_colour(v.map(f32::to_bits));
+    assert_eq!(pack([2.0, -1.0, f32::NAN, f32::from_bits(1)]), 0xff00_0000);
+    assert_eq!(pack([0.0078125, 0.75, 0.99999994, 0.0]), 0x02bf_ff00);
+}
