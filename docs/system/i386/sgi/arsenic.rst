@@ -282,20 +282,25 @@ item says otherwise).
   them at ``0xffffff``, but SGI's NT miniport then arms both: interrupt 0 to the
   screen height less a computed allowance less one, and interrupt 1 to the height
   plus one, plus two when the flat-panel timing flag ``0x1000`` is set. The
-  PROM's hand-over parks both and writes ``0x1fff`` to ``0x10020``. The
-  miniport's retrace handler passes the whole retrace word to its deferred
-  routine, which acts on bit 0 by releasing the swaps held for retrace when
-  the live line is between interrupt 0's line and the height less a small
-  fudge, and on bit 1 as the frame end (NT 4.0 5.2.4 ``sgcomp.sys``, routines
-  at ``0x191ab`` and ``0x17dae``). So bit n of the retrace word latches when
-  the beam reaches interrupt n's line (*inferred*). The model latches bits 3:0
-  at the armed lines, a line at or past the vertical total being parked, and
-  latches bit 1 at the frame end only while interrupt 1 is parked. Each bit
-  that newly latches lowers and raises line 24, because the miniport connects
-  the line as latched and a level held high through the handler's acknowledge
-  of an earlier bit would never interrupt again (*approximation*). Without
-  bit 0 no swap copy ran, and NT 4.0 stopped GL programs after four frames
-  (*observed*). Reset parks all four (*approximation*).
+  PROM's hand-over parks both and writes ``0x1fff`` to ``0x10020``, which arms
+  interrupt 0 at line 1 (*software expectation*, PROM 1.1005). The miniport's
+  retrace handler passes the whole retrace word to its deferred routine, which
+  acts on bit 0 by releasing the swaps held for retrace when the live line is
+  between interrupt 0's line and the height less a small fudge, and on bit 1 as
+  the frame end (*software expectation*: the NT 4.0 miniport of the 5.2.4 SGI
+  Cobalt Graphics release, handler at image offset ``0x191ab`` and deferred
+  routine at ``0x17dae``; no firmware registry entry names that driver image).
+  So bit n of the retrace word latches when the beam reaches interrupt n's
+  line (*inferred*). The model latches bits 3:0 at the armed lines, a line at or
+  past the vertical total being parked, and latches bit 1 at the frame end only
+  while interrupt 1 is parked. With the PROM's value bit 0 latches at line 1 of
+  every frame and raises line 24, whatever guest runs. Each bit that newly
+  latches lowers and raises line 24, because the miniport connects the line as
+  latched and a level held high through the handler's acknowledge of an earlier
+  bit would never interrupt again (*approximation*). A model that never latched
+  bit 0 ran no swap copy and NT 4.0 stopped GL programs after four frames; the
+  handler's release of held swaps on bit 0 is why (*software expectation*).
+  Reset parks all four (*approximation*).
 - **Tile geometry.** A tile is 512 bytes by 128 lines, 64 KB. The tile list is
   an array of 16-bit entries, one per tile, each the number of a 64 KB tile
   (the page frame number shifted right 4), from a 512-byte aligned list whose physical
