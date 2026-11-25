@@ -205,13 +205,29 @@ fn the_window_clip_rectangles_cut_a_triangle() {
 }
 
 #[test]
-fn a_triangle_past_the_buffer_columns_is_a_guest_error_once() {
-    // The screen is 384 pixels wide at 32 bits.
-    let mut r = Rig::new();
-    r.run(&prim(
-        TRIANGLES,
-        &[(370.0, 2.0), (400.0, 2.0), (370.0, 20.0)],
-    ));
+fn a_triangle_past_the_buffer_columns_loses_those_columns_and_is_a_guest_error_once() {
+    // The screen is 384 pixels wide at 32 bits. The same triangle 100 pixels
+    // to the left is the reference: what lies in the buffer is the same.
+    let tri = |dx: f32| {
+        prim(
+            TRIANGLES,
+            &[(370.0 + dx, 2.0), (400.0 + dx, 2.0), (370.0 + dx, 20.0)],
+        )
+    };
+    let (mut r, mut whole) = (Rig::new(), Rig::new());
+    r.run(&tri(0.0));
+    whole.run(&tri(-100.0));
+    let set = |r: &Rig, shift: u64| -> Vec<(u64, u64)> {
+        (0..30)
+            .flat_map(|y| (0..384).map(move |x| (x, y)))
+            .filter(|&(x, y)| r.get(4, x, y) != 0)
+            .map(|(x, y)| (x + shift, y))
+            .filter(|&(x, _)| x < 384)
+            .collect()
+    };
+    let drawn = set(&r, 0);
+    assert!(drawn.len() > 100, "{}", drawn.len());
+    assert_eq!(drawn, set(&whole, 100));
     let errors = r
         .ram
         .log
