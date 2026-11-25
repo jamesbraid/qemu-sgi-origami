@@ -185,12 +185,10 @@ static void fill_by_dma(void)
             g_assert_cmphex(byte_at(qts, screen_at(x, y)), ==, in ? 0x5a : 0);
         }
     }
-    /* The node went back to the driver, and the engine idled after it. */
+    /* The node went back to the driver; the engine waits at the next. */
     g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
     g_assert_cmphex(rd(qts, EXEC), ==, 128 << 12);
-    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
-    g_assert_true(qtest_get_irq(qts, LINE));
-    wr(qts, CAUSE, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
     g_assert_false(qtest_get_irq(qts, LINE));
     qtest_quit(qts);
 }
@@ -488,6 +486,9 @@ static void parked_node(void)
     g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 1);
     qtest_clock_step(qts, 1);
     g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    /* Only a doorbell turns the wait at the next node into the idle stop. */
+    wr(qts, DOORBELL, 0x400);
     g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
     g_assert_true(qtest_get_irq(qts, LINE));
     qtest_quit(qts);
@@ -690,12 +691,12 @@ static void trace_file(void)
     wr(qts, ENABLE, 0);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
-    /* The guest's writes, the node it queued and where the engine stopped. */
-    g_assert_true(g_str_has_prefix(text, "# sgi-cobalt-engine trace 2\n"));
+    /* The guest's writes, the node it queued and where the engine waits. */
+    g_assert_true(g_str_has_prefix(text, "# sgi-cobalt-engine trace 3\n"));
     g_assert_nonnull(strstr(text, "\nW 10000 800\n"));
     g_assert_nonnull(strstr(text, "\nN 0 80019 91aa0020 100000 80003020 0 "
                                   "18e84020 21 "));
-    g_assert_nonnull(strstr(text, "\nS 80 20000000\n"));
+    g_assert_nonnull(strstr(text, "\nS 80 0\n"));
     g_assert_nonnull(strstr(text, "\nA 2 0 W 1 4 8:11223344\nW 10020 0\n"));
     unlink(path);
 }
@@ -750,7 +751,7 @@ static void reset(void)
 
     qtest_irq_intercept_in(qts, COBALT);
     buffers(qts);
-    node(qts, 0, p, n, 0);
+    node(qts, 0, p, n, LINK_INTERRUPT);
     go(qts, 0);
     g_assert_true(qtest_get_irq(qts, LINE));
     qtest_system_reset(qts);
@@ -810,10 +811,10 @@ static void migration_parked(void)
     sgi_migrate_stopped(from, uri);
     sgi_migrate_resume(to);
 
-    node(to, 0, p, n, 0);
+    node(to, 0, p, n, LINK_INTERRUPT);
     qtest_clock_step(to, POLL_NS);
     g_assert_cmphex(qtest_readl(to, POOL) & LINK_OWNED, ==, 0);
-    g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_IDLE);
+    g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_PACKET);
     g_assert_true(qtest_get_irq(to, LINE));
     qtest_quit(from);
     qtest_quit(to);

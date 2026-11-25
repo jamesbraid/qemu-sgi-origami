@@ -1210,11 +1210,11 @@ fn a_node_is_released_and_the_chain_is_followed() {
     // The chain packet left its words in the registers the driver reads.
     assert_eq!(r.e.read(CHAIN_NEXT), 0x1000);
     assert_eq!(r.e.read(CHAIN_THIS), 0x2000);
-    // All three ran, then the engine found the next node unowned.
+    // All three ran, then the engine waits at the next node, unowned.
     assert_eq!(r.e.read(EXEC) >> 12, c + 128);
     assert_eq!(r.e.st.colour, 2);
-    assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
-    assert!(r.e.irq_level());
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked), (0, 1));
+    assert!(!r.e.irq_level());
 }
 
 #[test]
@@ -1236,7 +1236,7 @@ fn an_interrupt_flag_stops_the_engine_after_that_node() {
     assert!(r.owned(c));
     r.start(c);
     assert_eq!(r.e.st.colour, 3);
-    assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked), (0, 1));
 }
 
 #[test]
@@ -1245,10 +1245,10 @@ fn a_sync_flag_alone_does_not_stop_the_engine() {
     let a = r.node(&[H_COLOUR, 1], LINK_SYNC);
     let b = r.node(&[H_COLOUR, 2], 0);
     r.start(a);
-    // Both nodes ran and the ring ran dry, so this is the idle cause.
+    // Both nodes ran and the engine waits at the next, raising nothing.
     assert!(!r.owned(a) && !r.owned(b));
     assert_eq!(r.e.st.colour, 2);
-    assert_eq!(r.e.read(CAUSE), CAUSE_IDLE);
+    assert_eq!(r.e.read(CAUSE), 0);
 }
 
 #[test]
@@ -1294,15 +1294,36 @@ fn a_parked_engine_runs_a_node_the_driver_closes_later() {
     r.ram.bytes[at] |= 1;
     r.e.poll(&mut r.ram);
     assert!(!r.owned(b));
-    assert_eq!(
-        (r.e.read(CAUSE), r.e.st.parked, r.e.st.colour),
-        (CAUSE_IDLE, 0, 2)
-    );
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked, r.e.st.colour), (0, 1, 2));
     let log = r.ram.trace.take().unwrap().join("\n");
     assert!(log.contains(&format!("P {b:x}\nN {b:x} ")), "{log}");
     let (e, _, report) = crate::replay::replay(&log).unwrap();
     assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
     assert_eq!(e.st.colour, 2);
+}
+
+/// The miniport starts its restore nodes and only then writes the chunk at
+/// the position they resume at, head node first (NT 4.0 sgcomp.sys 5.2.4).
+#[test]
+fn a_start_waits_at_a_chunk_the_driver_closes_after_it() {
+    let mut r = Rig::new();
+    let restore = r.node(&[H_COLOUR, 1], 0);
+    let head = r.node(&[H_COLOUR, 2], 0);
+    let tail = r.node(&[H_COLOUR, 3], LINK_INTERRUPT);
+    let at = |pos: u32| POOL as usize + pos as usize * 32;
+    r.ram.bytes[at(head)] &= !1;
+    r.ram.bytes[at(tail)] &= !1;
+    r.start(restore);
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked, r.e.st.colour), (0, 1, 1));
+    r.ram.bytes[at(head)] |= 1;
+    r.e.poll(&mut r.ram);
+    assert_eq!((r.e.read(CAUSE), r.e.st.parked, r.e.st.colour), (0, 1, 2));
+    r.ram.bytes[at(tail)] |= 1;
+    r.e.poll(&mut r.ram);
+    assert_eq!(
+        (r.e.read(CAUSE), r.e.st.parked, r.e.st.colour),
+        (CAUSE_PACKET, 0, 3)
+    );
 }
 
 #[test]
