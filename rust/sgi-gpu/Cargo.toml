@@ -24,6 +24,7 @@ psitech-rad4 = { path = "../psitech-rad4" }
 idle-detect = { path = "../../subprojects/sgi-engines/crates/idle-detect", features = ["ffi"] }
 sgi-kona = { path = "../../subprojects/sgi-engines/crates/sgi-kona" }
 sgi-mgras = { path = "../../subprojects/sgi-engines/crates/sgi-mgras" }
+sgi-gr2 = { path = "../../subprojects/sgi-engines/crates/sgi-gr2" }
 ati-r300 = { path = "../ati-r300", features = ["wgpu"] }
 sgi-cobalt = { path = "../sgi-cobalt", features = ["gpu"] }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"] }

@@ -801,6 +801,9 @@ sgi_qtests = \
      'sgi-indigo-r4000-scc-test', 'sgi-indigo-r4000-test', 'sgi-int2-test',
      'sgi-kbd-mouse-test', 'sgi-lg1-test', 'sgi-mc-test',
      'seeq8003-test', 'sgi-wd33c93-test', 'z85c30-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_INDIGO') and
+   config_all_devices.has_key('CONFIG_SGI_GR2') ?
+    ['sgi-gr2-test'] : []) + \
   sn0_router_qtests + \
   sn0_ohci_qtests + \
   sgi_bridge_card_qtests + \

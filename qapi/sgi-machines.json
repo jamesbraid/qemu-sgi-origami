@@ -1729,10 +1729,13 @@
 # @lg1: the Indigo's Entry board (sgi-lg1), one head of the GIO
 #     graphics window to a slot
 #
+# @gr2: the Indigo's Express boards (sgi-gr2), which fill the GIO
+#     graphics window from the first slot
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGraphicsFamilyKind',
-  'data': ['mgras', 'odyssey', 'kona', 'psitech', 'voyager', 'lg1'] }
+  'data': ['mgras', 'odyssey', 'kona', 'psitech', 'voyager', 'lg1', 'gr2'] }
 
 ##
 # @SGIModelGraphicsFidelity:
@@ -1872,7 +1875,7 @@
 # @device: the ``-device`` type that builds it
 #
 # @name: the family's name (IMPACT, VPro, InfiniteReality, PsiTech,
-#     ATI R300, Entry)
+#     ATI R300, Entry, Express)
 #
 # @gpu-property: the bool property of @device that draws on the host's
 #     GPU; absent when the device has none.  A launch that wants host

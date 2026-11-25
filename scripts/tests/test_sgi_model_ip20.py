@@ -87,9 +87,26 @@ class IP20CatalogueTests(unittest.TestCase):
                                            for p in f["products"]])
                for f in slot["families"]], "default" in slot)
              for slot in graphics["slots"]],
-            [(name, [{"name": "slot", "value": name}],
-              [("lg1", "sgi-lg1", ["entry"])], False)
-             for name in ("head-0", "head-1")])
+            [("head-0", [{"name": "slot", "value": "head-0"}],
+              [("lg1", "sgi-lg1", ["entry"]),
+               ("gr2", "sgi-gr2", ["xs24", "xz", "elan", "xs"])], False),
+             ("head-1", [{"name": "slot", "value": "head-1"}],
+              [("lg1", "sgi-lg1", ["entry"])], False)])
+
+    def test_express_board_takes_the_first_slot_only(self):
+        topology = next(
+            t for t in json.loads(render_qemu_inputs(MODELS)[
+                "hw/mips/sgi/sgi-machines.json"])["topologies"]
+            if t["name"] == "indigo-r4000")
+        head0, head1 = topology["graphics"]["slots"]
+        self.assertNotIn("refusals", head0)
+        self.assertEqual(
+            [(r["family"], "product" in r) for r in head1["refusals"]],
+            [("gr2", False)])
+        self.assertIn("whole graphics window", head1["refusals"][0]["reason"])
+        gr2 = next(f for f in head0["families"] if f["family"] == "gr2")
+        self.assertEqual({p["fidelity"] for p in gr2["products"]},
+                         {"approximated"})
 
     def test_fixed_inventory_and_population_are_required(self):
         for identifier in ("mc", "hpc1", "int2", "scc", "rtc", "scsi",

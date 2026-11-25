@@ -23,6 +23,11 @@ Code citations name one of these trees, a commit and a path.
 ``crime``
    Reverse-engineering notes on the O2's CRIME, GBE and related parts. `<https://github.com/jamesbraid/crime>`__
 
+.. _sgi-ref-gr2:
+
+``gr2``
+   gr2, reverse-engineering notes on the Express (GR2) graphics boards of the Indigo. Branch ``origami-re``. `<https://github.com/jamesbraid/gr2.git>`__ Browse: `<https://github.com/jamesbraid/gr2>`__
+
 .. _sgi-ref-gr4:
 
 ``gr4``

@@ -802,6 +802,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi-gl-math"
+version = "0.1.0"
+
+[[package]]
 name = "sgi-gpu"
 version = "0.1.0"
 dependencies = [
@@ -819,6 +823,7 @@ dependencies = [
  "sgi-cobalt",
  "sgi-engine",
  "sgi-gpu-core",
+ "sgi-gr2",
  "sgi-kona",
  "sgi-mgras",
  "sgi-odyssey",
@@ -837,6 +842,17 @@ dependencies = [
  "parking_lot",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "sgi-gr2"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-utils",
+ "log",
+ "parking_lot",
+ "sgi-engine",
+ "sgi-gl-math",
 ]
 
 [[package]]

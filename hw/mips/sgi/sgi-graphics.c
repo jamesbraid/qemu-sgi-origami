@@ -26,6 +26,7 @@ static const char *const sgi_graphics_devices[] = {
     [SGI_MODEL_GRAPHICS_FAMILY_KIND_PSITECH] = "psitech-rad4",
     [SGI_MODEL_GRAPHICS_FAMILY_KIND_VOYAGER] = "ati-r300",
     [SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1] = "sgi-lg1",
+    [SGI_MODEL_GRAPHICS_FAMILY_KIND_GR2] = "sgi-gr2",
 };
 
 /* A PCI card, placed by bus= and addr= where the others take slot=. */

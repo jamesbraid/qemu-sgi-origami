@@ -77,6 +77,11 @@ trees:
     title: "voyager, reverse-engineering notes on the ATI R300 and R350 in the Onyx4"
     url: https://github.com/jamesbraid/voyager.git
     browse: https://github.com/jamesbraid/voyager
+  gr2:
+    title: "gr2, reverse-engineering notes on the Express (GR2) graphics boards of the Indigo"
+    url: https://github.com/jamesbraid/gr2.git
+    browse: https://github.com/jamesbraid/gr2
+    branch: origami-re
 
 documents:
   007-2392-003:
