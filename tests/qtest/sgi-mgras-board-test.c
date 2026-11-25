@@ -756,6 +756,127 @@ static void test_scanout_composites_the_cursor(void)
     g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
 }
 
+static uint64_t mgras_composed_rows(void)
+{
+    return mgras_qom_get_uint(qts, "x-test-composed-rows");
+}
+
+/* The scan-out composes the rows a bus store changed, none for no change. */
+static void test_scanout_composes_what_the_bus_changed(void)
+{
+    uint64_t rows;
+
+    mgras_reset();
+    mgras_scanout_show(qts, 0x44556600);
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-tap', 'value': true}}", MGRAS_QOM_PATH);
+    qtest_clock_step(qts, 100000000);
+    rows = mgras_composed_rows();
+    g_assert_cmpuint(rows, >=, 1024);
+
+    /* An index, and a colour map entry written over itself. */
+    qtest_writeb(qts, REG_XMAP_INDEX, 0);
+    mgras_write_cmap_entry(qts, 29, 0, 0x44556600);
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows);
+
+    /* A new colour: every row. */
+    mgras_write_cmap_entry(qts, 29, 0, 0x778899aa);
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows + 1024);
+    rows += 1024;
+
+    /* The glyph is 32 rows; hidden, it moves nothing. */
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(3, 200 + 31));
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows);
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(0x1d, 3));
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows + 32);
+    rows += 32;
+
+    /* Moved 10 rows down: the rows it left and the rows it reaches. */
+    qtest_writel(qts, REG_VC3_INDEXDATA, VC3_INDEXDATA(3, 210 + 31));
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows + 42);
+    rows += 42;
+
+    /*
+     * Rows marked while the compose runs may have missed it: the update
+     * that follows composes the frame again.
+     */
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-mark-in-compose', 'value': true}}",
+        MGRAS_QOM_PATH);
+    mgras_write_cmap_entry(qts, 29, 0, 0x8899aabb);
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows + 1024);
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows + 2 * 1024);
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+}
+
+/* The hash of the frame the tap last saw; it can use all 64 bits. */
+static uint64_t mgras_tap_hash(void)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': 'x-test-tap-hash'}}",
+                           MGRAS_QOM_PATH);
+    uint64_t hash = qdict_get_uint(rsp, "return");
+
+    qobject_unref(rsp);
+    return hash;
+}
+
+/* A raster register write; the one that runs the primitive says so. */
+static void mgras_raster_write(unsigned int reg, uint32_t val, bool exec)
+{
+    qtest_writel(qts, MGRAS_REG(0x2c000 + reg * 4 + (exec ? 0x1000 : 0)), val);
+}
+
+/*
+ * A draw composes the 32-row bands it stored in and no others, and the
+ * frame it leaves is the one a compose of every row makes.
+ */
+static void test_scanout_composes_only_the_rows_a_draw_stored(void)
+{
+    uint64_t rows, hash;
+
+    mgras_reset();
+    mgras_enter_context(qts);
+    mgras_scanout_show(qts, 0x44556600);
+    mgras_write_cmap_entry(qts, 29, 0x11, 0xff000000);
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-tap', 'value': true}}", MGRAS_QOM_PATH);
+    qtest_clock_step(qts, 100000000);
+    rows = mgras_composed_rows();
+    g_assert_cmpuint(rows, >=, 1024);
+
+    /* Colour 0x11 over the framebuffer rows 10 to 13 of the buffer shown. */
+    mgras_raster_write(0x16d, 0x240, false);
+    mgras_raster_write(0x161, 0x0c006300, false);
+    mgras_raster_write(0x110, 0, false);
+    mgras_raster_write(0x05b, 0x332211, false);
+    mgras_raster_write(0x046, 0x000a000a, false);
+    mgras_raster_write(0x047, 0x000d000d, false);
+    mgras_raster_write(0x045, 0x18, true);
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmpuint(mgras_composed_rows(), ==, rows + 32);
+    hash = mgras_tap_hash();
+
+    /* Reading a display pixel composes every row. */
+    g_assert_cmphex(mgras_test_display_pixel(qts, 10, 1024 - 1 - 10), ==,
+                    0x00ff0000);
+    g_assert_cmphex(mgras_test_display_pixel(qts, 10, 500), ==, 0x00445566);
+    g_assert_cmpuint(mgras_composed_rows(), >=, rows + 32 + 1024);
+    qtest_clock_step(qts, 100000000);
+    g_assert_cmphex(mgras_tap_hash(), ==, hash);
+    g_assert_cmphex(mgras_qom_get_uint(qts, "x-test-error"), ==, 0);
+}
+
 static void test_write_path_fixes_dont_raise_the_sticky_error(void)
 {
     mgras_reset();
@@ -1509,10 +1630,36 @@ static void test_option_window_no_board(void)
     g_assert_cmphex(qtest_readb(qts, REG_CMAP1_REVISION) & 0x80, ==, 0x80);
 }
 
+/* The pixel at (0, 0) of the head's screendump, a binary PPM. */
+static uint32_t screendump_origin(QTestState *s)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-mgras-overlay-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+    g_autofree gchar *data = NULL;
+    const uint8_t *p;
+    gsize len;
+
+    qtest_qmp_assert_success(s,
+        "{'execute': 'screendump', 'arguments': {'filename': %s}}", path);
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    p = (const uint8_t *)strchr(strchr(strchr(data, '\n') + 1, '\n') + 1,
+                                '\n') + 1;
+    return p[0] << 16 | p[1] << 8 | p[2];
+}
+
 /* A board on the window sees the bytes, and its presence clears bit 7. */
 static void test_option_window_board_bytes(void)
 {
     QTestState *board = qtest_init(MACHINE_ARGS ",x-test-option-window=on");
+
+    /* The board finds the head through sgi_mgras_scanout() to overlay it. */
+    g_assert_cmphex(screendump_origin(board), ==, 0);
+    qtest_writeb(board, REG_OPTION_BLOCK_A, 0x1);
+    g_assert_cmphex(screendump_origin(board), ==, 0x112233);
+    qtest_writeb(board, REG_OPTION_BLOCK_A, 0);
+    g_assert_cmphex(screendump_origin(board), ==, 0);
 
     qtest_writeb(board, REG_OPTION_BLOCK_A, 0x5);
     qtest_writeb(board, REG_OPTION_BLOCK_B, 0x9);
@@ -1797,6 +1944,12 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/scanout-composites-the-cursor",
         test_scanout_composites_the_cursor, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/scanout-composes-what-the-bus-changed",
+        test_scanout_composes_what_the_bus_changed, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/scanout-composes-only-the-rows-a-draw-stored",
+        test_scanout_composes_only_the_rows_a_draw_stored, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/write-path-fixes-dont-raise-error",
         test_write_path_fixes_dont_raise_the_sticky_error, true);
