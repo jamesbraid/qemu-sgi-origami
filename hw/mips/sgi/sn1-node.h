@@ -66,6 +66,7 @@ typedef struct SN1NodeState {
     uint8_t option_intx_levels;
     qemu_irq *option_intx_inputs;
     qemu_irq option_intx_outputs[SGI_PCI_INTX_INPUTS];
+    Notifier option_card_notifier;
 
     /* Properties, set by the machine before realize. */
     MemoryRegion *ram;

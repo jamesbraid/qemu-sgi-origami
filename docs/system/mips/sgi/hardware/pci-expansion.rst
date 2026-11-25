@@ -282,6 +282,17 @@ handler alone, so a SuperIO source on INTA would never clear. The tests
 check that a keystroke leaves INTA low. The interrupt then takes the
 Bridge to Crossbow to :term:`Hub` path of any card interrupt (:doc:`hub`).
 
+An ``sgi-ioc3`` fitted to an Origin 300's head E, ``-device
+sgi-ioc3,bus=head-e.0,addr=2`` with ``board-part=030-1155-002``,
+``board-revision=D`` and ``board-name=PCI_ENET``, is an emulator
+configuration (*approximation*). No Cad Duo in an Origin 300 has been
+observed. Its SuperIO line leaves on INTB, which the option map of that
+head takes to input *device* ^ 4 (device 1 or 2, so 5 or 6;
+:ref:`sgi-ip35`). The Ethernet keeps INTA. The wire is the *inferred* one
+above and the map is itself an *approximation*. A card at another device
+is still wired, but its interrupt logs ``LOG_UNIMP`` and reaches no head E
+input.
+
 .. _sgi-pci-expansion-octane:
 
 Octane PCI boards
@@ -960,8 +971,8 @@ Model limits
   properties. The Cad Duo's subsystem id is a placeholder and its second
   interrupt line is *inferred*.
 - A card fitted with ``-device`` on a Bridge bus that does not belong to
-  an ``sgi-pci-expansion`` board or a shoehorn gets no SuperIO connection
-  from this code.
+  an ``sgi-pci-expansion`` board, a shoehorn or an Origin 300's head E
+  gets no SuperIO connection from this code.
 - A host keystroke reaches every IOC3 keyboard on a machine, so a Cad Duo
   duplicates the onboard chip's input.
 - In the ``origin300-pci-expansion`` topology the module is a
@@ -992,6 +1003,10 @@ interrupt reaching node 0's Hub on pin *slot* ^ 4 with INTA left low, the
 Cad Duo's one-wire record by Search ROM and Match ROM, a bare card with no
 record, the dual-serial card's record and serial interrupt, the one-card
 limit and a board fitted by slot name.
+
+``tests/qtest/sn1-io8-scsi-test.c`` fits an IOC3 at an Origin 300's head E
+device 1 and 2, enables the keyboard interrupt and checks that a host
+keystroke raises head E input 5 or 6 and no other.
 
 ``tests/qtest/octane-pci-boards-test.c`` fits the shoehorn and the Octane
 module on ``octane`` and ``octane2``. For each it checks the Bridge's widget
