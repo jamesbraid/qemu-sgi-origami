@@ -526,21 +526,35 @@ static unsigned shub_rtc_period_ns(SGIShubState *s)
     return 10 * (SHUB_RTC_PERIOD_FIELD(s->slot[SHUB_SLOT_RTC_CTL].value) + 1);
 }
 
-/* Own clock needs the enable bit; a slave counts without it (approximation). */
-static bool shub_rtc_running(SGIShubState *s)
+static unsigned shub_rtc_source(SGIShubState *s)
 {
-    uint64_t ctl = s->slot[SHUB_SLOT_RTC_CTL].value;
-
-    return (ctl & SHUB_RTC_CTL_ENABLE) ||
-           ((ctl >> SHUB_RTC_CTL_SOURCE_SHIFT) & SHUB_RTC_CTL_SOURCE_MASK) !=
-           SHUB_RTC_SOURCE_OWN;
+    return (s->slot[SHUB_SLOT_RTC_CTL].value >> SHUB_RTC_CTL_SOURCE_SHIFT) &
+           SHUB_RTC_CTL_SOURCE_MASK;
 }
 
-/* The counter at the current rate. */
+static SGIShubState *shub_rtc_clock(SGIShubState *s);
+static void shub_rtc_rearm_slaves(SGIShubState *master);
+
+/*
+ * Whether @s's own clock ticks: own-clock mode needs the enable bit. A slave
+ * with no master to follow ticks without it (approximation: unknown).
+ */
+static bool shub_rtc_running(SGIShubState *s)
+{
+    return (s->slot[SHUB_SLOT_RTC_CTL].value & SHUB_RTC_CTL_ENABLE) ||
+           shub_rtc_source(s) != SHUB_RTC_SOURCE_OWN;
+}
+
+/* The counter at the current rate; a slave reads its master's. */
 static uint64_t shub_rtc_count(SGIShubState *s)
 {
-    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_base_ns;
+    SGIShubState *clock = shub_rtc_clock(s);
+    int64_t ns;
 
+    if (clock != s) {
+        return shub_rtc_count(clock);
+    }
+    ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_base_ns;
     if (!shub_rtc_running(s)) {
         return s->rtc_base_count & SHUB_RTC_MASK;
     }
@@ -635,12 +649,13 @@ bool sgi_shub_deliver_vector(SGIShubState *s, unsigned pid, uint8_t vector)
  */
 static void shub_comparator_arm(SGIShubState *s, unsigned n, bool if_reached)
 {
-    uint64_t period = shub_rtc_period_ns(s);
+    SGIShubState *clock = shub_rtc_clock(s);
+    uint64_t period = shub_rtc_period_ns(clock);
     uint64_t count, delta;
     int64_t ticks;
 
     timer_del(s->comparator[n]);
-    if (!s->rtc_int_enable[n] || !shub_rtc_running(s)) {
+    if (!s->rtc_int_enable[n] || !shub_rtc_running(clock)) {
         return;
     }
     count = shub_rtc_count(s);
@@ -652,9 +667,10 @@ static void shub_comparator_arm(SGIShubState *s, unsigned n, bool if_reached)
     if (delta > (uint64_t)INT64_MAX / 4 / period) {
         return;
     }
-    ticks = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_base_ns) / period;
+    ticks = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - clock->rtc_base_ns) /
+            period;
     timer_mod(s->comparator[n],
-              s->rtc_base_ns + (ticks + (int64_t)delta) * (int64_t)period);
+              clock->rtc_base_ns + (ticks + (int64_t)delta) * (int64_t)period);
 }
 
 /* The counter moved or the state was loaded: only matches still ahead. */
@@ -662,6 +678,9 @@ static void shub_comparator_rearm_all(SGIShubState *s)
 {
     for (unsigned n = 0; n < 4; n++) {
         shub_comparator_arm(s, n, false);
+    }
+    if (shub_rtc_source(s) == SHUB_RTC_SOURCE_OWN) {
+        shub_rtc_rearm_slaves(s);
     }
 }
 
@@ -1747,8 +1766,8 @@ static bool shub_map_collect(Object *port, unsigned index, void *opaque)
     return false;
 }
 
-/* The targets reachable over up cables with @nasid; the map is cached. */
-static const ShubReach *shub_reach(SGIShubState *s, unsigned nasid)
+/* The targets reachable over up cables by NASID; the map is cached. */
+static GHashTable *shub_reach_map(SGIShubState *s)
 {
     if (!s->nasid_map) {
         s->nasid_map = g_hash_table_new_full(g_direct_hash, g_direct_equal,
@@ -1760,7 +1779,66 @@ static const ShubReach *shub_reach(SGIShubState *s, unsigned nasid)
                           NULL);
         s->nasid_map_generation = sgi_sn2_nasid_generation();
     }
-    return g_hash_table_lookup(s->nasid_map, GUINT_TO_POINTER(nasid));
+    return s->nasid_map;
+}
+
+/* The targets reachable over up cables with @nasid. */
+static const ShubReach *shub_reach(SGIShubState *s, unsigned nasid)
+{
+    return g_hash_table_lookup(shub_reach_map(s), GUINT_TO_POINTER(nasid));
+}
+
+/* The SHub a unique reachable entry names, or NULL. */
+static SGIShubState *shub_reach_shub(const ShubReach *reach)
+{
+    return reach->count == 1 && object_dynamic_cast(reach->target,
+                                                    TYPE_SGI_SHUB) ?
+           SGI_SHUB(reach->target) : NULL;
+}
+
+/*
+ * The SHub whose clock @s counts: @s, or as a slave the reachable own-clock
+ * SHub of lowest NASID (approximation: its own writes are not kept).
+ */
+static SGIShubState *shub_rtc_clock(SGIShubState *s)
+{
+    SGIShubState *master = s;
+    unsigned lowest = UINT_MAX;
+    GHashTableIter it;
+    gpointer nasid, reach;
+
+    if (shub_rtc_source(s) == SHUB_RTC_SOURCE_OWN) {
+        return s;
+    }
+    g_hash_table_iter_init(&it, shub_reach_map(s));
+    while (g_hash_table_iter_next(&it, &nasid, &reach)) {
+        SGIShubState *peer = shub_reach_shub(reach);
+
+        if (peer && shub_rtc_source(peer) == SHUB_RTC_SOURCE_OWN &&
+            GPOINTER_TO_UINT(nasid) < lowest) {
+            master = peer;
+            lowest = GPOINTER_TO_UINT(nasid);
+        }
+    }
+    return master;
+}
+
+/* The master's count or running state moved: its slaves' comparators follow. */
+static void shub_rtc_rearm_slaves(SGIShubState *master)
+{
+    GHashTableIter it;
+    gpointer reach;
+
+    g_hash_table_iter_init(&it, shub_reach_map(master));
+    while (g_hash_table_iter_next(&it, NULL, &reach)) {
+        SGIShubState *peer = shub_reach_shub(reach);
+
+        if (peer && shub_rtc_clock(peer) == master) {
+            for (unsigned n = 0; n < 4; n++) {
+                shub_comparator_arm(peer, n, false);
+            }
+        }
+    }
 }
 
 MemTxResult sgi_shub_global_rw(SGIShubState *s, SGIShubState *from,

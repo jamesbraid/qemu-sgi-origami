@@ -672,6 +672,90 @@ static void test_rtc_slave_counts(void)
     qtest_quit(qts);
 }
 
+static uint64_t rtc_of(QTestState *qts, unsigned nasid)
+{
+    return qtest_readq(qts, PEER_WINDOW(nasid) + RTC);
+}
+
+/*
+ * The PROM's logged RTC writes: one count to node 0 and a NASID 2 slave, then
+ * the master starts 293 us on. The order of the two stores is unlogged.
+ */
+static void rtc_prom_writes(QTestState *qts, bool master_first, uint64_t v)
+{
+    qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x100000041ULL);
+    qtest_clock_step(qts, 10000000);
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC_CTL, 0x100000040ULL);
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC_CTL, 0x200000040ULL);
+    qtest_clock_step(qts, 330000);
+    g_assert_cmphex(rtc_of(qts, 2), ==, rtc_of(qts, 0));
+    qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x100000040ULL);
+    if (master_first) {
+        qtest_writeq(qts, PEER_WINDOW(0) + RTC, v);
+    }
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC, v);
+    if (!master_first) {
+        qtest_writeq(qts, PEER_WINDOW(0) + RTC, v);
+    }
+    qtest_clock_step(qts, 293309);
+}
+
+/* A slave holds with its master, then counts the master's ticks exactly. */
+static void test_rtc_slave_follows_master(void)
+{
+    const uint64_t v = 0xbaf2125;
+
+    for (unsigned order = 0; order < 2; order++) {
+        QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+        uint64_t before;
+
+        rtc_prom_writes(qts, order, v);
+        g_assert_cmphex(rtc_of(qts, 0), ==, v);
+        g_assert_cmphex(rtc_of(qts, 2), ==, v);
+
+        qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x100000041ULL);
+        for (uint64_t ns = 1000; ns <= 1000000000ULL; ns *= 1000) {
+            qtest_clock_step(qts, ns);
+            g_assert_cmphex(rtc_of(qts, 2), ==, rtc_of(qts, 0));
+        }
+        g_assert_cmpuint(rtc_of(qts, 0), >, v + 20000000);
+
+        /* The master's period, 90 ns, is the slave's: its own says 50. */
+        qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x100000081ULL);
+        before = rtc_of(qts, 2);
+        qtest_clock_step(qts, 9000);
+        g_assert_cmphex(rtc_of(qts, 2), ==, before + 100);
+        g_assert_cmphex(rtc_of(qts, 2), ==, rtc_of(qts, 0));
+
+        /* A write to the slave is not kept, nor does it reach the master. */
+        qtest_writeq(qts, PEER_WINDOW(2) + RTC, 0x77);
+        g_assert_cmphex(rtc_of(qts, 2), ==, rtc_of(qts, 0));
+        g_assert_cmpuint(rtc_of(qts, 0), >, v);
+        qtest_quit(qts);
+    }
+}
+
+/* A slave's comparator waits for the master to run, then fires on its count. */
+static void test_rtc_slave_comparator_follows_master(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+
+    rtc_prom_writes(qts, true, 5000);
+    qtest_writeq(qts, PEER_WINDOW(2) + INT_CMP, 6000);
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC_INT_CONFIG, 0x40ULL << 52);
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC_INT_ENABLE, 1);
+    qtest_clock_step(qts, 100000);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + EVENT), ==, 0);
+
+    /* 1000 counts at 50 ns: due at 50000 ns, by the master's phase. */
+    qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x100000041ULL);
+    qtest_clock_step(qts, 49999);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + EVENT), ==, 0);
+    qtest_clock_step(qts, 1);
+    g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + EVENT), ==, 1ULL << 24);
+    qtest_quit(qts);
+}
+
 static uint32_t fixture_count(QTestState *qts, const char *name)
 {
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
@@ -996,6 +1080,41 @@ static void test_remote_window_refuses_a_shared_nasid(void)
     g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(2) + SCRATCH1), ==, 0x22);
     g_assert_cmphex(qtest_readq(qts, PEER_WINDOW(4) + SCRATCH1), ==, 0x44);
     g_assert_cmpuint(unimp_count(), ==, unimp_seen);
+    qtest_quit(qts);
+}
+
+/* Two own-clock peers: the slave follows the one of lower NASID. */
+static void test_rtc_slave_follows_lowest_master(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on,peer2=on");
+
+    peer_set_nasid(qts, 1, 4);
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC, 1000);
+    qtest_writeq(qts, PEER_WINDOW(2) + RTC_CTL, 0x100000041ULL);
+    qtest_writeq(qts, PEER_WINDOW(4) + RTC, 9000000);
+    qtest_writeq(qts, PEER_WINDOW(4) + RTC_CTL, 0x100000041ULL);
+    qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x200000040ULL);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(rtc_of(qts, 0), ==, rtc_of(qts, 2));
+    g_assert_cmphex(rtc_of(qts, 0), !=, rtc_of(qts, 4));
+    g_assert_cmpuint(rtc_of(qts, 0), <, 9000000);
+    qtest_quit(qts);
+}
+
+/* A slave whose master turns slave resumes from its own last write. */
+static void test_rtc_slave_resumes_without_master(void)
+{
+    const uint64_t v = 0xbaf2125;
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+    int64_t t_w, now;
+
+    rtc_prom_writes(qts, true, v);
+    t_w = qtest_clock_step(qts, 1) - 1 - 293309;
+    qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x100000041ULL);
+    qtest_clock_step(qts, 1000000);
+    qtest_writeq(qts, PEER_WINDOW(0) + RTC_CTL, 0x200000041ULL);
+    now = qtest_clock_step(qts, 1);
+    g_assert_cmphex(rtc_of(qts, 2), ==, v + (now - t_w) / 50);
     qtest_quit(qts);
 }
 
@@ -1650,6 +1769,14 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/lb-error-summary/reads-zero",
                    test_lb_error_summary_reads_zero);
     qtest_add_func("/sgi-shub/rtc/slave-counts", test_rtc_slave_counts);
+    qtest_add_func("/sgi-shub/rtc/slave-follows-master",
+                   test_rtc_slave_follows_master);
+    qtest_add_func("/sgi-shub/rtc/slave-comparator-follows-master",
+                   test_rtc_slave_comparator_follows_master);
+    qtest_add_func("/sgi-shub/rtc/slave-follows-lowest-master",
+                   test_rtc_slave_follows_lowest_master);
+    qtest_add_func("/sgi-shub/rtc/slave-resumes-without-master",
+                   test_rtc_slave_resumes_without_master);
     qtest_add_func("/sgi-shub/pi-cam/lookup-reads-empty",
                    test_pi_cam_lookup_reads_empty);
     qtest_add_func("/sgi-shub/slice-links/pick-by-slice",

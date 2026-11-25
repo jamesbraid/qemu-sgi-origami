@@ -197,8 +197,10 @@ core as a bus error. Access is little endian.
    * - ``rtc``
      - ``0x1_101c_0000``
      - 55-bit counter running at the ``rtc_ctl`` period while its enable bit
-       is set, or while the clock source (bits 33:32) is not 1, the node's own
-       clock. It is frozen otherwise. Writes set the counter.
+       is set in own-clock mode (clock source, bits 33:32, equal to 1). A node
+       with another source is a slave and reads its master's count, the
+       reachable own-clock node of lowest NASID (see the approximations).
+       Writes set the counter of an own-clock node.
    * - ``SH_RTC0_INT_CONFIG`` and ``rtc_int_config`` (4, stride 0x100)
      - ``0x1_1000_1380``
      - Stores the value, reset 0. Bits outside the defined fields are refused.
@@ -788,13 +790,35 @@ Ratings
   are *unknown*, and the PROM never reads them.
 - The counter runs while ``rtc_ctl`` bit 0 is set (the header's
   ``ENABLE_COUNTER``) in own-clock mode, source 1 in bits 33:32. With any
-  other source the node is a slave and counts at the same rate whatever bit 0
-  says. That is an *approximation* on *software expectation*: the master's
-  board walk puts the other nodes in slave mode (source 0 or 2), writes one
-  value to every counter and wants each to read higher after 5 us, and a node
-  that fails is disabled (*inferred*). The slaves' real rate and what the
-  source select does beyond that are *unknown*; the model counts them on its
-  own virtual clock. Other bits change nothing (*inferred*).
+  other source the node is a slave. A slave that can reach an own-clock SHub
+  over the NUMAlink cables reads that master's count at every instant, at the
+  master's period, and holds while the master is disabled. That is an
+  *approximation* on *software expectation*: the master's board walk puts the
+  other nodes in slave mode (source 0 or 2), writes one value to every
+  counter, starts the master and wants each to read higher after 5 us, and a
+  node that fails is disabled (*inferred*). A write to a slave's counter is
+  not kept while a master is reachable, and a slave whose master disappears
+  resumes from its own last write to its counter or its control register,
+  whichever is later, and counts on from there at its own period. A slave
+  with no reachable master counts on the virtual clock without its enable bit
+  (*unknown*: the hardware's behaviour; the earlier model's rule, kept for a
+  lone node). What would settle it is a pair of ``SH_RTC`` reads on both
+  nodes of a real 3300, or a PROM trace on one. Two behaviours here have no
+  test: a slave's comparators are not re-armed when its master turns slave,
+  and the re-arm of a master's slaves in the migration ``post_load``. No
+  migration test exists for this device; one that saves and loads a master
+  and slave pair with a slave comparator pending would exercise the second.
+  The earlier model let each slave count from its own
+  write, and the master only from its enable. On the 3300 the PROM wrote the
+  slave's count about 293 us before enabling the master with the same count,
+  so node 1 led node 0 by 3104 to 6861 counts in four runs (in a model run) and
+  ProPack 4 SP3 hung at ``Setting up the CMOS clock`` in 2 of 4 runs
+  (in a model run). That the hang follows from the skew is *inferred*: a clock
+  step on a CPU of one node and a tick on the other would give the kernel's
+  time interpolator a negative interval. Whether the slaves' hardware clock
+  is exactly the master's is *unknown*. The slaves' real rate and what the
+  source select does beyond that are *unknown*. Other bits change nothing
+  (*inferred*).
 - The vector engine registers and the request layout (start bit 62, busy bit
   63, address 34:3, NI port bit 1, type bit 0, the reply's valid bit 63 and
   the echoed ID and address) are a *software expectation*, read in the stock

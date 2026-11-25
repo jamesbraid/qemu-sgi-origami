@@ -133,9 +133,9 @@ Each SHub has two NUMAlink ports. The C-brick's internal link joins NI0 of node
 That NI0 is the in-brick port is *inferred* from the L1 firmware's handling of
 several SHubs in one brick and the guide's one external NUMAlink connector for
 each node (printed page 105, *established*). The model leaves NI1 and the
-external connectors uncabled. Each node counts its own time: how a
-routerless C-brick keeps the two clocks in step is *unknown*, so the counters
-are independent (*approximation*).
+external connectors uncabled. How a routerless C-brick keeps the two clocks
+in step is *unknown*: the slave node reads the master node's counter
+(*approximation*, see the SHub page).
 
 .. _altix3000-ix-brick:
 
@@ -500,7 +500,7 @@ Behaviours and their ratings
    * - One flash per node, the same PROM in both
      - *inferred*
      - a capture of a 3300's flash
-   * - Per-node RTC, no clock distribution
+   * - A slave node's RTC reads the master's count
      - *approximation*
      - how a routerless C-brick shares a clock
    * - XIO 10 on node 0 port A, XIO 11 on node 1 port B
