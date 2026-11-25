@@ -910,6 +910,27 @@ fn copy_moves_pixels() {
     assert_eq!(r.get(1, 100, 53), 0);
 }
 
+/// The miniport's swap copy: one strip of eight vertices, top and bottom of
+/// each column edge in turn, covering three rectangles.
+#[test]
+fn a_strip_of_eight_vertices_copies_three_rectangles() {
+    let mut r = Rig::new();
+    fill_gradient(&mut r, 1, 16, 8);
+    let mut p = copy_setup(FMT8, 0);
+    p.extend([H_PRIM, 0x8000_0000]);
+    for x in [0, 4, 8, 12] {
+        for y in [0, 3] {
+            p.extend([H_PORT_TEX, f(100 + x), f(50 + y), f(1 + x), f(2 + y)]);
+        }
+    }
+    r.run(&p);
+    for y in 0..3 {
+        for x in 0..12 {
+            assert_eq!(r.get(1, 100 + x, 50 + y), r.get(1, 1 + x, 2 + y), "{x},{y}");
+        }
+    }
+}
+
 #[test]
 fn overlapping_copies_behave_as_memmove() {
     for (dx, dy) in [(3i32, 2i32), (-3, -2), (3, -2), (-3, 2), (5, 0), (0, -4)] {
