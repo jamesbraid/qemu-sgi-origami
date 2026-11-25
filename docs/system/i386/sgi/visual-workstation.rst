@@ -771,20 +771,42 @@ The firmware monitor's ``hinv -v`` prints bytes 12 to 19 of each entry as TLB
 and cache lines. It turns bytes 1 to 3 of the leaf 2 EAX and all four bytes
 of the EDX into text, splits the text at newlines and writes a NUL at each
 split without checking that one was found (*software expectation*, PROM
-1.1005 listing). The model's ``pentium2`` and ``pentium3`` answer leaf 2 with
-EAX ``1`` and EDX ``0x002c307d``, QEMU's own encoding of a 32 KiB first-level
-cache and a 2 MiB second-level cache (*observed*, both machines). A zero or
-unknown descriptor byte leaves a line out, the first split returns nothing,
-and ``hinv -v`` ends in "Unexpected exception in ARCS mode" right after the
-``Features:`` lines (*observed*, PROM 1.1005, ``visws320`` and ``visws540``;
-plain ``hinv`` is not affected). With the two table words rewritten in RAM to
-EAX ``0x03020101`` and EDX ``0x0c040843``, a Pentium II style answer with a
-512 KiB second-level cache, ``hinv -v`` finishes and lists the TLBs and the
-caches (*observed*, both machines). That a real Pentium II or III returns
-those values is from memory of Intel's descriptor table and not checked
-(*inferred*). The model cannot answer that way yet: QEMU encodes EAX as the
-call count alone, and no CPU or machine property changes it (*approximation*,
-listed below).
+1.1005 listing). QEMU's own leaf 2 is EAX ``1`` and EDX ``0x002c307d``, an
+encoding of its 32 KiB first-level cache and 2 MiB second-level cache. Left
+alone, a zero or unknown descriptor byte leaves a line out, the first split
+returns nothing, and ``hinv -v`` ends in "Unexpected exception in ARCS mode"
+right after the ``Features:`` lines (on the model, PROM 1.1005, ``visws320``
+and ``visws540``; plain ``hinv`` is not affected).
+
+Both products therefore answer leaf 2 with EAX ``0x03020101``, EBX and ECX
+``0``, and EDX ``0x0c040843``. The descriptors are *established* by Intel's
+application note on processor identification (AP-485, order number 241618,
+revision 039): 4 KB and 4 MB instruction TLBs (``0x01``, ``0x02``), a 4 KB
+data TLB (``0x03``), a 4 MB data TLB (``0x04``), a 16 KB 4-way first-level
+instruction cache (``0x08``), a 16 KB 4-way first-level data cache (``0x0c``)
+and a 512 KB 4-way second-level cache with 32-byte lines (``0x43``). The note
+gives no raw register values for a Pentium II or III, and says a model 5
+Pentium II or model 7 Pentium III without a 1 MB or 2 MB descriptor has the
+512 KB cache. That the real parts return exactly these four bytes in this
+order is *inferred*: no held source gives the register values of a Pentium II
+or III, and a read of a part's leaf 2 would settle it. The 540's real Xeon may
+carry a larger second-level cache (``0x44`` or ``0x45``): which part the 540
+had is *unknown*, so it uses the same 512 KB pattern. The PROM's text for
+the same bytes, "64 entry" for the instruction TLB and "4 entry" for the
+4 MB one, differs from the note's 32 and 2 entries, so the printed sizes
+follow the PROM's own table, as the PROM printed them on the model.
+
+With that answer ``hinv -v`` finishes on both machines and prints the TLBs and
+caches (on the model, PROM 1.1005, ``visws320`` and ``visws540``). The answer comes from
+two CPU properties, ``x-cpuid2-eax`` and ``x-cpuid2-edx``, that the machine's
+compatibility properties set. Their default of 0 leaves QEMU's encoding in
+charge of every other machine and CPU; a non-zero ``x-cpuid2-eax`` selects the
+fixed answer, so ``x-cpuid2-edx`` set alone is ignored. They are a small carry in
+``target/i386/cpu.c`` and ``cpu.h``, the board's only change to the CPU model
+(the posted stores of :ref:`sgi-visws-rendering-engine` rest on a separate
+change to the TCG memory path, commit ``85d895a2561``). To drop
+it, have the PROM's parse tolerate QEMU's answer or set the table words from
+firmware, then delete the two properties and the two compatibility lines.
 
 The PROM's second-level cache hook reads and writes the P6 model-specific
 registers ``0x17``, ``0x2a``, ``0x88`` to ``0x8b``, ``0x116``, ``0x118`` to
@@ -1627,7 +1649,7 @@ a row cites a register block, its page has the register.
      - An unknown clock ratio is taken as 666 MHz in the boot block and 333 MHz
        in the report. A mismatch between processors is reported, not fatal.
        Leaf 2 with a zero descriptor byte makes ``hinv -v`` fault.
-     - tolerated, except leaf 2 for ``hinv -v``
+     - tolerated, leaf 2 fixed by the board for ``hinv -v``
    * - Super I/O ``0x2e``, ``0x2f``, ``0xfc0``, ``0xfc8``, ``0xfc9``
      - Index and data pairs accepted, logical devices 5 and 6 activated
      - The UARTs do not respond
@@ -1723,12 +1745,14 @@ would settle it. Chip behaviour is in the tables of the chip pages.
        models
      - *approximation*
      - A 540 export or boot log, and a capture from an older board
-   * - CPUID leaf 2 is QEMU's encoding (EAX ``1``, EDX ``0x002c307d``), so
-       ``hinv -v`` on the PROM monitor ends in "Unexpected exception in ARCS
-       mode"
-     - *approximation*, *observed* failure
-     - A Pentium II or III's leaf 2 read from the part or from its datasheet,
-       and a machine-side way to return it
+   * - CPUID leaf 2 is fixed to EAX ``0x03020101`` and EDX ``0x0c040843`` for
+       both products, through two properties and a small carry in
+       ``target/i386/cpu.c`` and ``cpu.h``, the board's only change to the
+       CPU model
+     - descriptors *established*, the register values for a real Pentium II or
+       III *inferred*, the 540's second-level size *unknown*
+     - A Pentium II or III's leaf 2 read from a part or listed in its
+       datasheet, and the 540's Xeon second-level cache size
    * - The P6 second-level cache MSRs read 0 and ignore writes
      - *approximation*
      - A PROM trace of the cache hook, or the registers' values on a part
