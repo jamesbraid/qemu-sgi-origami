@@ -92,6 +92,8 @@ pub mod mode {
     pub const OPAQUE_STIPPLE: u32 = 1 << f::en_opaq_stipple::SHIFT;
     pub const POLY_STIPPLE: u32 = 1 << f::en_poly_stipple::SHIFT;
     pub const LINE_STIPPLE: u32 = 1 << f::en_line_stipple::SHIFT;
+    pub const DEPTH_TEST: u32 = 1 << f::en_depth_test::SHIFT;
+    pub const SMOOTH: u32 = 1 << f::en_smooth_shade::SHIFT;
 }
 
 /// Primitive types, bits 31:29 of the primitive mode word.
@@ -99,6 +101,7 @@ pub mod prim {
     pub const POINT: u32 = 0;
     pub const LINE: u32 = 1;
     pub const LINE_STRIP: u32 = 2;
+    pub const TRIANGLES: u32 = 3;
     pub const STRIP: u32 = 4;
     pub const FAN: u32 = 5;
 }

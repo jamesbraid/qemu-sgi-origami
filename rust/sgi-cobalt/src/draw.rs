@@ -33,12 +33,12 @@ pub type Skipped = Option<(u32, &'static str)>;
 /// Longest textured line drawn, so wild coordinates cannot stall the host.
 const MAX_TEXEL_LINE: u32 = 8192;
 
-struct Dest<'a> {
-    surf: Surface<'a>,
-    depth: Depth,
+pub(crate) struct Dest<'a> {
+    pub surf: Surface<'a>,
+    pub depth: Depth,
 }
 
-fn surface(st: &State, id: usize, flat: bool) -> Option<Surface<'_>> {
+pub(crate) fn surface(st: &State, id: usize, flat: bool) -> Option<Surface<'_>> {
     Some(Surface::new(
         Desc::decode(st.desc[id] as u32)?,
         &st.tlb,
@@ -46,7 +46,7 @@ fn surface(st: &State, id: usize, flat: bool) -> Option<Surface<'_>> {
     ))
 }
 
-fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
+pub(crate) fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
     let f = st.colour_fmt;
     let found = Depth::from_field(color_format::buf_depth::get(f)).and_then(|depth| {
         let id = color_format::desc_id::get(f) as usize;
@@ -62,7 +62,13 @@ fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
     found
 }
 
-fn read_span<M: Memory>(mem: &mut M, s: &Surface<'_>, mut x: u32, y: u32, buf: &mut [u8]) -> bool {
+pub(crate) fn read_span<M: Memory>(
+    mem: &mut M,
+    s: &Surface<'_>,
+    mut x: u32,
+    y: u32,
+    buf: &mut [u8],
+) -> bool {
     let mut done = 0;
     while done < buf.len() {
         let Some((addr, run)) = s.locate(x, y) else {
@@ -78,7 +84,13 @@ fn read_span<M: Memory>(mem: &mut M, s: &Surface<'_>, mut x: u32, y: u32, buf: &
     true
 }
 
-fn write_span<M: Memory>(mem: &mut M, s: &Surface<'_>, mut x: u32, y: u32, buf: &[u8]) -> bool {
+pub(crate) fn write_span<M: Memory>(
+    mem: &mut M,
+    s: &Surface<'_>,
+    mut x: u32,
+    y: u32,
+    buf: &[u8],
+) -> bool {
     let mut done = 0;
     while done < buf.len() {
         let Some((addr, run)) = s.locate(x, y) else {
@@ -94,14 +106,14 @@ fn write_span<M: Memory>(mem: &mut M, s: &Surface<'_>, mut x: u32, y: u32, buf: 
     true
 }
 
-fn fault<M: Memory>(mem: &mut M) {
+pub(crate) fn fault<M: Memory>(mem: &mut M) {
     mem.log(
         LogKind::GuestError,
         "sgi-cobalt-engine: draw outside the buffer's tiles",
     );
 }
 
-fn origin(st: &State) -> (i32, i32) {
+pub(crate) fn origin(st: &State) -> (i32, i32) {
     (
         i32::from(st.origin as i16),
         i32::from((st.origin >> 16) as i16),
@@ -156,7 +168,7 @@ fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
 }
 
 /// A corner word's x and y, signed.
-fn corner(w: u32) -> (i32, i32) {
+pub(crate) fn corner(w: u32) -> (i32, i32) {
     (
         i32::from(fb_addr::x::get(w) as i16),
         i32::from(fb_addr::y::get(w) as i16),
