@@ -17,7 +17,9 @@
 #include "qemu/aio-wait.h"
 #include "block/thread-pool.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/display/sgi-gpu-engine.h"
 #include "hw/display/sgi/engine-host.h"
+#include "hw/display/sgi/gpu-lend.h"
 #include "hw/display/sgi/head-guard.h"
 #include "hw/display/sgi/pixel-dma.h"
 #include "hw/misc/sgi-board-record.h"
@@ -675,10 +677,17 @@ static void mgras_notify(void *opaque)
     qemu_bh_schedule(s->bh);
 }
 
+static void mgras_lend_resize(SGIMgrasState *s);
+
 static void mgras_bh(void *opaque)
 {
     SGIMgrasState *s = opaque;
 
+    if (s->lend_resize) {
+        /* A lent compose found a size the display does not have. */
+        s->lend_resize = false;
+        mgras_lend_resize(s);
+    }
     if (s->redo) {
         s->redo = false;
         mgras_frame_dirty(s);
@@ -873,23 +882,40 @@ static IrisMgrasScan *mgras_compose_begin(SGIMgrasState *s,
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         scan = sgi_mgras_scan_begin(s->engine);
     }
-    /* An engine with a GPU unit has no scan source; x-gpu refuses it. */
     return scan;
+}
+
+/* A frame buffer that holds w by h. */
+static void mgras_frame_fit(SGIMgrasState *s, uint32_t w, uint32_t h)
+{
+    if ((uint64_t)w * h > s->frame_cap) {
+        g_free(s->frame);
+        s->frame_cap = (size_t)w * h;
+        s->frame = g_new0(uint32_t, s->frame_cap);
+    }
+}
+
+/* The picture is w by h: the scan-out's mode, and every row to compose. */
+static void mgras_set_size(SGIMgrasState *s, uint32_t w, uint32_t h)
+{
+    SGIScanoutMode mode;
+
+    if (w != s->width || h != s->height) {
+        mode = s->scanout.mode;
+        s->width = mode.width = w;
+        s->height = mode.height = h;
+        sgi_scanout_set_mode(&s->scanout, &mode);
+        sgi_scanout_invalidate_all(&s->scanout);
+    }
 }
 
 /* After the rows: a size change, the marks made meanwhile, the new mode. */
 static void mgras_compose_end(SGIMgrasState *s, IrisMgrasScan *scan, int r,
                               uint32_t w, uint32_t h)
 {
-    SGIScanoutMode mode;
-
     if (w && h && (w != s->width || h != s->height)) {
         /* Another size: the whole picture, in a buffer that holds it. */
-        if ((uint64_t)w * h > s->frame_cap) {
-            g_free(s->frame);
-            s->frame_cap = (size_t)w * h;
-            s->frame = g_new0(uint32_t, s->frame_cap);
-        }
+        mgras_frame_fit(s, w, h);
         r = mgras_scan(s, scan, 0, h, &w, &h);
     }
     sgi_mgras_scan_end(scan);
@@ -902,14 +928,8 @@ static void mgras_compose_end(SGIMgrasState *s, IrisMgrasScan *scan, int r,
     if (r != IRIS_ENGINE_OK || !w || !h) {
         return;
     }
-    if (w != s->width || h != s->height) {
-        /* A processor may have changed the timing meanwhile. */
-        mode = s->scanout.mode;
-        s->width = mode.width = w;
-        s->height = mode.height = h;
-        sgi_scanout_set_mode(&s->scanout, &mode);
-        sgi_scanout_invalidate_all(&s->scanout);
-    }
+    /* A processor may have changed the timing meanwhile. */
+    mgras_set_size(s, w, h);
 }
 
 static void mgras_compose_finish(SGIMgrasState *s, MgrasCompose *c)
@@ -930,6 +950,38 @@ static void mgras_compose_wait(SGIMgrasState *s)
     }
 }
 
+/* The CPU picture of an engine with a GPU unit: the whole frame, read back. */
+static void mgras_pre_update_gpu(SGIMgrasState *s)
+{
+    uint32_t w = 0, h = 0;
+    int r;
+
+    if (!s->engine || !s->scanout.dirty) {
+        return;
+    }
+    mgras_drain(s);
+    if (find_first_bit(s->scanout.dirty, s->scanout.mode.height) >=
+        s->scanout.mode.height) {
+        return;
+    }
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        r = iris_engine_scanout(s->engine, 0, s->frame, s->frame_cap, &w, &h);
+        if (r == IRIS_ENGINE_ERROR && w && h) {
+            mgras_frame_fit(s, w, h);
+            r = iris_engine_scanout(s->engine, 0, s->frame, s->frame_cap, &w,
+                                    &h);
+        }
+    }
+    if (r == IRIS_ENGINE_FAULT) {
+        mgras_check_fault(s);
+    }
+    if (r != IRIS_ENGINE_OK || !w || !h) {
+        return;
+    }
+    s->cpu_frames++;
+    mgras_set_size(s, w, h);
+}
+
 /* Compose the rows marked since the last update; the scan-out resolves them. */
 static void mgras_pre_update(void *opaque)
 {
@@ -939,6 +991,10 @@ static void mgras_pre_update(void *opaque)
     uint32_t w = 0, h = 0;
     int r;
 
+    if (s->gpu_enabled) {
+        mgras_pre_update_gpu(s);
+        return;
+    }
     mgras_compose_wait(s);
     scan = mgras_compose_begin(s, &first, &end);
     if (!scan) {
@@ -991,7 +1047,7 @@ static bool mgras_pre_update_async(void *opaque, void (*done)(void *),
     MgrasCompose *c;
     IrisMgrasScan *scan;
 
-    if (s->compose) {
+    if (s->compose || s->gpu_enabled) {
         return false;
     }
     scan = mgras_compose_begin(s, &first, &end);
@@ -1022,6 +1078,82 @@ static void mgras_resolve_row(void *opaque, unsigned y, uint32_t *dst)
         memset(dst, 0, s->width * sizeof(uint32_t));
     }
 }
+
+/* ---- The lent frame ---- */
+
+/* The lend reaches the engine too, so its calls take the device lock. */
+static bool mgras_lend_size(SGIMgrasState *s, uint32_t *w, uint32_t *h)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return sgi_gpu_engine_lend_size(s->engine_lend, w, h);
+}
+
+static void mgras_lend_resize(SGIMgrasState *s)
+{
+    uint32_t w, h;
+
+    if (mgras_lend_size(s, &w, &h)) {
+        mgras_frame_fit(s, w, h);
+        mgras_set_size(s, w, h);
+    }
+}
+
+/* Before a GPU sample: make the CPU frame if cpu; size the lent one if gpu. */
+static void mgras_pre_sample(void *opaque, bool cpu, bool gpu)
+{
+    SGIMgrasState *s = opaque;
+
+    if (cpu) {
+        mgras_pre_update(s);
+    }
+    /* Lent images are made at the engine's size, given without composing. */
+    if (gpu && s->engine) {
+        mgras_lend_resize(s);
+    }
+}
+
+static bool mgras_lend_usable(void *opaque)
+{
+    SGIMgrasState *s = opaque;
+
+    return s->engine && sgi_gpu_ready(s->gpu) && !sgi_gpu_lost(s->gpu);
+}
+
+static bool mgras_lend_compose(void *opaque, SgiGpuFrame *frame,
+                               void (*done)(void *done_opaque, bool ok),
+                               void *done_opaque)
+{
+    SGIMgrasState *s = opaque;
+    uint64_t generation;
+    uint32_t w, h;
+    bool queued;
+
+    /* The batches the board has submitted, none of its queue waited for. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        queued = sgi_gpu_engine_lend_compose(s->engine_lend, frame,
+                                             &generation, done, done_opaque);
+    }
+    if (!queued && mgras_lend_size(s, &w, &h) &&
+        (w != s->width || h != s->height)) {
+        s->lend_resize = true;
+        qemu_bh_schedule(s->bh);
+    }
+    return queued;
+}
+
+static void mgras_lend_quiesce(void *opaque)
+{
+    SGIMgrasState *s = opaque;
+
+    sgi_gpu_engine_lend_quiesce(s->engine_lend);
+}
+
+static const SgiGpuLendBoard mgras_lend_board = {
+    .usable = mgras_lend_usable,
+    .compose = mgras_lend_compose,
+    .quiesce = mgras_lend_quiesce,
+    .pre_sample = mgras_pre_sample,
+};
 
 /* ---- Retrace ---- */
 
@@ -1972,10 +2104,8 @@ static bool mgras_build_widget(SGIXioBoardState *board, Error **errp)
         error_append_hint(errp, "Valid products: %s\n", names->str);
         return false;
     }
-    if (s->gpu_enabled) {
-        error_setg(errp, "x-gpu: host GPU drawing for IMPACT moves onto the "
-                   "shared engine in a later change; this build draws on "
-                   "the CPU");
+    if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
+        error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return false;
     }
     s->board = b;
@@ -1993,6 +2123,33 @@ static bool mgras_build_widget(SGIXioBoardState *board, Error **errp)
     board->packet_face = &s->regs;
     board->link_reset = qdev_get_gpio_in_named(DEVICE(s), "link-reset", 0);
     return true;
+}
+
+/* Before the GPU closes, and from unrealize: nothing may touch it after. */
+static void mgras_gpu_release(void *opaque)
+{
+    SGIMgrasState *s = opaque;
+
+    /* No compose runs or calls done from here on. */
+    sgi_scanout_gpu_detach(&s->scanout);
+    sgi_gpu_engine_lend_detach(s->engine_lend);
+    if (s->gpu && s->engine) {
+        sgi_gpu_unwatch_engine(s->gpu, s->engine);
+    }
+    /* Stops the engine's threads: its notify hook is not called after. */
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (s->engine) {
+            iris_engine_free(s->engine);
+            s->engine = NULL;
+        }
+    }
+    if (s->bh) {
+        qemu_bh_cancel(s->bh);
+    }
+    sgi_gpu_lend_free(s->lend);
+    s->lend = NULL;
+    sgi_gpu_engine_lend_free(s->engine_lend);
+    s->engine_lend = NULL;
 }
 
 /* Runs once the board sits at its final QOM path, which its console names. */
@@ -2073,7 +2230,14 @@ static bool mgras_finish_realize(SGIXioBoardState *board, Error **errp)
     host.ram_write = mgras_ram_write;
     qemu_cond_init(&s->wake);
     s->bh = qemu_bh_new_guarded(mgras_bh, s, &dev->mem_reentrancy_guard);
-    s->engine = sgi_mgras_new(&cfg, &host);
+    if (s->gpu_enabled) {
+        /* On the process-wide device, so the frame can be lent from it. */
+        s->gpu = sgi_gpu_open();
+        s->engine = s->gpu ? sgi_gpu_mgras_engine_new(&cfg, &host, s->gpu) :
+                    NULL;
+    } else {
+        s->engine = sgi_mgras_new(&cfg, &host);
+    }
     if (!s->engine) {
         error_setg(errp, "sgi-mgras: the engine could not be built (see the "
                    "message above)");
@@ -2099,6 +2263,14 @@ static bool mgras_finish_realize(SGIXioBoardState *board, Error **errp)
         .frame_clocks = s->timing_clocks, .clock_hz = s->timing_hz,
         .fields = 1, .lines = MGRAS_DEFAULT_LINES,
     });
+    if (s->gpu_enabled) {
+        s->engine_lend = sgi_gpu_mgras_lend_new(s->engine, s->gpu);
+        if (s->engine_lend) {
+            s->lend = sgi_gpu_lend_new(&s->scanout, s->gpu, "sgi-mgras",
+                                       &mgras_lend_board, s);
+        }
+        sgi_gpu_add_release(&s->release, mgras_gpu_release, s);
+    }
     s->vm_state = qemu_add_vm_change_state_handler(mgras_vm_state, s);
     device_cold_reset(dev);
     return true;
@@ -2115,17 +2287,21 @@ static void mgras_unrealize(DeviceState *dev)
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;
     }
+    if (s->gpu_enabled) {
+        sgi_gpu_remove_release(&s->release);
+        mgras_gpu_release(s);
+    }
     /* Stops the engine's threads: its notify hook is not called after. */
     if (s->engine) {
         WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
             iris_engine_free(s->engine);
             s->engine = NULL;
         }
-        qemu_cond_destroy(&s->wake);
     }
     if (s->bh) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;
+        qemu_cond_destroy(&s->wake);
     }
     mc->parent_unrealize(dev);
     if (s->test_option_window) {
@@ -2341,6 +2517,15 @@ static void mgras_test_get_busy_ns(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &ns, errp);
 }
 
+/* Host-only qtest: frames lent to GPU viewers. */
+static void mgras_test_get_lent(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    uint64_t value = sgi_gpu_engine_lend_frames(SGI_MGRAS(obj)->engine_lend);
+
+    visit_type_uint64(v, name, &value, errp);
+}
+
 static bool mgras_test_get_first_ack(Object *obj, Error **errp)
 {
     return SGI_MGRAS(obj)->first_ack;
@@ -2409,6 +2594,10 @@ static void mgras_instance_init(Object *obj)
     object_property_add_uint32_ptr(obj, "x-test-compose-delay-ms",
                                    &s->test_compose_delay_ms,
                                    OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint64_ptr(obj, "x-test-cpu-frames", &s->cpu_frames,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
+                        mgras_test_get_lent, NULL, NULL, NULL);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-swaps", &s->swaps_seen,
@@ -2430,7 +2619,7 @@ static const Property mgras_properties[] = {
     DEFINE_PROP_UINT32("part", SGIMgrasState, part, 0xc003),
     DEFINE_PROP_UINT32("manufacturer", SGIMgrasState, manufacturer, 0x02aa),
     DEFINE_PROP_STRING("product", SGIMgrasState, product),
-    /* Refused for now: the GPU path comes to the engine in a later change. */
+    /* The engine draws on a host GPU and lends its frame to viewers. */
     DEFINE_PROP_BOOL("x-gpu", SGIMgrasState, gpu_enabled, false),
     /* The engine runs each store in the call, for tests that need no waits. */
     DEFINE_PROP_BOOL("x-engine-inline", SGIMgrasState, engine_inline, false),

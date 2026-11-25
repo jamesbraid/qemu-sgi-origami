@@ -14,6 +14,7 @@
 #include "qom/object.h"
 #include "qemu/units.h"
 #include "hw/display/sgi/scanout.h"
+#include "hw/display/sgi-gpu.h"
 
 /*
  * The engine's types are in the Rust crate's headers, which only the shell
@@ -122,7 +123,7 @@ struct SGIMgrasState {
     QEMUBH *bh;
     VMChangeStateEntry *vm_state;
     bool engine_inline;         /* x-engine-inline: no engine threads */
-    bool gpu_enabled;           /* x-gpu: refused until the engine's GPU path */
+    bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
     bool test_option_window;    /* x-test-option-window */
     uint8_t test_option[16];
     SGIOverlayProvider test_overlay; /* x-test-option-window */
@@ -191,6 +192,13 @@ struct SGIMgrasState {
     bool redo;                  /* so the bottom half marks them all */
     struct MgrasCompose *compose; /* a compose on a pool thread, until done */
     int32_t cursor_x, cursor_y; /* the glyph's top-left as last reported */
+    /* Under x-gpu, the GPU-composed frame lent to viewers that import it. */
+    struct SgiGpu *gpu;
+    struct SgiGpuEngineLend *engine_lend;
+    struct SgiGpuLend *lend;
+    SgiGpuRelease release;
+    bool lend_resize;           /* a compose found the engine at another size */
+    uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
     uint64_t timing_clocks;     /* the frame last given the scan-out */
     uint32_t timing_hz;
     bool engine_timing_valid;   /* the engine's frame as last seen */
