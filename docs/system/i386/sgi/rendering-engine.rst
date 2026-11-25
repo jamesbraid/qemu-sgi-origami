@@ -444,8 +444,9 @@ What the model chooses:
 - A point is the pixel its vertex rounds to. A line is one pixel wide with
   both end pixels, with colour and depth interpolated along the longer axis.
   Width above 1, anti-aliasing and line stipple are logged once and ignored.
-- Colour is 8 bits a channel from ``trunc(255 * c + 0.5)``, stored in the
-  buffer's own layout: red in the top byte at 32 bits, 16-bit colour truncated
+- Colour is 8 bits a channel from ``trunc(255 * c + 0.5)`` worked out exactly
+  in integers (0.7 is 178, not the 179 that f32 arithmetic gives), stored in
+  the buffer's own layout: red in the top byte at 32 bits, 16-bit colour truncated
   to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
   drawn.
 

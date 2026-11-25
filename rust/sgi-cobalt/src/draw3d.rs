@@ -86,8 +86,26 @@ const IGNORED: [(u32, &str); 11] = [
 
 /// A colour of four floats as bytes, red in the top byte.
 pub fn pack_colour(c: [u32; 4]) -> u32 {
-    let byte = |v: u32| (f32::from_bits(v).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-    byte(c[0]) << 24 | byte(c[1]) << 16 | byte(c[2]) << 8 | byte(c[3])
+    c.iter().fold(0, |w, &v| w << 8 | byte(v))
+}
+
+/// `trunc(255 * c + 0.5)` for a float `c` clamped to 0 to 1, in integers.
+fn byte(bits: u32) -> u32 {
+    let c = f32::from_bits(bits);
+    if c.is_nan() || c <= 0.0 {
+        return 0;
+    }
+    if c >= 1.0 {
+        return 255;
+    }
+    // c is mant / 2^k, with k at least 24 below 1.
+    let (e, m) = (bits >> 23 & 0xff, bits & 0x7f_ffff);
+    let mant = u64::from(if e == 0 { m } else { m | 1 << 23 });
+    let k = 150 - e.max(1);
+    if k >= 64 {
+        return 0;
+    }
+    ((255 * mant + (1u64 << (k - 1))) >> k) as u32
 }
 
 /// The vertex as the words the engine holds, the colours as given. Not valid
