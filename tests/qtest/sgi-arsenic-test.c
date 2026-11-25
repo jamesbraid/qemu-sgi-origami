@@ -237,6 +237,47 @@ static void scan_line_interrupts(void)
     qtest_quit(qts);
 }
 
+/* A second newly latched bit is a second edge on line 24. */
+static unsigned log_count(const char *path, const char *needle)
+{
+    g_autofree char *contents = NULL;
+    unsigned n = 0;
+    const char *p;
+
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    for (p = contents; (p = strstr(p, needle)); p++) {
+        n++;
+    }
+    return n;
+}
+
+static void scan_line_edges(void)
+{
+    g_autofree char *qlog = g_strdup_printf("%s/qlog-edges", tmp_dir);
+    QTestState *qts = qtest_initf("-machine visws320 -nic none -qtest-log %s",
+                                  qlog);
+    const int64_t line = 16667;
+
+    qtest_irq_intercept_in(qts, COBALT);
+    wr(qts, A_ARS_VT_XYMAX,
+       100 << R_ARS_VT_XYMAX_VT_MAXY_SHIFT |
+           1000 << R_ARS_VT_XYMAX_VT_MAXX_SHIFT);
+    wr(qts, A_ARS_VT_INTR01, 40 << R_ARS_VT_INTR01_INTR0_Y_SHIFT |
+                             70 << R_ARS_VT_INTR01_INTR1_Y_SHIFT);
+    qtest_clock_step(qts, 41 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 1);
+    qtest_clock_step(qts, 30 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 3);
+    g_assert_true(qtest_get_irq(qts, 24));
+    /* A frame later both bits are already set: no new edge. */
+    qtest_clock_step(qts, 100 * line);
+    g_assert_cmphex(qtest_readl(qts, RETRACE), ==, 3);
+    qtest_quit(qts);
+    /* The log is flushed at exit. */
+    g_assert_cmpuint(log_count(qlog, "IRQ raise 24"), ==, 2);
+    g_assert_cmpuint(log_count(qlog, "IRQ lower 24"), ==, 1);
+}
+
 /* The PROM's walk of 40 registers: set, clear and two patterns under a mask. */
 static void register_walk(void)
 {
@@ -632,6 +673,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/retrace", retrace);
     qtest_add_func("/sgi-arsenic/scan-line-interrupts",
                    scan_line_interrupts);
+    qtest_add_func("/sgi-arsenic/scan-line-edges", scan_line_edges);
     qtest_add_func("/sgi-arsenic/register-walk", register_walk);
     qtest_add_func("/sgi-arsenic/scan-out-linear", scan_out_linear);
     qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
@@ -651,6 +693,9 @@ int main(int argc, char **argv)
         unlink(log);
         unlink(shot);
     }
+    g_autofree char *qlog = g_strdup_printf("%s/qlog-edges", tmp_dir);
+
+    unlink(qlog);
     rmdir(tmp_dir);
     return ret;
 }
