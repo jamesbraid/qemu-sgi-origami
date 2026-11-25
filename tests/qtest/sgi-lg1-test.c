@@ -354,11 +354,7 @@ static void test_drawing_on_screen(void)
     qtest_quit(q);
 }
 
-/*
- * A scroll the way the PROM's console does it: XYMOVE is the source minus
- * the destination in stored coordinates, so a positive y reads from lower on
- * the screen.
- */
+/* A scroll as the PROM does it: XYMOVE is source minus destination. */
 static void test_scroll(void)
 {
     QTestState *q = start("-device sgi-lg1", "");
@@ -444,9 +440,8 @@ static void l_rows(QTestState *q, unsigned x0, const uint32_t rows[3])
 }
 
 /*
- * Rows advance from YSTARTI toward YENDI. The PROM sends a glyph bottom row
- * first with YSTARTI = 767 - y and YENDI = 0; NetBSD sends it top row first
- * with YENDI below YSTARTI. Both must come out upright.
+ * Rows advance from YSTARTI toward YENDI: the PROM sends a glyph bottom row
+ * first, NetBSD top row first. Both must come out upright.
  */
 static void test_glyph_directions(void)
 {
@@ -482,9 +477,8 @@ static void test_glyph_directions(void)
 }
 
 /*
- * The board-info probe the PROM runs before its own init, with every
- * register at reset. Outcome 0 is the model's pick (lg1.rst); a command
- * the model still refuses is the positive control for the log.
+ * The PROM's board-info probe at reset; a command the model still refuses
+ * is the positive control for the log.
  */
 static void test_board_info_probe(void)
 {
@@ -740,7 +734,28 @@ static void test_gio_interrupts(void)
     qtest_quit(q);
 }
 
-/* The pixel DMA of the X server: the MC's engine delivers words to the host-data port. */
+/* One graphics DMA line the way the kernel programs it, run to the end. */
+static void gdma_run(QTestState *q, unsigned mode, uint32_t mem, uint32_t gio,
+                     unsigned bytes)
+{
+    qtest_writel(q, MC_BASE + MC_DMA_CAUSE_OFFSET, 0);
+    qtest_writel(q, MC_BASE + MC_DMA_CTL_OFFSET, 0);
+    qtest_writel(q, MC_BASE + MC_DMA_MEMADR_OFFSET, mem);
+    qtest_writel(q, MC_BASE + MC_DMA_MODE_OFFSET, mode);
+    qtest_writel(q, MC_BASE + MC_DMA_SIZE_OFFSET, 1 << 16 | bytes);
+    qtest_writel(q, MC_BASE + MC_DMA_STRIDE_OFFSET, 1 << 16);
+    qtest_writel(q, MC_BASE + MC_DMA_GIO_ADRS_OFFSET, gio);
+    for (int i = 0; i < 100; i++) {
+        uint32_t run = qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET);
+
+        if (!(run & MC_DMA_RUN_RUNNING_INPLACE)) {
+            break;
+        }
+        qtest_clock_step(q, 1000000);
+    }
+}
+
+/* The X server's pixel DMA: the MC's engine feeds the host-data port. */
 static void test_pixel_dma(void)
 {
     static const uint8_t pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -762,21 +777,8 @@ static void test_pixel_dma(void)
     wr(q, YENDI, 20);
     wr(q, COMMAND, 0x302000a9);
     qtest_memwrite(q, RAM_BASE + 0x2000, pixels, sizeof(pixels));
-    /*
- * What the kernel programs for a host-to-board pixel DMA: mode 0x50, GIO
- * address 0x870.
- */
-    qtest_writel(q, MC_BASE + MC_DMA_CAUSE_OFFSET, 0);
-    qtest_writel(q, MC_BASE + MC_DMA_CTL_OFFSET, 0);
-    qtest_writel(q, MC_BASE + MC_DMA_MEMADR_OFFSET, RAM_BASE + 0x2000);
-    qtest_writel(q, MC_BASE + MC_DMA_MODE_OFFSET, 0x50);
-    qtest_writel(q, MC_BASE + MC_DMA_SIZE_OFFSET, 1 << 16 | 8);
-    qtest_writel(q, MC_BASE + MC_DMA_STRIDE_OFFSET, 1 << 16);
-    qtest_writel(q, MC_BASE + MC_DMA_GIO_ADRS_OFFSET, LG1 + 0x870);
-    for (int i = 0; i < 100 &&
-         qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET) & MC_DMA_RUN_RUNNING_INPLACE; i++) {
-        qtest_clock_step(q, 1000000);
-    }
+    /* Host to board: mode 0x50, GIO address 0x870. */
+    gdma_run(q, 0x50, RAM_BASE + 0x2000, LG1 + 0x870, 8);
     g_assert_cmphex(qtest_readl(q, MC_BASE + MC_DMA_CAUSE_OFFSET), ==,
                     MC_DMA_CAUSE_COMPLETE_INPLACE);
     s = screendump(q);
@@ -786,17 +788,31 @@ static void test_pixel_dma(void)
     /* GetImage the same pixels back: the run's first word is thrown away. */
     wr(q, COMMAND, 0x002000ab);
     wr(q, XSTARTI, 10);
-    qtest_writel(q, MC_BASE + MC_DMA_MEMADR_OFFSET, RAM_BASE + 0x4000);
-    qtest_writel(q, MC_BASE + MC_DMA_MODE_OFFSET, 0x52);
-    qtest_writel(q, MC_BASE + MC_DMA_SIZE_OFFSET, 1 << 16 | 12);
-    qtest_writel(q, MC_BASE + MC_DMA_GIO_ADRS_OFFSET, LG1 + 0x870);
-    for (int i = 0; i < 100 &&
-         qtest_readl(q, MC_BASE + MC_DMA_RUN_OFFSET) & MC_DMA_RUN_RUNNING_INPLACE; i++) {
-        qtest_clock_step(q, 1000000);
-    }
+    gdma_run(q, 0x52, RAM_BASE + 0x4000, LG1 + 0x870, 12);
     qtest_memread(q, RAM_BASE + 0x4000, row, sizeof(row));
     g_assert_cmpmem(row + 4, sizeof(pixels), pixels, sizeof(pixels));
     qtest_quit(q);
+}
+
+/* A line at another offset, or of part of a word, is refused and logged. */
+static void test_pixel_dma_refusals(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_autofree char *log = g_build_filename(tmpdir, "dma.log", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-d guest_errors -D %s -device sgi-lg1",
+                                prom, log);
+    g_autofree char *text = NULL;
+
+    qtest_clock_timers(q, true);
+    qtest_writel(q, MC_BASE + MC_MEMCFG0_OFFSET, 0x67200000);
+    gdma_run(q, 0x50, RAM_BASE + 0x2000, LG1 + 0x874, 8);
+    gdma_run(q, 0x50, RAM_BASE + 0x2000, LG1 + 0x870, 6);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "graphics DMA of 8 bytes at 0x874 refused"));
+    g_assert_nonnull(strstr(text, "graphics DMA of 6 bytes at 0x870 refused"));
+    g_unlink(log);
 }
 
 static void test_colour_map_variants(void)
@@ -884,8 +900,65 @@ static void test_refusals(void)
         qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-device",
         "sgi-lg1,vc1-rev=1", "-display", "none", "-S", "-qmp", "stdio", NULL,
     };
+    const char *rev[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-device",
+        "sgi-lg1,board-rev=8", "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+    const char *monitor[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom, "-device",
+        "sgi-lg1,monitor-type=8", "-display", "none", "-S", "-qmp", "stdio",
+        NULL,
+    };
 
     assert_qtest_launch_rejected(vc1, "vc1-rev must be 2 to 7");
+    assert_qtest_launch_rejected(rev, "board-rev must be 0 to 7");
+    assert_qtest_launch_rejected(monitor, "monitor-type must be 0 to 7");
+}
+
+/* Every shipped access is a 32-bit word; another width is refused. */
+static void test_narrow_accesses(void)
+{
+    QTestState *q = start("-device sgi-lg1", "");
+
+    wr(q, ZPATTERN, 0x12345678);
+    qtest_writeb(q, LG1 + ZPATTERN, 0xff);
+    qtest_writew(q, LG1 + ZPATTERN, 0xffff);
+    g_assert_cmphex(rd(q, ZPATTERN), ==, 0x12345678);
+    g_assert_cmphex(qtest_readb(q, LG1 + ZPATTERN), !=, 0x12);
+    g_assert_cmphex(qtest_readw(q, LG1 + ZPATTERN), !=, 0x1234);
+    qtest_quit(q);
+}
+
+/* The catalogue's head slots place a board; anything else is refused. */
+static void test_slots(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = start("-device sgi-lg1,slot=head-1,product=entry", "");
+    const char *head2[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-lg1,slot=head-2", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *product[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-lg1,product=other", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *twice[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", prom,
+        "-device", "sgi-lg1,slot=head-1", "-device", "sgi-lg1,slot=head-1",
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+
+    /* A board in head-1 alone answers at the second head. */
+    qtest_writel(q, LG1_HEAD1 + XSTARTI, 0x12345678);
+    g_assert_cmphex(qtest_readl(q, LG1_HEAD1 + XSTART), ==, 0x033c0000);
+    qtest_quit(q);
+
+    assert_qtest_launch_rejected(head2, "has no graphics slot head-2");
+    assert_qtest_launch_rejected(product,
+                                 "does not offer sgi-lg1 product=other");
+    assert_qtest_launch_rejected(twice, "already holds");
 }
 
 static void test_migration(void)
@@ -940,11 +1013,14 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lg1/fifo-interrupt", test_fifo_interrupt);
     qtest_add_func("/sgi-lg1/gio-interrupts", test_gio_interrupts);
     qtest_add_func("/sgi-lg1/pixel-dma", test_pixel_dma);
+    qtest_add_func("/sgi-lg1/pixel-dma-refusals", test_pixel_dma_refusals);
     qtest_add_func("/sgi-lg1/glyph-directions", test_glyph_directions);
     qtest_add_func("/sgi-lg1/board-info-probe", test_board_info_probe);
     qtest_add_func("/sgi-lg1/colour-map-variants", test_colour_map_variants);
     qtest_add_func("/sgi-lg1/display-ids", test_display_ids);
     qtest_add_func("/sgi-lg1/refusals", test_refusals);
+    qtest_add_func("/sgi-lg1/narrow-accesses", test_narrow_accesses);
+    qtest_add_func("/sgi-lg1/slots", test_slots);
     qtest_add_func("/sgi-lg1/migration", test_migration);
     ret = g_test_run();
     unlink(prom);

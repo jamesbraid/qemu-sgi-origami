@@ -1726,10 +1726,13 @@
 # @voyager: ATI R300 and R350 pipes of the Onyx4 graphics brick
 #     (ati-r300), PCI functions placed like the PsiTech card
 #
+# @lg1: the Indigo's Entry board (sgi-lg1), one head of the GIO
+#     graphics window to a slot
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGraphicsFamilyKind',
-  'data': ['mgras', 'odyssey', 'kona', 'psitech', 'voyager'] }
+  'data': ['mgras', 'odyssey', 'kona', 'psitech', 'voyager', 'lg1'] }
 
 ##
 # @SGIModelGraphicsFidelity:
@@ -1869,7 +1872,7 @@
 # @device: the ``-device`` type that builds it
 #
 # @name: the family's name (IMPACT, VPro, InfiniteReality, PsiTech,
-#     ATI R300)
+#     ATI R300, Entry)
 #
 # @gpu-property: the bool property of @device that draws on the host's
 #     GPU; absent when the device has none.  A launch that wants host
@@ -2498,6 +2501,10 @@
 #     whose I/O brick or expansion carries the adapter; absent when
 #     the adapter's board does not name its host
 #
+# @cdrom-block-size: the logical and physical block size, in bytes,
+#     the PROM needs of a scsi-cd on this adapter.  Absent when the
+#     drive's own 2048 bytes serve
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelScsiAdapter',
@@ -2505,7 +2512,8 @@
             'bus': 'str',
             'targets': ['uint32'],
             '*boot-target': 'uint32',
-            '*node': 'uint32' } }
+            '*node': 'uint32',
+            '*cdrom-block-size': 'uint32' } }
 
 ##
 # @SGIModelNetworkMac:

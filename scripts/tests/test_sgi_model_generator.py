@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "3d2bdea4b5d54c5b12aeeb624b1f5783b104552958daa503f2efe574755b7d7d"
+    "b92ce09c293435312de15604bcff80d8c07e000f51777c5afcb8b34b6f49bda6"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -451,6 +451,7 @@ class GraphicsPipeTests(unittest.TestCase):
         self.assertEqual(limits.pop("onyx3400-ir"), 4)
         self.assertEqual(limits.pop("onyx2-rack"), 2)
         self.assertEqual(limits.pop("onyx4-g2"), 2)
+        self.assertEqual(limits.pop("indigo-r4000"), 2)
         self.assertEqual(set(limits.values()), {1})
 
     def test_max_pipes_above_the_slots_is_refused(self):
@@ -1867,7 +1868,7 @@ class FuelTests(unittest.TestCase):
         self.assertEqual(properties, {
             "sgi-odyssey": "x-gpu", "sgi-kona": "x-gpu",
             "sgi-mgras": "x-gpu", "psitech-rad4": None,
-            "ati-r300": "x-gpu"})
+            "ati-r300": "x-gpu", "sgi-lg1": None})
 
     def test_settings_follow_what_each_machine_binds(self):
         """The Bedrock board values are offered only where a Bedrock, an

@@ -34,6 +34,7 @@
 #include "target/mips/cpu.h"
 #include "hw/mips/sgi/sgi-board-cdrom.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
+#include "hw/mips/sgi/sgi-graphics.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-storage.h"
 #include "net/net.h"
@@ -106,7 +107,8 @@ typedef struct IndigoMachineState {
     MemoryRegion gio_options;
     IndigoGioWindow gfx_window;
     IndigoGioWindow option_window;
-    unsigned lg1_heads;
+    SGIGraphicsPipes pipes;
+    /* The Entry board at each head of the graphics window, by head. */
     DeviceState *lg1[INDIGO_LG1_HEADS];
     /* mac=, or NULL for the derived default. */
     char *mac;
@@ -479,8 +481,10 @@ static void indigo_gfx_reset(void *opaque, int n, int level)
 {
     IndigoMachineState *s = opaque;
 
-    for (unsigned i = 0; i < s->lg1_heads; i++) {
-        qemu_set_irq(qdev_get_gpio_in(s->lg1[i], 0), level);
+    for (unsigned i = 0; i < INDIGO_LG1_HEADS; i++) {
+        if (s->lg1[i]) {
+            qemu_set_irq(qdev_get_gpio_in(s->lg1[i], 0), level);
+        }
     }
 }
 
@@ -508,7 +512,7 @@ static bool indigo_hostids(Object *obj, GArray *ids, Error **errp)
     return true;
 }
 
-/* An Entry board is a -device and takes the next head of the window. */
+/* An Entry board is a -device, checked against the catalogue's head slots. */
 static const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
                                                         DeviceState *dev)
 {
@@ -520,10 +524,34 @@ static void indigo_pre_plug(const HotplugHandler *hotplug_dev,
                             DeviceState *dev, Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
+    SGIModelGraphicsFamilyKind family = SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1;
+    const SGIModelGraphicsSlot *slot;
+    g_autofree char *name = object_property_get_str(OBJECT(dev), "slot",
+                                                    &error_abort);
 
-    if (s->lg1_heads == INDIGO_LG1_HEADS) {
-        error_setg(errp, "indigo: the graphics window takes at most %d "
-                   "Entry boards", INDIGO_LG1_HEADS);
+    /* Without slot=, the board takes the first free head. */
+    if (!*name) {
+        unsigned head = 0;
+
+        while (head < INDIGO_LG1_HEADS && s->lg1[head]) {
+            head++;
+        }
+        if (head == INDIGO_LG1_HEADS) {
+            error_setg(errp, "indigo: the graphics window takes at most %d "
+                       "Entry boards", INDIGO_LG1_HEADS);
+            return;
+        }
+        g_free(name);
+        name = g_strdup_printf("head-%u", head);
+        object_property_set_str(OBJECT(dev), "slot", name, &error_abort);
+    }
+    if (!sgi_graphics_pipes_pre_plug(&s->pipes, dev, errp)) {
+        return;
+    }
+    slot = sgi_graphics_pipe_slot(s->pipes.graphics, dev, family);
+    if (s->lg1[sgi_graphics_slot_position(s->pipes.graphics, slot->name)]) {
+        error_setg(errp, "indigo: graphics slot %s already holds an Entry "
+                   "board", slot->name);
     }
 }
 
@@ -531,8 +559,11 @@ static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
                         Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
-
-    uint64_t base = INDIGO_LG1_BASE + s->lg1_heads * INDIGO_LG1_SIZE;
+    const SGIModelGraphicsSlot *slot =
+        sgi_graphics_pipe_slot(s->pipes.graphics, dev,
+                               SGI_MODEL_GRAPHICS_FAMILY_KIND_LG1);
+    int head = sgi_graphics_slot_position(s->pipes.graphics, slot->name);
+    uint64_t base = INDIGO_LG1_BASE + head * INDIGO_LG1_SIZE;
 
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base);
     /* FIFO is GIO line 0, retrace line 2; one gate input per head. */
@@ -541,19 +572,21 @@ static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
         Object *gate = object_resolve_path_component(OBJECT(s), name);
 
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), i,
-                           qdev_get_gpio_in(DEVICE(gate), s->lg1_heads));
+                           qdev_get_gpio_in(DEVICE(gate), head));
     }
     if (!sgi_lg1_gdma_register(dev, base, INDIGO_LG1_SIZE)) {
         error_setg(errp, "indigo: no graphics DMA window for the Entry board");
         return;
     }
-    s->lg1[s->lg1_heads++] = dev;
+    sgi_graphics_pipes_plug(&s->pipes, dev);
+    s->lg1[head] = dev;
 }
 
 static void indigo_instance_finalize(Object *obj)
 {
     IndigoMachineState *s = (IndigoMachineState *)obj;
 
+    sgi_graphics_pipes_cleanup(&s->pipes);
     g_free(s->mac);
     g_free(s->identity.serial);
     g_free(s->identity.hostid);
@@ -631,6 +664,9 @@ static void indigo_init(MachineState *machine)
                    sizes->str);
     }
     indigo_load_prom(s, node->flash->size);
+    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
+                            sgi_model_find_topology("indigo-r4000"), 1, false,
+                            &error_fatal);
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);

@@ -370,7 +370,8 @@ Components and connections
      - *established*
    * - Entry graphics board (LG1)
      - REX1, VC1 and colour map in the graphics slot; optional
-     - yes, :doc:`hardware/lg1`, a ``-device``
+     - yes, :doc:`hardware/lg1`, a ``-device`` in graphics slot ``head-0`` or
+       ``head-1``
      - *software expectation*
 
 The model builds the processor, the memory controller with its memory, the
@@ -488,9 +489,10 @@ instead, and the keyboard and mouse drive it: :test:`indigo_prom` checks the
 screen for the prompt, the menu a key opens and the Command Monitor a click on
 the last entry opens. From the monitor
 ``boot -f dksc(0,4,8)sashARCS`` loads the standalone shell from
-an IRIX 4.0.5 CD-ROM at SCSI ID 4, which needs 512-byte blocks, and
-``boot -f bootp()server:file`` fetches a file over BOOTP and TFTP (observed
-by hand, not by a test).
+an IRIX 4.0.5 CD-ROM at SCSI ID 4, which needs 512-byte blocks (the
+catalogue's SCSI adapter names that size as ``cdrom-block-size``), and
+``boot -f bootp()server:file`` fetched a file over BOOTP and TFTP in a manual
+run of the model with PROM 4.0.5D; no test covers it.
 
 The PROM measures the processor's speed by timing a counted loop against
 INT2's timer. It accepts a count of 20 to 400 timer ticks and tries ten

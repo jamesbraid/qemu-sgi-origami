@@ -59,9 +59,10 @@ class IP20CatalogueTests(unittest.TestCase):
              "node": 0, "serial": 0},
             {"name": "serial-2", "chardev": "serial_2",
              "kind": "second-port", "node": 0, "serial": 1}])
+        # The PROM boots an install CD only in 512-byte blocks.
         self.assertEqual(offering["scsi-adapters"], [
             {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7],
-             "boot-target": 1}])
+             "boot-target": 1, "cdrom-block-size": 512}])
         # The Seeq 8003 takes the machine's address, which the PROM reads
         # back from the EEPROM.
         [network] = offering["networks"]
@@ -71,6 +72,24 @@ class IP20CatalogueTests(unittest.TestCase):
         # Nothing the machine does not model is offered.
         for field in ("resources", "settings", "setting-groups"):
             self.assertEqual(offering[field], [])
+
+    def test_entry_board_has_two_head_slots(self):
+        topology = next(
+            t for t in json.loads(render_qemu_inputs(MODELS)[
+                "hw/mips/sgi/sgi-machines.json"])["topologies"]
+            if t["name"] == "indigo-r4000")
+        graphics = topology["graphics"]
+        self.assertEqual((graphics["max-pipes"], graphics["headless"]),
+                         (2, True))
+        self.assertEqual(
+            [(slot["name"], slot["placement"],
+              [(f["family"], f["device"], [p["product"]
+                                           for p in f["products"]])
+               for f in slot["families"]], "default" in slot)
+             for slot in graphics["slots"]],
+            [(name, [{"name": "slot", "value": name}],
+              [("lg1", "sgi-lg1", ["entry"])], False)
+             for name in ("head-0", "head-1")])
 
     def test_fixed_inventory_and_population_are_required(self):
         for identifier in ("mc", "hpc1", "int2", "scc", "rtc", "scsi",
