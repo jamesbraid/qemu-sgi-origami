@@ -51,8 +51,9 @@ pub const LINK_INTERRUPT: u32 = 1 << g::link_word::intr::SHIFT;
 
 /// Packet addresses: header bits 31:21.
 pub mod addr {
-    pub const DRAW_FLAGS: u32 = 0x001;
-    pub const BIAS: u32 = 0x021;
+    /// The geometry run, draw flags to bias: `B` 0x10 to 0x31, `A` 0x001 to 0x022.
+    pub const GEOMETRY: std::ops::RangeInclusive<u32> = 0x001..=0x022;
+    pub const CUR_COLOUR: u32 = 0x049;
     pub const LINE_REPEAT: u32 = 0x023;
     pub const LINE_PATTERN: u32 = 0x024;
     pub const POLY_STIPPLE: u32 = 0x025;
@@ -63,6 +64,8 @@ pub mod addr {
     pub const MODE: u32 = 0x400;
     pub const SCISSOR: u32 = 0x427;
     pub const COLOUR_FORMAT: u32 = 0x48d;
+    pub const DEPTH_BUF: u32 = 0x498;
+    pub const DEPTH_TEST: u32 = 0x49b;
     pub const BACKGROUND: u32 = 0x48e;
     pub const TEX_ENV: u32 = 0x48f;
     pub const COLOUR_TEST: u32 = 0x492;
@@ -118,15 +121,21 @@ pub const BIAS_DWORD: usize = 199;
 /// Whole packet headers, for the saved state.
 pub mod header {
     pub const DRAW_FLAGS: u32 = 0x0021_0020;
+    pub const MVP: u32 = 0x0041_1200;
+    pub const NORMAL_MATRIX: u32 = 0x0242_1120;
+    pub const VIEWPORT: u32 = 0x0362_a0c0;
     pub const BIAS: u32 = 0x0423_0040;
     pub const POLY_STIPPLE: u32 = 0x04a4_2040;
     pub const LINE_PATTERN: u32 = 0x0484_1020;
     pub const LINE_REPEAT: u32 = 0x0464_0020;
     pub const PRIM_MODE: u32 = 0x1800_2020;
     pub const COLOUR: u32 = 0x18e8_4020;
+    pub const CUR_COLOUR: u32 = 0x0928_0080;
     pub const MODE: u32 = 0x8000_3020;
     pub const SCISSOR: u32 = 0x84e4_4040;
     pub const COLOUR_FORMAT: u32 = 0x91aa_0020;
+    pub const DEPTH_BUF: u32 = 0x930a_b020;
+    pub const DEPTH_TEST: u32 = 0x936a_e020;
     pub const BACKGROUND: u32 = 0x91ca_1020;
     pub const TEX_ENV: u32 = 0x91ea_2040;
     pub const COLOUR_TEST: u32 = 0x924a_5040;
