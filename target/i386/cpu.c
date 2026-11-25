@@ -8685,6 +8685,12 @@ void cpu_x86_cpuid(CPUX86State *env, uint32_t index, uint32_t count,
     case 2: { /* cache info: needed for Pentium Pro compatibility */
         const CPUCaches *caches;
 
+        if (cpu->cpuid2_eax) {
+            *eax = cpu->cpuid2_eax;
+            *ebx = *ecx = 0;
+            *edx = cpu->cpuid2_edx;
+            break;
+        }
         if (env->enable_legacy_cpuid2_cache) {
             caches = &legacy_intel_cpuid2_cache_info;
         } else if (env->enable_legacy_vendor_cache) {
@@ -10903,6 +10909,8 @@ static const Property x86_cpu_properties[] = {
     DEFINE_PROP_INT32("x-hv-max-vps", X86CPU, hv_max_vps, -1),
     DEFINE_PROP_BOOL("x-l1-cache-per-thread", X86CPU, l1_cache_per_core, true),
     DEFINE_PROP_BOOL("x-force-cpuid-0x1f", X86CPU, force_cpuid_0x1f, false),
+    DEFINE_PROP_UINT32("x-cpuid2-eax", X86CPU, cpuid2_eax, 0),
+    DEFINE_PROP_UINT32("x-cpuid2-edx", X86CPU, cpuid2_edx, 0),
 
     DEFINE_PROP_BOOL("x-arch-cap-always-on", X86CPU,
                      arch_cap_always_on, false),
