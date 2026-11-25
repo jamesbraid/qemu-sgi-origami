@@ -640,6 +640,36 @@ static void test_dma_empty_port(void)
     g_unlink(log);
 }
 
+/*
+ * A context save is read as the board produces it: the port is empty until the
+ * HQ2 thread publishes, which a refusal must not cut off. Refusals are rare.
+ */
+static void test_dma_read_waits(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                                "-device sgi-gr2", prom);
+    unsigned words, refused = 0;
+
+    run(q);
+    qtest_clock_timers(q, true);
+    qtest_writel(q, MC_BASE + MC_MEMCFG0_OFFSET, 0x67200000);
+    switch_context(q, 1);
+    switch_context(q, 2);
+    words = rd(q, SHRAM + 0xc08);
+    for (int i = 0; i < 20000; i++) {
+        wr(q, DMASYNC, 2);
+        wr(q, FIN2, 0);
+        wr(q, CTX_SAVE, 0);
+        gdma_run(q, 0x56, RAM_BASE + 0x2000, GR2 + GEDMA, words * 4);
+        refused += qtest_readl(q, MC_BASE + MC_DMA_CAUSE_OFFSET) !=
+                   MC_DMA_CAUSE_COMPLETE_INPLACE;
+        wait_status(q, FIN2_BIT, true);
+    }
+    g_assert_cmpuint(refused, ==, 0);
+    qtest_quit(q);
+}
+
 static void test_screendump_size(void)
 {
     g_autofree char *path = g_build_filename(tmpdir, "screen.ppm", NULL);
@@ -811,6 +841,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gr2/context-dma", test_context_dma);
     qtest_add_func("/sgi-gr2/dma-refusals", test_dma_refusals);
     qtest_add_func("/sgi-gr2/dma-empty-port", test_dma_empty_port);
+    qtest_add_func("/sgi-gr2/dma-read-waits", test_dma_read_waits);
     qtest_add_func("/sgi-gr2/screendump-size", test_screendump_size);
     qtest_add_func("/sgi-gr2/slots", test_slots);
     qtest_add_func("/sgi-gr2/migration", test_migration);

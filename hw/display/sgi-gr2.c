@@ -379,6 +379,9 @@ static bool gr2_gdma_line(SGIGr2State *s, uint32_t gio_addr, uint32_t len,
         }
     }
     while (done < n) {
+        /* Sampled before the pull: late HQ2 words are waited for. */
+        bool no_work = !to_board &&
+            !iris_engine_access_waits(s->engine, GR2_GEDMA, 32, 0);
         size_t took = to_board ?
             iris_engine_push_words(s->engine, GR2_GEDMA, words + done,
                                    n - done) :
@@ -390,8 +393,6 @@ static bool gr2_gdma_line(SGIGr2State *s, uint32_t gio_addr, uint32_t len,
             break;
         }
         waited &= !took;
-        bool no_work = !to_board &&
-            !iris_engine_access_waits(s->engine, GR2_GEDMA, 32, 0);
         /* An empty read port with no work queued has nothing more to give. */
         if (iris_engine_fault(s->engine) || waited || (no_work && !took)) {
             gr2_check_fault(s);
