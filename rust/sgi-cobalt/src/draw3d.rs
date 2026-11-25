@@ -1,25 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The 3D path: vertices to window coordinates, and filled triangles.
-//!
-//! The arithmetic is the model's own reference, rated approximation in
-//! docs/system/i386/sgi/rendering-engine.rst; no document or measurement
-//! gives the hardware's. In order:
-//!
-//! - A vertex is placed in f32 (no fused multiply-add): object coordinates
-//!   by the model-view-projection matrix (column-major, summed x, y, z, w),
-//!   then clip coordinates by the viewport as `x / w * scale + offset`.
-//!   Window coordinates are sent as they are. The window origin is added
-//!   after.
-//! - Coordinates snap to 1/64 pixel, rounding half up. A pixel is sampled at
-//!   its integer coordinate, as the viewport's 0.492 and 0.508 offsets imply.
-//! - A pixel is covered when it is inside all three edges. On an edge it is
-//!   covered when the edge is a top edge (horizontal, running right) or a left
-//!   edge (running up), y running down the screen.
-//! - Colour channels and depth are interpolated by the edge function values
-//!   as exact integer weights, in screen space. A channel rounds half up, depth
-//!   truncates. Flat shading takes the last vertex.
-//! - Colour is 8 bits a channel, from the float `trunc(255 * c + 0.5)`,
-//!   stored in the colour buffer's own layout. 16-bit colour truncates.
+//! The 3D path. Its reference arithmetic is on the "3D drawing" page of
+//! docs/system/i386/sgi/rendering-engine.rst.
 
 use crate::draw::{corner, dest, fault, origin, write_span, Dest};
 use crate::draw::{read_span, surface};

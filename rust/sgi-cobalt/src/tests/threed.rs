@@ -30,14 +30,10 @@ fn a_bulk_load_of_the_geometry_run_fills_each_register() {
 #[test]
 fn words_of_a_geometry_load_past_the_bias_are_logged_once() {
     let mut r = Rig::new();
-    let mut p = vec![H_GEOMETRY];
-    p.extend(0..34);
-    // A bulk packet that is too long, twice.
+    // A bulk packet one word too long, twice.
     let mut long = vec![0x0021_0460];
     long.extend(0..35);
-    p.extend(&long);
-    p.extend(&long);
-    r.run(&p);
+    r.run(&[&long[..], &long].concat());
     assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
 }
 
@@ -45,26 +41,11 @@ fn words_of_a_geometry_load_past_the_bias_are_logged_once() {
 fn single_blocks_of_the_run_land_at_their_own_words() {
     let mut r = Rig::new();
     let p = [
-        H_VIEWPORT,
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        H_FLAGS,
-        0x8000_0000,
-        H_NORMAL,
-        7,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-        14,
-        15,
-    ];
+        &[H_VIEWPORT, 1, 2, 3, 4, 5, 6][..],
+        &[H_FLAGS, 0x8000_0000],
+        &[H_NORMAL, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    ]
+    .concat();
     r.run(&p);
     let s = &r.e.st;
     assert_eq!((s.viewport, s.xform), ([1, 2, 3, 4, 5, 6], 0x8000_0000));
@@ -128,20 +109,6 @@ fn the_saved_context_restores_the_geometry_and_depth_state() {
         (a.xform, a.depth_fmt, a.depth_test),
         (0xc000_0000, 6 << 29 | 3 << 23, 3 << 29)
     );
-}
-
-#[test]
-fn the_geometry_state_survives_export_and_import() {
-    let mut r = Rig::new();
-    r.run(&context());
-    r.run(&[H_CUR_COLOUR, 5, 6, 7, 8]);
-    let mut words = vec![0xfeed_f00d_u32; STATE_WORDS];
-    r.e.export(&mut words);
-    assert!(!words.contains(&0xfeed_f00d));
-    let mut other = Engine::new();
-    other.import(&words);
-    assert!(other.st == r.e.st);
-    assert_eq!(other.st.viewport[0], f(320));
 }
 
 const H_LIGHT_MODE: u32 = 0x0526_0020;
@@ -222,8 +189,10 @@ fn the_per_vertex_and_fragment_registers_are_kept() {
 }
 
 #[test]
-fn the_lighting_state_survives_export_and_import() {
+fn the_3d_state_survives_export_and_import() {
     let mut r = Rig::new();
+    r.run(&context());
+    r.run(&[H_CUR_COLOUR, 5, 6, 7, 8]);
     r.run(&[H_AMB_DIFF_FRONT, 1, 2, 3, 4, 5, 6, 7]);
     r.run(&[H_LIGHT_VEC | 3, 1, 2, 3, 4, 5, 6]);
     r.run(&[0x938a_f040, 10, 11, 0x19a8_5060, 1, 2, 3]);
@@ -233,7 +202,7 @@ fn the_lighting_state_survives_export_and_import() {
     let mut other = Engine::new();
     other.import(&words);
     assert!(other.st == r.e.st);
-    assert_eq!(other.st.lamp[3][5], 6);
+    assert_eq!((other.st.viewport[0], other.st.lamp[3][5]), (f(320), 6));
 }
 
 const H_CUR_COLOUR_PACKET: u32 = 0x0928_0080;
