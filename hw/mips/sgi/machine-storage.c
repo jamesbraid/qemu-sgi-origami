@@ -100,7 +100,7 @@ static const SGIModelStorageItem *sgi_storage_item(const char *product,
     size_t nodes = QAPI_LIST_LENGTH(t->nodes);
     const SGIModelOfferingList *entry;
 
-    for (entry = sgi_machines()->offerings; entry; entry = entry->next) {
+    for (entry = sgi_model_partial_offerings(); entry; entry = entry->next) {
         const SGIModelOffering *offering = entry->value;
         const SGIModelStorageItemList *item;
 

@@ -1265,6 +1265,7 @@ hw/mips/sgi/models/layers/assemblies/ip57.yaml
 hw/mips/sgi/models/layers/modules/altix350.yaml
 hw/mips/sgi/models/layers/products/altix350.yaml
 scripts/sgi_model/model_ia64.py
+scripts/tests/test_sgi_machines_embed.py
 scripts/tests/test_sgi_model_ia64.py
 hw/mips/sgi/models/magnum.yaml
 hw/mips/sgi/models/layers/architectures/jazz.yaml

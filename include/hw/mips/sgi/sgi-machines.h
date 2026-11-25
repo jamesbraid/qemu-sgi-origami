@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * The compiled SGI machine catalogue: hw/mips/sgi/sgi-machines.json,
- * embedded into the emulator at build time and parsed once into the
+ * embedded into the emulator at build time and parsed into the
  * QAPI-generated types qapi/sgi-machines.json declares.
  */
 
@@ -20,13 +20,19 @@
 #define SGI_MACHINES_VERSION 3
 
 /*
- * The embedded catalogue, parsed on first use and kept for the process
- * lifetime. Never NULL and never returns after a parse failure: a malformed
- * embedded catalogue is a build defect, not a runtime one.
+ * The whole catalogue, parsed on first use: slow, so machines use the
+ * summaries below. Never NULL: a malformed embedded catalogue aborts.
  */
 const SGIMachines *sgi_machines(void);
 
-/* The catalogue's topology named @name, or NULL. */
+/*
+ * Every record in order, partial: only the members the embed script lists
+ * are set, the rest NULL or 0. sgi_model_find_topology() gives a whole one.
+ */
+const SGIModelTopologyList *sgi_model_partial_topologies(void);
+const SGIModelOfferingList *sgi_model_partial_offerings(void);
+
+/* The catalogue's topology named @name, parsed on first use, or NULL. */
 const SGIModelTopology *sgi_model_find_topology(const char *name);
 
 /*
@@ -64,6 +70,18 @@ bool sgi_model_topology_matches_product(const SGIModelTopology *t,
  */
 const SGIModelTopology *sgi_model_product_topology(
     const SGIMachines *machines, const char *product, const char *name);
+
+/*
+ * sgi_model_product_topology() on the embedded catalogue, parsing only one
+ * record.
+ */
+static inline const SGIModelTopology *sgi_model_find_product_topology(
+    const char *product, const char *name)
+{
+    const SGIModelTopology *t = sgi_model_find_topology(name);
+
+    return t && sgi_model_topology_matches_product(t, product) ? t : NULL;
+}
 
 /*
  * The topology a machine builds from chassis @chassis with @nodes node
