@@ -73,6 +73,7 @@ config ALTIX350_TEST_FIXTURES
     default y
     depends on TEST_DEVICES && ALTIX350
     select SGI_NL4_ROUTER
+    select SGI_SN1_ROUTER
     select SGI_SHUB2
     select SGI_TIO
     select SGI_TIOCA

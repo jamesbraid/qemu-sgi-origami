@@ -18,6 +18,7 @@ docs/system/ia64/altix330.rst
 docs/system/ia64/altix350.rst
 docs/system/ia64/altix3000.rst
 docs/system/ia64/altix4700.rst
+docs/system/ia64/nl3-router.rst
 docs/system/ia64/nl4-router.rst
 docs/system/ia64/shub.rst
 docs/system/mips/magnum.rst
@@ -166,6 +167,7 @@ hw/ia64/sgi-altix3000.c
 hw/ia64/sgi-altix350.c
 hw/ia64/sgi-altix4700.c
 hw/ia64/sgi-mptsas1064.c
+hw/ia64/sgi-nl3-router-test.c
 hw/ia64/sgi-nl4-router-test.c
 hw/ia64/sgi-shub-test.c
 hw/ia64/sgi-shub-uart.c
@@ -1094,6 +1096,7 @@ tests/qtest/sgi-mgras-test.h
 tests/qtest/sgi-migrate.h
 tests/qtest/sgi-migration-roundtrip-test.c
 tests/qtest/sgi-mips-emit.h
+tests/qtest/sgi-nl3-router-test.c
 tests/qtest/sgi-nl4-router-test.c
 tests/qtest/sgi-o2-rom-test.c
 tests/qtest/sgi-o2-test-groups.txt
