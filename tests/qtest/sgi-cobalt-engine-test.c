@@ -312,6 +312,110 @@ static void lit_blended_triangle_by_dma(void)
     qtest_quit(qts);
 }
 
+/*
+ * SGI's OpenGL driver's textured quad: a 64 by 64 host image uploaded to a
+ * level of 2 by 2 tiles as 64 textured lines, then a fan of four vertices in
+ * clip coordinates drawn with it (window 8 to 40, nearest filters).
+ */
+static void textured_quad_by_dma(void)
+{
+    QTestState *qts = start("");
+    const uint64_t host = 0x3000000ULL, level = 0x3100000ULL;
+    const float xy[4][2] = { { -0.8, -0.8 }, { 0.8, -0.8 },
+                             { 0.8, 0.8 }, { -0.8, 0.8 } };
+    const float st[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    const float viewport[6] = { 20, 20, 1, 24, 24, 0 };
+    uint8_t image[64 * 64 * 4];
+    uint32_t up[64 * 10 + 32], quad[64];
+    size_t n = 0, m = 0;
+
+    /* Red, green, blue and alpha bytes, as the host's GL_RGBA. */
+    for (unsigned y = 0; y < 64; y++) {
+        for (unsigned x = 0; x < 64; x++) {
+            uint8_t *t = &image[(y * 64 + x) * 4];
+
+            t[0] = 4 * x; t[1] = 4 * y; t[2] = 0x80; t[3] = 0xff;
+        }
+    }
+    qtest_memwrite(qts, host, image, sizeof(image));
+    buffers(qts);
+    /* The host image, a flat run of four pages; the level, tiles of 4 KB. */
+    wr(qts, DESC(11), 50 << 21);
+    wr(qts, DESC(12), (40 << 21) | (2 << 14));
+    for (unsigned i = 0; i < 4; i++) {
+        wr(qts, TLB(50 + i), (host >> 12) + i);
+        wr(qts, TLB(40 + i), (level >> 12) + i);
+    }
+
+    /* Upload: type 5 host texels, 2048 bytes a row in (s, t), into level 12. */
+    up[n++] = 0x91aa0020; up[n++] = 0x24000000 | 12 << 19;
+    up[n++] = 0x80003020; up[n++] = 3 << 18;
+    up[n++] = 0x93cc0080; up[n++] = 0x80000000 | 5 << 27 | 2 << 25 | 11 << 19;
+    up[n++] = 0; up[n++] = 0; up[n++] = 0;
+    up[n++] = 0x04230040; up[n++] = f(0.5); up[n++] = f(0.5);
+    up[n++] = 0x18002020; up[n++] = 0x20008000;
+    for (unsigned y = 0; y < 64; y++) {
+        const float s = (y % 8) * 64, t = y / 8;
+
+        up[n++] = 0x18a33068; up[n++] = f(0); up[n++] = f(y);
+        up[n++] = f(s); up[n++] = f(t);
+        up[n++] = 0x18a33068; up[n++] = f(64); up[n++] = f(y);
+        up[n++] = f(s + 64); up[n++] = f(t);
+    }
+    g_assert_cmpuint(n, <=, ARRAY_SIZE(up));
+
+    quad[m++] = 0x0362a0c0;
+    for (unsigned i = 0; i < 6; i++) {
+        quad[m++] = f(viewport[i]);
+    }
+    quad[m++] = 0x00210020; quad[m++] = 0x80000000;
+    quad[m++] = 0x91aa0020; quad[m++] = 0x24000000 | 2 << 19;
+    quad[m++] = 0x80003020; quad[m++] = 0x02050000;
+    quad[m++] = 0x93cc0080; quad[m++] = 0x24600000; quad[m++] = 0x00660000;
+    quad[m++] = 0x600000; quad[m++] = 0x266540;
+    quad[m++] = 0x91ea2040; quad[m++] = 0x02000000; quad[m++] = 0x0d;
+    quad[m++] = 0x18002020; quad[m++] = 5 << 29;
+    for (unsigned i = 0; i < 4; i++) {
+        /* Port A with a colour, a w and a texture coordinate. */
+        quad[m++] = 0x18a3307a;
+        for (unsigned c = 0; c < 5; c++) {
+            quad[m++] = f(1);
+        }
+        quad[m++] = f(xy[i][0]); quad[m++] = f(xy[i][1]);
+        quad[m++] = f(st[i][0]); quad[m++] = f(st[i][1]);
+    }
+    g_assert_cmpuint(m, <=, ARRAY_SIZE(quad));
+
+    node(qts, 0, up, n, 0);
+    node(qts, 128, quad, m, 0);
+    go(qts, 0);
+
+    /* The level holds the image in the buffer's own layout. */
+    for (unsigned y = 0; y < 64; y += 21) {
+        for (unsigned x = 0; x < 64; x += 21) {
+            uint32_t v;
+            uint64_t at = level + ((y / 32) * 2 + x / 32) * 4096 +
+                          (y % 32) * 128 + (x % 32) * 4;
+
+            qtest_memread(qts, at, &v, 4);
+            g_assert_cmphex(le32_to_cpu(v), ==,
+                            (4 * x) << 24 | (4 * y) << 16 | 0x80ff);
+        }
+    }
+    /* Pixel (px, py) of the quad is texel (2 * (px - 8), 2 * (py - 8)). */
+    for (unsigned py = 8; py < 40; py += 9) {
+        for (unsigned px = 8; px < 40; px += 9) {
+            g_assert_cmphex(pixel32(qts, px, py), ==,
+                            (8 * (px - 8)) << 24 | (8 * (py - 8)) << 16 |
+                            0x80ff);
+        }
+    }
+    g_assert_cmphex(pixel32(qts, 7, 20), ==, 0);
+    g_assert_cmphex(pixel32(qts, 40, 20), ==, 0);
+    g_assert_cmphex(pixel32(qts, 20, 40), ==, 0);
+    qtest_quit(qts);
+}
+
 static void clear_by_dma(void)
 {
     QTestState *qts = start("");
@@ -650,6 +754,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt-engine/triangle-by-dma", triangle_by_dma);
     qtest_add_func("/sgi-cobalt-engine/lit-blended-triangle-by-dma",
                    lit_blended_triangle_by_dma);
+    qtest_add_func("/sgi-cobalt-engine/textured-quad-by-dma",
+                   textured_quad_by_dma);
     qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
                    interrupt_and_chain);
     qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);

@@ -1124,5 +1124,6 @@ for the byte order of host types, the matrix rounding and clamp, 16-bit and
 32-bit conversion, depth words read and written raw, the three-pass RGB draw,
 the coverage of a copy by two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``
 drives the device with packets in guest memory and checks the buffer, the
-interrupt line, reset and migration, and draws one shaded triangle and one lit
-translucent triangle through the doorbell.
+interrupt line, reset and migration, and draws one shaded triangle, one lit
+translucent triangle and the catalogue's textured quad through the doorbell: a
+64 by 64 host image uploaded as 64 textured lines, then a fan sampling it.
