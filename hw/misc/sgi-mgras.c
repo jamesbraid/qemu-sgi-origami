@@ -821,16 +821,29 @@ static void mgras_frame_dirty(SGIMgrasState *s)
     mgras_rows_dirty(s, 0, s->scanout.mode.height);
 }
 
+/* The store the engine names for damage it cannot place (DAMAGE_ANY). */
+#define MGRAS_DAMAGE_ANY UINT64_MAX
+
 /* The engine drew, or the display bus changed the picture. */
 static void mgras_damage(SGIMgrasState *s, const IrisEngineDamage *d)
 {
-    if (d->store == IRIS_MGRAS_DAMAGE_DISPLAY) {
-        int first = MAX(d->y0, 0);
-        int last = MIN(d->y1, s->height - 1);
+    int first, last;
 
-        mgras_rows_dirty(s, first, last - first + 1);
-    } else {
+    /* Its box can join rows counted from the bottom with rows from the top. */
+    if (d->store == MGRAS_DAMAGE_ANY) {
         mgras_frame_dirty(s);
+        return;
+    }
+    if (d->store == IRIS_MGRAS_DAMAGE_DISPLAY) {
+        first = MAX(d->y0, 0);
+        last = MIN(d->y1, s->height - 1);
+    } else {
+        /* A draw's rows count up from the screen's bottom row. */
+        first = MAX(s->height - 1 - d->y1, 0);
+        last = MIN(s->height - 1 - d->y0, s->height - 1);
+    }
+    if (last >= first) {
+        mgras_rows_dirty(s, first, last - first + 1);
     }
 }
 
