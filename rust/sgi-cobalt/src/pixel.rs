@@ -49,6 +49,24 @@ impl Depth {
     }
 }
 
+const DEPTH16_ONES: [u32; 8] = [0, 0x8000, 0xc000, 0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00];
+const DEPTH16_SHIFT: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 6];
+
+/// The linear value a 16-bit depth code stands for: three bits of leading
+/// ones and thirteen of mantissa, the table the driver reads depth back by.
+#[cfg(test)]
+pub fn depth16_decode(code: u32) -> u32 {
+    let e = (code >> 13 & 7) as usize;
+    DEPTH16_ONES[e] | (((code & 0x1fff) << 2) >> DEPTH16_SHIFT[e])
+}
+
+/// The code for a linear 16-bit depth, truncating what the band cannot hold.
+pub fn depth16_encode(linear: u32) -> u32 {
+    let e = DEPTH16_ONES.iter().rposition(|&o| linear >= o).unwrap_or(0);
+    let m = ((linear - DEPTH16_ONES[e]) << DEPTH16_SHIFT[e]) >> 2;
+    (e as u32) << 13 | m
+}
+
 /// The 16 logic operations, numbered as the GL enumerants after clear.
 pub fn rop(op: u32, s: u32, d: u32) -> u32 {
     match op & 15 {
@@ -191,6 +209,35 @@ mod tests {
         assert_eq!(pixel_to_test_word(0x0840, Depth::B16), 0x0808_0000);
         assert_eq!(test_mask(7), 0xffff_ff00);
         assert_eq!(test_mask(8), 0xff);
+    }
+
+    #[test]
+    fn depth16_decodes_the_driver_table() {
+        for (code, linear) in [
+            (0, 0),
+            (0x1fff, 0x7ffc),
+            (0x2000, 0x8000),
+            (0x7fff, 0xefff),
+            (0xa000, 0xf800),
+            (0xe000, 0xfe00),
+            (0xffff, 0xffff),
+        ] {
+            assert_eq!(depth16_decode(code), linear, "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn depth16_encode_truncates_and_never_reorders() {
+        let mut last = 0;
+        for linear in 0..=0xffff {
+            let code = depth16_encode(linear);
+            assert!(code >= last, "{linear:#x}");
+            let back = depth16_decode(code);
+            // The code the table decodes to the same value, from at or below it.
+            assert!(back <= linear && linear - back < 4, "{linear:#x}");
+            assert_eq!(depth16_decode(depth16_encode(back)), back);
+            last = code;
+        }
     }
 
     #[test]

@@ -22,11 +22,13 @@
 //!   stored in the colour buffer's own layout. 16-bit colour truncates.
 
 use crate::draw::{corner, dest, fault, origin, write_span, Dest};
+use crate::draw::{read_span, surface};
 use crate::engine::State;
 use crate::mem::Memory;
-use crate::pixel::{colour_to_pixel, Depth};
+use crate::pixel::{colour_to_pixel, compare, depth16_encode, Depth};
 use crate::regs::mode;
-use crate::rendering_engine::draw_mode as m;
+use crate::rendering_engine::{depth_test, draw_mode as m, sz_format};
+use crate::surface::Surface;
 
 /// What a draw skipped or ignored, as a key and message for the engine to log once.
 pub type Notes = Vec<(u32, &'static str)>;
@@ -41,11 +43,13 @@ pub struct Attr {
     pub st: (u32, u32),
 }
 
-/// A vertex in window space: x and y in 1/64 pixel, colour as red in the top byte.
+/// A vertex in window space: x and y in 1/64 pixel, depth as `z * 0x3fffffff`,
+/// colour as red in the top byte.
 #[derive(Clone, Copy, Debug)]
 struct Vertex {
     x: i64,
     y: i64,
+    z: u32,
     rgba: u32,
 }
 
@@ -58,7 +62,7 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 12] = [
+const IGNORED: [(u32, &str); 11] = [
     (1 << m::en_stencil_test::SHIFT, "stencil test"),
     (1 << m::en_depth_offset::SHIFT, "polygon offset"),
     (1 << m::en_color_mask::SHIFT, "partial colour write mask"),
@@ -70,7 +74,6 @@ const IGNORED: [(u32, &str); 12] = [
     (1 << m::en_texture::SHIFT, "texture"),
     (1 << m::en_second_color::SHIFT, "separate specular colour"),
     (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
-    (1 << m::en_depth_test::SHIFT, "depth test"),
 ];
 
 /// A colour of four floats as bytes, red in the top byte.
@@ -136,14 +139,59 @@ fn unpack(w: &[u32; 5]) -> Option<Vertex> {
     (w[4] == 1).then_some(Vertex {
         x: i64::from(w[0] as i32),
         y: i64::from(w[1] as i32),
+        z: w[2],
         rgba: w[3],
     })
+}
+
+/// The depth buffer's two layouts: 16 bits as a code (see `depth16_encode`),
+/// or 24 bits in the low three bytes of a word whose top byte is stencil.
+#[derive(Clone, Copy)]
+enum DepthFormat {
+    Code16,
+    Fixed24,
+}
+
+impl DepthFormat {
+    fn bytes(self) -> usize {
+        match self {
+            DepthFormat::Code16 => 2,
+            DepthFormat::Fixed24 => 4,
+        }
+    }
+
+    /// The depth a fragment compares and stores, from `z * 0x3fffffff`; the
+    /// same truncation the driver's clear values use.
+    fn fragment(self, z: u32) -> u32 {
+        match self {
+            DepthFormat::Code16 => depth16_encode(z >> 14),
+            DepthFormat::Fixed24 => z >> 6,
+        }
+    }
+
+    fn stored(self, word: u32) -> u32 {
+        match self {
+            DepthFormat::Code16 => word & 0xffff,
+            DepthFormat::Fixed24 => word & 0xff_ffff,
+        }
+    }
+
+    /// The word with its depth replaced, a stencil byte kept.
+    fn merge(self, word: u32, depth: u32) -> u32 {
+        match self {
+            DepthFormat::Code16 => depth,
+            DepthFormat::Fixed24 => word & 0xff00_0000 | depth,
+        }
+    }
 }
 
 /// Where the draw writes.
 struct Target<'a> {
     st: &'a State,
-    colour: Dest<'a>,
+    colour: Option<Dest<'a>>,
+    depth: Option<(Surface<'a>, DepthFormat)>,
+    test: bool,
+    write: bool,
 }
 
 impl<'a> Target<'a> {
@@ -154,24 +202,72 @@ impl<'a> Target<'a> {
                 notes.push((key, what));
             }
         }
-        let colour = dest(st, mem)?;
-        if colour.depth == Depth::B8 {
-            notes.push((0x8_0100, "3D drawing into an 8-bit buffer"));
-            return None;
-        }
-        Some(Target { st, colour })
+        let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
+            None
+        } else {
+            let d = dest(st, mem)?;
+            if d.depth == Depth::B8 {
+                notes.push((0x8_0100, "drawing into an 8-bit buffer"));
+                return None;
+            }
+            Some(d)
+        };
+        let (test, write) = (
+            st.mode & mode::DEPTH_TEST != 0,
+            st.mode & mode::DEPTH_WRITE != 0,
+        );
+        let depth = if test || write {
+            let found = depth_buffer(st);
+            if found.is_none() {
+                notes.push((0x8_0101, "depth test without a depth buffer"));
+            }
+            found
+        } else {
+            None
+        };
+        Some(Target {
+            st,
+            colour,
+            depth,
+            test,
+            write,
+        })
     }
 
-    /// Store one pixel; false if its tile is not backed.
-    fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, rgba: u32) -> bool {
+    /// Test and store one fragment; false if a tile is not backed.
+    fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, z: u32, rgba: u32) -> bool {
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
             return true;
         };
-        let d = &self.colour;
-        let flat = d.surf.is_flat();
+        let flat = self.colour.as_ref().is_some_and(|d| d.surf.is_flat());
         if !flat && !in_window(self.st, x as i32, y as i32) {
             return true;
         }
+        if let Some((surf, fmt)) = &self.depth {
+            let n = fmt.bytes();
+            let mut b = [0u8; 4];
+            if !read_span(mem, surf, x * n as u32, y, &mut b[..n]) {
+                return false;
+            }
+            let word = u32::from_le_bytes(b);
+            let frag = fmt.fragment(z);
+            let func = depth_test::func::get(self.st.depth_test);
+            if self.test && !compare(func, frag, fmt.stored(word)) {
+                return true;
+            }
+            if self.write
+                && !write_span(
+                    mem,
+                    surf,
+                    x * n as u32,
+                    y,
+                    &fmt.merge(word, frag).to_le_bytes()[..n],
+                )
+            {
+                return false;
+            }
+        }
+        let Some(d) = &self.colour else { return true };
         let mut b = [0u8; 4];
         d.depth.store(colour_to_pixel(rgba, d.depth), &mut b);
         write_span(
@@ -182,6 +278,21 @@ impl<'a> Target<'a> {
             &b[..d.depth.bytes()],
         )
     }
+}
+
+/// The depth buffer the descriptor word names; none if it is no format the
+/// model knows.
+fn depth_buffer(st: &State) -> Option<(Surface<'_>, DepthFormat)> {
+    let w = st.depth_fmt;
+    let fmt = match w >> 29 {
+        1 => DepthFormat::Code16,
+        6 => DepthFormat::Fixed24,
+        _ => return None,
+    };
+    Some((
+        surface(st, sz_format::desc_id::get(w) as usize, false)?,
+        fmt,
+    ))
 }
 
 /// Whether the window parameters let pixel `(x, y)` through.
@@ -235,6 +346,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[[u
                 let mix = |va: i64, vb: i64, vc: i64| {
                     w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
                 };
+                let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
                 let rgba = if smooth {
                     let ch = |sh: u32| {
                         let byte = |v: Vertex| i64::from(v.rgba >> sh & 0xff);
@@ -244,7 +356,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[[u
                 } else {
                     v2.rgba
                 };
-                if !target.pixel(mem, x, y, rgba) {
+                if !target.pixel(mem, x, y, z, rgba) {
                     fault(mem);
                     return;
                 }
