@@ -129,3 +129,95 @@ fn the_geometry_state_survives_export_and_import() {
     assert!(other.st == r.e.st);
     assert_eq!(other.st.viewport[0], f(320));
 }
+
+const H_LIGHT_MODE: u32 = 0x0526_0020;
+const H_LIGHT_BULK: u32 = 0x0526_0480;
+const H_AMB_DIFF_FRONT: u32 = 0x0666_a0e0;
+const H_DIFFUSE_FRONT: u32 = 0x06c6_d080;
+const H_DIFFUSE_BACK: u32 = 0x07a7_4080;
+const H_SPECULAR_FRONT: u32 = 0x0827_8080;
+const H_LIGHT_VEC: u32 = 0x09a9_00c0;
+const H_LIGHT_COL: u32 = 0x0ca9_6120;
+const H_LIGHT_SCALAR: u32 = 0x1129_f020;
+
+#[test]
+fn a_bulk_load_of_the_lighting_run_fills_each_register() {
+    let mut r = Rig::new();
+    let mut p = vec![H_LIGHT_BULK];
+    p.extend(100..136);
+    r.run(&p);
+    let s = &r.e.st;
+    assert_eq!(s.lt.to_vec(), (100..132).collect::<Vec<_>>());
+    // The last four words are the current colour, not a write of it.
+    assert_eq!((s.cur_colour, s.colour_float), ([132, 133, 134, 135], 0));
+}
+
+#[test]
+fn material_blocks_land_at_their_own_words() {
+    let mut r = Rig::new();
+    // Ambient then diffuse is one packet; the specular block takes its shininess.
+    r.run(&[H_LIGHT_MODE, 0x1e80_0000]);
+    r.run(&[H_AMB_DIFF_FRONT, 1, 2, 3, 4, 5, 6, 7]);
+    r.run(&[H_SPECULAR_FRONT, 8, 9, 10, 11]);
+    let s = &r.e.st;
+    assert_eq!(s.lt[0], 0x1e80_0000);
+    assert_eq!(s.lt[10..17], [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(s.lt[24..28], [8, 9, 10, 11]);
+    assert_eq!(s.lt[17..24], [0; 7]);
+}
+
+#[test]
+fn instance_one_on_a_diffuse_block_also_sets_that_sides_ambient_colour() {
+    let mut r = Rig::new();
+    r.run(&[H_AMB_DIFF_FRONT, 1, 2, 3, 4, 5, 6, 7]);
+    r.run(&[H_DIFFUSE_FRONT, 20, 21, 22, 23]);
+    assert_eq!(r.e.st.lt[10..17], [1, 2, 3, 20, 21, 22, 23]);
+    r.run(&[H_DIFFUSE_FRONT | 1, 30, 31, 32, 33]);
+    // The alpha stays with the diffuse colour; the back side is untouched.
+    assert_eq!(r.e.st.lt[10..17], [30, 31, 32, 30, 31, 32, 33]);
+    assert_eq!(r.e.st.lt[17..24], [0; 7]);
+    r.run(&[H_DIFFUSE_BACK | 1, 40, 41, 42, 43]);
+    assert_eq!(r.e.st.lt[17..24], [40, 41, 42, 40, 41, 42, 43]);
+}
+
+#[test]
+fn the_instance_picks_the_light_a_block_is_written_to() {
+    let mut r = Rig::new();
+    r.run(&[H_LIGHT_VEC | 2, 1, 2, 3, 4, 5, 6]);
+    r.run(&[H_LIGHT_COL | 2, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    r.run(&[H_LIGHT_SCALAR | 2, 99]);
+    r.run(&[H_LIGHT_VEC, 7, 8, 9, 10, 11, 12]);
+    let s = &r.e.st;
+    assert_eq!(s.lamp[2][..6], [1, 2, 3, 4, 5, 6]);
+    assert_eq!(s.lamp[2][6..15], [11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    assert_eq!(s.lamp[2][15], 99);
+    assert_eq!(s.lamp[0][..6], [7, 8, 9, 10, 11, 12]);
+    assert_eq!(s.lamp[1], [0; 16]);
+}
+
+#[test]
+fn the_per_vertex_and_fragment_registers_are_kept() {
+    let mut r = Rig::new();
+    r.run(&[0x19a8_5060, 1, 2, 3, 0x190b_1020, 4, 0x192b_2020, 5]);
+    r.run(&[0x922a_4020, 6, 0x928a_7040, 7, 8, 0x92ea_a020, 9]);
+    r.run(&[0x938a_f040, 10, 11]);
+    let s = &r.e.st;
+    assert_eq!(s.cur_normal, [1, 2, 3]);
+    assert_eq!((s.cur_second, s.cur_fog, s.fog_colour), (4, 5, 6));
+    assert_eq!((s.blend, s.cmask, s.stencil), ([7, 8], 9, [10, 11]));
+}
+
+#[test]
+fn the_lighting_state_survives_export_and_import() {
+    let mut r = Rig::new();
+    r.run(&[H_AMB_DIFF_FRONT, 1, 2, 3, 4, 5, 6, 7]);
+    r.run(&[H_LIGHT_VEC | 3, 1, 2, 3, 4, 5, 6]);
+    r.run(&[0x938a_f040, 10, 11, 0x19a8_5060, 1, 2, 3]);
+    let mut words = vec![0xfeed_f00d_u32; STATE_WORDS];
+    r.e.export(&mut words);
+    assert!(!words.contains(&0xfeed_f00d));
+    let mut other = Engine::new();
+    other.import(&words);
+    assert!(other.st == r.e.st);
+    assert_eq!(other.st.lamp[3][5], 6);
+}

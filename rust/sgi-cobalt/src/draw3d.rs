@@ -43,6 +43,12 @@ pub struct Attr {
     pub st: (u32, u32),
 }
 
+/// Words of a vertex in window space: x, y, depth, colour, back colour,
+/// secondary colour, fog value and a valid flag.
+pub const WIN: usize = 8;
+pub type Win = [u32; WIN];
+const VALID: usize = 7;
+
 /// A vertex in window space: x and y in 1/64 pixel, depth as `z * 0x3fffffff`,
 /// colour as red in the top byte.
 #[derive(Clone, Copy, Debug)]
@@ -82,13 +88,15 @@ pub fn pack_colour(c: [u32; 4]) -> u32 {
     byte(c[0]) << 24 | byte(c[1]) << 16 | byte(c[2]) << 8 | byte(c[3])
 }
 
-/// The vertex as the five words the engine holds: x, y, depth, colour, valid.
-/// Not valid where the coordinates cannot be placed.
-pub fn window(st: &State, a: &Attr, rgba: u32) -> [u32; 5] {
-    match place(st, a) {
-        Some([x, y, z]) => [x as u32, y as u32, z as u32, rgba, 1],
-        None => [0, 0, 0, rgba, 0],
+/// The vertex as the words the engine holds, the colours as given. Not valid
+/// where the coordinates cannot be placed.
+pub fn window(st: &State, a: &Attr, rgba: u32) -> Win {
+    let mut w = [0; WIN];
+    w[3] = rgba;
+    if let Some([x, y, z]) = place(st, a) {
+        (w[0], w[1], w[2], w[VALID]) = (x as u32, y as u32, z as u32, 1);
     }
+    w
 }
 
 fn place(st: &State, a: &Attr) -> Option<[i32; 3]> {
@@ -135,8 +143,8 @@ fn position(st: &State, a: &Attr) -> Option<[f32; 3]> {
     ])
 }
 
-fn unpack(w: &[u32; 5]) -> Option<Vertex> {
-    (w[4] == 1).then_some(Vertex {
+fn unpack(w: &Win) -> Option<Vertex> {
+    (w[VALID] == 1).then_some(Vertex {
         x: i64::from(w[0] as i32),
         y: i64::from(w[1] as i32),
         z: w[2],
@@ -315,7 +323,7 @@ fn ceil64(v: i64) -> i64 {
 
 /// Draw a triangle: its three vertices in assembly order, the last the one
 /// that gives a flat colour.
-pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[[u32; 5]; 3]) {
+pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Win; 3]) {
     let [Some(v0), Some(v1), Some(v2)] = tri.map(|w| unpack(&w)) else {
         return;
     };
@@ -403,7 +411,7 @@ fn line_notes(st: &State, notes: &mut Notes) {
 }
 
 /// A point: the pixel its vertex rounds to.
-pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[u32; 5]) {
+pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
     line_notes(st, notes);
     let Some(v) = unpack(w) else { return };
     let Some(target) = Target::new(st, mem, notes) else {
@@ -416,7 +424,7 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[u32; 5]
 
 /// A line one pixel wide, both end pixels included, with colour and depth
 /// interpolated along the longer axis. Flat shading takes the last vertex.
-pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[[u32; 5]; 2]) {
+pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2]) {
     line_notes(st, notes);
     let [Some(a), Some(b)] = w.map(|w| unpack(&w)) else {
         return;

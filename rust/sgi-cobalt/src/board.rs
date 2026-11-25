@@ -17,7 +17,7 @@ use crate::mem::{LogKind, Memory};
 
 const MAGIC: u32 = 0x5442_4f43;
 /// Version of the saved state; the shell's migration stream carries it.
-pub const STATE_VERSION: u32 = 2;
+pub const STATE_VERSION: u32 = 3;
 
 /// The engine's view of one call: guest memory through the bus path, the
 /// trace file and the log.

@@ -456,8 +456,9 @@ register, both tables and the vertices of a primitive in progress, and the
 window parameters, as one blob the engine writes and reads. The engine never
 runs between guest accesses, so a stream never holds a half-run node. The
 stream is version 3: the shell's own layout, with the engine's state version
-(2) beside the blob. The layouts before the engine moved behind the shared
-engine interface (versions 1 and 2) are refused.
+(3) beside the blob. The layouts before the engine moved behind the shared
+engine interface (versions 1 and 2) are refused, as is an engine state of an
+older version.
 
 Where the engine lives
 ======================

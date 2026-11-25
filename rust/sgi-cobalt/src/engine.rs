@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use crate::draw;
-use crate::draw3d::{self, Attr};
+use crate::draw3d::{self, Attr, WIN};
+use crate::light;
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::rendering_engine::{link_word, prim_mode};
@@ -45,6 +46,20 @@ pub struct State {
     /// not the colour register, was written last.
     pub cur_colour: [u32; 4],
     pub colour_float: u32,
+    /// The lighting run before the current colour: mode word, scene ambient,
+    /// the eight material blocks, as `light` indexes them.
+    pub lt: [u32; 32],
+    /// Each light's six vector words, nine colour words and scalar.
+    pub lamp: [[u32; 16]; 4],
+    /// The current normal, secondary colour and fog value, which a vertex
+    /// packet without its own takes.
+    pub cur_normal: [u32; 3],
+    pub cur_second: u32,
+    pub cur_fog: u32,
+    pub fog_colour: u32,
+    pub blend: [u32; 2],
+    pub cmask: u32,
+    pub stencil: [u32; 2],
     pub depth_fmt: u32,
     pub depth_test: u32,
     pub tex_param: [u32; 4],
@@ -67,15 +82,15 @@ pub struct State {
     /// How the primitive being assembled is drawn: 0 not decided, 1 by the
     /// 2D operations, 2 by the 3D path.
     pub route: u32,
-    /// The 3D vertices as x, y (1/64 pixel), depth, colour and a valid flag,
-    /// how many are held, and the triangles a strip has made.
-    pub v3: [[u32; 5]; 3],
+    /// The 3D vertices as `draw3d::win` lays them out, how many are held, and
+    /// the triangles a strip has made.
+    pub v3: [[u32; WIN]; 3],
     pub n3: u32,
     pub k3: u32,
 }
 
 /// Words a snapshot takes.
-pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56;
+pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9;
 
 impl State {
     fn new() -> State {
@@ -104,6 +119,15 @@ impl State {
             viewport: [0; 6],
             cur_colour: [0; 4],
             colour_float: 0,
+            lt: [0; 32],
+            lamp: [[0; 16]; 4],
+            cur_normal: [0; 3],
+            cur_second: 0,
+            cur_fog: 0,
+            fog_colour: 0,
+            blend: [0; 2],
+            cmask: 0,
+            stencil: [0; 2],
             depth_fmt: 0,
             depth_test: 0,
             tex_param: [0; 4],
@@ -121,7 +145,7 @@ impl State {
             last: [0; 4],
             have_last: false,
             route: 0,
-            v3: [[0; 5]; 3],
+            v3: [[0; WIN]; 3],
             n3: 0,
             k3: 0,
         }
@@ -154,11 +178,20 @@ impl State {
             &mut self.route,
             &mut self.n3,
             &mut self.k3,
+            &mut self.cur_second,
+            &mut self.cur_fog,
+            &mut self.fog_colour,
+            &mut self.cmask,
         ];
         v.extend(self.mvp.iter_mut());
         v.extend(self.nmat.iter_mut());
         v.extend(self.viewport.iter_mut());
         v.extend(self.cur_colour.iter_mut());
+        v.extend(self.lt.iter_mut());
+        v.extend(self.lamp.iter_mut().flatten());
+        v.extend(self.cur_normal.iter_mut());
+        v.extend(self.blend.iter_mut());
+        v.extend(self.stencil.iter_mut());
         v.extend(self.v3.iter_mut().flatten());
         v.extend(self.clip.iter_mut());
         v.extend(self.scissor.iter_mut());
@@ -697,6 +730,26 @@ impl Engine {
                 p1(&mut s.cur_colour);
                 s.colour_float = 1;
             }
+            a if addr::LIGHTING.contains(&a) => self.lighting(a, inst, p),
+            addr::LIGHT_VEC | addr::LIGHT_COL | addr::LIGHT_SCALAR => {
+                // The instance picks the light; each block ends where its own words do.
+                let (at, len) = match a {
+                    addr::LIGHT_VEC => (0, 6),
+                    addr::LIGHT_COL => (6, 9),
+                    _ => (15, 1),
+                };
+                let bank = &mut s.lamp[inst as usize & 3];
+                for (d, v) in bank[at..at + len].iter_mut().zip(p) {
+                    *d = *v;
+                }
+            }
+            addr::NORMAL => p1(&mut s.cur_normal),
+            addr::SECOND => s.cur_second = p.first().copied().unwrap_or(0),
+            addr::FOG_VALUE => s.cur_fog = p.first().copied().unwrap_or(0),
+            addr::FOG_COLOUR => s.fog_colour = p.first().copied().unwrap_or(0),
+            addr::BLEND => p1(&mut s.blend),
+            addr::COLOUR_MASK => s.cmask = p.first().copied().unwrap_or(0),
+            addr::STENCIL => p1(&mut s.stencil),
             addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
             addr::DEPTH_TEST => s.depth_test = p.first().copied().unwrap_or(0),
             addr::MODE => s.mode = p.first().copied().unwrap_or(0),
@@ -736,6 +789,31 @@ impl Engine {
                 i @ 26..=31 => s.viewport[i - 26] = *v,
                 i @ 32..=33 => s.bias[i - 32] = *v,
                 _ => {}
+            }
+        }
+    }
+
+    /// A write of the lighting run: payload dword `k` of a packet at `a` is
+    /// word `a - 0x029 + k`, the current colour's four words last.
+    fn lighting(&mut self, a: u32, inst: u32, p: &[u32]) {
+        let s = &mut self.st;
+        let first = (a - *addr::LIGHTING.start()) as usize;
+        for (k, v) in p.iter().enumerate() {
+            match first + k {
+                i @ 0..=31 => s.lt[i] = *v,
+                i @ 32..=35 => s.cur_colour[i - 32] = *v,
+                _ => {}
+            }
+        }
+        // Instance 1 on a diffuse block also sets that side's ambient colour.
+        let side = match a {
+            addr::DIFFUSE_FRONT => Some((light::word::AMBIENT_FRONT, light::word::DIFFUSE_FRONT)),
+            addr::DIFFUSE_BACK => Some((light::word::AMBIENT_BACK, light::word::DIFFUSE_BACK)),
+            _ => None,
+        };
+        if let (1, Some((amb, dif))) = (inst, side) {
+            for k in 0..3.min(p.len()) {
+                s.lt[amb + k] = s.lt[dif + k];
             }
         }
     }
