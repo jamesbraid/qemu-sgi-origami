@@ -415,7 +415,8 @@ glyphs, keep the 2D rules above.
 
 - A line is a row: one texel a pixel along the texture coordinates plus the
   bias, rounded down, from the first vertex up to but not including the last
-  (*inferred*; ``(s, t)`` of the first vertex at the first pixel). The driver
+  (*inferred*; ``(s, t)`` of the first vertex at the first pixel). The
+  coordinate is worked in Q16 as a triangle's is (*approximation*). The driver
   sends a row of the host image as one line of the destination's width. A line
   over 8192 pixels is not drawn and is logged once.
 - A triangle, which the driver sends two of for a rectangle copy with the

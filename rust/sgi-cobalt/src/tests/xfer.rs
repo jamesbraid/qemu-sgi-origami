@@ -387,3 +387,17 @@ fn a_triangle_wider_than_the_screen_is_logged_once_and_not_drawn() {
         assert_eq!(unimp_count(&r), usize::from(!drawn), "{w} {:?}", r.ram.log);
     }
 }
+
+#[test]
+fn a_line_rounds_its_texture_coordinate_to_q16_as_a_triangle_does() {
+    let mut r = rig();
+    r.put(4, 0, 0, 0x0101_0101);
+    r.put(4, 1, 0, 0x0202_0202);
+    let mut p = xfer(FMT32 | FRONT, FMT32 | FRONT, 0, &[], &[]);
+    // 0.49999997 is 32768 in Q16; with the bias it is texel 1, not 0.99999997 floored.
+    for (x, s) in [(4, 0.499_999_97f32), (5, 1.5)] {
+        p.extend([H_PORT_TEX, f(x), f(1), s.to_bits(), f(0)]);
+    }
+    r.run(&p);
+    assert_eq!(r.get(4, 4, 1), 0x0202_0202);
+}
