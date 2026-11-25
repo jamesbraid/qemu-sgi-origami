@@ -2250,6 +2250,9 @@ static void test_migration_query_mode(void)
 
     migration_start(&m, "migrate-query");
     flash_enter_query(m.from, LOCAL);
+    /* A read before the load leaves the destination's part in read array. */
+    g_assert_cmphex(qtest_readq(m.to, PRIMARY + 0x1e0000), ==,
+                    0x1111111111111111ULL);
     migration_run(&m);
     g_assert_cmphex(qtest_readw(m.to, PRIMARY + QUERY_READ(0x10)), ==, 'Q');
     g_assert_cmphex(qtest_readw(m.to, PRIMARY + QUERY_READ(0x13)), ==, 0x0002);

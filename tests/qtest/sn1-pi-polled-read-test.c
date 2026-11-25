@@ -136,7 +136,7 @@ static void emit_finish(Program *p, uint16_t mark)
     emit_branch(p, OPC_BEQ, R_ZERO, R_ZERO, self);
 }
 
-static char *write_prom(const uint8_t *image)
+static char *write_image(const uint8_t *image, size_t size)
 {
     g_autoptr(GError) error = NULL;
     char *path = NULL;
@@ -145,9 +145,14 @@ static char *write_prom(const uint8_t *image)
     fd = g_file_open_tmp("sn1-pi-polled-read-XXXXXX.bin", &path, &error);
     g_assert_no_error(error);
     g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(write(fd, image, PROM_SIZE), ==, (ssize_t)PROM_SIZE);
+    g_assert_cmpint(write(fd, image, size), ==, (ssize_t)size);
     g_assert_cmpint(close(fd), ==, 0);
     return path;
+}
+
+static char *write_prom(const uint8_t *image)
+{
+    return write_image(image, PROM_SIZE);
 }
 
 static QTestState *start(const char *prom, unsigned int cpus)
@@ -448,6 +453,71 @@ static void test_prom_phase_wait_stays_off_the_lock(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/* The PROM's self-copy: read-array reads take no lock and return the data. */
+#define FLASH_IMAGE_SIZE (16 * 1024 * 1024)
+#define FLASH_DATA 0x100000
+#define FLASH_WORD UINT64_C(0x0123456789abcdef)
+#define FLASH_MARK 0xf1
+
+static void test_flash_read_stays_off_the_lock(void)
+{
+    g_autofree uint8_t *image = g_malloc0(FLASH_IMAGE_SIZE);
+    g_autofree char *path = NULL;
+    g_autofree char *quoted = NULL;
+    Program p = { .image = image };
+    unsigned int idle, loop;
+    uint64_t locks;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    stq_be_p(image + FLASH_DATA, FLASH_WORD);
+    emit_prologue(&p);
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 2));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    /* t1: the local boot space, uncached attribute 0 (the Hub space). */
+    emit(&p, mips_lui(R_T1, 0x9000));
+    emit(&p, mips_dsll32(R_T1, R_T1));
+    emit(&p, mips_lui(R_T3, (0x18000000 + FLASH_DATA) >> 16));
+    emit(&p, mips_daddu(R_T1, R_T1, R_T3));
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit_li(&p, R_T7, POLLED_READS);
+    loop = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0));
+    emit(&p, mips_daddiu(R_T7, R_T7, -1));
+    emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
+    emit(&p, mips_sd(R_T6, R_T2, MAILBOX_WORD));
+    emit_finish(&p, FLASH_MARK);
+
+    path = write_image(image, FLASH_IMAGE_SIZE);
+    quoted = g_shell_quote(path);
+    s = qtest_initf("-M origin300 -cpu R14000 -smp 2 -m 512M "
+                    "-drive if=pflash,file=%s,format=raw "
+                    "-accel tcg,thread=multi -no-shutdown -S", quoted);
+    qtest_writeq(s, SN1_MD_MEMORY_CONFIG, SN1_MD_INSTALLED_PAIR0);
+    g_free(qtest_hmp(s, "sync-profile on"));
+    g_free(qtest_hmp(s, "sync-profile reset"));
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, FLASH_MARK);
+    locks = bql_acquisitions(s);
+    g_test_message("big-lock acquisitions over %u boot-flash reads: %"
+                   PRIu64, POLLED_READS, locks);
+    g_assert_cmpuint(locks, <, POLLED_READS / 10);
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + MAILBOX_WORD), ==,
+                    FLASH_WORD);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
 /* A posted pair's reader of the other interface's counter keeps the lock. */
 #define BEDROCK_LB UINT64_C(0x600000)
 #define LB_SCRATCH 0x8000 /* t1; scratch 1 is at 8 */
@@ -566,6 +636,8 @@ int main(int argc, char **argv)
                    test_pending_mailbox_orders_the_word);
     qtest_add_func("sn1/pi-polled-read/prom-phase-wait-stays-off-the-lock",
                    test_prom_phase_wait_stays_off_the_lock);
+    qtest_add_func("sn1/pi-polled-read/boot-flash-read-stays-off-the-lock",
+                   test_flash_read_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/cross-interface-counter-keeps-the-lock",
                    test_cross_interface_counter_keeps_the_lock);
     return g_test_run();

@@ -33,7 +33,9 @@
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
 
 /* AMD-compatible unlock cycles, as flash word addresses. */
@@ -125,12 +127,21 @@ static MemTxResult flash_read(void *opaque, hwaddr offset, uint64_t *value,
         *value = 0;
         return MEMTX_ERROR;
     }
+
+    /* In read array a part answers its stored bytes and changes no state. */
+    if (qatomic_load_acquire(&s->array[position])) {
+        *value = ldn_be_p(s->storage[position] + part, size);
+        return MEMTX_OK;
+    }
+
+    BQL_LOCK_GUARD();
     switch (size) {
     case 1:
     case 2:
     case 4:
-        return memory_region_dispatch_read(part_mmio, part, value,
-                                           size_memop(size) | MO_BE, attrs);
+        result = memory_region_dispatch_read(part_mmio, part, value,
+                                             size_memop(size) | MO_BE, attrs);
+        break;
     case 8:
         /* The flash answers at most four bytes per cycle. */
         high = low = 0;
@@ -139,10 +150,14 @@ static MemTxResult flash_read(void *opaque, hwaddr offset, uint64_t *value,
         result |= memory_region_dispatch_read(part_mmio, part + 4, &low,
                                               MO_32 | MO_BE, attrs);
         *value = (high << 32) | (uint32_t)low;
-        return result;
+        break;
     default:
         g_assert_not_reached();
     }
+    /* A read can end a command; see whether the part is back in read array. */
+    qatomic_store_release(&s->array[position],
+                          memory_region_is_romd(part_mmio));
+    return result;
 }
 
 static MemTxResult flash_write(void *opaque, hwaddr offset, uint64_t value,
@@ -154,6 +169,7 @@ static MemTxResult flash_write(void *opaque, hwaddr offset, uint64_t value,
     hwaddr within;
     MemTxResult result;
 
+    BQL_LOCK_GUARD();
     if (size != 8) {
         qemu_log_mask(LOG_UNIMP, "sgi-bedrock-flash: %s boot space: %u-byte "
                       "write of 0x%" PRIx64 " at 0x%" HWADDR_PRIx " is "
@@ -200,6 +216,8 @@ static MemTxResult flash_write(void *opaque, hwaddr offset, uint64_t value,
         return MEMTX_ERROR;
     }
 
+    /* The BQL release orders this before a later command changes the bytes. */
+    qatomic_set(&s->array[position], false);
     /* The store at 4n above a position carries that part's word at byte n. */
     result = memory_region_dispatch_write(s->flash_mmio[position], within >> 2,
                                           value, MO_16 | MO_BE, attrs);
@@ -231,6 +249,17 @@ static const MemoryRegionOps flash_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
+/* Each part restored its own mode; the next locked read picks it up. */
+static int flash_post_load(void *opaque, int version_id)
+{
+    SGIBedrockFlashState *s = opaque;
+
+    for (unsigned i = 0; i < SGI_BEDROCK_FLASH_POSITIONS; i++) {
+        qatomic_set(&s->array[i], false);
+    }
+    return 0;
+}
+
 /*
  * Every byte, command and mode belongs to the CFI device, which brings its
  * own migration state and its own reset to
@@ -240,6 +269,7 @@ static const VMStateDescription vmstate_flash = {
     .name = TYPE_SGI_BEDROCK_FLASH,
     .version_id = 1,
     .minimum_version_id = 1,
+    .post_load = flash_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_END_OF_LIST()
     },
@@ -310,6 +340,7 @@ static void flash_realize(DeviceState *dev, Error **errp)
          * enabled, every command-mode switch rebuilt all address spaces.
          */
         memory_region_set_enabled(s->flash_mmio[i], false);
+        s->storage[i] = memory_region_get_ram_ptr(s->flash_mmio[i]);
     }
 }
 
@@ -337,6 +368,8 @@ static void flash_init(Object *obj)
         memory_region_init_io(&s->window[i].mmio, obj, &flash_ops,
                               &s->window[i], name,
                               SGI_BEDROCK_FLASH_WINDOW_SIZE);
+        /* The PROM copies itself out through here on every node at once. */
+        memory_region_enable_lockless_io(&s->window[i].mmio);
         sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->window[i].mmio);
     }
 }
