@@ -149,32 +149,36 @@ the two causes tell apart in hardware is *unknown*).
 
 A start at an unowned node raises no cause: the engine waits there and runs
 the node once its owner bit is set, with no further register write. The
-drivers expect this (*inferred*, software expectation): the stop handler
-restarts the engine at the unowned node it stopped at, and the OpenGL driver
-closes its next node with a plain store and asks for no restart unless the
-node before it carried the interrupt flag. Under SGI's OpenGL driver on
-Windows 2000 and NT 4.0 the guest froze with the engine waiting at a node
-the driver had closed in memory (*observed*). The model looks at the waiting
-node's link word again every 100 microseconds of virtual time; how often the
-hardware looks, and what the idle count in ``exec_ctl`` bits 10:0 does, are
-*unknown*, and the period is an *approximation*. A context dump write or a
-write to ``exec_ctl`` ends the wait. A doorbell that finds the node still
-unowned stops the engine with cause bit 29 instead (*inferred*): the miniport
-rings it from its timer, and when suspending a node, only while the node in
-the engine has no interrupt-flagged work left, and its stop handler is what
-switches to the next ready node. Without that stop, Quake II and a GL
-program that exits without drawing froze with the miniport ringing the
-doorbell a hundred times a second and display driver nodes waiting
-(*observed*). A doorbell to an engine that has stopped, after an
-interrupt flag or the idle cause, does nothing until software starts it
-again (*inferred*). The miniport rings it while its stop handler has not yet
-run, and that handler retires one queued item of the resource manager's
-node for every stop it sees; running a second node on the doorbell gave a
-second stop with nothing queued, and Windows 2000 (Quake II) and NT 4.0
-(GL test 1) stopped with STOP 0xA in the miniport (*observed*). The sync
-flag is not a stop:
-it orders earlier writes before the node's result, which the model gives by
-finishing each node before the next (*approximation*; the drivers send it
+drivers expect this (*software expectation*): the stop handler restarts the
+engine at the unowned node it stopped at, and the OpenGL driver closes its next
+node with a plain store and asks for no restart unless the node before it
+carried the interrupt flag. A model that did not look again froze the guest
+under SGI's OpenGL driver on Windows 2000 and NT 4.0, with the engine waiting
+at a node the driver had closed in memory; that shows the drivers need the
+look, not how the hardware makes it. The model looks at the waiting node's link
+word again every 100 microseconds of virtual time at first and less often
+after a long wait (see Model limits); how often the hardware looks, and what
+the idle count in ``exec_ctl`` bits 10:0 does, are *unknown*, and the
+period is an *approximation*. A context dump write or a write to ``exec_ctl``
+ends the wait (*inferred*: the driver reads the dump's cause bit 31 as "saved
+and stopped", and a start names a new position). A doorbell that finds the
+node still unowned stops the engine with cause bit 29 instead (*inferred*). The
+miniport rings the doorbell from three places (*software expectation*): when
+work is appended to a node, which happens before its stop handler has run;
+from its timer; and when suspending a node, only while the node in the engine
+has no interrupt-flagged work left. Its stop handler is what switches to the
+next ready node. A model with no such stop left Quake II and a GL program that
+exits without drawing frozen, with the miniport ringing the doorbell a hundred
+times a second and display driver nodes waiting; that shows the miniport needs
+an answer to the ring (*software expectation*). A doorbell to an engine that
+has stopped, after an interrupt flag or the idle cause, does nothing until
+software starts it again (*inferred*). The stop handler retires one queued item
+of the resource manager's node for every stop it sees (*software expectation*).
+A model that ran a second node on the doorbell gave a second stop with nothing
+queued, and Windows 2000 (Quake II) and NT 4.0 (GL test 1) stopped with STOP
+0xA in the miniport, so the model ignores a doorbell to a stopped engine. The
+sync flag is not a stop: it orders earlier writes before the node's result,
+which the model gives by finishing each node before the next (*approximation*; the drivers send it
 alone only from the occlusion-query routines, which neither wait nor restart
 the ring, and what hardware does with it is *unknown*). The readings are in
 the cobalt repository, commit ``a984c3f``.
