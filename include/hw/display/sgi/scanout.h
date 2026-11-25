@@ -183,6 +183,13 @@ typedef struct SGIScanout {
     int32_t cursor_drawn_first, cursor_drawn_last;
 
     SGIScanoutGpu *gpu;         /* sgi_scanout_set_gpu(), or NULL */
+    /* A GPU family's CPU frame read back off the main loop, until done. */
+    bool rb_busy;
+    bool rb_console;            /* a console update waits for it */
+    bool rb_again;              /* ... and asked after it began */
+    bool rb_marked;             /* a line was marked during it, any thread */
+    bool rb_extra;              /* it is the one more read for rb_again */
+    void (*rb_finish)(void *opaque); /* the deferred sample's rest */
     struct SGIScanoutOverlay *overlay; /* scanout-overlay.h, or NULL */
 } SGIScanout;
 

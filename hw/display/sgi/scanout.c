@@ -169,6 +169,9 @@ void sgi_scanout_invalidate(SGIScanout *s, int first, int count)
     if (first > last) {
         return;
     }
+    if (qatomic_read(&s->rb_busy)) {
+        qatomic_set(&s->rb_marked, true);
+    }
     /* Its GPU frames are drawn from marks of their own, never from dirty. */
     if (s->gpu) {
         if (s->gpu->ops->damaged) {
@@ -934,9 +937,72 @@ static void sgi_scanout_gfx_invalidate(void *opaque)
     sgi_scanout_invalidate_all(opaque);
 }
 
+static bool sgi_scanout_rb_start(SGIScanout *s);
+
+/* The frame is read: the sample that waited resumes, then the console. */
+static void sgi_scanout_rb_done(void *opaque)
+{
+    SGIScanout *s = opaque;
+    void (*finish)(void *) = s->rb_finish;
+    bool again = s->rb_again && qatomic_read(&s->rb_marked) && !s->rb_extra;
+
+    qatomic_set(&s->rb_busy, false);
+    s->rb_finish = NULL;
+    if (finish) {
+        dshm_head_sample_resume(s->dshm, finish, s);
+    }
+    if (s->rb_console) {
+        sgi_scanout_resolve_dirty(s);
+        s->rb_again = false;
+        s->rb_extra = false;
+        /* A draw during the read, after a request: one more read, no more. */
+        if (again) {
+            sgi_scanout_invalidate_all(s);
+            if (sgi_scanout_rb_start(s)) {
+                s->rb_extra = true;
+                return;
+            }
+        }
+        s->rb_console = false;
+        qemu_console_hw_update_done(s->con);
+    }
+}
+
+/* Read the frame back on the family's own thread; false: nothing to read. */
+static bool sgi_scanout_rb_start(SGIScanout *s)
+{
+    bool started;
+
+    /* Busy and unmarked before the snapshot, so a later mark is not lost. */
+    qatomic_set(&s->rb_busy, true);
+    qatomic_set(&s->rb_marked, false);
+    started = s->ops->pre_update_async(s->opaque, sgi_scanout_rb_done, s);
+    qatomic_set(&s->rb_busy, started);
+    return started;
+}
+
+/* A GPU family's frame is read back without the main loop waiting. */
+static bool sgi_scanout_rb_ok(SGIScanout *s)
+{
+    return s->gpu && s->ops->pre_update_async;
+}
+
 static bool sgi_scanout_gfx_update(void *opaque)
 {
-    sgi_scanout_update(opaque);
+    SGIScanout *s = opaque;
+
+    if (sgi_scanout_rb_ok(s)) {
+        if (s->rb_busy) {
+            s->rb_console = s->rb_again = true;
+            return false;
+        }
+        sgi_scanout_overlay_pull(s);
+        if (sgi_scanout_rb_start(s)) {
+            s->rb_console = true;
+            return false;
+        }
+    }
+    sgi_scanout_update(s);
     return true;
 }
 
@@ -1024,17 +1090,15 @@ static void sgi_scanout_gpu_done(void *opaque, bool ok)
 }
 
 /* A sample with a GPU board: marks, shared-memory lines, then the image. */
-static void sgi_scanout_gpu_sample(SGIScanout *s)
+static void sgi_scanout_gpu_sample_rest(void *opaque)
 {
+    SGIScanout *s = opaque;
     SGIScanoutGpu *g = s->gpu;
     SGIScanoutGpuJob *job;
     uint32_t id;
 
-    if (g->ops->pre_sample) {
-        g->ops->pre_sample(g->opaque, dshm_head_cpu_wanted(s->dshm),
-                           dshm_head_gpu_wanted(s->dshm));
-    } else if (s->ops->pre_update) {
-        s->ops->pre_update(s->opaque);
+    if (!g) {
+        return;
     }
     id = dshm_head_sample_marks_gpu(s->dshm, sgi_scanout_dshm_resolve, s);
     if (!id) {
@@ -1049,6 +1113,28 @@ static void sgi_scanout_gpu_sample(SGIScanout *s)
         g_free(job);
         dshm_head_gpu_abort(s->dshm, id);
     }
+}
+
+static void sgi_scanout_gpu_sample(SGIScanout *s)
+{
+    SGIScanoutGpu *g = s->gpu;
+    bool cpu = dshm_head_cpu_wanted(s->dshm);
+    bool gpu = dshm_head_gpu_wanted(s->dshm);
+
+    if (g->ops->pre_sample) {
+        if (cpu && sgi_scanout_rb_ok(s) &&
+            (s->rb_busy || sgi_scanout_rb_start(s))) {
+            /* The lent image follows the CPU frame, read back meanwhile. */
+            g->ops->pre_sample(g->opaque, false, gpu);
+            s->rb_finish = sgi_scanout_gpu_sample_rest;
+            dshm_head_sample_defer(s->dshm);
+            return;
+        }
+        g->ops->pre_sample(g->opaque, cpu, gpu);
+    } else if (s->ops->pre_update) {
+        s->ops->pre_update(s->opaque);
+    }
+    sgi_scanout_gpu_sample_rest(s);
 }
 
 static void sgi_scanout_dshm_composed(void *opaque)
@@ -1067,8 +1153,15 @@ static void sgi_scanout_dshm_sample(void *opaque)
         sgi_scanout_gpu_sample(s);
         return;
     }
-    if (s->ops->pre_update_async &&
-        s->ops->pre_update_async(s->opaque, sgi_scanout_dshm_composed, s)) {
+    if (sgi_scanout_rb_ok(s)) {
+        if (s->rb_busy || sgi_scanout_rb_start(s)) {
+            s->rb_finish = sgi_scanout_resolve_dirty;
+            dshm_head_sample_defer(s->dshm);
+            return;
+        }
+    } else if (s->ops->pre_update_async &&
+               s->ops->pre_update_async(s->opaque, sgi_scanout_dshm_composed,
+                                        s)) {
         dshm_head_sample_defer(s->dshm);
         return;
     }

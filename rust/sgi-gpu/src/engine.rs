@@ -128,6 +128,8 @@ pub struct SgiGpuEngineLend {
     frames: AtomicU64,
     /// A compose failed and none has worked since: one message per run of failures.
     failing: bool,
+    /// The buffer `readback` composes into.
+    readback: Option<Arc<wgpu::Buffer>>,
 }
 
 /// What the engine says of head 0 through `f`, or None once the engine is detached.
@@ -180,12 +182,42 @@ impl SgiGpuEngineLend {
         let queued = self.worker.run(compose_job("engine lend", done, opaque, move || if dev.fence_wait(fence) { Ok(()) } else { Err("the GPU did not finish the frame".into()) }));
         queued.then_some(generation)
     }
+
+    /// Compose into a private buffer, then read it into `out` on the worker, behind any lend job.
+    /// `size` is the picture's; false if there is none or it exceeds `cap`.
+    fn readback(&mut self, out: Raw<u32>, cap: usize, size: &mut (u32, u32), done: DoneFn, opaque: Raw<c_void>) -> bool {
+        let Some((w, h)) = self.size() else { return false };
+        *size = (w, h);
+        let words = w as usize * h as usize;
+        let Some(gpu) = self.gpu.gpu() else { return false };
+        if words == 0 || words > cap {
+            return false;
+        }
+        let bytes = words as u64 * 4;
+        if self.readback.as_ref().is_none_or(|b| b.size() < bytes) {
+            self.readback = Some(Arc::new(gpu.buffer("engine readback", bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)));
+        }
+        let buf = Arc::clone(self.readback.as_ref().expect("set above"));
+        match with_engine(self, |e| e.compose_into(&*buf, w)) {
+            Some(Ok(Some(got))) if got == (w, h) => {}
+            Some(Err(e)) => {
+                eprintln!("sgi-gpu: engine readback: {e:?}");
+                return false;
+            }
+            _ => return false,
+        }
+        self.worker.run(compose_job("engine readback", done, opaque, move || {
+            // SAFETY: the shell keeps `out` for `cap` words until `done` has run.
+            let dst = unsafe { std::slice::from_raw_parts_mut(out.get().cast::<u8>(), bytes as usize) };
+            gpu.read(&buf, &[(0, bytes)], dst)
+        }))
+    }
 }
 
 fn lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu, kind: Kind) -> *mut SgiGpuEngineLend {
     let Some(dev) = from_c(gpu) else { return std::ptr::null_mut() };
     match Worker::new("sgi-gpu lend") {
-        Ok(worker) => Box::into_raw(Box::new(SgiGpuEngineLend { gpu: dev, engine: Raw(engine), kind, worker, frames: AtomicU64::new(0), failing: false })),
+        Ok(worker) => Box::into_raw(Box::new(SgiGpuEngineLend { gpu: dev, engine: Raw(engine), kind, worker, frames: AtomicU64::new(0), failing: false, readback: None })),
         Err(e) => {
             eprintln!("sgi-gpu: engine lend: {e}");
             std::ptr::null_mut()
@@ -296,6 +328,20 @@ pub unsafe extern "C" fn sgi_gpu_engine_lend_compose(l: *mut SgiGpuEngineLend, f
     }
 }
 
+/// Read the engine's picture, as the CPU scan-out makes it, into `out` (`cap` words) on the worker; `done`
+/// runs there. False: nothing queued, and `*w`, `*h` say the size.
+///
+/// # Safety
+/// All pointers are live; `out` stays until `done` ran, and no other readback runs meanwhile.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_engine_lend_readback(l: *mut SgiGpuEngineLend, out: *mut u32, cap: usize, w: *mut u32, h: *mut u32, done: DoneFn, opaque: *mut c_void) -> bool {
+    let (Some(l), false, false, false) = (unsafe { l.as_mut() }, out.is_null(), w.is_null(), h.is_null()) else { return false };
+    let mut size = (0, 0);
+    let queued = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.readback(Raw(out), cap, &mut size, done, Raw(opaque)))).unwrap_or(false);
+    unsafe { (*w, *h) = size };
+    queued
+}
+
 /// Frames composed for display images since the glue was made.
 ///
 /// # Safety
@@ -392,7 +438,7 @@ mod tests {
         let handle = unsafe { sgi_kona::ffi::new_on(&cfg, &host, Arc::clone(&gpu), loss) };
         assert!(!handle.is_null());
         assert_eq!(unsafe { iris_engine_write(handle, 0, 32, 1) }, IRIS_ENGINE_OK, "write: {}", fault_text(handle));
-        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Kona, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
+        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Kona, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false, readback: None };
         refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
         lend.engine = Raw(std::ptr::null_mut());
         unsafe { iris_engine_free(handle) };
@@ -412,7 +458,7 @@ mod tests {
         let cfg = IrisMgrasConfig { common, board: 0, flags: 0, jit: -1, bdvers: [0; 2], cmap_rev: [0; 2], ge_revision: 0, pp1_revision: 0 };
         let handle = unsafe { sgi_mgras::ffi::new_on(&cfg, &host, Arc::clone(&gpu), loss) };
         assert!(!handle.is_null());
-        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Mgras, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
+        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Mgras, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false, readback: None };
         refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
         lend.engine = Raw(std::ptr::null_mut());
         unsafe { iris_engine_free(handle) };
@@ -441,7 +487,7 @@ mod tests {
             word(&mut engine, v);
         }
         let handle = build(|| Some(engine));
-        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Vpro, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
+        let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Vpro, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false, readback: None };
         refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
         lend.engine = Raw(std::ptr::null_mut());
         unsafe { sgi_engine::ffi::iris_engine_free(handle) };

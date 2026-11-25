@@ -950,6 +950,11 @@ void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),
     h->in_sample = true;
     finish(opaque);
     h->sample_open = false;
+    if (h->gpu_pending) {
+        /* The finish drew a GPU image: its end ends the sample. */
+        h->in_sample = false;
+        return;
+    }
     if (h->completed_seq != h->sample_seq) {
         finish_sample(h);
     }
