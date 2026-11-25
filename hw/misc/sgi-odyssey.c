@@ -709,8 +709,15 @@ static void odyssey_pre_update(void *opaque)
     s->wide_stale = true;
     trace_sgi_odyssey_scanout("cpu", w, h);
     odyssey_show_size(s, w, h);
-    /* Still drawing: the next update composes what it has drawn since. */
-    s->frame_dirty = odyssey_busy(s);
+    /*
+     * Still drawing: mark the picture after this sample, as a store does. Not
+     * when stopped: there is no retrace then, so the sample would come at once.
+     */
+    s->frame_dirty = false;
+    if (runstate_is_running() && odyssey_busy(s)) {
+        qatomic_set(&s->change_pending, true);
+        qemu_bh_schedule(s->change_bh);
+    }
     sgi_head_work_leave();
 }
 
@@ -921,6 +928,8 @@ static void odyssey_vm_state(void *opaque, bool running, RunState state)
         }
         odyssey_resume(s);
         odyssey_pump(s, false);
+        /* A compose while stopped left no mark (pre_update): mark once now. */
+        odyssey_frame_changed(s);
         return;
     }
     /* A worker still drawing would write after migration's last RAM pass. */
