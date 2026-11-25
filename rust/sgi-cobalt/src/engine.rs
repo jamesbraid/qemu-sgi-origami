@@ -883,15 +883,20 @@ impl Engine {
     /// Assemble a triangle, line or point from 3D vertices.
     fn vertex3<M: Memory>(&mut self, mem: &mut M, v: &Attr) {
         let s = &mut self.st;
-        let rgba = match v.colour {
-            Some(c) => draw3d::pack_colour(c),
-            None if s.colour_float != 0 => draw3d::pack_colour(s.cur_colour),
-            None => s.colour,
+        let mut notes = draw3d::Notes::new();
+        let (rgba, back) = if light::lit(s) {
+            light::shade(s, v, &mut notes)
+        } else {
+            let c = match v.colour {
+                Some(c) => draw3d::pack_colour(c),
+                None if s.colour_float != 0 => draw3d::pack_colour(s.cur_colour),
+                None => s.colour,
+            };
+            (c, c)
         };
-        let w = draw3d::window(s, v, rgba);
+        let w = draw3d::window(s, v, rgba, back);
         let ty = prim_mode::prim_type::get(s.prim);
         let n = s.n3 as usize;
-        let mut notes = draw3d::Notes::new();
         match ty {
             prim::TRIANGLES | prim::STRIP | prim::FAN => {
                 if n < 3 {
@@ -1025,9 +1030,7 @@ fn parse_vertex(a: u32, inst: u32, p: &[u32]) -> Attr {
         &p[k - n..k]
     };
     let colour = (inst & 2 != 0).then(|| <[u32; 4]>::try_from(take(4)).unwrap_or_default());
-    if inst & 4 != 0 {
-        take(3);
-    }
+    let normal = (inst & 4 != 0).then(|| <[u32; 3]>::try_from(take(3)).unwrap_or_default());
     let w = (inst & 16 != 0).then(|| take(1)[0]);
     let [x, y] = take(2) else { unreachable!() };
     let z = (a == addr::PORT_B).then(|| take(1)[0]);
@@ -1043,6 +1046,7 @@ fn parse_vertex(a: u32, inst: u32, p: &[u32]) -> Attr {
         z,
         w,
         colour,
+        normal,
         st,
     }
 }
