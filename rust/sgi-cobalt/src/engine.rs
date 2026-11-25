@@ -711,7 +711,7 @@ impl Engine {
             }
         };
         match a {
-            a if addr::GEOMETRY.contains(&a) => self.geometry(a, p),
+            a if addr::GEOMETRY.contains(&a) => self.geometry(mem, a, p),
             addr::LINE_REPEAT => s.line_repeat = p.first().copied().unwrap_or(0),
             addr::LINE_PATTERN => s.line_pattern = p.first().copied().unwrap_or(0),
             addr::POLY_STIPPLE => p1(&mut s.poly_stipple),
@@ -779,8 +779,9 @@ impl Engine {
 
     /// A write of the geometry run: payload dword `k` of a packet at `a` is
     /// word `a - 1 + k` of draw flags, matrices, viewport and bias.
-    fn geometry(&mut self, a: u32, p: &[u32]) {
+    fn geometry<M: Memory>(&mut self, mem: &mut M, a: u32, p: &[u32]) {
         let s = &mut self.st;
+        let mut past = false;
         for (k, v) in p.iter().enumerate() {
             match a as usize - 1 + k {
                 0 => s.xform = *v,
@@ -788,8 +789,13 @@ impl Engine {
                 i @ 17..=25 => s.nmat[i - 17] = *v,
                 i @ 26..=31 => s.viewport[i - 26] = *v,
                 i @ 32..=33 => s.bias[i - 32] = *v,
-                _ => {}
+                _ => past = true,
             }
+        }
+        if past {
+            let msg =
+                "sgi-cobalt-engine: words of a geometry packet past the bias are not modelled";
+            self.unimp(mem, 0x9_0000, msg);
         }
     }
 

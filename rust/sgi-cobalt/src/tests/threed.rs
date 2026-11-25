@@ -28,6 +28,20 @@ fn a_bulk_load_of_the_geometry_run_fills_each_register() {
 }
 
 #[test]
+fn words_of_a_geometry_load_past_the_bias_are_logged_once() {
+    let mut r = Rig::new();
+    let mut p = vec![H_GEOMETRY];
+    p.extend(0..34);
+    // A bulk packet that is too long, twice.
+    let mut long = vec![0x0021_0460];
+    long.extend(0..35);
+    p.extend(&long);
+    p.extend(&long);
+    r.run(&p);
+    assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}
+
+#[test]
 fn single_blocks_of_the_run_land_at_their_own_words() {
     let mut r = Rig::new();
     let p = [
