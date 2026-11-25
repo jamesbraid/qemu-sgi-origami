@@ -310,7 +310,8 @@ static const uint8_t slab_reply[2][15] = {
 /* The node's L1 link answers the slab its SH_SCRATCH2 carries. */
 static void test_l1_link_matches_the_slab(void)
 {
-    QTestState *qts = qtest_init("-machine x-sn2-node-test,with-l1=on");
+    QTestState *qts = qtest_init("-machine x-sn2-node-test,nasids=0:2,"
+                                 "with-l1=on");
 
     for (unsigned k = 0; k < 2; k++) {
         uint64_t window = SHUB_WINDOW(k);
@@ -696,12 +697,50 @@ static void test_shub2_realize_refusals(void)
                       "sgi-sn2-node: address-mode 5 is above 4");
     check_start_fails("address-mode=2",
                       "address-mode is for sgi-shub2");
-    check_start_fails("shub-type=sgi-shub2,with-l1=on",
-                      "an sgi-shub2 node has no L1 link yet");
     check_start_fails("shub-type=sgi-shub3", "shub-type sgi-shub3 is not "
                       "supported");
     check_start_fails("shub-type=sgi-shub2,image-size=13631488",
                       "does not fit the 12 MiB reset window");
+}
+
+/* The test L1 has two links; the third node's slab has none. */
+static void test_shub2_l1_without_a_link_is_refused(void)
+{
+    check_start_fails("shub-type=sgi-shub2,with-l1=on",
+                      "the L1 has no link for slab 2");
+}
+
+#define SHUB2_L1_TX 0x10038000ULL
+#define SHUB2_L1_RX 0x10038100ULL
+#define SHUB2_L1_RX_STATUS 0x10038180ULL
+
+/* A SHub 2 node's word link reaches the L1 link of its slab. */
+static void test_shub2_l1_word_link(void)
+{
+    QTestState *qts = qtest_init("-machine x-sn2-node-test,nasids=0:2,"
+                                 "shub-type=sgi-shub2,with-l1=on");
+    uint64_t base = SHUB_WINDOW(1);
+    uint8_t request[16], reply[16];
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+    /* The slab request, padded with the frame flag to two words. */
+    memset(request, 0x7e, sizeof(request));
+    memcpy(request, slab_request, sizeof(slab_request));
+    for (unsigned i = 0; i < sizeof(request); i += 8) {
+        qtest_writeq(qts, base + SHUB2_L1_TX, ldq_le_p(request + i));
+    }
+    for (unsigned i = 0; i < sizeof(reply); i += 8) {
+        while (!qtest_readq(qts, base + SHUB2_L1_RX_STATUS)) {
+            g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+            g_usleep(1000);
+        }
+        stq_le_p(reply + i, qtest_readq(qts, base + SHUB2_L1_RX));
+        qtest_writeq(qts, base + SHUB2_L1_RX_STATUS, 0);
+    }
+    /* Node 1's word link is link 1: its reply names slab 1. */
+    g_assert_cmpmem(reply, sizeof(slab_reply[1]), slab_reply[1],
+                    sizeof(slab_reply[1]));
+    qtest_quit(qts);
 }
 
 /* The 12 MiB image answers at 0xff400000, read-only; below it nothing. */
@@ -994,6 +1033,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sn2-node/shub2/nasid-range", test_shub2_nasid_range);
     qtest_add_func("/sgi-sn2-node/shub2/realize-refusals",
                    test_shub2_realize_refusals);
+    qtest_add_func("/sgi-sn2-node/shub2/l1-without-a-link",
+                   test_shub2_l1_without_a_link_is_refused);
+    qtest_add_func("/sgi-sn2-node/shub2/l1-word-link",
+                   test_shub2_l1_word_link);
     qtest_add_func("/sgi-sn2-node/shub2/reset-window", test_shub2_reset_window);
     qtest_add_func("/sgi-sn2-node/shub2/short-image",
                    test_shub2_short_image_is_erased_past_its_end);

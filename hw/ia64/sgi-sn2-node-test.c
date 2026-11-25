@@ -144,7 +144,7 @@ static void sn2_test_init(MachineState *machine)
     cpus = g_strsplit(st->cpus ? st->cpus : "1:0:0:0", ":",
                       -1);
     if (st->l1) {
-        /* One brick L1 with a link for each of the first two nodes. */
+        /* One brick L1 with two links: a third node has no link of its slab. */
         l1 = qdev_new(TYPE_SGI_L1_SN2);
         object_property_add_child(OBJECT(machine), "l1", OBJECT(l1));
         qdev_prop_set_uint32(l1, "links", 2);
@@ -203,7 +203,7 @@ static void sn2_test_init(MachineState *machine)
         qdev_prop_set_uint32(dev, "rack", 1);
         qdev_prop_set_uint32(dev, "bay", 1);
         qdev_prop_set_uint32(dev, "slab", k);
-        if (l1 && k < 2) {
+        if (l1) {
             object_property_set_link(OBJECT(dev), "l1", OBJECT(l1),
                                      &error_abort);
         }
