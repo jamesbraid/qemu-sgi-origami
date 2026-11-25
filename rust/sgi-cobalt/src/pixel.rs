@@ -192,6 +192,48 @@ pub fn test_mask(enables: u32) -> u32 {
     m
 }
 
+/// A stored texel of type `ty` (the texture type field) as red, green, blue
+/// and alpha bytes; none for a type with no layout in the readings. Narrow
+/// channels are widened by bit replication.
+pub fn texel_to_rgba(ty: u32, w: u32) -> Option<[u8; 4]> {
+    let (w5, w4) = (|v: u32| (v << 3 | v >> 2) as u8, |v: u32| (v * 17) as u8);
+    let (lo, hi) = (w as u8, (w >> 8) as u8);
+    Some(match ty {
+        2 => [
+            w5(w >> 11 & 31),
+            w5(w >> 6 & 31),
+            w5(w >> 1 & 31),
+            [0, 255][w as usize & 1],
+        ],
+        3 => [
+            w4(w >> 12 & 15),
+            w4(w >> 8 & 15),
+            w4(w >> 4 & 15),
+            w4(w & 15),
+        ],
+        4 => w.to_be_bytes(),
+        5 => w.to_le_bytes(),
+        6 => [lo, lo, lo, 255],
+        7 => [lo, lo, lo, hi],
+        8 => [lo; 4],
+        _ => return None,
+    })
+}
+
+/// The pixel word of a colour buffer of type `ty`: 5551 with alpha in bit 0,
+/// 4444, or 32 bits with red in the top byte (type 4) or at the lowest
+/// address (type 5). Narrow channels truncate.
+pub fn rgba_to_texel(ty: u32, [r, g, b, a]: [u8; 4]) -> Option<u32> {
+    let (r, g, b, a) = (u32::from(r), u32::from(g), u32::from(b), u32::from(a));
+    Some(match ty {
+        2 => (r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | a >> 7,
+        3 => (r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | a >> 4,
+        4 => r << 24 | g << 16 | b << 8 | a,
+        5 => a << 24 | b << 16 | g << 8 | r,
+        _ => return None,
+    })
+}
+
 /// The comparison functions, numbered as the GL enumerants after never.
 pub fn compare(func: u32, a: u32, b: u32) -> bool {
     match func & 7 {

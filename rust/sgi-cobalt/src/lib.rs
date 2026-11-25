@@ -15,6 +15,7 @@ mod regs;
 mod rendering_engine;
 pub mod replay;
 mod surface;
+mod xfer;
 
 #[cfg(test)]
 mod conformance;

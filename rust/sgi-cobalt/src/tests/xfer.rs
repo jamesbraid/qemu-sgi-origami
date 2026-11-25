@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Pixel transfers: draw, read and copy through the texture path, pinned by
+//! words from an independent restatement of the arithmetic.
+
+use super::*;
+
+const HOST: u64 = 0x90_0000;
+const H_CMAT: u32 = 0x944c_42c0;
+const H_MASK: u32 = 0x92ea_a020;
+const XFER: u32 = mode::TEXTURE | mode::PIXEL_XFER;
+const MATRIX: u32 = mode::COLOUR_MATRIX;
+/// A linear host texture of the given type and depth, descriptor 11.
+const fn host_tex(ty: u32, depth: u32) -> u32 {
+    0x8000_0000 | ty << 27 | depth << 25 | 11 << 19
+}
+const fn host_dest(ty: u32, depth: u32) -> u32 {
+    host_tex(ty, depth)
+}
+
+fn rig() -> Rig {
+    let mut r = Rig::new();
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, HOST >> 12);
+    r.set_tlb(42, (HOST >> 12) + 1);
+    r
+}
+
+/// A transfer into `dst` of `lines` (`x0, x1, y, s0, s1, t`), from `src`.
+fn xfer(dst: u32, src: u32, mode: u32, extra: &[u32], lines: &[[i32; 6]]) -> Vec<u32> {
+    let mut p = vec![H_FORMAT, dst, H_MODE, mode | XFER, H_TEX, src, 0, 0, 0];
+    p.extend(extra);
+    p.extend([
+        H_BIAS,
+        0.5f32.to_bits(),
+        0.5f32.to_bits(),
+        H_PRIM,
+        0x2000_8000,
+    ]);
+    for [x0, x1, y, s0, s1, t] in lines {
+        p.extend([H_PORT_TEX, f(*x0), f(*y), f(*s0), f(*t)]);
+        p.extend([H_PORT_TEX, f(*x1), f(*y), f(*s1), f(*t)]);
+    }
+    p
+}
+
+fn put_host(r: &mut Rig, offset: usize, bytes: &[u8]) {
+    let at = HOST as usize + offset;
+    r.ram.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn matrix(rows: [[f32; 5]; 4]) -> Vec<u32> {
+    let mut p = vec![H_CMAT];
+    p.extend(rows.iter().flatten().map(|v| v.to_bits()));
+    p.extend([0, u32::MAX]);
+    p
+}
+
+#[test]
+fn a_draw_reads_the_hosts_byte_order_and_the_matrix_rearranges_channels() {
+    let swap = matrix([
+        [0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0, 0.0],
+    ]);
+    for (mode, extra, want) in [
+        (0, &[][..], [0x1122_3344, 0x1020_3040]),
+        (MATRIX, &swap[..], [0x3322_1144, 0x3020_1040]),
+    ] {
+        let mut r = rig();
+        put_host(&mut r, 0, &[0x11, 0x22, 0x33, 0x44, 0x10, 0x20, 0x30, 0x40]);
+        r.run(&xfer(
+            FMT32 | FRONT,
+            host_tex(5, 2),
+            mode,
+            extra,
+            &[[4, 6, 1, 0, 2, 0]],
+        ));
+        assert_eq!(
+            [r.get(4, 4, 1), r.get(4, 5, 1), r.get(4, 6, 1)],
+            [want[0], want[1], 0]
+        );
+        assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+    }
+}
+
+#[test]
+fn the_matrix_is_q16_rounded_half_up_and_clamped_to_a_byte() {
+    let luma = matrix([
+        [0.299, 0.587, 0.114, 0.0, 0.0],
+        [0.299, 0.587, 0.114, 0.0, 0.0],
+        [0.299, 0.587, 0.114, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0, 0.0],
+    ]);
+    let scale = matrix([
+        [2.0, 0.0, 0.0, 0.0, -0.25],
+        [0.0, 2.0, 0.0, 0.0, -0.25],
+        [0.0, 0.0, 2.0, 0.0, -0.25],
+        [0.0, 0.0, 0.0, 1.0, 0.0],
+    ]);
+    // 0.4803902 is 31482.85 in Q16: 255 of it is 123 rounded, 122 floored.
+    let third = matrix([
+        [0.480_390_2, 0.0, 0.0, 0.0, 0.0],
+        [0.0; 5],
+        [0.0; 5],
+        [0.0; 5],
+    ]);
+    for (m, src, want) in [
+        (&third, [0xffff_ffff, 0x0000_00ffu32], [0x7b00_0000, 0]),
+        (
+            &luma,
+            [0xff80_40ff, 0x1020_3040u32],
+            [0x9f9f_9fff, 0x1d1d_1d40],
+        ),
+        (
+            &scale,
+            [0x40c0_8020, 0x10f0_0080],
+            [0x40ff_c020, 0x00ff_0080],
+        ),
+    ] {
+        let mut r = rig();
+        for (i, w) in src.iter().enumerate() {
+            put_host(&mut r, 4 * i, &w.to_le_bytes());
+        }
+        r.run(&xfer(
+            FMT32 | FRONT,
+            host_tex(4, 2),
+            MATRIX,
+            m,
+            &[[0, 2, 0, 0, 2, 0]],
+        ));
+        assert_eq!([r.get(4, 0, 0), r.get(4, 1, 0)], want);
+    }
+}
+
+#[test]
+fn colours_convert_between_the_16_bit_and_32_bit_layouts() {
+    let mut r = rig();
+    put_host(&mut r, 0, &[0x1f, 0xf8, 0xfe, 0x07]);
+    put_host(&mut r, 2048, &0xff80_40a0u32.to_le_bytes());
+    let mut p = xfer(FMT32 | FRONT, host_tex(2, 1), 0, &[], &[[0, 2, 0, 0, 2, 0]]);
+    // The second line takes a 32-bit host pixel into a 16-bit screen row.
+    p.extend(xfer(
+        FMT16 | FRONT,
+        host_tex(4, 2),
+        0,
+        &[],
+        &[[0, 1, 2, 0, 1, 1]],
+    ));
+    // 4444 into a 5551 screen is converted, not copied.
+    put_host(&mut r, 4096, &[0xa5, 0xf0]);
+    p.extend(xfer(
+        FMT16 | FRONT,
+        host_tex(3, 1),
+        0,
+        &[],
+        &[[0, 1, 3, 0, 1, 2]],
+    ));
+    r.run(&p);
+    assert_eq!([r.get(4, 0, 0), r.get(4, 1, 0)], [0xff00_7bff, 0x00ff_ff00]);
+    assert_eq!([r.get(2, 0, 2), r.get(2, 0, 3)], [0xfc11, 0xf82a]);
+}
+
+#[test]
+fn a_read_converts_to_the_hosts_layout_and_depth_words_come_back_raw() {
+    let mut r = rig();
+    r.put(4, 4, 20, 0xaabb_ccdd);
+    r.run(&xfer(
+        host_dest(5, 2),
+        FMT32 | FRONT,
+        0,
+        &[],
+        &[[0, 1, 0, 4, 5, 20]],
+    ));
+    assert_eq!(
+        &r.ram.bytes[HOST as usize..][..4],
+        &[0xaa, 0xbb, 0xcc, 0xdd]
+    );
+    // A 24-bit depth word keeps its stencil byte, a 16-bit one its code.
+    for (i, w) in [0x8012_3456u32, 0x01ff_ffff].iter().enumerate() {
+        let at = TEXTURE as usize + 4 * i;
+        r.ram.bytes[at..at + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    r.run(&xfer(
+        host_dest(10, 2),
+        10 << 27 | 2 << 25 | 12 << 19,
+        0,
+        &[],
+        &[[0, 2, 1, 0, 2, 0]],
+    ));
+    assert_eq!(
+        &r.ram.bytes[HOST as usize + 2048..][..8],
+        &[0x56, 0x34, 0x12, 0x80, 0xff, 0xff, 0xff, 0x01]
+    );
+    r.run(&xfer(
+        host_dest(9, 1),
+        9 << 27 | 1 << 25 | 12 << 19,
+        0,
+        &[],
+        &[[0, 2, 2, 0, 2, 0]],
+    ));
+    assert_eq!(
+        &r.ram.bytes[HOST as usize + 4096..][..4],
+        &[0x56, 0x34, 0x12, 0x80]
+    );
+    assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
+
+#[test]
+fn a_draw_to_the_depth_buffer_keeps_the_stencil_byte_the_colour_mask_spares() {
+    let mut r = rig();
+    put_host(&mut r, 0, &0x00ab_cdefu32.to_le_bytes());
+    r.ram.bytes[TEXTURE as usize..][..4].copy_from_slice(&0x8000_0001u32.to_le_bytes());
+    let extra = [H_MASK, 0x00ff_ffff];
+    r.run(&xfer(
+        FMT32 | 12 << 19,
+        host_tex(10, 2),
+        mode::COLOUR_MASK,
+        &extra,
+        &[[0, 1, 0, 0, 1, 0]],
+    ));
+    assert_eq!(
+        &r.ram.bytes[TEXTURE as usize..][..4],
+        &0x80ab_cdefu32.to_le_bytes()
+    );
+}
+
+#[test]
+fn three_byte_passes_under_colour_masks_build_rgb_pixels() {
+    let mut r = rig();
+    put_host(&mut r, 0, &[10, 20, 30, 40, 50, 60]);
+    let mut p = vec![];
+    for (mask, s) in [(0xff00_0000u32, 0), (0x00ff_0000, 1), (0x0000_ffff, 2)] {
+        let extra = [H_MASK, mask];
+        p.extend(xfer(
+            FMT32 | FRONT,
+            host_tex(8, 0),
+            mode::COLOUR_MASK,
+            &extra,
+            &[[0, 2, 0, s, s + 6, 0]],
+        ));
+    }
+    r.run(&p);
+    assert_eq!([r.get(4, 0, 0), r.get(4, 1, 0)], [0x0a14_1e1e, 0x2832_3c3c]);
+}
+
+#[test]
+fn a_copy_of_two_triangles_covers_each_pixel_once_and_no_more() {
+    let mut r = rig();
+    for y in 0..4u64 {
+        for x in 0..6u64 {
+            r.put(4, 2 + x, 3 + y, 0x0101_0101 * (1 + 6 * y as u32 + x as u32));
+        }
+    }
+    // XOR twice would undo a pixel, so a pixel both triangles take shows as 0.
+    let mut p = vec![
+        H_FORMAT,
+        FMT32 | FRONT,
+        H_LOGIC,
+        6 << 28,
+        H_MODE,
+        XFER | mode::LOGIC_OP,
+    ];
+    p.extend([
+        H_TEX,
+        FMT32 | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0.5f32.to_bits(),
+        0.5f32.to_bits(),
+    ]);
+    p.extend([H_PRIM, 3 << 29]);
+    for (x, y) in [(0, 0), (6, 0), (6, 4), (0, 0), (6, 4), (0, 4)] {
+        p.extend([H_PORT_TEX, f(12 + x), f(9 + y), f(2 + x), f(3 + y)]);
+    }
+    r.run(&p);
+    for y in 0..5u64 {
+        for x in 0..7u64 {
+            let want = if x < 6 && y < 4 {
+                0x0101_0101 * (1 + 6 * y as u32 + x as u32)
+            } else {
+                0
+            };
+            assert_eq!(r.get(4, 12 + x, 9 + y), want, "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn an_unmodelled_source_type_is_logged_once_and_draws_nothing() {
+    let mut r = rig();
+    put_host(&mut r, 0, &[1, 2, 3, 4]);
+    let line = [[0, 1, 0, 0, 1, 0]; 2];
+    r.run(&xfer(FMT32 | FRONT, host_tex(14, 1), 0, &[], &line));
+    // Raw depth words need a buffer of their own depth.
+    r.run(&xfer(FMT32 | FRONT, host_tex(9, 1), 0, &[], &line));
+    assert_eq!((r.get(4, 0, 0), unimp_count(&r)), (0, 1), "{:?}", r.ram.log);
+}
+
+#[test]
+fn a_vertical_line_steps_down_the_screen() {
+    let mut r = rig();
+    put_host(&mut r, 0, &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+    let mut p = xfer(FMT32 | FRONT, host_tex(5, 2), 0, &[], &[]);
+    // From (3, 2) to (3, 5), reading texels 0 to 2: the end texel is not read.
+    p.extend([
+        H_PORT_TEX,
+        f(3),
+        f(2),
+        f(0),
+        f(0),
+        H_PORT_TEX,
+        f(3),
+        f(5),
+        f(3),
+        f(0),
+    ]);
+    r.run(&p);
+    let got: Vec<u32> = (2..6).map(|y| r.get(4, 3, y)).collect();
+    assert_eq!(got, [0x0100_0000, 0x0200_0000, 0x0300_0000, 0]);
+}
+
+#[test]
+fn a_scaled_copy_takes_the_floor_of_the_coordinate_plus_the_bias() {
+    let mut r = rig();
+    for x in 0..3u64 {
+        r.put(4, x, 0, 0x0101_0101 * (x as u32 + 1));
+    }
+    // Four pixels over two texels: the coordinate runs 0, 0.5, 1, 1.5 at their sample points.
+    let mut p = vec![H_FORMAT, FMT32 | FRONT, H_MODE, XFER];
+    p.extend([
+        H_TEX,
+        FMT32 | FRONT,
+        0,
+        0,
+        0,
+        H_BIAS,
+        0.5f32.to_bits(),
+        0.5f32.to_bits(),
+    ]);
+    p.extend([H_PRIM, 3 << 29]);
+    for (x, y, s) in [
+        (0, 0, 0.0f32),
+        (4, 0, 2.0),
+        (4, 1, 2.0),
+        (0, 0, 0.0),
+        (4, 1, 2.0),
+        (0, 1, 0.0),
+    ] {
+        p.extend([H_PORT_TEX, f(8 + x), f(4 + y), s.to_bits(), f(0)]);
+    }
+    r.run(&p);
+    let got: Vec<u32> = (0..4).map(|x| r.get(4, 8 + x, 4)).collect();
+    assert_eq!(got, [0x0101_0101, 0x0202_0202, 0x0202_0202, 0x0303_0303]);
+}

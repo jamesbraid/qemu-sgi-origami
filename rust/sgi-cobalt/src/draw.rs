@@ -30,9 +30,6 @@ type Vertex = [u32; 4];
 /// Something a draw skipped, for the engine to log once: a key and a message.
 pub type Skipped = Option<(u32, &'static str)>;
 
-/// Longest textured line drawn, so wild coordinates cannot stall the host.
-const MAX_TEXEL_LINE: u32 = 8192;
-
 pub(crate) struct Dest<'a> {
     pub surf: Surface<'a>,
     pub depth: Depth,
@@ -124,7 +121,7 @@ fn coord(bits: u32) -> i32 {
     f32::from_bits(bits).round() as i32
 }
 
-fn xy(st: &State, v: &Vertex) -> (i32, i32) {
+pub(crate) fn xy(st: &State, v: &Vertex) -> (i32, i32) {
     let (ox, oy) = origin(st);
     (
         coord(v[0]).saturating_add(ox),
@@ -291,66 +288,9 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, v: &Vertex) {
     put_pixel(st, mem, x, y, foreground(st, d.depth));
 }
 
-/// A line in pixel transfer mode: a texel a pixel along the texture
-/// coordinates, the end pixel left out; the driver reads the screen this way.
-fn texel_line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Skipped {
-    let d = dest(st, mem)?;
-    let f = st.tex_param[0];
-    let sdepth = Depth::from_field(texgen_format::buf_depth::get(f));
-    if sdepth != Some(d.depth) || !matches!(texgen_format::tex_type::get(f), 0 | 2 | 4) {
-        return Some((
-            0x7_0000,
-            "sgi-cobalt-engine: texture format is not modelled",
-        ));
-    }
-    let sb = d.depth.bytes();
-    let Some(source) = surface(
-        st,
-        texgen_format::desc_id::get(f) as usize,
-        texgen_format::linear::get(f) != 0,
-    ) else {
-        fault(mem);
-        return None;
-    };
-    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
-    let n = x1.abs_diff(x0).max(y1.abs_diff(y0));
-    if n > MAX_TEXEL_LINE {
-        return Some((
-            0x7_0001,
-            "sgi-cobalt-engine: a textured line over 8192 pixels is not drawn",
-        ));
-    }
-    let n = n as i32;
-    let at = |a: u32, b: u32, bias: u32, k: i32| {
-        let (a, b) = (f64::from(f32::from_bits(a)), f64::from(f32::from_bits(b)));
-        (a + (b - a) * f64::from(k) / f64::from(n) + f64::from(f32::from_bits(bias))).floor() as i32
-    };
-    let mut cell = [0u8; 4];
-    for k in 0..n {
-        let (tx, ty) = (
-            at(v0[2], v1[2], st.bias[0], k),
-            at(v0[3], v1[3], st.bias[1], k),
-        );
-        let (Ok(tx), Ok(ty)) = (u32::try_from(tx), u32::try_from(ty)) else {
-            continue;
-        };
-        let Some(byte) = tx.checked_mul(sb as u32) else {
-            continue;
-        };
-        if read_span(mem, &source, byte, ty, &mut cell[..sb]) {
-            let (x, y) = (x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n);
-            put_pixel(st, mem, x, y, d.depth.load(&cell[..sb]));
-        }
-    }
-    None
-}
-
 /// A line one pixel wide, both ends included. The line stipple gives each
 /// pixel along it the foreground or, when opaque, the background colour.
 pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Skipped {
-    if st.mode & mode::TEXTURE != 0 && st.mode & mode::PIXEL_XFER != 0 {
-        return texel_line(st, mem, v0, v1);
-    }
     let d = dest(st, mem)?;
     let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
     let fg = foreground(st, d.depth);

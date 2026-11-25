@@ -87,6 +87,7 @@ pub mod addr {
     pub const COLOUR_MASK: u32 = 0x497;
     pub const STENCIL: u32 = 0x49c;
     pub const TEX_PARAM: u32 = 0x49e;
+    pub const COLOUR_MATRIX: u32 = 0x4a2;
     pub const CHAIN: u32 = 0x4b8;
     pub const TEX_ID: u32 = 0x4ba;
     pub const WINDOW_PARAMS: u32 = 0x4c1;
@@ -103,6 +104,7 @@ pub mod mode {
 
     pub const LOGIC_OP: u32 = 1 << f::en_logic_op::SHIFT;
     pub const COLOUR_TEST: u32 = 1 << f::en_color_test::SHIFT;
+    pub const COLOUR_MATRIX: u32 = 1 << f::en_color_matrix::SHIFT;
     pub const PIXEL_XFER: u32 = 1 << f::en_pixel_xfer::SHIFT;
     pub const TEXTURE: u32 = 1 << f::en_texture::SHIFT;
     pub const OPAQUE_STIPPLE: u32 = 1 << f::en_opaq_stipple::SHIFT;

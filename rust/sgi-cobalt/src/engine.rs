@@ -10,6 +10,7 @@ use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::rendering_engine::{link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
+use crate::xfer;
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
 /// ring that never reaches an unowned node.
@@ -67,6 +68,8 @@ pub struct State {
     pub key: [u32; 2],
     pub logic: u32,
     pub bias: [u32; 2],
+    /// The colour matrix packet: four rows of coefficients and bias, then the clamp bounds.
+    pub cmat: [u32; 22],
     pub poly_stipple: [u32; 2],
     pub line_pattern: u32,
     pub line_repeat: u32,
@@ -90,7 +93,7 @@ pub struct State {
 }
 
 /// Words a snapshot takes.
-pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9;
+pub const STATE_WORDS: usize = TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22;
 
 impl State {
     fn new() -> State {
@@ -135,6 +138,7 @@ impl State {
             key: [0; 2],
             logic: 0,
             bias: [0; 2],
+            cmat: [0; 22],
             poly_stipple: [0; 2],
             line_pattern: 0,
             line_repeat: 0,
@@ -199,6 +203,7 @@ impl State {
         v.extend(self.tex_env.iter_mut());
         v.extend(self.key.iter_mut());
         v.extend(self.bias.iter_mut());
+        v.extend(self.cmat.iter_mut());
         v.extend(self.poly_stipple.iter_mut());
         v
     }
@@ -760,6 +765,7 @@ impl Engine {
             addr::COLOUR_TEST => p1(&mut s.key),
             addr::LOGIC_OP => s.logic = p.first().copied().unwrap_or(0),
             addr::TEX_PARAM => p1(&mut s.tex_param),
+            addr::COLOUR_MATRIX => p1(&mut s.cmat),
             addr::CHAIN => {
                 s.chain_next = p.first().copied().unwrap_or(s.chain_next);
                 s.chain_this = p.get(1).copied().unwrap_or(s.chain_this);
@@ -843,15 +849,25 @@ impl Engine {
                 if self.st.nverts == 2 {
                     self.st.nverts = 0;
                     let [v0, v1] = [self.st.verts[0], self.st.verts[1]];
-                    let skipped = draw::line(&self.st, mem, &v0, &v1);
-                    self.skipped(mem, skipped);
+                    self.line2(mem, &v0, &v1);
+                }
+            }
+            prim::TRIANGLES if self.transfer() => {
+                let n = self.st.nverts as usize;
+                self.st.verts[n] = v;
+                self.st.nverts += 1;
+                if self.st.nverts == 3 {
+                    self.st.nverts = 0;
+                    let [v0, v1, v2] = [self.st.verts[0], self.st.verts[1], self.st.verts[2]];
+                    let mut notes = draw3d::Notes::new();
+                    xfer::triangle(&self.st, mem, &mut notes, &[v0, v1, v2]);
+                    self.xfer_notes(mem, notes);
                 }
             }
             prim::LINE_STRIP => {
                 if self.st.have_last {
                     let last = self.st.last;
-                    let skipped = draw::line(&self.st, mem, &last, &v);
-                    self.skipped(mem, skipped);
+                    self.line2(mem, &last, &v);
                 }
                 self.st.last = v;
                 self.st.have_last = true;
@@ -871,6 +887,28 @@ impl Engine {
                 let msg = format!("sgi-cobalt-engine: primitive type {ty} is not modelled");
                 self.unimp(mem, 0x3_0000 + ty, &msg);
             }
+        }
+    }
+
+    /// Whether the primitive is a pixel transfer: the texture path with bit 19.
+    fn transfer(&self) -> bool {
+        self.st.mode & mode::PIXEL_XFER != 0 && self.st.mode & mode::TEXTURE != 0
+    }
+
+    fn line2<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) {
+        if self.transfer() {
+            let mut notes = draw3d::Notes::new();
+            xfer::line(&self.st, mem, &mut notes, a, b);
+            return self.xfer_notes(mem, notes);
+        }
+        let skipped = draw::line(&self.st, mem, a, b);
+        self.skipped(mem, skipped);
+    }
+
+    fn xfer_notes<M: Memory>(&mut self, mem: &mut M, notes: draw3d::Notes) {
+        for (key, what) in notes {
+            let msg = format!("sgi-cobalt-engine: pixel transfer {what} is not modelled");
+            self.unimp(mem, key, &msg);
         }
     }
 

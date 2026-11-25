@@ -1610,3 +1610,4 @@ mod light;
 mod lines;
 mod raster;
 mod threed;
+mod xfer;

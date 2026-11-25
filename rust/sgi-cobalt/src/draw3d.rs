@@ -53,12 +53,14 @@ struct Vertex {
     fog: u32,
 }
 
-/// A fragment before the per-fragment tests.
-struct Frag {
-    z: u32,
-    rgba: u32,
-    sec: u32,
-    fog: u32,
+/// A fragment before the per-fragment tests. A pixel transfer carries the
+/// pixel word it stores, which blending replaces.
+pub(crate) struct Frag {
+    pub z: u32,
+    pub rgba: u32,
+    pub sec: u32,
+    pub fog: u32,
+    pub raw: Option<u32>,
 }
 
 /// The depth range of a window z of 1.0.
@@ -115,10 +117,6 @@ pub fn window(st: &State, a: &Attr, rgba: u32, back: u32) -> Win {
 fn place(st: &State, a: &Attr) -> Option<[i32; 3]> {
     let [x, y, z] = position(st, a)?;
     let (ox, oy) = origin(st);
-    let snap = |v: f32, o: i32| {
-        let s = (f64::from(v) * 64.0 + 0.5).floor();
-        (s.abs() <= LIMIT * 64.0).then(|| s as i32 + o * 64)
-    };
     let z = f64::from(z);
     z.is_finite().then_some(())?;
     Some([
@@ -126,6 +124,13 @@ fn place(st: &State, a: &Attr) -> Option<[i32; 3]> {
         snap(y, oy)?,
         (z.clamp(0.0, 1.0) * Z_ONE) as i32,
     ])
+}
+
+/// A window coordinate in 1/64 pixel, rounded half up, plus the origin; none
+/// beyond the model's limit.
+pub(crate) fn snap(v: f32, o: i32) -> Option<i32> {
+    let s = (f64::from(v) * 64.0 + 0.5).floor();
+    (s.abs() <= LIMIT * 64.0).then(|| s as i32 + o * 64)
 }
 
 /// Window x, y and z before the origin; none for a vertex behind the eye.
@@ -208,10 +213,11 @@ impl DepthFormat {
     }
 }
 
-/// Where the draw writes.
-struct Target<'a> {
+/// Where the draw writes. A pixel transfer takes the colour stages only.
+pub(crate) struct Target<'a> {
     st: &'a State,
-    colour: Option<Dest<'a>>,
+    xfer: bool,
+    pub(crate) colour: Option<Dest<'a>>,
     depth: Option<(Surface<'a>, DepthFormat)>,
     test: bool,
     write: bool,
@@ -232,28 +238,39 @@ struct Target<'a> {
 }
 
 impl<'a> Target<'a> {
-    fn new<M: Memory>(st: &'a State, mem: &mut M, notes: &mut Notes) -> Option<Target<'a>> {
+    pub(crate) fn new<M: Memory>(
+        st: &'a State,
+        mem: &mut M,
+        notes: &mut Notes,
+        xfer: bool,
+    ) -> Option<Target<'a>> {
         for (bit, what) in IGNORED {
-            if st.mode & bit != 0 {
+            if st.mode & bit != 0 && !xfer {
                 let key = 0x8_0000 + bit.trailing_zeros();
                 notes.push((key, what));
             }
+        }
+        // Draw-pixels keeps the context's depth, stencil and fog bits; a transfer's
+        // lines carry no depth to test.
+        let beyond = mode::DEPTH_TEST | mode::STENCIL_TEST | mode::FOG;
+        if xfer && st.mode & beyond != 0 {
+            notes.push((0x8_0500, "depth, stencil and fog tests"));
         }
         let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
             None
         } else {
             let d = dest(st, mem)?;
-            if d.depth == Depth::B8 {
+            if d.depth == Depth::B8 && !xfer {
                 notes.push((0x8_0100, "drawing into an 8-bit buffer"));
                 return None;
             }
             Some(d)
         };
         let (test, write) = (
-            st.mode & mode::DEPTH_TEST != 0,
-            st.mode & mode::DEPTH_WRITE != 0,
+            st.mode & mode::DEPTH_TEST != 0 && !xfer,
+            st.mode & mode::DEPTH_WRITE != 0 && !xfer,
         );
-        let stencil_on = st.mode & mode::STENCIL_TEST != 0;
+        let stencil_on = st.mode & mode::STENCIL_TEST != 0 && !xfer;
         let depth = if test || write || stencil_on {
             let found = depth_buffer(st);
             if found.is_none() {
@@ -295,12 +312,13 @@ impl<'a> Target<'a> {
         });
         Some(Target {
             st,
+            xfer,
             colour,
             depth,
             test,
             write,
-            colour_sum: st.mode & mode::SECOND_COLOUR != 0,
-            fog: (st.mode & mode::FOG != 0).then_some(st.fog_colour),
+            colour_sum: st.mode & mode::SECOND_COLOUR != 0 && !xfer,
+            fog: (st.mode & mode::FOG != 0 && !xfer).then_some(st.fog_colour),
             alpha,
             blend: (st.mode & mode::BLEND != 0 && !logic).then_some((st.blend[0], st.blend[1])),
             logic: logic.then_some(logic_op::op::get(st.logic)),
@@ -326,16 +344,30 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// Test and store one fragment; false if a tile is not backed.
-    fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, f: &Frag) -> bool {
+    /// The first and last pixel of each axis the draw can reach: a transfer
+    /// into a flat host buffer is cut by nothing.
+    pub(crate) fn bounds(&self) -> [i64; 4] {
         let [sx0, sy0, sx1, sy1] = self.scissor;
-        if x < sx0 || x > sx1.min(EDGE) || y < sy0 || y > sy1.min(EDGE) {
+        if self.xfer && self.is_flat() {
+            return [0, 0, i64::MAX, i64::MAX];
+        }
+        [sx0.max(0), sy0.max(0), sx1.min(EDGE), sy1.min(EDGE)]
+    }
+
+    fn is_flat(&self) -> bool {
+        self.colour.as_ref().is_some_and(|d| d.surf.is_flat())
+    }
+
+    /// Test and store one fragment; false if a tile is not backed.
+    pub(crate) fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, f: &Frag) -> bool {
+        let [sx0, sy0, sx1, sy1] = self.bounds();
+        if x < sx0 || x > sx1 || y < sy0 || y > sy1 {
             return true;
         }
         let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
             return true;
         };
-        let flat = self.colour.as_ref().is_some_and(|d| d.surf.is_flat());
+        let flat = self.is_flat();
         if !flat && !in_window(self.st, x as i32, y as i32) {
             return true;
         }
@@ -386,7 +418,7 @@ impl<'a> Target<'a> {
         let Some(d) = &self.colour else { return true };
         let (bpp, at) = (d.depth.bytes(), x * d.depth.bytes() as u32);
         let mut b = [0u8; 4];
-        let mut pixel = colour_to_pixel(rgba, d.depth);
+        let mut pixel = f.raw.unwrap_or_else(|| colour_to_pixel(rgba, d.depth));
         if self.blend.is_some() || self.logic.is_some() || self.mask.is_some() {
             if !read_span(mem, &d.surf, at, y, &mut b[..bpp]) {
                 return false;
@@ -477,6 +509,53 @@ fn ceil64(v: i64) -> i64 {
     -(-v).div_euclid(64)
 }
 
+/// What `scan` tells its caller about a pixel: the weight of each vertex in
+/// `area` parts.
+pub(crate) struct Cover {
+    pub w: [i128; 3],
+}
+
+/// Call `f` for each pixel whose integer coordinate is in the triangle `a b c`
+/// (positive area, y down) and `bounds`; left and top edges count.
+pub(crate) fn scan(
+    [a, b, c]: [(i64, i64); 3],
+    bounds: [i64; 4],
+    mut f: impl FnMut(i64, i64, &Cover),
+) {
+    let [bx0, by0, bx1, by1] = bounds;
+    let edges = [(a, b), (b, c), (c, a)].map(|(p, q)| {
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        (p, dx, dy, dy < 0 || (dy == 0 && dx > 0))
+    });
+    let xs = [a.0, b.0, c.0];
+    let ys = [a.1, b.1, c.1];
+    let (x0, x1) = (ceil64(min(&xs)).max(bx0), max(&xs).div_euclid(64).min(bx1));
+    let (y0, y1) = (ceil64(min(&ys)).max(by0), max(&ys).div_euclid(64).min(by1));
+    // The weight of a vertex is the edge function of the edge opposite it.
+    let perm = |v: [i128; 3]| [v[1], v[2], v[0]];
+    for y in y0..=y1 {
+        let mut e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.1) - dy * (x0 * 64 - p.0));
+        for x in x0..=x1 {
+            let inside = edges
+                .iter()
+                .zip(e)
+                .all(|(&(_, _, _, top_left), e)| e > 0 || (e == 0 && top_left));
+            if inside {
+                f(
+                    x,
+                    y,
+                    &Cover {
+                        w: perm(e.map(i128::from)),
+                    },
+                );
+            }
+            for (e, &(_, _, dy, _)) in e.iter_mut().zip(&edges) {
+                *e -= dy * 64;
+            }
+        }
+    }
+}
+
 /// Draw a triangle: its three vertices in assembly order, the last the one
 /// that gives a flat colour.
 pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Win; 3]) {
@@ -499,57 +578,40 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     }
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = i128::from(area.abs());
-    let Some(target) = Target::new(st, mem, notes) else {
+    let Some(target) = Target::new(st, mem, notes, false) else {
         return;
     };
     let smooth = st.mode & mode::SMOOTH != 0;
-    let [sx0, sy0, sx1, sy1] = target.scissor;
-    let edges = [(a, b), (b, c), (c, a)].map(|(p, q)| {
-        let (dx, dy) = (q.x - p.x, q.y - p.y);
-        (p, dx, dy, dy < 0 || (dy == 0 && dx > 0))
-    });
-    let xs = [a.x, b.x, c.x];
-    let ys = [a.y, b.y, c.y];
-    let (x0, x1) = (
-        ceil64(min(&xs)).max(0).max(sx0),
-        max(&xs).div_euclid(64).min(EDGE).min(sx1),
-    );
-    let (y0, y1) = (
-        ceil64(min(&ys)).max(0).max(sy0),
-        max(&ys).div_euclid(64).min(EDGE).min(sy1),
-    );
     let mut missed = false;
-    for y in y0..=y1 {
-        let mut e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.y) - dy * (x0 * 64 - p.x));
-        for x in x0..=x1 {
-            let inside = edges
-                .iter()
-                .zip(e)
-                .all(|(&(_, _, _, top_left), e)| e > 0 || (e == 0 && top_left));
-            if inside {
-                // The weight of a vertex is the edge function of the edge opposite it.
-                let w = [e[1], e[2], e[0]].map(i128::from);
-                let mix = |va: i64, vb: i64, vc: i64| {
-                    w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
-                };
-                let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
-                let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, &w, area, bytes);
-                let (rgba, sec) = if smooth {
-                    (
-                        mean([a.rgba, b.rgba, c.rgba], &RGBA),
-                        mean([a.sec, b.sec, c.sec], &RGBA[..3]),
-                    )
-                } else {
-                    (v2.rgba, v2.sec)
-                };
-                let fog = mean([a.fog, b.fog, c.fog], &[0]);
-                missed |= !target.pixel(mem, x, y, &Frag { z, rgba, sec, fog });
-            }
-            for (e, &(_, _, dy, _)) in e.iter_mut().zip(&edges) {
-                *e -= dy * 64;
-            }
-        }
-    }
+    scan(
+        [(a.x, a.y), (b.x, b.y), (c.x, c.y)],
+        target.bounds(),
+        |x, y, cover| {
+            let w = &cover.w;
+            let mix = |va: i64, vb: i64, vc: i64| {
+                w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
+            };
+            let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
+            let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
+            let (rgba, sec) = if smooth {
+                (
+                    mean([a.rgba, b.rgba, c.rgba], &RGBA),
+                    mean([a.sec, b.sec, c.sec], &RGBA[..3]),
+                )
+            } else {
+                (v2.rgba, v2.sec)
+            };
+            let fog = mean([a.fog, b.fog, c.fog], &[0]);
+            let f = Frag {
+                z,
+                rgba,
+                sec,
+                fog,
+                raw: None,
+            };
+            missed |= !target.pixel(mem, x, y, &f);
+        },
+    );
     if missed {
         fault(mem);
     }
@@ -577,7 +639,7 @@ fn line_notes(st: &State, notes: &mut Notes) {
 pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
     line_notes(st, notes);
     let Some(v) = unpack(w) else { return };
-    let Some(target) = Target::new(st, mem, notes) else {
+    let Some(target) = Target::new(st, mem, notes, false) else {
         return;
     };
     let f = Frag {
@@ -585,6 +647,7 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
         rgba: v.rgba,
         sec: v.sec,
         fog: v.fog,
+        raw: None,
     };
     if !target.pixel(mem, nearest(v.x), nearest(v.y), &f) {
         fault(mem);
@@ -598,7 +661,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
     let [Some(a), Some(b)] = w.map(|w| unpack(&w)) else {
         return;
     };
-    let Some(target) = Target::new(st, mem, notes) else {
+    let Some(target) = Target::new(st, mem, notes, false) else {
         return;
     };
     let smooth = st.mode & mode::SMOOTH != 0;
@@ -616,6 +679,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
                 rgba: if smooth { a.rgba } else { b.rgba },
                 sec: if smooth { a.sec } else { b.sec },
                 fog: a.fog,
+                raw: None,
             }
         } else {
             let mean = |words: [u32; 2], bytes: &[u32]| mean(&words, &[n - k, k], n, bytes);
@@ -632,6 +696,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
                     b.sec
                 },
                 fog: mean([a.fog, b.fog], &[0]),
+                raw: None,
             }
         };
         missed |= !target.pixel(mem, x, y, &f);
