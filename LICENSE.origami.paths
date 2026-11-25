@@ -163,6 +163,7 @@ hw/ia64/meson.build
 hw/ia64/sgi-altix330.c
 hw/ia64/sgi-altix3000.c
 hw/ia64/sgi-altix350.c
+hw/ia64/sgi-altix4700.c
 hw/ia64/sgi-nl4-router-test.c
 hw/ia64/sgi-shub-test.c
 hw/ia64/sgi-shub-uart.c
@@ -1045,6 +1046,7 @@ tests/qtest/sgi-altix3000-test.c
 tests/qtest/sgi-altix350-multimodule-test.c
 tests/qtest/sgi-altix350-test.c
 tests/qtest/sgi-altix350-test.h
+tests/qtest/sgi-altix4700-test.c
 tests/qtest/sgi-bic-board-interface-test.c
 tests/qtest/sgi-board-test.c
 tests/qtest/sgi-bridge-bus-test.c
