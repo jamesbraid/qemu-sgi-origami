@@ -273,9 +273,26 @@ item says otherwise).
   1 set means a frame has ended. The handler then writes the bitwise complement of
   what it read and does not read it again, which clears the bits only if a written
   0 clears a bit and a written 1 leaves it, so the register is write-0-to-clear
-  (*inferred*). The interrupt is Cobalt line 24, latched, once per frame. The
-  model raises it at the end of each frame and clears bit 1 on the PROM's
-  acknowledge (*approximation*). What its other bits are is *unknown*.
+  (*inferred*). The interrupt is Cobalt line 24, latched. Bits 3:0 latch at
+  the scan-line interrupts' lines (next item); bits above 3 are *unknown*.
+- **Scan-line interrupt registers** (``0x10020``, ``0x10024``). The drivers park
+  them at ``0xffffff``, but SGI's NT miniport then arms both: interrupt 0 to the
+  screen height less a computed allowance less one, and interrupt 1 to the height
+  plus one, plus two when the flat-panel timing flag ``0x1000`` is set. The
+  PROM's hand-over parks both and writes ``0x1fff`` to ``0x10020``. The
+  miniport's retrace handler passes the whole retrace word to its deferred
+  routine, which acts on bit 0 by releasing the swaps held for retrace when
+  the live line is between interrupt 0's line and the height less a small
+  fudge, and on bit 1 as the frame end (NT 4.0 5.2.4 ``sgcomp.sys``, routines
+  at ``0x191ab`` and ``0x17dae``). So bit n of the retrace word latches when
+  the beam reaches interrupt n's line (*inferred*). The model latches bits 3:0
+  at the armed lines, a line at or past the vertical total being parked, and
+  latches bit 1 at the frame end only while interrupt 1 is parked. Each bit
+  that newly latches lowers and raises line 24, because the miniport connects
+  the line as latched and a level held high through the handler's acknowledge
+  of an earlier bit would never interrupt again (*approximation*). Without
+  bit 0 no swap copy ran, and NT 4.0 stopped GL programs after four frames
+  (*observed*). Reset parks all four (*approximation*).
 - **Tile geometry.** A tile is 512 bytes by 128 lines, 64 KB. The tile list is
   an array of 16-bit entries, one per tile, each the number of a 64 KB tile
   (the page frame number shifted right 4), from a 512-byte aligned list whose physical
@@ -357,15 +374,6 @@ Nothing shipped reads the difference in any of these.
   then control 1. A model that stores the words and honours bit 0 of control
   satisfies all of them. The model stores the words and draws the cursor as the
   O2's page does (*approximation*, :ref:`sgi-visws-arsenic-scan-out`).
-- **Scan-line interrupt registers** (``0x10020``, ``0x10024``). The drivers park
-  them at ``0xffffff``, but SGI's NT miniport then arms both: interrupt 0 to the
-  screen height less a computed allowance less one, and interrupt 1 to the height
-  plus one, plus two when the flat-panel timing flag ``0x1000`` is set. The
-  PROM's hand-over parks both and writes ``0x1fff`` to ``0x10020``. No shipped
-  handler for those two interrupts was found, and the retrace handler acts on
-  pin 24 only, so a model that raises just the once-per-frame retrace interrupt
-  satisfies every reader read (*inferred*). The model stores them and raises
-  nothing.
 - **The self-test's register walk.** It matters only to a model that is to pass
   the PROM's walk. A failed display test does not stop the boot.
 - **Configuration word.** The model accepts any value.
@@ -833,8 +841,10 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Bit 25 and the low nibble of ``0x000``, and the revision the model reads
      - *approximation*, *unknown*
      - The specification, or a boot log from a real machine
-   * - Retrace register bits other than bit 1, and its write semantics
-     - *unknown*
+   * - Retrace register bits above 3, its write semantics, whether each
+       latched bit is a new edge on line 24, and when bit 1 latches with
+       interrupt 1 parked
+     - *unknown*, *approximation*
      - The specification
    * - Pixel byte order and the little-endian configuration bit
      - *unknown*
