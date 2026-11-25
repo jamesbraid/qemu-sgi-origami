@@ -806,6 +806,60 @@ static void cpuid_fxsr(const void *data)
     }
 }
 
+/* Boot code that stores CPUID.2's EAX..EDX at 0x600 and then a marker. */
+static void cpuid2_boot(const char *machine, const char *accel, uint32_t eax,
+                        uint32_t ecx, uint32_t edx)
+{
+    static const uint8_t code[] = {
+        0xfa,                               /* cli */
+        0x66, 0xb8, 0x02, 0x00, 0x00, 0x00, /* mov $2,%eax */
+        0x0f, 0xa2,                         /* cpuid */
+        0x66, 0xa3, 0x00, 0x06,             /* mov %eax,0x600 */
+        0x66, 0x89, 0x1e, 0x04, 0x06,       /* mov %ebx,0x604 */
+        0x66, 0x89, 0x0e, 0x08, 0x06,       /* mov %ecx,0x608 */
+        0x66, 0x89, 0x16, 0x0c, 0x06,       /* mov %edx,0x60c */
+        0xc6, 0x06, 0x10, 0x06, 0x01,       /* movb $1,0x610 */
+        0xf4,
+    };
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/cpuid2.bin", tmp_dir);
+    QTestState *qts;
+
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + WAKE_BOOT_AT, code, sizeof(code));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = qtest_initf("-machine %s -nic none -accel %s -bios %s", machine,
+                      accel, path);
+    for (unsigned i = 0; i < 500 && !qtest_readb(qts, 0x610); i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmphex(qtest_readb(qts, 0x610), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, 0x600), ==, eax);
+    g_assert_cmphex(qtest_readl(qts, 0x604), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x608), ==, ecx);
+    g_assert_cmphex(qtest_readl(qts, 0x60c), ==, edx);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/* The PROM faults on QEMU's one-call leaf 2, so the board gives a P6 list. */
+static void cpuid_leaf2(const void *data)
+{
+    const Product *p = data;
+
+    cpuid2_boot(p->name, "tcg", 0x03020101, 0, 0x0c040843);
+    if (qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK)) {
+        cpuid2_boot(p->name, "kvm", 0x03020101, 0, 0x0c040843);
+    }
+}
+
+/* Other machines keep the encoder's answer, with its L3 byte in ECX. */
+static void cpuid_leaf2_pc(void)
+{
+    cpuid2_boot("pc -cpu pentium2", "tcg", 0x00000001, 0x4d, 0x002c307d);
+}
+
 static void port61_refresh_toggles(const void *data)
 {
     QTestState *qts = start(data, "");
@@ -954,7 +1008,7 @@ int main(int argc, char **argv)
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
         { "pic-in-user-space", pic_in_user_space },
-        { "cpuid-fxsr", cpuid_fxsr },
+        { "cpuid-fxsr", cpuid_fxsr }, { "cpuid-leaf2", cpuid_leaf2 },
         { "port61-refresh", port61_refresh_toggles },
     };
     int ret;
@@ -971,6 +1025,7 @@ int main(int argc, char **argv)
         }
     }
     qtest_add_func("/visws/limits", limits);
+    qtest_add_func("/visws/pc-cpuid-leaf2", cpuid_leaf2_pc);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
