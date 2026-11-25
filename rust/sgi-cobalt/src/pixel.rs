@@ -89,6 +89,52 @@ pub fn rop(op: u32, s: u32, d: u32) -> u32 {
     }
 }
 
+/// Blend source `s` over destination `d` (red in the top byte) by a blend
+/// word's codes and constant colour `k`; the arithmetic is on the manual page.
+pub fn blend(word: u32, k: u32, s: u32, d: u32) -> u32 {
+    let (dst_code, src_code, eq) = (word >> 28, word >> 24 & 15, word >> 20 & 15);
+    let byte = |c: u32, i: u32| c >> (24 - 8 * i) & 0xff;
+    let (sa, da, ka) = (byte(s, 3), byte(d, 3), byte(k, 3));
+    // The codes 2 and 3 name the other operand's colour.
+    let factor = |code: u32, other: u32, i: u32| match code {
+        0 => 0,
+        1 => 255,
+        2 => byte(other, i),
+        3 => 255 - byte(other, i),
+        4 => sa,
+        5 => 255 - sa,
+        6 => da,
+        7 => 255 - da,
+        8 => byte(k, i),
+        9 => 255 - byte(k, i),
+        10 => ka,
+        11 => 255 - ka,
+        _ => 255,
+    };
+    let nearest = |c: u32, f: u32| (c * f + 127) / 255;
+    (0..4).fold(0, |out, i| {
+        let (sv, dv) = (byte(s, i), byte(d, i));
+        let sf = if src_code == 12 {
+            if i == 3 {
+                255
+            } else {
+                sa.min(255 - da)
+            }
+        } else {
+            factor(src_code, d, i)
+        };
+        let (a, b) = (nearest(sv, sf), nearest(dv, factor(dst_code, s, i)));
+        let v = match eq {
+            1 => sv.min(dv),
+            2 => sv.max(dv),
+            3 => a.saturating_sub(b),
+            4 => b.saturating_sub(a),
+            _ => (a + b).min(255),
+        };
+        out << 8 | v
+    })
+}
+
 /// A colour sent to the colour register, as the pixel it stores. 16-bit
 /// colours arrive spread to the 32-bit layout (red 31:27, green 23:19,
 /// blue 15:11) and are stored as red 15:11, green 10:6, blue 5:1.
@@ -237,6 +283,79 @@ mod tests {
             assert!(back <= linear && linear - back < 4, "{linear:#x}");
             assert_eq!(depth16_decode(depth16_encode(back)), back);
             last = code;
+        }
+    }
+
+    const SRC: u32 = 0xc864_3280;
+    const DST: u32 = 0x2850_a0ff;
+    const CONST: u32 = 0x0a14_1e40;
+
+    #[test]
+    fn blend_source_factors_scale_the_source_alone() {
+        // Source 200, 100, 50, alpha 128 over destination alpha 255, constant alpha 64.
+        let want = [
+            0x0000_0000,
+            0xc864_3280,
+            0x1f1f_1f80,
+            0xa945_1300,
+            0x6432_1940,
+            0x6432_1940,
+            0xc864_3280,
+            0x0000_0000,
+            0x0808_0620,
+            0xc05c_2c60,
+            0x3219_0d20,
+            0x964b_2560,
+            0x0000_0080,
+        ];
+        for (code, want) in want.into_iter().enumerate() {
+            let word = (code as u32) << 24;
+            assert_eq!(blend(word, CONST, SRC, DST), want, "source factor {code}");
+        }
+    }
+
+    #[test]
+    fn blend_destination_factors_scale_the_destination_alone() {
+        let want = [
+            0x0000_0000,
+            0x2850_a0ff,
+            0x1f1f_1f80,
+            0x0931_817f,
+            0x1428_5080,
+            0x1428_507f,
+            0x2850_a0ff,
+            0x0000_0000,
+            0x0206_1340,
+            0x264a_8dbf,
+            0x0a14_2840,
+            0x1e3c_78bf,
+        ];
+        for (code, want) in want.into_iter().enumerate() {
+            let word = (code as u32) << 28;
+            assert_eq!(
+                blend(word, CONST, SRC, DST),
+                want,
+                "destination factor {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn blend_equations_combine_the_scaled_colours_and_saturate() {
+        let one = 1 << 28 | 1 << 24;
+        let want = [
+            0xf0b4_d2ff,
+            0x2850_3280,
+            0xc864_a0ff,
+            0xa014_0000,
+            0x0000_6e7f,
+        ];
+        for (eq, want) in want.into_iter().enumerate() {
+            assert_eq!(
+                blend(one | (eq as u32) << 20, 0, SRC, DST),
+                want,
+                "equation {eq}"
+            );
         }
     }
 

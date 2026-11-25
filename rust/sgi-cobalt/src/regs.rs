@@ -114,6 +114,8 @@ pub mod mode {
     pub const SMOOTH: u32 = 1 << f::en_smooth_shade::SHIFT;
     pub const SECOND_COLOUR: u32 = 1 << f::en_second_color::SHIFT;
     pub const FOG: u32 = 1 << f::en_fog::SHIFT;
+    pub const BLEND: u32 = 1 << f::en_blend::SHIFT;
+    pub const COLOUR_MASK: u32 = 1 << f::en_color_mask::SHIFT;
 }
 
 /// Primitive types, bits 31:29 of the primitive mode word.

@@ -6,9 +6,13 @@ use crate::draw::{corner, dest, fault, origin, write_span, Dest};
 use crate::draw::{read_span, surface};
 use crate::engine::State;
 use crate::mem::Memory;
-use crate::pixel::{colour_to_pixel, compare, depth16_encode, test_mask, Depth};
+use crate::pixel::{
+    blend, colour_to_pixel, compare, depth16_encode, pixel_to_test_word, rop, test_mask, Depth,
+};
 use crate::regs::mode;
-use crate::rendering_engine::{color_test_mode, depth_test, draw_mode as m, prim_mode, sz_format};
+use crate::rendering_engine::{
+    color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, sz_format,
+};
 use crate::surface::Surface;
 
 /// What a draw skipped or ignored, as a key and message for the engine to log once.
@@ -65,13 +69,10 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 8] = [
+const IGNORED: [(u32, &str); 5] = [
     (1 << m::en_stencil_test::SHIFT, "stencil test"),
     (1 << m::en_depth_offset::SHIFT, "polygon offset"),
-    (1 << m::en_color_mask::SHIFT, "partial colour write mask"),
     (1 << m::en_dither::SHIFT, "dither"),
-    (1 << m::en_logic_op::SHIFT, "logic operation"),
-    (1 << m::en_blend::SHIFT, "blend"),
     (1 << m::en_texture::SHIFT, "texture"),
     (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
 ];
@@ -219,6 +220,11 @@ struct Target<'a> {
     colour_sum: bool,
     fog: Option<u32>,
     alpha: Option<(u32, u32, u32)>,
+    /// The blend word and constant colour, the logic operation, and the
+    /// colour write mask as pixel bits. A logic operation replaces a blend.
+    blend: Option<(u32, u32)>,
+    logic: Option<u32>,
+    mask: Option<u32>,
     /// The scissor box, first and last pixel of each axis.
     scissor: [i64; 4],
 }
@@ -257,9 +263,25 @@ impl<'a> Target<'a> {
         let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
         // The driver sends the scissor before the origin, so it moves with it.
         let (ox, oy) = origin(st);
+        let logic = st.mode & mode::LOGIC_OP != 0;
+        if st.mode & mode::BLEND != 0 && !logic {
+            let (dst, src, eq) = (
+                st.blend[0] >> 28,
+                st.blend[0] >> 24 & 15,
+                st.blend[0] >> 20 & 15,
+            );
+            if dst > 11 || src > 12 || eq > 4 {
+                notes.push((0x8_0400, "blend factor or equation outside the known codes"));
+            }
+        }
         let alpha = (st.mode & mode::COLOUR_TEST != 0).then(|| {
             let m = test_mask(color_test_mode::en_comp::get(st.key[0]));
             (color_test_mode::func::get(st.key[0]), m, st.key[1] & m)
+        });
+        let mask = (st.mode & mode::COLOUR_MASK != 0).then(|| {
+            colour
+                .as_ref()
+                .map_or(0, |d| colour_to_pixel(st.cmask, d.depth))
         });
         Some(Target {
             st,
@@ -270,6 +292,9 @@ impl<'a> Target<'a> {
             colour_sum: st.mode & mode::SECOND_COLOUR != 0,
             fog: (st.mode & mode::FOG != 0).then_some(st.fog_colour),
             alpha,
+            blend: (st.mode & mode::BLEND != 0 && !logic).then_some((st.blend[0], st.blend[1])),
+            logic: logic.then_some(logic_op::op::get(st.logic)),
+            mask,
             scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
         })
     }
@@ -331,15 +356,29 @@ impl<'a> Target<'a> {
             }
         }
         let Some(d) = &self.colour else { return true };
+        let (bpp, at) = (d.depth.bytes(), x * d.depth.bytes() as u32);
         let mut b = [0u8; 4];
-        d.depth.store(colour_to_pixel(rgba, d.depth), &mut b);
-        write_span(
-            mem,
-            &d.surf,
-            x * d.depth.bytes() as u32,
-            y,
-            &b[..d.depth.bytes()],
-        )
+        let mut pixel = colour_to_pixel(rgba, d.depth);
+        if self.blend.is_some() || self.logic.is_some() || self.mask.is_some() {
+            if !read_span(mem, &d.surf, at, y, &mut b[..bpp]) {
+                return false;
+            }
+            let dst = d.depth.load(&b);
+            if let Some((word, k)) = self.blend {
+                // A buffer without alpha reads as opaque.
+                let widened =
+                    pixel_to_test_word(dst, d.depth) | if d.depth == Depth::B16 { 0xff } else { 0 };
+                pixel = colour_to_pixel(blend(word, k, rgba, widened), d.depth);
+            }
+            if let Some(op) = self.logic {
+                pixel = rop(op, pixel, dst) & d.depth.mask();
+            }
+            if let Some(m) = self.mask {
+                pixel = (pixel & m) | (dst & !m);
+            }
+        }
+        d.depth.store(pixel, &mut b);
+        write_span(mem, &d.surf, at, y, &b[..bpp])
     }
 }
 

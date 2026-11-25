@@ -454,10 +454,10 @@ What the model chooses:
   to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
   drawn.
 
-Texture, blend, logic operation, stencil, polygon offset, dither, the partial
-colour mask and polygon stipple are not modelled: the model draws without
-them and logs each once (``unimplemented: 3D ... is not modelled``). Lighting
-and the fragment stages have page sections of their own below.
+Texture, stencil, polygon offset, dither and polygon stipple are not modelled:
+the model draws without them and logs each once (``unimplemented: 3D ... is
+not modelled``). Lighting and the fragment stages have page sections of their
+own below.
 
 3D lighting
 ===========
@@ -564,8 +564,9 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
 
 A fragment from a 3D triangle, line or point passes these stages in order,
 which is GL's order and not the mode word's bit order (*approximation*): the
-colour sum, fog, the alpha test, the depth test and write, then the store.
-Each stage is on when its pixel-pipe mode word bit is set.
+colour sum, fog, the alpha test, the depth test and write, blend or logic
+operation, the colour mask, then the store. Each stage is on when its
+pixel-pipe mode word bit is set.
 
 - Colour sum (bit 17). SGI's driver sends a secondary colour before each
   vertex (header ``0x190b1020``, three bytes in bits 31:8, red first) and
@@ -588,6 +589,31 @@ Each stage is on when its pixel-pipe mode word bit is set.
   numbers it, word 2 the reference (*inferred*, cobalt ``packet-set.md``).
   The test compares the fogged, summed fragment colour's enabled bytes with
   the reference, and a fragment that fails touches neither depth nor colour.
+- Blend (bit 23). Header ``0x928a7040``: word 1 holds the destination factor
+  in bits 31:28, the source factor in 27:24 and the equation in 23:20, word 2
+  the constant colour with red in 31:24 and alpha in 7:0. Equations are add 0,
+  minimum 1, maximum 2, subtract 3 and reverse subtract 4; factors are zero 0,
+  one 1, the other operand's colour 2 and its complement 3 (the destination's
+  for the source factor, the source's for the destination factor), source
+  alpha 4 and 5, destination alpha 6 and 7, constant colour 8 and 9, constant
+  alpha 10 and 11, and for the source only 12, alpha saturate (*inferred*:
+  the codes are the driver's, cobalt ``draw-and-buffers`` at ``8a82c9b``,
+  and they match CRIME's bit for bit). The model blends 8-bit channels, rounds
+  each product ``c * f / 255`` to the nearest byte and saturates the sum; the
+  minimum and maximum ignore the factors; a code outside the tables is a
+  factor of 1 or an addition and is logged once (*approximation*). The
+  destination of a 16-bit buffer is its five-bit channels widened by bit
+  replication, with an alpha of 255, since the driver replaces destination
+  alpha factors when a buffer has none.
+- Logic operation (bit 24). Header ``0x92ca9020``, the operation in bits
+  31:28 as the 2D path numbers it, applied to the whole pixel word including
+  alpha at 32 bits. It replaces a blend when both bits are set, as the driver
+  never sets both (*inferred*).
+- Colour mask (bit 26). Header ``0x92eaa020``, a 32-bit mask with red in the
+  top byte; a pixel bit where the mask is clear keeps the buffer's value. At
+  16 bits the mask is read in the buffer's layout through the top five bits
+  of each channel (*inferred*). A mask of zero is mode bit 27, which discards
+  colour and is separate.
 
 .. list-table::
    :header-rows: 1
@@ -612,6 +638,22 @@ Each stage is on when its pixel-pipe mode word bit is set.
    * - Alpha test comparison codes
      - *inferred*
      - ``the_alpha_test_compares_the_fragments_alpha_with_the_reference``
+   * - Blend factor and equation codes
+     - *inferred*
+     - ``blend_source_factors_scale_the_source_alone``,
+       ``blend_destination_factors_scale_the_destination_alone``,
+       ``blend_equations_combine_the_scaled_colours_and_saturate``
+   * - Blend arithmetic: 8-bit channels, nearest rounding, saturation, after
+       fog and the depth test; a 16-bit destination widened and opaque
+     - *approximation*
+     - ``a_translucent_fogged_fragment_blends_over_the_buffer``,
+       ``blending_into_a_16_bit_buffer_sees_an_opaque_destination``,
+       ``the_blend_words_constant_colour_is_a_factor``
+   * - Logic operation replaces a blend; colour mask polarity and 16-bit
+       layout
+     - *inferred*
+     - ``a_logic_operation_combines_the_pixels_and_replaces_a_blend``,
+       ``the_colour_mask_keeps_the_buffer_bits_it_clears``
 
 Reset and migration
 ===================
@@ -813,9 +855,8 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        returns
      - *unknown*
      - The specification, or a read of the windows on a real machine
-   * - Texturing beyond copies and patterns, blending, stencil, polygon
-       offset, dither, logic operations and stipple of 3D primitives, and
-       video in and out
+   * - Texturing beyond copies and patterns, stencil, polygon offset, dither
+       and stipple of 3D primitives, and video in and out
      - not covered here
      - A later page. The 3D path logs each once and ignores it
 
