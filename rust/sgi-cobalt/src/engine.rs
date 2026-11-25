@@ -92,7 +92,7 @@ pub struct State {
     pub v3: [[u32; WIN]; 3],
     pub n3: u32,
     pub k3: u32,
-    /// 1 while a start or doorbell waits at a node that is not yet owned.
+    /// 1 while the engine waits at a node that is not yet owned.
     pub parked: u32,
 }
 
@@ -537,7 +537,8 @@ impl Engine {
 
     /// Walk the nodes from the current position until one is not owned or
     /// one asks to stop; the work is done before the register write that
-    /// started it returns. A doorbell that finds nothing is an idle stop.
+    /// started it returns. The engine waits at an unowned node; only a
+    /// doorbell that finds one stops it with the idle cause.
     fn run<M: Memory>(&mut self, mem: &mut M, kick: bool) {
         self.walk(mem, kick);
         if mem.tracing() {
@@ -620,7 +621,6 @@ impl Engine {
     }
 
     fn walk<M: Memory>(&mut self, mem: &mut M, kick: bool) {
-        let mut executed = false;
         self.st.parked = 0;
         for _ in 0..MAX_NODES {
             if self.st.exec_pos == POS_NONE {
@@ -637,7 +637,9 @@ impl Engine {
             }
             let link = le32(&w);
             if link & LINK_OWNED == 0 {
-                if executed || kick {
+                // The drivers close a node after the engine may reach it;
+                // only a doorbell asks for the idle stop.
+                if kick {
                     self.st.cause |= CAUSE_IDLE;
                 } else {
                     self.st.parked = 1;
@@ -664,7 +666,6 @@ impl Engine {
             self.link_next = link_word::next::get(link);
             self.exec_packets(mem, &words);
             self.release(mem, base);
-            executed = true;
             self.st.exec_pos = link_word::next::get(link);
             // Sync only orders earlier writes, which this model already
             // finishes before the next node; it is not a stop.

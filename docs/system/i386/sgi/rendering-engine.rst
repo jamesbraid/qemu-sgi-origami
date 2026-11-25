@@ -139,20 +139,24 @@ Starting at a position, the model reads the link word. A node whose owner bit
 is clear is not run. Otherwise it runs the packets, clears the owner bit in
 dword 0, which is what the driver waits for, moves to the next position and
 goes on. It stops after a node whose link word asks for an interrupt, setting
-cause bit 30, and when it reaches an unowned node after running at least one,
-setting cause bit 29. That the engine stops there and the miniport or the
-OpenGL driver restarts it is a *software expectation* (four independent
-readings of the drivers' stop handler, restart, kick and chunk count); which of
-the two causes each stop raises is an *approximation* (bit 30 for the
-interrupt flag, the one that decrements the display driver's chunk count; what
-the two causes tell apart in hardware is *unknown*).
+cause bit 30. That the engine stops there and the miniport or the OpenGL
+driver restarts it is a *software expectation* (four independent readings of
+the drivers' stop handler, restart, kick and chunk count); which cause each
+stop raises is an *approximation* (bit 30 for the interrupt flag, the one that
+decrements the display driver's chunk count; what the two causes tell apart in
+hardware is *unknown*).
 
-A start at an unowned node raises no cause: the engine waits there and runs
-the node once its owner bit is set, with no further register write. The
-drivers expect this (*software expectation*): the stop handler restarts the
-engine at the unowned node it stopped at, and the OpenGL driver closes its next
-node with a plain store and asks for no restart unless the node before it
-carried the interrupt flag. A model that did not look again froze the guest
+An engine that reaches an unowned node, whether at the start position or
+after running nodes, raises no cause: it waits there and runs the node once
+its owner bit is set, with no further register write. The drivers expect this
+(*software expectation*): the stop handler restarts the engine at the unowned
+node it stopped at, and the OpenGL driver closes its next node with a plain
+store and asks for no restart unless the node before it carried the interrupt
+flag. The NT 4.0 miniport 5.2.4 starts a context's restore nodes and only
+afterwards builds the chunk at the position they resume at (the start word at
+``0x169d6``, then the clear or swap chunk and its link word from ``0x16a25``),
+and closes a chunk's first node before it writes the others (*software
+expectation*). A model that did not look again froze the guest
 under SGI's OpenGL driver on Windows 2000 and NT 4.0, with the engine waiting
 at a node the driver had closed in memory; that shows the drivers need the
 look, not how the hardware makes it. The model looks at the waiting node's link
@@ -984,7 +988,11 @@ as ``offset:value`` in hex with the most significant byte first, one digit
 pair for each byte written, for example ``A 2 3 W 128 128 0:ff 1:00``.
 That shows the colours and widths a driver writes. Reads show no values.
 The first line is a comment naming the format version: 2 since ``P`` lines
-were added, and version 1 traces, which have none, replay as before.
+were added, and version 1 traces, which have none, replay as before. Version
+3 traces come from the engine that waits at an unowned node after running
+nodes. In a trace before version 3, an ``S`` line with cause bit 29 after a
+start or a look matches a replay that waits at the same position with the
+same cause bits but 29; after a doorbell it must match exactly.
 
 Replay a trace with ``scripts/sgi-cobalt-replay.py``, which runs the crate's
 ``replay`` example with cargo (the build image has it):

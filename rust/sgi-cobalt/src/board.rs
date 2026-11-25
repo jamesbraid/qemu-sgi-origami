@@ -69,7 +69,7 @@ impl<M: HostMem> Memory for Guest<'_, M> {
 pub fn open_trace(path: &str) -> std::io::Result<File> {
     let mut file = File::create(path)?;
     // A failure here only loses the header line.
-    let _ = writeln!(file, "# sgi-cobalt-engine trace 2");
+    let _ = writeln!(file, "# sgi-cobalt-engine trace 3");
     Ok(file)
 }
 

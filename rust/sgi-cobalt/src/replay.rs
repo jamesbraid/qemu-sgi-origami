@@ -14,6 +14,11 @@
 //!
 //! Lines starting with `#` are comments. A write that starts the engine, and
 //! a `P` record, is followed by the `N` records it walked and one `S` record.
+//!
+//! Before format 3 a start or look that ran nodes and then met an unowned one
+//! stopped with cause bit 29; the engine now waits there. In those traces such
+//! an `S` record matches a replay waiting at that position with the same cause
+//! bits but 29. A doorbell's `S` record must match exactly in every format.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,7 +28,9 @@ use sgi_engine::{BoardEngine, HostMem, MemFault, Swap};
 use crate::board::CobaltEngine;
 use crate::engine::Engine;
 use crate::mem::{LogKind, Memory};
-use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, NODE_DATA_OFFSET, NODE_LINK_OFFSET};
+use crate::regs::{
+    CAUSE_IDLE, DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, NODE_DATA_OFFSET, NODE_LINK_OFFSET,
+};
 use crate::surface::{Desc, Surface};
 
 const PAGE: u64 = 4096;
@@ -206,8 +213,8 @@ trait Target {
     fn write(&mut self, off: u64, v: u32);
     fn poll(&mut self);
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String>;
-    /// The position and cause the engine stopped with.
-    fn stopped(&self) -> (u32, u32);
+    /// The position and cause the engine stopped with, and whether it waits there.
+    fn stopped(&self) -> (u32, u32, bool);
 }
 
 struct Bare(Engine, Sparse);
@@ -225,8 +232,8 @@ impl Target for Bare {
         install(&self.0, &mut self.1, pos, link, words)
     }
 
-    fn stopped(&self) -> (u32, u32) {
-        (self.0.st.exec_pos, self.0.st.cause)
+    fn stopped(&self) -> (u32, u32, bool) {
+        (self.0.st.exec_pos, self.0.st.cause, self.0.st.parked != 0)
     }
 }
 
@@ -251,12 +258,22 @@ impl Target for Board {
         )
     }
 
-    fn stopped(&self) -> (u32, u32) {
-        (self.0.engine().st.exec_pos, self.0.engine().st.cause)
+    fn stopped(&self) -> (u32, u32, bool) {
+        let st = &self.0.engine().st;
+        (st.exec_pos, st.cause, st.parked != 0)
     }
 }
 
-fn drive<T: Target>(t: &mut T, recs: &[Rec]) -> Result<Report, String> {
+/// The format number in a trace's first line; a trace without one is format 1.
+fn format(text: &str) -> u32 {
+    text.lines()
+        .next()
+        .and_then(|l| l.strip_prefix("# sgi-cobalt-engine trace "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(1)
+}
+
+fn drive<T: Target>(t: &mut T, recs: &[Rec], format: u32) -> Result<Report, String> {
     let mut report = Report::default();
     let mut i = 0;
     while i < recs.len() {
@@ -291,8 +308,12 @@ fn drive<T: Target>(t: &mut T, recs: &[Rec]) -> Result<Report, String> {
             None => t.poll(),
         }
         if let Some(Rec::Stop(pos, cause)) = recs.get(i) {
-            if t.stopped() != (*pos, *cause) {
-                let (at, now) = t.stopped();
+            let (at, now, waits) = t.stopped();
+            let bell = matches!(start, Some((DOORBELL, _)));
+            let was_idle_stop = format < 3 && !bell && cause & CAUSE_IDLE != 0;
+            let same = (at, now) == (*pos, *cause)
+                || (was_idle_stop && waits && (at, now) == (*pos, cause & !CAUSE_IDLE));
+            if !same {
                 report.mismatches.push(format!(
                     "start {}: the trace stopped at {pos:x} with cause {cause:x}, the replay at {at:x} with {now:x}",
                     report.starts
@@ -307,7 +328,7 @@ fn drive<T: Target>(t: &mut T, recs: &[Rec]) -> Result<Report, String> {
 /// Run a trace. Returns the engine and memory as the trace left them.
 pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
     let mut t = Bare(Engine::new(), Sparse::default());
-    let report = drive(&mut t, &parse(text)?)?;
+    let report = drive(&mut t, &parse(text)?, format(text))?;
     Ok((t.0, t.1, report))
 }
 
@@ -315,7 +336,7 @@ pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
 pub fn replay_board(text: &str) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
     let host = SparseHost::default();
     let mut t = Board(CobaltEngine::new(host.clone(), None, 0, None), host);
-    let report = drive(&mut t, &parse(text)?)?;
+    let report = drive(&mut t, &parse(text)?, format(text))?;
     let mem = t.1 .0.lock().unwrap().clone();
     Ok((t.0, mem, report))
 }
@@ -394,6 +415,24 @@ mod tests {
         assert_eq!(bare.digest(), board.digest());
     }
 
+    /// An older model's idle stop after nodes replays as the wait it now is,
+    /// in a trace before format 3 only.
+    #[test]
+    fn an_old_idle_stop_after_nodes_matches_a_wait() {
+        let (log, _) = crate::tests::recorded_fill();
+        let (head, last) = log.rsplit_once('\n').unwrap();
+        let stop = last.strip_suffix(" 0").expect(last);
+        let old = format!("{head}\n{stop} 20000000");
+        for (header, mismatches) in [
+            ("", 0),
+            ("# sgi-cobalt-engine trace 2\n", 0),
+            ("# sgi-cobalt-engine trace 3\n", 1),
+        ] {
+            let (_, _, report) = replay(&format!("{header}{old}")).unwrap();
+            assert_eq!(report.mismatches.len(), mismatches, "{header}");
+        }
+    }
+
     #[test]
     fn a_recorded_run_stores_the_same_words_through_the_board() {
         same_words_both_ways(&crate::tests::recorded_fill().0);
@@ -417,8 +456,9 @@ mod tests {
             .unwrap()
             .write(0x10_0000, &(1u32 | (4 << 12)).to_le_bytes());
         assert_eq!(b.advance(9 + POLL_NS).next_deadline, Some(10 + POLL_NS));
+        // It runs the node and waits at the next one: a new deadline, no interrupt.
         let p = b.advance(10 + POLL_NS);
-        assert_eq!((p.next_deadline, p.irq_levels), (None, 1));
+        assert_eq!((p.next_deadline, p.irq_levels), (Some(10 + 2 * POLL_NS), 0));
         assert_eq!(b.engine().st.exec_pos, 4);
     }
 
@@ -448,13 +488,13 @@ mod tests {
         b.write(EXEC as u32, 32, u64::from(EXEC_START));
         assert_eq!(b.advance(now + 1).next_deadline, Some(now + 1 + POLL_NS));
         // The driver closes the node late in a long wait; the next look runs it
-        // and the engine stops with nothing parked.
+        // and the engine waits at the next node, at the short gap again.
         let link = (1u32 | (4 << 12)).to_le_bytes();
         for _ in 0..50 {
             now = b.advance(now + 1).next_deadline.unwrap();
         }
         host.0.lock().unwrap().write(0x10_0000, &link);
-        assert_eq!(b.advance(now).next_deadline, None);
+        assert_eq!(b.advance(now).next_deadline, Some(now + POLL_NS));
         assert_eq!(b.engine().st.exec_pos, 4);
     }
 
