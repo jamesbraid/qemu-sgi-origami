@@ -463,6 +463,30 @@ Model limits
 - **Progress and event writes** go to the ``-d unimp`` log, the only log
   channel the device has, because ``hw/ia64`` has no trace events.
 
+One node
+--------
+
+The Altix 4700 and 450 model is one node until the SHub 2 neighbour behaviour
+is read, and the SHub 2 has no network port. The acceptance of the 4700 is
+one node, to the firmware's first console request. Not read, and each would
+unblock a SHub 2 network package:
+
+- the crawl with a neighbour;
+- the chip word's fields beyond the part number and revision: no reader uses
+  the bit 56 field, and calling it the arrival port is *inferred* from a
+  register-table name;
+- the link-register values a neighbour must show: up is the low nibble ``0xe``
+  of the port word at ``0x5000_0000 + 0x2000 * p`` and non-zero bits 22:16 in
+  the four words at ``0x5000_1040 + 0x10 * k`` (*software expectation*); the
+  meaning of bit 35 of ``0x5000_0048`` is *unknown*;
+- the vector reply types and which of them a route error gives, *unknown*
+  because the firmware's neighbour behaviour is not read for the SHub 2.
+
+The node builder's stand-in network port stays a recorded gap. There is no SHub
+2 network package until a two-node SHub 2 machine has a named consumer. The
+facts come from the chips files ``devices/shub/shub2-to-shell.md`` and
+``devices/shub/shub2.md``.
+
 Tests
 -----
 
