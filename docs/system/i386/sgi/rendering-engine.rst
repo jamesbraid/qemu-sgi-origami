@@ -901,6 +901,10 @@ of a guest run, that test replays it the same way.
 The 3D path has pinning tests for coverage and the edge rule, snapping,
 shading, the viewport and matrix paths, depth in both formats and every
 comparison function, culling, rejects, the scissor and window clip, points
-and lines. The qtest ``sgi-cobalt-engine-test`` drives the device with
-packets in guest memory and checks the buffer, the interrupt line, reset and
-migration, and draws one shaded triangle through the doorbell.
+and lines, and for lighting (the lit cube face of SGI's driver, two-sided and
+separate specular), fog, the colour sum, the alpha test, blend, logic
+operation, colour mask and stencil, each pinned by exact pixel values from an
+independent restatement of the arithmetic. The qtest ``sgi-cobalt-engine-test``
+drives the device with packets in guest memory and checks the buffer, the
+interrupt line, reset and migration, and draws one shaded triangle and one lit
+translucent triangle through the doorbell.
