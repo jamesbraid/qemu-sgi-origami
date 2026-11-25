@@ -6,9 +6,9 @@ use crate::draw::{corner, dest, fault, origin, write_span, Dest};
 use crate::draw::{read_span, surface};
 use crate::engine::State;
 use crate::mem::Memory;
-use crate::pixel::{colour_to_pixel, compare, depth16_encode, Depth};
+use crate::pixel::{colour_to_pixel, compare, depth16_encode, test_mask, Depth};
 use crate::regs::mode;
-use crate::rendering_engine::{depth_test, draw_mode as m, prim_mode, sz_format};
+use crate::rendering_engine::{color_test_mode, depth_test, draw_mode as m, prim_mode, sz_format};
 use crate::surface::Surface;
 
 /// What a draw skipped or ignored, as a key and message for the engine to log once.
@@ -29,17 +29,31 @@ pub struct Attr {
 /// secondary colour, fog value and a valid flag.
 pub const WIN: usize = 8;
 pub type Win = [u32; WIN];
+const COLOUR: usize = 3;
 const BACK: usize = 4;
+const SECOND: usize = 5;
+const FOG: usize = 6;
 const VALID: usize = 7;
 
 /// A vertex in window space: x and y in 1/64 pixel, depth as `z * 0x3fffffff`,
-/// colour as red in the top byte.
+/// colour as red in the top byte, secondary colour as red in 31:24 and the
+/// fog value in the low byte.
 #[derive(Clone, Copy, Debug)]
 struct Vertex {
     x: i64,
     y: i64,
     z: u32,
     rgba: u32,
+    sec: u32,
+    fog: u32,
+}
+
+/// A fragment before the per-fragment tests.
+struct Frag {
+    z: u32,
+    rgba: u32,
+    sec: u32,
+    fog: u32,
 }
 
 /// The depth range of a window z of 1.0.
@@ -51,17 +65,14 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 11] = [
+const IGNORED: [(u32, &str); 8] = [
     (1 << m::en_stencil_test::SHIFT, "stencil test"),
     (1 << m::en_depth_offset::SHIFT, "polygon offset"),
     (1 << m::en_color_mask::SHIFT, "partial colour write mask"),
     (1 << m::en_dither::SHIFT, "dither"),
     (1 << m::en_logic_op::SHIFT, "logic operation"),
     (1 << m::en_blend::SHIFT, "blend"),
-    (1 << m::en_color_test::SHIFT, "alpha test"),
-    (1 << m::en_fog::SHIFT, "fog"),
     (1 << m::en_texture::SHIFT, "texture"),
-    (1 << m::en_second_color::SHIFT, "separate specular colour"),
     (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
 ];
 
@@ -93,7 +104,7 @@ fn byte(bits: u32) -> u32 {
 /// where the coordinates cannot be placed.
 pub fn window(st: &State, a: &Attr, rgba: u32, back: u32) -> Win {
     let mut w = [0; WIN];
-    (w[3], w[BACK]) = (rgba, back);
+    (w[COLOUR], w[BACK], w[SECOND], w[FOG]) = (rgba, back, st.cur_second, st.cur_fog);
     if let Some([x, y, z]) = place(st, a) {
         (w[0], w[1], w[2], w[VALID]) = (x as u32, y as u32, z as u32, 1);
     }
@@ -149,7 +160,9 @@ fn unpack(w: &Win) -> Option<Vertex> {
         x: i64::from(w[0] as i32),
         y: i64::from(w[1] as i32),
         z: w[2],
-        rgba: w[3],
+        rgba: w[COLOUR],
+        sec: w[SECOND],
+        fog: w[FOG],
     })
 }
 
@@ -201,6 +214,11 @@ struct Target<'a> {
     depth: Option<(Surface<'a>, DepthFormat)>,
     test: bool,
     write: bool,
+    /// The secondary colour is added, the fog colour (red in the top byte) is
+    /// blended, the alpha test (function, mask, reference) rejects.
+    colour_sum: bool,
+    fog: Option<u32>,
+    alpha: Option<(u32, u32, u32)>,
     /// The scissor box, first and last pixel of each axis.
     scissor: [i64; 4],
 }
@@ -239,18 +257,41 @@ impl<'a> Target<'a> {
         let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
         // The driver sends the scissor before the origin, so it moves with it.
         let (ox, oy) = origin(st);
+        let alpha = (st.mode & mode::COLOUR_TEST != 0).then(|| {
+            let m = test_mask(color_test_mode::en_comp::get(st.key[0]));
+            (color_test_mode::func::get(st.key[0]), m, st.key[1] & m)
+        });
         Some(Target {
             st,
             colour,
             depth,
             test,
             write,
+            colour_sum: st.mode & mode::SECOND_COLOUR != 0,
+            fog: (st.mode & mode::FOG != 0).then_some(st.fog_colour),
+            alpha,
             scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
         })
     }
 
+    /// The fragment's colour after the colour sum and fog, and whether the
+    /// alpha test keeps it.
+    fn shade(&self, f: &Frag) -> Option<u32> {
+        let mut c = f.rgba;
+        if self.colour_sum {
+            c = add_saturating(c, f.sec);
+        }
+        if let Some(fog) = self.fog {
+            c = fog_blend(c, fog, f.fog.min(255));
+        }
+        match self.alpha {
+            Some((func, m, reference)) if !compare(func, c & m, reference) => None,
+            _ => Some(c),
+        }
+    }
+
     /// Test and store one fragment; false if a tile is not backed.
-    fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, z: u32, rgba: u32) -> bool {
+    fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, f: &Frag) -> bool {
         let [sx0, sy0, sx1, sy1] = self.scissor;
         if x < sx0 || x > sx1.min(EDGE) || y < sy0 || y > sy1.min(EDGE) {
             return true;
@@ -262,6 +303,9 @@ impl<'a> Target<'a> {
         if !flat && !in_window(self.st, x as i32, y as i32) {
             return true;
         }
+        let Some(rgba) = self.shade(f) else {
+            return true;
+        };
         if let Some((surf, fmt)) = &self.depth {
             let n = fmt.bytes();
             let mut b = [0u8; 4];
@@ -269,7 +313,7 @@ impl<'a> Target<'a> {
                 return false;
             }
             let word = u32::from_le_bytes(b);
-            let frag = fmt.fragment(z);
+            let frag = fmt.fragment(f.z);
             let func = depth_test::func::get(self.st.depth_test);
             if self.test && !compare(func, frag, fmt.stored(word)) {
                 return true;
@@ -297,6 +341,36 @@ impl<'a> Target<'a> {
             &b[..d.depth.bytes()],
         )
     }
+}
+
+/// Bit positions of a colour word's bytes, red first.
+const RGBA: [u32; 4] = [24, 16, 8, 0];
+
+/// The mean of the bytes of `words` at the bit positions `bytes`, weighted by
+/// `w` out of `total` and rounded half up.
+fn mean(words: &[u32], w: &[i128], total: i128, bytes: &[u32]) -> u32 {
+    bytes.iter().fold(0, |out, &sh| {
+        let sum: i128 = words
+            .iter()
+            .zip(w)
+            .map(|(v, w)| i128::from(v >> sh & 0xff) * w)
+            .sum();
+        out | (((2 * sum + total) / (2 * total)) as u32) << sh
+    })
+}
+
+/// The red, green and blue bytes of `a` plus those of `b`, each at most 255;
+/// alpha stays `a`'s.
+fn add_saturating(a: u32, b: u32) -> u32 {
+    let sum = |sh: u32| ((a >> sh & 0xff) + (b >> sh & 0xff)).min(255) << sh;
+    sum(24) | sum(16) | sum(8) | (a & 0xff)
+}
+
+/// Blend `c` towards the fog colour by the value `f` (0 to 255), alpha kept:
+/// `(f * c + (255 - f) * fog + 127) / 255` a channel.
+fn fog_blend(c: u32, fog: u32, f: u32) -> u32 {
+    let mix = |sh: u32| ((f * (c >> sh & 0xff) + (255 - f) * (fog >> sh & 0xff) + 127) / 255) << sh;
+    mix(24) | mix(16) | mix(8) | (c & 0xff)
 }
 
 /// The depth buffer the descriptor word names; none if it is no format the
@@ -384,16 +458,17 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                     w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
                 };
                 let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
-                let rgba = if smooth {
-                    let ch = |sh: u32| {
-                        let byte = |v: Vertex| i64::from(v.rgba >> sh & 0xff);
-                        ((2 * mix(byte(a), byte(b), byte(c)) + area) / (2 * area)) as u32
-                    };
-                    ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
+                let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, &w, area, bytes);
+                let (rgba, sec) = if smooth {
+                    (
+                        mean([a.rgba, b.rgba, c.rgba], &RGBA),
+                        mean([a.sec, b.sec, c.sec], &RGBA[..3]),
+                    )
                 } else {
-                    v2.rgba
+                    (v2.rgba, v2.sec)
                 };
-                missed |= !target.pixel(mem, x, y, z, rgba);
+                let fog = mean([a.fog, b.fog, c.fog], &[0]);
+                missed |= !target.pixel(mem, x, y, &Frag { z, rgba, sec, fog });
             }
             for (e, &(_, _, dy, _)) in e.iter_mut().zip(&edges) {
                 *e -= dy * 64;
@@ -430,7 +505,13 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
     let Some(target) = Target::new(st, mem, notes) else {
         return;
     };
-    if !target.pixel(mem, nearest(v.x), nearest(v.y), v.z, v.rgba) {
+    let f = Frag {
+        z: v.z,
+        rgba: v.rgba,
+        sec: v.sec,
+        fog: v.fog,
+    };
+    if !target.pixel(mem, nearest(v.x), nearest(v.y), &f) {
         fault(mem);
     }
 }
@@ -454,21 +535,31 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
     let mut missed = false;
     for k in 0..=n {
         let mix = |va: i64, vb: i64| i128::from(va) * (n - k) + i128::from(vb) * k;
-        let (z, rgba) = if n == 0 {
-            (a.z, if smooth { a.rgba } else { b.rgba })
+        let f = if n == 0 {
+            Frag {
+                z: a.z,
+                rgba: if smooth { a.rgba } else { b.rgba },
+                sec: if smooth { a.sec } else { b.sec },
+                fog: a.fog,
+            }
         } else {
-            let ch = |sh: u32| {
-                let c = |v: Vertex| i64::from(v.rgba >> sh & 0xff);
-                ((2 * mix(c(a), c(b)) + n) / (2 * n)) as u32
-            };
-            let rgba = if smooth {
-                ch(24) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0)
-            } else {
-                b.rgba
-            };
-            ((mix(a.z.into(), b.z.into()) / n) as u32, rgba)
+            let mean = |words: [u32; 2], bytes: &[u32]| mean(&words, &[n - k, k], n, bytes);
+            Frag {
+                z: (mix(a.z.into(), b.z.into()) / n) as u32,
+                rgba: if smooth {
+                    mean([a.rgba, b.rgba], &RGBA)
+                } else {
+                    b.rgba
+                },
+                sec: if smooth {
+                    mean([a.sec, b.sec], &RGBA[..3])
+                } else {
+                    b.sec
+                },
+                fog: mean([a.fog, b.fog], &[0]),
+            }
         };
-        missed |= !target.pixel(mem, x, y, z, rgba);
+        missed |= !target.pixel(mem, x, y, &f);
         let e2 = 2 * err;
         if e2 >= dy {
             err += dy;

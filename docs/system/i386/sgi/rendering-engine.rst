@@ -454,11 +454,10 @@ What the model chooses:
   to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
   drawn.
 
-Blend, alpha test, fog, texture, logic operation, stencil, polygon offset,
-dither, the partial colour mask, polygon stipple and the separate specular
-colour are not modelled: the model draws without them and logs each once
-(``unimplemented: 3D ... is not modelled``). Lighting is on its own page
-section below.
+Texture, blend, logic operation, stencil, polygon offset, dither, the partial
+colour mask and polygon stipple are not modelled: the model draws without
+them and logs each once (``unimplemented: 3D ... is not modelled``). Lighting
+and the fragment stages have page sections of their own below.
 
 3D lighting
 ===========
@@ -559,6 +558,60 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
    * - Instance 1 on a diffuse block sets the ambient colour
      - *inferred*
      - ``instance_one_on_the_diffuse_block_makes_the_ambient_follow_it``
+
+3D fragment stages
+==================
+
+A fragment from a 3D triangle, line or point passes these stages in order,
+which is GL's order and not the mode word's bit order (*approximation*): the
+colour sum, fog, the alpha test, the depth test and write, then the store.
+Each stage is on when its pixel-pipe mode word bit is set.
+
+- Colour sum (bit 17). SGI's driver sends a secondary colour before each
+  vertex (header ``0x190b1020``, three bytes in bits 31:8, red first) and
+  sets this bit with lighting bit 25 clear, which is GL's separate specular
+  colour: the engine adds the colour after texturing (*inferred*, cobalt
+  ``opengl-triangle-path.md`` at ``7b06314``). The model interpolates it like
+  the colour (flat shading takes the last vertex's) and adds it to red, green
+  and blue, each saturating at 255, leaving alpha alone.
+- Fog (bit 21). The driver sends GL's fog factor ``f`` as ``trunc(255 * f)``
+  before each vertex (header ``0x192b2020``; observed ``0xe6``, ``0x99`` and
+  ``0x33`` for 0.9, 0.6 and 0.2) and the fog colour as three bytes in bits
+  31:8 (``0x922a4020``), so the engine blends towards the colour as GL does
+  (*inferred*, cobalt ``opengl-depth-stencil-fog.md`` at ``aae42e1``). The
+  model interpolates the value in screen space like the colour, even under
+  flat shading, and blends red, green and blue as ``(F * c + (255 - F) * fog
+  + 127) / 255``; alpha is not fogged (*approximation*).
+- Alpha test (bit 22). Header ``0x924a5040``: word 1 holds the channel
+  enables in bits 31:28 (the OpenGL driver sends 8, the alpha byte, the
+  low byte of the colour) and the comparison in bits 27:25 as the depth test
+  numbers it, word 2 the reference (*inferred*, cobalt ``packet-set.md``).
+  The test compares the fogged, summed fragment colour's enabled bytes with
+  the reference, and a fragment that fails touches neither depth nor colour.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Behaviour
+     - Rating
+     - Test that fails if it changes
+   * - Fog value is the fog amount of GL's factor (255 is no fog) and blends
+       by the formula above, rounding to the nearest byte, after the sum
+     - *approximation*
+     - ``fog_blends_the_fog_colour_by_the_interpolated_value``,
+       ``the_secondary_colour_is_added_after_the_colour_and_saturates``
+   * - Colour sum saturating per channel, alpha untouched, interpolated with
+       the colour
+     - *approximation*
+     - ``the_secondary_colour_is_added_after_the_colour_and_saturates``
+   * - Alpha test after fog and before depth
+     - *approximation*
+     - ``the_alpha_test_runs_after_fog``,
+       ``a_fragment_the_alpha_test_rejects_writes_neither_depth_nor_colour``
+   * - Alpha test comparison codes
+     - *inferred*
+     - ``the_alpha_test_compares_the_fragments_alpha_with_the_reference``
 
 Reset and migration
 ===================
@@ -760,9 +813,9 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        returns
      - *unknown*
      - The specification, or a read of the windows on a real machine
-   * - Texturing beyond copies and patterns, blending, alpha test, fog,
-       stencil, polygon offset, dither, logic operations and stipple of 3D
-       primitives, and video in and out
+   * - Texturing beyond copies and patterns, blending, stencil, polygon
+       offset, dither, logic operations and stipple of 3D primitives, and
+       video in and out
      - not covered here
      - A later page. The 3D path logs each once and ignores it
 

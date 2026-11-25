@@ -179,3 +179,14 @@ fn the_depth_test_alone_sends_a_primitive_to_the_3d_path() {
     r.run(&p);
     assert_eq!(r.get(4, 5, 5), 0);
 }
+
+#[test]
+fn a_fragment_the_alpha_test_rejects_writes_neither_depth_nor_colour() {
+    // The alpha test with function "never".
+    let mut r = rig();
+    put_depth(&mut r, 4, 4, 4, 0xab00_0000);
+    let mut p = vec![0x924a_5040, 0x8000_0000, 0];
+    p.extend(draw(TEST | WRITE | 1 << 22, FMT_24, 7, [0.5; 3]));
+    r.run(&p);
+    assert_eq!((r.get(4, 4, 4), get_depth(&r, 4, 4, 4)), (0, 0xab00_0000));
+}
