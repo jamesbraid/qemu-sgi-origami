@@ -3138,25 +3138,27 @@ MemoryRegion *sgi_pic_enclosure_host_view(SGIPICState *s,
     return &s->host_b_routed_widgets[widget];
 }
 
-/* The Altix 350 riser's INTx rule: INTA/INTC of device d reach input d - 1. */
-static void pic_wire_io9_intx(SGIPICState *pic)
+/* PROM rule: INTA/INTC of slot s reach input s - 1, INTB/INTD (s + 3) & 7. */
+void sgi_pic_wire_prom_intx(SGIPICState *pic, unsigned head, Object *parent,
+                            const char *prefix)
 {
-    DeviceState *head = sgi_pic_head_device(pic, 0);
+    DeviceState *dev = sgi_pic_head_device(pic, head);
 
     for (unsigned input = 0; input < 8; input++) {
-        unsigned dev = input < 4 ? input + 1 : input - 3;
+        unsigned slot = input < 4 ? input + 1 : input - 3;
         unsigned first = input < 4 ? 0 : 1;
         DeviceState *gate = qdev_new(TYPE_OR_IRQ);
-        g_autofree char *name = g_strdup_printf("io9-intx-or[%u]", input);
+        g_autofree char *name = g_strdup_printf("%s-intx-or[%u]", prefix,
+                                                input);
 
-        object_property_add_child(OBJECT(pic), name, OBJECT(gate));
+        object_property_add_child(parent, name, OBJECT(gate));
         object_unref(OBJECT(gate));
         qdev_prop_set_uint16(gate, "num-lines", 2);
         qdev_realize(gate, NULL, &error_abort);
-        qdev_connect_gpio_out(gate, 0, qdev_get_gpio_in(head, input));
+        qdev_connect_gpio_out(gate, 0, qdev_get_gpio_in(dev, input));
         for (unsigned k = 0; k < 2; k++) {
-            qdev_connect_gpio_out_named(head, "pci-intx",
-                                        dev * PCI_NUM_PINS + first + 2 * k,
+            qdev_connect_gpio_out_named(dev, "pci-intx",
+                                        slot * PCI_NUM_PINS + first + 2 * k,
                                         qdev_get_gpio_in(gate, k));
         }
     }
@@ -3213,7 +3215,7 @@ PCIDevice *sgi_pic_add_io9(SGIPICState *pic, MemoryRegion *tod,
             return NULL;
         }
     }
-    pic_wire_io9_intx(pic);
+    sgi_pic_wire_prom_intx(pic, 0, OBJECT(pic), "io9");
     return ioc4;
 }
 

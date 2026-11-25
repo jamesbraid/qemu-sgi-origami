@@ -20,6 +20,12 @@ PCIBus *sgi_pic_pci_bus(SGIPICState *s, unsigned head);
 /* Board code wires each head's pci-intx outputs to its eight pin inputs. */
 DeviceState *sgi_pic_head_device(SGIPICState *s, unsigned head);
 /*
+ * Join @head's INTx lines by the PROM's rule, one OR gate per input, named
+ * "<prefix>-intx-or[n]" under @parent.
+ */
+void sgi_pic_wire_prom_intx(SGIPICState *pic, unsigned head, Object *parent,
+                            const char *prefix);
+/*
  * Where a PIC reports an interrupt level source: its host links one sink per
  * processor interface (level-sink0, level-sink1), so the PIC does not depend
  * on the Bedrock model.
