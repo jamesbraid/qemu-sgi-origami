@@ -411,15 +411,19 @@ What the readings fix (*software expectation*, from the cobalt pages above):
 
 What the model chooses:
 
+- A vertex is placed in f32 without fused multiply-add: each clip coordinate
+  is ``m0 * x + m1 * y + m2 * z + m3 * w`` summed in that order, and a window
+  coordinate is ``x / w * scale + offset``, z likewise.
 - A missing z is 0 and a missing w is 1 under ``10`` and ``11``; z is not used
   in window mode without a depth test (*inferred*, from the driver's own
   ``glVertex2`` handling). The window origin is added after the viewport map
   (*inferred*: the 1024s cancel only that way). The bias pair is the texture
   window offset and not in the position chain (*inferred*).
-- A pixel is sampled at its integer coordinate, not at a half: with that
+- A pixel is sampled at its integer coordinate, not at a half. With that
   convention the 0.492 offset turns the GL pixel ``floor(x)`` into
-  ``round(x - 0.492)``, and a half-pixel convention would shift every image by
-  half a pixel (*inferred*). Coordinates snap to 1/64 pixel, rounding half
+  ``round(x - 0.492)`` only approximately (the two differ for 1.58% of
+  positions), and a half-pixel convention would shift every image by half a
+  pixel (*approximation*). Coordinates snap to 1/64 pixel, rounding half
   up. The 2D fan fill above samples at half pixels and keeps doing so, since
   its trace evidence is for integer coordinates only.
 - Coverage is the edge function with the top-left rule, y down (the 2D
@@ -718,10 +722,18 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *inferred*
      - A GL test with culling on, run under SGI's driver
    * - 16-bit depth by truncated code, compared as a code; raw clear words not
-       encoded; depth write taken from bit 30 alone
+       encoded
      - *approximation*
-     - Depth read-back of a cleared buffer; whether a depth store with only
-       the test bit (the driver's ``0x28000000``) writes
+     - Depth read-back of a cleared buffer
+   * - Depth write taken from bit 30 alone. Two cases pull the other way: the
+       driver's own depth store (``0x28000000``, test on, colour discarded,
+       bit 30 clear) writes nothing under this rule though it exists to
+       write, and a stencil-only pass (bits 31, 29 and 27 set, 30 clear) must
+       leave depth alone
+     - *approximation*
+     - Whether the engine writes depth with the test bit alone, and what
+       bit 30 means beside it: a capture of either pass, or the
+       specification
    * - Points and one-pixel lines: Bresenham with both ends, interpolation
        along the longer axis, width and ends of wide lines
      - *approximation*, *unknown*
