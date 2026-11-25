@@ -256,6 +256,80 @@ static void test_lent_frame(void)
     finish(sock);
 }
 
+/* A read back the GPU is slow to finish leaves the main loop answering. */
+static void test_readback_leaves_the_main_loop_free(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree char *path = NULL;
+    QDict *reply;
+    char *sock;
+    int64_t t0;
+
+    if (!need_gpu()) {
+        return;
+    }
+    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "3000", true);
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    path = g_build_filename(dir, "dump.ppm", NULL);
+    qtest_qmp_send(qts, "{'execute': 'screendump', 'arguments': "
+                   "{'filename': %s, 'device': 'widget-11'}}", path);
+    g_usleep(300 * 1000);
+    t0 = g_get_monotonic_time();
+    qtest_readl(qts, MAILBOX);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000 * 1000);
+    reply = qtest_qmp_receive(qts);
+    g_assert_true(qdict_haskey(reply, "return"));
+    qobject_unref(reply);
+    g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+    unlink(path);
+    g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
+    finish(sock);
+}
+
+/* A tap's update beside a viewer's read in flight shows the finished frame. */
+static void test_tap_during_read(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree uint32_t *cpu = NULL;
+    uint64_t hash = 0xcbf29ce484222325ull, tap;
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_gpu()) {
+        return;
+    }
+    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "1500", true);
+    sock = start();
+    dir = g_path_get_dirname(sock);
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    g_assert_true(next_frame(v, &f));
+    v_release(v, &f);
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-tap', 'value': true}}", VPRO_PATH);
+    qtest_clock_step(qts, 40000000);
+    qtest_clock_step(qts, 40000000);
+    set_pixel(9, 200, 0x2a55aa55);
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300 * 1000);
+    /* The retrace's update waits for the read, then takes its frame. */
+    qtest_clock_step(qts, 40000000);
+    qtest_clock_step(qts, 40000000);
+    tap = qom_get("x-test-tap-hash");
+    g_assert_true(v_frame(v, &f, 6000));
+    v_release(v, &f);
+    cpu = screendump(dir, WIDTH, HEIGHT);
+    for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; i++) {
+        hash = (hash ^ cpu[i]) * 0x100000001b3ull;
+    }
+    g_assert_cmphex(tap, ==, hash);
+    v_close(v);
+    g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
+    finish(sock);
+}
+
 /* A guest loop of command words: one zero word, then a pause, forever. */
 static void build_store_loop(SN0Image *p)
 {
@@ -955,6 +1029,9 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-odyssey-lend/shared-memory-viewer",
                    test_shared_memory_viewer);
     qtest_add_func("sgi-odyssey-lend/mode-change", test_mode_change);
+    qtest_add_func("sgi-odyssey-lend/tap-during-read", test_tap_during_read);
+    qtest_add_func("sgi-odyssey-lend/readback-leaves-main-loop-free",
+                   test_readback_leaves_the_main_loop_free);
     qtest_add_func("sgi-odyssey-lend/stride-at-width-800",
                    test_stride_at_width_800);
     qtest_add_func("sgi-odyssey-lend/swap-on-idle-engine",

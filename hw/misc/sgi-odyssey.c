@@ -677,6 +677,113 @@ static int odyssey_scanout(SGIOdysseyState *s, uint32_t *w, uint32_t *h)
     return sgi_odyssey_scanout(s->engine, s->frame, s->frame_cap, w, h);
 }
 
+/* A frame read back on the glue's thread, until its done has run. */
+typedef struct OdysseyReadback {
+    SGIOdysseyState *s;
+    uint32_t w, h;
+    bool ok;
+    bool finished;              /* an update took the result already */
+    QemuEvent ran;
+    void (*done)(void *done_opaque);
+    void *done_opaque;
+} OdysseyReadback;
+
+/* The frame is in s->frame: show it as odyssey_pre_update does. */
+static void odyssey_readback_finish(OdysseyReadback *r)
+{
+    SGIOdysseyState *s = r->s;
+
+    r->finished = true;
+    sgi_head_work_enter_work();
+    if (r->ok && r->w && r->h) {
+        s->cpu_frames++;
+        s->wide_stale = true;
+        trace_sgi_odyssey_scanout("cpu", r->w, r->h);
+        odyssey_show_size(s, r->w, r->h);
+        if (runstate_is_running() && odyssey_busy(s)) {
+            qatomic_set(&s->change_pending, true);
+            qemu_bh_schedule(s->change_bh);
+        }
+    }
+    sgi_head_work_leave();
+}
+
+/* An update that needs the frame waits for the read in flight. */
+static void odyssey_readback_wait(SGIOdysseyState *s)
+{
+    OdysseyReadback *r = s->readback;
+
+    if (r && !r->finished) {
+        qemu_event_wait(&r->ran);
+        odyssey_readback_finish(r);
+    }
+}
+
+static void odyssey_readback_bh(void *opaque)
+{
+    OdysseyReadback *r = opaque;
+
+    if (!r->finished) {
+        odyssey_readback_finish(r);
+    }
+    r->s->readback = NULL;
+    r->done(r->done_opaque);
+    qemu_event_destroy(&r->ran);
+    g_free(r);
+}
+
+/* The glue's thread: the frame is read; the main loop takes it. */
+static void odyssey_readback_done(void *opaque, bool ok)
+{
+    OdysseyReadback *r = opaque;
+
+    r->ok = ok;
+    qemu_event_set(&r->ran);
+    aio_bh_schedule_oneshot(qemu_get_aio_context(), odyssey_readback_bh, r);
+}
+
+static bool odyssey_readback_queue(SGIOdysseyState *s, OdysseyReadback *r)
+{
+    QEMU_LOCK_GUARD(&s->engine_lock);
+    return sgi_gpu_engine_lend_readback(s->engine_lend, s->frame, s->frame_cap,
+                                        &r->w, &r->h, odyssey_readback_done, r);
+}
+
+/* x-gpu: read the CPU frame back on the glue's thread; no lock is held. */
+static bool odyssey_pre_update_async(void *opaque, void (*done)(void *),
+                                     void *done_opaque)
+{
+    SGIOdysseyState *s = opaque;
+    OdysseyReadback *r;
+    bool queued;
+
+    if (!s->gpu_enabled || !s->frame_dirty || !s->engine || !s->engine_lend ||
+        s->readback) {
+        return false;
+    }
+    sgi_head_work_enter_work();
+    r = g_new0(OdysseyReadback, 1);
+    *r = (OdysseyReadback) { .s = s, .done = done, .done_opaque = done_opaque };
+    qemu_event_init(&r->ran, false);
+    queued = odyssey_readback_queue(s, r);
+    if (!queued && (uint64_t)r->w * r->h > s->frame_cap) {
+        g_free(s->frame);
+        s->frame_cap = (size_t)r->w * r->h;
+        s->frame = g_new0(uint32_t, s->frame_cap);
+        queued = odyssey_readback_queue(s, r);
+    }
+    if (queued) {
+        /* A store from here on marks the picture again. */
+        s->frame_dirty = false;
+        s->readback = r;
+    } else {
+        qemu_event_destroy(&r->ran);
+        g_free(r);
+    }
+    sgi_head_work_leave();
+    return queued;
+}
+
 /*
  * The engine composes the frame from board memory as the registers describe
  * it. A frame is composed only after the guest has stored to the board, and
@@ -689,6 +796,7 @@ static void odyssey_pre_update(void *opaque)
     uint32_t w = 0, h = 0;
     int r;
 
+    odyssey_readback_wait(s);
     if (!s->frame_dirty || !s->engine) {
         return;
     }
@@ -740,7 +848,8 @@ static void odyssey_pre_sample(void *opaque, bool cpu, bool gpu)
         generation = sgi_gpu_engine_lend_generation(s->engine_lend);
     }
     /* Lent images are made at the engine's size, given without composing. */
-    if (sized && (w != s->frame_width || h != s->frame_height)) {
+    if (sized && !s->readback &&
+        (w != s->frame_width || h != s->frame_height)) {
         s->lend_gen = 0;
         odyssey_show_size(s, w, h);
     }
@@ -859,6 +968,7 @@ static void odyssey_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
 static const SGIHeadOps odyssey_head_ops = {
     .publish = odyssey_publish,
     .pre_update = odyssey_pre_update,
+    .pre_update_async = odyssey_pre_update_async,
     .resolve_row = odyssey_resolve_row,
     .resolve_row10 = odyssey_resolve_row10,
 };
@@ -1125,6 +1235,8 @@ static void odyssey_unrealize(DeviceState *dev)
     SGIOdysseyClass *oc = SGI_ODYSSEY_GET_CLASS(dev);
     SGIOdysseyState *s = SGI_ODYSSEY(dev);
 
+    /* A read back on the glue's thread still holds the frame and calls back. */
+    AIO_WAIT_WHILE_UNLOCKED(NULL, s->readback != NULL);
     if (s->vm_state) {
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;

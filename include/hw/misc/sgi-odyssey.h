@@ -93,6 +93,7 @@ struct SGIOdysseyState {
     uint64_t lend_gen;          /* its frame_generation at that compose */
     bool lend_verify;           /* SGI_GPU_SCANOUT_VERIFY: CPU frame too */
     uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
+    struct OdysseyReadback *readback; /* a frame being read back, until done */
     bool busy_on;               /* x-test-busy-timing */
     uint64_t busy_base, busy_acc; /* the engine's busy ns at on; summed */
 
