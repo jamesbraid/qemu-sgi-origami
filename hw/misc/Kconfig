@@ -519,6 +519,7 @@ config SGI_SN1_ROUTER
     default y if SGI_DEVICES
     select SGI_NET_CABLE
     select SGI_L1
+    select SERIAL
 
 config SGI_SN1_ROUTER_TEST
     bool

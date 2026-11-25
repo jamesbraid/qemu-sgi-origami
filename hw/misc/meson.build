@@ -50,7 +50,8 @@ system_ss.add(when: 'CONFIG_SGI_SONIC_HDSP',
 system_ss.add(when: ['CONFIG_SGI_SONIC_HDSP', dsp56300_jit],
               if_true: [dsp56300_jit, files('sgi-sonic-hdsp-jit.c')])
 system_ss.add(when: 'CONFIG_SGI_ROUTER', if_true: files('sgi-router.c'))
-system_ss.add(when: 'CONFIG_SGI_SN1_ROUTER', if_true: files('sgi-sn1-router.c'))
+system_ss.add(when: 'CONFIG_SGI_SN1_ROUTER',
+              if_true: files('sgi-sn1-router.c', 'sgi-sn1-router-sn2.c'))
 system_ss.add(when: 'CONFIG_SGI_SN1_ROUTER_TEST', if_true: files('sgi-sn1-router-test.c'))
 system_ss.add(when: 'CONFIG_SGI_NL4_ROUTER', if_true: files('sgi-nl4-router.c'))
 system_ss.add(when: 'CONFIG_SGI_XBOW', if_true: files('sgi-xbow.c'))

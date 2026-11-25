@@ -2,6 +2,7 @@
 /* Eight-port SN1 register target and bounded M-mode forwarding. */
 #include "qemu/osdep.h"
 #include "hw/misc/sgi-sn1-router.h"
+#include "hw/misc/sgi-sn1-router-sn2.h"
 #include "hw/misc/sgi-l1.h"
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/core/qdev-properties.h"
@@ -74,6 +75,7 @@ struct SGISN1RouterState {
     uint64_t local[SGI_SN1_ROUTER_PORTS][LOCAL_ENTRIES];
     uint64_t meta[SGI_SN1_ROUTER_PORTS][META_ENTRIES];
     uint64_t generation;
+    SGISN1RouterSN2 sn2;
     void (*changed)(void *, int destination);
     void *changed_opaque;
 };
@@ -96,6 +98,12 @@ void sgi_sn1_router_set_changed(SGISN1RouterState *s,
 {
     s->changed = changed;
     s->changed_opaque = opaque;
+}
+
+/* The SN2 entry width is unknown: keep all 64 bits, as the diagnostics do. */
+static bool full_tables(const SGISN1RouterState *s)
+{
+    return s->synthetic_diagnostics || s->sn2.enabled;
 }
 
 static bool router_offline(const SGISN1RouterState *s)
@@ -189,12 +197,25 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
     if (ingress > SGI_SN1_ROUTER_PORTS || (address & 7)) {
         return refuse(packet, SGI_NET_PACKET_FAILURE_ADDRESS);
     }
-    if (!address || address == 0x600000) {
+    if (!address || address == 0x600000 ||
+        (s->sn2.enabled && address == SGI_SN1_ROUTER_SN2_CHIP_WORD)) {
         if (write) {
             return refuse(packet, SGI_NET_PACKET_FAILURE_ADDRESS);
         }
         packet->value = router_status(s, ingress);
         return SGI_NET_PACKET_OK;
+    }
+    if (s->sn2.enabled) {
+        SGINetPacketFailure failure;
+
+        switch (sgi_sn1_router_sn2_access(&s->sn2, packet, &failure)) {
+        case SGI_SN1_ROUTER_SN2_OK:
+            return SGI_NET_PACKET_OK;
+        case SGI_SN1_ROUTER_SN2_REFUSED:
+            return refuse(packet, failure);
+        default:
+            break;
+        }
     }
     if (s->synthetic_diagnostics && address >= 0x30 && address <= 0x48) {
         if (address == 0x30) {
@@ -316,11 +337,11 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
             if (address >= bank[p] + 0x100 &&
                 address < bank[p] + 0x180) {
                 table = &s->meta[p][(address - bank[p] - 0x100) / 8];
-                mask = s->synthetic_diagnostics ? UINT64_MAX : TABLE_FIELD_MASK;
+                mask = full_tables(s) ? UINT64_MAX : TABLE_FIELD_MASK;
             } else if (address >= bank[p] + 0x200 &&
                        address < bank[p] + 0x600) {
                 table = &s->local[p][(address - bank[p] - 0x200) / 8];
-                mask = s->synthetic_diagnostics ? UINT64_MAX : TABLE_FIELD_MASK;
+                mask = full_tables(s) ? UINT64_MAX : TABLE_FIELD_MASK;
                 destination = (address - bank[p] - 0x200) / 8;
             }
         }
@@ -440,6 +461,13 @@ static SGINetPortLinkState router_link_state(Object *port, unsigned index)
     };
 }
 
+static bool router_neighbor(Object *port, unsigned index, Object **peer,
+                            unsigned *peer_index)
+{
+    return sgi_sn1_router_port_neighbor(SGI_SN1_ROUTER(port), index, peer,
+                                        peer_index);
+}
+
 static void router_peer_changed(Object *port, unsigned index)
 {
     router_changed(SGI_SN1_ROUTER(port));
@@ -522,6 +550,7 @@ static void router_cold_reset(SGISN1RouterState *s)
     memset(s->remote_reset_mask, 0, sizeof(s->remote_reset_mask));
     memset(s->local, 0, sizeof(s->local));
     memset(s->meta, 0, sizeof(s->meta));
+    sgi_sn1_router_sn2_reset(&s->sn2);
 }
 
 static void router_reset_enter(Object *obj, ResetType type)
@@ -594,13 +623,13 @@ static int router_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     for (unsigned p = 0; p < SGI_SN1_ROUTER_PORTS; p++) {
-        for (unsigned i = 0; !s->synthetic_diagnostics && i < LOCAL_ENTRIES;
+        for (unsigned i = 0; !full_tables(s) && i < LOCAL_ENTRIES;
              i++) {
             if (s->local[p][i] & ~TABLE_FIELD_MASK) {
                 return -EINVAL;
             }
         }
-        for (unsigned i = 0; !s->synthetic_diagnostics && i < META_ENTRIES;
+        for (unsigned i = 0; !full_tables(s) && i < META_ENTRIES;
              i++) {
             if (s->meta[p][i] & ~TABLE_FIELD_MASK) {
                 return -EINVAL;
@@ -643,6 +672,34 @@ static const VMStateDescription vmstate_router_lines = {
     },
 };
 
+static bool router_sn2_needed(void *opaque)
+{
+    return ((SGISN1RouterState *)opaque)->sn2.enabled;
+}
+
+/* Refuse before the nested UART loads into a router that never built one. */
+static bool router_sn2_pre_load(void *opaque, Error **errp)
+{
+    if (!((SGISN1RouterState *)opaque)->sn2.enabled) {
+        error_setg(errp, "stream carries SN2 state but SN2 mode is off");
+        return false;
+    }
+    return true;
+}
+
+static const VMStateDescription vmstate_router_sn2 = {
+    .name = TYPE_SGI_SN1_ROUTER "/sn2",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = router_sn2_needed,
+    .pre_load_errp = router_sn2_pre_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT(sn2, SGISN1RouterState, 1,
+                       vmstate_sgi_sn1_router_sn2, SGISN1RouterSN2),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_router = {
     .name = TYPE_SGI_SN1_ROUTER,
     .version_id = 4,
@@ -673,6 +730,7 @@ static const VMStateDescription vmstate_router = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_router_lines,
+        &vmstate_router_sn2,
         NULL
     },
 };
@@ -689,6 +747,15 @@ static void router_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "SN1 router role must be 0xf, 0xe or 0xc");
         return;
     }
+    if (s->sn2.enabled && s->uart) {
+        error_setg(errp, "SN2 mode and l1-uart cannot be combined");
+        return;
+    }
+    if (s->sn2.enabled && s->synthetic_diagnostics) {
+        error_setg(errp, "SN2 mode and synthetic diagnostics cannot be "
+                   "combined");
+        return;
+    }
     if (s->uart) {
         if (!s->uart->realized) {
             error_setg(errp, "SN1 router L1 UART must be realized first");
@@ -698,6 +765,11 @@ static void router_realize(DeviceState *dev, Error **errp)
             sysbus_mmio_get_region(SYS_BUS_DEVICE(s->uart), 0),
             "sn1-router.uart");
         s->uart_as_ready = true;
+    }
+    if (s->sn2.enabled) {
+        if (!sgi_sn1_router_sn2_realize(&s->sn2, errp)) {
+            return;
+        }
     }
     qemu_register_resettable(OBJECT(dev));
 }
@@ -722,6 +794,14 @@ void sgi_sn1_router_enable_synthetic_diagnostics(SGISN1RouterState *s)
 {
     g_assert(!DEVICE(s)->realized);
     s->synthetic_diagnostics = 1;
+}
+
+void sgi_sn1_router_enable_sn2_mode(SGISN1RouterState *s)
+{
+    g_assert(!DEVICE(s)->realized);
+    if (!s->sn2.enabled) {
+        sgi_sn1_router_sn2_enable(&s->sn2, OBJECT(s));
+    }
 }
 
 static void router_check_cable(const Object *obj, const char *name,
@@ -789,6 +869,7 @@ static void router_class_init(ObjectClass *oc, const void *data)
     rc->phases.exit = router_reset_exit;
     pc->forwards = router_forwards;
     pc->link_state = router_link_state;
+    pc->neighbor = router_neighbor;
     pc->peer_changed = router_peer_changed;
     pc->receive = router_receive;
     pc->warm_reset = router_warm_reset;

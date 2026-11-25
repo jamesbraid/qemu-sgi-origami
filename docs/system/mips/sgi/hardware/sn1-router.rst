@@ -157,6 +157,16 @@ them. The ordinary profile keeps each route table entry to its 4-bit field,
 stores full words elsewhere, and refuses everything outside the public
 layout. Both are bounded model policy, not statements about the silicon.
 
+SN2 mode is a third behaviour, which lets an Altix SHub reach the router as a
+network port. It is off by default and is entered by a C function called
+before realize, ``sgi_sn1_router_enable_sn2_mode()``; there is no QOM
+property. Realize fails if it is combined with the ``l1-uart`` link or the
+diagnostic profile. Its registers and ratings are documented with the IA-64
+patch, and only the IA-64 fixture (not part of this tree) calls it end to
+end. The ``sgi-sn1-router-sn2-test`` device, built wherever the other test
+devices here are, calls it for the qtest cases; behaviour is unchanged unless
+the function is called.
+
 .. _sgi-sn1-router-registers:
 
 Register map

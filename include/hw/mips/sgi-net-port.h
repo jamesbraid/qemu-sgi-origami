@@ -223,7 +223,7 @@ typedef bool (*SGINetPortMatch)(Object *port, unsigned int index,
  * Count the devices match accepts, walking out from start across up links
  * and through forwarding ports, once each. The first match, in depth-first
  * order, goes in *found and *found_index (either may be NULL). It stops at
- * a device without a neighbor hook, as the SN0 and SN1 Routers are.
+ * a device without a neighbor hook, as the SN0 Router is.
  */
 unsigned int sgi_net_port_find(Object *start, SGINetPortMatch match,
                                void *opaque, Object **found,
