@@ -4,6 +4,7 @@
 #define HW_IA64_SGI_SHUB2_H
 
 #include "hw/core/sysbus.h"
+#include "chardev/char-fe.h"
 #include "qom/object.h"
 #include "qemu/notify.h"
 
@@ -16,6 +17,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 /* Words firmware stores and reads back, one slot per instance of a row. */
 #define SGI_SHUB2_STORE_SLOTS 273
 
+/* Bytes of L1 reply held behind the word the firmware is looking at. */
+#define SGI_SHUB2_L1_RX_SIZE 512
+
 /* Where the board maps the local window, and the global one at NASID 0. */
 #define SGI_SHUB2_LOCAL_MMR_BASE  0x200000000ULL
 #define SGI_SHUB2_GLOBAL_MMR_BASE 0x300000000ULL
@@ -26,9 +30,10 @@ struct SGIShub2State {
     MemoryRegion local_mmr;
     MemoryRegion global_mmr;
 
-    /* Properties: the address mode and the node's processors. */
+    /* Properties: the address mode, the node's processors and the L1 link. */
     uint8_t address_mode;
     CPUState *slice_cpu[2];
+    CharFrontend l1_chr;
 
     uint64_t node_word;
     NotifierList nasid_notifiers;
@@ -41,6 +46,14 @@ struct SGIShub2State {
     uint64_t rtc_ctl;
     int64_t rtc_base_ns;
     uint64_t rtc_base_count;
+
+    /* L1 reply bytes, and the word the firmware is looking at. */
+    uint8_t l1_rx[SGI_SHUB2_L1_RX_SIZE];
+    uint32_t l1_rx_len;
+    uint64_t l1_rx_word;
+    bool l1_rx_full;
+    /* Not migrated: only keeps the log to one line. */
+    bool l1_tx_noted;
 };
 
 /* The NASID in the node identification word now. */
