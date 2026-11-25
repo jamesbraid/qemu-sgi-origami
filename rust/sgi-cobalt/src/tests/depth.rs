@@ -158,3 +158,24 @@ fn a_depth_test_without_a_usable_buffer_passes_and_is_logged() {
     assert_ne!(r.get(4, 4, 4), 0);
     assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
 }
+
+#[test]
+fn the_depth_test_alone_sends_a_primitive_to_the_3d_path() {
+    // A strip of port B vertices with no colour: the 2D rules would fill the
+    // rectangle, while the depth test rejects every fragment here.
+    let mut r = rig();
+    for y in 2..9 {
+        for x in 2..9 {
+            put_depth(&mut r, 4, x, y, 0);
+        }
+    }
+    let mut p = vec![H_FORMAT, FMT32 | FRONT, H_MODE, TEST, H_COLOUR, 0x1122_3344];
+    p.extend([H_DEPTH_BUF, FMT_24 | DEPTH_ID << 23, H_DEPTH_TEST, 1 << 29]);
+    p.extend([H_PRIM, 4 << 29]);
+    for (x, y) in [(2.0, 2.0), (2.0, 8.0), (8.0, 2.0), (8.0, 8.0)] {
+        p.extend([0x18c3_3060]);
+        p.extend([x, y, 0.5].map(fx));
+    }
+    r.run(&p);
+    assert_eq!(r.get(4, 5, 5), 0);
+}

@@ -380,7 +380,10 @@ A primitive goes to the 3D path when its draw flags select a transform
 a colour of its own: a colour in a vertex packet, or the current colour
 (header ``0x09280080``) written after the colour register, with no texture on.
 SGI's display driver sends none of these, so its fills and copies keep the 2D
-rules above (*approximation*: the hardware has no such switch that the
+rules above. A pixel transfer, a primitive with mode bit 19 set (every
+draw-pixels, copy, read-back and glyph blit sets it with the texture bit),
+is never 3D whatever else its mode word keeps, such as a depth test bit or
+transform flags (*approximation*: the hardware has no such switch that the
 readings show, and a GL host fill in window coordinates with no depth test,
 no colour packet and a strip or fan type is drawn by the 2D rules). Everything
 below is the model's own reference arithmetic, written at the top of
@@ -698,10 +701,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        whether the engine corrects colour for w
    * - Flat colour from the last vertex; which colour register a primitive
        with no colour packet reads; the rule that sends a primitive to the 3D
-       path
+       path, and that a pixel transfer never goes there
      - *approximation*
      - The OpenGL driver's packet streams for flat fills with no depth test; a
-       register that says which colour is current
+       register that says which colour is current; whether the engine applies
+       the draw flags to the vertices of a transfer, which the miniport's swap
+       copy sends without ever writing them (*unknown*)
    * - No clipping, rejecting a primitive for w at or below zero or a
        coordinate beyond 32768 pixels
      - *approximation*

@@ -868,16 +868,16 @@ impl Engine {
         }
     }
 
-    /// Whether the primitive that starts with this vertex is drawn by the 3D
-    /// path: it is transformed, a triangle, depth tested or lit with a colour
-    /// of its own. The 2D drivers send none of these.
+    /// Whether this vertex starts a 3D primitive; a pixel transfer (mode bit
+    /// 19) never does, whatever else its mode word keeps.
     fn three_d(&self, v: &Attr) -> bool {
         let s = &self.st;
-        s.xform >> 30 != 0
-            || prim_mode::prim_type::get(s.prim) == prim::TRIANGLES
-            || s.mode & mode::DEPTH_TEST != 0
-            || (s.colour_float != 0 && s.mode & mode::TEXTURE == 0)
-            || v.colour.is_some()
+        s.mode & mode::PIXEL_XFER == 0
+            && (s.xform >> 30 != 0
+                || prim_mode::prim_type::get(s.prim) == prim::TRIANGLES
+                || s.mode & mode::DEPTH_TEST != 0
+                || (s.colour_float != 0 && s.mode & mode::TEXTURE == 0)
+                || v.colour.is_some())
     }
 
     /// Assemble a triangle, line or point from 3D vertices.
