@@ -422,6 +422,42 @@ mod tests {
         assert_eq!(b.engine().st.exec_pos, 4);
     }
 
+    /// A long-parked engine looks less often, up to a cap; a start begins the
+    /// short gap again, and a node closed late is picked up within the cap.
+    #[test]
+    fn a_long_parked_board_backs_off_and_starts_over() {
+        use crate::board::{POLL_CAP_NS, POLL_NS};
+        let host = SparseHost::default();
+        let mut b = CobaltEngine::new(host.clone(), None, 0, None);
+        for (off, v) in [(0xc000, 0x5200), (0x8000, 0x100), (0x10020, 0x6000_0000)] {
+            b.write(off, 32, v);
+        }
+        let mut now = 10;
+        let mut gaps = Vec::new();
+        b.write(EXEC as u32, 32, u64::from(EXEC_START));
+        for _ in 0..50 {
+            let due = b.advance(now).next_deadline.unwrap();
+            gaps.push(due - now);
+            now = due;
+        }
+        let ramp: Vec<u64> = (0..5).map(|k| POLL_NS << (k + 1)).collect();
+        assert!(gaps[..33].iter().all(|&g| g == POLL_NS), "{gaps:?}");
+        assert_eq!(gaps[33..38], ramp[..], "{gaps:?}");
+        assert!(gaps[38..].iter().all(|&g| g == POLL_CAP_NS), "{gaps:?}");
+        // A start at the same node begins the wait again.
+        b.write(EXEC as u32, 32, u64::from(EXEC_START));
+        assert_eq!(b.advance(now + 1).next_deadline, Some(now + 1 + POLL_NS));
+        // The driver closes the node late in a long wait; the next look runs it
+        // and the engine stops with nothing parked.
+        let link = (1u32 | (4 << 12)).to_le_bytes();
+        for _ in 0..50 {
+            now = b.advance(now + 1).next_deadline.unwrap();
+        }
+        host.0.lock().unwrap().write(0x10_0000, &link);
+        assert_eq!(b.advance(now).next_deadline, None);
+        assert_eq!(b.engine().st.exec_pos, 4);
+    }
+
     /// A load drops the deadline of the process it replaces, so a snapshot older
     /// than this process does not delay the first look by the difference.
     #[test]
