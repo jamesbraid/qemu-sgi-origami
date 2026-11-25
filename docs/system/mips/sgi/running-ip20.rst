@@ -12,8 +12,9 @@ HPC1 with its serial controllers, real-time clock, SCSI controller and
 Ethernet controller, and an optional Entry graphics board; the rest of the
 board is logging placeholders. The stock PROM, run by hand, reaches its
 monitor and the standalone shell from a CD-ROM (:ref:`sgi-ip20-firmware`);
-no test starts it. Qtests start the machine on stand-in images
-(:ref:`sgi-running`).
+:test:`indigo_prom` starts it to the monitor, with an Entry board as well on the
+board's screen, and nothing boots past that.
+Qtests start the machine on stand-in images (:ref:`sgi-running`).
 
 Selections
 ----------

@@ -484,9 +484,9 @@ and then offers its maintenance menu and :term:`Command Monitor` on the serial
 line. Only a failed SCSI test, with no disk or CD-ROM attached, makes it report
 "Diagnostics failed." and wait at a prompt for a key. With an Entry
 board fitted the PROM draws its prompts and the menu on the board's screen
-instead, and the keyboard and mouse drive it: the screen shows the
-prompt, the menu a key opens and the Command Monitor a click on the last
-entry opens. From the monitor
+instead, and the keyboard and mouse drive it: :test:`indigo_prom` checks the
+screen for the prompt, the menu a key opens and the Command Monitor a click on
+the last entry opens. From the monitor
 ``boot -f dksc(0,4,8)sashARCS`` loads the standalone shell from
 an IRIX 4.0.5 CD-ROM at SCSI ID 4, which needs 512-byte blocks, and
 ``boot -f bootp()server:file`` fetches a file over BOOTP and TFTP (observed

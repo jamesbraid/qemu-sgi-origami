@@ -208,6 +208,9 @@ disk inputs:
      - The IP27 PROM
    * - ``func-mips64-prom_diagnostics``
      - The IP27 PROM and ``boot/6.5.30/sash64``
+   * - ``func-mips64-indigo_prom``
+     - ``firmware/ip20prom-4.0.5d/ip20prom.bin`` (SHA-256
+       ``e6e1f1ed90d5979ef5829f823c2a4ff65ea24c3273a2b065a8b71abeba97f82f``)
    * - ``func-mips64-prom_pod``
      - ``firmware/6.5-base/ip27prom.payload.bin``
    * - ``func-mips64-prom_fx``
