@@ -153,12 +153,48 @@ SCRIPT_PROCESSES = 4
 # boots slowing one another enough to trip their timing assertions.
 FUNCTIONAL_PROCESSES = 4
 
-# The most measured qtest time a pull request's check spends. A change that
-# edits more tests than fit runs the cheapest that do and leaves the rest to
-# the full run, which runs every qtest before a land. This, not the job's
-# timeout, bounds the check. The durations were measured at four processes,
-# so the wall time is about a quarter of this.
+# The most measured qtest time a pull request's check spends, apart from what
+# the tip commit edits, which always runs. Tests the commits edited more
+# recently come first; the rest are left to the full run, which runs every
+# qtest before a land. The durations were measured at four processes, so the
+# wall time is about a quarter of this.
 SMOKE_QTEST_BUDGET_S = 360
+
+# The SGI Rust crates' own cargo tests (meson suite sgi-rust-crates) and the
+# seconds each took in the green run of 926814205a1 on the CI runner; the
+# crates without a figure count as 30. A pull request runs the crates whose
+# files it edits, most recently edited first up to the budget, and always the
+# ones the tip commit edits; the full run runs them all.
+SMOKE_RUST_BUDGET_S = 360
+RUST_CRATE_S = {'sgi-odyssey': 105, 'sgi-kona': 124, 'sgi-mgras': 168,
+                'sgi-gpu-core': 28, 'sgi-gpu': 45, 'sgi-gr2': 48}
+RUST_CRATE_DEFAULT_S = 30
+RUST_CRATES = ('sgi-engine', 'sgi-gl-math', 'sgi-gpu-core', 'sgi-odyssey',
+               'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4',
+               'sgi-gpu')
+# The engine crates come from the iris fork through subprojects/sgi-engines.wrap,
+# so a change to the wrap or its overlay is a change to all of them.
+ENGINE_CRATES = ('sgi-engine', 'sgi-gl-math', 'sgi-gpu-core', 'sgi-odyssey',
+                 'sgi-kona', 'sgi-mgras', 'sgi-gr2')
+RUST_PATHSPECS = ['rust', 'subprojects/sgi-engines.wrap',
+                  'subprojects/packagefiles/sgi-engines']
+
+
+def crate_dir(crate):
+    """Where the crate's Cargo.toml lives: the engine crates are in the wrap."""
+    if crate in ENGINE_CRATES:
+        return SOURCE / 'subprojects/sgi-engines/crates' / crate
+    return SOURCE / 'rust' / crate
+
+
+def edits_crate(paths, crate):
+    """Whether any of paths edits the crate's tests' subject."""
+    if crate in ENGINE_CRATES:
+        own = ['subprojects/sgi-engines.wrap',
+               'subprojects/packagefiles/sgi-engines/']
+    else:
+        own = [f'rust/{crate}/']
+    return any(path.startswith(tuple(own)) for path in paths)
 
 # What a test with no recorded duration counts for: more than the median,
 # so a new test cannot slip a large selection under the budget.
@@ -629,6 +665,7 @@ REGISTER_TABLES = 'scripts/ci/sgi-register-tables.py'
 REGISTER_TEST = 'sgi-register-reset-test'
 MANUAL_PAGES = 'docs/system/mips/sgi'
 REGISTER_MARKER = '.. sgi-registers:'
+QTEST_PATHSPECS = ('tests/qtest', REGISTER_TABLES, MANUAL_PAGES)
 
 
 def register_tables_edited(path):
@@ -669,17 +706,29 @@ def select_qtests(build, base):
     if not fork:
         sys.exit(f'no merge base between {base} and HEAD, so the changed '
                  'qtests are unknown; fetch more history')
-    selected = set()
-    qos = qos_sources((SOURCE / QTEST_MESON).read_text(encoding='utf-8')
-                      if (SOURCE / QTEST_MESON).is_file() else '')
     paths = output(['git', '-C', SOURCE, 'diff', '--name-only', fork,
-                    'HEAD', '--', 'tests/qtest', REGISTER_TABLES,
-                    MANUAL_PAGES]).splitlines()
+                    'HEAD', '--', *QTEST_PATHSPECS]).splitlines()
+    return sorted(qtests_for_paths(
+        paths, registered,
+        lambda: output(['git', '-C', SOURCE, 'show', f'{fork}:{QTEST_MESON}']),
+        lambda: ((SOURCE / QTEST_MESON).read_text(encoding='utf-8')
+                  if (SOURCE / QTEST_MESON).is_file() else '')))
+
+
+def qtests_for_paths(paths, registered, old_meson, new_meson):
+    """Name the registered qtests the edited paths select (see above).
+
+    old_meson and new_meson return the text of meson.build before and after.
+    """
+    selected = set()
+    qos = None
     for path in paths:
         if register_tables_edited(path):
             selected |= qtest_targets(REGISTER_TEST) & registered
         elif path.endswith('.c') and (SOURCE / path).is_file():
             selected |= qtest_targets(Path(path).stem) & registered
+            if qos is None:
+                qos = qos_sources(new_meson())
             if path.removeprefix(QTEST_DIR) in qos:
                 selected |= {QOS_TEST} & registered
         elif (path.endswith(QTEST_GROUPS) and
@@ -687,33 +736,98 @@ def select_qtests(build, base):
             selected |= qtest_targets(
                 Path(path).name[:-len(QTEST_GROUPS)]) & registered
         elif path == QTEST_MESON and (SOURCE / path).is_file():
-            tests = changed_table_tests(
-                output(['git', '-C', SOURCE, 'show',
-                        f'{fork}:{QTEST_MESON}']),
-                (SOURCE / path).read_text(encoding='utf-8'))
+            tests = changed_table_tests(old_meson(), new_meson())
             if tests is not None:
                 selected |= {'qtest-mips64/' + test for test in tests}
-    return sorted(selected & registered)
+    return selected & registered
 
 
-def fit_budget(tests, durations, budget=None, default=UNMEASURED_QTEST_S):
-    """Split tests into those that fit the budget and those left over.
+def commit_paths(fork, pathspecs):
+    """Yield (rank, commit, paths) for the commits after fork, newest first.
 
-    Take the cheapest first, breaking ties by name, and stop adding at
-    the first test that would pass the budget, so the choice does not
-    depend on input order.
+    Rank 0 is the tip commit; paths are the ones it edits under pathspecs.
     """
-    budget = SMOKE_QTEST_BUDGET_S if budget is None else budget
-    kept, left = [], []
-    total = 0.0
-    for test in sorted(tests, key=lambda t: (durations.get(t, default), t)):
-        cost = durations.get(test, default)
-        if not left and total + cost <= budget:
+    for rank, commit in enumerate(output(
+            ['git', '-C', SOURCE, 'rev-list', '--no-merges',
+             f'{fork}..HEAD']).split()):
+        yield rank, commit, output(
+            ['git', '-C', SOURCE, 'diff-tree', '--no-commit-id',
+             '--name-only', '-r', commit, '--', *pathspecs]).splitlines()
+
+
+def qtest_ranks(build, base, selected):
+    """Map each selected qtest to the newest commit that edits it (0 = tip)."""
+    fork = merge_base(base) if base else None
+    if not fork or not selected:
+        return {}
+    registered = set(build.registered_tests())
+    ranks = {}
+    for rank, commit, paths in commit_paths(fork, QTEST_PATHSPECS):
+        for test in qtests_for_paths(
+                paths, registered,
+                lambda: output(['git', '-C', SOURCE, 'show',
+                                f'{commit}~1:{QTEST_MESON}']),
+                lambda: output(['git', '-C', SOURCE, 'show',
+                                f'{commit}:{QTEST_MESON}'])):
+            ranks.setdefault(test, rank)
+        if set(selected) <= ranks.keys():
+            break
+    return ranks
+
+
+def crate_ranks(base):
+    """Map each SGI crate's Meson test to the newest commit that edits it."""
+    fork = merge_base(base) if base else None
+    ranks = {}
+    for rank, _, paths in commit_paths(fork, RUST_PATHSPECS) if fork else ():
+        for crate in RUST_CRATES:
+            if edits_crate(paths, crate):
+                ranks.setdefault(f'rust-{crate}-tests', rank)
+    return ranks
+
+
+def fit_budget(tests, durations, ranks, budget, default):
+    """Split tests into those that run and those left over.
+
+    The tests the tip commit edits (rank 0) always run. The others are
+    added newest edit first, cheapest first within a commit, until the
+    first that would pass the budget; it and every older one are left.
+    """
+    def cost(test):
+        return durations.get(test, default)
+
+    kept = [test for test in tests if ranks.get(test) == 0]
+    total = sum(cost(test) for test in kept)
+    rest = sorted((test for test in tests if test not in kept),
+                  key=lambda t: (ranks.get(t, len(tests) + len(ranks)),
+                                 cost(t), t))
+    left = []
+    for test in rest:
+        if not left and total + cost(test) <= budget:
             kept.append(test)
-            total += cost
+            total += cost(test)
         else:
             left.append(test)
     return sorted(kept), sorted(left)
+
+
+def pick_for_smoke(what, tests, durations, ranks, budget, default):
+    """Choose what smoke runs, and say what it leaves out or runs over budget.
+
+    The tip commit's tests run even when they alone pass the budget; a smoke
+    run that skipped what the newest commit edits would say nothing about it.
+    """
+    kept, left = fit_budget(tests, durations, ranks, budget, default)
+    tip = sum(durations.get(test, default)
+              for test in kept if ranks.get(test) == 0)
+    if tip > budget:
+        print(f'smoke run over budget: the {what} the tip commit edits take '
+              f'an estimated {tip:.0f} s against {budget} s, and run anyway',
+              flush=True)
+    if left:
+        print(f'left to the full run (over the {budget} s budget): ' +
+              ' '.join(left), flush=True)
+    return kept
 
 
 # Functional tests that boot a generated ROM on a whole machine under real
@@ -766,6 +880,26 @@ def select_chd_iotest(base):
     return [CHD_IOTEST] if chd_iotest_edited(paths) else []
 
 
+def select_rust_crates(base):
+    """Name the Meson tests of the SGI Rust crates a change edits, by path.
+
+    A crate's tests run when a file under rust/<crate>/ differs from the
+    merge base, or, for an engine crate, when its wrap or overlay does. A
+    crate that depends on an edited one is not selected: the full run runs
+    every crate. Without a base, select nothing.
+    """
+    if not base:
+        return []
+    fork = merge_base(base)
+    if not fork:
+        sys.exit(f'no merge base between {base} and HEAD, so the changed '
+                 'crates are unknown; fetch more history')
+    paths = output(['git', '-C', SOURCE, 'diff', '--name-only', fork,
+                    'HEAD', '--', *RUST_PATHSPECS]).splitlines()
+    return [f'rust-{crate}-tests' for crate in RUST_CRATES
+            if edits_crate(paths, crate)]
+
+
 def smoke(args):
     """The pull-request check: build, then only what the change edits.
 
@@ -793,10 +927,9 @@ def smoke(args):
     if runnable != qtests:
         print('left to the full run (slow or thorough): ' +
               ' '.join(sorted(set(qtests) - set(runnable))), flush=True)
-    kept, left = fit_budget(runnable, read_durations(QTEST_DURATIONS))
-    if left:
-        print(f'left to the full run (over the {SMOKE_QTEST_BUDGET_S} s '
-              'budget): ' + ' '.join(left), flush=True)
+    kept = pick_for_smoke('qtests', runnable, read_durations(QTEST_DURATIONS),
+                          qtest_ranks(build, args.base, runnable),
+                          SMOKE_QTEST_BUDGET_S, UNMEASURED_QTEST_S)
     quick = [test for test in kept if test != QOS_TEST]
     if quick:
         names = build.path / 'quick-qtests.txt'
@@ -823,12 +956,26 @@ def smoke(args):
     build.list_meson_tests(expected, '--names-from', names)
     build.meson_test('smoke-device-qtest', RUST_DEVICE_QTESTS, expected,
                      processes=QTEST_PROCESSES, setup='qemu:quick')
-    # Without the doctests: the report check refuses their ignored cases.
+    # Without the doctests: the report check refuses their ignored cases, and
+    # without the SGI crates' cargo tests, which run below by path.
     expected = build.path / 'expected-rust.txt'
     build.list_meson_tests(expected, '--suite', 'qemu:rust',
-                           '--exclude-suite', 'qemu:doc')
+                           '--exclude-suite', 'qemu:doc',
+                           '--exclude-suite', 'qemu:sgi-rust-crates')
     build.meson_test('smoke-rust', ['--suite', 'qemu:rust',
-                                    '--no-suite', 'qemu:doc'], expected)
+                                    '--no-suite', 'qemu:doc',
+                                    '--no-suite', 'qemu:sgi-rust-crates'],
+                     expected)
+    crates = pick_for_smoke(
+        'crates', select_rust_crates(args.base),
+        {f'rust-{c}-tests': s for c, s in RUST_CRATE_S.items()},
+        crate_ranks(args.base), SMOKE_RUST_BUDGET_S, RUST_CRATE_DEFAULT_S)
+    if crates:
+        names = build.path / 'rust-crate-tests.txt'
+        names.write_text('\n'.join(crates) + '\n', encoding='utf-8')
+        expected = build.path / 'expected-rust-crates.txt'
+        build.list_meson_tests(expected, '--names-from', names)
+        build.meson_test('smoke-rust-crates', crates, expected)
 
     iotests = select_chd_iotest(args.base)
     if iotests:
@@ -917,7 +1064,7 @@ LONGEST_FUNCTIONAL_FIRST = ('full-linux', 'full-rom', 'full-prom',
 
 
 def full_functional(build):
-    """Run the boots, the ROM suite and the unit tests, at once.
+    """Run the boots, the ROM suite, the unit tests and the crates, at once.
 
     Each is its own Meson invocation, because the cases to run are a
     per-invocation argument, with its own report and expected cases, so
@@ -939,12 +1086,18 @@ def full_functional(build):
     expected = build.path / 'full-unit.expected'
     build.list_meson_tests(expected, '--suite', 'qemu:sgi-unit')
     jobs.append(('full-unit', ['--suite', 'qemu:sgi-unit'], expected))
+    # Every SGI crate's cargo tests; a pull request runs only the crates it
+    # edits (smoke).
+    expected = build.path / 'full-rust-crates.expected'
+    build.list_meson_tests(expected, '--suite', 'qemu:sgi-rust-crates')
+    jobs.append(('full-rust-crates', ['--suite', 'qemu:sgi-rust-crates'],
+                 expected))
 
     order = {logbase: place
              for place, logbase in enumerate(LONGEST_FUNCTIONAL_FIRST)}
     jobs.sort(key=lambda job: order.get(job[0], len(order)))
     build.meson_tests_concurrently(jobs, FUNCTIONAL_PROCESSES, names,
-                                   ['sgi-unit'])
+                                   ['sgi-unit', 'sgi-rust-crates'])
 
 
 def read_durations(path):

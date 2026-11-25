@@ -580,6 +580,8 @@ class FullFunctional(unittest.TestCase):
         want['full-rom'] = (['func-mips64-sgi_roms'], 'full-rom.expected')
         want['full-unit'] = (['--suite', 'qemu:sgi-unit'],
                              'full-unit.expected')
+        want['full-rust-crates'] = (['--suite', 'qemu:sgi-rust-crates'],
+                                    'full-rust-crates.expected')
         self.assertEqual(by_logbase, want)
         self.assertEqual(len(got['jobs']), len(want))
 
@@ -589,7 +591,7 @@ class FullFunctional(unittest.TestCase):
                          list(sgi_check.LONGEST_FUNCTIONAL_FIRST))
         self.assertEqual(got['workers'], sgi_check.FUNCTIONAL_PROCESSES)
         self.assertIn('func-mips64-sgi_roms', got['names'])
-        self.assertEqual(got['suites'], ['sgi-unit'])
+        self.assertEqual(got['suites'], ['sgi-unit', 'sgi-rust-crates'])
 
 
 class TestPrerequisites(unittest.TestCase):
@@ -671,19 +673,25 @@ class SmokeQtestSetup(unittest.TestCase):
         args = {logbase: args for logbase, args, _ in calls}
         self.assertEqual(args['smoke-qtest'], ['qtest-mips64/a-test'])
 
-    def test_over_budget_selection_runs_only_what_fits(self):
+    def test_over_budget_selection_keeps_the_newest_and_the_tip(self):
         suites = {f'qtest-mips64/{n}': {'qtest-mips64'} for n in 'abc'}
         durations = {'qtest-mips64/a': 100, 'qtest-mips64/b': 200,
                      'qtest-mips64/c': 300}
-        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 300), \
+        ranks = {'qtest-mips64/c': 0, 'qtest-mips64/a': 1,
+                 'qtest-mips64/b': 2}
+        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 250), \
                 mock.patch.object(sgi_check, 'read_durations',
                                   return_value=durations), \
+                mock.patch.object(sgi_check, 'qtest_ranks',
+                                  return_value=ranks), \
                 mock.patch.object(self, 'SUITES', suites):
             calls, _ = self.run_smoke(sorted(suites))
         args = {logbase: args for logbase, args, _ in calls}
-        self.assertEqual(args['smoke-qtest'],
-                         ['qtest-mips64/a', 'qtest-mips64/b'])
-        self.assertIn('over the 300 s budget): qtest-mips64/c',
+        self.assertEqual(args['smoke-qtest'], ['qtest-mips64/c'])
+        self.assertIn('smoke run over budget: the qtests the tip commit '
+                      'edits take an estimated 300 s against 250 s, and '
+                      'run anyway', self.out.getvalue())
+        self.assertIn('over the 250 s budget): qtest-mips64/a qtest-mips64/b',
                       self.out.getvalue())
 
     def test_qos_test_runs_thorough_beside_the_quick_tests(self):
@@ -726,35 +734,181 @@ class SmokeQtestSetup(unittest.TestCase):
 
 
 class FitBudget(unittest.TestCase):
-    DURATIONS = {'a': 100, 'b': 200, 'c': 50, 'd': 300}
+    DURATIONS = {'a': 100, 'b': 200, 'c': 50, 'd': 500}
 
-    def test_under_budget_keeps_all(self):
-        kept, left = sgi_check.fit_budget(['b', 'a'], self.DURATIONS, 360)
-        self.assertEqual((kept, left), (['a', 'b'], []))
+    def fit(self, tests, ranks, budget=300, default=150):
+        return sgi_check.fit_budget(tests, self.DURATIONS, ranks, budget,
+                                    default)
 
-    def test_over_budget_keeps_the_cheapest_that_fit(self):
-        kept, left = sgi_check.fit_budget(['d', 'b', 'a', 'c'],
-                                          self.DURATIONS, 360)
-        self.assertEqual((kept, left), (['a', 'b', 'c'], ['d']))
+    def test_the_most_recently_edited_come_first(self):
+        # b (rank 1) and a (2) fit; c (3) would pass 300 and is the oldest.
+        self.assertEqual(self.fit(['c', 'a', 'b'], {'a': 2, 'b': 1, 'c': 3}),
+                         (['a', 'b'], ['c']))
+
+    def test_the_budget_drops_the_oldest_not_the_dearest(self):
+        # Cheapest first would keep c and a; the newest edits come first.
+        self.assertEqual(self.fit(['a', 'b', 'c'], {'a': 3, 'b': 1, 'c': 2},
+                                  budget=250),
+                         (['b', 'c'], ['a']))
+
+    def test_the_same_commit_takes_the_cheapest_first(self):
+        self.assertEqual(self.fit(['a', 'b'], {'a': 1, 'b': 1}, budget=150),
+                         (['a'], ['b']))
+
+    def test_the_tip_commits_tests_run_over_budget(self):
+        self.assertEqual(self.fit(['d', 'a'], {'d': 0, 'a': 1}),
+                         (['d'], ['a']))
+
+    def test_the_tip_commit_counts_against_the_rest(self):
+        self.assertEqual(self.fit(['b', 'a', 'c'], {'a': 0, 'b': 1, 'c': 2},
+                                  budget=300),
+                         (['a', 'b'], ['c']))
 
     def test_choice_ignores_input_order(self):
-        tests = ['d', 'b', 'a', 'c']
-        self.assertEqual(sgi_check.fit_budget(tests, self.DURATIONS, 300),
-                         sgi_check.fit_budget(tests[::-1], self.DURATIONS,
-                                              300))
+        tests, ranks = ['d', 'b', 'a', 'c'], {'d': 0, 'a': 1, 'b': 1, 'c': 2}
+        self.assertEqual(self.fit(tests, ranks), self.fit(tests[::-1], ranks))
 
     def test_unmeasured_test_counts_as_the_default(self):
-        kept, left = sgi_check.fit_budget(['a', 'new'], self.DURATIONS,
-                                          200, default=150)
-        self.assertEqual((kept, left), (['a'], ['new']))
-
-    def test_one_test_over_budget_runs_nothing(self):
-        self.assertEqual(sgi_check.fit_budget(['d'], self.DURATIONS, 100),
-                         ([], ['d']))
+        self.assertEqual(self.fit(['a', 'new'], {'a': 1, 'new': 2}, 200),
+                         (['a'], ['new']))
 
     def test_tree_budget_and_default_are_set(self):
         self.assertGreater(sgi_check.SMOKE_QTEST_BUDGET_S, 0)
         self.assertGreater(sgi_check.UNMEASURED_QTEST_S, 0)
+
+
+class CommitRecency(unittest.TestCase):
+    """Rank what the pull request's commits edit, newest first."""
+
+    COMMITS = {'c3': ['rust/ati-r300/a.rs'],
+               'c2': ['rust/sgi-gpu/b.rs', 'rust/ati-r300/c.rs'],
+               'c1': ['rust/psitech-rad4/d.rs', 'subprojects/sgi-engines.wrap']}
+
+    def output(self, cmd):
+        if 'rev-list' in cmd:
+            return 'c3\nc2\nc1\n'
+        return '\n'.join(self.COMMITS[cmd[cmd.index('-r') + 1]]) + '\n'
+
+    def ranks(self, base='abc'):
+        with mock.patch.object(sgi_check, 'output', self.output), \
+                mock.patch.object(sgi_check, 'merge_base',
+                                  return_value='fork'):
+            return sgi_check.crate_ranks(base)
+
+    def test_a_crate_ranks_by_its_newest_commit(self):
+        engines = {f'rust-{c}-tests': 2 for c in sgi_check.ENGINE_CRATES}
+        self.assertEqual(self.ranks(), {'rust-ati-r300-tests': 0,
+                                        'rust-sgi-gpu-tests': 1,
+                                        'rust-psitech-rad4-tests': 2,
+                                        **engines})
+
+    def test_no_base_ranks_nothing(self):
+        self.assertEqual(self.ranks(None), {})
+
+    def test_qtests_rank_by_their_newest_commit(self):
+        commits = {'c2': ['tests/qtest/a-test.c'],
+                   'c1': ['tests/qtest/a-test.c', 'tests/qtest/c-test.c']}
+
+        def output(cmd):
+            if 'rev-list' in cmd:
+                return 'c2\nc1\n'
+            if 'show' in cmd:
+                return ''  # meson.build, read for the qos-test sources
+            return '\n'.join(commits[cmd[cmd.index('-r') + 1]]) + '\n'
+
+        registered = {'qtest-mips64/a-test', 'qtest-mips64/c-test'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tests/qtest').mkdir(parents=True)
+            for name in ('a-test.c', 'c-test.c'):
+                (root / 'tests/qtest' / name).write_text('', encoding='utf-8')
+            with mock.patch.object(sgi_check, 'SOURCE', root), \
+                    mock.patch.object(sgi_check, 'output', output), \
+                    mock.patch.object(sgi_check, 'merge_base',
+                                      return_value='fork'), \
+                    mock.patch.object(sgi_check.Build, 'registered_tests',
+                                      return_value=registered):
+                ranks = sgi_check.qtest_ranks(
+                    sgi_check.Build(root / 'build'), 'abc', registered)
+        self.assertEqual(ranks, {'qtest-mips64/a-test': 0,
+                                 'qtest-mips64/c-test': 1})
+
+
+class SelectRustCrates(unittest.TestCase):
+    """A pull request runs the SGI crates whose files it edits."""
+
+    def select(self, changed, base='abc'):
+        def output(cmd):
+            # git lists only what the pathspecs after -- match.
+            specs = cmd[cmd.index('--') + 1:]
+            return ''.join(f'{path}\n' for path in changed if any(
+                path == spec or path.startswith(spec + '/')
+                for spec in specs))
+
+        with mock.patch.object(sgi_check, 'output', output), \
+                mock.patch.object(sgi_check, 'merge_base',
+                                  return_value='fork'):
+            return sgi_check.select_rust_crates(base)
+
+    def test_an_edited_crate_selects_its_own_tests(self):
+        self.assertEqual(
+            self.select(['rust/ati-r300/src/lib.rs',
+                         'rust/ati-r300/tests/ffi.rs', 'hw/misc/x.c']),
+            ['rust-ati-r300-tests'])
+
+    def test_a_pin_bump_selects_every_engine_crate(self):
+        engines = ['sgi-engine', 'sgi-gl-math', 'sgi-gpu-core', 'sgi-odyssey',
+                   'sgi-kona', 'sgi-mgras', 'sgi-gr2']
+        want = [f'rust-{c}-tests' for c in engines]
+        self.assertEqual(self.select(['subprojects/sgi-engines.wrap']), want)
+        self.assertEqual(
+            self.select(['subprojects/packagefiles/sgi-engines/Cargo.lock']),
+            want)
+
+    def test_a_name_that_only_starts_alike_selects_nothing(self):
+        self.assertEqual(self.select(['rust/ati-r300-other/a.rs']), [])
+
+    def test_no_base_or_no_crate_edit_selects_nothing(self):
+        self.assertEqual(self.select(['rust/ati-r300/a.rs'], base=None), [])
+        self.assertEqual(self.select(['hw/misc/x.c', 'rust/hw/y.rs']), [])
+
+    def test_smoke_runs_the_newest_crates_that_fit_and_the_tip_crate(self):
+        calls = []
+        out = io.StringIO()
+        picked = ['rust-sgi-odyssey-tests', 'rust-sgi-kona-tests',
+                  'rust-sgi-mgras-tests']
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check, 'script_suites'), \
+                mock.patch.object(sgi_check, 'required_cases',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check, 'select_qtests',
+                                  return_value=[]), \
+                mock.patch.object(sgi_check, 'select_rust_crates',
+                                  return_value=picked), \
+                mock.patch.object(sgi_check, 'crate_ranks',
+                                  return_value={'rust-sgi-mgras-tests': 0,
+                                                'rust-sgi-kona-tests': 1,
+                                                'rust-sgi-odyssey-tests': 2}), \
+                mock.patch.object(sgi_check, 'SMOKE_RUST_BUDGET_S', 300), \
+                mock.patch.object(sgi_check.Build, 'ninja'), \
+                mock.patch.object(sgi_check.Build, 'registered_tests',
+                                  return_value={}), \
+                mock.patch.object(sgi_check.Build, 'list_meson_tests',
+                                  lambda self, dest, *sel: Path(dest)
+                                  .write_text('x\n', encoding='utf-8')), \
+                mock.patch.object(sgi_check.Build, 'meson_test',
+                                  lambda self, logbase, args, *a, **kw:
+                                  calls.append((logbase, args))), \
+                contextlib.redirect_stdout(out):
+            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None))
+        args = dict(calls)
+        # mgras (168 s) is the tip's; kona (124) fits beside it, odyssey no.
+        self.assertEqual(args['smoke-rust-crates'],
+                         ['rust-sgi-kona-tests', 'rust-sgi-mgras-tests'])
+        self.assertIn('over the 300 s budget): rust-sgi-odyssey-tests',
+                      out.getvalue())
+        # The generic rust run leaves the crates' cargo tests out.
+        self.assertIn('qemu:sgi-rust-crates', args['smoke-rust'])
 
 
 class SelectQtests(unittest.TestCase):
