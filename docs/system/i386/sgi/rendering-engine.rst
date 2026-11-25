@@ -45,8 +45,10 @@ The register and field names are those of the cobalt repository's generated
 definitions, copied into ``rust/sgi-cobalt/src/rendering_engine.rs`` at that
 commit. The 3D path also draws on ``software/windows/opengl-triangle-path.md``
 (commit ``7b06314``), ``opengl-depth-stencil-fog.md`` (``aae42e1``),
-``opengl-swap-points-formats-faces.md`` (``8a82c9b``) and
-``engine-clip-degenerate-and-line-ends.md`` (``ba21e08``); the link word is its ``node_link`` word, the pixel-pipe mode word its
+``opengl-swap-points-formats-faces.md`` (``8a82c9b``),
+``engine-clip-degenerate-and-line-ends.md`` (``ba21e08``),
+``opengl-pixel-transfers.md`` and ``opengl-texture-levels.md`` (``aae42e1``) and
+``devices/cobalt-graphics/textures.md`` (``ba21e08``); the link word is its ``node_link`` word, the pixel-pipe mode word its
 ``pixel_pipe_flags`` and a buffer descriptor its ``tlb_desc``.
 
 Window
@@ -325,13 +327,8 @@ no driver decides it for a screen buffer.
        mode word enables it. A line is one pixel wide with both ends drawn.
      - *inferred*, lines *approximation*
    * - Textured line, pixel transfer
-     - How the display driver reads the screen into a host bitmap, a line a
-       row, the rows end to end. One texel a pixel along the texture
-       coordinates, from the first vertex up to but not including the last,
-       because the next row's first pixel takes that place. The stipple is not
-       applied. A line over 8192 pixels is not drawn and is logged once.
-       The end-exclusive rule fits the readbacks the driver sends; whether a
-       line that runs on to no other one ends the same way is *unknown*.
+     - Draw, read and copy pixels, here as lines and triangles in pixel
+       transfer mode: see Pixel transfers below.
      - *inferred*, *approximation*
    * - Stipple
      - An 8 by 8 pattern for fills and a repeating pattern along a line, bit
@@ -371,6 +368,115 @@ no driver decides it for a screen buffer.
      - All 16 codes, numbered as the GL enumerants after clear, on pixels of
        8, 16 and 32 bits.
      - *inferred*
+
+Pixel transfers
+===============
+
+SGI's OpenGL driver draws, reads and copies pixels, and loads textures, as
+primitives through the texture path: the mode word carries bits 19 and 18
+together, the source is a texture sampled by nearest filtering and the
+destination is the draw buffer (*software expectation*, cobalt
+``opengl-pixel-transfers`` at ``aae42e1``). A draw takes a host image as a
+linear texture, a read takes the buffer as the texture and a linear host
+buffer as the draw buffer, and a copy takes the buffer as both. The model
+draws a line (primitive type 1) or a triangle (type 3) with both bits set this
+way, whatever its draw flags say, with window coordinates and the window
+origin (*approximation*: the miniport's swap copy never writes the flags).
+Quads with bit 19, the display driver's copies, stretches, patterns and
+glyphs, keep the 2D rules above.
+
+- A line is a row: one texel a pixel along the texture coordinates plus the
+  bias, rounded down, from the first vertex up to but not including the last
+  (*inferred*; ``(s, t)`` of the first vertex at the first pixel). The driver
+  sends a row of the host image as one line of the destination's width. A line
+  over 8192 pixels is not drawn and is logged once.
+- A triangle, which the driver sends two of for a rectangle copy with the
+  destination corners and the source rectangle's corners as texture
+  coordinates, covers the pixels whose integer coordinate it holds by the 3D
+  rule (left and top edges in), so a rectangle covers its pixels once
+  (*approximation*: "one past the last pixel" is the driver's rectangle; the
+  hardware's rule is *unknown*). The texel is the texture coordinate
+  interpolated in screen space with the exact edge weights, in Q16 (``s * 65536``
+  rounded to nearest, saturating), floored, plus the bias in Q16, shifted right
+  16 (*approximation*). No culling. The direction bits of the primitive mode
+  word, which the driver sets for an overlapping copy, are ignored, so the
+  second triangle sees what the first wrote (*unknown*; the driver copies an
+  overlap through a scratch image instead).
+- A linear buffer, the texture word's bit 31 or the draw buffer word's bit 31
+  and its descriptor, is a run of 2048-byte rows through the page list; the
+  texel ``(s, t)`` is byte ``t * 2048 + s * bytes`` (*inferred*; see Buffers).
+
+Source types, by the readings (cobalt ``textures`` at ``ba21e08`` and
+``opengl-pixel-transfers``): each is a texel the transfer turns into red,
+green, blue and alpha bytes, and a buffer type turns them back.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 58 30
+
+   * - Type
+     - Layout, little-endian in memory
+     - Rating
+   * - 4
+     - 32 bits, red in the top byte (memory A, B, G, R): the buffer's own
+       layout
+     - *inferred*
+   * - 5
+     - memory R, G, B, A, red at the lowest address: the host's RGBA bytes
+     - *inferred*, from six pairs of host format and type
+   * - 2
+     - 16 bits, red 15:11, green 10:6, blue 5:1, alpha bit 0
+     - *inferred*
+   * - 3
+     - 16 bits, red 15:12, green 11:8, blue 7:4, alpha 3:0, the layout of the
+       host's packed type that the driver declares as 3
+     - *approximation*
+   * - 6, 7, 8
+     - luminance (red, green and blue, alpha 255), luminance then alpha, one
+       byte copied into all four channels
+     - *inferred*, *approximation*
+   * - 9, 10
+     - raw 16-bit and 32-bit words: depth buffers as the driver reads and
+       writes them, 24-bit depth with its stencil byte on top
+     - *inferred*
+   * - 0
+     - 8-bit index
+     - *inferred*
+   * - 14, 15, and 1, 11 to 13
+     - YUV forms, and codes with no writer: not modelled, logged once
+     - *unknown*
+
+A source word goes to a buffer of the same depth unchanged when the matrix is
+off and the type is 9 or 10, or is 0, 2, 3 or 4 and the buffer's colour type is
+the same or no colour type (*approximation*: it holds for every pair the driver
+sends). The engine does no depth conversion: a read of depth returns the
+buffer's words, and the driver decodes the 16-bit code with its own table
+(*inferred*, cobalt ``opengl-depth-stencil-fog.md`` at ``aae42e1``). Every
+other pair goes through the four channels: bytes widened by bit replication,
+then narrowed by truncation, a 16-bit alpha bit set when alpha is 128 or more
+(*approximation*), and stored as buffer type 2, 3, 4 or 5; any other pair is
+logged once and not drawn. A draw into the depth or stencil bytes is a 32-bit
+colour draw under a colour mask of ``0x00ffffff`` or ``0xff000000``, and a
+colour from RGB bytes is three passes of an 8-bit source of three times the
+width, each under the mask of one channel, which the colour mask stage does.
+
+The colour matrix (packet ``0x944c42c0``, mode bit 20) is 22 words: four rows
+of four coefficients and a bias, as floats, then two clamp words. Each output
+channel is ``sum(M[r][c] * in[c]) + b[r]`` of the source's bytes (*inferred*:
+rows are outputs; *software expectation*: the words), worked in Q16: the
+coefficients and biases rounded to nearest, the bias counted as 255 times, the
+sum rounded half up and clamped to 0 to 255 (*approximation*). With the bit
+clear the matrix is off. The clamp words, ``0`` and ``0xffffffff`` as the
+driver sends them, would bound the packed result; any other value is logged
+once and not applied (*unknown*).
+
+A fragment of a transfer meets the colour test (the colour key and the alpha
+test word, on the converted colour), the logic operation, the colour mask and
+the blend of 3D fragments (*inferred*: the driver keeps bits 31:21 of the mode
+word for a draw), then the scissor and the window clip, neither of which cuts a
+flat host buffer. Draw-pixels keeps the depth test, stencil and fog bits too;
+a transfer has no depth, so those bits are logged once and ignored
+(*approximation*).
 
 3D drawing
 ==========
@@ -888,6 +994,18 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        returns
      - *unknown*
      - The specification, or a read of the windows on a real machine
+   * - Pixel transfers: the byte layout of types 3 and 7, channel widening,
+       narrowing and the Q16 matrix arithmetic; which pairs of source and
+       buffer type go through unchanged; the sampling position and rounding of
+       a triangle copy
+     - *approximation*
+     - Pinning tests in ``tests/xfer.rs``; a capture of a draw, read or copy
+       of each format, with a matrix, from a real machine
+   * - Draw flags of a transfer, the direction bits of an overlapping copy,
+       and the matrix clamp words
+     - *unknown*
+     - A trace of the miniport's swap copy and of the driver's overlapping
+       copy; the specification
    * - Texturing beyond copies and patterns, polygon offset, dither and
        stipple of 3D primitives, and video in and out
      - not covered here
@@ -909,7 +1027,10 @@ comparison function, culling, rejects, the scissor and window clip, points
 and lines, and for lighting (the lit cube face of SGI's driver, two-sided and
 separate specular), fog, the colour sum, the alpha test, blend, logic
 operation, colour mask and stencil, each pinned by exact pixel values from an
-independent restatement of the arithmetic. The qtest ``sgi-cobalt-engine-test``
+independent restatement of the arithmetic. Pixel transfers have pinning tests
+for the byte order of host types, the matrix rounding and clamp, 16-bit and
+32-bit conversion, depth words read and written raw, the three-pass RGB draw,
+the coverage of a copy by two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``
 drives the device with packets in guest memory and checks the buffer, the
 interrupt line, reset and migration, and draws one shaded triangle and one lit
 translucent triangle through the doorbell.
