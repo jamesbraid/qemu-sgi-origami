@@ -924,6 +924,11 @@ impl Engine {
                     let q = self.st.verts;
                     let skipped = draw::quad(&self.st, mem, &q);
                     self.skipped(mem, skipped);
+                    // Each further pair of a strip closes the next quad.
+                    if ty == prim::STRIP {
+                        self.st.verts[..2].copy_from_slice(&q[2..]);
+                        self.st.nverts = 2;
+                    }
                 }
             }
             _ => {

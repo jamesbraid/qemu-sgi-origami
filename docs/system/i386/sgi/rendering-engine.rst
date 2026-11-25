@@ -308,8 +308,14 @@ windows is *unknown*: the miniport touches no memory-controller register.
 Every operation is a primitive mode word, vertices on the 2D vertex port, a
 mode word and the state the operation needs (*inferred*). Four vertices of a
 quad or strip give a rectangle that covers pixels from the left and top edge
-up to, not including, the right and bottom (*inferred*). Vertices add the
-window origin; a negative coordinate is cut off at the buffer's origin.
+up to, not including, the right and bottom (*inferred*). Each further pair
+of vertices of a strip closes the next rectangle with the pair before it, as a
+triangle strip covers it (*inferred*). The NT 4.0 miniport 5.2.4 sends its
+swap copy that way: one strip of eight vertices, the top and bottom of each
+column edge in turn, for three rectangles of a window's row of tiles
+(*software expectation*).
+Vertices add the window origin; a negative coordinate is cut off at the
+buffer's origin.
 
 A fan of four vertices that is not a rectangle, which a plain fill draws as a
 one pixel high strip with an end cut by one pixel, is filled as two triangles,
