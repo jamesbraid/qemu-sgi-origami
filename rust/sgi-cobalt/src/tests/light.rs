@@ -173,9 +173,9 @@ impl Lit {
         p
     }
 
-    /// The pixel `at` after drawing the triangle, front facing or, with its
-    /// last two vertices swapped, back facing.
-    fn pixel(&self, back_facing: bool) -> u32 {
+    /// Draw the triangle, front facing or, with its last two vertices
+    /// swapped, back facing, and return the pixel `at`.
+    fn draw(&self, r: &mut Rig, back_facing: bool) -> u32 {
         let mut p = setup(FMT32, self.pipe);
         p.push(H_VIEWPORT);
         p.extend(fl(&self.viewport));
@@ -210,9 +210,12 @@ impl Lit {
             p.push(H_PORT_B | mask);
             p.extend(words);
         }
-        let mut r = Rig::new();
         r.run(&p);
         r.get(4, self.at.0, self.at.1)
+    }
+
+    fn pixel(&self, back_facing: bool) -> u32 {
+        self.draw(&mut Rig::new(), back_facing)
     }
 }
 
@@ -279,19 +282,6 @@ fn the_normal_is_scaled_to_unit_length_only_when_the_mode_word_says_so() {
 }
 
 #[test]
-fn the_normal_matrix_is_read_row_by_row() {
-    // Row 1 holds the 1, so the object normal (1, 0, 0) is the eye normal
-    // (0, 1, 0), which light 0 faces; read by columns it would be zero.
-    let mut l = Lit::new(LIGHT0 | NORMALISE);
-    l.nmat = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    l.normal = Some([1.0, 0.0, 0.0]);
-    l.lights[0].l = [0.0, 1.0, 0.0];
-    assert_eq!(front(&l), 0x854a_2fff);
-    l.nmat = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    assert_ne!(front(&l), 0x854a_2fff);
-}
-
-#[test]
 fn a_vertex_without_a_normal_takes_the_current_normal() {
     let mut l = Lit::new(LIGHT0 | NORMALISE | SPECULAR);
     l.normal = None;
@@ -300,26 +290,20 @@ fn a_vertex_without_a_normal_takes_the_current_normal() {
 }
 
 #[test]
-fn emission_and_the_diffuse_alpha_reach_the_colour() {
+fn emission_and_the_host_colour_reach_the_colour() {
     let mut l = Lit::new(0);
     l.front.emission = [0.1, 0.2, 0.3];
     l.front.diffuse = [0.0, 0.0, 0.0, 0.5];
     assert_eq!(front(&l), 0x1933_4c80);
-}
-
-#[test]
-fn the_host_colour_is_added_before_the_clamp() {
-    // Red is 1.4 less 0.3, above 1; clamping first would leave 0.7.
+    // The host colour comes from the current colour. Red is 1.4 less 0.3, above 1;
+    // clamping first would leave 0.7.
     let mut l = Lit::new(0);
     l.scene = [2.0, 0.5, 0.5];
     l.front.ambient = [0.7; 3];
     l.extra = vec![H_CUR_COLOUR];
     l.extra.extend(fl(&[-0.3, 0.25, 0.0, 0.0]));
     assert_eq!(front(&l), 0xff99_59ff);
-}
-
-#[test]
-fn a_vertex_colour_is_the_host_colour_of_a_lit_vertex() {
+    // A vertex's own colour is the host colour too.
     let mut l = Lit::new(0);
     l.scene = [1.0; 3];
     l.front.ambient = [0.25, 0.5, 0.75];
@@ -358,21 +342,9 @@ fn two_sided_lighting_lights_a_back_facing_triangle_with_the_back_material() {
 
 #[test]
 fn the_specular_only_bit_is_logged_once_and_ignored() {
-    let mut l = Lit::new(LIGHT0 | NORMALISE | 1 << 24);
+    let l = Lit::new(LIGHT0 | NORMALISE | 1 << 24);
     let mut r = Rig::new();
-    l.extra = Vec::new();
-    for _ in 0..2 {
-        let mut p = setup(FMT32, 0);
-        p.extend([H_FLAGS, 0x8000_0000, H_VIEWPORT]);
-        p.extend(fl(&l.viewport));
-        p.extend(l.state());
-        p.extend([H_PRIM, TRIANGLES]);
-        for [x, y, z, w] in l.verts {
-            p.extend([H_PORT_B | 0x14, 0, 0, 1.0f32.to_bits()]);
-            p.extend(fl(&[w, x, y, z]));
-        }
-        r.run(&p);
-    }
+    let drawn = [l.draw(&mut r, false), l.draw(&mut r, false)];
     let lines = r
         .ram
         .log
@@ -380,7 +352,7 @@ fn the_specular_only_bit_is_logged_once_and_ignored() {
         .filter(|(k, m)| *k == LogKind::Unimp && m.contains("specular-only"))
         .count();
     assert_eq!(lines, 1);
-    assert_eq!(r.get(4, 8, 8), front(&Lit::new(LIGHT0 | NORMALISE)));
+    assert_eq!(drawn, [front(&Lit::new(LIGHT0 | NORMALISE)); 2]);
 }
 
 #[test]

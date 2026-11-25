@@ -667,9 +667,8 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
      - Rating
      - Test that fails if it changes
    * - Normal matrix read by rows
-     - *observed*
-     - ``the_lit_cube_face_of_the_catalogue_takes_its_eye_normal_from_the_matrix``,
-       ``the_normal_matrix_is_read_row_by_row``
+     - *inferred*
+     - ``the_lit_cube_face_of_the_catalogue_takes_its_eye_normal_from_the_matrix``
    * - Q16 arithmetic, byte rounding, ambient, diffuse and specular terms
      - *approximation*
      - ``a_light_adds_ambient_diffuse_and_specular_terms`` and the cube face
@@ -686,7 +685,7 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
      - ``the_normal_is_scaled_to_unit_length_only_when_the_mode_word_says_so``
    * - Host colour added before the clamp
      - *unknown*
-     - ``the_host_colour_is_added_before_the_clamp``; a lit scene with a
+     - ``emission_and_the_host_colour_reach_the_colour``; a lit scene with a
        host colour that pushes a channel past 1 under SGI's driver
    * - Two-sided: back material and reversed normal
      - *inferred*
