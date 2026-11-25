@@ -40,6 +40,7 @@ pub struct Attr {
     pub z: Option<u32>,
     pub w: Option<u32>,
     pub colour: Option<[u32; 4]>,
+    pub normal: Option<[u32; 3]>,
     pub st: (u32, u32),
 }
 
@@ -47,6 +48,7 @@ pub struct Attr {
 /// secondary colour, fog value and a valid flag.
 pub const WIN: usize = 8;
 pub type Win = [u32; WIN];
+const BACK: usize = 4;
 const VALID: usize = 7;
 
 /// A vertex in window space: x and y in 1/64 pixel, depth as `z * 0x3fffffff`,
@@ -90,9 +92,9 @@ pub fn pack_colour(c: [u32; 4]) -> u32 {
 
 /// The vertex as the words the engine holds, the colours as given. Not valid
 /// where the coordinates cannot be placed.
-pub fn window(st: &State, a: &Attr, rgba: u32) -> Win {
+pub fn window(st: &State, a: &Attr, rgba: u32, back: u32) -> Win {
     let mut w = [0; WIN];
-    w[3] = rgba;
+    (w[3], w[BACK]) = (rgba, back);
     if let Some([x, y, z]) = place(st, a) {
         (w[0], w[1], w[2], w[VALID]) = (x as u32, y as u32, z as u32, 1);
     }
@@ -324,7 +326,7 @@ fn ceil64(v: i64) -> i64 {
 /// Draw a triangle: its three vertices in assembly order, the last the one
 /// that gives a flat colour.
 pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Win; 3]) {
-    let [Some(v0), Some(v1), Some(v2)] = tri.map(|w| unpack(&w)) else {
+    let [Some(mut v0), Some(mut v1), Some(mut v2)] = tri.map(|w| unpack(&w)) else {
         return;
     };
     let area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
@@ -335,6 +337,11 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     let front = (area < 0) == (prim_mode::front_face::get(st.prim) != 0);
     if prim_mode::cull_face::get(st.prim) & if front { 1 } else { 2 } != 0 {
         return;
+    }
+    if !front {
+        for (v, w) in [&mut v0, &mut v1, &mut v2].into_iter().zip(tri) {
+            v.rgba = w[BACK];
+        }
     }
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = i128::from(area.abs());

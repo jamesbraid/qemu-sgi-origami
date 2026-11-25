@@ -444,7 +444,108 @@ What the model chooses:
 Blend, alpha test, fog, texture, logic operation, stencil, polygon offset,
 dither, the partial colour mask, polygon stipple and the separate specular
 colour are not modelled: the model draws without them and logs each once
-(``unimplemented: 3D ... is not modelled``).
+(``unimplemented: 3D ... is not modelled``). Lighting is on its own page
+section below.
+
+3D lighting
+===========
+
+A vertex gets its colour from the engine's own lighting, not from a colour
+packet, when bit 23 of the lighting mode word (header ``0x05260020``) is set.
+SGI's driver does that for up to four lights with colours in range and sends
+the engine the lights, the materials and a normal with every vertex
+(*software expectation*, cobalt ``opengl-triangle-path`` at ``7b06314``).
+
+What the readings fix (*software expectation*):
+
+- The mode word: bit 31 two-sided, bits 30:27 the enables of lights 3 to 0,
+  bit 26 normalise, bit 25 specular, bit 24 specular-only (no driver sets it;
+  the model logs it once and ignores it) and bit 23 lighting.
+- The registers: the scene ambient colour, eight material blocks (emission,
+  ambient, diffuse and specular, front and back; the specular block's fourth
+  word is the shininess) and the current colour, in one run from header
+  address ``0x029``. Each light has a vector block of six words (the unit
+  vector to the light, then the half vector, in eye space), a colour block
+  of nine (ambient, diffuse, specular) and a scalar, picked by the packet's
+  instance field. A directional light is loaded once, every other light has
+  its vector block sent again before each vertex. The scalar is 1.0 for a
+  directional light and otherwise the attenuation with the host's spot table
+  folded in, so the engine has no table of its own.
+- A vertex's normal is the application's, in object space, in every
+  draw-flags mode, and the driver sends the inverse transpose of the
+  model-view matrix as the normal matrix. A vertex's colour slot, or the
+  current colour, carries the host's contribution, already clamped.
+
+What the model chooses, all *approximation* unless marked, in integers so
+that the CPU and a later GPU kernel agree bit for bit. A float register word
+becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
+0), ``mul(a, b)`` is ``(a * b) >> 16``, and the sums need up to 70 bits:
+
+- The eye normal is the normal matrix times the vertex normal, the matrix
+  read row by row (``n[r]`` is the sum over ``c`` of ``m[3r + c] *
+  normal[c]``, shifted right 16). That layout is *inferred*: the first face
+  of the driver's lit cube, with the words read as rows, has an eye normal
+  perpendicular to its edges for a projection of scale 2.41 on both axes (a
+  45 degree field of view), and read as columns it needs a negative scale.
+  With bit 26 the normal is scaled to unit length, ``n[r] * 65536 / isqrt(sum
+  of squares)`` truncated towards zero, and is 0 if its length is.
+- For each enabled light, ``ndl`` and ``ndh`` are the dot products of the
+  normal with the unit and half vectors, shifted right 16 and floored at 0.
+  The specular factor is ``ndh`` to the power of the shininess rounded to an
+  integer from 0 to 128 (repeated squaring with ``mul``) when bit 25 is set
+  and ``ndl`` is above 0, otherwise 0. Per channel the light adds ``mul(
+  scalar, t)`` with ``t = mul(La, Ma) + mul(ndl, mul(Ld, Md)) + mul(spec,
+  mul(Ls, Ms))``, where the scalar is at least 0.
+- The colour is the emission plus ``mul(scene ambient, Ma)`` plus the sum of
+  the lights plus the host colour, and the alpha is the diffuse alpha plus
+  the host alpha. Each clamps to 0 to 1 and becomes a byte as ``(v * 255 +
+  0x8000) >> 16``. The host colour is added before the clamp (*unknown* in
+  the readings).
+- With two-sided lighting each vertex is lit twice, with the front material
+  and the normal, and with the back material and the reversed normal, and a
+  triangle takes the colour of the side it faces (*inferred*: the readings
+  name only the flag and the two material sets; a buffer pair, not a face, is
+  what "front and back" means in the driver's fill routine, cobalt commit
+  ``8a82c9b``).
+- A diffuse block sent with instance 1, which the driver does only for
+  ``glColorMaterial`` of ambient and diffuse, also sets that side's ambient
+  colour to its red, green and blue (*inferred*, cobalt ``7b06314``).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Behaviour
+     - Rating
+     - Test that fails if it changes
+   * - Normal matrix read by rows
+     - *observed*
+     - ``the_lit_cube_face_of_the_catalogue_takes_its_eye_normal_from_the_matrix``,
+       ``the_normal_matrix_is_read_row_by_row``
+   * - Q16 arithmetic, byte rounding, ambient, diffuse and specular terms
+     - *approximation*
+     - ``a_light_adds_ambient_diffuse_and_specular_terms`` and the cube face
+       pin the bytes
+   * - Specular exponent rounded to an integer, and no specular where the
+       light is edge-on
+     - *approximation*
+     - ``the_specular_exponent_is_the_shininess_rounded_to_an_integer``
+   * - Scalar on all three terms, negative scalar as 0
+     - *approximation*
+     - ``the_scalar_scales_the_light_and_a_negative_one_switches_it_off``
+   * - Normalise only with bit 26
+     - *approximation*
+     - ``the_normal_is_scaled_to_unit_length_only_when_the_mode_word_says_so``
+   * - Host colour added before the clamp
+     - *unknown*
+     - ``the_host_colour_is_added_before_the_clamp``; a lit scene with a
+       host colour that pushes a channel past 1 under SGI's driver
+   * - Two-sided: back material and reversed normal
+     - *inferred*
+     - ``two_sided_lighting_lights_a_back_facing_triangle_with_the_back_material``
+   * - Instance 1 on a diffuse block sets the ambient colour
+     - *inferred*
+     - ``instance_one_on_the_diffuse_block_makes_the_ambient_follow_it``
 
 Reset and migration
 ===================
@@ -636,9 +737,9 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        returns
      - *unknown*
      - The specification, or a read of the windows on a real machine
-   * - Lighting, texturing beyond copies and patterns, blending, alpha test,
-       fog, stencil, polygon offset, dither, logic operations and stipple of
-       3D primitives, and video in and out
+   * - Texturing beyond copies and patterns, blending, alpha test, fog,
+       stencil, polygon offset, dither, logic operations and stipple of 3D
+       primitives, and video in and out
      - not covered here
      - A later page. The 3D path logs each once and ignores it
 
