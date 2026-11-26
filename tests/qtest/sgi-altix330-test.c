@@ -271,8 +271,9 @@ static void sas_port_facts(QTestState *qts, unsigned port, uint16_t *reply)
 }
 
 /*
- * Let widget 15 write node memory: entries 1 and 2 of head 0's table map PCI
- * 0x40001000 and 0x40002000 to node memory 0x300000 and 0x301000.
+ * Let widget 15 write node memory: entries 1 to 3 of head 0's table map PCI
+ * 0x40001000, 0x40002000 and 0x40003000 to node memory 0x300000, 0x301000
+ * and 0x302000.
  */
 static void sas_map_node_memory(QTestState *qts)
 {
@@ -280,6 +281,7 @@ static void sas_map_node_memory(QTestState *qts)
     qtest_writeq(qts, PIC_WIDGET + 0x20, 15);
     qtest_writeq(qts, PIC_WIDGET + 0x10000 + 8, 0x300000 | 1);
     qtest_writeq(qts, PIC_WIDGET + 0x10000 + 16, 0x301000 | 1);
+    qtest_writeq(qts, PIC_WIDGET + 0x10000 + 24, 0x302000 | 1);
 }
 
 /* Read a configuration page over the doorbell into node memory 0x300000. */
@@ -497,6 +499,344 @@ static void test_sas_reply_frame_written_back(void)
     g_assert_cmpuint(frame[3], ==, 3);
     g_assert_cmphex(ldl_le_p(frame + 8), ==, 0x5678);
     g_assert_cmphex(sas_rd(qts, MPT_REPLY_FIFO), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+/* The reply frame, a request frame and a page buffer, in node memory. */
+#define SAS_REPLY_PCI 0x40001000
+#define SAS_FRAME_PCI 0x40002000
+#define SAS_PAGE_PCI 0x40003000
+#define SAS_FRAME_NODE 0x301000
+#define SAS_REPLY_NODE 0x300000
+#define SAS_PAGE_NODE 0x302000
+/* A second buffer, reached through a 64-bit address: widget 1's node memory. */
+#define SAS_PAGE64_NODE 0x303000
+#define SAS_PAGE64_HI 0x10000000
+#define MPT_ADDRESS_REPLY 0xa0000800
+#define MPT_STATUS_CANT_COMMIT 0x25
+#define MPT_STATUS_INVALID_TYPE 0x21
+#define MPT_FILL 0xa5
+
+typedef struct ConfigReq {
+    uint8_t action, type, number, ext_type;
+    uint32_t address, len, buffer, buffer_hi;
+} ConfigReq;
+
+/* Fields of a configuration reply, as the driver reads them back. */
+typedef struct ConfigReply {
+    uint16_t ext_length, status;
+    uint8_t version, length, number, type;
+} ConfigReply;
+
+/* IOC operational, with the one reply frame the driver keeps queued. */
+static void sas_queue_ready(QTestState *qts)
+{
+    const uint32_t init[11] = { 0x02000004, (8 << 8) | (1 << 16), 0x77, 0x50 };
+    uint16_t reply[256];
+
+    sas_enable(qts, true);
+    sas_map_node_memory(qts);
+    sas_handshake(qts, init, 11, reply);
+    sas_wr(qts, MPT_REPLY_FIFO, SAS_REPLY_PCI);
+}
+
+static void config_frame(uint8_t *frame, const ConfigReq *rq)
+{
+    memset(frame, 0, 0x28);
+    frame[0] = rq->action;
+    frame[3] = 4;
+    frame[6] = rq->ext_type;
+    stl_le_p(frame + 8, 0x55);
+    frame[0x16] = rq->number;
+    frame[0x17] = rq->type;
+    stl_le_p(frame + 0x18, rq->address);
+    /* A non-zero high word makes the page buffer a 64-bit SGE (flag 0x02). */
+    stl_le_p(frame + 0x1c, 0xd1000000 | (rq->buffer_hi ? 0x02000000 : 0) |
+             rq->len);
+    stl_le_p(frame + 0x20, rq->buffer ? rq->buffer : SAS_PAGE_PCI);
+    stl_le_p(frame + 0x24, rq->buffer_hi);
+}
+
+/*
+ * Send one configuration request, over the request queue or the doorbell, and
+ * decode the reply. The page buffer is filled first so a short write shows.
+ */
+static ConfigReply sas_config(QTestState *qts, bool queue, const ConfigReq *rq)
+{
+    uint8_t frame[0x28], raw[24];
+    ConfigReply r;
+
+    config_frame(frame, rq);
+    qtest_memset(qts, SAS_PAGE_NODE, MPT_FILL, 0x100);
+    qtest_memset(qts, SAS_PAGE64_NODE, MPT_FILL, 0x100);
+    if (queue) {
+        qtest_memwrite(qts, SAS_FRAME_NODE, frame, sizeof(frame));
+        sas_wr(qts, MPT_REQUEST_FIFO, SAS_FRAME_PCI);
+        g_assert_cmphex(sas_rd(qts, MPT_REPLY_FIFO), ==, MPT_ADDRESS_REPLY);
+        qtest_memread(qts, SAS_REPLY_NODE, raw, sizeof(raw));
+        sas_wr(qts, MPT_REPLY_FIFO, SAS_REPLY_PCI);
+    } else {
+        uint32_t words[10];
+        uint16_t reply[256];
+
+        for (unsigned i = 0; i < 10; i++) {
+            words[i] = ldl_le_p(frame + 4 * i);
+        }
+        g_assert_cmpuint(sas_handshake(qts, words, 10, reply), ==, 12);
+        for (unsigned i = 0; i < 12; i++) {
+            stw_le_p(raw + 2 * i, reply[i]);
+        }
+    }
+    r.ext_length = lduw_le_p(raw + 4);
+    r.status = lduw_le_p(raw + 0xe);
+    r.version = raw[0x14];
+    r.length = raw[0x15];
+    r.number = raw[0x16];
+    r.type = raw[0x17];
+    return r;
+}
+
+static void sas_page_read(QTestState *qts, bool queue, const ConfigReq *rq,
+                          uint8_t *page)
+{
+    g_assert_cmphex(sas_config(qts, queue, rq).status, ==, 0);
+    qtest_memread(qts, SAS_PAGE_NODE, page, rq->len + 4);
+}
+
+/* IOC Page 0 as the model serves it: the parent's page but for +4. */
+static const uint8_t ioc0_page[0x1c] = {
+    0x01, 0x07, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x50, 0x00,
+    0x04, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0xff,
+};
+
+/* BIOS Page 1: Linux's PageVersion, then the model's values. */
+static const uint8_t bios1_page[0x20] = {
+    0x03, 0x08, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00,
+    0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0f, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x0a, 0x00, 0x0a, 0x00, 0x0a, 0x00, 0x0a, 0x00,
+};
+
+/*
+ * IOC 0 and BIOS 1 read as the model builds them over both transports; other
+ * BIOS pages stay the parent's invalid type.
+ */
+static void test_sas_nv_pages(void)
+{
+    QTestState *qts = altix330_start("");
+    uint8_t page[0x40];
+
+    sas_queue_ready(qts);
+    for (unsigned queue = 0; queue < 2; queue++) {
+        ConfigReq ioc0 = { 1, 1, 0, 0, 0, 0x1c };
+        ConfigReq bios1 = { 1, 2, 1, 0, 0, 0x20 };
+        ConfigReply r;
+
+        sas_page_read(qts, queue, &ioc0, page);
+        g_assert_cmpmem(page, 0x1c, ioc0_page, sizeof(ioc0_page));
+        g_assert_cmphex(page[0x1c], ==, MPT_FILL);
+        sas_page_read(qts, queue, &bios1, page);
+        g_assert_cmpmem(page, 0x20, bios1_page, sizeof(bios1_page));
+        g_assert_cmphex(page[0x20], ==, MPT_FILL);
+
+        /* Header and default actions return the header and write no page. */
+        for (unsigned action = 0; action < 4; action += 3) {
+            ioc0.action = bios1.action = action;
+            r = sas_config(qts, queue, &ioc0);
+            g_assert_cmphex(r.status, ==, 0);
+            g_assert_cmpuint(r.length, ==, 7);
+            g_assert_cmpuint(r.type, ==, 1);
+            qtest_memread(qts, SAS_PAGE_NODE, page, 8);
+            g_assert_cmphex(page[0], ==, MPT_FILL);
+            r = sas_config(qts, queue, &bios1);
+            g_assert_cmphex(r.status, ==, 0);
+            g_assert_cmpuint(r.length, ==, 8);
+            g_assert_cmpuint(r.number, ==, 1);
+            g_assert_cmpuint(r.type, ==, 2);
+            qtest_memread(qts, SAS_PAGE_NODE, page, 8);
+            g_assert_cmphex(page[0], ==, MPT_FILL);
+        }
+
+        /* BIOS pages 0 and 2 are not served. */
+        for (unsigned n = 0; n < 3; n += 2) {
+            ConfigReq other = { 1, 2, n, 0, 0, 0x20 };
+
+            g_assert_cmphex(sas_config(qts, queue, &other).status, ==,
+                            MPT_STATUS_INVALID_TYPE);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * A 64-bit page buffer: its high word is part of the address, so the page
+ * lands in widget 1's memory and the 32-bit buffer is left alone.
+ */
+static void test_sas_sge64(void)
+{
+    QTestState *qts = altix330_start("");
+    uint8_t page[0x40];
+
+    sas_queue_ready(qts);
+    for (unsigned queue = 0; queue < 2; queue++) {
+        ConfigReq ioc0 = { 1, 1, 0, 0, 0, 0x1c, SAS_PAGE64_NODE,
+                           SAS_PAGE64_HI };
+        ConfigReq bios1 = { 1, 2, 1, 0, 0, 0x20, SAS_PAGE64_NODE,
+                            SAS_PAGE64_HI };
+
+        g_assert_cmphex(sas_config(qts, queue, &ioc0).status, ==, 0);
+        qtest_memread(qts, SAS_PAGE64_NODE, page, 0x1d);
+        g_assert_cmpmem(page, 0x1c, ioc0_page, sizeof(ioc0_page));
+        g_assert_cmphex(page[0x1c], ==, MPT_FILL);
+        g_assert_cmphex(sas_config(qts, queue, &bios1).status, ==, 0);
+        qtest_memread(qts, SAS_PAGE64_NODE, page, 0x21);
+        g_assert_cmpmem(page, 0x20, bios1_page, sizeof(bios1_page));
+        g_assert_cmphex(page[0x20], ==, MPT_FILL);
+        qtest_memread(qts, SAS_PAGE_NODE, page, 4);
+        g_assert_cmphex(page[0], ==, MPT_FILL);
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * BAR 0 is the same registers in I/O space: BIOS 1 posted and answered there.
+ * PIC short window 1 is pointed at PCI I/O space, BAR 0 placed at 0x1000.
+ */
+static void test_sas_io_bar(void)
+{
+    const uint64_t io = PIC_WIDGET + 0x400000 + 0x1000;
+    ConfigReq bios1 = { 1, 2, 1, 0, 0, 0x20 };
+    QTestState *qts = altix330_start("");
+    uint8_t frame[0x28], page[0x21], raw[24];
+
+    sas_queue_ready(qts);
+    qtest_writel(qts, PIC_WIDGET + 0x208, 0x18000000);
+    qtest_writel(qts, SAS_CFG + 0x10, 0x1000);
+    qtest_writel(qts, SAS_CFG + 4, 7);
+    g_assert_cmphex(qtest_readl(qts, io + MPT_DOORBELL) & MPT_STATE_MASK, ==,
+                    MPT_STATE_OPERATIONAL);
+
+    config_frame(frame, &bios1);
+    qtest_memset(qts, SAS_PAGE_NODE, MPT_FILL, 0x100);
+    qtest_memwrite(qts, SAS_FRAME_NODE, frame, sizeof(frame));
+    qtest_writel(qts, io + MPT_REQUEST_FIFO, SAS_FRAME_PCI);
+    g_assert_cmphex(qtest_readl(qts, io + MPT_REPLY_FIFO), ==,
+                    MPT_ADDRESS_REPLY);
+    qtest_memread(qts, SAS_REPLY_NODE, raw, sizeof(raw));
+    g_assert_cmphex(lduw_le_p(raw + 0xe), ==, 0);
+    qtest_memread(qts, SAS_PAGE_NODE, page, sizeof(page));
+    g_assert_cmpmem(page, 0x20, bios1_page, sizeof(bios1_page));
+    qtest_quit(qts);
+}
+
+/* The parent still answers every other page: header bytes of three of them. */
+static void test_sas_other_pages_forwarded(void)
+{
+    static const struct {
+        uint8_t type, number, header[4];
+    } pages[] = {
+        { 0, 0, { 0x00, 0x03, 0x00, 0x00 } },   /* IO Unit 0 */
+        { 1, 1, { 0x03, 0x04, 0x01, 0x01 } },   /* IOC 1 */
+        { 9, 10, { 0x00, 0x02, 0x0a, 0x09 } },  /* Manufacturing 10 */
+    };
+    QTestState *qts = altix330_start("");
+    uint8_t page[0x40];
+
+    sas_queue_ready(qts);
+    for (unsigned queue = 0; queue < 2; queue++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(pages); i++) {
+            ConfigReq rq = { 1, pages[i].type, pages[i].number, 0, 0,
+                             pages[i].header[1] * 4 };
+
+            sas_page_read(qts, queue, &rq, page);
+            g_assert_cmpmem(page, 4, pages[i].header, 4);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * The five pages the PROM driver reads in one batch, at the lengths it asks
+ * for: any one that fails makes it throw the whole batch away.
+ */
+static void test_sas_driver_batch(void)
+{
+    static const struct {
+        uint8_t action, type, number, ext;
+        unsigned len;
+    } batch[] = {
+        { 6, 0, 1, 0, 8 },          /* IO Unit 1 */
+        { 6, 0, 2, 0, 0x20 },       /* IO Unit 2 */
+        { 1, 1, 0, 0, 0x1c },       /* IOC 0 */
+        { 1, 2, 1, 0, 0x20 },       /* BIOS 1 */
+        { 1, 0x0f, 2, 0x10, 0x14 }, /* SAS IO Unit 2 */
+    };
+    QTestState *qts = altix330_start("");
+    uint8_t page[0x40];
+
+    sas_queue_ready(qts);
+    for (unsigned queue = 0; queue < 2; queue++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(batch); i++) {
+            ConfigReq rq = { 0, batch[i].type, batch[i].number, batch[i].ext,
+                             0, 0 };
+            ConfigReply r = sas_config(qts, queue, &rq);
+            unsigned words = batch[i].ext ? r.ext_length : r.length;
+
+            g_assert_cmphex(r.status, ==, 0);
+            g_assert_cmpuint(words * 4, ==, batch[i].len);
+            rq.action = batch[i].action;
+            rq.len = batch[i].len;
+            sas_page_read(qts, queue, &rq, page);
+            g_assert_cmpuint(page[2], ==, batch[i].number);
+            g_assert_cmphex(page[batch[i].len], ==, MPT_FILL);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * The driver's store is a write of IO Unit Page 2, which stays the parent's
+ * "cannot commit"; the IOC does not fault.
+ */
+static void test_sas_page_writes_not_taken_over(void)
+{
+    QTestState *qts = altix330_start("");
+
+    sas_queue_ready(qts);
+    for (unsigned queue = 0; queue < 2; queue++) {
+        ConfigReq unit2 = { 4, 0, 2, 0, 0, 0x20 };
+        ConfigReq ioc0 = { 2, 1, 0, 0, 0, 0x1c };
+
+        g_assert_cmphex(sas_config(qts, queue, &unit2).status, ==,
+                        MPT_STATUS_CANT_COMMIT);
+        unit2.action = 2;
+        g_assert_cmphex(sas_config(qts, queue, &unit2).status, ==,
+                        MPT_STATUS_CANT_COMMIT);
+        g_assert_cmphex(sas_config(qts, queue, &ioc0).status, ==,
+                        MPT_STATUS_CANT_COMMIT);
+    }
+    g_assert_cmphex(sas_rd(qts, MPT_DOORBELL) & MPT_STATE_MASK, ==,
+                    MPT_STATE_OPERATIONAL);
+    qtest_quit(qts);
+}
+
+/* Before IOCInit a posted frame is the parent's: it faults, none served. */
+static void test_sas_post_before_init(void)
+{
+    QTestState *qts = altix330_start("");
+    ConfigReq bios1 = { 1, 2, 1, 0, 0, 0x20 };
+    uint8_t frame[0x28];
+
+    sas_enable(qts, true);
+    sas_map_node_memory(qts);
+    config_frame(frame, &bios1);
+    qtest_memwrite(qts, SAS_FRAME_NODE, frame, sizeof(frame));
+    sas_wr(qts, MPT_REQUEST_FIFO, SAS_FRAME_PCI);
+    g_assert_cmphex(sas_rd(qts, MPT_REPLY_FIFO), ==, 0xffffffff);
+    /* IOC fault state, fault code INVALID_STATE. */
+    g_assert_cmphex(sas_rd(qts, MPT_DOORBELL), ==, 0x40000008);
     qtest_quit(qts);
 }
 
@@ -760,6 +1100,16 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330/sas/config-pages", test_sas_config_pages);
     qtest_add_func("/sgi-altix330/sas/interrupt-masked",
                    test_sas_interrupt_masked);
+    qtest_add_func("/sgi-altix330/sas/nv-pages", test_sas_nv_pages);
+    qtest_add_func("/sgi-altix330/sas/sge64", test_sas_sge64);
+    qtest_add_func("/sgi-altix330/sas/io-bar", test_sas_io_bar);
+    qtest_add_func("/sgi-altix330/sas/other-pages-forwarded",
+                   test_sas_other_pages_forwarded);
+    qtest_add_func("/sgi-altix330/sas/driver-batch", test_sas_driver_batch);
+    qtest_add_func("/sgi-altix330/sas/page-writes-not-taken-over",
+                   test_sas_page_writes_not_taken_over);
+    qtest_add_func("/sgi-altix330/sas/post-before-init",
+                   test_sas_post_before_init);
     qtest_add_func("/sgi-altix330/sas/scsi-drive", test_sas_scsi_drive);
     qtest_add_func("/sgi-altix330/numalink/ports-are-unplugged",
                    test_numalink_ports_are_unplugged);
