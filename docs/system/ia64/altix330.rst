@@ -11,8 +11,9 @@ the PIC that carries the board's base I/O. It builds the node, the L1 and the
 PIC from the same models as :ref:`altix350`, and puts the SAS controller
 (:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0. The board's
 Ethernet, USB and DVD controllers are not modelled, so no network or DVD is
-present. A Linux guest has logged in on it from a developer-derived disk
-(:ref:`altix330-linux`). The catalogue does not list a guest for it today.
+present. The catalogue lists the SAS controller as the disk adapter
+(:ref:`altix330-disks`) and makes no guest claim. A Linux guest has logged in
+on it from a developer-derived disk (:ref:`altix330-linux`).
 
 Behaviour that no source describes is an *approximation* or *inferred*. The
 table near the end of the page lists the parts that are left out and why.
@@ -147,6 +148,51 @@ the PROM's rule for the Altix 350's PIC, which is *inferred* for the 330's
 device id is fixed in the model; a capture of a module's PCI space must
 supply each one.
 
+.. _altix330-disks:
+
+Disks and the guest
+-------------------
+
+The offering ``altix330.1`` lists one disk adapter, the SAS controller's bus
+``scsi.0``, with boot target 1, and makes no guest claim: its supported guests
+and install media are empty. Like the Altix 350's, it names no disk: the user
+binds one with ``--disk``, and the PROM's EFI shell boots it through the
+disk's own loader. The Altix 350's offering claims ``linux``. Here the stock
+ProPack media does not boot as it is (:ref:`altix330-linux`), and the
+catalogue has no field to say that a media needs an initrd step, so a guest
+claim would mislead. It waits for a disk path that anyone can reproduce.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating and source
+   * - Targets 0 to 3, one disk per phy
+     - The part's four phys are *established* (LSI's host adapter guide, as
+       the device page cites it). How many the board wires out, and which phy
+       holds a 330's system disk, is *unknown*. The model's bus takes targets
+       0 to 7, so the other four are left out of the offering.
+   * - Boot target 1
+     - *approximation*: the family's convention for a disk the PROM boots,
+       not a fact about a 330.
+   * - Disk vendor ``ATA``
+     - *observed*: the 2005 console prints an ``ATA`` vendor for the disk,
+       a SATA drive behind the controller. The model's disk answers INQUIRY
+       with QEMU's default vendor unless the user binds it with
+       ``--disk FILE,vendor=ATA``. No default is listed: the console gives
+       neither the product string nor the revision (*unknown*).
+   * - Linux on the model
+     - *observed*: a login in 6 of 6 runs with a developer-derived disk, and
+       none with the stock media: :ref:`altix330-linux` has the runs and
+       their limits.
+   * - "Not configured at 133 MHz"
+     - in a model run: the PROM's own diagnostic of the controller prints it. The
+       model's configuration space has no capability list and so no PCI-X
+       capability (*approximation*; the real part is PCI-X, *established* by
+       Figure 3-4's bus label). The PROM published the disk and Linux
+       attached the driver regardless (in a model run), so the model got that
+       far without it.
+
 .. _altix330-numalink:
 
 NUMAlink
@@ -175,8 +221,8 @@ by the harness launcher from the catalogue's offering, reached ``Shell>`` the sa
 in 74 s on a host at load 167 (in a model run).
 
 With a SAS disk on the controller the stock PROM publishes it (in a model run,
-one session on a build of ``f7e5a21e35e9`` plus the catalogue commit
-``1c2cc540a76d``, which gives the machine a SCSI adapter): ``map -r`` lists
+one session on a build of ``f7e5a21e35e9`` plus a draft of the catalogue
+change that lists the SAS controller as the disk adapter): ``map -r`` lists
 ``fs0:``, ``fs0:`` and ``ls`` work, and ELILO's default entry loads the
 ``sn2`` kernel and initrd. The stock initrd then stops with "No root device
 found", as it loads no driver for the controller, so that session reached no
@@ -229,11 +275,11 @@ login came about five minutes after ELILO started. The host's load average was
 67 to 135, so the times are loose.
 
 The last five runs used QEMU ``63d5a2571bd9``, which is ``f7e5a21e35e9`` plus
-the catalogue patch, and the stock PROM above. The first run used a binary built
-from ``699996d6641``: the same source plus the same patch under another commit
-id. The sources under ``hw/ia64``, ``hw/scsi``, ``include``, ``target``,
-``accel`` and ``system`` equal ``f7e5a21e35e9``'s. The catalogue patch is not in
-this tree.
+the draft of the catalogue change, and the stock PROM above. The first run used
+a binary built from ``699996d6641``: the same source plus the same draft under
+another commit id. The sources under ``hw/ia64``, ``hw/scsi``, ``include``,
+``target``, ``accel`` and ``system`` equal ``f7e5a21e35e9``'s. The draft also
+listed ``linux`` as a guest, which the launcher's disk path does not read.
 
 What the runs do not cover: one source tree (two binaries), one disk family and
 one processor (``maxcpus=1``: ``-smp 2`` was not tried). The model has no NIC,
@@ -273,12 +319,11 @@ Model limits
 ------------
 
 - No Ethernet, USB or IDE controller and no bridges: see the table above.
-  The SAS controller takes ``-drive if=scsi`` disks. The catalogue does not
-  list a guest for the 330: no offering here names a disk, and the launcher
-  gives the machine none. The out-of-tree catalogue patch the runs used adds the
-  adapter and lists Linux with a user-bound disk. The catalogue change intended
-  for landing lists the adapter only and makes no guest claim; it is in
-  preparation.
+  The SAS controller takes ``-drive if=scsi`` disks, and the offering lists
+  its bus (:ref:`altix330-disks`), so the launcher can place one. The offering
+  lists the adapter as its boot adapter and makes no guest claim: no offering
+  here names a disk, and the launcher gives the machine none. The draft the
+  runs used also listed Linux with a user-bound disk.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
 - The catalogue lists one offering, ``altix330.1`` (one processor, the only

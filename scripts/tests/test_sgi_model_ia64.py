@@ -371,11 +371,16 @@ class IA64CatalogueTests(unittest.TestCase):
             (offering["id"], offering["smp"], offering["target"],
              offering["machine-options"], offering["nodes"]),
             ("altix330.1", 1, "ia64", "altix330", 1))
-        # Nothing behind the PIC is modelled: no disk, no NIC, no guest.
+        # The SAS controller is the one part behind the PIC that is
+        # modelled: no NIC, and no guest claim (stock media needs an
+        # initrd step the catalogue cannot express).
+        self.assertEqual(offering["scsi-adapters"], [
+            {"type": "scsi", "bus": "scsi.0", "targets": [0, 1, 2, 3],
+             "boot-target": 1}])
         self.assertEqual(
-            (offering["scsi-adapters"], offering["networks"],
-             offering["supported-guests"], offering["install-media"]),
-            ([], [], [], []))
+            (offering["networks"], offering["supported-guests"],
+             offering["install-media"]),
+            ([], [], []))
         self.assertEqual(offering["storage"], [{
             "name": "node0-flash", "size": 8388608,
             "read-only": False, "initial": "boot-prom"}])
@@ -390,6 +395,18 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(
             offering["firmware"]["sha256"],
             "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617")
+
+    def test_altix330_sas_controller_hangs_off_the_pic(self):
+        components = {c["id"]: c for c in self.model330()["components"]}
+        sas = components["scsi"]
+        self.assertEqual(
+            (sas["kind"], sas["hardware_kind"], sas["parent"],
+             sas["datasheet_contracts"]),
+            ("storage-hba", "mptsas1064", "pic",
+             ["qemu:docs/system/mips/sgi/hardware/mptsas1064.rst"
+              "#sgi-mptsas1064"]))
+        self.assertEqual(compile_model(self.model330())["scsi_hbas"],
+                         ["mptsas1064"])
 
     def test_altix330_refuses_what_it_does_not_have(self):
         def refused(change):
@@ -409,8 +426,8 @@ class IA64CatalogueTests(unittest.TestCase):
         def two_fitted(model):
             model["composition"]["population"]["cpus_per_node"] = [2]
 
-        for change in (drop("pic"), drop("cpu1"), second_processor,
-                       two_fitted):
+        for change in (drop("pic"), drop("scsi"), drop("cpu1"),
+                       second_processor, two_fitted):
             refused(change)
 
     def model330(self):
