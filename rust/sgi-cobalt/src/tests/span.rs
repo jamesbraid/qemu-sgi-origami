@@ -386,7 +386,7 @@ fn flat_readback(r: &mut Rig) {
 fn overlapping_copies(r: &mut Rig) {
     for y in 0..40u64 {
         for x in 0..40u64 {
-            r.put(4, x, y, (y * 40 + x + 1) as u32 * 0x0101_0101);
+            r.put(4, x, y, (y * 40 + x + 1).wrapping_mul(0x0101_0101) as u32);
         }
     }
     for (s, d) in [
