@@ -156,11 +156,12 @@ fn position(st: &State, a: &Attr) -> Option<([f32; 3], f32)> {
     }
     let w = a.w.map_or(1.0, f);
     let [cx, cy, cz, cw] = if st.xform >> 30 & 1 != 0 {
-        let col = |i: usize| {
-            let m = |k: usize| f(st.mvp[4 * k + i]);
+        // Row i is words 4i to 4i+3: the driver's host path gets its clip coordinates this way.
+        let row = |i: usize| {
+            let m = |k: usize| f(st.mvp[4 * i + k]);
             m(0) * x + m(1) * y + m(2) * z + m(3) * w
         };
-        [col(0), col(1), col(2), col(3)]
+        [row(0), row(1), row(2), row(3)]
     } else {
         [x, y, z, w]
     };

@@ -551,10 +551,13 @@ What the readings fix (*software expectation*, from the cobalt pages above):
 - Draw flags ``00`` send window coordinates, ``10`` clip coordinates for the
   engine's viewport map and ``11`` object coordinates for the model-view-
   projection matrix and then the viewport. Only these three are ever written.
-  The matrix is 16 floats column by column, the viewport three scales then
-  three offsets. A vertex packet's instance bits say which of colour, normal,
-  w and texture coordinate it carries, in that order before x and y; port B
-  adds z.
+  The matrix is 16 floats read row by row: word ``4i + k`` multiplies vertex
+  component ``k`` into clip coordinate ``i``. SGI's driver forced onto the
+  engine transform sends words that give, read that way, the clip coordinates
+  its own host path sends for the same vertices; read by columns they do not.
+  The viewport is three scales then three offsets. A vertex packet's
+  instance bits say which of colour, normal, w and texture coordinate it
+  carries, in that order before x and y; port B adds z.
 - The viewport offset carries -1024 and a sub-pixel constant (0.492 in x,
   0.508 in y), the y scale is negative, and the miniport adds 1024 to the
   window origin.
