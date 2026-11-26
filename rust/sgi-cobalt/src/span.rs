@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 
-use sgi_engine::{HostMem, Swap};
+use sgi_engine::{DirtyRun, HostMem, Swap};
 
 const PAGE: u64 = 4096;
 /// The longest span asked for at once, and how many a call keeps open.
@@ -161,6 +161,13 @@ pub trait GuestRam: HostMem {
     /// Whether the engine runs on a thread of its own, so the guest sees its stores
     /// while it runs: spans then keep the order of the words a guest polls.
     fn ordered(&self) -> bool {
+        false
+    }
+
+    /// Append the runs of guest RAM (bus addresses, whole pages) the CPU wrote since the last
+    /// call, and say whether the shell keeps such a log; it may run on the engine's thread. When it does not, nothing is appended and
+    /// every page counts as written. The runs include pages the engine itself stored to.
+    fn cpu_wrote(&self, _out: &mut Vec<DirtyRun>) -> bool {
         false
     }
 }

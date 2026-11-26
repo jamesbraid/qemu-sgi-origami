@@ -50,6 +50,7 @@ struct SGICobaltEngineState {
 
     IrisEngine *engine;
     SGIEngineHostCtx host;
+    SGIEngineCpuLog *cpu_log;
     QEMUBH *bh;
     /* Runs the pump when a parked engine is due to look at its node again. */
     QEMUTimer *poll_timer;
@@ -230,6 +231,29 @@ static void cobalt_window_init(SGICobaltEngineState *s, MemoryRegion *mr,
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), mr);
 }
 
+/* For the qtest: what the engine's next look at the CPU store log reports. */
+static char *cobalt_get_cpu_wrote(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    GString *out = g_string_new("");
+    IrisEngineRun runs[32];
+    size_t n;
+
+    if (s->cpu_log) {
+        sgi_engine_cpu_log_collect(s->cpu_log);
+    }
+    do {
+        n = s->cpu_log ? sgi_engine_cpu_log_take(s->cpu_log, runs,
+                                                 ARRAY_SIZE(runs)) : 0;
+        for (size_t i = 0; i < n; i++) {
+            g_string_append_printf(out, "%s0x%" PRIx64 "+0x%" PRIx64,
+                                   out->len ? "," : "", runs[i].offset,
+                                   runs[i].len);
+        }
+    } while (n == ARRAY_SIZE(runs));
+    return g_string_free(out, false);
+}
+
 static void cobalt_instance_init(Object *obj)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
@@ -246,6 +270,7 @@ static void cobalt_instance_init(Object *obj)
     cobalt_window_init(s, &s->pool_flush, 4, 0,
                        "sgi-cobalt-engine.pool-flush");
     sysbus_init_irq(sbd, &s->irq);
+    object_property_add_str(obj, "x-cpu-wrote", cobalt_get_cpu_wrote, NULL);
 }
 
 static void cobalt_vm_state(void *opaque, bool running, RunState state)
@@ -272,6 +297,13 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         return;
     }
     address_space_init(&s->dma_as, s->dma_mr, "sgi-cobalt-engine.dma");
+    if (s->gpu) {
+        s->cpu_log = sgi_engine_cpu_log_new(&s->dma_as, errp);
+        if (!s->cpu_log) {
+            address_space_destroy(&s->dma_as);
+            return;
+        }
+    }
     sgi_engine_log_init();
 
     cfg = (IrisCobaltConfig) {
@@ -288,6 +320,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .ram_unmap = sgi_engine_host_ram_unmap,
         .thread_enter = sgi_engine_host_thread_enter,
         .thread_leave = sgi_engine_host_thread_leave,
+        .cpu_wrote = s->gpu ? sgi_engine_host_cpu_wrote : NULL,
+        .cpu_sync = s->gpu ? sgi_engine_host_cpu_sync : NULL,
     };
     /* The thread has no BQL, so its DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
@@ -295,6 +329,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .notify = cobalt_notify,
         .bus_read = s->gpu ? NULL : cobalt_bus_read,
         .bus_write = s->gpu ? NULL : cobalt_bus_write,
+        .cpu_log = s->cpu_log,
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
@@ -306,6 +341,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         s->poll_timer = NULL;
         qemu_bh_delete(s->bh);
         s->bh = NULL;
+        sgi_engine_cpu_log_free(s->cpu_log);
+        s->cpu_log = NULL;
         address_space_destroy(&s->dma_as);
         error_setg(errp, "sgi-cobalt-engine: the engine could not be built "
                    "(see the message above)");
@@ -324,6 +361,8 @@ static void cobalt_unrealize(DeviceState *dev)
     s->engine = NULL;
     timer_free(s->poll_timer);
     qemu_bh_delete(s->bh);
+    sgi_engine_cpu_log_free(s->cpu_log);
+    s->cpu_log = NULL;
     address_space_destroy(&s->dma_as);
     g_free(s->saved_state);
 }
@@ -399,6 +438,9 @@ static int cobalt_post_load(void *opaque, int version_id)
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
+    if (s->cpu_log) {
+        sgi_engine_cpu_log_reset(s->cpu_log);
+    }
     cobalt_pump(s);
     return ret;
 }

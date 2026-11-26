@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 
 use sgi_engine::ffi::{
     build, call, host_parts, read_config, CMem, IrisEngine, IrisEngineConfig, IrisEngineHost,
-    IRIS_ENGINE_ERROR, IRIS_ENGINE_FAULT, IRIS_ENGINE_OK,
+    IrisEngineRun, IRIS_ENGINE_ERROR, IRIS_ENGINE_FAULT, IRIS_ENGINE_OK,
 };
 use sgi_engine::inject::Point;
 use sgi_engine::{
-    BoardEngine, Event, Fault, HostMem, Idle, MemFault, Pump, Read, Refused, StateSink,
+    BoardEngine, DirtyRun, Event, Fault, HostMem, Idle, MemFault, Pump, Read, Refused, StateSink,
     StateSource, Swap, Write,
 };
 
@@ -37,6 +37,8 @@ type RamDirtyFn =
     unsafe extern "C" fn(user: *mut c_void, token: *mut c_void, off: usize, len: usize);
 type RamUnmapFn = unsafe extern "C" fn(user: *mut c_void, token: *mut c_void);
 type ThreadFn = unsafe extern "C" fn(user: *mut c_void);
+type CpuWroteFn =
+    unsafe extern "C" fn(user: *mut c_void, out: *mut IrisEngineRun, cap: usize) -> usize;
 
 /// The Cobalt configuration: the shared part, then the board's.
 #[repr(C)]
@@ -65,6 +67,14 @@ pub struct IrisCobaltConfig {
     /// shell whose callbacks need the thread registered (QEMU's RCU).
     pub thread_enter: Option<unsafe extern "C" fn(user: *mut c_void)>,
     pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
+    /// Optional: the runs of guest RAM the CPU wrote since the last call, for the GPU back end
+    /// to refresh its copies from. See `GuestRam::cpu_wrote`.
+    pub cpu_wrote: Option<
+        unsafe extern "C" fn(user: *mut c_void, out: *mut IrisEngineRun, cap: usize) -> usize,
+    >,
+    /// Optional, with `cpu_wrote`: called on the calling thread before the engine queues work
+    /// that may read RAM the CPU wrote, so the log is current when the thread asks.
+    pub cpu_sync: Option<unsafe extern "C" fn(user: *mut c_void)>,
 }
 
 /// The shell's bus path, and its RAM borrows when it has them.
@@ -74,6 +84,7 @@ struct Shell {
     map: Option<(RamMapFn, RamDirtyFn, RamUnmapFn)>,
     /// The engine runs on its own thread.
     threaded: bool,
+    cpu_wrote: Option<CpuWroteFn>,
 }
 
 impl HostMem for Shell {
@@ -128,6 +139,25 @@ impl GuestRam for Shell {
     fn ordered(&self) -> bool {
         self.threaded
     }
+
+    fn cpu_wrote(&self, out: &mut Vec<DirtyRun>) -> bool {
+        let Some(f) = self.cpu_wrote else {
+            return false;
+        };
+        let mut runs = [IrisEngineRun::default(); 64];
+        loop {
+            // SAFETY: the callback's contract; `runs` has room for what it is told.
+            let n = unsafe { f(self.user as *mut c_void, runs.as_mut_ptr(), runs.len()) }
+                .min(runs.len());
+            out.extend(runs[..n].iter().map(|r| DirtyRun {
+                offset: r.offset,
+                len: r.len,
+            }));
+            if n < runs.len() {
+                return true;
+            }
+        }
+    }
 }
 
 type Inner = CobaltEngine<Shell>;
@@ -165,6 +195,8 @@ impl Queue {
 struct ThreadHooks {
     enter: Option<ThreadFn>,
     leave: Option<ThreadFn>,
+    /// Run on the calling thread before work that may read RAM the CPU wrote is queued.
+    sync: Option<ThreadFn>,
     user: usize,
 }
 
@@ -284,6 +316,7 @@ pub struct Cobalt {
     /// After `quiesce`: work runs on the caller's thread until `resume`.
     quiesced: bool,
     waiting: Arc<AtomicBool>,
+    sync_cpu: Option<(ThreadFn, usize)>,
 }
 
 impl Cobalt {
@@ -311,6 +344,7 @@ impl Cobalt {
             deadline: AtomicU64::new(NONE),
             notify,
         });
+        let sync_cpu = hooks.and_then(|h| Some((h.sync?, h.user)));
         let thread = hooks.map(|hooks| {
             let sh = sh.clone();
             std::thread::Builder::new()
@@ -323,6 +357,7 @@ impl Cobalt {
             thread,
             quiesced: false,
             waiting,
+            sync_cpu,
         }
     }
 
@@ -364,6 +399,10 @@ impl Cobalt {
     }
 
     fn push(&self, job: Job) -> bool {
+        if let Some((f, user)) = self.sync_cpu {
+            // SAFETY: the callback's contract.
+            unsafe { f(user as *mut c_void) }
+        }
         let mut q = lock(&self.sh.queue);
         if q.jobs.len() >= JOBS_MAX {
             return false;
@@ -593,6 +632,7 @@ pub unsafe extern "C" fn sgi_cobalt_new(
             user,
             map,
             threaded,
+            cpu_wrote: c.cpu_wrote,
         };
         let trace = if c.trace_path.is_null() {
             None
@@ -609,6 +649,7 @@ pub unsafe extern "C" fn sgi_cobalt_new(
         let hooks = threaded.then_some(ThreadHooks {
             enter: c.thread_enter,
             leave: c.thread_leave,
+            sync: c.cpu_sync,
             user,
         });
         Some(Engine::new(mem, trace, c.aperture_values, notify, hooks))
@@ -734,6 +775,8 @@ mod tests {
             ram_unmap: Some(unmap),
             thread_enter: None,
             thread_leave: None,
+            cpu_wrote: None,
+            cpu_sync: None,
         };
         let h = unsafe { sgi_cobalt_new(&cfg, &host) };
         assert!(!h.is_null());
