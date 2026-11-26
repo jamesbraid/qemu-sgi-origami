@@ -38,13 +38,16 @@
 static char *tmp_dir;
 static char *log_path;
 static unsigned serial;
+/* Run the engine on its thread (x-gpu), where its work finishes later. */
+static bool gpu;
 
 static QTestState *start(const char *args)
 {
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
     return qtest_initf("-machine visws320 -nic none -d unimp,guest_errors "
-                       "-D %s %s", log_path, args);
+                       "-D %s %s %s", log_path,
+                       gpu ? "-global sgi-cobalt-engine.x-gpu=on" : "", args);
 }
 
 static bool log_has(const char *text)
@@ -66,9 +69,29 @@ static uint32_t rd(QTestState *qts, uint32_t off)
     return qtest_readl(qts, ENGINE + off);
 }
 
+/*
+ * With the engine on its thread, a register read waits for the work before
+ * it, so one read is enough to see its memory and interrupt.
+ */
+static void settle(QTestState *qts)
+{
+    if (gpu) {
+        rd(qts, CAUSE);
+    }
+}
+
 static void wr(QTestState *qts, uint32_t off, uint32_t val)
 {
     qtest_writel(qts, ENGINE + off, val);
+    if (off == EXEC || off == DOORBELL) {
+        settle(qts);
+    }
+}
+
+static void step(QTestState *qts, int64_t ns)
+{
+    qtest_clock_step(qts, ns);
+    settle(qts);
 }
 
 static uint8_t byte_at(QTestState *qts, uint64_t addr)
@@ -98,18 +121,25 @@ static void buffers(QTestState *qts)
     wr(qts, ENABLE, CAUSE_PACKET | CAUSE_IDLE);
 }
 
-/* Node at unit position pos, 4 KB from the next; the link word is dword 0. */
-static void node(QTestState *qts, uint32_t pos, const uint32_t *words,
-                 size_t n, uint32_t flags)
+/* Node at unit position pos, linked to next; the link word is dword 0. */
+static void ring_node(QTestState *qts, uint32_t pos, uint32_t next,
+                      const uint32_t *words, size_t n, uint32_t flags)
 {
     uint64_t base = POOL + (uint64_t)pos * 32;
     uint32_t link = LINK_OWNED | flags | (((n * 4 + 31) / 32) << 3) |
-                    ((pos + 128) << 12);
+                    (next << 12);
 
     for (size_t i = 0; i < n; i++) {
         qtest_writel(qts, base + 0x20 + 4 * i, words[i]);
     }
     qtest_writel(qts, base, link);
+}
+
+/* Node at unit position pos, 4 KB from the next. */
+static void node(QTestState *qts, uint32_t pos, const uint32_t *words,
+                 size_t n, uint32_t flags)
+{
+    ring_node(qts, pos, pos + 128, words, n, flags);
 }
 
 static void go(QTestState *qts, uint32_t pos)
@@ -482,9 +512,9 @@ static void parked_node(void)
     go(qts, 0);
     g_assert_cmphex(rd(qts, CAUSE), ==, 0);
     node(qts, 0, p, n, 0);
-    qtest_clock_step(qts, POLL_NS - 1);
+    step(qts, POLL_NS - 1);
     g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 1);
-    qtest_clock_step(qts, 1);
+    step(qts, 1);
     g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
     g_assert_cmphex(rd(qts, CAUSE), ==, 0);
     /* Only a doorbell turns the wait at the next node into the idle stop. */
@@ -710,9 +740,9 @@ static void parked_node_after_long_wait(void)
 
     buffers(qts);
     go(qts, 0);
-    qtest_clock_step(qts, 50 * 1000 * 1000);
+    step(qts, 50 * 1000 * 1000);
     node(qts, 0, p, n, 0);
-    qtest_clock_step(qts, POLL_CAP_NS);
+    step(qts, POLL_CAP_NS);
     g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
     qtest_quit(qts);
 }
@@ -725,7 +755,7 @@ static void parked_look_at_own_window(void)
     buffers(qts);
     go(qts, 0);
     wr(qts, TLB(0), ENGINE >> 12);
-    qtest_clock_step(qts, POLL_NS * 3);
+    step(qts, POLL_NS * 3);
     g_assert_true(log_has("left the packet pool"));
     g_assert_true(log_lacks("while another was running"));
     qtest_quit(qts);
@@ -812,13 +842,131 @@ static void migration_parked(void)
     sgi_migrate_resume(to);
 
     node(to, 0, p, n, LINK_INTERRUPT);
-    qtest_clock_step(to, POLL_NS);
+    step(to, POLL_NS);
     g_assert_cmphex(qtest_readl(to, POOL) & LINK_OWNED, ==, 0);
     g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_PACKET);
     g_assert_true(qtest_get_irq(to, LINE));
     qtest_quit(from);
     qtest_quit(to);
     unlink(uri + 5);
+}
+
+#define RING 200
+#define RING_STEP 8
+#define ENGINE_PATH "/machine/engine"
+
+/* A ring of nodes that each fill the whole screen with their own colour. */
+static void screen_ring(QTestState *qts)
+{
+    uint32_t p[32];
+
+    buffers(qts);
+    for (unsigned k = 0; k < RING; k++) {
+        size_t n = fill8(p, k + 1, 0, 0, 1536, 1024);
+
+        ring_node(qts, RING_STEP * k, RING_STEP * (k + 1), p, n,
+                  k == RING - 1 ? LINK_INTERRUPT : 0);
+    }
+}
+
+/* Start the ring and come back at once, without the wait wr() adds. */
+static void start_ring(QTestState *qts)
+{
+    qtest_writel(qts, ENGINE + EXEC, 0x800);
+}
+
+static void gpu_property(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmpint(qtest_qom_get_bool(qts, ENGINE_PATH, "x-gpu"), ==, gpu);
+    qtest_quit(qts);
+}
+
+/* Stopping the guest waits for the thread: every node is back by then. */
+static void worker_stop(void)
+{
+    QTestState *qts = start("");
+
+    screen_ring(qts);
+    start_ring(qts);
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    for (unsigned k = 0; k < RING; k++) {
+        g_assert_cmphex(qtest_readl(qts, POOL + RING_STEP * k * 32) &
+                        LINK_OWNED, ==, 0);
+    }
+    g_assert_cmphex(byte_at(qts, screen_at(1535, 1023)), ==, RING);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
+    qtest_quit(qts);
+}
+
+/* A migration that stops the guest while the thread draws waits for it. */
+static void worker_migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate-worker", tmp_dir);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+
+    qtest_irq_intercept_in(to, COBALT);
+    screen_ring(from);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    start_ring(from);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    g_assert_cmphex(rd(to, CAUSE), ==, CAUSE_PACKET);
+    g_assert_true(qtest_get_irq(to, LINE));
+    g_assert_cmphex(rd(to, EXEC), ==, (RING_STEP * RING) << 12);
+    for (unsigned k = 0; k < RING; k++) {
+        g_assert_cmphex(qtest_readl(to, POOL + RING_STEP * k * 32) &
+                        LINK_OWNED, ==, 0);
+    }
+    g_assert_cmphex(byte_at(to, screen_at(0, 0)), ==, RING);
+    g_assert_cmphex(byte_at(to, screen_at(1535, 1023)), ==, RING);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+/* A reset waits for the thread, then nothing of the old walk is left. */
+static void worker_reset(void)
+{
+    QTestState *qts = start("");
+    uint8_t marker = 0xee;
+
+    qtest_irq_intercept_in(qts, COBALT);
+    screen_ring(qts);
+    start_ring(qts);
+    qtest_system_reset(qts);
+    g_assert_false(qtest_get_irq(qts, LINE));
+    g_assert_cmphex(rd(qts, EXEC), ==, 0xfffff000);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_cmphex(rd(qts, ENABLE), ==, 0);
+    qtest_memwrite(qts, screen_at(0, 0), &marker, 1);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_cmphex(byte_at(qts, screen_at(0, 0)), ==, 0xee);
+    qtest_quit(qts);
+}
+
+static void run_gpu(const void *fn)
+{
+    gpu = true;
+    ((void (*)(void))fn)();
+    gpu = false;
+}
+
+/* A test of the inline engine, and again with the engine on its thread. */
+static void add_both(const char *name, void (*fn)(void))
+{
+    g_autofree char *inline_path = g_strdup_printf("/sgi-cobalt-engine/%s",
+                                                   name);
+    g_autofree char *gpu_path = g_strdup_printf("/sgi-cobalt-engine/x-gpu/%s",
+                                                name);
+
+    qtest_add_func(inline_path, fn);
+    qtest_add_data_func(gpu_path, fn, run_gpu);
 }
 
 int main(int argc, char **argv)
@@ -828,29 +976,31 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
-    qtest_add_func("/sgi-cobalt-engine/registers", registers);
-    qtest_add_func("/sgi-cobalt-engine/driver-init", driver_init);
-    qtest_add_func("/sgi-cobalt-engine/apertures", apertures);
-    qtest_add_func("/sgi-cobalt-engine/aperture-sizes", aperture_sizes);
-    qtest_add_func("/sgi-cobalt-engine/fill-by-dma", fill_by_dma);
-    qtest_add_func("/sgi-cobalt-engine/clear-by-dma", clear_by_dma);
-    qtest_add_func("/sgi-cobalt-engine/triangle-by-dma", triangle_by_dma);
-    qtest_add_func("/sgi-cobalt-engine/lit-blended-triangle-by-dma",
-                   lit_blended_triangle_by_dma);
-    qtest_add_func("/sgi-cobalt-engine/textured-quad-by-dma",
-                   textured_quad_by_dma);
-    qtest_add_func("/sgi-cobalt-engine/interrupt-and-chain",
-                   interrupt_and_chain);
-    qtest_add_func("/sgi-cobalt-engine/parked-node", parked_node);
-    qtest_add_func("/sgi-cobalt-engine/trace-file", trace_file);
-    qtest_add_func("/sgi-cobalt-engine/parked-node-after-long-wait",
-                   parked_node_after_long_wait);
-    qtest_add_func("/sgi-cobalt-engine/parked-look-at-own-window",
-                   parked_look_at_own_window);
-    qtest_add_func("/sgi-cobalt-engine/bad-pool", bad_pool);
-    qtest_add_func("/sgi-cobalt-engine/reset", reset);
-    qtest_add_func("/sgi-cobalt-engine/migration", migration);
-    qtest_add_func("/sgi-cobalt-engine/migration-parked", migration_parked);
+    add_both("registers", registers);
+    add_both("driver-init", driver_init);
+    add_both("apertures", apertures);
+    add_both("aperture-sizes", aperture_sizes);
+    add_both("fill-by-dma", fill_by_dma);
+    add_both("clear-by-dma", clear_by_dma);
+    add_both("triangle-by-dma", triangle_by_dma);
+    add_both("lit-blended-triangle-by-dma", lit_blended_triangle_by_dma);
+    add_both("textured-quad-by-dma", textured_quad_by_dma);
+    add_both("interrupt-and-chain", interrupt_and_chain);
+    add_both("parked-node", parked_node);
+    add_both("trace-file", trace_file);
+    add_both("parked-node-after-long-wait", parked_node_after_long_wait);
+    add_both("parked-look-at-own-window", parked_look_at_own_window);
+    add_both("bad-pool", bad_pool);
+    add_both("reset", reset);
+    add_both("migration", migration);
+    add_both("migration-parked", migration_parked);
+    add_both("gpu-property", gpu_property);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-stop",
+                        worker_stop, run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-migration",
+                        worker_migration, run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-reset",
+                        worker_reset, run_gpu);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

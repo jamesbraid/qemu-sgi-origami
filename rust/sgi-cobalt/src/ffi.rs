@@ -4,16 +4,27 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::fs::File;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use sgi_engine::ffi::{
     build, call, host_parts, read_config, CMem, IrisEngine, IrisEngineConfig, IrisEngineHost,
     IRIS_ENGINE_ERROR, IRIS_ENGINE_FAULT, IRIS_ENGINE_OK,
 };
 use sgi_engine::inject::Point;
-use sgi_engine::{HostMem, MemFault, Swap};
+use sgi_engine::{
+    BoardEngine, Event, Fault, HostMem, Idle, MemFault, Pump, Read, Refused, StateSink,
+    StateSource, Swap, Write,
+};
 
-use crate::board::{open_trace, CobaltEngine};
+use crate::board::{open_trace, CobaltEngine, STATE_VERSION};
+use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START};
 use crate::span::{GuestRam, Span};
 
 type RamMapFn = unsafe extern "C" fn(
@@ -25,6 +36,7 @@ type RamMapFn = unsafe extern "C" fn(
 type RamDirtyFn =
     unsafe extern "C" fn(user: *mut c_void, token: *mut c_void, off: usize, len: usize);
 type RamUnmapFn = unsafe extern "C" fn(user: *mut c_void, token: *mut c_void);
+type ThreadFn = unsafe extern "C" fn(user: *mut c_void);
 
 /// The Cobalt configuration: the shared part, then the board's.
 #[repr(C)]
@@ -36,7 +48,8 @@ pub struct IrisCobaltConfig {
     /// How many writes of each CPU window run the trace shows the value of.
     pub aperture_values: u32,
     /// Optional: lend guest RAM to the engine for one call at a time. All three or none;
-    /// they are called on the calling thread, inside a call, with the big lock held.
+    /// they are called on the thread that runs the call, which is the engine's own thread in
+    /// threaded mode, and must not need the big lock.
     pub ram_map: Option<
         unsafe extern "C" fn(
             user: *mut c_void,
@@ -48,6 +61,10 @@ pub struct IrisCobaltConfig {
     pub ram_dirty:
         Option<unsafe extern "C" fn(user: *mut c_void, token: *mut c_void, off: usize, len: usize)>,
     pub ram_unmap: Option<unsafe extern "C" fn(user: *mut c_void, token: *mut c_void)>,
+    /// Optional: called on the engine's own thread when it starts and before it ends, for a
+    /// shell whose callbacks need the thread registered (QEMU's RCU).
+    pub thread_enter: Option<unsafe extern "C" fn(user: *mut c_void)>,
+    pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
 }
 
 /// The shell's bus path, and its RAM borrows when it has them.
@@ -55,6 +72,8 @@ struct Shell {
     bus: CMem,
     user: usize,
     map: Option<(RamMapFn, RamDirtyFn, RamUnmapFn)>,
+    /// The engine runs on its own thread.
+    threaded: bool,
 }
 
 impl HostMem for Shell {
@@ -105,13 +124,451 @@ impl GuestRam for Shell {
             unsafe { unmap(self.user as *mut c_void, span.token() as *mut c_void) }
         }
     }
+
+    fn ordered(&self) -> bool {
+        self.threaded
+    }
 }
 
-type Engine = CobaltEngine<Shell>;
+type Inner = CobaltEngine<Shell>;
 
-/// Start an engine that reaches the guest through the host's bus callbacks and runs inline.
-/// NULL if the arguments are wrong or the trace file cannot be created (the reason goes to
-/// the log).
+/// No deadline.
+const NONE: u64 = u64::MAX;
+/// Jobs queued before a start write waits for the worker instead of joining them.
+const JOBS_MAX: usize = 4096;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the worker runs: the writes that start a walk of the packet queue, and the pump's look
+/// at a node a waiting engine is due to see.
+enum Job {
+    Write(u32, u32),
+    Advance(u64),
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    busy: bool,
+    stop: bool,
+}
+
+impl Queue {
+    fn pending(&self) -> bool {
+        self.busy || !self.jobs.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ThreadHooks {
+    enter: Option<ThreadFn>,
+    leave: Option<ThreadFn>,
+    user: usize,
+}
+
+struct Shared {
+    eng: Mutex<Inner>,
+    queue: Mutex<Queue>,
+    /// A job or a stop is queued.
+    wake: Condvar,
+    /// The queue ran empty.
+    idle: Condvar,
+    /// What the shell reads without waiting for a walk: the line, as of the last job, and a fault.
+    irq: AtomicU64,
+    fault: Mutex<Option<String>>,
+    /// A fault `fail` could not hand the engine while the worker held it.
+    late_fail: Mutex<Option<String>>,
+    /// When the engine next looks at a node it waits at, as its last `advance` said.
+    deadline: AtomicU64,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Shared {
+    fn publish(&self, eng: &Inner) {
+        self.irq.store(eng.irq_levels(), Ordering::Release);
+        if let Some(f) = eng.fault() {
+            lock(&self.fault).get_or_insert(f);
+        }
+    }
+
+    /// A job, then what the shell is told: the line and the notify come after the walk's
+    /// write-back, so a guest that takes the interrupt reads finished memory.
+    fn run(&self, job: Job) {
+        let mut eng = lock(&self.eng);
+        let done = catch_unwind(AssertUnwindSafe(|| match job {
+            Job::Write(off, val) => {
+                eng.write(off, 32, u64::from(val));
+                self.deadline.store(NONE, Ordering::Release);
+            }
+            Job::Advance(now) => {
+                let p = eng.advance(now);
+                self.deadline
+                    .store(p.next_deadline.unwrap_or(NONE), Ordering::Release);
+            }
+        }));
+        if let Err(p) = done {
+            let why = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            let why = format!("panic in the engine's thread: {why}");
+            lock(&self.fault).get_or_insert_with(|| why.clone());
+            eng.fail(&why);
+        }
+        if let Some(why) = lock(&self.late_fail).take() {
+            eng.fail(&why);
+        }
+        self.publish(&eng);
+    }
+
+    fn work(&self, hooks: ThreadHooks) {
+        struct Leave(ThreadHooks);
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                if let Some(f) = self.0.leave {
+                    // SAFETY: the shell's contract for the hook.
+                    unsafe { f(self.0.user as *mut c_void) }
+                }
+            }
+        }
+        if let Some(f) = hooks.enter {
+            // SAFETY: as above.
+            unsafe { f(hooks.user as *mut c_void) }
+        }
+        let _leave = Leave(hooks);
+        loop {
+            let job = {
+                let mut q = lock(&self.queue);
+                loop {
+                    if q.stop {
+                        return;
+                    }
+                    if let Some(job) = q.jobs.pop_front() {
+                        q.busy = true;
+                        break job;
+                    }
+                    q = self.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            self.run(job);
+            {
+                let mut q = lock(&self.queue);
+                q.busy = false;
+                if q.jobs.is_empty() {
+                    self.idle.notify_all();
+                }
+            }
+            // Notify only once `busy` is clear: a pump that still finds work queued then has
+            // that work's notify to come, so a parked engine's timed look is always armed.
+            if let Some(n) = &self.notify {
+                n();
+            }
+        }
+    }
+}
+
+/// The Cobalt engine for the shell: inline, or with the walks of the packet queue on a thread of
+/// its own.
+///
+/// The shell calls from one thread at a time, and only the worker runs beside it. A write that
+/// starts a walk, and the pump's look at a node it waits at, join the worker's queue and return.
+/// Every other access waits until the queue is empty, then takes the engine, so it sees the
+/// effect of the writes before it, as it does inline. What the shell reads without waiting (the
+/// line, a fault, the events) is published by the worker after each job; the notify follows.
+pub struct Cobalt {
+    sh: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+    /// After `quiesce`: work runs on the caller's thread until `resume`.
+    quiesced: bool,
+    waiting: Arc<AtomicBool>,
+}
+
+impl Cobalt {
+    fn new(
+        mem: Shell,
+        trace: Option<File>,
+        aperture_values: u32,
+        notify: Option<Box<dyn Fn() + Send + Sync>>,
+        hooks: Option<ThreadHooks>,
+    ) -> Cobalt {
+        let notify: Option<Arc<dyn Fn() + Send + Sync>> = notify.map(Arc::from);
+        let hook = notify
+            .clone()
+            .map(|n| Box::new(move || n()) as Box<dyn Fn() + Send + Sync>);
+        let eng = CobaltEngine::new(mem, trace, aperture_values, hook);
+        let waiting = eng.events_waiting().expect("the outbox keeps its flag");
+        let sh = Arc::new(Shared {
+            eng: Mutex::new(eng),
+            queue: Mutex::new(Queue::default()),
+            wake: Condvar::new(),
+            idle: Condvar::new(),
+            irq: AtomicU64::new(0),
+            fault: Mutex::new(None),
+            late_fail: Mutex::new(None),
+            deadline: AtomicU64::new(NONE),
+            notify,
+        });
+        let thread = hooks.map(|hooks| {
+            let sh = sh.clone();
+            std::thread::Builder::new()
+                .name("sgi-cobalt-engine".into())
+                .spawn(move || sh.work(hooks))
+                .expect("spawn the engine's thread")
+        });
+        Cobalt {
+            sh,
+            thread,
+            quiesced: false,
+            waiting,
+        }
+    }
+
+    fn faulted(&self) -> Option<String> {
+        lock(&self.sh.fault).clone()
+    }
+
+    /// Wait for the worker to finish what is queued, for at most `budget`; false if it has not.
+    fn drain(&self, budget: Duration) -> bool {
+        if self.thread.is_none() {
+            return true;
+        }
+        let end = Instant::now().checked_add(budget);
+        let mut q = lock(&self.sh.queue);
+        while q.pending() {
+            let wait = match end {
+                Some(end) => match end.checked_duration_since(Instant::now()) {
+                    Some(left) if !left.is_zero() => left,
+                    _ => return false,
+                },
+                None => Duration::from_secs(1 << 20),
+            };
+            q = self
+                .sh
+                .idle
+                .wait_timeout(q, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
+
+    fn sync(&self) {
+        self.drain(Duration::MAX);
+    }
+
+    fn pending(&self) -> bool {
+        lock(&self.sh.queue).pending()
+    }
+
+    fn push(&self, job: Job) -> bool {
+        let mut q = lock(&self.sh.queue);
+        if q.jobs.len() >= JOBS_MAX {
+            return false;
+        }
+        q.jobs.push_back(job);
+        self.sh.wake.notify_one();
+        true
+    }
+
+    /// The CPU's access to buffer `id` through its window: see `CobaltEngine::aperture`.
+    pub fn aperture(&mut self, id: usize, off: u64, buf: &mut [u8], write: bool) -> bool {
+        if self.faulted().is_some() {
+            return false;
+        }
+        self.sync();
+        lock(&self.sh.eng).aperture(id, off, buf, write)
+    }
+}
+
+impl Drop for Cobalt {
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            lock(&self.sh.queue).stop = true;
+            self.sh.wake.notify_all();
+            let _ = t.join();
+        }
+    }
+}
+
+impl BoardEngine for Cobalt {
+    type Region = ();
+
+    fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
+        if bits != 32 || self.faulted().is_some() {
+            return Write::Fault;
+        }
+        let (o, v) = (u64::from(off), val as u32);
+        let starts =
+            (o == EXEC && v & EXEC_START != 0) || (o == DOORBELL && v & DOORBELL_KICK != 0);
+        if starts && self.thread.is_some() && !self.quiesced && self.push(Job::Write(off, v)) {
+            return Write::Done;
+        }
+        self.sync();
+        let mut eng = lock(&self.sh.eng);
+        let r = eng.write(off, bits, val);
+        self.sh.publish(&eng);
+        r
+    }
+
+    fn push_words(&mut self, _port: u32, _words: &[u32]) -> usize {
+        0
+    }
+
+    fn read(&mut self, off: u32, bits: u32) -> Read {
+        if bits != 32 || self.faulted().is_some() {
+            return Read::Fault;
+        }
+        self.sync();
+        lock(&self.sh.eng).read(off, bits)
+    }
+
+    fn access_waits(&self, _off: u32, _bits: u32, _write: bool) -> bool {
+        false
+    }
+
+    fn run(&mut self, _max_ops: usize) -> usize {
+        0
+    }
+
+    fn advance(&mut self, now_ns: u64) -> Pump {
+        let events = self.waiting.load(Ordering::Acquire);
+        if self.thread.is_some() && !self.quiesced {
+            let pending = self.pending();
+            let due = self.sh.deadline.load(Ordering::Acquire) <= now_ns;
+            if pending || due {
+                // The worker's next notify brings the pump back, and it arms the timer then.
+                if !pending {
+                    self.push(Job::Advance(now_ns));
+                }
+                return Pump {
+                    idle: Idle::Working,
+                    events,
+                    next_deadline: None,
+                    irq_levels: self.irq_levels(),
+                };
+            }
+        }
+        let mut eng = lock(&self.sh.eng);
+        let p = eng.advance(now_ns);
+        self.sh
+            .deadline
+            .store(p.next_deadline.unwrap_or(NONE), Ordering::Release);
+        self.sh.publish(&eng);
+        Pump {
+            irq_levels: self.irq_levels(),
+            ..p
+        }
+    }
+
+    fn wait_idle(&mut self, _now_ns: u64, budget_ns: u64) -> Idle {
+        if self.faulted().is_some() {
+            Idle::Faulted
+        } else if self.drain(Duration::from_nanos(budget_ns)) {
+            Idle::Yes
+        } else {
+            Idle::Working
+        }
+    }
+
+    fn irq_levels(&self) -> u64 {
+        if self.faulted().is_some() {
+            0
+        } else {
+            self.sh.irq.load(Ordering::Acquire)
+        }
+    }
+
+    fn drain_events(&mut self, out: &mut Vec<Event>, max: usize) {
+        // A walk in progress has the engine: its notify asks for another pump.
+        if let Ok(mut eng) = self.sh.eng.try_lock() {
+            eng.drain_events(out, max);
+        }
+    }
+
+    fn events_waiting(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.waiting.clone())
+    }
+
+    fn observe(&mut self, _region: &()) -> Result<(), Fault> {
+        self.faulted().map_or(Ok(()), |f| Err(Fault(f)))
+    }
+
+    fn observe_all(&mut self) -> Result<(), Refused> {
+        if let Some(f) = self.faulted() {
+            return Err(Refused::Faulted(f));
+        }
+        if self.pending() {
+            return Err(Refused::NotQuiesced);
+        }
+        Ok(())
+    }
+
+    fn quiesce(&mut self, budget_ns: u64) -> Result<(), Refused> {
+        if !self.drain(Duration::from_nanos(budget_ns)) {
+            return Err(Refused::Midway("the engine is still drawing".into()));
+        }
+        self.quiesced = true;
+        self.faulted().map_or(Ok(()), |f| Err(Refused::Faulted(f)))
+    }
+
+    fn resume(&mut self) {
+        self.quiesced = false;
+    }
+
+    fn save(&mut self, sink: &mut dyn StateSink) -> Result<(), Refused> {
+        self.observe_all()?;
+        lock(&self.sh.eng).save(sink)
+    }
+
+    fn load(&mut self, src: &mut dyn StateSource) -> Result<(), Refused> {
+        self.observe_all()?;
+        let mut eng = lock(&self.sh.eng);
+        let r = eng.load(src);
+        self.sh.deadline.store(NONE, Ordering::Release);
+        self.sh.publish(&eng);
+        r
+    }
+
+    fn state_version(&self) -> u32 {
+        STATE_VERSION
+    }
+
+    fn reset(&mut self) -> Result<(), Refused> {
+        self.sync();
+        let mut eng = lock(&self.sh.eng);
+        let r = eng.reset();
+        *lock(&self.sh.fault) = None;
+        *lock(&self.sh.late_fail) = None;
+        self.sh.deadline.store(NONE, Ordering::Release);
+        self.sh.publish(&eng);
+        r
+    }
+
+    fn fault(&self) -> Option<String> {
+        self.faulted()
+    }
+
+    fn fail(&self, why: &str) {
+        lock(&self.sh.fault).get_or_insert_with(|| why.to_string());
+        match self.sh.eng.try_lock() {
+            Ok(eng) => eng.fail(why),
+            Err(TryLockError::Poisoned(p)) => p.into_inner().fail(why),
+            Err(TryLockError::WouldBlock) => {
+                lock(&self.sh.late_fail).get_or_insert_with(|| why.to_string());
+            }
+        }
+    }
+}
+
+type Engine = Cobalt;
+
+/// Start an engine that reaches the guest through the host's callbacks. It runs each register
+/// write's work before the write returns, on the calling thread, or, when `cfg->common.mode` is 1,
+/// on a thread of its own: see `Cobalt`. NULL if the arguments are wrong or the trace file cannot
+/// be created (the reason goes to the log).
 ///
 /// # Safety
 /// `cfg` and `host` point to valid structures; the callbacks, `host->user` and the trace path
@@ -130,7 +587,13 @@ pub unsafe extern "C" fn sgi_cobalt_new(
         };
         // SAFETY: `host_parts` accepted `host`.
         let user = unsafe { (*host).user } as usize;
-        let mem = Shell { bus, user, map };
+        let threaded = c.common.threaded();
+        let mem = Shell {
+            bus,
+            user,
+            map,
+            threaded,
+        };
         let trace = if c.trace_path.is_null() {
             None
         } else {
@@ -143,7 +606,12 @@ pub unsafe extern "C" fn sgi_cobalt_new(
                 }
             }
         };
-        Some(Engine::new(mem, trace, c.aperture_values, notify))
+        let hooks = threaded.then_some(ThreadHooks {
+            enter: c.thread_enter,
+            leave: c.thread_leave,
+            user,
+        });
+        Some(Engine::new(mem, trace, c.aperture_values, notify, hooks))
     })
 }
 
@@ -178,5 +646,242 @@ pub unsafe extern "C" fn sgi_cobalt_aperture(
                 IRIS_ENGINE_ERROR
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sgi_engine::ffi::*;
+    use std::ptr::{null, null_mut};
+
+    const POOL: u64 = 0x10_0000;
+    const SCREEN: u64 = 0x20_0000;
+    const RAM: usize = 4 << 20;
+    const CAUSE: u32 = 0x10018;
+    const ENABLE: u32 = 0x10020;
+    const NODES: u32 = 40;
+
+    /// Guest RAM in a vector: what the C shell's callbacks do over QEMU's.
+    struct Ram(Vec<u8>);
+
+    unsafe extern "C" fn read(u: *mut c_void, a: u64, b: *mut u8, n: usize, _: u32) -> c_int {
+        let r = unsafe { &*(u as *const Ram) };
+        let Some(src) = r.0.get(a as usize..a as usize + n) else {
+            return 1;
+        };
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), b, n) };
+        0
+    }
+
+    unsafe extern "C" fn write(u: *mut c_void, a: u64, b: *const u8, n: usize, _: u32) -> c_int {
+        let r = unsafe { &mut *(u as *mut Ram) };
+        let Some(dst) = r.0.get_mut(a as usize..a as usize + n) else {
+            return 1;
+        };
+        unsafe { std::ptr::copy_nonoverlapping(b, dst.as_mut_ptr(), n) };
+        0
+    }
+
+    unsafe extern "C" fn map(
+        u: *mut c_void,
+        a: u64,
+        n: *mut usize,
+        t: *mut *mut c_void,
+    ) -> *mut u8 {
+        let r = unsafe { &mut *(u as *mut Ram) };
+        if a as usize >= r.0.len() {
+            return null_mut();
+        }
+        unsafe {
+            *n = (*n).min(r.0.len() - a as usize);
+            *t = 1 as *mut c_void;
+        }
+        unsafe { r.0.as_mut_ptr().add(a as usize) }
+    }
+
+    unsafe extern "C" fn dirty(_: *mut c_void, _: *mut c_void, _: usize, _: usize) {}
+    unsafe extern "C" fn unmap(_: *mut c_void, _: *mut c_void) {}
+
+    /// The engine over `ram`, inline or on its thread. The threaded host has no bus callbacks.
+    fn engine(ram: &mut Ram, threaded: bool) -> *mut IrisEngine {
+        let host = IrisEngineHost {
+            abi_version: IRIS_ENGINE_ABI_VERSION,
+            struct_size: std::mem::size_of::<IrisEngineHost>() as u32,
+            user: ram as *mut Ram as *mut c_void,
+            ram_read: Some(read),
+            ram_write: Some(write),
+            bus_read: (!threaded).then_some(read as _),
+            bus_write: (!threaded).then_some(write as _),
+            notify: Some(held_notify),
+        };
+        let cfg = IrisCobaltConfig {
+            common: IrisEngineConfig {
+                abi_version: IRIS_ENGINE_ABI_VERSION,
+                struct_size: std::mem::size_of::<IrisCobaltConfig>() as u32,
+                mode: threaded as u32,
+                queue_ops: 0,
+                gpu: IRIS_ENGINE_GPU_NONE,
+                gpu_backend: null(),
+                lent_ptr: null_mut(),
+                lent_len: 0,
+                reserved: [0; 4],
+            },
+            trace_path: null(),
+            aperture_values: 0,
+            ram_map: Some(map),
+            ram_dirty: Some(dirty),
+            ram_unmap: Some(unmap),
+            thread_enter: None,
+            thread_leave: None,
+        };
+        let h = unsafe { sgi_cobalt_new(&cfg, &host) };
+        assert!(!h.is_null());
+        h
+    }
+
+    fn put(h: *mut IrisEngine, off: u32, val: u32) {
+        assert_eq!(
+            unsafe { iris_engine_write(h, off, 32, val.into()) },
+            IRIS_ENGINE_OK
+        );
+    }
+
+    fn get(h: *mut IrisEngine, off: u32) -> u64 {
+        let mut v = 0;
+        assert_eq!(
+            unsafe { iris_engine_read(h, off, 32, &mut v) },
+            IRIS_ENGINE_OK
+        );
+        v
+    }
+
+    /// A pool of one tile, a 3 by 8 tile screen, and `NODES` nodes each filling a rectangle of
+    /// the screen with its own colour, the last asking for an interrupt.
+    fn scene(h: *mut IrisEngine, ram: &mut Ram) {
+        put(h, 0xc000, 0x5200);
+        put(h, 0x8000, (POOL >> 12) as u32);
+        put(
+            h,
+            0xc000 + 16,
+            (16 << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+        );
+        for i in 0..24 {
+            put(h, 0x8000 + 8 * (16 + i), (SCREEN >> 12) as u32 + 16 * i);
+        }
+        put(h, ENABLE, 0x6000_0000);
+        for k in 0..NODES {
+            let (x, y) = (4.0 * k as f32, 9.0f32);
+            let mut words = vec![
+                0x91aa0020,
+                2 << 19,
+                0x80003020,
+                0,
+                0x18e84020,
+                k + 1,
+                0x18002020,
+                0xa0000000,
+            ];
+            for (px, py) in [(x, 0.0), (x + 3.0, 0.0), (x + 3.0, y), (x, y)] {
+                words.extend([0x18a33060, px.to_bits(), py.to_bits()]);
+            }
+            let base = (POOL + 128 * 32 * u64::from(k)) as usize;
+            let link = 1
+                | (if k + 1 == NODES { 2 } else { 0 })
+                | ((words.len() as u32 * 4).div_ceil(32) << 3)
+                | ((128 * (k + 1)) << 12);
+            for (i, w) in words.iter().enumerate() {
+                ram.0[base + 0x20 + 4 * i..][..4].copy_from_slice(&w.to_le_bytes());
+            }
+            ram.0[base..][..4].copy_from_slice(&link.to_le_bytes());
+        }
+    }
+
+    /// The RAM whose engine's notify `held_notify` holds (0 for none), and whether it is held.
+    static HELD: (Mutex<(usize, bool)>, Condvar) = (Mutex::new((0, false)), Condvar::new());
+
+    /// The shell's bottom half at its earliest: the notify waits while the test pumps.
+    unsafe extern "C" fn held_notify(u: *mut c_void) {
+        let mut st = lock(&HELD.0);
+        if st.0 != u as usize {
+            return;
+        }
+        st.1 = true;
+        HELD.1.notify_all();
+        drop(HELD.1.wait_while(st, |st| st.0 == u as usize).unwrap());
+    }
+
+    #[test]
+    fn the_pump_a_finished_start_brings_arms_the_look_at_the_node_it_waits_at() {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, true);
+        scene(h, &mut ram);
+        ram.0[POOL as usize] &= !1;
+        *lock(&HELD.0) = (&ram as *const Ram as usize, false);
+        put(h, 0x10000, 0x800);
+        drop(HELD.1.wait_while(lock(&HELD.0), |st| !st.1).unwrap());
+        let mut pump = IrisEnginePump::default();
+        unsafe { iris_engine_advance(h, 0, &mut pump) };
+        *lock(&HELD.0) = (0, false);
+        HELD.1.notify_all();
+        assert_eq!(pump.has_deadline, 1, "the parked engine has a look to come");
+        unsafe { iris_engine_free(h) };
+    }
+
+    fn settle(h: *mut IrisEngine) {
+        let mut idle = IrisEngineIdle::default();
+        for _ in 0..1000 {
+            unsafe { iris_engine_wait_idle(h, 0, 10_000_000, &mut idle) };
+            if idle.state == IRIS_ENGINE_IDLE {
+                return;
+            }
+        }
+        panic!("the engine did not go idle");
+    }
+
+    #[test]
+    fn the_worker_leaves_the_memory_and_registers_the_inline_engine_does() {
+        let mut ram = [Ram(vec![0; RAM]), Ram(vec![0; RAM])];
+        let mut seen = Vec::new();
+        for (i, r) in ram.iter_mut().enumerate() {
+            let h = engine(r, i == 1);
+            scene(h, r);
+            put(h, 0x10000, 0x800);
+            // A read waits for the writes before it, so it needs no settle.
+            seen.push((get(h, 0x10000), get(h, CAUSE)));
+            settle(h);
+            if i == 1 {
+                assert_eq!(unsafe { iris_engine_irq_levels(h) }, 1);
+            }
+            unsafe { iris_engine_free(h) };
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert_eq!(
+            seen[1].1, 0x4000_0000,
+            "the interrupt node stopped the walk"
+        );
+        assert!(
+            ram[0].0.contains(&(NODES as u8)),
+            "the last colour was drawn"
+        );
+        assert!(ram[0].0 == ram[1].0, "the same memory, byte for byte");
+    }
+
+    #[test]
+    fn a_start_runs_on_the_callers_thread_between_quiesce_and_resume() {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, true);
+        scene(h, &mut ram);
+        assert_eq!(unsafe { iris_engine_quiesce(h, 0) }, IRIS_ENGINE_OK);
+        put(h, 0x10000, 0x800);
+        let first = POOL as usize;
+        assert_eq!(
+            ram.0[first] & 1,
+            0,
+            "the node was released before the write returned"
+        );
+        assert_eq!(unsafe { iris_engine_irq_levels(h) }, 1);
+        assert_eq!(unsafe { iris_engine_resume(h) }, IRIS_ENGINE_OK);
+        unsafe { iris_engine_free(h) };
     }
 }

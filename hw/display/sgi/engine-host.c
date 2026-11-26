@@ -208,6 +208,16 @@ void sgi_engine_host_ram_unmap(void *user, void *token)
     g_free(token);
 }
 
+void sgi_engine_host_thread_enter(void *user)
+{
+    rcu_register_thread();
+}
+
+void sgi_engine_host_thread_leave(void *user)
+{
+    rcu_unregister_thread();
+}
+
 static int host_ram_read(void *user, uint64_t addr, uint8_t *buf, size_t len,
                          uint32_t swap)
 {

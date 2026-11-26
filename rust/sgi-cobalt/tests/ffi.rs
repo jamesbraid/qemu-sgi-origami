@@ -47,6 +47,8 @@ fn config(trace: *const std::ffi::c_char) -> IrisCobaltConfig {
         ram_map: None,
         ram_dirty: None,
         ram_unmap: None,
+        thread_enter: None,
+        thread_leave: None,
     }
 }
 

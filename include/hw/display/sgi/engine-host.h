@@ -19,7 +19,9 @@ typedef struct SGIEngineHostCtx {
     /*
      * Optional: the engine's reads and writes through the bus the board
      * masters, which may reach MMIO. Called on the calling thread, inside
-     * an engine call, with the big lock held. 0 on success.
+     * an engine call, with the big lock held. 0 on success. A board whose
+     * engine runs on its own thread leaves them NULL, and the RAM callbacks
+     * serve.
      */
     int (*bus_read)(void *opaque, uint64_t addr, uint8_t *buf, size_t len);
     int (*bus_write)(void *opaque, uint64_t addr, const uint8_t *buf,
@@ -40,16 +42,25 @@ void sgi_engine_host_init(IrisEngineHost *host, SGIEngineHostCtx *ctx);
  * A board whose engine copies a lot of guest RAM can lend it as host memory
  * instead of one bus access per copy: set the board configuration's
  * ram_map, ram_dirty and ram_unmap to these, with the host's user as their
- * user. A borrow is made, written and ended on the calling thread inside
- * one engine call. map lends up to *len bytes of writable RAM at a bus
- * address and sets *len to what it lent; the engine reports the byte
- * ranges it stored to with dirty before it ends the borrow with unmap.
+ * user. A borrow is made, written and ended on the thread that runs the
+ * engine call, inside it, and needs no lock but RCU. map lends up to *len
+ * bytes of writable RAM at a bus address and sets *len to what it lent; the
+ * engine reports the byte ranges it stored to with dirty before it ends the
+ * borrow with unmap.
  */
 uint8_t *sgi_engine_host_ram_map(void *user, uint64_t addr, size_t *len,
                                  void **token);
 void sgi_engine_host_ram_dirty(void *user, void *token, size_t off,
                                size_t len);
 void sgi_engine_host_ram_unmap(void *user, void *token);
+
+/*
+ * For a board whose engine runs a thread of its own that calls the RAM
+ * callbacks above: set the board configuration's thread_enter and
+ * thread_leave to these, so the thread is registered with RCU while it runs.
+ */
+void sgi_engine_host_thread_enter(void *user);
+void sgi_engine_host_thread_leave(void *user);
 
 /* Send the engine's log to QEMU's. Once a process, however many boards. */
 void sgi_engine_log_init(void);

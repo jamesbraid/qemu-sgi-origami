@@ -44,6 +44,8 @@ struct SGICobaltEngineState {
     AddressSpace dma_as;
     char *trace_path;
     uint32_t aperture_values;
+    /* The engine runs on a thread of its own, and reaches RAM without the BQL. */
+    bool gpu;
     qemu_irq irq;
 
     IrisEngine *engine;
@@ -157,12 +159,18 @@ static uint64_t cobalt_regs_read(void *opaque, hwaddr addr, unsigned size)
         cobalt_check_fault(s);
         return UINT32_MAX;
     }
+    if (s->gpu) {
+        /* The read waited for the thread: take its interrupt and timer now. */
+        cobalt_pump(s);
+    }
     return val;
 }
 
 /*
- * A write's work is done, and its interrupt raised, before it returns; the
- * pump then arms the poll timer if the write left the engine parked.
+ * Inline, a write's work is done, and its interrupt raised, before it
+ * returns; the pump then arms the poll timer if the write left the engine
+ * parked. With x-gpu the engine takes a write that starts a walk and returns;
+ * the engine's notify brings the pump when the walk is done.
  */
 static void cobalt_regs_write(void *opaque, hwaddr addr, uint64_t val,
                               unsigned size)
@@ -270,6 +278,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .common = {
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(cfg),
+            .mode = s->gpu ? 1 : 0,
             .gpu = IRIS_ENGINE_GPU_NONE,
         },
         .trace_path = s->trace_path,
@@ -277,12 +286,15 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .ram_map = sgi_engine_host_ram_map,
         .ram_dirty = sgi_engine_host_ram_dirty,
         .ram_unmap = sgi_engine_host_ram_unmap,
+        .thread_enter = sgi_engine_host_thread_enter,
+        .thread_leave = sgi_engine_host_thread_leave,
     };
+    /* The thread has no BQL, so its DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
         .as = &s->dma_as,
         .notify = cobalt_notify,
-        .bus_read = cobalt_bus_read,
-        .bus_write = cobalt_bus_write,
+        .bus_read = s->gpu ? NULL : cobalt_bus_read,
+        .bus_write = s->gpu ? NULL : cobalt_bus_write,
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
@@ -415,6 +427,11 @@ static const Property cobalt_properties[] = {
                        aperture_values, 0),
     /* A file of every guest write, node and stop, for the replay tool. */
     DEFINE_PROP_STRING("trace", SGICobaltEngineState, trace_path),
+    /*
+     * Run the engine on a thread of its own. The GPU back end builds on this,
+     * and a node or buffer in MMIO or unmapped space is then a guest error.
+     */
+    DEFINE_PROP_BOOL("x-gpu", SGICobaltEngineState, gpu, false),
 };
 
 static void cobalt_class_init(ObjectClass *oc, const void *data)
