@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""The per-node memory a C-brick accepts: whole DIMM-pair fills."""
+"""What a C-brick accepts: whole DIMM-pair fills and one or two PIMMs."""
 
 import json
 import pathlib
@@ -39,6 +39,17 @@ class CBrickMemoryTests(unittest.TestCase):
         for item in offerings:
             self.assertEqual(item["memory-per-node-mib"]["accepted"],
                              list(self.layouts))
+            self.assertEqual(item["memory-per-node-mib"]["default"], 4096)
+
+
+class CBrickProcessorTests(unittest.TestCase):
+    def test_origin_3200_offers_two_and_four_processor_c_bricks(self):
+        offerings = [item for item in json.loads(CATALOGUE.read_text())[
+            "offerings"] if item["topology"] == "origin3200"]
+        self.assertEqual(sorted({tuple(item["cpus-per-node"])
+                                 for item in offerings}),
+                         [(2, 2), (4, 2), (4, 4)])
+        for item in offerings:
             self.assertEqual(item["memory-per-node-mib"]["default"], 4096)
 
 

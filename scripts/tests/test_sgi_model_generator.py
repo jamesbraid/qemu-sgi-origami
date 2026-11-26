@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "793587df26db0550db731c50a5ef003eebff4262d78ed0ae4d7905b12cb477cb"
+    "45040c8490b1e97243b549e0bca2741e7522d09be9dea6d9ab11d47d5640ce2f"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -2019,9 +2019,9 @@ class FuelTests(unittest.TestCase):
                 with self.subTest(offering=row["id"]):
                     self.assertEqual(default, str(option["board-id-word"]))
                 checked += 1
-        # Three options on each of the Origin 3200, Origin 3400 and Onyx
-        # 3000 bases.
-        self.assertEqual(checked, 9)
+        # Three options on the Origin 3400 and Onyx 3000 bases, and on each
+        # of the Origin 3200's three populations.
+        self.assertEqual(checked, 15)
 
     def test_origin2000_pipe_asks_for_the_baseio_g(self):
         """An Origin 2000's plain BaseIO has no keyboard or mouse port, so

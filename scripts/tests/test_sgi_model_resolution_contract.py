@@ -3111,8 +3111,8 @@ class Origin3000BrickTests(unittest.TestCase):
                         component["hardware_kind"] = part
             return change
 
-        def two_processors(document):
-            document["layer"]["population"]["cpus_per_node"] = [2, 2]
+        def one_processor(document):
+            document["layer"]["population"]["cpus_per_node"] = [1, 1]
 
         def half_memory(document):
             document["layer"]["memory_kits_per_node"] = [
@@ -3139,8 +3139,8 @@ class Origin3000BrickTests(unittest.TestCase):
                   (product, default(700, 8))],
                  "does not support CPU 'c0-cpu0', r14000 at 700 MHz with "
                  "8 MiB of cache"),
-                ("two processors per C-brick", [(product, two_processors)],
-                 r"selected CPU population \[2, 2\] is not supported"),
+                ("one processor per C-brick", [(product, one_processor)],
+                 r"selected CPU population \[1, 1\] is not supported"),
                 ("2 GiB per C-brick",
                  [(ip35, four_bank_kit), (product, half_memory)],
                  r"product 'origin3200' does not support node 0 memory banks "
