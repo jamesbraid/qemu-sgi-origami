@@ -153,6 +153,15 @@ static int qtest_socket_accept(QTestState *s, int sock)
     if (ret == -1) {
         fprintf(stderr, "%s failed: %s\n", __func__, strerror(errno));
     }
+#ifdef _WIN32
+    if (ret != -1) {
+        /* Winsock hands the listener's accept timeout to the new socket. */
+        DWORD no_timeout = 0;
+
+        setsockopt(ret, SOL_SOCKET, SO_RCVTIMEO, (void *)&no_timeout,
+                   sizeof(no_timeout));
+    }
+#endif
 
     return ret;
 }
