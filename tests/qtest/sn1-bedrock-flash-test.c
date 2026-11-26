@@ -10,6 +10,7 @@
 #include "qobject/qdict.h"
 #include "sgi-test.h"
 #include "sgi-migrate.h"
+#include "sgi-launch.h"
 
 static char *log_file(const char *tag);
 static unsigned count_lines(const char *text, const char *needle);
@@ -259,8 +260,8 @@ static void assert_qemu_rejects(const char *image, const char *message)
     };
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL, NULL,
-                               &output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_nonnull(strstr(output, message));
     g_assert_cmpint(unlink(sound), ==, 0);
@@ -291,8 +292,8 @@ static void test_backing_file(void)
     assert_qemu_rejects(large, "requires 8388608 bytes");
     assert_qemu_rejects("/nonexistent/sn1-bedrock-flash", "No such file");
 
-    g_assert_true(g_spawn_sync(NULL, (char **)bare, NULL, 0, NULL, NULL, NULL,
-                               &output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)bare, 0, NULL, &output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     /* Named per position, so a half-wired machine is not a silent success. */
     g_assert_nonnull(strstr(output, "as 'drive0'"));

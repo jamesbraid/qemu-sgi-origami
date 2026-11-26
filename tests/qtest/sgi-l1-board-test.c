@@ -15,6 +15,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "sgi-launch.h"
 
 #define FLASH_SIZE      (1024 * 1024)
 #define FLASH_BASE      0xffe00000u
@@ -901,8 +902,8 @@ static void test_clock_hz_zero(void)
     g_autofree char *err = NULL;
     int status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (gchar **)argv, NULL, 0, NULL, NULL,
-                               NULL, &err, &status, NULL));
+    g_assert_true(sgi_spawn_refused((gchar **)argv, 0, NULL, &err, &status,
+                                    NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(err, "clock-hz must be non-zero"));
 }
@@ -1888,9 +1889,9 @@ static void expect_refused(const char *machine, const char *chardev,
     ssize_t n;
 
     g_assert_true(g_spawn_async_with_pipes(NULL, (char **)argv, NULL,
-                                           G_SPAWN_DO_NOT_REAP_CHILD, NULL,
-                                           NULL, &pid, NULL, NULL, &errfd,
-                                           &gerr));
+                                           G_SPAWN_DO_NOT_REAP_CHILD,
+                                           SGI_NO_CORE, NULL, &pid, NULL, NULL,
+                                           &errfd, &gerr));
     g_assert_no_error(gerr);
     while (waitpid(pid, &status, WNOHANG) == 0) {
         if (g_get_monotonic_time() > end) {

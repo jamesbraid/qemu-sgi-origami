@@ -24,6 +24,7 @@
 #include "qobject/qstring.h"
 #include "sgi-migrate.h"
 #include "sgi-sonic-hdsp-image.h"
+#include "sgi-launch.h"
 
 /*
  * SONIC_HDSP_ENGINE=jit or interp runs every card on that DSP engine; unset
@@ -502,8 +503,8 @@ static void realize_fails(const char *props, const char *want)
     GError *gerr = NULL;
 
     g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, &gerr));
-    g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL,
-                               NULL, NULL, NULL, &err, &status, &gerr));
+    g_assert_true(sgi_spawn_refused(argv, G_SPAWN_STDOUT_TO_DEV_NULL, NULL,
+                                    &err, &status, &gerr));
     g_assert_cmpint(status, !=, 0);
     g_assert_nonnull(strstr(err, want));
 }

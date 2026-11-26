@@ -17,6 +17,7 @@
 #include "qobject/qlist.h"
 #include "qobject/qstring.h"
 #include "sgi-test.h"
+#include "sgi-launch.h"
 
 #define TIMEOUT_MS 10000
 #define MSG_LEN 9
@@ -691,10 +692,9 @@ static void assert_refused(const char *machine, const char *extra,
     int status = 0;
 
     g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
-    g_assert_true(g_spawn_sync(NULL, argv, NULL,
-                               G_SPAWN_STDOUT_TO_DEV_NULL |
-                               G_SPAWN_STDIN_FROM_DEV_NULL, NULL, NULL, NULL,
-                               &err, &status, NULL));
+    g_assert_true(sgi_spawn_refused(argv, G_SPAWN_STDOUT_TO_DEV_NULL |
+                                    G_SPAWN_STDIN_FROM_DEV_NULL, NULL, &err,
+                                    &status, NULL));
     g_assert_false(WIFSIGNALED(status));
     g_assert_cmpint(WEXITSTATUS(status), !=, 0);
     if (!strstr(err, message)) {

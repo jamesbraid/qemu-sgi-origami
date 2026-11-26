@@ -41,6 +41,7 @@
 #include "sgi-migrate.h"
 #include "sgi-l1-test.h"
 #include "sgi-l1-l2-stub.h"
+#include "sgi-launch.h"
 
 static char *qom_get_str(QTestState *qts, const char *path, const char *prop)
 {
@@ -113,8 +114,8 @@ static void assert_qemu_rejects(const char *const args[], const char *message)
     g_assert_true(g_spawn_async_with_pipes(NULL, (char **)args, NULL,
                                            G_SPAWN_DO_NOT_REAP_CHILD |
                                            G_SPAWN_STDOUT_TO_DEV_NULL,
-                                           NULL, NULL, &pid, NULL, NULL,
-                                           &err_fd, &error));
+                                           SGI_NO_CORE, NULL, &pid, NULL,
+                                           NULL, &err_fd, &error));
     g_assert_no_error(error);
     for (;;) {
         struct pollfd pfd = { .fd = err_fd, .events = POLLIN };

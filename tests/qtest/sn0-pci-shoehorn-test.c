@@ -36,6 +36,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "sgi-test.h"
+#include "sgi-launch.h"
 
 /*
  * IO4, the empty XIO slot a `-device` board takes on Origin 2000:
@@ -679,8 +680,8 @@ static void test_one_card_only(const void *data)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_false(WIFSIGNALED(wait_status));
     g_assert_nonnull(strstr(error_output,

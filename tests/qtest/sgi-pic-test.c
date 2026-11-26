@@ -6,6 +6,7 @@
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
 #include "sgi-prom-container.h"
+#include "sgi-launch.h"
 #include "qemu/bswap.h"
 #include "hw/pci/pci_regs.h"
 #include "system/memory.h"
@@ -3674,8 +3675,8 @@ static void test_runtime_profile_non_qtest_cli_refuses_static_sysbus(void)
     int status;
     GError *error = NULL;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &stderr_text, &status, &error));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &stderr_text,
+                                    &status, &error));
     g_assert_no_error(error);
     if (!stderr_text || !strstr(stderr_text,
             "Parameter 'driver' expects a dynamic sysbus device type "

@@ -505,8 +505,8 @@ static void test_memory_population_rejections(void)
         g_autofree char *error_output = NULL;
         int status;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                                   NULL, &error_output, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_assert_nonnull(strstr(error_output, cases[n].error));
     }
@@ -5809,8 +5809,8 @@ static void test_firmware_rejections(void)
         "-bios", oversized, "-display", "none", NULL
     };
 
-    g_assert_true(g_spawn_sync(NULL, (char **)absent, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)absent, 0, NULL, &error_output,
+                                    &status, NULL));
     g_test_message("no firmware: %s", error_output);
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(error_output,
@@ -5820,15 +5820,15 @@ static void test_firmware_rejections(void)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(ftruncate(fd, MiB + 1), ==, 0);
     close(fd);
-    g_assert_true(g_spawn_sync(NULL, (char **)missing, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)missing, 0, NULL, &error_output,
+                                    &status, NULL));
     g_test_message("missing firmware: %s", error_output);
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(error_output, "octane: cannot find PROM image "
                             "'/nonexistent/octane-prom'"));
     g_clear_pointer(&error_output, g_free);
-    g_assert_true(g_spawn_sync(NULL, (char **)too_large, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)too_large, 0, NULL, &error_output,
+                                    &status, NULL));
     g_test_message("oversized firmware: %s", error_output);
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(error_output, "PROM image exceeds flash capacity "

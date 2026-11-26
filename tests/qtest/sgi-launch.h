@@ -8,6 +8,31 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
+
+/* A refused launch can abort (Malta's CPU uses error_abort); skip its core. */
+#ifdef _WIN32
+#define SGI_NO_CORE NULL
+#else
+static inline void sgi_no_core(gpointer unused)
+{
+    struct rlimit none = { 0, 0 };
+
+    setrlimit(RLIMIT_CORE, &none);
+}
+#define SGI_NO_CORE sgi_no_core
+#endif
+
+/* g_spawn_sync() of a QEMU launch that is expected to be refused. */
+static inline gboolean sgi_spawn_refused(char **argv, GSpawnFlags flags,
+                                         char **out, char **err, int *status,
+                                         GError **error)
+{
+    return g_spawn_sync(NULL, argv, NULL, flags, SGI_NO_CORE, NULL, out, err,
+                        status, error);
+}
 
 /* @args must include "-qmp stdio"; require failure and @message on stderr.
  * Send quit over QMP if QEMU accepts the launch. */
@@ -24,7 +49,8 @@ static inline void assert_launch_rejected(const char *const args[],
 
     g_assert_true(g_spawn_async_with_pipes(NULL, (char **)args, NULL,
                     G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL,
-                    NULL, NULL, &pid, &input_fd, NULL, &error_fd, NULL));
+                    SGI_NO_CORE, NULL, &pid, &input_fd, NULL, &error_fd,
+                    NULL));
     /* Quit an incorrectly accepted launch instead of leaving it running. */
     sigemptyset(&ignore.sa_mask);
     g_assert_cmpint(sigaction(SIGPIPE, &ignore, &previous), ==, 0);

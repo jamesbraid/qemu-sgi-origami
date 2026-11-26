@@ -9,6 +9,7 @@
 #include "qobject/qlist.h"
 #include "sgi-wait.h"
 #include "sgi-migrate.h"
+#include "sgi-launch.h"
 
 #define MAILBOX 0x1000
 #define FIXTURE "RM7000A,rm7000a-ep=5,rm7000a-se=0,rm7000a-te=0,rm7000a-si=1"
@@ -215,8 +216,8 @@ static void test_invalid_modes(void)
         g_autofree char *error = NULL;
         int status;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                                   NULL, &error, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_test_message("%s: %s", cases[i].cpu, error);
         g_assert_nonnull(strstr(error, cases[i].error));

@@ -18,6 +18,7 @@
 #include "sgi-test.h"
 #include "sgi-wait.h"
 #include "sgi-l1-identity-vectors.h"
+#include "sgi-launch.h"
 
 #define MACHINE_ARGS "-M origin300 -cpu R14000 -smp 2"
 
@@ -4441,8 +4442,8 @@ static void assert_qemu_rejects(const char *const args[], const char *message)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     if (!strstr(error_output, message)) {
         g_test_message("QEMU rejection: %s", error_output);

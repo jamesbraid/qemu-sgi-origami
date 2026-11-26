@@ -8,6 +8,7 @@
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
 #include "sgi-mips-emit.h"
+#include "sgi-launch.h"
 #include <glib/gstdio.h>
 
 #define BASE 0x16000000u
@@ -1083,8 +1084,8 @@ static void test_revision_rejected(void)
         int status;
 
         g_assert_true(g_shell_parse_argv(command, NULL, &argv, NULL));
-        g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
-                                   NULL, NULL, NULL, &errors, &status, NULL));
+        g_assert_true(sgi_spawn_refused(argv, G_SPAWN_SEARCH_PATH, NULL,
+                                        &errors, &status, NULL));
         g_assert_true(WIFEXITED(status));
         g_assert_cmpint(WEXITSTATUS(status), !=, 0);
         g_assert_cmpint(WEXITSTATUS(status), !=, 124);

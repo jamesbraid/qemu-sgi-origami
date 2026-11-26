@@ -15,6 +15,7 @@
 #include "sgi-mips-emit.h"
 #include "sgi-test.h"
 #include "sgi-wait.h"
+#include "sgi-launch.h"
 
 /* Guest images share one fixed-size flash window and result area. */
 #define IMAGE_SIZE          0x1000
@@ -3793,8 +3794,8 @@ static void a_expect_rejected(const char *cpu, const char *reason)
     g_autofree char *error = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &error, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error, &status,
+                                    NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(error, reason));
 }

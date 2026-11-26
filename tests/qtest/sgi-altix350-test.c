@@ -9,6 +9,7 @@
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "sgi-launch.h"
 #include "qemu/units.h"
 #include "hw/mips/sgi/initial-flash.h"
 
@@ -520,8 +521,9 @@ static void expect_startup_error(const char *args, const char *text)
     ssize_t n;
 
     g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
-    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL, flags, NULL, NULL,
-                                           &pid, &in_fd, NULL, &err_fd, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL, flags,
+                                           SGI_NO_CORE, NULL, &pid, &in_fd,
+                                           NULL, &err_fd, NULL));
     /* A refused start exits first, so a short write is no failure. */
     signal(SIGPIPE, SIG_IGN);
     n = qemu_write_full(in_fd, quit, strlen(quit));

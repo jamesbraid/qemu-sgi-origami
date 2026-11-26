@@ -8,6 +8,7 @@
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
+#include "sgi-launch.h"
 
 #define MACE_ID_REG 0x1f310008ULL
 #define MACE_ID_RELEASE (1ULL << 2)
@@ -918,8 +919,8 @@ static void id_assert_start_rejected(const char *device, const char *reason)
     int status = 0;
 
     g_assert_nonnull(timeout);
-    g_assert_true(g_spawn_sync(NULL, (char **)argv, NULL, 0, NULL, NULL,
-                               NULL, &stderr_text, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)argv, 0, NULL, &stderr_text,
+                                    &status, NULL));
     g_assert_true(WIFEXITED(status));
     g_assert_cmpint(WEXITSTATUS(status), !=, 0);
     g_assert_cmpint(WEXITSTATUS(status), !=, 124);
