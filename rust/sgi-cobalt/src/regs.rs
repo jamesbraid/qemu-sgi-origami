@@ -170,5 +170,4 @@ pub mod header {
     pub const COLOUR_TEST: u32 = 0x924a_5040;
     pub const LOGIC_OP: u32 = 0x92ca_9020;
     pub const TEX_PARAM: u32 = 0x93cc_0080;
-    pub const ORIGIN: u32 = 0x9845_b020;
 }
