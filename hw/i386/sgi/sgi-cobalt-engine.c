@@ -6,6 +6,7 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "qemu/error-report.h"
 #include "qemu/bswap.h"
 #include "qemu/log.h"
@@ -19,10 +20,19 @@
 #include "system/memory.h"
 #include "system/runstate.h"
 #include "hw/display/sgi/engine-host.h"
+#include "hw/display/sgi-gpu-engine.h"
 #include "sgi_cobalt.h"
 #include "sgi-cobalt-engine.h"
 
 #define COBALT_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
+
+/* x-gpu: the engine's thread and CPU-store log, then the GPU back end. */
+enum { COBALT_GPU_OFF, COBALT_GPU_ON, COBALT_GPU_GPU };
+
+static const QEnumLookup cobalt_gpu_lookup = {
+    .array = (const char *const[]) { "off", "on", "gpu" },
+    .size = 3,
+};
 
 /* A CPU window onto the buffer with this descriptor id. */
 typedef struct SGICobaltAperture {
@@ -44,8 +54,10 @@ struct SGICobaltEngineState {
     AddressSpace dma_as;
     char *trace_path;
     uint32_t aperture_values;
-    /* The engine runs on a thread of its own, and reaches RAM without the BQL. */
-    bool gpu;
+    /* COBALT_GPU_*: x-gpu runs the engine on a thread of its own, no BQL. */
+    int gpu;
+    SgiGpu *gpu_dev;
+    SgiGpuRelease release;
     qemu_irq irq;
 
     IrisEngine *engine;
@@ -254,6 +266,31 @@ static char *cobalt_get_cpu_wrote(Object *obj, Error **errp)
     return g_string_free(out, false);
 }
 
+/* For the qtest: the GPU back end's counters, and the adapter it draws on. */
+static char *cobalt_get_gpu_stats(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    IrisCobaltGpuStats st;
+
+    if (!s->engine || sgi_cobalt_gpu_stats(s->engine, &st) != IRIS_ENGINE_OK) {
+        return g_strdup("");
+    }
+    return g_strdup_printf("recorded=%" PRIu64 " cpu=%" PRIu64
+                           " batches=%" PRIu64 " loaded=%" PRIu64
+                           " reused=%" PRIu64 " written-back=%" PRIu64,
+                           st.recorded, st.cpu, st.batches, st.loaded,
+                           st.reused, st.written_back);
+}
+
+static char *cobalt_get_gpu_adapter(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    const char *name = s->gpu_dev && s->engine ?
+                       sgi_gpu_adapter_name(s->gpu_dev) : NULL;
+
+    return g_strdup(name ? name : "");
+}
+
 static void cobalt_instance_init(Object *obj)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
@@ -271,6 +308,9 @@ static void cobalt_instance_init(Object *obj)
                        "sgi-cobalt-engine.pool-flush");
     sysbus_init_irq(sbd, &s->irq);
     object_property_add_str(obj, "x-cpu-wrote", cobalt_get_cpu_wrote, NULL);
+    object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
+    object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,
+                            NULL);
 }
 
 static void cobalt_vm_state(void *opaque, bool running, RunState state)
@@ -278,6 +318,9 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     SGICobaltEngineState *s = opaque;
     Error *err = NULL;
 
+    if (!s->engine) {
+        return;
+    }
     if (running) {
         iris_engine_resume(s->engine);
     } else if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
@@ -286,9 +329,27 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     cobalt_pump(s);
 }
 
+/* Before the GPU closes, and from unrealize: free the engine holding it. */
+static void cobalt_gpu_release(void *opaque)
+{
+    SGICobaltEngineState *s = opaque;
+
+    if (s->engine) {
+        if (s->gpu_dev) {
+            sgi_gpu_unwatch_engine(s->gpu_dev, s->engine);
+        }
+        iris_engine_free(s->engine);
+        s->engine = NULL;
+    }
+    if (s->bh) {
+        qemu_bh_cancel(s->bh);
+    }
+}
+
 static void cobalt_realize(DeviceState *dev, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(dev);
+    bool threaded = s->gpu != COBALT_GPU_OFF;
     IrisCobaltConfig cfg;
     IrisEngineHost host;
 
@@ -296,8 +357,21 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-cobalt-engine: the dma-memory link is not set");
         return;
     }
+    if (s->gpu == COBALT_GPU_GPU) {
+        if (!g_strcmp0(getenv("SGI_GPU"), "off")) {
+            error_setg(errp,
+                       "x-gpu=gpu: SGI_GPU=off disables the GPU back end");
+            return;
+        }
+        /* The process-wide device; no adapter opening is an error below. */
+        s->gpu_dev = sgi_gpu_open();
+        if (!s->gpu_dev) {
+            error_setg(errp, "x-gpu=gpu: the GPU back end is disabled");
+            return;
+        }
+    }
     address_space_init(&s->dma_as, s->dma_mr, "sgi-cobalt-engine.dma");
-    if (s->gpu) {
+    if (threaded) {
         s->cpu_log = sgi_engine_cpu_log_new(&s->dma_as, errp);
         if (!s->cpu_log) {
             address_space_destroy(&s->dma_as);
@@ -310,7 +384,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .common = {
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(cfg),
-            .mode = s->gpu ? 1 : 0,
+            .mode = threaded ? 1 : 0,
+            /* x-gpu=gpu uses the shared device, which picks its adapter. */
             .gpu = IRIS_ENGINE_GPU_NONE,
         },
         .trace_path = s->trace_path,
@@ -320,22 +395,26 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .ram_unmap = sgi_engine_host_ram_unmap,
         .thread_enter = sgi_engine_host_thread_enter,
         .thread_leave = sgi_engine_host_thread_leave,
-        .cpu_wrote = s->gpu ? sgi_engine_host_cpu_wrote : NULL,
-        .cpu_sync = s->gpu ? sgi_engine_host_cpu_sync : NULL,
+        .cpu_wrote = threaded ? sgi_engine_host_cpu_wrote : NULL,
+        .cpu_sync = threaded ? sgi_engine_host_cpu_sync : NULL,
     };
     /* The thread has no BQL, so its DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
         .as = &s->dma_as,
         .notify = cobalt_notify,
-        .bus_read = s->gpu ? NULL : cobalt_bus_read,
-        .bus_write = s->gpu ? NULL : cobalt_bus_write,
+        .bus_read = threaded ? NULL : cobalt_bus_read,
+        .bus_write = threaded ? NULL : cobalt_bus_write,
         .cpu_log = s->cpu_log,
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
     s->bh = qemu_bh_new_guarded(cobalt_bh, s, &dev->mem_reentrancy_guard);
     s->poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cobalt_poll_timer, s);
-    s->engine = sgi_cobalt_new(&cfg, &host);
+    if (s->gpu == COBALT_GPU_GPU) {
+        s->engine = sgi_gpu_cobalt_engine_new(&cfg, &host, s->gpu_dev);
+    } else {
+        s->engine = sgi_cobalt_new(&cfg, &host);
+    }
     if (!s->engine) {
         timer_free(s->poll_timer);
         s->poll_timer = NULL;
@@ -344,12 +423,17 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         sgi_engine_cpu_log_free(s->cpu_log);
         s->cpu_log = NULL;
         address_space_destroy(&s->dma_as);
-        error_setg(errp, "sgi-cobalt-engine: the engine could not be built "
-                   "(see the message above)");
+        error_setg(errp, "sgi-cobalt-engine: the engine could not be built%s "
+                   "(see the message above)",
+                   s->gpu == COBALT_GPU_GPU ? ", no GPU adapter may have "
+                   "opened" : "");
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
     s->vm_state = qemu_add_vm_change_state_handler(cobalt_vm_state, s);
+    if (s->gpu_dev) {
+        sgi_gpu_add_release(&s->release, cobalt_gpu_release, s);
+    }
 }
 
 static void cobalt_unrealize(DeviceState *dev)
@@ -357,8 +441,10 @@ static void cobalt_unrealize(DeviceState *dev)
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(dev);
 
     qemu_del_vm_change_state_handler(s->vm_state);
-    iris_engine_free(s->engine);
-    s->engine = NULL;
+    if (s->gpu_dev) {
+        sgi_gpu_remove_release(&s->release);
+    }
+    cobalt_gpu_release(s);
     timer_free(s->poll_timer);
     qemu_bh_delete(s->bh);
     sgi_engine_cpu_log_free(s->cpu_log);
@@ -461,6 +547,28 @@ static const VMStateDescription vmstate_cobalt_engine = {
     },
 };
 
+static void cobalt_gpu_property(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+
+    visit_type_enum(v, name, &s->gpu, &cobalt_gpu_lookup, errp);
+}
+
+static const QAPITypeInfo cobalt_gpu_type_info = {
+    .name = "SGICobaltGPU",
+    .masked_name = "str",
+    .lookup = &cobalt_gpu_lookup,
+};
+
+static const PropertyInfo prop_cobalt_gpu = {
+    .type = "SGICobaltGPU",
+    .description = "off, on (engine thread) or gpu (and the GPU back end)",
+    .qapi_type = &cobalt_gpu_type_info,
+    .get = cobalt_gpu_property,
+    .set = cobalt_gpu_property,
+};
+
 static const Property cobalt_properties[] = {
     DEFINE_PROP_LINK("dma-memory", SGICobaltEngineState, dma_mr,
                      TYPE_MEMORY_REGION, MemoryRegion *),
@@ -470,10 +578,11 @@ static const Property cobalt_properties[] = {
     /* A file of every guest write, node and stop, for the replay tool. */
     DEFINE_PROP_STRING("trace", SGICobaltEngineState, trace_path),
     /*
-     * Run the engine on a thread of its own. The GPU back end builds on this,
-     * and a node or buffer in MMIO or unmapped space is then a guest error.
+     * off, on or gpu. on runs the engine on a thread of its own and keeps the
+     * CPU-store log, which a node or buffer in MMIO or unmapped space makes a
+     * guest error; gpu adds the GPU back end, or refuses to start.
      */
-    DEFINE_PROP_BOOL("x-gpu", SGICobaltEngineState, gpu, false),
+    DEFINE_PROP("x-gpu", SGICobaltEngineState, gpu, prop_cobalt_gpu, int),
 };
 
 static void cobalt_class_init(ObjectClass *oc, const void *data)

@@ -8,6 +8,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "prereq.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
 
@@ -39,16 +40,27 @@
 static char *tmp_dir;
 static char *log_path;
 static unsigned serial;
-/* Run the engine on its thread (x-gpu), where its work finishes later. */
+/*
+ * Run the engine on its thread (x-gpu=on), where its work finishes later,
+ * and with the GPU back end on it (x-gpu=gpu).
+ */
 static bool gpu;
+static const char *x_gpu;
 
-static QTestState *start(const char *args)
+static QTestState *start_mode(const char *mode, const char *args)
 {
+    g_autofree char *global = mode ?
+        g_strdup_printf("-global sgi-cobalt-engine.x-gpu=%s", mode) : NULL;
+
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
     return qtest_initf("-machine visws320 -nic none -d unimp,guest_errors "
-                       "-D %s %s %s", log_path,
-                       gpu ? "-global sgi-cobalt-engine.x-gpu=on" : "", args);
+                       "-D %s %s %s", log_path, global ? global : "", args);
+}
+
+static QTestState *start(const char *args)
+{
+    return start_mode(x_gpu, args);
 }
 
 static bool log_has(const char *text)
@@ -233,18 +245,16 @@ static uint32_t pixel32(QTestState *qts, unsigned x, unsigned y)
 }
 
 /*
- * A smooth shaded triangle in clip coordinates, through the viewport:
- * window (4, 4), (20, 4) and (4, 20), red, green and blue.
+ * A smooth shaded triangle in clip coordinates, through the viewport: window
+ * (ox, oy), (ox + 16, oy) and (ox, oy + 16), red, green and blue.
  */
-static void triangle_by_dma(void)
+static size_t shaded_triangle(uint32_t *p, float ox, float oy)
 {
-    QTestState *qts = start("");
     const float cols[3][4] = {
         { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 },
     };
     const float xy[3][2] = { { 0, 0 }, { 2, 0 }, { 0, -2 } };
-    const float viewport[6] = { 8, -8, 1, 4, 4, 0 };
-    uint32_t p[64];
+    const float viewport[6] = { 8, -8, 1, ox, oy, 0 };
     size_t n = 0;
 
     p[n++] = 0x0362a0c0;
@@ -265,6 +275,14 @@ static void triangle_by_dma(void)
         p[n++] = f(xy[i][0]);
         p[n++] = f(xy[i][1]);
     }
+    return n;
+}
+
+static void triangle_by_dma(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[64];
+    size_t n = shaded_triangle(p, 4, 4);
 
     buffers(qts);
     node(qts, 0, p, n, 0);
@@ -876,24 +894,30 @@ static void start_ring(QTestState *qts)
     qtest_writel(qts, ENGINE + EXEC, 0x800);
 }
 
+static char *qom_str(QTestState *qts, const char *property)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                           "{'path':%s,'property':%s}}", ENGINE_PATH,
+                           property);
+    char *value = g_strdup(qdict_get_str(rsp, "return"));
+
+    qobject_unref(rsp);
+    return value;
+}
+
 static void gpu_property(void)
 {
     QTestState *qts = start("");
+    g_autofree char *mode = qom_str(qts, "x-gpu");
 
-    g_assert_cmpint(qtest_qom_get_bool(qts, ENGINE_PATH, "x-gpu"), ==, gpu);
+    g_assert_cmpstr(mode, ==, x_gpu ? x_gpu : "off");
     qtest_quit(qts);
 }
 
 /* What the engine's next look at the log of the CPU's stores reports. */
 static char *cpu_wrote(QTestState *qts)
 {
-    QDict *rsp = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
-                           "{'path':%s,'property':'x-cpu-wrote'}}",
-                           ENGINE_PATH);
-    char *runs = g_strdup(qdict_get_str(rsp, "return"));
-
-    qobject_unref(rsp);
-    return runs;
+    return qom_str(qts, "x-cpu-wrote");
 }
 
 /*
@@ -1020,23 +1044,380 @@ static void worker_reset(void)
     qtest_quit(qts);
 }
 
-static void run_gpu(const void *fn)
+/*
+ * x-gpu=gpu: the 3D triangle back end on the engine's thread. The tests run
+ * on a software adapter unless SGI_GPU says otherwise (main), and compare the
+ * guest's memory with what the CPU reference leaves.
+ */
+#define TRIS 48
+#define TILE_BYTES 0x10000
+
+typedef struct GpuStats {
+    uint64_t recorded, cpu, batches, loaded, reused, written_back;
+} GpuStats;
+
+static GpuStats gpu_stats(QTestState *qts)
 {
-    gpu = true;
-    ((void (*)(void))fn)();
-    gpu = false;
+    g_autofree char *text = qom_str(qts, "x-gpu-stats");
+    GpuStats st;
+
+    g_assert_cmpint(sscanf(text, "recorded=%" SCNu64 " cpu=%" SCNu64
+                           " batches=%" SCNu64 " loaded=%" SCNu64
+                           " reused=%" SCNu64 " written-back=%" SCNu64,
+                           &st.recorded, &st.cpu, &st.batches, &st.loaded,
+                           &st.reused, &st.written_back), ==, 6);
+    return st;
 }
 
-/* A test of the inline engine, and again with the engine on its thread. */
+/*
+ * Start a machine with x-gpu=mode in the environment env, and say whether it
+ * realized. What it printed goes to *err.
+ */
+static bool machine_realizes(char **env, const char *mode, char **err)
+{
+    g_autofree char *cmd = g_strdup_printf(
+        "%s -display none -serial none -monitor stdio -machine visws320 "
+        "-nic none -S -global sgi-cobalt-engine.x-gpu=%s",
+        qtest_qemu_binary(NULL), mode);
+    g_auto(GStrv) argv = NULL;
+    GString *text = g_string_new("");
+    char buf[512];
+    ssize_t n;
+    GPid pid;
+    int in, out, status;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, env,
+        G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL,
+        &pid, &in, NULL, &out, NULL));
+    /* A machine that realized answers quit; one that did not has exited. */
+    if (write(in, "quit\n", 5) < 0) {
+        /* already gone */
+    }
+    close(in);
+    while ((n = read(out, buf, sizeof(buf))) > 0) {
+        g_string_append_len(text, buf, n);
+    }
+    close(out);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_spawn_close_pid(pid);
+    *err = g_string_free(text, false);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool need_gpu(void)
+{
+    static int available = -1;
+
+    if (available < 0) {
+        g_autofree char *err = NULL;
+        g_auto(GStrv) env = g_get_environ();
+
+        available = machine_realizes(env, "gpu", &err);
+    }
+    if (!available) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu=gpu");
+        return false;
+    }
+    return true;
+}
+
+/* The GPU back end is never silently replaced by the CPU. */
+static void gpu_refusals(void)
+{
+    g_auto(GStrv) env = g_get_environ();
+    g_autofree char *err = NULL;
+
+    env = g_environ_setenv(env, "SGI_GPU", "off", true);
+    g_assert_false(machine_realizes(env, "gpu", &err));
+    g_assert_nonnull(strstr(err, "x-gpu=gpu: SGI_GPU=off disables the GPU "
+                                 "back end"));
+    g_free(err);
+
+    /* No Vulkan driver to find: no adapter opens. */
+    env = g_environ_setenv(env, "SGI_GPU", "software", true);
+    env = g_environ_setenv(env, "VK_ICD_FILENAMES", "/nonexistent.json", true);
+    env = g_environ_setenv(env, "VK_DRIVER_FILES", "/nonexistent.json", true);
+    g_assert_false(machine_realizes(env, "gpu", &err));
+    g_assert_nonnull(strstr(err, "no GPU adapter may have opened"));
+    g_free(err);
+
+    /* x-gpu=on does not need an adapter. */
+    g_assert_true(machine_realizes(env, "on", &err));
+    g_free(err);
+
+    g_assert_false(machine_realizes(env, "maybe", &err));
+}
+
+/* A ring of TRIS nodes, each a triangle on its own square of the first tile. */
+static void triangle_ring(QTestState *qts, uint32_t *p)
+{
+    buffers(qts);
+    for (unsigned k = 0; k < TRIS; k++) {
+        size_t n = shaded_triangle(p, 4 + 14 * (k % 8), 4 + 14 * (k / 8));
+
+        ring_node(qts, RING_STEP * k, RING_STEP * (k + 1), p, n,
+                  k == TRIS - 1 ? LINK_INTERRUPT : 0);
+    }
+}
+
+static void tile(QTestState *qts, uint8_t *buf)
+{
+    qtest_memread(qts, SCREEN, buf, TILE_BYTES);
+}
+
+/*
+ * The same ring of triangles on the GPU back end and the CPU reference
+ * leaves the same memory, and every triangle was a kernel's.
+ */
+static void gpu_draws_like_the_cpu(void)
+{
+    g_autofree uint8_t *want = g_malloc(TILE_BYTES);
+    g_autofree uint8_t *got = g_malloc(TILE_BYTES);
+    g_autofree char *adapter = NULL;
+    QTestState *cpu, *gpu_qts;
+    uint32_t p[64];
+    GpuStats st;
+
+    if (!need_gpu()) {
+        return;
+    }
+    cpu = start_mode("on", "");
+    gpu_qts = start_mode("gpu", "");
+    for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
+        triangle_ring(qts, p);
+        start_ring(qts);
+        g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
+    }
+    tile(cpu, want);
+    tile(gpu_qts, got);
+    g_assert_cmphex(pixel32(cpu, 4, 4), ==, 0xff0000ff);
+    g_assert_cmpmem(got, TILE_BYTES, want, TILE_BYTES);
+    st = gpu_stats(gpu_qts);
+    g_assert_cmpuint(st.recorded, ==, TRIS);
+    g_assert_cmpuint(st.cpu, ==, 0);
+    g_assert_cmpuint(st.written_back, >, 0);
+    adapter = qom_str(gpu_qts, "x-gpu-adapter");
+    g_assert_cmpstr(adapter, !=, "");
+    g_test_message("adapter: %s", adapter);
+    qtest_quit(cpu);
+    qtest_quit(gpu_qts);
+}
+
+/*
+ * A store the CPU makes to a page the GPU holds, between two batches, is
+ * not overwritten by the second batch's write-back of that page. The
+ * engine's own write-back, which the log reports too, is not uploaded again.
+ */
+static void gpu_sees_cpu_stores(void)
+{
+    g_autofree uint8_t *want = g_malloc(TILE_BYTES);
+    g_autofree uint8_t *got = g_malloc(TILE_BYTES);
+    const uint32_t marker = cpu_to_le32(0xdeadbeef);
+    QTestState *cpu, *gpu_qts;
+    GpuStats one = {}, two = {}, three = {};
+    uint32_t a[64], b[64];
+    size_t na, nb;
+
+    if (!need_gpu()) {
+        return;
+    }
+    na = shaded_triangle(a, 4, 4);
+    nb = shaded_triangle(b, 30, 2);
+    cpu = start_mode("on", "");
+    gpu_qts = start_mode("gpu", "");
+    for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
+        buffers(qts);
+        node(qts, 0, a, na, 0);
+        go(qts, 0);
+        if (qts == gpu_qts) {
+            one = gpu_stats(qts);
+        }
+        /* Row 1 is in the page of rows 0 to 7, which both triangles reach. */
+        qtest_memwrite(qts, screen_at(4 * 60, 1), &marker, 4);
+        node(qts, 128, b, nb, 0);
+        go(qts, 128);
+        if (qts == gpu_qts) {
+            two = gpu_stats(qts);
+        }
+        node(qts, 256, b, nb, 0);
+        go(qts, 256);
+        if (qts == gpu_qts) {
+            three = gpu_stats(qts);
+        }
+    }
+    g_assert_cmphex(pixel32(gpu_qts, 60, 1), ==, 0xdeadbeef);
+    g_assert_cmphex(pixel32(gpu_qts, 30, 2), ==, 0xff0000ff);
+    tile(cpu, want);
+    tile(gpu_qts, got);
+    g_assert_cmpmem(got, TILE_BYTES, want, TILE_BYTES);
+
+    g_assert_cmpuint(one.recorded, ==, 1);
+    g_assert_cmpuint(two.recorded, ==, 2);
+    g_assert_cmpuint(three.recorded, ==, 3);
+    g_assert_cmpuint(one.cpu + two.cpu + three.cpu, ==, 0);
+    /* Batch 2 reloaded the stored page; batch 3 had nothing new to load. */
+    g_assert_cmpuint(two.loaded, >, one.loaded);
+    g_assert_cmpuint(three.loaded, ==, two.loaded);
+    g_assert_cmpuint(three.reused, >, two.reused);
+    qtest_quit(cpu);
+    qtest_quit(gpu_qts);
+}
+
+/* A reset forgets the pool: a store made after it is not drawn over. */
+static void gpu_reset(void)
+{
+    const uint32_t marker = cpu_to_le32(0xdeadbeef);
+    QTestState *qts;
+    uint32_t a[64], b[64];
+    size_t na, nb;
+    GpuStats before, after;
+
+    if (!need_gpu()) {
+        return;
+    }
+    na = shaded_triangle(a, 4, 4);
+    nb = shaded_triangle(b, 30, 2);
+    qts = start_mode("gpu", "");
+    buffers(qts);
+    node(qts, 0, a, na, 0);
+    go(qts, 0);
+    before = gpu_stats(qts);
+    g_assert_cmpuint(before.recorded, ==, 1);
+
+    qtest_system_reset(qts);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0);
+    g_assert_cmpuint(gpu_stats(qts).batches, ==, before.batches);
+    qtest_memwrite(qts, screen_at(4 * 60, 1), &marker, 4);
+    buffers(qts);
+    node(qts, 128, b, nb, 0);
+    go(qts, 128);
+    after = gpu_stats(qts);
+    g_assert_cmpuint(after.recorded, ==, before.recorded + 1);
+    g_assert_cmpuint(after.cpu, ==, 0);
+    g_assert_cmphex(pixel32(qts, 60, 1), ==, 0xdeadbeef);
+    g_assert_cmphex(pixel32(qts, 30, 2), ==, 0xff0000ff);
+    qtest_quit(qts);
+}
+
+/* Stopping the guest waits for the thread and the batch it holds. */
+static void gpu_stop(void)
+{
+    g_autofree uint8_t *want = g_malloc(TILE_BYTES);
+    g_autofree uint8_t *got = g_malloc(TILE_BYTES);
+    QTestState *cpu, *gpu_qts;
+    uint32_t p[64];
+
+    if (!need_gpu()) {
+        return;
+    }
+    cpu = start_mode("on", "");
+    gpu_qts = start_mode("gpu", "");
+    for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
+        triangle_ring(qts, p);
+        start_ring(qts);
+        qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+        for (unsigned k = 0; k < TRIS; k++) {
+            g_assert_cmphex(qtest_readl(qts, POOL + RING_STEP * k * 32) &
+                            LINK_OWNED, ==, 0);
+        }
+    }
+    tile(cpu, want);
+    tile(gpu_qts, got);
+    g_assert_cmpmem(got, TILE_BYTES, want, TILE_BYTES);
+    g_assert_cmpuint(gpu_stats(gpu_qts).recorded, ==, TRIS);
+    qtest_quit(cpu);
+    qtest_quit(gpu_qts);
+}
+
+/*
+ * A migration after a batch: the destination, with an empty pool, draws
+ * over the source's pixels and its CPU store.
+ */
+static void gpu_migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate-gpu", tmp_dir);
+    const uint32_t marker = cpu_to_le32(0xdeadbeef);
+    QTestState *from, *to;
+    uint32_t a[64], b[64];
+    size_t na, nb;
+
+    if (!need_gpu()) {
+        return;
+    }
+    na = shaded_triangle(a, 4, 4);
+    nb = shaded_triangle(b, 30, 2);
+    from = start_mode("gpu", "");
+    to = start_mode("gpu", "-incoming defer");
+    buffers(from);
+    node(from, 0, a, na, 0);
+    go(from, 0);
+    qtest_memwrite(from, screen_at(4 * 60, 1), &marker, 4);
+    g_assert_cmpuint(gpu_stats(from).recorded, ==, 1);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    g_assert_cmphex(pixel32(to, 4, 4), ==, 0xff0000ff);
+    g_assert_cmphex(pixel32(to, 60, 1), ==, 0xdeadbeef);
+    g_assert_cmpuint(gpu_stats(to).recorded, ==, 0);
+    node(to, 128, b, nb, 0);
+    go(to, 128);
+    g_assert_cmpuint(gpu_stats(to).recorded, ==, 1);
+    g_assert_cmpuint(gpu_stats(to).cpu, ==, 0);
+    g_assert_cmphex(pixel32(to, 4, 4), ==, 0xff0000ff);
+    g_assert_cmphex(pixel32(to, 60, 1), ==, 0xdeadbeef);
+    g_assert_cmphex(pixel32(to, 30, 2), ==, 0xff0000ff);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+static void run_with(const void *fn, const char *mode)
+{
+    gpu = true;
+    x_gpu = mode;
+    ((void (*)(void))fn)();
+    gpu = false;
+    x_gpu = NULL;
+}
+
+static void run_gpu(const void *fn)
+{
+    run_with(fn, "on");
+}
+
+/* The tests that need the GPU back end: every access waits for the thread. */
+static void run_gpu_back(const void *fn)
+{
+    run_with(fn, "gpu");
+}
+
+/* An existing scenario on the GPU back end. */
+static void run_gpu_scenario(const void *fn)
+{
+    if (need_gpu()) {
+        run_with(fn, "gpu");
+    }
+}
+
+/*
+ * A test of the inline engine, with the engine on its thread, and with the GPU
+ * back end on it (which skips where no adapter opens).
+ */
 static void add_both(const char *name, void (*fn)(void))
 {
     g_autofree char *inline_path = g_strdup_printf("/sgi-cobalt-engine/%s",
                                                    name);
     g_autofree char *gpu_path = g_strdup_printf("/sgi-cobalt-engine/x-gpu/%s",
                                                 name);
+    g_autofree char *back_path =
+        g_strdup_printf("/sgi-cobalt-engine/x-gpu-gpu/scenario/%s", name);
 
     qtest_add_func(inline_path, fn);
     qtest_add_data_func(gpu_path, fn, run_gpu);
+    qtest_add_data_func(back_path, fn, run_gpu_scenario);
 }
 
 int main(int argc, char **argv)
@@ -1044,6 +1425,9 @@ int main(int argc, char **argv)
     int ret;
 
     g_test_init(&argc, &argv, NULL);
+    /* A software adapter (lavapipe) unless the caller picked another. */
+    g_setenv("SGI_GPU", g_getenv("SGI_GPU") ? g_getenv("SGI_GPU") : "software",
+             true);
     tmp_dir = g_dir_make_tmp("sgi-cobalt-engine-test-XXXXXX", NULL);
     g_assert_nonnull(tmp_dir);
     add_both("registers", registers);
@@ -1074,6 +1458,18 @@ int main(int argc, char **argv)
                         worker_migration, run_gpu);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-reset",
                         worker_reset, run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/refusals",
+                        gpu_refusals, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/draws-like-the-cpu",
+                        gpu_draws_like_the_cpu, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/sees-cpu-stores",
+                        gpu_sees_cpu_stores, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/reset",
+                        gpu_reset, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/stop",
+                        gpu_stop, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
+                        gpu_migration, run_gpu_back);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
