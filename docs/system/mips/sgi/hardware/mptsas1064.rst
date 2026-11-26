@@ -40,8 +40,12 @@ Sources
   the 5.04 PROM image, addresses at image base ``0x400000``). Its
   configuration-page needs, and the choice of the request queue for CONFIG
   messages (the submit routine at ``0x40b200``), are a *software expectation*
-  for :ref:`sgi-mptsas1064-pages`. The queue choice is from a separate read
-  of the same image and is not yet in that page.
+  for :ref:`sgi-mptsas1064-pages`. The queue choice, the batch's page lengths
+  and the page order are from a separate read of the same image, in an
+  unpublished note, "MPI transport and the IO Unit Page 2 store" (not yet in
+  chips).
+- A PROM run of this model on 2026-11-26, described in
+  :ref:`sgi-mptsas1064-run`.
 - *SGI Altix 330 System User's Guide*, :src:`007-4790-001 printed page 76`.
   Figure 3-4 draws the controller as "LSI SAS/SATA Controller" on the PIC's
   133 MHz PCI-X bus.
@@ -223,14 +227,16 @@ Configuration pages the model adds
 
 The PROM's driver reads one batch of five pages, and only if IOC Page 0
 reports a non-zero ``TotalNVStore``: IO Unit pages 1 and 2, IOC Page 0, BIOS
-Page 1 and SAS IO Unit page 2, at 8, ``0x20``, ``0x1c``, ``0x20`` and
-``0x14`` bytes. If any one fails it discards the whole batch, which leaves
-BIOS Page 1's ``NumberOfDevices`` at 0, and then publishes no disk
-(*software expectation*,
-``software/firmware/snprom/efi-lsisas.md@87f026a7``). The parent has every
-one of those pages but BIOS Page 1, and its IOC Page 0 reports no NV store,
-so the subtype answers these two itself. The parent's lengths for the other
-three equal the driver's, which a qtest asserts through both transports.
+Page 1 and SAS IO Unit page 2. If any one fails it discards the whole batch,
+which leaves BIOS Page 1's ``NumberOfDevices`` at 0, and then publishes no
+disk (*software expectation*,
+``software/firmware/snprom/efi-lsisas.md@87f026a7``, which also gives the two
+``0x20`` lengths). The lengths 8, ``0x1c`` and ``0x14`` of IO Unit 1, IOC
+Page 0 and SAS IO Unit 2 are not in that page: they are from the separate
+read named under :ref:`sgi-mptsas1064-sources`, which is not yet in chips,
+and they equal the parent's page lengths, which a qtest asserts through both
+transports. The parent has every one of those pages but BIOS Page 1, and its
+IOC Page 0 reports no NV store, so the subtype answers these two itself.
 
 The PROM sends CONFIG messages through the request queue (a post at offset
 ``0x40``) whenever the IOC is operational (*software expectation*). The model
@@ -255,7 +261,9 @@ the BAR sizes and every other register are the parent's.
    * - IOC Page 0 ``TotalNVStore`` (``+4``)
      - ``0x1000``
      - Non-zero is a *software expectation*: the driver tests it and skips
-       the batch otherwise. The value is an *approximation*, the real one
+       the batch otherwise. The PROM run published the disk with it set
+       (in a model run); it did not run with it clear, so that the gate is needed
+       is not shown. The value is an *approximation*, the real one
        *unknown*. That a real 330's is non-zero is *inferred* from its PROM
        publishing disks.
    * - IOC Page 0 ``FreeNVStore`` (``+8``)
@@ -279,7 +287,10 @@ the BAR sizes and every other register are the parent's.
    * - ``IOCSettings`` (``+8``)
      - ``0x30``
      - Bit 4 set is a *software expectation*: with it clear the driver skips
-       port enable, the bus reset and enumeration. Bit 5 and the value are
+       port enable, the bus reset and enumeration. The PROM run sent a
+       port enable and the enumeration, and saw a SCSI_TASK_MGMT request whose
+       task type was not decoded, with the bit set (in a model run); it was not run
+       with it clear. Bit 5 and the value are
        an *approximation*: ``0x30`` is the driver's own default, which it
        restores when a read fails, and not hardware evidence.
    * - ``DeviceSettings`` (``+0x10``)
@@ -288,7 +299,9 @@ the BAR sizes and every other register are the parent's.
    * - ``NumberOfDevices`` (``+0x14``, 16 bits)
      - 8
      - The driver refuses a child once the children it has published reach
-       this, so it is a total cap (*software expectation*). 8 is
+       this, so it is a total cap (*software expectation*). The PROM run
+       published its one disk with 8 (in a model run); it was not run with another
+       value, so that the cap is needed is not shown. 8 is
        ``MPTSAS_NUM_PORTS``, the bus's capacity for ``-drive if=scsi`` disks
        (the 330's offering lists none): an *approximation*, the real value
        *unknown*.
@@ -298,6 +311,59 @@ the BAR sizes and every other register are the parent's.
 
 A ``lspci -nnvv`` and a dump of these two pages from a real 330, or the LSI
 manual ``DB14-000274-xx``, would settle every *unknown* above.
+
+.. _sgi-mptsas1064-run:
+
+What the PROM did with the controller
+=====================================
+
+One session of the stock 5.04 :term:`PROM` on :ref:`altix330` with a
+SAS disk on the controller (in a model run). A second, PROM-only run with the
+CONFIG page types read through a debugger agreed on the request sequence.
+Both ran a build of ``f7e5a21e35e9`` plus the catalogue commit
+``1c2cc540a76d``, which gives the machine a SCSI adapter; ``hw/ia64``,
+``hw/scsi``, ``include``, ``target``, ``accel`` and ``system`` equal
+``f7e5a21e35e9``'s. The disk was a SLES 9 / ProPack image.
+
+- The shell's ``map -r`` lists ``fs0:`` on this controller's disk, and ``fs0:``
+  and ``ls`` work. ``devices`` lists handle ``1F`` as "LSI Logic SAS
+  Controller", and ``dh -d 1F`` shows it with child ``32``, the disk.
+- The requests the model saw: IOC_FACTS, IOC_INIT, PORT_FACTS, PORT_ENABLE and
+  SCSI_TASK_MGMT once each, and 51 CONFIG. The windows (the overlay windows
+  this subclass puts over the controller's request and doorbell registers)
+  answered 6: IOC 0 twice and BIOS 1 once, each as a header and a read, so the
+  PROM did use the request queue. The parent answered the other 45. The SCSI
+  commands were INQUIRY four times (58 bytes), INQUIRY page ``0x83`` (255
+  bytes), TEST UNIT READY twice (CHECK CONDITION first, then good), READ
+  CAPACITY(10) once, and READ(10) in bulk. The INQUIRYs, TEST UNIT READY
+  and READ CAPACITY come between target 1's SAS Device page and target 2's,
+  so the CONFIG requests and the SCSI commands interleave. The run's counts
+  hold six INQUIRY commands, one more than the five above; the extra one is
+  not explained. No unhandled register access, queue overflow or invalid-type
+  reply was traced.
+- The CONFIG order, each page a header then a data request: IOC 0 (answered
+  by the window); IO Unit 1 and IO Unit 2, both read from NVRAM; IOC 0 again;
+  BIOS 1; SAS IO Unit 2 (extended type ``0x10``); IO Unit 2 written to NVRAM;
+  IOC 2, 3 and 5; the same three again; then SAS Device page 0 for targets 0
+  to 7, each preceded by an IOC 2 read.
+- Two answers were not zero. The write of IO Unit 2 got ``0x25`` ("cannot
+  commit", the parent's answer) and no write-current followed. SAS Device page
+  0 for targets 0 and 2 to 7 got ``0x22`` (invalid page, no disk there), and
+  only target 1 got a page.
+- ``drvdiag 28 1F -s`` reports PASSED but still prints "The device is not
+  configured at 133 MHz" from its PCI configuration test (expected
+  ``00000001``, actual ``00000000``). The disk is published regardless, so
+  that line does not gate publication.
+- ELILO's default entry loaded the ``sn2`` kernel and initrd, and the kernel
+  booted to the initrd, which loads only the SCSI core, disk, ``qla1280`` and
+  ``reiserfs`` modules, then printed "Waiting for device /dev/sda3 to appear"
+  and "No root device found". The module list is from the console; the
+  initrd was not opened. It loads no driver for this controller, so the guest
+  never saw the disk and no login was reached.
+
+The run shows the model's answers are enough for the PROM to publish the disk.
+It does not show that any one of them is necessary, that the pages hold for a
+real 330, or that a Linux guest drives the controller.
 
 .. _sgi-mptsas1064-departures:
 
@@ -405,8 +471,9 @@ Model limits
   invalid-type reply, as for every other BIOS page.
 - A reply to one of these pages is posted when the request is, where the
   parent answers from a bottom half, so it can overtake an earlier request
-  still queued. Nothing in the PROM's driver is known to depend on the order;
-  that is a *software expectation* and was not run. Such a request skips the
+  still queued. The PROM never had two requests outstanding, so
+  overtaking was not exercised. Nothing in the driver is known to depend on
+  it, a *software expectation* that no run tests. Such a request skips the
   parent's trace points.
 - The windows are owned by the device and skip the core's re-entrancy guard,
   which the parent's regions engage when forwarded to. The model sets the

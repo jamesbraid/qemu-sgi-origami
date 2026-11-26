@@ -671,8 +671,8 @@ static void test_sas_nv_pages(void)
 }
 
 /*
- * A 64-bit page buffer: its high word is part of the address, so the page
- * lands in widget 1's memory and the 32-bit buffer is left alone.
+ * A 64-bit page buffer lands in widget 1's memory. Bit 55 of the address
+ * must stay clear: the PIC's SHub byte order is inferred (sgi-pic.c).
  */
 static void test_sas_sge64(void)
 {
