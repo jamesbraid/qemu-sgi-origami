@@ -88,6 +88,7 @@ config SGI_INDIGO
     select SGI_CATALOGUE
     select SGI_MC
     select SGI_HPC1
+    select SGI_HAL1
     select SGI_INT2
     select DP8573A
     select Z85C30

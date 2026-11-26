@@ -11,6 +11,9 @@
 #define SGI_HPC1_OUT_ENET_TX_RUN   3
 #define SGI_HPC1_OUT_ENET_IRQ      4
 #define SGI_HPC1_OUT_DSP_IRQ       5
+#define SGI_HPC1_OUT_DSP_RESET     6   /* high while the DSP is held in reset */
+#define SGI_HPC1_OUT_DSP_IRQA      7   /* the DSP's IRQA, high while asserted */
+#define SGI_HPC1_OUT_DSP_WAKE      8   /* pulsed on host access to DSP state */
 
 /*
  * The serial EEPROM's store. The machine loads the 256 bytes of the store
@@ -30,5 +33,13 @@ void sgi_hpc1_flush_nvram(DeviceState *hpc1);
 /* The SCSI channel's DMA hook, a WD33C93DMAFunc; @hpc1 is the device. */
 uint32_t sgi_hpc1_scsi_dma(void *hpc1, uint8_t *buf, uint32_t len,
                            bool to_memory);
+
+/* A DSP core runs the program: the controller stops answering the probe. */
+void sgi_hpc1_dsp_attach(DeviceState *hpc1);
+/* The DSP's view of the registers, y:$ffe0 + @reg for @reg 0 to 13. */
+uint32_t sgi_hpc1_dsp_reg_read(DeviceState *hpc1, unsigned reg);
+void sgi_hpc1_dsp_reg_write(DeviceState *hpc1, unsigned reg, uint32_t value);
+uint32_t sgi_hpc1_dsp_sram_load(DeviceState *hpc1, uint32_t word);
+void sgi_hpc1_dsp_sram_store(DeviceState *hpc1, uint32_t word, uint32_t value);
 
 #endif

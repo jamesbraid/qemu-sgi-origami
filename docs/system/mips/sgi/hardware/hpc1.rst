@@ -52,7 +52,7 @@ its generated headers) and ``questions/hpc1.md``. The register file and
 headers are those of commit ``344122bea5e766dbb89b8e932e82d2b82480e2c8``.
 The DSP interface also follows the audio notes, ``platforms/ip20/audio.md`` and
 ``devices/hal1``, at commits ``b39b7aae``, ``d8ac1059``, ``5d33f908`` and
-``3a43be34``, and the revision rule in ``platforms/ip20/vme.md`` at ``d2a8efaa``.
+``3a43be34``, and the revision rule in ``platforms/ip20/vme.md`` at ``a085e2df``.
 Those notes mark which facts they read in a shipped binary and which only in
 published source; this page uses the first kind alone. Facts from the stock
 PROM and the Diagnostics 5.2 image are cited by image address
@@ -340,7 +340,7 @@ sent would leave the IRIX driver with no free descriptors after 253 frames and
 no way to transmit again; the NetBSD driver likewise reclaims up to ``+0x10``
 and does not expect sent descriptors to be marked (*software expectation*,
 :src:`ip20-prom-4.0.5` ``0xbfc11044`` and ``0xbfc112e8`` and the IRIX 5.3, 6.2
-and 6.5 Ethernet driver object, as read in chips commit ``930b3b3c``,
+and 6.5 Ethernet driver object, as read in chips commit ``0f1636bc``,
 ``platforms/ip20/ethernet.md``, and the corrected ``devices/hpc1``; the
 hardware rules are *inferred*). A chain that ends inside a frame sends nothing
 and stops the channel, and a frame longer than 4096 bytes does the same
@@ -643,7 +643,9 @@ that family into the memory and starts it). The HPC1 holds the DSP's reset
 and run control, a DMA engine, a pair of handshake words and an interrupt
 block, and decodes the memory as a window of the CPU's address space. The
 audio gate array behind the DSP has no address on this bus (:doc:`hal1`). The
-model keeps the registers and the memory and runs no DSP.
+model keeps the registers and the memory. It runs no DSP unless the audio
+block's ``dsp-core`` property is on (:ref:`sgi-hal1-model`), and this section
+describes it with the property off.
 
 The memory is 32768 words of 24 bits, one to a 32-bit slot, word *n* at
 ``+0x60000 + 4n``, physical ``0x1fbe0000``. The PROM stores to it at
@@ -653,11 +655,12 @@ The memory is 32768 words of 24 bits, one to a 32-bit slot, word *n* at
 address ``0x8851e12c``). The model keeps the low 24 bits of each word. The top
 byte of a slot reads zero and a write to it is dropped (*approximation*: no
 reader uses the byte), and a narrower access reaches its lane of the slot.
-The DSP's own view of the memory is *unknown* here beyond the points the PROM
-uses: words 0 to 3 are the communication area, the program text starts at word
-``0x2000`` and the second halves of the PROM's 80 table pairs sit ``0x4000``
-words above the first (*software expectation*, :src:`ip20-prom-4.0.5` address
-``0xbfc43360``). The model gives no word a meaning beyond the probe below.
+Words 0 to 3 are the PROM's communication area, the program text starts at
+word ``0x2000`` and the second halves of the PROM's 80 table pairs sit
+``0x4000`` words above the first (*software expectation*,
+:src:`ip20-prom-4.0.5` address ``0xbfc43360``). How the DSP's own address
+spaces map onto the words is on the HAL1 page (:ref:`sgi-hal1-dsp`). With the
+DSP core off the model gives no word a meaning beyond the probe below.
 Reset empties the memory (*approximation*: the contents at power-on are
 *unknown*).
 
@@ -797,6 +800,79 @@ the loader runs only once the audio device nodes exist. What IRIX needs from
 the DSP beyond that reply, including the microcode's later behaviour, is
 *unknown*.
 
+.. _sgi-hpc1-dsp-side:
+
+The DSP's own view
+------------------
+
+With the audio block's ``dsp-core`` property on, the controller does none of
+the stand-in work above: it writes no revision or state word and sets no
+handshake word, status bit or interrupt at a release. It drives a line that is
+high while bit 0 of ``+0x1b0`` is set, which holds the audio block's DSP in
+reset, and the DSP core reads and writes the memory's words itself. The DSP
+reaches the registers at its Y addresses ``0xffe0`` to ``0xffed``, register
+*n* at ``0xffe0 + n``, so the host's ``+0x180 + 4n`` (*software expectation*,
+the notes' reading of the microcode and both diagnostics, chips
+``platforms/ip20/audio-microcode.md`` at ``0648a374``; the DSP's address is
+an Y address of its external I/O). A store keeps the low 24 bits (the memory's
+word width), and a register keeps only its own width as the table above says.
+
+- **DMA.** A store of the control register (``0xffe4``) with bit 0 set moves
+  the words at once and sets the end-of-DMA bit in both status registers.
+  Direction 0 reads the guest's memory and 1 writes it. The memory address is
+  a byte address of 28 bits: bits 15 to 0 from ``0xffe1`` (the DSP stores a
+  24-bit value, and the bits above 15 are ignored) and bits 27 to 16 from
+  ``0xffe2`` (bits above 11 ignored). The count in ``0xffe0`` is in DSP
+  words, up to 16 bits, and the DSP side starts at the Y address in
+  ``0xffe3``, which is word ``address - 0x8000`` of the memory, one word per
+  step (*software expectation*, the same notes, for the registers and their
+  units; the control values 1 and 3 for both directions are a *software
+  expectation* too). Each word is one 32-bit word of the guest's memory in the
+  byte order the endian register's DSP bit selects, and the top byte is
+  dropped on the way in. On the way out it is zero, or the sign of bit 23
+  when the miscellaneous register's bits 6 to 4 are ``4`` (the value
+  ``0x48`` the microcode stores before its sample-ring moves; *software
+  expectation*). Other values of those bits are stored and have no effect
+  (*unknown*). A transfer whose memory cannot be reached moves nothing and is
+  logged, and the end-of-DMA bits are set all the same (*approximation*: what
+  the chip does after a failed transfer is *unknown*). A DSP address
+  that runs past the 32768 words wraps to the start of the memory, logged once
+  (*approximation*: what the chip does there is *unknown*). The folded mode, bit 2, is refused and logged, since no held
+  program uses it and its packing is *unknown*. The transfer completes in
+  zero time (*approximation*: the engine's speed and the burst register at
+  ``0xffed`` are *unknown*), so the DSP finds the end-of-DMA bit set at its
+  next read.
+- **The DSP's status register** (``0xffe8``) has its own bit numbers: bit 0
+  end of DMA, bit 5 the host read the handshake transmit word, bit 6 the host
+  wrote the handshake receive word, bit 7 a software yield. A store keeps the
+  bits it stores as ones and clears the rest (write-zero-to-clear; every
+  program stores the complement of the bit it clears; *software
+  expectation*). The mask register (``0xffe9``) enables bits, 1 enabling
+  (*software expectation*, the diagnostic's and the microcode's stores). The DSP's
+  interrupt request, its IRQA input, is any enabled bit. The model stores
+  ``0xffea`` and ignores it (*unknown*: the microcode sets bits 0, 5 and 6
+  and, later, 7 to 9, and clears bits 8 and 9, which nothing sets here). A
+  store to ``0xffeb`` that changes its bit 7 sets bit 7 of the status
+  register, the microcode's software yield (*inferred*, one program); the
+  other bits are stored and have no effect (*unknown*).
+- **The handshake words.** A store of ``0xffe6`` sets the host's status bit 1
+  and a read of ``0xffe7`` sets its bit 2; a host read of ``+0x198`` sets the
+  DSP's bit 5 and a host store to ``+0x19c`` its bit 6 (*software
+  expectation*). The host's interrupt line is any of its three status bits
+  enabled by ``+0x1a4``, with 1 enabling (*software expectation* for the sense,
+  the drivers' store of 6; with the core off the line ignores the enables, as
+  above).
+- **The miscellaneous register** (``0xffec``) is the host's ``+0x1b0``: the
+  DSP can change bits 6 to 1 and never bit 0, which holds it in reset.
+  Bit 1 of that register, which forces IRQA, and bit 2, its polarity, are
+  stored and have no effect (*unknown*: no held program sets bit 1, and the
+  model asserts IRQA when it is asserted, whatever the polarity).
+- **The counter** at ``0xffe5`` is not the controller's: the audio block
+  reads it as a 24-bit count of virtual time at 25 MHz (*approximation*: the
+  notes' basis is a comment calling it the GIO clock, and no rate is held).
+
+The registers' reset values stay *unknown* and read zero.
+
 .. _sgi-hpc1-model-limits:
 
 Model limits
@@ -804,9 +880,10 @@ Model limits
 
 - The Ethernet and SCSI channels move data. The parallel channel is a
   placeholder. The DSP interface keeps its registers and the DSP memory its
-  words, but no DSP runs: no handshake or DMA completes, and the PROM's probe
-  and IRIX's wait for the DSP are answered by the model alone
-  (:ref:`sgi-hpc1-dsp`). The
+  words. Without the audio block's DSP core no DSP runs: no handshake or DMA
+  completes, and the PROM's probe and IRIX's wait for the DSP are answered by
+  the model alone (:ref:`sgi-hpc1-dsp`); with it, the DSP's handshake and DMA
+  work (:ref:`sgi-hpc1-dsp-side`). The
   Ethernet registers that nothing writes (the count, buffer and FIFO
   registers) are placeholders too.
 - The chips behind the window other than the SCSI chip, the serial
@@ -850,4 +927,8 @@ reply with its status bit, handshake word and interrupt line, their
 clearing, the stored registers and their widths, the logged refusals, reset
 and a migration.
 ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
-placeholders.
+placeholders. ``tests/qtest/sgi-hal1-test.c`` runs hand-written DSP programs
+against the DSP's own view of the interface (:ref:`sgi-hpc1-dsp-side`): a DMA in
+and out in both byte orders with the ignored address bits and the sign
+extension, and the handshake words, the status bits each side sets and
+clears, the interrupt line and the reset bit the DSP cannot set.

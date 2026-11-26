@@ -123,6 +123,11 @@ impl Regs {
         self.endian & mask!(endian: scsi_little) != 0
     }
 
+    /// Whether the DSP's DMA words are little-endian.
+    pub fn dsp_little(&self) -> bool {
+        self.endian & mask!(endian: dsp_little) != 0
+    }
+
     /// Whether the Ethernet channels' descriptors are little-endian words.
     pub fn enet_little(&self) -> bool {
         self.endian & mask!(endian: enet_little) != 0

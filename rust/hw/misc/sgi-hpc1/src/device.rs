@@ -6,6 +6,7 @@
 use std::{
     collections::HashSet,
     ffi::{c_uint, c_void, CStr},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use bql::prelude::*;
@@ -20,6 +21,7 @@ use util::prelude::*;
 use crate::{
     dsp::{self, Dsp, Release, SRAM_WORDS},
     enet_dma::EnetDma,
+    regs::dsp_dma_count,
     scsi_dma::ScsiDma,
     state::{image_word, Image, Note, Regs, WINDOW, WORDS},
 };
@@ -28,6 +30,15 @@ use crate::{
 
 /// The most distinct accesses logged, so a polling loop cannot fill the log.
 const LOG_LIMIT: usize = 256;
+
+/// Whether a DSP transfer that wrapped past the DSP memory has been logged.
+static DMA_WRAP_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The host offset of the DSP's register @reg, which it addresses from
+/// y:$ffe0 in steps of one.
+fn dsp_offset(reg: u32) -> hwaddr {
+    dsp_dma_count::OFFSET + 4 * hwaddr::from(reg)
+}
 
 /// The machine's hook for a word the guest programmed into the EEPROM.
 #[derive(Clone, Copy)]
@@ -62,6 +73,17 @@ pub struct Hpc1State {
     dsp: Migratable<BqlRefCell<Dsp>>,
     /// Sysbus interrupt 5, after the Ethernet three: the DSP's interrupt.
     dsp_out: InterruptSource,
+    /// Sysbus interrupt 6: high while the DSP is held in reset.
+    dsp_reset: InterruptSource,
+    /// Sysbus interrupt 7: the DSP's IRQA input, high while one of its
+    /// enabled status bits is set.
+    dsp_irqa: InterruptSource,
+    /// Sysbus interrupt 8: pulsed when a host access changes what the DSP can
+    /// poll, so a DSP waiting without an interrupt gets another turn.
+    dsp_wake: InterruptSource,
+    /// A DSP core runs the DSP's program, so the model's stand-in replies
+    /// stay silent.
+    dsp_core: BqlCell<bool>,
     /// The DSP memory: 24-bit words in 32-bit slots.
     sram: [BqlCell<u32>; SRAM_WORDS],
     /// False for a slot with no controller in it.
@@ -80,7 +102,10 @@ impl Hpc1State {
             Note::Unimplemented | Note::EepromOp(_) => Log::Unimp,
         };
         let mut logged = self.logged.borrow_mut();
-        if !logged.seen.insert((off & !3, what == "write", note)) {
+        if !logged
+            .seen
+            .insert((off & !3, what.ends_with("write"), note))
+        {
             return;
         }
         if logged.seen.len() > LOG_LIMIT {
@@ -91,6 +116,53 @@ impl Hpc1State {
             return;
         }
         log_ln!(kind, "sgi-hpc1: {what} at {off:#x}: {note:x?}");
+    }
+
+    /// Drive the DSP's two interrupt lines from its status registers. Never
+    /// call it with a borrow of `dsp` held: the DSP's input may run the DSP.
+    fn dsp_lines(&self) {
+        let (host, irqa) = {
+            let dsp = self.dsp.borrow();
+            (dsp.irq(self.dsp_core.get()), dsp.irqa())
+        };
+        self.dsp_out.set(host);
+        self.dsp_irqa.set(irqa);
+    }
+
+    /// Like `dsp_lines`, for a host access: the DSP may be polling what it
+    /// changed.
+    fn dsp_host_access(&self) {
+        self.dsp_lines();
+        self.dsp_wake.pulse();
+    }
+
+    fn dsp_reg_read(&self, reg: u32) -> u32 {
+        let (value, note) = self.dsp.borrow_mut().dsp_read(reg);
+        self.dsp_lines();
+        self.log("DSP read", dsp_offset(reg), note);
+        value
+    }
+
+    fn dsp_reg_write(&self, reg: u32, value: u32) {
+        let (transfer, note) = self.dsp.borrow_mut().dsp_write(reg, value);
+        if let Some(t) = transfer {
+            let little = self.regs.borrow().dsp_little();
+            trace::trace_sgi_hpc1_dsp_dma(t.to_dsp, t.gio, t.first, t.count);
+            if t.first as usize + t.count as usize > dsp::SRAM_WORDS
+                && !DMA_WRAP_LOGGED.swap(true, Ordering::Relaxed)
+            {
+                log_ln!(
+                    Log::GuestError,
+                    "sgi-hpc1: DSP DMA runs past the DSP memory and wraps to its start"
+                );
+            }
+            if let Err(why) = dsp::transfer(&self.sram, &t, little) {
+                log_ln!(Log::GuestError, "sgi-hpc1: DSP DMA: {why}");
+            }
+            self.dsp.borrow_mut().end_of_dma();
+        }
+        self.dsp_lines();
+        self.log("DSP write", dsp_offset(reg), note);
     }
 
     /// Run @f on the SCSI channel, then drive its lines from what changed.
@@ -153,7 +225,11 @@ impl Hpc1State {
             return Some(dsp::sram_read(&self.sram, off, size));
         }
         if Dsp::handles(off) {
-            let (value, note) = self.dsp.borrow().read(off, size);
+            let core = self.dsp_core.get();
+            let (value, note) = self.dsp.borrow_mut().read(off, size, core);
+            if core {
+                self.dsp_host_access();
+            }
             trace::trace_sgi_hpc1_access(false, off, size, value);
             self.log("read", off, note);
             return Some(value);
@@ -182,11 +258,15 @@ impl Hpc1State {
         }
         if Dsp::handles(off) {
             let word0 = self.sram[0].get();
-            let (who, note) = self.dsp.borrow_mut().write(off, size, value, word0);
-            if who == Release::Prom {
+            let core = self.dsp_core.get();
+            let (who, note) = self.dsp.borrow_mut().write(off, size, value, word0, core);
+            if who == Release::Prom && !core {
                 dsp::probe_response(&self.sram);
             }
-            self.dsp_out.set(self.dsp.borrow().irq());
+            self.dsp_host_access();
+            // The line's handler may run the DSP, so let go of the borrow first.
+            let held = self.dsp.borrow().held();
+            self.dsp_reset.set(held);
             self.log("write", off, note);
             return true;
         }
@@ -225,6 +305,10 @@ impl Hpc1State {
         uninit_field_mut!(*this, enet_out).write(Default::default());
         uninit_field_mut!(*this, dsp).write(Default::default());
         uninit_field_mut!(*this, dsp_out).write(Default::default());
+        uninit_field_mut!(*this, dsp_reset).write(Default::default());
+        uninit_field_mut!(*this, dsp_irqa).write(Default::default());
+        uninit_field_mut!(*this, dsp_wake).write(Default::default());
+        uninit_field_mut!(*this, dsp_core).write(Default::default());
         uninit_field_mut!(*this, sram).write([const { BqlCell::new(0) }; SRAM_WORDS]);
     }
 
@@ -237,6 +321,9 @@ impl Hpc1State {
             self.init_irq(irq);
         }
         self.init_irq(&self.dsp_out);
+        self.init_irq(&self.dsp_reset);
+        self.init_irq(&self.dsp_irqa);
+        self.init_irq(&self.dsp_wake);
     }
 
     fn realize(&self) -> util::Result<()> {
@@ -250,6 +337,8 @@ impl Hpc1State {
         self.enet_edit(EnetDma::reset);
         self.dsp.borrow_mut().reset();
         self.dsp_out.set(false);
+        self.dsp_reset.set(false);
+        self.dsp_irqa.set(false);
         self.sram.iter().for_each(|w| w.set(0));
     }
 
@@ -259,7 +348,9 @@ impl Hpc1State {
         for (out, level) in self.enet_out.iter().zip([reset, run, int]) {
             out.set(level);
         }
-        self.dsp_out.set(self.dsp.borrow().irq());
+        self.dsp_lines();
+        let held = self.dsp.borrow().held();
+        self.dsp_reset.set(held);
         // The store must agree with the EEPROM that came across.
         self.persist(None);
         Ok(())
@@ -426,6 +517,63 @@ pub unsafe extern "C" fn sgi_hpc1_get_eaddr(s: *const Hpc1State, mac: *mut u8) {
     // SAFETY: the caller passes a valid device and six bytes.
     let (s, mac) = unsafe { (&*s, &mut *mac.cast::<[u8; 6]>()) };
     *mac = s.regs.borrow().eaddr();
+}
+
+/// Tell the controller a DSP core runs the program, so the stand-in replies stop.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_dsp_attach(s: *const Hpc1State) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.dsp_core.set(true);
+}
+
+/// The 24 bits of DSP memory word `word` (0 to 32767).
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_dsp_sram_load(s: *const Hpc1State, word: u32) -> u32 {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.sram[word as usize % SRAM_WORDS].get()
+}
+
+/// Store the low 24 bits of `value` in DSP memory word `word` (0 to 32767).
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_dsp_sram_store(s: *const Hpc1State, word: u32, value: u32) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.sram[word as usize % SRAM_WORDS].set(value & dsp::WORD_MASK);
+}
+
+/// Read the DSP's register @reg (0 to 13), as the DSP sees y:$ffe0 + @reg;
+/// the DSP model answers the counter at 5 itself.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_dsp_reg_read(s: *const Hpc1State, reg: u32) -> u32 {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.dsp_reg_read(reg)
+}
+
+/// Store to the DSP's register @reg; a control store with the go bit moves
+/// the DMA's words before it returns.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_dsp_reg_write(s: *const Hpc1State, reg: u32, value: u32) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.dsp_reg_write(reg, value);
 }
 
 qom_isa!(Hpc1State: SysBusDevice, DeviceState, Object);

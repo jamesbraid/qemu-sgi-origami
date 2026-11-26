@@ -195,6 +195,7 @@ hw/1wire/ds2505.c
 hw/1wire/meson.build
 hw/1wire/trace-events
 hw/audio/sgi-dm8.c
+hw/audio/sgi-hal1.c
 hw/audio/sgi-rad1-audio.c
 hw/char/sgi-ioc-serial-dma.c
 hw/char/sgi-ioc3-parallel.c
@@ -531,6 +532,7 @@ include/hw/1wire/crc.h
 include/hw/1wire/ds2502.h
 include/hw/1wire/ds2505.h
 include/hw/1wire/onewire.h
+include/hw/audio/sgi-hal1.h
 include/hw/audio/sgi-rad1-audio-pcm.h
 include/hw/audio/sgi-rad1-audio.h
 include/hw/char/sgi-ioc-serial-dma.h
@@ -1471,6 +1473,7 @@ hw/mips/sgi/models/layers/products/magnum.yaml
 scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/indigo.c
+tests/qtest/sgi-hal1-test.c
 tests/qtest/sgi-indigo-r4000-scc-test.c
 tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c

@@ -1528,6 +1528,8 @@ F: include/hw/mips/sn0*
 F: include/hw/mips/sgi-*.h
 F: include/hw/mips/sgi/
 F: hw/1wire/
+F: hw/audio/sgi-hal1.c
+F: include/hw/audio/sgi-hal1.h
 F: hw/audio/sgi-rad1-audio.c
 F: hw/display/sgi/
 F: hw/coproc/dsp56300/
