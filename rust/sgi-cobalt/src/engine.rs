@@ -958,10 +958,13 @@ impl Engine {
         if self.st.route == 2 {
             return self.vertex3(mem, &v);
         }
-        self.gpu_sync(mem);
+        let ty = prim_mode::prim_type::get(self.st.prim);
+        // A transfer's lines and triangles may join the open batch.
+        if !(self.transfer() && matches!(ty, prim::LINE | prim::TRIANGLES)) {
+            self.gpu_sync(mem);
+        }
         let (s, t) = v.st.unwrap_or((0, 0));
         let v = [v.x, v.y, s, t];
-        let ty = prim_mode::prim_type::get(self.st.prim);
         match ty {
             prim::POINT => draw::point(&self.st, mem, &v),
             prim::LINE => {
@@ -981,6 +984,9 @@ impl Engine {
                 if self.st.nverts == 3 {
                     self.st.nverts = 0;
                     let [v0, v1, v2] = [self.st.verts[0], self.st.verts[1], self.st.verts[2]];
+                    if self.gpu_xfer_triangle(mem, &[v0, v1, v2]) {
+                        return;
+                    }
                     let mut notes = draw3d::Notes::new();
                     xfer::triangle(&self.st, mem, &mut notes, &[v0, v1, v2]);
                     self.xfer_notes(mem, notes);
@@ -1024,6 +1030,9 @@ impl Engine {
 
     fn line2<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) {
         if self.transfer() {
+            if self.gpu_xfer_line(mem, a, b) {
+                return;
+            }
             let mut notes = draw3d::Notes::new();
             xfer::line(&self.st, mem, &mut notes, a, b);
             return self.xfer_notes(mem, notes);
@@ -1215,6 +1224,24 @@ impl Engine {
         }
     }
 
+    /// Record a transfer's primitive for the GPU; otherwise close the open
+    /// batch, which the CPU's draw reads and writes the pixels of.
+    fn gpu_xfer_triangle<M: Memory>(&mut self, mem: &mut M, t: &[[u32; 4]; 3]) -> bool {
+        if self.gpu.as_mut().is_some_and(|g| g.xfer_triangle(&self.st, mem, t)) {
+            return true;
+        }
+        self.gpu_sync(mem);
+        false
+    }
+
+    fn gpu_xfer_line<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) -> bool {
+        if self.gpu.as_mut().is_some_and(|g| g.xfer_line(&self.st, mem, a, b)) {
+            return true;
+        }
+        self.gpu_sync(mem);
+        false
+    }
+
     /// Run the batch, then hand back the nodes it kept.
     fn gpu_settle<M: Memory>(&mut self, mem: &mut M) {
         self.gpu_sync(mem);
@@ -1239,6 +1266,12 @@ impl Engine {
 
 #[cfg(not(feature = "gpu"))]
 impl Engine {
+    fn gpu_xfer_triangle<M: Memory>(&mut self, _mem: &mut M, _t: &[[u32; 4]; 3]) -> bool {
+        false
+    }
+    fn gpu_xfer_line<M: Memory>(&mut self, _mem: &mut M, _a: &[u32; 4], _b: &[u32; 4]) -> bool {
+        false
+    }
     fn gpu_sync<M: Memory>(&mut self, _mem: &mut M) {}
     fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
     fn gpu_settle_if_held<M: Memory>(&mut self, _mem: &mut M, _base: u64) {}
