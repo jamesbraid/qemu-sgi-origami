@@ -39,6 +39,7 @@
 #define REG_DMA_FIFO_PUSH   KONA_REG(0x80007c)
 #define REG_INT_CAUSE       KONA_REG(0x800238)
 #define REG_MAILBOX         KONA_REG(0x800240)
+#define REG_RETRACE_TAG     KONA_REG(0x800248)
 #define REG_KICK            KONA_REG(0xc00108)
 #define REG_COMMAND         KONA_REG(0xc10000)
 #define REG_COMMAND_DATA    KONA_REG(0xc1000c)
@@ -906,6 +907,30 @@ static void test_video_cause_every_frame(void)
     qtest_quit(s);
 }
 
+/*
+ * A privileged 0x1e7 sets the retrace tag to its payload when the pipe
+ * performs it, as given, with no cause; a retrace leaves it; a reset clears it.
+ */
+static void test_retrace_tag_set_by_token(void)
+{
+    QTestState *s = qtest_init(MACHINE_ARGS);
+
+    g_assert_cmphex(kona_readl(s, REG_RETRACE_TAG), ==, 0);
+    kona_command_kicked(s, 0x1e7, (uint32_t[]){ 0x1234 }, 1);
+    g_assert_cmphex(kona_readl(s, REG_RETRACE_TAG), ==, 0x1234);
+    kona_command_kicked(s, 0x1e7, (uint32_t[]){ 0x10 }, 1);
+    g_assert_cmphex(kona_readl(s, REG_RETRACE_TAG), ==, 0x10);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
+
+    qtest_clock_step(s, 100000000);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_VIDEO);
+    g_assert_cmphex(kona_readl(s, REG_RETRACE_TAG), ==, 0x10);
+
+    qtest_system_reset(s);
+    g_assert_cmphex(kona_readl(s, REG_RETRACE_TAG), ==, 0);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -958,6 +983,8 @@ int main(int argc, char **argv)
                    test_address_decode);
     qtest_add_func("sn0/origin2000/kona-bringup/video-cause-every-frame",
                    test_video_cause_every_frame);
+    qtest_add_func("sn0/origin2000/kona-bringup/retrace-tag-set-by-token",
+                   test_retrace_tag_set_by_token);
 
     ret = g_test_run();
     qtest_quit(qts);
