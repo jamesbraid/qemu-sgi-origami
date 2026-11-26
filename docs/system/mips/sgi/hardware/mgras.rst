@@ -1484,9 +1484,14 @@ when the frame has arrived. The compose is still submitted under the big lock
 and the device lock. On an RTX 4090 with draws streaming that held the big lock
 5.6 ms per readback on average and 8.8 to 19.8 ms at most before the change,
 and 1.0 to 1.3 ms and 4.9 to 14.6 ms after (the submit plus the completion
-work). The submit is not bounded: it waits for the engine's current batch,
-and on a software adapter with a cold shader cache for the driver, 44 s on
-lavapipe. A tap's per-retrace update waits for a read in flight, under the big
+work). The submit is not bounded: it waits for the engine's current batch.
+A software adapter compiles a kernel when it first runs, not when its pipeline
+is made. On lavapipe with a cold shader cache the raster kernel takes 54 to
+81 s, and the submit that follows the first draw waits for it. Mesa's disk
+cache keeps the compiled kernel, so only the first process after the cache is
+cleared pays. Running the kernel at start-up moves the wait there, since
+creating the scan-out pipeline blocks behind the compile, and does not shorten
+it. A tap's per-retrace update waits for a read in flight, under the big
 lock, and then reads back under it as well. If the adapter cannot export its
 images the viewer gets shared memory, as for every board. A video option
 board's overlay turns the lend off while a window is on
