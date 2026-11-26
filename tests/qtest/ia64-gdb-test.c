@@ -62,7 +62,7 @@ typedef struct {
 static int gdb_connect(const char *path)
 {
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    struct timeval timeout = { .tv_sec = 60 };
+    struct timeval timeout = { .tv_sec = 20 };
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
     g_assert_cmpint(fd, >=, 0);
@@ -416,6 +416,116 @@ static void test_g_echo_is_stable(void)
     stub_stop(&s);
 }
 
+#define NOP (UINT64_C(1) << 27)
+#define BP_STORE_ADDR   0x1000
+#define BP_STORE_VALUE  0x42
+
+static void bundle(QTestState *s, uint64_t addr, unsigned template,
+                   uint64_t a, uint64_t b, uint64_t c)
+{
+    uint8_t bytes[16];
+
+    stq_le_p(bytes, template | (a << 5) | (b << 46));
+    stq_le_p(bytes + 8, (b >> 18) | (c << 23));
+    qtest_memwrite(s, addr, bytes, sizeof(bytes));
+}
+
+static uint64_t adds(unsigned dest, int imm, unsigned source)
+{
+    unsigned v = (unsigned)imm & 0x3fff;
+
+    return (UINT64_C(8) << 37) | (UINT64_C(2) << 34) |
+           ((uint64_t)(v >> 13) << 36) |
+           ((uint64_t)((v >> 7) & 0x3f) << 27) |
+           ((uint64_t)source << 20) | ((uint64_t)(v & 0x7f) << 13) |
+           (dest << 6);
+}
+
+static uint64_t st8(unsigned base, unsigned source)
+{
+    return (UINT64_C(4) << 37) | (UINT64_C(0x33) << 30) |
+           ((uint64_t)base << 20) | (source << 13);
+}
+
+static uint64_t branch_to_self(void)
+{
+    return UINT64_C(4) << 37;
+}
+
+/* Set r10 and r13, idle, store r13 at [r10], then spin on a branch. */
+static void breakpoint_program(QTestState *s)
+{
+    bundle(s, CODE_BASE, 1, adds(10, BP_STORE_ADDR, 0),
+           adds(13, BP_STORE_VALUE, 0), NOP);
+    bundle(s, CODE_BASE + 0x10, 1, NOP, NOP, NOP);
+    bundle(s, CODE_BASE + 0x20, 8, NOP, st8(10, 13), NOP);
+    bundle(s, CODE_BASE + 0x30, 0x11, NOP, NOP, branch_to_self());
+}
+
+static uint64_t read_ip(Stub *s)
+{
+    char reply[64];
+
+    gdb_cmd(s->gdb, "p14b", reply, sizeof(reply));
+    return get_le64(reply);
+}
+
+static void wait_for_store(Stub *s)
+{
+    gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+    while (qtest_readq(s->qts, BP_STORE_ADDR) != BP_STORE_VALUE) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(10000);
+    }
+}
+
+/* Interrupt the running guest the way gdb's ^C does. */
+static void interrupt(Stub *s, const char *expected)
+{
+    char reply[64];
+
+    g_assert_cmpint(write(s->gdb, "\003", 1), ==, 1);
+    gdb_reply(s->gdb, reply, sizeof(reply));
+    g_assert_cmpstr(reply, ==, expected);
+}
+
+static void test_no_breakpoint_runs_on(void)
+{
+    Stub s;
+
+    stub_start(&s);
+    breakpoint_program(s.qts);
+    gdb_send(s.gdb, "vCont;c");
+    wait_for_store(&s);
+    interrupt(&s, "T02thread:01;");
+    g_assert_cmphex(read_ip(&s), ==, CODE_BASE + 0x30);
+    stub_stop(&s);
+}
+
+/* Z0 at an address the guest reaches stops it there, before the bundle runs. */
+static void test_z0_stops_before_the_bundle(void)
+{
+    Stub s;
+    char reply[64];
+
+    stub_start(&s);
+    breakpoint_program(s.qts);
+    gdb_expect(s.gdb, "Z0,2020,1", "OK");
+    gdb_send(s.gdb, "vCont;c");
+    gdb_reply(s.gdb, reply, sizeof(reply));
+    g_assert_cmpstr(reply, ==, "T05thread:01;");
+    g_assert_cmphex(read_ip(&s), ==, CODE_BASE + 0x20);
+    g_assert_cmphex(qtest_readq(s.qts, BP_STORE_ADDR), ==, 0);
+
+    /* Removed, the same run reaches the store. */
+    gdb_expect(s.gdb, "z0,2020,1", "OK");
+    gdb_send(s.gdb, "vCont;c");
+    wait_for_store(&s);
+    interrupt(&s, "T02thread:01;");
+    stub_stop(&s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -431,5 +541,9 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/gdb/ip-psr-cfm-and-ar",
                    test_ip_psr_cfm_and_application_registers);
     qtest_add_func("ia64/gdb/g-echo-is-stable", test_g_echo_is_stable);
+    qtest_add_func("ia64/gdb/no-breakpoint-runs-on",
+                   test_no_breakpoint_runs_on);
+    qtest_add_func("ia64/gdb/z0-stops-before-the-bundle",
+                   test_z0_stops_before_the_bundle);
     return g_test_run();
 }

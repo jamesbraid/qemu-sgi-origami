@@ -151,3 +151,23 @@ register-stack backing store while the stub sends the flat array. Comparing the
 backing store at ``ar.bspstore`` with both would settle it (*unknown*).
 
 A gdb disconnect resumes the guest (in a model run).
+
+Breakpoints
+~~~~~~~~~~~
+
+``Z0`` and ``z0`` insert and remove breakpoints for every CPU, and
+nothing in ``target/ia64`` is needed for them: a breakpoint on the address of a
+bundle the guest runs stops it before that bundle executes, with a ``T05``
+reply and IP equal to the bundle address (*observed*, ``ia64-gdb-test``, and
+``gdb-multiarch`` 16.3 ``break *0x2020`` on a small program). The stop is the
+generic debug exit and does not use the guest-visible debug registers or the
+IA-64 debug fault (*observed*: the test sets no ``ibr``).
+
+- gdb sends the slot in the low bits of the address: ``break *0x2022`` sent
+  ``Z0,2022,0`` and the stub answered ``OK`` (*observed*). The stub compares
+  the whole address with the bundle address, so a breakpoint with slot bits
+  set never stops the guest and gives no error. Honouring the slot needs a
+  comparison with PSR.ri that the generic breakpoint check does not make
+  (*unknown*, not implemented).
+- A breakpoint inserted while the guest is running may be missed by
+  translation blocks already chained together (*unknown*, not tested).
