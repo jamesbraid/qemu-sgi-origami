@@ -639,9 +639,18 @@ boots on one build and one PROM do not bound a rarer fault. Nothing past
 ``tests/functional/ia64/test_altix3300_prom.py`` runs the same boot and needs
 the PROM image in ``ALTIX3300_PROM``.
 
-Linux has been started on this machine, and the reboot paragraph above is from
-one such run. No console of it is archived, so this page claims no Linux login
-for the 3300.
+Linux has been started on this machine in nine recorded runs (``-smp 4 -m
+4096``, stock PROM; eight on QEMU ``042cff2c072`` and one on a throwaway
+patched build). Two logins have their console archived, in the Origami
+repository's ``docs/boot-logs`` (not in this tree); a login in an archived
+console is *observed*. ``linux.boot.2026-11-24T23:09:39-07:00`` is RHEL 5.11
+(kernel 2.6.18-398.el5), which reached a login in all four of its runs.
+``linux.boot.2026-11-25T02:09:16-07:00`` is SUSE Linux Enterprise Server 9 SP3
+with ProPack 4 SP3 (kernel 2.6.5-7.244-sn2), which reached a login in two of
+its four runs on ``042cff2c072`` and stopped in the other two at "Setting up
+the CMOS clock". The other seven recorded runs are not archived. The reboot
+paragraph above is from one run whose console is not archived, and no Linux
+login was observed for it.
 
 The measurements below are of earlier builds of this machine. The first nine
 runs were on the IX-brick commit before its ``+0x38`` interrupt steering
