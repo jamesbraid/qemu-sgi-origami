@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Replaces iris's root manifest so cargo sees only the engine crates.
+[workspace]
+resolver = "2"
+members = [
+    "crates/sgi-engine",
+    "crates/sgi-gl-math",
+    "crates/sgi-gpu-core",
+    "crates/sgi-gr2",
+    "crates/sgi-kona",
+    "crates/sgi-mgras",
+    "crates/sgi-odyssey",
+]

@@ -15,6 +15,7 @@
 /libc-*
 /libchdman-rs-*
 /dsp56300-*
+/sgi-engines
 /probe-*
 /proc-macro*
 /quote-*

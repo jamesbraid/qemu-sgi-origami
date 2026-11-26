@@ -56,7 +56,7 @@ class RustLicences(unittest.TestCase):
 
     def test_private_exemption_covers_only_our_crates(self):
         iris = tool.IRIS + '?rev=abc#abc'
-        ours = self.touch('rust/sgi-gpu-core/Cargo.toml')
+        ours = self.touch('rust/sgi-gpu/Cargo.toml')
         outside = self.touch('vendor/agpl/Cargo.toml')
 
         def crate(source, manifest):
@@ -71,6 +71,16 @@ class RustLicences(unittest.TestCase):
         self.assertFalse(tool.first_party(
             crate('git+https://github.com/jamesbraid/iris-evil?rev=abc#abc',
                   ours), self.root))
+
+    def test_the_fetched_engine_tree_counts_as_ours(self):
+        lock = self.touch('subprojects/sgi-engines/Cargo.lock')
+        licence = self.touch('subprojects/sgi-engines/LICENSE')
+        manifest = self.touch('subprojects/sgi-engines/crates/sgi-kona/Cargo.toml')
+        package = {'source': None, 'manifest_path': str(manifest)}
+        self.assertIn(lock, tool.lockfiles(self.root))
+        self.assertTrue(tool.first_party(package, self.root))
+        with mock.patch.object(tool, 'SOURCE', self.root):
+            self.assertEqual(tool.licence_files(package), [licence])
 
     def test_private_third_party_crate_fails_the_check(self):
         self.touch('cargo/registry/agpl/LICENSE')
