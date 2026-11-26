@@ -1011,6 +1011,7 @@ tests/qtest/fixtures/sgi-pi-gfx-test-head.c
 tests/qtest/fixtures/sgi-router-test.c
 tests/qtest/fixtures/sgi-xbow-transport-test.c
 tests/qtest/ia64-cpu-test.c
+tests/qtest/ia64-gdb-test.c
 tests/qtest/ics1890-test.c
 tests/qtest/ioc3-release-fixture.c
 tests/qtest/l1-bic-startup-fixture.c
