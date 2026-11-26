@@ -11952,6 +11952,10 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
     unsigned int total = 0;
     QTestState *qts;
 
+    if (sgi_skip_if_host_too_small(nodes)) {
+        g_unlink(prom);
+        return;
+    }
     for (unsigned int router = 0; router < 2 * rack_count; router++) {
         router_ports[router] = 0x7e;
     }
@@ -12487,6 +12491,10 @@ static char *cx_router_path(unsigned int n, unsigned int who)
  */
 static void origin3900_cx(unsigned int n)
 {
+    if (sgi_skip_if_host_too_small(4 * n)) {
+        return;
+    }
+
     g_autofree char *topology = g_strdup_printf("origin3900-%ucx", n);
     g_autofree char *ram = g_strdup_printf(SGI_UNRESERVED_RAM("%uM"),
                                            2048 * 4 * n);

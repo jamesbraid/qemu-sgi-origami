@@ -334,9 +334,40 @@ its image and runners provide:
   failing on them. Each replay source sets ``CRIME_REPLAY_MIN_RUN_PERCENT``,
   and a last case fails the test when fewer cases ran than that.
 
+``QEMU_TEST_REQUIRE_HOST_MEMORY``
+  Memory for the big Origin 3000 launches. A launch's resident size grows with
+  its node count (up to 24 GiB for 128 nodes under malloc perturbation), not
+  with the guest RAM, which these tests map unreserved. Meson runs several
+  tests at once and any of them may be in a big launch, so a launch of ``N``
+  nodes skips unless the host has ``P * (1 GiB + 192 MiB * N)``, where ``P``
+  is the number of processes at once and at least 2 (a peer of the same size).
+  ``P`` is ``QEMU_TEST_PROCESSES``, which ``scripts/ci/sgi-check`` sets to the
+  ``--num-processes`` it gives Meson (four); unset it is 1. The host is
+  ``MemTotal`` or the tightest cgroup v2 ``memory.max``, whichever is smaller.
+  A cgroup v1 limit is ignored, and a host whose ``/proc/meminfo`` cannot be
+  read counts as large enough, so the guard does not skip there.
+  The skip reads ``prerequisite unavailable: HOST_MEMORY (needs 100 GiB for 128
+  nodes with 4 launches at once, host has 62 GiB)``. At four processes a 16 GiB
+  runner skips launches of 16 nodes or more and a 62 GiB one 79 or more, so CI
+  never runs the 128-node builds. Run them by hand before a release, on a
+  host with the memory for every process at once (50 GiB for one, 100 GiB for
+  four), and set the variable so that a skip fails:
+
+  .. code-block:: sh
+
+     QEMU_TEST_REQUIRE_HOST_MEMORY=1 build/pyvenv/bin/meson test -C build \
+         --setup qemu:thorough --num-processes 1 --print-errorlogs \
+         qtest-mips64/sgi-synthetic-serial-test \
+         qtest-mips64/sgi-catalogue-launch-test \
+         qtest-mips64/sn-builder-test
+
+  With ``--num-processes N`` above 2, also set ``QEMU_TEST_PROCESSES=N``. The
+  guard applies to ``sgi-synthetic-serial-test``,
+  ``sgi-catalogue-launch-test`` and ``sn-builder-test``.
+
 A prerequisite CI lacks is declared, not listed in the source:
 ``run-tests`` exports
-``QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL``,
+``QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL,HOST_MEMORY``,
 a comma-separated list of names. Every prerequisite skip carries the reason
 ``prerequisite unavailable: <NAME> (...)``, and
 ``scripts/check-sgi-test-results.py`` accepts a skip only when its reason

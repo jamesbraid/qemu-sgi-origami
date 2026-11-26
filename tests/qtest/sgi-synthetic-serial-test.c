@@ -153,6 +153,7 @@ typedef struct MachineCase {
     bool storage;          /* binds the expansion configuration storage */
     bool io9;              /* needs IO9 timekeeper backends */
     bool unmarked;         /* exposes no synthetic identity */
+    unsigned int nodes;    /* the catalogue's node count, 0 if not listed */
     unsigned int networks; /* onboard Ethernets the catalogue lists */
     unsigned int derived;  /* of those, how many follow the identity */
     uint32_t offsets[16];  /* each derived one's offset from the identity */
@@ -541,6 +542,9 @@ static void test_machine_serials(const void *data)
         g_test_skip("machine not built in");
         return;
     }
+    if (sgi_skip_if_host_too_small(c->nodes)) {
+        return;
+    }
     if (c->ip32) {
         o2_product_prepare(&product);
         prom_option = g_strdup_printf("-M %s",
@@ -737,6 +741,9 @@ static void test_serial_sets_hostid(const void *data)
         g_test_skip("machine not built in");
         return;
     }
+    if (sgi_skip_if_host_too_small(c->nodes)) {
+        return;
+    }
     first = serial_for_number(c, 42, &first_id, NULL, &first_ids, NULL);
     again = serial_for_number(c, 42, &again_id, NULL, NULL, NULL);
     other = serial_for_number(c, 43, &other_id, NULL, NULL, NULL);
@@ -851,6 +858,9 @@ static void test_network_addresses(const void *data)
 
     if (!qtest_has_machine(machine)) {
         g_test_skip("machine not built in");
+        return;
+    }
+    if (sgi_skip_if_host_too_small(c->nodes)) {
         return;
     }
     g_assert_cmpuint(c->derived, ==, c->networks);
@@ -981,6 +991,7 @@ static GPtrArray *catalogue_cases(void)
         }
         c = g_new0(MachineCase, 1);
         c->name = g_strdup(t->data);
+        c->nodes = qdict_get_int(offering, "nodes");
         c->ip35 = boot_flash_is_ip35(offering);
         c->ip32 = qdict_haskey(offering, "launch-recipe") &&
                   g_str_equal(qdict_get_str(offering, "launch-recipe"),

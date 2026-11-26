@@ -282,7 +282,8 @@ case "${1-}" in
     # display export's Vulkan case may find no device. The CRIME replay shim
     # models no banked profile or other controller register, so it skips
     # those cases; the qtest binaries run them. QEMU_TEST_UNAVAILABLE names
-    # all four: the result checker then accepts those skips and no other.
+    # all four and HOST_MEMORY (launches too big for the runner, sgi-test.h):
+    # the result checker then accepts those skips and no other.
     # Only the test containers keep cores; sgi-check turns them into a
     # backtrace and a compressed copy when a run fails.
     core_limit=0:0
@@ -295,7 +296,7 @@ case "${1-}" in
                     -e QEMU_TEST_REQUIRE_TAP=1
                     -v qemu-ci-mesa:/mesa-cache
                     -e MESA_SHADER_CACHE_DIR=/mesa-cache
-                    -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL)
+                    -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL,HOST_MEMORY)
     fi
     shift
     : "${IMAGE_ID:?IMAGE_ID is required}"

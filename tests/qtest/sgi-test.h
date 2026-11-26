@@ -16,6 +16,8 @@
 #ifndef SGI_TEST_H
 #define SGI_TEST_H
 
+#include "prereq.h"
+
 /*
  * The processor-physical I/O space (007-3410's "I/O space"), whose small
  * and big windows reach the XIO widgets.
@@ -74,6 +76,89 @@
 static inline bool sgi_launch_is_thorough_only(int64_t smp)
 {
     return smp >= 256 && !g_test_slow();
+}
+
+/* The memory in MiB the host gives this process: RAM, or a tighter cgroup. */
+static inline uint64_t sgi_host_memory_mib(void)
+{
+    g_autofree char *meminfo = NULL, *groups = NULL;
+    uint64_t mib = UINT64_MAX;
+    const char *total, *unified;
+    char *dir;
+
+    g_file_get_contents("/proc/meminfo", &meminfo, NULL, NULL);
+    total = meminfo ? strstr(meminfo, "MemTotal:") : NULL;
+    if (total) {
+        mib = g_ascii_strtoull(total + strlen("MemTotal:"), NULL, 10) / 1024;
+    }
+    g_file_get_contents("/proc/self/cgroup", &groups, NULL, NULL);
+    unified = groups && g_str_has_prefix(groups, "0::") ? groups :
+              groups ? strstr(groups, "\n0::") : NULL;
+    if (!unified) {
+        return mib;
+    }
+    unified += unified[0] == '\n';
+    dir = g_strndup(unified + 3, strcspn(unified + 3, "\n"));
+    while (dir[0] == '/') {
+        g_autofree char *file = g_strdup_printf("/sys/fs/cgroup%s/memory.max",
+                                                dir);
+        g_autofree char *max = NULL;
+        char *up;
+
+        if (g_file_get_contents(file, &max, NULL, NULL) &&
+            g_ascii_isdigit(max[0])) {
+            mib = MIN(mib, g_ascii_strtoull(max, NULL, 10) >> 20);
+        }
+        if (!strcmp(dir, "/")) {
+            break;
+        }
+        up = g_path_get_dirname(dir);
+        g_free(dir);
+        dir = up;
+    }
+    g_free(dir);
+    return mib;
+}
+
+/* Launches the runner may have going at once: QEMU_TEST_PROCESSES, else 1. */
+static inline unsigned int sgi_test_processes(void)
+{
+    const char *value = g_getenv("QEMU_TEST_PROCESSES");
+    uint64_t n = value ? g_ascii_strtoull(value, NULL, 10) : 0;
+
+    return n ? MIN(n, 1024) : 1;
+}
+
+/*
+ * MiB for @processes launches of @nodes nodes at once: a launch peaks near
+ * 1 GiB plus 192 MiB a node. Even one process leaves room for a peer.
+ */
+static inline uint64_t sgi_launch_need_mib(unsigned int nodes,
+                                           unsigned int processes)
+{
+    return MAX(processes, 2u) * (1024 + UINT64_C(192) * nodes);
+}
+
+/*
+ * Skip unless the host holds every concurrent launch of this size; true when
+ * it skipped. QEMU_TEST_REQUIRE_HOST_MEMORY makes it a failure.
+ */
+static inline bool sgi_skip_if_host_too_small(unsigned int nodes)
+{
+    unsigned int processes = sgi_test_processes();
+    uint64_t need = sgi_launch_need_mib(nodes, processes);
+    uint64_t have = sgi_host_memory_mib();
+    g_autofree char *why = NULL;
+
+    if (have >= need) {
+        return false;
+    }
+    why = g_strdup_printf("needs %" PRIu64 " GiB for %u nodes with %u "
+                          "launches at once, host has %" PRIu64 " GiB",
+                          (need + 1023) / 1024, nodes, MAX(processes, 2u),
+                          have / 1024);
+    qtest_prereq_missing("HOST_MEMORY", why);
+    return true;
 }
 
 #endif /* SGI_TEST_H */

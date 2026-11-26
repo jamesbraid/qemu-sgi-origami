@@ -457,8 +457,13 @@ class Build:
     def meson_test(self, logbase, args, expect, processes=None,
                    setup='qemu:thorough'):
         """Run one Meson test invocation and check its JUnit report."""
+        # The big launch qtests size their memory check by it.
+        env = dict(os.environ)
+        if processes:
+            env['QEMU_TEST_PROCESSES'] = str(processes)
         try:
-            run(self.meson_command(logbase, args, processes, setup))
+            run(self.meson_command(logbase, args, processes, setup),
+                env=env)
         except subprocess.CalledProcessError:
             self.report_failures(logbase)
             raise

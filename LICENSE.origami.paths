@@ -1184,6 +1184,7 @@ tests/unit/test-sgi-o2-regs.c
 tests/unit/test-sgi-dma.c
 tests/unit/test-sgi-gl-vmstate.c
 tests/unit/test-sgi-gl.c
+tests/unit/test-sgi-host-memory.c
 tests/unit/test-sgi-initial-flash.c
 tests/unit/test-sgi-l1-settings.c
 tests/unit/test-sgi-memory.c
