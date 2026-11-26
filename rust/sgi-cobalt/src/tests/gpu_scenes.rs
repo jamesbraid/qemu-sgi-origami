@@ -1,0 +1,2264 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Acceptance scenes for the GPU back end: seeded random scenes and pinning scenes.
+//! `run_cpu` is the reference; `compare` lists the words a GPU run left differently.
+
+use crate::engine::Engine;
+use crate::mem::Memory as _;
+use crate::regs::{
+    mode, CAUSE_LINE_MASK, DESC_BASE, ENABLE, EXEC, EXEC_START, LINK_OWNED, TLB_BASE,
+};
+use crate::replay::Sparse;
+
+/// Guest RAM: zero until written, and the log of what the engine did not model.
+pub type Memory = Sparse;
+
+/// The packet pool, the screen, a texture page, a flat host buffer, the depth buffer.
+pub const POOL: u64 = 0x10_0000;
+pub const SCREEN: u64 = 0x40_0000;
+pub const TEXTURE: u64 = 0x80_0000;
+pub const HOST: u64 = 0x90_0000;
+pub const DEPTH: u64 = 0xc0_0000;
+/// Buffer ids: the screen is 3 columns of 512-byte tiles, the depth buffer the same shape.
+pub const SCREEN_ID: u64 = 2;
+pub const DEPTH_ID: u64 = 5;
+pub const HOST_ID: u64 = 11;
+pub const TEXTURE_ID: u64 = 12;
+
+/// Where the engine waits once the node is done: an unowned node.
+const NEXT_POS: u32 = 512;
+/// A node holds at most 511 units of 32 bytes, up to the next node's position.
+const MAX_WORDS: usize = 511 * 8;
+
+pub struct Scene {
+    /// The initial guest RAM, packet node included.
+    pub memory: Memory,
+    /// The packets of the node, as written.
+    pub packets: Vec<u32>,
+    /// The seed or name, and what the scene sets up.
+    pub meta: String,
+}
+
+impl Scene {
+    fn new(mut memory: Memory, packets: Vec<u32>, meta: String) -> Scene {
+        assert!(
+            packets.len() <= MAX_WORDS,
+            "{meta}: {} words",
+            packets.len()
+        );
+        let units = (packets.len() * 4).div_ceil(32) as u32;
+        let link = LINK_OWNED | units << 3 | NEXT_POS << 12;
+        memory.write(POOL, &link.to_le_bytes());
+        let data: Vec<u8> = packets.iter().flat_map(|w| w.to_le_bytes()).collect();
+        memory.write(POOL + 0x20, &data);
+        Scene {
+            memory,
+            packets,
+            meta,
+        }
+    }
+}
+
+/// The register writes, in order, every scene starts after: the packet pool as
+/// descriptor 0, the screen, depth buffer, host buffer and texture.
+pub fn setup_writes() -> Vec<(u64, u32)> {
+    let desc = |id: u64, v: u32| (DESC_BASE + id * 8, v);
+    let tlb = |slot: u64, pfn: u64| (TLB_BASE + slot * 8, pfn as u32);
+    let tiled = |slot: u32| slot << 21 | 3 << 14 | 1 << 13 | 2 << 10;
+    let mut w = vec![desc(0, 0x5200), tlb(0, POOL >> 12)];
+    w.push(desc(SCREEN_ID, tiled(16)));
+    w.extend((0..24).map(|i| tlb(16 + i, (SCREEN >> 12) + i * 16)));
+    w.push(desc(TEXTURE_ID, 40 << 21 | 1 << 14));
+    w.push(tlb(40, TEXTURE >> 12));
+    w.push(desc(HOST_ID, 41 << 21 | 1 << 19));
+    w.extend([tlb(41, HOST >> 12), tlb(42, (HOST >> 12) + 1)]);
+    w.push(desc(DEPTH_ID, tiled(80)));
+    w.extend((0..24).map(|i| tlb(80 + i, (DEPTH >> 12) + i * 16)));
+    w.push((ENABLE, CAUSE_LINE_MASK));
+    w
+}
+
+/// The write that starts the node at position 0.
+pub fn start_write() -> (u64, u32) {
+    (EXEC, EXEC_START)
+}
+
+/// The CPU reference: the scene's memory after the engine ran its node.
+pub fn run_cpu(scene: &Scene) -> Memory {
+    let mut mem = scene.memory.clone();
+    let mut e = Engine::new();
+    for (off, v) in setup_writes() {
+        e.write(&mut mem, off, v);
+    }
+    let (off, v) = start_write();
+    e.write(&mut mem, off, v);
+    mem
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Diff {
+    pub addr: u64,
+    pub cpu: u32,
+    pub gpu: u32,
+}
+
+/// Every aligned word that differs, in address order.
+pub fn compare(cpu: &Memory, gpu: &Memory) -> Vec<Diff> {
+    let (mut a, mut b) = (cpu.clone(), gpu.clone());
+    let mut pages: Vec<u64> = a
+        .page_hashes()
+        .into_iter()
+        .chain(b.page_hashes())
+        .map(|(n, _)| n)
+        .collect();
+    pages.sort_unstable();
+    pages.dedup();
+    let word = |c: &[u8]| u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    let mut out = Vec::new();
+    for n in pages {
+        let (mut x, mut y) = ([0u8; 4096], [0u8; 4096]);
+        a.read(n * 4096, &mut x);
+        b.read(n * 4096, &mut y);
+        for (i, (p, q)) in x.chunks_exact(4).zip(y.chunks_exact(4)).enumerate() {
+            if p != q {
+                let addr = n * 4096 + 4 * i as u64;
+                out.push(Diff {
+                    addr,
+                    cpu: word(p),
+                    gpu: word(q),
+                });
+            }
+        }
+    }
+    out
+}
+
+pub fn region(addr: u64) -> &'static str {
+    match addr {
+        POOL..=0x1f_ffff => "pool",
+        SCREEN..=0x57_ffff => "screen",
+        TEXTURE..=0x80_0fff => "texture",
+        HOST..=0x90_1fff => "host",
+        DEPTH..=0xd7_ffff => "depth",
+        _ => "other",
+    }
+}
+
+/// The count and the first `n` differences, one to a line.
+pub fn report(diffs: &[Diff], n: usize) -> String {
+    let mut s = format!("{} differing words", diffs.len());
+    for d in diffs.iter().take(n) {
+        s += &format!(
+            "\n  {:#09x} {:<6} cpu {:08x} gpu {:08x}",
+            d.addr,
+            region(d.addr),
+            d.cpu,
+            d.gpu
+        );
+    }
+    s
+}
+
+/// Words the run changed outside the packet pool: what the scene drew.
+pub fn drawn_words(before: &Memory, after: &Memory) -> usize {
+    compare(before, after)
+        .iter()
+        .filter(|d| region(d.addr) != "pool")
+        .count()
+}
+
+/// A small seeded generator (splitmix64): the same seed gives the same scene on every host.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ z >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ z >> 31
+    }
+
+    fn u32(&mut self) -> u32 {
+        (self.next() >> 32) as u32
+    }
+
+    fn below(&mut self, n: u32) -> u32 {
+        ((u64::from(self.u32()) * u64::from(n)) >> 32) as u32
+    }
+
+    fn chance(&mut self, percent: u32) -> bool {
+        self.below(100) < percent
+    }
+
+    /// An integer in `lo..=hi`.
+    fn int(&mut self, lo: i32, hi: i32) -> i32 {
+        lo + self.below((hi - lo + 1) as u32) as i32
+    }
+
+    fn float(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (self.u32() >> 8) as f32 / 16_777_216.0 * (hi - lo)
+    }
+
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[self.below(xs.len() as u32) as usize]
+    }
+
+    /// An index into `weights`, each chosen in proportion to its weight.
+    fn weighted(&mut self, weights: &[u32]) -> usize {
+        let mut at = self.below(weights.iter().sum());
+        weights
+            .iter()
+            .position(|&w| {
+                let hit = at < w;
+                at = at.wrapping_sub(w);
+                hit
+            })
+            .unwrap_or(0)
+    }
+}
+
+// Packet headers, as the display driver writes them.
+const H_PRIM: u32 = 0x1800_2020;
+const H_PORT_A: u32 = 0x18a3_3060;
+const H_PORT_B: u32 = 0x18c3_3060;
+const H_COLOUR: u32 = 0x18e8_4020;
+const H_MODE: u32 = 0x8000_3020;
+const H_FORMAT: u32 = 0x91aa_0020;
+const H_FLAGS: u32 = 0x0021_0020;
+const H_MVP: u32 = 0x0041_1200;
+const H_NMAT: u32 = 0x0242_1120;
+const H_VIEWPORT: u32 = 0x0362_a0c0;
+const H_BIAS: u32 = 0x0423_0040;
+const H_DEPTH_BUF: u32 = 0x930a_b020;
+const H_DEPTH_TEST: u32 = 0x936a_e020;
+const H_SCISSOR: u32 = 0x84e4_4040;
+const H_ORIGIN: u32 = 0x9845_b020;
+const H_CLIP: u32 = 0x9825_0160;
+const H_KEY: u32 = 0x924a_5040;
+const H_BLEND: u32 = 0x928a_7040;
+const H_LOGIC: u32 = 0x92ca_9020;
+const H_MASK: u32 = 0x92ea_a020;
+const H_STENCIL: u32 = 0x938a_f040;
+const H_FOG_COLOUR: u32 = 0x922a_4020;
+const H_FOG_VALUE: u32 = 0x192b_2020;
+const H_SECOND: u32 = 0x190b_1020;
+const H_TEX: u32 = 0x93cc_0080;
+const H_ENV: u32 = 0x91ea_2040;
+const H_CMAT: u32 = 0x944c_42c0;
+const H_LIGHT_MODE: u32 = 0x0526_0020;
+const H_SCENE: u32 = 0x0546_1060;
+const H_EMISSION_FRONT: u32 = 0x05a6_4060;
+const H_EMISSION_BACK: u32 = 0x0606_7060;
+const H_AMB_DIFF_FRONT: u32 = 0x0666_a0e0;
+const H_AMB_DIFF_BACK: u32 = 0x0747_10e0;
+const H_SPEC_FRONT: u32 = 0x0827_8080;
+const H_SPEC_BACK: u32 = 0x08a7_c080;
+const H_LIGHT_VEC: u32 = 0x09a9_00c0;
+const H_LIGHT_COL: u32 = 0x0ca9_6120;
+const H_LIGHT_SCALAR: u32 = 0x1129_f020;
+
+const FMT8: u32 = 0;
+const FMT16: u32 = 0x1200_0000;
+const FMT32: u32 = 0x2400_0000;
+const FRONT: u32 = (SCREEN_ID as u32) << 19;
+const FMT_DEPTH24: u32 = 6 << 29;
+const FMT_DEPTH16: u32 = 1 << 29;
+
+const POINT: u32 = 0x8000;
+const LINES: u32 = 1 << 29 | 0x8000;
+const LINE_STRIP: u32 = 2 << 29 | 0x8000;
+const TRIANGLES: u32 = 3 << 29;
+const STRIP: u32 = 4 << 29;
+const FAN: u32 = 5 << 29;
+const CCW: u32 = 1 << 12;
+const CULL_FRONT: u32 = 1 << 13;
+const CULL_BACK: u32 = 1 << 14;
+
+const WINDOW: u32 = 0;
+const MODE10: u32 = 0x8000_0000;
+const MODE11: u32 = 0xc000_0000;
+
+const LIGHTING: u32 = 1 << 23;
+const SPECULAR: u32 = 1 << 25;
+const NORMALISE: u32 = 1 << 26;
+const TWO_SIDED: u32 = 1 << 31;
+
+fn fl(v: f32) -> u32 {
+    v.to_bits()
+}
+
+fn fls<const N: usize>(v: [f32; N]) -> [u32; N] {
+    v.map(f32::to_bits)
+}
+
+/// The float `k` steps from `v` in magnitude.
+fn nudge(v: f32, k: i32) -> f32 {
+    if v == 0.0 {
+        return v;
+    }
+    let bits = v.to_bits();
+    f32::from_bits(if v > 0.0 {
+        bits.wrapping_add(k as u32)
+    } else {
+        bits.wrapping_sub(k as u32)
+    })
+}
+
+/// A vertex packet and the per-vertex packets before it.
+#[derive(Clone, Copy, Default)]
+struct V {
+    x: f32,
+    y: f32,
+    z: Option<f32>,
+    w: Option<f32>,
+    c: Option<[f32; 4]>,
+    n: Option<[f32; 3]>,
+    st: Option<[f32; 2]>,
+    sec: Option<u32>,
+    fog: Option<u32>,
+}
+
+fn v(x: f32, y: f32) -> V {
+    V {
+        x,
+        y,
+        ..V::default()
+    }
+}
+
+fn vc(x: f32, y: f32, c: [f32; 4]) -> V {
+    V {
+        c: Some(c),
+        ..v(x, y)
+    }
+}
+
+/// A scene being built: its memory and its packets.
+struct S {
+    mem: Memory,
+    p: Vec<u32>,
+    meta: String,
+}
+
+impl S {
+    fn new(meta: &str) -> S {
+        S {
+            mem: Memory::default(),
+            p: Vec::new(),
+            meta: meta.to_string(),
+        }
+    }
+
+    fn put(&mut self, header: u32, words: &[u32]) {
+        self.p.push(header);
+        self.p.extend_from_slice(words);
+    }
+
+    fn colour_format(&mut self, fmt: u32) {
+        self.put(H_FORMAT, &[fmt | FRONT]);
+    }
+
+    fn mode(&mut self, m: u32) {
+        self.put(H_MODE, &[m]);
+    }
+
+    fn depth(&mut self, fmt: u32, func: u32) {
+        self.put(H_DEPTH_BUF, &[fmt | (DEPTH_ID as u32) << 23]);
+        self.put(H_DEPTH_TEST, &[func << 29]);
+    }
+
+    fn viewport(&mut self, vp: [f32; 6]) {
+        self.put(H_VIEWPORT, &fls(vp));
+    }
+
+    fn mvp(&mut self, m: [f32; 16]) {
+        self.put(H_MVP, &fls(m));
+    }
+
+    fn prim(&mut self, word: u32) {
+        self.put(H_PRIM, &[word]);
+    }
+
+    fn colour(&mut self, rgba: u32) {
+        self.put(H_COLOUR, &[rgba]);
+    }
+
+    fn vertex(&mut self, v: &V) {
+        if let Some(s) = v.sec {
+            self.put(H_SECOND, &[s]);
+        }
+        if let Some(f) = v.fog {
+            self.put(H_FOG_VALUE, &[f]);
+        }
+        let mut mask = 0;
+        let mut words = Vec::new();
+        if let Some(c) = v.c {
+            mask |= 2;
+            words.extend(fls(c));
+        }
+        if let Some(n) = v.n {
+            mask |= 4;
+            words.extend(fls(n));
+        }
+        if let Some(w) = v.w {
+            mask |= 16;
+            words.push(fl(w));
+        }
+        words.extend([fl(v.x), fl(v.y)]);
+        if let Some(z) = v.z {
+            words.push(fl(z));
+        }
+        if let Some(st) = v.st {
+            mask |= 8;
+            words.extend(fls(st));
+        }
+        self.put(
+            if v.z.is_some() { H_PORT_B } else { H_PORT_A } | mask,
+            &words,
+        );
+    }
+
+    fn vertices(&mut self, vs: &[V]) {
+        for v in vs {
+            self.vertex(v);
+        }
+    }
+
+    /// One triangle of three vertices under the primitive word `TRIANGLES | extra`.
+    fn triangle(&mut self, extra: u32, vs: [V; 3]) {
+        self.prim(TRIANGLES | extra);
+        self.vertices(&vs);
+    }
+
+    fn write(&mut self, addr: u64, bytes: &[u8]) {
+        self.mem.write(addr, bytes);
+    }
+
+    fn write_words(&mut self, addr: u64, words: &[u32]) {
+        let b: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        self.write(addr, &b);
+    }
+
+    fn finish(self) -> Scene {
+        Scene::new(self.mem, self.p, self.meta)
+    }
+}
+
+/// What the buffers hold before the scene draws.
+#[derive(Clone, Copy, PartialEq)]
+enum Fill {
+    Zero,
+    Word(u32),
+    Noise,
+}
+
+/// Fill the first 64 KB tile of a buffer: 128 pixels by 128 rows at 32 bits.
+fn fill_tile(s: &mut S, g: &mut Rng, base: u64, fill: Fill) {
+    let words: Vec<u32> = match fill {
+        Fill::Zero => return,
+        Fill::Word(w) => vec![w; 16384],
+        Fill::Noise => (0..16384).map(|_| g.u32()).collect(),
+    };
+    s.write_words(base, &words);
+}
+
+/// A window z (0 to 1) beside a depth code boundary or end of the range.
+fn boundary_z(g: &mut Rng) -> f32 {
+    const ONES: [u32; 7] = [0x8000, 0xc000, 0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00];
+    const Z_ONE: f64 = 1_073_741_823.0;
+    let exact = |linear: u64| (linear as f64 / Z_ONE) as f32;
+    let z = match g.below(4) {
+        0 => exact((u64::from(g.pick(&ONES)) + u64::from(g.below(3))).saturating_sub(1) << 14),
+        1 => exact(1u64 << (6 + g.below(24))),
+        2 => g.pick(&[0.0, 1.0, 0.5, 0.25]),
+        _ => g.float(-0.25, 1.25),
+    };
+    nudge(z, g.int(-2, 2))
+}
+
+fn colour_channel(g: &mut Rng) -> f32 {
+    match g.below(5) {
+        0 => g.pick(&[0.0, 1.0, 0.5]),
+        1 => g.below(256) as f32 / 255.0,
+        2 => nudge((g.below(255) as f32 + 0.5) / 255.0, g.int(-1, 1)),
+        _ => g.float(0.0, 1.0),
+    }
+}
+
+fn colour4(g: &mut Rng) -> [f32; 4] {
+    [0; 4].map(|_| colour_channel(g))
+}
+
+/// How the scene sends coordinates: window pixels, clip coordinates under the
+/// viewport (draw flags 10) or object coordinates under the matrix (11).
+struct Xform {
+    flags: u32,
+    viewport: [f32; 6],
+    /// Mode 11: the matrix's scale and translation, when it is axis aligned.
+    axis: Option<([f32; 3], [f32; 3])>,
+    /// Mode 11 with a rotation: object coordinates are sent as they are.
+    general: bool,
+}
+
+impl Xform {
+    /// The vertex that lands at window (x, y, z) before the origin, or near it.
+    fn vertex(&self, g: &mut Rng, x: f32, y: f32, z: f32) -> V {
+        let vp = self.viewport;
+        let unit = |win: f32, scale: f32, off: f32| (win - off) / scale;
+        let (ux, uy, uz) = (
+            unit(x, vp[0], vp[3]),
+            unit(y, vp[1], vp[4]),
+            unit(z, vp[2], vp[5]),
+        );
+        match self.flags {
+            WINDOW => V {
+                z: Some(z),
+                ..v(x, y)
+            },
+            MODE10 => {
+                let w = if g.chance(50) { 1.0 } else { g.float(0.5, 4.0) };
+                V {
+                    w: Some(w),
+                    z: Some(uz * w),
+                    ..v(ux * w, uy * w)
+                }
+            }
+            _ => match self.axis {
+                Some((s, t)) => V {
+                    z: Some((uz - t[2]) / s[2]),
+                    ..v((ux - t[0]) / s[0], (uy - t[1]) / s[1])
+                },
+                None => V {
+                    z: Some(g.float(-1.2, 1.2)),
+                    ..v(g.float(-1.2, 1.2), g.float(-1.2, 1.2))
+                },
+            },
+        }
+    }
+}
+
+/// Window points for one primitive: `n` vertices in one of the styles that
+/// break a rasteriser.
+fn points(g: &mut Rng, style: usize, n: usize) -> Vec<(f32, f32)> {
+    let wide = |g: &mut Rng| (g.float(-24.0, 150.0), g.float(-24.0, 150.0));
+    let mut p: Vec<(f32, f32)> = match style {
+        // Tiny: all within a pixel or two.
+        1 => {
+            let c = (g.float(0.0, 120.0), g.float(0.0, 120.0));
+            (0..n)
+                .map(|_| (c.0 + g.float(-1.5, 1.5), c.1 + g.float(-1.5, 1.5)))
+                .collect()
+        }
+        // No area: a repeated point or three on a line.
+        2 => {
+            let (a, b) = (wide(g), wide(g));
+            let t = g.pick(&[2.0, -1.0, 0.5, 0.0]);
+            (0..n)
+                .map(|i| match i % 3 {
+                    0 => a,
+                    1 => b,
+                    _ => (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)),
+                })
+                .collect()
+        }
+        // Wholly outside: left of or above the buffer, or right of its last column.
+        3 => {
+            let (lo, hi) = g.pick(&[(-3000.0, -30.0), (4200.0, 30000.0)]);
+            let axis = g.below(2);
+            (0..n)
+                .map(|_| {
+                    let (a, b) = (g.float(lo, hi), g.float(-24.0, 150.0));
+                    if axis == 0 {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    }
+                })
+                .collect()
+        }
+        // On the half way point between two 1/64 positions, or a step either side.
+        4 => (0..n)
+            .map(|_| {
+                let half = |g: &mut Rng| {
+                    let at = (g.int(2, 100) as f32) + (2 * g.int(0, 63) + 1) as f32 / 128.0;
+                    nudge(at, g.int(-1, 1))
+                };
+                (half(g), half(g))
+            })
+            .collect(),
+        // On pixel centres, so the edges meet them.
+        5 => (0..n)
+            .map(|_| (g.int(2, 60) as f32, g.int(2, 60) as f32))
+            .collect(),
+        // Partly outside, a vertex far away.
+        6 => (0..n)
+            .map(|_| (g.float(-400.0, 400.0), g.float(-400.0, 400.0)))
+            .collect(),
+        _ => (0..n).map(|_| wide(g)).collect(),
+    };
+    // Past the first triangle, a strip or fan wanders on from its last point.
+    for i in 3..n {
+        let last = p[i - 1];
+        p[i] = (last.0 + g.float(-30.0, 30.0), last.1 + g.float(-30.0, 30.0));
+    }
+    p
+}
+
+/// The stage 3 and 4 features of a full scene, each on or off.
+#[derive(Default)]
+struct Features {
+    lit: bool,
+    fog: bool,
+    sum: bool,
+    tex: bool,
+}
+
+fn light_state(g: &mut Rng, s: &mut S, lights: u32) {
+    let f3 = |g: &mut Rng| [g.float(0.0, 1.0), g.float(0.0, 1.0), g.float(0.0, 1.0)];
+    let dir = |g: &mut Rng| [g.float(-1.0, 1.0), g.float(-1.0, 1.0), g.float(-1.0, 1.0)];
+    let mut nmat = [0.0f32; 9];
+    for (i, m) in nmat.iter_mut().enumerate() {
+        *m = if i % 4 == 0 { 1.0 } else { 0.0 };
+    }
+    if g.chance(50) {
+        nmat.iter_mut().for_each(|m| *m += g.float(-0.3, 0.3));
+    }
+    s.put(H_NMAT, &fls(nmat));
+    let mode = LIGHTING | lights << 27 | g.pick(&[0, SPECULAR]) | g.pick(&[0, NORMALISE]);
+    let mode = mode | g.pick(&[0, TWO_SIDED]);
+    s.put(H_LIGHT_MODE, &[mode]);
+    s.put(H_SCENE, &fls(f3(g)));
+    for (e, ad, sp) in [
+        (H_EMISSION_FRONT, H_AMB_DIFF_FRONT, H_SPEC_FRONT),
+        (H_EMISSION_BACK, H_AMB_DIFF_BACK, H_SPEC_BACK),
+    ] {
+        s.put(e, &fls(f3(g).map(|v| v * 0.3)));
+        let (amb, dif) = (f3(g), f3(g));
+        let words = [
+            amb[0],
+            amb[1],
+            amb[2],
+            dif[0],
+            dif[1],
+            dif[2],
+            colour_channel(g),
+        ];
+        s.put(ad, &fls(words));
+        let spec = f3(g);
+        s.put(sp, &fls([spec[0], spec[1], spec[2], g.float(0.0, 40.0)]));
+    }
+    for i in 0..4u32 {
+        let (l, h) = (dir(g), dir(g));
+        s.put(H_LIGHT_VEC | i, &fls([l[0], l[1], l[2], h[0], h[1], h[2]]));
+        let (a, d, sp) = (f3(g), f3(g), f3(g));
+        let col = [a[0], a[1], a[2], d[0], d[1], d[2], sp[0], sp[1], sp[2]];
+        s.put(H_LIGHT_COL | i, &fls(col));
+        s.put(H_LIGHT_SCALAR | i, &[fl(g.pick(&[1.0, 0.5, -1.0]))]);
+    }
+}
+
+fn texture_state(g: &mut Rng, s: &mut S) {
+    // Type and depth field of each texel format the engine reads.
+    let (ty, depth) = g.pick(&[
+        (2, 1),
+        (3, 1),
+        (4, 2),
+        (4, 2),
+        (5, 2),
+        (6, 0),
+        (7, 1),
+        (8, 0),
+    ]);
+    let ty = if g.chance(3) { 14 } else { ty };
+    let (ls, lt) = (g.below(5), g.below(5));
+    let top = ls.max(lt);
+    let (hi, filter) = (g.below(top + 1), g.below(6));
+    let lo = g.below(hi + 1);
+    let (ws, wt) = (g.below(3), g.below(3));
+    let word1 = filter << 29 | g.below(2) << 28 | wt << 26 | ws << 24 | lt << 20 | ls << 16;
+    s.put(
+        H_TEX,
+        &[
+            ty << 27 | depth << 25 | (TEXTURE_ID as u32) << 19,
+            word1,
+            hi << 28 | lo << 24 | g.below(9) << 21,
+            g.u32(),
+        ],
+    );
+    let class = if g.chance(3) { 7 } else { g.below(6) };
+    s.put(H_ENV, &[g.below(5) << 29 | class << 25, g.u32()]);
+    let page: Vec<u32> = (0..1024).map(|_| g.u32()).collect();
+    s.write_words(TEXTURE, &page);
+}
+
+/// Pixel transfers: a draw from the host buffer, a read back into it, or a copy.
+fn transfer(g: &mut Rng, s: &mut S, fmt: u32) {
+    let host: Vec<u32> = (0..2048).map(|_| g.u32()).collect();
+    s.write_words(HOST, &host);
+    let screen = fmt | FRONT;
+    let (ty, depth) = g.pick(&[(2, 1), (3, 1), (4, 2), (5, 2), (6, 0), (7, 1), (8, 0)]);
+    let host_fmt = 0x8000_0000 | ty << 27 | depth << 25 | (HOST_ID as u32) << 19;
+    let kind = g.below(3);
+    let mut extra_mode = 0;
+    let mut extra = Vec::new();
+    if g.chance(30) {
+        extra_mode |= mode::LOGIC_OP;
+        extra.extend([H_LOGIC, g.below(16) << 28]);
+    }
+    if g.chance(30) {
+        extra_mode |= mode::COLOUR_MASK;
+        extra.extend([H_MASK, g.u32()]);
+    }
+    if g.chance(25) {
+        extra_mode |= mode::COLOUR_MATRIX;
+        extra.push(H_CMAT);
+        extra.extend((0..20).map(|_| fl(g.float(-1.0, 1.5))));
+        extra.extend([0, u32::MAX]);
+    }
+    let (dst, src) = if kind == 1 {
+        (host_fmt, screen)
+    } else {
+        (screen, if kind == 0 { host_fmt } else { screen })
+    };
+    s.put(H_FORMAT, &[dst]);
+    s.put(H_MODE, &[mode::TEXTURE | mode::PIXEL_XFER | extra_mode]);
+    s.put(H_TEX, &[src, 0, 0, 0]);
+    s.p.extend(&extra);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    if kind == 2 {
+        // A rectangle copy as a strip of four corners.
+        s.prim(STRIP);
+        let (w, h) = (g.int(1, 40), g.int(1, 30));
+        let (sx, sy, dx, dy) = (g.int(0, 60), g.int(0, 60), g.int(-5, 80), g.int(-5, 80));
+        for (ox, oy) in [(0, 0), (w, 0), (w, h), (0, h)] {
+            let mut p = v((dx + ox) as f32, (dy + oy) as f32);
+            p.st = Some([(sx + ox) as f32, (sy + oy) as f32]);
+            s.vertex(&p);
+        }
+        return;
+    }
+    s.prim(1 << 29 | 0x8000);
+    let width = if kind == 0 { 2048 / (1 << depth) } else { 128 };
+    for _ in 0..g.int(1, 6) {
+        let (x0, y) = (g.int(0, 60), g.int(0, 60));
+        let x1 = x0 + g.int(1, 40);
+        let (s0, t) = (g.int(0, 20).min(width - 2), g.int(0, 3));
+        let s1 = if g.chance(70) {
+            s0 + x1 - x0
+        } else {
+            s0 + g.int(1, 30)
+        };
+        let (t, y) = if kind == 0 { (t, y) } else { (y, t) };
+        let (a, b) = (
+            [x0, y, s0, t].map(|i| i as f32),
+            [x1, y, s1, t].map(|i| i as f32),
+        );
+        for q in [a, b] {
+            let mut p = v(q[0], q[1]);
+            p.st = Some([q[2], q[3]]);
+            s.vertex(&p);
+        }
+    }
+}
+
+fn generate(seed: u64, full: bool) -> Scene {
+    let mut g = Rng::new(
+        seed ^ if full {
+            0x5ce_9e5f_0001
+        } else {
+            0x5ce_9e5e_0002
+        },
+    );
+    let mut s = S::new("");
+    let mut desc = String::new();
+    let (bytes, fmt) = if g.chance(30) { (2, FMT16) } else { (4, FMT32) };
+    s.colour_format(fmt);
+    desc += &format!("{}-bit colour", bytes * 8);
+
+    // Buffers: stage 2 draws over an empty or noisy screen and depth buffer.
+    let fill = g.pick(&[
+        Fill::Zero,
+        Fill::Noise,
+        Fill::Word(0xffff_ffff),
+        Fill::Word(0x8080_8080),
+    ]);
+    fill_tile(&mut s, &mut g, SCREEN, fill);
+    let dfmt = [FMT_DEPTH24, FMT_DEPTH16, 0][g.weighted(&[50, 35, 15])];
+
+    let mut m = 0;
+    let test = g.chance(80);
+    if test {
+        m |= mode::DEPTH_TEST;
+    }
+    if g.chance(80) {
+        m |= mode::DEPTH_WRITE;
+    }
+    if g.chance(60) {
+        m |= mode::SMOOTH;
+    }
+    if g.chance(5) {
+        m |= mode::COLOUR_DISCARD;
+    }
+    let func = if g.chance(2) {
+        g.pick(&[0, 2])
+    } else {
+        g.pick(&[1, 1, 3, 3, 3, 4, 6, 7, 7, 7, 5])
+    };
+    // Start the depth buffer where the test can pass: far for "less", near for "greater".
+    let far = Fill::Word(0x00ff_ffff);
+    let dfill = match func {
+        1 | 3 => g.pick(&[Fill::Noise, far, far]),
+        4 | 6 => g.pick(&[Fill::Noise, Fill::Zero, Fill::Zero]),
+        _ => g.pick(&[Fill::Noise, Fill::Zero, far]),
+    };
+    fill_tile(&mut s, &mut g, DEPTH, dfill);
+    s.depth(dfmt, func);
+    desc += &format!(", depth {dfmt:#x} func {func}");
+
+    // Features of the later stages.
+    let mut feat = Features::default();
+    let mut xfer = false;
+    if full {
+        feat = Features {
+            lit: g.chance(35),
+            fog: g.chance(30),
+            sum: g.chance(20),
+            tex: g.chance(35),
+        };
+        if g.chance(15) {
+            m |= mode::COLOUR_TEST;
+            desc += ", alpha test";
+            let comp = g.pick(&[8, 15, 1, 2, 4]);
+            let func = if g.chance(10) {
+                g.below(8)
+            } else {
+                g.pick(&[3, 5, 6, 7, 7])
+            };
+            s.put(H_KEY, &[comp << 28 | func << 25, g.below(0x90)]);
+        }
+        if g.chance(20) {
+            m |= mode::BLEND;
+            desc += ", blend";
+            let (dst, src, eq) = (g.below(12), 1 + g.below(12), g.below(5));
+            s.put(H_BLEND, &[dst << 28 | src << 24 | eq << 20, g.u32()]);
+        }
+        if g.chance(15) {
+            m |= mode::LOGIC_OP;
+            desc += ", logic op";
+            s.put(H_LOGIC, &[g.below(16) << 28]);
+        }
+        if g.chance(15) {
+            m |= mode::COLOUR_MASK;
+            desc += ", colour mask";
+            s.put(H_MASK, &[g.u32() | 0x0101_0101]);
+        }
+        if g.chance(25) {
+            m |= mode::STENCIL_TEST;
+            desc += ", stencil";
+            let ops = (g.below(6) << 20) | (g.below(6) << 24) | (g.below(6) << 28);
+            let func = if g.chance(50) { 7 } else { g.below(8) };
+            let word = g.below(256) | g.below(256) << 8 | func << 16 | ops;
+            s.put(H_STENCIL, &[word, g.below(256)]);
+        }
+        if feat.fog {
+            m |= mode::FOG;
+            s.put(H_FOG_COLOUR, &[g.u32() & 0xffff_ff00]);
+        }
+        if feat.sum {
+            m |= mode::SECOND_COLOUR;
+        }
+        if feat.tex {
+            m |= mode::TEXTURE;
+            texture_state(&mut g, &mut s);
+        }
+        if feat.lit {
+            let lights = g.below(16);
+            light_state(&mut g, &mut s, lights);
+        }
+        xfer = g.chance(40);
+        desc += &format!(
+            ", lit {} fog {} sum {} tex {} xfer {}",
+            feat.lit as u8, feat.fog as u8, feat.sum as u8, feat.tex as u8, xfer as u8
+        );
+    }
+    s.mode(m);
+
+    // The window: scissor, origin and the window clip rectangles.
+    if g.chance(25) {
+        let (x, y) = (g.int(-5, 30), g.int(-5, 30));
+        let (w, h) = (g.int(70, 150), g.int(70, 150));
+        s.put(
+            H_SCISSOR,
+            &[
+                (y as u32 & 0xffff) << 16 | (x as u32 & 0xffff),
+                ((y + h) as u32 & 0xffff) << 16 | ((x + w) as u32 & 0xffff),
+            ],
+        );
+        desc += ", scissor";
+    }
+    if g.chance(20) {
+        let (x, y) = (g.int(0, 24), g.int(0, 24));
+        s.put(H_ORIGIN, &[(y as u32) << 16 | x as u32]);
+        desc += ", origin";
+    }
+    if g.chance(15) {
+        let mut clip = [0u32; 11];
+        let rects = g.int(1, 3);
+        for j in 0..rects as usize {
+            let (x, y) = (g.int(0, 30), g.int(0, 30));
+            clip[0] |= 1 << (27 + j);
+            clip[1 + 2 * j] = (y as u32) << 16 | x as u32;
+            clip[2 + 2 * j] = ((y + g.int(70, 140)) as u32) << 16 | (x + g.int(70, 140)) as u32;
+        }
+        s.put(H_CLIP, &clip);
+        desc += ", window clip";
+    }
+
+    // The transform.
+    let (width, height) = (g.float(40.0, 160.0), g.float(40.0, 160.0));
+    let vp = [
+        width / 2.0,
+        -height / 2.0,
+        0.5,
+        width / 2.0 + 0.492,
+        height / 2.0 + 0.508,
+        0.5,
+    ];
+    let flags = [WINDOW, MODE10, MODE11][g.weighted(&[40, 30, 30])];
+    let mut xf = Xform {
+        flags,
+        viewport: vp,
+        axis: None,
+        general: false,
+    };
+    if flags != WINDOW {
+        s.viewport(vp);
+    }
+    if flags == MODE11 {
+        let sc = [
+            g.pick(&[1.0, 0.5, 2.0, -1.0]),
+            g.pick(&[1.0, 0.5, -2.0]),
+            g.pick(&[1.0, 0.5]),
+        ];
+        let tr = [g.float(-0.3, 0.3), g.float(-0.3, 0.3), g.float(-0.2, 0.2)];
+        let mut mvp = [0.0f32; 16];
+        if g.chance(70) {
+            mvp[0] = sc[0];
+            mvp[5] = sc[1];
+            mvp[10] = sc[2];
+            mvp[15] = 1.0;
+            (mvp[3], mvp[7], mvp[11]) = (tr[0], tr[1], tr[2]);
+            xf.axis = Some((sc, tr));
+        } else {
+            let (th, k) = (g.float(0.0, std::f32::consts::TAU), g.float(0.5, 1.5));
+            let (c, sn) = (th.cos() * k, th.sin() * k);
+            mvp[0] = c;
+            mvp[1] = -sn;
+            mvp[4] = sn;
+            mvp[5] = c;
+            mvp[10] = 0.5;
+            (mvp[3], mvp[7], mvp[11]) = (tr[0], tr[1], tr[2]);
+            mvp[14] = g.float(-0.5, 0.5);
+            mvp[15] = 1.0;
+            xf.general = true;
+        }
+        if g.chance(8) {
+            mvp.iter_mut().for_each(|m| *m = g.float(-1.0, 1.0));
+            xf.axis = None;
+            xf.general = true;
+        }
+        s.mvp(mvp);
+    }
+    s.put(H_FLAGS, &[flags]);
+    desc += &format!(", draw flags {flags:#x}");
+    s.colour(g.u32());
+
+    // The primitives.
+    let batches = g.int(2, 8);
+    let mut words_left = MAX_WORDS - s.p.len() - 200;
+    for _ in 0..batches {
+        let ty =
+            [TRIANGLES, STRIP, FAN, LINES, LINE_STRIP, POINT][g.weighted(&[60, 12, 8, 7, 7, 6])];
+        let mut word = ty;
+        if ty == TRIANGLES || ty == STRIP || ty == FAN {
+            word |= g.pick(&[0, CCW])
+                | [0, CULL_FRONT, CULL_BACK, CULL_FRONT | CULL_BACK][g.weighted(&[80, 9, 9, 2])];
+        } else if g.chance(97) {
+            word |= 0x8000;
+        }
+        s.prim(word);
+        let n = match ty {
+            TRIANGLES => 3 * g.int(2, 6),
+            STRIP | FAN => g.int(3, 7),
+            LINES => 2 * g.int(1, 4),
+            LINE_STRIP => g.int(2, 5),
+            _ => g.int(1, 5),
+        } as usize;
+        let style = g.weighted(&[45, 8, 5, 6, 10, 8, 6]);
+        let pts = points(&mut g, style, n);
+        let bad_w = g.chance(4);
+        for (i, (x, y)) in pts.into_iter().enumerate() {
+            let z = if g.chance(50) {
+                boundary_z(&mut g)
+            } else {
+                g.float(0.0, 1.0)
+            };
+            let mut vtx = xf.vertex(&mut g, x, y, z);
+            if bad_w && i == 1 && flags == MODE10 {
+                vtx.w = Some(g.pick(&[0.0, -1.0, f32::NAN]));
+            }
+            if g.chance(70) {
+                vtx.c = Some(colour4(&mut g));
+            }
+            if feat.lit {
+                vtx.n = Some([g.float(-1.0, 1.0), g.float(-1.0, 1.0), g.float(-1.0, 1.0)]);
+            }
+            if feat.fog {
+                vtx.fog = Some(g.below(256));
+            }
+            if feat.sum {
+                vtx.sec = Some(g.u32() & 0xffff_ff00);
+            }
+            if feat.tex {
+                vtx.st = Some([g.float(-1.5, 2.5), g.float(-1.5, 2.5)]);
+            }
+            if g.chance(20) {
+                vtx.z = None;
+            }
+            if words_left < 40 {
+                break;
+            }
+            words_left -= 14;
+            s.vertex(&vtx);
+        }
+    }
+    if xfer {
+        transfer(&mut g, &mut s, fmt);
+    }
+    s.meta = format!(
+        "{} seed {seed}: {desc}",
+        if full { "full" } else { "random" }
+    );
+    s.finish()
+}
+
+/// A random scene of the stage 2 features: unlit triangles, lines and points.
+pub fn random_scene(seed: u64) -> Scene {
+    generate(seed, false)
+}
+
+/// A random scene that also uses lighting, fog, the fragment stages,
+/// textures and pixel transfers.
+pub fn random_scene_full(seed: u64) -> Scene {
+    generate(seed, true)
+}
+
+const WHITE: [f32; 4] = [1.0; 4];
+/// The colour of most pinning triangles: no channel is 0, 1 or a round number.
+const TINT: [f32; 4] = [0.8, 0.4, 0.2, 0.9];
+
+/// A pinning scene on a 32-bit screen, window coordinates, under `mode`.
+fn pin(meta: &str, fmt: u32, m: u32) -> S {
+    let mut s = S::new(meta);
+    s.colour_format(fmt);
+    s.mode(m);
+    s
+}
+
+/// `n` words of fixed noise from `seed`.
+fn noise(seed: u64, n: usize) -> Vec<u32> {
+    let mut g = Rng::new(seed);
+    (0..n).map(|_| g.u32()).collect()
+}
+
+/// A right triangle `size` across with its corner at (x, y), all vertices at depth `z`.
+fn corner(x: f32, y: f32, size: f32, z: f32, c: [f32; 4]) -> [V; 3] {
+    let p = |x, y| V {
+        z: Some(z),
+        ..vc(x, y, c)
+    };
+    [p(x, y), p(x + size, y), p(x, y + size)]
+}
+
+fn top_left() -> Scene {
+    // The top-left rule on edges through pixel centres: a pixel on a shared edge is drawn once (xor).
+    let mut s = pin(
+        "pin top-left: shared edges on pixel centres, rendering-engine.rst 3D drawing, 9a5e9ab7032",
+        FMT32,
+        mode::LOGIC_OP,
+    );
+    s.put(H_LOGIC, &[6 << 28]);
+    s.colour(0x1122_3344);
+    for (a, b, c, d) in [
+        ((5, 5), (21, 5), (21, 17), (5, 17)),
+        ((30, 5), (46, 5), (46, 17), (30, 17)),
+        ((60, 5), (70, 5), (70, 15), (60, 15)),
+    ] {
+        let p = |(x, y): (i32, i32)| v(x as f32, y as f32);
+        s.triangle(0, [p(a), p(b), p(c)]);
+        // The second half runs the other diagonal, or the same one.
+        s.triangle(0, [p(a), p(c), p(d)]);
+    }
+    // Two thin triangles, one pixel high and one wide, meeting along a vertical edge.
+    s.triangle(0, [v(5.0, 30.0), v(12.0, 30.0), v(5.0, 31.0)]);
+    s.triangle(0, [v(12.0, 30.0), v(12.0, 31.0), v(5.0, 31.0)]);
+    s.finish()
+}
+
+fn snapping() -> Scene {
+    // Vertices at 1/128 snap to 1/64 half up: one float step either side moves the covered columns.
+    let mut s = pin(
+        "pin 1/64 snapping: x or y at n/64 + 1/128 and a float step either side, draw3d.rs snap",
+        FMT32,
+        0,
+    );
+    let at = 5.0 + 0.5 / 64.0;
+    for (k, step) in [-1, 0, 1].into_iter().enumerate() {
+        let (x, o) = (nudge(at, step), 20.0 * k as f32);
+        s.triangle(
+            0,
+            [
+                vc(x + o, 2.0, TINT),
+                vc(x + o + 10.0, 2.0, TINT),
+                vc(x + o, 12.0, TINT),
+            ],
+        );
+        let y = nudge(at, step);
+        s.triangle(
+            0,
+            [
+                vc(2.0 + o, y + 30.0, TINT),
+                vc(12.0 + o, y + 30.0, TINT),
+                vc(2.0 + o, y + 40.0, TINT),
+            ],
+        );
+        s.triangle(
+            0,
+            [
+                vc(x + o, 60.0, TINT),
+                vc(x + o + 10.0, 60.0, TINT),
+                vc(x + o + 10.0, 70.0, TINT),
+            ],
+        );
+    }
+    s.finish()
+}
+
+fn depth_codes() -> Vec<Scene> {
+    // 16-bit depth is a three-bit exponent code compared as a code; each triangle sits beside a band edge.
+    let mut s = pin(
+        "pin 16-bit depth code bands, rendering-engine.rst 3D drawing, 789021d283c",
+        FMT32,
+        mode::DEPTH_TEST | mode::DEPTH_WRITE,
+    );
+    s.depth(FMT_DEPTH16, 7);
+    s.write_words(DEPTH, &vec![0xffff_ffff; 16384]);
+    let exact = |linear: u32| (f64::from(linear) * 16384.0 / 1_073_741_823.0) as f32;
+    let mut zs = Vec::new();
+    for t in [0x8000u32, 0xc000, 0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00] {
+        zs.extend([exact(t - 1), exact(t), nudge(exact(t), -1)]);
+    }
+    for (i, z) in zs.into_iter().enumerate() {
+        let (cx, cy) = ((i % 6) as f32 * 20.0 + 4.0, (i / 6) as f32 * 20.0 + 4.0);
+        s.triangle(0, corner(cx, cy, 8.0, z, TINT));
+    }
+    // 24-bit depth is z * 0x3fffffff >> 6; the stencil byte of the word stays.
+    let mut t = pin(
+        "pin 24-bit depth word: z * 0x3fffffff >> 6 keeps the stencil byte, a56ac23a6f8",
+        FMT32,
+        mode::DEPTH_TEST | mode::DEPTH_WRITE,
+    );
+    t.depth(FMT_DEPTH24, 7);
+    t.write_words(DEPTH, &vec![0xab12_3456; 16384]);
+    let zs = [
+        0.0,
+        1.0,
+        nudge(1.0, -1),
+        1.0 / 16_777_216.0,
+        0.5,
+        nudge(0.5, -1),
+        nudge(0.5, 1),
+        0.25,
+        0.75,
+        -0.5,
+        1.5,
+    ];
+    for (i, z) in zs.into_iter().enumerate() {
+        let (cx, cy) = ((i % 6) as f32 * 20.0 + 4.0, (i / 6) as f32 * 20.0 + 4.0);
+        t.triangle(0, corner(cx, cy, 8.0, z, TINT));
+    }
+    vec![s.finish(), t.finish()]
+}
+
+fn depth_functions() -> Scene {
+    // Every depth function against a stored value below, at and above the fragment.
+    let mut s = pin(
+        "pin depth functions 0..7 against three stored depths, tests/depth.rs",
+        FMT32,
+        mode::DEPTH_TEST | mode::DEPTH_WRITE,
+    );
+    let frag = (0.25f64 * 1_073_741_823.0) as u32 >> 6;
+    for (i, stored) in [frag - 1000, frag, frag + 1000].into_iter().enumerate() {
+        for func in 0..8 {
+            let (x, y) = (func as usize * 12, i * 12);
+            for py in 0..12 {
+                s.write_words(DEPTH + ((y + py) * 512 + x * 4) as u64, &[stored; 12]);
+            }
+            s.depth(FMT_DEPTH24, func);
+            s.triangle(0, corner(x as f32 - 1.0, y as f32 - 1.0, 12.0, 0.25, TINT));
+        }
+    }
+    s.finish()
+}
+
+fn origin_clip() -> Scene {
+    // Pixels left of x 0 or above y 0 are cut at the buffer origin, whatever the vertices say.
+    let mut s = pin("pin clip at the window origin: triangles over the buffer's left and top edges, rendering-engine.rst 3D drawing", FMT32, 0);
+    s.triangle(
+        0,
+        [
+            vc(-10.0, -10.0, TINT),
+            vc(30.0, -10.0, TINT),
+            vc(-10.0, 30.0, TINT),
+        ],
+    );
+    s.triangle(
+        0,
+        [
+            vc(40.0, -3000.0, TINT),
+            vc(60.0, -3000.0, TINT),
+            vc(50.0, 20.0, TINT),
+        ],
+    );
+    s.triangle(
+        0,
+        [
+            vc(-3000.0, 40.0, TINT),
+            vc(-3000.0, 60.0, TINT),
+            vc(20.0, 50.0, TINT),
+        ],
+    );
+    s.finish()
+}
+
+fn scissor_origin() -> Scene {
+    // The scissor box is in driver space before the origin: it moves with it.
+    let mut s = pin(
+        "pin scissor moves with the window origin, e3eb6f661ed and 9440e38b66c",
+        FMT32,
+        0,
+    );
+    s.put(H_SCISSOR, &[4 << 16 | 4, 20 << 16 | 20]);
+    s.put(H_ORIGIN, &[6 << 16 | 10]);
+    s.triangle(
+        0,
+        [vc(0.0, 0.0, TINT), vc(80.0, 0.0, TINT), vc(0.0, 80.0, TINT)],
+    );
+    // And the window clip rectangle is in buffer coordinates, after the origin.
+    let mut clip = [0u32; 11];
+    clip[0] = 1 << 27;
+    (clip[1], clip[2]) = (9 << 16 | 14, 20 << 16 | 30);
+    s.put(H_CLIP, &clip);
+    s.triangle(
+        0,
+        [
+            vc(0.0, 20.0, WHITE),
+            vc(80.0, 20.0, WHITE),
+            vc(0.0, 100.0, WHITE),
+        ],
+    );
+    s.finish()
+}
+
+fn mode10() -> Scene {
+    // Draw flags 10: clip coordinates divided by w, then the viewport, the origin after.
+    let mut s = pin("pin draw flags 10: clip coordinates under the viewport, w in the packet, rendering-engine.rst 3D drawing", FMT32, mode::DEPTH_TEST | mode::DEPTH_WRITE);
+    s.depth(FMT_DEPTH24, 3);
+    s.viewport([32.0, -32.0, 0.5, 32.492, 32.508, 0.5]);
+    s.put(H_FLAGS, &[MODE10]);
+    s.write_words(DEPTH, &vec![0x00ff_ffff; 16384]);
+    for (i, w) in [1.0f32, 2.0, 0.5, 4.0].into_iter().enumerate() {
+        let o = 0.2 * i as f32 - 0.4;
+        let p = |x: f32, y: f32, z: f32| V {
+            w: Some(w),
+            z: Some(z * w),
+            ..vc(x * w, y * w, TINT)
+        };
+        s.triangle(
+            0,
+            [
+                p(o, o, 0.1),
+                p(o + 0.6, o, 0.1),
+                p(o, o + 0.6, 0.1 * i as f32),
+            ],
+        );
+    }
+    s.finish()
+}
+
+fn mode11_rows() -> Scene {
+    // Draw flags 11: matrix word 4i + k multiplies component k into clip coordinate i; not by columns.
+    let mut s = pin(
+        "pin draw flags 11: row-by-row matrix, 91d1a50d89f",
+        FMT32,
+        mode::DEPTH_TEST | mode::DEPTH_WRITE,
+    );
+    s.depth(FMT_DEPTH24, 7);
+    s.viewport([32.0, -32.0, 0.5, 32.0, 32.0, 0.5]);
+    s.put(H_FLAGS, &[MODE11]);
+    #[rustfmt::skip]
+    s.mvp([
+        0.5, 0.125, 0.0, 0.25,
+        -0.0625, 0.5, 0.0, -0.25,
+        0.0, 0.0, 0.5, 0.125,
+        0.0, 0.0, 0.25, 1.0,
+    ]);
+    let o = |x, y, z| V {
+        z: Some(z),
+        ..vc(x, y, TINT)
+    };
+    s.triangle(
+        0,
+        [o(-1.0, -1.0, 0.0), o(1.0, -1.0, 0.5), o(-1.0, 1.0, -0.5)],
+    );
+    s.triangle(0, [o(0.0, 0.0, 0.0), o(1.0, 1.0, 0.0), o(1.0, -1.0, 1.0)]);
+    s.finish()
+}
+
+fn w_rejects() -> Scene {
+    // A vertex with w at or below 0, or not a number, rejects its whole triangle.
+    let mut s = pin(
+        "pin w <= 0: the triangle is dropped, not clipped, e3eb6f661ed",
+        FMT32,
+        0,
+    );
+    s.viewport([16.0, -16.0, 1.0, 16.0, 16.0, 0.0]);
+    s.put(H_FLAGS, &[MODE10]);
+    let ws = [1.0, 0.0, -1.0, f32::NAN, f32::INFINITY, 1e-30, 1e30];
+    for (i, bad) in ws.into_iter().enumerate() {
+        let o = (i % 4) as f32 * 0.45 - 0.9;
+        let y = (i / 4) as f32 * 0.9 - 0.9;
+        let p = |x: f32, y: f32, w: f32| V {
+            w: Some(w),
+            ..vc(x * w, y * w, TINT)
+        };
+        s.triangle(0, [p(o, y, 1.0), p(o + 0.35, y, bad), p(o, y + 0.35, 1.0)]);
+    }
+    s.finish()
+}
+
+fn mirrored_cull() -> Scene {
+    // Culling follows the window winding: a mirroring matrix turns a front face into a back face.
+    let mut s = pin(
+        "pin back-face culling with a mirrored matrix, e3eb6f661ed",
+        FMT32,
+        0,
+    );
+    s.viewport([32.0, -32.0, 1.0, 32.0, 32.0, 0.0]);
+    s.put(H_FLAGS, &[MODE11]);
+    let tri = |x: f32, y: f32| [vc(x, y, TINT), vc(x + 0.3, y, TINT), vc(x, y + 0.3, TINT)];
+    for (i, sx) in [1.0f32, -1.0].into_iter().enumerate() {
+        #[rustfmt::skip]
+        s.mvp([
+            sx, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ]);
+        for (j, (face, cull)) in [
+            (CCW, CULL_BACK),
+            (CCW, CULL_FRONT),
+            (0, CULL_BACK),
+            (0, CULL_FRONT),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = tri(-0.9 + 0.5 * j as f32, -0.6 + 0.8 * i as f32);
+            s.triangle(face | cull, t);
+        }
+    }
+    s.finish()
+}
+
+fn strips() -> Scene {
+    // Alternate triangles of a strip run the other way; a fan keeps its first vertex; flat takes the last.
+    let mut s = pin(
+        "pin strip and fan assembly with culling and flat colour, e3eb6f661ed",
+        FMT32,
+        0,
+    );
+    let pts = [
+        (4.0, 4.0),
+        (4.0, 24.0),
+        (24.0, 6.0),
+        (26.0, 28.0),
+        (44.0, 8.0),
+        (48.0, 30.0),
+    ];
+    let c = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0, 1.0],
+        [1.0, 0.0, 1.0, 1.0],
+    ];
+    for (ty, dy, m, cull) in [
+        (STRIP, 0.0, 0, 0),
+        (STRIP, 40.0, mode::SMOOTH, CULL_BACK | CCW),
+        (FAN, 80.0, 0, 0),
+        (FAN, 120.0, mode::SMOOTH, CULL_FRONT),
+    ] {
+        s.mode(m);
+        s.prim(ty | cull);
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            s.vertex(&vc(x, y + dy, c[i]));
+        }
+    }
+    s.finish()
+}
+
+fn shading() -> Scene {
+    // Smooth shading takes exact edge weights, half up per channel; flat takes the last vertex.
+    let mut s = pin(
+        "pin smooth and flat colour with edge weights, 9a5e9ab7032",
+        FMT32,
+        mode::SMOOTH,
+    );
+    let cs = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 0.5],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    for (i, m) in [mode::SMOOTH, 0].into_iter().enumerate() {
+        s.mode(m);
+        s.triangle(
+            0,
+            [
+                vc(4.0, 4.0 + 50.0 * i as f32, cs[0]),
+                vc(47.0, 4.0 + 50.0 * i as f32, cs[1]),
+                vc(4.0, 41.0 + 50.0 * i as f32, cs[2]),
+            ],
+        );
+    }
+    // Sixteen-bit colour keeps five bits a channel and one alpha bit.
+    s.colour_format(FMT16);
+    s.mode(mode::SMOOTH);
+    s.triangle(
+        0,
+        [
+            vc(60.0, 4.0, cs[0]),
+            vc(107.0, 4.0, cs[1]),
+            vc(60.0, 41.0, cs[2]),
+        ],
+    );
+    s.finish()
+}
+
+fn fog_bytes() -> Scene {
+    // The fog value is the driver's trunc(255 f) byte; the engine blends by it, rounding to the nearest byte.
+    let mut s = pin("pin fog: value byte blends towards the fog colour, 0e1f713a432 and cobalt opengl-depth-stencil-fog.md", FMT32, mode::FOG);
+    s.put(H_FOG_COLOUR, &[0x8080_9900]);
+    for (i, f) in [0u32, 1, 127, 128, 0xe5, 0xe6, 254, 255]
+        .into_iter()
+        .enumerate()
+    {
+        let (x, y) = ((i % 4) as f32 * 24.0 + 4.0, (i / 4) as f32 * 24.0 + 4.0);
+        let t = corner(x, y, 16.0, 0.0, [1.0, 0.5, 0.0, 0.5]);
+        s.prim(TRIANGLES);
+        s.vertices(&t.map(|p| V { fog: Some(f), ..p }));
+    }
+    // A fog value that varies across the triangle, with smooth shading.
+    s.mode(mode::FOG | mode::SMOOTH);
+    let t = corner(4.0, 60.0, 40.0, 0.0, [1.0, 0.0, 0.0, 0.5]);
+    s.prim(TRIANGLES);
+    s.vertices(&[
+        V {
+            fog: Some(0xe6),
+            ..t[0]
+        },
+        V {
+            fog: Some(0x99),
+            ..t[1]
+        },
+        V {
+            fog: Some(0x33),
+            ..t[2]
+        },
+    ]);
+    s.finish()
+}
+
+fn colour_sum() -> Scene {
+    // The secondary colour adds to red, green and blue, saturating; alpha is the colour's.
+    let mut s = pin(
+        "pin colour sum: secondary colour added, saturating, after the colour, 0e1f713a432",
+        FMT32,
+        mode::SECOND_COLOUR | mode::SMOOTH,
+    );
+    let c = [0.5, 0.5, 0.5, 0.5];
+    let t = corner(4.0, 4.0, 40.0, 0.0, c);
+    s.prim(TRIANGLES);
+    s.vertices(&[
+        V {
+            sec: Some(0x80c0_007f),
+            ..t[0]
+        },
+        V {
+            sec: Some(0xff40_0000),
+            ..t[1]
+        },
+        V {
+            sec: Some(0x0040_ff00),
+            ..t[2]
+        },
+    ]);
+    s.finish()
+}
+
+fn alpha_test() -> Scene {
+    // The alpha test compares the fragment's alpha byte, after fog, with the reference.
+    let mut s = pin(
+        "pin alpha test functions against the reference, 0e1f713a432",
+        FMT32,
+        mode::COLOUR_TEST,
+    );
+    for func in 0..8u32 {
+        for (j, reference) in [0x7fu32, 0x80, 0x81].into_iter().enumerate() {
+            s.put(H_KEY, &[8 << 28 | func << 25, reference]);
+            let (x, y) = (func as f32 * 12.0 + 2.0, j as f32 * 12.0 + 2.0);
+            s.triangle(0, corner(x, y, 10.0, 0.0, [1.0, 0.0, 0.0, 0.5]));
+        }
+    }
+    s.finish()
+}
+
+fn blend_codes() -> Scene {
+    // The blend factor and equation codes over a fixed destination, each in its own triangle.
+    let mut s = pin(
+        "pin blend factors and equations, b35ccda6627",
+        FMT32,
+        mode::BLEND,
+    );
+    s.write_words(SCREEN, &vec![0x40a0_c0e0; 16384]);
+    let mut at = 0;
+    let mut cell = |s: &mut S, word: u32| {
+        s.put(H_BLEND, &[word, 0x1020_3040]);
+        let (x, y) = ((at % 8) as f32 * 14.0 + 2.0, (at / 8) as f32 * 14.0 + 2.0);
+        at += 1;
+        s.triangle(0, corner(x, y, 12.0, 0.0, [0.8, 0.4, 0.2, 0.5]));
+    };
+    for src in 0..13u32 {
+        cell(&mut s, 3 << 28 | src << 24);
+    }
+    for dst in 0..12u32 {
+        cell(&mut s, dst << 28 | 4 << 24);
+    }
+    for eq in 0..5u32 {
+        cell(&mut s, 5 << 28 | 4 << 24 | eq << 20);
+    }
+    // Codes beyond the tables are logged once and read as one and add.
+    cell(&mut s, 15 << 28 | 15 << 24 | 7 << 20);
+    s.finish()
+}
+
+fn logic_ops() -> Scene {
+    // The sixteen logic operations over noise, applied to the whole word including alpha.
+    let mut s = pin(
+        "pin logic operations 0..15, b35ccda6627",
+        FMT32,
+        mode::LOGIC_OP,
+    );
+    s.write_words(SCREEN, &noise(0x10c1c, 16384));
+    for op in 0..16u32 {
+        s.put(H_LOGIC, &[op << 28]);
+        let (x, y) = ((op % 8) as f32 * 14.0 + 2.0, (op / 8) as f32 * 14.0 + 2.0);
+        s.triangle(0, corner(x, y, 12.0, 0.0, [0.6, 0.3, 0.9, 0.5]));
+    }
+    s.finish()
+}
+
+fn colour_mask() -> Vec<Scene> {
+    // A pixel bit where the mask is clear keeps the buffer; at 16 bits bit 0 (alpha) is never in the mask.
+    let mut out = Vec::new();
+    for (fmt, what) in [(FMT32, "32-bit"), (FMT16, "16-bit")] {
+        let mut s = pin(
+            &format!("pin {what} colour mask keeps the buffer's clear bits, b35ccda6627"),
+            fmt,
+            mode::COLOUR_MASK,
+        );
+        s.write_words(SCREEN, &noise(0xc010, 16384));
+        for (i, mask) in [0xff00_0000u32, 0x00ff_00ff, 0xffff_fffe, 0xffff_ffff, 0]
+            .into_iter()
+            .enumerate()
+        {
+            s.put(H_MASK, &[mask]);
+            s.triangle(0, corner(2.0 + 14.0 * i as f32, 2.0, 12.0, 0.0, WHITE));
+        }
+        out.push(s.finish());
+    }
+    out
+}
+
+fn stencil_words() -> Scene {
+    // The stencil byte is the top byte of the 24-bit depth word: each operation, under a write mask.
+    let mut s = pin(
+        "pin stencil operations and write mask on the packed depth word, a56ac23a6f8",
+        FMT32,
+        mode::STENCIL_TEST | mode::DEPTH_TEST | mode::DEPTH_WRITE,
+    );
+    s.depth(FMT_DEPTH24, 3);
+    s.write_words(DEPTH, &noise(0x57e9c11, 16384));
+    for op in 0..6u32 {
+        for (j, (func, wmask)) in [(7u32, 0xffu32), (2, 0x0f), (4, 0xff)]
+            .into_iter()
+            .enumerate()
+        {
+            let word = 0x5a
+                | 0xf0 << 8
+                | func << 16
+                | op << 20
+                | ((op + 1) % 6) << 24
+                | ((op + 2) % 6) << 28;
+            s.put(H_STENCIL, &[word, wmask]);
+            s.triangle(
+                0,
+                corner(
+                    2.0 + 14.0 * op as f32,
+                    2.0 + 14.0 * j as f32,
+                    12.0,
+                    0.5,
+                    TINT,
+                ),
+            );
+        }
+    }
+    s.finish()
+}
+
+fn eight_bit() -> Scene {
+    // A 3D draw into an 8-bit buffer is logged and draws nothing.
+    let mut s = pin(
+        "pin 3D draw into an 8-bit buffer: nothing drawn, logged, rendering-engine.rst 3D drawing",
+        FMT8,
+        0,
+    );
+    s.triangle(
+        0,
+        [vc(4.0, 4.0, TINT), vc(30.0, 4.0, TINT), vc(4.0, 30.0, TINT)],
+    );
+    s.finish()
+}
+
+fn points_lines() -> Scene {
+    // A point is the pixel its vertex rounds to; a line is one pixel wide with both ends.
+    let mut s = pin(
+        "pin points and one-pixel lines: rounding and end pixels, a87463bf22a",
+        FMT32,
+        mode::SMOOTH,
+    );
+    s.prim(POINT);
+    for (x, y) in [
+        (5.4, 6.5),
+        (7.5, 6.5),
+        (9.49, 6.51),
+        (-0.4, 3.0),
+        (20.0, 20.0),
+    ] {
+        s.vertex(&vc(x, y, TINT));
+    }
+    s.prim(LINES);
+    for (a, b) in [
+        ((2.0, 12.0), (30.0, 12.0)),
+        ((2.0, 14.0), (30.0, 22.0)),
+        ((40.0, 12.0), (42.0, 40.0)),
+        ((60.0, 40.0), (50.0, 12.0)),
+        ((70.0, 12.0), (70.0, 12.0)),
+    ] {
+        s.vertex(&vc(a.0, a.1, [1.0, 0.0, 0.0, 1.0]));
+        s.vertex(&vc(b.0, b.1, [0.0, 0.0, 1.0, 1.0]));
+    }
+    s.prim(LINE_STRIP);
+    for (x, y) in [(80.0, 10.0), (100.0, 20.0), (80.0, 30.0), (100.0, 40.0)] {
+        s.vertex(&vc(x, y, TINT));
+    }
+    s.finish()
+}
+
+fn rejects() -> Scene {
+    // No area, beyond 32768 pixels, or far from the screen: nothing is drawn and the engine goes on.
+    let mut s = pin(
+        "pin rejects: zero area, huge coordinates, e3eb6f661ed",
+        FMT32,
+        0,
+    );
+    s.triangle(
+        0,
+        [vc(2.0, 5.0, TINT), vc(6.0, 5.0, TINT), vc(10.0, 5.0, TINT)],
+    );
+    s.triangle(
+        0,
+        [
+            vc(0.0, 0.0, TINT),
+            vc(1.0e9, 0.0, TINT),
+            vc(0.0, 1.0e9, TINT),
+        ],
+    );
+    s.triangle(
+        0,
+        [
+            vc(0.0, 0.0, TINT),
+            vc(32769.0, 0.0, TINT),
+            vc(0.0, 20.0, TINT),
+        ],
+    );
+    s.triangle(
+        0,
+        [vc(8.0, 8.0, TINT), vc(40.0, 8.0, TINT), vc(8.0, 40.0, TINT)],
+    );
+    s.finish()
+}
+
+fn beyond_tiles() -> Scene {
+    // A draw that runs past the buffer's last tile stores what the tiles back and logs a guest error.
+    let mut s = pin("pin draw past the screen's last tile column and row: backed pixels stored, guest error logged", FMT32, 0);
+    s.triangle(
+        0,
+        [
+            vc(300.0, 10.0, TINT),
+            vc(500.0, 10.0, TINT),
+            vc(300.0, 40.0, TINT),
+        ],
+    );
+    s.triangle(
+        0,
+        [
+            vc(10.0, 1000.0, TINT),
+            vc(60.0, 1000.0, TINT),
+            vc(10.0, 1100.0, TINT),
+        ],
+    );
+    s.finish()
+}
+
+fn lit() -> Scene {
+    // Lighting: a key light, two-sided, the host colour added; a front and a back facing triangle.
+    let mut s = pin(
+        "pin lighting: ambient, diffuse, specular, two-sided back material, ef3a39c02d0",
+        FMT32,
+        0,
+    );
+    s.put(H_NMAT, &fls([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+    s.put(
+        H_LIGHT_MODE,
+        &[LIGHTING | SPECULAR | NORMALISE | 1 << 27 | 1 << 28 | TWO_SIDED],
+    );
+    s.put(H_SCENE, &fls([0.1, 0.1, 0.1]));
+    for (e, ad, sp, amb, dif) in [
+        (
+            H_EMISSION_FRONT,
+            H_AMB_DIFF_FRONT,
+            H_SPEC_FRONT,
+            [0.2, 0.4, 0.6],
+            [0.5, 0.25, 0.125, 1.0],
+        ),
+        (
+            H_EMISSION_BACK,
+            H_AMB_DIFF_BACK,
+            H_SPEC_BACK,
+            [0.1, 0.1, 0.1],
+            [0.0, 0.5, 0.0, 0.75],
+        ),
+    ] {
+        s.put(e, &fls([0.0; 3]));
+        s.put(
+            ad,
+            &fls([amb[0], amb[1], amb[2], dif[0], dif[1], dif[2], dif[3]]),
+        );
+        s.put(sp, &fls([1.0, 1.0, 1.0, 10.0]));
+    }
+    s.put(H_LIGHT_VEC, &fls([0.0, 0.0, 1.0, 0.6, 0.0, 0.8]));
+    s.put(
+        H_LIGHT_COL,
+        &fls([0.1, 0.1, 0.1, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5]),
+    );
+    s.put(H_LIGHT_SCALAR, &[fl(1.0)]);
+    s.put(H_LIGHT_VEC | 1, &fls([0.0, 0.0, -1.0, 0.0, 0.0, -1.0]));
+    s.put(
+        H_LIGHT_COL | 1,
+        &fls([0.0, 0.0, 0.0, 0.2, 0.6, 0.2, 0.0, 0.0, 0.0]),
+    );
+    s.put(H_LIGHT_SCALAR | 1, &[fl(1.0)]);
+    s.mode(mode::DEPTH_TEST);
+    let n = Some([0.0, 0.0, 1.0]);
+    let p = |x: f32, y: f32| V {
+        n,
+        z: Some(0.5),
+        ..v(x, y)
+    };
+    s.depth(FMT_DEPTH24, 7);
+    s.triangle(0, [p(4.0, 4.0), p(50.0, 10.0), p(10.0, 50.0)]);
+    s.triangle(0, [p(54.0, 4.0), p(64.0, 50.0), p(100.0, 10.0)]);
+    s.finish()
+}
+
+/// The 4 by 4 texture of the sampling pinning scenes: type 4 texels from row 24 of the tile.
+fn texture4(s: &mut S) {
+    let texels: Vec<u32> = (0..16u32)
+        .map(|n| {
+            let r = (20 * n + 10) & 255;
+            r << 24 | (255 - r) << 16 | ((3 * r) & 255) << 8 | (0x80 + n)
+        })
+        .collect();
+    for (y, row) in texels.chunks(4).enumerate() {
+        s.write_words(TEXTURE + (24 + y as u64) * 128, row);
+    }
+}
+
+fn textured(s: &mut S, tex: [u32; 4], env: [u32; 2], x: f32, y: f32, size: f32, st: [[f32; 2]; 3]) {
+    s.put(H_TEX, &tex);
+    s.put(H_ENV, &env);
+    let c = [0.9, 0.7, 0.5, 0.8];
+    let t = corner(x, y, size, 0.0, c);
+    s.prim(TRIANGLES);
+    s.vertices(&[
+        V {
+            st: Some(st[0]),
+            ..t[0]
+        },
+        V {
+            st: Some(st[1]),
+            ..t[1]
+        },
+        V {
+            st: Some(st[2]),
+            ..t[2]
+        },
+    ]);
+}
+
+const TEX4: u32 = FMT32 | (TEXTURE_ID as u32) << 19;
+const REPLACE: [u32; 2] = [3 << 29 | 1 << 25, 0];
+
+fn sampling() -> Vec<Scene> {
+    let words = |min: u32, mag: u32, wrap: u32, hi: u32| {
+        [
+            TEX4,
+            min << 29 | mag << 28 | wrap << 26 | wrap << 24 | 2 << 20 | 2 << 16,
+            hi << 28 | 3 << 21,
+            0x1122_3344,
+        ]
+    };
+    // Wrap modes and filters: s runs past the texture's edges both ways.
+    let mut a = pin(
+        "pin texture wrap (repeat, border, edge) by nearest and linear filters, c632bbd4158",
+        FMT32,
+        mode::TEXTURE,
+    );
+    texture4(&mut a);
+    for wrap in 0..3u32 {
+        for filter in 0..2u32 {
+            let (x, y) = (wrap as f32 * 20.0 + 2.0, filter as f32 * 20.0 + 2.0);
+            textured(
+                &mut a,
+                words(filter, filter, wrap, 0),
+                REPLACE,
+                x,
+                y,
+                16.0,
+                [[-0.5, 0.4], [1.5, 0.4], [-0.5, 0.4]],
+            );
+        }
+    }
+    // Environment functions on RGBA texels, with a blend colour.
+    let mut b = pin(
+        "pin texture environments: modulate, decal, blend, replace, add, c632bbd4158",
+        FMT32,
+        mode::TEXTURE,
+    );
+    texture4(&mut b);
+    for func in 0..5u32 {
+        let env = [func << 29 | 1 << 25, 0x4080_c0ff];
+        textured(
+            &mut b,
+            words(0, 0, 0, 0),
+            env,
+            func as f32 * 20.0 + 2.0,
+            2.0,
+            16.0,
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        );
+    }
+    // Perspective: w varies across the triangle under draw flags 10.
+    let mut c = pin(
+        "pin perspective-correct texture coordinates under draw flags 10, c632bbd4158",
+        FMT32,
+        mode::TEXTURE,
+    );
+    texture4(&mut c);
+    c.viewport([32.0, -32.0, 0.5, 32.0, 32.0, 0.5]);
+    c.put(H_FLAGS, &[MODE10]);
+    c.put(H_TEX, &words(1, 1, 0, 0));
+    c.put(H_ENV, &REPLACE);
+    c.prim(TRIANGLES);
+    for (x, y, w, s, t) in [
+        (-0.8, -0.8, 1.0, 0.0, 0.0),
+        (0.8, -0.8, 4.0, 1.0, 0.0),
+        (-0.8, 0.8, 0.5, 0.0, 1.0),
+    ] {
+        c.vertex(&V {
+            w: Some(w),
+            st: Some([s, t]),
+            ..vc(x * w, y * w, WHITE)
+        });
+    }
+    // A 16 by 16 texture with a level a colour, minified by each mipmap filter.
+    let mut d = pin(
+        "pin mipmap level choice by filter, c632bbd4158",
+        FMT32,
+        mode::TEXTURE,
+    );
+    for k in 0..5u64 {
+        let rows = [(0u64, 16u64), (16, 8), (24, 4), (28, 2), (30, 1)][k as usize];
+        for y in 0..rows.1 {
+            let colour =
+                (0x30 + 0x30 * k as u32) << 24 | (0xf0 - 0x30 * k as u32) << 16 | 0x80 << 8 | 0xff;
+            d.write_words(TEXTURE + (rows.0 + y) * 128, &vec![colour; rows.1 as usize]);
+        }
+    }
+    for (i, filter) in [2u32, 3, 4, 5, 0, 1].into_iter().enumerate() {
+        let size = [4.0, 8.0, 16.0][i % 3] * 2.0;
+        let tex = [TEX4, filter << 29 | 4 << 20 | 4 << 16, 4 << 28 | 3 << 21, 0];
+        let (x, y) = ((i % 3) as f32 * 40.0 + 2.0, (i / 3) as f32 * 40.0 + 2.0);
+        textured(
+            &mut d,
+            tex,
+            REPLACE,
+            x,
+            y,
+            size,
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        );
+    }
+    vec![a.finish(), b.finish(), c.finish(), d.finish()]
+}
+
+fn transfers() -> Vec<Scene> {
+    let host_tex =
+        |ty: u32, depth: u32| 0x8000_0000 | ty << 27 | depth << 25 | (HOST_ID as u32) << 19;
+    let line = |s: &mut S, x0: f32, x1: f32, y: f32, s0: f32, s1: f32, t: f32| {
+        for (x, st) in [(x0, s0), (x1, s1)] {
+            s.vertex(&V {
+                st: Some([st, t]),
+                ..v(x, y)
+            });
+        }
+    };
+    let setup = |s: &mut S, dst: u32, src: u32, m: u32, extra: &[u32]| {
+        s.put(H_FORMAT, &[dst]);
+        s.put(H_MODE, &[mode::TEXTURE | mode::PIXEL_XFER | m]);
+        s.put(H_TEX, &[src, 0, 0, 0]);
+        s.p.extend(extra);
+        s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+        s.prim(LINES);
+    };
+    // Draw pixels from a host buffer in each texel type, with the colour matrix.
+    let mut a = S::new("pin pixel draw: every host texel type into 32 and 16 bits, with the colour matrix, 6f8751802db");
+    a.write_words(HOST, &noise(0x405, 2048));
+    for (i, (ty, depth)) in [(2u32, 1u32), (3, 1), (4, 2), (5, 2), (6, 0), (7, 1), (8, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        setup(
+            &mut a,
+            if i % 2 == 0 { FMT32 } else { FMT16 } | FRONT,
+            host_tex(ty, depth),
+            0,
+            &[],
+        );
+        line(&mut a, 2.0, 30.0, i as f32 * 4.0, 0.0, 28.0, i as f32 % 4.0);
+    }
+    let mut m = vec![H_CMAT];
+    m.extend(
+        [
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 0.0, 0.0,
+        ]
+        .map(|f: f32| f.to_bits()),
+    );
+    m.extend([0, u32::MAX]);
+    setup(
+        &mut a,
+        FMT32 | FRONT,
+        host_tex(4, 2),
+        mode::COLOUR_MATRIX | mode::COLOUR_MASK,
+        &[&m[..], &[H_MASK, 0xffff_00ff]].concat(),
+    );
+    line(&mut a, 40.0, 60.0, 40.0, 0.0, 20.0, 1.0);
+    // Read pixels back: depth words come back raw, colours in the host's layout.
+    let mut b = S::new("pin pixel read: colours to the host layout, depth words raw, 6f8751802db");
+    b.write_words(SCREEN, &noise(0x70, 16384));
+    b.write_words(DEPTH, &noise(0x71, 16384));
+    setup(&mut b, host_tex(5, 2), FMT32 | FRONT, 0, &[]);
+    line(&mut b, 0.0, 20.0, 0.0, 4.0, 24.0, 8.0);
+    setup(
+        &mut b,
+        host_tex(10, 2),
+        10 << 27 | 2 << 25 | (DEPTH_ID as u32) << 19,
+        0,
+        &[],
+    );
+    line(&mut b, 0.0, 20.0, 1.0, 0.0, 20.0, 3.0);
+    // A copy overlapping its source reads the source as it was.
+    let mut c = S::new("pin pixel copy: overlapping rectangle and a scaled copy, 6f8751802db");
+    c.write_words(SCREEN, &noise(0xc0, 16384));
+    c.colour_format(FMT32);
+    c.mode(mode::TEXTURE | mode::PIXEL_XFER);
+    c.put(H_TEX, &[FMT32 | FRONT, 0, 0, 0]);
+    c.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    c.prim(STRIP);
+    for (ox, oy) in [(0.0, 0.0), (20.0, 0.0), (20.0, 12.0), (0.0, 12.0)] {
+        c.vertex(&V {
+            st: Some([4.0 + ox, 3.0 + oy]),
+            ..v(10.0 + ox, 5.0 + oy)
+        });
+    }
+    c.prim(STRIP);
+    for (ox, oy, sx) in [
+        (0.0, 0.0, 0.0),
+        (40.0, 0.0, 20.0),
+        (40.0, 12.0, 20.0),
+        (0.0, 12.0, 0.0),
+    ] {
+        c.vertex(&V {
+            st: Some([sx + 60.0, 40.0 + oy]),
+            ..v(60.0 + ox, 60.0 + oy)
+        });
+    }
+    vec![a.finish(), b.finish(), c.finish()]
+}
+
+/// The hand-built scenes, one for each behaviour a GPU port is likely to get wrong.
+pub fn pinning_scenes() -> Vec<Scene> {
+    let mut out = vec![top_left(), snapping()];
+    out.extend(depth_codes());
+    out.push(depth_functions());
+    out.extend([
+        origin_clip(),
+        scissor_origin(),
+        mode10(),
+        mode11_rows(),
+        w_rejects(),
+        mirrored_cull(),
+        strips(),
+        shading(),
+    ]);
+    out.extend([
+        fog_bytes(),
+        colour_sum(),
+        alpha_test(),
+        blend_codes(),
+        logic_ops(),
+    ]);
+    out.extend(colour_mask());
+    out.extend([
+        stencil_words(),
+        eight_bit(),
+        points_lines(),
+        rejects(),
+        beyond_tiles(),
+        lit(),
+    ]);
+    out.extend(sampling());
+    out.extend(transfers());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LogKind;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const SEEDS: u64 = 120;
+
+    /// `run_cpu` on its own thread, so a hang fails the test instead of stalling it.
+    fn run_timed(scene: &Scene) -> Memory {
+        let (tx, rx) = mpsc::channel();
+        let copy = Scene {
+            memory: scene.memory.clone(),
+            packets: scene.packets.clone(),
+            meta: scene.meta.clone(),
+        };
+        std::thread::spawn(move || {
+            let _ = tx.send(run_cpu(&copy));
+        });
+        rx.recv_timeout(Duration::from_secs(120))
+            .unwrap_or_else(|e| panic!("{}: {e}", scene.meta))
+    }
+
+    /// The 32-bit pixel at (x, y) of the screen: 128 by 128 pixels to a 64 KB tile, three tiles a row.
+    fn pixel(m: &mut Memory, x: u64, y: u64) -> u32 {
+        let tile = y / 128 * 3 + x / 128;
+        let mut b = [0u8; 4];
+        m.read(
+            SCREEN + tile * 0x1_0000 + y % 128 * 512 + x % 128 * 4,
+            &mut b,
+        );
+        u32::from_le_bytes(b)
+    }
+
+    fn same(a: &Scene, b: &Scene) -> bool {
+        a.packets == b.packets && a.meta == b.meta && compare(&a.memory, &b.memory).is_empty()
+    }
+
+    #[test]
+    fn scenes_are_deterministic_per_seed() {
+        for seed in 0..30 {
+            assert!(same(&random_scene(seed), &random_scene(seed)), "{seed}");
+            assert!(
+                same(&random_scene_full(seed), &random_scene_full(seed)),
+                "{seed}"
+            );
+            assert!(
+                !same(&random_scene(seed), &random_scene(seed + 1)),
+                "{seed}"
+            );
+            assert!(
+                !same(&random_scene(seed), &random_scene_full(seed)),
+                "{seed}"
+            );
+        }
+        for (a, b) in pinning_scenes().iter().zip(pinning_scenes().iter()) {
+            assert!(same(a, b), "{}", a.meta);
+        }
+    }
+
+    #[test]
+    fn running_the_cpu_reference_twice_gives_the_same_words() {
+        let mut scenes = pinning_scenes();
+        scenes.extend((0..20).map(random_scene));
+        scenes.extend((0..20).map(random_scene_full));
+        for s in &scenes {
+            let (a, b) = (run_cpu(s), run_cpu(s));
+            assert!(compare(&a, &b).is_empty(), "{}", s.meta);
+            assert_eq!(a.log, b.log, "{}", s.meta);
+        }
+    }
+
+    #[test]
+    fn compare_finds_a_flipped_bit_and_a_shifted_write() {
+        let scene = &pinning_scenes()[0];
+        let cpu = run_cpu(scene);
+        assert!(compare(&cpu, &cpu.clone()).is_empty());
+        let target = SCREEN + 8 * 512 + 9 * 4;
+        let mut word = [0u8; 4];
+        let mut flipped = cpu.clone();
+        flipped.read(target, &mut word);
+        let before = u32::from_le_bytes(word);
+        assert_ne!(before, 0);
+        flipped.write(target, &(before ^ 0x100).to_le_bytes());
+        let d = compare(&cpu, &flipped);
+        assert_eq!(
+            d,
+            [Diff {
+                addr: target,
+                cpu: before,
+                gpu: before ^ 0x100
+            }]
+        );
+        assert!(report(&d, 4).contains("screen"));
+        // The same word one pixel to the right: two differences.
+        let mut shifted = cpu.clone();
+        shifted.write(target, &[0; 4]);
+        shifted.write(target + 400, &before.to_le_bytes());
+        let d = compare(&cpu, &shifted);
+        assert_eq!(d.len(), 2, "{}", report(&d, 4));
+        assert_eq!(d.len(), cpu.differing_words(&shifted));
+        // A page only one side has is found too.
+        let mut extra = cpu.clone();
+        extra.write(0x20_0000, &[1]);
+        assert_eq!(
+            compare(&cpu, &extra),
+            [Diff {
+                addr: 0x20_0000,
+                cpu: 0,
+                gpu: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn the_pinning_scenes_draw_what_they_pin() {
+        let scenes = pinning_scenes();
+        eprintln!("{} pinning scenes", scenes.len());
+        for s in &scenes {
+            let mut out = run_timed(s);
+            let words = drawn_words(&s.memory, &out);
+            let unimp = out.log.iter().any(|(_, m)| m.contains("8-bit"));
+            if s.meta.contains("8-bit buffer") {
+                assert_eq!(words, 0, "{}", s.meta);
+                assert!(unimp, "{}", s.meta);
+            } else {
+                assert!(words > 0, "{}", s.meta);
+            }
+            if s.meta.contains("past the screen") {
+                assert_ne!(pixel(&mut out, 383, 12), 0);
+                assert_ne!(pixel(&mut out, 12, 1010), 0);
+                assert!(out.log.iter().any(|(k, _)| *k == LogKind::GuestError));
+            }
+            if s.meta.contains("top-left") {
+                // A pixel on the shared diagonal is drawn once, not twice (xor).
+                assert_eq!(pixel(&mut out, 9, 8), 0x1122_3344);
+                assert_eq!(pixel(&mut out, 7, 6), 0x1122_3344);
+            }
+            if s.meta.contains("1/64 snapping") {
+                // Only the step below the boundary reaches pixel column 5 of the left edge.
+                let at = |k: u64, o: &mut Memory| pixel(o, 5 + 20 * k, 3) != 0;
+                assert_eq!(
+                    [at(0, &mut out), at(1, &mut out), at(2, &mut out)],
+                    [true, false, false]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn random_scenes_draw_something_and_never_hang() {
+        let mut stats = Vec::new();
+        for (name, make) in [
+            ("stage 2", random_scene as fn(u64) -> Scene),
+            ("full", random_scene_full),
+        ] {
+            let (mut drawn, mut logged, mut words) = (0, 0, 0);
+            let mut empty = Vec::new();
+            for seed in 0..SEEDS {
+                let s = make(seed);
+                let out = run_timed(&s);
+                let n = drawn_words(&s.memory, &out);
+                drawn += usize::from(n > 0);
+                if n == 0 {
+                    empty.push(s.meta.clone());
+                }
+                logged += usize::from(!out.log.is_empty());
+                words += n;
+            }
+            let percent = 100.0 * drawn as f64 / SEEDS as f64;
+            eprintln!(
+                "{name}: {drawn} of {SEEDS} seeds draw something ({percent:.0}%), {logged} log, {} words a scene",
+                words / SEEDS as usize
+            );
+            if percent < 90.0 {
+                eprintln!("{}", empty[..empty.len().min(12)].join("\n"));
+            }
+            stats.push(percent);
+        }
+        assert!(stats.iter().all(|&p| p >= 90.0), "{stats:?}");
+    }
+}
