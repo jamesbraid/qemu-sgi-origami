@@ -657,6 +657,30 @@ takes the same path in the table, so the choice does not change what the PAL
 does next. What the register holds is *unknown*; reading it as the processor
 to base clock ratio is *inferred* from the table, not from a source.
 
+Bits 21:19 of the same register carry the processor's slice, read from bits 8:7
+of its ``sapic-id``, with the two slice bits swapped: slices 0, 1, 2 and 3 read
+0, 2, 1 and 3. The PAL shifts them left by one into ``r33`` (SHub 2 image:
+PAL_B 5.73 at ``0xff848b38``, PAL_B 2.25 at ``0xff8e9108``; *software
+expectation* from the shipped image, for family ``0x1f``), and the SHub 2 first
+stage reads ``r33`` bits 2:1, swaps them and writes them to ``cr.lid`` bits
+24:23 (SAL_A at ``0xff6747e0``, *software expectation*). That path is the one
+taken when the processor-type word at ``0x2_2011_0010`` reads 0, as the model
+has it; the other path, which reads bits 3:2, is not modelled. The values per
+slice are a *software expectation* from those two reads. The encoding in
+silicon is *unknown*. SHub 1 only has slices 0 and 2, which read 0 and 1 as
+before. The test that pinned the old halving used ids ``0x0200`` and
+``0x0380``, slices 4 and 7, which no machine creates (the node builders make
+ids up to ``0x0100`` only; with the new mask ``0x0200`` wraps to 0). Family
+``0x20`` PALs take part of ``r33`` from MSR 1176 instead (*inferred*); that is
+not modelled, and the Madison models are the only ones these machines accept.
+
+Before the change, a run of the stock SHub 2 PROM on the Altix 4700 was
+seen to return bits 21:19 = 0 for both processors, and CPU 1's ``cr.lid``
+stayed 0 after the SAL_A write at ``0xff674b80`` (evidence directory
+``altix-msr1559-2026-11-26``, step0-base). Both processors then wrote 1 to the
+election alias. What each processor reads after the change has not been run on
+the PROM.
+
 MSR 1552 completion
 -------------------
 
@@ -914,6 +938,10 @@ rating, the evidence for and against and what would settle it.
    * - MSR 1559 bits 26:22 report ``itc_frequency_hz / frequency_base_hz`` (16)
      - ``arch/system.c``
      - Approximation. For: values 8 to 23 take the same PAL path and 16 matches the model's clock ratio. Against: the register is unknown.
+     - The register's definition.
+   * - MSR 1559 bits 21:19 are the slice from ``sapic-id`` bits 8:7, its two bits swapped
+     - ``arch/system.c``
+     - Approximation. For: the PAL builds ``r33`` from these bits and the SHub 2 SAL swaps two of them into ``cr.lid``, so slices 0 to 3 need 0, 2, 1, 3 when the processor-type word reads 0. Against: the bits' meaning in silicon is unknown, the word's non-zero path is not modelled, family ``0x20`` is not modelled.
      - The register's definition.
    * - MSR 1730 training nibbles jump to the loop's end state
      - ``arch/system.c``

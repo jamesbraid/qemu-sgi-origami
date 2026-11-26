@@ -778,8 +778,12 @@ static uint64_t ia64_madison_msr_read(CPUIA64State *env, uint64_t index,
         uint64_t ratio = MIN(icc->itc_frequency_hz / icc->frequency_base_hz,
                              0x1fU);
 
-        /* Bits 21:19 name the front-side-bus agent: the slice, halved. */
-        uint64_t agent = ((uint64_t)cpu->sapic_id >> 7 & 0xf) >> 1;
+        /*
+         * Bits 21:19 are the slice, its two bits swapped: what SHub 2's SAL
+         * undoes when the processor-type word reads 0.
+         */
+        uint64_t slice = (uint64_t)cpu->sapic_id >> 7 & 3;
+        uint64_t agent = (slice & 1) << 1 | slice >> 1;
 
         value = (value & ~(IA64_MSR_CLOCK_RATIO_MASK | (7ULL << 19))) |
                 (ratio << IA64_MSR_CLOCK_RATIO_SHIFT) | (agent << 19);

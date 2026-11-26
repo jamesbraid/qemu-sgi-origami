@@ -297,11 +297,14 @@ static void test_msr1730_training_latch(void)
     qtest_quit(s);
 }
 
-/* MSR 1559 bits 21:19 are the front-side-bus agent: the slice, halved. */
+/*
+ * MSR 1559 bits 21:19 carry the slice with its two bits swapped. SHub 1 only
+ * has slices 0 and 2 (sapic ids 0 and 0x100), which read 0 and 1 as before.
+ */
 static void test_msr1559_slice_follows_the_sapic_id(void)
 {
     static const struct { const char *id; uint64_t bits; } cases[] = {
-        { "0x0000", 0 }, { "0x0100", 1 }, { "0x0200", 2 }, { "0x0380", 3 },
+        { "0x0000", 0 }, { "0x0080", 2 }, { "0x0100", 1 }, { "0x0180", 3 },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
