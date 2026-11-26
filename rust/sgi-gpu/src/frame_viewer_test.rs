@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A second Vulkan device imports a frame's dma-buf and checks it holds the composed picture, and
-//! times a GPU slot against shared memory. Needs an exporting GPU; otherwise it says so and passes.
+//! A second device imports a frame (a dma-buf on Linux, an NT handle on Windows) and checks it holds the
+//! composed picture; on Linux it also times a GPU slot against shared memory. Needs an exporting GPU;
+//! otherwise it says so and passes.
 
+#[cfg(target_os = "linux")]
 use std::os::fd::RawFd;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
 use ash::vk;
-use sgi_gpu_core::{Gpu, GpuOptions};
+use sgi_gpu_core::Gpu;
 
-use crate::frame::{SgiGpuFrame, EXPORT_DMABUF};
+#[cfg(target_os = "linux")]
+use crate::frame::EXPORT_DMABUF;
+use crate::frame::SgiGpuFrame;
 use crate::scanout::{IdRows, SgiGpuVproTables, VproCompose};
 use crate::scanout_mgras::{MgrasCompose, SgiGpuMgrasTables};
-use crate::test_util::plane_buffer;
+use crate::test_util::{plane_buffer, product_options};
 
 const W: u32 = 1280;
 const H: u32 = 1024;
@@ -28,6 +34,7 @@ fn checksum(words: &[u32], w: usize, h: usize, stride: usize) -> u64 {
     sum
 }
 
+#[cfg(target_os = "linux")]
 struct Viewer {
     entry: ash::Entry,
     instance: ash::Instance,
@@ -37,6 +44,7 @@ struct Viewer {
     family: u32,
 }
 
+#[cfg(target_os = "linux")]
 impl Viewer {
     fn new() -> Result<Viewer, String> {
         // SAFETY: plain Vulkan setup on the system loader; destroyed in Drop.
@@ -119,6 +127,7 @@ impl Viewer {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Viewer {
     fn drop(&mut self) {
         // SAFETY: nothing of the viewer's is in use.
@@ -130,6 +139,7 @@ impl Drop for Viewer {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn cpu_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: plain clock read.
@@ -137,11 +147,13 @@ fn cpu_ns() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
+#[cfg(target_os = "linux")]
 fn percentile(v: &mut [f64], p: f64) -> f64 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     v[((v.len() - 1) as f64 * p) as usize]
 }
 
+#[cfg(target_os = "linux")]
 /// The frame a viewer imports must show what the producer reads back, then the producer side per
 /// frame is timed for a GPU slot against readback into a memfd. `compose(i)` changes one row of the
 /// board's input, composes into `frame` and waits.
@@ -210,8 +222,73 @@ fn check_and_time(name: &str, gpu: &Arc<Gpu>, frame: &SgiGpuFrame, mut compose: 
     }
 }
 
+#[cfg(windows)]
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut f = std::pin::pin!(f);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+/// The frame a viewer imports must show what the producer reads back: a second D3D12 device on the adapter
+/// opens the frame's NT handle, as display-shm's viewer does in its own process, and copies the buffer out.
+#[cfg(windows)]
+fn check_and_time(name: &str, gpu: &Arc<Gpu>, frame: &SgiGpuFrame, mut compose: impl FnMut(u32)) {
+    use wgpu::hal::api::Dx12;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+
+    use crate::frame::EXPORT_WIN32;
+
+    let info = frame.export_info();
+    if info.kind != EXPORT_WIN32 {
+        eprintln!("SKIPPED: {} cannot export a shared buffer; the frame is read back instead", gpu.caps.adapter);
+        return;
+    }
+    let (dev, queue) = block_on(gpu.adapter.request_device(&wgpu::DeviceDescriptor { required_limits: gpu.adapter.limits(), ..Default::default() })).expect("a viewer device");
+    let size = info.stride as u64 * H as u64;
+    let mut res: Option<ID3D12Resource> = None;
+    // SAFETY: the handle is the frame's own, a shared buffer of `size` bytes; the clone ends the hal borrow.
+    let buffer = unsafe {
+        let raw = dev.as_hal::<Dx12>().expect("a D3D12 viewer").raw_device().clone();
+        raw.OpenSharedHandle(HANDLE(info.handle as *mut _), &mut res).expect("OpenSharedHandle");
+        let hal = wgpu::hal::dx12::Device::buffer_from_raw(res.expect("a resource"), size);
+        dev.create_buffer_from_hal::<Dx12>(hal, &wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
+    };
+    let rb = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut readback = vec![0u32; (W * H) as usize];
+    for i in 0..20 {
+        compose(i);
+        frame.read(&mut readback, W as usize).unwrap();
+        let want = checksum(&readback, W as usize, H as usize, W as usize);
+        assert_ne!(want, 0);
+        let mut enc = dev.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&buffer, 0, &rb, 0, size);
+        queue.submit([enc.finish()]);
+        let slice = rb.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        dev.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("poll");
+        let seen: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+        rb.unmap();
+        assert_eq!(checksum(&seen, W as usize, H as usize, info.stride as usize / 4), want, "{name} frame {i}: the viewer's import differs from the readback");
+    }
+    eprintln!("{name}: viewer verified 20 frames of the lent route on {}", gpu.caps.adapter);
+}
+
 fn open() -> Option<(Arc<Gpu>, SgiGpuFrame)> {
-    let gpu: Arc<Gpu> = match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
+    let gpu: Arc<Gpu> = match Gpu::new(&product_options(), Box::new(|_| {})) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("SKIPPED: no GPU: {e}");

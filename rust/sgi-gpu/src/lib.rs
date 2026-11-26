@@ -11,7 +11,7 @@ mod plane;
 mod engine;
 mod fill;
 mod frame;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod frame_viewer_test;
 mod scanout;
 mod scanout_common;

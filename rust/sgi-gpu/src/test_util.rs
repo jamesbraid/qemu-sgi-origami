@@ -20,6 +20,11 @@ impl Rng {
     }
 }
 
+/// How the product opens its device: D3D12 on Windows, where frames export as D3D12 buffers.
+pub fn product_options() -> GpuOptions {
+    GpuOptions { backend: if cfg!(windows) { "dx12".into() } else { "auto".into() }, ..GpuOptions::default() }
+}
+
 /// The default adapter, or `None` with a note: lavapipe in CI, the RTX 4090 on the host.
 pub fn open_gpu(what: &str) -> Option<Arc<Gpu>> {
     match Gpu::new(&GpuOptions::default(), Box::new(|_| {})) {
@@ -37,4 +42,14 @@ pub fn open_gpu(what: &str) -> Option<Arc<Gpu>> {
 /// A storage buffer of `words` 32-bit words.
 pub fn plane_buffer(gpu: &Gpu, label: &str, words: usize) -> wgpu::Buffer {
     gpu.buffer(label, words as u64 * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)
+}
+
+/// Whether the adapter can build the engines' raster kernels. WARP, D3D12's software adapter, cannot:
+/// FXC refuses the kernels' loops and DXC runs out of memory after minutes.
+pub fn engines_can_run(gpu: &Gpu) -> bool {
+    let warp = gpu.caps.backend == wgpu::Backend::Dx12 && gpu.caps.device_type == wgpu::DeviceType::Cpu;
+    if warp {
+        eprintln!("SKIPPED: {} cannot build the engines' raster kernels", gpu.caps.adapter);
+    }
+    !warp
 }
