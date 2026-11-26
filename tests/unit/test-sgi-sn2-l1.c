@@ -1398,9 +1398,11 @@ static void test_link_spd(Brick *b, gconstpointer data)
     expect_spd(with, 56, 8, 192);
 }
 
-/* A node with no processor never gets an answer, as the real L1 sends none. */
-static void test_version_unanswered(Brick *b, gconstpointer data)
+/* A processor-less link of an L1 with processors answers 0x100b (estimate). */
+static void test_version_processorless(Brick *b, gconstpointer data)
 {
+    static const uint8_t ack[] = { 0x7e, 0x25, 0, 0, 0, 0, 0, 0x68, 0x66,
+                                   0x7e };
     uint8_t args[15];
     g_autofree char *log = NULL;
 
@@ -1408,12 +1410,35 @@ static void test_version_unanswered(Brick *b, gconstpointer data)
     put_int(args + 5, 5);
     put_int(args + 10, 4);
     send_request(&b->link[1], 5, 0x100b, 3, args, sizeof(args));
-    /* A link with processors keeps the estimate the 350 boots on. */
+    expect_wire(&b->link[1], ack, sizeof(ack));
     send_request(&b->link[0], 5, 0x100b, 3, args, sizeof(args));
-    expect_status(&b->link[0], 0);
+    expect_wire(&b->link[0], ack, sizeof(ack));
+    send_request(&b->link[1], 5, 0x100b, 2, args, 10);
+    expect_status(&b->link[1], -100);
+    send_request(&b->link[0], 5, 0x100b, 2, args, 10);
+    expect_status(&b->link[0], -100);
+    /* Any other request stays refused on the link with no processor. */
+    send_request(&b->link[1], 5, 0x0042, 0, NULL, 0);
     log = read_log(&b->link[0]);
-    expect_count(log, "link 1 request 0x100b not answered", 1);
-    expect_count(log, "unsupported request", 0);
+    expect_count(log, "answered by approximation", 2);
+    expect_count(log, "not answered", 0);
+    expect_count(log, "unsupported request link=1", 1);
+}
+
+/* A router's L1 has no processor on any link and keeps staying silent. */
+static void test_version_router(Brick *b, gconstpointer data)
+{
+    uint8_t args[15];
+    g_autofree char *log = NULL;
+
+    put_int(args, 1);
+    put_int(args + 5, 5);
+    put_int(args + 10, 4);
+    /* The mailbox config's link1-cpus of 1 is past its one link: no count. */
+    send_request(&b->link[0], 5, 0x100b, 3, args, sizeof(args));
+    log = read_log(&b->link[0]);
+    expect_count(log, "link 0 request 0x100b not answered", 1);
+    expect_count(log, "answered by approximation", 0);
 }
 
 /* The PROM's L2 probe, sent on index 0x12: the text goes to 0x1ffff003. */
@@ -1959,7 +1984,8 @@ int main(int argc, char **argv)
                teardown_brick)
     BRICK("identity", cbrick, test_link_identity);
     BRICK("spd", stand_in, test_link_spd);
-    BRICK("version-unanswered", stand_in, test_version_unanswered);
+    BRICK("version-processorless", stand_in, test_version_processorless);
+    BRICK("version-router", mailbox, test_version_router);
     BRICK("l2-probe", cbrick, test_l2_probe);
     BRICK("l2-probe-one-link", mailbox, test_l2_probe);
     BRICK("l2-probe-four-links", crbrick, test_l2_probe);

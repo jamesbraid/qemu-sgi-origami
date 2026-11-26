@@ -126,15 +126,16 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        goes on without events). The real L1's own events, class-2 frames with
        header ``0x40`` plus the slot, are not known and are not sent.
    * - ``100b`` PROM version report (three integers)
-     - On a link with processors: status 0 and no arguments; -100 if the
-       count is not three. **An estimate, not the L1's behaviour**: see
-       below. On a link with none (``cpus`` 0): no reply, logged.
+     - On every link of an L1 that has processors on some link: status 0
+       and no arguments; -100 if the count is not three. **An estimate, not
+       the L1's behaviour**: see below. On an L1 with processors on no link
+       (a router's): no reply, logged.
      - *approximation* for the estimate. What the real L1 does is not
-       known. No reply is *software expectation*, see :ref:`Remote nodes
-       <sgi-sn2-l1-remote>`. For a node's own request, silence ends in the
-       PROM's die routine, which parks its boot processor, so a brick with
-       several links answers on each link that has a processor (*software
-       expectation*).
+       known, and for a TIO's request (a link with ``cpus`` 0) it is
+       *unknown*: the real L1 may not answer, in which case the PROM takes
+       its die path and continues. For a node's own request, silence ends
+       in the PROM's die routine, which parks its boot processor
+       (*software expectation*).
    * - ``0003`` rack, bay and type (no arguments)
      - Two integers: the module word ``rack << 6 | bay`` from the ``rack`` and
        ``bay`` properties (default rack 1, bay 1: 0x41), then the brick type
@@ -288,7 +289,14 @@ the wait there, and nothing read says what. The model sends the status-0,
 no-argument frame the PROM's receiver accepts, so a boot can go on. That
 frame is an *approximation* with its limitation stated: it is a guess at
 what ended the wait, not hardware behaviour, and a reading of a real
-machine may show that nothing is sent. Each answer is traced
+machine may show that nothing is sent. The answer goes to every link of an L1
+that has processors on some link, including a link with none, where a TIO's
+early set-up sends it. The PROM accepts the same frame there (*software
+expectation*, chips ``devices/tio/word-link-shub1.md`` at ``f3955d44fb60``).
+Real behaviour for a TIO's ``100b`` is *unknown*: the real L1 may not answer,
+and the PROM then takes its die path and continues. Answering is an
+*approximation*. Router L1s, with no processor on any link, keep their
+previous behaviour by design: no reply. Each answer is traced
 (``sgi_l1_sn2_estimate``) and logged under ``LOG_UNIMP``.
 
 The requests from ``0003`` on take no arguments, except ``0006``. One sent
@@ -419,12 +427,10 @@ The nine requests the PROM sends a node that has no DIMM are:
 * ``0006`` for device 1 (the board information area) and ``0010``, sent after
   slot 81 and answered as for any node.
 * ``100b`` (the PROM version, three integers), twice: once during the set-up
-  and once when it sets up the I/O side. It gets no reply on a link with no
-  processor: the real L1 sends none, and the PROM waits 3 s each time. A link
-  with processors keeps the estimate above, because the PROM behind it would
-  park without it. The request is the same whichever PROM sends it, so the
-  link's processor count is the only thing the model can tell them apart by
-  (*approximation*).
+  and once when it sets up the I/O side. A link with no processor gets the
+  estimate above too, when another link of the L1 has processors, so a TIO's
+  PROM does not wait 3 s and run its die routine (*approximation*; the real L1
+  may send no reply). An L1 with no processor on any link gets no reply.
 * ``1005`` display text, from the PROM's failure routine and its memory-bank
   check: acknowledged, -100 for no argument and -102 for a first argument
   that is not a string.
@@ -563,8 +569,9 @@ reply and does not stop the VM.
 
 The brick tests add a two-link L1 and check: slab 0 and 1, type ``0x35`` and
 the same all-slab ``0010`` reply for the same bytes on both links; the 16 DIMM
-reads with no DIMM (-104) and with checksummed images; no reply to ``100b``
-on a link with no processor and the estimate on one with; ``1005`` (with the
+reads with no DIMM (-104) and with checksummed images; the same reply to
+``100b`` on a link with no processor as on one with, and -100 for a wrong
+count on both; no reply to ``100b`` on a router's L1; ``1005`` (with the
 -102 case), the board area, ``0003`` and ``0010`` on request slot 9 of the
 second link, including a headless slab; an unlisted request refused with its
 link in the log; console routing (output only in console mode, keys to slab 0
