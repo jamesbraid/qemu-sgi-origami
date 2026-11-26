@@ -2444,6 +2444,26 @@ cores' words and clocks with it on and off, on one and four workers, with
 host-port and DRAM accesses against slices in progress on one, two and four
 workers.
 
+``x-card-defer-access`` (off by default; needs the card thread) changes a
+host access made while the card thread is behind, that is, after its last
+slice ended short of card time: the access runs no card time of its own.
+It lands where the i960 stands, running the cores only up to it, and the
+time it would have run becomes lag, as the rest of a lagging slice does
+(*approximation*). The card thread then does all the cores' work, and a
+guest CPU that polls the card does none. ``exact/card-defer-access`` moves
+the clock 1 ms while a lagging slice runs and checks that the access ending
+it runs that 1 ms without the option and none with it.
+
+No measured gain: the option was added because, in Smoke 5.0's lasting
+state, the guest CPU thread and the card thread took turns at the cores.
+The boots that measured it (four workers, slack 1000, card thread on, two
+boots each on an otherwise idle Ryzen 5600X) ran slower with it: 0.86 to
+0.87 DSP s per wall s in the lasting state against 0.91, and 0.80 to 0.84
+in the three Plays against 0.89 to 0.95. Earlier boots on a loaded host
+showed no gain either. Its limitation is that the card time a deferred
+access would have run is never paid back, so the card falls further
+behind the guest.
+
 ``x-dsp-sync`` (test only) keeps the threads parked and runs the cores
 from the main loop a frame at a time in index order, as without threads,
 so the qtests give the same results either way. ``x-iop-sync`` (test only,
@@ -3161,6 +3181,12 @@ with what would settle it:
      - Not a hardware question: the card never falls behind its own clock.
        A host that keeps up shows lag 0 (``x-card-lag-ns``); ``exact/card-lag``
        checks the step's lag and ``exact/card-wait-piece`` the pieces
+   * - Host access while the card thread is behind (``x-card-defer-access``)
+     - Off by default. The access runs no card time; it lands where the
+       i960 stands and the rest becomes lag (*approximation*). No measured
+       gain: Smoke 5.0 boots ran slower with it
+     - Not a hardware question. ``exact/card-defer-access`` checks that the
+       access runs none of a clock step made during a lagging slice
    * - Core skew with ``dsp-threads``
      - Each core runs on its own time, at most ``x-dsp-skew-ns`` ahead of
        the slowest; the shared memory and TIO1 see peers that late

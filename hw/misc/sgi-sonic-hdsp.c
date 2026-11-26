@@ -356,6 +356,7 @@ static void hdsp_reset(DeviceState *qdev)
     pci_bridge_reset(qdev);
     sonic_hdsp_card_lock(h);
     h->card_lag = 0;                /* card time restarts at virtual time */
+    qatomic_set(&h->card_behind, false);
     sonic_hdsp_iop_reset(h);
     sonic_hdsp_dsp_board_reset(h);
     sonic_hdsp_card_unlock(h);
@@ -587,6 +588,8 @@ static const Property hdsp_properties[] = {
                             card_thread_prop, ON_OFF_AUTO_AUTO),
     DEFINE_PROP_UINT64("x-card-max-step-ns", SonicHDSPState, card_step_ns,
                        2 * 1000 * 1000),
+    DEFINE_PROP_BOOL("x-card-defer-access", SonicHDSPState, card_defer_access,
+                     false),
     DEFINE_PROP_ON_OFF_AUTO("x-iop-sync", SonicHDSPState, iop_sync_prop,
                             ON_OFF_AUTO_AUTO),
     DEFINE_PROP_LINK("box", SonicHDSPState, box, TYPE_SGI_SONIC_ADA8824,

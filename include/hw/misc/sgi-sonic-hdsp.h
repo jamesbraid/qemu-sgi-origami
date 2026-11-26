@@ -339,6 +339,8 @@ struct SonicHDSPState {
     uint64_t card_lag;
     int64_t card_hold_ns;       /* a piece's end, card time stops there */
     uint64_t card_step_ns;
+    bool card_defer_access;     /* x-card-defer-access */
+    bool card_behind;           /* the card thread's last slice lagged */
     /* While the i960 runs a slice: where it started, for local time. */
     int64_t iop_slice_ns;
     uint64_t iop_slice_cycles;

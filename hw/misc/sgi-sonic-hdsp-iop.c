@@ -1932,7 +1932,9 @@ static void card_slice(SonicHDSPState *h, bool due, bool dsp)
     uint64_t lag;
 
     if (!h->card_thread || end - last <= piece) {
+        lag = h->card_lag;
         card_slice_run(h, due, dsp);
+        qatomic_set(&h->card_behind, h->card_lag > lag);
         return;
     }
     lag = h->card_lag + (now - end);
@@ -1944,6 +1946,7 @@ static void card_slice(SonicHDSPState *h, bool due, bool dsp)
     } while (t < end && !qatomic_read(&h->card_waiters));
     h->card_hold_ns = 0;
     h->card_lag = lag + (now > end ? end - t : 0);
+    qatomic_set(&h->card_behind, t < end || now > end);
 }
 
 static void *iop_thread(void *opaque)
@@ -2131,12 +2134,23 @@ int64_t sonic_hdsp_card_ns(SonicHDSPState *h)
 int64_t sonic_hdsp_card_step(SonicHDSPState *h, int64_t last, int64_t now)
 {
     int64_t step = h->card_step_ns;
+    bool host = h->card_thread && !qemu_thread_is_self(&h->iop_thread);
 
-    if (h->dsp_threads || now - last <= step) {
+    if (h->dsp_threads || now <= last) {
+        return now;
+    }
+    /* Behind, a host access leaves the card's work to its thread. */
+    if (host && h->card_defer_access && qatomic_read(&h->card_behind)) {
+        int64_t to = MAX(last, MIN(now, h->iop_last_ns));
+
+        h->card_lag += now - to;
+        return to;
+    }
+    if (now - last <= step) {
         return now;
     }
     /* A host access stops where a slice it waited for would have. */
-    if (h->card_thread && !qemu_thread_is_self(&h->iop_thread)) {
+    if (host) {
         step = MIN(step, CARD_WAIT_PIECE_NS);
     }
     h->card_lag += now - last - step;
