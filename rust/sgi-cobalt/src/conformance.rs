@@ -5,6 +5,9 @@ use sgi_engine::conformance::{Subject, WriteLog};
 
 use crate::board::CobaltEngine;
 use crate::regs::{CAUSE, ENABLE};
+use crate::span::GuestRam;
+
+impl GuestRam for WriteLog {}
 
 struct Cobalt;
 

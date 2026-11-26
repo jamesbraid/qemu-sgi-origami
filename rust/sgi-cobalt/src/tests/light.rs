@@ -219,6 +219,31 @@ impl Lit {
     }
 }
 
+/// Twelve lit triangles, two to a face of a cube with a normal each, side by side.
+pub(super) fn lit_cube(r: &mut Rig) {
+    let normals = [
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ];
+    for (i, n) in normals.iter().enumerate() {
+        for k in 0..2 {
+            let mut l = Lit::new(SPECULAR | NORMALISE | LIGHT0);
+            let o = 20.0 * (2 * i + k) as f32;
+            l.normal = Some(*n);
+            l.verts = [
+                [2.0 + o, 2.0, 0.0, 1.0],
+                [60.0 + o, 10.0, 0.0, 1.0],
+                [10.0 + o, 60.0, 0.0, 1.0],
+            ];
+            l.draw(r, k == 1);
+        }
+    }
+}
+
 fn front(l: &Lit) -> u32 {
     l.pixel(false)
 }

@@ -31,6 +31,7 @@ use crate::mem::{LogKind, Memory};
 use crate::regs::{
     CAUSE_IDLE, DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, NODE_DATA_OFFSET, NODE_LINK_OFFSET,
 };
+use crate::span::{GuestRam, Span};
 use crate::surface::{Desc, Surface};
 
 const PAGE: u64 = 4096;
@@ -90,8 +91,37 @@ impl Sparse {
 }
 
 /// `Sparse` as the host memory of a `CobaltEngine`, shared with the test that feeds it.
+/// A mapped host lends one page at a time; an unmapped one leaves the engine the bus path.
 #[derive(Clone, Default)]
-pub struct SparseHost(Arc<Mutex<Sparse>>);
+pub struct SparseHost(Arc<Mutex<Sparse>>, bool);
+
+impl SparseHost {
+    pub fn mapped() -> SparseHost {
+        SparseHost(Arc::default(), true)
+    }
+}
+
+impl GuestRam for SparseHost {
+    fn map(&self, addr: u64, len: usize) -> Option<Span> {
+        if !self.1 {
+            return None;
+        }
+        let mut m = self.0.lock().unwrap();
+        let page = m
+            .pages
+            .entry(addr / PAGE)
+            .or_insert_with(|| Box::new([0; PAGE as usize]));
+        let off = (addr % PAGE) as usize;
+        // SAFETY: the page is boxed and lives as long as the host.
+        Some(unsafe {
+            Span::new(
+                page.as_mut_ptr().add(off),
+                (PAGE as usize - off).min(len),
+                0,
+            )
+        })
+    }
+}
 
 impl HostMem for SparseHost {
     fn ram_read(&self, addr: u64, out: &mut [u8], _: Swap) -> Result<(), MemFault> {
@@ -332,9 +362,17 @@ pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
     Ok((t.0, t.1, report))
 }
 
-/// `replay` through the `BoardEngine` path the shell uses; memory is returned as a copy.
+/// `replay` through the `BoardEngine` path the shell uses, over a host that lends its
+/// RAM; memory is returned as a copy.
 pub fn replay_board(text: &str) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
-    let host = SparseHost::default();
+    replay_board_on(text, SparseHost::mapped())
+}
+
+/// `replay_board` over a host of the caller's choice.
+pub fn replay_board_on(
+    text: &str,
+    host: SparseHost,
+) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
     let mut t = Board(CobaltEngine::new(host.clone(), None, 0, None), host);
     let report = drive(&mut t, &parse(text)?, format(text))?;
     let mem = t.1 .0.lock().unwrap().clone();
@@ -408,11 +446,13 @@ mod tests {
     /// The shell's path stores the same words as the bare engine.
     fn same_words_both_ways(log: &str) {
         let (_, bare, a) = replay(log).unwrap();
-        let (_, board, b) = replay_board(log).unwrap();
-        assert!(a.mismatches.is_empty() && b.mismatches.is_empty());
-        assert_eq!((a.writes, a.starts, a.nodes), (b.writes, b.starts, b.nodes));
-        assert_eq!(bare.differing_words(&board), 0);
-        assert_eq!(bare.digest(), board.digest());
+        for host in [SparseHost::mapped(), SparseHost::default()] {
+            let (_, board, b) = replay_board_on(log, host).unwrap();
+            assert!(a.mismatches.is_empty() && b.mismatches.is_empty());
+            assert_eq!((a.writes, a.starts, a.nodes), (b.writes, b.starts, b.nodes));
+            assert_eq!(bare.differing_words(&board), 0);
+            assert_eq!(bare.digest(), board.digest());
+        }
     }
 
     /// An older model's idle stop after nodes replays as the wait it now is,

@@ -25,6 +25,17 @@ typedef struct IrisCobaltConfig {
     const char *trace_path;
     /* How many writes of each CPU window run the trace shows the value of. */
     uint32_t aperture_values;
+    /*
+     * Optional: lend guest RAM to the engine for one call at a time. All three
+     * or none; they run on the calling thread, inside a call, with the big lock
+     * held, and get the host's user. ram_map lends up to *len bytes of writable
+     * RAM at a bus address, sets *len to what it lent and *token to the borrow,
+     * and returns NULL for anything but RAM. The engine reports the byte ranges
+     * it stored with ram_dirty, then ends the borrow with ram_unmap.
+     */
+    uint8_t *(*ram_map)(void *user, uint64_t addr, size_t *len, void **token);
+    void (*ram_dirty)(void *user, void *token, size_t off, size_t len);
+    void (*ram_unmap)(void *user, void *token);
 } IrisCobaltConfig;
 
 /*

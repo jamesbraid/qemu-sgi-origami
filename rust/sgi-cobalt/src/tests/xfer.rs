@@ -4,29 +4,34 @@
 
 use super::*;
 
-const HOST: u64 = 0x90_0000;
+pub(super) const HOST: u64 = 0x90_0000;
 const H_CMAT: u32 = 0x944c_42c0;
 const H_MASK: u32 = 0x92ea_a020;
 const XFER: u32 = mode::TEXTURE | mode::PIXEL_XFER;
 const MATRIX: u32 = mode::COLOUR_MATRIX;
 /// A linear host texture of the given type and depth, descriptor 11.
-const fn host_tex(ty: u32, depth: u32) -> u32 {
+pub(super) const fn host_tex(ty: u32, depth: u32) -> u32 {
     0x8000_0000 | ty << 27 | depth << 25 | 11 << 19
 }
 const fn host_dest(ty: u32, depth: u32) -> u32 {
     host_tex(ty, depth)
 }
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let mut r = Rig::new();
-    r.set_desc(11, (41 << 21) | (1 << 19));
-    r.set_tlb(41, HOST >> 12);
-    r.set_tlb(42, (HOST >> 12) + 1);
+    host_buffer(&mut r);
     r
 }
 
+/// The flat host buffer 11, two pages.
+pub(super) fn host_buffer(r: &mut Rig) {
+    r.set_desc(11, (41 << 21) | (1 << 19));
+    r.set_tlb(41, HOST >> 12);
+    r.set_tlb(42, (HOST >> 12) + 1);
+}
+
 /// A transfer into `dst` of `lines` (`x0, x1, y, s0, s1, t`), from `src`.
-fn xfer(dst: u32, src: u32, mode: u32, extra: &[u32], lines: &[[i32; 6]]) -> Vec<u32> {
+pub(super) fn xfer(dst: u32, src: u32, mode: u32, extra: &[u32], lines: &[[i32; 6]]) -> Vec<u32> {
     let mut p = vec![H_FORMAT, dst, H_MODE, mode | XFER, H_TEX, src, 0, 0, 0];
     p.extend(extra);
     p.extend([
@@ -43,7 +48,7 @@ fn xfer(dst: u32, src: u32, mode: u32, extra: &[u32], lines: &[[i32; 6]]) -> Vec
     p
 }
 
-fn put_host(r: &mut Rig, offset: usize, bytes: &[u8]) {
+pub(super) fn put_host(r: &mut Rig, offset: usize, bytes: &[u8]) {
     let at = HOST as usize + offset;
     r.ram.bytes[at..at + bytes.len()].copy_from_slice(bytes);
 }
