@@ -1054,6 +1054,7 @@ static const RtDevice *const o3k_router_only[] = {
       PROM_SIZE, devices, NULL, nodes, o3k_node_devices }
 #define RAM_8G          "-m 8192"
 #define RAM_16G         SGI_UNRESERVED_RAM("16384M")
+#define RAM_32G         SGI_UNRESERVED_RAM("32768M")
 #define O3K_12K(name, nodes, smp, devices, ram) \
     O3K(name, name, "R12000", smp, ram, nodes, devices)
 #define O3K_16K(name, nodes, smp, devices, ram) \
@@ -1103,6 +1104,12 @@ static const RtMachine machines[] = {
     O3K_16K("origin3900-memory-node", 3, "12", o3k_router, RAM_8G),
     O3K("origin3900-4cx", "origin3900-4cx", "R16000", "64", RAM_16G, 16,
         o3k_router),
+    O3K_12K("origin3400", 4, "16", o3k_router, RAM_16G),
+    O3K_12K("origin3400-two-routers", 4, "16", o3k_router, RAM_16G),
+    O3K_12K("origin3400-two-partitions", 2, "8", o3k_two_heads, RAM_8G),
+    O3K_12K("origin3800", 8, "32", o3k_router, RAM_32G),
+    O3K_12K("origin3800-high-bandwidth", 8, "32", o3k_router, RAM_32G),
+    O3K_12K("onyx3400-ir", 4, "16", o3k_router, RAM_16G),
     { NULL }
 };
 
