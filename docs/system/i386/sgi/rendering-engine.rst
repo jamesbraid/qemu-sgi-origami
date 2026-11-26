@@ -985,6 +985,19 @@ stops, on reset, and before the engine's state is saved or loaded. The screen
 dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
 a dump taken during a frame may show part of it (*approximation*).
 
+With ``x-gpu`` the shell also keeps a log of the guest RAM pages the CPU wrote,
+for a GPU back end that holds copies of RAM pages and must refresh the ones
+that went stale. It is QEMU's dirty log for the display client, switched on
+for the machine's RAM while the property is on; the shell moves its bits into
+the engine's log when it queues a start, a doorbell or a timed look, and the
+engine's thread takes them from there. The first report is all of RAM, and so
+is the one after a migration load. QEMU does not tell the CPU's stores from the
+devices' and the engine's own, so a page the engine stored to is reported too:
+a back end that kept its own copy of that page refreshes it needlessly and
+never misses a store. The log is unavailable when RAM does not start at bus
+address 0 or its size is not a multiple of 256 KiB; ``x-gpu`` then refuses to
+start.
+
 A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
 cargo and rustc 1.94 or newer: configure refuses the machine without it.

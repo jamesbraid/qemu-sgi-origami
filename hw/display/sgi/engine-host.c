@@ -12,8 +12,13 @@
 #include "qemu/rcu.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
+#include "exec/target_page.h"
+#include "qemu/bitmap.h"
+#include "qemu/lockable.h"
+#include "qemu/thread.h"
 #include "system/memory.h"
 #include "system/memory_cached.h"
+#include "system/ram_addr.h"
 #include "hw/display/sgi/engine-host.h"
 
 /* Swap the bytes within each 16, 32 or 64 bits: swap is 1, 2 or 3. */
@@ -216,6 +221,120 @@ void sgi_engine_host_thread_enter(void *user)
 void sgi_engine_host_thread_leave(void *user)
 {
     rcu_unregister_thread();
+}
+
+struct SGIEngineCpuLog {
+    MemoryRegion *mr;
+    hwaddr size;
+    size_t page;
+    /* Pages written since a report took them, a bit a page of the region. */
+    unsigned long *pending;
+    QemuMutex lock;
+};
+
+/* The dirty log is read in whole bitmap words, 64 pages, which it clears. */
+#define CPU_LOG_WORD_PAGES 64
+
+SGIEngineCpuLog *sgi_engine_cpu_log_new(AddressSpace *as, Error **errp)
+{
+    SGIEngineCpuLog *l;
+    MemoryRegion *mr;
+    hwaddr xlat, len = 1;
+    size_t page = qemu_target_page_size();
+
+    RCU_READ_LOCK_GUARD();
+    mr = address_space_translate(as, 0, &xlat, &len, false,
+                                 MEMTXATTRS_UNSPECIFIED);
+    if (!memory_region_is_ram(mr) || xlat ||
+        memory_region_size(mr) % (CPU_LOG_WORD_PAGES * page)) {
+        error_setg(errp, "the CPU store log needs RAM from address 0, a "
+                   "multiple of %zu KiB long", CPU_LOG_WORD_PAGES * page / 1024);
+        return NULL;
+    }
+    l = g_new0(SGIEngineCpuLog, 1);
+    l->mr = mr;
+    l->size = memory_region_size(mr);
+    l->page = page;
+    l->pending = bitmap_new(l->size / page);
+    bitmap_fill(l->pending, l->size / page);
+    qemu_mutex_init(&l->lock);
+    memory_region_ref(mr);
+    memory_region_set_log(mr, true, DIRTY_MEMORY_VGA);
+    return l;
+}
+
+void sgi_engine_cpu_log_free(SGIEngineCpuLog *l)
+{
+    if (!l) {
+        return;
+    }
+    memory_region_set_log(l->mr, false, DIRTY_MEMORY_VGA);
+    memory_region_unref(l->mr);
+    qemu_mutex_destroy(&l->lock);
+    g_free(l->pending);
+    g_free(l);
+}
+
+void sgi_engine_cpu_log_reset(SGIEngineCpuLog *l)
+{
+    QEMU_LOCK_GUARD(&l->lock);
+    bitmap_fill(l->pending, l->size / l->page);
+}
+
+/* Move QEMU's bits into pending, which clears them there. Big lock held. */
+void sgi_engine_cpu_log_collect(SGIEngineCpuLog *l)
+{
+    g_autofree DirtyBitmapSnapshot *snap =
+        memory_region_snapshot_and_clear_dirty(l->mr, 0, l->size,
+                                               DIRTY_MEMORY_VGA);
+    hwaddr word = CPU_LOG_WORD_PAGES * l->page;
+
+    QEMU_LOCK_GUARD(&l->lock);
+    for (hwaddr a = 0; a < l->size; a += word) {
+        if (!memory_region_snapshot_get_dirty(l->mr, snap, a, word)) {
+            continue;
+        }
+        for (hwaddr p = a; p < a + word; p += l->page) {
+            if (memory_region_snapshot_get_dirty(l->mr, snap, p, l->page)) {
+                set_bit(p / l->page, l->pending);
+            }
+        }
+    }
+}
+
+size_t sgi_engine_cpu_log_take(SGIEngineCpuLog *l, IrisEngineRun *out,
+                               size_t cap)
+{
+    unsigned long pages = l->size / l->page, at, end;
+    size_t n = 0;
+
+    QEMU_LOCK_GUARD(&l->lock);
+    for (at = find_first_bit(l->pending, pages); at < pages && n < cap;
+         at = find_next_bit(l->pending, pages, end)) {
+        end = find_next_zero_bit(l->pending, pages, at);
+        out[n++] = (IrisEngineRun) {
+            .offset = (uint64_t)at * l->page,
+            .len = (uint64_t)(end - at) * l->page,
+        };
+        bitmap_clear(l->pending, at, end - at);
+    }
+    return n;
+}
+
+size_t sgi_engine_host_cpu_wrote(void *user, IrisEngineRun *out, size_t cap)
+{
+    SGIEngineHostCtx *c = user;
+
+    return c->cpu_log ? sgi_engine_cpu_log_take(c->cpu_log, out, cap) : 0;
+}
+
+void sgi_engine_host_cpu_sync(void *user)
+{
+    SGIEngineHostCtx *c = user;
+
+    if (c->cpu_log) {
+        sgi_engine_cpu_log_collect(c->cpu_log);
+    }
 }
 
 static int host_ram_read(void *user, uint64_t addr, uint8_t *buf, size_t len,

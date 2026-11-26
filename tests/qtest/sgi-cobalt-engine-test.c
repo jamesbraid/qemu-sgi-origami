@@ -8,6 +8,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "sgi-migrate.h"
 
 #define ENGINE 0xc8000000ULL
@@ -883,6 +884,75 @@ static void gpu_property(void)
     qtest_quit(qts);
 }
 
+/* What the engine's next look at the log of the CPU's stores reports. */
+static char *cpu_wrote(QTestState *qts)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                           "{'path':%s,'property':'x-cpu-wrote'}}",
+                           ENGINE_PATH);
+    char *runs = g_strdup(qdict_get_str(rsp, "return"));
+
+    qobject_unref(rsp);
+    return runs;
+}
+
+/*
+ * Between two batches of the thread, a CPU store to a page is reported once,
+ * and a page nothing wrote is not.
+ */
+static void cpu_store_log(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 3, 0, 0, 4, 4);
+    g_autofree char *runs = NULL;
+
+    buffers(qts);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    /* Nothing has asked yet: all of the machine's 128 MiB. */
+    runs = cpu_wrote(qts);
+    g_assert_cmpstr(runs, ==, "0x0+0x8000000");
+    g_free(runs);
+
+    /* The next batch: the CPU wrote its node, and the engine drew one pixel
+     * row of the screen, which QEMU does not tell from a CPU store. */
+    node(qts, 128, p, n, 0);
+    go(qts, 128);
+    runs = cpu_wrote(qts);
+    g_assert_cmpstr(runs, ==, "0x1001000+0x1000,0x2000000+0x1000");
+    g_free(runs);
+    runs = cpu_wrote(qts);
+    g_assert_cmpstr(runs, ==, "");
+    g_free(runs);
+
+    /* A store, one that straddles two pages, and the last byte of RAM. */
+    qtest_writel(qts, 0x4321678, 1);
+    qtest_writel(qts, 0x6000ffe, 2);
+    qtest_writeb(qts, 0x7ffffff, 3);
+    runs = cpu_wrote(qts);
+    g_assert_cmpstr(runs, ==,
+                    "0x4321000+0x1000,0x6000000+0x2000,0x7fff000+0x1000");
+    g_free(runs);
+    runs = cpu_wrote(qts);
+    g_assert_cmpstr(runs, ==, "");
+    g_free(runs);
+    runs = NULL;
+    qtest_quit(qts);
+}
+
+/* The log of a machine with its engine inline is not kept. */
+static void no_cpu_store_log(void)
+{
+    QTestState *qts = start("");
+    g_autofree char *runs = NULL;
+
+    qtest_writel(qts, 0x4321678, 1);
+    runs = cpu_wrote(qts);
+    g_assert_cmpstr(runs, ==, "");
+    qtest_quit(qts);
+}
+
 /* Stopping the guest waits for the thread: every node is back by then. */
 static void worker_stop(void)
 {
@@ -995,6 +1065,9 @@ int main(int argc, char **argv)
     add_both("migration", migration);
     add_both("migration-parked", migration_parked);
     add_both("gpu-property", gpu_property);
+    qtest_add_func("/sgi-cobalt-engine/no-cpu-store-log", no_cpu_store_log);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/cpu-store-log",
+                        cpu_store_log, run_gpu);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-stop",
                         worker_stop, run_gpu);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-migration",

@@ -11,6 +11,8 @@
 #include "system/memory.h"
 #include "iris_engine.h"
 
+typedef struct SGIEngineCpuLog SGIEngineCpuLog;
+
 typedef struct SGIEngineHostCtx {
     /* The bus address space the board's DMA reaches. */
     AddressSpace *as;
@@ -29,6 +31,8 @@ typedef struct SGIEngineHostCtx {
     /* Optional: a run of guest bytes the engine read, for a trace. */
     void (*dma_read)(void *opaque, uint64_t addr, const uint8_t *buf,
                      size_t len);
+    /* Optional: the log sgi_engine_host_cpu_wrote reads. */
+    SGIEngineCpuLog *cpu_log;
     void *opaque;
 } SGIEngineHostCtx;
 
@@ -61,6 +65,37 @@ void sgi_engine_host_ram_unmap(void *user, void *token);
  */
 void sgi_engine_host_thread_enter(void *user);
 void sgi_engine_host_thread_leave(void *user);
+
+/*
+ * The CPU's stores to the guest RAM that starts at bus address 0 of as, for an
+ * engine that keeps copies of RAM pages (a GPU's) and must learn which went
+ * stale. It is QEMU's VGA dirty client, the one a device may use, so nothing
+ * else may read that client for this RAM. QEMU does not tell the CPU's stores
+ * from the devices' and the engine's own: an engine that wrote a page sees it
+ * in the next report. The first report is all of RAM, which the engine does
+ * not know yet.
+ *
+ * QEMU's dirty log is for the big lock's thread, so collect moves its bits
+ * into the log there, and take hands them to the engine's thread, which has
+ * no big lock. A shell collects before it queues work that reads RAM the CPU
+ * may have written.
+ */
+SGIEngineCpuLog *sgi_engine_cpu_log_new(AddressSpace *as, Error **errp);
+void sgi_engine_cpu_log_free(SGIEngineCpuLog *log);
+/* Big lock held: take QEMU's dirty bits of the RAM into the log. */
+void sgi_engine_cpu_log_collect(SGIEngineCpuLog *log);
+/* RAM changed under the log (a migration load): report all of it. */
+void sgi_engine_cpu_log_reset(SGIEngineCpuLog *log);
+/*
+ * Any thread: move up to cap runs of pages collected since the last call into
+ * out, ascending bus addresses, page aligned, whole maximal runs. What does
+ * not fit stays for the next call; a count below cap says there is no more.
+ */
+size_t sgi_engine_cpu_log_take(SGIEngineCpuLog *log, IrisEngineRun *out,
+                               size_t cap);
+/* take and collect through a board configuration's cpu_wrote and cpu_sync. */
+size_t sgi_engine_host_cpu_wrote(void *user, IrisEngineRun *out, size_t cap);
+void sgi_engine_host_cpu_sync(void *user);
 
 /* Send the engine's log to QEMU's. Once a process, however many boards. */
 void sgi_engine_log_init(void);
