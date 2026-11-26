@@ -6,6 +6,7 @@
 #ifndef HW_DISPLAY_SGI_GPU_ENGINE_H
 #define HW_DISPLAY_SGI_GPU_ENGINE_H
 
+#include "sgi_cobalt.h"
 #include "sgi_kona.h"
 #include "sgi_mgras.h"
 #include "sgi_odyssey.h"
@@ -22,6 +23,10 @@ IrisEngine *sgi_gpu_vpro_engine_new(const IrisVproConfig *cfg,
 IrisEngine *sgi_gpu_ati_r300_engine_new(const AtiR300Config *cfg,
                                         const IrisEngineHost *host,
                                         SgiGpu *gpu);
+
+/* As sgi_odyssey_new() for sgi_cobalt_new(), with the 3D triangle back end. */
+IrisEngine *sgi_gpu_cobalt_engine_new(const IrisCobaltConfig *cfg,
+                                      const IrisEngineHost *host, SgiGpu *gpu);
 
 /* As sgi_odyssey_new() for sgi_kona_new(). */
 IrisEngine *sgi_gpu_kona_engine_new(const IrisKonaConfig *cfg,

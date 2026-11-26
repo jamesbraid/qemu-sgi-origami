@@ -965,10 +965,11 @@ before it returns, and the engine reaches guest memory through the
 memory for the length of the call and the pages written are marked dirty when
 it ends; anything else is a bus access.
 
-With ``-global sgi-cobalt-engine.x-gpu=on`` (default off) the engine runs on a
-thread of its own, off the vCPU and the big lock. A write that starts the
-packet queue (a start in the execution register, or a doorbell kick) joins the
-thread's queue and returns, and the thread walks the nodes. The thread reaches
+``x-gpu`` is ``off`` (the default), ``on`` or ``gpu``. With
+``-global sgi-cobalt-engine.x-gpu=on`` the engine runs on a thread of its own,
+off the vCPU and the big lock; ``gpu`` does the same and adds the GPU back end
+below. A write that starts the packet queue (a start in the execution register,
+or a doorbell kick) joins the thread's queue and returns, and the thread walks the nodes. The thread reaches
 memory without the big lock: RAM only, borrowed as above with its 2 and 4 byte
 accesses ordered, so a driver polling a node's owner bit sees the node's
 drawing first. A node or buffer in MMIO or unmapped space is a guest error, as
@@ -985,16 +986,16 @@ stops, on reset, and before the engine's state is saved or loaded. The screen
 dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
 a dump taken during a frame may show part of it (*approximation*).
 
-With ``x-gpu`` the shell also keeps a log of the guest RAM pages the CPU wrote,
-for a GPU back end that holds copies of RAM pages and must refresh the ones
-that went stale. It is QEMU's dirty log for the display client, switched on
-for the machine's RAM while the property is on; the shell moves its bits into
-the engine's log when it queues a start, a doorbell or a timed look, and the
-engine's thread takes them from there. The first report is all of RAM, and so
+With ``x-gpu`` on or ``gpu`` the shell also keeps a log of the guest RAM pages
+the CPU wrote, for a GPU back end that holds copies of RAM pages and must
+refresh the ones that went stale. It is QEMU's dirty log for the display
+client, switched on for the machine's RAM while the property is not ``off``;
+the shell moves its bits into the engine's log when it queues a start, a
+doorbell or a timed look, and the engine's thread takes them from there. The first report is all of RAM, and so
 is the one after a migration load. QEMU does not tell the CPU's stores from the
 devices' and the engine's own, so a page the engine stored to is reported too:
-a back end that kept its own copy of that page refreshes it needlessly and
-never misses a store. The log is unavailable when RAM does not start at bus
+a back end that kept its own copy of that page never misses a store, and has
+to check whether the page really changed. The log is unavailable when RAM does not start at bus
 address 0 or its size is not a multiple of 256 KiB; ``x-gpu`` then refuses to
 start.
 
@@ -1055,9 +1056,16 @@ is off so a stale register does not make a new state.
 A pool page is reloaded from guest RAM when it is not in the pool or the guest
 may have changed it since. The engine notes its own stores to guest RAM, and
 the shell reports the CPU's through the ``CpuWrites`` interface in
-``src/gpu/mod.rs``; until the shell reports them every page is taken as
-changed, so a batch reloads what it draws into. A failure of the device drops
-the batch being run, logs it, and leaves later triangles to the CPU.
+``src/gpu/mod.rs``, which the C ABI implements over the CPU-store log above.
+That log also reports the pages the back end itself wrote back, and the log
+cannot tell a CPU store to such a page from the write-back, so the pool does:
+it keeps a 64-bit hash of what each slot holds, and a reported page whose
+guest copy still hashes the same is not uploaded again. A change to a single
+64-bit word always changes the hash; two pages that differ in several words
+could collide with probability about 2\ :sup:`-64`, which would leave the old
+pixels in the pool until the next change (*approximation*). A failure of the
+device drops the batch being run, logs it, and leaves later triangles to the
+CPU.
 
 A draw into pixels the guest's tables do not back is logged once a batch
 rather than once a triangle. Two buffers that share pages, or a draw whose
@@ -1068,6 +1076,27 @@ Texture is the stage left. It needs a sampler bind group, texture pages in
 the pool and perspective-correct coordinates, and goes before the colour sum
 in ``shade`` in ``shaders/tri.wgsl``; a textured triangle closes the batch
 and runs on the CPU until then.
+
+Choosing the back end
+---------------------
+
+``x-gpu=gpu`` starts the back end on the process-wide device of
+``libsgi_gpu.a``, as the other boards' ``x-gpu`` does, and implies what ``on``
+does. ``SGI_GPU=software`` prefers a software adapter (lavapipe, WARP) and is
+what the qtest uses; otherwise a hardware adapter is taken when there is one.
+The machine refuses to start, saying why, rather than draw on the CPU, when
+``SGI_GPU=off`` is set, when no adapter opens, or when the library was built
+without the crate's ``gpu`` feature (``sgi_cobalt_new`` refuses a GPU request
+there). ``libsgi_gpu.a`` builds the crate with that feature, so no configure
+option or second build directory is needed; the crate's own default build still
+has no wgpu. ``cargo test --features gpu`` in ``rust/sgi-cobalt`` runs the
+back end's tests and skips without an adapter unless ``COBALT_REQUIRE_GPU=1``.
+
+A device lost after start is logged with the adapter's message; the batch being
+run is lost and later triangles draw on the CPU (*approximation*: the graphics
+plan stops the machine instead). The qtest reads the back end's counters and
+adapter through the test-only string properties ``x-gpu-stats`` and
+``x-gpu-adapter``.
 
 Trace and replay
 ================
