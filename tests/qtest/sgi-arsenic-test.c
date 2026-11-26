@@ -564,7 +564,7 @@ static void scan_out_depths(void)
 
 /*
  * Linux's 640 by 480 console: two whole columns, height 480, linear at
- * 0x7800000. The shown width is the window's, lines start 1024 bytes apart.
+ * 0x7800000. A rounded width register packs the lines at the shown width.
  */
 static void scan_out_narrow(void)
 {
@@ -589,11 +589,8 @@ static void scan_out_narrow(void)
     g_assert_cmpuint(w, ==, 640);
     g_assert_cmpuint(h, ==, 480);
     g_assert_cmphex(px(rgb, w, 639, 0), ==, 0x100000);
-    /* The byte after the visible 640 is not drawn; line 1 starts at 1024. */
-    g_assert_cmphex(px(rgb, w, 0, 1), ==, 0x300000);
-    for (unsigned x = 0; x < 640; x++) {
-        g_assert_cmphex(px(rgb, w, x, 0) & 0xff0000, !=, 0x200000);
-    }
+    g_assert_cmphex(px(rgb, w, 0, 1), ==, 0x200000);
+    g_assert_cmphex(px(rgb, w, 1024 - 640, 1), ==, 0x300000);
     unlink(path);
     qtest_quit(qts);
 }

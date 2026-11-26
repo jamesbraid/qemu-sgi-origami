@@ -309,15 +309,19 @@ item says otherwise).
   ``0x30000`` are whole tile columns in bits 12:5 with the remainder in 32-byte
   units in bits 4:0 (*software expectation*, NT, Linux and the O2's page agree).
 - **Linear mode.** Bit 1 of ``0x3000c`` selects a linear frame buffer whose
-  physical address shifted right 9 sits in the pointer field. Its line pitch is
-  the tile-column count rounded up, times 512 bytes (*inferred*: the PROM and the
-  Windows 2000 boot video driver both lay the frame buffer out that way at 640
-  pixels, one with the exact width in ``0x30000`` and one with the rounded-up
-  width, and no register or document states it). Linux and both Windows 2000
-  drivers set bit 1; SGI's NT 4.0 miniport uses the tile list instead. Linux
-  lays its lines out at the visible width in bytes (640, or 800 for the 2.2.10
-  console), which is not that pitch, so its console shears; what the hardware
-  does with that layout is *unknown*.
+  physical address shifted right 9 sits in the pointer field. The writers that
+  put the exact width in ``0x30000`` (the PROM, and the Windows 2000 frame
+  buffer miniport at 800 by 600, 8 bits, unsheared on the model) lay lines out
+  the tile-column count rounded up, times 512 bytes apart. The two that write
+  the rounded-up width, the Windows 2000 boot video driver and Linux, pack the
+  lines at the visible width in bytes: 640 at 640 pixels (the boot video's
+  drawing routines step lines by the mode width, ``sgibvid.dll`` 5.00.2172.1
+  at image offsets ``0xd78`` and ``0x1349``; only its allocation is rounded to
+  512-byte rows, and its Windows 2000 splash shows whole at that pitch and
+  sheared at 1024). The model's pitch follows that split (*inferred*: it fits
+  every shipped writer, no register or document states it). Linux and both
+  Windows 2000 drivers set bit 1; SGI's NT 4.0 miniport uses the tile list
+  instead.
 - **Visible rectangle.** It comes from the pixel-enable windows, not from the
   tile registers. Every writer programs ``0x10034`` and ``0x10038`` with the
   active width less 2 and the active height. The width is ``(OFF - ON) mod
@@ -571,9 +575,10 @@ none``). The picture is what the registers describe at that moment
   of ``0x3000c`` is set. Sizes over 4096 either way are not drawn and are
   logged. A guest that never programs the windows
   shows nothing; every shipped writer does.
-- **Fetch.** Linear (bit 1 of ``0x3000c``): lines are a tile-column count
-  rounded up times 512 bytes apart from the address in 31:9, whatever the
-  visible width (*inferred*, above). Otherwise 31:9 gives a list of
+- **Fetch.** Linear (bit 1 of ``0x3000c``): lines start at the address in
+  31:9 and are a tile-column count rounded up times 512 bytes apart when
+  ``0x30000`` has a remainder, and the visible width in bytes apart when it
+  has none (*inferred*, above). Otherwise 31:9 gives a list of
   16-bit tile numbers, one per tile, row by row. Tile ``n`` is at
   ``n << 16`` and holds 128 lines of 512 bytes, as the tile geometry above.
   Only RAM is fetched: a line, tile list or tile that is not RAM, an entry
@@ -862,13 +867,12 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Pixel byte order and the little-endian configuration bit
      - *unknown*
      - A frame buffer capture from a real machine
-   * - Linear pitch rule (rounded-up tile columns times 512 bytes), and the
-       windows' modulus (the total, not the total plus one) and inclusive OFF
+   * - Linear pitch rule (whole tile columns with a remainder in the width
+       register, the visible width without one), and the windows' modulus (the total, not the total plus one) and inclusive OFF
      - *inferred*
      - The specification, or a capture of a real machine at a mode whose width
        is not a multiple of 512 bytes
-   * - What the hardware shows for Linux's line layout (line length equal to
-       the visible width) and for the 2.2.10 console's height of 480 at
+   * - What the hardware shows for the 2.2.10 console's height of 480 at
        800 by 600
      - *unknown*
      - A capture of Linux on a real machine, or the specification

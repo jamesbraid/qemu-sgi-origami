@@ -117,8 +117,10 @@ impl Format {
 struct Geometry {
     width: usize,
     height: usize,
-    /// Tile columns a line spans; the line pitch is this times 512 bytes.
+    /// Tile columns a line spans.
     columns: usize,
+    /// Bytes from one linear line to the next.
+    pitch: usize,
     linear: bool,
     base: u64,
     mode_word: u32,
@@ -205,10 +207,14 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
         (frame_depth::RESERVED, ..) => return (MODE_BAD_DEPTH, mode, None),
         _ => return (MODE_BAD_WORD, mode, None),
     };
+    // A width with a remainder keeps lines whole columns apart; a rounded
+    // one packs them at the shown width, as SGI's boot video lays them out.
+    let pitch = if remainder != 0 { columns * TILE_BYTES } else { width << depth };
     let geometry = Geometry {
         width,
         height,
         columns,
+        pitch,
         linear,
         base: u64::from(address),
         mode_word,
@@ -393,7 +399,7 @@ fn fetch_row(
     out: &mut [u8],
 ) -> bool {
     if g.linear {
-        return read(g.base + (y * g.columns * TILE_BYTES) as u64, out);
+        return read(g.base + (y * g.pitch) as u64, out);
     }
     let ty = y / TILE_LINES;
     if *tile_row != ty {
@@ -773,14 +779,19 @@ mod tests {
     }
 
     #[test]
-    fn narrow_modes_are_fetched_at_the_tile_column_pitch() {
-        // Linux's 640 (rounded register), the firmware's 640 and 800 (exact
-        // register) and Linux's 800: all two columns, 1024 bytes a line.
-        for (size, w) in [(0x40, 640), (0x24, 640), (0x29, 800), (0x40, 800)] {
+    fn narrow_modes_follow_the_width_register_form() {
+        // The firmware's 640 and 800 (exact register) are two columns, 1024
+        // bytes a line; the boot video's and Linux's (rounded) are packed.
+        for (size, w, pitch) in [
+            (0x24, 640, 1024),
+            (0x29, 800, 1024),
+            (0x40, 640, 640),
+            (0x40, 800, 800),
+        ] {
             let mut reg = block();
             linear(&mut reg, size, w, 480);
             let mut mem = vec![0u8; 0x0780_0000 + 1024 * 480];
-            let at = |x: usize, y: usize| 0x0780_0000 + y * 1024 + x;
+            let at = |x: usize, y: usize| 0x0780_0000 + y * pitch + x;
             mem[at(w as usize - 1, 0)] = 1;
             mem[at(w as usize, 0)] = 2;
             mem[at(0, 1)] = 3;
