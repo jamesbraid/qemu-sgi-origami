@@ -317,6 +317,7 @@ static bool sn_promdata_is_private(SNPromDataState *s, MemTxAttrs attrs)
 
     if (s->phase_private) {
         if (sn_promdata_should_leave(s)) {
+            BQL_LOCK_GUARD();
             s->phase_private = false;
             s->leaving_private = true;
             async_safe_run_on_cpu(CPU(s->cpu), sn_promdata_leave_private,
@@ -328,6 +329,7 @@ static bool sn_promdata_is_private(SNPromDataState *s, MemTxAttrs attrs)
     if ((s->cpu->env.active_fpu.fpr[0].d &
          SN_PROM_BOOT_STATUS_CACHE_AS_RAM) &&
         sn_promdata_pc_in_prom(s)) {
+        BQL_LOCK_GUARD();
         sn_promdata_latch(s);
         if (s->copy_size != 0) {
             memory_region_set_enabled(&s->copy_local, true);
@@ -383,6 +385,7 @@ static MemTxResult sn_promdata_read(void *opaque, hwaddr addr, uint64_t *val,
 
     if (!s->leaving_private && current_cpu == CPU(s->cpu) &&
         sn_promdata_executing_here(s)) {
+        BQL_LOCK_GUARD();
         s->leaving_private = true;
         async_safe_run_on_cpu(CPU(s->cpu), sn_promdata_leave_private,
                               RUN_ON_CPU_HOST_PTR(s));
@@ -539,6 +542,11 @@ void sn_promdata_init(SNPromDataState *s, Object *owner, MIPSCPU *cpu,
      * the reentrancy guard.
      */
     s->filter.disable_reentrancy_guard = true;
+    /*
+     * Phase changes take the BQL; only the owning vCPU writes the phase
+     * while it runs, and forwarded accesses lock where their target needs it.
+     */
+    memory_region_enable_lockless_io(&s->filter);
     qemu_register_reset(sn_promdata_reset, s);
 
     /* Intercept the PROM's cached carrier window before node RAM. */
