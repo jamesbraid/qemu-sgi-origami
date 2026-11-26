@@ -226,6 +226,14 @@ static inline void mgras_qtest_add_data_func(const char *path,
 
 #define MGRAS_QOM_PATH "/machine/module0/io3"
 
+/* The engine runs a store on its worker after the store returns: settle it. */
+static inline void mgras_fence(QTestState *qts)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-device-fence', 'value': true}}", MGRAS_QOM_PATH);
+}
+
 static inline uint64_t mgras_qom_get_uint(QTestState *qts, const char *property)
 {
     QDict *resp = qtest_qmp(qts,

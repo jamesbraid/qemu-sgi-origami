@@ -1612,7 +1612,7 @@ static void vh_bind(DShmVH *vh)
 
     if (h->sample_seq > h->completed_seq) {
         vh->req.bound = h->sample_seq;
-    } else if (h->sample_seq &&
+    } else if (h->sample_seq && !qatomic_read(&h->unsampled) &&
                dshm_now_ns() - h->sample_start_ns <= quarter) {
         vh->req.bound = h->sample_seq;
     } else {
