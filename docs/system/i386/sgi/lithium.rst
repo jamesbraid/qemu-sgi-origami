@@ -496,8 +496,9 @@ data words as 16 bits, and the other registers are 32 bits. The ratings are
        resets to 0 (*approximation*).
    * - ``0x18``, ``0x1c``
      - Codec command and data, 16 bits used. The command holds the register
-       number in bits 6:0 and a read flag at bit 7. Bit 15 is busy, which
-       the model never sets (*approximation*).
+       number in bits 6:0 and a read flag at bit 7. Bit 15 is busy. The
+       model sets it only for a command issued while the codec is in INIT,
+       until INIT clears (*inferred*, below).
    * - ``0x100``, ``0x104``, ``0x108``
      - Input channel: ring base, control, configuration.
    * - ``0x10c``, ``0x110``, ``0x114``
@@ -535,16 +536,23 @@ codec in reset: its registers return to the AD1843 data sheet's reset values
 is down or in reset. With reset released and bit 14 set, codec register 0
 reads ``0xc001`` and INIT clears 600 microseconds later, the middle of the
 data sheet's 400 to 800 (the range *established*, the point *approximation*;
-the driver reads at 0, 1 and 2 ms). Clearing PDNI in register 28 clears PDNO
-474 ms later, the data sheet's 470 ms power-up and 4 ms autocalibration (the
-driver waits 486 ms and reads once more after 100 ms); setting PDNI sets it
-5 ms later (*approximation*, the data sheet gives typical times). While INIT
-is set no register accepts a write, and while PDNO is set only registers 16
-to 24, 26 and 28 do (*established*, data sheet). A read of register 1 clears
-it. A write keeps only the bits the data sheet's field tables define, using
-the O2 codec page's masks (*approximation*). The codec does not return its
-mixer registers to their defaults at power-down (*approximation*), and
-registers 29 to 31 read 0.
+the driver reads at 0, 1 and 2 ms). Linux checks INIT once, about 2
+microseconds after releasing reset, and waits on the busy bit for at most two
+jiffies first. The data sheet has the host poll INIT, so the busy bit must
+cover the wait: the model holds a command written during INIT busy until INIT
+clears, then runs it as of that moment (*inferred*, from the driver, the data
+sheet and the driver working on real boards). A command written while another
+is busy replaces it (*approximation*). Clearing PDNI in register 28 clears
+PDNO 474 ms later, the data sheet's 470 ms power-up and 4 ms autocalibration
+(the driver waits 486 ms and reads once more after 100 ms); setting PDNI sets
+it 5 ms later (*approximation*, the data sheet gives typical times). The
+codec accepts no write while INIT is set, so a held write lands after it
+clears. While PDNO is set only registers 16 to 24, 26 and 28 do
+(*established*, data sheet). A read of register 1 clears it. A write keeps
+only the bits the data sheet's field tables define, using the O2 codec page's
+masks (*approximation*). The codec does not return its mixer registers to
+their defaults at power-down (*approximation*), and registers 29 to 31 read
+0.
 
 *Rings.* Input is channel 0 and output channel 1 (*software expectation*, both
 drivers). A ring is flat at ``(base & 0x1fffffff) << 8``, ``64 << size code``
@@ -676,9 +684,10 @@ it.
        odd words (question 5), and DMA reach above 4 GiB (question 6)
      - *unknown*
      - The audio specification
-   * - How long a codec transfer keeps the busy bit, and what happens with the
-       codec absent (question 4). The model never sets busy.
-     - *approximation*, *unknown*
+   * - How long a codec transfer keeps the busy bit once INIT has cleared, and
+       what happens with the codec absent (question 4). The model holds busy
+       through INIT only.
+     - *inferred*, *unknown*
      - The audio specification
    * - The counter's unit and base, and torn reads near a carry (question 9)
      - *inferred*, *unknown*

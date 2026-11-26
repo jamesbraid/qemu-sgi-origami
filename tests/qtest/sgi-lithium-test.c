@@ -593,13 +593,10 @@ static void audio_codec_port(void)
     qtest_writew(qts, AUDIO + A_CMD, 0x80);
     assert_logged();
     audio_link(qts);
-    /* Status register 0 reads INIT and PDNO, and the port is never busy. */
-    g_assert_cmphex(codec_get(qts, 0), ==, 0xc001);
-    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x80);
-    /* A write while INIT is set is refused. */
-    codec_set(qts, 26, 0x0195);
-    assert_logged();
     qtest_clock_step(qts, MS);
+    /* Status register 0 reads PDNO and the revision, and the port is idle. */
+    g_assert_cmphex(codec_get(qts, 0), ==, 0x4001);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x80);
     /* A write: data first, then the register number. */
     codec_set(qts, 26, 0x0195);
     g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 26);
@@ -621,9 +618,12 @@ static void audio_codec_timing(void)
 
     audio_link(qts);
     qtest_clock_step(qts, 599 * US);
-    g_assert_cmphex(codec_get(qts, 0), ==, 0xc001);
+    /* A command waits, busy, for INIT to clear and then reads it clear. */
+    qtest_writew(qts, AUDIO + A_CMD, 0x80);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x8080);
     qtest_clock_step(qts, 1 * US);
-    g_assert_cmphex(codec_get(qts, 0), ==, 0x4001);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_CMD), ==, 0x80);
+    g_assert_cmphex(qtest_readw(qts, AUDIO + A_DATA), ==, 0x4001);
     /* Clearing PDNI starts the 470 ms power-up and 4 ms autocalibration. */
     codec_set(qts, 28, 0x4400);
     qtest_clock_step(qts, 473 * MS);
@@ -634,8 +634,29 @@ static void audio_codec_timing(void)
     codec_set(qts, 27, 0x01d3);
     g_assert_cmphex(codec_get(qts, 27), ==, 0x01d3);
     audio_link(qts);
-    g_assert_cmphex(codec_get(qts, 0), ==, 0xc001);
+    qtest_clock_step(qts, MS);
+    g_assert_cmphex(codec_get(qts, 0), ==, 0x4001);
     g_assert_cmphex(codec_get(qts, 27), ==, 0x00c0);
+    qtest_quit(qts);
+}
+
+/* Linux's li_init and first codec read: reset, 1 us, link, 1 us, poll busy. */
+static void audio_linux_probe(void)
+{
+    QTestState *qts = start("");
+    unsigned polls = 0;
+
+    qtest_writel(qts, AUDIO, 0x8000);
+    qtest_clock_step(qts, 1 * US);
+    qtest_writel(qts, AUDIO, 0x4000);
+    qtest_clock_step(qts, 1 * US);
+    qtest_writel(qts, AUDIO + A_CMD, 0x80);
+    while (qtest_readl(qts, AUDIO + A_CMD) & 0x8000) {
+        /* The driver gives up after two jiffies, 20 ms at 100 Hz. */
+        g_assert_cmpuint(++polls, <, 200);
+        qtest_clock_step(qts, 100 * US);
+    }
+    g_assert_cmphex(qtest_readl(qts, AUDIO + A_DATA) & 0x8000, ==, 0);
     qtest_quit(qts);
 }
 
@@ -1012,6 +1033,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lithium/audio-host-control", audio_host_control);
     qtest_add_func("/sgi-lithium/audio-codec-port", audio_codec_port);
     qtest_add_func("/sgi-lithium/audio-codec-timing", audio_codec_timing);
+    qtest_add_func("/sgi-lithium/audio-linux-probe", audio_linux_probe);
     qtest_add_func("/sgi-lithium/audio-storage", audio_storage);
     qtest_add_func("/sgi-lithium/audio-output-ring", audio_output_ring);
     qtest_add_func("/sgi-lithium/audio-rate-generators", audio_rate_generators);

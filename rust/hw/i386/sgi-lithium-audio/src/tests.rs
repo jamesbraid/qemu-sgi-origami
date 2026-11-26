@@ -77,18 +77,21 @@ fn link_up_and_reset_values() {
     assert_eq!(c.read(0, HOST_CTL), 0xffff_fff9);
     assert_eq!(c.read(0, CODEC_CMD) & CMD_BUSY, 0);
     c.write(0, HOST_CTL, 0x4000, ALL);
-    assert_eq!(codec_read(&mut c, 0, 0), 0xc001);
-    assert_eq!(codec_read(&mut c, 0, 3), 0x8888);
-    assert_eq!(codec_read(&mut c, 0, 17), 48000);
-    assert_eq!(codec_read(&mut c, 0, 28), 0xc400);
+    assert_eq!(codec_read(&mut c, MS, 0), 0x4001);
+    assert_eq!(codec_read(&mut c, MS, 3), 0x8888);
+    assert_eq!(codec_read(&mut c, MS, 17), 48000);
+    assert_eq!(codec_read(&mut c, MS, 28), 0xc400);
 }
 
 #[test]
 fn init_clears_after_600_us_and_power_up_after_474_ms() {
     let mut c = Core::default();
     c.write(0, HOST_CTL, 0x4000, 0x3);
-    assert_eq!(codec_read(&mut c, 599_000, 0), 0xc001);
-    assert_eq!(codec_read(&mut c, 600_000, 0), 0x4001);
+    /* A read issued now stays busy until INIT clears, then sees it clear. */
+    c.write(0, CODEC_CMD, 0x80, 0x3);
+    assert_eq!(c.read(599_000, CODEC_CMD), 0x8080);
+    assert_eq!(c.read(600_000, CODEC_CMD), 0x80);
+    assert_eq!(c.read(600_000, CODEC_DATA), 0x4001);
     /* The driver reads at 0, 1 and 2 ms: the second read already sees it. */
     let t = 2 * MS;
     assert_eq!(codec_write(&mut c, t, 28, 0x4400), 0);
@@ -102,8 +105,8 @@ fn init_clears_after_600_us_and_power_up_after_474_ms() {
 fn codec_writes_wait_for_init_and_power_up() {
     let mut c = Core::default();
     c.write(0, HOST_CTL, 0x4000, 0x3);
-    assert_eq!(codec_write(&mut c, 0, 26, 0x0195), FX_CODEC_DROPPED);
-    assert_eq!(codec_write(&mut c, MS, 26, 0x0195), 0);
+    /* Held busy through INIT, then applied. */
+    assert_eq!(codec_write(&mut c, 0, 26, 0x0195), 0);
     assert_eq!(codec_read(&mut c, MS, 26), 0x0195);
     /* Mixer registers wait for power-up; 16 to 24, 26 and 28 do not. */
     assert_eq!(codec_write(&mut c, MS, 9, 0x0808), FX_CODEC_DROPPED);
@@ -128,8 +131,23 @@ fn codec_needs_the_link_and_reset_restores_defaults() {
     assert_eq!(codec_read(&mut c, t, 27), 0x01d3);
     c.write(t, HOST_CTL, 0x8000, 0x3);
     c.write(t, HOST_CTL, 0x4000, 0x3);
-    assert_eq!(codec_read(&mut c, t, 27), 0x00c0);
-    assert_eq!(codec_read(&mut c, t, 0), 0xc001);
+    assert_eq!(codec_read(&mut c, t + MS, 27), 0x00c0);
+    assert_eq!(codec_read(&mut c, t + MS, 0), 0x4001);
+}
+
+#[test]
+fn linux_probe_sequence_finds_init_clear() {
+    let mut c = Core::default();
+    /* li_init: reset, 1 us, link, 1 us, then one read of register 0. */
+    c.write(0, HOST_CTL, 0x8000, 0x3);
+    c.write(1_000, HOST_CTL, 0x4000, 0x3);
+    c.write(2_000, CODEC_CMD, 0x80, 0x3);
+    let mut t = 2_000;
+    while c.read(t, CODEC_CMD) & CMD_BUSY != 0 {
+        t += 1_000;
+        assert!(t < 20 * MS, "busy outlasts the driver's two jiffies");
+    }
+    assert_eq!(c.read(t, CODEC_DATA) & 0x8000, 0);
 }
 
 #[test]
