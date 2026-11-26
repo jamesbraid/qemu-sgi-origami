@@ -3045,10 +3045,7 @@ static void test_uart_slot_beyond_the_registers_is_refused(void)
     qtest_quit(qts);
 }
 
-/*
- * A machine reset enters every module's L1 first and never a processor, which
- * was reset once, at realize.
- */
+/* A machine reset enters every module's L1 first, then holds the processor. */
 static void test_reset_order(void)
 {
     ResetWalk w;
@@ -3057,9 +3054,26 @@ static void test_reset_order(void)
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 0);
-    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 1);
+    g_assert_cmpuint(w.cpu_holds, ==, 1);
+    g_assert_cmpuint(w.cpu_held, ==, 1);
     g_assert_cmpuint(w.cpu_resets, ==, 1);
     g_ptr_array_free(w.enter, TRUE);
+}
+
+/* A machine reset puts every processor back at reset state. */
+static void test_reset_state(void)
+{
+    g_autofree uint8_t *data = g_malloc0(FLASH_SIZE);
+    g_autofree char *dir = g_path_get_dirname(image_path);
+    g_autofree char *image = g_build_filename(dir, "reset-state.bin", NULL);
+    g_autofree char *args = g_strdup_printf("-machine altix350 -bios %s "
+                                            "-smp 2", image);
+
+    reset_walk_program(data + FLASH_SIZE - 0x50);   /* the CPU's reset ip */
+    g_assert_true(g_file_set_contents(image, (char *)data, FLASH_SIZE, NULL));
+    reset_walk_state_check(args, 2);
+    unlink(image);
 }
 
 int main(int argc, char **argv)
@@ -3282,6 +3296,7 @@ int main(int argc, char **argv)
                    test_shub_rtc_wraps_at_55_bits);
     qtest_add_func("/sgi-altix350/shub/reset", test_shub_reset_restores_state);
     qtest_add_func("/sgi-altix350/reset-order", test_reset_order);
+    qtest_add_func("/sgi-altix350/reset-state", test_reset_state);
     ret = g_test_run();
     unlink(image_path);
     for (unsigned i = 0; i < unimp_serial; i++) {

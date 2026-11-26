@@ -5283,6 +5283,12 @@ static void test_cpuid_registers(void)
     g_assert_cmpuint(prog_check_post(p, bits_post, NULL), ==, 0);
 }
 
+/* The PROM refuses a processor whose cpuid[2] is this simulator marker. */
+static void test_cpuid_serial_is_not_simulator_marker(void)
+{
+    g_assert_cmphex(read_cpuid(2), !=, UINT64_C(0xaeeeeeee8badbeef));
+}
+
 /* mov psr.um, sum, rum (Vol. 3 pp. 3:186, 3:257): bits 5:1 only. */
 static void test_user_mask_moves(void)
 {
@@ -6768,6 +6774,8 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/lfetch-updates-and-faults",
                    test_lfetch_updates_and_faults);
     qtest_add_func("ia64/cpuid-registers", test_cpuid_registers);
+    qtest_add_func("ia64/cpuid-serial-not-simulator-marker",
+                   test_cpuid_serial_is_not_simulator_marker);
     qtest_add_func("ia64/user-mask-moves", test_user_mask_moves);
     qtest_add_func("ia64/indirect-register-moves",
                    test_indirect_register_moves);

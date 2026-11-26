@@ -434,16 +434,36 @@ Reset
 -----
 
 A machine reset enters the brick's L1 first (on the Bx2 the two routers' L1s
-follow it), then the SHubs, then on the Bx2 the two routers, and no processor
-(*observed* on both topologies; ``tests/qtest/sgi-altix3000-test.c`` reads the
-order from the ``resettable_phase_enter_exec`` trace events). An L1 is on no
-bus, so the board registers it for reset itself, ahead of the system bus,
-whose devices follow, the latest realized first. Each processor is reset once,
-when it is realized (*observed*: one ``cpu_reset`` event for each, before the
-first machine reset). An L1 has only an enter method and a SHub only a hold
-method, so the L1's reset action runs before the SHubs' whichever order they
-are registered in (*inferred*, from the order the three reset phases run in).
-The order on a real brick is *unknown*.
+follow it), then the SHubs, then on the Bx2 the two routers, and holds each
+processor once (in a model run on both topologies;
+``tests/qtest/sgi-altix3000-test.c`` reads the order from the
+``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec`` trace
+events). An L1 is on no bus, so the board registers it for reset itself, ahead
+of the system bus, whose devices follow, the latest realized first. A processor
+is on no bus either, so the node registers each one the same way after
+realizing it; it is also reset once at realize (in a model run: one ``cpu_reset``
+event for each, before the first machine reset). An L1 has only an enter method
+and a SHub only a hold method, so the L1's reset action runs before the SHubs'
+whichever order they are registered in (*inferred*, from the order the three
+reset phases run in). The order on a real brick is *unknown*.
+
+A reset clears a processor's state whole, a checkstop and any pending interrupt
+included, and puts ip at ``0xffffffb0``, Madison's reset entry (*inferred*; the
+vector was already the model's choice). The qtest checks the clearing on
+cr.iva, which a program in the flash sets on each processor and a machine reset
+zeroes (in a model run; ip cannot show it, because the program starts at the reset
+vector). Before this change a machine reset left every processor running
+(in a model run): a running PROM stayed unresponsive on the 350, and on the 3300 it
+died on a read of a memory claim the SHubs' reset had withdrawn (that cause is
+*inferred*). With it, a processor at the EFI shell is back in the PAL a few
+seconds after ``system_reset`` and reaches the shell again (in a model run: one run
+each on a 350 with two processors, which printed two banners, and a 3300, in a
+build that held only the registration). That a Linux guest then reaches a login
+is *unknown*. RAM and flash are not cleared by a machine reset (*inferred*,
+from the models); whether a real machine's memory survives a warm reset is
+*unknown*. Every virtual CPU is paused for the whole reset, so the order of the
+processors against the L1 and the SHubs cannot be seen by a guest (*inferred*,
+from the main loop's ``pause_all_vcpus``; not tested).
 
 A guest ``reboot`` does not reach a machine reset today: the kernel prints
 "Restarting system." and QEMU exits within seconds, with no PROM banner and no
@@ -481,7 +501,9 @@ links, that both heads of every PIC read the PIC identity with manufacturer
 PIC definitions give (:doc:`../mips/sgi/hardware/pic`, *software expectation*;
 chips ``devices/pic/README.md@d8d595b5``), that both nodes, the L1 links and the cable
 exist in the object tree, that a machine reset enters the L1s, then the
-SHubs, then the Bx2's routers, and no processor, and the refusals (``-bios``, ``-numa``, ``-m``,
+SHubs, then the Bx2's routers, and holds each processor once, that a machine
+reset clears the ``cr.iva`` a program set on each of the 3300's four processors,
+and the refusals (``-bios``, ``-numa``, ``-m``,
 ``-smp``, an unbound or shared flash store, a topology or node count the machine
 lacks). Node 1 is reached the way the PROM reaches it, by a vector write that
 gives it NASID 2.

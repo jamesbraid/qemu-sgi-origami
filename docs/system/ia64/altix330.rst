@@ -228,15 +228,20 @@ Model limits
 Reset
 -----
 
-A machine reset enters the L1 first and the SHub after it, and no processor
-(*observed*; ``tests/qtest/sgi-altix330-test.c`` reads the order from the
-``resettable_phase_enter_exec`` trace events). The L1 is on no bus, so the
-board registers it for reset itself, ahead of the system bus. The processor is
-reset once, when it is realized (*observed*: one ``cpu_reset`` event, before
-the first machine reset). The L1 has only an enter method and the SHub only a
-hold method, so the L1's reset action runs before the SHub's whichever order
-the two are registered in (*inferred*, from the order the three reset phases
-run in). The order on a real 330 is *unknown*.
+A machine reset enters the L1 first and the SHub after it, and holds the
+processor once (in a model run; ``tests/qtest/sgi-altix330-test.c`` reads the order
+from the ``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec``
+trace events). The L1 is on no bus, so the board registers it for reset itself,
+ahead of the system bus. The processor is on no bus either, so the node
+registers it the same way after realizing it; it is also reset once at realize
+(in a model run: one ``cpu_reset`` event, before the first machine reset). The L1
+has only an enter method and the SHub only a hold method, so the L1's reset
+action runs before the SHub's whichever order the two are registered in
+(*inferred*, from the order the three reset phases run in). The order on a real
+330 is *unknown*. A reset clears the processor's state whole and puts ip at
+``0xffffffb0``, Madison's reset entry (*inferred*; the vector was already the
+model's choice). The clearing is checked on the Altix 350 and 3000, which share
+the node.
 
 Tests
 -----
@@ -251,7 +256,7 @@ SAS controller's reads all ones; that the controller's identity, registers,
 doorbell handshake, configuration pages, DMA and interrupt behave as its
 page says; that neither
 NUMAlink port reports a link; that ``emu-id`` and ``mac`` read back; that a
-machine reset enters the L1 first and no processor; and that
+machine reset enters the L1 first and holds the processor once; and that
 ``-smp 3``, ``-numa``, ``-m`` of another size, an ``emu-id`` over 4095, a
 multicast ``mac``, a ``serial``, a short ``-bios``, ``-bios`` beside a bound
 flash, a flash drive beside a bound flash and a start with no PROM outside

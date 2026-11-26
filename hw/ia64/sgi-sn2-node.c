@@ -19,6 +19,7 @@
 #include "hw/misc/sgi-l1-sn2.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
+#include "system/reset.h"
 
 /* The node's 16550 is device 4 on the SHub junk bus (offset 0x7fed40000). */
 #define SN2_NODE_UART_JUNK_BUS_DEVICE 4
@@ -583,6 +584,8 @@ static void sn2_node_realize(DeviceState *dev, Error **errp)
         if (!qdev_realize(DEVICE(s->cpu[i]), NULL, errp)) {
             return;
         }
+        /* A CPU is on no bus: register it so a machine reset restarts it. */
+        qemu_register_resettable(OBJECT(s->cpu[i]));
     }
 }
 

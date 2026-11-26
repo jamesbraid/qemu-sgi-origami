@@ -956,7 +956,7 @@ static void test_refusals(void)
 
 /*
  * A machine reset enters the brick's L1s, then the SHubs, then the routers,
- * and never a processor, which was reset once, at realize.
+ * and holds each processor once.
  */
 static void test_reset_order(void)
 {
@@ -967,7 +967,9 @@ static void test_reset_order(void)
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-shub"), ==, 2);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 0);
-    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 4);
+    g_assert_cmpuint(w.cpu_holds, ==, 4);
+    g_assert_cmpuint(w.cpu_held, ==, 4);
     g_assert_cmpuint(w.cpu_resets, ==, 4);
     g_ptr_array_free(w.enter, TRUE);
     /* The Bx2's router L1s follow the brick's, then its SHubs, then routers. */
@@ -979,9 +981,34 @@ static void test_reset_order(void)
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 2);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 3), <,
                      reset_walk_at(w.enter, "sgi-nl4-router", 0));
-    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 8);
+    g_assert_cmpuint(w.cpu_holds, ==, 8);
+    g_assert_cmpuint(w.cpu_held, ==, 8);
     g_assert_cmpuint(w.cpu_resets, ==, 8);
     g_ptr_array_free(w.enter, TRUE);
+}
+
+/* A machine reset puts every processor back at reset state. */
+static void test_reset_state(void)
+{
+    g_autofree uint8_t *data = g_malloc(FLASH_FILE_SIZE);
+    g_autofree char *dir = g_path_get_dirname(flash_path[0]);
+    g_autofree char *file0 = g_build_filename(dir, "reset-state0.bin", NULL);
+    g_autofree char *file1 = g_build_filename(dir, "reset-state1.bin", NULL);
+    g_autofree char *extra = bound_args(file0, file1);
+    g_autofree char *args = g_strdup_printf("-machine " MACHINE "%s " SIZES,
+                                            extra);
+
+    /* Each node's flash holds the program at its CPUs' reset ip. */
+    memset(data, 0xff, FLASH_FILE_SIZE);
+    reset_walk_program(data + 2 * MiB + FLASH_SIZE - 0x50);
+    g_assert_true(g_file_set_contents(file0, (char *)data, FLASH_FILE_SIZE,
+                                      NULL));
+    g_assert_true(g_file_set_contents(file1, (char *)data, FLASH_FILE_SIZE,
+                                      NULL));
+    reset_walk_state_check(args, 4);
+    unlink(file0);
+    unlink(file1);
 }
 
 int main(int argc, char **argv)
@@ -1028,6 +1055,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix3000/bx2/memory-split", test_bx2_memory_split);
     qtest_add_func("/sgi-altix3000/refusals", test_refusals);
     qtest_add_func("/sgi-altix3000/reset-order", test_reset_order);
+    qtest_add_func("/sgi-altix3000/reset-state", test_reset_state);
 
     ret = g_test_run();
     g_unlink(flash_path[0]);

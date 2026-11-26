@@ -1050,10 +1050,7 @@ static void test_refusals(void)
     g_unlink(short_bios);
 }
 
-/*
- * A machine reset enters the L1 first and never a processor, which was reset
- * once, at realize.
- */
+/* A machine reset enters the L1 first and holds the processor once. */
 static void test_reset_order(void)
 {
     ResetWalk w;
@@ -1062,7 +1059,9 @@ static void test_reset_order(void)
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 0);
-    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 1);
+    g_assert_cmpuint(w.cpu_holds, ==, 1);
+    g_assert_cmpuint(w.cpu_held, ==, 1);
     g_assert_cmpuint(w.cpu_resets, ==, 1);
     g_ptr_array_free(w.enter, TRUE);
 }
