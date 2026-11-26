@@ -7,15 +7,18 @@ use bytemuck::{Pod, Zeroable};
 use crate::draw::{corner, origin, surface};
 use crate::draw3d::{Win, WIN};
 use crate::engine::State;
-use crate::pixel::Depth;
+use crate::pixel::{colour_to_pixel, test_mask, Depth};
 use crate::regs::{mode, TLB_ENTRIES};
 use crate::rendering_engine::{
-    color_format, depth_test, draw_mode as m, prim_mode, sz_format, tlb_desc,
+    color_format, color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, sz_format,
+    tlb_desc,
 };
 
 // The `Win` layout `draw3d::window` writes.
 const COLOUR: usize = 3;
 const BACK: usize = 4;
+const SECOND: usize = 5;
+const FOG: usize = 6;
 const VALID: usize = 7;
 const _: () = assert!(WIN == 11);
 
@@ -26,14 +29,7 @@ pub(super) const AREA_LIMIT: i64 = 1 << 34;
 
 /// State bits a triangle must not have for the kernel to draw it: each one
 /// is a fragment stage or a logged note the kernel does not have.
-const CPU_ONLY: u32 = mode::LOGIC_OP
-    | mode::COLOUR_TEST
-    | mode::COLOUR_MASK
-    | mode::TEXTURE
-    | mode::STENCIL_TEST
-    | mode::FOG
-    | mode::SECOND_COLOUR
-    | mode::BLEND
+const CPU_ONLY: u32 = mode::TEXTURE
     | mode::PIXEL_XFER
     | mode::POLY_STIPPLE
     | 1 << m::en_depth_offset::SHIFT
@@ -43,6 +39,13 @@ pub(super) const SMOOTH: u32 = 1;
 pub(super) const TEST: u32 = 2;
 pub(super) const WRITE: u32 = 4;
 pub(super) const COLOUR_ON: u32 = 8;
+pub(super) const SUM: u32 = 16;
+pub(super) const FOG_ON: u32 = 32;
+pub(super) const ALPHA: u32 = 64;
+pub(super) const BLEND: u32 = 128;
+pub(super) const LOGIC: u32 = 256;
+pub(super) const MASK: u32 = 512;
+pub(super) const STENCIL: u32 = 1024;
 
 /// One triangle, vertices in drawing order (`a`, `b`, `c` positive area),
 /// `repr(C)` as `Rec` in tri.wgsl.
@@ -55,6 +58,10 @@ pub(super) struct Rec {
     pub flat: u32,
     pub area: [u32; 2],
     pub slot: u32,
+    /// Secondary colours, the flat one, and the three fog bytes (a, b, c from the low byte).
+    pub sec: [u32; 3],
+    pub flat_sec: u32,
+    pub fog: u32,
 }
 
 /// The state a triangle is drawn under, `Slot` in tri.wgsl.
@@ -70,7 +77,20 @@ pub(super) struct Slot {
     pub clip_valid: u32,
     pub pad2: [u32; 3],
     pub clip: [[i32; 4]; 5],
+    /// The fog colour, the alpha test's function, mask and masked reference.
+    pub fog_colour: u32,
+    pub alpha: [u32; 3],
+    /// The blend word and constant colour, the logic operation, and the
+    /// colour write mask as pixel bits.
+    pub blend: [u32; 2],
+    pub logic: u32,
+    pub cmask: u32,
+    /// The stencil words.
+    pub stencil: [u32; 2],
+    pub pad3: [u32; 2],
 }
+
+const _: () = assert!(std::mem::size_of::<Slot>() % 16 == 0);
 
 /// A buffer the batch draws into: its descriptor decoded and the pixel size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -160,6 +180,8 @@ struct V {
     y: i64,
     z: u32,
     rgba: u32,
+    sec: u32,
+    fog: u32,
 }
 
 fn ceil64(v: i64) -> i64 {
@@ -171,6 +193,13 @@ fn ceil64(v: i64) -> i64 {
 fn buffers(st: &State) -> Option<(Option<BufCfg>, Option<BufCfg>)> {
     if st.mode & CPU_ONLY != 0 {
         return None;
+    }
+    // The CPU logs a blend code it has no table for.
+    if st.mode & mode::BLEND != 0 && st.mode & mode::LOGIC_OP == 0 {
+        let w = st.blend[0];
+        if w >> 28 > 11 || w >> 24 & 15 > 12 || w >> 20 & 15 > 4 {
+            return None;
+        }
     }
     let f = st.colour_fmt;
     let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
@@ -188,13 +217,17 @@ fn buffers(st: &State) -> Option<(Option<BufCfg>, Option<BufCfg>)> {
         }
         Some(BufCfg::new(id, st.desc[id] as u32, bpp, 0))
     };
-    let depth = if st.mode & (mode::DEPTH_TEST | mode::DEPTH_WRITE) != 0 {
+    let depth = if st.mode & (mode::DEPTH_TEST | mode::DEPTH_WRITE | mode::STENCIL_TEST) != 0 {
         let w = st.depth_fmt;
         let (fmt, bpp) = match w >> 29 {
             1 => (1, 2),
             6 => (2, 4),
             _ => return None,
         };
+        // Only the 24-bit word has a stencil byte; the CPU logs the test on a 16-bit one.
+        if fmt == 1 && st.mode & mode::STENCIL_TEST != 0 {
+            return None;
+        }
         let id = sz_format::desc_id::get(w) as usize;
         if surface(st, id, false)?.is_flat() {
             return None;
@@ -216,6 +249,8 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
             y: i64::from(w[1] as i32),
             z: w[2],
             rgba: w[COLOUR],
+            sec: w[SECOND],
+            fog: w[FOG],
         })
     });
     let [Some(mut v0), Some(mut v1), Some(mut v2)] = vs else {
@@ -234,7 +269,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
             v.rgba = w[BACK];
         }
     }
-    let flat = v2.rgba;
+    let (flat, flat_sec) = (v2.rgba, v2.sec);
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = area.abs();
     let Some((colour, depth)) = buffers(st) else {
@@ -268,17 +303,28 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     if x0 > x1 || y0 > y1 {
         return Prepared::Nothing;
     }
-    let mut flags = 0;
-    for (on, bit) in [
-        (st.mode & mode::SMOOTH != 0, SMOOTH),
-        (depth.is_some() && st.mode & mode::DEPTH_TEST != 0, TEST),
-        (depth.is_some() && st.mode & mode::DEPTH_WRITE != 0, WRITE),
+    let on = |bit: u32| st.mode & bit != 0;
+    let logic = on(mode::LOGIC_OP);
+    // The colour stages matter to a fragment that stores a colour or is tested by it.
+    let shaded = colour.is_some() || on(mode::COLOUR_TEST);
+    let stages = [
+        (on(mode::SMOOTH), SMOOTH),
+        (depth.is_some() && on(mode::DEPTH_TEST), TEST),
+        (depth.is_some() && on(mode::DEPTH_WRITE), WRITE),
         (colour.is_some(), COLOUR_ON),
-    ] {
-        if on {
-            flags |= bit;
-        }
-    }
+        (shaded && on(mode::SECOND_COLOUR), SUM),
+        (shaded && on(mode::FOG), FOG_ON),
+        (on(mode::COLOUR_TEST), ALPHA),
+        (colour.is_some() && on(mode::BLEND) && !logic, BLEND),
+        (colour.is_some() && logic, LOGIC),
+        (colour.is_some() && on(mode::COLOUR_MASK), MASK),
+        (depth.is_some() && on(mode::STENCIL_TEST), STENCIL),
+    ];
+    let flags = stages
+        .iter()
+        .filter(|(set, _)| *set)
+        .fold(0, |f, (_, bit)| f | bit);
+    let has = |bit: u32| flags & bit != 0;
     let mut clip = [[0; 4]; 5];
     let valid = st.clip[0] >> 27;
     for (j, r) in clip.iter_mut().enumerate() {
@@ -292,6 +338,17 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         flat,
         area: [area as u32, (area >> 32) as u32],
         slot: 0,
+        sec: [a.sec, b.sec, c.sec],
+        flat_sec,
+        fog: (a.fog & 0xff) | (b.fog & 0xff) << 8 | (c.fog & 0xff) << 16,
+    };
+    // State a stage is off for stays zero, so a stale register does not make a new slot.
+    let key = st.key[0];
+    let reach = test_mask(color_test_mode::en_comp::get(key));
+    let pixel = |c: u32| {
+        colour.map_or(0, |b| {
+            colour_to_pixel(c, if b.bpp == 2 { Depth::B16 } else { Depth::B32 })
+        })
     };
     let slot = Slot {
         flags,
@@ -299,6 +356,20 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         bounds: bounds.map(|v| v as i32),
         clip_valid: valid,
         clip,
+        fog_colour: if has(FOG_ON) { st.fog_colour } else { 0 },
+        alpha: if has(ALPHA) {
+            [color_test_mode::func::get(key), reach, st.key[1] & reach]
+        } else {
+            [0; 3]
+        },
+        blend: if has(BLEND) { st.blend } else { [0; 2] },
+        logic: if has(LOGIC) {
+            logic_op::op::get(st.logic)
+        } else {
+            0
+        },
+        cmask: if has(MASK) { pixel(st.cmask) } else { 0 },
+        stencil: if has(STENCIL) { st.stencil } else { [0; 2] },
         ..Slot::default()
     };
     Prepared::Draw(Box::new(Draw {

@@ -71,7 +71,7 @@ impl Memory for Ram {
 
 /// The shared device, and the lock that keeps tests from sharing it at once:
 /// wgpu's error scopes are not per call.
-struct Adapter(
+pub(super) struct Adapter(
     Arc<Gpu>,
     #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
 );
@@ -83,7 +83,7 @@ impl std::ops::Deref for Adapter {
     }
 }
 
-fn adapter() -> Option<Adapter> {
+pub(super) fn adapter() -> Option<Adapter> {
     static LOCK: Mutex<()> = Mutex::new(());
     static GPU: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -312,7 +312,7 @@ impl Lcg {
     }
 }
 
-fn new_gpu(a: &Adapter, pages: usize) -> Gpu3d {
+pub(super) fn new_gpu(a: &Adapter, pages: usize) -> Gpu3d {
     Gpu3d::new(a, pages, Box::new(AllChanged)).unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -745,10 +745,10 @@ fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
         Vtx(120.0, 30.0, 0.4, GREEN),
         Vtx(30.0, 120.0, 0.4, GREEN),
     ];
-    // A blended triangle between two the GPU draws, over the first and under the third.
+    // A polygon-stippled triangle between two the GPU draws, over the first and under the third.
     let tris = [
         tri(TEST | WRITE | mode::SMOOTH, 1, va),
-        tri(TEST | WRITE | mode::BLEND, 1, vb),
+        tri(TEST | WRITE | mode::POLY_STIPPLE, 1, vb),
         tri(
             TEST | WRITE | mode::SMOOTH,
             1,
@@ -768,7 +768,7 @@ fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
                 Vtx(-9000.0, 9000.0, 0.9, BLUE),
             ],
         ),
-        tri(TEST | WRITE | mode::FOG, 1, va),
+        tri(TEST | WRITE | mode::TEXTURE, 1, va),
     ];
     let s = same(&a, "mixed", noisy(5), &Setup::default(), &tris, 2);
     assert_eq!(s.cpu, 3, "{s:?}");
@@ -831,7 +831,7 @@ fn a_changed_kernel_is_caught() {
         ("(dy == 0 && dx > 0)", "(dy == 0 && dx < 0)"),
         ("(0u, 0x8000u,", "(0u, 0x8100u,"),
         ("var frag = z >> 6u;", "var frag = z >> 7u;"),
-        ("((rgba >> 19u) & 31u) << 6u", "((rgba >> 19u) & 31u) << 5u"),
+        ("((c >> 19u) & 31u) << 6u", "((c >> 19u) & 31u) << 5u"),
         (
             "let num = i64_add(i64_add(sum, sum), area);",
             "let num = i64_add(sum, sum);",

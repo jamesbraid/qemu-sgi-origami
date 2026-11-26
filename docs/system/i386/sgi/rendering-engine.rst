@@ -1016,10 +1016,12 @@ batch draws into, and a table from page frame to pool slot (page frames below
 The engine records each triangle the kernels support into a batch instead of
 rasterising it. The set-up that decides what is drawn (cull, winding, back
 colours, the 1/64 snap) is the CPU's. The kernels do the rest per pixel in
-integers: the top-left rule on exact 64-bit edge functions, the weights, depth
-in both formats, the scissor, the window clip and the colour store at 16 or 32
-bits. A batch closes, runs, and has the pages its kernels stored to written
-back to guest RAM:
+integers: the top-left rule on exact 64-bit edge functions, the weights, the
+scissor, the window clip and, in the order of the fragment stages above, the
+colour sum, fog, the alpha test, the stencil and depth tests in both depth
+formats, blend or logic operation, the colour mask and the colour store at 16
+or 32 bits. A batch closes, runs, and has the pages its kernels stored to
+written back to guest RAM:
 
 - at the end of every node walk, before the engine hands back the nodes whose
   pixels the batch drew (a node is held until then, and a ring that comes
@@ -1032,14 +1034,23 @@ back to guest RAM:
   fit the pool.
 
 Triangles the kernels do not support run on the CPU against guest RAM, in
-order: a fragment stage beyond the depth test and the colour store (texture,
-fog, colour sum, alpha test, blend, logic operation, colour mask, stencil), polygon offset,
-dither, polygon stipple, an 8-bit or flat (linear) colour buffer, a flat depth
-buffer, a descriptor or format that makes the CPU log something, and a
+order: texture, polygon offset, dither, polygon stipple, an 8-bit or flat
+(linear) colour buffer, a flat depth buffer, a descriptor or format that makes
+the CPU log something (among them a blend code outside the tables and a
+stencil test on a 16-bit depth buffer), and a
 triangle whose doubled area is 2^34 (1/64 pixel)\ :sup:`2` or more (about
 4 million pixels), whose weights need 128-bit products. Lit triangles do
 draw on the GPU: lighting is part of the CPU's vertex stage, so the kernels see
 only the colours.
+
+The fragment stages use no floating point. The CPU's blend, fog and colour sum
+are integer formulas (the fog value is the byte the driver sent, interpolated
+like a colour), so the kernel's are the same formulas on 32-bit integers
+(``shaders/frag.wgsl``), and nothing in them depends on how an adapter rounds.
+A fragment the alpha test rejects is dropped before the depth word is read,
+as on the CPU. The secondary colour and fog bytes travel in the per-triangle
+record, and each stage's state in the per-state record, zero where the stage
+is off so a stale register does not make a new state.
 
 A pool page is reloaded from guest RAM when it is not in the pool or the guest
 may have changed it since. The engine notes its own stores to guest RAM, and
@@ -1053,13 +1064,10 @@ rather than once a triangle. Two buffers that share pages, or a draw whose
 pixels two triangles of a batch reach through different table entries of one
 page, are not modelled.
 
-Each added fragment stage needs: the stage's state in the kernel's per-state
-record (``Slot``) and its arithmetic in ``arch_prim`` for blend, logic
-operation and colour mask (a colour read before the store) and for stencil
-(the depth word's top byte is already read); the secondary colour and fog
-value in the per-triangle record for the colour sum and fog; and for texture,
-a sampler bind group, texture pages in the pool and perspective-correct
-coordinates.
+Texture is the stage left. It needs a sampler bind group, texture pages in
+the pool and perspective-correct coordinates, and goes before the colour sum
+in ``shade`` in ``shaders/tri.wgsl``; a textured triangle closes the batch
+and runs on the CPU until then.
 
 Trace and replay
 ================
@@ -1318,7 +1326,20 @@ only, the CPU fallback in order with GPU triangles, a small pool, a full batch,
 a table entry rewritten between triangles, a ring of nodes, the pool kept
 current by the engine's own stores alone, and 200 random streams. Each of five changes
 to a kernel's text (edge rule, depth table, depth shift, colour packing, a
-rounding term) must fail the comparison. They need an adapter and skip
+rounding term) must fail the comparison. The fragment stages are tested in
+three ways. The arithmetic runs on the adapter over whole input ranges against
+the CPU's: the blend scale for every byte and factor, fog for every value,
+colour and fog colour byte (2^24 cases), the colour sum for every pair of
+bytes, blend for every source and destination byte under forty factor and
+equation words and for every code to 15 on random colours, every logic
+operation, every stencil operation under eight write masks, and the 16-bit
+pixel layouts. Every pinning scene and 200 ``random_scene_full`` scenes are
+drawn through the engine both ways and must leave the same words and notes,
+the pinning scene of each stage drawing on the kernel. And one change to a
+constant or an operand in each stage's kernel text (colour sum, fog and its
+interpolation, alpha test reference and mask, blend rounding and factors, the
+16-bit blend, logic operation, colour mask, stencil operation, write mask,
+read mask and function) must make a scene differ. They need an adapter and skip
 without one (``COBALT_REQUIRE_GPU=1`` makes that a failure).
 The 3D path has pinning tests for coverage and the edge rule, snapping,
 shading, the viewport and matrix paths, depth in both formats and every

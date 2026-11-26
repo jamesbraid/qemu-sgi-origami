@@ -8,6 +8,8 @@
 //! section of docs/system/i386/sgi/rendering-engine.rst.
 
 mod batch;
+#[cfg(test)]
+mod frag_tests;
 mod pool;
 mod raster;
 #[cfg(test)]
