@@ -1014,6 +1014,7 @@ tests/qtest/sgi-l1-l2-stub.h
 tests/qtest/sgi-launch.h
 tests/qtest/sgi-mgras-board-test.c
 tests/qtest/sgi-mgras-irq-test.c
+tests/qtest/sgi-mgras-lend-test.c
 tests/qtest/sgi-mgras-migration-test.c
 tests/qtest/sgi-mgras-test.h
 tests/qtest/sgi-migrate.h
