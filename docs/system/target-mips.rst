@@ -13,7 +13,7 @@ machine types are emulated:
 -  An ACER Pica \"pica61\". This machine needs the 64-bit emulator.
 
 -  A MIPS Magnum R4000 machine \"magnum\". This machine needs the
-   64-bit emulator.
+   64-bit emulator, and the little-endian one to run Microsoft's ARC firmware.
 
 -  SGI machines: \"origin200\", \"origin2000\", \"onyx2\",
    \"origin300\", \"fuel\", \"origin350\", \"onyx350\", \"tezro\",
@@ -90,6 +90,13 @@ platform's topologies, processor and memory population, and boards:
    :maxdepth: 2
 
    mips/sgi/index
+
+The Magnum's page lists what the model has and what each fact rests on:
+
+.. toctree::
+   :maxdepth: 1
+
+   mips/magnum
 
 .. include:: cpu-models-mips.rst.inc
 

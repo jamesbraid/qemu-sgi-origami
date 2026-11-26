@@ -133,7 +133,8 @@ Regenerate ``references.rst`` from it with
 commit and path.
 
 Model YAML cites pages as ``qemu:docs/system/mips/sgi/<page>.rst#label``,
-or ``qemu:docs/system/ia64/<page>.rst#label`` for an IA-64 page.
+``qemu:docs/system/ia64/<page>.rst#label`` for an IA-64 page, or
+``qemu:docs/system/mips/magnum.rst#label`` for the Magnum.
 When content moves, keep its label and repoint the YAML.
 
 Sources

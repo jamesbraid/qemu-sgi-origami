@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: architecture
+  id: jazz
+  contract: {generation: JAZZ, architecture_ip: JAZZ, kernel_ip: JAZZ}
+  data:
+    model_version: 1
+    evidence_policy: strict
+    space_selection:
+      mechanism: not-traced
+      notes: The product uses the existing R4000 and RC4030 address-space implementation.
+    processors:
+    - part: r4000
+      variants: [{clock_mhz: 100, cache_mib: 0}]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-processor"]
+    address_spaces:
+    - id: physical
+      name: Jazz physical address space
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]

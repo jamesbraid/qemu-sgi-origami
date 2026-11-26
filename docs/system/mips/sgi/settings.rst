@@ -89,6 +89,11 @@ offering's.
 
 Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``.
 
+``magnum``
+----------
+
+``magnum`` takes no settings.
+
 ``o2``
 ------
 

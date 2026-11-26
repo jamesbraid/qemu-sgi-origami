@@ -577,6 +577,152 @@
     },
     {
       "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host",
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "display",
+      "consoles": [
+        {
+          "argument": "-serial chardev:jazz_a",
+          "kind": "console",
+          "launcher-name": "jazz-a",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:jazz_b",
+          "kind": "second-port",
+          "launcher-name": "jazz-b",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        1
+      ],
+      "default-cpu-model": "R4000",
+      "default-topology": "magnum",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1
+      ],
+      "display-name": "MIPS Magnum R4000",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/mips-jazz/NTPROM.RAW",
+        "kind": "arc-prom",
+        "per-node-flash": false,
+        "sha256": "93e41c72f77dcb7271e60c124d793e70800b6536cd8e1adf6d41372ed60e0e30",
+        "size": 262144
+      },
+      "hostid-source": "none",
+      "id": "magnum.1",
+      "init-inputs": [],
+      "install-media": [
+        "disk-image",
+        "cd-image"
+      ],
+      "launch-recipe": "jazz",
+      "machine-options": "magnum",
+      "memory-per-node-mib": {
+        "accepted": [
+          64,
+          128,
+          192
+        ],
+        "default": 128
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "unsupported",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "kind": "dp83932-ethernet",
+          "mac": {
+            "derived": true,
+            "emu-id-prefix": "52:54:00"
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "dp83932",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 0,
+        "clock-hz": 100000000,
+        "id": "r4000-100mhz",
+        "part": "R4000"
+      },
+      "product": "magnum",
+      "prom-dialogue": "arc-menu",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 0,
+          "bus": "scsi.0",
+          "targets": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "jazz_a",
+          "kind": "console",
+          "name": "jazz-a",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "jazz_b",
+          "kind": "second-port",
+          "name": "jazz-b",
+          "node": 0,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 1,
+      "storage": [
+        {
+          "bind": {
+            "device": "ds1225y",
+            "form": "plain",
+            "kind": "global",
+            "property": "filename"
+          },
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 8192
+        }
+      ],
+      "supported-guests": [
+        "windows-nt"
+      ],
+      "target": "mips64el",
+      "topology": "magnum"
+    },
+    {
+      "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
         "icount-off": true,
@@ -51863,6 +52009,72 @@
           "widget": 13
         }
       ],
+      "xio-slots": []
+    },
+    {
+      "cables": [],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "MIPS Magnum R4000 (Jazz)",
+      "generation": "jazz",
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [],
+      "name": "magnum",
+      "node-populations": [
+        {
+          "cables": [],
+          "grade": "inferred",
+          "nodes": [
+            0
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                1
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            64,
+            128,
+            192
+          ],
+          "asic-kind": "rc4030",
+          "bank-mib": [
+            128
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 0,
+                "clock-hz": 100000000,
+                "id": "r4000-100mhz",
+                "kind": "R4000"
+              },
+              "interface": 0,
+              "slot": 0
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 262144
+          },
+          "id": "rc4030",
+          "slave-role": false
+        }
+      ],
+      "product": "magnum",
+      "routers": [],
+      "xio-attachments": [],
       "xio-slots": []
     },
     {

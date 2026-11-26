@@ -224,7 +224,7 @@
       ],
       "properties": {
         "name": { "type": "string", "description": "Canonical machine name in prose, e.g. 'Origin 200'." },
-        "generation": { "enum": ["SN0", "SN1", "IP30", "IP32", "IA64"] },
+        "generation": { "enum": ["SN0", "SN1", "IP30", "IP32", "IA64", "JAZZ"] },
         "board_ip": { "type": "string", "description": "Physical module IP number, e.g. IP29." },
         "architecture_ip": { "type": "string", "description": "Platform family IP number, e.g. IP27." },
         "kernel_ip": { "type": "string", "description": "Software platform IP number selected by this configuration, e.g. IP27 or IP30." },
@@ -912,7 +912,7 @@
             "firmware_bytes": { "type": "integer", "minimum": 1 },
             "default_cpu_model": { "type": "string", "minLength": 1, "description": "The -cpu argument a launcher passes when none is given, e.g. R10000." },
             "smdk": { "$ref": "#/$defs/smdk-recipe" },
-            "launch_recipe": { "enum": ["ip53-discovery", "ip32", "ia64"], "description": "Optional offering launch preparation. Emitted only when authored." },
+            "launch_recipe": { "enum": ["ip53-discovery", "ip32", "ia64", "jazz"], "description": "Optional offering launch preparation. Emitted only when authored." },
             "requires_per_node_flash": { "type": "boolean", "description": "Whether this product requires a separate boot flash for each node." },
             "has_managed_boot_flash": { "type": "boolean", "description": "Whether the launcher manages a boot-flash payload for this product." },
             "operator_firmware": { "type": "boolean", "description": "Whether this profile uses caller-selected firmware as an operator input." },
@@ -929,14 +929,14 @@
                 }
               }
             },
-            "console": { "enum": ["ioc3-serial-a", "l1-uart", "ip53-ioc4", "mace-serial-a"], "description": "The console port the stock PROM's own command monitor and dialogue use." },
+            "console": { "enum": ["ioc3-serial-a", "l1-uart", "ip53-ioc4", "mace-serial-a", "display"], "description": "Where the stock PROM's own command monitor and dialogue appear: a serial port, or display for a machine that draws them on its video." },
             "ioc3_serial_ports": {
               "type": "array",
               "uniqueItems": true,
               "items": { "enum": ["ioc3-serial-a", "ioc3-serial-b"] },
               "description": "IOC3 serial ports an IP35 launch places after the L1 line, in the machine's serial-line order. Omitted means only the console port when that is IOC3 serial A."
             },
-            "prom_dialogue": { "enum": ["ip27-menu", "ip35-l1-prompt", "efi-shell", "none"], "description": "Which stock-firmware dialogue a launcher drives: the IP27 command monitor, the IP35 L1 system controller's prompt in front of it, or the IA-64 PROM's EFI shell and then the boot loader on the disk." },
+            "prom_dialogue": { "enum": ["ip27-menu", "ip35-l1-prompt", "efi-shell", "arc-menu", "none"], "description": "Which stock-firmware dialogue a launcher drives: the IP27 command monitor, the IP35 L1 system controller's prompt in front of it, the IA-64 PROM's EFI shell and then the boot loader on the disk, or the ARC firmware's boot menu, which a Jazz machine draws on its display." },
             "netboot_adapter": { "type": "string", "minLength": 1, "description": "Adapter kind the stock PROM's netboot command has been confirmed to drive." },
             "default_topology": { "type": "string", "minLength": 1, "description": "Stable harness label for this product's one wiring shape today; not a selectable property." },
             "timekeeper_nvram": { "type": "boolean", "description": "Whether the selected board exposes a Timekeeper NVRAM store. Omitted means the documented base I/O board default applies." },
@@ -1011,7 +1011,7 @@
               "additionalProperties": false,
               "properties": {
                 "clock_mhz": { "type": "integer", "minimum": 1 },
-                "cache_mib": { "type": "integer", "minimum": 1 },
+                "cache_mib": { "type": "integer", "minimum": 0 },
                 "processor_identification": { "$ref": "#/$defs/address" },
                 "fpu_identification": { "$ref": "#/$defs/address" },
                 "cache_clock_mhz": { "type": "integer", "minimum": 1 },
@@ -2295,7 +2295,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^qemu:docs/system/(mips/sgi/(hardware/)?|ia64/)[a-z0-9][a-z0-9-]*\\.rst(#[a-z0-9][a-z0-9-]*)?$"
+            "pattern": "^qemu:docs/system/(mips/(sgi/(hardware/)?)?|ia64/)[a-z0-9][a-z0-9-]*\\.rst(#[a-z0-9][a-z0-9-]*)?$"
           },
           "description": "Behavior contracts for this hardware component: a page under docs/system/mips/sgi or docs/system/ia64, written qemu:docs/system/mips/sgi/<page>.rst, qemu:docs/system/mips/sgi/hardware/<page>.rst or qemu:docs/system/ia64/<page>.rst with an optional #label."
         },
@@ -2333,7 +2333,7 @@
             "part": { "type": "string", "minLength": 1 },
             "clock_mhz": { "type": "integer", "minimum": 1 },
             "clock_hz": { "type": "integer", "minimum": 1 },
-            "cache_mib": { "type": "integer", "minimum": 1 },
+            "cache_mib": { "type": "integer", "minimum": 0 },
             "variants": {
               "type": "array",
               "minItems": 1,
@@ -2343,7 +2343,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "clock_mhz": { "type": "integer", "minimum": 1 },
-                  "cache_mib": { "type": "integer", "minimum": 1 }
+                  "cache_mib": { "type": "integer", "minimum": 0 }
                 }
               },
               "description": "Supported CPU SKU choices for a replaceable fitted part. The product selection chooses one and firmware must agree."

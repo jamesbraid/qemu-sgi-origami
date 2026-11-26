@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "25d8df6320c6b64c0dffe01f53c4b46505300a4fc9680dbebfe34c7e1396504a"
+    "722e29398c1f545e15b36dd238ebe8f92920664476f54c983ddcbae51e580e20"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -234,9 +234,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 181)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 52)
-        self.assertEqual(len(layers), 117)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 186)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 53)
+        self.assertEqual(len(layers), 121)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -658,6 +658,16 @@ class StorageTests(unittest.TestCase):
                         "required": True}])
                     self.assertEqual(offering["firmware"]["kind"], "snprom")
                     continue
+                if offering.get("launch-recipe") == "jazz":
+                    self.assertEqual(offering["machine-options"], "magnum")
+                    self.assertEqual(offering["storage"], [{
+                        "name": "nvram0", "size": 8192, "read-only": False,
+                        "initial": "zero",
+                        "bind": {"kind": "global", "device": "ds1225y",
+                                 "property": "filename", "form": "plain"}}])
+                    self.assertEqual(offering["init-inputs"], [])
+                    self.assertEqual(offering["firmware"]["kind"], "arc-prom")
+                    continue
                 if offering.get("launch-recipe") == "ip32":
                     self.assertEqual(offering["machine-options"],
                                      "o2" if offering["topology"] == "o2"
@@ -805,7 +815,7 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(row["hostid-source"] == "o2",
                                  row["product"] == "o2")
                 self.assertIn(row["hostid-source"],
-                              {"text", "module", "address", "o2"})
+                              {"text", "module", "address", "o2", "none"})
                 self.assertIn("usb", row["devices"])
                 positions = [line["serial"] for line in row["serial-lines"]
                              if "serial" in line]
@@ -1122,7 +1132,7 @@ class StorageTests(unittest.TestCase):
                   "bcm5701": ("bcm5701-ethernet", "bcm570x", "tg"),
                   "mace": ("mace-ethernet", "sgi-mace-eth", "ec")}
         for offering in self.catalogue["offerings"]:
-            if offering.get("launch-recipe") == "ia64":
+            if offering.get("launch-recipe") in ("ia64", "jazz"):
                 continue  # its record lists no I/O board
             listed = [function["kind"]
                       for board in topologies[offering["topology"]]
@@ -1660,6 +1670,7 @@ class FuelTests(unittest.TestCase):
                    "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock",
                    "identity-eprom-file"],
             "altix350": [],
+            "magnum": [],
         }
         for row in catalogue["offerings"]:
             names = [item["name"] for item in row["settings"]]
