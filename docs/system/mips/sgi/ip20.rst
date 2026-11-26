@@ -279,6 +279,25 @@ but the stock PROM then stops with "PANIC: Unexpected exception", a break
 exception at ``0xbfc0aaac``, and why it breaks is *unknown*. Nothing hides the
 failure on the console.
 
+The catalogue's default also holds the guest's time to the wall clock: a
+launch that names no counting options passes
+``-icount shift=5,align=on,sleep=on`` (the clock record's
+``default-icount-sleep``, set for this machine only). The R4000 has no
+instruction that halts it until an interrupt (*established*,
+:src:`007-2489-001` Table 1-18 lists none), so an idle guest spins, and the
+model ran the host core flat out while IRIX 5.3 sat at its prompt
+(measured on the model). With ``sleep=off`` and no ``align``, virtual time
+then runs at the host's instruction rate: 5.8 to 9.1 times the wall clock
+(measured on the model). With ``align=on`` QEMU delays the processor to the
+instruction clock, and the guest's time stayed within 0.5% of the wall clock
+over minutes, idle and busy (measured on the model). The boot to a login
+takes about 26 s instead of about 10 s. QEMU refuses ``align=on`` with
+``sleep=off``, so the two go together, and a launch that wants the fast pace
+asks for ``-icount shift=5,sleep=off``. The 2^5 ns an instruction still
+stands for no measured speed of the board, so the pace is right on the wall
+clock and the processor speed behind it is an *approximation*: 31.25 million
+instructions a second against the 30 MHz the PROM measures.
+
 .. _sgi-ip20-topology:
 
 Topology and population
