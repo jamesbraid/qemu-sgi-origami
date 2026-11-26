@@ -360,9 +360,9 @@ Components and connections
    * - Audio: a DSP56001 with 32 K words of memory, and the HAL1 gate array
      - behind the HPC1; the PROM runs a revision probe and the power-on chime
        on the DSP
-     - in part, :ref:`sgi-hpc1-dsp`: the DSP's memory and registers and the
-       PROM's probe, with no DSP and no sound; :doc:`hardware/hal1` is not
-       modelled
+     - in part, :ref:`sgi-hpc1-dsp`: the DSP's memory and registers and a
+       stand-in for the PROM's probe, with no sound. An opt-in switch runs the
+       PROM's DSP program, which plays the chime (:ref:`sgi-hal1-model`)
      - *software expectation*
    * - GIO graphics slot and option slots
      - 32-bit GIO; graphics probed at the slot base

@@ -52,6 +52,11 @@ config VIRTIO_SND
     default y
     depends on VIRTIO
 
+config SGI_HAL1
+    bool
+    depends on SGI_HPC1
+    select DSP56300_CORE
+
 config SGI_RAD1_AUDIO
     bool
     default y if PCI_DEVICES

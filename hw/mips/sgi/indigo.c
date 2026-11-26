@@ -11,6 +11,7 @@
 #include "qapi/error.h"
 #include "block/block.h"
 #include "system/block-backend.h"
+#include "hw/audio/sgi-hal1.h"
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
 #include "hw/core/hotplug.h"
@@ -395,6 +396,24 @@ static void indigo_wire_dsp(MachineState *machine, DeviceState *int2)
 
     sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_DSP_IRQ,
                        qdev_get_gpio_in(int2, INDIGO_INT2_DSP));
+}
+
+/* The DSP's audio block. It stays inert unless its dsp-core property is on. */
+static void indigo_create_audio(MachineState *machine)
+{
+    DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
+                                                             "hpc1"));
+    DeviceState *audio = qdev_new(TYPE_SGI_HAL1);
+
+    object_property_add_child(OBJECT(machine), "audio", OBJECT(audio));
+    sgi_hal1_set_hpc1(SGI_HAL1(audio), hpc1);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(audio), &error_fatal);
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_DSP_RESET,
+                       qdev_get_gpio_in(audio, SGI_HAL1_GPIO_RESET));
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_DSP_WAKE,
+                       qdev_get_gpio_in(audio, SGI_HAL1_GPIO_WAKE));
+    sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_DSP_IRQA,
+                       qdev_get_gpio_in(audio, SGI_HAL1_GPIO_IRQA));
 }
 
 /* The SCSI controller over the first HPC1's window; INT2 local 0 bit 2. */
@@ -782,6 +801,7 @@ static void indigo_init(MachineState *machine)
     indigo_create_scc(machine, int2);
     indigo_create_rtc(machine);
     indigo_wire_dsp(machine, int2);
+    indigo_create_audio(machine);
     indigo_create_scsi(machine, int2);
     indigo_create_enet(machine, int2);
 }

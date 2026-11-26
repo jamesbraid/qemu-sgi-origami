@@ -157,7 +157,7 @@ Status and masks
 ================
 
 A status register reads the raw level of its sources and is not gated by
-the mask (*inferred*; chips ``2ff3c09d``): the PROM zeroes both masks and then reads status,
+the mask (*inferred*; chips ``f140699c``): the PROM zeroes both masks and then reads status,
 tolerating some set bits, and the kernel ANDs status with the mask in
 software. A part that masked its own status would fit the same code. The
 one exception is the board's FIFO-full condition on local 0 bit 0: the
