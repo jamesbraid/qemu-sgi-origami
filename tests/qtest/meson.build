@@ -686,16 +686,16 @@ sgi_qtests = \
     ['octane-vpro-store-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
-   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') and
-   host_os != 'windows' ? ['sgi-odyssey-lend-test'] : []) + \
+   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ?
+    ['sgi-odyssey-lend-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_KONA') and
-   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') and
-   host_os != 'windows' ? ['sgi-kona-lend-test'] : []) + \
+   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ?
+    ['sgi-kona-lend-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_MGRAS') and
-   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') and
-   host_os != 'windows' ? ['sgi-mgras-lend-test'] : []) + \
+   config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ?
+    ['sgi-mgras-lend-test'] : []) + \
   ['display-shm-test'] + \
   (config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ? ['sgi-gpu-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
@@ -1156,6 +1156,16 @@ if host_os == 'darwin'
                'sn1-odyssey-test', 'sgi-odyssey-lend-test',
                'sgi-kona-lend-test', 'sgi-mgras-lend-test']
     qtests += {t: [mach_viewer]}
+  endforeach
+endif
+
+# The lend tests read the lent D3D12 buffers on a device of their own.
+if host_os == 'windows'
+  d3d12_viewer = declare_dependency(
+    link_args: ['-ld3d12', '-ldxgi', '-ldxguid'])
+  foreach t : ['sgi-odyssey-lend-test', 'sgi-kona-lend-test',
+               'sgi-mgras-lend-test']
+    qtests += {t: [d3d12_viewer]}
   endforeach
 endif
 

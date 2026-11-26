@@ -963,6 +963,7 @@ tests/qtest/octane-vpro-store-test.c
 tests/qtest/octane-vpro-test.c
 tests/qtest/octane-xt-digvid-test.c
 tests/qtest/octane-xt-digvid-video-test.c
+tests/qtest/gpu-prereq.h
 tests/qtest/prereq.h
 tests/qtest/psitech-rad1-test.c
 tests/qtest/psitech-rad4-mode0-fixture.h
