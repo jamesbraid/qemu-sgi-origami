@@ -678,8 +678,41 @@ Before the change, a run of the stock SHub 2 PROM on the Altix 4700 was
 seen to return bits 21:19 = 0 for both processors, and CPU 1's ``cr.lid``
 stayed 0 after the SAL_A write at ``0xff674b80`` (evidence directory
 ``altix-msr1559-2026-11-26``, step0-base). Both processors then wrote 1 to the
-election alias. What each processor reads after the change has not been run on
-the PROM.
+election alias at ``0xff674690``.
+
+A second run of the same PROM (``shub2snprom`` 10.54, sha256
+``3ea833181fda8968a5297043f2260d2fc255983ecca1d418292ee008b5e2c793``) changed
+only this register's model (evidence directory
+``altix-4700-election-proof-2026-11-26``). It showed this:
+
+- In the model run, CPU 0 reads MSR 1559 ``0x04000000`` and ``0x0400080f``,
+  bits 21:19 = 0, as before.
+- In the model run, CPU 1 reads ``0x04100000`` and ``0x0410080f``, bits 21:19
+  = 2. Its ``cr.lid``
+  is ``0x800000`` before the write at ``0xff674b80`` and stays ``0x800000``
+  after it; the unmodified model left it 0.
+- CPU 0 stores 1 to the election alias at ``0xff674690``, with the election
+  word reading 0 beforehand. CPU 1 stores 2, with the word reading 1 beforehand.
+  Before, both stored 1.
+- Both processors read 1 at ``0xff6746a0`` and ``0xff674540``, as before, so
+  those reads do not tell the slices apart.
+- The progress writes split over two ports: 172 on ``0xf0000000`` and 147 on
+  ``0xf0010000``, 319 in all, against 172 on ``0xf0000000`` alone before. That
+  the second port belongs to CPU 1 is *inferred* from the ``cr.lid`` formula;
+  the log lines do not name the processor.
+- The PROM stops where it did before: a refused read of ``0x2000_0180`` and a
+  bus error at ``0xff4207b0``. The change moves the election but not the next
+  blocker.
+
+This supports slice 1 reading 2 on the zero-read branch of SAL_A. The per-slice
+values stay a *software expectation*, and the encoding in silicon stays
+*unknown*.
+
+Not observed: the PAL's ``r33`` at the SAL_A entry ``0xff674030`` (no guest
+breakpoint was set there; the ``r33`` of ``0x60`` seen at ``0xff674690`` is
+later code) and which processor takes the final fault. The run's tree was the
+Altix 4700 rows branch plus only the ``system.c`` hunk of this change, not the
+tree of the commit that carries it, and the qtests were not run on it.
 
 MSR 1552 completion
 -------------------
@@ -941,7 +974,7 @@ rating, the evidence for and against and what would settle it.
      - The register's definition.
    * - MSR 1559 bits 21:19 are the slice from ``sapic-id`` bits 8:7, its two bits swapped
      - ``arch/system.c``
-     - Approximation. For: the PAL builds ``r33`` from these bits and the SHub 2 SAL swaps two of them into ``cr.lid``, so slices 0 to 3 need 0, 2, 1, 3 when the processor-type word reads 0. Against: the bits' meaning in silicon is unknown, the word's non-zero path is not modelled, family ``0x20`` is not modelled.
+     - Approximation. For: the PAL builds ``r33`` from these bits and the SHub 2 SAL swaps two of them into ``cr.lid``, so slices 0 to 3 need 0, 2, 1, 3 when the processor-type word reads 0; on the Altix 4700 PROM the second processor read 2 and stored 2 to the election alias (in a model run). Against: the bits' meaning in silicon is unknown, the word's non-zero path is not modelled, family ``0x20`` is not modelled.
      - The register's definition.
    * - MSR 1730 training nibbles jump to the loop's end state
      - ``arch/system.c``
