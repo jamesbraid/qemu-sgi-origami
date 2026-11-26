@@ -6,6 +6,9 @@ use super::*;
 const H_PORT_B_COLOUR: u32 = 0x18c3_3062;
 const H_DEPTH_BUF: u32 = 0x930a_b020;
 const H_DEPTH_TEST: u32 = 0x936a_e020;
+const H_VIEWPORT: u32 = 0x0362_a0c0;
+const H_FLAGS: u32 = 0x0021_0020;
+const H_MVP: u32 = 0x0041_1200;
 const TRIANGLES: u32 = 3 << 29;
 const TEST: u32 = 1 << 29;
 const WRITE: u32 = 1 << 30;
@@ -291,4 +294,62 @@ fn a_stencil_test_alone_leaves_depth_alone_and_without_24_bits_is_logged() {
     r.run(&p);
     assert_ne!(r.get(4, 4, 4), 0);
     assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
+}
+
+/// One colour triangle through the viewport map under draw flags `flags`,
+/// depth written always, as the colour and depth words of a 64 by 64 corner.
+fn through_viewport(flags: u32, mvp: Option<[f32; 16]>, vs: [[f32; 4]; 3]) -> Vec<u32> {
+    let mut r = rig();
+    let mut p = vec![H_VIEWPORT];
+    p.extend([20.0, -20.0, 0.5, 32.0, 32.0, 0.5].map(fx));
+    p.extend([H_FLAGS, flags]);
+    if let Some(m) = mvp {
+        p.push(H_MVP);
+        p.extend(m.map(fx));
+    }
+    p.extend([H_FORMAT, FMT32 | FRONT, H_MODE, TEST | WRITE]);
+    p.extend([H_DEPTH_BUF, FMT_24 | DEPTH_ID << 23, H_DEPTH_TEST, 7 << 29]);
+    p.extend([H_PRIM, TRIANGLES]);
+    for (i, [x, y, z, w]) in vs.into_iter().enumerate() {
+        p.push(0x18c3_3072);
+        p.extend([1.0, i as f32 / 2.0, 0.25, 1.0, w, x, y, z].map(fx));
+    }
+    r.run(&p);
+    let at = |x, y| [r.get(4, x, y), get_depth(&r, 4, x, y)];
+    (0..64)
+        .flat_map(|y| (0..64).flat_map(move |x| at(x, y)))
+        .collect()
+}
+
+#[test]
+fn the_engine_matrix_read_by_rows_draws_what_host_transformed_clip_coordinates_draw() {
+    // Matrix words in register order, row after row; dyadic values keep the
+    // host's f64 sums exact in f32.
+    #[rustfmt::skip]
+    let cases: [([f32; 16], [[f32; 4]; 3]); 3] = [
+        // Scale and translation: the translation is in words 3, 7 and 11.
+        ([2.0, 0.0, 0.0, -0.25, 0.0, 0.5, 0.0, 0.25, 0.0, 0.0, 0.25, 0.5, 0.0, 0.0, 0.0, 1.0],
+         [[-0.5, -0.5, 0.25, 1.0], [0.5, -0.5, 0.5, 1.0], [0.0, 0.5, 0.75, 1.0]]),
+        // Perspective: w is minus the eye z.
+        ([1.5, 0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, -1.25, -1.5, 0.0, 0.0, -1.0, 0.0],
+         [[-1.0, -1.0, -2.0, 1.0], [1.0, -1.0, -3.0, 1.0], [0.0, 1.0, -2.5, 1.0]]),
+        // Every term nonzero and unequal, and a w that is not 1.
+        ([0.5, 0.25, -0.125, 0.25, -0.25, 0.5, 0.125, -0.125,
+          0.125, -0.25, 0.5, 0.25, 0.0625, 0.125, 0.125, 1.0],
+         [[-1.0, -1.0, 0.5, 2.0], [1.0, -1.0, 0.25, 1.0], [0.0, 1.0, 0.75, 1.5]]),
+    ];
+    for (n, (m, vs)) in cases.into_iter().enumerate() {
+        let clip = vs.map(|v| -> [f32; 4] {
+            std::array::from_fn(|i| {
+                (0..4).map(|k| f64::from(m[4 * i + k] * v[k])).sum::<f64>() as f32
+            })
+        });
+        let host = through_viewport(0x8000_0000, None, clip);
+        let engine = through_viewport(0xc000_0000, Some(m), vs);
+        assert!(
+            host.iter().step_by(2).filter(|c| **c != 0).count() > 40,
+            "matrix {n}"
+        );
+        assert!(engine == host, "matrix {n}: the engine draws other pixels");
+    }
 }

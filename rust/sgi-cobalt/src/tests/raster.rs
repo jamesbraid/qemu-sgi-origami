@@ -210,9 +210,9 @@ fn clip_coordinates_go_through_the_viewport_and_then_the_origin() {
 #[test]
 fn object_coordinates_go_through_the_matrix_with_z_0_and_w_1() {
     let mut p = viewport_setup(0xc000_0000);
-    // Column-major: scale 2 in x and y and a translation of (2, -2).
+    // Row by row: scale 2 in x and y and a translation of (2, -2).
     let mut m = [0.0f32; 16];
-    (m[0], m[5], m[10], m[15], m[12], m[13]) = (2.0, 2.0, 1.0, 1.0, 2.0, -2.0);
+    (m[0], m[5], m[10], m[15], m[3], m[7]) = (2.0, 2.0, 1.0, 1.0, 2.0, -2.0);
     p.push(H_MVP);
     p.extend(m.map(fx));
     p.extend(setup(FMT32, 0));
