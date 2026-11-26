@@ -11,7 +11,8 @@ the PIC that carries the board's base I/O. It builds the node, the L1 and the
 PIC from the same models as :ref:`altix350`, and puts the SAS controller
 (:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0. The board's
 Ethernet, USB and DVD controllers are not modelled, so no network or DVD is
-present. No claim is made that any operating system runs on it.
+present. A Linux guest has logged in on it from a developer-derived disk
+(:ref:`altix330-linux`). The catalogue does not list a guest for it today.
 
 Behaviour that no source describes is an *approximation* or *inferred*. The
 table near the end of the page lists the parts that are left out and why.
@@ -177,9 +178,69 @@ With a SAS disk on the controller the stock PROM publishes it (in a model run,
 one session on a build of ``f7e5a21e35e9`` plus the catalogue commit
 ``1c2cc540a76d``, which gives the machine a SCSI adapter): ``map -r`` lists
 ``fs0:``, ``fs0:`` and ``ls`` work, and ELILO's default entry loads the
-``sn2`` kernel and initrd. The initrd then stops with "No root device found",
-as it loads no driver for the controller, so no Linux login was reached.
-:ref:`sgi-mptsas1064-run` has the details.
+``sn2`` kernel and initrd. The stock initrd then stops with "No root device
+found", as it loads no driver for the controller, so that session reached no
+login. :ref:`sgi-mptsas1064-run` has the details.
+
+.. _altix330-linux:
+
+Linux
+-----
+
+Linux login observed in 6 of 6 runs on the 330 with a developer-derived disk
+(the first with an in-guest initrd rebuild, five with the deterministic mcopy
+disk from the saved initrd), one processor, ELILO default entry ``sn2``. Each
+run booted the stock PROM to ``Shell>``, typed ``fs0:``, ``cd efi\SuSE`` and
+``elilo.efi`` and nothing at ELILO's prompt, so its default entry ``sn2``
+started after the 5 s timeout. The kernel line was ``root=/dev/sda3
+console=ttyS0,38400n8 ide=nodma maxcpus=1 ro``. The guest is SLES 9 SP3 with
+ProPack 4 SP3, kernel 2.6.5-7.244-sn2.
+
+The stock media do not boot as they are. The stock initrd lacks the Fusion MPT
+modules (*observed*: an inventory of its contents found none of the five MPT
+modules). The MPT drivers are modules in this kernel, ``FUSION_SAS=m``, and
+``mptsas`` needs ``mptscsih``, ``mptbase`` and ``scsi_mod``.
+``scsi_transport_sas`` does not exist in this kernel, only
+``scsi_transport_fc`` and ``scsi_transport_spi`` (in a model run, from the guest's
+``/boot/config`` and its modules). Both disks carry an initrd that loads them:
+
+- The initrd file comes from the in-guest ``mkinitrd`` step, run on a copy of
+  the image booted on the :ref:`altix350` model, with ``mptbase``,
+  ``mptscsih`` and ``mptsas`` in the initrd's module list. It is not
+  published, and the disk is therefore deterministic only from the saved initrd
+  onward.
+- The first run's disk is the copy that step ran on. The other five used a
+  copy of the stock image with the saved initrd written over the boot
+  partition's file with ``mcopy -m``. Doing that twice gave byte-identical
+  disks (in a model run). The two disks are not byte-identical, since the
+  in-guest step also rewrote files on the root partition. ELILO reads only the
+  boot partition's copy. Neither disk is published.
+
+Every run printed the controller's banner, attached the disk at ``scsi0``
+channel 0, id 1, lun 0, found three partitions, mounted the root file system
+and reached ``linux login:``. The commands typed after the login were at least
+``uname``, ``cat /proc/scsi/scsi``, a 16 MiB ``dd`` read of ``/dev/sda`` and a
+``dmesg`` filter (the first run typed them on one line that also ran
+``mount | head -2`` and ``grep -c ^processor /proc/cpuinfo``). All completed.
+The five later runs then powered down cleanly, and their consoles hold no oops,
+panic, ``BUG:`` or call trace. The time from ``Shell>`` to the login prompt in
+those five was 312, 354, 295, 254 and 255 s, a mean of 294 s. The first run's
+login came about five minutes after ELILO started. The host's load average was
+67 to 135, so the times are loose.
+
+The last five runs used QEMU ``63d5a2571bd9``, which is ``f7e5a21e35e9`` plus
+the catalogue patch, and the stock PROM above. The first run used a binary built
+from ``699996d6641``: the same source plus the same patch under another commit
+id. The sources under ``hw/ia64``, ``hw/scsi``, ``include``, ``target``,
+``accel`` and ``system`` equal ``f7e5a21e35e9``'s. The catalogue patch is not in
+this tree.
+
+What the runs do not cover: one source tree (two binaries), one disk family and
+one processor (``maxcpus=1``: ``-smp 2`` was not tried). The model has no NIC,
+so nothing probed one and no ping ran. Nothing was done past the login prompt
+beyond those commands, and no deliberate write test: the guest mounted the root
+partition read-write, so boot and login did write to the disk. The runs show
+what the model does. They do not show that a real 330 boots this disk.
 
 The "I/O brick" line, and the brick class the topology table gives both PIC
 segments, are not facts about a 330. They follow from the SHub model's link
@@ -212,9 +273,12 @@ Model limits
 ------------
 
 - No Ethernet, USB or IDE controller and no bridges: see the table above.
-  The SAS controller takes ``-drive if=scsi`` disks; no catalogue offering
-  names one and the launcher gives the machine none. The disk run above used
-  the catalogue commit that adds one, which is not part of this tree.
+  The SAS controller takes ``-drive if=scsi`` disks. The catalogue does not
+  list a guest for the 330: no offering here names a disk, and the launcher
+  gives the machine none. The out-of-tree catalogue patch the runs used adds the
+  adapter and lists Linux with a user-bound disk. The catalogue change intended
+  for landing lists the adapter only and makes no guest claim; it is in
+  preparation.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
 - The catalogue lists one offering, ``altix330.1`` (one processor, the only
