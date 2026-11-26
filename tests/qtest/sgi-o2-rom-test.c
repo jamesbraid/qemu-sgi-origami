@@ -1112,8 +1112,8 @@ static void expect_startup_error(const char *device, const char *message)
     g_autofree char *error_output = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     if (!strstr(error_output, message)) {
         g_test_message("QEMU rejection: %s", error_output);
@@ -1132,8 +1132,8 @@ static void expect_machine_startup_error(const char *machine,
     g_autofree char *error_output = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     if (!strstr(error_output, message)) {
         g_test_message("QEMU rejection: %s", error_output);

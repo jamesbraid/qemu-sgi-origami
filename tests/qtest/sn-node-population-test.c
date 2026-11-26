@@ -16,6 +16,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "sgi-test.h"
+#include "sgi-launch.h"
 
 #define XIO_REG_DATA 4
 #define XBOW_LINK_STATUS(w) (0x0110 + ((w) - 8) * 0x40)
@@ -376,7 +377,7 @@ static void assert_refused_with(const char *args, bool with_bios,
     g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL,
                                            G_SPAWN_DO_NOT_REAP_CHILD |
                                            G_SPAWN_STDOUT_TO_DEV_NULL,
-                                           NULL, NULL, &pid, NULL, NULL,
+                                           SGI_NO_CORE, NULL, &pid, NULL, NULL,
                                            &err_fd, &error));
     g_assert_no_error(error);
     for (;;) {

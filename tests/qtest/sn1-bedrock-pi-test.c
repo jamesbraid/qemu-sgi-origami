@@ -224,9 +224,8 @@ static void test_invalid_processor_masks(void)
         g_autofree char *error_output = NULL;
         int wait_status = 0;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)cases[i], NULL, 0,
-                                   NULL, NULL, NULL, &error_output,
-                                   &wait_status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)cases[i], 0, NULL,
+                                        &error_output, &wait_status, NULL));
         g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
         g_assert_nonnull(strstr(error_output,
             "Bedrock processor mask must select exactly 2 of four slots"));

@@ -8,6 +8,7 @@
 #include "qobject/qlist.h"
 #include "sgi-migrate.h"
 #include "sgi-wait.h"
+#include "sgi-launch.h"
 
 #define MAILBOX 0x1000
 
@@ -254,8 +255,8 @@ static void test_board_reset_mode_conflict(void)
         g_autofree char *error_output = NULL;
         int status;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                                   NULL, &error_output, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_assert_nonnull(strstr(error_output, "conflicts with the board's"));
     }
@@ -276,8 +277,8 @@ static void test_invalid_identity(void)
         g_autofree char *error_output = NULL;
         int status;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                                   NULL, &error_output, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_assert_nonnull(strstr(error_output, "requires implementation 0x09"));
     }
@@ -322,8 +323,8 @@ static void test_r14000_invalid_identity(void)
     g_autofree char *error_output = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(error_output, "r14000-prid requires "
                             "implementation 0x0f"));
@@ -421,8 +422,8 @@ static void test_r16000_invalid_identity(void)
     g_autofree char *error_output = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(error_output, "r16000-prid requires "
                             "implementation 0x0f"));

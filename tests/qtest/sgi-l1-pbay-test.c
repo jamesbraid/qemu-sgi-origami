@@ -17,6 +17,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "sgi-l1-test.h"
+#include "sgi-launch.h"
 
 #define BASE UINT64_C(0x11000000)
 #define L1 "/machine/peripheral/l1c"
@@ -1765,8 +1766,8 @@ static char *start_on_brick(char letter, const char *props, int *exit_status)
     argv[n++] = (char *)"-device";
     argv[n++] = device;
     argv[n] = NULL;
-    g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_LEAVE_DESCRIPTORS_OPEN,
-                               NULL, NULL, NULL, &err, &status, NULL));
+    g_assert_true(sgi_spawn_refused(argv, G_SPAWN_LEAVE_DESCRIPTORS_OPEN, NULL,
+                                    &err, &status, NULL));
     g_assert_true(WIFEXITED(status));
     *exit_status = WEXITSTATUS(status);
     close(sv[0]);

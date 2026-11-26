@@ -5,6 +5,7 @@
 #include <glib/gstdio.h>
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "sgi-launch.h"
 
 #define MACE 0x1f000000ULL
 #define MISC (MACE + 0x310008)
@@ -173,8 +174,8 @@ static void assert_start_rejected(const char *options, const char *reason)
     int status;
 
     g_assert_true(g_shell_parse_argv(command, NULL, &argv, NULL));
-    g_assert_true(g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
-                               NULL, NULL, NULL, &errors, &status, NULL));
+    g_assert_true(sgi_spawn_refused(argv, G_SPAWN_SEARCH_PATH, NULL, &errors,
+                                    &status, NULL));
     g_assert_true(WIFEXITED(status));
     g_assert_cmpint(WEXITSTATUS(status), !=, 0);
     g_assert_cmpint(WEXITSTATUS(status), !=, 124);

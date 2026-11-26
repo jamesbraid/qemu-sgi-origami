@@ -16,6 +16,7 @@
 #include "sgi-migrate.h"
 #include "sgi-test.h"
 #include "sgi-wait.h"
+#include "sgi-launch.h"
 
 /* The half of the crossbar's widget 1 window addressed by node. */
 #define HUB_BY_NODE     (SPACE_IO + 0x01800000)
@@ -4002,9 +4003,9 @@ static void test_origin2000_identity_refusals(const void *data)
         int status;
 
         args[2] = spec;
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL,
-                                   G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL,
-                                   NULL, &err, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args,
+                                        G_SPAWN_STDOUT_TO_DEV_NULL, NULL, &err,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_assert_nonnull(strstr(err, refused[i].message));
     }

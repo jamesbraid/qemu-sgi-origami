@@ -2844,9 +2844,9 @@ static void test_origin200_identity_refusals(const void *data)
         g_autofree char *err = NULL;
         int status;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL,
-                                   G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL,
-                                   NULL, &err, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args,
+                                        G_SPAWN_STDOUT_TO_DEV_NULL, NULL, &err,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_assert_nonnull(strstr(err, refused[i].message));
     }
@@ -2866,9 +2866,8 @@ static void test_a_conflicting_nic_mac_is_refused(const void *data)
     g_autofree char *err = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL,
-                               G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL,
-                               &err, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, G_SPAWN_STDOUT_TO_DEV_NULL,
+                                    NULL, &err, &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(err, "IOC3 NIC MAC conflicts with board "
                             "identity"));
@@ -6890,8 +6889,8 @@ static void assert_qemu_rejects(const char *const args[], const char *message)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_nonnull(strstr(error_output, message));
 }

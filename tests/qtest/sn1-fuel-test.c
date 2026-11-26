@@ -8,6 +8,7 @@
 #include "sgi-test.h"
 #include "sgi-migrate.h"
 #include "sgi-wait.h"
+#include "sgi-launch.h"
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -1197,8 +1198,8 @@ static void test_baseio_rejects_unsupported_revision(const void *data)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_true(g_pattern_match_simple("*ioc3-revision 2 is unsupported*",
                                          error_output));
@@ -1297,8 +1298,8 @@ static void test_fuel_rejects_out_of_range_l1_type_code(const void *data)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_true(g_pattern_match_simple("*l1-type-code*uint8*",
                                         error_output));

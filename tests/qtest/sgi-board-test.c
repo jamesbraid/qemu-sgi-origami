@@ -50,6 +50,7 @@
 #include "libqtest.h"
 #include "hw/pci/pci_regs.h"
 #include "qobject/qdict.h"
+#include "sgi-launch.h"
 
 /*
  * sgi-pci-expansion re-parents from the fixture to its module container at
@@ -336,8 +337,8 @@ static void assert_qemu_rejects(const char *const args[], const char *message)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_nonnull(strstr(error_output, message));
 }

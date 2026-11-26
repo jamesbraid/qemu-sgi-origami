@@ -1972,8 +1972,8 @@ static void test_oversize_firmware(void)
     g_assert_cmpint(ftruncate(fd, 1024 * 1024 + 1), ==, 0);
     close(fd);
     args[8] = path;
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &error_output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &status, NULL));
     unlink(path);
     g_assert_true(WIFEXITED(status));
     g_assert_cmpint(WEXITSTATUS(status), !=, 0);

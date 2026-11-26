@@ -4,6 +4,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
+#include "sgi-launch.h"
 
 #define RR_DIAG_PARMS              0x00030
 #define RR_PORT_RESET              0x00008
@@ -1017,8 +1018,8 @@ static void test_nic_oversize_image(void)
     close(fd);
     property = g_strdup_printf("sgi-router.nic-image=%s", path);
     args[7] = property;
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                              NULL, &output, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &output, &status,
+                                    NULL));
     unlink(path);
     g_assert_true(WIFEXITED(status));
     g_assert_cmpint(WEXITSTATUS(status), !=, 0);

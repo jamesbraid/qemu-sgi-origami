@@ -21,6 +21,7 @@
 #include "sn0-user-image.h"
 #include "sgi-mgras-test.h"
 #include "sgi-wait.h"
+#include "sgi-launch.h"
 
 
 #define REG_IDENTIFICATION     MGRAS_REG(0x000004)
@@ -1506,8 +1507,8 @@ static void assert_qemu_rejects(const char *const args[], const char *message)
     g_autofree char *error_output = NULL;
     int wait_status = 0;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &error_output, &wait_status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &error_output,
+                                    &wait_status, NULL));
     g_assert_false(g_spawn_check_exit_status(wait_status, NULL));
     g_assert_false(WIFSIGNALED(wait_status));
     g_assert_nonnull(strstr(error_output, message));

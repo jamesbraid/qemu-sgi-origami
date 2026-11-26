@@ -10,6 +10,7 @@
 #include "sgi-migrate.h"
 #include "sgi-mips-emit.h"
 #include "sgi-wait.h"
+#include "sgi-launch.h"
 
 #define R12000_CPU_1 "R12000,r12000-prid=0xe12,r12000-fpu-id=0x4567," \
     "reset-mode=0x198683"
@@ -1293,8 +1294,8 @@ static void test_r12000_requires_profile(void)
     g_autofree char *stderr_text = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &stderr_text, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &stderr_text,
+                                    &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(stderr_text, "r12000-prid"));
 }
@@ -1325,8 +1326,8 @@ static void test_r12000_rejects_inconsistent_profile(void)
         g_autofree char *stderr_text = NULL;
         int status;
 
-        g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                                   NULL, &stderr_text, &status, NULL));
+        g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &stderr_text,
+                                        &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
         g_assert_nonnull(strstr(stderr_text, cases[i].error));
     }
@@ -1341,8 +1342,8 @@ static void assert_cpu_profile_rejected(const char *machine,
     g_autofree char *stderr_text = NULL;
     int status;
 
-    g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
-                               NULL, &stderr_text, &status, NULL));
+    g_assert_true(sgi_spawn_refused((char **)args, 0, NULL, &stderr_text,
+                                    &status, NULL));
     g_assert_false(g_spawn_check_exit_status(status, NULL));
     g_assert_nonnull(strstr(stderr_text, reason));
 }
