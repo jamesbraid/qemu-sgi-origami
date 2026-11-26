@@ -1,0 +1,1207 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The GPU path against the CPU reference: the same packet streams over the
+//! same guest RAM, every byte compared. They need an adapter (lavapipe will
+//! do) and skip without one unless `COBALT_REQUIRE_GPU=1`.
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use sgi_gpu_core::{Gpu, GpuOptions};
+
+use super::*;
+use crate::engine::Engine;
+use crate::regs::*;
+
+const RAM: usize = 16 << 20;
+const POOL: u64 = 0x10_0000;
+const SCREEN: u64 = 0x40_0000;
+const DEPTH: u64 = 0xc0_0000;
+const SCREEN_ID: u32 = 2;
+const DEPTH_ID: u32 = 5;
+
+const H_PRIM: u32 = 0x1800_2020;
+const H_PORT_B_COLOUR: u32 = 0x18c3_3062;
+const H_MODE: u32 = 0x8000_3020;
+const H_FORMAT: u32 = 0x91aa_0020;
+const H_DEPTH_BUF: u32 = 0x930a_b020;
+const H_DEPTH_TEST: u32 = 0x936a_e020;
+const H_SCISSOR: u32 = 0x84e4_4040;
+const H_CLIP: u32 = 0x9825_0160;
+const H_ORIGIN: u32 = 0x9845_b020;
+const TRIANGLES: u32 = 3 << 29;
+const FRONT_CCW: u32 = 1 << 12;
+const CULL_BACK: u32 = 1 << 14;
+const FMT16: u32 = 0x1200_0000;
+const FMT32: u32 = 0x2400_0000;
+const FRONT: u32 = SCREEN_ID << 19;
+const DEPTH_24: u32 = 6 << 29;
+const DEPTH_16: u32 = 1 << 29;
+
+struct Ram {
+    bytes: Vec<u8>,
+    log: Vec<String>,
+}
+
+impl Memory for Ram {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        let a = addr as usize;
+        match self.bytes.get(a..a + buf.len()) {
+            Some(s) => {
+                buf.copy_from_slice(s);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        let a = addr as usize;
+        match self.bytes.get_mut(a..a + data.len()) {
+            Some(s) => {
+                s.copy_from_slice(data);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn log(&mut self, _kind: LogKind, msg: &str) {
+        self.log.push(msg.to_string());
+    }
+}
+
+/// The shared device, and the lock that keeps tests from sharing it at once:
+/// wgpu's error scopes are not per call.
+struct Adapter(
+    Arc<Gpu>,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+);
+
+impl std::ops::Deref for Adapter {
+    type Target = Arc<Gpu>;
+    fn deref(&self) -> &Arc<Gpu> {
+        &self.0
+    }
+}
+
+fn adapter() -> Option<Adapter> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    static GPU: OnceLock<Option<Arc<Gpu>>> = OnceLock::new();
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = GPU
+        .get_or_init(|| {
+            let opts = GpuOptions {
+                software: std::env::var_os("COBALT_HARDWARE_GPU").is_none(),
+                ..Default::default()
+            };
+            match Gpu::new(&opts, Box::new(|why| eprintln!("gpu failed: {why}"))) {
+                Ok(g) => {
+                    eprintln!("cobalt gpu tests on {}", g.caps);
+                    Some(g)
+                }
+                Err(e) => {
+                    assert!(
+                        std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
+                        "no adapter: {e}"
+                    );
+                    eprintln!("skipped: no adapter ({e})");
+                    None
+                }
+            }
+        })
+        .clone()?;
+    Some(Adapter(gpu, guard))
+}
+
+fn f(v: f32) -> u32 {
+    v.to_bits()
+}
+
+/// One vertex: window x, y, z and a colour.
+#[derive(Clone, Copy)]
+pub(super) struct Vtx(pub f32, pub f32, pub f32, pub [f32; 4]);
+
+pub(super) struct Tri {
+    /// The mode word and the extra state packets sent before the triangle.
+    pub mode: u32,
+    pub func: u32,
+    pub v: [Vtx; 3],
+}
+
+#[derive(Clone)]
+pub(super) struct Setup {
+    pub colour: u32,
+    pub depth: u32,
+    pub prim: u32,
+    /// Scissor corners (x, y), origin and window clip rectangles.
+    pub scissor: Option<((u32, u32), (u32, u32))>,
+    pub origin: (i16, i16),
+    pub clip: Vec<((u32, u32), (u32, u32))>,
+}
+
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup {
+            colour: FMT32,
+            depth: DEPTH_24,
+            prim: TRIANGLES,
+            scissor: None,
+            origin: (0, 0),
+            clip: Vec::new(),
+        }
+    }
+}
+
+const TEST: u32 = mode::DEPTH_TEST;
+const WRITE: u32 = mode::DEPTH_WRITE;
+
+fn packets(setup: &Setup, tris: &[Tri]) -> Vec<Vec<u32>> {
+    let mut head = vec![H_FORMAT, setup.colour | FRONT, H_PRIM, setup.prim];
+    head.extend([H_DEPTH_BUF, setup.depth | DEPTH_ID << 23]);
+    if let Some(((x0, y0), (x1, y1))) = setup.scissor {
+        head.extend([H_SCISSOR, y0 << 16 | x0, y1 << 16 | x1]);
+    }
+    head.extend([
+        H_ORIGIN,
+        (setup.origin.1 as u16 as u32) << 16 | setup.origin.0 as u16 as u32,
+    ]);
+    if !setup.clip.is_empty() {
+        head.extend([H_CLIP, ((1u32 << setup.clip.len()) - 1) << 27]);
+        for j in 0..5 {
+            let ((x0, y0), (x1, y1)) = setup.clip.get(j).copied().unwrap_or(((0, 0), (0, 0)));
+            head.extend([y0 << 16 | x0, y1 << 16 | x1]);
+        }
+    }
+    let mut nodes = vec![head];
+    for chunk in tris.chunks(60) {
+        let mut p = Vec::new();
+        for t in chunk {
+            p.extend([H_MODE, t.mode, H_DEPTH_TEST, t.func << 29]);
+            for v in t.v {
+                p.push(H_PORT_B_COLOUR);
+                p.extend([v.3[0], v.3[1], v.3[2], v.3[3], v.0, v.1, v.2].map(f));
+            }
+        }
+        nodes.push(p);
+    }
+    nodes
+}
+
+/// The engine run over `nodes` in guest RAM `bytes`, with a GPU back end or without.
+fn run(bytes: Vec<u8>, nodes: &[Vec<u32>], gpu: Option<Gpu3d>) -> (Ram, Stats) {
+    run_ring(bytes, nodes, gpu, false)
+}
+
+/// `ring`: the last node links back to the first.
+fn run_ring(bytes: Vec<u8>, nodes: &[Vec<u32>], gpu: Option<Gpu3d>, ring: bool) -> (Ram, Stats) {
+    let (ram, stats, _) = run_keep(bytes, nodes, gpu, ring);
+    (ram, stats)
+}
+
+/// Like `run_ring`, giving the back end back for the next scene.
+fn run_keep(
+    bytes: Vec<u8>,
+    nodes: &[Vec<u32>],
+    gpu: Option<Gpu3d>,
+    ring: bool,
+) -> (Ram, Stats, Option<Gpu3d>) {
+    let mut ram = Ram {
+        bytes,
+        log: Vec::new(),
+    };
+    let mut e = Engine::new();
+    if let Some(g) = gpu {
+        e.gpu = Some(Box::new(g));
+    }
+    let w = |e: &mut Engine, ram: &mut Ram, off: u64, v: u64| e.write(ram, off, v as u32);
+    w(&mut e, &mut ram, DESC_BASE, 0x5200);
+    w(&mut e, &mut ram, TLB_BASE, POOL >> 12);
+    for (id, base, slot) in [(SCREEN_ID, SCREEN, 16u64), (DEPTH_ID, DEPTH, 80)] {
+        w(
+            &mut e,
+            &mut ram,
+            DESC_BASE + u64::from(id) * 8,
+            (slot << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+        );
+        for i in 0..24 {
+            w(
+                &mut e,
+                &mut ram,
+                TLB_BASE + (slot + i) * 8,
+                (base >> 12) + i * 16,
+            );
+        }
+    }
+    w(&mut e, &mut ram, ENABLE, u64::from(CAUSE_LINE_MASK));
+    for (i, p) in nodes.iter().enumerate() {
+        let pos = i as u32 * 128;
+        let units = (p.len() * 4).div_ceil(32) as u32;
+        let next = if ring && i + 1 == nodes.len() {
+            0
+        } else {
+            pos + 128
+        };
+        let link = LINK_OWNED | (units << 3) | (next << 12);
+        let base = POOL as usize + pos as usize * 32;
+        ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+        for (k, v) in p.iter().enumerate() {
+            let at = base + 0x20 + k * 4;
+            ram.bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    w(&mut e, &mut ram, EXEC, EXEC_START as u64);
+    // Every node handed back, in the pool's own bytes.
+    for i in 0..nodes.len() {
+        assert_eq!(
+            ram.bytes[POOL as usize + i * 128 * 32] & 1,
+            0,
+            "node {i} still owned"
+        );
+    }
+    let stats = e.gpu.as_ref().map_or(Stats::default(), |g| g.stats);
+    (ram, stats, e.gpu.take().map(|g| *g))
+}
+
+fn blank() -> Vec<u8> {
+    vec![0; RAM]
+}
+
+/// Colour cleared and depth far, as a GL clear leaves a frame; 16-bit depth codes read 0xffff.
+fn cleared() -> Vec<u8> {
+    let mut b = blank();
+    for i in 0..24usize * 0x10000 / 4 {
+        let at = DEPTH as usize + i * 4;
+        b[at..at + 4].copy_from_slice(&0x00ff_ffffu32.to_le_bytes());
+    }
+    b
+}
+
+/// Like `blank` with the screen and depth pages filled from `seed`.
+fn noisy(seed: u64) -> Vec<u8> {
+    let mut b = blank();
+    let mut r = Lcg(seed ^ 0x9e37_79b9);
+    for base in [SCREEN, DEPTH] {
+        for i in 0..24u64 {
+            for k in 0..0x10000usize / 4 {
+                let at = (base + i * 0x10000) as usize + k * 4;
+                b[at..at + 4].copy_from_slice(
+                    &(r.next() & 0x00ff_ffff | (r.next() & 0xff) << 24).to_le_bytes(),
+                );
+            }
+        }
+    }
+    b
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as u32
+    }
+
+    fn unit(&mut self) -> f32 {
+        (self.next() % 10001) as f32 / 10000.0
+    }
+
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.unit()
+    }
+}
+
+fn new_gpu(a: &Adapter, pages: usize) -> Gpu3d {
+    Gpu3d::new(a, pages, Box::new(AllChanged)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Run both ways and require every byte of RAM to match and the GPU to have
+/// drawn `min_gpu` triangles itself. Returns the GPU run's stats.
+fn same(
+    a: &Adapter,
+    label: &str,
+    init: Vec<u8>,
+    setup: &Setup,
+    tris: &[Tri],
+    min_gpu: u64,
+) -> Stats {
+    same_on(
+        label,
+        init,
+        &packets(setup, tris),
+        new_gpu(a, POOL_PAGES),
+        min_gpu,
+    )
+}
+
+fn same_on(label: &str, init: Vec<u8>, nodes: &[Vec<u32>], gpu: Gpu3d, min_gpu: u64) -> Stats {
+    same_keep(label, init, nodes, gpu, min_gpu).0
+}
+
+/// Like `same_on`, giving the back end back with its counters and pool cleared.
+fn same_keep(
+    label: &str,
+    init: Vec<u8>,
+    nodes: &[Vec<u32>],
+    gpu: Gpu3d,
+    min_gpu: u64,
+) -> (Stats, Gpu3d) {
+    let nodes = nodes.to_vec();
+    let init_copy = init.clone();
+    let (cpu, _) = run(init.clone(), &nodes, None);
+    let (got, stats, gpu) = run_keep(init, &nodes, Some(gpu), false);
+    let mut gpu = gpu.expect("the back end comes back");
+    gpu.reset();
+    gpu.stats = Stats::default();
+    assert!(
+        stats.recorded >= min_gpu,
+        "{label}: the GPU drew {} triangles, wanted {min_gpu}: {stats:?}",
+        stats.recorded
+    );
+    diff(label, &cpu, &got);
+    if min_gpu > 0 {
+        assert!(
+            stats.written_back > 0 && got.bytes != init_copy,
+            "{label}: nothing was drawn: {stats:?}"
+        );
+    }
+    (stats, gpu)
+}
+
+fn diff(label: &str, cpu: &Ram, gpu: &Ram) {
+    if cpu.bytes != gpu.bytes {
+        let at: Vec<usize> = (0..RAM).filter(|&i| cpu.bytes[i] != gpu.bytes[i]).collect();
+        panic!(
+            "{label}: {} bytes differ, first at {:#x} (cpu {:#x}, gpu {:#x})",
+            at.len(),
+            at[0],
+            cpu.bytes[at[0]],
+            gpu.bytes[at[0]]
+        );
+    }
+    let faults = |r: &Ram| {
+        r.log
+            .iter()
+            .any(|l| l.contains("outside the buffer's tiles"))
+    };
+    assert_eq!(
+        faults(cpu),
+        faults(gpu),
+        "{label}: a draw outside the tiles is logged by one side only"
+    );
+}
+
+/// The shared engine interface needs a `Send` engine.
+#[test]
+fn the_back_end_is_send() {
+    fn is_send<T: Send>() {}
+    is_send::<Gpu3d>();
+    is_send::<Engine>();
+}
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+fn tri(mode: u32, func: u32, v: [Vtx; 3]) -> Tri {
+    Tri { mode, func, v }
+}
+
+#[test]
+fn a_shaded_triangle_stores_the_cpu_words() {
+    let Some(a) = adapter() else { return };
+    let t = tri(
+        TEST | WRITE | mode::SMOOTH,
+        1,
+        [
+            Vtx(10.0, 10.0, 0.3, RED),
+            Vtx(90.0, 20.0, 0.5, GREEN),
+            Vtx(30.0, 80.0, 0.9, BLUE),
+        ],
+    );
+    same(&a, "shaded", cleared(), &Setup::default(), &[t], 1);
+}
+
+#[test]
+fn flat_shading_takes_the_last_vertex() {
+    let Some(a) = adapter() else { return };
+    let t = tri(
+        TEST | WRITE,
+        7,
+        [
+            Vtx(10.0, 10.0, 0.3, RED),
+            Vtx(90.0, 20.0, 0.5, GREEN),
+            Vtx(30.0, 80.0, 0.9, BLUE),
+        ],
+    );
+    same(&a, "flat", cleared(), &Setup::default(), &[t], 1);
+}
+
+#[test]
+fn overlapping_triangles_resolve_by_depth_in_both_formats() {
+    let Some(a) = adapter() else { return };
+    for depth in [DEPTH_24, DEPTH_16] {
+        for func in 0..8 {
+            let tris = [
+                tri(
+                    TEST | WRITE | mode::SMOOTH,
+                    7,
+                    [
+                        Vtx(10.0, 10.0, 0.5, RED),
+                        Vtx(100.0, 10.0, 0.5, RED),
+                        Vtx(10.0, 100.0, 0.5, RED),
+                    ],
+                ),
+                tri(
+                    TEST | WRITE | mode::SMOOTH,
+                    func,
+                    [
+                        Vtx(20.0, 20.0, 0.2, GREEN),
+                        Vtx(110.0, 30.0, 0.9, GREEN),
+                        Vtx(40.0, 110.0, 0.6, BLUE),
+                    ],
+                ),
+                tri(
+                    TEST | mode::SMOOTH,
+                    func,
+                    [
+                        Vtx(0.0, 40.0, 0.7, BLUE),
+                        Vtx(120.0, 40.0, 0.1, RED),
+                        Vtx(60.0, 120.0, 0.4, GREEN),
+                    ],
+                ),
+            ];
+            let s = Setup {
+                depth,
+                ..Setup::default()
+            };
+            same(
+                &a,
+                &format!("depth {depth:#x} func {func}"),
+                noisy(func as u64),
+                &s,
+                &tris,
+                3,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cube_in_window_coordinates() {
+    let Some(a) = adapter() else { return };
+    let corner = |x: f32, y: f32, z: f32| {
+        // A turned cube projected by hand: window x, y and a depth from z.
+        let (c, s) = (0.6f32.cos(), 0.6f32.sin());
+        let (rx, rz) = (x * c + z * s, -x * s + z * c);
+        let (ry, rz2) = (y * c - rz * s, y * s + rz * c);
+        Vtx(
+            100.0 + rx * 60.0,
+            100.0 + ry * 60.0,
+            0.5 + rz2 * 0.2,
+            [(x + 1.0) / 2.0, (y + 1.0) / 2.0, (z + 1.0) / 2.0, 1.0],
+        )
+    };
+    let v: Vec<Vtx> = (0..8)
+        .map(|i| {
+            corner(
+                if i & 1 != 0 { 1.0 } else { -1.0 },
+                if i & 2 != 0 { 1.0 } else { -1.0 },
+                if i & 4 != 0 { 1.0 } else { -1.0 },
+            )
+        })
+        .collect();
+    let quads = [
+        [0, 1, 3, 2],
+        [4, 6, 7, 5],
+        [0, 2, 6, 4],
+        [1, 5, 7, 3],
+        [0, 4, 5, 1],
+        [2, 3, 7, 6],
+    ];
+    let mut tris = Vec::new();
+    for q in quads {
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            tris.push(tri(TEST | WRITE | mode::SMOOTH, 1, t.map(|i| v[i])));
+        }
+    }
+    let s = Setup {
+        prim: TRIANGLES | FRONT_CCW | CULL_BACK,
+        ..Setup::default()
+    };
+    same(&a, "cube", noisy(1), &s, &tris, 3);
+}
+
+#[test]
+fn clipped_culled_and_off_the_buffer_triangles() {
+    let Some(a) = adapter() else { return };
+    let tris = [
+        // Hanging over the left and top edges.
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            1,
+            [
+                Vtx(-30.0, -20.0, 0.4, RED),
+                Vtx(60.0, 10.0, 0.4, GREEN),
+                Vtx(10.0, 70.0, 0.4, BLUE),
+            ],
+        ),
+        // Wound the other way, culled when culling is on.
+        tri(
+            TEST | WRITE,
+            1,
+            [
+                Vtx(10.0, 10.0, 0.1, RED),
+                Vtx(10.0, 60.0, 0.1, RED),
+                Vtx(60.0, 10.0, 0.1, RED),
+            ],
+        ),
+        // A sliver and a degenerate one.
+        tri(
+            TEST | WRITE,
+            1,
+            [
+                Vtx(5.0, 5.0, 0.2, RED),
+                Vtx(300.0, 6.0, 0.2, RED),
+                Vtx(5.0, 6.0, 0.2, GREEN),
+            ],
+        ),
+        tri(
+            TEST | WRITE,
+            1,
+            [
+                Vtx(5.0, 5.0, 0.2, RED),
+                Vtx(50.0, 50.0, 0.2, RED),
+                Vtx(95.0, 95.0, 0.2, GREEN),
+            ],
+        ),
+        // Past the buffer's three tile columns: the tiles are not backed.
+        tri(
+            TEST | WRITE,
+            1,
+            [
+                Vtx(370.0, 10.0, 0.2, RED),
+                Vtx(420.0, 10.0, 0.2, RED),
+                Vtx(370.0, 60.0, 0.2, GREEN),
+            ],
+        ),
+        // Off the top of the buffer: nothing.
+        tri(
+            TEST | WRITE,
+            1,
+            [
+                Vtx(10.0, -90.0, 0.2, RED),
+                Vtx(50.0, -90.0, 0.2, RED),
+                Vtx(10.0, -50.0, 0.2, GREEN),
+            ],
+        ),
+    ];
+    for prim in [
+        TRIANGLES,
+        TRIANGLES | FRONT_CCW | CULL_BACK,
+        TRIANGLES | CULL_BACK,
+    ] {
+        same(
+            &a,
+            &format!("clip {prim:#x}"),
+            noisy(7),
+            &Setup {
+                prim,
+                ..Setup::default()
+            },
+            &tris,
+            1,
+        );
+    }
+}
+
+#[test]
+fn the_scissor_the_window_clip_and_the_origin() {
+    let Some(a) = adapter() else { return };
+    let tris = [
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(0.0, 0.0, 0.3, RED),
+                Vtx(200.0, 0.0, 0.3, GREEN),
+                Vtx(0.0, 200.0, 0.3, BLUE),
+            ],
+        ),
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(10.0, 10.0, 0.2, BLUE),
+                Vtx(150.0, 30.0, 0.2, RED),
+                Vtx(50.0, 150.0, 0.2, GREEN),
+            ],
+        ),
+    ];
+    let s = Setup {
+        scissor: Some(((20, 15), (120, 90))),
+        origin: (7, -3),
+        clip: vec![((30, 30), (60, 60)), ((70, 20), (110, 80))],
+        ..Setup::default()
+    };
+    same(&a, "clipped", noisy(3), &s, &tris, 2);
+    same(
+        &a,
+        "scissor only",
+        noisy(3),
+        &Setup {
+            clip: Vec::new(),
+            ..s.clone()
+        },
+        &tris,
+        2,
+    );
+    same(
+        &a,
+        "window only",
+        noisy(3),
+        &Setup { scissor: None, ..s },
+        &tris,
+        2,
+    );
+}
+
+#[test]
+fn sixteen_bit_colour_and_depth() {
+    let Some(a) = adapter() else { return };
+    let tris = [
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            1,
+            [
+                Vtx(11.0, 9.0, 0.3, RED),
+                Vtx(95.0, 20.0, 0.6, GREEN),
+                Vtx(31.0, 81.0, 0.1, BLUE),
+            ],
+        ),
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            1,
+            [
+                Vtx(13.0, 40.0, 0.05, GREEN),
+                Vtx(99.0, 21.0, 0.95, BLUE),
+                Vtx(21.0, 91.0, 0.5, RED),
+            ],
+        ),
+    ];
+    for depth in [DEPTH_16, DEPTH_24] {
+        same(
+            &a,
+            "16 bit colour",
+            noisy(9),
+            &Setup {
+                colour: FMT16,
+                depth,
+                ..Setup::default()
+            },
+            &tris,
+            2,
+        );
+    }
+}
+
+#[test]
+fn depth_without_colour_and_colour_without_depth() {
+    let Some(a) = adapter() else { return };
+    let v = [
+        Vtx(10.0, 10.0, 0.3, RED),
+        Vtx(90.0, 20.0, 0.5, GREEN),
+        Vtx(30.0, 80.0, 0.9, BLUE),
+    ];
+    same(
+        &a,
+        "depth only",
+        noisy(4),
+        &Setup::default(),
+        &[tri(TEST | WRITE | mode::COLOUR_DISCARD, 7, v)],
+        1,
+    );
+    same(
+        &a,
+        "colour only",
+        noisy(4),
+        &Setup::default(),
+        &[tri(mode::SMOOTH, 7, v)],
+        1,
+    );
+}
+
+#[test]
+fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
+    let Some(a) = adapter() else { return };
+    let va = [
+        Vtx(10.0, 10.0, 0.5, RED),
+        Vtx(110.0, 10.0, 0.5, RED),
+        Vtx(10.0, 110.0, 0.5, RED),
+    ];
+    let vb = [
+        Vtx(20.0, 20.0, 0.4, GREEN),
+        Vtx(120.0, 30.0, 0.4, GREEN),
+        Vtx(30.0, 120.0, 0.4, GREEN),
+    ];
+    // A blended triangle between two the GPU draws, over the first and under the third.
+    let tris = [
+        tri(TEST | WRITE | mode::SMOOTH, 1, va),
+        tri(TEST | WRITE | mode::BLEND, 1, vb),
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            1,
+            [
+                Vtx(15.0, 15.0, 0.45, BLUE),
+                Vtx(115.0, 25.0, 0.45, BLUE),
+                Vtx(25.0, 115.0, 0.45, BLUE),
+            ],
+        ),
+        // Too big for 64-bit weights.
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(-9000.0, -9000.0, 0.9, RED),
+                Vtx(9000.0, -9000.0, 0.9, GREEN),
+                Vtx(-9000.0, 9000.0, 0.9, BLUE),
+            ],
+        ),
+        tri(TEST | WRITE | mode::FOG, 1, va),
+    ];
+    let s = same(&a, "mixed", noisy(5), &Setup::default(), &tris, 2);
+    assert_eq!(s.cpu, 3, "{s:?}");
+}
+
+#[test]
+fn a_changed_kernel_is_caught() {
+    let Some(gpu) = adapter() else { return };
+    let tris = [
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            1,
+            [
+                Vtx(10.0, 10.0, 0.3, RED),
+                Vtx(90.0, 20.0, 0.5, GREEN),
+                Vtx(30.0, 80.0, 0.9, BLUE),
+            ],
+        ),
+        // Horizontal edges on pixel rows, the top and the bottom one.
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(120.0, 30.0, 0.3, RED),
+                Vtx(180.0, 30.0, 0.3, GREEN),
+                Vtx(120.0, 90.0, 0.3, BLUE),
+            ],
+        ),
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(220.0, 30.0, 0.3, RED),
+                Vtx(280.0, 90.0, 0.3, GREEN),
+                Vtx(220.0, 90.0, 0.3, BLUE),
+            ],
+        ),
+    ];
+    let setups = [
+        Setup::default(),
+        Setup {
+            colour: FMT16,
+            depth: DEPTH_16,
+            ..Setup::default()
+        },
+    ];
+    let streams: Vec<_> = setups.iter().map(|s| packets(s, &tris)).collect();
+    let cpu: Vec<_> = streams.iter().map(|n| run(noisy(2), n, None).0).collect();
+    for (n, c) in streams.iter().zip(&cpu) {
+        let (ok, _) = run(
+            noisy(2),
+            n,
+            Some(Gpu3d::new(&gpu, POOL_PAGES, Box::new(AllChanged)).unwrap()),
+        );
+        diff("unpatched", c, &ok);
+    }
+    // One change each to the top-left rule, the 16-bit depth table, the 24-bit
+    // depth shift, the colour's 16-bit packing and the weights' rounding.
+    for (from, to) in [
+        ("(dy == 0 && dx > 0)", "(dy == 0 && dx < 0)"),
+        ("(0u, 0x8000u,", "(0u, 0x8100u,"),
+        ("var frag = z >> 6u;", "var frag = z >> 7u;"),
+        ("((rgba >> 19u) & 31u) << 6u", "((rgba >> 19u) & 31u) << 5u"),
+        (
+            "let num = i64_add(i64_add(sum, sum), area);",
+            "let num = i64_add(sum, sum);",
+        ),
+    ] {
+        let seen = streams.iter().zip(&cpu).any(|(n, c)| {
+            let g = Gpu3d::with_kernel(&gpu, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            run(noisy(2), n, Some(g)).0.bytes != c.bytes
+        });
+        assert!(seen, "kernel change {from:?} went unnoticed");
+    }
+}
+
+#[test]
+fn engine_writes_and_cpu_stores_reach_the_pool() {
+    let Some(gpu) = adapter() else { return };
+    // The CPU reports exactly what it stored; an engine write is noted by the engine.
+    struct Reported(Arc<Mutex<Vec<u64>>>);
+    impl CpuWrites for Reported {
+        fn take(&mut self) -> Changes {
+            Changes::Pages(std::mem::take(&mut *self.0.lock().unwrap()))
+        }
+    }
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let a = [
+        Vtx(10.0, 10.0, 0.5, RED),
+        Vtx(110.0, 10.0, 0.5, GREEN),
+        Vtx(10.0, 110.0, 0.5, BLUE),
+    ];
+    let b = [
+        Vtx(20.0, 20.0, 0.4, BLUE),
+        Vtx(120.0, 30.0, 0.4, RED),
+        Vtx(30.0, 120.0, 0.4, GREEN),
+    ];
+    let setup = Setup::default();
+    let g = Gpu3d::new(&gpu, POOL_PAGES, Box::new(Reported(stored.clone()))).unwrap();
+    let first = packets(&setup, &[tri(TEST | WRITE | mode::SMOOTH, 1, a)]);
+    let mut cpu_ram = Ram {
+        bytes: noisy(8),
+        log: Vec::new(),
+    };
+    let mut gpu_ram = Ram {
+        bytes: noisy(8),
+        log: Vec::new(),
+    };
+    let (mut ce, mut ge) = (Engine::new(), Engine::new());
+    ge.gpu = Some(Box::new(g));
+    for (e, ram) in [(&mut ce, &mut cpu_ram), (&mut ge, &mut gpu_ram)] {
+        for (id, base, slot) in [(SCREEN_ID, SCREEN, 16u64), (DEPTH_ID, DEPTH, 80)] {
+            e.write(
+                ram,
+                DESC_BASE + u64::from(id) * 8,
+                ((slot << 21) | (3 << 14) | (1 << 13) | (2 << 10)) as u32,
+            );
+            for i in 0..24 {
+                e.write(
+                    ram,
+                    TLB_BASE + (slot + i) * 8,
+                    ((base >> 12) + i * 16) as u32,
+                );
+            }
+        }
+        e.write(ram, DESC_BASE, 0x5200);
+        e.write(ram, TLB_BASE, (POOL >> 12) as u32);
+    }
+    let queue = |e: &mut Engine, ram: &mut Ram, nodes: &[Vec<u32>], first_node: u32| {
+        for (i, p) in nodes.iter().enumerate() {
+            let pos = (first_node + i as u32) * 128;
+            let link = LINK_OWNED | ((p.len() * 4).div_ceil(32) as u32) << 3 | (pos + 128) << 12;
+            let base = POOL as usize + pos as usize * 32;
+            ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+            for (k, v) in p.iter().enumerate() {
+                ram.bytes[base + 0x20 + k * 4..base + 0x24 + k * 4]
+                    .copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        e.write(ram, EXEC, (first_node * 128) << 12 | EXEC_START);
+    };
+    for (e, ram) in [(&mut ce, &mut cpu_ram), (&mut ge, &mut gpu_ram)] {
+        queue(e, ram, &first, 0);
+        // The CPU stores into the colour buffer's page and the depth's, as the guest would.
+        for ram in [&mut *ram] {
+            for at in [SCREEN + 0x4000, DEPTH + 0x4000] {
+                ram.bytes[at as usize..at as usize + 64].fill(0x5a);
+            }
+        }
+    }
+    stored
+        .lock()
+        .unwrap()
+        .extend([(SCREEN + 0x4000) >> 12, (DEPTH + 0x4000) >> 12]);
+    let second = packets(&setup, &[tri(TEST | WRITE | mode::SMOOTH, 7, b)]);
+    for (e, ram) in [(&mut ce, &mut cpu_ram), (&mut ge, &mut gpu_ram)] {
+        queue(e, ram, &second[1..], 8);
+    }
+    diff("after stores", &cpu_ram, &gpu_ram);
+    let s = ge.gpu.as_ref().unwrap().stats;
+    assert_eq!(s.recorded, 2, "{s:?}");
+    // The second batch reloaded the two stored pages and nothing else it had.
+    assert!(s.loaded > 0, "{s:?}");
+}
+
+fn random_tris(seed: u64) -> (Setup, Vec<Tri>) {
+    let mut r = Lcg(seed.wrapping_mul(0x2545_f491) + 1);
+    let setup = Setup {
+        colour: [FMT32, FMT16][r.next() as usize % 2],
+        depth: [DEPTH_24, DEPTH_16][r.next() as usize % 2],
+        prim: TRIANGLES | [0, FRONT_CCW | CULL_BACK, CULL_BACK][r.next() as usize % 3],
+        scissor: (r.next() % 3 == 0).then(|| {
+            (
+                (r.next() % 60, r.next() % 60),
+                (60 + r.next() % 300, 60 + r.next() % 300),
+            )
+        }),
+        origin: (r.next() as i16 % 20, r.next() as i16 % 20),
+        clip: if r.next() % 3 == 0 {
+            vec![(
+                (r.next() % 100, r.next() % 100),
+                (100 + r.next() % 250, 100 + r.next() % 250),
+            )]
+        } else {
+            Vec::new()
+        },
+    };
+    let n = 5 + r.next() as usize % 40;
+    let tris = (0..n)
+        .map(|_| {
+            let (cx, cy) = (r.range(-20.0, 400.0), r.range(-20.0, 400.0));
+            let size = [20.0, 60.0, 200.0][r.next() as usize % 3];
+            let v = [0; 3].map(|_| {
+                Vtx(
+                    cx + r.range(-size, size),
+                    cy + r.range(-size, size),
+                    r.unit(),
+                    [r.unit(), r.unit(), r.unit(), r.unit()],
+                )
+            });
+            let mode = match r.next() % 10 {
+                0 => TEST | WRITE | mode::BLEND,
+                1 => TEST | mode::SMOOTH,
+                2 => WRITE | mode::SMOOTH,
+                3 => mode::SMOOTH | mode::COLOUR_DISCARD | WRITE,
+                _ => TEST | WRITE | mode::SMOOTH,
+            };
+            tri(mode, r.next() % 8, v)
+        })
+        .collect();
+    (setup, tris)
+}
+
+#[test]
+fn random_streams_match_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu_tris = 0;
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    for seed in 0..200 {
+        let (setup, tris) = random_tris(seed);
+        let (stats, g) = same_keep(
+            &format!("seed {seed}"),
+            noisy(seed),
+            &packets(&setup, &tris),
+            gpu,
+            0,
+        );
+        (gpu_tris, gpu) = (gpu_tris + stats.recorded, g);
+    }
+    assert!(
+        gpu_tris > 1000,
+        "only {gpu_tris} triangles reached a kernel"
+    );
+}
+
+#[test]
+fn a_small_pool_evicts_and_a_full_batch_closes() {
+    let Some(a) = adapter() else { return };
+    for seed in 0..12 {
+        let (setup, tris) = random_tris(seed);
+        let g = Gpu3d::new(&a, 64, Box::new(AllChanged)).unwrap();
+        same_on(
+            &format!("pool of 64, seed {seed}"),
+            noisy(seed),
+            &packets(&setup, &tris),
+            g,
+            0,
+        );
+    }
+    // More distinct states than a batch has slots, and more triangles than it has records.
+    let mut r = Lcg(77);
+    let tris: Vec<Tri> = (0..4600)
+        .map(|i| {
+            let (x, y) = (r.range(0.0, 360.0), r.range(0.0, 360.0));
+            let v = [0; 3].map(|_| {
+                Vtx(
+                    x + r.range(-6.0, 6.0),
+                    y + r.range(-6.0, 6.0),
+                    r.unit(),
+                    [r.unit(), r.unit(), r.unit(), 1.0],
+                )
+            });
+            tri(
+                TEST | WRITE | mode::SMOOTH,
+                if i < 600 { 1 + i as u32 % 2 } else { 3 },
+                v,
+            )
+        })
+        .collect();
+    let s = same(&a, "many", noisy(5), &Setup::default(), &tris, 4000);
+    assert!(s.batches >= 3, "{s:?}");
+}
+
+#[test]
+fn a_table_entry_rewritten_mid_stream_closes_the_batch() {
+    let Some(a) = adapter() else { return };
+    let tri_at = |x: f32, z: f32| {
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            1,
+            [
+                Vtx(x, 10.0, z, RED),
+                Vtx(x + 80.0, 10.0, z, GREEN),
+                Vtx(x, 90.0, z, BLUE),
+            ],
+        )
+    };
+    let mut nodes = packets(&Setup::default(), &[tri_at(10.0, 0.5)]);
+    // Colour tile 0 and depth tile 0 move to other pages, then the next triangle draws into them.
+    let mut load = Vec::new();
+    for (slot, base) in [(16u64, 0x20_0000u64), (80, 0x30_0000)] {
+        load.extend([
+            0xc000_0000 | ((TLB_BASE / 8 + slot) as u32) << 16 | 1,
+            (base >> 12) as u32,
+        ]);
+    }
+    nodes.push(load);
+    nodes.extend(
+        packets(&Setup::default(), &[tri_at(30.0, 0.4), tri_at(60.0, 0.6)])
+            .into_iter()
+            .skip(1),
+    );
+    let s = same_on("rewritten", noisy(6), &nodes, new_gpu(&a, POOL_PAGES), 3);
+    assert!(s.batches >= 2, "{s:?}");
+}
+
+#[test]
+fn a_ring_back_to_a_held_node_does_not_run_it_twice() {
+    let Some(a) = adapter() else { return };
+    let t = |x: f32| {
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(x, 10.0, 0.5, RED),
+                Vtx(x + 40.0, 10.0, 0.5, GREEN),
+                Vtx(x, 50.0, 0.5, BLUE),
+            ],
+        )
+    };
+    let mut nodes = packets(&Setup::default(), &[t(10.0), t(70.0)]);
+    nodes.truncate(2);
+    nodes.push(packets(&Setup::default(), &[t(130.0)])[1].clone());
+    let (_, s) = run_ring(noisy(1), &nodes, Some(new_gpu(&a, POOL_PAGES)), true);
+    assert_eq!(s.recorded, 3, "{s:?}");
+}
+
+/// A CPU that stores nothing the engine does not know of.
+struct NoStores;
+
+impl CpuWrites for NoStores {
+    fn take(&mut self) -> Changes {
+        Changes::Pages(Vec::new())
+    }
+}
+
+#[test]
+fn engine_writes_alone_keep_the_pool_current() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = Gpu3d::new(&a, POOL_PAGES, Box::new(NoStores)).unwrap();
+    for seed in 0..40 {
+        let (setup, tris) = random_tris(seed);
+        gpu = same_keep(
+            &format!("no stores, seed {seed}"),
+            noisy(seed),
+            &packets(&setup, &tris),
+            gpu,
+            0,
+        )
+        .1;
+    }
+}
+
+/// `cargo test --release --features gpu -- --ignored --nocapture frame_time`:
+/// engine time for one frame of overlapping shaded triangles, CPU against GPU.
+/// On a software adapter this says nothing about a real GPU.
+#[test]
+#[ignore]
+fn frame_time() {
+    let Some(a) = adapter() else { return };
+    let mut r = Lcg(5);
+    let tris: Vec<Tri> = (0..150)
+        .map(|_| {
+            let (x, y) = (r.range(20.0, 300.0), r.range(20.0, 900.0));
+            let v = [0; 3].map(|_| {
+                Vtx(
+                    x + r.range(-80.0, 80.0),
+                    y + r.range(-80.0, 80.0),
+                    r.unit(),
+                    [r.unit(), r.unit(), r.unit(), 1.0],
+                )
+            });
+            tri(TEST | WRITE | mode::SMOOTH, 1, v)
+        })
+        .collect();
+    let nodes = packets(&Setup::default(), &tris);
+    for gpu in [None, Some(new_gpu(&a, POOL_PAGES))] {
+        let on = gpu.is_some();
+        let mut ram = Ram {
+            bytes: cleared(),
+            log: Vec::new(),
+        };
+        let mut e = Engine::new();
+        e.gpu = gpu.map(Box::new);
+        let w = |e: &mut Engine, ram: &mut Ram, off: u64, v: u64| e.write(ram, off, v as u32);
+        w(&mut e, &mut ram, DESC_BASE, 0x5200);
+        w(&mut e, &mut ram, TLB_BASE, POOL >> 12);
+        for (id, base, slot) in [(SCREEN_ID, SCREEN, 16u64), (DEPTH_ID, DEPTH, 80)] {
+            w(
+                &mut e,
+                &mut ram,
+                DESC_BASE + u64::from(id) * 8,
+                (slot << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+            );
+            for i in 0..24 {
+                w(
+                    &mut e,
+                    &mut ram,
+                    TLB_BASE + (slot + i) * 8,
+                    (base >> 12) + i * 16,
+                );
+            }
+        }
+        let mut times = Vec::new();
+        for frame in 0..6 {
+            ram.bytes = cleared();
+            for (i, p) in nodes.iter().enumerate() {
+                let pos = i as u32 * 128;
+                let link =
+                    LINK_OWNED | ((p.len() * 4).div_ceil(32) as u32) << 3 | (pos + 128) << 12;
+                let base = POOL as usize + pos as usize * 32;
+                ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+                for (k, v) in p.iter().enumerate() {
+                    ram.bytes[base + 0x20 + k * 4..base + 0x24 + k * 4]
+                        .copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            let t = std::time::Instant::now();
+            w(&mut e, &mut ram, EXEC, EXEC_START as u64);
+            if frame > 0 {
+                times.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        times.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "{}: median {:.1} ms a frame over {} (min {:.1}, max {:.1}) {:?}",
+            if on { "gpu" } else { "cpu" },
+            times[times.len() / 2],
+            times.len(),
+            times[0],
+            times[times.len() - 1],
+            e.gpu.as_ref().map(|g| g.stats)
+        );
+    }
+}

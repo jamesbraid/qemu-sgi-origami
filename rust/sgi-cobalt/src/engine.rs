@@ -254,6 +254,12 @@ pub struct Engine {
     aperture_run: Option<ApertureRun>,
     /// How many writes of each run to show the value of; 0 shows none.
     pub aperture_values: u32,
+    /// The GPU back end for 3D triangles, when one is on.
+    #[cfg(feature = "gpu")]
+    pub gpu: Option<Box<crate::gpu::Gpu3d>>,
+    /// Nodes run but not yet handed back, while a batch holds their pixels.
+    #[cfg(feature = "gpu")]
+    held: Vec<u64>,
 }
 
 impl Default for Engine {
@@ -274,12 +280,21 @@ impl Engine {
             link_next: 0,
             aperture_run: None,
             aperture_values: 0,
+            #[cfg(feature = "gpu")]
+            gpu: None,
+            #[cfg(feature = "gpu")]
+            held: Vec::new(),
         }
     }
 
     pub fn reset(&mut self) {
         self.st = State::new();
         self.unimp_seen.clear();
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            g.reset();
+            self.held.clear();
+        }
     }
 
     /// Cause bits that reach the interrupt line.
@@ -343,6 +358,10 @@ impl Engine {
         self.st.have_last = get() != 0;
         for w in self.st.scalars() {
             *w = get();
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            g.reset();
         }
     }
 
@@ -434,6 +453,14 @@ impl Engine {
 
     /// A write from the guest.
     pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
+        #[cfg(feature = "gpu")]
+        if let Some(w) = self.gpu.as_ref().map(|g| g.writes()) {
+            return self.write_in(&mut crate::gpu::Tracked::new(mem, w), off, v);
+        }
+        self.write_in(mem, off, v)
+    }
+
+    fn write_in<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         if mem.tracing() {
             self.trace(mem, &format!("W {off:x} {v:x}"));
         }
@@ -443,12 +470,14 @@ impl Engine {
     fn write_reg<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         match off {
             o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
-                let e = &mut self.st.tlb[((o - TLB_BASE) / ENTRY_STRIDE) as usize];
-                set_half(e, o, v);
+                let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
+                self.gpu_table(mem, false, i);
+                set_half(&mut self.st.tlb[i], o, v);
             }
             o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
-                let e = &mut self.st.desc[((o - DESC_BASE) / ENTRY_STRIDE) as usize];
-                set_half(e, o, v);
+                let i = ((o - DESC_BASE) / ENTRY_STRIDE) as usize;
+                self.gpu_table(mem, true, i);
+                set_half(&mut self.st.desc[i], o, v);
             }
             EXEC => {
                 self.st.exec_pos = v >> EXEC_POS_SHIFT;
@@ -535,6 +564,34 @@ impl Engine {
         }
     }
 
+    /// Hand a node back now, or once the batch that draws its pixels has run.
+    fn release_or_hold<M: Memory>(&mut self, mem: &mut M, base: u64) {
+        #[cfg(feature = "gpu")]
+        if self.gpu.as_ref().is_some_and(|g| g.is_open()) {
+            self.held.push(base);
+            return;
+        }
+        self.release(mem, base);
+    }
+
+    /// Draw a 3D triangle: in a batch when the GPU takes it, else on the CPU.
+    fn draw_triangle<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        notes: &mut draw3d::Notes,
+        t: &[draw3d::Win; 3],
+    ) {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            if g.triangle(&self.st, mem, t) {
+                return;
+            }
+            // The CPU reference reads and writes the pixels the batch draws.
+            g.flush(mem);
+        }
+        draw3d::triangle(&self.st, mem, notes, t);
+    }
+
     /// Walk the nodes from the current position until one is not owned or
     /// one asks to stop; the work is done before the register write that
     /// started it returns. The engine waits at an unowned node; only a
@@ -599,6 +656,14 @@ impl Engine {
     /// A parked engine looks at its node again and runs it once it is owned;
     /// true when it ran. A node it can no longer read stops it.
     pub fn poll<M: Memory>(&mut self, mem: &mut M) -> bool {
+        #[cfg(feature = "gpu")]
+        if let Some(w) = self.gpu.as_ref().map(|g| g.writes()) {
+            return self.poll_in(&mut crate::gpu::Tracked::new(mem, w));
+        }
+        self.poll_in(mem)
+    }
+
+    fn poll_in<M: Memory>(&mut self, mem: &mut M) -> bool {
         let mut w = [0u8; 4];
         let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
         if self.st.parked == 0 {
@@ -622,12 +687,19 @@ impl Engine {
     }
 
     fn walk<M: Memory>(&mut self, mem: &mut M, kick: bool) {
+        self.walk_nodes(mem, kick);
+        self.gpu_settle(mem);
+    }
+
+    fn walk_nodes<M: Memory>(&mut self, mem: &mut M, kick: bool) {
         self.st.parked = 0;
         for _ in 0..MAX_NODES {
             if self.st.exec_pos == POS_NONE {
                 return;
             }
             let base = unit_offset(self.st.exec_pos);
+            // A ring that comes round to a node still held reads it as handed back.
+            self.gpu_settle_if_held(mem, base);
             let mut w = [0u8; 4];
             if !self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) {
                 mem.log(
@@ -666,11 +738,12 @@ impl Engine {
             }
             self.link_next = link_word::next::get(link);
             self.exec_packets(mem, &words);
-            self.release(mem, base);
+            self.release_or_hold(mem, base);
             self.st.exec_pos = link_word::next::get(link);
             // Sync only orders earlier writes, which this model already
             // finishes before the next node; it is not a stop.
             if link & LINK_INTERRUPT != 0 {
+                self.gpu_settle(mem);
                 self.st.cause |= CAUSE_PACKET;
                 return;
             }
@@ -819,7 +892,10 @@ impl Engine {
             addr::WINDOW_PARAMS => p1(&mut s.clip),
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
-            addr::CLEAR | addr::CLEAR_BANK2 => draw::clear(&self.st, mem, p),
+            addr::CLEAR | addr::CLEAR_BANK2 => {
+                self.gpu_sync(mem);
+                draw::clear(&self.st, mem, p)
+            }
             _ => {
                 let msg = format!("sgi-cobalt-engine: packet at {a:#x} is not modelled");
                 self.unimp(mem, a, &msg);
@@ -882,6 +958,7 @@ impl Engine {
         if self.st.route == 2 {
             return self.vertex3(mem, &v);
         }
+        self.gpu_sync(mem);
         let (s, t) = v.st.unwrap_or((0, 0));
         let v = [v.x, v.y, s, t];
         let ty = prim_mode::prim_type::get(self.st.prim);
@@ -976,6 +1053,12 @@ impl Engine {
 
     /// Assemble a triangle, line or point from 3D vertices.
     fn vertex3<M: Memory>(&mut self, mem: &mut M, v: &Attr) {
+        if !matches!(
+            prim_mode::prim_type::get(self.st.prim),
+            prim::TRIANGLES | prim::STRIP | prim::FAN
+        ) {
+            self.gpu_sync(mem);
+        }
         let s = &mut self.st;
         let mut notes = draw3d::Notes::new();
         let (rgba, back) = if light::lit(s) {
@@ -1011,10 +1094,10 @@ impl Engine {
                     if ty == prim::STRIP && s.k3 & 1 != 0 {
                         t.swap(0, 1);
                     }
-                    draw3d::triangle(s, mem, &mut notes, &t);
                     if ty == prim::TRIANGLES {
                         s.n3 = 0;
                     }
+                    self.draw_triangle(mem, &mut notes, &t);
                 }
             }
             prim::POINT => draw3d::point(s, mem, &mut notes, &w),
@@ -1044,6 +1127,22 @@ impl Engine {
     /// converted to its tiles. The packet pool, id 0, is a flat run of bytes.
     /// Returns false, and logs once, where the buffer does not back the access.
     pub fn aperture<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        id: usize,
+        offset: u64,
+        buf: &mut [u8],
+        write: bool,
+    ) -> bool {
+        #[cfg(feature = "gpu")]
+        if let Some(w) = self.gpu.as_ref().map(|g| g.writes()) {
+            let mut t = crate::gpu::Tracked::new(mem, w);
+            return self.aperture_in(&mut t, id, offset, buf, write);
+        }
+        self.aperture_in(mem, id, offset, buf, write)
+    }
+
+    fn aperture_in<M: Memory>(
         &mut self,
         mem: &mut M,
         id: usize,
@@ -1105,6 +1204,45 @@ impl Engine {
         }
         true
     }
+}
+
+#[cfg(feature = "gpu")]
+impl Engine {
+    /// Run the open batch: something is about to read or write its pixels.
+    fn gpu_sync<M: Memory>(&mut self, mem: &mut M) {
+        if let Some(g) = self.gpu.as_mut() {
+            g.flush(mem);
+        }
+    }
+
+    /// Run the batch, then hand back the nodes it kept.
+    fn gpu_settle<M: Memory>(&mut self, mem: &mut M) {
+        self.gpu_sync(mem);
+        for base in std::mem::take(&mut self.held) {
+            self.release(mem, base);
+        }
+    }
+
+    fn gpu_settle_if_held<M: Memory>(&mut self, mem: &mut M, base: u64) {
+        if self.held.contains(&base) {
+            self.gpu_settle(mem);
+        }
+    }
+
+    /// A table entry or descriptor is rewritten: close a batch that reads it.
+    fn gpu_table<M: Memory>(&mut self, mem: &mut M, desc: bool, index: usize) {
+        if let Some(g) = self.gpu.as_mut().filter(|g| g.uses(desc, index)) {
+            g.flush(mem);
+        }
+    }
+}
+
+#[cfg(not(feature = "gpu"))]
+impl Engine {
+    fn gpu_sync<M: Memory>(&mut self, _mem: &mut M) {}
+    fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
+    fn gpu_settle_if_held<M: Memory>(&mut self, _mem: &mut M, _base: u64) {}
+    fn gpu_table<M: Memory>(&mut self, _mem: &mut M, _desc: bool, _index: usize) {}
 }
 
 fn set_half(e: &mut u64, off: u64, v: u32) {
