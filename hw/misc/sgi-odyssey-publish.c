@@ -47,8 +47,14 @@ static int odyssey_publish_word(const SGIDMABus *bus, uint64_t addr,
     }
 
     WITH_RCU_READ_LOCK_GUARD() {
-        int64_t len = address_space_cache_init(&cache, bus->as, bus_addr,
-                                              size, true);
+        /* The cache does not follow an IOMMU, so resolve to the final space. */
+        IOMMUTLBEntry tlb = address_space_get_iotlb_entry(
+            bus->as, bus_addr, true, MEMTXATTRS_UNSPECIFIED);
+        int64_t len = tlb.target_as ?
+            address_space_cache_init(&cache, tlb.target_as,
+                                     tlb.translated_addr |
+                                     (bus_addr & tlb.addr_mask),
+                                     size, true) : 0;
         Int128 offset = int128_sub(
             int128_make64(cache.xlat),
             int128_make64(cache.mrs.offset_within_region));
