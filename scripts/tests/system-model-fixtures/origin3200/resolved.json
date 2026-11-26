@@ -1018,6 +1018,7 @@
       "sources": [
         "007-4311-002 printed page 10, Tables 2-1 and 2-2: the minimum system is one two-processor node brick and one I-brick; the Origin 3200 holds 2 to 8 processors and at most two I/O bricks in a short rack",
         "007-4311-002 printed page 87, Appendix A: an Origin 3200 has one or two C-bricks, at most two I/O bricks of which one must be an I-brick, and no R-brick",
+        "007-4311-002 printed page 70, section 7.2, and printed pages 74 and 75, section 7.5.1: the 4-processor configuration is one 4-processor C-brick or two C-bricks of two processors each (2x2), sold as a 4 processor system with two 2-processor C-bricks and two NUMAlink cables; sizes grow in 2- or 4-processor increments",
         "007-4311-002 printed pages 75 and 76: the 8 processor system bundle, two 4-processor C-bricks and one I-brick in one short rack",
         "web:nekonomicon-16723604 hinv -mv of an Origin 3200: per C-brick, four 400 MHz R12000s with 8 MB secondary caches on two PIMMs and Bank 0 to Bank 7 of 512 MB each, 4096 MB"
       ],
@@ -1037,6 +1038,14 @@
         [
           4,
           4
+        ],
+        [
+          2,
+          2
+        ],
+        [
+          4,
+          2
         ]
       ],
       "supported_processors": [
@@ -1573,6 +1582,7 @@
         "clock_mhz": 400,
         "part": "r12000",
         "processors_per_node": [
+          2,
           4
         ]
       },
@@ -1583,6 +1593,7 @@
         "cpu_mode_word": "0x549ca985",
         "part": "r14000",
         "processors_per_node": [
+          2,
           4
         ]
       },
@@ -1593,6 +1604,7 @@
         "cpu_mode_word": "0x549cab85",
         "part": "r14000",
         "processors_per_node": [
+          2,
           4
         ]
       },
@@ -1603,6 +1615,7 @@
         "cpu_mode_word": "0x569caf85",
         "part": "r16000",
         "processors_per_node": [
+          2,
           4
         ]
       }

@@ -1330,15 +1330,15 @@ static const DimmFillCase dimm_fill_cases[] = {
     { 8192, { 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024 } },
 };
 
-/* @nodes: how many of the machine's nodes (four CPUs each) to read back. */
+/* @nodes: how many of the machine's nodes (@cpus each) to read back. */
 static void check_dimm_fill(QTestState *qts, const DimmFillCase *fill,
-                            unsigned int nodes)
+                            unsigned int nodes, unsigned int cpus)
 {
     qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_ALL_PAIRS_1GB);
     if (nodes > 1) {
         peer_access(qts, MD_MEMORY_CONFIG, true, MD_ALL_PAIRS_1GB);
     }
-    for (unsigned int cpu = 0; cpu < nodes * 4; cpu += 4) {
+    for (unsigned int cpu = 0; cpu < nodes * cpus; cpu += cpus) {
         for (unsigned int bank = 0; bank < 8; bank++) {
             uint64_t base = bank * BANK_SPAN;
             uint64_t size = (uint64_t)fill->bank_mib[bank] << 20;
@@ -1371,7 +1371,23 @@ static void test_cbrick_dimm_fill(const void *data)
                                   "-cpu R12000 -smp 8 %s -bios %s",
                                   ram, quoted);
 
-    check_dimm_fill(qts, fill, 2);
+    check_dimm_fill(qts, fill, 2, 4);
+    qtest_quit(qts);
+}
+
+/*
+ * A two-processor C-brick keeps all eight DIMM positions: the same banks
+ * answer, and the ones past the fitted pairs stay absent.
+ */
+static void test_two_processor_cbrick_dimm_fill(const void *data)
+{
+    const DimmFillCase *fill = data;
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf("-M origin3000,topology=origin3200 "
+                                  "-cpu R12000 -smp 4 -m %uM -bios %s",
+                                  fill->per_node_mib * 2, quoted);
+
+    check_dimm_fill(qts, fill, 2, 2);
     qtest_quit(qts);
 }
 
@@ -1398,7 +1414,7 @@ static void test_cx_dimm_fill(const void *data)
                                   "nodes=4 -cpu R16000 -smp 16 %s -bios %s",
                                   ram, quoted);
 
-    check_dimm_fill(qts, fill, 1);
+    check_dimm_fill(qts, fill, 1, 4);
     qtest_quit(qts);
 }
 
@@ -5136,6 +5152,15 @@ int main(int argc, char **argv)
             dimm_fill_cases[i].per_node_mib);
 
         qtest_add_data_func(name, &dimm_fill_cases[i], test_cbrick_dimm_fill);
+    }
+    /* Absent banks (1024) and the full eight-bank default (4096). */
+    for (unsigned int i = 1; i < G_N_ELEMENTS(dimm_fill_cases); i += 3) {
+        g_autofree char *name = g_strdup_printf(
+            "sn1/cross-node/two-processor-cbrick-dimm-fill/%u",
+            dimm_fill_cases[i].per_node_mib);
+
+        qtest_add_data_func(name, &dimm_fill_cases[i],
+                            test_two_processor_cbrick_dimm_fill);
     }
     qtest_add_func("sn1/cross-node/cbrick-unrepresentable-memory-refused",
                    test_cbrick_unrepresentable_memory_refused);

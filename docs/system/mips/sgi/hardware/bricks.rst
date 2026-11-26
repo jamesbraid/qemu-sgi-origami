@@ -251,8 +251,40 @@ each C-brick as a posted Origin 3200 inventory reports
 That is the default memory. ``-m`` picks any other total of whole DIMM
 pairs from 512 MiB to 8 GiB a C-brick except 7680 MiB (the pair fill is
 *inferred*, :ref:`sgi-ip35-memory`), and resolution refuses any other
-processor population or total for that product. How the shared builder joins a C-brick to an I/O brick's XBridge
+total for that product. How the shared builder joins a C-brick to an I/O brick's XBridge
 is on :ref:`sgi-ip35-brick-composition`.
+
+A C-brick takes one or two PIMMs of two processors each (*established*,
+:src:`108-0240-002 p. 2-4`). The Origin 3200 is sold with 2, 4, 6 or 8
+processors, and its 4-processor system is either one 4-processor C-brick or
+two 2-processor C-bricks (2x2) (*established*, :src:`007-4311-002 p. 70`,
+:src:`007-4311-002 pp. 74, 75`). The entry therefore takes ``-smp 8`` as
+4+4 (the default), ``-smp 4`` as 2+2 (*established*) and ``-smp 6`` as 4+2,
+four processors on c0 and two on c1 (*inferred*: a C-brick holds one or two
+PIMMs and sizes grow in 2- or 4-processor steps, but no source gives a
+six-processor split, and which C-brick holds the second PIMM is *unknown*,
+so the mirror 2+4 is not offered). The catalogue grades a node count, not
+each processor population, so these grades are stated here. The memory is the
+same eight DIMM positions whichever the population.
+
+The two 2-processor C-bricks sit on the processor interfaces diagonally, one
+processor on each, as the shared placement code puts every two-processor
+board. That contradicts :src:`108-0240-002 p. 2-12`, Figure 2-9, where
+processor interface 0 serves PIMM 0 and interface 1 serves PIMM 1, so a
+lone PIMM's two processors share one interface (*established*). The model
+keeps the diagonal (*approximation*) because the placement depends on the
+node record alone and every C-brick node record fits four slots, so
+putting a lone PIMM on one interface would need the processor count passed
+to each of the placement's callers or a slot record for each population,
+and would renumber the processors of the existing four-processor fit. Which
+slice letter belongs to which interface is itself only *inferred*, from the
+Origin 300 capture. The L1 board lines report one PIMM for a two-processor
+C-brick, as the hardware has.
+
+The sold single-C-brick systems of 2 and 4 processors (:src:`007-4311-002
+p. 74`) exist but are not offered: the Origin 3200 topology keeps two
+nodes, so no one-node topology exists. The other Origin 3200 entries and
+the Origin 3400 keep four processors a C-brick.
 
 The entry is the ``origin3000`` machine, topology ``origin3200``. Its
 C-brick values the sources do not settle are model choices:
@@ -587,9 +619,9 @@ Choices the sources do not settle, each an *approximation*:
   ports, and its L2 controller and USB hub traffic to the C-brick L1s
   are not modelled. The C-brick L1s are not peers of each other.
 * The C-bricks are fitted like the Origin 3200's: four 400 MHz R12000s
-  with 8 MB caches and 4096 MB by default. The C-brick layer carries both PIMMs
-  unconditionally, so Figure 1-10's two-processor C-bricks are not
-  expressible.
+  with 8 MB caches and 4096 MB by default. This topology's product offers
+  only four processors a C-brick, so Figure 1-10's two-processor C-bricks are
+  not expressible here.
 * The N-brick's XBridge presents the revision the model's XBridge
   presents, as the I-brick's does.
 * Module numbers of the bricks.

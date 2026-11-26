@@ -10924,6 +10924,38 @@ static QTestState *origin3200_start(char **prom)
     return origin3200_start_with(prom, "");
 }
 
+/*
+ * A C-brick takes one or two two-processor PIMMs, so the two C-bricks hold
+ * 4, 6 or 8 processors as 2+2, 4+2 or 4+4; any other total is refused.
+ */
+static void test_origin3200_cpu_populations(void)
+{
+    static const struct {
+        unsigned int total;
+        unsigned int counts[2];
+    } cases[] = { { 4, { 2, 2 } }, { 6, { 4, 2 } }, { 8, { 4, 4 } } };
+    g_autofree char *prom = zero_prom_file("sn-builder-origin3200-prom-XXXXXX");
+    const char *rejected[] = {
+        qtest_qemu_binary(NULL), "-M", "origin3000,topology=origin3200",
+        "-cpu", "R12000", "-smp", "5", "-m", "8192", "-bios", prom,
+        "-display", "none", NULL
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        unsigned int counts[2];
+        QTestState *qts = qtest_initf(
+            "-M origin3000,topology=origin3200 -cpu R12000 -smp %u -m 8192 "
+            "-bios %s -nodefaults -display none -S", cases[i].total, prom);
+
+        count_cpus_per_node(qts, counts, 2);
+        g_assert_cmpuint(counts[0], ==, cases[i].counts[0]);
+        g_assert_cmpuint(counts[1], ==, cases[i].counts[1]);
+        qtest_quit(qts);
+    }
+    assert_qemu_rejects(rejected, "accepts 4, 6 or 8 CPUs, not 5");
+    g_unlink(prom);
+}
+
 /* Each brick's L1 runs its brick's profile and reaches its neighbours. */
 static void test_origin3200_brick_l1s(void)
 {
@@ -16798,6 +16830,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/cbrick/board-on-crossbar-port/b",
                         GUINT_TO_POINTER(0xb),
                         test_cbrick_board_on_crossbar_port);
+    qtest_add_func("sn/builder/origin3200/cpu-populations",
+                   test_origin3200_cpu_populations);
     qtest_add_func("sn/builder/origin3200/brick-l1s",
                    test_origin3200_brick_l1s);
     qtest_add_func("sn/builder/origin3200/ibrick-l1-rides-node-reset",
