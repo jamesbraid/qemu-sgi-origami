@@ -49,6 +49,7 @@
 #include "sgi-video-io.h"
 #include "sgi-jack.h"
 #include "sgi-ieee1394.h"
+#include "visws-io-trace.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
@@ -84,21 +85,36 @@ struct VisWSState {
     MemoryRegion flash_lower;
     MemoryRegion flash_extended;
     MemoryRegion icr;
+    MemoryRegion apic_page;
+    MemoryRegion apic_leaf;
+    MemoryRegion io_lower;
+    MemoryRegion vapic_alias;
+
+    char *io_trace_path;
+    bool io_trace_apertures;
+    VisWSIOTrace *io_trace;
 };
 
 /* Memory nothing claims reads as ones and drops writes. */
 static uint64_t unassigned_read(void *opaque, hwaddr addr, unsigned size)
 {
+    VisWSState *s = opaque;
+    uint64_t val = MAKE_64BIT_MASK(0, size * 8);
+
     qemu_log_mask(LOG_UNIMP, "visws: read of %u bytes at unclaimed "
                   "0x%" HWADDR_PRIx "\n", size, addr);
-    return MAKE_64BIT_MASK(0, size * 8);
+    visws_io_trace_unclaimed(s->io_trace, addr, size, val, false);
+    return val;
 }
 
 static void unassigned_write(void *opaque, hwaddr addr, uint64_t val,
                              unsigned size)
 {
+    VisWSState *s = opaque;
+
     qemu_log_mask(LOG_UNIMP, "visws: write of %u bytes at unclaimed "
                   "0x%" HWADDR_PRIx "\n", size, addr);
+    visws_io_trace_unclaimed(s->io_trace, addr, size, val, true);
 }
 
 /*
@@ -131,6 +147,72 @@ static const MemoryRegionOps icr_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
+
+/* The whole APIC page, for the access log; the ICR overlay sits inside it. */
+static uint64_t apic_page_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint64_t val = 0;
+
+    memory_region_dispatch_read(opaque, addr, &val, size_memop(size),
+                                MEMTXATTRS_UNSPECIFIED);
+    return val;
+}
+
+static void apic_page_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    memory_region_dispatch_write(opaque, addr, val, size_memop(size),
+                                 MEMTXATTRS_UNSPECIFIED);
+}
+
+static const MemoryRegionOps apic_page_ops = {
+    .read = apic_page_read,
+    .write = apic_page_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* Bulk apertures stay out of the access log unless asked for. */
+static void visws_mmio_map_ex(VisWSState *s, SysBusDevice *sbd, int n,
+                              hwaddr base, int priority, bool bulk)
+{
+    MemoryRegion *mr = sysbus_mmio_get_region(sbd, n);
+
+    if (!s->io_trace || (bulk && !s->io_trace_apertures)) {
+        if (priority) {
+            sysbus_mmio_map_overlap(sbd, n, base, priority);
+        } else {
+            sysbus_mmio_map(sbd, n, base);
+        }
+        return;
+    }
+    visws_io_trace_map(s->io_trace, get_system_memory(), VISWS_TAP_MEM, base,
+                       mr, memory_region_name(mr), priority);
+}
+
+static void visws_mmio_map(VisWSState *s, SysBusDevice *sbd, int n,
+                           hwaddr base)
+{
+    visws_mmio_map_ex(s, sbd, n, base, 0, false);
+}
+
+/* The logged ports sit behind one forwarder, so window gaps stay open. */
+static void visws_tap_vapic(VisWSState *s, MemoryRegion *lower)
+{
+    MemoryRegion *io = get_system_io();
+    MemoryRegionSection vapic = memory_region_find(io, 0x7e, 2);
+
+    if (vapic.mr) {
+        memory_region_init_alias(&s->vapic_alias, OBJECT(s), "visws.kvmvapic",
+                                 vapic.mr, vapic.offset_within_region,
+                                 int128_get64(vapic.size));
+        memory_region_add_subregion(lower,
+                                    vapic.offset_within_address_space,
+                                    &s->vapic_alias);
+        memory_region_unref(vapic.mr);
+    }
+}
 
 static const MemoryRegionOps unassigned_ops = {
     .read = unassigned_read,
@@ -219,6 +301,20 @@ static void visws_bios_decode(void *opaque, int line, int level)
     }
 }
 
+static qemu_irq visws_cobalt_line(VisWSState *s, DeviceState *cobalt,
+                                  unsigned line)
+{
+    return visws_io_trace_irq(s->io_trace, qdev_get_gpio_in(cobalt, line),
+                              "cobalt", line);
+}
+
+static qemu_irq visws_entry_line(VisWSState *s, DeviceState *lithium,
+                                 unsigned line)
+{
+    return visws_io_trace_irq(s->io_trace, qdev_get_gpio_in(lithium, line),
+                              "lithium", line);
+}
+
 /* No public API sets a root bus's hooks back: the PIIX4 takes them over. */
 static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
                                       PCIBus *bus)
@@ -244,12 +340,13 @@ static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
     pci_bus_irqs(bus, set_irq, opaque, nirq);
     pci_bus_set_route_irq_fn(bus, NULL);
     qdev_connect_gpio_out_named(dev, "intr", 0,
-                                qdev_get_gpio_in(lithium, ENTRY_8259));
+                                visws_entry_line(s, lithium, ENTRY_8259));
     qdev_connect_gpio_out_named(dev, "ide-irq", 0,
-                                qdev_get_gpio_in(lithium, ENTRY_IDE_PRIMARY));
+                                visws_entry_line(s, lithium,
+                                                 ENTRY_IDE_PRIMARY));
     if (vc->secondary_ide) {
         qdev_connect_gpio_out_named(dev, "ide-irq", 1,
-            qdev_get_gpio_in(lithium, ENTRY_IDE_SECONDARY));
+            visws_entry_line(s, lithium, ENTRY_IDE_SECONDARY));
     }
     return piix4;
 }
@@ -284,6 +381,9 @@ static void visws_init(MachineState *machine)
     uint8_t *flash_ram;
 
     visws_check_limits(machine);
+    s->io_trace = visws_io_trace_open(s->io_trace_path,
+                                      MACHINE_GET_CLASS(machine)->name,
+                                      &error_fatal);
     if (machine->firmware) {
         firmware = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
         if (flash_drive) {
@@ -312,12 +412,27 @@ static void visws_init(MachineState *machine)
     x86_cpus_init(X86_MACHINE(machine), CPU_VERSION_LATEST);
     /* A single processor without an APIC has no ICR to overlay. */
     if (X86_CPU(first_cpu)->apic_state) {
-        memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops,
-                              &X86_CPU(first_cpu)->apic_state->io_memory,
+        MemoryRegion *apic_io = &X86_CPU(first_cpu)->apic_state->io_memory;
+
+        memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops, apic_io,
                               "visws.apic-icr", 0x10);
-        memory_region_add_subregion_overlap(memory,
-                                            APIC_DEFAULT_ADDRESS +
-                                            APIC_ICR_LOW, &s->icr, 0x1001);
+        if (s->io_trace) {
+            memory_region_init(&s->apic_page, OBJECT(machine),
+                               "visws.apic-page", memory_region_size(apic_io));
+            memory_region_init_io(&s->apic_leaf, OBJECT(machine),
+                                  &apic_page_ops, apic_io, "visws.apic",
+                                  memory_region_size(apic_io));
+            memory_region_add_subregion(&s->apic_page, 0, &s->apic_leaf);
+            memory_region_add_subregion_overlap(&s->apic_page, APIC_ICR_LOW,
+                                                &s->icr, 1);
+            visws_io_trace_map(s->io_trace, memory, VISWS_TAP_APIC,
+                               APIC_DEFAULT_ADDRESS, &s->apic_page, "apic",
+                               0x1002);
+        } else {
+            memory_region_add_subregion_overlap(memory,
+                                                APIC_DEFAULT_ADDRESS +
+                                                APIC_ICR_LOW, &s->icr, 0x1001);
+        }
     }
 
     object_property_add_child(OBJECT(machine), "cobalt", OBJECT(cobalt));
@@ -325,29 +440,33 @@ static void visws_init(MachineState *machine)
     object_property_set_link(OBJECT(cobalt), "apic-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(cbd, &error_fatal);
-    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_IC, COBALT_APIC_PHYS);
-    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_CPU, COBALT_CPU_PHYS);
-    sysbus_mmio_map(cbd, SGI_COBALT_MMIO_MC, SGI_COBALT_MC_BASE);
+    visws_mmio_map(s, cbd, SGI_COBALT_MMIO_IC, COBALT_APIC_PHYS);
+    visws_mmio_map(s, cbd, SGI_COBALT_MMIO_CPU, COBALT_CPU_PHYS);
+    visws_mmio_map(s, cbd, SGI_COBALT_MMIO_MC, SGI_COBALT_MC_BASE);
 
     object_property_add_child(OBJECT(machine), "lithium", OBJECT(lithium));
     object_property_set_link(OBJECT(lithium), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(lbd, &error_fatal);
     for (unsigned i = 0; i < SGI_LITHIUM_LINES; i++) {
-        qdev_connect_gpio_out(lithium, i, qdev_get_gpio_in(cobalt, i));
+        qdev_connect_gpio_out(lithium, i, visws_cobalt_line(s, cobalt, i));
     }
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_WINDOW_A, LITHIUM_PCI_A_PHYS);
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_WINDOW_B, LITHIUM_PCI_B_PHYS);
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_PCI_MEM_A,
-                    LITHIUM_BRIDGE_A_PCI_MEM_PHYS);
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_PCI_MEM_B,
-                    LITHIUM_BRIDGE_B_PCI_MEM_PHYS);
-    sysbus_mmio_map(lbd, SGI_LITHIUM_MMIO_GENERATION,
-                    LITHIUM_STAMP_PHYS);
+    visws_mmio_map(s, lbd, SGI_LITHIUM_MMIO_WINDOW_A, LITHIUM_PCI_A_PHYS);
+    visws_mmio_map(s, lbd, SGI_LITHIUM_MMIO_WINDOW_B, LITHIUM_PCI_B_PHYS);
+    visws_mmio_map(s, lbd, SGI_LITHIUM_MMIO_PCI_MEM_A,
+                   LITHIUM_BRIDGE_A_PCI_MEM_PHYS);
+    visws_mmio_map(s, lbd, SGI_LITHIUM_MMIO_PCI_MEM_B,
+                   LITHIUM_BRIDGE_B_PCI_MEM_PHYS);
+    visws_mmio_map(s, lbd, SGI_LITHIUM_MMIO_GENERATION, LITHIUM_STAMP_PHYS);
     /*
      * The configuration ports go in first: the PIIX4's reset port, 0xcf9,
      * lies inside bridge B's window and has to win over the address port.
      */
+    if (s->io_trace) {
+        io = &s->io_lower;
+        memory_region_init(io, OBJECT(machine), "visws.io", 64 * KiB);
+        visws_tap_vapic(s, io);
+    }
     memory_region_add_subregion(io, SGI_LITHIUM_CFG_ADDR_PORT,
         sysbus_mmio_get_region(lbd, SGI_LITHIUM_MMIO_CFG_ADDR));
     memory_region_add_subregion(io, SGI_LITHIUM_CFG_DATA_PORT,
@@ -356,69 +475,72 @@ static void visws_init(MachineState *machine)
         sysbus_mmio_get_region(lbd, SGI_LITHIUM_MMIO_PCI_IO_A));
     memory_region_add_subregion(io, SGI_LITHIUM_PCI_IO_B_BASE,
         sysbus_mmio_get_region(lbd, SGI_LITHIUM_MMIO_PCI_IO_B));
+    if (s->io_trace) {
+        visws_io_trace_map(s->io_trace, get_system_io(), VISWS_TAP_PORT, 0,
+                           io, "io", 1);
+    }
     object_property_add_child(OBJECT(machine), "lithium-audio",
                               OBJECT(audio));
     object_property_set_link(OBJECT(audio), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(abd, &error_fatal);
     sysbus_connect_irq(abd, 0,
-                       qdev_get_gpio_in(cobalt, SGI_LITHIUM_AUDIO_LINE));
-    sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_REGS,
-                    LITHIUM_AUDIO_PHYS);
-    sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_SILENCE,
-                    LITHIUM_AUDIO_PAGE1);
-    sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WORDS,
-                    LITHIUM_AUDIO_PAGE2);
+                       visws_cobalt_line(s, cobalt, SGI_LITHIUM_AUDIO_LINE));
+    visws_mmio_map(s, abd, SGI_LITHIUM_AUDIO_MMIO_REGS, LITHIUM_AUDIO_PHYS);
+    visws_mmio_map(s, abd, SGI_LITHIUM_AUDIO_MMIO_SILENCE, LITHIUM_AUDIO_PAGE1);
+    visws_mmio_map(s, abd, SGI_LITHIUM_AUDIO_MMIO_WORDS, LITHIUM_AUDIO_PAGE2);
     sysbus_mmio_map(abd, SGI_LITHIUM_AUDIO_MMIO_WINDOW,
                     LITHIUM_TABLE_WINDOW_PHYS);
 
     object_property_add_child(OBJECT(machine), "video-io", OBJECT(video));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(video), &error_fatal);
     for (unsigned i = 0; i < SGI_VIDEO_IO_CHANNELS; i++) {
-        sysbus_mmio_map(SYS_BUS_DEVICE(video), i,
-                        SGI_VIDEO_IO_BASE + i * SGI_VIDEO_IO_STRIDE);
+        visws_mmio_map(s, SYS_BUS_DEVICE(video), i,
+                       SGI_VIDEO_IO_BASE + i * SGI_VIDEO_IO_STRIDE);
     }
-    sysbus_mmio_map_overlap(SYS_BUS_DEVICE(video), SGI_VIDEO_IO_MMIO_PAIRS,
-                            SGI_VIDEO_IO_PAIRS_BASE, 1);
+    visws_mmio_map_ex(s, SYS_BUS_DEVICE(video), SGI_VIDEO_IO_MMIO_PAIRS,
+                      SGI_VIDEO_IO_PAIRS_BASE, 1, false);
     object_property_add_child(OBJECT(machine), "jack", OBJECT(jack));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(jack), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(jack), 0, SGI_JACK_BASE);
+    visws_mmio_map(s, SYS_BUS_DEVICE(jack), 0, SGI_JACK_BASE);
     object_property_add_child(OBJECT(machine), "ieee1394", OBJECT(link1394));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(link1394), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(link1394), 0, SGI_IEEE1394_BASE);
+    visws_mmio_map(s, SYS_BUS_DEVICE(link1394), 0, SGI_IEEE1394_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(link1394), 0,
-                       qdev_get_gpio_in(cobalt, SGI_IEEE1394_LINE));
+                       visws_cobalt_line(s, cobalt, SGI_IEEE1394_LINE));
 
     object_property_add_child(OBJECT(machine), "arsenic", OBJECT(arsenic));
     object_property_set_link(OBJECT(arsenic), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(arsenic), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_REGS,
-                    SGI_ARSENIC_REGS_BASE);
-    sysbus_mmio_map(SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_RETRACE,
-                    SGI_ARSENIC_RETRACE_BASE);
+    visws_mmio_map(s, SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_REGS,
+                   SGI_ARSENIC_REGS_BASE);
+    visws_mmio_map(s, SYS_BUS_DEVICE(arsenic), SGI_ARSENIC_MMIO_RETRACE,
+                   SGI_ARSENIC_RETRACE_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(arsenic), 0,
-                       qdev_get_gpio_in(cobalt, SGI_ARSENIC_RETRACE_LINE));
+                       visws_cobalt_line(s, cobalt,
+                                         SGI_ARSENIC_RETRACE_LINE));
 
     object_property_add_child(OBJECT(machine), "engine", OBJECT(engine));
     object_property_set_link(OBJECT(engine), "dma-memory", OBJECT(memory),
                              &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_REGS,
-                    SGI_COBALT_ENGINE_REGS_BASE);
-    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_POOL,
-                    SGI_COBALT_ENGINE_APERTURE_BASE(0));
-    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_FRONT,
-                    SGI_COBALT_ENGINE_APERTURE_BASE(2));
-    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_OVERLAY,
-                    SGI_COBALT_ENGINE_APERTURE_BASE(5));
-    sysbus_mmio_map(SYS_BUS_DEVICE(engine),
-                    SGI_COBALT_ENGINE_MMIO_OVERLAY_BACK,
-                    SGI_COBALT_ENGINE_APERTURE_BASE(6));
-    sysbus_mmio_map(SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_POOL_FLUSH,
-                    SGI_COBALT_ENGINE_POOL_FLUSH_BASE);
+    visws_mmio_map(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_REGS,
+                   SGI_COBALT_ENGINE_REGS_BASE);
+    visws_mmio_map_ex(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_POOL,
+                      SGI_COBALT_ENGINE_APERTURE_BASE(0), 0, true);
+    visws_mmio_map_ex(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_FRONT,
+                      SGI_COBALT_ENGINE_APERTURE_BASE(2), 0, true);
+    visws_mmio_map_ex(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_OVERLAY,
+                      SGI_COBALT_ENGINE_APERTURE_BASE(5), 0, true);
+    visws_mmio_map_ex(s, SYS_BUS_DEVICE(engine),
+                      SGI_COBALT_ENGINE_MMIO_OVERLAY_BACK,
+                      SGI_COBALT_ENGINE_APERTURE_BASE(6), 0, true);
+    visws_mmio_map_ex(s, SYS_BUS_DEVICE(engine),
+                      SGI_COBALT_ENGINE_MMIO_POOL_FLUSH,
+                      SGI_COBALT_ENGINE_POOL_FLUSH_BASE, 0, true);
     sysbus_connect_irq(SYS_BUS_DEVICE(engine), 0,
-                       qdev_get_gpio_in(cobalt, SGI_COBALT_ENGINE_LINE));
+                       visws_cobalt_line(s, cobalt, SGI_COBALT_ENGINE_LINE));
 
     bus_a = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_A);
     bus_b = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_B);
@@ -443,7 +565,9 @@ static void visws_init(MachineState *machine)
     isa_realize_and_unref(sio, isa_bus, &error_fatal);
     for (unsigned i = 0; i < PC87307_NUM_IRQS; i++) {
         qdev_connect_gpio_out(DEVICE(sio), i,
-                              PIIX_PCI_DEVICE(piix4)->isa_irqs_in[i]);
+            visws_io_trace_irq(s->io_trace,
+                               PIIX_PCI_DEVICE(piix4)->isa_irqs_in[i],
+                               "isa", i));
     }
 
     i8042 = isa_create_simple(isa_bus, TYPE_I8042);
@@ -537,9 +661,43 @@ static GlobalProperty visws_compat[] = {
     { "PIIX4_PM", "x-not-migrate-acpi-index", "true" },
 };
 
+static char *visws_get_io_trace(Object *obj, Error **errp)
+{
+    return g_strdup(VISWS_MACHINE(obj)->io_trace_path);
+}
+
+static void visws_set_io_trace(Object *obj, const char *value, Error **errp)
+{
+    VisWSState *s = VISWS_MACHINE(obj);
+
+    g_free(s->io_trace_path);
+    s->io_trace_path = g_strdup(value);
+}
+
+static bool visws_get_io_trace_apertures(Object *obj, Error **errp)
+{
+    return VISWS_MACHINE(obj)->io_trace_apertures;
+}
+
+static void visws_set_io_trace_apertures(Object *obj, bool value, Error **errp)
+{
+    VISWS_MACHINE(obj)->io_trace_apertures = value;
+}
+
 static void visws_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    object_class_property_add_str(oc, "io-trace", visws_get_io_trace,
+                                  visws_set_io_trace);
+    object_class_property_set_description(oc, "io-trace",
+        "Write an access log of port I/O, device memory, interrupt lines and "
+        "APIC traffic to this file");
+    object_class_property_add_bool(oc, "io-trace-apertures",
+                                   visws_get_io_trace_apertures,
+                                   visws_set_io_trace_apertures);
+    object_class_property_set_description(oc, "io-trace-apertures",
+        "Include the engine's bulk apertures in the access log");
 
     mc->init = visws_init;
     mc->reset = visws_reset;
