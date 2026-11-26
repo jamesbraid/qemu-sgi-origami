@@ -15,6 +15,7 @@ use sgi_kona::ffi::IrisKonaConfig;
 use sgi_mgras::dev::mgras::engine::MgrasEngine;
 use sgi_mgras::ffi::IrisMgrasConfig;
 use ati_r300::ffi::AtiR300Config;
+use sgi_cobalt::ffi::IrisCobaltConfig;
 use sgi_odyssey::dev::odyssey::engine::VproEngine;
 use sgi_odyssey::ffi::IrisVproConfig;
 
@@ -61,6 +62,15 @@ pub unsafe extern "C" fn sgi_gpu_vpro_engine_new(cfg: *const IrisVproConfig, hos
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_ati_r300_engine_new(cfg: *const AtiR300Config, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
     build_on(gpu, |g, loss| unsafe { ati_r300::ffi::new_on(cfg, host, g, loss) })
+}
+
+/// As `sgi_gpu_vpro_engine_new` for `sgi_cobalt_new`: the 3D triangle back end draws on `gpu`.
+///
+/// # Safety
+/// As `sgi_cobalt_new`; `gpu` is from `sgi_gpu_open`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_cobalt_engine_new(cfg: *const IrisCobaltConfig, host: *const IrisEngineHost, gpu: *mut SgiGpu) -> *mut IrisEngine {
+    build_on(gpu, |g, loss| unsafe { sgi_cobalt::ffi::new_on(cfg, host, g, loss) })
 }
 
 /// As `sgi_gpu_vpro_engine_new` for `sgi_kona_new`.
