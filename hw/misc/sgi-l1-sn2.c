@@ -327,13 +327,23 @@ static bool l1_sn2_eeprom(SGIL1SN2State *s, unsigned link, uint8_t channel,
                          v[3]);
 }
 
+/* True when some link of the L1 has a processor behind it. */
+static bool l1_sn2_has_cpus(SGIL1SN2State *s)
+{
+    for (unsigned i = 0; i < s->links; i++) {
+        if (s->slab[i].cpus) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Answer the SN2 node's task-6 requests the PROM sends. */
 static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
                            uint32_t address, uint16_t command,
                            const uint8_t *args, unsigned args_len,
                            unsigned count)
 {
-    SGIL1SN2Slab *l = &s->slab[link];
     unsigned controller = address >> 28;
     /* Controller type 4 is the node's attached I/O brick, not this L1. */
     uint32_t type = controller == 4 && s->io_brick_type ? s->io_brick_type
@@ -450,13 +460,19 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
     case 0x0006:
         return l1_sn2_eeprom(s, link, channel, args, args_len, count);
     case 0x100b:
-        /* No processor behind the link: no PROM needs its wait ended. */
-        if (!l->cpus) {
+        /*
+         * A router's L1 has no processor on any link and stays silent; a
+         * compute L1's processor-less link (a TIO's) is answered below.
+         */
+        if (!l1_sn2_has_cpus(s)) {
             qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: link %u request 0x100b not "
                           "answered, the L1 sends no reply\n", link);
             return true;
         }
-        /* ESTIMATE: the real L1 sends no reply; this ends the PROM's wait. */
+        /*
+         * ESTIMATE: the real L1 may send no reply (unknown for a TIO) and
+         * the PROM then takes its die path and goes on.
+         */
         if (count != 3) {
             l1_sn2_reply(s, link, channel, -100, 0, NULL, 0);
             return true;
