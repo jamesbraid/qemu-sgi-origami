@@ -12,6 +12,7 @@ fork_unit_tests = [
   'test-sn1-topology',
   'test-sn-model', 'test-sgi-prom-image', 'test-sgi-initial-flash',
   'test-sgi-machine-init', 'test-sgi-synthetic-serial',
+  'test-sgi-host-memory',
   'test-sgi-board-identity', 'test-sgi-board-mac', 'test-sgi-l1-settings',
   'test-sgi-bedrock-ni', 'test-sgi-pi-gfx', 'test-sgi-head-guard',
   'test-sgi-graphics-host',

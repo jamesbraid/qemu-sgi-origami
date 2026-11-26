@@ -421,6 +421,38 @@ class MesonTestsConcurrently(unittest.TestCase):
         self.assertEqual(len(build.checked), 3)
 
 
+class MesonTestProcesses(unittest.TestCase):
+    """The tests see how many Meson runs at once, for their memory check."""
+
+    class EnvBuild(sgi_check.Build):
+        def meson_command(self, logbase, args, *a, **kw):
+            return [sys.executable, '-c',
+                    'import os, sys; sys.exit(int(os.environ.get('
+                    '"QEMU_TEST_PROCESSES", "0")))']
+
+        def check_report(self, logbase, expect):
+            pass
+
+    def exit_status(self, processes):
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ):
+            os.environ.pop('QEMU_TEST_PROCESSES', None)
+            build = self.EnvBuild(Path(tmp))
+            try:
+                build.meson_test('p', ['x'], 'p.expected',
+                                 processes=processes)
+            except subprocess.CalledProcessError as exc:
+                return exc.returncode
+            return 0
+
+    def test_the_process_count_reaches_the_tests(self):
+        self.assertEqual(self.exit_status(4), 4)
+
+    def test_no_count_leaves_it_unset(self):
+        self.assertEqual(self.exit_status(None), 0)
+
+
 class FailingTests(unittest.TestCase):
     LOG = "\n".join(json.dumps(entry) for entry in (
         {"name": "qtest-mips64/a-test", "result": "OK", "duration": 1.5},

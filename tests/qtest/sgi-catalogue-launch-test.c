@@ -38,6 +38,7 @@ typedef struct Launch {
     bool scsi_targets;
     /* With the first card of each board slot, placed as the slot says. */
     bool board_card;
+    void (*test)(const void *launch);
 } Launch;
 
 static QDict *topology_record(const char *name)
@@ -901,6 +902,22 @@ static bool machine_built(QTestState *qts, const char *product)
     return false;
 }
 
+static void run_launch(const void *opaque)
+{
+    const Launch *l = opaque;
+
+    if (!sgi_skip_if_host_too_small(qdict_get_int(l->offering, "nodes"))) {
+        l->test(l);
+    }
+}
+
+static void add_launch(const char *path, Launch *l,
+                       void (*test)(const void *launch))
+{
+    l->test = test;
+    qtest_add_data_func(path, l, run_launch);
+}
+
 int main(int argc, char **argv)
 {
     g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
@@ -963,7 +980,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_launch);
+            add_launch(path, l, test_launch);
         }
         /* Every offering that lists links launches with them all backed. */
         if (offering_l2_links(o)) {
@@ -975,7 +992,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_l2_links);
+            add_launch(path, l, test_l2_links);
         }
         if (offering_l1_links(o)) {
             Launch *l = g_new0(Launch, 1);
@@ -986,7 +1003,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_l1_links);
+            add_launch(path, l, test_l1_links);
         }
         if (offering_l1_links(o)) {
             Launch *l = g_new0(Launch, 1);
@@ -997,7 +1014,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_l1_behavioural_identity);
+            add_launch(path, l, test_l1_behavioural_identity);
         }
         /* Every memory size an O2 offering lists launches. */
         if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
@@ -1022,7 +1039,7 @@ int main(int argc, char **argv)
                 g_ptr_array_add(launches, l);
                 g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                              '-');
-                qtest_add_data_func(path, l, test_launch);
+                add_launch(path, l, test_launch);
             }
         }
         /* Every SCSI target an O2 offering lists takes a disk at once. */
@@ -1036,7 +1053,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_launch);
+            add_launch(path, l, test_launch);
         }
         /* The O2's option cards launch where the catalogue puts them. */
         if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
@@ -1049,7 +1066,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_launch);
+            add_launch(path, l, test_launch);
         }
         if (offering_node_ioc3_lines(o)) {
             Launch *l = g_new0(Launch, 1);
@@ -1060,7 +1077,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_node_ioc3_lines);
+            add_launch(path, l, test_node_ioc3_lines);
         }
         if (qlist_size(qdict_get_qlist(o, "networks")) > 1) {
             Launch *l = g_new0(Launch, 1);
@@ -1072,7 +1089,7 @@ int main(int argc, char **argv)
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
-            qtest_add_data_func(path, l, test_launch);
+            add_launch(path, l, test_launch);
         }
     }
     qtest_quit(qts);

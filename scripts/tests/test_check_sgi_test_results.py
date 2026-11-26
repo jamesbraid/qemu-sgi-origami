@@ -134,6 +134,24 @@ class CheckSgiTestResults(unittest.TestCase):
         self._write_prereq_skip('SGI_RENDER_NODE')
         read_report(self.junit, {'SGI_RENDER_NODE'})
 
+    def test_host_memory_skip_needs_its_declaration(self):
+        self._write_prereq_skip('HOST_MEMORY')
+        read_report(self.junit, {'SGI_RENDER_NODE', 'HOST_MEMORY'})
+        with self.assertRaisesRegex(ResultError, 'skipped testcases'):
+            read_report(self.junit, {'SGI_RENDER_NODE'})
+
+    def test_rejects_an_undeclared_host_memory_skip(self):
+        self.write_report('''<testsuite tests="2" failures="0"
+            errors="0" skipped="1">
+          <testcase name="required"/>
+          <testcase name="1 /mips64/sgi/synthetic-serial/origin3800-512p">
+            <skipped />
+            <system-out>needs 46 GiB for 128 nodes, host has 15 GiB</system-out>
+          </testcase>
+        </testsuite>''')
+        with self.assertRaisesRegex(ResultError, 'skipped testcases'):
+            read_report(self.junit, {'HOST_MEMORY'})
+
     def test_rejects_skip_of_an_undeclared_prerequisite(self):
         self._write_prereq_skip('TAP')
         with self.assertRaisesRegex(ResultError, 'skipped testcases'):
