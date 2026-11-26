@@ -304,8 +304,8 @@ the BAR sizes and every other register are the parent's.
        published its one disk with 8 (in a model run); it was not run with another
        value, so that the cap is needed is not shown. 8 is
        ``MPTSAS_NUM_PORTS``, the bus's capacity for ``-drive if=scsi`` disks
-       (the 330's offering lists none): an *approximation*, the real value
-       *unknown*.
+       (the 330's offering lists targets 0 to 3): an *approximation*, the real
+       value *unknown*.
    * - The four I/O timeouts (``+0x18`` to ``+0x1e``)
      - 10 each
      - *approximation*: the driver's own default.
@@ -321,8 +321,8 @@ What the PROM did with the controller
 One session of the stock 5.04 :term:`PROM` on :ref:`altix330` with a
 SAS disk on the controller (in a model run). A second, PROM-only run with the
 CONFIG page types read through a debugger agreed on the request sequence.
-Both ran a build of ``f7e5a21e35e9`` plus the catalogue commit
-``1c2cc540a76d``, which gives the machine a SCSI adapter; ``hw/ia64``,
+Both ran a build of ``f7e5a21e35e9`` plus a draft of the catalogue change
+that lists this controller as the 330's disk adapter; ``hw/ia64``,
 ``hw/scsi``, ``include``, ``target``, ``accel`` and ``system`` equal
 ``f7e5a21e35e9``'s. The disk was a SLES 9 / ProPack image.
 
@@ -533,6 +533,12 @@ Model limits
   the SAS Device pages and the phy entries of SAS IO Unit page 0 carry
   ``0x401``, which a qtest asserts for phy 0). No qtest reads PHY page 0, and
   a real 330's value is *unknown*.
+- No capability list: the status register's capability bit is clear, so there
+  is no PCI-X capability and no 133 MHz status (*approximation*; the real part
+  is PCI-X). The PROM's own diagnostic of the controller reports it "not
+  configured at 133 MHz" (in a model run), yet it publishes the disk behind it and
+  Linux attaches the driver (see :ref:`altix330-disks`). No qtest reads the
+  capability pointer.
 - BAR sizes, the class interface byte, the PCI revision and the subsystem ids
   are the model's choices (*approximation*), listed above.
 

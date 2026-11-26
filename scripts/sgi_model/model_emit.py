@@ -500,6 +500,8 @@ _SCSI_TARGETS = {
     # The ESP's own id is 7, so 0 is a disk's (hw/scsi/esp.c ESP_MAX_DEVS).
     "esp": list(range(0, 7)),
     "isp12160": list(range(1, 16)),
+    # The part's four phys, each one disk; the SAS1068 model takes 0 to 7.
+    "mptsas1064": list(range(4)),
     # A loop disk's target is its loop ID, any loop port address.
     "qlogic-isp2200": list(range(0, 0x7e)),
 }
@@ -514,7 +516,7 @@ _IP30_SCSI_TARGETS = {0: list(range(1, 4)), 1: list(range(1, 16))}
 # loop is a loop port and needs the port_wwn and wwn names that port has.
 _SCSI_BUS_TYPES = {"qlogic-isp2200": "fc-loop"}
 # SCSI channels, so SCSI buses, per host adapter; one where not listed.
-_SCSI_CHANNELS = {"isp12160": 2}
+_SCSI_CHANNELS = {"isp12160": 2, "mptsas1064": 1}
 
 # The `-serial` line order a Hub-family launch places each backend on,
 # structurally: ioc3_a (also the primary console), ioc3_b, elsc (the

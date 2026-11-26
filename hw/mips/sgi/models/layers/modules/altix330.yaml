@@ -60,6 +60,14 @@ layer:
       - qemu:docs/system/mips/sgi/hardware/pic.rst#sgi-pic-profiles
       provenance: derived
       sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
+    - id: scsi
+      name: LSI Logic LSISAS1064
+      kind: storage-hba
+      parent: pic
+      hardware_kind: mptsas1064
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/mptsas1064.rst#sgi-mptsas1064]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/mptsas1064.rst#sgi-mptsas1064-placement"]
     - id: numalink-1
       name: NUMAlink port
       kind: connector
