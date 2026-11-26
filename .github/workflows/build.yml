@@ -32,6 +32,14 @@ on:
         type: choice
         options: [smoke, full]
         default: smoke
+      qtests:
+        description: >-
+          smoke only: Meson names of qtests to run, space separated, in
+          place of the ones a pull request's edits select (a dispatch has
+          no base to diff against), for example
+          qtest-mips64/sgi-mgras-lend-test.
+        type: string
+        default: ''
 
 # New commits supersede older runs for the same pull request. Runs use an
 # ephemeral workspace, so cancelling a superseded run is safe. A dispatch's
@@ -158,10 +166,11 @@ jobs:
       - name: edited qtests and unit tests
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SMOKE_QTESTS: ${{ inputs.qtests }}
         run: |
           echo "edited qtests and unit tests" > "$CI_STEP"
           bash scripts/ci/runner-setup run-tests -v "$WORKSPACE_VOLUME:/src" -w /src \
-              -e PR_BASE_SHA="$PR_BASE_SHA" \
+              -e PR_BASE_SHA="$PR_BASE_SHA" -e SMOKE_QTESTS="$SMOKE_QTESTS" \
               -e QEMU_TEST_SGI_ASSET_DIR=/src/sgi-assets \
               -e QEMU_TEST_SGI_REQUIRE_MESA=1 \
               "$IMAGE_ID" python3 scripts/ci/sgi-check smoke

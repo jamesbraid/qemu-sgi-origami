@@ -618,7 +618,7 @@ class SmokeQtestSetup(unittest.TestCase):
     SUITES = {'qtest-mips64/a-test': {'qtest', 'qtest-mips64'},
               'qtest-mips64/b-test': {'qtest', 'qtest-mips64', 'slow'}}
 
-    def run_smoke(self, qtests):
+    def run_smoke(self, qtests, named=None):
         calls = []
         self.out = io.StringIO()
 
@@ -632,7 +632,7 @@ class SmokeQtestSetup(unittest.TestCase):
                 mock.patch.object(sgi_check, 'required_cases',
                                   return_value=[]), \
                 mock.patch.object(sgi_check, 'select_qtests',
-                                  return_value=qtests), \
+                                  return_value=qtests) as self.select, \
                 mock.patch.object(sgi_check.Build, 'ninja') as ninja, \
                 mock.patch.object(sgi_check.Build, 'registered_tests',
                                   return_value=self.SUITES), \
@@ -642,7 +642,8 @@ class SmokeQtestSetup(unittest.TestCase):
                                   lambda self, logbase, args, *a, **kw:
                                   calls.append((logbase, args, kw))), \
                 contextlib.redirect_stdout(self.out):
-            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None))
+            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
+                                               qtests=named))
             selected = (Path(tmp) / 'selected-qtests.txt').read_text()
         # The boots and the ROM suite belong to the full run; only the
         # quick generated-ROM tests run here.
@@ -662,6 +663,38 @@ class SmokeQtestSetup(unittest.TestCase):
         self.assertEqual(runs['smoke-qtest']['setup'], 'qemu:quick')
         self.assertEqual(runs['smoke-device-qtest']['setup'], 'qemu:quick')
         self.assertNotIn('setup', runs['smoke-unit'])
+
+    def test_named_qtests_replace_the_selection(self):
+        _, selected = self.run_smoke(['unused'], named='qtest-mips64/a-test')
+        self.select.assert_not_called()
+        self.assertEqual(selected, 'qtest-mips64/a-test\n')
+
+    def parsed_qtests(self, env):
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(sgi_check, 'smoke') as smoke:
+            sgi_check.main(['--build', '/nonexistent', 'smoke'])
+        return smoke.call_args.args[0].qtests
+
+    def test_qtests_default_to_the_dispatch_environment(self):
+        self.assertEqual(self.parsed_qtests({'SMOKE_QTESTS': 'a b'}), 'a b')
+
+    def test_a_blank_qtests_value_names_nothing(self):
+        self.assertEqual(self.parsed_qtests({'SMOKE_QTESTS': ' \t'}), '')
+
+    def test_named_qtests_skip_the_time_budget(self):
+        name = 'qtest-mips64/a-test'
+        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 10), \
+                mock.patch.object(sgi_check, 'read_durations',
+                                  return_value={name: 100}), \
+                mock.patch.object(sgi_check, 'qtest_ranks',
+                                  return_value={name: 1}):
+            calls, _ = self.run_smoke([], named=name)
+        args = {logbase: args for logbase, args, _ in calls}
+        self.assertEqual(args['smoke-qtest'], [name])
+
+    def test_a_named_qtest_the_quick_setup_excludes_fails(self):
+        with self.assertRaisesRegex(SystemExit, 'qtest-mips64/b-test'):
+            self.run_smoke([], named='qtest-mips64/b-test')
 
     def test_only_the_tests_quick_keeps_are_named(self):
         calls, selected = self.run_smoke(['qtest-mips64/a-test',
@@ -900,7 +933,8 @@ class SelectRustCrates(unittest.TestCase):
                                   lambda self, logbase, args, *a, **kw:
                                   calls.append((logbase, args))), \
                 contextlib.redirect_stdout(out):
-            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None))
+            sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
+                                               qtests=None))
         args = dict(calls)
         # mgras (168 s) is the tip's; kona (124) fits beside it, odyssey no.
         self.assertEqual(args['smoke-rust-crates'],
