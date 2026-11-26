@@ -283,11 +283,15 @@ case "${1-}" in
     # models no banked profile or other controller register, so it skips
     # those cases; the qtest binaries run them. QEMU_TEST_UNAVAILABLE names
     # all four: the result checker then accepts those skips and no other.
-    tap_options=()
+    test_options=()
     if [ "$1" = run-tests ]; then
-      tap_options=(--device /dev/net/tun --cap-add NET_ADMIN
-                   -e QEMU_TEST_REQUIRE_TAP=1
-                   -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL)
+      # A cold Mesa shader cache costs llvmpipe a minute or more of compiles,
+      # so keep it in a volume that outlives the job, like ccache's.
+      test_options=(--device /dev/net/tun --cap-add NET_ADMIN
+                    -e QEMU_TEST_REQUIRE_TAP=1
+                    -v qemu-ci-mesa:/mesa-cache
+                    -e MESA_SHADER_CACHE_DIR=/mesa-cache
+                    -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL)
     fi
     shift
     : "${IMAGE_ID:?IMAGE_ID is required}"
@@ -321,7 +325,7 @@ case "${1-}" in
     # background client: a signal then interrupts the wait and removes the
     # child at once.
     docker run --rm --name "$child" --label "ci.parent=$parent" \
-      --ulimit core=0:0 --entrypoint /usr/bin/timeout "${tap_options[@]}" \
+      --ulimit core=0:0 --entrypoint /usr/bin/timeout "${test_options[@]}" \
       "${options[@]}" \
       "$IMAGE_ID" --signal=TERM --kill-after=30s "${remaining}s" "$@" &
     wait "$!"
