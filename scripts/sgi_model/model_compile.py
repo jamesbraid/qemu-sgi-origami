@@ -3741,6 +3741,9 @@ def compile_model(model: dict) -> dict:
     if generation == "IA64":
         from .model_ia64 import compile_ia64
         return compile_ia64(model)
+    if generation == "JAZZ":
+        from .model_jazz import compile_jazz
+        return compile_jazz(model)
     if generation not in ("SN0", "SN1", "IP30"):
         raise CompileError(
             f"generation '{generation}' is not supported by this compiler yet "

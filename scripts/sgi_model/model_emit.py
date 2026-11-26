@@ -115,7 +115,7 @@ def _flash(raw: dict) -> dict:
 
 
 def _node(raw: dict) -> dict:
-    if raw["asic_kind"] in ("CRIME", "SHUB"):
+    if raw["asic_kind"] in ("CRIME", "SHUB", "RC4030"):
         return {
             "id": raw["id"], "asic-kind": _enum(raw["asic_kind"]),
             "cpu-slots": _kebab_keys(raw["cpu_slots"]),
@@ -481,6 +481,8 @@ def _node_population(raw: dict) -> dict:
 # as its hardware kind, `isp12160`.
 _SCSI_TARGETS = {
     "isp1040": list(range(1, 8)),
+    # The ESP's own id is 7, so 0 is a disk's (hw/scsi/esp.c ESP_MAX_DEVS).
+    "esp": list(range(0, 7)),
     "isp12160": list(range(1, 16)),
     # A loop disk's target is its loop ID, any loop port address.
     "qlogic-isp2200": list(range(0, 0x7e)),
@@ -528,6 +530,12 @@ _IP32_FLASH_STATE_BYTES = 512
 # The BASEIO PROM flash part (hw/mips/sgi/baseio-flash.c), on the boards
 # that fit one.
 _IO_FLASH_BYTES = 0x100000
+# hw/nvram/ds1225y.c's default size: the file must be exactly this long.
+_JAZZ_NVRAM_BYTES = 0x2000
+# QEMU's own NIC prefix (net/net.c qemu_macaddr_default_if_unset); the
+# launcher puts the emu-id (at most 4095) after it, so no address is QEMU's
+# shared default of 52:54:00:12:34:56.
+_JAZZ_EMU_ID_MAC_PREFIX = "52:54:00"
 # include/hw/ia64/sgi-shub.h's SGI_SHUB_PROM_FLASH_SIZE: the Altix 350's one
 # flash, the 6 MiB firmware plus the 2 MiB of variables below it.
 _IA64_FLASH_BYTES = 8 * 1024 * 1024
@@ -537,6 +545,7 @@ _IO_FLASH_BOARD_KINDS = {"BASEIO", "BASEIO_G", "GIGACHANNEL"}
 _BOOT_PROM_KINDS = {
     "SN0": "ip27-prom", "SN1": "ip35-prom",
     "IP30": "ip30-prom", "IP32": "ip32-prom", "IA64": "snprom",
+    "JAZZ": "arc-prom",
 }
 # The init-input kind that builds each generation's boot flash; the Altix
 # 350's differs from its firmware kind because its store holds variables too.
@@ -563,6 +572,11 @@ def _scsi_adapters_for(topology: dict) -> list[dict]:
                  "targets": list(_SCSI_TARGETS[kind]) if not channel else [],
                  **({"boot-target": 1} if not channel else {})}
                 for channel in range(_SCSI_CHANNELS[kind])]
+    if topology["generation"] == "JAZZ":
+        # One adapter on its own bus, and the PROM boots the disk at id 0.
+        kind = topology["scsi_hbas"][0]
+        return [{"type": "scsi", "bus": "scsi.0",
+                 "targets": list(_SCSI_TARGETS[kind]), "boot-target": 0}]
     adapters = []
     for board in topology["io_boards"]:
         for function in board["pci"]:
@@ -608,6 +622,13 @@ def _consoles_for(topology: dict, harness: dict) -> list[dict]:
     if topology["generation"] == "IA64":
         return [{"kind": "console", "node": 0,
                  "argument": "-serial chardev:l1", "launcher-name": "l1"}]
+    if topology["generation"] == "JAZZ":
+        return [
+            {"kind": "console", "node": 0, "argument": "-serial chardev:jazz_a",
+             "launcher-name": "jazz-a"},
+            {"kind": "second-port", "node": 0,
+             "argument": "-serial chardev:jazz_b", "launcher-name": "jazz-b"},
+        ]
     if topology["generation"] == "IP30":
         return [
             {"kind": "console", "node": 0, "argument": "-serial chardev:ioc3_a"},
@@ -818,6 +839,14 @@ def _networks_for(topology: dict) -> list[dict]:
                          "offset": 0,
                          "default-address": _mac_text(_BOARD_DEFAULT_MAC),
                          "default-provenance": "approximated"}}]
+    if topology["generation"] == "JAZZ":
+        # No identity chip or property: the launcher makes the address from
+        # an emu-id and names it on the NIC. No interface name either.
+        return [{"kind": "dp83932-ethernet", "argument": "-netdev ...,id=net0",
+                 "nic-model": "dp83932", "nic-mac-option": "macaddr",
+                 "index": 0, "default": True, "required": False,
+                 "mac": {"derived": True,
+                         "emu-id-prefix": _JAZZ_EMU_ID_MAC_PREFIX}}]
     networks = []
     per_kind: dict[str, int] = {}
     for board in topology["io_boards"]:
@@ -977,6 +1006,12 @@ def _storage_for(topology: dict, harness: dict, product: dict,
     if generation == "IA64":
         return [{"name": "node0-flash", "size": _IA64_FLASH_BYTES,
                  "read-only": False, "initial": "boot-prom"}]
+    if generation == "JAZZ":
+        # The ds1225y has no block node: it takes a file name as a global.
+        return [{"name": "nvram0", "size": _JAZZ_NVRAM_BYTES,
+                 "read-only": False, "initial": "zero",
+                 "bind": {"kind": "global", "device": "ds1225y",
+                          "property": "filename", "form": "plain"}}]
     if generation == "IP32":
         # The O2's boot flash is an AT29C040A array and its state record
         # (include/hw/mips/sgi/o2-rom.h), then the DS1685's RAM and clock
@@ -1063,6 +1098,8 @@ def _storage_for(topology: dict, harness: dict, product: dict,
 def _init_inputs_for(topology: dict, storage: list[dict]) -> list[dict]:
     """The images creating a new machine's storage needs, one per
     `initial` source its `storage` list names."""
+    if topology["generation"] == "JAZZ":
+        return []
     inputs = [{"name": "boot-prom",
                "kind": _INIT_INPUT_KINDS[topology["generation"]],
                "required": True}]
@@ -1151,7 +1188,7 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
     the CPU total alone does not name one population, and the processor
     module where it is not the topology's default. The topology name fixes
     the board."""
-    if topology["generation"] == "IA64":
+    if topology["generation"] in ("IA64", "JAZZ"):
         return machine_name
     if topology["generation"] == "IP32":
         return (machine_name if topology["name"] == "o2"
@@ -1169,6 +1206,11 @@ _SETTING_RESOURCES = ("identity-eeprom", "spd-eeprom")
 # Suffix of the qemu-system-<target> binary that runs an offering.
 _EMULATOR_TARGET = "mips64"
 _IA64_EMULATOR_TARGET = "ia64"
+# The Jazz machines are little-endian: their PROM faults on the big-endian
+# mips64 emulator.
+_JAZZ_EMULATOR_TARGET = "mips64el"
+_EMULATOR_TARGETS = {"IA64": _IA64_EMULATOR_TARGET,
+                     "JAZZ": _JAZZ_EMULATOR_TARGET}
 
 
 def _offering_id(topology: dict, cpu_population: tuple[int, ...],
@@ -1399,6 +1441,9 @@ def _serial_lines_for(topology: dict, machine_name: str,
 
     if generation == "IA64":
         return [line("l1", "l1", "console", serial=0)]
+    if generation == "JAZZ":
+        return [line("jazz-a", "jazz_a", "console", serial=0),
+                line("jazz-b", "jazz_b", "second-port", serial=1)]
     if generation == "IP32":
         return [line("mace-a", "mace_a", "console", serial=0),
                 line("mace-b", "mace_b", "second-port", serial=1)]
@@ -1590,12 +1635,14 @@ def _offerings_for(model: dict, topology: dict,
         )
     scsi_adapters = _scsi_adapters_for(topology)
     launch_recipe = launch_harness.get("launch_recipe")
-    if launch_recipe not in (None, "ip53-discovery", "ip32", "ia64"):
+    if launch_recipe not in (None, "ip53-discovery", "ip32", "ia64", "jazz"):
         raise ValueError(f"unsupported offering launch recipe {launch_recipe!r}")
     if (launch_recipe == "ip32") != (topology["generation"] == "IP32"):
         raise ValueError("IP32 requires its own launch recipe")
     if (launch_recipe == "ia64") != (topology["generation"] == "IA64"):
         raise ValueError("IA64 requires its own launch recipe")
+    if (launch_recipe == "jazz") != (topology["generation"] == "JAZZ"):
+        raise ValueError("JAZZ requires its own launch recipe")
     if launch_recipe is None and (
             "console_records" in launch_harness or
             model_harness.get("console") == "ip53-ioc4" or
@@ -1660,9 +1707,8 @@ def _offerings_for(model: dict, topology: dict,
                     topology, tuple(cpu_population),
                     assembly["id"] if len(choices) > 1 else None),
                 "product": machine_name,
-                "target": (_IA64_EMULATOR_TARGET
-                           if topology["generation"] == "IA64"
-                           else _EMULATOR_TARGET),
+                "target": _EMULATOR_TARGETS.get(topology["generation"],
+                                                _EMULATOR_TARGET),
                 "topology": configuration_name,
                 **({"default-topology": selected_default}
                    if (selected_default := default_topology(
@@ -1686,7 +1732,8 @@ def _offerings_for(model: dict, topology: dict,
                     "cache-mib": assembly["cache_mib"],
                 },
                 **({"firmware": firmware}
-                   if launch_recipe in ("ip53-discovery", "ip32", "ia64")
+                   if launch_recipe in ("ip53-discovery", "ip32", "ia64",
+                                        "jazz")
                    else {}),
                 "init-inputs": init_inputs,
                 "storage": storage,

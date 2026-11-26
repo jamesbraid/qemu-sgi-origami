@@ -17,6 +17,7 @@ PRODUCT_MODELS = {
     "octane": "octane",
     "octane2": "octane2",
     "altix350": "altix350",
+    "magnum": "magnum",
 }
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 IMPLEMENTED_TOPOLOGIES = (
@@ -54,6 +55,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "tezro-rack-ip53",
     "tezro-rack-ip59",
     "altix350",
+    "magnum",
 )
 
 # The compositions that declare variants, by file name, each compiling to
@@ -115,8 +117,8 @@ def ip53_runtime_profile(model: dict) -> tuple[str, str] | None:
 
 
 # What the guest's host id derives from, by QEMU machine name: the system
-# serial text, a serial per module, the station address, or the O2's
-# identity chip.
+# serial text, a serial per module, the station address, the O2's identity
+# chip, or nothing, for a machine with no identity inputs.
 HOSTID_SOURCES = {
     "origin300": "text", "origin350": "text", "origin3000": "text",
     "onyx350": "text", "onyx4": "text", "tezro": "text",
@@ -125,6 +127,7 @@ HOSTID_SOURCES = {
     "origin200": "address",
     "o2": "o2",
     "altix350": "address",
+    "magnum": "none",
 }
 
 # The user-facing devices a launch may attach, by QEMU machine name.
@@ -157,6 +160,7 @@ DEVICES = {
     "onyx4": {"usb": False, "tablet": False},
     "tezro": {"usb": False, "tablet": False},
     "altix350": {"usb": False, "tablet": False},
+    "magnum": {"usb": False, "tablet": False},
 }
 
 _ICOUNT_SHIFTS = list(range(11))
@@ -169,10 +173,15 @@ def clock_record(machine_name: str) -> dict:
     off for the diagnostic that boots an installed disk without it. The
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
-    runs without counting only, so it lists no shift."""
+    runs without counting only, so it lists no shift, and so does the
+    Magnum, which also boots on either clock."""
     if machine_name == "altix350":
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host"],
+                "vm-needs-icount": False}
+    if machine_name == "magnum":
+        return {"icount-shifts": [], "icount-off": True,
+                "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
     if machine_name == "o2":
         return {"default-icount-shift": 3, "icount-shifts": [3],

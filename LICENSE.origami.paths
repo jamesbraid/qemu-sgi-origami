@@ -15,6 +15,7 @@ docs/sphinx/sgidiagram.py
 docs/sphinx/sgiref.py
 docs/system/ia64/altix350.rst
 docs/system/ia64/shub.rst
+docs/system/mips/magnum.rst
 docs/system/mips/sgi/hardware/galileo.rst
 docs/system/mips/sgi/hardware/scsi-cdrom.rst
 docs/system/mips/sgi/hardware/scsi-hd-inquiry.rst
@@ -1219,6 +1220,13 @@ hw/mips/sgi/models/layers/modules/altix350.yaml
 hw/mips/sgi/models/layers/products/altix350.yaml
 scripts/sgi_model/model_ia64.py
 scripts/tests/test_sgi_model_ia64.py
+hw/mips/sgi/models/magnum.yaml
+hw/mips/sgi/models/layers/architectures/jazz.yaml
+hw/mips/sgi/models/layers/assemblies/jazz.yaml
+hw/mips/sgi/models/layers/modules/magnum.yaml
+hw/mips/sgi/models/layers/products/magnum.yaml
+scripts/sgi_model/model_jazz.py
+scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/crime-test.c
 hw/mips/sgi/crime-rational.h
 hw/mips/sgi/crime-texture.c

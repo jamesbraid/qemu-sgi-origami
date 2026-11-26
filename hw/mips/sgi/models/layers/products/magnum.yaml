@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: product
+  id: magnum
+  requires: {assembly: jazz, module: magnum-module}
+  topology:
+    min_nodes: 1
+    max_nodes: 1
+    supported_cpu_populations: [[1]]
+    provenance: derived
+    sources: ["qemu:docs/system/mips/magnum.rst#magnum-processor"]
+  population:
+    nodes: 1
+    cpus_per_node: [1]
+    provenance: derived
+    sources: ["qemu:docs/system/mips/magnum.rst#magnum-memory"]
+  cpu_selection:
+    default: {clock_mhz: 100, cache_mib: 0}
+    slots: [cpu0]
+  memory_kits_per_node: [selected-128m]
+  data:
+    machine:
+      name: MIPS Magnum R4000
+      model_role: emulation-target
+      emulation:
+        machine_name: magnum
+        display_description: MIPS Magnum R4000 (Jazz)
+        lifecycle: implemented
+        profile: serial
+        emulator_constraints: {accepted_bank_sizes_mib: [64, 128, 192]}
+        firmware_payload:
+          argument: -bios
+          path: firmware/mips-jazz/NTPROM.RAW
+          size: '0x40000'
+          sha256: 93e41c72f77dcb7271e60c124d793e70800b6536cd8e1adf6d41372ed60e0e30
+          read_only: true
+          views:
+          - {name: reset-window, address: '0x1fc00000', payload_offset: '0x0', size: '0x40000'}
+          - {name: high-alias, address: '0xfff00000', payload_offset: '0x0', size: '0x40000'}
+          provenance: derived
+          sources: ["qemu:docs/system/mips/magnum.rst#magnum-firmware"]
+          notes: The unmodified ARC firmware image that Microsoft shipped for the Jazz machines, banner ARC Multiboot Version 174.
+      harness:
+        console: display
+        launch_recipe: jazz
+        prom_dialogue: arc-menu
+        default_cpu_model: R4000
+        netboot_adapter: unsupported
+        default_topology: magnum
+        supported_guests: [windows-nt]
+        install_media: [disk-image, cd-image]

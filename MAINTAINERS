@@ -1710,6 +1710,14 @@ F: hw/display/jazz_led.c
 F: hw/dma/rc4030.c
 F: hw/nvram/ds1225y.c
 F: tests/qtest/rc4030-reset-test.c
+F: docs/system/mips/magnum.rst
+F: hw/mips/sgi/models/layers/architectures/jazz.yaml
+F: hw/mips/sgi/models/layers/assemblies/jazz.yaml
+F: hw/mips/sgi/models/layers/modules/magnum.yaml
+F: hw/mips/sgi/models/layers/products/magnum.yaml
+F: hw/mips/sgi/models/magnum.yaml
+F: scripts/sgi_model/model_jazz.py
+F: scripts/tests/test_sgi_model_jazz.py
 
 Malta
 M: Philippe Mathieu-Daudé <philmd@oss.qualcomm.com>

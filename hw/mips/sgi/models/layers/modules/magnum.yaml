@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: module
+  id: magnum-module
+  requires: {architecture: jazz, assembly: jazz}
+  data:
+    components:
+    - id: jazz-board
+      name: Magnum system board
+      kind: board
+      hardware_kind: jazz
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+    - id: cpu0
+      name: R4000 processor
+      kind: cpu
+      parent: jazz-board
+      hardware_kind: r4000
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-processor"]
+    - id: rc4030
+      name: RC4030 system controller
+      kind: node-asic
+      parent: jazz-board
+      hardware_kind: rc4030
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 1}
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+    - id: esp
+      name: Onboard SCSI adapter
+      kind: storage-hba
+      parent: rc4030
+      hardware_kind: esp
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/mips/magnum.rst#magnum-scsi"]
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-scsi"]
+    - id: nvram
+      name: Battery-backed NVRAM
+      kind: flash
+      parent: rc4030
+      hardware_kind: ds1225y
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/mips/magnum.rst#magnum-nvram"]
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-nvram"]
+    - id: rtc
+      name: Real-time clock
+      kind: rtc
+      parent: rc4030
+      hardware_kind: mc146818
+      provenance: derived
+      datasheet_contracts: ["qemu:docs/system/mips/magnum.rst#magnum-clock"]
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-clock"]
+    - id: ethernet
+      name: Ethernet MAC
+      kind: subfunction
+      parent: rc4030
+      hardware_kind: dp83932
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-network"]
+    - id: serial-a
+      name: Serial port A
+      kind: subfunction
+      parent: rc4030
+      hardware_kind: ns16550
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+    - id: serial-b
+      name: Serial port B
+      kind: subfunction
+      parent: rc4030
+      hardware_kind: ns16550
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+    buses:
+    - id: sysad
+      name: Processor system interface
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+    connections:
+    - component: cpu0
+      bus: sysad
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]
+    - component: rc4030
+      bus: sysad
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/mips/magnum.rst#magnum-components"]

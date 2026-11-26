@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-3-Clause
+configuration_version: 1
+layers:
+- layers/architectures/jazz.yaml
+- layers/assemblies/jazz.yaml
+- layers/modules/magnum.yaml
+- layers/products/magnum.yaml

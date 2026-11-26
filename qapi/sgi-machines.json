@@ -41,10 +41,12 @@
 #
 # @shub: the Altix 350's SHub 1
 #
+# @rc4030: the Jazz machines' RC4030 system controller
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelAsicKind',
-  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub'] }
+  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'rc4030'] }
 
 ##
 # @SGIModelProcessor:
@@ -1606,10 +1608,12 @@
 #
 # @ia64: the Altix 350 SHub 1 node board (``qemu-system-ia64``)
 #
+# @jazz: the Magnum's Jazz board (``qemu-system-mips64el``)
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGeneration',
-  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64'] }
+  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz'] }
 
 ##
 # @SGIModelIp27FirmwareConfig:
@@ -2219,10 +2223,13 @@
 #
 # @ia64: explicit Altix 350 firmware; it runs on ``qemu-system-ia64``
 #
+# @jazz: explicit ARC firmware and a persistent NVRAM; it runs on
+#     ``qemu-system-mips64el``
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelLaunchRecipe',
-  'data': [ 'ip53-discovery', 'ip32', 'ia64' ] }
+  'data': [ 'ip53-discovery', 'ip32', 'ia64', 'jazz' ] }
 
 ##
 # @SGIModelFirmware:
@@ -2332,7 +2339,7 @@
 # flash EEPROM of the InfiniteReality pipe in a graphics slot.  A
 # launcher creates one file per item, attaches it as a block node
 # named @name and binds that node through the machine property of the
-# same name.
+# same name, unless the item has a @bind.
 #
 # @name: the store's name: ``node<N>-flash``, ``io<N>-flash``,
 #     ``nvram<N>``, ``nvram<N>-clock``, ``ds1742-<board>-data``,
@@ -2346,13 +2353,21 @@
 #
 # @initial: what a new machine's store starts from
 #
+# @bind: how the store reaches the machine, for a device that takes a
+#     file name and has no block node, such as the Magnum's DS1225Y.
+#     Absent, a launcher attaches a block node and binds it through
+#     the machine property of the @name.  Present, a launcher writes a
+#     plain file of exactly @size bytes and passes its path as @bind's
+#     target, which is a @global
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelStorageItem',
   'data': { 'name': 'str',
             'size': 'uint64',
             'read-only': 'bool',
-            'initial': 'SGIModelStorageInitial' } }
+            'initial': 'SGIModelStorageInitial',
+            '*bind': 'SGIModelSettingTarget' } }
 
 ##
 # @SGIModelResource:
@@ -2434,22 +2449,35 @@
 # none, it gets SGI's 08:00:69 prefix followed by the tail of the
 # address QEMU generates in creation order, which can collide with an
 # address another NIC was given, so a launcher should name a unique
-# one.
+# one.  The Magnum has no identity address of its own, so its NIC is
+# derived by the launcher instead: @emu-id-prefix followed by the
+# emu-id as 24 bits, named on the NIC.  Without that, QEMU's default
+# 52:54:00:12:34:56 is shared by every such machine.
 #
-# @derived: whether the address follows the machine's identity
-#     address
+# @derived: whether the address follows an identity address, or is
+#     made from an emu-id by the launcher
 #
 # @machine-property: the ``-M`` property that sets the identity
-#     address (mac); present when @derived
+#     address (mac); present when @derived, except where
+#     @emu-id-prefix is
 #
 # @offset: added to the identity address to give this NIC's address;
-#     0 for the first onboard Ethernet; present when @derived
+#     0 for the first onboard Ethernet; present when @derived, except
+#     where @emu-id-prefix is
+#
+# @emu-id-prefix: the three address bytes a launcher puts before the
+#     emu-id, written as 24 bits, to make the NIC's address, for a
+#     machine with no identity property of its own: ``52:54:00``,
+#     QEMU's own prefix, locally administered.  An emu-id is at most
+#     4095, so the address is never QEMU's default.  The launcher
+#     names it on the NIC; present only then
 #
 # @default-address: the address a launcher names through
 #     @machine-property to give this NIC the catalogue's listed
 #     address: 08:00:69:e1:00:00, the address of emu-id 0, plus
 #     @offset.  With none named, the machine derives the address from
-#     its emu-id under the same 08:00:69 prefix; present when @derived
+#     its emu-id under the same 08:00:69 prefix; present when
+#     @derived, except where @emu-id-prefix is
 #
 # @default-provenance: how well @default-address is known, as for a
 #     setting's default: established, inferred or approximated; absent
@@ -2467,6 +2495,7 @@
   'data': { 'derived': 'bool',
             '*machine-property': 'str',
             '*offset': 'uint32',
+            '*emu-id-prefix': 'str',
             '*default-address': 'str',
             '*default-provenance': 'str',
             '*required-prefix': 'str' } }
@@ -2480,8 +2509,9 @@
 # ``-net nic`` naming no model binds the next unbound onboard
 # Ethernet in this order.
 #
-# @kind: adapter kind: ioc3-ethernet (an IOC3's Fast Ethernet) or
-#     bcm5701-ethernet (an IO9's Broadcom BCM5701)
+# @kind: adapter kind: ioc3-ethernet (an IOC3's Fast Ethernet),
+#     bcm5701-ethernet (an IO9's Broadcom BCM5701) or dp83932-ethernet
+#     (the Magnum's National DP83932 SONIC)
 #
 # @argument: the backend form this adapter takes, not runnable as
 #     written: the launcher supplies the backend type and options.
@@ -2500,7 +2530,8 @@
 # @index: this adapter's position among the offering's adapters of
 #     the same @nic-model
 #
-# @interface: the interface name IRIX gives it (ef0, tg0, ...)
+# @interface: the interface name IRIX gives it (ef0, tg0, ...); absent
+#     where the guest operating system gives none, as for Windows NT
 #
 # @default: whether this is the adapter a launch wiring one network
 #     binds.  It is the one a netboot launch uses where the offering
@@ -2521,7 +2552,7 @@
             'nic-model': 'str',
             'nic-mac-option': 'str',
             'index': 'uint32',
-            'interface': 'str',
+            '*interface': 'str',
             'default': 'bool',
             'required': 'bool',
             'mac': 'SGIModelNetworkMac' } }
@@ -2612,10 +2643,13 @@
 #
 # @o2: the O2's identity chip
 #
+# @none: nothing: the machine takes no identity input and has no host
+#     id
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelHostidSource',
-  'data': ['text', 'module', 'address', 'o2'] }
+  'data': ['text', 'module', 'address', 'o2', 'none'] }
 
 ##
 # @SGIModelTimeSource:
@@ -3214,7 +3248,8 @@
 #
 # @networks: network adapters this offering's I/O boards carry
 #
-# @console: which of @consoles is the primary console
+# @console: where the PROM's dialogue appears: a serial line's name,
+#     or ``display``
 #
 # @launch-recipe: selected board-specific launch preparation, if any
 #
@@ -3244,7 +3279,8 @@
 #
 # @hostid-source: what the guest's host id derives from.  Every
 #     offering accepts the four identity inputs ``emu-id``,
-#     ``serial``, ``hostid`` and ``mac`` as ``-M`` properties
+#     ``serial``, ``hostid`` and ``mac`` as ``-M`` properties, except
+#     one whose @hostid-source is @none, which takes none of them
 #
 # @clock: how a launch may choose the guest's time
 #

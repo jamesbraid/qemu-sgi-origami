@@ -129,13 +129,14 @@ static void check_modules_partition_nodes(const SGIModelTopology *t)
     }
 }
 
-/* IP32 and IA64 records are standalone boards, not Scalable Nodes. */
+/* IP32, IA64 and Jazz records are standalone boards, not Scalable Nodes. */
 static void check_topology_ownership(const SGIModelTopology *t)
 {
     const SGIModelNode *node;
 
     if (t->generation != SGI_MODEL_GENERATION_IP32 &&
-        t->generation != SGI_MODEL_GENERATION_IA64) {
+        t->generation != SGI_MODEL_GENERATION_IA64 &&
+        t->generation != SGI_MODEL_GENERATION_JAZZ) {
         check_modules_partition_nodes(t);
         return;
     }
@@ -152,9 +153,16 @@ static void check_topology_ownership(const SGIModelTopology *t)
     g_assert_null(t->xio_slots);
     g_assert_null(t->io_boards);
     node = node0(t);
-    g_assert_cmpint(node->asic_kind, ==,
-                    t->generation == SGI_MODEL_GENERATION_IP32 ?
-                    SGI_MODEL_ASIC_KIND_CRIME : SGI_MODEL_ASIC_KIND_SHUB);
+    switch (t->generation) {
+    case SGI_MODEL_GENERATION_IP32:
+        g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_CRIME);
+        break;
+    case SGI_MODEL_GENERATION_IA64:
+        g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_SHUB);
+        break;
+    default:
+        g_assert_cmpint(node->asic_kind, ==, SGI_MODEL_ASIC_KIND_RC4030);
+    }
     g_assert_false(node->has_module_index);
     g_assert_false(node->has_slot);
     g_assert_false(node->has_hub_slot_bits);
@@ -191,6 +199,15 @@ static void check_shub_node_shape(const SGIModelNode *node)
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 2);
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 1);
     g_assert_cmpuint(node->accepted_memory_mib->value, ==, 2048);
+}
+
+/* The Magnum's board fits one RC4030, one processor and 64, 128 or 192 MiB. */
+static void check_rc4030_node_shape(const SGIModelNode *node)
+{
+    g_assert_null(node->identity);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 1);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 3);
+    g_assert_cmpuint(node->accepted_memory_mib->next->value, ==, 128);
 }
 
 /* The selected IP30 profiles have one CPU; this is not a HEART CPU limit. */
@@ -270,6 +287,12 @@ static void check_node_shapes(const SGIModelTopology *t)
         if (node->asic_kind == SGI_MODEL_ASIC_KIND_SHUB) {
             g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_IA64);
             check_shub_node_shape(node);
+            continue;
+        }
+
+        if (node->asic_kind == SGI_MODEL_ASIC_KIND_RC4030) {
+            g_assert_cmpint(t->generation, ==, SGI_MODEL_GENERATION_JAZZ);
+            check_rc4030_node_shape(node);
             continue;
         }
 
@@ -1994,6 +2017,10 @@ static void test_storage_board_rules(void)
         /* The O2's DS1685 backs the NVRAM and clock of its one board. */
         if (t->generation == SGI_MODEL_GENERATION_IP32) {
             g_string_append(expected, "nvram0 nvram0-clock ");
+        }
+        /* The Magnum's DS1225Y is its one store, with no clock record. */
+        if (t->generation == SGI_MODEL_GENERATION_JAZZ) {
+            g_string_append(expected, "nvram0 ");
         }
         /* Module stores follow the nodes this offering fits. */
         fitted = sgi_model_resolve_population(t, offering->nodes,

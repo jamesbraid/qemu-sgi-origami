@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: assembly
+  id: jazz
+  platform: jazz
+  requires: {architecture: jazz}
+  contract: {board_ip: JAZZ}
+  capacity:
+    cpu_slots_per_node: 1
+    dimm_slots_per_node: 1
+    memory_banks_per_node: 1
+    dimms_per_bank: 1
+    supported_bank_sizes_mib: [128]
+    provenance: derived
+    sources: ["qemu:docs/system/mips/magnum.rst#magnum-memory"]
+    notes: The model holds its RAM as one block, so the DIMM and bank layout is a model selection, not socket wiring.
+  memory_kits:
+  - id: selected-128m
+    dimms: 1
+    dimm_mib: 128
+    banks: [128]
+    provenance: derived
+    sources: ["qemu:docs/system/mips/magnum.rst#magnum-memory"]
