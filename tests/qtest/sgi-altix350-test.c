@@ -13,6 +13,7 @@
 #include "qemu/units.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "sgi-altix350-test.h"
+#include "sgi-ia64-l1-reboot.h"
 #include "sgi-ia64-reset-walk.h"
 
 #define FLASH_BASE 0xffa00000ULL
@@ -3034,6 +3035,50 @@ static void test_uart_reaches_the_l1(void)
     qtest_quit(qts);
 }
 
+/* The PROM's reboot call: the L1 answers, then asks for a shutdown here. */
+static void test_l1_reboot_request(void)
+{
+    static const char *const text[] = { "* rst", "p 0 rst" };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(text); i++) {
+        QTestState *qts = altix350_start_with(L1_NO_REBOOT);
+
+        l1_text_request(qts, encode_frame, UART_GLOBAL, L1_TASK3_RESET,
+                        text[i]);
+        l1_expect_status(qts, encode_frame, UART_GLOBAL, 0);
+        l1_expect_guest_event(qts, "SHUTDOWN");
+        qtest_quit(qts);
+    }
+}
+
+/* By default the request is a machine reset, which drops the reply. */
+static void test_l1_reboot_resets_the_machine(void)
+{
+    static const char *const text[] = { "* rst", "p 0 rst" };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(text); i++) {
+        QTestState *qts = altix350_start();
+
+        l1_text_request(qts, encode_frame, UART_GLOBAL, L1_TASK3_RESET,
+                        text[i]);
+        l1_expect_guest_event(qts, "RESET");
+        qtest_quit(qts);
+    }
+}
+
+/* The L2 probe fails and asks for no reset: this machine has no L2. */
+static void test_l1_l2_probe_fails(void)
+{
+    QTestState *qts = altix350_start();
+    unsigned resets;
+
+    l1_watch_resets(qts, &resets);
+    l1_text_request(qts, encode_frame, UART_GLOBAL, L1_TASK3_L2, "version");
+    l1_expect_status(qts, encode_frame, UART_GLOBAL, -1);
+    l1_expect_no_reset(qts, &resets);
+    qtest_quit(qts);
+}
+
 /* The rest of the junk bus slot is still unmodelled and is refused. */
 static void test_uart_slot_beyond_the_registers_is_refused(void)
 {
@@ -3123,6 +3168,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/pic-ate-reset", test_pic_ate_reset);
     qtest_add_func("/sgi-altix350/uart/line-status", test_uart_line_status);
     qtest_add_func("/sgi-altix350/uart/reaches-l1", test_uart_reaches_the_l1);
+    qtest_add_func("/sgi-altix350/l1/reboot-request", test_l1_reboot_request);
+    qtest_add_func("/sgi-altix350/l1/reboot-resets",
+                   test_l1_reboot_resets_the_machine);
+    qtest_add_func("/sgi-altix350/l1/l2-probe-fails", test_l1_l2_probe_fails);
     qtest_add_func("/sgi-altix350/uart/beyond-registers-is-refused",
                    test_uart_slot_beyond_the_registers_is_refused);
     qtest_add_func("/sgi-altix350/unknown-write", test_unknown_write);

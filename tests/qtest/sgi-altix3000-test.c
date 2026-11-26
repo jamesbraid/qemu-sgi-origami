@@ -12,6 +12,7 @@
 #include "qemu/units.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "sgi-ia64-l1-reboot.h"
 #include "sgi-ia64-reset-walk.h"
 
 #define FLASH_BASE 0xffa00000ULL
@@ -759,6 +760,66 @@ static void test_bx2_router_mailbox(void)
     qtest_quit(qts);
 }
 
+/*
+ * The brick has one L1 for all its links: a reply goes out of the link its
+ * request came in on, and the other nodes' links stay empty.
+ */
+static void l1_reboot_on_link(QTestState *qts, unsigned nodes, unsigned link,
+                              const uint64_t *uart, const char *text)
+{
+    l1_text_request(qts, encode_frame, uart[link], L1_TASK3_RESET, text);
+    l1_expect_status(qts, encode_frame, uart[link], 0);
+    l1_expect_guest_event(qts, "SHUTDOWN");
+    for (unsigned other = 0; other < nodes; other++) {
+        if (other != link) {
+            l1_expect_silent(qts, uart[other]);
+        }
+    }
+}
+
+static void test_l1_reboot_reply_link(void)
+{
+    static const char *const text[] = { "* rst", "p 0 rst" };
+    uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(text); i++) {
+        QTestState *qts = start_with(L1_NO_REBOOT);
+
+        number_node1(qts);
+        l1_reboot_on_link(qts, 2, 1, uart, text[i]);
+        qtest_quit(qts);
+    }
+}
+
+static void test_bx2_l1_reboot_reply_link(void)
+{
+    QTestState *qts = start_bx2(L1_NO_REBOOT);
+    uint64_t uart[4];
+
+    for (unsigned n = 0; n < 4; n++) {
+        uart[n] = (n ? NODE_WINDOW(2 * n) : LOCAL) + UART;
+    }
+    number_bx2(qts);
+    l1_reboot_on_link(qts, 4, 3, uart, "* rst");
+    qtest_quit(qts);
+}
+
+/* The L2 probe fails on the link it came in on and asks for no reset. */
+static void test_l1_l2_probe_reply_link(void)
+{
+    uint64_t uart[2] = { LOCAL + UART, NODE_WINDOW(NODE1_NASID) + UART };
+    QTestState *qts = start();
+    unsigned resets;
+
+    number_node1(qts);
+    l1_watch_resets(qts, &resets);
+    l1_text_request(qts, encode_frame, uart[1], L1_TASK3_L2, "version");
+    l1_expect_status(qts, encode_frame, uart[1], -1);
+    l1_expect_silent(qts, uart[0]);
+    l1_expect_no_reset(qts, &resets);
+    qtest_quit(qts);
+}
+
 /* Only nodes 1 and 3 reach the IX-brick, on its host ports A and B. */
 static void test_bx2_ix_brick(void)
 {
@@ -1049,6 +1110,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix3000/bx2/l1-links", test_bx2_l1_links);
     qtest_add_func("/sgi-altix3000/bx2/router-mailbox",
                    test_bx2_router_mailbox);
+    qtest_add_func("/sgi-altix3000/l1/reboot-reply-link",
+                   test_l1_reboot_reply_link);
+    qtest_add_func("/sgi-altix3000/l1/l2-probe-reply-link",
+                   test_l1_l2_probe_reply_link);
+    qtest_add_func("/sgi-altix3000/bx2/l1-reboot-reply-link",
+                   test_bx2_l1_reboot_reply_link);
     qtest_add_func("/sgi-altix3000/bx2/ix-brick", test_bx2_ix_brick);
     qtest_add_func("/sgi-altix3000/bx2/error-interrupt-host",
                    test_bx2_pic_error_interrupt_host);
