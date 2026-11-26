@@ -185,9 +185,23 @@ SN1FabricEndpoint *sn1_fabric_resolve_named(SN1FabricEndpoint *endpoint,
            peer : NULL;
 }
 
-MemTxResult sn1_fabric_processor_rw(SN1FabricEndpoint *endpoint,
+/*
+ * A routed node's own number resolves to itself, as sn1_fabric_resolve_named()
+ * answers it, with no peer or route state read.
+ */
+static bool sn1_fabric_names_itself(SN1FabricEndpoint *endpoint,
+                                    hwaddr address)
+{
+    unsigned number = (address >> SN1_FABRIC_ADDRESS_SHIFT) & 0x7f;
+
+    return endpoint->ready && sn1_fabric_routed(endpoint) &&
+           number == sgi_bedrock_node_number(endpoint->bedrock);
+}
+
+/* @self is one names_itself answer, so a renumber cannot split it. */
+static MemTxResult sn1_fabric_rw(SN1FabricEndpoint *endpoint,
     unsigned origin, hwaddr address, void *buffer, size_t size, bool write,
-    MemTxAttrs attrs)
+    MemTxAttrs attrs, bool self)
 {
     SN1FabricEndpoint *target;
     unsigned number = (address >> SN1_FABRIC_ADDRESS_SHIFT) & 0x7f;
@@ -206,7 +220,7 @@ MemTxResult sn1_fabric_processor_rw(SN1FabricEndpoint *endpoint,
                (address & (SN1_FABRIC_WINDOW_SIZE - 1))) {
         return MEMTX_DECODE_ERROR;
     }
-    target = sn1_fabric_resolve_named(endpoint, number);
+    target = self ? endpoint : sn1_fabric_resolve_named(endpoint, number);
     if (!target || !target->processor_rw) {
         return MEMTX_DECODE_ERROR;
     }
@@ -214,6 +228,14 @@ MemTxResult sn1_fabric_processor_rw(SN1FabricEndpoint *endpoint,
         ((uint64_t)target->placement << SN1_FABRIC_ADDRESS_SHIFT);
     return target->processor_rw(target, origin, canonical, buffer, size,
                                  write, attrs);
+}
+
+MemTxResult sn1_fabric_processor_rw(SN1FabricEndpoint *endpoint,
+    unsigned origin, hwaddr address, void *buffer, size_t size, bool write,
+    MemTxAttrs attrs)
+{
+    return sn1_fabric_rw(endpoint, origin, address, buffer, size, write,
+                         attrs, sn1_fabric_names_itself(endpoint, address));
 }
 
 MemTxResult sn1_fabric_packet_target_rw(AddressSpace *as, hwaddr offset,
@@ -335,9 +357,18 @@ static MemTxResult sn1_processor_read(void *opaque, hwaddr offset,
     uint64_t *value, unsigned size, MemTxAttrs attrs)
 {
     SN1FabricProcessorView *view = opaque;
+    hwaddr address = sn1_node_space_base[view->space] + offset;
     uint8_t buffer[8] = { 0 };
-    MemTxResult result = sn1_fabric_processor_rw(view->endpoint, view->origin,
-        sn1_node_space_base[view->space] + offset, buffer, size, false, attrs);
+    g_autoptr(BQLLockAuto) lock = NULL;
+    bool self = sn1_fabric_names_itself(view->endpoint, address);
+    MemTxResult result;
+
+    /* Its own space is served without the BQL; targets lock as they need. */
+    if (!self) {
+        lock = bql_auto_lock(__FILE__, __LINE__);
+    }
+    result = sn1_fabric_rw(view->endpoint, view->origin, address, buffer,
+                           size, false, attrs, self);
 
     switch (size) {
     case 1:
@@ -362,6 +393,7 @@ static MemTxResult sn1_processor_write(void *opaque, hwaddr offset,
     SN1FabricProcessorView *view = opaque;
     uint8_t buffer[8];
 
+    BQL_LOCK_GUARD();
     switch (size) {
     case 1:
         buffer[0] = value;
@@ -411,6 +443,8 @@ void sn1_fabric_init_processor_view(SN1FabricProcessorView *view,
      * view also forwards while a node-owned register callback is active.
      */
     view->region.disable_reentrancy_guard = true;
+    /* The handlers lock for what they reach (sn1_processor_read()). */
+    memory_region_enable_lockless_io(&view->region);
     memory_region_set_enabled(&view->region, false);
     memory_region_add_subregion_overlap(container, sn1_node_space_base[space],
                                         &view->region, 0);
