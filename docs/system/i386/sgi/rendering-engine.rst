@@ -221,15 +221,19 @@ That makes a write to the dump offset a request to fill the saved image.
 The model fills dwords 0 to 201 of the node at the position written with the
 state it keeps, each register as the packet that sets it (mode word, colour
 format, colour, background, texture environment, colour test, logic operation,
-texture parameters, stipple, line pattern and repeat, window origin, primitive
-mode, transform flags, scissor), then the bias packet at dword 199, and sets
+texture parameters, stipple, line pattern and repeat, primitive mode,
+transform flags, scissor), then the bias packet at dword 199, and sets
 cause bit 31 (*approximation*). It leaves the long chain packet alone. The form
 is the model's own, since what the engine saves, and how much of the 208 dwords
-it covers, is *unknown*. The model also writes the model-view-projection and
-normal matrices, the viewport, the depth buffer descriptor and the depth test
-word, and the current colour while it is the one written last, so a switch
-keeps them. State of the 3D pixel pipe the model does not apply (lights,
-materials, texture, blend, stencil, fog) is not kept, so it is not saved.
+it covers, is *unknown*. The window origin is not saved: the driver's blank
+image has no packet for it, and the restore node sets it, so a saved one would
+override the node's (a texture upload then draws at the window's offset, off
+its buffer; *software expectation*). The model also writes the
+model-view-projection and normal matrices, the viewport, the depth buffer
+descriptor and the depth test word, and the current colour while it is the one
+written last, so a switch keeps them. State of the 3D pixel pipe the model
+does not apply (lights, materials, texture, blend, stencil, fog) is not kept, so
+it is not saved.
 
 Packets
 =======

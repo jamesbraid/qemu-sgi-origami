@@ -550,6 +550,8 @@ impl Engine {
     /// The save a write to the dump offset asks for: the state the model
     /// keeps, as the packets that set it, in the saved-state node at the
     /// position written. The driver rewrites the long chain packet after it.
+    /// The window origin is not saved: the restore node sets it, and an
+    /// older one in the image would override that.
     fn save_context<M: Memory>(&self, mem: &mut M) {
         let s = &self.st;
         let mut image = vec![0u32; SAVED_STATE_DWORDS];
@@ -574,7 +576,6 @@ impl Engine {
         put(header::POLY_STIPPLE, &s.poly_stipple);
         put(header::LINE_PATTERN, &[s.line_pattern]);
         put(header::LINE_REPEAT, &[s.line_repeat]);
-        put(header::ORIGIN, &[s.origin]);
         put(header::PRIM_MODE, &[s.prim]);
         put(header::DRAW_FLAGS, &[s.xform]);
         put(header::SCISSOR, &s.scissor);

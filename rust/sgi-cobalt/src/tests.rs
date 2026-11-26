@@ -1687,7 +1687,6 @@ fn a_dump_saves_the_state_as_packets_that_restore_it() {
             a.colour_fmt,
             a.colour,
             a.background,
-            a.origin,
             a.logic,
             a.prim
         ),
@@ -1696,11 +1695,13 @@ fn a_dump_saves_the_state_as_packets_that_restore_it() {
             b.colour_fmt,
             b.colour,
             b.background,
-            b.origin,
             b.logic,
             b.prim
         )
     );
+    // The window origin is the restore node's to set, not the image's.
+    assert_ne!(b.origin, 0);
+    assert_eq!(a.origin, 0);
     assert_eq!(
         (a.tex_param, a.tex_env, a.key),
         (b.tex_param, b.tex_env, b.key)
