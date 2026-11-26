@@ -1211,7 +1211,44 @@ class WindowsMode(unittest.TestCase):
                              ['a.dll', 'display-shm-test.exe',
                               'qemu-system-mips64.exe',
                               'sgi-bic-board-interface-test.exe',
-                              'sgi-gpu-test.exe'])
+                              'sgi-gpu-test.exe', 'sgi-kona-lend-test.exe',
+                              'sgi-mgras-lend-test.exe',
+                              'sgi-odyssey-lend-test.exe'])
+
+    def test_cargo_tests_run_on_manifests_that_exist(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / 't.exe'
+            exe.write_text('exe', encoding='utf-8')
+            (root / 'subprojects/sgi-engines/crates/sgi-gpu-core').mkdir(
+                parents=True)
+            (root / 'rust/sgi-gpu').mkdir(parents=True)
+
+            def cargo(argv, **kwargs):
+                manifest = Path(argv[argv.index('--manifest-path') + 1])
+                seen.append(manifest.relative_to(root))
+                self.assertTrue(manifest.parent.is_dir(), manifest)
+                return json.dumps({'reason': 'compiler-artifact',
+                                   'profile': {'test': True},
+                                   'executable': str(exe)})
+
+            stage = root / 'stage'
+            stage.mkdir()
+            with mock.patch.object(sgi_check, 'SOURCE', root), \
+                    mock.patch.object(sgi_check, 'output', cargo), \
+                    mock.patch.object(sgi_check, 'mingw_dlls',
+                                      return_value=[]):
+                sgi_check.stage_cargo_tests(root / 'build', stage)
+        self.assertEqual(seen, [
+            Path('subprojects/sgi-engines/crates/sgi-gpu-core/Cargo.toml'),
+            Path('rust/sgi-gpu/Cargo.toml')])
+
+    def test_the_crates_in_tree_are_the_ones_that_are_not_engines(self):
+        for crate in sgi_check.RUST_CRATES:
+            self.assertEqual(
+                (SOURCE / 'rust' / crate / 'Cargo.toml').is_file(),
+                crate not in sgi_check.ENGINE_CRATES, crate)
 
     def test_sdl2_brings_the_sdl3_it_loads(self):
         def objdump(argv, **kwargs):

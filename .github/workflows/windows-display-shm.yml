@@ -12,6 +12,9 @@ on:
       - 'include/ui/display-shm*'
       - 'tests/qtest/display-shm*'
       - 'tests/qtest/sgi-gpu-test.c'
+      - 'tests/qtest/sgi-*-lend-test.c'
+      - 'tests/qtest/prereq.h'
+      - 'tests/qtest/meson.build'
       - 'rust/**'
       - 'subprojects/**'
       - 'scripts/rust/**'
@@ -62,7 +65,7 @@ jobs:
     if: ${{ github.server_url != 'https://github.com' }}
     needs: cross-build
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 90
     steps:
       - uses: actions/download-artifact@v3
         with:
@@ -122,5 +125,41 @@ jobs:
             Get-Content $out, "$out.err"
             if ($p.ExitCode) { $failed = $true }
             if ((Get-Content $out -Raw) -match '# SKIP') { "$name skipped"; $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
+      # WARP exports D3D12 shared buffers or it does not; the lend tests skip
+      # the cases that need a lent frame when it does not, and the lines
+      # below say which ran, which skipped and why. A skip is not a failure
+      # here; a crash, a hang or a failed case is.
+      - name: GPU lend qtests and GPU library tests
+        shell: powershell
+        run: |
+          $env:QTEST_QEMU_BINARY = "$PWD\win-stage\qemu-system-mips64.exe"
+          $env:RUST_TEST_THREADS = '1'
+          $env:RUST_BACKTRACE = '1'
+          $failed = $false
+          $names = 'sgi-odyssey-lend-test', 'sgi-kona-lend-test', 'sgi-mgras-lend-test', 'sgi-gpu-tests', 'sgi-gpu-core-tests'
+          foreach ($name in $names) {
+            # Pipes, not files, as in the display-shm step.
+            $targs = if ($name -like '*-lend-test') { '--tap' } else { '--nocapture' }
+            $psi = New-Object Diagnostics.ProcessStartInfo "$PWD\win-stage\$name.exe", $targs
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [Diagnostics.Process]::Start($psi)
+            $so = $p.StandardOutput.ReadToEndAsync()
+            $se = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(900000)) {
+              $p.Kill()
+              Get-Process qemu-system-mips64 -ErrorAction SilentlyContinue | Stop-Process -Force
+              "$name timed out after 15 minutes"
+              $failed = $true
+            } else {
+              "--- $name exit=$($p.ExitCode)"
+              if ($p.ExitCode) { $failed = $true }
+            }
+            $so.Result
+            $se.Result
           }
           if ($failed) { exit 1 }

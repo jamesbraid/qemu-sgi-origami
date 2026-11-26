@@ -18,6 +18,7 @@ a pass.
 
 import argparse
 import concurrent.futures
+import importlib.util
 import json
 import os
 import re
@@ -74,11 +75,17 @@ WINDOWS_CONFIGURE_ARGS = ['--cross-prefix=x86_64-w64-mingw32-',
 # .github/workflows/windows-display-shm.yml.
 WINDOWS_QTESTS = ['tests/qtest/display-shm-test.exe',
                   'tests/qtest/sgi-bic-board-interface-test.exe',
-                  'tests/qtest/sgi-gpu-test.exe']
+                  'tests/qtest/sgi-gpu-test.exe',
+                  'tests/qtest/sgi-odyssey-lend-test.exe',
+                  'tests/qtest/sgi-kona-lend-test.exe',
+                  'tests/qtest/sgi-mgras-lend-test.exe']
 WINDOWS_TARGETS = ['qemu-system-mips64.exe', 'qemu-img.exe',
                    'subprojects/libchdman-rs-0.289.5/chd-fixture.exe',
                    *WINDOWS_QTESTS]
 WINDOWS_STAGED = ['qemu-system-mips64.exe', *WINDOWS_QTESTS]
+# Crates whose cargo tests run on Windows too: the GPU layer on D3D12.
+WINDOWS_CARGO_TESTS = ['sgi-gpu-core', 'sgi-gpu']
+WINDOWS_TRIPLE = 'x86_64-pc-windows-gnu'
 MINGW_BIN = Path('/usr/x86_64-w64-mingw32/sys-root/mingw/bin')
 # Files loaded or run at run time, which no import table names. Fedora's
 # SDL2.dll is sdl2-compat: without SDL3.dll it stops the program start on a
@@ -461,6 +468,8 @@ def windows(args):
     check_rust_devices(path)
     if args.stage:
         stage_windows(path, args.stage)
+        stage_cargo_tests(path, args.stage)
+        stage_dxc(path, args.stage)
 
 
 def mingw_dlls(exe):
@@ -487,6 +496,42 @@ def stage_windows(build, stage):
         shutil.copy2(exe, stage)
         for dll in mingw_dlls(exe):
             shutil.copy2(dll, stage)
+
+
+def stage_cargo_tests(build, stage):
+    """Build each crate's test program for Windows as <crate>-tests.exe."""
+    for crate in WINDOWS_CARGO_TESTS:
+        out = output(['cargo', 'test', '--no-run', '--release', '--locked',
+                      '--manifest-path', crate_dir(crate) / 'Cargo.toml',
+                      '--target-dir', build / 'cargo-win-tests',
+                      '--target', WINDOWS_TRIPLE,
+                      '--message-format=json-render-diagnostics'])
+        exes = [m['executable'] for m in map(json.loads, out.splitlines())
+                if m.get('reason') == 'compiler-artifact'
+                and m['profile']['test'] and m.get('executable')]
+        if len(exes) != 1:
+            sys.exit(f'{crate}: want one test program, found {exes}')
+        exe = Path(exes[0])
+        shutil.copy2(exe, stage / f'{crate}-tests.exe')
+        for dll in mingw_dlls(exe):
+            shutil.copy2(dll, stage)
+
+
+def stage_dxc(build, stage):
+    """Put the DirectX Shader Compiler the release ships beside the programs.
+
+    Without it wgpu falls back to FXC, which cannot compile the engines'
+    raster kernels, so the GPU tests would fail on a build the release
+    would not have.
+    """
+    spec = importlib.util.spec_from_file_location(
+        'sgi_package', SOURCE / 'packaging/sgi-package.py')
+    package = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(package)
+    work = build / 'dxc'
+    licences = work / 'licences'
+    licences.mkdir(parents=True, exist_ok=True)
+    package.copy_dxc(package.fetch_dxc(work), stage, licences)
 
 
 def rom_expected(build, logbase):
