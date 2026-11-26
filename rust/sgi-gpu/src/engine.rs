@@ -300,7 +300,8 @@ mod tests {
     use super::*;
     use sgi_engine::ffi::build;
     use sgi_engine::{HostMem, MemFault, Swap};
-    use sgi_gpu_core::{Gpu, GpuOptions};
+    use crate::test_util::{engines_can_run, product_options};
+    use sgi_gpu_core::Gpu;
     use sgi_odyssey::dev::odyssey::engine::{Config, Mode};
 
     struct NoRam;
@@ -319,6 +320,16 @@ mod tests {
         unsafe { (*opaque.cast::<std::sync::atomic::AtomicU8>()).store(1 + ok as u8, Ordering::SeqCst) };
     }
 
+    /// The engine's fault, for an assertion's message.
+    fn fault_text(handle: *mut IrisEngine) -> String {
+        let p = unsafe { sgi_engine::ffi::iris_engine_fault(handle) };
+        if p.is_null() {
+            "none".into()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        }
+    }
+
     /// What the glue owes every kind: an image of another size is refused or dropped with no fault, `size`
     /// has the size to remake it at, and an image of that size is composed and `done(ok)` runs.
     fn refuses_wrong_sizes_and_takes_its_own(lend: &mut SgiGpuEngineLend, gpu: &Arc<Gpu>, (w, h): (u32, u32)) {
@@ -328,15 +339,15 @@ mod tests {
         let small = SgiGpuFrame::new(gpu, 640, 480).unwrap();
         assert!(lend.compose(&small, finished, opaque()).is_none(), "too small for {w} by {h}");
         assert_eq!(lend.size(), Some((w, h)), "the size to make the image at");
-        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault");
+        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault: {}", fault_text(handle));
         let big = SgiGpuFrame::new(gpu, 1920, 1200).unwrap();
         assert!(lend.compose(&big, finished, opaque()).is_none(), "larger than the picture is not published");
-        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault");
+        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault: {}", fault_text(handle));
         let fits = SgiGpuFrame::new(gpu, w, h).unwrap();
         assert!(lend.compose(&fits, finished, opaque()).is_some(), "an image of the engine's size takes it");
         lend.worker.quiesce();
         assert_eq!(done.load(Ordering::SeqCst), 2, "done(ok) ran");
-        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null());
+        assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "fault: {}", fault_text(handle));
     }
 
     unsafe extern "C" fn no_ram_read(_: *mut c_void, _: u64, buf: *mut u8, len: usize, _: u32) -> std::ffi::c_int {
@@ -355,7 +366,10 @@ mod tests {
         use sgi_engine::ffi::{iris_engine_free, iris_engine_write, IrisEngineConfig, IrisEngineHost, IRIS_ENGINE_ABI_VERSION, IRIS_ENGINE_OK};
         let host = IrisEngineHost { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisEngineHost>() as u32, user: std::ptr::null_mut(), ram_read: Some(no_ram_read), ram_write: Some(no_ram_write), bus_read: None, bus_write: None, notify: None };
         let loss = GpuLoss::new();
-        let Ok(gpu) = Gpu::new(&GpuOptions::default(), loss.callback()) else { return };
+        let Ok(gpu) = Gpu::new(&product_options(), loss.callback()) else { return };
+        if !engines_can_run(&gpu) {
+            return;
+        }
         let ir2 = std::ffi::CString::new("ir2").unwrap();
         let common = IrisEngineConfig { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisKonaConfig>() as u32, mode: 0, queue_ops: 0, gpu: 0, gpu_backend: std::ptr::null(), lent_ptr: std::ptr::null_mut(), lent_len: 0, reserved: [0; 4] };
         let cfg = IrisKonaConfig {
@@ -365,7 +379,7 @@ mod tests {
         };
         let handle = unsafe { sgi_kona::ffi::new_on(&cfg, &host, Arc::clone(&gpu), loss) };
         assert!(!handle.is_null());
-        assert_eq!(unsafe { iris_engine_write(handle, 0, 32, 1) }, IRIS_ENGINE_OK);
+        assert_eq!(unsafe { iris_engine_write(handle, 0, 32, 1) }, IRIS_ENGINE_OK, "write: {}", fault_text(handle));
         let mut lend = SgiGpuEngineLend { gpu: SgiGpu::ready_for_test(Arc::clone(&gpu)), engine: Raw(handle), kind: Kind::Kona, worker: Worker::new("test").unwrap(), frames: AtomicU64::new(0), failing: false };
         refuses_wrong_sizes_and_takes_its_own(&mut lend, &gpu, (1280, 1024));
         lend.engine = Raw(std::ptr::null_mut());
@@ -378,7 +392,10 @@ mod tests {
         use sgi_engine::ffi::{iris_engine_free, IrisEngineConfig, IrisEngineHost, IRIS_ENGINE_ABI_VERSION};
         let host = IrisEngineHost { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisEngineHost>() as u32, user: std::ptr::null_mut(), ram_read: Some(no_ram_read), ram_write: Some(no_ram_write), bus_read: None, bus_write: None, notify: None };
         let loss = GpuLoss::new();
-        let Ok(gpu) = Gpu::new(&GpuOptions::default(), loss.callback()) else { return };
+        let Ok(gpu) = Gpu::new(&product_options(), loss.callback()) else { return };
+        if !engines_can_run(&gpu) {
+            return;
+        }
         let common = IrisEngineConfig { abi_version: IRIS_ENGINE_ABI_VERSION, struct_size: std::mem::size_of::<IrisMgrasConfig>() as u32, mode: 0, queue_ops: 0, gpu: 0, gpu_backend: std::ptr::null(), lent_ptr: std::ptr::null_mut(), lent_len: 0, reserved: [0; 4] };
         let cfg = IrisMgrasConfig { common, board: 0, flags: 0, jit: -1, bdvers: [0; 2], cmap_rev: [0; 2], ge_revision: 0, pp1_revision: 0 };
         let handle = unsafe { sgi_mgras::ffi::new_on(&cfg, &host, Arc::clone(&gpu), loss) };
@@ -394,10 +411,16 @@ mod tests {
     #[test]
     fn an_image_of_the_wrong_size_is_refused_and_the_engine_goes_on() {
         let loss = GpuLoss::new();
-        let Ok(gpu) = Gpu::new(&GpuOptions::default(), loss.callback()) else { return };
+        let Ok(gpu) = Gpu::new(&product_options(), loss.callback()) else { return };
+        if !engines_can_run(&gpu) {
+            return;
+        }
         let config = Config { product: "v12".into(), widget: 11, mode: Mode::Inline, params: Default::default(), pool: (0, 0), gpu: None };
         let mut engine = VproEngine::with_gpu(config, None, NoRam, None, Some(Arc::clone(&gpu)), loss).unwrap();
-        let word = |e: &mut VproEngine, w: u32| assert_eq!(BoardEngine::write(e, 0x40_0000, 32, w as u64), sgi_engine::Write::Done);
+        let word = |e: &mut VproEngine, w: u32| {
+            let r = BoardEngine::write(e, 0x40_0000, 32, w as u64);
+            assert_eq!(r, sgi_engine::Write::Done, "{:?}", BoardEngine::fault(e));
+        };
         // What the X server programs, as sgi-odyssey-lend-test does: a colour table and a 1280 by 1024 screen.
         word(&mut engine, 0x3000_0000 | 0x2900 << 14 | 1);
         word(&mut engine, 0x0096_55a6);
