@@ -2,10 +2,11 @@
 /* x-gpu on KONA: a GPU viewer is lent the engine's frame, no CPU scan-out. */
 #include "qemu/osdep.h"
 #include <sys/types.h>
-#include <sys/wait.h>
 #include "libqtest.h"
 #include "prereq.h"
+#include "gpu-prereq.h"
 #include "qobject/qdict.h"
+#define V_D3D12
 #include "display-shm-viewer.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
@@ -30,32 +31,18 @@ static QTestState *qts;
 /* Whether an x-gpu KONA realizes here: it does not where no adapter opens. */
 static bool gpu_available(void)
 {
-    g_autofree char *cmd = g_strdup_printf(
-        "%s -display none -serial none -monitor stdio -chardev null,id=q "
-        "-qtest chardev:q -accel qtest " MACHINE_ARGS,
-        qtest_qemu_binary(NULL));
-    g_auto(GStrv) argv = NULL;
-    GPid pid;
-    int in, status;
-
-    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
-    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL,
-        G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL |
-        G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &pid, &in, NULL, NULL, NULL));
-    /* A machine that realized answers quit; one that did not has exited. */
-    if (write(in, "quit\n", 5) < 0) {
-        /* already gone */
-    }
-    close(in);
-    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
-    g_spawn_close_pid(pid);
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return qtest_gpu_opens(NULL);
 }
 
 static bool need_gpu(void)
 {
     if (!gpu_available()) {
         qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return false;
+    }
+    if (qtest_adapter_is_warp()) {
+        qtest_prereq_missing("ENGINE_GPU", "WARP cannot build the engines' "
+                             "raster kernels");
         return false;
     }
     return true;
@@ -464,7 +451,7 @@ static void test_checkpoint_frame(void)
 /* On-CPU nanoseconds of every thread of QEMU process pid. */
 static uint64_t process_cpu_ns(pid_t pid)
 {
-    g_autofree char *dir = g_strdup_printf("/proc/%d/task", pid);
+    g_autofree char *dir = g_strdup_printf("/proc/%d/task", (int)pid);
     GDir *tasks = g_dir_open(dir, 0, NULL);
     const char *tid;
     uint64_t total = 0;
