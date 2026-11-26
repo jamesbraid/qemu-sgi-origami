@@ -412,7 +412,8 @@ strobe are described after the table.
      - Retrace tag
      - 0
      - R
-     - Tag of the last retrace request completed.
+     - Payload of the last ``0x1e7`` token the pipe performed (the retrace
+       sequence register).
    * - ``0x800300``
      - Reset strobe
      - 0
@@ -684,7 +685,8 @@ does with each is *unknown*; the engine's reading is listed.
      - Place the current context's GL window.
    * - ``0x1e7``
      - 1
-     - Retrace request; completes its tag at a retrace.
+     - Retrace sequence number: the pipe sets the retrace tag to the payload
+       when it performs the token. Privileged.
    * - ``0x1e6``
      - 3
      - Buffer swap; with window 0, load a display ID's mode byte.
@@ -963,12 +965,20 @@ The general vector carries the cause bits:
   Clearing it also consumes an unread completion word at the queue's head,
   since the kernel's DMA wait reads the mailbox once and writes nothing
   back, a *software expectation*.
-- Video, bit 3: the model sets it at every retrace, whether or not a
-  retrace request completes there (the retrace tag moves at one that does),
-  and sends it only while the enable register has bit 3 set.
+- Video, bit 3: set at every retrace, whether or not a ``0x1e7`` token was
+  performed in it; the vector is sent only while the enable register has
+  bit 3 set; the kernel's mask, ``0xf7c``, has it, and it relies on the
+  interrupt arriving every retrace (*software expectation*; the 60 Hz rate
+  is an *approximation*, below).
   That a real pipe raises it at every field is *inferred*: the video-sync
   counter in the OpenGL manual increments on each vertical retrace, and
   at the field rate on an interlaced monitor (:src:`007-2392-003 p. 288`).
+  The kernel reads the retrace tag inside this interrupt, compares it with
+  each waiting swap's tag as unsigned numbers and retires every swap at or
+  below it, several per interrupt (*software expectation*). The retrace is
+  the only thing that raises the cause: a ``0x1e7`` raises no interrupt of
+  its own, and no interrupt says a swap is done (*established*; the model
+  adds none; :src:`kona bdf9bc6d`).
 - Fatal, bit 8: set when a DMA whose sender waits fails. No vector is
   sent, an *approximation*.
 - Low water, bit 1: raised, with the vector, when display-list work and
@@ -1291,12 +1301,35 @@ for head N) at each retrace whether or not anything looks at the picture.
 A ``0x1e6`` with a nonzero window word is the
 buffer swap and with window 0 loads a display ID's mode byte, which picks the
 window kind the scan-out uses; ``0x132`` loads the display-ID table entry
-(*software expectation*, from the senders). A ``0x1e7`` request completes at the next retrace, one
-per retrace in order. Completing a request sets the retrace tag and, for a
-double-buffered GL context, exchanges its banks. A buffer swap waits for
-the retrace, and a swap still waiting when the machine stops is saved with
-the engine. The engine composes the frame; the shell converts it to the
+(*software expectation*, from the senders). A buffer swap waits for the
+retrace, and a swap still waiting when the machine stops is saved with the
+engine. The engine composes the frame; the shell converts it to the
 console's pixels and gives it to the scan-out when the picture changed.
+
+A ``0x1e7`` token carries a tag payload. When the pipe performs the token it
+sets the retrace tag (``0x800248``) to the payload, in stream order: the
+drawing sent before it has been performed first, and a token behind a buffer
+swap that is still waiting for its retrace waits too. There is one update per
+token and any number of tokens per frame; no counter, no maximum, no
+clamping, no monotonic check and no retrace gating, and the register's only
+other write is 0 at init (*inferred*). The firmware's store of the payload
+to raster register ``0x420`` is *established* (:src:`kona bdf9bc6d`), the
+only other write being the 0 at init (*inferred*); that the retrace tag mirrors
+that register is *inferred*. Tokens can reach the pipe out of tag order, so the tag
+can go backwards; the model stores it as given (*inferred*). That the
+host-visible value changes when the pipe performs the token, not at the next
+retrace, is *inferred*, an *approximation*: the kernel reads the tag only
+inside the per-retrace video interrupt, so the two are not told apart.
+
+The token is privileged: it needs the privileged bit of the bracket register
+(:ref:`sgi-kona-commands`). The kernel sends bracket ``0x30000`` (privileged and
+force) at the token and ``0x10000`` before the payload, in all 3,360 tokens of a
+recorded GL demo run (*software expectation*); the model judges the bit over the
+whole command, so a bracket cleared between token and payload still passes. A
+data word that is not a token but equals ``0x1e7`` and is misframed as one now
+halts the pipe until reset. Without the bit the firmware reports a command
+privilege violation and spins (*inferred*); how it reports is *unknown*, so the
+model stops the pipe and the engine faults, an *approximation*.
 
 A tap that asks for wide pixels gets, for the GVO channel, ten of the gamma
 RAM's twelve bits (bits 10-9 of the option board's ``0xc006`` choose how the
