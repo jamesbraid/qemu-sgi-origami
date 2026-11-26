@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// The Cobalt triangle kernel: the unlit, untextured fragment pipeline of
-// src/draw3d.rs (scissor, window clip, depth, colour) over the page pool.
+// The Cobalt triangle kernel: the untextured fragment pipeline of
+// src/draw3d.rs (scissor, window clip, colour sum, fog, alpha test, stencil,
+// depth, blend or logic operation, colour mask, store) over the page pool.
 // Every value is an integer; the weights and the divisions are exact on 64
 // bits, as the CPU reference's are on 128 (raster.rs keeps areas small enough).
 // Rec and Slot are `Rec` and `Slot` in raster.rs.
 
 #include "wide.wgsl"
+#include "frag.wgsl"
 
 struct Rec {
     x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32,
@@ -14,6 +16,9 @@ struct Rec {
     flat_rgba: u32,
     area_lo: u32, area_hi: u32,
     slot: u32,
+    sec0: u32, sec1: u32, sec2: u32,
+    flat_sec: u32,
+    fog: u32,
 }
 
 struct Slot {
@@ -27,6 +32,18 @@ struct Slot {
     pad3: u32,
     pad4: u32,
     clip: array<vec4<i32>, 5>,
+    fog_colour: u32,
+    alpha_func: u32,
+    alpha_mask: u32,
+    alpha_ref: u32,
+    blend: u32,
+    blend_k: u32,
+    logic: u32,
+    cmask: u32,
+    stencil_a: u32,
+    stencil_b: u32,
+    pad5: u32,
+    pad6: u32,
 }
 
 struct BufCfg {
@@ -58,6 +75,13 @@ const SMOOTH: u32 = 1u;
 const TEST: u32 = 2u;
 const WRITE: u32 = 4u;
 const COLOUR_ON: u32 = 8u;
+const SUM: u32 = 16u;
+const FOG_ON: u32 = 32u;
+const ALPHA: u32 = 64u;
+const BLEND: u32 = 128u;
+const LOGIC: u32 = 256u;
+const MASK: u32 = 512u;
+const STENCIL: u32 = 1024u;
 const NONE: u32 = 0xffffffffu;
 
 var<private> colour_at: u32;
@@ -205,6 +229,31 @@ fn mean_byte(w: array<I64, 3>, c: array<u32, 3>, sh: u32, area: I64) -> u32 {
     return div_bits(num, u64_shl(area, 1u), 8u);
 }
 
+// The fragment's colour after the colour sum and fog.
+fn shade(r: Rec, s: Slot, w: array<I64, 3>, area: I64) -> u32 {
+    var c = r.flat_rgba;
+    if (s.flags & SMOOTH) != 0u {
+        let v = array<u32, 3>(r.c0, r.c1, r.c2);
+        c = (mean_byte(w, v, 24u, area) << 24u) | (mean_byte(w, v, 16u, area) << 16u)
+            | (mean_byte(w, v, 8u, area) << 8u) | mean_byte(w, v, 0u, area);
+    }
+    if (s.flags & SUM) != 0u {
+        var sec = r.flat_sec;
+        if (s.flags & SMOOTH) != 0u {
+            let v = array<u32, 3>(r.sec0, r.sec1, r.sec2);
+            sec = (mean_byte(w, v, 24u, area) << 24u) | (mean_byte(w, v, 16u, area) << 16u)
+                | (mean_byte(w, v, 8u, area) << 8u);
+        }
+        c = add_saturating(c, sec);
+    }
+    if (s.flags & FOG_ON) != 0u {
+        // The fog value interpolates even under flat shading.
+        let v = array<u32, 3>(r.fog & 0xffu, (r.fog >> 8u) & 0xffu, (r.fog >> 16u) & 0xffu);
+        c = fog_blend(c, s.fog_colour, mean_byte(w, v, 0u, area));
+    }
+    return c;
+}
+
 fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     let r = recs[p];
     let s = slots[r.slot];
@@ -242,8 +291,19 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     n = i64_add(n, i64_mul(w[2], I64(r.z2, 0u)));
     let z = div_bits(n, area, 30u);
 
+    // The alpha test runs on the shaded colour before anything is stored.
+    var rgba = 0u;
+    var shaded = false;
+    if (s.flags & ALPHA) != 0u {
+        rgba = shade(r, s, w, area);
+        shaded = true;
+        if !compare(s.alpha_func, rgba & s.alpha_mask, s.alpha_ref) {
+            return;
+        }
+    }
+
     let depth_fmt = board.depth.fmt;
-    if (s.flags & (TEST | WRITE)) != 0u {
+    if (s.flags & (TEST | WRITE | STENCIL)) != 0u {
         let bytes = board.depth.bpp;
         if depth_at == NONE {
             atomicOr(&flags[0], 1u);
@@ -257,12 +317,32 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
             stored = word & 0xffffu;
         }
         var out = word;
-        let passed = (s.flags & TEST) == 0u || compare(s.func, frag, stored);
-        if passed && (s.flags & WRITE) != 0u {
-            if depth_fmt == 1u {
-                out = frag;
-            } else {
-                out = (word & 0xff000000u) | frag;
+        var passed = true;
+        let sten = (s.flags & STENCIL) != 0u;
+        let sref = s.stencil_a & 0xffu;
+        let smask = (s.stencil_a >> 8u) & 0xffu;
+        let swrite = s.stencil_b & 0xffu;
+        // The stencil test, then the depth test; each failure has its own stencil operation.
+        if sten && !compare((s.stencil_a >> 16u) & 15u, sref & smask, (out >> 24u) & smask) {
+            out = stencil_update(out, (s.stencil_a >> 20u) & 15u, sref, swrite);
+            passed = false;
+        }
+        if passed && (s.flags & TEST) != 0u && !compare(s.func, frag, stored) {
+            if sten {
+                out = stencil_update(out, (s.stencil_a >> 24u) & 15u, sref, swrite);
+            }
+            passed = false;
+        }
+        if passed {
+            if sten {
+                out = stencil_update(out, s.stencil_a >> 28u, sref, swrite);
+            }
+            if (s.flags & WRITE) != 0u {
+                if depth_fmt == 1u {
+                    out = frag;
+                } else {
+                    out = (out & 0xff000000u) | frag;
+                }
             }
         }
         if out != word {
@@ -280,16 +360,33 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
         atomicOr(&flags[0], 1u);
         return;
     }
-    var rgba = r.flat_rgba;
-    if (s.flags & SMOOTH) != 0u {
-        let c = array<u32, 3>(r.c0, r.c1, r.c2);
-        rgba = (mean_byte(w, c, 24u, area) << 24u) | (mean_byte(w, c, 16u, area) << 16u)
-            | (mean_byte(w, c, 8u, area) << 8u) | mean_byte(w, c, 0u, area);
+    if !shaded {
+        rgba = shade(r, s, w, area);
     }
+    let bpp = board.colour.bpp;
     var pixel = rgba;
-    if board.colour.bpp == 2u {
-        pixel = ((rgba >> 27u) << 11u) | (((rgba >> 19u) & 31u) << 6u) | (((rgba >> 11u) & 31u) << 1u);
+    if bpp == 2u {
+        pixel = pixel16(rgba);
     }
-    store_pixel(colour_at, board.colour.bpp, pixel);
+    if (s.flags & (BLEND | LOGIC | MASK)) != 0u {
+        let dst = load_pixel(colour_at, bpp);
+        if (s.flags & BLEND) != 0u {
+            var seen = dst;
+            if bpp == 2u {
+                seen = widen16(dst);
+            }
+            pixel = blend(s.blend, s.blend_k, rgba, seen);
+            if bpp == 2u {
+                pixel = pixel16(pixel);
+            }
+        }
+        if (s.flags & LOGIC) != 0u {
+            pixel = rop(s.logic, pixel, dst);
+        }
+        if (s.flags & MASK) != 0u {
+            pixel = (pixel & s.cmask) | (dst & ~s.cmask);
+        }
+    }
+    store_pixel(colour_at, bpp, pixel);
     colour_dirty = true;
 }

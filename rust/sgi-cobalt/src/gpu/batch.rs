@@ -8,6 +8,7 @@ use super::pool::Pool;
 use crate::regs::TLB_ENTRIES;
 
 const TRI: Fragment = Fragment::new("tri.wgsl", include_str!("shaders/tri.wgsl"));
+pub(super) const FRAG: Fragment = Fragment::new("frag.wgsl", include_str!("shaders/frag.wgsl"));
 
 /// Words of the board buffer ahead of the table: the colour and depth buffers' `BufCfg`.
 pub(super) const BOARD_HEAD: usize = 16;
@@ -46,25 +47,29 @@ impl Kernels {
                     entry(3, false),
                 ],
             });
-        let tri = match patch {
-            Some((from, to)) => {
-                if !TRI.text.contains(from) {
-                    return Err(format!("the kernel has no {from:?} to patch"));
-                }
+        let (mut tri, mut frag) = (TRI, FRAG);
+        if let Some((from, to)) = patch {
+            let leak = |f: Fragment| {
                 Fragment::new(
-                    "tri.wgsl",
-                    Box::leak(TRI.text.replacen(from, to, 1).into_boxed_str()),
+                    f.name,
+                    Box::leak(f.text.replacen(from, to, 1).into_boxed_str()),
                 )
+            };
+            if TRI.text.contains(from) {
+                tri = leak(TRI);
+            } else if FRAG.text.contains(from) {
+                frag = leak(FRAG);
+            } else {
+                return Err(format!("the kernel has no {from:?} to patch"));
             }
-            None => TRI,
-        };
+        }
         let pipelines = BatchPipelines::new(
             gpu,
             &ArchShaders {
                 label: "cobalt tri",
                 raster: &[tri],
                 bin_accept: None,
-                library: &[library::I64, library::WIDE],
+                library: &[library::I64, library::WIDE, frag],
                 defines: &[],
                 layouts: &[&layout],
             },
