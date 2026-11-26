@@ -18,6 +18,10 @@
 #endif
 #include "qemu/bswap.h"
 #include "ui/display-shm-proto.h"
+#if defined(_WIN32) && defined(V_D3D12)
+/* A test that reads real D3D12 slots defines V_D3D12 and links d3d12, dxgi. */
+#include "display-shm-viewer-d3d12.h"
+#endif
 #ifdef CONFIG_DARWIN
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -77,6 +81,7 @@ typedef struct VRegion {
     uint32_t id, kind, access, storage;
     uint32_t fourcc, gflags, gstride;   /* a GPU slot's payload */
     uint32_t fence_region;              /* win32.handle: its shared fence */
+    uint64_t adapter_luid;              /* win32.handle: the producer's GPU */
     uint64_t size;
     VHandle h;
     uint8_t *map;               /* mapped read-only on demand */
@@ -134,6 +139,9 @@ typedef struct Viewer {
         uint32_t region;
         IOSurfaceRef surface;
     } mach_slot[V_REGIONS];
+#endif
+#if defined(_WIN32) && defined(V_D3D12)
+    VD3d *d3d;                  /* opened for the first slot read */
 #endif
     uint64_t handles_parsed;
     uint64_t handles_taken;     /* trailing fields read, Windows */
@@ -407,6 +415,7 @@ static inline bool v_parse(Viewer *v, VMsg *m)
             r->gflags = le32(m->d + 44);
             r->gstride = le32(m->d + 60);
             if (r->storage == DSHM_STORAGE_WIN32) {
+                r->adapter_luid = le64(m->d + 48);
                 r->fence_region = le32(m->d + 56);
             }
         }
@@ -751,6 +760,9 @@ static inline void v_close(Viewer *v)
                            MACH_PORT_RIGHT_RECEIVE, -1);
     }
 #endif
+#if defined(_WIN32) && defined(V_D3D12)
+    v_d3d_free(v->d3d);
+#endif
     g_free(v->in);
     g_free(v);
 }
@@ -859,11 +871,36 @@ static inline IOSurfaceRef v_mach_surface(Viewer *v, uint32_t region)
 }
 #endif
 
+#if defined(_WIN32) && defined(V_D3D12)
+/* A D3D12 slot's pixels, read back once per frame. */
+static inline const uint8_t *v_d3d_frame(Viewer *v, const VFrame *f)
+{
+    VRegion *r = v_region(v, f->region);
+    size_t size = (size_t)r->gstride * v->head[f->head].height;
+
+    if (!v->d3d || v->d3d->luid != r->adapter_luid) {
+        v_d3d_free(v->d3d);
+        v->d3d = v_d3d_new(r->adapter_luid);
+        g_assert_nonnull(v->d3d);
+    }
+    if (!v->d3d->pixels || v->d3d->region != f->region ||
+        v->d3d->serial != f->serial || v->d3d->size != size) {
+        g_assert_true(v_d3d_read(v->d3d, r->h, size));
+        v->d3d->region = f->region;
+        v->d3d->serial = f->serial;
+    }
+    return v->d3d->pixels;
+}
+#endif
+
 /* A GPU slot's pixels: a memfd or IOSurface here, so the CPU reads them. */
 static inline uint32_t v_gpu_px(Viewer *v, const VFrame *f, unsigned x,
                                 unsigned y)
 {
-#ifdef CONFIG_DARWIN
+#if defined(_WIN32) && defined(V_D3D12)
+    const uint8_t *m = v_d3d_frame(v, f);
+    uint32_t stride = v_region(v, f->region)->gstride;
+#elif defined(CONFIG_DARWIN)
     IOSurfaceRef s = v_mach_surface(v, f->region);
     uint8_t *m = IOSurfaceGetBaseAddress(s);
     uint32_t stride = IOSurfaceGetBytesPerRow(s);
