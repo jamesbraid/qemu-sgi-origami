@@ -15,6 +15,16 @@ pub(super) const PAGE: usize = 4096;
 /// Page frames the table covers: 4 GB of guest memory.
 pub(super) const PFN_LIMIT: u64 = 1 << 20;
 
+/// 64 bits of the page's words, never 0.
+fn page_hash(page: &[u8]) -> u64 {
+    let mut h = 0x9e37_79b9_7f4a_7c15u64;
+    for c in page.chunks_exact(8) {
+        let w = u64::from_le_bytes(c.try_into().unwrap());
+        h = (h ^ w).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
+    }
+    h | 1
+}
+
 pub(super) struct Pool {
     gpu: Arc<Gpu>,
     pub pages: GpuMemory,
@@ -26,6 +36,10 @@ pub(super) struct Pool {
     slot_of: HashMap<u64, u32>,
     pfn_of: Vec<u64>,
     valid: Vec<bool>,
+    /// A hash of what each slot holds, 0 when unknown: a stale page that still
+    /// hashes the same (the engine's own write-back, which the CPU log also
+    /// reports) is not uploaded again.
+    hash: Vec<u64>,
     used: Vec<u64>,
     free: Vec<u32>,
     tick: u64,
@@ -48,6 +62,7 @@ impl Pool {
             slot_of: HashMap::new(),
             pfn_of: vec![u64::MAX; capacity],
             valid: vec![false; capacity],
+            hash: vec![0; capacity],
             used: vec![0; capacity],
             free: (0..capacity as u32).rev().collect(),
             tick: 0,
@@ -72,10 +87,15 @@ impl Pool {
 
     /// Make every page frame of `needed` resident and current, reading the
     /// guest's copy of each that is not. A page the guest cannot read stays
-    /// out of the pool, which the kernels see as a tile nothing backs.
-    pub fn load<M: Memory>(&mut self, mem: &mut M, needed: &[u64]) -> Result<usize, String> {
+    /// out of the pool, which the kernels see as a tile nothing backs. Returns
+    /// the pages uploaded and the stale ones found unchanged.
+    pub fn load<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        needed: &[u64],
+    ) -> Result<(usize, usize), String> {
         self.tick += 1;
-        let mut loaded = 0;
+        let (mut loaded, mut reused) = (0, 0);
         let mut page = vec![0u8; PAGE];
         for &pfn in needed {
             let slot = match self.slot_of.get(&pfn) {
@@ -100,11 +120,17 @@ impl Pool {
             }
             self.used[slot as usize] = self.tick;
             self.valid[slot as usize] = true;
+            let h = page_hash(&page);
+            if self.hash[slot as usize] == h {
+                reused += 1;
+                continue;
+            }
+            self.hash[slot as usize] = h;
             self.pages.write((slot as usize * PAGE) as u64, &page);
             loaded += 1;
         }
         self.upload_table();
-        Ok(loaded)
+        Ok((loaded, reused))
     }
 
     /// A free slot, or the least recently used one a batch in flight does not hold.
@@ -120,6 +146,7 @@ impl Pool {
         self.entries.push((pfn, 0));
         self.pfn_of[s] = u64::MAX;
         self.valid[s] = false;
+        self.hash[s] = 0;
         Some(s as u32)
     }
 
@@ -132,6 +159,7 @@ impl Pool {
             self.pfn_of[slot as usize] = u64::MAX;
         }
         self.valid[slot as usize] = false;
+        self.hash[slot as usize] = 0;
         self.free.push(slot);
     }
 
@@ -195,7 +223,56 @@ impl Pool {
             .collect())
     }
 
+    /// Page frame `pfn` was written back as `bytes`: the pool's copy is the guest's.
+    pub fn wrote(&mut self, pfn: u64, bytes: &[u8]) {
+        if let Some(&s) = self.slot_of.get(&pfn) {
+            self.hash[s as usize] = page_hash(bytes);
+        }
+    }
+
     pub fn gpu(&self) -> &Arc<Gpu> {
         &self.gpu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::LogKind;
+    use sgi_gpu_core::GpuOptions;
+
+    struct Ram(Vec<u8>);
+
+    impl Memory for Ram {
+        fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+            buf.copy_from_slice(&self.0[addr as usize..][..buf.len()]);
+            true
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> bool {
+            true
+        }
+        fn log(&mut self, _: LogKind, _: &str) {}
+    }
+
+    #[test]
+    fn a_stale_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
+        let opts = GpuOptions {
+            software: true,
+            ..Default::default()
+        };
+        let Ok(gpu) = Gpu::new(&opts, Box::new(|_| {})) else {
+            eprintln!("skipped: no software adapter");
+            return;
+        };
+        let mut pool = Pool::new(&gpu, 64).unwrap();
+        let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
+        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (2, 0));
+        // The engine's write-back of page 1 is reported as a store, and so is a real one to page 0.
+        pool.wrote(1, &ram.0[PAGE..]);
+        ram.0[8] ^= 1;
+        pool.stale(0);
+        pool.stale(1);
+        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (1, 1));
+        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (0, 0));
     }
 }

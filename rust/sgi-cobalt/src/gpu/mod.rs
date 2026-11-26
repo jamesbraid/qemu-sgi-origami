@@ -134,6 +134,8 @@ pub struct Stats {
     pub cpu: u64,
     pub batches: u64,
     pub loaded: u64,
+    /// Stale pool pages found unchanged, so not uploaded again.
+    pub reused: u64,
     pub written_back: u64,
 }
 
@@ -390,7 +392,9 @@ impl Gpu3d {
         }
         let mut needed: Vec<u64> = self.needed.iter().copied().collect();
         needed.sort_unstable();
-        self.stats.loaded += self.pool.load(mem, &needed)? as u64;
+        let (loaded, reused) = self.pool.load(mem, &needed)?;
+        self.stats.loaded += loaded as u64;
+        self.stats.reused += reused as u64;
 
         let mut words = vec![0u32; BOARD_HEAD + TLB_ENTRIES];
         for (i, b) in [self.colour, self.depth].into_iter().enumerate() {
@@ -425,6 +429,7 @@ impl Gpu3d {
         for (pfn, bytes) in pages {
             // Nothing between the load and here wrote the guest's page, so a failed store loses nothing the CPU would keep.
             mem.write(pfn << 12, &bytes);
+            self.pool.wrote(pfn, &bytes);
         }
         // The write-back above is not news to the pool.
         self.writes.drain();
