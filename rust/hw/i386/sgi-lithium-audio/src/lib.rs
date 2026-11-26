@@ -269,6 +269,18 @@ impl Core {
         self.codec = CODEC_RESET;
         self.init_at = NONE;
         self.power_at = NONE;
+        self.cmd &= !CMD_BUSY;
+    }
+
+    /// A command held busy since before INIT cleared runs when INIT does.
+    fn release_command(&mut self, now: i64) -> u32 {
+        if self.cmd & CMD_BUSY == 0 || self.init_at < 0 || now < self.init_at {
+            return 0;
+        }
+        let at = self.init_at;
+        self.codec_settle(at);
+        self.cmd &= !CMD_BUSY;
+        self.codec_command(at)
     }
 
     /// INIT counts down from the moment the link is up with INIT still set.
@@ -380,8 +392,11 @@ impl Core {
             }
             INTR_STATUS => self.intr_status,
             INTR_MASK => self.intr_mask,
-            CODEC_CMD => self.cmd & !CMD_BUSY,
-            CODEC_DATA => self.data,
+            CODEC_CMD | CODEC_DATA => {
+                let mut c = *self;
+                c.release_command(now);
+                if off == CODEC_CMD { c.cmd } else { c.data }
+            }
             UST_LOW => self.ust(now) as u32,
             UST_HIGH => (self.ust(now) >> 32) as u32,
             _ => match Self::row_word(off) {
@@ -397,7 +412,7 @@ impl Core {
 
     /// Write the bytes of `val` that `lanes` (a mask of four) selects.
     pub fn write(&mut self, now: i64, off: u32, val: u32, lanes: u32) -> u32 {
-        let mut fx = 0;
+        let mut fx = self.release_command(now);
         match off {
             HOST_CTL => {
                 self.host_ctl = merge(self.host_ctl, val, lanes);
@@ -408,7 +423,13 @@ impl Core {
             CODEC_CMD => {
                 self.cmd = merge(self.cmd, val, lanes) & !CMD_BUSY;
                 if lanes & 1 != 0 {
-                    fx = self.codec_command(now);
+                    self.codec_settle(now);
+                    if self.link_up() && self.codec[R_STATUS] & INIT != 0 && self.init_at >= 0 {
+                        /* The first frame only runs once INIT clears. */
+                        self.cmd |= CMD_BUSY;
+                    } else {
+                        fx |= self.codec_command(now);
+                    }
                 }
             }
             CODEC_DATA => self.data = merge(self.data, val, lanes),
