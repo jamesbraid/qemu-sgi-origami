@@ -1389,6 +1389,103 @@ static void odyssey_test_get_gpu_counter(Object *obj, Visitor *v,
 }
 
 /*
+ * x-dma-stats: JSON of the guest's DMA descriptors by destination and pixel
+ * size, and why screen ones missed the row-store path.
+ */
+static char *odyssey_get_dma_stats(Object *obj, Error **errp)
+{
+    static const char *const kinds[] = {
+        "screen", "memory", "sentinel", "to-host",
+    };
+    static const char *const slows[] = {
+        "gpu", "size", "scale", "code", "rows",
+    };
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    IrisVproDmaStats st;
+    GString *out;
+    bool ok = false;
+
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        ok = s->engine &&
+             sgi_odyssey_dma_stats(s->engine, &st) == IRIS_ENGINE_OK;
+    }
+    if (!ok) {
+        error_setg(errp, "x-dma-stats: the engine is not running");
+        return NULL;
+    }
+    out = g_string_new(NULL);
+    g_string_append_printf(out, "{\"seen\":%" PRIu64 ",\"declined\":%" PRIu64
+                           ",\"slow\":{", st.seen, st.declined);
+    for (size_t i = 0; i < ARRAY_SIZE(slows); i++) {
+        g_string_append_printf(out, "%s\"%s\":%" PRIu64, i ? "," : "",
+                               slows[i], st.slow[i]);
+    }
+    g_string_append(out, "},\"cells\":[");
+    for (size_t k = 0; k < ARRAY_SIZE(kinds); k++) {
+        for (size_t b = 0; b < ARRAY_SIZE(st.cells[k]); b++) {
+            const IrisVproDmaCell *c = &st.cells[k][b];
+
+            if (!c->descriptors) {
+                continue;
+            }
+            g_string_append_printf(out,
+                "%s{\"kind\":\"%s\",\"bytes\":%zu,\"descriptors\":%" PRIu64
+                ",\"pixels\":%" PRIu64 ",\"fast_descriptors\":%" PRIu64
+                ",\"fast_pixels\":%" PRIu64 "}",
+                out->str[out->len - 1] == '[' ? "" : ",", kinds[k], b,
+                c->descriptors, c->pixels, c->fast_descriptors,
+                c->fast_pixels);
+        }
+    }
+    g_string_append(out, "]}");
+    return g_string_free(out, false);
+}
+
+/*
+ * Host-only qtest: store a 0xRRGGBBAA word at x-test-pixel-x/y of the colour
+ * field a 1280 by 1024 screen of 16-byte pixels has at base 0x2000, 80 tiles
+ * a row and the colour at byte 12 (the layout the X server programs), and
+ * tell the engine the processor wrote it. For tests of the display path.
+ */
+static void odyssey_test_set_pixel(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    SGIOdysseyState *s = SGI_ODYSSEY(obj);
+    uint32_t value;
+    uint64_t tile, off;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (!DEVICE(obj)->realized || s->test_pixel_x >= ODSY_BOOT_WIDTH ||
+        s->test_pixel_y >= ODSY_BOOT_HEIGHT) {
+        error_setg(errp, "x-test-pixel: no such pixel");
+        return;
+    }
+    tile = (s->test_pixel_y >> 4) * 80 + (s->test_pixel_x >> 4);
+    off = ((uint64_t)0x2000 << 4) +
+          (((tile << 8) | ((s->test_pixel_y & 15) << 4) |
+            (s->test_pixel_x & 15)) << 4) + 12;
+    if (off + 4 > memory_region_size(&s->vram)) {
+        error_setg(errp, "x-test-pixel: outside board memory");
+        return;
+    }
+    /* Board memory is host-order words that hold their bytes big-endian. */
+    {
+        uint8_t *word = memory_region_get_ram_ptr(&s->vram) + (off & ~7ULL);
+        unsigned shift = 64 - 8 * ((off & 7) + 4);
+        uint64_t mask = (uint64_t)0xffffffff << shift;
+        uint64_t old = ldq_he_p(word);
+
+        stq_he_p(word, (old & ~mask) | (((uint64_t)value << shift) & mask));
+    }
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        iris_engine_cpu_wrote(s->engine, off, 4);
+    }
+    memory_region_set_dirty(&s->vram, off, 4);
+    odyssey_frame_changed(s);
+}
+
 /* Host-only qtest: hold the engine's next slice open for ms; 0 lets it go. */
 /*
  * Host time spent in the device while timing is on: the shell's own (shared
@@ -1446,51 +1543,6 @@ static void odyssey_test_get_engine_busy_ns(Object *obj, Visitor *v,
     uint64_t ns = odyssey_engine_busy_ns(SGI_ODYSSEY(obj));
 
     visit_type_uint64(v, name, &ns, errp);
-}
-
-/*
- * Host-only qtest: store a 0xRRGGBBAA word at x-test-pixel-x/y of the colour
- * field a 1280 by 1024 screen of 16-byte pixels has at base 0x2000, 80 tiles
- * a row and the colour at byte 12 (the layout the X server programs), and
- * tell the engine the processor wrote it. For tests of the display path.
- */
-static void odyssey_test_set_pixel(Object *obj, Visitor *v, const char *name,
-                                   void *opaque, Error **errp)
-{
-    SGIOdysseyState *s = SGI_ODYSSEY(obj);
-    uint32_t value;
-    uint64_t tile, off;
-
-    if (!visit_type_uint32(v, name, &value, errp)) {
-        return;
-    }
-    if (!DEVICE(obj)->realized || s->test_pixel_x >= ODSY_BOOT_WIDTH ||
-        s->test_pixel_y >= ODSY_BOOT_HEIGHT) {
-        error_setg(errp, "x-test-pixel: no such pixel");
-        return;
-    }
-    tile = (s->test_pixel_y >> 4) * 80 + (s->test_pixel_x >> 4);
-    off = ((uint64_t)0x2000 << 4) +
-          (((tile << 8) | ((s->test_pixel_y & 15) << 4) |
-            (s->test_pixel_x & 15)) << 4) + 12;
-    if (off + 4 > memory_region_size(&s->vram)) {
-        error_setg(errp, "x-test-pixel: outside board memory");
-        return;
-    }
-    /* Board memory is host-order words that hold their bytes big-endian. */
-    {
-        uint8_t *word = memory_region_get_ram_ptr(&s->vram) + (off & ~7ULL);
-        unsigned shift = 64 - 8 * ((off & 7) + 4);
-        uint64_t mask = (uint64_t)0xffffffff << shift;
-        uint64_t old = ldq_he_p(word);
-
-        stq_he_p(word, (old & ~mask) | (((uint64_t)value << shift) & mask));
-    }
-    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
-        iris_engine_cpu_wrote(s->engine, off, 4);
-    }
-    memory_region_set_dirty(&s->vram, off, 4);
-    s->frame_dirty = true;
 }
 
 /* Host-only qtest: settle the engine and read its GPU drawing back. */
@@ -1601,6 +1653,9 @@ static void odyssey_instance_init(Object *obj)
                             odyssey_test_get_gpu_counter, NULL, NULL,
                             (void *)&odyssey_gpu_counters[i]);
     }
+    object_property_add_str(obj, "x-dma-stats", odyssey_get_dma_stats, NULL);
+    object_property_set_description(obj, "x-dma-stats",
+        "DMA descriptors by destination, pixel size and path, as JSON");
     object_property_add_uint64_ptr(obj, "x-test-last-interrupt-addr",
                                    &s->test_last_interrupt_addr,
                                    OBJ_PROP_FLAG_READ);
