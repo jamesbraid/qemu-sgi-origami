@@ -1233,3 +1233,17 @@ interrupt line, the timed look of a waiting engine, reset and migration, and
 draws one shaded triangle, one lit translucent triangle and the catalogue's
 textured quad through the doorbell: a 64 by 64 host image uploaded as 64
 textured lines, then a fan sampling it.
+
+The GPU back end is accepted on scenes held in ``rust/sgi-cobalt/src/tests/gpu_scenes.rs``.
+A scene is a guest RAM image with one owned node of packets, so the CPU
+reference and a GPU run start from the same words. ``random_scene(seed)`` draws
+unlit triangles, lines and points in the three coordinate modes with random
+depth, cull, scissor, origin and window clip state, 16 and 32-bit colour, and
+vertices at the snap, depth-code and rejection boundaries;
+``random_scene_full(seed)`` adds lighting, fog, colour sum, the fragment
+stages, stencil, textures and pixel transfers. ``pinning_scenes()`` holds one
+hand-built scene for each behaviour a port could get wrong, such as the
+top-left rule, 1/64 snapping, the depth code bands, the row-by-row matrix and
+``w`` at or below zero. ``run_cpu`` gives the reference memory and ``compare``
+lists every differing word; a back end passes with none, on every scene and
+every acceptance adapter.

@@ -1735,6 +1735,7 @@ pub fn recorded_fill() -> (String, Vec<u8>) {
 mod clip;
 mod depth;
 mod fragment;
+pub(crate) mod gpu_scenes;
 mod light;
 mod lines;
 mod raster;
