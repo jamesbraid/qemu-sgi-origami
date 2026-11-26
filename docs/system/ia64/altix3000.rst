@@ -639,18 +639,38 @@ boots on one build and one PROM do not bound a rarer fault. Nothing past
 ``tests/functional/ia64/test_altix3300_prom.py`` runs the same boot and needs
 the PROM image in ``ALTIX3300_PROM``.
 
-Linux has been started on this machine in nine recorded runs (``-smp 4 -m
-4096``, stock PROM; eight on QEMU ``042cff2c072`` and one on a throwaway
-patched build). Two logins have their console archived, in the Origami
-repository's ``docs/boot-logs`` (not in this tree); a login in an archived
-console is *observed*. ``linux.boot.2026-11-24T23:09:39-07:00`` is RHEL 5.11
-(kernel 2.6.18-398.el5), which reached a login in all four of its runs.
+Linux has been started on this machine in nine recorded login runs plus one
+reboot run (``-smp 4 -m 4096``, stock PROM). Eight of the nine login runs were
+on QEMU ``042cff2c072`` and one on a throwaway patched build. Two logins have
+their console archived, in the Origami repository's ``docs/boot-logs`` (not in
+this tree); a login in an archived console is shown by that console.
+``linux.boot.2026-11-24T23:09:39-07:00`` is RHEL 5.11 (kernel 2.6.18-398.el5),
+which reached a login in all four of its runs.
 ``linux.boot.2026-11-25T02:09:16-07:00`` is SUSE Linux Enterprise Server 9 SP3
 with ProPack 4 SP3 (kernel 2.6.5-7.244-sn2), which reached a login in two of
 its four runs on ``042cff2c072`` and stopped in the other two at "Setting up
-the CMOS clock". The other seven recorded runs are not archived. The reboot
-paragraph above is from one run whose console is not archived, and no Linux
-login was observed for it.
+the CMOS clock". The other seven login runs are not archived. The reboot run
+is a tenth run, not one of the nine: ProPack 4 SP3 reached a login in 269 s
+and ``reboot`` then ended with QEMU exiting, the observation in the reboot
+paragraph above. Its console is not archived, so its login is not shown by an
+archived console.
+
+Both ProPack stops predate a SHub change, QEMU ``a1fbca85d54`` ("make a
+slave's SH_RTC read its master's count"). ``042cff2c072`` is an ancestor of
+that commit and does not contain it; this tree (``8de7cc216bd``) does. Before
+it, node 1's ``SH_RTC`` read 2967 to 3371 counts (50 ns each) ahead of node
+0's in five ProPack runs with the guest stopped; in all ten runs on the build
+with the change they were equal (in a model run). Before it, the stop at "Setting
+up the CMOS clock" appeared in 3 of 9 unmodified ProPack runs (2 of the 4
+above, and 1 of 5 in the 2026-11-25 acceptance session). On the build with the
+change there was no hang in 10 of 10 runs (in a model run): each reached a login,
+answered ping, read the disk and ran four CPUs under load. If the rate were
+unchanged at 3 in 9, ten clean runs would happen with probability about 1.7 %.
+Ten clean runs are therefore evidence against an unchanged rate, not proof
+that the rate is zero, and this page does not claim the hang is gone. That the
+clock difference causes the stop is *inferred*: RHEL 5.11 reached a login and
+passed the same checks with the difference present, and none of three traced
+runs without the change hung, so the trigger itself was not caught.
 
 The measurements below are of earlier builds of this machine. The first nine
 runs were on the IX-brick commit before its ``+0x38`` interrupt steering
