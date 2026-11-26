@@ -81,3 +81,73 @@ SHub uses it for the purge registers that Linux's global purge stores to
 - A ``ps`` below 12 purges 4 KiB, and ``ps`` is masked to 6 bits so 64 purges
   4 KiB. The SDM lets unimplemented sizes under- or over-purge, so this is an
   *approximation*.
+
+.. _ia64-gdbstub:
+
+Debugging with gdb
+------------------
+
+``-gdb`` and ``-S`` work as on other targets. The stub sends no target
+description, so gdb needs ``set architecture ia64-elf64`` before it connects.
+The target is little-endian. ``gdb-multiarch`` 16.3 attached with these
+settings to an Altix 350 PROM boot and read registers (in a model run).
+
+The ``g`` packet is 4720 bytes (9440 hex digits) for 462 registers, each in the
+target's byte order (in a model run, ``tests/qtest/ia64-gdb-test.c``). The stub's
+source says the layout follows GDB's ``regformats/reg-ia64.dat``; it has not
+been compared with that file here (*software expectation*).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Registers
+     - Count and size
+     - Packet offset
+   * - ``r0``-``r127``
+     - 128 of 8 bytes
+     - 0
+   * - ``f0``-``f127``
+     - 128 of 16 bytes
+     - 1024
+   * - ``p0``-``p63``
+     - 64 of 8 bytes, 0 or 1
+     - 3072
+   * - ``b0``-``b7``
+     - 8 of 8 bytes
+     - 3584
+   * - ``vfp``, ``vrap``
+     - 2 of 8 bytes
+     - 3648
+   * - predicate word, IP, PSR, CFM
+     - 4 of 8 bytes
+     - 3664
+   * - ``ar0``-``ar127``
+     - 128 of 8 bytes
+     - 3696
+
+- The offsets and sizes in the table are the ones the stub sent in a model run. A floating-point register
+  takes 16 bytes on the wire: the 64-bit significand first, then the 17-bit
+  exponent and sign. Only 82 bits are architectural. ``f0`` reads as +0.0
+  and ``f1`` as +1.0 (in a model run).
+- ``vfp`` and ``vrap`` read as zero: the stub leaves them to gdb
+  (in a model run).
+- ``p0``-``p63`` are the predicate bits and the predicate word packs the same
+  bits. The two agree with the monitor with the rotating base at zero
+  (in a model run); with a non-zero base the mapping is the stub's own and was
+  not tested (*unknown*).
+- IP reads as the address the monitor shows (in a model run). CFM reads
+  ``sof=96`` after reset, which Itanium 2 hardware developer's manual
+  251109-001 table 5-6 gives as the reset value (*established*, for the
+  processor; in a model run, for the stub).
+- Writing a ``g`` packet back unchanged with ``G`` succeeds and changes
+  nothing (in a model run).
+
+At one stop in an Altix 350 PROM boot, gdb's ``info registers``, the raw ``g``
+packet and the monitor's ``info registers`` agreed on IP, PSR, CFM, ``ar.pfs``,
+``ar.bsp``, ``ar.bspstore``, ``r1``-``r4``, ``b0`` and the predicate word
+(in a model run). gdb's own ``r32`` and up differed from the packet and the
+monitor. The cause is unknown: gdb may read stacked registers from the
+register-stack backing store while the stub sends the flat array. Comparing the
+backing store at ``ar.bspstore`` with both would settle it (*unknown*).
+
+A gdb disconnect resumes the guest (in a model run).

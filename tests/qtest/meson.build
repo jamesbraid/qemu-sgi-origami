@@ -405,7 +405,7 @@ sgi_pic_qtests = \
     config_all_devices.has_key('CONFIG_PCI_BRIDGE')) or
    config_all_devices.has_key('CONFIG_ALTIX350') ? ['sgi-pic-test'] : [])
 
-qtests_ia64 = ['ia64-cpu-test'] + sgi_pic_qtests + \
+qtests_ia64 = ['ia64-cpu-test', 'ia64-gdb-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX350') ?
    ['sgi-altix350-test', 'sgi-altix350-multimodule-test', 'sgi-shub-test',
     'sgi-shub2-test', 'sgi-sn2-node-test', 'sgi-nl4-router-test',
