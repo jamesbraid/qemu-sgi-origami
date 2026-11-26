@@ -221,6 +221,19 @@ DEVICES = {
 _ICOUNT_SHIFTS = list(range(11))
 
 
+def check_clock_record(machine_name: str, record: dict) -> None:
+    """Refuse a default-icount-sleep that is not a bool or that is true
+    without a default shift the machine can run with."""
+    sleep = record.get("default-icount-sleep", False)
+    if not isinstance(sleep, bool):
+        raise ValueError(f"{machine_name}: default-icount-sleep is not a bool")
+    shift = record.get("default-icount-shift")
+    if sleep and (shift is None or shift not in record["icount-shifts"]):
+        raise ValueError(
+            f"{machine_name}: default-icount-sleep needs a "
+            "default-icount-shift the machine can run with")
+
+
 def clock_record(machine_name: str) -> dict:
     """How a launch of @machine_name may choose the guest's time. The O2
     is accepted only at shift 3 (its identity chip and ec0 fail
@@ -232,8 +245,16 @@ def clock_record(machine_name: str) -> dict:
     Altix 330, 3300, 4700 and the Prism. The Magnum lists none either but
     boots on either clock. The Indigo's PROM rejects a speed-test loop under
     20 timer ticks; shift 5 is the nearest shift above that
-    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock). The O2 without counting also turns on timer-cpu-time, which its
-    identity chip needs on a loaded host."""
+    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock). It also holds the guest
+    to real time, since IRIX's idle loop never halts an R4000 and the guest
+    clock would otherwise run ahead of the host. The O2 without counting also
+    turns on timer-cpu-time, which its identity chip needs on a loaded host."""
+    record = _clock_fields(machine_name)
+    check_clock_record(machine_name, record)
+    return record
+
+
+def _clock_fields(machine_name: str) -> dict:
     if machine_name in ("altix330", "altix350", "altix3000", "altix4700",
                         "prism"):
         return {"icount-shifts": [], "icount-off": True,
@@ -244,8 +265,9 @@ def clock_record(machine_name: str) -> dict:
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
     if machine_name == "indigo-r4000":
-        return {"default-icount-shift": 5, "icount-shifts": [5],
-                "icount-off": True, "default-rtc": "vm", "rtc": ["vm"],
+        return {"default-icount-shift": 5, "default-icount-sleep": True,
+                "icount-shifts": [5], "icount-off": True,
+                "default-rtc": "vm", "rtc": ["vm"],
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
         return {"default-icount-shift": 3, "icount-shifts": [3],

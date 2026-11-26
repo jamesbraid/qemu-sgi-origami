@@ -2757,6 +2757,12 @@
 # @default-icount-shift: the shift a launch uses when none is asked;
 #     absent for counting off
 #
+# @default-icount-sleep: whether a launch that names no counting
+#     options passes ``align=on,sleep=on`` with the default shift,
+#     which holds the guest's time to the host's; absent means false
+#     (``align=off,sleep=off``).  Needs @default-icount-shift.  QEMU
+#     refuses ``align=on`` with ``sleep=off``, so the two go together
+#
 # @icount-shifts: the shifts a launch may ask for
 #
 # @icount-off: whether a launch may run without counting
@@ -2776,6 +2782,7 @@
 ##
 { 'struct': 'SGIModelClock',
   'data': { '*default-icount-shift': 'uint32',
+            '*default-icount-sleep': 'bool',
             'icount-shifts': ['uint32'],
             'icount-off': 'bool',
             '*icount-off-setting': 'str',

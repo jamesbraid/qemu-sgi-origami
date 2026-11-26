@@ -49,6 +49,11 @@ The catalogue lists the board's two serial connectors as lines:
 them with ``-serial chardev:serial_1`` and ``-serial chardev:serial_2``,
 in that order, and with ``-serial none`` the PROM prints nowhere.
 
+The PROM times its speed loop against instruction counting, so a launch from
+the catalogue also passes ``-icount shift=5,align=on,sleep=on -rtc clock=vm``,
+which holds the guest's time to the wall clock; ``-icount shift=5,sleep=off``
+is the fast opt-out (:ref:`sgi-ip20-clock`).
+
 Disks and a CD-ROM go on the SCSI controller's bus, ``scsi.0``. The PROM
 boots an IRIX 4.0.5 CD-ROM only with 512-byte blocks::
 

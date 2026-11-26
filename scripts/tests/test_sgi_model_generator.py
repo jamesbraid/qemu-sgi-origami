@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "ad9b19f883ce429096e7a79f896c19adf4a0c514077637a9e1b51417afd542ac"
+    "397fc8428571ac63d7329189dc68b18f07da9097725eaf75396db119b0c10a2f"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -47,7 +47,7 @@ from sgi_model.model_validation import discover_model_paths, load_checked_system
 from sgi_model.system_model import _layer
 from sgi_model.registry import (
     IMPLEMENTED_COMPOSITIONS, IMPLEMENTED_TOPOLOGIES, PLANNED_PRODUCTS,
-    PRODUCT_NAMES, REFERENCE_TOPOLOGIES,
+    PRODUCT_NAMES, REFERENCE_TOPOLOGIES, check_clock_record, clock_record,
 )
 
 
@@ -879,6 +879,32 @@ class StorageTests(unittest.TestCase):
                         item["name"] for item in row["settings"]])
                 else:
                     self.assertNotIn("icount-off-setting", row["clock"])
+
+    def test_only_the_indigo_holds_the_guest_to_real_time(self):
+        """default-icount-sleep is optional and absent means false: only
+        the Indigo names it."""
+        catalogue = json.loads(_rendered()[
+            "hw/mips/sgi/sgi-machines.json"])
+        for row in catalogue["offerings"]:
+            with self.subTest(offering=row["id"]):
+                self.assertEqual(
+                    row["clock"].get("default-icount-sleep"),
+                    True if row["product"] == "indigo-r4000" else None)
+
+    def test_default_icount_sleep_needs_a_default_shift(self):
+        for machine in ("indigo-r4000", "o2", "octane", "altix350"):
+            check_clock_record(machine, clock_record(machine))
+        base = clock_record("octane")
+        with self.assertRaisesRegex(ValueError, "default-icount-shift"):
+            check_clock_record("octane", {**base, "default-icount-sleep": True})
+        with self.assertRaisesRegex(ValueError, "default-icount-shift"):
+            check_clock_record("altix350", {
+                **clock_record("altix350"), "default-icount-sleep": True})
+        check_clock_record("octane", {**base, "default-icount-shift": 3,
+                                      "default-icount-sleep": True})
+        with self.assertRaisesRegex(ValueError, "default-icount-sleep"):
+            check_clock_record("octane", {**base, "default-icount-shift": 3,
+                                          "default-icount-sleep": 1})
 
     def test_octane_second_serial_port_is_a_backed_line(self):
         """Both Octane products fit IOC3 serial port B and the machine
