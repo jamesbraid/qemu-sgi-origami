@@ -174,6 +174,43 @@ static void test_half_publication(const void *opaque)
     qtest_quit(qts);
 }
 
+static void test_word_iommu(const void *opaque)
+{
+    unsigned page = GPOINTER_TO_UINT(opaque);
+    uint64_t target = SGI_DMA_WORD_TEST_DEVICE_BASE +
+                      SGI_DMA_WORD_TEST_IOMMU_BASE +
+                      page * SGI_DMA_WORD_TEST_IOMMU_PAGE +
+                      SGI_DMA_WORD_TEST_COUNTER;
+    uint8_t before[0x2000], after[0x2000];
+    QTestState *qts = qtest_init("-M none -cpu R14000 "
+                                "-device sgi-dma-word-test,iommu=on");
+    unsigned i;
+
+    for (i = 0; i < sizeof(before); i++) {
+        before[i] = (i * 53 + 17) & 0xff;
+    }
+    qtest_memwrite(qts, SGI_DMA_WORD_TEST_BACKING, before, sizeof(before));
+    qtest_writel(qts, SGI_DMA_WORD_TEST_CONTROL + SGI_DMA_WORD_TEST_ADDR_HIGH,
+                 target >> 32);
+    qtest_writel(qts, SGI_DMA_WORD_TEST_CONTROL + SGI_DMA_WORD_TEST_ADDR_LOW,
+                 target);
+    qtest_writel(qts, SGI_DMA_WORD_TEST_CONTROL + SGI_DMA_WORD_TEST_VALUE,
+                 0x91a2b3c4);
+    qtest_writel(qts, SGI_DMA_WORD_TEST_CONTROL + SGI_DMA_WORD_TEST_GO, 1);
+    qtest_memread(qts, SGI_DMA_WORD_TEST_BACKING, after, sizeof(after));
+    if (page == SGI_DMA_WORD_TEST_IOMMU_PASS) {
+        stl_be_p(before + SGI_DMA_WORD_TEST_COUNTER, 0x91a2b3c4);
+        g_assert_cmpuint(qtest_readl(qts, SGI_DMA_WORD_TEST_CONTROL +
+                                    SGI_DMA_WORD_TEST_RESULT), ==, 0);
+    } else {
+        g_assert_cmpuint(qtest_readl(qts, SGI_DMA_WORD_TEST_CONTROL +
+                                    SGI_DMA_WORD_TEST_RESULT),
+                         ==, SGI_FAIL_BUS);
+    }
+    g_assert_cmpmem(after, sizeof(after), before, sizeof(before));
+    qtest_quit(qts);
+}
+
 static QTestState *query_test_init(void)
 {
     QTestState *qts = qtest_init("-M none -cpu R14000 "
@@ -1460,6 +1497,9 @@ int main(int argc, char **argv)
         "writable", "readonly", "split-readonly", "short", "mmio",
         "split-backing", "unaligned-host",
     };
+    static const char *iommu_names[] = {
+        "pass-through", "write-denied", "readonly-leaf",
+    };
     unsigned i;
 
     g_test_init(&argc, &argv, NULL);
@@ -1467,6 +1507,12 @@ int main(int argc, char **argv)
         g_autofree char *name = g_strdup_printf("/sgi-dma-word/real-memory/%s",
                                                names[i]);
         qtest_add_data_func(name, GUINT_TO_POINTER(i), test_word_mapping);
+    }
+    for (i = 0; i < ARRAY_SIZE(iommu_names); i++) {
+        g_autofree char *name = g_strdup_printf("/sgi-dma-word/iommu/%s",
+                                               iommu_names[i]);
+
+        qtest_add_data_func(name, GUINT_TO_POINTER(i), test_word_iommu);
     }
     for (i = 0; i < 8; i++) {
         g_autofree char *name = g_strdup_printf("/sgi-dma-word/ordinary/%u", i);

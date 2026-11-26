@@ -15,10 +15,18 @@
 #define TYPE_SGI_DMA_WORD_TEST "sgi-dma-word-test"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIWordTestState, SGI_DMA_WORD_TEST)
 
+#define TYPE_SGI_WORD_IOMMU "sgi-word-iommu-memory-region"
+
 struct SGIWordTestState {
     DeviceState parent_obj;
     SysBusDevice *odyssey;
     bool native;
+    bool iommu_on;
+    IOMMUMemoryRegion iommu;
+    MemoryRegion final_root;
+    MemoryRegion final_writable;
+    MemoryRegion final_readonly;
+    AddressSpace final_as;
     MemoryRegion native_exposed;
     MemoryRegion control;
     MemoryRegion irq_sink;
@@ -48,6 +56,52 @@ struct SGIWordTestState {
     uint32_t result;
     uint32_t mmio_reads;
     uint32_t mmio_writes;
+};
+
+/*
+ * Page 0 maps writable RAM, page 1 grants read only, page 2 grants
+ * read-write onto a read-only alias in the final address space.
+ */
+static IOMMUTLBEntry word_iommu_translate(IOMMUMemoryRegion *iommu,
+                                          hwaddr addr, IOMMUAccessFlags flag,
+                                          int iommu_idx)
+{
+    SGIWordTestState *s = container_of(iommu, SGIWordTestState, iommu);
+    hwaddr page = addr / SGI_DMA_WORD_TEST_IOMMU_PAGE;
+    IOMMUTLBEntry entry = {
+        .target_as = &s->final_as,
+        .translated_addr = SGI_DMA_WORD_TEST_FINAL_RW,
+        .iova = addr & ~(hwaddr)(SGI_DMA_WORD_TEST_IOMMU_PAGE - 1),
+        .addr_mask = SGI_DMA_WORD_TEST_IOMMU_PAGE - 1,
+        .perm = IOMMU_NONE,
+    };
+
+    switch (page) {
+    case SGI_DMA_WORD_TEST_IOMMU_PASS:
+        entry.perm = IOMMU_RW;
+        break;
+    case SGI_DMA_WORD_TEST_IOMMU_DENIED:
+        entry.perm = IOMMU_RO;
+        break;
+    case SGI_DMA_WORD_TEST_IOMMU_READONLY_LEAF:
+        entry.perm = IOMMU_RW;
+        entry.translated_addr = SGI_DMA_WORD_TEST_FINAL_RO;
+        break;
+    }
+    return entry;
+}
+
+static void word_iommu_class_init(ObjectClass *klass, const void *data)
+{
+    IOMMUMemoryRegionClass *imrc = IOMMU_MEMORY_REGION_CLASS(klass);
+
+    imrc->translate = word_iommu_translate;
+}
+
+static const TypeInfo word_iommu_info = {
+    .name = TYPE_SGI_WORD_IOMMU,
+    .parent = TYPE_IOMMU_MEMORY_REGION,
+    .class_init = word_iommu_class_init,
 };
 
 static bool word_test_compose(void *opaque, uint64_t addr, hwaddr *out)
@@ -296,6 +350,27 @@ static void word_test_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion_overlap(
         &s->root, SGI_DMA_WORD_TEST_MMIO * SGI_DMA_WORD_TEST_STRIDE +
         SGI_DMA_WORD_TEST_COUNTER, &s->hostile, 1);
+    if (s->iommu_on) {
+        /* Final addresses are unmapped in the DMA root: a wrong-space miss. */
+        memory_region_init(&s->final_root, OBJECT(s), "sgi-word-final",
+                           SGI_DMA_WORD_TEST_FINAL_SIZE);
+        memory_region_init_alias(&s->final_writable, OBJECT(s),
+                                 "sgi-word-final-rw", &s->backing, 0, 0x2000);
+        memory_region_init_alias(&s->final_readonly, OBJECT(s),
+                                 "sgi-word-final-ro", &s->backing, 0, 0x2000);
+        memory_region_set_readonly(&s->final_readonly, true);
+        memory_region_add_subregion(&s->final_root, SGI_DMA_WORD_TEST_FINAL_RW,
+                                    &s->final_writable);
+        memory_region_add_subregion(&s->final_root, SGI_DMA_WORD_TEST_FINAL_RO,
+                                    &s->final_readonly);
+        address_space_init(&s->final_as, &s->final_root, "sgi-word-final-as");
+        memory_region_init_iommu(&s->iommu, sizeof(s->iommu),
+                                 TYPE_SGI_WORD_IOMMU, OBJECT(s),
+                                 "sgi-word-iommu",
+                                 3 * SGI_DMA_WORD_TEST_IOMMU_PAGE);
+        memory_region_add_subregion(&s->root, SGI_DMA_WORD_TEST_IOMMU_BASE,
+                                    MEMORY_REGION(&s->iommu));
+    }
     if (s->native) {
         s->odyssey = SYS_BUS_DEVICE(qdev_new("sgi-odyssey"));
         object_property_set_uint(OBJECT(s->odyssey), "module", 0, &error_abort);
@@ -354,10 +429,14 @@ static void word_test_unrealize(DeviceState *dev)
         object_unref(OBJECT(s->odyssey));
     }
     address_space_destroy(&s->as);
+    if (s->iommu_on) {
+        address_space_destroy(&s->final_as);
+    }
 }
 
 static const Property word_test_properties[] = {
     DEFINE_PROP_BOOL("native", SGIWordTestState, native, false),
+    DEFINE_PROP_BOOL("iommu", SGIWordTestState, iommu_on, false),
 };
 
 static void word_test_class_init(ObjectClass *klass, const void *data)
@@ -379,6 +458,7 @@ static const TypeInfo word_test_info = {
 static void word_test_register_types(void)
 {
     type_register_static(&word_test_info);
+    type_register_static(&word_iommu_info);
 }
 
 type_init(word_test_register_types)
