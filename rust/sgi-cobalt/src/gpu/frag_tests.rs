@@ -274,7 +274,7 @@ fn the_sixteen_bit_pixel_layout_is_exact() {
 }
 
 /// `scene` through the engine with `gpu`, as `run_cpu` runs the reference.
-fn run_gpu(scene: &Scene, gpu: Gpu3d) -> (Memory, Stats, Gpu3d) {
+pub(super) fn run_gpu(scene: &Scene, gpu: Gpu3d) -> (Memory, Stats, Gpu3d) {
     let mut mem = scene.memory.clone();
     let mut e = Engine::new();
     e.gpu = Some(Box::new(gpu));
@@ -292,7 +292,7 @@ fn run_gpu(scene: &Scene, gpu: Gpu3d) -> (Memory, Stats, Gpu3d) {
 
 /// What a run logged, by message: the lines the model prints once, and
 /// whether a draw left the tiles (which the GPU logs once a batch).
-fn notes(m: &Memory) -> (Vec<String>, bool) {
+pub(super) fn notes(m: &Memory) -> (Vec<String>, bool) {
     let tiles = |s: &str| s.contains("outside the buffer's tiles");
     let mut once: Vec<String> = m
         .log
@@ -306,7 +306,7 @@ fn notes(m: &Memory) -> (Vec<String>, bool) {
 }
 
 /// Both ways, every word and every note equal; returns what the GPU drew.
-fn same_scene(scene: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
+pub(super) fn same_scene(scene: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
     let cpu = run_cpu(scene);
     let (got, stats, gpu) = run_gpu(scene, gpu);
     let d = compare(&cpu, &got);
