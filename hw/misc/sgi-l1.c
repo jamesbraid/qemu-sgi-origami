@@ -5949,11 +5949,13 @@ static bool l1_frame_state_valid(void *opaque, int version_id);
 static int l1_post_load(void *opaque, int version_id)
 {
     SGIL1State *s = opaque;
+    /* An R-brick is powered up at realize, as an I-brick is. */
+    bool powered_brick = l1_is_iobrick(s) || l1_is_rbrick(s);
 
-    if ((!s->profile->compute_services && !l1_is_iobrick(s) &&
+    if ((!s->profile->compute_services && !powered_brick &&
          (s->node_power || s->power_up_pending || s->power_down_pending ||
           s->console_mode || s->escaped)) ||
-        (l1_is_iobrick(s) &&
+        (powered_brick &&
          (s->power_up_pending || s->power_down_pending ||
           s->console_mode || s->escaped)) ||
         (!s->profile->o3k &&

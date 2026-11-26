@@ -108,7 +108,10 @@ slow_qtests = {
   'sgi-sonic-hdsp-test-exact-workers': 1320,
   'sgi-mgras-board-test': 670,
   'sgi-mgras-migration-test': 150,
-  'sgi-migration-roundtrip-test': 480,
+  # About 250 s with the Origin 3000 cases, up to 335 s on a loaded host;
+  # 174 s when every QEMU start parsed the whole catalogue, at load 30 to
+  # 47, 2026-11-25.
+  'sgi-migration-roundtrip-test': 1000,
   # Both were killed at the 60 s default in loaded CI full runs, 2026-11-20,
   # with the DMA group at 54 s in another; twice the default.
   # Killed again at 120 s in runs 20870, 21544 and 21558 (60 runs passed in
