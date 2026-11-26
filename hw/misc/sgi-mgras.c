@@ -33,6 +33,7 @@
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "system/address-spaces.h"
+#include "system/qtest.h"
 #include "system/runstate.h"
 #include "ui/console.h"
 #include "sgi_mgras.h"
@@ -2572,6 +2573,33 @@ static void mgras_test_get_display_pixel(Object *obj, Visitor *v,
     visit_type_uint32(v, name, &value, errp);
 }
 
+/* Host-only qtest: settle the worker so a read sees what the stores drew. */
+static void mgras_test_set_fence(Object *obj, Visitor *v, const char *name,
+                                 void *opaque, Error **errp)
+{
+    SGIMgrasState *s = SGI_MGRAS(obj);
+    Error *err = NULL;
+    bool on, ok = true;
+
+    if (!visit_type_bool(v, name, &on, errp)) {
+        return;
+    }
+    sgi_head_work_enter_work();
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        if (on) {
+            ok = sgi_engine_quiesce(s->engine, MGRAS_QUIESCE_NS, &err);
+        }
+        iris_engine_resume(s->engine);
+    }
+    sgi_head_work_leave();
+    if (!ok) {
+        error_propagate_prepend(errp, err, "x-test-device-fence: ");
+        return;
+    }
+    /* What the settled stores earned goes out now. */
+    mgras_pump(s);
+}
+
 /* Host-only: a replay reads the time spent inside the head's accesses. */
 static bool mgras_test_get_busy_timing(Object *obj, Error **errp)
 {
@@ -2655,6 +2683,10 @@ static void mgras_instance_init(Object *obj)
                              mgras_test_set_busy_timing);
     object_property_add(obj, "x-test-busy-ns", "uint64", NULL,
                         mgras_test_get_busy_ns, NULL, NULL, NULL);
+    if (qtest_driver()) {
+        object_property_add(obj, "x-test-device-fence", "bool", NULL, NULL,
+                            mgras_test_set_fence, NULL, NULL);
+    }
     object_property_add_bool(obj, "x-test-first-ack", mgras_test_get_first_ack,
                              NULL);
     object_property_add_bool(obj, "x-test-second-ack",
