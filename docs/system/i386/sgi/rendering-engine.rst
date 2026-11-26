@@ -965,6 +965,65 @@ it ends; anything else is a bus access. A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
 cargo and rustc 1.94 or newer: configure refuses the machine without it.
 
+GPU back end
+============
+
+The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
+adds a back end that draws 3D triangles with compute kernels on ``sgi-gpu-core``
+and stores the same words as the CPU reference above, on every adapter
+(*approximation*, as the reference itself is). Guest RAM stays the truth.
+The GPU holds a pool of 4 KB guest pages for the colour and depth buffers a
+batch draws into, and a table from page frame to pool slot (page frames below
+4 GB).
+
+The engine records each triangle the kernels support into a batch instead of
+rasterising it. The set-up that decides what is drawn (cull, winding, back
+colours, the 1/64 snap) is the CPU's. The kernels do the rest per pixel in
+integers: the top-left rule on exact 64-bit edge functions, the weights, depth
+in both formats, the scissor, the window clip and the colour store at 16 or 32
+bits. A batch closes, runs, and has the pages its kernels stored to written
+back to guest RAM:
+
+- at the end of every node walk, before the engine hands back the nodes whose
+  pixels the batch drew (a node is held until then, and a ring that comes
+  round to a held node closes the batch first), and before an interrupt cause
+  is posted;
+- before anything else draws into or reads the buffers: a point, line, 2D
+  operation, pixel transfer, clear, or a triangle the kernels do not support;
+- when a table entry or descriptor the batch reads is rewritten, when it
+  holds 4096 triangles or 256 distinct states, or when its pages would not
+  fit the pool.
+
+Triangles the kernels do not support run on the CPU against guest RAM, in
+order: a fragment stage beyond the depth test and the colour store (texture,
+fog, colour sum, alpha test, blend, logic operation, colour mask, stencil), polygon offset,
+dither, polygon stipple, an 8-bit or flat (linear) colour buffer, a flat depth
+buffer, a descriptor or format that makes the CPU log something, and a
+triangle whose doubled area is 2^34 (1/64 pixel)\ :sup:`2` or more (about
+4 million pixels), whose weights need 128-bit products. Lit triangles do
+draw on the GPU: lighting is part of the CPU's vertex stage, so the kernels see
+only the colours.
+
+A pool page is reloaded from guest RAM when it is not in the pool or the guest
+may have changed it since. The engine notes its own stores to guest RAM, and
+the shell reports the CPU's through the ``CpuWrites`` interface in
+``src/gpu/mod.rs``; until the shell reports them every page is taken as
+changed, so a batch reloads what it draws into. A failure of the device drops
+the batch being run, logs it, and leaves later triangles to the CPU.
+
+A draw into pixels the guest's tables do not back is logged once a batch
+rather than once a triangle. Two buffers that share pages, or a draw whose
+pixels two triangles of a batch reach through different table entries of one
+page, are not modelled.
+
+Each added fragment stage needs: the stage's state in the kernel's per-state
+record (``Slot``) and its arithmetic in ``arch_prim`` for blend, logic
+operation and colour mask (a colour read before the store) and for stencil
+(the depth word's top byte is already read); the secondary colour and fog
+value in the per-triangle record for the colour sum and fog; and for texture,
+a sampler bind group, texture pages in the pool and perspective-correct
+coordinates.
+
 Trace and replay
 ================
 
@@ -1214,6 +1273,16 @@ queue. They also run the shared engine interface's conformance clauses and
 replay a recorded run through the interface and through the bare engine,
 which must store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace
 of a guest run, that test replays it the same way.
+With the ``gpu`` feature, tests run packet streams over the same guest RAM on
+the CPU path and the GPU path and compare every byte: shaded and flat
+triangles, both depth formats with every comparison, a cube, culled, clipped
+and unbacked triangles, scissor, window clip and origin, 16-bit colour, depth
+only, the CPU fallback in order with GPU triangles, a small pool, a full batch,
+a table entry rewritten between triangles, a ring of nodes, the pool kept
+current by the engine's own stores alone, and 200 random streams. Each of five changes
+to a kernel's text (edge rule, depth table, depth shift, colour packing, a
+rounding term) must fail the comparison. They need an adapter and skip
+without one (``COBALT_REQUIRE_GPU=1`` makes that a failure).
 The 3D path has pinning tests for coverage and the edge rule, snapping,
 shading, the viewport and matrix paths, depth in both formats and every
 comparison function, culling, rejects, the scissor and window clip, points
