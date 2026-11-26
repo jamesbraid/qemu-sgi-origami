@@ -955,7 +955,9 @@ over that library. It owns the six sysbus regions, the interrupt line, reset
 and the migration stream; the crate owns everything behind the window,
 including the trace. The engine runs inline: a register write does its work
 before it returns, and the engine reaches guest memory through the
-``dma-memory`` link on the calling thread. A machine with the Visual
+``dma-memory`` link on the calling thread. Plain RAM there is borrowed as host
+memory for the length of the call and the pages written are marked dirty when
+it ends; anything else is a bus access. A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
 cargo and rustc 1.94 or newer: configure refuses the machine without it.
 

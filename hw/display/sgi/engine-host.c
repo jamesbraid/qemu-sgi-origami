@@ -172,6 +172,42 @@ static int engine_ram_write(SGIEngineHostCtx *c, uint64_t addr,
     return 0;
 }
 
+/*
+ * Lend the writable RAM at addr to the engine, up to *len bytes, until it is
+ * unmapped. The borrow holds the memory region and the flat view, so it
+ * stays valid whatever the guest does to the memory map, and the engine's
+ * stores through it are plain host stores. NULL for anything but RAM.
+ */
+uint8_t *sgi_engine_host_ram_map(void *user, uint64_t addr, size_t *len,
+                                 void **token)
+{
+    SGIEngineHostCtx *c = user;
+    MemoryRegionCache *cache = g_new0(MemoryRegionCache, 1);
+    int64_t l;
+
+    RCU_READ_LOCK_GUARD();
+    l = engine_piece(cache, c->as, addr, *len);
+    if (!l) {
+        address_space_cache_destroy(cache);
+        g_free(cache);
+        return NULL;
+    }
+    *len = l;
+    *token = cache;
+    return cache->ptr;
+}
+
+void sgi_engine_host_ram_dirty(void *user, void *token, size_t off, size_t len)
+{
+    address_space_cache_invalidate(token, off, len);
+}
+
+void sgi_engine_host_ram_unmap(void *user, void *token)
+{
+    address_space_cache_destroy(token);
+    g_free(token);
+}
+
 static int host_ram_read(void *user, uint64_t addr, uint8_t *buf, size_t len,
                          uint32_t swap)
 {

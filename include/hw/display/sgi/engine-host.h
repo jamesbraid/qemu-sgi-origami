@@ -36,6 +36,21 @@ typedef struct SGIEngineHostCtx {
  */
 void sgi_engine_host_init(IrisEngineHost *host, SGIEngineHostCtx *ctx);
 
+/*
+ * A board whose engine copies a lot of guest RAM can lend it as host memory
+ * instead of one bus access per copy: set the board configuration's
+ * ram_map, ram_dirty and ram_unmap to these, with the host's user as their
+ * user. A borrow is made, written and ended on the calling thread inside
+ * one engine call. map lends up to *len bytes of writable RAM at a bus
+ * address and sets *len to what it lent; the engine reports the byte
+ * ranges it stored to with dirty before it ends the borrow with unmap.
+ */
+uint8_t *sgi_engine_host_ram_map(void *user, uint64_t addr, size_t *len,
+                                 void **token);
+void sgi_engine_host_ram_dirty(void *user, void *token, size_t off,
+                               size_t len);
+void sgi_engine_host_ram_unmap(void *user, void *token);
+
 /* Send the engine's log to QEMU's. Once a process, however many boards. */
 void sgi_engine_log_init(void);
 

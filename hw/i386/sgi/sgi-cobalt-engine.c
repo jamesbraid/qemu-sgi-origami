@@ -274,6 +274,9 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         },
         .trace_path = s->trace_path,
         .aperture_values = s->aperture_values,
+        .ram_map = sgi_engine_host_ram_map,
+        .ram_dirty = sgi_engine_host_ram_dirty,
+        .ram_unmap = sgi_engine_host_ram_unmap,
     };
     s->host = (SGIEngineHostCtx) {
         .as = &s->dma_as,
