@@ -18,11 +18,19 @@ doctest = false
 [features]
 # `tools/check-header`: cbindgen compares the C header with src/ffi.rs.
 header-check = ["dep:cbindgen"]
+# The GPU back end for 3D triangles (`gpu`) on sgi-gpu-core: off by default,
+# so the default build has no wgpu.
+gpu = ["dep:sgi-gpu-core", "dep:wgpu", "dep:bytemuck", "dep:parking_lot", "dep:pollster"]
 
 [dependencies]
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
 log = "0.4"
 cbindgen = { version = "0.29", optional = true, default-features = false }
+sgi-gpu-core = { path = "../../subprojects/sgi-engines/crates/sgi-gpu-core", default-features = false, optional = true }
+wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"], optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+parking_lot = { version = "0.12", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [dev-dependencies]
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", features = ["conformance", "fault-injection"] }

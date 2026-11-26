@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A 3D triangle as the kernel takes it: the CPU reference's set-up (cull,
+//! winding, back colours) done here in the same order, then the records.
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::draw::{corner, origin, surface};
+use crate::draw3d::{Win, WIN};
+use crate::engine::State;
+use crate::pixel::Depth;
+use crate::regs::{mode, TLB_ENTRIES};
+use crate::rendering_engine::{
+    color_format, depth_test, draw_mode as m, prim_mode, sz_format, tlb_desc,
+};
+
+// The `Win` layout `draw3d::window` writes.
+const COLOUR: usize = 3;
+const BACK: usize = 4;
+const VALID: usize = 7;
+const _: () = assert!(WIN == 11);
+
+/// Largest pixel coordinate drawn, as the CPU reference's `EDGE`.
+const EDGE: i64 = 4095;
+/// Doubled areas from here up need 128-bit products in the kernel.
+pub(super) const AREA_LIMIT: i64 = 1 << 34;
+
+/// State bits a triangle must not have for the kernel to draw it: each one
+/// is a fragment stage or a logged note the kernel does not have.
+const CPU_ONLY: u32 = mode::LOGIC_OP
+    | mode::COLOUR_TEST
+    | mode::COLOUR_MASK
+    | mode::TEXTURE
+    | mode::STENCIL_TEST
+    | mode::FOG
+    | mode::SECOND_COLOUR
+    | mode::BLEND
+    | mode::PIXEL_XFER
+    | mode::POLY_STIPPLE
+    | 1 << m::en_depth_offset::SHIFT
+    | 1 << m::en_dither::SHIFT;
+
+pub(super) const SMOOTH: u32 = 1;
+pub(super) const TEST: u32 = 2;
+pub(super) const WRITE: u32 = 4;
+pub(super) const COLOUR_ON: u32 = 8;
+
+/// One triangle, vertices in drawing order (`a`, `b`, `c` positive area),
+/// `repr(C)` as `Rec` in tri.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub(super) struct Rec {
+    pub xy: [i32; 6],
+    pub z: [u32; 3],
+    pub rgba: [u32; 3],
+    pub flat: u32,
+    pub area: [u32; 2],
+    pub slot: u32,
+}
+
+/// The state a triangle is drawn under, `Slot` in tri.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub(super) struct Slot {
+    pub flags: u32,
+    pub func: u32,
+    pub pad: [u32; 2],
+    /// First and last pixel of each axis: scissor, origin and the 4k edge.
+    pub bounds: [i32; 4],
+    /// The window clip's valid mask (bits 4:0), then five rectangles, last pixels included.
+    pub clip_valid: u32,
+    pub pad2: [u32; 3],
+    pub clip: [[i32; 4]; 5],
+}
+
+/// A buffer the batch draws into: its descriptor decoded and the pixel size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BufCfg {
+    pub id: u32,
+    pub word: u32,
+    pub first_slot: u32,
+    pub tiles_per_row: u32,
+    pub row_bytes: u32,
+    pub tile_bytes: u32,
+    pub bpp: u32,
+    /// Depth only: 1 for the 16-bit code, 2 for 24 bits.
+    pub fmt: u32,
+}
+
+impl BufCfg {
+    fn new(id: usize, word: u32, bpp: u32, fmt: u32) -> BufCfg {
+        BufCfg {
+            id: id as u32,
+            word,
+            first_slot: tlb_desc::offset::get(word),
+            tiles_per_row: tlb_desc::tiles_per_row::get(word),
+            row_bytes: if tlb_desc::tile_width::get(word) != 0 {
+                512
+            } else {
+                128
+            },
+            tile_bytes: 4096 << (2 * tlb_desc::page_size::get(word)),
+            bpp,
+            fmt,
+        }
+    }
+
+    /// Every page of byte columns `bx.0..=bx.1`, rows `y.0..=y.1` that the
+    /// table backs, as (table slot, table entry, page frame). A page holds
+    /// `4096 / row_bytes` whole rows, so an 8 by 8 pixel tile is on one page.
+    pub fn pages(
+        &self,
+        tlb: &[u64; TLB_ENTRIES],
+        bx: (u32, u32),
+        y: (u32, u32),
+        mut f: impl FnMut(usize, u64, u64),
+    ) {
+        let rows_per_page = 4096 / self.row_bytes;
+        let rows_per_tile = self.tile_bytes / self.row_bytes;
+        for tx in bx.0 / self.row_bytes..=bx.1 / self.row_bytes {
+            if tx >= self.tiles_per_row {
+                break;
+            }
+            for g in y.0 / rows_per_page..=y.1 / rows_per_page {
+                let row = g * rows_per_page;
+                let slot = self.first_slot + row / rows_per_tile * self.tiles_per_row + tx;
+                let Some(entry) = tlb.get(slot as usize) else {
+                    continue;
+                };
+                let at = u64::from(row % rows_per_tile) * u64::from(self.row_bytes);
+                f(
+                    slot as usize,
+                    entry & 0xff_ffff,
+                    (entry & 0xff_ffff) + (at >> 12),
+                );
+            }
+        }
+    }
+}
+
+/// What a triangle needs of the batch around it.
+pub(super) struct Draw {
+    pub rec: Rec,
+    pub slot: Slot,
+    pub colour: Option<BufCfg>,
+    pub depth: Option<BufCfg>,
+    /// First and last pixel of each axis the triangle can reach.
+    pub bbox: [i32; 4],
+}
+
+pub(super) enum Prepared {
+    /// Nothing to draw: culled, degenerate, off the buffer or no output.
+    Nothing,
+    /// The CPU reference draws it.
+    Cpu,
+    Draw(Box<Draw>),
+}
+
+struct V {
+    x: i64,
+    y: i64,
+    z: u32,
+    rgba: u32,
+}
+
+fn ceil64(v: i64) -> i64 {
+    -(-v).div_euclid(64)
+}
+
+/// The buffers the state draws into, or None where the CPU reference notes
+/// or logs something, or reaches memory the kernel does not.
+fn buffers(st: &State) -> Option<(Option<BufCfg>, Option<BufCfg>)> {
+    if st.mode & CPU_ONLY != 0 {
+        return None;
+    }
+    let f = st.colour_fmt;
+    let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
+        None
+    } else {
+        let bpp = match Depth::from_field(color_format::buf_depth::get(f))? {
+            Depth::B16 => 2,
+            Depth::B32 => 4,
+            Depth::B8 => return None,
+        };
+        let id = color_format::desc_id::get(f) as usize;
+        let s = surface(st, id, color_format::linear::get(f) != 0)?;
+        if s.is_flat() {
+            return None;
+        }
+        Some(BufCfg::new(id, st.desc[id] as u32, bpp, 0))
+    };
+    let depth = if st.mode & (mode::DEPTH_TEST | mode::DEPTH_WRITE) != 0 {
+        let w = st.depth_fmt;
+        let (fmt, bpp) = match w >> 29 {
+            1 => (1, 2),
+            6 => (2, 4),
+            _ => return None,
+        };
+        let id = sz_format::desc_id::get(w) as usize;
+        if surface(st, id, false)?.is_flat() {
+            return None;
+        }
+        Some(BufCfg::new(id, st.desc[id] as u32, bpp, fmt))
+    } else {
+        None
+    };
+    Some((colour, depth))
+}
+
+/// Replays `draw3d::triangle` up to its raster loop, then reports what the
+/// kernel needs. Every early return there is `Nothing` here, and every
+/// state it would log about is `Cpu`.
+pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
+    let vs = tri.map(|w| {
+        (w[VALID] == 1).then(|| V {
+            x: i64::from(w[0] as i32),
+            y: i64::from(w[1] as i32),
+            z: w[2],
+            rgba: w[COLOUR],
+        })
+    });
+    let [Some(mut v0), Some(mut v1), Some(mut v2)] = vs else {
+        return Prepared::Nothing;
+    };
+    let area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
+    if area == 0 {
+        return Prepared::Nothing;
+    }
+    let front = (area < 0) == (prim_mode::front_face::get(st.prim) != 0);
+    if prim_mode::cull_face::get(st.prim) & if front { 1 } else { 2 } != 0 {
+        return Prepared::Nothing;
+    }
+    if !front {
+        for (v, w) in [&mut v0, &mut v1, &mut v2].into_iter().zip(tri) {
+            v.rgba = w[BACK];
+        }
+    }
+    let flat = v2.rgba;
+    let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
+    let area = area.abs();
+    let Some((colour, depth)) = buffers(st) else {
+        return Prepared::Cpu;
+    };
+    if area >= AREA_LIMIT {
+        return Prepared::Cpu;
+    }
+    if colour.is_none() && depth.is_none() {
+        return Prepared::Nothing;
+    }
+    let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
+    let (ox, oy) = origin(st);
+    let bounds = [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from);
+    let bounds = [
+        bounds[0].max(0),
+        bounds[1].max(0),
+        bounds[2].min(EDGE),
+        bounds[3].min(EDGE),
+    ];
+    let xs = [a.x, b.x, c.x];
+    let ys = [a.y, b.y, c.y];
+    let reach = |v: &[i64; 3], lo: i64, hi: i64| {
+        (
+            ceil64(*v.iter().min().unwrap_or(&0)).max(lo),
+            v.iter().max().unwrap_or(&0).div_euclid(64).min(hi),
+        )
+    };
+    let (x0, x1) = reach(&xs, bounds[0], bounds[2]);
+    let (y0, y1) = reach(&ys, bounds[1], bounds[3]);
+    if x0 > x1 || y0 > y1 {
+        return Prepared::Nothing;
+    }
+    let mut flags = 0;
+    for (on, bit) in [
+        (st.mode & mode::SMOOTH != 0, SMOOTH),
+        (depth.is_some() && st.mode & mode::DEPTH_TEST != 0, TEST),
+        (depth.is_some() && st.mode & mode::DEPTH_WRITE != 0, WRITE),
+        (colour.is_some(), COLOUR_ON),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let mut clip = [[0; 4]; 5];
+    let valid = st.clip[0] >> 27;
+    for (j, r) in clip.iter_mut().enumerate() {
+        let (min, max) = (corner(st.clip[1 + 2 * j]), corner(st.clip[2 + 2 * j]));
+        *r = [min.0, min.1, max.0, max.1];
+    }
+    let rec = Rec {
+        xy: [a.x, a.y, b.x, b.y, c.x, c.y].map(|v| v as i32),
+        z: [a.z, b.z, c.z],
+        rgba: [a.rgba, b.rgba, c.rgba],
+        flat,
+        area: [area as u32, (area >> 32) as u32],
+        slot: 0,
+    };
+    let slot = Slot {
+        flags,
+        func: depth_test::func::get(st.depth_test),
+        bounds: bounds.map(|v| v as i32),
+        clip_valid: valid,
+        clip,
+        ..Slot::default()
+    };
+    Prepared::Draw(Box::new(Draw {
+        rec,
+        slot,
+        colour,
+        depth,
+        bbox: [x0, y0, x1, y1].map(|v| v as i32),
+    }))
+}

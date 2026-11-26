@@ -8,6 +8,8 @@ mod draw;
 mod draw3d;
 mod engine;
 pub mod ffi;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 mod light;
 mod mem;
 mod pixel;
