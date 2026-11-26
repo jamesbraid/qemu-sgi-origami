@@ -16,7 +16,13 @@ name = "sgi_gpu"
 crate-type = ["staticlib"]
 
 [dependencies]
-sgi-gpu-core = { path = "../sgi-gpu-core" }
+sgi-gpu-core = { path = "../../subprojects/sgi-engines/crates/sgi-gpu-core" }
+sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
+# test-hold: the VPro shell's qtests hold the board's next slice open.
+sgi-odyssey = { path = "../../subprojects/sgi-engines/crates/sgi-odyssey", features = ["test-hold"] }
+psitech-rad4 = { path = "../psitech-rad4" }
+sgi-kona = { path = "../../subprojects/sgi-engines/crates/sgi-kona" }
+sgi-mgras = { path = "../../subprojects/sgi-engines/crates/sgi-mgras" }
 wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"] }
 bytemuck = { version = "1", features = ["derive"] }
 parking_lot = "0.12"

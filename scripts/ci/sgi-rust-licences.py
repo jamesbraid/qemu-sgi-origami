@@ -31,15 +31,20 @@ SHIPPED = ('rust/sgi-gpu',)
 LICENCE_PREFIXES = ('LICENSE', 'LICENCE', 'COPYING', 'UNLICENSE')
 RULE = '=' * 80 + '\n'
 IRIS = 'git+https://github.com/jamesbraid/iris'
+# The engine crates, exported from iris by subprojects/sgi-engines.wrap.
+ENGINES = 'subprojects/sgi-engines'
 
 
 def lockfiles(root=SOURCE):
-    """Return the Cargo.lock files under root/rust, sorted."""
+    """Return the Cargo.lock files under root/rust and the engines wrap, sorted."""
     found = []
     for base, dirs, names in os.walk(root / 'rust'):
         dirs[:] = [d for d in dirs if d != 'target']
         if 'Cargo.lock' in names:
             found.append(Path(base) / 'Cargo.lock')
+    # The engine workspace, once meson has fetched its wrap.
+    if (root / ENGINES / 'Cargo.lock').exists():
+        found.append(root / ENGINES / 'Cargo.lock')
     return sorted(found)
 
 
@@ -52,6 +57,8 @@ def licence_files(package):
     if (package['source'] or '').startswith('git+') and 'checkouts' in parts:
         # checkouts/<repository>-<hash>/<revision>
         root = Path(*parts[:parts.index('checkouts') + 3])
+    elif directory.is_relative_to(SOURCE / ENGINES):
+        root = SOURCE / ENGINES
     walk = directory
     while True:
         files = sorted(p for p in walk.iterdir() if p.is_file() and
@@ -66,7 +73,9 @@ def first_party(package, root=SOURCE):
     exemption may skip: a path crate under rust/ or one from the iris repo."""
     source = package['source']
     if source is None:
-        return Path(package['manifest_path']).is_relative_to(root / 'rust')
+        manifest = Path(package['manifest_path'])
+        return (manifest.is_relative_to(root / 'rust') or
+                manifest.is_relative_to(root / ENGINES))
     return source.startswith((IRIS + '?', IRIS + '#'))
 
 

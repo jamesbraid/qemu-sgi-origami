@@ -1346,6 +1346,18 @@ if get_option('chd').allowed() and have_block
     error('CHD support needs a C++ compiler')
   endif
 endif
+# The engine crates come from the iris fork (subprojects/sgi-engines.wrap).
+# Without a fetch of it, =auto marks the GPU back end unavailable and =enabled fails.
+sgi_engines = not_found
+if have_sgi_gpu
+  sgi_engines_proj = subproject('sgi-engines', required: get_option('sgi_gpu'))
+  if sgi_engines_proj.found()
+    sgi_engines = sgi_engines_proj.get_variable('engines_inc')
+  else
+    have_sgi_gpu = false
+  endif
+endif
+
 # The Sonic HDSP's optional DSP JIT (subprojects/dsp56300.wrap), built by cargo.
 dsp56300_jit = not_found
 if get_option('dsp56300_jit').allowed() and have_system
@@ -3851,7 +3863,10 @@ if have_sgi_gpu
     build_always_stale: true,
     build_by_default: false)
   sgi_gpu_dep = declare_dependency(link_with: sgi_gpu_lib,
-                                   link_args: sgi_gpu_link)
+                                   link_args: sgi_gpu_link,
+                                   include_directories: [sgi_engines,
+                                     include_directories(
+                                       'rust/psitech-rad4/include')])
 endif
 stub_ss = ss.source_set()
 trace_ss = ss.source_set()

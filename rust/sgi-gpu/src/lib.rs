@@ -14,3 +14,11 @@ mod frame;
 mod frame_viewer_test;
 mod scanout;
 mod vpro;
+
+// The board engines' C entries link into this one static library, so a QEMU
+// binary has one copy of the Rust runtime and of the GPU layer.
+pub use sgi_engine::ffi as engine_ffi;
+pub use sgi_kona::ffi as kona_ffi;
+pub use sgi_mgras::ffi as mgras_ffi;
+pub use sgi_odyssey::ffi as vpro_ffi;
+pub use psitech_rad4::ffi as psitech_rad4_ffi;
