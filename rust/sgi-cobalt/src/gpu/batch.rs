@@ -9,9 +9,14 @@ use crate::regs::TLB_ENTRIES;
 
 const TRI: Fragment = Fragment::new("tri.wgsl", include_str!("shaders/tri.wgsl"));
 pub(super) const FRAG: Fragment = Fragment::new("frag.wgsl", include_str!("shaders/frag.wgsl"));
+pub(super) const BIG: Fragment = Fragment::new("big.wgsl", include_str!("shaders/big.wgsl"));
+const TEX: Fragment = Fragment::new("tex.wgsl", include_str!("shaders/tex.wgsl"));
+const XFER: Fragment = Fragment::new("xfer.wgsl", include_str!("shaders/xfer.wgsl"));
 
-/// Words of the board buffer ahead of the table: the colour and depth buffers' `BufCfg`.
-pub(super) const BOARD_HEAD: usize = 16;
+/// The board buffer: the colour and depth buffers' `BufCfg` (nine words
+/// each), then those of the 64 descriptors, then the translation table.
+pub(super) const BOARD_DESC: usize = 18;
+pub(super) const BOARD_HEAD: usize = BOARD_DESC + 64 * 9;
 
 pub(super) struct Kernels {
     pub pipelines: BatchPipelines,
@@ -47,29 +52,22 @@ impl Kernels {
                     entry(3, false),
                 ],
             });
-        let (mut tri, mut frag) = (TRI, FRAG);
+        let mut frags = [TRI, FRAG, BIG, TEX, XFER];
         if let Some((from, to)) = patch {
-            let leak = |f: Fragment| {
-                Fragment::new(
-                    f.name,
-                    Box::leak(f.text.replacen(from, to, 1).into_boxed_str()),
-                )
-            };
-            if TRI.text.contains(from) {
-                tri = leak(TRI);
-            } else if FRAG.text.contains(from) {
-                frag = leak(FRAG);
-            } else {
+            let Some(f) = frags.iter_mut().find(|f| f.text.contains(from)) else {
                 return Err(format!("the kernel has no {from:?} to patch"));
-            }
+            };
+            let text = Box::leak(f.text.replacen(from, to, 1).into_boxed_str());
+            *f = Fragment::new(f.name, text);
         }
+        let [tri, frag, big, tex, xfer] = frags;
         let pipelines = BatchPipelines::new(
             gpu,
             &ArchShaders {
                 label: "cobalt tri",
                 raster: &[tri],
                 bin_accept: None,
-                library: &[library::I64, library::WIDE, frag],
+                library: &[library::I64, library::WIDE, frag, big, tex, xfer],
                 defines: &[],
                 layouts: &[&layout],
             },

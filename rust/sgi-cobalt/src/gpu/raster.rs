@@ -4,6 +4,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use super::tex::{self, TexCfg};
+use super::xfer::XferCfg;
 use crate::draw::{corner, origin, surface};
 use crate::draw3d::{Win, WIN};
 use crate::engine::State;
@@ -20,6 +22,9 @@ const BACK: usize = 4;
 const SECOND: usize = 5;
 const FOG: usize = 6;
 const VALID: usize = 7;
+const S: usize = 8;
+const T: usize = 9;
+const W: usize = 10;
 const _: () = assert!(WIN == 11);
 
 /// Largest pixel coordinate drawn, as the CPU reference's `EDGE`.
@@ -29,8 +34,7 @@ pub(super) const AREA_LIMIT: i64 = 1 << 34;
 
 /// State bits a triangle must not have for the kernel to draw it: each one
 /// is a fragment stage or a logged note the kernel does not have.
-const CPU_ONLY: u32 = mode::TEXTURE
-    | mode::PIXEL_XFER
+const CPU_ONLY: u32 = mode::PIXEL_XFER
     | mode::POLY_STIPPLE
     | 1 << m::en_depth_offset::SHIFT
     | 1 << m::en_dither::SHIFT;
@@ -46,6 +50,17 @@ pub(super) const BLEND: u32 = 128;
 pub(super) const LOGIC: u32 = 256;
 pub(super) const MASK: u32 = 512;
 pub(super) const STENCIL: u32 = 1024;
+pub(super) const TEX: u32 = 2048;
+pub(super) const XFER: u32 = 4096;
+
+/// A vertex's 1/w in Q28 and texture coordinates in Q16, `TexV` in tri.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub(super) struct TexV {
+    pub q: [u32; 2],
+    pub s: i32,
+    pub t: i32,
+}
 
 /// One triangle, vertices in drawing order (`a`, `b`, `c` positive area),
 /// `repr(C)` as `Rec` in tri.wgsl.
@@ -62,6 +77,9 @@ pub(super) struct Rec {
     pub sec: [u32; 3],
     pub flat_sec: u32,
     pub fog: u32,
+    /// 1 for a transfer's line, whose `xy` are its end pixels.
+    pub kind: u32,
+    pub tex: [TexV; 3],
 }
 
 /// The state a triangle is drawn under, `Slot` in tri.wgsl.
@@ -88,11 +106,15 @@ pub(super) struct Slot {
     /// The stencil words.
     pub stencil: [u32; 2],
     pub pad3: [u32; 2],
+    pub tex: TexCfg,
+    pub xf: XferCfg,
+    pub pad4: [u32; 3],
 }
 
 const _: () = assert!(std::mem::size_of::<Slot>() % 16 == 0);
 
-/// A buffer the batch draws into: its descriptor decoded and the pixel size.
+/// A buffer descriptor decoded, with the pixel size: the buffers a batch
+/// draws into, and each descriptor a texture or transfer source reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct BufCfg {
     pub id: u32,
@@ -104,6 +126,16 @@ pub(super) struct BufCfg {
     pub bpp: u32,
     /// Depth only: 1 for the 16-bit code, 2 for 24 bits.
     pub fmt: u32,
+    /// A flat run of 2048-byte rows rather than tiles.
+    pub flat: u32,
+}
+
+/// What a textured triangle or a transfer reads besides the buffers it
+/// draws into: table slots, entries and page frames, and descriptors.
+#[derive(Default)]
+pub(super) struct Reads {
+    pub pages: Vec<(usize, u64, u64)>,
+    pub descs: Vec<(usize, BufCfg)>,
 }
 
 impl BufCfg {
@@ -121,12 +153,36 @@ impl BufCfg {
             tile_bytes: 4096 << (2 * tlb_desc::page_size::get(word)),
             bpp,
             fmt,
+            flat: 0,
         }
+    }
+
+    /// The descriptor `id` holds `word`, or None where the CPU cannot decode it.
+    pub fn of_desc(id: usize, word: u32) -> Option<BufCfg> {
+        (tlb_desc::page_size::get(word) <= 4).then(|| BufCfg {
+            flat: u32::from(tlb_desc::page_type::get(word) != 0),
+            ..BufCfg::new(id, word, 0, 0)
+        })
+    }
+
+    pub fn words(&self) -> [u32; 9] {
+        [
+            self.id,
+            self.word,
+            self.first_slot,
+            self.tiles_per_row,
+            self.row_bytes,
+            self.tile_bytes,
+            self.bpp,
+            self.fmt,
+            self.flat,
+        ]
     }
 
     /// Every page of byte columns `bx.0..=bx.1`, rows `y.0..=y.1` that the
     /// table backs, as (table slot, table entry, page frame). A page holds
     /// `4096 / row_bytes` whole rows, so an 8 by 8 pixel tile is on one page.
+    /// A flat buffer's rows are 2048 bytes apart, one after the other.
     pub fn pages(
         &self,
         tlb: &[u64; TLB_ENTRIES],
@@ -134,13 +190,31 @@ impl BufCfg {
         y: (u32, u32),
         mut f: impl FnMut(usize, u64, u64),
     ) {
+        let tile = u64::from(self.tile_bytes);
+        if self.flat != 0 {
+            let at = |row: u32, x: u32| u64::from(row) * 2048 + u64::from(x);
+            for page in at(y.0, bx.0) >> 12..=at(y.1, bx.1) >> 12 {
+                let slot = u64::from(self.first_slot) + (page << 12) / tile;
+                let Some(entry) = tlb.get(slot as usize) else {
+                    break;
+                };
+                f(
+                    slot as usize,
+                    entry & 0xff_ffff,
+                    (entry & 0xff_ffff) + (((page << 12) % tile) >> 12),
+                );
+            }
+            return;
+        }
         let rows_per_page = 4096 / self.row_bytes;
         let rows_per_tile = self.tile_bytes / self.row_bytes;
+        // Tile rows past the table's end back nothing.
+        let last = (TLB_ENTRIES as u32 / self.tiles_per_row.max(1) + 1) * (self.tile_bytes / 4096);
         for tx in bx.0 / self.row_bytes..=bx.1 / self.row_bytes {
             if tx >= self.tiles_per_row {
                 break;
             }
-            for g in y.0 / rows_per_page..=y.1 / rows_per_page {
+            for g in y.0 / rows_per_page..=(y.1 / rows_per_page).min(last) {
                 let row = g * rows_per_page;
                 let slot = self.first_slot + row / rows_per_tile * self.tiles_per_row + tx;
                 let Some(entry) = tlb.get(slot as usize) else {
@@ -165,6 +239,9 @@ pub(super) struct Draw {
     pub depth: Option<BufCfg>,
     /// First and last pixel of each axis the triangle can reach.
     pub bbox: [i32; 4],
+    /// The sampler's state, or what a transfer reads.
+    pub tex: Option<TexCfg>,
+    pub reads: Option<Reads>,
 }
 
 pub(super) enum Prepared {
@@ -182,6 +259,7 @@ struct V {
     rgba: u32,
     sec: u32,
     fog: u32,
+    tex: TexV,
 }
 
 fn ceil64(v: i64) -> i64 {
@@ -243,6 +321,16 @@ fn buffers(st: &State) -> Option<(Option<BufCfg>, Option<BufCfg>)> {
 /// kernel needs. Every early return there is `Nothing` here, and every
 /// state it would log about is `Cpu`.
 pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
+    // The CPU logs a texture state it cannot sample and draws untextured.
+    let tex = if st.mode & mode::TEXTURE != 0 {
+        match tex::config(st) {
+            Some(c) => Some(c),
+            None => return Prepared::Cpu,
+        }
+    } else {
+        None
+    };
+    let textured = tex.is_some();
     let vs = tri.map(|w| {
         (w[VALID] == 1).then(|| V {
             x: i64::from(w[0] as i32),
@@ -251,6 +339,11 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
             rgba: w[COLOUR],
             sec: w[SECOND],
             fog: w[FOG],
+            tex: if textured {
+                tex::vertex(w[S], w[T], w[W])
+            } else {
+                TexV::default()
+            },
         })
     });
     let [Some(mut v0), Some(mut v1), Some(mut v2)] = vs else {
@@ -279,7 +372,12 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         return Prepared::Cpu;
     }
     if colour.is_none() && depth.is_none() {
-        return Prepared::Nothing;
+        // The CPU still samples, and logs a texel nothing backs.
+        return if textured {
+            Prepared::Cpu
+        } else {
+            Prepared::Nothing
+        };
     }
     let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
     let (ox, oy) = origin(st);
@@ -319,6 +417,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         (colour.is_some() && logic, LOGIC),
         (colour.is_some() && on(mode::COLOUR_MASK), MASK),
         (depth.is_some() && on(mode::STENCIL_TEST), STENCIL),
+        (textured, TEX),
     ];
     let flags = stages
         .iter()
@@ -341,6 +440,8 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         sec: [a.sec, b.sec, c.sec],
         flat_sec,
         fog: (a.fog & 0xff) | (b.fog & 0xff) << 8 | (c.fog & 0xff) << 16,
+        kind: 0,
+        tex: [a.tex, b.tex, c.tex],
     };
     // State a stage is off for stays zero, so a stale register does not make a new slot.
     let key = st.key[0];
@@ -370,6 +471,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         },
         cmask: if has(MASK) { pixel(st.cmask) } else { 0 },
         stencil: if has(STENCIL) { st.stencil } else { [0; 2] },
+        tex: tex.unwrap_or_default(),
         ..Slot::default()
     };
     Prepared::Draw(Box::new(Draw {
@@ -378,5 +480,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         colour,
         depth,
         bbox: [x0, y0, x1, y1].map(|v| v as i32),
+        tex,
+        reads: None,
     }))
 }

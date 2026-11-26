@@ -4,10 +4,22 @@
 // depth, blend or logic operation, colour mask, store) over the page pool.
 // Every value is an integer; the weights and the divisions are exact on 64
 // bits, as the CPU reference's are on 128 (raster.rs keeps areas small enough).
-// Rec and Slot are `Rec` and `Slot` in raster.rs.
+// A textured triangle samples first (tex.wgsl) and a pixel transfer takes
+// the same tiles through xfer.wgsl. Rec and Slot are `Rec` and `Slot` in raster.rs.
 
 #include "wide.wgsl"
 #include "frag.wgsl"
+#include "tex.wgsl"
+#include "xfer.wgsl"
+
+// A vertex's 1/w in Q28 and texture coordinates in Q16; a transfer takes
+// only the coordinates.
+struct TexV {
+    q_lo: u32,
+    q_hi: u32,
+    s: i32,
+    t: i32,
+}
 
 struct Rec {
     x0: i32, y0: i32, x1: i32, y1: i32, x2: i32, y2: i32,
@@ -19,6 +31,11 @@ struct Rec {
     sec0: u32, sec1: u32, sec2: u32,
     flat_sec: u32,
     fog: u32,
+    // 1 for a transfer's line, whose x0, y0, x1, y1 are pixels.
+    kind: u32,
+    tex0: TexV,
+    tex1: TexV,
+    tex2: TexV,
 }
 
 struct Slot {
@@ -44,6 +61,11 @@ struct Slot {
     stencil_b: u32,
     pad5: u32,
     pad6: u32,
+    tex: TexState,
+    xf: XferState,
+    pad7: u32,
+    pad8: u32,
+    pad9: u32,
 }
 
 struct BufCfg {
@@ -55,11 +77,13 @@ struct BufCfg {
     tile_bytes: u32,
     bpp: u32,
     fmt: u32,
+    flat: u32,
 }
 
 struct Board {
     colour: BufCfg,
     depth: BufCfg,
+    descs: array<BufCfg, 64>,
     tlb: array<u32, 2048>,
 }
 
@@ -82,6 +106,8 @@ const BLEND: u32 = 128u;
 const LOGIC: u32 = 256u;
 const MASK: u32 = 512u;
 const STENCIL: u32 = 1024u;
+const TEX: u32 = 2048u;
+const XFER: u32 = 4096u;
 const NONE: u32 = 0xffffffffu;
 
 var<private> colour_at: u32;
@@ -90,23 +116,42 @@ var<private> colour_dirty: bool;
 var<private> depth_dirty: bool;
 var<workgroup> wg_dirty: atomic<u32>;
 
-// The pool byte address of pixel (px, py) in buffer `b`, NONE where the
+// The pool byte address of byte `xb` of row `py` of the buffer `b` names, as
+// `Surface::locate`: tiled, or a flat run of 2048-byte rows. NONE where the
 // descriptor's tiles, the table or the pool do not back it.
-fn locate(b: BufCfg, px: i32, py: i32) -> u32 {
+fn locate_cfg(b: BufCfg, flat: bool, xb: u32, py: u32) -> u32 {
     if b.row_bytes == 0u {
         return NONE;
     }
-    let xb = u32(px) * b.bpp;
-    let tx = xb / b.row_bytes;
-    if tx >= b.tiles_per_row {
-        return NONE;
+    var slot: u32;
+    var at: u32;
+    if flat {
+        if py >= 0x200000u {
+            return NONE;
+        }
+        let o = py * 2048u;
+        let offset = o + xb;
+        if offset < o {
+            return NONE;
+        }
+        slot = b.first_slot + offset / b.tile_bytes;
+        at = offset % b.tile_bytes;
+    } else {
+        let tx = xb / b.row_bytes;
+        if tx >= b.tiles_per_row {
+            return NONE;
+        }
+        let rows_per_tile = b.tile_bytes / b.row_bytes;
+        let tr = py / rows_per_tile;
+        if tr >= 2048u {
+            return NONE;
+        }
+        slot = b.first_slot + tr * b.tiles_per_row + tx;
+        at = (py % rows_per_tile) * b.row_bytes + xb % b.row_bytes;
     }
-    let rows_per_tile = b.tile_bytes / b.row_bytes;
-    let slot = b.first_slot + (u32(py) / rows_per_tile) * b.tiles_per_row + tx;
     if slot >= 2048u {
         return NONE;
     }
-    let at = (u32(py) % rows_per_tile) * b.row_bytes + xb % b.row_bytes;
     let pfn = (board.tlb[slot] & 0xffffffu) + (at >> 12u);
     if pfn >= 1048576u {
         return NONE;
@@ -118,10 +163,18 @@ fn locate(b: BufCfg, px: i32, py: i32) -> u32 {
     return (s - 1u) * 4096u + (at & 0xfffu);
 }
 
+// The pool byte address of pixel (px, py) in buffer `b`.
+fn locate(b: BufCfg, px: i32, py: i32) -> u32 {
+    return locate_cfg(b, b.flat != 0u, u32(px) * b.bpp, u32(py));
+}
+
 fn load_pixel(at: u32, bytes: u32) -> u32 {
     let w = atomicLoad(&pool[at >> 2u]);
     if bytes == 4u {
         return w;
+    }
+    if bytes == 1u {
+        return (w >> ((at & 3u) * 8u)) & 0xffu;
     }
     return (w >> ((at & 2u) * 8u)) & 0xffffu;
 }
@@ -131,9 +184,14 @@ fn store_pixel(at: u32, bytes: u32, v: u32) {
         atomicStore(&pool[at >> 2u], v);
         return;
     }
-    let sh = (at & 2u) * 8u;
-    atomicAnd(&pool[at >> 2u], ~(0xffffu << sh));
-    atomicOr(&pool[at >> 2u], (v & 0xffffu) << sh);
+    var m = 0xffffu;
+    var sh = (at & 2u) * 8u;
+    if bytes == 1u {
+        m = 0xffu;
+        sh = (at & 3u) * 8u;
+    }
+    atomicAnd(&pool[at >> 2u], ~(m << sh));
+    atomicOr(&pool[at >> 2u], (v & m) << sh);
 }
 
 fn arch_tile_begin(tile: u32, px: i32, py: i32, lane: u32) {
@@ -229,13 +287,16 @@ fn mean_byte(w: array<I64, 3>, c: array<u32, 3>, sh: u32, area: I64) -> u32 {
     return div_bits(num, u64_shl(area, 1u), 8u);
 }
 
-// The fragment's colour after the colour sum and fog.
-fn shade(r: Rec, s: Slot, w: array<I64, 3>, area: I64) -> u32 {
+// The fragment's colour after the texture environment, colour sum and fog.
+fn shade(r: Rec, s: Slot, w: array<I64, 3>, area: I64, texel: u32) -> u32 {
     var c = r.flat_rgba;
     if (s.flags & SMOOTH) != 0u {
         let v = array<u32, 3>(r.c0, r.c1, r.c2);
         c = (mean_byte(w, v, 24u, area) << 24u) | (mean_byte(w, v, 16u, area) << 16u)
             | (mean_byte(w, v, 8u, area) << 8u) | mean_byte(w, v, 0u, area);
+    }
+    if (s.flags & TEX) != 0u {
+        c = tex_env(s.tex, c, texel);
     }
     if (s.flags & SUM) != 0u {
         var sec = r.flat_sec;
@@ -252,6 +313,33 @@ fn shade(r: Rec, s: Slot, w: array<I64, 3>, area: I64) -> u32 {
         c = fog_blend(c, s.fog_colour, mean_byte(w, v, 0u, area));
     }
     return c;
+}
+
+// The texel of a textured triangle's pixel with weights `w`; a texel that
+// no page backs sets `tex_fault`.
+fn triangle_texel(r: Rec, s: Slot, w: array<I64, 3>) -> u32 {
+    // The weights one pixel along x and y: an edge function's step is the edge's
+    // delta times 64, and a vertex's weight is that of the edge opposite it.
+    let dx = array<I64, 3>(
+        i64_from_i32(-(r.y2 - r.y1) * 64),
+        i64_from_i32(-(r.y0 - r.y2) * 64),
+        i64_from_i32(-(r.y1 - r.y0) * 64),
+    );
+    let dy = array<I64, 3>(
+        i64_from_i32((r.x2 - r.x1) * 64),
+        i64_from_i32((r.x0 - r.x2) * 64),
+        i64_from_i32((r.x1 - r.x0) * 64),
+    );
+    let tv = array<TexV, 3>(r.tex0, r.tex1, r.tex2);
+    let q = array<I64, 3>(I64(tv[0].q_lo, tv[0].q_hi), I64(tv[1].q_lo, tv[1].q_hi), I64(tv[2].q_lo, tv[2].q_hi));
+    var ss = array<I64, 3>(I64(0u, 0u), I64(0u, 0u), I64(0u, 0u));
+    var tt = array<I64, 3>(I64(0u, 0u), I64(0u, 0u), I64(0u, 0u));
+    for (var i = 0u; i < 3u; i++) {
+        ss[i] = u64_shl(i64_from_i32(tv[i].s), s.tex.log2_s);
+        tt[i] = u64_shl(i64_from_i32(tv[i].t), s.tex.log2_t);
+    }
+    let c = tex_coords(s.tex, w, dx, dy, q, ss, tt);
+    return tex_sample(s.tex, c.u, c.v, c.has_lod, c.lod);
 }
 
 fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
@@ -272,6 +360,10 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
             return;
         }
     }
+    if (s.flags & XFER) != 0u && r.kind == 1u {
+        xfer_line(r, s, px, py);
+        return;
+    }
     let sx = px * 64;
     let sy = py * 64;
     if sx < min(r.x0, min(r.x1, r.x2)) || sx > max(r.x0, max(r.x1, r.x2)) || sy < min(r.y0, min(r.y1, r.y2)) || sy > max(r.y0, max(r.y1, r.y2)) {
@@ -286,16 +378,31 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     }
     let area = I64(r.area_lo, r.area_hi);
     let w = array<I64, 3>(e1, e2, e0);
+    if (s.flags & XFER) != 0u {
+        xfer_tri(r, s, w, area);
+        return;
+    }
     var n = i64_mul(w[0], I64(r.z0, 0u));
     n = i64_add(n, i64_mul(w[1], I64(r.z1, 0u)));
     n = i64_add(n, i64_mul(w[2], I64(r.z2, 0u)));
     let z = div_bits(n, area, 30u);
 
+    // A texel no page backs drops the pixel before any test, as the CPU's sample does.
+    var texel = 0u;
+    if (s.flags & TEX) != 0u {
+        tex_fault = false;
+        texel = triangle_texel(r, s, w);
+        if tex_fault {
+            atomicOr(&flags[0], 1u);
+            return;
+        }
+    }
+
     // The alpha test runs on the shaded colour before anything is stored.
     var rgba = 0u;
     var shaded = false;
     if (s.flags & ALPHA) != 0u {
-        rgba = shade(r, s, w, area);
+        rgba = shade(r, s, w, area, texel);
         shaded = true;
         if !compare(s.alpha_func, rgba & s.alpha_mask, s.alpha_ref) {
             return;
@@ -361,7 +468,7 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
         return;
     }
     if !shaded {
-        rgba = shade(r, s, w, area);
+        rgba = shade(r, s, w, area, texel);
     }
     let bpp = board.colour.bpp;
     var pixel = rgba;

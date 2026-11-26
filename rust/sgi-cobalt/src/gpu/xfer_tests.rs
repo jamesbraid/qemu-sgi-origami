@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Pixel transfers on the GPU: lines and triangles of a transfer through
+//! the back end and through `xfer.rs`, over the same state and memory. The
+//! engine hands a transfer to the back end through `Gpu3d::xfer_line` and
+//! `xfer_triangle`; these tests make those calls themselves, in the order
+//! the engine would, so what they check does not depend on that hook.
+
+use std::collections::BTreeSet;
+
+use super::frag_tests::notes;
+use super::tests::{adapter, new_gpu, Adapter};
+use super::tex_tests::Rng;
+use super::*;
+use crate::draw3d::Notes;
+use crate::engine::Engine;
+use crate::mem::Memory as _;
+use crate::regs::{mode, DESC_BASE, LINK_OWNED, TLB_BASE};
+use crate::tests::gpu_scenes::{
+    compare, report, setup_writes, start_write, Memory, DEPTH, DEPTH_ID, POOL, SCREEN, SCREEN_ID,
+};
+use crate::xfer;
+
+const H_FORMAT: u32 = 0x91aa_0020;
+const H_MODE: u32 = 0x8000_3020;
+const H_TEX: u32 = 0x93cc_0080;
+const H_BIAS: u32 = 0x0423_0040;
+const H_KEY: u32 = 0x924a_5040;
+const H_BLEND: u32 = 0x928a_7040;
+const H_LOGIC: u32 = 0x92ca_9020;
+const H_MASK: u32 = 0x92ea_a020;
+const H_CMAT: u32 = 0x944c_42c0;
+const H_SCISSOR: u32 = 0x84e4_4040;
+const H_ORIGIN: u32 = 0x9845_b020;
+const H_CLIP: u32 = 0x9825_0160;
+
+/// A flat host buffer of 16 pages in 64 KB tiles, 32 rows of 2048 bytes a tile.
+const HOST: u64 = 0x90_0000;
+const HOST_ID: u32 = 30;
+
+fn fl(v: f32) -> u32 {
+    v.to_bits()
+}
+
+fn host_writes() -> Vec<(u64, u32)> {
+    let mut w = vec![(
+        DESC_BASE + u64::from(HOST_ID) * 8,
+        130 << 21 | 1 << 19 | 2 << 10,
+    )];
+    for j in 0..2 {
+        w.push((TLB_BASE + (130 + j) * 8, ((HOST >> 12) + 16 * j) as u32));
+    }
+    w
+}
+
+enum P {
+    Line([u32; 4], [u32; 4]),
+    Tri([[u32; 4]; 3]),
+}
+
+struct XScene {
+    memory: Memory,
+    state: Vec<u32>,
+    prims: Vec<P>,
+    meta: String,
+}
+
+/// A buffer or texture format word: type, depth field and descriptor.
+fn word(flat: bool, ty: u32, depth: u32, id: u32) -> u32 {
+    u32::from(flat) << 31 | ty << 27 | depth << 25 | id << 19
+}
+
+fn vert(x: f32, y: f32, s: f32, t: f32) -> [u32; 4] {
+    [fl(x), fl(y), fl(s), fl(t)]
+}
+
+/// Run `s`: its state through the engine, then each primitive on the GPU
+/// when `gpu` takes it, else on the CPU after the open batch closes.
+fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Option<Gpu3d>) {
+    let mut mem = s.memory.clone();
+    let mut e = Engine::new();
+    for (off, v) in setup_writes().into_iter().chain(host_writes()) {
+        e.write(&mut mem, off, v);
+    }
+    let units = (s.state.len() * 4).div_ceil(32) as u32;
+    mem.write(POOL, &(LINK_OWNED | units << 3 | 512 << 12).to_le_bytes());
+    mem.write(
+        POOL + 0x20,
+        &s.state
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<u8>>(),
+    );
+    let (off, v) = start_write();
+    e.write(&mut mem, off, v);
+    crate::surface::take_wide_flat();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for p in &s.prims {
+        let taken = match (&mut gpu, p) {
+            (Some(g), P::Line(a, b)) => g.xfer_line(&e.st, &mut mem, a, b),
+            (Some(g), P::Tri(t)) => g.xfer_triangle(&e.st, &mut mem, t),
+            _ => false,
+        };
+        if taken {
+            continue;
+        }
+        if let Some(g) = gpu.as_mut() {
+            g.flush(&mut mem);
+        }
+        let mut n = Notes::new();
+        match p {
+            P::Line(a, b) => xfer::line(&e.st, &mut mem, &mut n, a, b),
+            P::Tri(t) => xfer::triangle(&e.st, &mut mem, &mut n, t),
+        }
+        seen.extend(n.into_iter().map(|(k, what)| format!("{k:#x} {what}")));
+        if crate::surface::take_wide_flat() {
+            seen.insert("a flat row ran wide".into());
+        }
+    }
+    let mut stats = Stats::default();
+    if let Some(g) = gpu.as_mut() {
+        g.flush(&mut mem);
+        stats = g.stats;
+        g.reset();
+        g.stats = Stats::default();
+    }
+    (mem, seen.into_iter().collect(), stats, gpu)
+}
+
+fn same(s: &XScene, gpu: Gpu3d) -> (Stats, Gpu3d) {
+    let (cpu, cn, _, _) = run(s, None);
+    let (got, gn, stats, gpu) = run(s, Some(gpu));
+    let d = compare(&cpu, &got);
+    assert!(d.is_empty(), "{}: {}", s.meta, report(&d, 8));
+    assert_eq!(cn, gn, "{}: the notes differ", s.meta);
+    assert_eq!(notes(&cpu), notes(&got), "{}: the logs differ", s.meta);
+    (stats, gpu.expect("the back end comes back"))
+}
+
+/// A transfer scene: one state, several primitives.
+fn scene(seed: u64) -> XScene {
+    let mut g = Rng(seed ^ 0x11fe);
+    let mut mem = Memory::default();
+    let noise = |g: &mut Rng, n: usize| (0..n).map(|_| g.u32() as u8).collect::<Vec<u8>>();
+    mem.write(SCREEN, &noise(&mut g, 24 * 0x10000));
+    mem.write(DEPTH, &noise(&mut g, 24 * 0x10000));
+    mem.write(HOST, &noise(&mut g, 32 * 0x10000 / 8));
+    let screen_id = SCREEN_ID as u32;
+    // Natural pairs more often than odd ones.
+    let colour = |g: &mut Rng| {
+        if g.chance(75) {
+            g.pick(&[(4, 2), (2, 1), (4, 2), (3, 1), (5, 2)])
+        } else {
+            (g.pick(&[2, 3, 4, 5]), g.below(3))
+        }
+    };
+    let texel = |g: &mut Rng| {
+        if g.chance(75) {
+            g.pick(&[(4, 2), (2, 1), (3, 1), (5, 2), (6, 0), (7, 1), (8, 0)])
+        } else {
+            (g.pick(&[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14]), g.below(3))
+        }
+    };
+    let kind = g.below(5);
+    let (dst, src, label) = match kind {
+        0 => {
+            let (ty, d) = texel(&mut g);
+            let (ct, cd) = colour(&mut g);
+            (
+                word(false, ct, cd, screen_id),
+                word(true, ty, d, HOST_ID),
+                "draw",
+            )
+        }
+        1 => {
+            let (ty, d) = colour(&mut g);
+            let (ct, cd) = colour(&mut g);
+            (
+                word(true, ty, d, HOST_ID),
+                word(false, ct, cd, screen_id),
+                "read",
+            )
+        }
+        2 | 3 => {
+            let (ty, d) = colour(&mut g);
+            (
+                word(false, ty, d, screen_id),
+                word(false, ty, d, screen_id),
+                "copy",
+            )
+        }
+        _ => {
+            if g.chance(50) {
+                (
+                    word(false, 4, 2, screen_id),
+                    word(false, 10, 2, DEPTH_ID as u32),
+                    "depth to colour",
+                )
+            } else {
+                (
+                    word(false, 10, 2, DEPTH_ID as u32),
+                    word(false, 4, 2, screen_id),
+                    "colour to depth",
+                )
+            }
+        }
+    };
+    let mut meta = format!("transfer {seed} {label}");
+    let mut state = vec![H_FORMAT, dst, H_TEX, src, 0, 0, 0];
+    let mut m = mode::TEXTURE | mode::PIXEL_XFER;
+    if g.chance(20) {
+        m |= mode::LOGIC_OP;
+        state.extend([H_LOGIC, g.below(16) << 28]);
+        meta += ", logic";
+    }
+    if g.chance(25) {
+        m |= mode::COLOUR_MASK;
+        state.extend([H_MASK, g.u32()]);
+        meta += ", mask";
+    }
+    if g.chance(25) {
+        m |= mode::COLOUR_MATRIX;
+        state.push(H_CMAT);
+        state.extend((0..20).map(|_| fl(g.float(-1.0, 1.5))));
+        state.extend([0, u32::MAX]);
+        meta += ", matrix";
+    }
+    if g.chance(20) {
+        m |= mode::COLOUR_TEST;
+        let comp = g.pick(&[8, 15, 1, 2, 4]);
+        state.extend([
+            H_KEY,
+            comp << 28 | g.pick(&[3, 5, 6, 7, 1, 4]) << 25,
+            g.below(0x90),
+        ]);
+        meta += ", alpha test";
+    }
+    if g.chance(20) {
+        m |= mode::BLEND;
+        let (d, s, eq) = (g.below(12), 1 + g.below(12), g.below(5));
+        state.extend([H_BLEND, d << 28 | s << 24 | eq << 20, g.u32()]);
+        meta += ", blend";
+    }
+    state.extend([H_MODE, m]);
+    state.extend([H_BIAS, fl(0.5), fl(0.5)]);
+    if g.chance(20) {
+        state.extend([H_SCISSOR, 4 << 16 | 4, 60 << 16 | 70]);
+        meta += ", scissor";
+    }
+    if g.chance(15) {
+        state.extend([H_ORIGIN, 5 << 16 | 3]);
+        meta += ", origin";
+    }
+    if g.chance(10) {
+        state.extend([
+            H_CLIP,
+            3 << 27,
+            4 << 16 | 4,
+            30 << 16 | 40,
+            20 << 16 | 20,
+            60 << 16 | 50,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
+        meta += ", clip";
+    }
+    let mut prims = Vec::new();
+    for _ in 0..g.int(1, 6) {
+        let (x, y) = (g.int(-3, 100) as f32, g.int(-3, 60) as f32);
+        // The source is the host image (rows 2048 bytes apart) or the screen.
+        let (sx, sy) = (g.float(-2.0, 60.0), g.float(-2.0, 40.0));
+        let (w, h) = (g.int(1, 50), g.int(1, 20));
+        if g.chance(50) {
+            let x1 = x + w as f32;
+            let s1 = if g.chance(70) {
+                sx + w as f32
+            } else {
+                sx + g.float(-20.0, 50.0)
+            };
+            prims.push(P::Line(
+                vert(x, y, sx, sy),
+                vert(x1, y + if g.chance(20) { h as f32 } else { 0.0 }, s1, sy),
+            ));
+        } else if g.chance(60) {
+            // A rectangle copy: two triangles on the same diagonal.
+            let (x1, y1) = (x + w as f32, y + h as f32);
+            let (s1, t1) = (sx + w as f32, sy + h as f32);
+            prims.push(P::Tri([
+                vert(x, y, sx, sy),
+                vert(x1, y, s1, sy),
+                vert(x1, y1, s1, t1),
+            ]));
+            prims.push(P::Tri([
+                vert(x, y, sx, sy),
+                vert(x1, y1, s1, t1),
+                vert(x, y1, sx, t1),
+            ]));
+        } else {
+            let p = |g: &mut Rng| {
+                vert(
+                    x + g.float(0.0, 40.0),
+                    y + g.float(0.0, 20.0),
+                    g.float(-4.0, 60.0),
+                    g.float(-4.0, 40.0),
+                )
+            };
+            prims.push(P::Tri([p(&mut g), p(&mut g), p(&mut g)]));
+        }
+    }
+    XScene {
+        memory: mem,
+        state,
+        prims,
+        meta,
+    }
+}
+
+/// Copies in a chain: each reads what the one before wrote, or writes what
+/// an earlier one read, so the batch must close between them.
+fn chain(seed: u64) -> XScene {
+    let mut s = scene(seed);
+    let mut g = Rng(seed ^ 0xc4a1);
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    s.state = vec![
+        H_FORMAT,
+        screen,
+        H_TEX,
+        screen,
+        0,
+        0,
+        0,
+        H_MODE,
+        mode::TEXTURE | mode::PIXEL_XFER,
+        H_BIAS,
+        fl(0.5),
+        fl(0.5),
+    ];
+    s.meta = format!("copy chain {seed}");
+    s.prims.clear();
+    // Rectangles 16 rows apart, so each is on pages of its own.
+    for k in 0..g.int(2, 6) {
+        let (from, to) = if g.chance(70) { (k, k + 1) } else { (k + 1, k) };
+        let (x, w, h) = (g.int(0, 20) as f32, g.int(8, 40) as f32, 6.0);
+        let (sx, sy) = (x, from as f32 * 16.0);
+        let (dx, dy) = (x + 4.0, to as f32 * 16.0);
+        s.prims.push(P::Tri([
+            vert(dx, dy, sx, sy),
+            vert(dx + w, dy, sx + w, sy),
+            vert(dx + w, dy + h, sx + w, sy + h),
+        ]));
+        s.prims.push(P::Tri([
+            vert(dx, dy, sx, sy),
+            vert(dx + w, dy + h, sx + w, sy + h),
+            vert(dx, dy + h, sx, sy + h),
+        ]));
+    }
+    s
+}
+
+/// A matrix of halves, whose sums land on exactly one half, which rounds up.
+fn halves() -> XScene {
+    let mut s = scene(7);
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    s.state = vec![
+        H_FORMAT,
+        screen,
+        H_TEX,
+        word(true, 4, 2, HOST_ID),
+        0,
+        0,
+        0,
+        H_CMAT,
+    ];
+    for r in 0..4 {
+        s.state
+            .extend((0..5).map(|c| fl(if r == c && r < 4 { 0.5 } else { 0.0 })));
+    }
+    s.state.extend([
+        0,
+        u32::MAX,
+        H_MODE,
+        mode::TEXTURE | mode::PIXEL_XFER | mode::COLOUR_MATRIX,
+    ]);
+    s.state.extend([H_BIAS, fl(0.5), fl(0.5)]);
+    s.prims = vec![P::Line(
+        vert(0.0, 0.0, 0.0, 0.0),
+        vert(60.0, 0.0, 60.0, 0.0),
+    )];
+    s.meta = "matrix of halves".into();
+    s
+}
+
+/// A 16-bit copy that stores its words unchanged but blends by their alpha,
+/// which a 5551 pixel does not have.
+fn blended_words() -> XScene {
+    let mut s = scene(11);
+    let screen = word(false, 2, 1, SCREEN_ID as u32);
+    s.state = vec![H_FORMAT, screen, H_TEX, screen, 0, 0, 0];
+    s.state.extend([
+        H_BLEND,
+        5 << 28 | 4 << 24,
+        0,
+        H_MODE,
+        mode::TEXTURE | mode::PIXEL_XFER | mode::BLEND,
+    ]);
+    s.state.extend([H_BIAS, fl(0.5), fl(0.5)]);
+    s.prims = vec![P::Line(
+        vert(0.0, 40.0, 0.0, 0.0),
+        vert(60.0, 40.0, 60.0, 0.0),
+    )];
+    s.meta = "blend of raw 16-bit words".into();
+    s
+}
+
+#[test]
+fn random_transfers_match_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let mut kinds = std::collections::HashMap::new();
+    let mut total = 0;
+    for seed in 0..200 {
+        let s = scene(seed);
+        let (stats, g) = same(&s, gpu);
+        gpu = g;
+        total += stats.transfers;
+        *kinds
+            .entry(s.meta.split(' ').nth(2).unwrap_or("").to_string())
+            .or_insert(0u64) += stats.transfers;
+    }
+    assert!(
+        total > 150,
+        "only {total} transfers reached a kernel: {kinds:?}"
+    );
+    for k in ["draw", "read", "copy", "depth", "colour"] {
+        assert!(kinds.get(k).copied().unwrap_or(0) > 10, "{k}: {kinds:?}");
+    }
+}
+
+#[test]
+fn a_matrix_of_halves_rounds_up_as_the_cpu_does() {
+    let Some(a) = adapter() else { return };
+    let (stats, _) = same(&halves(), new_gpu(&a, POOL_PAGES));
+    assert_eq!(stats.transfers, 1);
+    let (stats, _) = same(&blended_words(), new_gpu(&a, POOL_PAGES));
+    assert_eq!(stats.transfers, 1);
+}
+
+#[test]
+fn a_chain_of_copies_closes_the_batch_between_them() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let mut batches = 0;
+    for seed in 0..40 {
+        let s = chain(seed);
+        let (stats, g) = same(&s, gpu);
+        gpu = g;
+        assert!(stats.transfers > 0, "{}: {stats:?}", s.meta);
+        batches += stats.batches;
+    }
+    assert!(batches > 40, "{batches} batches");
+}
+
+#[test]
+fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    let host = word(true, 4, 2, HOST_ID);
+    let line = |x0: f32, x1: f32, s0: f32, s1: f32| {
+        P::Line(vert(x0, 0.0, s0, 0.0), vert(x1, 0.0, s1, 0.0))
+    };
+    let case = |meta: &str, dst: u32, src: u32, extra: &[u32], m: u32, prims: Vec<P>| {
+        let mut state = vec![H_FORMAT, dst, H_TEX, src, 0, 0, 0];
+        state.extend_from_slice(extra);
+        state.extend([
+            H_MODE,
+            mode::TEXTURE | mode::PIXEL_XFER | m,
+            H_BIAS,
+            fl(0.5),
+            fl(0.5),
+        ]);
+        let mut memory = Memory::default();
+        memory.write(HOST, &[0x5a; 4096]);
+        XScene {
+            memory,
+            state,
+            prims,
+            meta: meta.into(),
+        }
+    };
+    // Clamp bounds the model does not apply, a depth test beside a transfer, a
+    // line over 8192 pixels, and a flat row past 2048 bytes as source and as destination.
+    let mut cmat = vec![H_CMAT];
+    cmat.extend((0..22).map(|i| fl(if i == 20 { 1.0 } else { 0.25 })));
+    let scenes = [
+        case(
+            "matrix clamp",
+            screen,
+            host,
+            &cmat,
+            mode::COLOUR_MATRIX,
+            vec![line(0.0, 10.0, 0.0, 10.0)],
+        ),
+        case(
+            "depth test",
+            screen,
+            host,
+            &[],
+            mode::DEPTH_TEST,
+            vec![line(0.0, 10.0, 0.0, 10.0)],
+        ),
+        case(
+            "long line",
+            screen,
+            host,
+            &[],
+            0,
+            vec![line(0.0, 9000.0, 0.0, 9000.0)],
+        ),
+        case(
+            "wide source",
+            screen,
+            host,
+            &[],
+            0,
+            vec![line(0.0, 30.0, 510.0, 540.0)],
+        ),
+        case(
+            "wide destination",
+            word(true, 4, 2, HOST_ID),
+            screen,
+            &[],
+            0,
+            vec![line(500.0, 540.0, 0.0, 40.0)],
+        ),
+    ];
+    for s in &scenes {
+        let (stats, g) = same(s, gpu);
+        gpu = g;
+        assert!(
+            stats.cpu > 0 && stats.transfers == 0,
+            "{}: {stats:?}",
+            s.meta
+        );
+    }
+}
+
+/// Whether the kernel with `from` replaced by `to` stores other words than
+/// the CPU on any of `scenes`.
+fn caught(a: &Adapter, scenes: &[&XScene], from: &str, to: &str) -> bool {
+    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    for s in scenes {
+        let (cpu, _, _, _) = run(s, None);
+        let (got, _, _, g) = run(s, Some(gpu));
+        gpu = g.expect("the back end comes back");
+        if !compare(&cpu, &got).is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_changed_transfer_constant_is_caught() {
+    let Some(a) = adapter() else { return };
+    let mut scenes: Vec<XScene> = (0..80).map(scene).collect();
+    scenes.extend((0..10).map(chain));
+    scenes.extend([halves(), blended_words()]);
+    let all: Vec<&XScene> = scenes.iter().collect();
+    #[rustfmt::skip]
+    let changes: [(&str, &str, &str); 17] = [
+        ("matrix rounding", "sum = i64_shr(i64_add(sum, I64(32768u, 0u)), 16u);", "sum = i64_shr(i64_add(sum, I64(32767u, 0u)), 16u);"),
+        ("matrix bias", "i64_mul_i32(x.m[r * 5u + 4u], 255)", "i64_mul_i32(x.m[r * 5u + 4u], 254)"),
+        ("16-bit test word", "return widen16(p) & 0xffffff00u;", "return widen16(p);"),
+        ("line end", "k < n && py ==", "k <= n && py =="),
+        ("line row", "py == r.y0 + (dy * k) / n", "py == r.y0 + (dy * k + 1) / n"),
+        ("triangle bias", "let f = floor_div128(sum, d);\n        var bias = s.xf.bias_s;", "let f = floor_div128(sum, d);\n        var bias = s.xf.bias_s + 65536;"),
+        ("triangle weight", "sum = add128(sum, mul64x64_s(w[i], i64_from_i32(q)));", "sum = add128(sum, mul64x64_s(w[0], i64_from_i32(q)));"),
+        ("line column", "px == r.x0 + (dx * k) / n", "px == r.x0 + (dx * k + 1) / n"),
+        ("colour test", "(s.flags & ALPHA) != 0u && !compare(", "(s.flags & ALPHA) != 0u && compare("),
+        ("blend source", "out = to_pixel(blend(s.blend, s.blend_k, rgba, seen), bpp);", "out = to_pixel(blend(s.blend, s.blend_k, pixel, seen), bpp);"),
+        ("logic operands", "out = rop(s.logic, out, dst) & pixel_mask(bpp);", "out = rop(s.logic, dst, out) & pixel_mask(bpp);"),
+        ("4444 store", "((r >> 4u) << 12u)", "((r >> 4u) << 11u)"),
+        ("8-bit store", "m = 0xffu;\n        sh = (at & 3u) * 8u;", "m = 0xffu;\n        sh = (at & 2u) * 8u;"),
+        ("flat row pitch", "let o = py * 2048u;", "let o = py * 2047u;"),
+        ("8-bit pixel", "if bpp == 1u { return c & 0xffu; }", "if bpp == 1u { return c & 0x7fu; }"),
+        ("colour mask", "out = (out & s.cmask) | (dst & ~s.cmask);", "out = (out & s.cmask) | (dst & s.cmask);"),
+        ("5551 layout", "((r >> 3u) << 11u) | ((g >> 3u) << 6u)", "((r >> 3u) << 11u) | ((g >> 3u) << 5u)"),
+    ];
+    for (stage, from, to) in changes {
+        assert!(
+            caught(&a, &all, from, to),
+            "a change to the {stage} ({from:?}) went unnoticed"
+        );
+    }
+}

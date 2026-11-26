@@ -1007,11 +1007,12 @@ GPU back end
 ============
 
 The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
-adds a back end that draws 3D triangles with compute kernels on ``sgi-gpu-core``
-and stores the same words as the CPU reference above, on every adapter
-(*approximation*, as the reference itself is). Guest RAM stays the truth.
-The GPU holds a pool of 4 KB guest pages for the colour and depth buffers a
-batch draws into, and a table from page frame to pool slot (page frames below
+adds a back end that draws 3D triangles and pixel transfers with compute
+kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
+above, on every adapter (*approximation*, as the reference itself is). Guest
+RAM stays the truth. The GPU holds a pool of 4 KB guest pages for the colour
+and depth buffers a batch draws into and for the texture levels and transfer
+sources it reads, and a table from page frame to pool slot (page frames below
 4 GB).
 
 The engine records each triangle the kernels support into a batch instead of
@@ -1029,20 +1030,38 @@ written back to guest RAM:
   round to a held node closes the batch first), and before an interrupt cause
   is posted;
 - before anything else draws into or reads the buffers: a point, line, 2D
-  operation, pixel transfer, clear, or a triangle the kernels do not support;
+  operation, clear, or a triangle or transfer the kernels do not support;
 - when a table entry or descriptor the batch reads is rewritten, when it
-  holds 4096 triangles or 256 distinct states, or when its pages would not
-  fit the pool.
+  holds 4096 primitives or 256 distinct states, or when its pages would not
+  fit the pool;
+- when a primitive reads pages (a texture level, a transfer's source) that
+  the batch has stored to, or stores to pages the batch has read, because
+  the tiles of a batch run in parallel and only a tile's own primitives are
+  ordered.
 
-Triangles the kernels do not support run on the CPU against guest RAM, in
-order: texture, polygon offset, dither, polygon stipple, an 8-bit or flat
-(linear) colour buffer, a flat depth buffer, a descriptor or format that makes
-the CPU log something (among them a blend code outside the tables and a
-stencil test on a 16-bit depth buffer), and a
-triangle whose doubled area is 2^34 (1/64 pixel)\ :sup:`2` or more (about
-4 million pixels), whose weights need 128-bit products. Lit triangles do
-draw on the GPU: lighting is part of the CPU's vertex stage, so the kernels see
-only the colours.
+Primitives the kernels do not support run on the CPU against guest RAM, in
+order: a point or line of a 3D draw, polygon offset, dither, polygon stipple,
+an 8-bit or flat (linear) colour buffer of a 3D triangle, a flat depth buffer,
+a descriptor or format that makes the CPU log something (among them a blend
+code outside the tables, a stencil test on a 16-bit depth buffer, and every
+texture or transfer state the CPU notes: a type, filter, wrap or environment
+code it rejects, a colour matrix with clamp words, a depth, stencil or fog test
+beside a transfer), a triangle whose doubled area is 2^34 (1/64 pixel)\ :sup:`2`
+or more (about 4 million pixels), whose weights need 128-bit products, and:
+
+- a texture whose levels are flat (linear) runs of rows, whose descriptors
+  the engine cannot decode or run past 63, or whose levels need more pages
+  than the pool holds;
+- a transfer into a flat buffer that reaches past pixel 4095 or a row of 2048
+  bytes (the CPU notes the second), a source flat row past 2048 bytes, a
+  line over 8192 pixels, a triangle over 4096 pixels;
+- a primitive that reads pages it also stores to: a texture that is the
+  buffer drawn into, or a copy whose source and destination share a page.
+  The CPU's order within such a primitive is the pixel order, which parallel
+  tiles do not keep.
+
+Lit triangles do draw on the GPU: lighting is part of the CPU's vertex stage,
+so the kernels see only the colours.
 
 The fragment stages use no floating point. The CPU's blend, fog and colour sum
 are integer formulas (the fog value is the byte the driver sent, interpolated
@@ -1072,10 +1091,43 @@ rather than once a triangle. Two buffers that share pages, or a draw whose
 pixels two triangles of a batch reach through different table entries of one
 page, are not modelled.
 
-Texture is the stage left. It needs a sampler bind group, texture pages in
-the pool and perspective-correct coordinates, and goes before the colour sum
-in ``shade`` in ``shaders/tri.wgsl``; a textured triangle closes the batch
-and runs on the CPU until then.
+Texture sampling and pixel transfers use no floating point either, and no
+division the adapter rounds. The CPU reference already works them in 128-bit
+integers: the perspective position of a pixel is the floor of
+``sum(w * q * s) / sum(w * q)`` over the vertices, with exact edge weights
+``w``, 1/w in Q28 ``q`` and coordinates in Q16, and the level of detail is
+``256 * log2`` of the largest of four such positions' differences, by repeated
+squaring of the top 64 bits. The kernels (``shaders/big.wgsl``) do the same
+sums and the same floor division on 128 bits held as four words, by shift and
+subtract, including the weights of the steps along x and y that the level of
+detail uses. There is no reciprocal to prove equal to a correctly rounded
+division: both sides divide integers exactly, and the cargo tests compare the
+kernel's division, product, logarithm and perspective position with i128 on
+random inputs of every bit length and on the edge cases. The only float in the
+path is the conversion of a vertex's w, s and t to ``q``, ``s`` and ``t``,
+which the back end does in the same Rust code as the reference (``tex.rs``)
+before the kernel sees integers.
+
+A textured triangle samples before anything else tests the pixel, as the CPU
+does, so a texel no page backs drops the pixel and is logged once a batch like
+any draw outside the tiles. The pages of every level the sampler can reach
+(levels ``lowest`` to ``highest``, in the descriptors and from the rows the
+Texturing section gives) are loaded with the batch, and the descriptors are
+sent decoded in the board buffer.
+
+A transfer's line or triangle becomes one primitive. A line takes the inverse
+of the CPU's walk, the step ``k`` of ``x0 + (x1 - x0) * k / n`` that a pixel is,
+which is unique along the longer axis; a triangle takes the same exact weights
+as a 3D one. The source texel is the CPU's Q16 expression, floored on 128 bits,
+and the pixel then meets the colour test, blend, logic operation and colour
+mask of ``Target::pixel`` at 8, 16 or 32 bits. A transfer into a flat host
+buffer marks the page of each store dirty, since its 8 by 8 pixel tile spans
+four pages.
+
+The engine hands a transfer to the back end through ``Gpu3d::xfer_line`` and
+``Gpu3d::xfer_triangle``, and then keeps the batch open; until those two calls
+are made from the engine's vertex path, it closes the batch and runs every
+transfer on the CPU. The tests make the calls themselves, in that order.
 
 Choosing the back end
 ---------------------

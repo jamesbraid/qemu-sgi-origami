@@ -3,9 +3,9 @@
 //! the same words as the CPU reference in `draw3d.rs`. The engine records
 //! triangles into a batch, the kernels draw into a pool of guest pages, and
 //! the pages they stored to are written back to guest RAM before the
-//! engine hands back the nodes. When a batch closes, what falls back to the
-//! CPU, and what each later fragment stage adds, are in the GPU back end
-//! section of docs/system/i386/sgi/rendering-engine.rst.
+//! engine hands back the nodes. When a batch closes, and what falls back to
+//! the CPU, are in the GPU back end section of
+//! docs/system/i386/sgi/rendering-engine.rst.
 
 mod batch;
 #[cfg(test)]
@@ -14,6 +14,12 @@ mod pool;
 mod raster;
 #[cfg(test)]
 mod tests;
+mod tex;
+#[cfg(test)]
+mod tex_tests;
+mod xfer;
+#[cfg(test)]
+mod xfer_tests;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,9 +32,10 @@ use crate::draw3d::Win;
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::regs::TLB_ENTRIES;
-use batch::{Kernels, BOARD_HEAD};
+use batch::{Kernels, BOARD_DESC, BOARD_HEAD};
 use pool::{Pool, PFN_LIMIT};
-use raster::{prepare, BufCfg, Prepared, Rec, Slot};
+use raster::{prepare, BufCfg, Draw, Prepared, Reads, Rec, Slot, XFER};
+use tex::TexCfg;
 
 /// Slots a batch can hold: distinct draw states between two closes.
 const MAX_SLOTS: u32 = 256;
@@ -128,8 +135,11 @@ impl<M: Memory> Memory for Tracked<'_, M> {
 /// What the back end has done, for tests and for the shell's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Triangles drawn by a kernel.
+    /// Triangles, lines and transfers drawn by a kernel.
     pub recorded: u64,
+    /// Of those, the textured triangles and the pixel transfers.
+    pub textured: u64,
+    pub transfers: u64,
     /// Triangles the CPU reference drew because the kernels do not.
     pub cpu: u64,
     pub batches: u64,
@@ -152,7 +162,15 @@ pub struct Gpu3d {
     tlb: Box<[u32; TLB_ENTRIES]>,
     used_tlb: [u64; TLB_ENTRIES / 64],
     used_desc: u64,
+    descs: Box<[BufCfg; 64]>,
     needed: HashSet<u64>,
+    /// Page frames the open batch stores to and reads as texture or transfer
+    /// source: a primitive that reads what another writes, or the reverse,
+    /// closes the batch first, as tiles run in parallel.
+    written: HashSet<u64>,
+    read: HashSet<u64>,
+    /// The pages the batch's last texture reads, for the next triangle of it.
+    tex_reads: Option<(TexCfg, Arc<Reads>)>,
     slot: Option<(Slot, u32)>,
     /// The device failed: the CPU draws from now on.
     failed: bool,
@@ -209,7 +227,11 @@ impl Gpu3d {
             tlb: Box::new([0; TLB_ENTRIES]),
             used_tlb: [0; TLB_ENTRIES / 64],
             used_desc: 0,
+            descs: Box::new([BufCfg::default(); 64]),
             needed: HashSet::new(),
+            written: HashSet::new(),
+            read: HashSet::new(),
+            tex_reads: None,
             slot: None,
             failed: false,
             stats: Stats::default(),
@@ -261,27 +283,84 @@ impl Gpu3d {
         self.tlb.fill(0);
         self.used_tlb = [0; TLB_ENTRIES / 64];
         self.used_desc = 0;
+        self.descs.fill(BufCfg::default());
         self.needed.clear();
+        self.written.clear();
+        self.read.clear();
+        self.tex_reads = None;
         self.slot = None;
     }
 
     /// Record `tri` for a kernel. False when the CPU reference has to draw
     /// it: the caller closes the batch first (`flush`).
     pub fn triangle<M: Memory>(&mut self, st: &State, mem: &mut M, tri: &[Win; 3]) -> bool {
-        if self.failed || self.pool.gpu().check().is_err() {
-            self.failed = true;
+        if self.broken() {
             return false;
         }
-        let d = match prepare(st, tri) {
-            Prepared::Nothing => return true,
-            Prepared::Cpu => return self.cpu(),
-            Prepared::Draw(d) => d,
-        };
-        if self.colour.is_some() && d.colour.is_some() && self.colour != d.colour
-            || self.depth.is_some() && d.depth.is_some() && self.depth != d.depth
-        {
-            self.flush(mem);
+        let p = prepare(st, tri);
+        self.take(st, mem, p)
+    }
+
+    /// The same for a triangle of a pixel transfer (two make a rectangle copy).
+    pub fn xfer_triangle<M: Memory>(&mut self, st: &State, mem: &mut M, t: &[[u32; 4]; 3]) -> bool {
+        if self.broken() {
+            return false;
         }
+        let p = xfer::triangle(st, t);
+        self.take(st, mem, p)
+    }
+
+    /// The same for a line of a pixel transfer (a row of texels).
+    pub fn xfer_line<M: Memory>(
+        &mut self,
+        st: &State,
+        mem: &mut M,
+        a: &[u32; 4],
+        b: &[u32; 4],
+    ) -> bool {
+        if self.broken() {
+            return false;
+        }
+        let p = xfer::line(st, a, b);
+        self.take(st, mem, p)
+    }
+
+    fn broken(&mut self) -> bool {
+        if self.failed || self.pool.gpu().check().is_err() {
+            self.failed = true;
+        }
+        self.failed
+    }
+
+    fn take<M: Memory>(&mut self, st: &State, mem: &mut M, p: Prepared) -> bool {
+        match p {
+            Prepared::Nothing => true,
+            Prepared::Cpu => self.cpu(),
+            Prepared::Draw(d) => self.record(st, mem, *d),
+        }
+    }
+
+    /// The pages every level `cfg` samples is on, for this batch.
+    fn texture_reads(&mut self, st: &State, cfg: &TexCfg) -> Option<Arc<Reads>> {
+        if let Some((c, r)) = &self.tex_reads {
+            if c == cfg {
+                return Some(Arc::clone(r));
+            }
+        }
+        let r = Arc::new(tex::reads(st, cfg)?);
+        self.tex_reads = Some((*cfg, Arc::clone(&r)));
+        Some(r)
+    }
+
+    fn record<M: Memory>(&mut self, st: &State, mem: &mut M, d: Draw) -> bool {
+        let reads = match (&d.tex, d.reads) {
+            (Some(cfg), _) => match self.texture_reads(st, cfg) {
+                Some(r) => Some(r),
+                None => return self.cpu(),
+            },
+            (None, Some(r)) => Some(Arc::new(r)),
+            (None, None) => None,
+        };
         let mut pages: Vec<(usize, u64, u64)> = Vec::new();
         for b in [&d.colour, &d.depth].into_iter().flatten() {
             let bx = (
@@ -295,18 +374,26 @@ impl Gpu3d {
                 |slot, entry, pfn| pages.push((slot, entry, pfn)),
             );
         }
-        if pages.iter().any(|p| p.2 >= PFN_LIMIT) {
+        let rpages: &[(usize, u64, u64)] = reads.as_ref().map_or(&[], |r| &r.pages);
+        if pages.iter().chain(rpages).any(|p| p.2 >= PFN_LIMIT) {
             return self.cpu();
         }
-        let fresh = |me: &Gpu3d| {
-            pages
-                .iter()
-                .map(|p| p.2)
-                .collect::<HashSet<_>>()
-                .iter()
-                .filter(|p| !me.needed.contains(p))
-                .count()
-        };
+        let wset: HashSet<u64> = pages.iter().map(|p| p.2).collect();
+        let rset: HashSet<u64> = rpages.iter().map(|p| p.2).collect();
+        // Pixels a primitive reads while it stores them are the CPU's, in order.
+        if !rset.is_disjoint(&wset) {
+            return self.cpu();
+        }
+        if !rset.is_disjoint(&self.written) || !wset.is_disjoint(&self.read) {
+            self.flush(mem);
+        }
+        if self.colour.is_some() && d.colour.is_some() && self.colour != d.colour
+            || self.depth.is_some() && d.depth.is_some() && self.depth != d.depth
+        {
+            self.flush(mem);
+        }
+        let all: HashSet<u64> = wset.union(&rset).copied().collect();
+        let fresh = |me: &Gpu3d| all.iter().filter(|p| !me.needed.contains(p)).count();
         if self.needed.len() + fresh(self) > self.pool.capacity() {
             self.flush(mem);
         }
@@ -345,15 +432,23 @@ impl Gpu3d {
         self.slot = slot.map(|i| (d.slot, i));
         self.colour = self.colour.or(d.colour);
         self.depth = self.depth.or(d.depth);
-        for (slot, entry, pfn) in pages {
+        for &(slot, entry, pfn) in pages.iter().chain(rpages) {
             self.tlb[slot] = entry as u32;
             self.used_tlb[slot / 64] |= 1 << (slot % 64);
             self.needed.insert(pfn);
         }
+        self.written.extend(wset);
+        self.read.extend(rset);
         for b in [&d.colour, &d.depth].into_iter().flatten() {
             self.used_desc |= 1u64 << b.id;
         }
+        for (id, cfg) in reads.iter().flat_map(|r| r.descs.iter()) {
+            self.used_desc |= 1u64 << id;
+            self.descs[*id] = *cfg;
+        }
         self.stats.recorded += 1;
+        self.stats.textured += u64::from(d.tex.is_some());
+        self.stats.transfers += u64::from(d.slot.flags & XFER != 0);
         true
     }
 
@@ -399,17 +494,11 @@ impl Gpu3d {
         let mut words = vec![0u32; BOARD_HEAD + TLB_ENTRIES];
         for (i, b) in [self.colour, self.depth].into_iter().enumerate() {
             if let Some(b) = b {
-                words[i * 8..i * 8 + 8].copy_from_slice(&[
-                    b.id,
-                    b.word,
-                    b.first_slot,
-                    b.tiles_per_row,
-                    b.row_bytes,
-                    b.tile_bytes,
-                    b.bpp,
-                    b.fmt,
-                ]);
+                words[i * 9..i * 9 + 9].copy_from_slice(&b.words());
             }
+        }
+        for (i, b) in self.descs.iter().enumerate() {
+            words[BOARD_DESC + i * 9..BOARD_DESC + i * 9 + 9].copy_from_slice(&b.words());
         }
         words[BOARD_HEAD..].copy_from_slice(&self.tlb[..]);
         self.kernels.board.write(
