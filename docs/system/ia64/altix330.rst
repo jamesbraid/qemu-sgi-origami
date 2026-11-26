@@ -173,6 +173,14 @@ each of the PIC's two buses, the generated ACPI tables, the boot menu and
 by the harness launcher from the catalogue's offering, reached ``Shell>`` the same way
 in 74 s on a host at load 167 (in a model run).
 
+With a SAS disk on the controller the stock PROM publishes it (in a model run,
+one session on a build of ``f7e5a21e35e9`` plus the catalogue commit
+``1c2cc540a76d``, which gives the machine a SCSI adapter): ``map -r`` lists
+``fs0:``, ``fs0:`` and ``ls`` work, and ELILO's default entry loads the
+``sn2`` kernel and initrd. The initrd then stops with "No root device found",
+as it loads no driver for the controller, so no Linux login was reached.
+:ref:`sgi-mptsas1064-run` has the details.
+
 The "I/O brick" line, and the brick class the topology table gives both PIC
 segments, are not facts about a 330. They follow from the SHub model's link
 status bit 13, which the model sets because the node's riser PIC is linked as an
@@ -205,7 +213,8 @@ Model limits
 
 - No Ethernet, USB or IDE controller and no bridges: see the table above.
   The SAS controller takes ``-drive if=scsi`` disks; no catalogue offering
-  names one and the launcher gives the machine none.
+  names one and the launcher gives the machine none. The disk run above used
+  the catalogue commit that adds one, which is not part of this tree.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
 - The catalogue lists one offering, ``altix330.1`` (one processor, the only
