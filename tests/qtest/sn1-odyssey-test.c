@@ -16,6 +16,8 @@
 #include "display-shm-viewer.h"
 #include "qobject/qdict.h"
 #include "qobject/qjson.h"
+#include "qapi/error.h"
+#include "qobject/qlist.h"
 #include "sgi-raster-bands.h"
 #include "sgi-test.h"
 #include "sgi-mips-emit.h"
@@ -1903,12 +1905,21 @@ static void test_command_fifo_host_write_sync(void)
  * The way the kernel driver's DMA descriptor builder packs one 24-bit
  * half of a DMA table address: bits 16:0 stay, bits 23:17 move to 29:23.
  */
+static uint32_t dma_pack_half(uint64_t half)
+{
+    return (half & 0x1ffff) | ((half & 0xfe0000) << 6);
+}
 
 /*
  * Push a two-doubleword DMA descriptor the way the driver builds it: the
  * opcode over the packed high half of the table address, then the packed low
  * half over a zero word.
  */
+static void dma_descriptor(QTestState *qts, uint32_t opcode, uint64_t table)
+{
+    cmd_push64(qts, opcode, dma_pack_half(table >> 24));
+    cmd_push64(qts, dma_pack_half(table & 0xffffff), 0);
+}
 
 /*
  * The page-table pixel DMA engine (hw/misc/sgi-odyssey.c). Lay a
@@ -4109,6 +4120,106 @@ static void test_command_fifo_copyrect_large_offscreen(void)
 
 /* The cursor's entries migrate, and the destination draws it. */
 
+/* x-dma-stats: a JSON string in the reply, parsed. */
+static QDict *odsy_dma_stats(QTestState *qts)
+{
+    QDict *resp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                            "{'path': %s, 'property': 'x-dma-stats'}}", BOARD);
+    QDict *stats = qobject_to(QDict, qobject_from_json(
+        qdict_get_str(resp, "return"), &error_abort));
+
+    qobject_unref(resp);
+    return stats;
+}
+
+/* The cell of x-dma-stats for a destination and source bytes a pixel. */
+static int64_t odsy_dma_cell(QDict *stats, const char *kind, int bytes,
+                             const char *field)
+{
+    QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(stats, "cells"), e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+
+        if (g_str_equal(qdict_get_str(c, "kind"), kind) &&
+            qdict_get_int(c, "bytes") == bytes) {
+            return qdict_get_int(c, field);
+        }
+    }
+    return 0;
+}
+
+/* One 0xe01 descriptor of w by h pixels of bpp bytes, onto the screen. */
+static void dma_screen(QTestState *qts, uint32_t x, uint32_t y, uint32_t w,
+                       uint32_t h, uint32_t bpp, uint32_t control)
+{
+    const uint64_t table = 0xb80000, source = 0xb84000;
+    uint8_t pixels[64] = { 0 }, tbl[ODSY_DMA_TABLE_HEADER + 2 * 8] = { 0 };
+
+    g_assert_cmpuint(w * h * bpp, <=, sizeof(pixels));
+    stl_be_p(&tbl[0x00], 0x100);
+    stl_be_p(&tbl[0x04], y << 16 | x);
+    stl_be_p(&tbl[0x08], 2);
+    stl_be_p(&tbl[0x0c], h << 16 | w);
+    stl_be_p(&tbl[0x10], 0x8263305a);
+    stl_be_p(&tbl[0x18], w * bpp);
+    stl_be_p(&tbl[ODSY_DMA_HDR_CONTROL], control);
+    stq_be_p(&tbl[ODSY_DMA_TABLE_HEADER],
+             ODSY_DMA_PTE(source, w * h * bpp));
+    qtest_memwrite(qts, table, tbl, sizeof(tbl));
+    qtest_memwrite(qts, source, pixels, sizeof(pixels));
+    dma_descriptor(qts, ODSY_CMD_DMA_IMAGE, table);
+}
+
+/*
+ * x-dma-stats tells the row-store path from the per-pixel one. A 4-byte
+ * RGBA image onto the screen goes by rows; 3-byte pixels go one at a time,
+ * and the counters name that reason.
+ */
+static void test_dma_stats_split_row_and_pixel_paths(void)
+{
+    QTestState *qts = board_start("");
+    QDict *stats;
+
+    qtest_writeq(qts, BEDROCK_NODE0 + BEDROCK_MD_MEMORY_CONFIG,
+                 BEDROCK_MD_INSTALLED_BANKS);
+    /* The scan-out's frame buffer at 0x100 (PB&J entry 0x2801). */
+    qtest_writeq(qts, WIDGET + ODSY_BACKEND_SELECT,
+                 (uint64_t)ODSY_BACKEND_HDR(0x2801, 1) << 32 | 0x100);
+    /* Select it, two tiles a row, as the draw target. */
+    user_cmd_push(qts, ODSY_CMD_DEST_SELECT);
+    user_cmd_push(qts, 0x100);
+    user_cmd_push(qts, 2);
+    user_cmd_push(qts, 0x00406d50);
+    user_cmd_push(qts, 0);
+
+    stats = odsy_dma_stats(qts);
+    g_assert_cmpint(qdict_get_int(stats, "seen"), ==, 0);
+    qobject_unref(stats);
+
+    dma_screen(qts, 5, 3, 3, 2, 4, 0x32010000);
+    dma_screen(qts, 5, 6, 4, 1, 3, 0x32070000);
+    stats = odsy_dma_stats(qts);
+    g_assert_cmpint(qdict_get_int(stats, "seen"), ==, 2);
+    g_assert_cmpint(qdict_get_int(stats, "declined"), ==, 0);
+    g_assert_cmpint(odsy_dma_cell(stats, "screen", 4, "descriptors"), ==, 1);
+    g_assert_cmpint(odsy_dma_cell(stats, "screen", 4, "pixels"), ==, 6);
+    g_assert_cmpint(odsy_dma_cell(stats, "screen", 3, "descriptors"), ==, 1);
+    g_assert_cmpint(odsy_dma_cell(stats, "screen", 3, "pixels"), ==, 4);
+    g_assert_cmpint(odsy_dma_cell(stats, "screen", 3, "fast_pixels"), ==, 0);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(stats, "slow"), "size"),
+                    ==, 1);
+    if (!g_getenv("ODSY_TEST_GPU")) {
+        /* The GPU unit draws by its own path, so it takes no row stores. */
+        g_assert_cmpint(odsy_dma_cell(stats, "screen", 4, "fast_pixels"),
+                        ==, 6);
+        g_assert_cmpint(odsy_dma_cell(stats, "screen", 4, "fast_descriptors"),
+                        ==, 1);
+    }
+    qobject_unref(stats);
+    board_quit(qts);
+}
+
 /*
  * Meson runs this binary once per group in sn1-odyssey-test-groups.txt,
  * naming the group's GLib paths with --group-path, so that its groups run
@@ -4248,6 +4359,8 @@ int main(int argc, char **argv)
              test_command_fifo_host_write_sync);
     add_fresh_case("sn1/odyssey/processor-credit-return",
              test_processor_credit_return);
+    add_fresh_case("sn1/odyssey/dma-stats-split-row-and-pixel-paths",
+             test_dma_stats_split_row_and_pixel_paths);
     result = g_test_run();
     if (shared_board) {
         qtest_quit(shared_board);
