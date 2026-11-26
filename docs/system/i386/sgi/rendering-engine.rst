@@ -942,8 +942,10 @@ Reset clears the engine and drops the interrupt line, and revives an engine
 that stopped on an internal error, except after a fault of a tile thread or
 the GPU back end (see the device fault). The migration stream holds every
 register, both tables and the vertices of a primitive in progress, and the
-window parameters, as one blob the engine writes and reads. The engine never
-runs between guest accesses, so a stream never holds a half-run node. The
+window parameters, as one blob the engine writes and reads. Inline, the engine
+never runs between guest accesses; with ``x-gpu`` the shell waits for the
+engine's thread to finish what is queued before it resets, stops the guest or
+saves, so either way a stream never holds a half-run node. The
 stream is version 3: the shell's own layout, with the engine's state version
 (3) beside the blob. The layouts before the engine moved behind the shared
 engine interface (versions 1 and 2) are refused, as is an engine state of an
@@ -961,7 +963,29 @@ including the trace. The engine runs inline: a register write does its work
 before it returns, and the engine reaches guest memory through the
 ``dma-memory`` link on the calling thread. Plain RAM there is borrowed as host
 memory for the length of the call and the pages written are marked dirty when
-it ends; anything else is a bus access. A machine with the Visual
+it ends; anything else is a bus access.
+
+With ``-global sgi-cobalt-engine.x-gpu=on`` (default off) the engine runs on a
+thread of its own, off the vCPU and the big lock. A write that starts the
+packet queue (a start in the execution register, or a doorbell kick) joins the
+thread's queue and returns, and the thread walks the nodes. The thread reaches
+memory without the big lock: RAM only, borrowed as above with its 2 and 4 byte
+accesses ordered, so a driver polling a node's owner bit sees the node's
+drawing first. A node or buffer in MMIO or unmapped space is a guest error, as
+inline, but is no longer a bus access. The borrows end, and the pages written
+are marked dirty, when the thread finishes a start or a kick, and only then
+does the shell hear of the interrupt.
+
+Every other access to the engine waits for the thread to finish what is queued
+and runs on the caller's thread, so a register read or an aperture access sees
+the effect of every write before it. A guest that reads a status register
+while the engine draws therefore waits for it. The timed look of a waiting
+engine runs on the thread too. The shell waits the same way when the guest
+stops, on reset, and before the engine's state is saved or loaded. The screen
+dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
+a dump taken during a frame may show part of it (*approximation*).
+
+A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
 cargo and rustc 1.94 or newer: configure refuses the machine without it.
 

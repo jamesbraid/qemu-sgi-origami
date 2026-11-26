@@ -27,8 +27,9 @@ typedef struct IrisCobaltConfig {
     uint32_t aperture_values;
     /*
      * Optional: lend guest RAM to the engine for one call at a time. All three
-     * or none; they run on the calling thread, inside a call, with the big lock
-     * held, and get the host's user. ram_map lends up to *len bytes of writable
+     * or none; they run on the thread that runs the call (the engine's own, in
+     * threaded mode), must not need the big lock, and get the host's user.
+     * ram_map lends up to *len bytes of writable
      * RAM at a bus address, sets *len to what it lent and *token to the borrow,
      * and returns NULL for anything but RAM. The engine reports the byte ranges
      * it stored with ram_dirty, then ends the borrow with ram_unmap.
@@ -36,13 +37,26 @@ typedef struct IrisCobaltConfig {
     uint8_t *(*ram_map)(void *user, uint64_t addr, size_t *len, void **token);
     void (*ram_dirty)(void *user, void *token, size_t off, size_t len);
     void (*ram_unmap)(void *user, void *token);
+    /*
+     * Optional: run on the engine's own thread as it starts and before it
+     * ends, with the host's user, for a shell whose callbacks need the thread
+     * registered.
+     */
+    void (*thread_enter)(void *user);
+    void (*thread_leave)(void *user);
 } IrisCobaltConfig;
 
 /*
  * Start an engine. Free it with iris_engine_free. It reaches the guest
  * through host->bus_read and bus_write on the calling thread, and runs each
- * register write's work before the write returns. NULL on bad arguments or
- * a trace file that cannot be created (the reason goes to the log).
+ * register write's work before the write returns. With common.mode 1 it runs
+ * on a thread of its own instead: a write that starts a walk of the packet
+ * queue, and the pump's look at a waiting node, return at once and the walk
+ * runs there; every other access waits for it first. The guest is then
+ * reached through ram_read and ram_write only (bus_read and bus_write are
+ * not called) and the notify hook says when the walk is done. NULL on bad
+ * arguments or a trace file that cannot be created (the reason goes to the
+ * log).
  */
 IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
                             const IrisEngineHost *host);

@@ -2,6 +2,8 @@
 //! Spans of guest RAM the engine borrows from the shell for the length of one
 //! call, so a texel or a pixel is a copy from host memory, not a bus access.
 
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+
 use sgi_engine::{HostMem, Swap};
 
 const PAGE: u64 = 4096;
@@ -14,6 +16,9 @@ pub struct Span {
     ptr: *mut u8,
     len: usize,
     token: usize,
+    /// Aligned 2 and 4 byte accesses are single atomic ones, acquire on a load and
+    /// release on a store: the guest, on another thread, polls what the engine writes.
+    ordered: bool,
 }
 
 impl Span {
@@ -21,7 +26,17 @@ impl Span {
     /// `ptr` is valid for reads and writes of `len` bytes until the span goes
     /// back to `GuestRam::unmap`.
     pub unsafe fn new(ptr: *mut u8, len: usize, token: usize) -> Span {
-        Span { ptr, len, token }
+        Span {
+            ptr,
+            len,
+            token,
+            ordered: false,
+        }
+    }
+
+    fn ordered(mut self) -> Span {
+        self.ordered = true;
+        self
     }
 
     pub fn len(&self) -> usize {
@@ -41,14 +56,28 @@ impl Span {
     fn read(&self, off: usize, out: &mut [u8]) {
         assert!(off <= self.len && out.len() <= self.len - off);
         // SAFETY: in range by the assert; `new`'s contract.
-        unsafe { copy(self.ptr.add(off), out.as_mut_ptr(), out.len()) }
+        unsafe {
+            let src = self.ptr.add(off);
+            if self.ordered {
+                load_ordered(src, out.as_mut_ptr(), out.len())
+            } else {
+                copy(src, out.as_mut_ptr(), out.len())
+            }
+        }
     }
 
     #[inline]
     fn write(&self, off: usize, data: &[u8]) {
         assert!(off <= self.len && data.len() <= self.len - off);
         // SAFETY: as `read`.
-        unsafe { copy(data.as_ptr(), self.ptr.add(off), data.len()) }
+        unsafe {
+            let dst = self.ptr.add(off);
+            if self.ordered {
+                store_ordered(data.as_ptr(), dst, data.len())
+            } else {
+                copy(data.as_ptr(), dst, data.len())
+            }
+        }
     }
 }
 
@@ -68,10 +97,52 @@ unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
     }
 }
 
+/// A load of `n` bytes; a 2 or 4 byte one at its own alignment is one acquire load.
+///
+/// # Safety
+/// As `copy`.
+#[inline(always)]
+unsafe fn load_ordered(src: *const u8, dst: *mut u8, n: usize) {
+    unsafe {
+        match n {
+            4 if src as usize % 4 == 0 => {
+                let v = (*src.cast::<AtomicU32>()).load(Ordering::Acquire);
+                dst.cast::<[u8; 4]>().write(v.to_ne_bytes());
+            }
+            2 if src as usize % 2 == 0 => {
+                let v = (*src.cast::<AtomicU16>()).load(Ordering::Acquire);
+                dst.cast::<[u8; 2]>().write(v.to_ne_bytes());
+            }
+            _ => copy(src, dst, n),
+        }
+    }
+}
+
+/// A store of `n` bytes; a 2 or 4 byte one at its own alignment is one release store.
+///
+/// # Safety
+/// As `copy`.
+#[inline(always)]
+unsafe fn store_ordered(src: *const u8, dst: *mut u8, n: usize) {
+    unsafe {
+        match n {
+            4 if dst as usize % 4 == 0 => {
+                let v = u32::from_ne_bytes(src.cast::<[u8; 4]>().read());
+                (*dst.cast::<AtomicU32>()).store(v, Ordering::Release);
+            }
+            2 if dst as usize % 2 == 0 => {
+                let v = u16::from_ne_bytes(src.cast::<[u8; 2]>().read());
+                (*dst.cast::<AtomicU16>()).store(v, Ordering::Release);
+            }
+            _ => copy(src, dst, n),
+        }
+    }
+}
+
 /// Guest RAM the shell can lend as host memory. The defaults lend nothing and
-/// the engine uses the bus path. A borrow is made and returned on the thread
-/// that holds the big lock, inside one call of the engine, so the guest's
-/// memory map cannot change under it.
+/// the engine uses the bus path. A borrow is made and returned inside one call
+/// of the engine, so the guest's memory map cannot change under it: the shell's
+/// borrow holds the memory region and the flat view it was made from.
 pub trait GuestRam: HostMem {
     /// Borrow up to `len` bytes of writable RAM at bus address `addr`: at least
     /// one byte, and as many as are contiguous in host memory. None for MMIO,
@@ -86,6 +157,12 @@ pub trait GuestRam: HostMem {
 
     /// End a borrow.
     fn unmap(&self, _span: Span) {}
+
+    /// Whether the engine runs on a thread of its own, so the guest sees its stores
+    /// while it runs: spans then keep the order of the words a guest polls.
+    fn ordered(&self) -> bool {
+        false
+    }
 }
 
 struct Window {
@@ -198,6 +275,7 @@ impl Windows {
             return Some(i);
         }
         let span = mem.map(addr, self.span).filter(|s| !s.is_empty())?;
+        let span = if mem.ordered() { span.ordered() } else { span };
         let w = Window::new(addr, span);
         let i = if self.open.len() < self.slots {
             self.open.push(w);
@@ -294,5 +372,30 @@ impl Windows {
 impl Default for Windows {
     fn default() -> Windows {
         Windows::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ordered_span_reads_and_writes_the_bytes_a_plain_one_does() {
+        let mut mem = [0u8; 16];
+        for ordered in [false, true] {
+            // SAFETY: `mem` outlives the span, which is dropped before the next use.
+            let mut span = unsafe { Span::new(mem.as_mut_ptr(), mem.len(), 0) };
+            if ordered {
+                span = span.ordered();
+            }
+            for (off, n) in [(0, 4), (4, 2), (6, 1), (8, 8), (1, 4), (3, 2)] {
+                let data: Vec<u8> = (0..n as u8).map(|i| 0x10 * n as u8 + i).collect();
+                let mut back = vec![0; n];
+                span.write(off, &data);
+                span.read(off, &mut back);
+                assert_eq!(back, data, "ordered {ordered}: {n} bytes at {off}");
+            }
+        }
+        assert_eq!(mem[8..12], [0x80, 0x81, 0x82, 0x83]);
     }
 }
