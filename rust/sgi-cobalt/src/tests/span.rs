@@ -508,7 +508,7 @@ impl Rng {
 /// may be the screen's memory, and a run of triangles, copies and transfers.
 fn random_scene(seed: u64) -> impl Fn(&mut Rig) {
     move |r: &mut Rig| {
-        let mut g = Rng((seed * 0x9e37_79b9_7f4a_7c15) | 1);
+        let mut g = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         for i in (0..0x8_0000).step_by(8) {
             let v = g.next().to_le_bytes();
             r.ram.bytes[SCREEN as usize + i..SCREEN as usize + i + 8].copy_from_slice(&v);
