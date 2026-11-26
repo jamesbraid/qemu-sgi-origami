@@ -625,19 +625,36 @@ Behaviours and their ratings
 Open
 ----
 
-No PROM has been run on this tree. The measurements below are of earlier
-builds of this machine. The first nine runs were on the IX-brick commit before
-its ``+0x38`` interrupt steering (``8aea4df74ee``) and the five-run trial on the
-IX-brick commit after it (``9d0f4845d58``). Two SHub behaviours stopped those
-builds, described next. The first run had neither fix, four runs stored only
-the ``SH_LB_ERROR_SUMMARY`` register, four more added a counter that runs under
+The stock PROM reached ``Shell>`` on 20 of 20 launcher boots of the
+``altix3300.2-2`` offering on this tree (in a model run; ``--machine altix3000
+--topology altix3300 --nodes 2``, ``-smp 4 -m 4096``, QEMU ``8de7cc216bd``, one
+PROM image, no ``-d`` options). Launch to ``Shell>`` took 58 to 96 s, median
+72 s, on a shared host. All 20 consoles show ``Found 2 objects (2 chipsets, 0
+routers, 0 iochipsets)``, ``4 CPUs on 2 nodes found.``, the EFI boot manager's
+1 C-brick, 2 nodes, 4 CPUs, 1 I/O brick and 4 GB, and an I/O topology table of
+six IXbrick PCI segments on widgets 12, 13 and 15 of both nodes. None showed a
+PAL fault, a ``Timed out waiting`` line or a stop short of ``Shell>``. Twenty
+boots on one build and one PROM do not bound a rarer fault. Nothing past
+``Shell>`` was driven in these boots.
+``tests/functional/ia64/test_altix3300_prom.py`` runs the same boot and needs
+the PROM image in ``ALTIX3300_PROM``.
+
+Linux has been started on this machine, and the reboot paragraph above is from
+one such run. No console of it is archived, so this page claims no Linux login
+for the 3300.
+
+The measurements below are of earlier builds of this machine. The first nine
+runs were on the IX-brick commit before its ``+0x38`` interrupt steering
+(``8aea4df74ee``) and the five-run trial on the IX-brick commit after it
+(``9d0f4845d58``). Two SHub behaviours stopped those builds, described next.
+The first run had neither fix, four runs stored only the
+``SH_LB_ERROR_SUMMARY`` register, four more added a counter that runs under
 clock source 2, and the five-run trial had both fixes, all applied locally.
 Both fixes have since landed in the SHub: ``SH_LB_ERROR_SUMMARY`` reads as zero
 and a slave node's RTC counts without its enable bit.
 
-On those builds the stock PROM did not reliably reach ``Shell>``, so
-``tests/functional/ia64/test_altix3300_prom.py`` is not in the tree. The
-two-PROM path (the election, the tree barrier and the global barrier for two
+On those builds the stock PROM did not reliably reach ``Shell>``. The two-PROM
+path (the election, the tree barrier and the global barrier for two
 nodes that each have processors) is a *software expectation* read in the image.
 The runs put the stock PROM in both flashes with ``-smp 4 -m 4096`` and
 ``-d unimp,guest_errors``. The evidence store holds each run's whole console
@@ -677,8 +694,10 @@ With both SHub fixes applied locally on the later build, five runs on the Altix
 In the run that reached ``Shell>`` the PROM printed an unknown-I/O-brick message
 naming type ``0x35`` for widgets 12, 13 and 15 of both nodes and its I/O topology
 table was empty. That run was on a model whose L1 answered ``0x35`` to every
-request. The L1 now answers ``0x3d`` to a type 4 request (above); the stock PROM
-has not been run on it, so what the PROM then attaches is *unknown*.
+request. The L1 now answers ``0x3d`` to a type 4 request (above), and in the 20
+boots above the PROM printed no unknown-brick message and listed six IXbrick
+segments (in a model run). Whether a real IX-brick is as the model's is *unknown*:
+the table shows what the PROM accepts, not what hardware reports.
 
 On the Bx2, an earlier run of the stock PROM stopped before it printed anything:
 node 0's boot processor read the crossbar's identity word at widget 0 of its own
