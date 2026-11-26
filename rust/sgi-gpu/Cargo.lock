@@ -781,8 +781,13 @@ dependencies = [
 name = "sgi-cobalt"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "log",
+ "parking_lot",
+ "pollster",
  "sgi-engine",
+ "sgi-gpu-core",
+ "wgpu",
 ]
 
 [[package]]

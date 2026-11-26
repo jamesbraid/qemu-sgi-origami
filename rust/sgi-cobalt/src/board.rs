@@ -131,6 +131,10 @@ impl<M: GuestRam> CobaltEngine<M> {
         &self.eng
     }
 
+    pub fn engine_mut(&mut self) -> &mut Engine {
+        &mut self.eng
+    }
+
     fn with_guest<R>(&mut self, f: impl FnOnce(&mut Engine, &mut Guest<'_, M>) -> R) -> R {
         let mut guest = Guest::new(&self.mem, &mut self.trace);
         f(&mut self.eng, &mut guest)

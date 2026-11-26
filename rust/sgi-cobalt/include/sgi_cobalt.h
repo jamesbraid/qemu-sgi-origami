@@ -62,6 +62,20 @@ typedef struct IrisCobaltConfig {
 } IrisCobaltConfig;
 
 /*
+ * What the GPU back end has done: triangles drawn by a kernel and by the CPU
+ * reference instead, batches run, pool pages uploaded, stale ones found
+ * unchanged, and pages written back to guest RAM.
+ */
+typedef struct IrisCobaltGpuStats {
+    uint64_t recorded;
+    uint64_t cpu;
+    uint64_t batches;
+    uint64_t loaded;
+    uint64_t reused;
+    uint64_t written_back;
+} IrisCobaltGpuStats;
+
+/*
  * Start an engine. Free it with iris_engine_free. It reaches the guest
  * through host->bus_read and bus_write on the calling thread, and runs each
  * register write's work before the write returns. With common.mode 1 it runs
@@ -69,9 +83,11 @@ typedef struct IrisCobaltConfig {
  * queue, and the pump's look at a waiting node, return at once and the walk
  * runs there; every other access waits for it first. The guest is then
  * reached through ram_read and ram_write only (bus_read and bus_write are
- * not called) and the notify hook says when the walk is done. NULL on bad
- * arguments or a trace file that cannot be created (the reason goes to the
- * log).
+ * not called) and the notify hook says when the walk is done. common.gpu asks
+ * for the 3D triangle back end on a GPU device opened here: it needs mode 1,
+ * cpu_wrote and cpu_sync, and a library built without it refuses. NULL on bad
+ * arguments, a trace file that cannot be created or a GPU back end that cannot
+ * be started (the reason goes to the log).
  */
 IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
                             const IrisEngineHost *host);
@@ -84,6 +100,12 @@ IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
  */
 int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
                         uint8_t *buf, size_t len, int write);
+
+/*
+ * The GPU back end's counters, after the engine's thread has finished what is
+ * queued. ERROR where the engine has no GPU back end.
+ */
+int sgi_cobalt_gpu_stats(IrisEngine *h, IrisCobaltGpuStats *out);
 
 #ifdef __cplusplus
 }
