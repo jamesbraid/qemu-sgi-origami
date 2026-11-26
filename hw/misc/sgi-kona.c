@@ -730,8 +730,8 @@ static int kona_ram_write(void *user, uint64_t addr, const uint8_t *buf,
 }
 
 /*
- * The retrace: a frame boundary for the engine's swaps and requests. Head 0's
- * is the pipe's (the lowest running channel's); the others only show.
+ * The retrace: a frame boundary for the engine's swaps and video interrupt.
+ * Head 0's is the pipe's (the lowest running channel's); the others only show.
  */
 static void kona_retrace(void *opaque)
 {
