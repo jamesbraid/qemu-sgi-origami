@@ -518,6 +518,84 @@ static void test_flash_read_stays_off_the_lock(void)
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
+/* Loads from a page holding a staged secondary-cache line need no lock. */
+#define STAGED_PA 0x700000
+#define STAGED_TAGLO ((((STAGED_PA >> 18) & 0x3ffff) << 14) | (2 << 10) | \
+                      (((STAGED_PA >> 12) & 3) << 7))
+#define STAGED_WORD0 0x11223344u
+#define STAGED_WORD1 0x55667788u
+#define STAGED_MARK 0xd3
+
+/* The Index Store Tag and Index Store Data (S) operations on t1's line. */
+static void emit_stage_line(Program *p)
+{
+    emit_li(p, R_T3, STAGED_TAGLO);
+    emit(p, mips_mtc0(R_T3, 28));
+    emit(p, mips_mtc0(R_ZERO, 29));
+    emit(p, mips_cache(0x0b, R_T1, 0));
+    emit_li(p, R_T3, STAGED_WORD0);
+    emit(p, mips_mtc0(R_T3, 28));
+    emit_li(p, R_T3, STAGED_WORD1);
+    emit(p, mips_mtc0(R_T3, 29));
+    emit(p, mips_cache(0x1f, R_T1, 0));
+}
+
+static void test_staged_read_stays_off_the_lock(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    Program p = { .image = image };
+    unsigned int idle, loop;
+    uint64_t locks;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    emit_prologue(&p);
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 2));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    /* t1: the staged line's address, cached; t2: the mailbox, cached. */
+    emit(&p, mips_lui(R_T1, 0x9800));
+    emit(&p, mips_dsll32(R_T1, R_T1));
+    emit(&p, mips_lui(R_T3, STAGED_PA >> 16));
+    emit(&p, mips_daddu(R_T1, R_T1, R_T3));
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit_stage_line(&p);
+    emit_li(&p, R_T7, POLLED_READS);
+    loop = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0));
+    emit(&p, mips_daddiu(R_T7, R_T7, -1));
+    emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
+    emit(&p, mips_sd(R_T6, R_T2, MAILBOX_WORD));
+    emit_finish(&p, STAGED_MARK);
+    prom = write_prom(image);
+
+    s = start(prom, 2);
+    qtest_memset(s, STAGED_PA, 0xee, 8);
+    g_free(qtest_hmp(s, "sync-profile on"));
+    g_free(qtest_hmp(s, "sync-profile reset"));
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, STAGED_MARK);
+    locks = bql_acquisitions(s);
+    g_test_message("big-lock acquisitions over %u staged-line reads: %"
+                   PRIu64, POLLED_READS, locks);
+    g_assert_cmpuint(locks, <, POLLED_READS / 10);
+    /* The line, not the 0xee memory behind it, answered. */
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + MAILBOX_WORD), ==,
+                    ((uint64_t)STAGED_WORD0 << 32) | STAGED_WORD1);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 /* A posted pair's reader of the other interface's counter keeps the lock. */
 #define BEDROCK_LB UINT64_C(0x600000)
 #define LB_SCRATCH 0x8000 /* t1; scratch 1 is at 8 */
@@ -638,6 +716,8 @@ int main(int argc, char **argv)
                    test_prom_phase_wait_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/boot-flash-read-stays-off-the-lock",
                    test_flash_read_stays_off_the_lock);
+    qtest_add_func("sn1/pi-polled-read/staged-line-read-stays-off-the-lock",
+                   test_staged_read_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/cross-interface-counter-keeps-the-lock",
                    test_cross_interface_counter_keeps_the_lock);
     return g_test_run();

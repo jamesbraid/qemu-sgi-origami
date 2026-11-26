@@ -853,6 +853,8 @@ void r10k_staged_window_init(MIPSCPU *cpu)
     memory_region_init_io(&cpu->staged_window, OBJECT(cpu),
                           &r10k_staged_ops, cpu, "r10k-staged-lines",
                           R10K_STAGED_SPAN);
+    /* The handlers touch only this vCPU's arrays; the backing space locks. */
+    memory_region_enable_lockless_io(&cpu->staged_window);
     r10k->staged_pages = g_hash_table_new(g_direct_hash, g_direct_equal);
     r10k->staging = true;
     if (r10k->scache_geometry_valid) {
