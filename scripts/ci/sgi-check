@@ -957,7 +957,8 @@ def smoke(args):
     build.ninja(*(f'tests/functional/mips64-{target[len("func-mips64-"):]}'
                   '.tstamp' for target, *_ in GENERATED_ROM_FUNCTIONAL))
 
-    qtests = select_qtests(build, args.base)
+    qtests = (sorted(args.qtests.split()) if args.qtests
+              else select_qtests(build, args.base))
     selected = build.path / 'selected-qtests.txt'
     selected.write_text('\n'.join(qtests) + '\n' if qtests else '',
                         encoding='utf-8')
@@ -970,11 +971,15 @@ def smoke(args):
     runnable = [test for test in qtests if test == QOS_TEST or
                 not suites[test] & set(QUICK_EXCLUDED_SUITES)]
     if runnable != qtests:
-        print('left to the full run (slow or thorough): ' +
-              ' '.join(sorted(set(qtests) - set(runnable))), flush=True)
-    kept = pick_for_smoke('qtests', runnable, read_durations(QTEST_DURATIONS),
-                          qtest_ranks(build, args.base, runnable),
-                          SMOKE_QTEST_BUDGET_S, UNMEASURED_QTEST_S)
+        left = ' '.join(sorted(set(qtests) - set(runnable)))
+        if args.qtests:
+            sys.exit(f'named qtests the quick setup leaves out: {left}')
+        print(f'left to the full run (slow or thorough): {left}', flush=True)
+    # Named tests run whatever they cost.
+    kept = runnable if args.qtests else pick_for_smoke(
+        'qtests', runnable, read_durations(QTEST_DURATIONS),
+        qtest_ranks(build, args.base, runnable),
+        SMOKE_QTEST_BUDGET_S, UNMEASURED_QTEST_S)
     quick = [test for test in kept if test != QOS_TEST]
     if quick:
         names = build.path / 'quick-qtests.txt'
@@ -1478,6 +1483,11 @@ def main(argv=None):
                       help='select qtests edited since the merge base '
                            'with this commit (default: $PR_BASE_SHA; none '
                            'selects no qtest)')
+    mode.add_argument('--qtests', default=os.environ.get('SMOKE_QTESTS'),
+                      type=str.strip,
+                      help='run these space-separated Meson test names '
+                           'instead of selecting from the diff (default: '
+                           '$SMOKE_QTESTS)')
     mode.set_defaults(func=smoke)
 
     mode = modes.add_parser(
