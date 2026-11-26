@@ -116,7 +116,8 @@ What the board carries behind the PIC is known only in part:
        recorded in chips ``700b9bdd``). Its PCI ids
        (``1000:0050``) are *inferred* from Linux's tables.
      - Present at device 1 of head 0 as the ``mptsas1064`` type, the tree's
-       ``mptsas`` SAS1068 model under the 1064's PCI identity. Several values it
+       ``mptsas`` SAS1068 model under the 1064's PCI identity, plus the IOC Page 0
+       NV store size and BIOS Page 1 the PROM's driver needs. Several values it
        reports differ from the real part's, an *approximation* each; the
        device page lists them.
    * - Broadcom dual GigE, B1
@@ -238,7 +239,8 @@ carries the L1's identity; that ``-smp 2`` gives the node two processors; that
 the L1 answers the module and slot requests with brick type ``M`` through the
 node's 16550; that every function of every device on both PIC heads but the
 SAS controller's reads all ones; that the controller's identity, registers,
-doorbell handshake, DMA and interrupt behave as its page says; that neither
+doorbell handshake, configuration pages, DMA and interrupt behave as its
+page says; that neither
 NUMAlink port reports a link; that ``emu-id`` and ``mac`` read back; that a
 machine reset enters the L1 first and no processor; and that
 ``-smp 3``, ``-numa``, ``-m`` of another size, an ``emu-id`` over 4095, a

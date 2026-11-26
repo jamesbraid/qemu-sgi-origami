@@ -16,11 +16,12 @@ where it drives the module's system disks.
 
 The LSISAS1064 is LSI Logic's four-phy PCI-X SAS and SATA controller. QEMU
 models it as the ``mptsas1064`` type (``hw/ia64/sgi-mptsas1064.c``), a
-subtype of the ``mptsas1068`` model (``hw/scsi/mptsas.c``) that changes only
-the PCI identity. The doorbell handshake, the request and reply queues, the
-configuration pages and the SCSI path are the parent's. They are an
-implementation of the Fusion-MPT interface as Linux uses it, not a
-description of this part, and several values the guest can read differ from
+subtype of the ``mptsas1068`` model (``hw/scsi/mptsas.c``) that changes the
+PCI identity and answers two configuration pages the parent lacks
+(:ref:`sgi-mptsas1064-pages`). The doorbell handshake, the request and reply
+queues, the other configuration pages and the SCSI path are the parent's.
+They are an implementation of the Fusion-MPT interface as Linux uses it, not
+a description of this part, and several values the guest can read differ from
 the real controller (see :ref:`sgi-mptsas1064-departures`). No LSI data
 sheet or MPI specification for the part is held. Facts are rated as
 described in :ref:`sgi-ratings`.
@@ -30,10 +31,17 @@ described in :ref:`sgi-ratings`.
 Sources
 =======
 
-- The chips repository's ``devices/lsisas1064/README.md@0b3a785d`` and
-  ``platforms/sn2/altix-330-onboard-devices.md@0b3a785d``. They hold the
+- The chips repository's ``devices/lsisas1064/README.md@87f026a7`` and
+  ``platforms/sn2/altix-330-onboard-devices.md@1b3ebe3a``. They hold the
   contract this page follows and the open points in
-  ``questions/altix-330-onboard-devices.md@0b3a785d``.
+  ``questions/altix-330-onboard-devices.md@1b3ebe3a``.
+- The chips repository's ``software/firmware/snprom/efi-lsisas.md@87f026a7``,
+  a reading of the :term:`PROM`'s own SAS driver (``drv_lsisas.efi``, FIT entry 12 of
+  the 5.04 PROM image, addresses at image base ``0x400000``). Its
+  configuration-page needs, and the choice of the request queue for CONFIG
+  messages (the submit routine at ``0x40b200``), are a *software expectation*
+  for :ref:`sgi-mptsas1064-pages`. The queue choice is from a separate read
+  of the same image and is not yet in that page.
 - *SGI Altix 330 System User's Guide*, :src:`007-4790-001 printed page 76`.
   Figure 3-4 draws the controller as "LSI SAS/SATA Controller" on the PIC's
   133 MHz PCI-X bus.
@@ -43,7 +51,11 @@ Sources
   "the 330 console". It is a software-printed log, not a register read.
 - Linux ``drivers/message/fusion/mptbase.c``, ``mptsas.c`` and
   ``mptscsih.c`` and the headers under ``drivers/message/fusion/lsi/`` at
-  ``c339f4010dea``, as software expectations.
+  ``c339f4010dea``, as software expectations. For BIOS Page 1, ``lsi/mpi_cnfg.h``
+  at ``db2ddb87143519e20a95aa36c60b36107b736a58`` (line 1194):
+  ``MPI_BIOSPAGE1_PAGEVERSION`` is ``0x03``, and the layout is the one the
+  model builds. That revision was read, not ``c339f4010dea``, which could not
+  be resolved.
 - LSI Logic, *PCI-X to 3.0 Gbits/s Serial Attached SCSI (SAS) Host Adapters
   User's Guide*, ``DB15-000333-02``, printed page vi, for the part's four
   phys against the 1068's eight.
@@ -204,6 +216,89 @@ SCSI path. SAS Device page 0 reports each disk as an SSP target, and a
 ``-drive if=scsi`` unit becomes a ``scsi-hd`` on the controller's bus, one
 per target number below eight.
 
+.. _sgi-mptsas1064-pages:
+
+Configuration pages the model adds
+==================================
+
+The PROM's driver reads one batch of five pages, and only if IOC Page 0
+reports a non-zero ``TotalNVStore``: IO Unit pages 1 and 2, IOC Page 0, BIOS
+Page 1 and SAS IO Unit page 2, at 8, ``0x20``, ``0x1c``, ``0x20`` and
+``0x14`` bytes. If any one fails it discards the whole batch, which leaves
+BIOS Page 1's ``NumberOfDevices`` at 0, and then publishes no disk
+(*software expectation*,
+``software/firmware/snprom/efi-lsisas.md@87f026a7``). The parent has every
+one of those pages but BIOS Page 1, and its IOC Page 0 reports no NV store,
+so the subtype answers these two itself. The parent's lengths for the other
+three equal the driver's, which a qtest asserts through both transports.
+
+The PROM sends CONFIG messages through the request queue (a post at offset
+``0x40``) whenever the IOC is operational (*software expectation*). The model
+serves the two pages from that post, before the parent's bottom half sees
+the frame, and also from the last word of a doorbell handshake so that a
+guest using the handshake reads the same bytes; the PROM does not use the
+handshake for CONFIG, and a qtest reads both ways. Only these requests are
+taken: a CONFIG frame whose type and number are IOC 0 or BIOS 1 and whose
+action is header, read current, default, read default or read NVRAM, while the
+IOC is operational and the request FIFO has room. Every other register access
+and every other frame goes to the parent unchanged. The two registers are
+watched by 4-byte windows over the parent's register region, in both BARs;
+the BAR sizes and every other register are the parent's.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 14 62
+
+   * - Field
+     - Model
+     - Basis
+   * - IOC Page 0 ``TotalNVStore`` (``+4``)
+     - ``0x1000``
+     - Non-zero is a *software expectation*: the driver tests it and skips
+       the batch otherwise. The value is an *approximation*, the real one
+       *unknown*. That a real 330's is non-zero is *inferred* from its PROM
+       publishing disks.
+   * - IOC Page 0 ``FreeNVStore`` (``+8``)
+     - 0
+     - *approximation*. Whether the driver compares it with ``TotalNVStore``
+       is *unknown* (not traced).
+   * - IOC Page 0, other fields
+     - the parent's, from the PCI identity
+     - Unchanged from the parent's page (a qtest pins every byte), and so an
+       *approximation* like the identity itself.
+   * - BIOS Page 1 header
+     - type 2, number 1, ``0x20`` bytes, ``PageVersion`` ``0x03``
+     - Type, number and length are a *software expectation* (the driver
+       asks for them). ``0x03`` is what Linux's ``mpi_cnfg.h`` names for this
+       layout, a *software expectation*; the real part's version is
+       *unknown*.
+   * - ``BiosOptions`` (``+4``), ``Reserved1``, ``ExpanderSpinup``,
+       ``Reserved2``
+     - 0
+     - *approximation*. The driver was not seen to read ``BiosOptions``.
+   * - ``IOCSettings`` (``+8``)
+     - ``0x30``
+     - Bit 4 set is a *software expectation*: with it clear the driver skips
+       port enable, the bus reset and enumeration. Bit 5 and the value are
+       an *approximation*: ``0x30`` is the driver's own default, which it
+       restores when a read fails, and not hardware evidence.
+   * - ``DeviceSettings`` (``+0x10``)
+     - ``0x0f``
+     - *approximation*: the driver's own default.
+   * - ``NumberOfDevices`` (``+0x14``, 16 bits)
+     - 8
+     - The driver refuses a child once the children it has published reach
+       this, so it is a total cap (*software expectation*). 8 is
+       ``MPTSAS_NUM_PORTS``, the bus's capacity for ``-drive if=scsi`` disks
+       (the 330's offering lists none): an *approximation*, the real value
+       *unknown*.
+   * - The four I/O timeouts (``+0x18`` to ``+0x1e``)
+     - 10 each
+     - *approximation*: the driver's own default.
+
+A ``lspci -nnvv`` and a dump of these two pages from a real 330, or the LSI
+manual ``DB14-000274-xx``, would settle every *unknown* above.
+
 .. _sgi-mptsas1064-departures:
 
 Where the model differs from the 330
@@ -265,6 +360,14 @@ settle the real values, not remove the difference.
      - the parent's board name
      - *unknown*. The driver only prints them.
      - ``/proc/mpt/ioc0/info`` of a real 330.
+   * - IOC Page 0 ``TotalNVStore``
+     - ``0x1000``
+     - *unknown*; non-zero is *inferred*.
+     - A dump of IOC Page 0 from a real 330.
+   * - BIOS Page 1 ``NumberOfDevices``
+     - 8
+     - *unknown*.
+     - A dump of BIOS Page 1 from a real 330.
 
 The model also fixes these values where the real one is *unknown*, each an
 *approximation* with no console line or register read to check it against.
@@ -276,12 +379,14 @@ items, would settle them.
   ``RequestFrameSize`` (128), and ``IOCCapabilities`` with the high-priority
   queue bit clear.
 - PortFacts ``MaxDevices`` and ``PortSCSIID``, 8 each.
+- BIOS Page 1's other fields and ``FreeNVStore``, each an *approximation* in
+  :ref:`sgi-mptsas1064-pages`.
 - The SAS address in manufacturing page 5: the parent derives it from
   QEMU's own OUI ``0x525400`` and the controller's bus, slot and function.
   The OUI, slot and function are pinned, the bus number is not.
 - The class code's zero interface byte, and BAR 0 as a 256-byte I/O BAR that
-  the parent decodes as the same registers as BAR 1. The BAR sizes are pinned.
-  No qtest exercises the I/O decode.
+  the parent decodes as the same registers as BAR 1. The BAR sizes are pinned,
+  and a qtest reads BIOS Page 1 through BAR 0's request post.
 
 Whether the 2005 driver's older probe path would also take the model's
 eight ports is a *software expectation* (it loops PortFacts the same way)
@@ -292,7 +397,30 @@ and has not been run.
 Model limits
 ============
 
-- The values in :ref:`sgi-mptsas1064-departures`.
+- The values in :ref:`sgi-mptsas1064-departures` and the pages' table in
+  :ref:`sgi-mptsas1064-pages`.
+- The two pages are served to any guest that asks, not only the PROM. The NV
+  store reports a size and commits nothing: a write of IO Unit page 2 or IOC
+  Page 0 is the parent's "cannot commit", and a write of BIOS Page 1 is its
+  invalid-type reply, as for every other BIOS page.
+- A reply to one of these pages is posted when the request is, where the
+  parent answers from a bottom half, so it can overtake an earlier request
+  still queued. Nothing in the PROM's driver is known to depend on the order;
+  that is a *software expectation* and was not run. Such a request skips the
+  parent's trace points.
+- The windows are owned by the device and skip the core's re-entrancy guard,
+  which the parent's regions engage when forwarded to. The model sets the
+  device's guard by hand around the DMA of these two pages, so a page buffer
+  aimed at the controller's own registers could not re-enter them. No test
+  covers it: the PIC's DMA view is an alias of system memory, which holds no
+  BAR on this machine, so a mutant that drops the guard survives.
+- The check that the request FIFO has room before a post is answered here is
+  not covered by a test either: no qtest can exercise it, and a mutant that
+  removes it survives.
+- The 330 cannot migrate (its CPU blocks migration), so no round trip of
+  this model exists. Its ``-dump-vmstate`` output is byte for byte what it
+  was before these pages (sha256 ``44417ff8e694...``, 198518 bytes), as the
+  model holds no state of its own.
 - No firmware, flash, diagnostic memory (BAR 2 reads zero) or download-boot
   path. Nothing decodes RequestHiPriFifo.
 - No STP or SATA identity, no expander, no hot plug and no integrated-RAID
@@ -301,9 +429,7 @@ Model limits
   ``0x401``, which a qtest asserts for phy 0). No qtest reads PHY page 0, and
   a real 330's value is *unknown*.
 - BAR sizes, the class interface byte, the PCI revision and the subsystem ids
-  are the model's choices (*approximation*), listed above. BAR 0's I/O decode
-  is untested.
-- Migration works only between identical builds.
+  are the model's choices (*approximation*), listed above.
 
 Tests
 =====
@@ -320,6 +446,11 @@ Tests
   manufacturing strings (with their terminators) and SAS address.
 - A request frame posted through the PIC's translation, the reply written into
   the frame the driver gave, and the address read back.
+- IOC Page 0 and BIOS Page 1 over the request queue and the doorbell, byte
+  for byte, with the header action; both again with a 64-bit page buffer
+  address; BIOS Page 1 through BAR 0's request post; the five pages of the
+  driver's batch at its lengths; the other BIOS pages, a write, a post before
+  IOCInit and three other pages answered as the parent does.
 - INTA reaching PIC input 0, and staying low while the interrupt is masked.
 - ``-drive if=scsi`` attaching a disk, which ``info qtree`` shows as a
   ``scsi-hd`` under the controller's own ``scsi.0`` bus.
