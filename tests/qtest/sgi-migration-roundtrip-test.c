@@ -77,6 +77,7 @@ typedef struct RtStep {
  */
 #define S8(a, v)        { RT_SELECT, 1, 0, (a), (v) }
 #define S32(a, v)       { RT_SELECT, 4, 0, (a), (v) }
+#define S64(a, v)       { RT_SELECT, 8, 0, (a), (v) }
 /* The same through one processor's view, for state off node 0. */
 #define CW32(c, a, v)   { RT_WRITE, 4, (c) + 1, (a), (v) }
 #define CW64(c, a, v)   { RT_WRITE, 8, (c) + 1, (a), (v) }
@@ -93,12 +94,14 @@ typedef struct RtDevice {
     const char *name;
     const RtStep *steps;
     uint64_t base;
+    uint8_t via;        /* CPU n - 1's view for steps with none of their own */
 } RtDevice;
 
 /* A run of guest RAM the workload fills with a pattern and compares. */
 typedef struct RtRam {
     uint64_t addr;
     uint32_t size;
+    uint8_t via;        /* 0: the system address space; n: CPU n - 1's */
 } RtRam;
 
 typedef struct RtMachine {
@@ -109,6 +112,8 @@ typedef struct RtMachine {
     size_t prom_size;           /* erased -bios image size, or 0 for none */
     const RtDevice *const *devices;
     const RtRam *ram;
+    unsigned nodes;             /* nodes of 4 processors, or 0 */
+    const RtDevice *const *node_devices;    /* repeated on each node */
 } RtMachine;
 
 /* ---- Device tables ---- */
@@ -963,6 +968,97 @@ static const RtRam o2_ram[] = {
 #define O2_R5000_ID "r5000-200mhz-1mb"
 #define O2_R5000_CPU "R5000,x-r5000-ec=3,x-r5000-ep=5"
 
+/* ---- Origin 3000 family: C-brick nodes, routers and I/O bricks ---- */
+
+/* Routers answer node 0's vector engine along route 0; probes select first. */
+#define VEC_PARAMS              BEDROCK_LB(0xc000)
+#define VEC_ROUTE               BEDROCK_LB(0xc008)
+#define VEC_DATA                BEDROCK_LB(0xc010)
+#define VEC_READ                BEDROCK_LB(0xc030)
+#define VEC_CLEAR               BEDROCK_LB(0xc038)
+/* A request to the router's register at @off, bit 0 set for a write. */
+#define VEC_REQ(off)            (((off) & 0xfffff8) | (UINT64_C(0x1c8) << 40))
+
+/* Router words: link parameters, route table entries, scratch, protection. */
+static const RtStep router_words[] = {
+    W64(VEC_CLEAR, 0), W64(VEC_ROUTE, 0), W64(VEC_DATA, 0x2a5a5a5),
+    W64(VEC_PARAMS, VEC_REQ(0x10000) | 1),
+    W64(VEC_CLEAR, 0), W64(VEC_ROUTE, 0), W64(VEC_DATA, 0x5),
+    W64(VEC_PARAMS, VEC_REQ(0x20210) | 1),
+    W64(VEC_CLEAR, 0), W64(VEC_ROUTE, 0), W64(VEC_DATA, 0x3),
+    W64(VEC_PARAMS, VEC_REQ(0x30288) | 1),
+    W64(VEC_CLEAR, 0), W64(VEC_ROUTE, 0), W64(VEC_DATA, 0x8badf00d),
+    W64(VEC_PARAMS, VEC_REQ(0x108) | 1),
+    W64(VEC_CLEAR, 0), W64(VEC_ROUTE, 0), W64(VEC_DATA, 0x1234),
+    W64(VEC_PARAMS, VEC_REQ(0x10) | 1),
+    S64(VEC_CLEAR, 0), S64(VEC_ROUTE, 0), S64(VEC_PARAMS, VEC_REQ(0x10000)),
+    M64(VEC_READ),
+    S64(VEC_CLEAR, 0), S64(VEC_ROUTE, 0), S64(VEC_PARAMS, VEC_REQ(0x20210)),
+    M64(VEC_READ),
+    S64(VEC_CLEAR, 0), S64(VEC_ROUTE, 0), S64(VEC_PARAMS, VEC_REQ(0x30288)),
+    M64(VEC_READ),
+    S64(VEC_CLEAR, 0), S64(VEC_ROUTE, 0), S64(VEC_PARAMS, VEC_REQ(0x108)),
+    M64(VEC_READ),
+    S64(VEC_CLEAR, 0), S64(VEC_ROUTE, 0), S64(VEC_PARAMS, VEC_REQ(0x10)),
+    M64(VEC_READ),
+    RT_DONE
+};
+
+static const RtStep bedrock_md_512[] = {
+    W64(BEDROCK_MD(0x8), 0x41),
+    M64(BEDROCK_MD(0x8)),
+    RT_DONE
+};
+
+static const RtDevice dev_router_words = { "sgi-sn1-router", router_words };
+
+/* One node's memory unit, Bedrock, local block and L1 UART, each by node. */
+static const RtDevice dev_o3k_md = { "sgi-bedrock MD", bedrock_md_512 };
+static const RtDevice dev_o3k_bedrock = { "sgi-bedrock", bedrock };
+static const RtDevice dev_o3k_blocks = { "sgi-bedrock blocks",
+                                         bedrock_blocks };
+static const RtDevice dev_o3k_l1 = { "sgi-l1-uart", l1_uart };
+
+static const RtDevice *const o3k_node_devices[] = {
+    &dev_o3k_md, &dev_o3k_bedrock, &dev_o3k_blocks, &dev_o3k_l1, NULL
+};
+
+/* The I-brick's XBridge head F, on the node the brick hangs from. */
+static const RtDevice dev_ibrick_head0 = {
+    "sgi-xbridge head F", xbridge_head, IO8_WIDGET, 1
+};
+static const RtDevice dev_ibrick_head1 = {
+    "sgi-xbridge head F node 1", xbridge_head, IO8_WIDGET, 5
+};
+static const RtDevice dev_v12 = {
+    "sgi-odyssey node 1", odyssey, XIO_WIDGET(8), 5
+};
+
+static const RtDevice *const o3k_head[] = { &dev_ibrick_head0, NULL };
+static const RtDevice *const o3k_two_heads[] = {
+    &dev_ibrick_head0, &dev_ibrick_head1, NULL
+};
+static const RtDevice *const o3k_v12[] = {
+    &dev_ibrick_head0, &dev_v12, NULL
+};
+static const RtDevice *const o3k_router[] = {
+    &dev_ibrick_head0, &dev_router_words, NULL
+};
+static const RtDevice *const o3k_router_only[] = {
+    &dev_router_words, NULL
+};
+
+#define O3K(name, topology, cpu, smp, ram, nodes, devices) \
+    { "origin3000-" name, "origin3000", NULL, \
+      "-M origin3000,topology=" topology " -cpu " cpu " -smp " smp " " ram, \
+      PROM_SIZE, devices, NULL, nodes, o3k_node_devices }
+#define RAM_8G          "-m 8192"
+#define RAM_16G         SGI_UNRESERVED_RAM("16384M")
+#define O3K_12K(name, nodes, smp, devices, ram) \
+    O3K(name, name, "R12000", smp, ram, nodes, devices)
+#define O3K_16K(name, nodes, smp, devices, ram) \
+    O3K(name, name ",nodes=4", "R16000", smp, ram, nodes, devices)
+
 static const RtMachine machines[] = {
     { "origin200", "origin200", NULL, "-M origin200", 0,
       origin200_devices, node0_ram },
@@ -994,19 +1090,32 @@ static const RtMachine machines[] = {
     { "fuel-vpro", "fuel", "sgi-odyssey",
       "-M fuel -cpu R14000 -smp 1 -m 512M",
       PROM_SIZE, fuel_vpro_devices, bedrock_ram },
+    O3K_12K("origin3200", 2, "8", o3k_head, RAM_8G),
+    O3K_12K("origin3200-two-ibricks", 2, "8", o3k_two_heads, RAM_8G),
+    O3K_12K("origin3200-with-ixbrick", 2, "8", o3k_head, RAM_8G),
+    O3K_12K("origin3200-with-pbrick", 2, "8", o3k_head, RAM_8G),
+    O3K_12K("origin3200-with-pxbrick", 2, "8", o3k_head, RAM_8G),
+    O3K_12K("origin3200-xbrick", 2, "8", o3k_head, RAM_8G),
+    O3K_12K("onyx3000", 2, "8", o3k_v12, RAM_8G),
+    O3K_16K("origin3900-ip53", 4, "16", o3k_router, RAM_8G),
+    O3K_16K("origin3900-ip59", 4, "16", o3k_router, RAM_8G),
+    O3K_16K("origin3900-with-ixbrick", 4, "16", o3k_router_only, RAM_8G),
+    O3K_16K("origin3900-memory-node", 3, "12", o3k_router, RAM_8G),
+    O3K("origin3900-4cx", "origin3900-4cx", "R16000", "64", RAM_16G, 16,
+        o3k_router),
     { NULL }
 };
 
 /* ---- The generic round trip ---- */
 
-static uint64_t rt_read(QTestState *s, const RtStep *p, uint64_t base)
+static uint64_t rt_read(QTestState *s, const RtStep *p, const RtDevice *d)
 {
-    uint64_t addr = base + p->addr;
+    uint64_t addr = d->base + p->addr;
+    uint8_t via = p->via ? p->via : d->via;
     uint8_t bytes[8];
 
-    if (p->via) {
-        g_assert_true(qtest_memread_cpu(s, p->via - 1, addr, bytes,
-                                        p->width));
+    if (via) {
+        g_assert_true(qtest_memread_cpu(s, via - 1, addr, bytes, p->width));
         return p->width == 8 ? ldq_be_p(bytes) : ldl_be_p(bytes);
     }
     switch (p->width) {
@@ -1022,19 +1131,19 @@ static uint64_t rt_read(QTestState *s, const RtStep *p, uint64_t base)
     g_assert_not_reached();
 }
 
-static void rt_write(QTestState *s, const RtStep *p, uint64_t base)
+static void rt_write(QTestState *s, const RtStep *p, const RtDevice *d)
 {
-    uint64_t addr = base + p->addr;
+    uint64_t addr = d->base + p->addr;
+    uint8_t via = p->via ? p->via : d->via;
     uint8_t bytes[8];
 
-    if (p->via) {
+    if (via) {
         if (p->width == 8) {
             stq_be_p(bytes, p->value);
         } else {
             stl_be_p(bytes, p->value);
         }
-        g_assert_true(qtest_memwrite_cpu(s, p->via - 1, addr, bytes,
-                                         p->width));
+        g_assert_true(qtest_memwrite_cpu(s, via - 1, addr, bytes, p->width));
         return;
     }
     switch (p->width) {
@@ -1067,9 +1176,9 @@ static GArray *rt_read_probes(QTestState *s, const RtMachine *m)
     for (const RtDevice *const *d = m->devices; *d; d++) {
         for (const RtStep *p = (*d)->steps; p->kind != RT_END; p++) {
             if (p->kind == RT_SELECT) {
-                rt_write(s, p, (*d)->base);
+                rt_write(s, p, *d);
             } else if (rt_is_probe(p)) {
-                uint64_t v = rt_read(s, p, (*d)->base);
+                uint64_t v = rt_read(s, p, *d);
 
                 g_array_append_val(values, v);
             }
@@ -1128,7 +1237,12 @@ static void rt_fill_ram(QTestState *s, const RtMachine *m)
         for (uint32_t k = 0; k < r->size; k++) {
             buf[k] = rt_ram_pattern(r->addr + k);
         }
-        qtest_memwrite(s, r->addr, buf, r->size);
+        if (r->via) {
+            g_assert_true(qtest_memwrite_cpu(s, r->via - 1, r->addr, buf,
+                                             r->size));
+        } else {
+            qtest_memwrite(s, r->addr, buf, r->size);
+        }
     }
 }
 
@@ -1138,7 +1252,12 @@ static void rt_check_ram(QTestState *s, const RtMachine *m)
     for (const RtRam *r = m->ram; r && r->size; r++) {
         g_autofree uint8_t *buf = g_malloc(r->size);
 
-        qtest_memread(s, r->addr, buf, r->size);
+        if (r->via) {
+            g_assert_true(qtest_memread_cpu(s, r->via - 1, r->addr, buf,
+                                            r->size));
+        } else {
+            qtest_memread(s, r->addr, buf, r->size);
+        }
         for (uint32_t k = 0; k < r->size; k++) {
             if (buf[k] != rt_ram_pattern(r->addr + k)) {
                 g_test_message("%s: RAM 0x%" PRIx64 " does not hold the "
@@ -1162,9 +1281,59 @@ static char *rt_erased_prom(size_t size)
     return path;
 }
 
+/* A machine's @nodes each repeat @node_devices and a RAM window, by CPU. */
+typedef struct RtPlan {
+    RtMachine machine;
+    GPtrArray *copies;
+} RtPlan;
+
+static RtPlan *rt_expand(const RtMachine *m)
+{
+    RtPlan *plan = g_new0(RtPlan, 1);
+    GPtrArray *devices = g_ptr_array_new();
+    GArray *ram = g_array_new(true, false, sizeof(RtRam));
+
+    plan->machine = *m;
+    plan->copies = g_ptr_array_new_with_free_func(g_free);
+    for (const RtDevice *const *d = m->devices; d && *d; d++) {
+        g_ptr_array_add(devices, (gpointer)*d);
+    }
+    for (const RtRam *r = m->ram; r && r->size; r++) {
+        g_array_append_val(ram, *r);
+    }
+    for (unsigned n = 0; n < m->nodes; n++) {
+        RtRam r = { 0x00100000, 0x10000, 4 * n + 1 };
+
+        for (const RtDevice *const *d = m->node_devices; *d; d++) {
+            RtDevice *c = g_memdup2(*d, sizeof(**d));
+
+            c->name = g_strdup_printf("%s node %u", (*d)->name, n);
+            c->via = 4 * n + 1;
+            g_ptr_array_add(plan->copies, c);
+            g_ptr_array_add(plan->copies, (gpointer)c->name);
+            g_ptr_array_add(devices, c);
+        }
+        g_array_append_val(ram, r);
+    }
+    g_ptr_array_add(devices, NULL);
+    plan->machine.devices =
+        (const RtDevice *const *)g_ptr_array_free(devices, FALSE);
+    plan->machine.ram = (const RtRam *)g_array_free(ram, FALSE);
+    return plan;
+}
+
+static void rt_plan_free(RtPlan *plan)
+{
+    g_free((gpointer)plan->machine.devices);
+    g_free((gpointer)plan->machine.ram);
+    g_ptr_array_free(plan->copies, TRUE);
+    g_free(plan);
+}
+
 static void test_round_trip(const void *data)
 {
-    const RtMachine *m = data;
+    RtPlan *plan = rt_expand(data);
+    const RtMachine *m = &plan->machine;
     g_autoptr(GError) error = NULL;
     g_autofree char *dir = g_dir_make_tmp("sgi-roundtrip-XXXXXX", &error);
     g_autofree char *uri = NULL, *prom = NULL, *bios = NULL;
@@ -1186,7 +1355,7 @@ static void test_round_trip(const void *data)
     for (const RtDevice *const *d = m->devices; *d; d++) {
         for (const RtStep *p = (*d)->steps; p->kind != RT_END; p++) {
             if (p->kind == RT_WRITE) {
-                rt_write(from, p, (*d)->base);
+                rt_write(from, p, *d);
             }
         }
     }
@@ -1222,6 +1391,7 @@ static void test_round_trip(const void *data)
         unlink(prom);
     }
     g_rmdir(dir);
+    rt_plan_free(plan);
 }
 
 int main(int argc, char **argv)
