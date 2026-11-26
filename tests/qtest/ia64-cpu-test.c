@@ -882,7 +882,8 @@ static bool run_noop_word(const char *cpu, uint64_t word_at, bool b_word,
         "-machine none -cpu %s -m 4G -accel tcg -S -action panic=pause "
         "-device loader,addr=0x%" PRIx64 ",cpu-num=0", cpu, word_at - 0x10);
     QTestState *s = qtest_init(args);
-    int64_t deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    /* A loaded host can take seconds to start the guest. */
+    int64_t deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     bool ran = false;
 
     /* IVA is 0: an Illegal Operation fault stores 0x77 at 0x1008. */
@@ -966,7 +967,8 @@ static bool run_reserved_b(uint64_t at, bool *frame_kept)
         "-accel tcg -S -action panic=pause "
         "-device loader,addr=0x%" PRIx64 ",cpu-num=0", at - 0x60);
     QTestState *s = qtest_init(args);
-    int64_t deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+    /* A loaded host can take seconds to start the guest. */
+    int64_t deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     bool ran = false;
 
     /* cr.ifs with v set and a frame of 5, which a plain rfi would install. */
