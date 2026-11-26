@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Spans of guest RAM the engine borrows from the shell for the length of one
+//! call, so a texel or a pixel is a copy from host memory, not a bus access.
+
+use sgi_engine::{HostMem, Swap};
+
+const PAGE: u64 = 4096;
+/// The longest span asked for at once, and how many a call keeps open.
+const SPAN: usize = 1 << 20;
+const SLOTS: usize = 16;
+
+/// A borrow of guest RAM, from `GuestRam::map`.
+pub struct Span {
+    ptr: *mut u8,
+    len: usize,
+    token: usize,
+}
+
+impl Span {
+    /// # Safety
+    /// `ptr` is valid for reads and writes of `len` bytes until the span goes
+    /// back to `GuestRam::unmap`.
+    pub unsafe fn new(ptr: *mut u8, len: usize, token: usize) -> Span {
+        Span { ptr, len, token }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The shell's handle for the borrow.
+    pub fn token(&self) -> usize {
+        self.token
+    }
+
+    #[inline]
+    fn read(&self, off: usize, out: &mut [u8]) {
+        assert!(off <= self.len && out.len() <= self.len - off);
+        // SAFETY: in range by the assert; `new`'s contract.
+        unsafe { copy(self.ptr.add(off), out.as_mut_ptr(), out.len()) }
+    }
+
+    #[inline]
+    fn write(&self, off: usize, data: &[u8]) {
+        assert!(off <= self.len && data.len() <= self.len - off);
+        // SAFETY: as `read`.
+        unsafe { copy(data.as_ptr(), self.ptr.add(off), data.len()) }
+    }
+}
+
+/// Copy `n` bytes; the sizes of a texel and a pixel are fixed moves, not a call.
+///
+/// # Safety
+/// `src` and `dst` are valid for `n` bytes and do not overlap.
+#[inline(always)]
+unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
+    unsafe {
+        match n {
+            1 => *dst = *src,
+            2 => std::ptr::copy_nonoverlapping(src.cast::<[u8; 2]>(), dst.cast(), 1),
+            4 => std::ptr::copy_nonoverlapping(src.cast::<[u8; 4]>(), dst.cast(), 1),
+            _ => std::ptr::copy_nonoverlapping(src, dst, n),
+        }
+    }
+}
+
+/// Guest RAM the shell can lend as host memory. The defaults lend nothing and
+/// the engine uses the bus path. A borrow is made and returned on the thread
+/// that holds the big lock, inside one call of the engine, so the guest's
+/// memory map cannot change under it.
+pub trait GuestRam: HostMem {
+    /// Borrow up to `len` bytes of writable RAM at bus address `addr`: at least
+    /// one byte, and as many as are contiguous in host memory. None for MMIO,
+    /// read-only memory and holes.
+    fn map(&self, _addr: u64, _len: usize) -> Option<Span> {
+        None
+    }
+
+    /// Bytes `off..off + len` of the span were written: mark them dirty for
+    /// migration and the display, and drop translated code over them.
+    fn dirty(&self, _span: &Span, _off: usize, _len: usize) {}
+
+    /// End a borrow.
+    fn unmap(&self, _span: Span) {}
+}
+
+struct Window {
+    base: u64,
+    span: Span,
+    /// One bit for each guest page the span touches that was written; empty
+    /// until the first store, so a span only read costs nothing to give back.
+    written: Vec<u64>,
+}
+
+impl Window {
+    fn new(base: u64, span: Span) -> Window {
+        Window {
+            base,
+            span,
+            written: Vec::new(),
+        }
+    }
+
+    fn mark(&mut self, off: usize, n: usize) {
+        let first = (self.base / PAGE) as usize;
+        let at = self.base as usize + off;
+        let (lo, hi) = (
+            at / PAGE as usize - first,
+            (at + n - 1) / PAGE as usize - first,
+        );
+        if self.written.len() <= hi / 64 {
+            self.written.resize(hi / 64 + 1, 0);
+        }
+        for p in lo..=hi {
+            self.written[p / 64] |= 1 << (p % 64);
+        }
+    }
+
+    /// Report the written pages, then give the span back.
+    fn release<M: GuestRam>(self, mem: &M) {
+        let (first, end) = (self.base / PAGE, self.base + self.span.len as u64);
+        let mut run: Option<(usize, usize)> = None;
+        let report = |run: (usize, usize)| {
+            let lo = ((first + run.0 as u64) * PAGE).max(self.base) - self.base;
+            let hi = ((first + run.1 as u64) * PAGE).min(end) - self.base;
+            mem.dirty(&self.span, lo as usize, (hi - lo) as usize);
+        };
+        for (w, &word) in self.written.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let p = w * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                run = match run {
+                    Some((s, e)) if e == p => Some((s, p + 1)),
+                    other => {
+                        if let Some(r) = other {
+                            report(r);
+                        }
+                        Some((p, p + 1))
+                    }
+                };
+            }
+        }
+        if let Some(r) = run {
+            report(r);
+        }
+        mem.unmap(self.span);
+    }
+}
+
+/// The spans one call of the engine has open.
+pub struct Windows {
+    open: Vec<Window>,
+    last: usize,
+    next: usize,
+    span: usize,
+    slots: usize,
+}
+
+impl Windows {
+    pub fn new() -> Windows {
+        Windows::sized(SPAN, SLOTS)
+    }
+
+    /// Spans of at most `span` bytes, `slots` open at a time.
+    pub fn sized(span: usize, slots: usize) -> Windows {
+        Windows {
+            open: Vec::new(),
+            last: 0,
+            next: 0,
+            span,
+            slots,
+        }
+    }
+
+    /// The window that holds `addr`, borrowing one if none does.
+    #[inline]
+    fn find<M: GuestRam>(&mut self, mem: &M, addr: u64) -> Option<usize> {
+        let hit = self
+            .open
+            .get(self.last)
+            .is_some_and(|w| addr.wrapping_sub(w.base) < w.span.len as u64);
+        if hit {
+            Some(self.last)
+        } else {
+            self.find_other(mem, addr)
+        }
+    }
+
+    fn find_other<M: GuestRam>(&mut self, mem: &M, addr: u64) -> Option<usize> {
+        let holds = |w: &Window| addr.wrapping_sub(w.base) < w.span.len as u64;
+        if let Some(i) = self.open.iter().position(holds) {
+            self.last = i;
+            return Some(i);
+        }
+        let span = mem.map(addr, self.span).filter(|s| !s.is_empty())?;
+        let w = Window::new(addr, span);
+        let i = if self.open.len() < self.slots {
+            self.open.push(w);
+            self.open.len() - 1
+        } else {
+            let i = self.next;
+            self.next = (i + 1) % self.slots;
+            std::mem::replace(&mut self.open[i], w).release(mem);
+            i
+        };
+        self.last = i;
+        Some(i)
+    }
+
+    /// Read through the open spans, and the bus where RAM is not lent. False
+    /// where the bus refuses.
+    pub fn read<M: GuestRam>(&mut self, mem: &M, addr: u64, buf: &mut [u8]) -> bool {
+        let done = self.read_lent(mem, addr, buf);
+        if done == buf.len() {
+            return true;
+        }
+        // The bus may do anything, remap included: nothing stays borrowed across it.
+        self.close(mem);
+        mem.bus_read(addr + done as u64, &mut buf[done..], Swap::None)
+            .is_ok()
+    }
+
+    /// Write through the open spans, and the bus where RAM is not lent.
+    pub fn write<M: GuestRam>(&mut self, mem: &M, addr: u64, data: &[u8]) -> bool {
+        let done = self.write_lent(mem, addr, data);
+        if done == data.len() {
+            return true;
+        }
+        self.close(mem);
+        mem.bus_write(addr + done as u64, &data[done..], Swap::None)
+            .is_ok()
+    }
+
+    /// Read from the spans as far as they reach: the bytes done.
+    fn read_lent<M: GuestRam>(&mut self, mem: &M, addr: u64, buf: &mut [u8]) -> usize {
+        let mut done = 0;
+        while done < buf.len() {
+            let Some((i, at)) = addr
+                .checked_add(done as u64)
+                .and_then(|at| self.find(mem, at).map(|i| (i, at)))
+            else {
+                break;
+            };
+            let w = &self.open[i];
+            let off = (at - w.base) as usize;
+            let n = (buf.len() - done).min(w.span.len - off);
+            if n == 0 {
+                break;
+            }
+            w.span.read(off, &mut buf[done..done + n]);
+            done += n;
+        }
+        done
+    }
+
+    /// Write to the spans as far as they reach: the bytes done.
+    fn write_lent<M: GuestRam>(&mut self, mem: &M, addr: u64, data: &[u8]) -> usize {
+        let mut done = 0;
+        while done < data.len() {
+            let Some((i, at)) = addr
+                .checked_add(done as u64)
+                .and_then(|at| self.find(mem, at).map(|i| (i, at)))
+            else {
+                break;
+            };
+            let w = &mut self.open[i];
+            let off = (at - w.base) as usize;
+            let n = (data.len() - done).min(w.span.len - off);
+            if n == 0 {
+                break;
+            }
+            w.span.write(off, &data[done..done + n]);
+            w.mark(off, n);
+            done += n;
+        }
+        done
+    }
+
+    /// Give every span back, reporting what was written.
+    pub fn close<M: GuestRam>(&mut self, mem: &M) {
+        for w in self.open.drain(..) {
+            w.release(mem);
+        }
+        self.last = 0;
+        self.next = 0;
+    }
+}
+
+impl Default for Windows {
+    fn default() -> Windows {
+        Windows::new()
+    }
+}

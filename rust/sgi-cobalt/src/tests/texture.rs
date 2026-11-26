@@ -10,42 +10,61 @@ const H_ENV: u32 = 0x91ea_2040;
 /// Port A with a colour, a w and a texture coordinate.
 const H_PORT_ALL: u32 = 0x18a3_307a;
 const TEXTURE2: u64 = 0x81_0000;
-const TEX_TYPE4: u32 = FMT32 | 12 << 19;
-const WHITE: [f32; 4] = [1.0; 4];
+pub(super) const TEX_TYPE4: u32 = FMT32 | 12 << 19;
+pub(super) const WHITE: [f32; 4] = [1.0; 4];
 
 /// Texel `(x, y)` of the 4 by 4 test texture, which sits at row 24 of its tile.
-fn tex4(x: u32, y: u32) -> u32 {
+pub(super) fn tex4(x: u32, y: u32) -> u32 {
     let (n, r) = (4 * y + x, (20 * (4 * y + x) + 10) & 255);
     r << 24 | (255 - r) << 16 | ((3 * r) & 255) << 8 | (0x80 + n)
 }
 
 /// The four words of the texture packet: type 4 texels, filters, wrap modes
 /// (repeat 0, clamp 1, clamp to edge 2), map size, levels and fraction bits.
-fn tex_words(min: u32, mag: u32, wrap: u32, log2: u32, hi: u32, border: u32) -> [u32; 4] {
+pub(super) fn tex_words(
+    min: u32,
+    mag: u32,
+    wrap: u32,
+    log2: u32,
+    hi: u32,
+    border: u32,
+) -> [u32; 4] {
     let mode = min << 29 | mag << 28 | wrap << 26 | wrap << 24 | log2 << 20 | log2 << 16;
     [TEX_TYPE4, mode, hi << 28 | 3 << 21, border]
 }
 
-fn put32(r: &mut Rig, base: u64, row: u64, x: u64, word: u32) {
+pub(super) fn put32(r: &mut Rig, base: u64, row: u64, x: u64, word: u32) {
     let at = (base + row * 128 + x * 4) as usize;
     r.ram.bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
 }
 
-fn rig4() -> Rig {
+pub(super) fn rig4() -> Rig {
     let mut r = Rig::new();
+    texture4(&mut r);
+    r
+}
+
+/// The 4 by 4 texture of `tex4` as descriptor 13, beside the 8 by 8 one.
+pub(super) fn texture4(r: &mut Rig) {
     r.set_desc(13, (42 << 21) | (1 << 14));
     r.set_tlb(42, TEXTURE2 >> 12);
     for y in 0..4 {
         for x in 0..4 {
-            put32(&mut r, TEXTURE, 24 + y, x, tex4(x as u32, y as u32));
+            put32(r, TEXTURE, 24 + y, x, tex4(x as u32, y as u32));
         }
     }
-    r
 }
 
 /// One triangle of `v` = (x, y, s, t, w), clip coordinates being `x * w`
 /// under the viewport map when `clip`, textured, colour `c`, drawn as `env`.
-fn draw(r: &mut Rig, tex: [u32; 4], env: [u32; 2], clip: bool, c: [f32; 4], v: [[f32; 5]; 3]) {
+pub(super) fn draw(
+    r: &mut Rig,
+    tex: [u32; 4],
+    env: [u32; 2],
+    clip: bool,
+    c: [f32; 4],
+    v: [[f32; 5]; 3],
+) {
     let mut p = vec![H_VIEWPORT];
     p.extend([1.0, 1.0, 1.0, 0.0, 0.0, 0.0].map(f32::to_bits));
     p.extend([H_FLAGS, if clip { 0x8000_0000 } else { 0 }]);
@@ -62,10 +81,10 @@ fn draw(r: &mut Rig, tex: [u32; 4], env: [u32; 2], clip: bool, c: [f32; 4], v: [
     r.run(&p);
 }
 
-const REPLACE: [u32; 2] = [3 << 29 | 1 << 25, 0];
+pub(super) const REPLACE: [u32; 2] = [3 << 29 | 1 << 25, 0];
 
 /// The triangle (0, 0), (16, 0), (0, 16) with `s` at its corners and `t` flat.
-fn tri(s: [f32; 3], t: f32, w: [f32; 3]) -> [[f32; 5]; 3] {
+pub(super) fn tri(s: [f32; 3], t: f32, w: [f32; 3]) -> [[f32; 5]; 3] {
     [
         [0.0, 0.0, s[0], t, w[0]],
         [16.0, 0.0, s[1], t, w[1]],

@@ -44,6 +44,9 @@ fn config(trace: *const std::ffi::c_char) -> IrisCobaltConfig {
         },
         trace_path: trace,
         aperture_values: 0,
+        ram_map: None,
+        ram_dirty: None,
+        ram_unmap: None,
     }
 }
 

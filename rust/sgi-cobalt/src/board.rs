@@ -8,13 +8,14 @@ use std::io::Write as _;
 use std::sync::OnceLock;
 
 use sgi_engine::{
-    BoardEngine, Chunk, Event, Fault, HostMem, Idle, Outbox, Pump, Read, Refused, StateSink,
-    StateSource, Swap, Write,
+    BoardEngine, Chunk, Event, Fault, Idle, Outbox, Pump, Read, Refused, StateSink, StateSource,
+    Write,
 };
 
 use crate::engine::{Engine, STATE_WORDS};
 use crate::mem::{LogKind, Memory};
 use crate::regs::{CTX_DUMP, DOORBELL, EXEC};
+use crate::span::{GuestRam, Windows};
 
 const MAGIC: u32 = 0x5442_4f43;
 /// Version of the saved state; the shell's migration stream carries it.
@@ -33,20 +34,37 @@ fn poll_gap(misses: u32) -> u64 {
     POLL_NS << misses.saturating_sub(POLL_FAST_MISSES).min(POLL_DOUBLINGS)
 }
 
-/// The engine's view of one call: guest memory through the bus path, the
-/// trace file and the log.
-struct Guest<'a, M: HostMem> {
+/// The engine's view of one call: guest memory, the trace file and the log.
+/// RAM the shell lends is copied from host memory; the rest takes the bus path.
+pub(crate) struct Guest<'a, M: GuestRam> {
     mem: &'a M,
     trace: &'a mut Option<File>,
+    windows: Windows,
 }
 
-impl<M: HostMem> Memory for Guest<'_, M> {
+impl<'a, M: GuestRam> Guest<'a, M> {
+    pub(crate) fn new(mem: &'a M, trace: &'a mut Option<File>) -> Guest<'a, M> {
+        Guest {
+            mem,
+            trace,
+            windows: Windows::new(),
+        }
+    }
+}
+
+impl<M: GuestRam> Drop for Guest<'_, M> {
+    fn drop(&mut self) {
+        self.windows.close(self.mem);
+    }
+}
+
+impl<M: GuestRam> Memory for Guest<'_, M> {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        self.mem.bus_read(addr, buf, Swap::None).is_ok()
+        self.windows.read(self.mem, addr, buf)
     }
 
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        self.mem.bus_write(addr, data, Swap::None).is_ok()
+        self.windows.write(self.mem, addr, data)
     }
 
     fn log(&mut self, _kind: LogKind, msg: &str) {
@@ -73,7 +91,7 @@ pub fn open_trace(path: &str) -> std::io::Result<File> {
     Ok(file)
 }
 
-pub struct CobaltEngine<M: HostMem> {
+pub struct CobaltEngine<M: GuestRam> {
     mem: M,
     eng: Engine,
     trace: Option<File>,
@@ -87,7 +105,7 @@ pub struct CobaltEngine<M: HostMem> {
     misses: u32,
 }
 
-impl<M: HostMem> CobaltEngine<M> {
+impl<M: GuestRam> CobaltEngine<M> {
     /// `notify` is called when an event waits; it only schedules the shell's pump.
     pub fn new(
         mem: M,
@@ -114,10 +132,7 @@ impl<M: HostMem> CobaltEngine<M> {
     }
 
     fn with_guest<R>(&mut self, f: impl FnOnce(&mut Engine, &mut Guest<'_, M>) -> R) -> R {
-        let mut guest = Guest {
-            mem: &self.mem,
-            trace: &mut self.trace,
-        };
+        let mut guest = Guest::new(&self.mem, &mut self.trace);
         f(&mut self.eng, &mut guest)
     }
 
@@ -175,7 +190,7 @@ impl<M: HostMem> CobaltEngine<M> {
     }
 }
 
-impl<M: HostMem> BoardEngine for CobaltEngine<M> {
+impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
     type Region = ();
 
     fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {

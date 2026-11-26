@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Packet streams against guest memory in a vector.
 
+use std::sync::{Arc, Mutex};
+
 use crate::engine::{Engine, STATE_WORDS};
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
+use crate::span::Windows;
+
+use span::{HostRam, Lend, Seen};
 
 const RAM: usize = 16 << 20;
 const POOL: u64 = 0x10_0000;
@@ -43,25 +48,33 @@ struct Ram {
     bytes: Vec<u8>,
     log: Vec<(LogKind, String)>,
     trace: Option<Vec<String>>,
+    /// The engine's guest memory path, over `bytes`: RAM lent as spans.
+    lend: Lend,
+    windows: Windows,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Ram {
+    fn host(&mut self) -> HostRam {
+        HostRam::over(&mut self.bytes, &self.lend, &self.seen)
+    }
+
+    /// Give the open spans back, so what was written is reported.
+    fn finish(&mut self) {
+        let host = self.host();
+        self.windows.close(&host);
+    }
 }
 
 impl Memory for Ram {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        let a = addr as usize;
-        match self.bytes.get(a..a + buf.len()) {
-            Some(s) => buf.copy_from_slice(s),
-            None => return false,
-        }
-        true
+        let host = self.host();
+        self.windows.read(&host, addr, buf)
     }
 
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        let a = addr as usize;
-        match self.bytes.get_mut(a..a + data.len()) {
-            Some(s) => s.copy_from_slice(data),
-            None => return false,
-        }
-        true
+        let host = self.host();
+        self.windows.write(&host, addr, data)
     }
 
     fn log(&mut self, kind: LogKind, msg: &str) {
@@ -97,12 +110,20 @@ impl Rig {
     }
 
     fn build(trace: bool) -> Rig {
+        // Spans of 16 KB cut every 8 KB, four open: the engine meets a span's end often.
+        Rig::lent(trace, Lend::new(8192), Windows::sized(16384, 4))
+    }
+
+    fn lent(trace: bool, lend: Lend, windows: Windows) -> Rig {
         let mut r = Rig {
             e: Engine::new(),
             ram: Ram {
                 bytes: vec![0; RAM],
                 log: Vec::new(),
                 trace: trace.then(Vec::new),
+                lend,
+                windows,
+                seen: Arc::default(),
             },
             next_node: 0,
         };
@@ -1716,6 +1737,7 @@ mod fragment;
 mod light;
 mod lines;
 mod raster;
+mod span;
 mod texture;
 mod threed;
 mod xfer;
