@@ -19,7 +19,7 @@ Octane2, Fuel, Tezro and Onyx 350 machines, and in the Octane only on
 request (:ref:`sgi-odyssey-placement`). Each board is one :term:`XIO` widget whose
 graphics engine gfxinfo calls BUZZ and whose display back end it calls
 PB&J. QEMU models the board as ``sgi-odyssey``: a shell in
-``hw/misc/sgi-odyssey.c`` over the VPro engine in ``rust/sgi-odyssey``, the
+``hw/misc/sgi-odyssey.c`` over the VPro engine in ``subprojects/sgi-engines/crates/sgi-odyssey``, the
 engine the iris emulator also uses (:ref:`sgi-odyssey-engine`). The engine
 is Rust, so a build without the Rust library (``HAVE_SGI_GPU``) has no
 ``sgi-odyssey``. No register
@@ -81,8 +81,8 @@ Sources
   (:src:`us-patent-6259460`).
 - The iris emulator, :src:`iris 9bc81b050881`, ``src/dev/odyssey``. It is an
   emulator, so it shows what its model does and nothing about the board.
-  ``rust/sgi-odyssey`` is a port of its VPro back end, and the
-  arithmetic files this page cites are unchanged in the port. The display
+  ``subprojects/sgi-engines/crates/sgi-odyssey`` is its VPro back end, built from the pinned
+  iris export, so the arithmetic files this page cites are the same files. The display
   code (``frame.rs``, ``resolve.rs``) is newer than that commit, so this
   page describes it from the port. This page cites iris for the arithmetic
   and timing of the back end, never as evidence for a rating.
@@ -275,7 +275,7 @@ The model is two parts with a fixed boundary, neither of which has a
 counterpart in the hardware (*approximation*). The shell is the device in
 ``hw/misc/sgi-odyssey.c`` and the host interface in
 ``hw/display/sgi/engine-host.c``. The engine is the crate
-``rust/sgi-odyssey``, a port of iris's VPro back end, which the iris emulator
+``subprojects/sgi-engines/crates/sgi-odyssey``, iris's VPro back end, which the iris emulator
 also builds. Every register, command, drawing rule and display rule on this
 page is the engine's unless it says the shell does it.
 
@@ -830,7 +830,7 @@ Raster rules
 
 Each row gives a stage's rule, which the engine follows, and the rating of
 the rule against the board. The rule column is the arithmetic of the engine's
-``rust/sgi-odyssey/src/dev/odyssey/pipe``, which is that of iris's VPro back
+``subprojects/sgi-engines/crates/sgi-odyssey/src/dev/odyssey/pipe``, which is that of iris's VPro back
 end, :src:`iris 9bc81b050881` ``src/dev/odyssey/pipe``. The evidence is the
 vendor simulator's frames, which are not a capture from a board, a few
 readbacks from a V10, and published widths. A stage the table omits keeps the
@@ -1574,7 +1574,8 @@ Tests
 =====
 
 The shell's contract is tested with qtests, and the engine's behaviour with
-cargo tests in ``rust/sgi-odyssey``.
+cargo tests in the iris tree (``src/dev/odyssey/tests``), which the exported
+crate does not carry.
 
 ``tests/qtest/sn1-odyssey-test.c`` holds the register contract, run on a
 Fuel with the device's own defaults and split into groups by
@@ -1603,10 +1604,10 @@ covers the counted-store credit return. ``tests/qtest/sgi-replay-test.c``
 replays recorded register streams, an Octane2 V12 session among them, through
 the board and compares what the guest reads.
 
-The engine's cargo tests (``cargo test`` in ``rust/sgi-odyssey``) cover the
+The engine's cargo tests (``cargo test`` in the iris tree) cover the
 drawing, DMA, texture, display and register behaviour on this page: the
 raster rules, the per-pixel display-mode decode of the scan-out and of
 reads of the screen, the retrace timing, the swap latch, the
 interrupt flags, and the straddling of fields across words. Their recorded
-cases replay what the earlier qtests did against the board, under
-``rust/sgi-odyssey/testdata/qtest``.
+cases replay what the earlier qtests did against the board, from
+``src/dev/odyssey/testdata/qtest`` in the iris tree.

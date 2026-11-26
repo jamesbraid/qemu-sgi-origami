@@ -26,9 +26,9 @@ the overview of all three graphics families is :ref:`sgi-graphics`.
 
 QEMU models the family as ``sgi-mgras`` in two parts, both needing the Rust
 library: a build without it (``HAVE_SGI_GPU``) has no ``sgi-mgras``. The engine,
-``rust/sgi-mgras`` with its call contract in
-``rust/sgi-engine/include/iris_engine.h``, is a copy of the Iris engine of the
-same name and is the board behind the host interface: the command FIFO and
+``subprojects/sgi-engines/crates/sgi-mgras`` with its call contract in
+``subprojects/sgi-engines/crates/sgi-engine/include/iris_engine.h``, is the Iris engine of the same name,
+built from the pinned iris export (``subprojects/sgi-engines.wrap``), and is the board behind the host interface: the command FIFO and
 its parser, the raster engines, texture, DMA through the mapping port, the
 display control bus (colour maps, DAC, XMAP, VC3) and the picture composed
 from the pixel memory. The C shell, ``hw/misc/sgi-mgras.c``, is the HQ4 front
@@ -51,7 +51,7 @@ and the widget around the engine, and owns what the engine does not have:
 
 Everything else behind the window, from the command port to the pixels, is
 the engine's. Drawing is therefore covered by the engine's own tests in
-``rust/sgi-mgras/tests`` and the shell's contract by qtests
+``subprojects/sgi-engines/crates/sgi-mgras/tests`` and the shell's contract by qtests
 (:ref:`sgi-mgras-tests`), and the page says what the engine does where a
 hardware fact is rated, without restating its arithmetic. An engine fault, a
 panic or an access that gets no progress from the engine for 30 seconds
@@ -132,7 +132,7 @@ Sources
   identities, the display control bus word layout and the register names the
   raster arithmetic section uses. Its ratings are restated here, and where it
   says a fact is fitted to stored tables this page says *inferred*.
-- Iris's MGRAS engine, copied into ``rust/sgi-mgras`` with its tests. It is
+- Iris's MGRAS engine, built from ``subprojects/sgi-engines/crates/sgi-mgras`` with its tests. It is
   the model, not a source for the hardware: a value that only the engine
   holds is rated *approximation* or left unrated as the model's own, and an
   expectation derived only from its implementation is not evidence.
@@ -2367,7 +2367,7 @@ has run by the next read, and need a build with the Rust library:
   engine-drawn pixel, and an image transfer whose page table names an XIO
   widget, inline and on the worker thread.
 
-The engine's own tests are in ``rust/sgi-mgras``: its unit tests (raster,
+The engine's own tests are in ``subprojects/sgi-engines/crates/sgi-mgras``: its unit tests (raster,
 parser, texture and GPU equivalence); and the ``diagnostic`` test, which
 replays the IDE diagnostic's register streams and compares the stored tables
 word for word when ``IRIS_MGRAS_IDE`` names the diagnostic image;
