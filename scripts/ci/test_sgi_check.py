@@ -5,6 +5,7 @@
 import importlib.machinery
 import argparse
 import contextlib
+import gzip
 import importlib.util
 import io
 import json
@@ -1370,6 +1371,159 @@ class NightlyOutcome(unittest.TestCase):
                 self.assertRaises(SystemExit) as raised:
             sgi_check.nightly_outcome(argparse.Namespace(progress=Path(tmp)))
         self.assertIn('did not start', str(raised.exception))
+
+
+class CoreCollectionTests(unittest.TestCase):
+    """A crashed run's cores become a backtrace and a compressed copy."""
+
+    ELF_CORE = b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x04\x00' + bytes(40)
+
+    EVERY_TIME = [(0, 1e12)]
+
+    def collect(self, files, gdb='gdb', ages=None, windows=EVERY_TIME):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, data in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+                if ages and name in ages:
+                    os.utime(root / name, (ages[name], ages[name]))
+            with mock.patch.object(sgi_check.shutil, 'which',
+                                   return_value=gdb), \
+                    mock.patch.object(sgi_check, 'output',
+                                      return_value='#0 in abort ()') as out, \
+                    contextlib.redirect_stdout(io.StringIO()) as printed:
+                sgi_check.collect_cores(root, root / 'build/core-report',
+                                        windows)
+            self.output, self.printed = out, printed.getvalue()
+            self.report = {p.name: p.read_bytes() for p in
+                           (root / 'build/core-report').glob('*')}
+            return {str(p.relative_to(root)) for p in root.rglob('*')
+                    if p.is_file()}, root
+
+    def test_core_is_kept_with_its_backtrace_and_removed_from_the_tree(self):
+        files, _ = self.collect({'rust/sgi-gpu/core.7': self.ELF_CORE,
+                                 'rust/hw/core/x.rs': b'fn main() {}',
+                                 'build/core': b'NOTE' + self.ELF_CORE[4:],
+                                 'sgi-assets/core': self.ELF_CORE})
+        self.assertEqual(files, {'build/core-report/core-0.txt',
+                                 'build/core-report/core-0.gz',
+                                 'rust/hw/core/x.rs', 'build/core',
+                                 'sgi-assets/core'})
+
+    def test_only_an_elf_core_file_counts(self):
+        exe = self.ELF_CORE[:16] + b'\x02\x00' + self.ELF_CORE[18:]
+        files, _ = self.collect({'build/core': exe,
+                                 'build/core.1': self.ELF_CORE[:10]})
+        self.assertEqual(files, {'build/core', 'build/core.1'})
+
+    def test_the_kept_core_is_gzip_and_gdb_gets_every_thread(self):
+        self.collect({'build/core.5': self.ELF_CORE})
+        self.assertEqual(gzip.decompress(self.report['core-0.gz']),
+                         self.ELF_CORE)
+        cmd = self.output.call_args.args[0]
+        self.assertEqual(cmd[cmd.index('-ex') + 1], 'thread apply all bt')
+        self.assertEqual(Path(cmd[-1]).name, 'core.5')
+
+    def test_the_newest_four_of_many_cores_are_kept_and_all_removed(self):
+        names = [f'build/core.{n}' for n in range(6)]
+        files, _ = self.collect({n: self.ELF_CORE for n in names},
+                                ages={n: 1000 + i
+                                      for i, n in enumerate(names)})
+        self.assertEqual(files, {f'build/core-report/core-{n}.{ext}'
+                                 for n in range(4) for ext in ('txt', 'gz')})
+        first = self.report['core-0.txt'].decode().splitlines()[0]
+        self.assertTrue(first.endswith('build/core.5'), first)
+        self.assertTrue(self.report['core-3.txt'].decode()
+                        .splitlines()[0].endswith('build/core.2'))
+
+    def test_no_core_prints_the_kernel_pattern(self):
+        self.collect({'build/a.log': b'x'})
+        self.assertIn('no core file found; kernel core_pattern is',
+                      self.printed)
+
+    def test_no_core_leaves_no_report(self):
+        files, _ = self.collect({"build/a.log": b"x"})
+        self.assertEqual(files, {'build/a.log'})
+
+    def test_a_missing_gdb_still_keeps_the_core(self):
+        with mock.patch.object(sgi_check, 'output',
+                               side_effect=FileNotFoundError('gdb')):
+            files, _ = self.collect({'build/core': self.ELF_CORE}, gdb=None)
+        self.assertIn('build/core-report/core-0.gz', files)
+
+    def test_only_cores_written_during_a_failed_test_are_kept(self):
+        files, _ = self.collect(
+            {'build/core.1': self.ELF_CORE, 'build/core.2': self.ELF_CORE,
+             'build/core.3': self.ELF_CORE},
+            ages={'build/core.1': 100, 'build/core.2': 5003,
+                  'build/core.3': 5100},
+            windows=[(4990, 5000)])
+        self.assertEqual(files, {'build/core-report/core-0.txt',
+                                 'build/core-report/core-0.gz'})
+        self.assertTrue(self.report['core-0.txt'].decode()
+                        .splitlines()[0].endswith('build/core.2'))
+
+    def test_a_run_with_no_failed_test_keeps_no_core(self):
+        files, _ = self.collect({'build/core.1': self.ELF_CORE,
+                                 'build/a.log': b'x'}, windows=[])
+        self.assertEqual(files, {'build/a.log'})
+        self.assertNotIn('core_pattern', self.printed)
+
+    def test_failed_windows_come_from_the_failed_tests_of_every_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp, 'meson-logs')
+            logs.mkdir()
+            (logs / 'a.json').write_text('\n'.join(json.dumps(e) for e in (
+                {'name': 'x', 'result': 'OK', 'starttime': 1.0,
+                 'duration': 2.0},
+                {'name': 'y', 'result': 'FAIL', 'starttime': 10.0,
+                 'duration': 3.0},
+                {'name': 'z', 'result': 'FAIL'})), encoding='utf-8')
+            (logs / 'b.json').write_text(json.dumps(
+                {'name': 'w', 'result': 'TIMEOUT', 'starttime': 50.0,
+                 'duration': 5.0}), encoding='utf-8')
+            self.assertEqual(sgi_check.failed_windows(Path(tmp)),
+                             [(10.0, 13.0), (50.0, 55.0)])
+
+    def test_a_passing_run_deletes_every_core(self):
+        for mode in ('smoke', 'full'):
+            with self.subTest(mode=mode), \
+                    mock.patch.object(sgi_check, mode), \
+                    mock.patch.object(sgi_check, 'collect_cores') as collect:
+                sgi_check.main(['--build', '/nonexistent', mode])
+                collect.assert_called_once_with(
+                    sgi_check.SOURCE,
+                    Path('/nonexistent') / sgi_check.CORE_REPORT, [])
+
+    def test_a_failed_smoke_or_full_run_collects_cores(self):
+        for mode in ('smoke', 'full'):
+            with self.subTest(mode=mode), \
+                    mock.patch.object(sgi_check, mode,
+                                      side_effect=SystemExit(1)), \
+                    mock.patch.object(sgi_check, 'collect_cores') as collect:
+                with self.assertRaises(SystemExit):
+                    sgi_check.main(['--build', '/nonexistent', mode])
+                collect.assert_called_once()
+
+    def test_a_collection_error_does_not_hide_the_failure(self):
+        with mock.patch.object(sgi_check, 'smoke',
+                               side_effect=SystemExit('the real failure')), \
+                mock.patch.object(sgi_check, 'collect_cores',
+                                  side_effect=OSError('disk full')), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaisesRegex(SystemExit, 'the real failure'):
+                sgi_check.main(['--build', '/nonexistent', 'smoke'])
+        self.assertIn('could not keep the core files: disk full',
+                      out.getvalue())
+
+    def test_a_failed_build_does_not(self):
+        with mock.patch.object(sgi_check, 'build',
+                               side_effect=SystemExit(1)), \
+                mock.patch.object(sgi_check, 'collect_cores') as collect:
+            with self.assertRaises(SystemExit):
+                sgi_check.main(['build'])
+        collect.assert_not_called()
 
 
 if __name__ == '__main__':

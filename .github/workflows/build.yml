@@ -187,10 +187,7 @@ jobs:
             build-ci/meson-logs/*.xml
             build-ci/tests/functional/**/*.log
             !build-ci/tests/functional/**/scratch/**
-            rust/*/core
-            rust/*/core.*
-            build-ci/core
-            build-ci/core.*
+            build-ci/core-report/*
           if-no-files-found: warn
           retention-days: 7
 
@@ -336,10 +333,7 @@ jobs:
             build-ci/meson-logs/*.xml
             build-ci/tests/functional/**/*.log
             !build-ci/tests/functional/**/scratch/**
-            rust/*/core
-            rust/*/core.*
-            build-ci/core
-            build-ci/core.*
+            build-ci/core-report/*
           if-no-files-found: warn
           retention-days: 7
 
