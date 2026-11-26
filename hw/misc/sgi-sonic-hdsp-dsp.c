@@ -4635,6 +4635,11 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
             return false;
         }
     }
+    if (h->card_defer_access && !h->card_thread) {
+        error_setg(errp, "sgi-sonic-hdsp: x-card-defer-access needs "
+                   "x-dsp-card-thread");
+        return false;
+    }
     /* Threads would make icount and record/replay nondeterministic. */
     if (h->dsp_threads_prop == ON_OFF_AUTO_AUTO) {
         h->dsp_threads = !icount_enabled() && !qtest_enabled() &&

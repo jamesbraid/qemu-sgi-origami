@@ -3911,29 +3911,22 @@ static void card_next_slice(Card *c, uint64_t s)
     g_assert_cmpuint(hdsp_u64(c, "x-dsp-card-slices"), >=, s);
 }
 
-/*
- * A host access waits for at most one 200 us piece of card time. Checked
- * writes slowed by x-dsp-order-hold-ns keep a slice running in host time.
- */
-static void test_card_wait_piece(void)
+/* DSP 0's checked writes, each held 1 ms, keep a slice running in host time. */
+static Card card_slow_start(const char *extra)
 {
+    g_autofree char *opt = g_strdup_printf(
+        ",x-dsp-exact=on,x-iop-sync=off,x-dsp-order-window=1024,"
+        "x-dsp-order-hold-ns=1000000%s", extra);
     uint32_t prog[0x20];
-    uint64_t k0, k1, s;
-    int64_t c0, c1, v;
     unsigned i = 0;
     Card c;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
-        return;
-    }
     i = exact_set_word(prog, i, ORDER_W, 1);
     REP_NOP(prog, i, 100);
     i = exact_set_word(prog, i, ORDER_W, 2);
     REP_NOP(prog, i, 100);
     prog[i++] = JMP(0x100);
-    c = card_start(FW_PROXY, ",x-dsp-exact=on,x-iop-sync=off,"
-                   "x-dsp-order-window=1024,x-dsp-order-hold-ns=1000000");
+    c = card_start(FW_PROXY, opt);
     c.async = true;
     for (unsigned n = 0; n < 20000 && !c.fn0; n++) {
         qtest_clock_step(c.qts, 100 * 1000);
@@ -3946,6 +3939,21 @@ static void test_card_wait_piece(void)
     qpci_device_enable(c.fn1);
     dsp_release(&c, 0);
     dsp_boot(&c, 0, 0x100, prog, i);
+    return c;
+}
+
+/* A host access waits for at most one 200 us piece of card time. */
+static void test_card_wait_piece(void)
+{
+    uint64_t k0, k1, s;
+    int64_t c0, c1, v;
+    Card c;
+
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    c = card_slow_start("");
     v = qtest_clock_step(c.qts, 1);
 
     /* A lagging slice: the access ends it after one piece. */
@@ -4039,6 +4047,38 @@ static void test_card_wait_piece_poll(void)
     g_assert_cmpuint(s1 - s0, >, 100);
     g_assert_cmpfloat(per, <, 400);
     card_quit(&c);
+}
+
+/*
+ * The clock moves 1 ms while a lagging slice runs, then a host access ends
+ * it. Without x-card-defer-access the access runs that 1 ms itself; with it
+ * the access runs none and the 1 ms becomes lag.
+ */
+static void test_card_defer_access(void)
+{
+    if (!engine_is_jit()) {
+        g_test_skip("x-dsp-exact is a JIT mode");
+        return;
+    }
+    for (unsigned defer = 0; defer < 2; defer++) {
+        Card c = card_slow_start(defer ? ",x-card-defer-access=on" : "");
+        uint64_t k0, k1, s;
+        int64_t c0, c1, v;
+
+        v = qtest_clock_step(c.qts, 1);
+        c0 = card_settled(&c, v, &k0);
+        s = hdsp_u64(&c, "x-dsp-card-slices");
+        card_two_steps(&c, 10 * 1000 * 1000);
+        card_next_slice(&c, s + 2);
+        v = qtest_clock_step(c.qts, 1000 * 1000);
+        rd(&c, 0x18);
+        c1 = card_settled(&c, v, &k1);
+        g_test_message("defer %u: card +%" PRId64 " ns, cores +%" PRIu64
+                       " clocks", defer, c1 - c0, k1 - k0);
+        card_near(c1 - c0, defer ? 300 : 1300);
+        card_near((k1 - k0) * 25 / 2, defer ? 300 : 1300);
+        card_quit(&c);
+    }
 }
 
 /*
@@ -7107,6 +7147,8 @@ int main(int argc, char **argv)
                    test_card_wait_piece);
     qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll",
                    test_card_wait_piece_poll);
+    qtest_add_func("/sgi-sonic-hdsp/exact/card-defer-access",
+                   test_card_defer_access);
     qtest_add_func("/sgi-sonic-hdsp/exact/overrun-once",
                    test_exact_overrun_once);
     qtest_add_func("/sgi-sonic-hdsp/exact/wake-behind-waiter",
