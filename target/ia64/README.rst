@@ -119,6 +119,15 @@ access. A bus error or any access the CPU cannot complete checkstops the CPU
 and reports a guest panic; ``-action panic=pause|shutdown|none`` chooses what
 the VM does. The CPU is unmigratable.
 
+``cpuid[2]`` reads 0: no serial number is modelled (*approximation*). The
+shipped Altix PROMs compare it with ``0xaeeeeeee8badbeef``, which the chips notes
+call a simulator marker, and take a different path when it matches: the SHub 2
+image sends no L1 request and skips the export check, and the SHub 1 image skips
+a node set-up routine and scales the real-time clock by 128 (*software
+expectation*; chips ``devices/shub/shub2.md`` and ``devices/shub/prom-reset.md``
+at ``f3955d44fb60``, read at that revision on the forge). No processor may
+report that value; ``tests/qtest/ia64-cpu-test.c`` pins it.
+
 No firmware bytes, synthetic PAL reply or SAL entry shortcut is part of this
 target. Further debug/TLB/order/RSE/FP qualification remains
 necessary.

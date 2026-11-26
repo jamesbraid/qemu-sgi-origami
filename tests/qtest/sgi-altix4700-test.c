@@ -288,7 +288,7 @@ static void test_refusals(void)
 
 /*
  * A machine reset enters the L1, then the SHub 2, then the four routers, and
- * never a processor, which was reset once, at realize.
+ * holds each processor once.
  */
 static void test_reset_order(void)
 {
@@ -303,7 +303,9 @@ static void test_reset_order(void)
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 4);
     g_assert_cmpuint(reset_walk_at(w.enter, "sgi-nl4-router", 0), >,
                      reset_walk_at(w.enter, "sgi-shub2", 0));
-    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 0);
+    g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 2);
+    g_assert_cmpuint(w.cpu_holds, ==, 2);
+    g_assert_cmpuint(w.cpu_held, ==, 2);
     g_assert_cmpuint(w.cpu_resets, ==, 2);
     g_ptr_array_free(w.enter, TRUE);
 }

@@ -74,19 +74,22 @@ connection: the PROM does not reach one before its first console request
 Reset
 -----
 
-A machine reset resets the L1, then the SHub 2, then the four routers, then
-the rest of the system (*observed*; ``tests/qtest/sgi-altix4700-test.c`` reads
-the order from the ``resettable_phase_enter_exec`` trace events). The L1 is on
-no bus, so the machine registers it for reset itself, ahead of the system bus,
-and the bus's devices follow, the latest realized first. A processor is not
-reset by it: the model resets each processor once, when it is realized
-(*observed*: ``cpu_reset`` fired twice, both before the first machine reset,
-and no processor appears in the reset). The L1 has only an enter method and the
-SHub 2 only a hold method, so the L1's reset action runs before the SHub 2's
-whichever order the two are registered in (*inferred*, from the order the three
-reset phases run in). The order on a real IRU is *unknown*. Whether the
-processors should reset with the machine is open for the machine's owner, and
-this page does not settle it.
+A machine reset resets the L1, then the SHub 2, then the four routers, then the
+rest of the system, and holds each processor once (in a model run;
+``tests/qtest/sgi-altix4700-test.c`` reads the order from the
+``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec`` trace
+events). The L1 is on no bus, so the machine registers it for reset itself,
+ahead of the system bus, and the bus's devices follow, the latest realized
+first. A processor is on no bus either, so the node registers each one the same
+way after realizing it; it is also reset once at realize (in a model run:
+``cpu_reset`` fired twice, both before the first machine reset). The L1 has
+only an enter method and the SHub 2 only a hold method, so the L1's reset
+action runs before the SHub 2's whichever order the two are registered in
+(*inferred*, from the order the three reset phases run in). The order on a real
+IRU is *unknown*. A reset clears a processor's state whole and puts ip at
+``0xffffffb0``, Madison's reset entry (*inferred*; the vector was already the
+model's choice). No guest reaches a reset on this machine yet: the model stops
+at the PROM's first console request.
 
 Checkpoint: the first console request
 -------------------------------------

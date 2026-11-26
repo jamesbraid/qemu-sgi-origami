@@ -760,17 +760,36 @@ Reset
 -----
 
 A machine reset enters every L1 first, then the devices on the system bus with
-the SHubs among them, and no processor (*observed*:
+the SHubs among them, and holds each processor once (in a model run:
 ``tests/qtest/sgi-altix350-test.c`` reads the order of one module from the
-``resettable_phase_enter_exec`` trace events, and a hand run of the 16-module
-single-plane layout entered its 17 L1s, the routers' included, before anything
-else). An L1 is on no bus, so the board registers it for reset itself, ahead of
-the system bus. Each processor is reset once, when it is realized (*observed*:
-one ``cpu_reset`` event for each, before the first machine reset). An L1 has
-only an enter method and a SHub only a hold method, so the L1's reset action
-runs before the SHub's whichever order the two are registered in (*inferred*,
-from the order the three reset phases run in). The order on a real module is
-*unknown*.
+``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec`` trace
+events, and a hand run of the 16-module single-plane layout entered its 17 L1s,
+the routers' included, before anything else). An L1 is on no bus, so the board
+registers it for reset itself, ahead of the system bus. A processor is on no
+bus either, so the node registers each one the same way after realizing it; it
+is also reset once at realize (in a model run: one ``cpu_reset`` event for each,
+before the first machine reset). An L1 has only an enter method and a SHub only
+a hold method, so the L1's reset action runs before the SHub's whichever order
+the two are registered in (*inferred*, from the order the three reset phases
+run in). The order on a real module is *unknown*.
+
+A reset clears a processor's state whole, a checkstop and any pending interrupt
+included, and puts ip at ``0xffffffb0``, Madison's reset entry (*inferred*; the
+vector was already the model's choice). The qtest checks the clearing on
+cr.iva, which a program in the flash sets on each processor and a machine reset
+zeroes (in a model run; ip cannot show it, because the program starts at the reset
+vector). Before this change a machine reset left every processor running
+(in a model run): a running PROM stayed unresponsive on the 350, and on the 3300 it
+died on a read of a memory claim the SHubs' reset had withdrawn (that cause is
+*inferred*). With it, a processor at the EFI shell is back in the PAL a few
+seconds after ``system_reset`` and reaches the shell again (in a model run: one run
+each on a 350 with two processors, which printed two banners, and a 3300, in a
+build that held only the registration). That a Linux guest then reaches a login
+is *unknown*. RAM and flash are not cleared by a machine reset (*inferred*,
+from the models); whether a real machine's memory survives a warm reset is
+*unknown*. Every virtual CPU is paused for the whole reset, so the order of the
+processors against the L1 and the SHubs cannot be seen by a guest (*inferred*,
+from the main loop's ``pause_all_vcpus``; not tested).
 
 A guest ``reboot`` does not reach a machine reset today: the kernel prints
 "Restarting system." and QEMU exits within seconds, with no PROM banner and no
@@ -1627,7 +1646,8 @@ The same test covers the flash options: a ``-drive if=pflash`` file and a bound
 ``node0-flash`` each show a built file's variable area and firmware, a word
 programmed through the bound flash reaches its file, the machine boots on the
 state ``qemu-sgi-machine-init`` creates, and the refusals above hold. It also
-checks that a machine reset enters the L1 first and no processor.
+checks that a machine reset enters the L1 first, holds the processor once and
+clears the ``cr.iva`` a program set on each processor.
 ``tests/qtest/sgi-shub-test.c`` covers the SHub's junk-bus UART, flash,
 comparator gate, stored cells and two processors on a fixture machine, and the
 machine test above the rest of its registers. ``tests/qtest/ia64-cpu-test.c``
