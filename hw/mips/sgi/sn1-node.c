@@ -437,6 +437,8 @@ static MemTxResult sn1_node_ni_special_rw(MemoryRegion *mr, hwaddr offset,
     uint64_t value;
     MemTxResult result;
 
+    /* Unlike an address space, a direct dispatch does not lock for itself. */
+    BQL_LOCK_GUARD();
     if (write) {
         return memory_region_dispatch_write(mr, offset,
                                             ldn_be_p(buffer, size),

@@ -13,7 +13,9 @@
 #include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
+#include "qemu/seqlock.h"
 #include "qemu/timer.h"
 #include "hw/core/cpu.h"
 #include "hw/mips/sgi-net-port.h"
@@ -128,18 +130,28 @@
 */
 #define LB_MICROLAN_SLOT_NS 1000
 
+/* The node and region fields change together; a reader takes both. */
 static uint64_t lb_identity(SGIBedrockLBState *s)
 {
-    return ((uint64_t)s->manufacturer << 1) |
-           ((uint64_t)s->part_number << 12) |
-           ((uint64_t)s->revision << 28) |
-           ((uint64_t)s->programmed_node << LB_REVISION_NODE_SHIFT) |
-           ((uint64_t)s->programmed_region << LB_REVISION_REGION_SHIFT);
+    unsigned start;
+    uint64_t word;
+
+    do {
+        start = seqlock_read_begin(&s->revision_seq);
+        word = ((uint64_t)s->manufacturer << 1) |
+               ((uint64_t)s->part_number << 12) |
+               ((uint64_t)s->revision << 28) |
+               ((uint64_t)qatomic_read(&s->programmed_node)
+                << LB_REVISION_NODE_SHIFT) |
+               ((uint64_t)qatomic_read(&s->programmed_region)
+                << LB_REVISION_REGION_SHIFT);
+    } while (seqlock_read_retry(&s->revision_seq, start));
+    return word;
 }
 
 uint8_t sgi_bedrock_lb_node_number(SGIBedrockLBState *s)
 {
-    return s->programmed_node;
+    return qatomic_read(&s->programmed_node);
 }
 
 void sgi_bedrock_lb_add_node_notifier(SGIBedrockLBState *s,
@@ -174,9 +186,11 @@ static void lb_revision_write(SGIBedrockLBState *s, uint64_t value)
                       "ignored\n", value);
         return;
     }
-    s->programmed_node = extract64(value, LB_REVISION_NODE_SHIFT,
-                                   LB_REVISION_NODE_WIDTH);
-    s->programmed_region = region;
+    seqlock_write_begin(&s->revision_seq);
+    qatomic_set(&s->programmed_node, extract64(value, LB_REVISION_NODE_SHIFT,
+                                               LB_REVISION_NODE_WIDTH));
+    qatomic_set(&s->programmed_region, region);
+    seqlock_write_end(&s->revision_seq);
     if (s->programmed_node != before) {
         trace_sgi_bedrock_lb_node_number(s, before, s->programmed_node);
         lb_node_changed(s);
@@ -280,7 +294,7 @@ static void lb_vector_launch(SGIBedrockLBState *s)
     /* Software clears the status before launching; a launch over an unread
      * reply is an overrun, not a reload. */
     if (s->vector_status & LB_VECTOR_VALID) {
-        s->vector_status |= LB_VECTOR_OVERRUN;
+        qatomic_set(&s->vector_status, s->vector_status | LB_VECTOR_OVERRUN);
         return;
     }
     if (s->vector_in_flight) {
@@ -320,8 +334,10 @@ static void lb_vector_launch(SGIBedrockLBState *s)
     case SGI_NET_PACKET_ERROR:
         if (packet.power_off_refusal && packet.hops == 0 &&
             s->vector_route == 0) {
-            s->vector_return = 0;
-            s->vector_status = reply | LB_VECTOR_VALID | LB_VECTOR_ADDR_ERROR;
+            qatomic_set(&s->vector_return, 0);
+            qatomic_store_release(&s->vector_status,
+                                  reply | LB_VECTOR_VALID |
+                                  LB_VECTOR_ADDR_ERROR);
             return;
         }
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -334,20 +350,21 @@ static void lb_vector_launch(SGIBedrockLBState *s)
         return;
     case SGI_NET_PACKET_OK:
         if (packet.op == SGI_NET_PACKET_READ) {
-            s->vector_read = packet.value;
+            qatomic_set(&s->vector_read, packet.value);
         }
-        s->vector_return = packet.reply_vector;
+        qatomic_set(&s->vector_return, packet.reply_vector);
         /*
          * Bits 2:0 carry the request type on success: the stock PROM's write
          * primitive accepts only 1 there, its read
          * primitive only 0.
         */
-        s->vector_status = reply | LB_VECTOR_VALID | type;
+        qatomic_store_release(&s->vector_status,
+                              reply | LB_VECTOR_VALID | type);
         return;
     }
 }
 
-static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
+static uint64_t lb_read_locked(void *opaque, hwaddr offset, unsigned size)
 {
     SGIBedrockLBState *s = opaque;
 
@@ -358,13 +375,12 @@ static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
         if (index == 1 && s->bedrock) {
             sgi_bedrock_scratch1_read(s->bedrock);
         }
-        return s->scratch[index];
+        return qatomic_read(&s->scratch[index]);
     }
     if (offset >= LB_SCRATCH_RS_BASE && offset < LB_SCRATCH_RS_BASE + 2 * 8) {
         unsigned index = 3 + (offset - LB_SCRATCH_RS_BASE) / 8;
-        uint64_t old = s->scratch[index];
+        uint64_t old = qatomic_xchg(&s->scratch[index], 1);
 
-        s->scratch[index] = 1;
         trace_sgi_bedrock_lb_scratch_twin_read(
             current_cpu ? current_cpu->cpu_index : -1, index, old);
         return old;
@@ -395,21 +411,21 @@ static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
     case LB_DEBUG_SELECT:
         return s->debug_select;
     case LB_RTC_LOCAL:
-        return s->rtc_local;
+        return qatomic_read(&s->rtc_local);
     case LB_RTC_FILTER:
         return s->rtc_filter;
     case LB_VECTOR_PARAMS:
-        return s->vector_params;
+        return qatomic_read(&s->vector_params);
     case LB_VECTOR_ROUTE:
-        return s->vector_route;
+        return qatomic_read(&s->vector_route);
     case LB_VECTOR_DATA:
-        return s->vector_data;
+        return qatomic_read(&s->vector_data);
     case LB_VECTOR_STATUS:
-        return s->vector_status;
+        return qatomic_load_acquire(&s->vector_status);
     case LB_VECTOR_RETURN:
-        return s->vector_return;
+        return qatomic_read(&s->vector_return);
     case LB_VECTOR_READ:
-        return s->vector_read;
+        return qatomic_read(&s->vector_read);
     case LB_VECTOR_STATUS_CLEAR: {
         /*
          * The stock PROM reads this before every launch and never writes it,
@@ -418,7 +434,7 @@ static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
         */
         uint64_t status = s->vector_status;
 
-        s->vector_status = 0;
+        qatomic_set(&s->vector_status, 0);
         return status;
     }
     case LB_CPU_OVERRIDE:
@@ -436,13 +452,14 @@ static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
     }
 }
 
-static void lb_write(void *opaque, hwaddr offset, uint64_t value,
-                     unsigned size)
+static void lb_write_locked(void *opaque, hwaddr offset, uint64_t value,
+                            unsigned size)
 {
     SGIBedrockLBState *s = opaque;
 
     if (offset >= LB_SCRATCH_BASE && offset < LB_SCRATCH_BASE + 5 * 8) {
         unsigned index = (offset - LB_SCRATCH_BASE) / 8;
+        uint64_t stored;
 
         /*
          * Scratch 1 is the stock PROM's inter-processor rendezvous mailbox;
@@ -458,13 +475,14 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
             sgi_bedrock_hold_scratch1_write(s->bedrock, value);
             return;
         }
-        s->scratch[index] = index < 3 ? value : value & 1;
+        stored = index < 3 ? value : value & 1;
+        qatomic_set(&s->scratch[index], stored);
         /*
          * Clearing scratch 3 releases the node's hub lock, which the stock
          * PROM publishes presence under (sgi_bedrock_scratch3_released).
          * A standalone device has no owning node.
          */
-        if (index == 3 && s->scratch[3] == 0 && s->bedrock) {
+        if (index == 3 && stored == 0 && s->bedrock) {
             sgi_bedrock_scratch3_released(s->bedrock);
         }
         return;
@@ -473,7 +491,7 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
         unsigned index = (offset - LB_SCRATCH_WZ_BASE) / 8;
 
         if (s->scratch[index] == 0) {
-            s->scratch[index] = value;
+            qatomic_set(&s->scratch[index], value);
         }
         return;
     }
@@ -534,7 +552,7 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
         s->debug_select = value & 0x3f;
         return;
     case LB_RTC_LOCAL:
-        s->rtc_local = value & LB_RTC_LOCAL_MASK;
+        qatomic_set(&s->rtc_local, value & LB_RTC_LOCAL_MASK);
         if (s->bedrock) {
             sgi_bedrock_rt_clocks_update(s->bedrock);
         }
@@ -543,14 +561,14 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
         s->rtc_filter = value & LB_RTC_FILTER_MASK;
         return;
     case LB_VECTOR_PARAMS:
-        s->vector_params = value & LB_VECTOR_PARAMS_MASK;
+        qatomic_set(&s->vector_params, value & LB_VECTOR_PARAMS_MASK);
         lb_vector_launch(s);
         return;
     case LB_VECTOR_ROUTE:
-        s->vector_route = value;
+        qatomic_set(&s->vector_route, value);
         return;
     case LB_VECTOR_DATA:
-        s->vector_data = value;
+        qatomic_set(&s->vector_data, value);
         return;
     case LB_VECTOR_STATUS_CLEAR:
         if (value) {
@@ -559,7 +577,7 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
                           value);
             return;
         }
-        s->vector_status = 0;
+        qatomic_set(&s->vector_status, 0);
         return;
     case LB_REVISION:
         lb_revision_write(s, value);
@@ -575,14 +593,14 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
                           PRIx64 " to the vector status is ignored\n", value);
             return;
         }
-        s->vector_status = 0;
+        qatomic_set(&s->vector_status, 0);
         return;
     case LB_VECTOR_RETURN:
-        s->vector_return = value;
+        qatomic_set(&s->vector_return, value);
         return;
     case LB_VECTOR_READ:
         /* The PROM zeroes it, then seeds a sentinel before each launch. */
-        s->vector_read = value;
+        qatomic_set(&s->vector_read, value);
         return;
     case LB_DEBUG_PINS:
     default:
@@ -591,6 +609,48 @@ static void lb_write(void *opaque, hwaddr offset, uint64_t value,
                       " value 0x%" PRIx64 "\n", offset, value);
         return;
     }
+}
+
+/* Reads the PROM polls. Status clear's read clears, so it keeps the lock. */
+static bool lb_read_is_lockless(hwaddr offset)
+{
+    /* Scratch 1's read releases withheld posts, so it keeps the lock. */
+    if (offset >= LB_SCRATCH_BASE && offset < LB_SCRATCH_BASE + 5 * 8) {
+        return offset != LB_SCRATCH_BASE + 8;
+    }
+    if (offset >= LB_SCRATCH_RS_BASE && offset < LB_SCRATCH_RS_BASE + 2 * 8) {
+        return true;
+    }
+    switch (offset) {
+    case LB_REVISION:
+    case LB_RTC_LOCAL:
+    case LB_VECTOR_PARAMS:
+    case LB_VECTOR_ROUTE:
+    case LB_VECTOR_DATA:
+    case LB_VECTOR_STATUS:
+    case LB_VECTOR_RETURN:
+    case LB_VECTOR_READ:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
+{
+    if (!bql_locked() && lb_read_is_lockless(offset)) {
+        return lb_read_locked(opaque, offset, size);
+    }
+
+    BQL_LOCK_GUARD();
+    return lb_read_locked(opaque, offset, size);
+}
+
+static void lb_write(void *opaque, hwaddr offset, uint64_t value,
+                     unsigned size)
+{
+    BQL_LOCK_GUARD();
+    lb_write_locked(opaque, offset, value, size);
 }
 
 static const MemoryRegionOps lb_ops = {
@@ -612,8 +672,10 @@ static void lb_reset_enter(Object *obj, ResetType type)
      * properties stand in for it, and the firmware
      * rewrites both fields.
     */
-    s->programmed_node = s->node_number;
-    s->programmed_region = s->region_size;
+    seqlock_write_begin(&s->revision_seq);
+    qatomic_set(&s->programmed_node, s->node_number);
+    qatomic_set(&s->programmed_region, s->region_size);
+    seqlock_write_end(&s->revision_seq);
     s->region_present = 0;
     s->nodes_absent = 0;
     /*
@@ -635,17 +697,17 @@ static void lb_reset_enter(Object *obj, ResetType type)
      * filter control resets to zero. The firmware derives its durations
      * from the maximum count, so a wrong value shows as wrong delays.
     */
-    s->rtc_local = LB_RTC_LOCAL_RESET;
+    qatomic_set(&s->rtc_local, LB_RTC_LOCAL_RESET);
     s->rtc_filter = 0;
-    s->scratch[0] = 0;
-    s->scratch[3] = 0;
-    s->scratch[4] = 0;
-    s->vector_params = 0;
-    s->vector_route = 0;
-    s->vector_data = 0;
-    s->vector_status = 0;
-    s->vector_return = 0;
-    s->vector_read = 0;
+    qatomic_set(&s->scratch[0], 0);
+    qatomic_set(&s->scratch[3], 0);
+    qatomic_set(&s->scratch[4], 0);
+    qatomic_set(&s->vector_params, 0);
+    qatomic_set(&s->vector_route, 0);
+    qatomic_set(&s->vector_data, 0);
+    qatomic_set(&s->vector_status, 0);
+    qatomic_set(&s->vector_return, 0);
+    qatomic_set(&s->vector_read, 0);
 }
 
 static void lb_reset_hold(Object *obj, ResetType type)
@@ -787,6 +849,7 @@ static void lb_init(Object *obj)
     SGIBedrockLBState *s = SGI_BEDROCK_LB(obj);
 
     notifier_list_init(&s->node_notifiers);
+    seqlock_init(&s->revision_seq);
     memory_region_init_io(&s->mmio, obj, &lb_ops, s, TYPE_SGI_BEDROCK_LB,
                           SGI_BEDROCK_LB_SIZE);
     /*
@@ -797,6 +860,8 @@ static void lb_init(Object *obj)
      * request that launches again.
      */
     s->mmio.disable_reentrancy_guard = true;
+    /* Only the reads lb_read_is_lockless() names go without the BQL. */
+    memory_region_enable_lockless_io(&s->mmio);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
     qdev_init_gpio_out_named(DEVICE(obj), &s->soft_reset, "soft-reset", 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->error, "error", 1);

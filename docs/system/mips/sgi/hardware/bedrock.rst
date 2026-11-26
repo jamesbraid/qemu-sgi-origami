@@ -1648,6 +1648,18 @@ written value. These outcomes are each an *approximation*: what the chip
 answers with no link or for a refused offset is *unknown*. A remote
 request applies no permission check.
 
+The stock PROM reads the revision word, the real-time control and the
+vector parameters, status and read data as plain state, and clears
+status only through status-clear (:src:`ip35-prom-6.210 0x1fc6b5d0`,
+:src:`ip35-prom-6.210 0x1fc6b73c`, :src:`ip35-prom-6.210 0x1fc1663c`), a
+*software expectation*. The model reads those registers, and the
+vector route and return route, without side effects, an *inferred*
+rule: no header names a read side effect for them. Scratch 0, 2, 3 and 4
+read the same way. A read of a read-set-if-zero twin sets the bit once
+and returns the old one, which the model does atomically. Scratch 1 and
+status-clear keep their read effects, so the model serves them under the
+big lock.
+
 .. _sgi-bedrock-lb-rtc:
 
 Real-time clock controls

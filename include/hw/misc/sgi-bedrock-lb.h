@@ -6,6 +6,7 @@
 #include "hw/1wire/onewire.h"
 #include "hw/core/sysbus.h"
 #include "qemu/notify.h"
+#include "qemu/seqlock.h"
 #include "qemu/timer.h"
 
 #define TYPE_SGI_BEDROCK_LB "sgi-bedrock-lb"
@@ -59,6 +60,8 @@ struct SGIBedrockLBState {
     /* The revision word's two fields as the firmware last wrote them. */
     uint8_t programmed_node;
     uint8_t programmed_region;
+    /* Orders a lockless revision read against the two stores above. */
+    QemuSeqLock revision_seq;
     /*
      * Told whenever programmed_node changes, by a write, a reset or a load:
      * whoever decodes addresses by this node's number (sn1-node.c's claim

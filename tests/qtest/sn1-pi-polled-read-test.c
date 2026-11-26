@@ -31,6 +31,9 @@
 #define PI_RT_COUNTER_BLOCK UINT64_C(0x30000)
 #define BEDROCK_II UINT64_C(0x400000)
 #define II_SCRATCH0 UINT64_C(0x150)
+#define BEDROCK_LB UINT64_C(0x600000)
+/* The vector registers at 0xc000 sit above a signed 16-bit offset. */
+#define LB_VECTOR_BLOCK UINT64_C(0x610000)
 
 /* Install node zero's memory as the stock PROM leaves it. */
 #define SN1_MD_MEMORY_CONFIG (SPACE_IO + UINT64_C(0x01800000) + 0x780008)
@@ -221,8 +224,12 @@ static uint64_t bql_acquisitions(QTestState *s)
 
 typedef struct PolledRead {
     uint64_t block; /* from this processor's interface */
-    uint64_t offset;
+    uint16_t offset; /* signed by the load, so below 0x8000 or in the block */
     bool lockless;
+    /* Read the register through node memory afterwards and compare. */
+    bool verify;
+    uint64_t seed; /* written first when nonzero */
+    bool routed; /* by node number, through the requester's view */
 } PolledRead;
 
 static const PolledRead pending_0 = { 0, PI_PENDING_0, true };
@@ -232,6 +239,79 @@ static const PolledRead ii_scratch_0 = { BEDROCK_II, II_SCRATCH0, true };
 static const PolledRead ii_scratch_1 = { BEDROCK_II, II_SCRATCH0 + 8, true };
 static const PolledRead cpu_number = { 0, PI_CPU_NUMBER, false };
 
+/* The local block's revision, real-time control and vector registers. */
+#define LB_REVISION_WORD 0x0
+#define LB_RTC_LOCAL 0x4200
+#define LB_VECTOR_PARAMS 0xc000
+#define LB_VECTOR_ROUTE 0xc008
+#define LB_VECTOR_DATA 0xc010
+#define LB_VECTOR_STATUS 0xc020
+#define LB_VECTOR_RETURN 0xc028
+#define LB_VECTOR_READ 0xc030
+#define LB_VECTOR_CLEAR 0xc038
+#define LB_SCRATCH2 0x8010
+#define LB_SEED UINT64_C(0x5a5a5a5a12345678)
+static const PolledRead lb_revision = {
+    BEDROCK_LB, LB_REVISION_WORD, true, true
+};
+static const PolledRead lb_rtc_local = {
+    BEDROCK_LB, LB_RTC_LOCAL, true, true
+};
+/* A launch with no peer latches nothing, so the stored word stays. */
+static const PolledRead lb_vector_params = {
+    LB_VECTOR_BLOCK, LB_VECTOR_PARAMS, true, true, UINT64_C(0x0000050100001230)
+};
+static const PolledRead lb_vector_route = {
+    LB_VECTOR_BLOCK, LB_VECTOR_ROUTE, true, true, LB_SEED
+};
+static const PolledRead lb_vector_data = {
+    LB_VECTOR_BLOCK, LB_VECTOR_DATA, true, true, LB_SEED
+};
+/* Status cannot be seeded (nonzero writes are ignored): count only. */
+static const PolledRead lb_vector_status = {
+    LB_VECTOR_BLOCK, LB_VECTOR_STATUS, true
+};
+static const PolledRead lb_vector_return = {
+    LB_VECTOR_BLOCK, LB_VECTOR_RETURN, true, true, LB_SEED
+};
+static const PolledRead lb_vector_read = {
+    LB_VECTOR_BLOCK, LB_VECTOR_READ, true, true, LB_SEED
+};
+/* The hub lock words the PROM polls: scratch 0, 2, 3 and the 3 twin. */
+static const PolledRead lb_scratch_0 = {
+    LB_VECTOR_BLOCK, 0x8000, true, true, LB_SEED
+};
+static const PolledRead lb_scratch_2 = {
+    LB_VECTOR_BLOCK, 0x8010, true, true, LB_SEED
+};
+static const PolledRead lb_scratch_3 = {
+    LB_VECTOR_BLOCK, 0x8018, true, true, 1
+};
+/* The twin sets on read: count only, the first read returns the old 0. */
+static const PolledRead lb_scratch_3_twin = {
+    LB_VECTOR_BLOCK, 0x8058, true
+};
+/* Scratch 1's read can release withheld posts, so it keeps the lock. */
+static const PolledRead lb_scratch_1 = {
+    LB_VECTOR_BLOCK, 0x8008, false
+};
+/* Status clear's read clears it, so every read takes the lock. */
+static const PolledRead lb_status_clear = {
+    LB_VECTOR_BLOCK, LB_VECTOR_CLEAR, false
+};
+
+/* The same registers by the node's own number, through the fabric view. */
+#define NODE_FORM_BLOCK UINT64_C(0x1e10000)
+static const PolledRead own_revision = {
+    UINT64_C(0x1e00000), LB_REVISION_WORD, true, true, 0, true
+};
+static const PolledRead own_vector_status = {
+    NODE_FORM_BLOCK, LB_VECTOR_STATUS, true, false, 0, true
+};
+static const PolledRead own_status_clear = {
+    NODE_FORM_BLOCK, LB_VECTOR_CLEAR, false, false, 0, true
+};
+
 static void test_polled_read_lock(const void *data)
 {
     const PolledRead *r = data;
@@ -239,7 +319,7 @@ static void test_polled_read_lock(const void *data)
     g_autofree char *prom = NULL;
     Program p = { .image = image };
     unsigned int idle, loop;
-    uint64_t locks;
+    uint64_t guest, locks;
     QTestState *s;
 
     if (!qtest_has_accel("tcg")) {
@@ -248,29 +328,73 @@ static void test_polled_read_lock(const void *data)
     }
 
     emit_prologue(&p);
-    /* The machine has two processors; the one on interface 1 just waits. */
+    /* Interface 1 waits; a routed machine's waiters are all but node 0's. */
     emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
-    emit(&p, mips_andi(R_T3, R_T3, 2));
+    emit(&p, mips_andi(R_T3, R_T3, r->routed ? 3 : 2));
     idle = p.pc;
     emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
-    emit(&p, mips_lui(R_T3, r->block >> 16));
-    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    if (r->routed) {
+        emit(&p, mips_lui(R_T3, BEDROCK_LB >> 16));
+        emit(&p, mips_daddu(R_T3, R_T0, R_T3));
+        emit(&p, mips_ld(R_T3, R_T3, 0));
+        emit(&p, mips_dsrl32(R_T3, R_T3));
+        emit(&p, mips_andi(R_T3, R_T3, 0xff));
+        idle = p.pc;
+        emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+        /* The node's own number, 0, in the address: no local form. */
+        emit(&p, mips_lui(R_T1, 0x9200));
+        emit(&p, mips_dsll32(R_T1, R_T1));
+        emit(&p, mips_lui(R_T3, r->block >> 16));
+        emit(&p, mips_daddu(R_T1, R_T1, R_T3));
+    } else {
+        emit(&p, mips_lui(R_T3, r->block >> 16));
+        emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    }
     emit_li(&p, R_T7, POLLED_READS);
     loop = p.pc;
     emit(&p, mips_ld(R_T6, R_T1, r->offset));
     emit(&p, mips_daddiu(R_T7, R_T7, -1));
     emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
+    if (r->verify) {
+        /* Keep the last word in the local block's scratch 2. */
+        emit(&p, mips_lui(R_T3, LB_VECTOR_BLOCK >> 16));
+        emit(&p, mips_daddu(R_T3, R_T0, R_T3));
+        emit(&p, mips_sd(R_T6, R_T3, LB_SCRATCH2));
+    }
     emit_finish(&p, POLLED_MARK);
     prom = write_prom(image);
 
-    s = start(prom, 2);
+    if (r->routed) {
+        g_autofree char *quoted = g_shell_quote(prom);
+
+        s = qtest_initf("-M origin3000,topology=origin3400 -cpu R12000 "
+                        "-smp 16 " SGI_UNRESERVED_RAM("16384M") " -bios %s "
+                        "-accel tcg,thread=multi -no-shutdown -S", quoted);
+    } else {
+        s = start(prom, 2);
+    }
+    /* The register as the processor addresses it, in node 0's own space. */
+    guest = (r->routed ? 0 : UINT64_C(0x1000000)) + r->block +
+            (int16_t)r->offset;
+    if (r->seed) {
+        qtest_writeq(s, SPACE_IO + guest, r->seed);
+    }
     g_free(qtest_hmp(s, "sync-profile on"));
     g_free(qtest_hmp(s, "sync-profile reset"));
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, POLLED_MARK);
     locks = bql_acquisitions(s);
     g_test_message("big-lock acquisitions over %u reads of 0x%" PRIx64
-                   ": %" PRIu64, POLLED_READS, r->block + r->offset, locks);
+                   ": %" PRIu64, POLLED_READS, guest, locks);
+    if (r->verify) {
+        /* The unlocked read returned what the register holds. */
+        g_assert_cmphex(qtest_readq(s, BEDROCK_LOCAL + BEDROCK_LB +
+                                       LB_SCRATCH2), ==,
+                        qtest_readq(s, SPACE_IO + guest));
+        if (r->seed) {
+            g_assert_cmphex(qtest_readq(s, SPACE_IO + guest), ==, r->seed);
+        }
+    }
 
     if (r->lockless) {
         g_assert_cmpuint(locks, <, POLLED_READS / 10);
@@ -674,7 +798,6 @@ static void test_promdata_window_stays_off_the_lock(void)
 }
 
 /* A posted pair's reader of the other interface's counter keeps the lock. */
-#define BEDROCK_LB UINT64_C(0x600000)
 #define LB_SCRATCH 0x8000 /* t1; scratch 1 is at 8 */
 #define LB_SCRATCH1 0x8
 #define SCRATCH1_RELEASE 0x7f80000u
@@ -787,6 +910,40 @@ int main(int argc, char **argv)
                         &ii_scratch_1, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/cpu-number-keeps-the-lock",
                         &cpu_number, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-revision-stays-off-the-lock",
+                        &lb_revision, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-rtc-control-stays-off-the-lock",
+                        &lb_rtc_local, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-params-stays-off-the-lock",
+                        &lb_vector_params, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-route-stays-off-the-lock",
+                        &lb_vector_route, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-data-stays-off-the-lock",
+                        &lb_vector_data, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-status-stays-off-the-lock",
+                        &lb_vector_status, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-return-stays-off-the-lock",
+                        &lb_vector_return, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-read-data-stays-off-the-lock",
+                        &lb_vector_read, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-scratch-0-stays-off-the-lock",
+                        &lb_scratch_0, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-scratch-2-stays-off-the-lock",
+                        &lb_scratch_2, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-scratch-3-stays-off-the-lock",
+                        &lb_scratch_3, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-twin-stays-off-the-lock",
+                        &lb_scratch_3_twin, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-scratch-1-keeps-the-lock",
+                        &lb_scratch_1, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-status-clear-keeps-the-lock",
+                        &lb_status_clear, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/own-revision-stays-off-the-lock",
+                        &own_revision, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/own-status-stays-off-the-lock",
+                        &own_vector_status, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/own-status-clear-keeps-the-lock",
+                        &own_status_clear, test_polled_read_lock);
     qtest_add_func("sn1/pi-polled-read/pending-mailbox-orders-the-word",
                    test_pending_mailbox_orders_the_word);
     qtest_add_func("sn1/pi-polled-read/prom-phase-wait-stays-off-the-lock",
