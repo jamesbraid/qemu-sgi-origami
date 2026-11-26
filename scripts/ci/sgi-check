@@ -18,6 +18,7 @@ a pass.
 
 import argparse
 import concurrent.futures
+import gzip
 import importlib.util
 import json
 import os
@@ -265,7 +266,7 @@ BAD_RESULTS = ('FAIL', 'ERROR', 'TIMEOUT', 'UNEXPECTEDPASS')
 def failed_tests(text):
     """Return the failed tests of a Meson JSON test log, in log order.
 
-    Each is a dict with name, result, duration, returncode and the last
+    Each is a dict with name, result, duration, start, returncode and the last
     FAILING_TAIL_LINES lines of its output.
     """
     failed = []
@@ -284,6 +285,7 @@ def failed_tests(text):
             'name': entry.get('name', '?'),
             'result': result,
             'duration': entry.get('duration'),
+            'start': entry.get('starttime'),
             'returncode': entry.get('returncode'),
             'tail': output[-FAILING_TAIL_LINES:],
         })
@@ -298,6 +300,97 @@ def failing_summary(failed):
              for item in failed[:FAILING_NAMES_SHOWN]]
     more = len(failed) - FAILING_NAMES_SHOWN
     return ', '.join(names) + (f' and {more} more' if more > 0 else '')
+
+
+# A crashed test leaves a core file in its working directory: the build
+# directory, or a crate's directory under cargo.
+CORE_REPORT = 'core-report'
+CORE_PRUNE = {'.git', 'sgi-assets', 'cargo-sgi-test', 'target', CORE_REPORT}
+MAX_CORES = 4
+# A core's mtime is when the dump ended, a little after the test's own end.
+CORE_SLACK = 5
+
+
+def failed_windows(build):
+    """Return the (start, end) times of the tests that failed in build."""
+    windows = []
+    for log in sorted((build / 'meson-logs').glob('*.json')):
+        for item in failed_tests(log.read_text(encoding='utf-8',
+                                               errors='replace')):
+            if item['start'] is not None and item['duration'] is not None:
+                windows.append((item['start'],
+                                item['start'] + item['duration']))
+    return windows
+
+
+def is_core(path):
+    """Say whether path is an ELF core file (rust/hw/core is a directory)."""
+    try:
+        with open(path, 'rb') as core:
+            head = core.read(18)
+    except OSError:
+        return False
+    order = 'little' if head[5:6] == b'\x01' else 'big'
+    return (len(head) == 18 and head[:4] == b'\x7fELF' and
+            int.from_bytes(head[16:18], order) == 4)
+
+
+def collect_cores(root, report, windows):
+    """Move the core files that failed tests left under root into report.
+
+    A core belongs to a failed test when it was written during one of
+    windows, as (start, end) times; every other core is deleted, so a
+    passing test's expected abort never takes a place. Each kept core gets
+    the compressed copy and the gdb backtrace of every thread; cores past
+    the newest MAX_CORES are only deleted.
+    """
+    cores = []
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in CORE_PRUNE]
+        cores += [Path(dirpath, f) for f in files
+                  if (f == 'core' or f.startswith('core.')) and
+                  Path(dirpath, f).is_file() and is_core(Path(dirpath, f))]
+    stale = [core for core in cores if not any(
+        start - 1 <= core.stat().st_mtime <= end + CORE_SLACK
+        for start, end in windows)]
+    cores = [core for core in cores if core not in stale]
+    if windows and not cores:
+        # A host that pipes cores elsewhere leaves none for the container.
+        try:
+            pattern = Path('/proc/sys/kernel/core_pattern').read_text().strip()
+        except OSError:
+            pattern = 'unreadable'
+        print(f'no core file found; kernel core_pattern is {pattern}',
+              flush=True)
+    gdb = shutil.which('gdb-multiarch') or shutil.which('gdb')
+    # The newest cores are the crash's, not an earlier test's leftovers.
+    cores.sort(key=lambda core: core.stat().st_mtime, reverse=True)
+    for number, core in enumerate(cores[:MAX_CORES]):
+        report.mkdir(exist_ok=True)
+        try:
+            text = output([gdb, '-batch', '-nx', '-iex',
+                           'set debuginfod enabled off', '-ex',
+                           'thread apply all bt', '-c', core],
+                          stderr=subprocess.STDOUT, timeout=300)
+        except (OSError, subprocess.SubprocessError) as err:
+            text = f'gdb failed: {err}'
+        print(f'== backtrace of {core} ==\n{text}', flush=True)
+        (report / f'core-{number}.txt').write_text(f'{core}\n{text}',
+                                                   encoding='utf-8')
+        with core.open('rb') as src, \
+                gzip.open(report / f'core-{number}.gz', 'wb', 1) as dst:
+            shutil.copyfileobj(src, dst)
+    for core in cores + stale:
+        core.unlink()
+
+
+def keep_cores(build, failed):
+    """Keep the cores of a failed run's failed tests; a passing run's go."""
+    try:
+        collect_cores(SOURCE, build / CORE_REPORT,
+                      failed_windows(build) if failed else [])
+    except Exception as err:
+        print(f'could not keep the core files: {err}', flush=True)
 
 
 class Build:
@@ -1539,7 +1632,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if hasattr(args, 'build'):
         args.build = args.build.resolve()
-    args.func(args)
+    try:
+        args.func(args)
+    except BaseException:
+        if args.mode in ('smoke', 'full'):
+            keep_cores(args.build, failed=True)
+        raise
+    if args.mode in ('smoke', 'full'):
+        keep_cores(args.build, failed=False)
 
 
 if __name__ == '__main__':
