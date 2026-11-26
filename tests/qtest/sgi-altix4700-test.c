@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  * Altix 4700 tests: the IRU's one compute blade on a SHub 2 node, its L1 and
- * routers, started with a stub PROM. Test bytes are never executed.
+ * routers, started with a stub PROM. Only the MSR 1559 test executes its stub.
  */
 
 #include "qemu/osdep.h"
@@ -21,6 +21,8 @@
 #define L1_RX_DATA 0x10038100ULL
 #define L1_RX_STATUS 0x10038180ULL
 #define MACHINE "altix4700,topology=altix4700-iru,nodes=1"
+#define PROM_SIZE (12 * MiB)
+#define NOP (UINT64_C(1) << 27)
 
 static char *tmp_dir;
 static char *stub_bios;
@@ -310,6 +312,81 @@ static void test_reset_order(void)
     g_ptr_array_free(w.enter, TRUE);
 }
 
+static void put_bundle(uint8_t *at, unsigned template, uint64_t a, uint64_t b,
+                       uint64_t c)
+{
+    stq_le_p(at, template | (a << 5) | (b << 46));
+    stq_le_p(at + 8, (b >> 18) | (c << 23));
+}
+
+static uint64_t adds(unsigned dest, unsigned imm)
+{
+    return (UINT64_C(8) << 37) | (UINT64_C(2) << 34) |
+           ((uint64_t)((imm >> 7) & 0x3f) << 27) |
+           ((uint64_t)(imm & 0x7f) << 13) | (dest << 6);
+}
+
+static uint64_t from_msr(unsigned dest, unsigned index)
+{
+    return (UINT64_C(1) << 37) | (UINT64_C(0x16) << 27) |
+           ((uint64_t)index << 20) | (dest << 6);
+}
+
+/* The value of MSR 1559 that processor @cpu read, from the trace it wrote. */
+static uint64_t traced_msr1559(const char *trace, unsigned cpu)
+{
+    g_autofree char *key = g_strdup_printf("cpu=%u index=1559 value=0x", cpu);
+    const char *at = strstr(trace, key);
+
+    g_assert_nonnull(at);
+    return g_ascii_strtoull(at + strlen(key), NULL, 16);
+}
+
+/*
+ * Both processors read MSR 1559 at reset; the firmware takes the slice from
+ * bits 21:19, so those differ while the ratio bits 26:22 match.
+ */
+static void test_processors_read_different_msr1559_agents(void)
+{
+    g_autofree uint8_t *data = g_malloc0(PROM_SIZE);
+    g_autofree char *image = g_build_filename(tmp_dir, "msr1559.bin", NULL);
+    g_autofree char *path = g_build_filename(tmp_dir, "msr1559.trace", NULL);
+    g_autofree char *trace = NULL;
+    uint8_t *entry = data + PROM_SIZE - 0x50;       /* the reset ip */
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    uint64_t v[2];
+    QTestState *qts;
+
+    /* r9 = 1559, read MSR r9 into r12, then spin on a branch to itself. */
+    put_bundle(entry, 1, adds(9, 1559), NOP, NOP);
+    put_bundle(entry + 16, 1, from_msr(12, 9), NOP, NOP);
+    put_bundle(entry + 32, 0x11, NOP, NOP, UINT64_C(4) << 37);
+    g_assert_true(g_file_set_contents(image, (char *)data, PROM_SIZE, NULL));
+    qts = qtest_initf("-machine " MACHINE " -bios %s -accel tcg -S "
+                      "-trace enable=ia64_msr_estimated_completion,file=%s",
+                      image, path);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    while (g_get_monotonic_time() < deadline) {
+        if (g_file_get_contents(path, &trace, NULL, NULL) &&
+            strstr(trace, "cpu=0 index=1559") &&
+            strstr(trace, "cpu=1 index=1559")) {
+            break;
+        }
+        g_clear_pointer(&trace, g_free);
+        g_usleep(1000);
+    }
+    qtest_quit(qts);
+    unlink(path);
+    unlink(image);
+    g_assert_nonnull(trace);
+    for (unsigned i = 0; i < 2; i++) {
+        v[i] = traced_msr1559(trace, i);
+    }
+    g_assert_cmphex((v[0] >> 19) & 7, ==, 0);
+    g_assert_cmphex((v[1] >> 19) & 7, ==, 2);
+    g_assert_cmphex(v[0] >> 22 & 0x1f, ==, v[1] >> 22 & 0x1f);
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *directory = NULL;
@@ -336,6 +413,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
+    qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
+                   test_processors_read_different_msr1559_agents);
     ret = g_test_run();
     g_unlink(stub_bios);
     g_free(stub_bios);
