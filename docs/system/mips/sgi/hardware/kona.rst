@@ -25,9 +25,9 @@ raster managers each with its texture memory, and a display generator.
 Linux and OpenBSD call the widget KONA.
 
 QEMU models the pipe in two parts, both needing the Rust library: a build
-without it (``HAVE_SGI_GPU``) has no ``sgi-kona``. The engine, ``rust/sgi-kona`` with its
-call contract in ``rust/sgi-engine/include/iris_engine.h``, is a copy of the
-Iris engine of the same name, and is the pipe: the register file, the
+without it (``HAVE_SGI_GPU``) has no ``sgi-kona``. The engine, ``subprojects/sgi-engines/crates/sgi-kona`` with its
+call contract in ``subprojects/sgi-engines/crates/sgi-engine/include/iris_engine.h``, is the Iris engine
+of the same name, built from the pinned iris export (``subprojects/sgi-engines.wrap``), and is the pipe: the register file, the
 command framers and token layer, the one-wire chain, the flash, the pipe's
 DMA, the raster, texture and pixel operations, and the display tables. The
 shell, ``sgi-kona`` in ``hw/misc/sgi-kona.c``, is what the engine does not
@@ -1481,7 +1481,7 @@ Tests
 The qtests fit the pipe with ``-device sgi-kona`` on
 ``-M origin2000,nodes=1,x-uncatalogued-graphics=on`` unless noted. They
 cover the shell's contract through the registers and guest memory; the
-engine's drawing is covered by its cargo tests in ``rust/sgi-kona/tests``.
+engine's drawing is covered by its cargo tests in ``subprojects/sgi-engines/crates/sgi-kona/tests``.
 
 - ``tests/qtest/sn0-origin2000-kona-test.c``: identity and aperture,
   one-wire records, plain-storage registers, reset, the pipe's reset by a
