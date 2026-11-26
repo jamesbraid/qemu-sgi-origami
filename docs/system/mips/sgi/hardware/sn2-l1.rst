@@ -554,7 +554,20 @@ Ctrl-D exit are an *approximation*: the keys follow the MIPS L1 profile, and
 what the SN2 L1 prints is *unknown*. The node's power-down request (SN_SAL
 system power-down) sends the L1 nothing (*inferred*), so the guest spins after
 the kernel prints ``reboot: Power down`` until the operator types ``pwr d``.
-Whether hardware does the same is not known. A guest reboot does work, through the L1's reboot request.
+Whether hardware does the same is not known.
+
+A guest ``reboot`` does not reach a machine reset yet (in a model run: Red Hat
+Enterprise Linux 5.11 on the Altix 350 in three runs, SUSE Linux Enterprise
+Server 9 with the ProPack 4 SP3 kernel on the 350 and on the 3300 in one run
+each). Each run printed "Restarting system." and ended with QEMU exiting, after
+the SHub refused a store the PROM made to its interrupt register and the
+processor checkstopped, so no machine reset ran and the reboot request above
+was not seen. The Reset sections of the :ref:`Altix 350 <altix350>` and
+:ref:`Altix 3000 <altix3000>` pages give the store and the cause, which is
+*inferred*. The tests below pin the L1's side of the request in the model: the
+reply goes out of the link the request came in on, then a machine reset is
+requested (reply: *software expectation*, reset: *approximation*; that the real
+PROM accepts the reply is *inferred* until a run gets that far).
 
 Tests
 -----
@@ -566,6 +579,14 @@ status-0 reply that the PROM-side contract gives, a receive FIFO that takes
 four bytes at a time, a reply held by a full FIFO across reset and
 migration, and that a request with no known reply is logged, gets no
 reply and does not stop the VM.
+
+The Altix machine tests send ``* rst`` and ``p 0 rst`` through a node's 16550.
+With the reboot action set to shutdown they read the status-0 reply bytes and
+check that the guest asked for it; by default the request is a machine reset,
+which also clears an unread reply, so those cases check the reset event
+instead. On the 3300 and the Bx2 the request arrives on a node other than the
+first, and the reply is read from that node's 16550 with the others empty. The
+``version`` probe gets status -1 there and no reset.
 
 The brick tests add a two-link L1 and check: slab 0 and 1, type ``0x35`` and
 the same all-slab ``0010`` reply for the same bytes on both links; the 16 DIMM
