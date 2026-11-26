@@ -45,7 +45,8 @@ Sources
   unpublished note, "MPI transport and the IO Unit Page 2 store" (not yet in
   chips).
 - A PROM run of this model on 2026-11-26, described in
-  :ref:`sgi-mptsas1064-run`.
+  :ref:`sgi-mptsas1064-run`, and six Linux logins on the 330 the same day,
+  described in :ref:`sgi-mptsas1064-linux`.
 - *SGI Altix 330 System User's Guide*, :src:`007-4790-001 printed page 76`.
   Figure 3-4 draws the controller as "LSI SAS/SATA Controller" on the PIC's
   133 MHz PCI-X bus.
@@ -362,8 +363,40 @@ Both ran a build of ``f7e5a21e35e9`` plus the catalogue commit
   never saw the disk and no login was reached.
 
 The run shows the model's answers are enough for the PROM to publish the disk.
-It does not show that any one of them is necessary, that the pages hold for a
-real 330, or that a Linux guest drives the controller.
+It does not show that any one of them is necessary, or that the pages hold for
+a real 330. With an initrd that carries the MPT modules a Linux guest does
+drive the controller: see :ref:`sgi-mptsas1064-linux`.
+
+.. _sgi-mptsas1064-linux:
+
+What Linux did with the controller
+==================================
+
+Linux login observed in 6 of 6 runs on the 330 with a developer-derived disk
+(the first with an in-guest initrd rebuild, five with the deterministic mcopy
+disk from the saved initrd), one processor, ELILO default entry ``sn2``.
+:ref:`altix330-linux` has the disks, the build and the limits. Every run's
+kernel (2.6.5-7.244-sn2, SLES 9 SP3 with ProPack 4 SP3) printed::
+
+   Fusion MPT base driver 3.02.62suse
+   Fusion MPT SAS Host driver 3.02.62suse
+   ioc0: SAS1064: Capabilities={Initiator}
+   scsi0 : ioc0: LSISAS1064, FwRev=01329200h, Ports=8, MaxQ=128, IRQ=60
+   Attached scsi disk sda at scsi0, channel 0, id 1, lun 0
+
+``/proc/scsi/scsi`` listed the disk at host ``scsi0``, id 1, lun 0, and a 16 MiB
+read of ``/dev/sda`` completed (in a model run, 6 of 6 runs).
+
+The stock initrd cannot reach the disk: an inventory of its contents found none
+of the five MPT modules (*observed*), and the PROM run above stopped at "No
+root device found". The kernel's MPT drivers are modules, and ``mptsas`` needs
+``mptscsih``, ``mptbase`` and ``scsi_mod``. ``scsi_transport_sas`` does not
+exist in this kernel (in a model run, from the guest's ``/boot/config`` and
+modules). The initrd that worked comes from an in-guest ``mkinitrd`` run on the
+Altix 350 model and is not published.
+
+Only the controller's probe, one disk and a 16 MiB read were exercised: no
+deliberate write test, no second disk and one processor.
 
 .. _sgi-mptsas1064-departures:
 
@@ -390,7 +423,12 @@ settle the real values, not remove the difference.
      - 8
      - 1, *observed*: the 330 console prints ``Ports=1``. The driver loops
        its PortFacts over this value, and the model answers every port below
-       it, so the probe completes.
+       it, so the probe completes. Linux 2.6.5-7.244-sn2 with driver
+       3.02.62suse accepted the model's 8: ``ioc0: SAS1064:
+       Capabilities={Initiator}`` and ``scsi0 : ioc0: LSISAS1064,
+       FwRev=01329200h, Ports=8, MaxQ=128, IRQ=60``, then attached the disk at
+       scsi0 channel 0, id 1, lun 0 (in a model run, 6 of 6 runs). The real part's
+       value is still *unknown*: 8 stays an *approximation*.
      - ``/proc/mpt/ioc0/info`` of a real 330, to say whether 1 is the part's
        own answer.
    * - Phys in SAS IO Unit page 0
@@ -454,9 +492,9 @@ items, would settle them.
   the parent decodes as the same registers as BAR 1. The BAR sizes are pinned,
   and a qtest reads BIOS Page 1 through BAR 0's request post.
 
-Whether the 2005 driver's older probe path would also take the model's
+Whether the 2005 console's driver (3.02.18) would also take the model's
 eight ports is a *software expectation* (it loops PortFacts the same way)
-and has not been run.
+and has not been run: the Linux runs used driver 3.02.62suse.
 
 .. _sgi-mptsas1064-limits:
 
