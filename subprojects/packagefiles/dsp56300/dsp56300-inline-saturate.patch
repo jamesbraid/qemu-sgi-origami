@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/flags.rs b/crates/emu/src/emit/flags.rs
+index 578d857..24fc512 100644
+--- a/crates/emu/src/emit/flags.rs
++++ b/crates/emu/src/emit/flags.rs
+@@ -357,45 +357,63 @@ impl<'a> Emitter<'a> {
+         self.store_reg(reg::SR, sr_new);
+     }
+ 
+-    /// Arithmetic Saturation Mode via extern helper. Returns bits 55:0 as the
+-    /// (possibly clamped) value. Bit 56 of the helper's return encodes needs_sat.
++    /// `jit_saturate_sm` inline on a 56-bit `result` (every caller masks it);
++    /// the clamp is a cold arm, as SM is clear in most code.
+     pub(super) fn emit_saturate_sm(&mut self, result: Value) -> Value {
+-        use crate::core::jit_saturate_sm;
+-
+         // A pending CCR computation is deliberately NOT materialized here.
+         // `set_pending` snapshots the SM marker when it records an *Sm
+         // kind, so redefining sm_needs_sat_var below cannot strand one:
+         // without the snapshot a pending *Sm kind would flush later with
+         // THIS instruction's needs_sat and lose the earlier saturation's
+         // sticky L/V (two back-to-back SM adds where only the first
+-        // saturates, with no SR read in between). Nothing else here needs
+-        // the CCR: the helper reads SR for SM alone, and no pending
+-        // computation writes SM.
+-        // Flush SR so the helper can read SM. Don't invalidate — SM doesn't change.
+-        self.flush_reg(reg::SR);
+-        self.promoted.dirty[reg::SR] = false;
++        // saturates, with no SR read in between). No pending computation
++        // writes SM, so the unflushed SR is current for it.
++        let sr = self.load_sr_mode();
++        let sm = self.builder.ins().band_imm_u(sr, 1i64 << sr::SM);
++        let sat_blk = self.builder.create_block();
++        let merge_blk = self.builder.create_block();
++        self.builder.append_block_param(merge_blk, types::I64);
++        self.builder.append_block_param(merge_blk, types::I32);
++        self.builder.set_cold_block(sat_blk);
++        let zero = self.builder.ins().iconst(types::I32, 0);
++        self.builder.ins().brif(
++            sm,
++            sat_blk,
++            &[],
++            merge_blk,
++            &[BlockArg::Value(result), BlockArg::Value(zero)],
++        );
+ 
+-        let fn_ptr = self
++        self.builder.switch_to_block(sat_blk);
++        self.builder.seal_block(sat_blk);
++        // Clamp when bits 55, 48 and 47 disagree.
++        let b47 = self.builder.ins().ushr_imm_u(result, 47);
++        let b48 = self.builder.ins().ushr_imm_u(result, 48);
++        let b55 = self.builder.ins().ushr_imm_u(result, 55);
++        let d1 = self.builder.ins().bxor(b55, b48);
++        let d2 = self.builder.ins().bxor(b48, b47);
++        let mismatch = self.builder.ins().bor(d1, d2);
++        let mismatch = self.builder.ins().band_imm_u(mismatch, 1);
++        let b55 = self.builder.ins().band_imm_u(b55, 1);
++        let neg = self
+             .builder
+             .ins()
+-            .iconst(self.ptr_ty, jit_saturate_sm as *const () as usize as i64);
+-        let mut sig = Signature::new(HOST_CALL_CONV);
+-        sig.params.push(AbiParam::new(self.ptr_ty));
+-        sig.params.push(AbiParam::new(types::I64));
+-        sig.returns.push(AbiParam::new(types::I64));
+-        let sig_ref = self.builder.import_signature(sig);
+-        let call = self
+-            .builder
+-            .ins()
+-            .call_indirect(sig_ref, fn_ptr, &[self.state_ptr, result]);
+-        let packed = self.builder.inst_results(call)[0];
++            .iconst(types::I64, 0x00FF_8000_0000_0000_u64 as i64);
++        let pos = self.builder.ins().iconst(types::I64, 0x0000_7FFF_FFFF_FFFF_i64);
++        let sat = self.builder.ins().select(b55, neg, pos);
++        let clamped = self.builder.ins().select(mismatch, sat, result);
++        let needs = self.builder.ins().ireduce(types::I32, mismatch);
++        self.builder.ins().jump(
++            merge_blk,
++            &[BlockArg::Value(clamped), BlockArg::Value(needs)],
++        );
+ 
+-        // Extract needs_sat (bit 56) for deferred V/L update
+-        let needs_sat = self.extract_bit_i64(packed, 56);
++        self.builder.switch_to_block(merge_blk);
++        self.builder.seal_block(merge_blk);
++        let out = self.builder.block_params(merge_blk)[0];
++        let needs_sat = self.builder.block_params(merge_blk)[1];
+         self.builder.def_var(self.sm_needs_sat_var, needs_sat);
+-
+-        // Mask to 56 bits
+-        self.mask56(packed)
++        out
+     }
+ 
+     /// SM saturation for ROUNDING instructions (RND/MPYR/MACR families).
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 304b51a..8d5bb93 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -45,6 +45,8 @@ pub(crate) use loops::INLINE_LOOP_QUANTUM;
+ mod mem;
+ mod moves;
+ mod regs;
++#[cfg(test)]
++mod tests;
+ 
+ /// Instruction length for an EA-mode encoding: mode 6 (absolute address)
+ /// uses a second extension word, all others are single-word.
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+index be06746..206e086 100644
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -27,6 +27,16 @@ impl<'a> Emitter<'a> {
+             }
+             self.flush_pending_flags();
+         }
++        self.use_reg_unflushed(idx)
++    }
++
++    /// SR for its mode bits (SM, S1:S0, RM), which no pending flag
++    /// computation writes: no flush, no deferral hazard.
++    pub(super) fn load_sr_mode(&mut self) -> Value {
++        self.use_reg_unflushed(reg::SR)
++    }
++
++    fn use_reg_unflushed(&mut self, idx: usize) -> Value {
+         if let Some(var) = self.promoted.vars[idx] {
+             if !self.promoted.valid[idx] {
+                 let scope = self.scope_stack.last_mut().unwrap();
+diff --git a/crates/emu/src/emit/tests.rs b/crates/emu/src/emit/tests.rs
+new file mode 100644
+index 0000000..2e5bbe2
+--- /dev/null
++++ b/crates/emu/src/emit/tests.rs
+@@ -0,0 +1,118 @@
++//! Emitted fragments against the Rust reference they replace.
++use cranelift_codegen::ir::types;
++use cranelift_codegen::settings::{self, Configurable};
++use cranelift_frontend::FunctionBuilderContext;
++use cranelift_jit::{JITBuilder, JITModule};
++use cranelift_module::Module;
++
++use super::*;
++use crate::core::{DspState, MemoryMap};
++
++pub(super) struct Rng(pub u64);
++impl Rng {
++    pub fn next(&mut self) -> u64 {
++        let mut x = self.0;
++        x ^= x << 13;
++        x ^= x >> 7;
++        x ^= x << 17;
++        self.0 = x;
++        x
++    }
++}
++
++/// Compile `body` into a block function over `map` and return it with the
++/// module that owns its code.
++pub(super) fn fragment(
++    map: &MemoryMap,
++    body: impl FnOnce(&mut Emitter),
++) -> (JITModule, unsafe fn(*mut DspState) -> i32) {
++    let mut flags = settings::builder();
++    let _ = flags.set("opt_level", "none");
++    let _ = flags.set("enable_verifier", "true");
++    let isa = cranelift_native::builder()
++        .unwrap()
++        .finish(settings::Flags::new(flags))
++        .unwrap();
++    let mut module = JITModule::new(JITBuilder::with_isa(
++        isa,
++        cranelift_module::default_libcall_names(),
++    ));
++    let ptr_ty = module.isa().pointer_type();
++    let mut ctx = module.make_context();
++    let mut fctx = FunctionBuilderContext::new();
++    ctx.func.signature.params.push(AbiParam::new(ptr_ty));
++    ctx.func.signature.returns.push(AbiParam::new(types::I32));
++    {
++        let builder = FunctionBuilder::new(&mut ctx.func, &mut fctx);
++        let mut e = Emitter::new(builder, ptr_ty, map);
++        body(&mut e);
++        let cfg = module.isa().frontend_config();
++        e.finalize_and_return(cfg);
++    }
++    let id = module
++        .declare_anonymous_function(&ctx.func.signature)
++        .unwrap();
++    module.define_function(id, &mut ctx).unwrap();
++    module.finalize_definitions().unwrap();
++    let ptr = module.get_finalized_function(id);
++    let f = unsafe { std::mem::transmute::<*const u8, unsafe fn(*mut DspState) -> i32>(ptr) };
++    (module, f)
++}
++
++/// Values that land on every saturation boundary as well as random ones.
++fn acc56(rng: &mut Rng) -> i64 {
++    let edges: [u64; 8] = [
++        0,
++        0x007F_FFFF_FFFF_FFFF,
++        0x0080_0000_0000_0000,
++        0x00FF_8000_0000_0000,
++        0x00FF_7FFF_FFFF_FFFF,
++        0x0000_8000_0000_0000,
++        0x0001_0000_0000_0000,
++        0x00FE_FFFF_FFFF_FFFF,
++    ];
++    let r = rng.next();
++    let v = match r & 3 {
++        0 => edges[(r >> 2) as usize & 7] ^ (r >> 40 & 1),
++        _ => r >> 8,
++    };
++    (v & 0x00FF_FFFF_FFFF_FFFF) as i64
++}
++
++#[test]
++fn saturate_sm_matches_helper() {
++    let map = MemoryMap::default();
++    let (_m, f) = fragment(&map, |e| {
++        let a = e.load_acc(Accumulator::A);
++        let out = e.emit_saturate_sm(a);
++        e.store_acc(Accumulator::B, out);
++        let needs = e.builder.use_var(e.sm_needs_sat_var);
++        e.store_reg(reg::X0, needs);
++    });
++    let mut rng = Rng(0x5eed_1234);
++    let mut s = DspState::new(MemoryMap::default());
++    for i in 0..20_000 {
++        let v = acc56(&mut rng);
++        let sr = if i & 1 == 0 { 1 << sr::SM } else { 0 } | (rng.next() as u32 & 0xEF_FFFF);
++        s.registers[reg::SR] = sr;
++        s.registers[reg::A2] = (v >> 48) as u32 & 0xFF;
++        s.registers[reg::A1] = (v >> 24) as u32 & 0xFF_FFFF;
++        s.registers[reg::A0] = v as u32 & 0xFF_FFFF;
++        let want = unsafe { crate::core::jit_saturate_sm(&mut s, v) };
++        unsafe { f(&mut s) };
++        let got = ((s.registers[reg::B2] as i64) << 48)
++            | ((s.registers[reg::B1] as i64) << 24)
++            | s.registers[reg::B0] as i64;
++        assert_eq!(
++            got,
++            want & 0x00FF_FFFF_FFFF_FFFF,
++            "sr {sr:06x} val {v:014x}"
++        );
++        assert_eq!(
++            s.registers[reg::X0],
++            (want >> 56) as u32 & 1,
++            "needs_sat {v:014x}"
++        );
++        assert_eq!(s.registers[reg::SR], sr, "SR changed");
++    }
++}

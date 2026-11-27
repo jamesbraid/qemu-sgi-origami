@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 2da86f5..1e1e38e 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -114,6 +114,18 @@ const PROMOTED_REGS: [usize; 36] = [
+     reg::TEMP,
+ ];
+ 
++/// Emitter state an early-return arm saves around its flag flush.
++struct FlagState {
++    pending_flags: Option<PendingFlags>,
++    pending_l: Option<Value>,
++    pending_sm_marker: Option<Value>,
++    eunz_current: bool,
++    valid: [bool; 64],
++    dirty: [bool; 64],
++    acc_valid: [bool; 2],
++    acc_dirty: [bool; 2],
++}
++
+ /// Compile-time tracking of promoted register Variables.
+ struct PromotedRegs {
+     /// Cranelift Variable for each promoted register, indexed by reg::* constants.
+@@ -230,6 +242,7 @@ enum BitTestBranch {
+ /// after each ALU op, we record the inputs and only emit when SR is actually
+ /// read. If another ALU op overwrites the flags before SR is read, the
+ /// pending computation is discarded entirely.
++#[derive(Clone, Copy)]
+ enum PendingFlags {
+     /// Standard ALU: EUNZ from result, VCL from add/sub operands.
+     AluAddSub {
+@@ -1800,14 +1813,6 @@ impl<'a> Emitter<'a> {
+     /// Return to the run loop at `next_pc` if a callback asked for it
+     /// (`exit_requested`), with everything the block holds flushed.
+     fn emit_exit_check(&mut self, next_pc: u32) {
+-        // Materialize pending CCR before the branch: the
+-        // early-return arm calls flush_all_to_memory but never
+-        // flush_pending_flags, so a preceding instruction's
+-        // deferred flag computation would be dropped on exit
+-        // (the continue-path flush in finalize_and_return never
+-        // runs). Flushing pre-brif is safe - the SSA values
+-        // dominate both paths.
+-        self.flush_pending_flags();
+         // Flush accumulated cycles BEFORE the branch so both
+         // the early-return and continue paths see the correct
+         // total_cycles in Cranelift. (pending_cycles is a Rust
+@@ -1824,22 +1829,53 @@ impl<'a> Emitter<'a> {
+ 
+         let early_ret = self.builder.create_block();
+         let cont = self.builder.create_block();
++        self.builder.set_cold_block(early_ret);
+         self.builder.ins().brif(exit_val, early_ret, &[], cont, &[]);
+ 
+-        // Early-return block: flush promoted regs, store next PC, return.
++        // Early-return block: materialize the pending CCR and flush promoted
++        // regs only here, so the continue path keeps its flags deferred.
+         self.builder.switch_to_block(early_ret);
+         self.builder.seal_block(early_ret);
++        let saved = self.save_flag_state();
++        self.flush_pending_flags();
+         self.flush_all_to_memory();
+         let ret_cycles = self.builder.use_var(self.total_cycles);
+         let next_pc_val = self.builder.ins().iconst(types::I32, next_pc as i64);
+         self.store_pc(next_pc_val);
+         self.builder.ins().return_(&[ret_cycles]);
++        self.restore_flag_state(saved);
+ 
+         // Continue block.
+         self.builder.switch_to_block(cont);
+         self.builder.seal_block(cont);
+     }
+ 
++    /// What `flush_pending_flags` changes, for an arm that returns: the
++    /// path that continues still holds the flags unmaterialized.
++    fn save_flag_state(&self) -> FlagState {
++        FlagState {
++            pending_flags: self.pending_flags,
++            pending_l: self.pending_l,
++            pending_sm_marker: self.pending_sm_marker,
++            eunz_current: self.eunz_current,
++            valid: self.promoted.valid,
++            dirty: self.promoted.dirty,
++            acc_valid: self.promoted.acc_valid,
++            acc_dirty: self.promoted.acc_dirty,
++        }
++    }
++
++    fn restore_flag_state(&mut self, s: FlagState) {
++        self.pending_flags = s.pending_flags;
++        self.pending_l = s.pending_l;
++        self.pending_sm_marker = s.pending_sm_marker;
++        self.eunz_current = s.eunz_current;
++        self.promoted.valid = s.valid;
++        self.promoted.dirty = s.dirty;
++        self.promoted.acc_valid = s.acc_valid;
++        self.promoted.acc_dirty = s.acc_dirty;
++    }
++
+     /// The instruction ends its block: it writes P memory, so what follows
+     /// compiles afresh, or SR, whose SC bit compiled code is specialised on.
+     fn ends_block(inst: &Instruction) -> bool {

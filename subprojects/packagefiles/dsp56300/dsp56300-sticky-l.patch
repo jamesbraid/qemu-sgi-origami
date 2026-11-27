@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/control.rs b/crates/emu/src/emit/control.rs
+index 0196644..20adf45 100644
+--- a/crates/emu/src/emit/control.rs
++++ b/crates/emu/src/emit/control.rs
+@@ -626,6 +626,14 @@ impl<'a> Emitter<'a> {
+             self.pending_sm_marker = None;
+             let zero = self.builder.ins().iconst(types::I32, 0);
+             self.builder.def_var(self.sm_needs_sat_var, zero);
++            // Earlier instructions' sticky L is not the IFcc op's to drop.
++            let save_sr = match self.pending_l.take() {
++                Some(l) => {
++                    let l = self.builder.ins().ishl_imm_u(l, sr::L as i64);
++                    self.builder.ins().bor(save_sr, l)
++                }
++                None => save_sr,
++            };
+             self.store_reg(reg::SR, save_sr);
+         }
+ 
+diff --git a/crates/emu/src/emit/flags.rs b/crates/emu/src/emit/flags.rs
+index 3b53736..bb63747 100644
+--- a/crates/emu/src/emit/flags.rs
++++ b/crates/emu/src/emit/flags.rs
+@@ -18,7 +18,9 @@ impl<'a> Emitter<'a> {
+         // sets them from the new result — the outgoing helper call is dead
+         // and is never emitted. Its V/C/L half still is.
+         let eunz_dead = flags.rewrites_eunz();
+-        self.flush_pending_flags_eliding_eunz(eunz_dead);
++        if !(eunz_dead && flags.rewrites_v() && self.fold_pending_into_l()) {
++            self.flush_pending_flags_eliding_eunz(eunz_dead);
++        }
+         // Snapshot the SM saturation marker for the kinds that consume it,
+         // and reset the variable. The marker belongs to THIS instruction —
+         // `emit_saturate_sm` runs before the flag kind is declared — so
+@@ -33,6 +35,50 @@ impl<'a> Emitter<'a> {
+         self.pending_flags = Some(flags);
+     }
+ 
++    /// Fold a pending kind whose only effect besides E/U/N/Z is V := x, L |= x
++    /// into `pending_l`: the incoming kind rewrites E/U/N/Z and V.
++    fn fold_pending_into_l(&mut self) -> bool {
++        let x = match self.pending_flags {
++            Some(PendingFlags::MacVlSm {
++                result56,
++                product,
++                acc,
++            }) => {
++                let ovf = self.mac_overflow(product, acc, result56);
++                let sat = self.pending_sm_marker.take().unwrap();
++                self.builder.ins().bor(ovf, sat)
++            }
++            Some(PendingFlags::NzVlSm { overflow, .. }) => {
++                let sat = self.pending_sm_marker.take().unwrap();
++                self.builder.ins().bor(overflow, sat)
++            }
++            Some(PendingFlags::NzClearVSm { .. }) => self.pending_sm_marker.take().unwrap(),
++            Some(PendingFlags::DmacVl {
++                result56,
++                product,
++                acc,
++            }) => self.mac_overflow(product, acc, result56),
++            _ => return false,
++        };
++        self.pending_flags = None;
++        let l = match self.pending_l {
++            Some(l) => self.builder.ins().bor(l, x),
++            None => x,
++        };
++        self.pending_l = Some(l);
++        true
++    }
++
++    /// Signed overflow of `acc + product` (bit 0 of the result).
++    fn mac_overflow(&mut self, product: Value, acc: Value, result: Value) -> Value {
++        let a = self.builder.ins().bxor(product, result);
++        let b = self.builder.ins().bxor(acc, result);
++        let both = self.builder.ins().band(a, b);
++        let bit = self.builder.ins().ushr_imm_u(both, 55);
++        let bit = self.builder.ins().ireduce(types::I32, bit);
++        self.builder.ins().band_imm_u(bit, 1)
++    }
++
+     /// Materialize the pending flags.
+     pub(super) fn flush_pending_flags(&mut self) {
+         self.flush_pending_flags_eliding_eunz(false);
+@@ -163,6 +209,12 @@ impl<'a> Emitter<'a> {
+                 self.update_nzv_logical(result24);
+             }
+         }
++        if let Some(l) = self.pending_l.take() {
++            let sr = self.load_sr_transparent();
++            let l = self.builder.ins().ishl_imm_u(l, sr::L as i64);
++            let sr = self.builder.ins().bor(sr, l);
++            self.store_reg(reg::SR, sr);
++        }
+         self.in_flag_flush = false;
+     }
+ 
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index e9d5b36..e8ee2cb 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -322,6 +322,11 @@ impl PendingFlags {
+         }
+     }
+ 
++    /// Does materializing this kind clear V before setting it?
++    fn rewrites_v(&self) -> bool {
++        !matches!(self, PendingFlags::NzOnly { .. } | PendingFlags::NzSm { .. })
++    }
++
+     /// Does materializing this kind consume the deferred SM saturation
+     /// marker (`emit_sm_vl_deferred`)? Only these kinds need the marker
+     /// carried alongside them.
+@@ -418,6 +423,9 @@ pub struct Emitter<'a> {
+     /// materialize the previous instruction's computation before it may
+     /// redefine the variable — see `set_pending`.
+     pending_sm_marker: Option<Value>,
++    /// Sticky L contributions of pending kinds folded away by
++    /// `fold_pending_into_l`; ORed into SR when `pending_flags` is.
++    pending_l: Option<Value>,
+     /// PC of the instruction currently being emitted.
+     cur_inst_pc: u32,
+     /// Compile-time mirror of the current instruction's word count
+@@ -566,6 +574,7 @@ impl<'a> Emitter<'a> {
+             in_flag_flush: false,
+             sr_read_transparent: false,
+             pending_sm_marker: None,
++            pending_l: None,
+             cur_inst_pc: 0,
+             cur_inst_len: 0,
+             cur_decode_len: 1,
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+index 6cec728..b2fee9e 100644
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -130,6 +130,7 @@ impl<'a> Emitter<'a> {
+             // own flush still consumes.
+             if self.pending_flags.take().is_some() {
+                 self.pending_sm_marker = None;
++                self.pending_l = None;
+                 let zero = self.builder.ins().iconst(types::I32, 0);
+                 self.builder.def_var(self.sm_needs_sat_var, zero);
+             }

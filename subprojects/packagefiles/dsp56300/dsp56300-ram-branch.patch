@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+index 6453e4a..d785b3b 100644
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -40,13 +40,14 @@ impl<'a> Emitter<'a> {
+         } else {
+             self.builder.ins().iadd_imm_s(addr, -(adj as i64))
+         };
++        // Extend before scaling, so x64 folds the shift into the address.
++        let index = if self.ptr_ty == types::I64 {
++            self.builder.ins().uextend(types::I64, index)
++        } else {
++            index
++        };
+         let byte_off = self.builder.ins().ishl_imm_u(index, 2);
+-        let byte_off_ext = if self.ptr_ty == types::I64 {
+-            self.builder.ins().uextend(types::I64, byte_off)
+-        } else {
+-            byte_off
+-        };
+-        self.builder.ins().iadd(base_val, byte_off_ext)
++        self.builder.ins().iadd(base_val, byte_off)
+     }
+ 
+     /// Emit an inline load from a Buffer region at a dynamic address.
+@@ -285,10 +286,9 @@ impl<'a> Emitter<'a> {
+ 
+     /// Read memory at a dynamic address.
+     ///
+-    /// The space's RAM is the fast path. Its bounds check clamps the index
+-    /// instead of guarding the load, so the load is unconditional and the
+-    /// common case is straight-line code that falls through; in a space
+-    /// with no other region the miss value is a `select` as well and the
++    /// The space's RAM is the fast path. In a space with more than RAM its
++    /// bounds test branches to a plain load; in a space with no other region
++    /// it clamps the index instead, the miss value is a `select` and the
+     /// access has no control flow at all. Every other region - a
+     /// peripheral, a ROM, an alias - is reached from one cold block
+     /// through `jit_read_mem`, whose run-time region walk is cheaper than
+@@ -310,20 +310,27 @@ impl<'a> Emitter<'a> {
+             let raw = self.emit_read_mem_helper(space, addr);
+             return self.mask24(raw);
+         };
+-        let single = regions.len() == 1;
+-        let (ok, safe) = self.emit_clamped_index(addr, end);
+-        let hit = self.emit_buffer_load_dyn(base, 0, offset, safe);
+-        let raw = if single {
++        let raw = if regions.len() == 1 {
++            let (ok, safe) = self.emit_clamped_index(addr, end);
++            let hit = self.emit_buffer_load_dyn(base, 0, offset, safe);
+             let zero = self.builder.ins().iconst(types::I32, 0);
+             self.builder.ins().select(ok, hit, zero)
+         } else {
++            // Branch on the bounds test: the hit path needs no clamp.
++            let ok = self
++                .builder
++                .ins()
++                .icmp_imm_u(IntCC::UnsignedLessThan, addr, end as i64);
+             let merge_blk = self.builder.create_block();
+             self.builder.append_block_param(merge_blk, types::I32);
++            let hit_blk = self.builder.create_block();
+             let slow_blk = self.builder.create_block();
+             self.builder.set_cold_block(slow_blk);
+-            self.builder
+-                .ins()
+-                .brif(ok, merge_blk, &[BlockArg::Value(hit)], slow_blk, &[]);
++            self.builder.ins().brif(ok, hit_blk, &[], slow_blk, &[]);
++            self.builder.switch_to_block(hit_blk);
++            self.builder.seal_block(hit_blk);
++            let hit = self.emit_buffer_load_dyn(base, 0, offset, addr);
++            self.builder.ins().jump(merge_blk, &[BlockArg::Value(hit)]);
+             self.builder.switch_to_block(slow_blk);
+             self.builder.seal_block(slow_blk);
+             let miss = self.emit_read_mem_helper(space, addr);
+@@ -354,28 +361,41 @@ impl<'a> Emitter<'a> {
+             self.emit_write_mem_helper(space, addr, masked);
+             return;
+         };
+-        let (ok, safe) = self.emit_clamped_index(addr, end);
+-        let elem = self.emit_buffer_elem_addr(base, 0, offset, safe);
+-        let sink = self
++        if regions.len() == 1 {
++            let (ok, safe) = self.emit_clamped_index(addr, end);
++            let elem = self.emit_buffer_elem_addr(base, 0, offset, safe);
++            let sink = self
++                .builder
++                .ins()
++                .iadd_imm_s(self.state_ptr, OFF_MEM_WRITE_SINK as i64);
++            let ptr = self.builder.ins().select(ok, elem, sink);
++            self.builder
++                .ins()
++                .store(MemFlagsData::trusted(), masked, ptr, 0);
++            return;
++        }
++        let ok = self
+             .builder
+             .ins()
+-            .iadd_imm_s(self.state_ptr, OFF_MEM_WRITE_SINK as i64);
+-        let ptr = self.builder.ins().select(ok, elem, sink);
++            .icmp_imm_u(IntCC::UnsignedLessThan, addr, end as i64);
++        let merge_blk = self.builder.create_block();
++        let hit_blk = self.builder.create_block();
++        let slow_blk = self.builder.create_block();
++        self.builder.set_cold_block(slow_blk);
++        self.builder.ins().brif(ok, hit_blk, &[], slow_blk, &[]);
++        self.builder.switch_to_block(hit_blk);
++        self.builder.seal_block(hit_blk);
++        let elem = self.emit_buffer_elem_addr(base, 0, offset, addr);
+         self.builder
+             .ins()
+-            .store(MemFlagsData::trusted(), masked, ptr, 0);
+-        if regions.len() > 1 {
+-            let merge_blk = self.builder.create_block();
+-            let slow_blk = self.builder.create_block();
+-            self.builder.set_cold_block(slow_blk);
+-            self.builder.ins().brif(ok, merge_blk, &[], slow_blk, &[]);
+-            self.builder.switch_to_block(slow_blk);
+-            self.builder.seal_block(slow_blk);
+-            self.emit_write_mem_helper(space, addr, masked);
+-            self.builder.ins().jump(merge_blk, &[]);
+-            self.builder.switch_to_block(merge_blk);
+-            self.builder.seal_block(merge_blk);
+-        }
++            .store(MemFlagsData::trusted(), masked, elem, 0);
++        self.builder.ins().jump(merge_blk, &[]);
++        self.builder.switch_to_block(slow_blk);
++        self.builder.seal_block(slow_blk);
++        self.emit_write_mem_helper(space, addr, masked);
++        self.builder.ins().jump(merge_blk, &[]);
++        self.builder.switch_to_block(merge_blk);
++        self.builder.seal_block(merge_blk);
+     }
+ 
+     /// P-space form of `write_mem_dyn`: the runtime helper, for its dirty

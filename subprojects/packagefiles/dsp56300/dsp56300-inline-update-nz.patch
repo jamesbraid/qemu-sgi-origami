@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+index b817890..ba11c08 100644
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -1739,19 +1739,8 @@ pub unsafe extern "C" fn jit_rnd56(state: *mut DspState, val: i64) -> i64 {
+ }
+ 
+ /// Update E, U, N, Z in SR from a 56-bit accumulator value, in all three
+-/// scaling modes. Called about once per DSP cycle, so its shape matters:
+-///
+-/// * SR goes in as a value and the new SR comes back, so the emitted code
+-///   keeps SR in a register across the call. A `*mut DspState` form would
+-///   cost a store and a reload on each side.
+-/// * The common no-scaling mode is tested inline and the other three are
+-///   outlined. Scaling is a mode that holds for long stretches, and a
+-///   `match` on it compiles to an indirect jump.
+-///
+-/// Emitting the body inline as IR is not worth it: the call is a small
+-/// fraction of the body's cost, and a program that pages overlays rebuilds
+-/// tens of thousands of blocks a second, so the extra IR per site would be
+-/// paid back in compile time.
++/// scaling modes. Compiled code inlines the no-scaling mode and calls this
++/// for the others; it is also the reference the inline form is tested on.
+ pub extern "C" fn jit_update_nz(sr: u32, acc_val: i64) -> u32 {
+     let reg1 = ((acc_val >> 24) & 0xFF_FFFF) as u32; // MSP
+ 
+diff --git a/crates/emu/src/emit/flags.rs b/crates/emu/src/emit/flags.rs
+index 24fc512..09fc8c7 100644
+--- a/crates/emu/src/emit/flags.rs
++++ b/crates/emu/src/emit/flags.rs
+@@ -290,14 +290,76 @@ impl<'a> Emitter<'a> {
+         self.set_flags_nz(acc_val);
+     }
+ 
+-    /// Immediate EUNZ update via extern helper. A single native call rather
+-    /// than inline IR: a program that pages overlays rebuilds tens of
+-    /// thousands of blocks a second, so what a site costs to emit is not a
+-    /// rounding error.
+-    fn update_nz_now(&mut self, acc_val: Value) {
++    /// Immediate EUNZ update: `jit_update_nz` inline for the no-scaling
++    /// mode, the helper from a cold arm for the other three.
++    pub(super) fn update_nz_now(&mut self, acc_val: Value) {
+         use crate::core::jit_update_nz;
+-        let real = jit_update_nz as *const () as usize;
+-        self.emit_call_sr_helper_pure(real, acc_val);
++        // Safe to re-enter: `flush_pending_flags` has already taken the
++        // pending computation, so this load will not recurse into it.
++        let sr = self.load_reg(reg::SR);
++        let scaled = self.builder.ins().band_imm_u(sr, 3i64 << sr::S0);
++        let fast_blk = self.builder.create_block();
++        let slow_blk = self.builder.create_block();
++        let merge_blk = self.builder.create_block();
++        self.builder.append_block_param(merge_blk, types::I32);
++        self.builder.set_cold_block(slow_blk);
++        self.builder.ins().brif(scaled, slow_blk, &[], fast_blk, &[]);
++
++        self.builder.switch_to_block(fast_blk);
++        self.builder.seal_block(fast_blk);
++        // E: bits 55..47 not all equal. U: bits 47 and 46 equal.
++        let top = self.builder.ins().ushr_imm_u(acc_val, 46);
++        let top = self.builder.ins().ireduce(types::I32, top);
++        let e9 = self.builder.ins().ushr_imm_u(top, 1);
++        let e9 = self.builder.ins().iadd_imm_s(e9, 1);
++        let e9 = self.builder.ins().band_imm_u(e9, 0x1FF);
++        let e = self.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, e9, 2);
++        let u2 = self.builder.ins().iadd_imm_s(top, 1);
++        let u2 = self.builder.ins().band_imm_u(u2, 3);
++        let u = self.builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, u2, 2);
++        let n = self.builder.ins().ushr_imm_u(top, 9);
++        let n = self.builder.ins().band_imm_u(n, 1);
++        let low = self.builder.ins().ishl_imm_u(acc_val, 8);
++        let z = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
++        let e = self.builder.ins().uextend(types::I32, e);
++        let u = self.builder.ins().uextend(types::I32, u);
++        let z = self.builder.ins().uextend(types::I32, z);
++        let e = self.builder.ins().ishl_imm_u(e, sr::E as i64);
++        let u = self.builder.ins().ishl_imm_u(u, sr::U as i64);
++        let n = self.builder.ins().ishl_imm_u(n, sr::N as i64);
++        let z = self.builder.ins().ishl_imm_u(z, sr::Z as i64);
++        let eunz = (1i64 << sr::E) | (1 << sr::U) | (1 << sr::N) | (1 << sr::Z);
++        let new_sr = self.builder.ins().band_imm_u(sr, !eunz & 0xFF_FFFF);
++        let new_sr = self.builder.ins().bor(new_sr, e);
++        let new_sr = self.builder.ins().bor(new_sr, u);
++        let new_sr = self.builder.ins().bor(new_sr, n);
++        let new_sr = self.builder.ins().bor(new_sr, z);
++        self.builder
++            .ins()
++            .jump(merge_blk, &[BlockArg::Value(new_sr)]);
++
++        self.builder.switch_to_block(slow_blk);
++        self.builder.seal_block(slow_blk);
++        let fn_ptr = self
++            .builder
++            .ins()
++            .iconst(self.ptr_ty, jit_update_nz as *const () as usize as i64);
++        let mut sig = Signature::new(HOST_CALL_CONV);
++        sig.params.push(AbiParam::new(types::I32)); // sr
++        sig.params.push(AbiParam::new(types::I64)); // acc_val
++        sig.returns.push(AbiParam::new(types::I32)); // new sr
++        let sig_ref = self.builder.import_signature(sig);
++        let call = self
++            .builder
++            .ins()
++            .call_indirect(sig_ref, fn_ptr, &[sr, acc_val]);
++        let slow = self.builder.inst_results(call)[0];
++        self.builder.ins().jump(merge_blk, &[BlockArg::Value(slow)]);
++
++        self.builder.switch_to_block(merge_blk);
++        self.builder.seal_block(merge_blk);
++        let new_sr = self.builder.block_params(merge_blk)[0];
++        self.store_reg(reg::SR, new_sr);
+         // The helper rewrites all four E/U/N/Z bits from acc_val, so from
+         // here on this straight-line path SR's quarter is architecturally
+         // current - but only if this point dominates what follows (not
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 8d5bb93..d6580ed 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -2587,33 +2587,6 @@ impl<'a> Emitter<'a> {
+         }
+     }
+ 
+-    /// Emit a call to an extern "C" fn(u32 sr, i64 acc) -> u32 helper that
+-    /// returns the new SR. Nothing is flushed and nothing is reloaded: SR
+-    /// goes in as a value and comes back as one, so the promoted variable
+-    /// is simply redefined. A helper that writes no memory cannot leave a
+-    /// load emitted earlier in an inline loop body stale across the
+-    /// backedge, which is the hazard a `*mut DspState` helper would need a
+-    /// flush and an eager reload to cover.
+-    fn emit_call_sr_helper_pure(&mut self, fn_addr: usize, val: Value) {
+-        // Safe to re-enter: `flush_pending_flags` has already taken the
+-        // pending computation, so this load will not recurse into it.
+-        let sr = self.load_reg(reg::SR);
+-        let fn_ptr = self.builder.ins().iconst(self.ptr_ty, fn_addr as i64);
+-        let mut sig = Signature::new(HOST_CALL_CONV);
+-        sig.params.push(AbiParam::new(types::I32)); // sr
+-        sig.params.push(AbiParam::new(types::I64)); // acc_val
+-        sig.returns.push(AbiParam::new(types::I32)); // new sr
+-        let sig_ref = self.builder.import_signature(sig);
+-        let call = self
+-            .builder
+-            .ins()
+-            .call_indirect(sig_ref, fn_ptr, &[sr, val]);
+-        let new_sr = self.builder.inst_results(call)[0];
+-        self.store_reg(reg::SR, new_sr);
+-    }
+-
+-    /// Emit a call to an extern "C" fn(*mut DspState) -> u32 helper.
+-    /// Flushes/reloads promoted registers (used by jit_read_ssh).
+     fn emit_call_extern_ret(&mut self, fn_addr: usize) -> Value {
+         self.flush_promoted();
+         let fn_ptr = self.builder.ins().iconst(self.ptr_ty, fn_addr as i64);
+diff --git a/crates/emu/src/emit/tests.rs b/crates/emu/src/emit/tests.rs
+index 2e5bbe2..c8ac0e4 100644
+--- a/crates/emu/src/emit/tests.rs
++++ b/crates/emu/src/emit/tests.rs
+@@ -116,3 +116,28 @@ fn saturate_sm_matches_helper() {
+         assert_eq!(s.registers[reg::SR], sr, "SR changed");
+     }
+ }
++
++#[test]
++fn update_nz_matches_helper() {
++    let map = MemoryMap::default();
++    let (_m, f) = fragment(&map, |e| {
++        let a = e.load_acc(Accumulator::A);
++        e.update_nz_now(a);
++    });
++    let mut rng = Rng(0x0e0e_2222);
++    let mut s = DspState::new(MemoryMap::default());
++    for _ in 0..40_000 {
++        let v = acc56(&mut rng);
++        let mut sr_val = rng.next() as u32 & 0xFF_FFFF;
++        if rng.next() & 1 == 0 {
++            sr_val &= !(3 << sr::S0);
++        }
++        s.registers[reg::SR] = sr_val;
++        s.registers[reg::A2] = (v >> 48) as u32 & 0xFF;
++        s.registers[reg::A1] = (v >> 24) as u32 & 0xFF_FFFF;
++        s.registers[reg::A0] = v as u32 & 0xFF_FFFF;
++        unsafe { f(&mut s) };
++        let want = crate::core::jit_update_nz(sr_val, v) & REG_MASKS[reg::SR];
++        assert_eq!(s.registers[reg::SR], want, "sr {sr_val:06x} val {v:014x}");
++    }
++}

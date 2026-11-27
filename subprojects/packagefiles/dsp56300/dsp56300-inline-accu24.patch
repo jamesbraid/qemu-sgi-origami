@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+index 2f4072a..6453e4a 100644
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -79,7 +79,7 @@ impl<'a> Emitter<'a> {
+         }
+         // Deliberately NOT a `defer_hazard_sites` bump: pending flags
+         // already ride across callback calls unmaterialized (see
+-        // emit_call_read_accu24), so "callbacks do not read SR" is a
++        // read_accu24_inner), so "callbacks do not read SR" is a
+         // standing contract, and a map with any callback region would
+         // otherwise gate every dynamic access off the backedge deferral.
+         // Peripheral-WRITING bodies still gate via the exit check's
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index e8ee2cb..2aa9cc6 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -2519,42 +2519,14 @@ impl<'a> Emitter<'a> {
+ 
+     // instruction emitters
+ 
+-    /// Emit a call to jit_read_accu24: flushes only the accumulator sub-regs
+-    /// and SR, calls the helper, invalidates SR (modified by helper).
+-    /// Returns the raw u32 result (bits 23:0 = value, bit 24 = no_limit).
+-    fn emit_call_read_accu24(&mut self, acc_idx: u32) -> Value {
+-        // A pending CCR computation is deliberately NOT materialized here.
+-        // The helper reads SR only for the S0/S1 scaling bits, which no
+-        // pending kind writes, and writes back only L and S, both by OR.
+-        // Materializing afterwards therefore lands on disjoint bits: the
+-        // EUNZ helper clears and sets exactly E|U|N|Z, the V/C halves clear
+-        // and set V and C, and every L write in the flag machinery is a
+-        // sticky OR that cannot drop the limiter's.
+-        // Flush only the sub-registers the helper reads + SR
+-        let regs = if acc_idx == 0 {
+-            [reg::A2, reg::A1, reg::A0]
+-        } else {
+-            [reg::B2, reg::B1, reg::B0]
+-        };
+-        for &r in &regs {
+-            self.flush_reg(r);
+-            self.promoted.dirty[r] = false;
+-        }
+-        self.flush_reg(reg::SR);
+-        self.promoted.dirty[reg::SR] = false;
+-
+-        // Also flush the packed accumulator — the helper reads sub-regs from
+-        // state directly, but load_acc may have been called earlier putting
+-        // the accumulator into the i64 Variable without writing sub-regs back.
+-        self.flush_acc_to_memory(if acc_idx == 0 {
+-            Accumulator::A
+-        } else {
+-            Accumulator::B
+-        });
+-
++    /// `jit_read_accu24` from a cold arm on the current accumulator and SR,
++    /// changing no compile-time state; returns its result and the new SR.
++    fn emit_call_read_accu24(&mut self, acc: Accumulator, sr: Value) -> (Value, Value) {
++        self.flush_acc_to_memory(acc);
++        self.store_u32(Self::reg_offset(reg::SR), sr);
+         let fn_addr = jit_read_accu24 as *const () as usize;
+         let fn_ptr = self.builder.ins().iconst(self.ptr_ty, fn_addr as i64);
+-        let acc_val = self.builder.ins().iconst(types::I32, acc_idx as i64);
++        let acc_val = self.builder.ins().iconst(types::I32, Self::acc_idx(acc) as i64);
+         let mut sig = Signature::new(HOST_CALL_CONV);
+         sig.params.push(AbiParam::new(self.ptr_ty)); // *mut DspState
+         sig.params.push(AbiParam::new(types::I32)); // acc_idx
+@@ -2564,21 +2536,10 @@ impl<'a> Emitter<'a> {
+             .builder
+             .ins()
+             .call_indirect(sig_ref, fn_ptr, &[self.state_ptr, acc_val]);
+-
+-        // The helper modifies L and S flags in memory. Eagerly reload the
+-        // promoted SR variable (not just lazy invalidation): loads emitted
+-        // earlier in an inline loop body reuse the variable across the
+-        // backedge, so only a def here makes iterations >= 2 see the
+-        // helper's L/S updates. The def also keeps a post-loop read off
+-        // the block-entry value (`rep #n / move a,x:(r0)+` then a jcc on
+-        // L).
+-        self.refresh_promoted_reg(reg::SR);
+-
+-        self.builder.inst_results(call)[0]
++        let raw = self.builder.inst_results(call)[0];
++        (raw, self.load_u32(Self::reg_offset(reg::SR)))
+     }
+ 
+-    /// Emit a call to an extern "C" fn(*mut DspState, u32) helper.
+-    /// Flushes/reloads promoted registers (used by SSH/SSL/SP helpers).
+     fn emit_call_extern_val(&mut self, fn_addr: usize, val: Value) {
+         self.flush_promoted();
+         let fn_ptr = self.builder.ins().iconst(self.ptr_ty, fn_addr as i64);
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+index b2fee9e..0820014 100644
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -640,11 +640,76 @@ impl<'a> Emitter<'a> {
+     }
+ 
+     /// Like [`read_accu24`] but also returns the `no_limit` flag (nonzero = not clamped).
+-    /// Calls the `jit_read_accu24` extern helper which handles scaling, limiting,
+-    /// and S/L flag updates. Returns (24-bit value, no_limit flag).
++    /// Returns (24-bit value, no_limit flag) as `jit_read_accu24`, inline
++    /// without scaling. L and S are ORs into SR, so pending flags stay pending.
+     pub(super) fn read_accu24_inner(&mut self, idx: usize) -> (Value, Value) {
+-        let acc_idx = if idx == reg::A { 0u32 } else { 1u32 };
+-        let raw = self.emit_call_read_accu24(acc_idx);
++        let acc = if idx == reg::A { Accumulator::A } else { Accumulator::B };
++        let packed = self.load_acc(acc);
++        let sr = self.load_sr_mode();
++        let scaled = self
++            .builder
++            .ins()
++            .band_imm_u(sr, 3i64 << sr::S0);
++        let fast_blk = self.builder.create_block();
++        let slow_blk = self.builder.create_block();
++        let merge_blk = self.builder.create_block();
++        self.builder.append_block_param(merge_blk, types::I32);
++        self.builder.append_block_param(merge_blk, types::I32);
++        self.builder.set_cold_block(slow_blk);
++        self.builder.ins().brif(scaled, slow_blk, &[], fast_blk, &[]);
++
++        self.builder.switch_to_block(fast_blk);
++        self.builder.seal_block(fast_blk);
++        let top = self.builder.ins().ushr_imm_u(packed, 47);
++        let top = self.builder.ins().ireduce(types::I32, top);
++        let top = self.builder.ins().band_imm_u(top, 0x1FF);
++        let top1 = self.builder.ins().iadd_imm_s(top, 1);
++        let top1 = self.builder.ins().band_imm_u(top1, 0x1FF);
++        let no_limit = self
++            .builder
++            .ins()
++            .icmp_imm_u(IntCC::UnsignedLessThan, top1, 2);
++        let a1 = self.builder.ins().ushr_imm_u(packed, 24);
++        let a1 = self.builder.ins().ireduce(types::I32, a1);
++        let a1 = self.builder.ins().band_imm_u(a1, 0xFF_FFFF);
++        let neg = self.builder.ins().ushr_imm_u(top, 8);
++        let pos_rail = self.builder.ins().iconst(types::I32, 0x7F_FFFF);
++        let rail = self.builder.ins().iadd(pos_rail, neg);
++        let value = self.builder.ins().select(no_limit, a1, rail);
++        let no_limit = self.builder.ins().uextend(types::I32, no_limit);
++        let raw = self.builder.ins().ishl_imm_u(no_limit, 24);
++        let raw = self.builder.ins().bor(raw, value);
++        // L when limited, S when bits 46 and 45 differ.
++        let limited = self.builder.ins().bxor_imm_u(no_limit, 1);
++        let l_bit = self.builder.ins().ishl_imm_u(limited, sr::L as i64);
++        let s_pair = self.builder.ins().ushr_imm_u(packed, 45);
++        let s_pair = self.builder.ins().ireduce(types::I32, s_pair);
++        let s_hi = self.builder.ins().ushr_imm_u(s_pair, 1);
++        let s_bit = self.builder.ins().bxor(s_pair, s_hi);
++        let s_bit = self.builder.ins().band_imm_u(s_bit, 1);
++        let s_bit = self.builder.ins().ishl_imm_u(s_bit, sr::S as i64);
++        let sr_fast = self.builder.ins().bor(sr, l_bit);
++        let sr_fast = self.builder.ins().bor(sr_fast, s_bit);
++        self.builder
++            .ins()
++            .jump(merge_blk, &[BlockArg::Value(raw), BlockArg::Value(sr_fast)]);
++
++        self.builder.switch_to_block(slow_blk);
++        self.builder.seal_block(slow_blk);
++        let (raw_slow, sr_slow) = self.emit_call_read_accu24(acc, sr);
++        self.builder.ins().jump(
++            merge_blk,
++            &[BlockArg::Value(raw_slow), BlockArg::Value(sr_slow)],
++        );
++
++        self.builder.switch_to_block(merge_blk);
++        self.builder.seal_block(merge_blk);
++        let raw = self.builder.block_params(merge_blk)[0];
++        let sr_new = self.builder.block_params(merge_blk)[1];
++        // Not store_reg: that would discard the pending flags.
++        self.builder.def_var(self.promoted.vars[reg::SR].unwrap(), sr_new);
++        self.promoted.valid[reg::SR] = true;
++        self.promoted.dirty[reg::SR] = true;
+ 
+         // Extract 24-bit result and no_limit flag from packed return value
+         let result = self.mask24(raw);
+diff --git a/crates/emu/src/emit/tests.rs b/crates/emu/src/emit/tests.rs
+index 0631e33..4b80bd1 100644
+--- a/crates/emu/src/emit/tests.rs
++++ b/crates/emu/src/emit/tests.rs
+@@ -200,3 +200,48 @@ fn update_rn_matches_reference() {
+         );
+     }
+ }
++
++#[test]
++fn read_accu24_matches_helper() {
++    let map = MemoryMap::default();
++    let fns: Vec<_> = [reg::A, reg::B]
++        .into_iter()
++        .map(|acc| {
++            fragment(&map, move |e| {
++                let (v, no_limit) = e.read_accu24_inner(acc);
++                e.store_reg(reg::X0, v);
++                e.store_reg(reg::X1, no_limit);
++            })
++        })
++        .collect();
++    let mut rng = Rng(0xacc2_4000);
++    let mut s = DspState::new(MemoryMap::default());
++    for i in 0..40_000 {
++        let b = i & 1;
++        let (r2, r1, r0) = if b == 0 {
++            (reg::A2, reg::A1, reg::A0)
++        } else {
++            (reg::B2, reg::B1, reg::B0)
++        };
++        let v = acc56(&mut rng);
++        s.registers[r2] = (v >> 48) as u32 & 0xFF;
++        s.registers[r1] = (v >> 24) as u32 & 0xFF_FFFF;
++        s.registers[r0] = v as u32 & 0xFF_FFFF;
++        let mut sr_val = rng.next() as u32 & 0xFF_FFFF;
++        if rng.next() & 1 == 0 {
++            sr_val &= !(3 << sr::S0);
++        }
++        s.registers[reg::SR] = sr_val;
++        let mut want = s.registers;
++        {
++            let mut r = DspState::new(MemoryMap::default());
++            r.registers = s.registers;
++            let raw = unsafe { crate::core::jit_read_accu24(&mut r, b as u32) };
++            want[reg::SR] = r.registers[reg::SR];
++            want[reg::X0] = raw & 0xFF_FFFF;
++            want[reg::X1] = raw >> 24;
++        }
++        unsafe { fns[b].1(&mut s) };
++        assert_eq!(s.registers, want, "acc {b} {v:014x} sr {sr_val:06x}");
++    }
++}
