@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import sys
 import tempfile
 import unittest
+from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -110,8 +111,8 @@ def fetch(path, digest, root, token, base_url):
         return
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    request = Request(package_url(path, digest, base_url),
-                      headers={"Authorization": f"token {token}"})
+    url = package_url(path, digest, base_url)
+    request = Request(url, headers={"Authorization": f"token {token}"})
     fd, temporary = tempfile.mkstemp(dir=destination.parent,
                                      prefix=f"{destination.name}.")
     temp_path = Path(temporary)
@@ -134,6 +135,10 @@ def fetch(path, digest, root, token, base_url):
             raise ValueError(f"SHA-256 mismatch for {path}: {output_hash}")
         temp_path.replace(destination)
         print(f"fetched {path}")
+    except HTTPError as error:
+        # The traceback omits the URL; the log should say which file is missing.
+        print(f"HTTP {error.code} fetching {path}: {url}", file=sys.stderr)
+        raise
     finally:
         temp_path.unlink(missing_ok=True)
 
