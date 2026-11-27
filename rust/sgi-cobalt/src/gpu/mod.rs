@@ -522,7 +522,11 @@ impl Gpu3d {
         }
         // The write-back above is not news to the pool.
         self.writes.drain();
-        if fault != 0 {
+        // Bit 1 is the CPU's note of a flat row past 2048 bytes.
+        if fault & 2 != 0 {
+            crate::surface::note_wide_flat();
+        }
+        if fault & 1 != 0 {
             mem.log(
                 LogKind::GuestError,
                 "sgi-cobalt-engine: draw outside the buffer's tiles",

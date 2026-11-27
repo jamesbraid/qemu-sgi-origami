@@ -30,7 +30,8 @@ pub(super) struct Pool {
     pub pages: GpuMemory,
     /// Slot + 1 for each page frame, 0 where the page is not in the pool.
     pub table: GpuMemory,
-    /// Word 0 the kernels' fault flag, then a bit for each slot a kernel stored to.
+    /// Word 0 the kernels' flags (1 a pixel nothing backs, 2 a flat row past 2048
+    /// bytes), then a bit for each slot a kernel stored to.
     pub flags: GpuMemory,
     capacity: usize,
     slot_of: HashMap<u64, u32>,
