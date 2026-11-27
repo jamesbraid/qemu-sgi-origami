@@ -4,6 +4,7 @@
 #define HW_I386_SGI_SGI_ARSENIC_H
 
 #include "hw/core/sysbus.h"
+#include "hw/display/sgi-gpu.h"
 #include "qom/object.h"
 
 #define TYPE_SGI_ARSENIC "sgi-arsenic"
@@ -67,5 +68,47 @@ int sgi_arsenic_scanout_compose(void *sc, const uint32_t *reg,
                                 void *opaque, uint32_t *dst, size_t dst_len,
                                 SGIArsenicRows *rows);
 void sgi_arsenic_timing(const uint32_t *reg, SGIArsenicTiming *out);
+
+/* Words of the plane description a GPU compose reads in place of the registers. */
+#define SGI_ARSENIC_PLANE_WORDS 1104
+/*
+ * The plane the registers describe, as SGI_ARSENIC_PLANE_WORDS words: the
+ * geometry, the cursor, the four colour tables and the glyph. False, and
+ * nothing written, where no plane is drawn.
+ */
+bool sgi_arsenic_plane(const uint32_t *reg, uint32_t *out);
+
+/*
+ * A GPU that composes the plane in place of the CPU, for viewers that import
+ * GPU images; the CPU's compose stays the reference and what every other
+ * viewer, the console and a screendump read.
+ */
+typedef struct SGIArsenicGpu {
+    /* Whether a compose can be queued now. */
+    bool (*usable)(void *opaque);
+    /*
+     * Queue a compose of the plane (SGI_ARSENIC_PLANE_WORDS words) into frame
+     * and call done(done_opaque, ok) from any thread once the GPU has
+     * finished it. False: not queued, the CPU draws this plane. Main loop.
+     */
+    bool (*compose)(void *opaque, const uint32_t *plane, SgiGpuFrame *frame,
+                    void (*done)(void *done_opaque, bool ok),
+                    void *done_opaque);
+    /* No compose is running or will call done after this returns. */
+    void (*quiesce)(void *opaque);
+} SGIArsenicGpu;
+
+/*
+ * For the qtest: the plane the registers describe now, and the CPU's frame of
+ * it (0x00RRGGBB, valid until the next call). False where none is drawn.
+ */
+bool sgi_arsenic_cpu_plane(SGIArsenicState *s, uint32_t *plane,
+                           const uint32_t **frame, uint32_t *w, uint32_t *h);
+
+/* Lend the display's viewers the frames ops composes on gpu. */
+void sgi_arsenic_set_gpu(SGIArsenicState *s, SgiGpu *gpu,
+                         const SGIArsenicGpu *ops, void *opaque);
+/* Before the engine goes: no compose runs or will call done. */
+void sgi_arsenic_clear_gpu(SGIArsenicState *s);
 
 #endif

@@ -621,6 +621,13 @@ none``). The picture is what the registers describe at that moment
   cursor bypasses the gamma map. The placement is the O2 page's, without its
   timing corrections (*inferred*, *approximation*).
 - **Off.** With the plane off the console shows a "Display off" screen.
+- **Viewers.** The picture goes to the console and to a ``display-shm``
+  viewer as lines of 0x00RRGGBB, the CPU's compose above. A viewer that
+  imports GPU images, with ``x-gpu=gpu``, is lent the engine's GPU compose of
+  the same plane instead (:ref:`sgi-visws-cobalt-gpu`), word for word the same;
+  the model has no way to know the guest stored to the frame buffer, so each
+  such sample is a new picture. The cursor is in the pixels, so a viewer has no
+  pointer of its own to steer by.
 - **Trace.** The ``sgi_arsenic_plane`` trace event decodes the plane on every
   write of ``0x30000``, ``0x30004`` and ``0x3000c``: the size, the pixel
   format, whether it is linear, and the frame buffer address or the tile list

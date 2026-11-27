@@ -107,6 +107,7 @@ enum Kind {
     Vpro,
     Kona,
     Mgras,
+    Cobalt,
 }
 
 /// What the lend asks of an engine's head 0, object-safe where `BoardEngine` is not.
@@ -153,6 +154,7 @@ fn with_engine<R>(l: &SgiGpuEngineLend, f: impl FnOnce(&mut dyn LendEngine) -> R
         Kind::Vpro => unsafe { call::<VproEngine, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
         Kind::Kona => unsafe { call::<KonaEngine<CMem>, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
         Kind::Mgras => unsafe { call::<MgrasEngine<CMem>, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
+        Kind::Cobalt => unsafe { call::<sgi_cobalt::ffi::Cobalt, _>(h, Point::Pixel, (), |e| out = Some(f(e))) },
     }
     out
 }
@@ -261,6 +263,15 @@ pub unsafe extern "C" fn sgi_gpu_kona_lend_new(engine: *mut IrisEngine, gpu: *mu
 #[no_mangle]
 pub unsafe extern "C" fn sgi_gpu_mgras_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
     lend_new(engine, gpu, Kind::Mgras)
+}
+
+/// As `sgi_gpu_vpro_lend_new` for a Cobalt engine (`sgi_gpu_cobalt_engine_new`): head 0 is Arsenic's plane.
+///
+/// # Safety
+/// As `sgi_gpu_vpro_lend_new`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_gpu_cobalt_lend_new(engine: *mut IrisEngine, gpu: *mut SgiGpu) -> *mut SgiGpuEngineLend {
+    lend_new(engine, gpu, Kind::Cobalt)
 }
 
 /// Stop using the engine, before the shell frees it; later calls find nothing to compose.

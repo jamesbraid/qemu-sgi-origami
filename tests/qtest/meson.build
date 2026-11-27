@@ -46,6 +46,8 @@ slow_qtests = {
   # CI container, 2026-11-10; three times that, rounded up.
   'sgi-graphics-pipes-test': 420,
   'sgi-odyssey-lend-test': 180,
+  'sgi-cobalt-engine-test': 300,
+  'sgi-visws-lend-test': 180,
   'sgi-kona-lend-test': 400,
   # On a software Vulkan device with a cold shader cache the first compose
   # compiles for 60-90 s; CI ran the file to 180 s at load, 2026-11-26.
@@ -322,6 +324,8 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_WDT_IB700') ? ['wdt_ib700-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_SGI_LITHIUM') ? ['sgi-lithium-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_SGI_VISWS') ? ['visws-test', 'sgi-arsenic-test', 'sgi-cobalt-engine-test', 'sgi-visws-io-test', 'sgi-visws-io-trace-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_VISWS') and
+   host_os != 'windows' ? ['sgi-visws-lend-test'] : []) +                                    \
   (config_all_devices.has_key('CONFIG_PVPANIC_ISA') ? ['pvpanic-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_PVPANIC_PCI') ? ['pvpanic-pci-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_HDA') ? ['intel-hda-test'] : []) +                    \
@@ -1228,7 +1232,7 @@ if host_os == 'darwin'
                'sn0-origin2000-kona-scanout-test',
                'sn0-origin2000-kona-gvo-test',
                'sn1-odyssey-test', 'sgi-odyssey-lend-test',
-               'sgi-kona-lend-test', 'sgi-mgras-lend-test']
+               'sgi-kona-lend-test', 'sgi-mgras-lend-test', 'sgi-visws-lend-test']
     qtests += {t: [mach_viewer]}
   endforeach
 endif

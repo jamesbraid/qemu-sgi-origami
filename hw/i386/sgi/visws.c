@@ -524,6 +524,8 @@ static void visws_init(MachineState *machine)
     object_property_add_child(OBJECT(machine), "engine", OBJECT(engine));
     object_property_set_link(OBJECT(engine), "dma-memory", OBJECT(memory),
                              &error_abort);
+    object_property_set_link(OBJECT(engine), "display", OBJECT(arsenic),
+                             &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
     visws_mmio_map(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_REGS,
                    SGI_COBALT_ENGINE_REGS_BASE);
