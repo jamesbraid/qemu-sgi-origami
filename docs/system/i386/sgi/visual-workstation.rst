@@ -481,6 +481,16 @@ byte 3 reads nonzero (*software expectation*), so the stock model, which
 stores the bit, left the card at "cannot start (Code 10)". That a real chip
 reads the bit as 0 is *inferred* from the driver working on one.
 
+*Guest check.* Windows 2000 finds the card, takes a DHCP lease and passes a
+4 MiB download and a 1 MiB upload against a host listener at ``10.0.2.2``
+with matching CRC-32 values. NT 4.0 installs the Intel 82557 adapter and TCP/IP
+from its list and does the same on the model. NT 4.0's Server
+service then fails with system error 1130 with 128 and 256 MiB of RAM and
+with no adapter. The cause is a mismatch in the guest: adding networking from
+the original disc copies the 1996 ``srv.sys`` over the one the service pack
+installed, and the pack's ``srvsvc.dll`` does not start it. Reapplying Service
+Pack 4 fixes it; no registry value (``IRPStackSize``, ``Size``) did.
+
 **Bridge B, bus 0.** The PIIX4 is device 4 (*software expectation*). Its
 functions are the ISA bridge (function 0), the power management function
 (function 3), the USB controller (function 2, pin D) and IDE
