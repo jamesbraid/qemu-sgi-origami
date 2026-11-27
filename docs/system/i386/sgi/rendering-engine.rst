@@ -980,7 +980,9 @@ does the shell hear of the interrupt.
 Every other access to the engine waits for the thread to finish what is queued
 and runs on the caller's thread, so a register read or an aperture access sees
 the effect of every write before it. A guest that reads a status register
-while the engine draws therefore waits for it. The timed look of a waiting
+while the engine draws therefore waits for it, with the big lock held: a batch
+that takes seconds (llvmpipe) stops every vCPU and the main loop for that long
+(*approximation*; not measured on real guests). The timed look of a waiting
 engine runs on the thread too. The shell waits the same way when the guest
 stops, on reset, and before the engine's state is saved or loaded. The screen
 dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
@@ -1005,7 +1007,10 @@ GPU back end
 The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
 adds a back end that draws 3D triangles and pixel transfers with compute
 kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
-above, on every adapter (*approximation*, as the reference itself is). Guest
+above (*approximation*, as the reference itself is). Every scene and random
+case gave the same words on the two adapters tested, llvmpipe and an RTX 4090;
+the arithmetic is integer only, so other adapters are expected to
+agree (*inferred*). Guest
 RAM stays the truth. The GPU holds a pool of 4 KB guest pages for the colour
 and depth buffers a batch draws into and for the texture levels and transfer
 sources it reads, and a table from page frame to pool slot (page frames below
@@ -1149,10 +1154,9 @@ mask of ``Target::pixel`` at 8, 16 or 32 bits. A transfer into a flat host
 buffer marks the page of each store dirty, since its 8 by 8 pixel tile spans
 four pages.
 
-The engine hands a transfer to the back end through ``Gpu3d::xfer_line`` and
-``Gpu3d::xfer_triangle``, and then keeps the batch open; until those two calls
-are made from the engine's vertex path, it closes the batch and runs every
-transfer on the CPU. The tests make the calls themselves, in that order.
+The engine hands a transfer's line or triangle to the back end through
+``Gpu3d::xfer_line`` and ``Gpu3d::xfer_triangle`` and keeps the batch open. One
+the kernels do not take closes the batch and runs on the CPU.
 
 Scan-out on the GPU
 -------------------
@@ -1516,5 +1520,5 @@ stages, stencil, textures and pixel transfers. ``pinning_scenes()`` holds one
 hand-built scene for each behaviour a port could get wrong, such as the
 top-left rule, 1/64 snapping, the depth code bands, the row-by-row matrix and
 ``w`` at or below zero. ``run_cpu`` gives the reference memory and ``compare``
-lists every differing word; a back end passes with none, on every scene and
-every acceptance adapter.
+lists every differing word; a back end passes with none, on every scene on
+each adapter tested.
