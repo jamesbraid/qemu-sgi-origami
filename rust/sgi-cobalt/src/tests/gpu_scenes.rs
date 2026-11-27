@@ -22,6 +22,8 @@ pub const DEPTH: u64 = 0xc0_0000;
 /// at 32 bits, 256 rows.
 pub const WIDE: u64 = 0xa0_0000;
 pub const WSCREEN: u64 = 0xb0_0000;
+/// A screen whose last tile is in the last translation-table entry, 2047.
+pub const LAST: u64 = 0xe0_0000;
 /// Buffer ids: the screen is 3 columns of 512-byte tiles, the depth buffer the same shape.
 pub const SCREEN_ID: u64 = 2;
 pub const DEPTH_ID: u64 = 5;
@@ -29,6 +31,7 @@ pub const HOST_ID: u64 = 11;
 pub const TEXTURE_ID: u64 = 12;
 pub const WIDE_ID: u64 = 13;
 pub const WSCREEN_ID: u64 = 14;
+pub const LAST_ID: u64 = 15;
 
 /// Where the engine waits once the node is done: an unowned node.
 const NEXT_POS: u32 = 512;
@@ -83,6 +86,8 @@ pub fn setup_writes() -> Vec<(u64, u32)> {
     w.extend((0..16).map(|i| tlb(140 + i, (WSCREEN >> 12) + i * 16)));
     w.push(desc(DEPTH_ID, tiled(80)));
     w.extend((0..24).map(|i| tlb(80 + i, (DEPTH >> 12) + i * 16)));
+    w.push(desc(LAST_ID, tiled(2024)));
+    w.extend((0..24).map(|i| tlb(2024 + i, (LAST >> 12) + i * 16)));
     w.push((ENABLE, CAUSE_LINE_MASK));
     w
 }
@@ -1758,6 +1763,58 @@ fn beyond_tiles() -> Scene {
     s.finish()
 }
 
+fn five_clips() -> Scene {
+    // Only the fifth of five window clip rectangles holds the triangle.
+    let mut s = pin(
+        "pin five window clip rectangles: the triangle is in the fifth",
+        FMT32,
+        0,
+    );
+    let mut clip = [0u32; 11];
+    clip[0] = 0x1f << 27;
+    for (j, (x0, y0, x1, y1)) in [
+        (0, 0, 1, 1),
+        (2, 2, 3, 3),
+        (4, 4, 5, 5),
+        (6, 6, 7, 7),
+        (10, 10, 100, 100),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        (clip[1 + 2 * j], clip[2 + 2 * j]) = (y0 << 16 | x0, y1 << 16 | x1);
+    }
+    s.put(H_CLIP, &clip);
+    s.triangle(
+        0,
+        [
+            vc(20.0, 20.0, TINT),
+            vc(80.0, 25.0, TINT),
+            vc(30.0, 70.0, TINT),
+        ],
+    );
+    s.finish()
+}
+
+fn last_table_entry() -> Scene {
+    // The screen's bottom-right tile is in translation-table entry 2047, the last.
+    let mut s = pin(
+        "pin last translation-table entry: a screen ending in entry 2047",
+        FMT32,
+        0,
+    );
+    s.put(H_FORMAT, &[FMT32 | (LAST_ID as u32) << 19]);
+    s.triangle(
+        0,
+        [
+            vc(270.0, 900.0, TINT),
+            vc(380.0, 910.0, TINT),
+            vc(300.0, 1020.0, TINT),
+        ],
+    );
+    s.finish()
+}
+
 fn lit() -> Scene {
     // Lighting: a key light, two-sided, the host colour added; a front and a back facing triangle.
     let mut s = pin(
@@ -2233,6 +2290,8 @@ pub fn pinning_scenes() -> Vec<Scene> {
         points_lines(),
         rejects(),
         beyond_tiles(),
+        five_clips(),
+        last_table_entry(),
         lit(),
     ]);
     out.extend(sampling());

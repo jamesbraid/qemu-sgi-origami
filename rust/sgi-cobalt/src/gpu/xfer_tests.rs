@@ -442,6 +442,15 @@ fn chain(seed: u64) -> XScene {
 
 /// A matrix of halves, whose sums land on exactly one half, which rounds up.
 fn halves() -> XScene {
+    matrix_scene(0.5, 0.0, "matrix of halves")
+}
+
+/// Every output is the bias alone, 33025/65536 of 255 in Q16: its fraction is 0x7fff, which rounds down.
+fn almost_halves() -> XScene {
+    matrix_scene(0.0, 33025.0 / 65536.0, "matrix of almost halves")
+}
+
+fn matrix_scene(diagonal: f32, bias: f32, meta: &str) -> XScene {
     let mut s = scene(7);
     let screen = word(false, 4, 2, SCREEN_ID as u32);
     s.state = vec![
@@ -456,7 +465,7 @@ fn halves() -> XScene {
     ];
     for r in 0..4 {
         s.state
-            .extend((0..5).map(|c| fl(if r == c && r < 4 { 0.5 } else { 0.0 })));
+            .extend((0..5).map(|c| fl(if r == c && r < 4 { diagonal } else if c == 4 { bias } else { 0.0 })));
     }
     s.state.extend([
         0,
@@ -469,7 +478,7 @@ fn halves() -> XScene {
         vert(0.0, 0.0, 0.0, 0.0),
         vert(60.0, 0.0, 60.0, 0.0),
     )];
-    s.meta = "matrix of halves".into();
+    s.meta = meta.into();
     s
 }
 
@@ -523,6 +532,8 @@ fn random_transfers_match_the_cpu() {
 fn a_matrix_of_halves_rounds_up_as_the_cpu_does() {
     let Some(a) = adapter() else { return };
     let (stats, _) = same(&halves(), new_gpu(&a, POOL_PAGES));
+    assert_eq!(stats.transfers, 1);
+    let (stats, _) = same(&almost_halves(), new_gpu(&a, POOL_PAGES));
     assert_eq!(stats.transfers, 1);
     let (stats, _) = same(&blended_words(), new_gpu(&a, POOL_PAGES));
     assert_eq!(stats.transfers, 1);
@@ -707,11 +718,12 @@ fn a_changed_transfer_constant_is_caught() {
     let Some(a) = adapter() else { return };
     let mut scenes: Vec<XScene> = (0..80).map(scene).collect();
     scenes.extend((0..10).map(chain));
-    scenes.extend([halves(), blended_words()]);
+    scenes.extend([halves(), almost_halves(), blended_words()]);
     let all: Vec<&XScene> = scenes.iter().collect();
     #[rustfmt::skip]
-    let changes: [(&str, &str, &str); 17] = [
+    let changes: [(&str, &str, &str); 18] = [
         ("matrix rounding", "sum = i64_shr(i64_add(sum, I64(32768u, 0u)), 16u);", "sum = i64_shr(i64_add(sum, I64(32767u, 0u)), 16u);"),
+        ("matrix rounding, the other side", "sum = i64_shr(i64_add(sum, I64(32768u, 0u)), 16u);", "sum = i64_shr(i64_add(sum, I64(32769u, 0u)), 16u);"),
         ("matrix bias", "i64_mul_i32(x.m[r * 5u + 4u], 255)", "i64_mul_i32(x.m[r * 5u + 4u], 254)"),
         ("16-bit test word", "return widen16(p) & 0xffffff00u;", "return widen16(p);"),
         ("line end", "k < n && py ==", "k <= n && py =="),
