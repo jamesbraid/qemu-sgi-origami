@@ -151,6 +151,24 @@ are those of the chips README.
        write is refused. The PROM tests the low nibble of port 0
      - low nibble of port 0 *software expectation*; the rest of the word and
        port 1 *approximation* (the SHub's own link word reads 9 when linked)
+   * - ``0xd000_1040`` + 0x10 k and ``0xd000_3040`` + 0x10 k, k < 4
+     - link-quality words of port 0 and port 1
+     - read-only: ``0x1_0000`` when the port has a neighbour over an up cable,
+       else 0, with one log line marked as an approximation; a write is
+       refused. A model run of the PROM made eight refused reads of the first
+       word of port 0; the SHub's port probe reads all four, so the other
+       words are the same layout, unseen
+     - the access *software expectation*; that a TIO's port block has the
+       SHub's layout is *inferred* (the low offsets are equal); the value is
+       *approximation*, the SHub model's rule; what a TIO returns is *unknown*
+   * - ``0x9003_8080``
+     - system controller status, read by the PROM's status helper
+     - reads 0 with one log line marked as an approximation; a write is
+       refused. ``0x9003_8180``, the word beside it, is storage (below)
+     - the access *software expectation*; the value *approximation* (no
+       controller is attached; what a TIO returns is *unknown*); that
+       ``0x9003_8000`` is a controller word link, as on the SHub 2, is
+       *inferred*
    * - ``0xd000_0048`` and ``0xd000_2048``
      - port status
      - storage, reset 0. The PROM clears bit 35 with a write when it reads it
@@ -313,7 +331,7 @@ misaligned offset or a direction it does not take fails with a bus error
    * - Access
      - Result
      - Rating
-   * - read of ``0xb000_be18``
+   * - read of ``0xb000_be18`` or ``0x9003_8080``
      - 0, one log line
      - *approximation*; hardware *unknown*
    * - read of port 1's link status with no cable
@@ -382,13 +400,14 @@ Tests
 the identity word for three revisions and its refusal to be written, the
 ``node_id`` read-modify-write, a NASID installed and moved by vector request
 and reached by address, the two route nibbles and a third that gets no reply,
-the link status of both ports with the cable up, down and absent, the clear of
-bit 35 in the port status word, the corelet ID word and widths of a linked
-and of absent corelets, the big windows through ``itte`` and each way they
-refuse, coretalk stores and loads to the memory of two nodes and each kind of
-address it refuses, interrupt triggers that reach the processor their slot and
-id name and each way they refuse, a card's INTA stored by a TIOCA and delivered
-to a processor, a round trip through every storage row and the decode errors
-one word outside each run, every refusal with its log line, the lock pair,
-reset, a save and load that keeps the rows and moves the NASID maps, and the
-validation of the properties.
+the link status and link-quality words of both ports with the cable up, down
+and absent, the controller status word, the clear of bit 35 in the port status
+word, the corelet ID word and widths of a linked and of absent corelets, the
+big windows through ``itte`` and each way they refuse, coretalk stores and
+loads to the memory of two nodes and each kind of address it refuses,
+interrupt triggers that reach the processor their slot and id name and each
+way they refuse, a card's INTA stored by a TIOCA and delivered to a processor,
+a round trip through every storage row and the decode errors one word outside
+each run, every refusal with its log line, the lock pair, reset, a save and
+load that keeps the rows and moves the NASID maps, and the validation of the
+properties.

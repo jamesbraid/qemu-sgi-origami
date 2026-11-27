@@ -25,6 +25,8 @@
 #define TIO_NASID_SHIFT         32
 #define TIO_NASID_MASK          0x3fff
 #define TIO_LINK_UP             9
+#define TIO_FLOW_QUALITY        0x10000ULL
+#define TIO_PORT_SHIFT          13
 #define TIO_GLOBAL_BIT          BIT_ULL(35)
 #define TIO_SLOTS               8
 #define TIO_CORELETS            3
@@ -59,6 +61,8 @@ typedef enum {
     ROW_LOCK_RELEASE,
     ROW_LOCK_STATUS,
     ROW_LINK,
+    ROW_FLOW,
+    ROW_L1_STATUS,
     ROW_PORT_STATUS,
     ROW_SLOT_TARGET,
     ROW_SLOT_IN_USE,
@@ -78,6 +82,10 @@ static const struct TioRun {
 } tio_runs[] = {
     { 0xd0000000, 2, 0x2000, ROW_LINK },
     { 0xd0000048, 2, 0x2000, ROW_PORT_STATUS },
+    /* Link-quality words of each port, and the controller's status word. */
+    { 0xd0001040, 4, 0x10, ROW_FLOW },
+    { 0xd0003040, 4, 0x10, ROW_FLOW },
+    { 0x90038080, 1, 8, ROW_L1_STATUS },
     { 0x90001080, TIO_SLOTS, 0x100, ROW_SLOT_TARGET },
     { 0x90001800, TIO_SLOTS, 0x80, ROW_SLOT_IN_USE },
     { 0x90001000, TIO_SLOTS, 0x100, ROW_TRIGGER },
@@ -318,6 +326,7 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
     switch (row) {
     case ROW_IDENTITY:
     case ROW_LINK:
+    case ROW_FLOW:
     case ROW_STATUS:
         if (write) {
             return tio_refuse(offset, size, write, in, "register is read-only",
@@ -326,12 +335,19 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
         if (row == ROW_IDENTITY) {
             *value = (uint64_t)TIO_PART << 12 |
                      (uint64_t)s->revision << TIO_REVISION_SHIFT;
-        } else if (row == ROW_LINK) {
+        } else if (row == ROW_LINK || row == ROW_FLOW) {
             Object *peer;
             unsigned peer_index;
+            unsigned port = row == ROW_LINK ? i : extract64(offset,
+                                                            TIO_PORT_SHIFT, 1);
 
-            *value = sgi_net_port_neighbor(OBJECT(s), i, &peer, &peer_index) ?
-                     TIO_LINK_UP : 0;
+            if (row == ROW_FLOW) {
+                qemu_log_mask(LOG_UNIMP, "sgi-tio: the link-quality words are "
+                              "an approximation\n");
+            }
+            if (sgi_net_port_neighbor(OBJECT(s), port, &peer, &peer_index)) {
+                *value = row == ROW_LINK ? TIO_LINK_UP : TIO_FLOW_QUALITY;
+            }
         }
         return MEMTX_OK;
     case ROW_NODE_ID: {
@@ -371,12 +387,14 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
                           "an interrupt trigger is not a global window "
                           "register", MEMTX_ERROR);
     case ROW_FPGA_CREDIT:
+    case ROW_L1_STATUS:
         if (write) {
             return tio_refuse(offset, size, write, in, "register is read-only",
                               MEMTX_ERROR);
         }
         qemu_log_mask(LOG_UNIMP, "sgi-tio: read at 0x%" HWADDR_PRIx " answered "
-                      "0: no FPGA port (approximation)\n", offset);
+                      "0: no %s (approximation)\n", offset,
+                      row == ROW_FPGA_CREDIT ? "FPGA port" : "controller");
         return MEMTX_OK;
     default:
         word = tio_row_word(s, row, i);
