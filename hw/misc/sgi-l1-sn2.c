@@ -206,6 +206,19 @@ static const uint8_t l1_sn2_spd[L1_SN2_SPD_SIZE] = {
     0x2c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 };
 
+/* The 4700's DDR2-style record; bytes 9, 29, 31, 40 match the DDR1 table. */
+static const uint8_t l1_sn2_spd_ddr2[L1_SN2_SPD_SIZE] = {
+    0x80, 0x08, 0x08, 0x0d, 0x0b, 0x60, 0x48, 0x00,
+    0x04, 0x50, 0x70, 0x02, 0x82, 0x08, 0x08, 0x01,
+    0x0e, 0x04, 0x18, 0x01, 0x02, 0x20, 0xc0, 0x50,
+    0x70, 0x00, 0x75, 0x3c, 0x28, 0x3c, 0x28, 0x80,
+    0x60, 0x60, 0x40, 0x40, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x37, 0x69, 0x30, 0x28, 0x50, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0xcd,
+    0x2c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+};
+
 /* Argument-free requests: a blank L1's answers (sn2-l1.rst, "Replies"). */
 static const struct {
     uint16_t command;
@@ -321,10 +334,12 @@ static bool l1_sn2_eeprom(SGIL1SN2State *s, unsigned link, uint8_t channel,
         l1_sn2_reply(s, link, channel, v[1] > 4 ? -105 : -104, 0, NULL, 0);
         return true;
     }
-    warn_report_once("sgi-l1-sn2: the DIMM records are a chosen part "
-                     "(approximation)");
-    return l1_sn2_window(s, link, channel, l1_sn2_spd, L1_SN2_SPD_SIZE, v[2],
-                         v[3]);
+    warn_report_once("sgi-l1-sn2: the DIMM records are a chosen %spart "
+                     "(approximation)",
+                     s->brick_type == 'c' ? "DDR2-style " : "");
+    return l1_sn2_window(s, link, channel,
+                         s->brick_type == 'c' ? l1_sn2_spd_ddr2 : l1_sn2_spd,
+                         L1_SN2_SPD_SIZE, v[2], v[3]);
 }
 
 /* True when some link of the L1 has a processor behind it. */

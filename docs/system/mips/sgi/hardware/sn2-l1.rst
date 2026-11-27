@@ -250,6 +250,9 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        bank 0, are populated with four 512 MB single-rank modules and serve
        the Micron MT9VDDT6472A table (Table 21 of its datasheet, rev. B)
        byte for byte, 2 GiB in all, with byte 63 the sum of bytes 0 to 62.
+       An L1 whose ``brick-type`` is ``c`` (the Altix 4700) serves a second
+       table instead, a DDR2-style record that differs in bytes 2 (0x08), 5
+       (0x60), 18 (0x18), 23 (0x50), 25 (0x00), 42 (0x69) and 63 (0xcd).
        Bytes 72 and up, which the datasheet calls variable data, read as
        zero. Every other slot, including 14, 15, 22 and 23, answers -104. A
        link whose ``dimms`` property is false answers -104 in all 16 slots
@@ -272,6 +275,17 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
        DIMM module: *approximation*. The DIMMs of a real Altix 350 are not
        known, so this is a part chosen so that the PROM sizes 2 GiB, with the
        datasheet's bytes.
+
+       The 4700's DIMM record: *approximation*. It is a chosen DDR2 part
+       (MT9HTF6472-like, the values of that 512 MB single-rank module's
+       datasheet table), not the real node's DIMMs, which are not known. The
+       PROM reading byte 5 = 0x60 as shift 0, so that four DIMMs of 512 MB
+       make a 2 GiB bank, is a *software expectation* (chips
+       ``devices/shub/shub2-memctl-init.md`` at ``6eeb7a46``, which includes
+       ``1793bc66``) and has not been seen on a PROM run. The record is tied
+       to the 4700's brick letter as an approximation: one machine uses it,
+       and an explicit property would be a knob with a second user that does
+       not exist.
 
        Node FRU contents: *approximation*. The format and the window reply
        come from the ColdFire handler's trace, but no source holds the

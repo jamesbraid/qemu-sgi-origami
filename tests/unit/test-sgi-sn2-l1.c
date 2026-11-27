@@ -873,6 +873,19 @@ static const uint8_t spd[72] = {
         0x2c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 };
 
+/* The Altix 4700's DDR2-style record: bytes 2, 5, 18, 23, 25, 42, 63 differ. */
+static const uint8_t spd_ddr2[72] = {
+        0x80, 0x08, 0x08, 0x0d, 0x0b, 0x60, 0x48, 0x00,
+        0x04, 0x50, 0x70, 0x02, 0x82, 0x08, 0x08, 0x01,
+        0x0e, 0x04, 0x18, 0x01, 0x02, 0x20, 0xc0, 0x50,
+        0x70, 0x00, 0x75, 0x3c, 0x28, 0x3c, 0x28, 0x80,
+        0x60, 0x60, 0x40, 0x40, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x37, 0x69, 0x30, 0x28, 0x50, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0xcd,
+        0x2c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+};
+
 static void send_eeprom(Fixture *f, uint32_t id, uint32_t selector,
                         uint32_t offset, uint32_t length)
 {
@@ -885,9 +898,9 @@ static void send_eeprom(Fixture *f, uint32_t id, uint32_t selector,
     send_request(f, 5, 0x0006, 4, args, sizeof(args));
 }
 
-/* A status-0 reply: bytes left, then the SPD bytes from offset. */
-static void expect_spd(Fixture *f, uint32_t offset, uint32_t length,
-                       uint32_t left)
+/* A status-0 reply: bytes left, then @table's bytes from offset. */
+static void expect_spd_of(Fixture *f, const uint8_t *table, uint32_t offset,
+                          uint32_t length, uint32_t left)
 {
     uint8_t reply[6 + 5 + 1 + 64] = { 0x25, 0, 0, 0, 0, length ? 2 : 1, 0 };
     unsigned n = 12;
@@ -896,12 +909,18 @@ static void expect_spd(Fixture *f, uint32_t offset, uint32_t length,
     if (length) {
         reply[11] = 0x80 | length;
         for (unsigned i = 0; i < length; i++) {
-            reply[n++] = offset + i < sizeof(spd) ? spd[offset + i] : 0;
+            reply[n++] = offset + i < sizeof(spd) ? table[offset + i] : 0;
         }
     } else {
         n = 11;
     }
     expect_reply(f, reply, n);
+}
+
+static void expect_spd(Fixture *f, uint32_t offset, uint32_t length,
+                       uint32_t left)
+{
+    expect_spd_of(f, spd, offset, length, left);
 }
 
 static void test_spd(Fixture *f, gconstpointer data)
@@ -1253,6 +1272,27 @@ static const BrickConfig slot_letters[] = {
     { .links = 1, .type = 'o', .cpus = { 1, 0 }, .dimms = { true, true } },
 };
 
+/* A brick letter and the DIMM record its L1 serves. */
+typedef struct SpdCase {
+    BrickConfig config;
+    const char *name;
+    const uint8_t *table;
+} SpdCase;
+
+#define SPD_CASE(letter, label, record) \
+    { .config = { .links = 1, .type = letter, .cpus = { 1 }, \
+                  .dimms = { true } }, .name = label, .table = record }
+static const SpdCase spd_cases[] = {
+    SPD_CASE('c', "c", spd_ddr2),
+    SPD_CASE('O', "O", spd),
+    SPD_CASE(0x35, "0x35", spd),
+    SPD_CASE(0x3d, "0x3d", spd),
+    SPD_CASE('M', "M", spd),
+    SPD_CASE('l', "l", spd),
+    SPD_CASE('^', "caret", spd),
+    SPD_CASE('b', "b", spd),
+};
+
 static void setup_brick(Brick *b, gconstpointer data)
 {
     const BrickConfig *c = data;
@@ -1396,6 +1436,37 @@ static void test_link_spd(Brick *b, gconstpointer data)
     /* The checksum byte of a populated link, as the L1 checks it. */
     send_eeprom(with, 8, 4, 56, 8);
     expect_spd(with, 56, 8, 192);
+}
+
+/* Only brick type 'c' serves the DDR2-style record; the rest keep the DDR1. */
+static void test_brick_spd(Brick *b, gconstpointer data)
+{
+    const SpdCase *c = data;
+    uint8_t sum = 0;
+
+    for (unsigned i = 0; i < 63; i++) {
+        sum += c->table[i];
+    }
+    g_assert_cmpuint(sum, ==, c->table[63]);
+    send_eeprom(&b->link[0], 8, 4, 0, 64);
+    expect_spd_of(&b->link[0], c->table, 0, 64, 192);
+    send_eeprom(&b->link[0], 17, 4, 64, 8);
+    expect_spd_of(&b->link[0], c->table, 64, 8, 184);
+}
+
+/* The two tables differ in exactly the bytes the page lists. */
+static void test_spd_ddr2_delta(void)
+{
+    static const unsigned changed[] = { 2, 5, 18, 23, 25, 42, 63 };
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < sizeof(spd); i++) {
+        if (spd[i] != spd_ddr2[i]) {
+            g_assert_cmpuint(n, <, ARRAY_SIZE(changed));
+            g_assert_cmpuint(i, ==, changed[n++]);
+        }
+    }
+    g_assert_cmpuint(n, ==, ARRAY_SIZE(changed));
 }
 
 /* A processor-less link of an L1 with processors answers 0x100b (estimate). */
@@ -2019,6 +2090,15 @@ int main(int argc, char **argv)
         g_test_add(name, Brick, &slot_letters[i], setup_brick,
                    test_slot_letter, teardown_brick);
     }
+    for (unsigned i = 0; i < ARRAY_SIZE(spd_cases); i++) {
+        g_autofree char *name = g_strdup_printf("/sgi-sn2-l1/brick/"
+                                                "spd-type-%s",
+                                                spd_cases[i].name);
+
+        g_test_add(name, Brick, &spd_cases[i], setup_brick, test_brick_spd,
+                   teardown_brick);
+    }
+    g_test_add_func("/sgi-sn2-l1/spd-ddr2-delta", test_spd_ddr2_delta);
 #undef BRICK
     return g_test_run();
 }
