@@ -115,6 +115,11 @@ static MemTxResult tioca_reg_read(void *opaque, hwaddr off, uint64_t *data,
     SGITIOCAState *s = opaque;
 
     *data = 0;
+    if (off == CA_ID && size == 4) {
+        /* The PROM's 4-byte ID load: the core keeps the low half. */
+        *data = CA_ID_VALUE;
+        return MEMTX_OK;
+    }
     if (size != 8 || (off & 7)) {
         return tioca_refuse(off, size, false, 0,
                             "registers take 8-byte accesses", MEMTX_ERROR);

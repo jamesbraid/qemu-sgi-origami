@@ -55,6 +55,10 @@ expectation*, ``TIOCA_PART_NUM`` and ``TIOCA_MFGR_NUM``). The model also reads
 records the TIO's revision instead, and Linux takes the revision from the
 firmware's bus record and never reads this word. A store to the ID word is
 logged and dropped, not refused (*approximation*: no source says what it does).
+The PROM reads the word with a 4-byte load and the klconfig builder with an
+8-byte one: the model answers both, and a 4-byte read returns the low 32 bits
+of the 8-byte answer (*software expectation*, the PROM's load). A 4-byte read
+of any other register is refused.
 
 Address map
 -----------

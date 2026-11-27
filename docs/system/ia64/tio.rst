@@ -279,23 +279,28 @@ Widget space is reached by NASID with bit 35 of the node offset clear. Below
 ``n << 28`` (*software expectation*, the PROM's and Linux's use). An access
 reaches a linked corelet's MMIO region 0 at the offset within the window, at
 any width of 1 to 8 bytes, and the corelet's own answer is returned unchanged
-(a TIOCA refuses the widths it does not take). This is the only place the TIO
-passes widths through.
+(a TIOCA refuses the widths it does not take, but reads its ID word at 4 or 8
+bytes). This is the only place the TIO passes widths through.
 
 A corelet that is not linked, which includes corelet 3, the FPGA position,
-answers an 8-byte read at the start of its window with 0 and one log line
-marked as an approximation. The PROM looks for three part numbers there and 0
-matches none (*software expectation* for the need, *approximation* for the
-value; what hardware returns is *unknown*). Every other access in that window
-fails with a decode error and the refusal line.
+answers a 4- or 8-byte read at any offset in its window with 0 and one log line
+marked as an approximation. The PROM reads the ID word at the start of each
+corelet's window with a 4-byte load and looks for three part numbers there; 0
+matches none (*software expectation* for the load and the compare,
+*approximation* for the value; what hardware returns is *unknown*). Only offset
+0 is *software expectation*: the answer at any other offset is *approximation*,
+not read from the PROM; the model answers 0 so the PROM can continue. A write,
+or a read of another width, fails with a decode error and the refusal line.
 
 From 1 GiB to 8 GiB the big windows are 1 GiB each, w = offset bits 32:30,
 w = 1 to 7. Window w, 1 to 6, takes ``itte`` entry w. An entry is valid when
 bit 16 is set; bits 13:12 name the corelet and bits 7:0 the corelet address in
 GiB. The access goes to the corelet at ``entry bits 7:0 << 30`` plus the
-offset within the window. An invalid entry, an unlinked corelet or a corelet
-address beyond 4 GiB fails with a decode error (*approximation*; what hardware
-does for an invalid entry is *unknown*). Window 7 and everything from 8 GiB up
+offset within the window; an entry naming an unlinked corelet reads 0 as that
+corelet's own window does (*approximation*: not read from the PROM; the model
+answers 0 so the PROM can continue). An invalid entry or a corelet address
+beyond 4 GiB fails with a decode error (*approximation*; what hardware does for
+an invalid entry is *unknown*). Window 7 and everything from 8 GiB up
 are refused on purpose: Linux says offsets above the seventh window use entry
 0, the PROM writes an entry 7 for that range with no offset bits, and neither
 reading is settled, so the choice lives in one small function. A hardware read
@@ -368,7 +373,7 @@ misaligned offset or a direction it does not take fails with a bus error
    * - read of ``0x9001_0000`` or ``0x9001_0080``
      - 0
      - *inferred*
-   * - 8-byte read at the start of an unlinked corelet's window
+   * - 4- or 8-byte read in an unlinked corelet's window
      - 0, one log line
      - *approximation*; hardware *unknown*
    * - coretalk address with no memory path, or not a trigger

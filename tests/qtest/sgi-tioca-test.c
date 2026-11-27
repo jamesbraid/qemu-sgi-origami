@@ -199,8 +199,12 @@ static uint64_t rmw(QTestState *qts, uint64_t off, uint64_t clear, uint64_t set)
 static void test_id_word(void)
 {
     QTestState *qts = start(NULL, NULL);
+    uint64_t data = 1;
 
     g_assert_cmphex(rd(qts, CA_ID), ==, 0x0e020048);
+    /* The PROM loads the word at 4 bytes: the same low half. */
+    g_assert_cmpuint(probe_read(qts, BASE + CA_ID, 4, &data), ==, MEMTX_OK);
+    g_assert_cmphex(data, ==, 0x0e020048);
     g_assert_cmphex((rd(qts, CA_ID) >> 12) & 0xffff, ==, 0xe020);
     g_assert_cmphex((rd(qts, CA_ID) >> 1) & 0x7ff, ==, 0x24);
     /* A store is dropped, not faulted: every offset in the block takes one. */

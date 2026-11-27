@@ -328,7 +328,8 @@ static MemTxResult tio_corelet(SGITIOState *s, unsigned n, hwaddr offset,
     MemTxResult r;
 
     if (n >= TIO_CORELETS || !s->corelet[n]) {
-        if (!write && size == 8 && offset == (hwaddr)n << TIO_WINDOW_SHIFT) {
+        /* The PROM's ID loads: 4 or 8 bytes at any offset read 0. */
+        if (!write && (size == 4 || size == 8)) {
             qemu_log_mask(LOG_UNIMP, "sgi-tio: read at 0x%" HWADDR_PRIx
                           " answered 0: no corelet linked: ID word read as 0 "
                           "(approximation)\n", offset);
