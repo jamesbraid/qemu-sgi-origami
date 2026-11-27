@@ -25,10 +25,8 @@ mod xfer;
 mod xfer_tests;
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use parking_lot::Mutex;
 use sgi_gpu_core::{Batch, Gpu, GpuOptions, TileGrid};
 
 use crate::draw3d::Win;
@@ -46,94 +44,6 @@ const MAX_SLOTS: u32 = 256;
 pub const POOL_PAGES: usize = 16384;
 /// The buffers are up to 4096 pixels square.
 const TARGET: u32 = 4096;
-
-/// What the CPU wrote to guest RAM that the engine did not: the shell's
-/// dirty log, since the last call.
-pub enum Changes {
-    /// Anything may have changed.
-    All,
-    Pages(Vec<u64>),
-}
-
-pub trait CpuWrites: Send {
-    fn take(&mut self) -> Changes;
-}
-
-/// Until the shell reports CPU stores: every page is taken as changed, so a
-/// batch reloads what it draws into.
-pub struct AllChanged;
-
-impl CpuWrites for AllChanged {
-    fn take(&mut self) -> Changes {
-        Changes::All
-    }
-}
-
-/// Page frames the engine's own writes touched, shared between the engine's
-/// memory wrapper and the back end. `drain` starts a new epoch, so a wrapper
-/// that remembers its last page does not skip a page the back end forgot.
-#[derive(Clone, Default)]
-pub struct Writes(Arc<(Mutex<HashSet<u64>>, AtomicU64)>);
-
-impl Writes {
-    fn drain(&self) -> Vec<u64> {
-        self.0 .1.fetch_add(1, Ordering::Relaxed);
-        self.0 .0.lock().drain().collect()
-    }
-}
-
-/// The engine's guest memory with its stores noted, so a pool page that
-/// the engine rewrote is loaded again.
-pub struct Tracked<'a, M: Memory> {
-    inner: &'a mut M,
-    writes: Writes,
-    /// The page and epoch last noted.
-    last: (u64, u64),
-}
-
-impl<'a, M: Memory> Tracked<'a, M> {
-    pub fn new(inner: &'a mut M, writes: Writes) -> Tracked<'a, M> {
-        Tracked {
-            inner,
-            writes,
-            last: (u64::MAX, 0),
-        }
-    }
-}
-
-impl<M: Memory> Memory for Tracked<'_, M> {
-    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        self.inner.read(addr, buf)
-    }
-
-    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        if !data.is_empty() {
-            let (first, last) = (addr >> 12, (addr + data.len() as u64 - 1) >> 12);
-            let epoch = self.writes.0 .1.load(Ordering::Relaxed);
-            if first != last || self.last != (first, epoch) {
-                self.writes.0 .0.lock().extend(first..=last);
-                self.last = if first == last {
-                    (first, epoch)
-                } else {
-                    (u64::MAX, 0)
-                };
-            }
-        }
-        self.inner.write(addr, data)
-    }
-
-    fn log(&mut self, kind: LogKind, msg: &str) {
-        self.inner.log(kind, msg)
-    }
-
-    fn tracing(&self) -> bool {
-        self.inner.tracing()
-    }
-
-    fn trace(&mut self, line: &str) {
-        self.inner.trace(line)
-    }
-}
 
 /// What the back end has done, for tests and for the shell's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,8 +68,6 @@ pub struct Gpu3d {
     pool: Pool,
     kernels: Kernels,
     batch: Batch<Rec, Slot>,
-    writes: Writes,
-    cpu_writes: Box<dyn CpuWrites>,
     /// The buffers the open batch draws into.
     colour: Option<BufCfg>,
     depth: Option<BufCfg>,
@@ -188,32 +96,23 @@ pub struct Gpu3d {
 
 impl Gpu3d {
     /// Open a device. `software` prefers a software adapter.
-    pub fn open(
-        backend: &str,
-        software: bool,
-        cpu_writes: Box<dyn CpuWrites>,
-    ) -> Result<Gpu3d, String> {
+    pub fn open(backend: &str, software: bool) -> Result<Gpu3d, String> {
         let opts = GpuOptions {
             backend: backend.into(),
             software,
             ..Default::default()
         };
         let gpu = Gpu::new(&opts, Box::new(|why| log::error!("sgi-cobalt GPU: {why}")))?;
-        Gpu3d::new(&gpu, POOL_PAGES, cpu_writes)
+        Gpu3d::new(&gpu, POOL_PAGES)
     }
 
-    pub fn new(
-        gpu: &Arc<Gpu>,
-        pool_pages: usize,
-        cpu_writes: Box<dyn CpuWrites>,
-    ) -> Result<Gpu3d, String> {
-        Gpu3d::with_kernel(gpu, pool_pages, cpu_writes, None)
+    pub fn new(gpu: &Arc<Gpu>, pool_pages: usize) -> Result<Gpu3d, String> {
+        Gpu3d::with_kernel(gpu, pool_pages, None)
     }
 
     fn with_kernel(
         gpu: &Arc<Gpu>,
         pool_pages: usize,
-        cpu_writes: Box<dyn CpuWrites>,
         patch: Option<(&str, &str)>,
     ) -> Result<Gpu3d, String> {
         let pool = Pool::new(gpu, pool_pages)?;
@@ -228,8 +127,6 @@ impl Gpu3d {
             pool,
             kernels,
             batch,
-            writes: Writes::default(),
-            cpu_writes,
             colour: None,
             depth: None,
             tlb: Box::new([0; TLB_ENTRIES]),
@@ -247,11 +144,6 @@ impl Gpu3d {
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
-    }
-
-    /// The handle the engine wraps its memory with.
-    pub fn writes(&self) -> Writes {
-        self.writes.clone()
     }
 
     pub fn adapter(&self) -> &str {
@@ -274,7 +166,7 @@ impl Gpu3d {
             }
     }
 
-    /// Forget the open batch and every pooled page: a reset, or state loaded.
+    /// Forget the open batch: a reset, or state loaded.
     pub fn reset(&mut self) {
         self.reset_batch();
         self.batch = Batch::new(
@@ -283,8 +175,6 @@ impl Gpu3d {
             TileGrid::new(TARGET, TARGET),
             MAX_SLOTS,
         );
-        self.pool.stale_all();
-        self.writes.drain();
     }
 
     fn reset_batch(&mut self) {
@@ -488,7 +378,6 @@ impl Gpu3d {
     }
 
     fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
-        self.refresh();
         let mut needed: Vec<u64> = self.needed.iter().copied().collect();
         needed.sort_unstable();
         let (loaded, reused) = self.pool.load(mem, &needed)?;
@@ -524,8 +413,6 @@ impl Gpu3d {
             mem.write(pfn << 12, &bytes);
             self.pool.wrote(pfn, &bytes);
         }
-        // The write-back above is not news to the pool.
-        self.writes.drain();
         // Bit 1 is the CPU's note of a flat row past 2048 bytes.
         if fault & 2 != 0 {
             crate::surface::note_wide_flat();

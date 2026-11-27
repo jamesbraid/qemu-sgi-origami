@@ -453,14 +453,6 @@ impl Engine {
 
     /// A write from the guest.
     pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
-        #[cfg(feature = "gpu")]
-        if let Some(w) = self.gpu.as_ref().map(|g| g.writes()) {
-            return self.write_in(&mut crate::gpu::Tracked::new(mem, w), off, v);
-        }
-        self.write_in(mem, off, v)
-    }
-
-    fn write_in<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         if mem.tracing() {
             self.trace(mem, &format!("W {off:x} {v:x}"));
         }
@@ -657,14 +649,6 @@ impl Engine {
     /// A parked engine looks at its node again and runs it once it is owned;
     /// true when it ran. A node it can no longer read stops it.
     pub fn poll<M: Memory>(&mut self, mem: &mut M) -> bool {
-        #[cfg(feature = "gpu")]
-        if let Some(w) = self.gpu.as_ref().map(|g| g.writes()) {
-            return self.poll_in(&mut crate::gpu::Tracked::new(mem, w));
-        }
-        self.poll_in(mem)
-    }
-
-    fn poll_in<M: Memory>(&mut self, mem: &mut M) -> bool {
         let mut w = [0u8; 4];
         let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
         if self.st.parked == 0 {
@@ -1137,22 +1121,6 @@ impl Engine {
     /// converted to its tiles. The packet pool, id 0, is a flat run of bytes.
     /// Returns false, and logs once, where the buffer does not back the access.
     pub fn aperture<M: Memory>(
-        &mut self,
-        mem: &mut M,
-        id: usize,
-        offset: u64,
-        buf: &mut [u8],
-        write: bool,
-    ) -> bool {
-        #[cfg(feature = "gpu")]
-        if let Some(w) = self.gpu.as_ref().map(|g| g.writes()) {
-            let mut t = crate::gpu::Tracked::new(mem, w);
-            return self.aperture_in(&mut t, id, offset, buf, write);
-        }
-        self.aperture_in(mem, id, offset, buf, write)
-    }
-
-    fn aperture_in<M: Memory>(
         &mut self,
         mem: &mut M,
         id: usize,

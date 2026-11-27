@@ -46,6 +46,7 @@ static unsigned serial;
  */
 static bool gpu;
 static const char *x_gpu;
+static const char *machine_name = "visws320";
 
 static QTestState *start_mode(const char *mode, const char *args)
 {
@@ -54,8 +55,9 @@ static QTestState *start_mode(const char *mode, const char *args)
 
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
-    return qtest_initf("-machine visws320 -nic none -d unimp,guest_errors "
-                       "-D %s %s %s", log_path, global ? global : "", args);
+    return qtest_initf("-machine %s -nic none -d unimp,guest_errors "
+                       "-D %s %s %s", machine_name, log_path,
+                       global ? global : "", args);
 }
 
 static QTestState *start(const char *args)
@@ -914,67 +916,114 @@ static void gpu_property(void)
     qtest_quit(qts);
 }
 
-/* What the engine's next look at the log of the CPU's stores reports. */
-static char *cpu_wrote(QTestState *qts)
+/*
+ * Hand-assembled boot code: into 32-bit protected mode, wait for a word at
+ * 0x608, then read ENABLE for ever, counting reads that differ from the word
+ * at 0x60c at 0x600 and all reads at 0x604.
+ */
+static const uint8_t spin_boot[] = {
+    0xfa, 0xfc, 0x2e, 0x66, 0x0f, 0x01, 0x16, 0x68, 0xc0,   /* lgdt */
+    0x0f, 0x20, 0xc0, 0x0c, 0x01, 0x0f, 0x22, 0xc0,         /* cr0.pe */
+    0x66, 0xea, 0x19, 0xc0, 0xff, 0xff, 0x08, 0x00,         /* ljmp */
+    0x66, 0xb8, 0x10, 0x00, 0x8e, 0xd8, 0x8e, 0xc0, 0x8e, 0xd0,
+    0xbc, 0x00, 0x80, 0x00, 0x00,
+    0x83, 0x3d, 0x08, 0x06, 0x00, 0x00, 0x00, 0x74, 0xf7,   /* wait */
+    0xa1, 0x20, 0x00, 0x01, 0xc8,                           /* ENABLE */
+    0x3b, 0x05, 0x0c, 0x06, 0x00, 0x00, 0x74, 0x06,
+    0xff, 0x05, 0x00, 0x06, 0x00, 0x00,
+    0xff, 0x05, 0x04, 0x06, 0x00, 0x00, 0xeb, 0xe5,
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,         /* GDT */
+    0xff, 0xff, 0x00, 0x00, 0x00, 0x9b, 0xcf, 0x00,
+    0xff, 0xff, 0x00, 0x00, 0x00, 0x93, 0xcf, 0x00,
+    0x17, 0x00, 0x50, 0xc0, 0xff, 0xff,
+};
+#define FLASH_SIZE (512 * 1024)
+#define SPIN_BOOT_AT 0x7c000
+
+/*
+ * A vCPU reading a register while the main loop's timed look of a parked
+ * engine runs gets the register, not the re-entrancy guard's dropped access.
+ */
+static void vcpu_reads_while_parked(void)
 {
-    return qom_str(qts, "x-cpu-wrote");
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/spin.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf("-accel tcg -bios %s", path);
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
+        return;
+    }
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + SPIN_BOOT_AT, spin_boot, sizeof(spin_boot));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = start(args);
+    buffers(qts);
+    go(qts, 0);
+    qtest_writel(qts, 0x60c, rd(qts, ENABLE));
+    qtest_writel(qts, 0x608, 1);
+    for (unsigned i = 0; i < 500 && qtest_readl(qts, 0x604) < 20000; i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmpuint(qtest_readl(qts, 0x604), >=, 20000);
+    g_assert_cmpuint(qtest_readl(qts, 0x600), ==, 0);
+    qtest_quit(qts);
+    unlink(path);
 }
 
 /*
- * Between two batches of the thread, a CPU store to a page is reported once,
- * and a page nothing wrote is not.
+ * Another thread (a second vCPU's stand-in) kicks the doorbell while a vCPU
+ * polls ENABLE: no poll is refused as re-entrant.
  */
-static void cpu_store_log(void)
+static void smp_polls(const char *machine, const char *smp)
 {
-    QTestState *qts = start("");
-    uint32_t p[32];
-    size_t n = fill8(p, 3, 0, 0, 4, 4);
-    g_autofree char *runs = NULL;
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/spin-smp.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf("-accel tcg -smp %s -bios %s", smp,
+                                            path);
+    QTestState *qts;
 
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
+        return;
+    }
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + SPIN_BOOT_AT, spin_boot, sizeof(spin_boot));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    machine_name = machine;
+    qts = start(args);
+    machine_name = "visws320";
     buffers(qts);
-    node(qts, 0, p, n, 0);
     go(qts, 0);
-    /* Nothing has asked yet: all of the machine's 128 MiB. */
-    runs = cpu_wrote(qts);
-    g_assert_cmpstr(runs, ==, "0x0+0x8000000");
-    g_free(runs);
-
-    /* The next batch: the CPU wrote its node, and the engine drew one pixel
-     * row of the screen, which QEMU does not tell from a CPU store. */
-    node(qts, 128, p, n, 0);
-    go(qts, 128);
-    runs = cpu_wrote(qts);
-    g_assert_cmpstr(runs, ==, "0x1001000+0x1000,0x2000000+0x1000");
-    g_free(runs);
-    runs = cpu_wrote(qts);
-    g_assert_cmpstr(runs, ==, "");
-    g_free(runs);
-
-    /* A store, one that straddles two pages, and the last byte of RAM. */
-    qtest_writel(qts, 0x4321678, 1);
-    qtest_writel(qts, 0x6000ffe, 2);
-    qtest_writeb(qts, 0x7ffffff, 3);
-    runs = cpu_wrote(qts);
-    g_assert_cmpstr(runs, ==,
-                    "0x4321000+0x1000,0x6000000+0x2000,0x7fff000+0x1000");
-    g_free(runs);
-    runs = cpu_wrote(qts);
-    g_assert_cmpstr(runs, ==, "");
-    g_free(runs);
-    runs = NULL;
+    qtest_writel(qts, 0x60c, rd(qts, ENABLE));
+    qtest_writel(qts, 0x608, 1);
+    for (unsigned i = 0; i < 3000; i++) {
+        qtest_writel(qts, ENGINE + DOORBELL, 0x400);
+        if (i % 50 == 0) {
+            g_usleep(1000);
+        }
+    }
+    for (unsigned i = 0; i < 500 && qtest_readl(qts, 0x604) < 20000; i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmpuint(qtest_readl(qts, 0x604), >=, 20000);
+    g_assert_cmpuint(qtest_readl(qts, 0x600), ==, 0);
     qtest_quit(qts);
+    unlink(path);
 }
 
-/* The log of a machine with its engine inline is not kept. */
-static void no_cpu_store_log(void)
+static void smp2_polls(void)
 {
-    QTestState *qts = start("");
-    g_autofree char *runs = NULL;
+    smp_polls("visws320", "2");
+}
 
-    qtest_writel(qts, 0x4321678, 1);
-    runs = cpu_wrote(qts);
-    g_assert_cmpstr(runs, ==, "");
-    qtest_quit(qts);
+static void smp4_polls(void)
+{
+    smp_polls("visws540", "4");
 }
 
 /* Stopping the guest waits for the thread: every node is back by then. */
@@ -1449,9 +1498,16 @@ int main(int argc, char **argv)
     add_both("migration", migration);
     add_both("migration-parked", migration_parked);
     add_both("gpu-property", gpu_property);
-    qtest_add_func("/sgi-cobalt-engine/no-cpu-store-log", no_cpu_store_log);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/cpu-store-log",
-                        cpu_store_log, run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/vcpu-reads-while-parked",
+                        vcpu_reads_while_parked, run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/smp2-polls", smp2_polls,
+                        run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/smp4-polls", smp4_polls,
+                        run_gpu);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp2-polls", smp2_polls,
+                        run_gpu_scenario);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp4-polls", smp4_polls,
+                        run_gpu_scenario);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-stop",
                         worker_stop, run_gpu);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-migration",

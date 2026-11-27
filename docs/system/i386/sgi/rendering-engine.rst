@@ -986,18 +986,12 @@ stops, on reset, and before the engine's state is saved or loaded. The screen
 dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
 a dump taken during a frame may show part of it (*approximation*).
 
-With ``x-gpu`` on or ``gpu`` the shell also keeps a log of the guest RAM pages
-the CPU wrote, for a GPU back end that holds copies of RAM pages and must
-refresh the ones that went stale. It is QEMU's dirty log for the display
-client, switched on for the machine's RAM while the property is not ``off``;
-the shell moves its bits into the engine's log when it queues a start, a
-doorbell or a timed look, and the engine's thread takes them from there. The first report is all of RAM, and so
-is the one after a migration load. QEMU does not tell the CPU's stores from the
-devices' and the engine's own, so a page the engine stored to is reported too:
-a back end that kept its own copy of that page never misses a store, and has
-to check whether the page really changed. The log is unavailable when RAM does not start at bus
-address 0 or its size is not a multiple of 256 KiB; ``x-gpu`` then refuses to
-start.
+The thread never asks QEMU which RAM the CPU wrote. A GPU back end that holds
+copies of RAM pages reads the guest's copy of every page a batch needs and
+compares it with what it holds (see the GPU back end below), so a CPU store, a
+device's DMA and a migration load all reach it the same way, and nothing in a
+register access takes the big lock down. ``x-gpu=on`` and ``gpu`` therefore
+work with more than one vCPU, and with KVM including its dirty ring.
 
 A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
@@ -1074,15 +1068,15 @@ as on the CPU. The secondary colour and fog bytes travel in the per-triangle
 record, and each stage's state in the per-state record, zero where the stage
 is off so a stale register does not make a new state.
 
-A pool page is reloaded from guest RAM when it is not in the pool or the guest
-may have changed it since. The engine notes its own stores to guest RAM, and
-the shell reports the CPU's through the ``CpuWrites`` interface in
-``src/gpu/mod.rs``, which the C ABI implements over the CPU-store log above.
-That log also reports the pages the back end itself wrote back, and the log
-cannot tell a CPU store to such a page from the write-back, so the pool does:
-it keeps a 64-bit hash of what each slot holds, and a reported page whose
-guest copy still hashes the same is not uploaded again. A change to a single
-64-bit word always changes the hash; two pages that differ in several words
+Every batch reads the guest's copy of each page it needs and compares it with
+the pool's: the pool keeps a 64-bit hash of what each slot holds, and a page
+whose guest copy still hashes the same is not uploaded again. Nothing tells
+the pool which pages the CPU, a device or a state load changed, so none can be
+missed, and a store that lands while the batch reads is seen by the next one.
+Reading and hashing a page costs about a microsecond, paid for each page of a
+batch whether or not it changed (*observed*: 1.5 to 1.6 ms for the 1536 pages,
+6 MB, of a 1024 by 768 screen and depth buffer, on the development host). A
+change to a single 64-bit word always changes the hash; two pages that differ in several words
 could collide with probability about 2\ :sup:`-64`, which would leave the old
 pixels in the pool until the next change (*approximation*). A failure of the
 device drops the batch being run, logs it, and leaves later triangles to the
@@ -1167,16 +1161,15 @@ the pixel format, linear or tiled, the pitch the width rule gives, the address
 of the frame buffer or tile list, the cursor, and the four colour tables as the
 gamma and colour maps make them. The engine reads the frame buffer from the
 pool, or the tile list from guest RAM and each tile it names, brings the pages
-that changed since the last frame into the pool (the same CPU-store log and
-write-back the batch uses, after closing the open batch), and a kernel draws
+that changed since the last frame into the pool (read and compared as a batch's
+are, after closing the open batch), and a kernel draws
 each pixel: its bytes, the table lookup for the format, then the cursor, which
 bypasses the tables. Arsenic's arithmetic is not copied: the engine crate's
 tests compile the Arsenic crate's own ``Scanout::compose`` and compare, on the
 PROM's console, every pitch rule at 8, 16 and 32 bits, tiled planes with the
 tile list swapped by its pointer and by rewriting it, and random planes with
-random tables and cursors. The pool follows a swap or a store by a stale page
-reloaded, or found unchanged by its hash and not uploaded again; a reset or a
-state load makes every page stale.
+random tables and cursors. The pool follows a swap or a store by a page
+found changed by its hash and uploaded again; a page found unchanged is not.
 
 The compose is checked into a frame that is not lent, on any adapter. The lend
 itself, a dma-buf frame to a viewer, needs an adapter that exports memory and

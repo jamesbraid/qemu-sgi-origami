@@ -15,17 +15,17 @@ use std::time::{Duration, Instant};
 
 use sgi_engine::ffi::{
     build, call, host_parts, read_config, CMem, IrisEngine, IrisEngineConfig, IrisEngineHost,
-    IrisEngineRun, IRIS_ENGINE_ERROR, IRIS_ENGINE_FAULT, IRIS_ENGINE_OK,
+    IRIS_ENGINE_ERROR, IRIS_ENGINE_FAULT, IRIS_ENGINE_OK,
 };
 use sgi_engine::inject::Point;
 use sgi_engine::{
-    BoardEngine, DirtyRun, Event, Fault, HostMem, Idle, MemFault, Pump, Read, Refused, StateSink,
+    BoardEngine, Event, Fault, HostMem, Idle, MemFault, Pump, Read, Refused, StateSink,
     StateSource, Swap, Write,
 };
 
 use crate::board::{open_trace, CobaltEngine, STATE_VERSION};
 #[cfg(feature = "gpu")]
-use crate::gpu::{Changes, CpuWrites, Gpu3d, POOL_PAGES};
+use crate::gpu::{Gpu3d, POOL_PAGES};
 use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START};
 use crate::span::{GuestRam, Span};
 
@@ -39,8 +39,6 @@ type RamDirtyFn =
     unsafe extern "C" fn(user: *mut c_void, token: *mut c_void, off: usize, len: usize);
 type RamUnmapFn = unsafe extern "C" fn(user: *mut c_void, token: *mut c_void);
 type ThreadFn = unsafe extern "C" fn(user: *mut c_void);
-type CpuWroteFn =
-    unsafe extern "C" fn(user: *mut c_void, out: *mut IrisEngineRun, cap: usize) -> usize;
 
 /// The Cobalt configuration: the shared part, then the board's.
 #[repr(C)]
@@ -69,14 +67,6 @@ pub struct IrisCobaltConfig {
     /// shell whose callbacks need the thread registered (QEMU's RCU).
     pub thread_enter: Option<unsafe extern "C" fn(user: *mut c_void)>,
     pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
-    /// Optional: the runs of guest RAM the CPU wrote since the last call, for the GPU back end
-    /// to refresh its copies from. See `GuestRam::cpu_wrote`.
-    pub cpu_wrote: Option<
-        unsafe extern "C" fn(user: *mut c_void, out: *mut IrisEngineRun, cap: usize) -> usize,
-    >,
-    /// Optional, with `cpu_wrote`: called on the calling thread before the engine queues work
-    /// that may read RAM the CPU wrote, so the log is current when the thread asks.
-    pub cpu_sync: Option<unsafe extern "C" fn(user: *mut c_void)>,
 }
 
 /// What the GPU back end has done: triangles drawn by a kernel and by the CPU reference instead,
@@ -99,7 +89,6 @@ struct Shell {
     map: Option<(RamMapFn, RamDirtyFn, RamUnmapFn)>,
     /// The engine runs on its own thread.
     threaded: bool,
-    cpu_wrote: Option<CpuWroteFn>,
 }
 
 impl HostMem for Shell {
@@ -154,60 +143,6 @@ impl GuestRam for Shell {
     fn ordered(&self) -> bool {
         self.threaded
     }
-
-    fn cpu_wrote(&self, out: &mut Vec<DirtyRun>) -> bool {
-        let Some(f) = self.cpu_wrote else {
-            return false;
-        };
-        take_runs(f, self.user, out);
-        true
-    }
-}
-
-/// Append every run the shell's CPU-store log has.
-fn take_runs(f: CpuWroteFn, user: usize, out: &mut Vec<DirtyRun>) {
-    let mut runs = [IrisEngineRun::default(); 64];
-    loop {
-        // SAFETY: the callback's contract; `runs` has room for what it is told.
-        let n = unsafe { f(user as *mut c_void, runs.as_mut_ptr(), runs.len()) }.min(runs.len());
-        out.extend(runs[..n].iter().map(|r| DirtyRun {
-            offset: r.offset,
-            len: r.len,
-        }));
-        if n < runs.len() {
-            return;
-        }
-    }
-}
-
-/// Above this many pages a report is taken as "anything may have changed".
-#[cfg(feature = "gpu")]
-const LOG_PAGES_MAX: u64 = 1 << 16;
-
-/// The GPU back end's input: the shell's CPU-store log, which also reports the engine's own
-/// write-back (the pool tells those pages apart by content).
-#[cfg(feature = "gpu")]
-struct CpuLog {
-    f: CpuWroteFn,
-    user: usize,
-}
-
-#[cfg(feature = "gpu")]
-impl CpuWrites for CpuLog {
-    fn take(&mut self) -> Changes {
-        let mut runs = Vec::new();
-        take_runs(self.f, self.user, &mut runs);
-        changes(&runs)
-    }
-}
-
-#[cfg(feature = "gpu")]
-fn changes(runs: &[DirtyRun]) -> Changes {
-    let pages = |r: &DirtyRun| (r.offset >> 12)..(r.offset + r.len).div_ceil(4096);
-    if runs.iter().map(|r| pages(r).count() as u64).sum::<u64>() > LOG_PAGES_MAX {
-        return Changes::All;
-    }
-    Changes::Pages(runs.iter().flat_map(pages).collect())
 }
 
 type Inner = CobaltEngine<Shell>;
@@ -245,8 +180,6 @@ impl Queue {
 struct ThreadHooks {
     enter: Option<ThreadFn>,
     leave: Option<ThreadFn>,
-    /// Run on the calling thread before work that may read RAM the CPU wrote is queued.
-    sync: Option<ThreadFn>,
     user: usize,
 }
 
@@ -368,7 +301,6 @@ pub struct Cobalt {
     /// After `quiesce`: work runs on the caller's thread until `resume`.
     quiesced: bool,
     waiting: Arc<AtomicBool>,
-    sync_cpu: Option<(ThreadFn, usize)>,
 }
 
 impl Cobalt {
@@ -397,7 +329,6 @@ impl Cobalt {
             notify,
             plane: Mutex::new(None),
         });
-        let sync_cpu = hooks.and_then(|h| Some((h.sync?, h.user)));
         let thread = hooks.map(|hooks| {
             let sh = sh.clone();
             std::thread::Builder::new()
@@ -410,7 +341,6 @@ impl Cobalt {
             thread,
             quiesced: false,
             waiting,
-            sync_cpu,
         }
     }
 
@@ -452,10 +382,6 @@ impl Cobalt {
     }
 
     fn push(&self, job: Job) -> bool {
-        if let Some((f, user)) = self.sync_cpu {
-            // SAFETY: the callback's contract.
-            unsafe { f(user as *mut c_void) }
-        }
         let mut q = lock(&self.sh.queue);
         if q.jobs.len() >= JOBS_MAX {
             return false;
@@ -744,7 +670,7 @@ type Engine = Cobalt;
 /// Start an engine that reaches the guest through the host's callbacks. It runs each register
 /// write's work before the write returns, on the calling thread, or, when `cfg->common.mode` is 1,
 /// on a thread of its own: see `Cobalt`. `cfg->common.gpu` asks for the GPU back end on a device
-/// opened here; it needs mode 1 and the CPU-store log (`cpu_wrote`, `cpu_sync`), and a library
+/// opened here; it needs mode 1, and a library
 /// built without the `gpu` feature refuses it. NULL if the arguments are wrong, the trace file
 /// cannot be created or the GPU back end cannot be started (the reason goes to the log).
 ///
@@ -784,29 +710,28 @@ enum Device {
 }
 
 #[cfg(feature = "gpu")]
-fn gpu_unit(c: &IrisCobaltConfig, user: usize, device: Device) -> Result<Option<Gpu3d>, String> {
+fn gpu_unit(c: &IrisCobaltConfig, device: Device) -> Result<Option<Gpu3d>, String> {
     // SAFETY: `gpu_backend` is NULL or NUL-terminated (`IrisEngineConfig`'s contract).
     let request = unsafe { c.common.gpu_request() };
     if request.is_none() && matches!(device, Device::Open) {
         return Ok(None);
     }
-    let (Some(f), Some(_), true) = (c.cpu_wrote, c.cpu_sync, c.common.threaded()) else {
-        return Err("the GPU back end needs mode 1 and the CPU-store log".into());
-    };
-    let log = Box::new(CpuLog { f, user });
+    if !c.common.threaded() {
+        return Err("the GPU back end needs mode 1".into());
+    }
     match (device, request) {
         (Device::Shared(gpu, loss), _) => {
             loss.attach(|why| log::error!("sgi-cobalt-engine: the GPU was lost ({why})"));
-            Gpu3d::new(&gpu, POOL_PAGES, log)
+            Gpu3d::new(&gpu, POOL_PAGES)
         }
-        (Device::Open, Some((backend, software))) => Gpu3d::open(&backend, software, log),
+        (Device::Open, Some((backend, software))) => Gpu3d::open(&backend, software),
         (Device::Open, None) => unreachable!(),
     }
     .map(Some)
 }
 
 #[cfg(not(feature = "gpu"))]
-fn gpu_unit(c: &IrisCobaltConfig, _user: usize, _device: Device) -> Result<Option<()>, String> {
+fn gpu_unit(c: &IrisCobaltConfig, _device: Device) -> Result<Option<()>, String> {
     // SAFETY: as above.
     match unsafe { c.common.gpu_request() } {
         None => Ok(None),
@@ -829,7 +754,7 @@ unsafe fn construct(
         // SAFETY: `host_parts` accepted `host`.
         let user = unsafe { (*host).user } as usize;
         let threaded = c.common.threaded();
-        let gpu = match gpu_unit(&c, user, device) {
+        let gpu = match gpu_unit(&c, device) {
             Ok(g) => g,
             Err(e) => {
                 log::error!("sgi-cobalt-engine: {e}");
@@ -841,7 +766,6 @@ unsafe fn construct(
             user,
             map,
             threaded,
-            cpu_wrote: c.cpu_wrote,
         };
         let trace = if c.trace_path.is_null() {
             None
@@ -858,7 +782,6 @@ unsafe fn construct(
         let hooks = threaded.then_some(ThreadHooks {
             enter: c.thread_enter,
             leave: c.thread_leave,
-            sync: c.cpu_sync,
             user,
         });
         let engine = Engine::new(mem, trace, c.aperture_values, notify, hooks);
@@ -1069,8 +992,6 @@ mod tests {
             ram_unmap: Some(unmap),
             thread_enter: None,
             thread_leave: None,
-            cpu_wrote: None,
-            cpu_sync: None,
         };
         tweak(&mut cfg);
         unsafe { sgi_cobalt_new(&cfg, &host) }
@@ -1226,23 +1147,13 @@ mod tests {
     }
 
     #[test]
-    fn a_gpu_request_needs_the_threads_log_and_a_build_with_the_back_end() {
-        unsafe extern "C" fn log(_: *mut c_void, _: *mut IrisEngineRun, _: usize) -> usize {
-            0
-        }
-        unsafe extern "C" fn sync(_: *mut c_void) {}
+    fn a_gpu_request_needs_the_thread_and_a_build_with_the_back_end() {
         let mut ram = Ram(vec![0; RAM]);
-        // No library with the back end, no thread or no log: refused, never run on the CPU.
-        let ask_with_log = |c: &mut IrisCobaltConfig| {
-            ask_for_gpu(c);
-            c.cpu_wrote = Some(log);
-            c.cpu_sync = Some(sync);
-        };
+        // No library with the back end, or no thread: refused, never run on the CPU.
         if !cfg!(feature = "gpu") {
-            assert!(engine_with(&mut ram, true, ask_with_log).is_null());
+            assert!(engine_with(&mut ram, true, ask_for_gpu).is_null());
         }
-        assert!(engine_with(&mut ram, true, ask_for_gpu).is_null());
-        assert!(engine_with(&mut ram, false, ask_with_log).is_null());
+        assert!(engine_with(&mut ram, false, ask_for_gpu).is_null());
         // No GPU asked: no stats.
         let h = engine(&mut ram, true);
         let mut s = IrisCobaltGpuStats::default();
@@ -1256,16 +1167,8 @@ mod tests {
     #[cfg(feature = "gpu")]
     #[test]
     fn a_software_adapter_starts_the_back_end_with_no_work_done() {
-        unsafe extern "C" fn log(_: *mut c_void, _: *mut IrisEngineRun, _: usize) -> usize {
-            0
-        }
-        unsafe extern "C" fn sync(_: *mut c_void) {}
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine_with(&mut ram, true, |c| {
-            ask_for_gpu(c);
-            c.cpu_wrote = Some(log);
-            c.cpu_sync = Some(sync);
-        });
+        let h = engine_with(&mut ram, true, ask_for_gpu);
         if h.is_null() {
             assert!(
                 std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
@@ -1281,17 +1184,5 @@ mod tests {
         assert_eq!(unsafe { sgi_cobalt_gpu_stats(h, &mut s) }, IRIS_ENGINE_OK);
         assert_eq!(s, IrisCobaltGpuStats::default());
         unsafe { iris_engine_free(h) };
-    }
-
-    #[cfg(feature = "gpu")]
-    #[test]
-    fn the_cpu_store_log_becomes_page_frames_or_everything() {
-        let run = |offset, len| DirtyRun { offset, len };
-        let Changes::Pages(p) = changes(&[run(0x3000, 0x2000), run(0x10_0000, 0x1000)]) else {
-            panic!("a few pages are listed");
-        };
-        assert_eq!(p, [3, 4, 0x100]);
-        let big = run(0, (LOG_PAGES_MAX + 1) * 4096);
-        assert!(matches!(changes(&[big]), Changes::All));
     }
 }

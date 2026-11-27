@@ -391,20 +391,10 @@ fn a_plane_the_cpu_has_to_draw_is_not_composed() {
         .is_err());
 }
 
-/// The pool is told of the CPU's stores page by page, as the engine's shell does.
-struct Stores(std::sync::Arc<parking_lot::Mutex<Vec<u64>>>);
-
-impl CpuWrites for Stores {
-    fn take(&mut self) -> Changes {
-        Changes::Pages(std::mem::take(&mut *self.0.lock()))
-    }
-}
-
 #[test]
 fn the_pool_keeps_the_frame_and_follows_the_guest() {
     let Some(a) = adapter() else { return };
-    let log = std::sync::Arc::new(parking_lot::Mutex::new(vec![]));
-    let mut gpu = Gpu3d::new(&a, POOL_PAGES, Box::new(Stores(log.clone()))).unwrap();
+    let mut gpu = new_gpu(&a, POOL_PAGES);
     let mut g = Rng(0x5c05);
     let mut reg = block();
     let p = Plane { depth: 2, kind: 5, w: 512, h: 64, linear: true, base: 0x30_0000, rounded: false };
@@ -412,21 +402,18 @@ fn the_pool_keeps_the_frame_and_follows_the_guest() {
     identity(&mut reg);
     let mut m = ram();
     fill_linear(&mut g, &mut m, &reg, &p);
-    log.lock().push(0x300);
     assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
     let loaded = gpu.stats.loaded;
     assert_eq!(loaded, 32, "a frame of 32 pages");
     // Nothing moved: nothing is uploaded again.
     assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
     assert_eq!(gpu.stats.loaded, loaded);
-    // One pixel stored by the CPU, and its page reported: that page alone is loaded.
+    // One pixel stored by the CPU: the page's contents differ, so that page alone is loaded.
     m.mem.write(0x30_0000 + 7 * 4096 + 12, &[0x5a, 0xa5, 0x11, 0x22]);
-    log.lock().push(0x307);
     assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
     assert_eq!(gpu.stats.loaded, loaded + 1);
-    // A reset forgets the pool: every page is stale, and is read again and found unchanged.
+    // A reset drops the batch, not the pool: every page is read again and found unchanged.
     gpu.reset();
-    assert!(!gpu.pool.resident(0x300));
     let reused = gpu.stats.reused;
     assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
     assert_eq!(gpu.stats.loaded, loaded + 1);
