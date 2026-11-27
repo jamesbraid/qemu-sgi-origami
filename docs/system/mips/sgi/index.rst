@@ -161,6 +161,7 @@ Storage and buses
    hardware/lucent-ohci
    hardware/nec-usb-hcd
    hardware/mptsas1064
+   hardware/sii680
    hardware/tsb12lv22
 
 Graphics
