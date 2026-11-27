@@ -584,6 +584,7 @@ impl Engine {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
             if g.triangle(&self.st, mem, t) {
+                draw3d::ignored(&self.st, notes);
                 return;
             }
             // The CPU reference reads and writes the pixels the batch draws.
