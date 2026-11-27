@@ -1,0 +1,619 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/agu.rs b/crates/emu/src/emit/agu.rs
+index 26aa0e9..dd8a1ea 100644
+--- a/crates/emu/src/emit/agu.rs
++++ b/crates/emu/src/emit/agu.rs
+@@ -74,11 +74,8 @@ impl<'a> Emitter<'a> {
+     /// Rn + `offset` with Mn's arithmetic, leaving Rn as it was: (Rn+Nn)
+     /// and the displacement modes (manual Table 4-1).
+     pub(super) fn emit_rn_plus(&mut self, numreg: usize, offset: Value) -> Value {
+-        let rn = self.load_reg(reg::R0 + numreg);
+-        self.emit_update_rn(numreg, offset);
+-        let addr = self.load_reg(reg::R0 + numreg);
+-        self.store_reg(reg::R0 + numreg, rn);
+-        addr
++        let next = self.emit_rn_next(numreg, offset);
++        self.mask_sc(next)
+     }
+ 
+     /// Load N register and sign-extend from 24-bit to i32.
+@@ -100,144 +97,127 @@ impl<'a> Emitter<'a> {
+     }
+ 
+     /// Emit address register update with modulo/bit-reverse support.
+-    ///
+-    /// Fast path (M[numreg] == $FFFFFF): inline linear `Rn += modifier`.
+-    /// Second path: inline plain modulo (`DspState::update_rn_modulo`).
+-    /// Slow path: call `jit_update_rn` for bit-reverse, multiple wrap-around
+-    /// and a modifier above the modulus.
+     pub(super) fn emit_update_rn(&mut self, numreg: usize, modifier: Value) {
+-        let mn = self.load_reg(reg::M0 + numreg);
+-        let linear_mode = self
++        let next = self.emit_rn_next(numreg, modifier);
++        // An address calculation clears the eight MSBs under SC (manual 4.2).
++        let next = self.mask_sc(next);
++        self.store_reg(reg::R0 + numreg, next);
++    }
++
++    /// The constant a value was built from by `iconst`, if it was.
++    fn const_of(&self, v: Value) -> Option<i64> {
++        use cranelift_codegen::ir::{InstructionData, ValueDef};
++        let ValueDef::Result(inst, _) = self.builder.func.dfg.value_def(v) else {
++            return None;
++        };
++        match self.builder.func.dfg.insts[inst] {
++            InstructionData::UnaryImm { imm, .. } => Some(imm.bits()),
++            _ => None,
++        }
++    }
++
++    /// Rn after `modifier` under Mn, as `DspState::update_rn`, leaving Rn as
++    /// it is. Bit-reverse, multiple wrap and large modifiers call out, cold.
++    fn emit_rn_next(&mut self, numreg: usize, modifier: Value) -> Value {
++        let r_idx = reg::R0 + numreg;
++        let m_idx = reg::M0 + numreg;
++        let mn = self.load_reg(m_idx);
++        let rn = self.load_reg(r_idx);
++        let k = self.const_of(modifier);
++        let r_mask = REG_MASKS[reg::R0] as i64;
++
++        let sum = self.builder.ins().iadd(rn, modifier);
++        let linear = self.builder.ins().band_imm_u(sum, r_mask);
++        let is_linear = self
+             .builder
+             .ins()
+-            .iconst(types::I32, REG_MASKS[reg::M0] as i64);
+-        let is_linear = self.builder.ins().icmp(IntCC::Equal, mn, linear_mode);
+-
+-        let linear_blk = self.builder.create_block();
++            .icmp_imm_u(IntCC::Equal, mn, REG_MASKS[reg::M0] as i64);
+         let probe_blk = self.builder.create_block();
+         let modulo_blk = self.builder.create_block();
+-        let nonlinear_blk = self.builder.create_block();
++        let slow_blk = self.builder.create_block();
+         let merge_blk = self.builder.create_block();
+-
+-        // Flush R/M/N[numreg] to memory before the branch so the nonlinear
+-        // C helper sees current values.
+-        let r_idx = reg::R0 + numreg;
+-        self.flush_reg(r_idx);
+-        self.flush_reg(reg::M0 + numreg);
+-        self.flush_reg(reg::N0 + numreg);
+-        // Clear Rn's dirty flag after flushing so the linear arm's store_reg
+-        // is detected as "newly dirty" by end_conditional_arm.  Without this,
+-        // Rn stays dirty from before the branch, neither arm marks it as
+-        // modified, merge_conditional never invalidates it, and subsequent
+-        // code keeps using the stale promoted value -- overwriting whatever
+-        // jit_update_rn wrote in the nonlinear path.
+-        self.promoted.dirty[r_idx] = false;
+-
+-        // Carry any pending flag computation across this conditional:
+-        // neither arm touches SR or defers flags, and materializing here
+-        // put one `jit_update_nz` call on every post-update parallel move,
+-        // nearly all of them overwritten unread by the next instruction.
+-        // Deferring lets that instruction's writer elide the dead ones at
+-        // `set_pending`.
+-        let mut cond_state = self.begin_conditional_keep_flags();
+-        self.builder
+-            .ins()
+-            .brif(is_linear, linear_blk, &[], probe_blk, &[]);
+-
+-        // Fast path: linear addressing
+-        self.builder.switch_to_block(linear_blk);
+-        self.builder.seal_block(linear_blk);
+-        let rn = self.load_reg(reg::R0 + numreg);
+-        let new_rn = self.builder.ins().iadd(rn, modifier);
+-        let r_mask = self
+-            .builder
+-            .ins()
+-            .iconst(types::I32, REG_MASKS[reg::R0] as i64);
+-        let new_rn = self.builder.ins().band(new_rn, r_mask);
+-        self.store_reg(reg::R0 + numreg, new_rn);
+-        self.end_conditional_arm(&mut cond_state);
+-        self.builder.ins().jump(merge_blk, &[]);
+-
+-        // Plain modulo: M in 1..=$7FFFFF, not the multiple wrap-around form
+-        // (M[15:14] = 10), with a modifier no larger than the modulus.
++        self.builder.append_block_param(merge_blk, types::I32);
++        self.builder.set_cold_block(slow_blk);
++        self.builder.ins().brif(
++            is_linear,
++            merge_blk,
++            &[BlockArg::Value(linear)],
++            probe_blk,
++            &[],
++        );
++
++        // Plain modulo (bit 31 of the mode) with a modifier no larger than
++        // the modulus; a constant modifier of magnitude 1 always is.
+         self.builder.switch_to_block(probe_blk);
+         self.builder.seal_block(probe_blk);
+-        let one = self.builder.ins().iconst(types::I32, 1);
+-        let m_minus_1 = self.builder.ins().isub(mn, one);
+-        let m_limit = self.builder.ins().iconst(types::I32, 0x7FFFFF);
+-        let in_range = self
+-            .builder
+-            .ins()
+-            .icmp(IntCC::UnsignedLessThan, m_minus_1, m_limit);
+-        let top_mask = self.builder.ins().iconst(types::I32, 0xC000);
+-        let top = self.builder.ins().band(mn, top_mask);
+-        let wrap_form = self.builder.ins().iconst(types::I32, 0x8000);
+-        let not_multi = self.builder.ins().icmp(IntCC::NotEqual, top, wrap_form);
+-        let modulus = self.builder.ins().iadd(mn, one);
+-        let small = self
+-            .builder
+-            .ins()
+-            .icmp(IntCC::SignedLessThanOrEqual, modifier, modulus);
+-        let ok = self.builder.ins().band(in_range, not_multi);
+-        let ok = self.builder.ins().band(ok, small);
+-        self.builder
+-            .ins()
+-            .brif(ok, modulo_blk, &[], nonlinear_blk, &[]);
++        let mode = self.builder.use_var(self.promoted.agu[numreg]);
++        let mut ok = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, mode, 0);
++        let modulus = self.builder.ins().iadd_imm_s(mn, 1);
++        if !matches!(k, Some(-1..=1)) {
++            let small = self
++                .builder
++                .ins()
++                .icmp(IntCC::SignedLessThanOrEqual, modifier, modulus);
++            ok = self.builder.ins().band(ok, small);
++        }
++        self.builder.ins().brif(ok, modulo_blk, &[], slow_blk, &[]);
+ 
+         self.builder.switch_to_block(modulo_blk);
+         self.builder.seal_block(modulo_blk);
+-        let rn = self.load_reg(reg::R0 + numreg);
+-        let r_mask = self
+-            .builder
+-            .ins()
+-            .iconst(types::I32, REG_MASKS[reg::R0] as i64);
+-        // The buffer is the smallest power of two holding the modulus.
+-        let clz = self.builder.ins().clz(mn);
+-        let thirty_two = self.builder.ins().iconst(types::I32, 32);
+-        let k = self.builder.ins().isub(thirty_two, clz);
+-        let one_k = self.builder.ins().ishl(one, k);
+-        let low_mask = self.builder.ins().isub(one_k, one);
+-        let buf_mask = self.builder.ins().bnot(low_mask);
+-        let buf_mask = self.builder.ins().band(buf_mask, r_mask);
+-        let lobound = self.builder.ins().band(rn, buf_mask);
++        // Bit 31 of the mode falls outside the 24-bit Rn.
++        let lobound = self.builder.ins().band(rn, mode);
+         let hibound = self.builder.ins().iadd(lobound, mn);
+-        let hibound = self.builder.ins().band(hibound, r_mask);
+-        let sum = self.builder.ins().iadd(rn, modifier);
++        let hibound = self.builder.ins().band_imm_u(hibound, r_mask);
+         // A wrap is direction-gated and a modifier equal to the modulus
+         // never wraps, as in `update_rn_modulo`.
+         let zero = self.builder.ins().iconst(types::I32, 0);
+-        let not_full = self.builder.ins().icmp(IntCC::NotEqual, modifier, modulus);
+-        let pos = self
+-            .builder
++        let up = |e: &mut Self, sum: Value| {
++            e.builder.ins().icmp(IntCC::SignedGreaterThan, sum, hibound)
++        };
++        let down = |e: &mut Self, sum: Value| {
++            e.builder.ins().icmp(IntCC::SignedLessThan, sum, lobound)
++        };
++        let adj = match k {
++            Some(1) => {
++                let past = up(self, sum);
++                let neg_modulus = self.builder.ins().ineg(modulus);
++                self.builder.ins().select(past, neg_modulus, zero)
++            }
++            Some(-1) => {
++                let past = down(self, sum);
++                self.builder.ins().select(past, modulus, zero)
++            }
++            Some(0) => zero,
++            _ => {
++                let not_full = self.builder.ins().icmp(IntCC::NotEqual, modifier, modulus);
++                let pos = self
++                    .builder
++                    .ins()
++                    .icmp(IntCC::SignedGreaterThan, modifier, zero);
++                let past_hi = up(self, sum);
++                let wrap_down = self.builder.ins().band(pos, past_hi);
++                let wrap_down = self.builder.ins().band(wrap_down, not_full);
++                let neg = self.builder.ins().icmp(IntCC::SignedLessThan, modifier, zero);
++                let past_lo = down(self, sum);
++                let wrap_up = self.builder.ins().band(neg, past_lo);
++                let wrap_up = self.builder.ins().band(wrap_up, not_full);
++                let neg_modulus = self.builder.ins().ineg(modulus);
++                let adj = self.builder.ins().select(wrap_up, modulus, zero);
++                self.builder.ins().select(wrap_down, neg_modulus, adj)
++            }
++        };
++        let wrapped = self.builder.ins().iadd(sum, adj);
++        let wrapped = self.builder.ins().band_imm_u(wrapped, r_mask);
++        self.builder
+             .ins()
+-            .icmp(IntCC::SignedGreaterThan, modifier, zero);
+-        let past_hi = self
+-            .builder
+-            .ins()
+-            .icmp(IntCC::SignedGreaterThan, sum, hibound);
+-        let wrap_down = self.builder.ins().band(pos, past_hi);
+-        let wrap_down = self.builder.ins().band(wrap_down, not_full);
+-        let neg = self
+-            .builder
+-            .ins()
+-            .icmp(IntCC::SignedLessThan, modifier, zero);
+-        let past_lo = self.builder.ins().icmp(IntCC::SignedLessThan, sum, lobound);
+-        let wrap_up = self.builder.ins().band(neg, past_lo);
+-        let wrap_up = self.builder.ins().band(wrap_up, not_full);
+-        let neg_modulus = self.builder.ins().ineg(modulus);
+-        let adj = self.builder.ins().select(wrap_up, modulus, zero);
+-        let adj = self.builder.ins().select(wrap_down, neg_modulus, adj);
+-        let new_rn = self.builder.ins().iadd(sum, adj);
+-        let new_rn = self.builder.ins().band(new_rn, r_mask);
+-        self.store_reg(reg::R0 + numreg, new_rn);
+-        self.end_conditional_arm(&mut cond_state);
+-        self.builder.ins().jump(merge_blk, &[]);
++            .jump(merge_blk, &[BlockArg::Value(wrapped)]);
+ 
+-        // Slow path: call jit_update_rn(state_ptr, numreg, modifier)
+-        // jit_update_rn reads R/M/N[numreg] from memory (flushed above)
+-        // and writes R[numreg] back.
+-        self.builder.switch_to_block(nonlinear_blk);
+-        self.builder.seal_block(nonlinear_blk);
++        // The helper works on DspState: give it R and M, take the result
++        // and put R back, so memory still matches the promoted variables.
++        self.builder.switch_to_block(slow_blk);
++        self.builder.seal_block(slow_blk);
++        self.store_u32(Self::reg_offset(r_idx), rn);
++        self.store_u32(Self::reg_offset(m_idx), mn);
+         let fn_ptr = self
+             .builder
+             .ins()
+@@ -245,35 +225,18 @@ impl<'a> Emitter<'a> {
+         let mut sig = Signature::new(HOST_CALL_CONV);
+         sig.params.push(AbiParam::new(self.ptr_ty)); // *mut DspState
+         sig.params.push(AbiParam::new(types::I32)); // numreg
+-        sig.params.push(AbiParam::new(types::I32)); // modifier (i16 sign-extended to i32)
++        sig.params.push(AbiParam::new(types::I32)); // modifier
+         let sig_ref = self.builder.import_signature(sig);
+         let numreg_val = self.builder.ins().iconst(types::I32, numreg as i64);
+         self.builder
+             .ins()
+             .call_indirect(sig_ref, fn_ptr, &[self.state_ptr, numreg_val, modifier]);
+-        // The helper writes Rn in memory. Eagerly reload the promoted
+-        // variable rather than leaving it to `merge_conditional`'s lazy
+-        // invalidation (see refresh_promoted_reg): the address load at the
+-        // top of a REP or inline-DO body is emitted BEFORE this point, so it
+-        // reuses the variable across the backedge - and on this arm nothing
+-        // else redefines it. Iterations 2..n would then address off the
+-        // value Rn had on entry, so a REP'd `move a,y:(r5)-` under modulo
+-        // or reverse-carry addressing would write one cell n times while Rn
+-        // itself ended up correct. The linear arm defines the variable
+-        // through store_reg, so only this arm needs it.
+-        self.refresh_promoted_reg(r_idx);
+-        self.end_conditional_arm(&mut cond_state);
+-        self.builder.ins().jump(merge_blk, &[]);
++        let slow = self.load_u32(Self::reg_offset(r_idx));
++        self.store_u32(Self::reg_offset(r_idx), rn);
++        self.builder.ins().jump(merge_blk, &[BlockArg::Value(slow)]);
+ 
+         self.builder.switch_to_block(merge_blk);
+         self.builder.seal_block(merge_blk);
+-        self.merge_conditional(&cond_state);
+-        self.end_conditional_keep_flags();
+-        if self.sc {
+-            // An address calculation clears the eight MSBs (manual 4.2).
+-            let rn = self.load_reg(r_idx);
+-            let rn = self.mask_sc(rn);
+-            self.store_reg(r_idx, rn);
+-        }
++        self.builder.block_params(merge_blk)[0]
+     }
+ }
+diff --git a/crates/emu/src/emit/flags.rs b/crates/emu/src/emit/flags.rs
+index 09fc8c7..3b53736 100644
+--- a/crates/emu/src/emit/flags.rs
++++ b/crates/emu/src/emit/flags.rs
+@@ -71,12 +71,6 @@ impl<'a> Emitter<'a> {
+         let Some(flags) = self.pending_flags.take() else {
+             return;
+         };
+-        assert!(
+-            self.cond_keep_flags == 0,
+-            "flag flush inside a keep-flags conditional arm would strand \
+-             the pending computation on one path (pc=${:06x})",
+-            self.cur_inst_pc,
+-        );
+         // The flush's own SR loads are internal RMWs, not backedge-deferral
+         // hazards - see `in_flag_flush`. Re-entrant flushes (load_reg(SR)
+         // from the flag code) take() None and return above, so a plain
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index d6580ed..e9d5b36 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -131,6 +131,9 @@ struct PromotedRegs {
+     acc_dirty: [bool; 2],
+     /// Validity flags for accumulator i64 Variables.
+     acc_valid: [bool; 2],
++    /// Per address register, Mn's buffer mask with bit 31 set when Mn
++    /// selects plain modulo, kept with Mn by `def_promoted`.
++    agu: [Variable; 8],
+ }
+ 
+ /// Tracks which registers are lazily loaded inside a scope (entry or loop),
+@@ -381,11 +384,6 @@ pub struct Emitter<'a> {
+     sm_needs_sat_var: Variable,
+     /// Deferred flag computation. Set by ALU ops, flushed when SR is read.
+     pending_flags: Option<PendingFlags>,
+-    /// Depth of `begin_conditional_keep_flags` regions. While non-zero, a
+-    /// materializing flag flush or a pending-discarding SR store is an
+-    /// emission-time panic - it would strand the carried computation on
+-    /// one arm of the conditional.
+-    pub(crate) cond_keep_flags: u32,
+     /// Emission-time dataflow flag: SR's E/U/N/Z bits are architecturally
+     /// current at this point of the body on every iteration - a full
+     /// quarter materialization was emitted at conditional depth 0 since
+@@ -504,6 +502,7 @@ impl<'a> Emitter<'a> {
+             acc: [Variable::from_u32(0); 2], // placeholder, overwritten below
+             acc_dirty: [false; 2],
+             acc_valid: [false; 2],
++            agu: [Variable::from_u32(0); 8],
+         };
+         let zero_i32 = builder.ins().iconst(types::I32, 0);
+         for &idx in &PROMOTED_REGS {
+@@ -512,6 +511,11 @@ impl<'a> Emitter<'a> {
+             promoted.vars[idx] = Some(var);
+         }
+ 
++        for v in promoted.agu.iter_mut() {
++            *v = builder.declare_var(types::I32);
++            builder.def_var(*v, zero_i32);
++        }
++
+         // Promote accumulators as packed i64 with zero placeholders.
+         let zero_i64 = builder.ins().iconst(types::I64, 0);
+         for i in 0..2 {
+@@ -556,7 +560,6 @@ impl<'a> Emitter<'a> {
+             instructions_block,
+             sm_needs_sat_var,
+             pending_flags: None,
+-            cond_keep_flags: 0,
+             eunz_current: false,
+             cond_depth: 0,
+             defer_hazard_sites: 0,
+@@ -1551,7 +1554,7 @@ impl<'a> Emitter<'a> {
+                     // Was valid at parent entry, invalidated between parent
+                     // and this loop -> load from memory in this pre-block.
+                     let val = self.load_u32(Self::reg_offset(idx));
+-                    self.builder.def_var(self.promoted.vars[idx].unwrap(), val);
++                    self.def_promoted(idx, val);
+                 }
+             }
+         }
+@@ -1588,7 +1591,7 @@ impl<'a> Emitter<'a> {
+         for &idx in &PROMOTED_REGS {
+             if entry_ctx.deferred[idx] {
+                 let val = self.load_u32(Self::reg_offset(idx));
+-                self.builder.def_var(self.promoted.vars[idx].unwrap(), val);
++                self.def_promoted(idx, val);
+             }
+         }
+         for (i, &acc) in [Accumulator::A, Accumulator::B].iter().enumerate() {
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+index 206e086..6cec728 100644
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -47,7 +47,7 @@ impl<'a> Emitter<'a> {
+                     // Was valid at scope entry, invalidated during body (e.g.
+                     // after an external call) -> inline load from memory.
+                     let val = self.load_u32(Self::reg_offset(idx));
+-                    self.builder.def_var(var, val);
++                    self.def_promoted(idx, val);
+                 }
+                 self.promoted.valid[idx] = true;
+             }
+@@ -129,12 +129,6 @@ impl<'a> Emitter<'a> {
+             // stores run after take() and must not clobber a marker their
+             // own flush still consumes.
+             if self.pending_flags.take().is_some() {
+-                assert!(
+-                    self.cond_keep_flags == 0,
+-                    "SR store discarding pending flags inside a keep-flags \
+-                     conditional arm (pc=${:06x})",
+-                    self.cur_inst_pc,
+-                );
+                 self.pending_sm_marker = None;
+                 let zero = self.builder.ins().iconst(types::I32, 0);
+                 self.builder.def_var(self.sm_needs_sat_var, zero);
+@@ -147,8 +141,8 @@ impl<'a> Emitter<'a> {
+         } else {
+             val
+         };
+-        if let Some(var) = self.promoted.vars[idx] {
+-            self.builder.def_var(var, v);
++        if self.promoted.vars[idx].is_some() {
++            self.def_promoted(idx, v);
+             self.promoted.valid[idx] = true;
+             self.promoted.dirty[idx] = true;
+         } else {
+@@ -220,11 +214,45 @@ impl<'a> Emitter<'a> {
+     /// pre-call value on iterations >= 2.
+     pub(super) fn refresh_promoted_reg(&mut self, idx: usize) {
+         let val = self.load_u32(Self::reg_offset(idx));
+-        self.builder.def_var(self.promoted.vars[idx].unwrap(), val);
++        self.def_promoted(idx, val);
+         self.promoted.valid[idx] = true;
+         self.promoted.dirty[idx] = false;
+     }
+ 
++    /// Define a promoted register's variable, and for an M register its
++    /// address-update mode (`PromotedRegs::agu`) with it.
++    pub(super) fn def_promoted(&mut self, idx: usize, val: Value) {
++        self.builder.def_var(self.promoted.vars[idx].unwrap(), val);
++        if (reg::M0..reg::M0 + 8).contains(&idx) {
++            let mode = self.agu_mode(val);
++            self.builder.def_var(self.promoted.agu[idx - reg::M0], mode);
++        }
++    }
++
++    /// Mn's buffer mask (smallest power of two holding M + 1), bit 31 set for
++    /// plain modulo: M in 1..=$7FFFFF, not the multiple wrap form.
++    fn agu_mode(&mut self, mn: Value) -> Value {
++        let m_minus_1 = self.builder.ins().iadd_imm_s(mn, -1);
++        let in_range = self
++            .builder
++            .ins()
++            .icmp_imm_u(IntCC::UnsignedLessThan, m_minus_1, 0x7FFFFF);
++        let top = self.builder.ins().band_imm_u(mn, 0xC000);
++        let not_multi = self.builder.ins().icmp_imm_u(IntCC::NotEqual, top, 0x8000);
++        let ok = self.builder.ins().band(in_range, not_multi);
++        let ok = self.builder.ins().uextend(types::I32, ok);
++        let ok = self.builder.ins().ishl_imm_u(ok, 31);
++        let clz = self.builder.ins().clz(mn);
++        let thirty_two = self.builder.ins().iconst(types::I32, 32);
++        let width = self.builder.ins().isub(thirty_two, clz);
++        let one = self.builder.ins().iconst(types::I32, 1);
++        let size = self.builder.ins().ishl(one, width);
++        let low = self.builder.ins().iadd_imm_s(size, -1);
++        let mask = self.builder.ins().bnot(low);
++        let mask = self.builder.ins().band_imm_u(mask, REG_MASKS[reg::R0] as i64);
++        self.builder.ins().bor(mask, ok)
++    }
++
+     /// Flush all dirty promoted registers to memory. Clears dirty flags.
+     pub(super) fn flush_promoted(&mut self) {
+         for &idx in &PROMOTED_REGS {
+@@ -296,32 +324,6 @@ impl<'a> Emitter<'a> {
+         state
+     }
+ 
+-    /// `begin_conditional` that carries a pending flag computation across
+-    /// the conditional instead of materializing it. Sound only when neither
+-    /// arm can read or write SR or defer flags of its own - the pending SSA
+-    /// values were defined before the brif, so they dominate the merge and
+-    /// the computation may materialize later on either path. The guard
+-    /// (`cond_keep_flags`) turns any materializing flush inside the region
+-    /// into an emission-time panic, so a violating arm cannot silently
+-    /// strand the update on one path. End the region with
+-    /// `end_conditional_keep_flags` after `merge_conditional`.
+-    ///
+-    /// Used by `emit_update_rn`, whose linear/modulo split would otherwise
+-    /// materialize every mac loop's flags once per parallel move, almost
+-    /// always dead, before the next instruction's writer could elide them.
+-    pub(super) fn begin_conditional_keep_flags(&mut self) -> ConditionalState {
+-        self.cond_keep_flags += 1;
+-        self.cond_depth += 1;
+-        self.conditional_snapshot()
+-    }
+-
+-    /// Close a `begin_conditional_keep_flags` region. Call after
+-    /// `merge_conditional`.
+-    pub(super) fn end_conditional_keep_flags(&mut self) {
+-        debug_assert!(self.cond_keep_flags > 0);
+-        self.cond_keep_flags -= 1;
+-    }
+-
+     fn conditional_snapshot(&mut self) -> ConditionalState {
+         ConditionalState {
+             record_invalidations: false,
+@@ -343,13 +345,8 @@ impl<'a> Emitter<'a> {
+         // Arm-scoped deferred flags must materialize inside the arm; past
+         // the merge their SSA values don't dominate and the update would
+         // apply on paths that didn't take this arm. (No current instruction
+-        // defers flags inside an arm; this guards the invariant.) In a
+-        // keep-flags region the pending computation predates the branch
+-        // and is deliberately carried past the merge - flushing it here
+-        // would defeat the region (and trip its guard).
+-        if self.cond_keep_flags == 0 {
+-            self.flush_pending_flags();
+-        }
++        // defers flags inside an arm; this guards the invariant.)
++        self.flush_pending_flags();
+         for &idx in &PROMOTED_REGS {
+             if self.promoted.dirty[idx] && !state.saved_dirty[idx] {
+                 self.flush_reg(idx);
+diff --git a/crates/emu/src/emit/tests.rs b/crates/emu/src/emit/tests.rs
+index c8ac0e4..0631e33 100644
+--- a/crates/emu/src/emit/tests.rs
++++ b/crates/emu/src/emit/tests.rs
+@@ -141,3 +141,62 @@ fn update_nz_matches_helper() {
+         assert_eq!(s.registers[reg::SR], want, "sr {sr_val:06x} val {v:014x}");
+     }
+ }
++
++fn m_value(rng: &mut Rng) -> u32 {
++    let r = rng.next();
++    (match r & 7 {
++        0..=2 => 0xFF_FFFF,
++        3 => (r >> 8) as u32 & 0xFF,
++        4 => 0x8000 | ((1u32 << ((r >> 8) & 13)) - 1),
++        5 => 0,
++        6 => (r >> 8) as u32 & 0x7F_FFFF,
++        _ => (r >> 8) as u32,
++    }) & 0xFF_FFFF
++}
++
++#[test]
++fn update_rn_matches_reference() {
++    let map = MemoryMap::default();
++    // Constant modifiers -1, 0, 1 and one taken from a register.
++    let fns: Vec<_> = [Some(-1i64), Some(0), Some(1), None]
++        .into_iter()
++        .map(|k| {
++            fragment(&map, move |e| {
++                let m = match k {
++                    Some(k) => e.builder.ins().iconst(types::I32, k),
++                    None => e.load_reg(reg::X0),
++                };
++                e.emit_update_rn(3, m);
++            })
++        })
++        .collect();
++    let mut rng = Rng(0xa9a9_0003);
++    let mut s = DspState::new(MemoryMap::default());
++    for _ in 0..40_000 {
++        let r = rng.next();
++        let which = (r & 3) as usize;
++        let rn = (r >> 8) as u32 & if r & 4 == 0 { 0xFF } else { 0xFF_FFFF };
++        let m = m_value(&mut rng);
++        let modifier = match which {
++            0 => -1,
++            1 => 0,
++            2 => 1,
++            _ => ((rng.next() as i32) << 8 >> 8) >> (rng.next() & 15),
++        };
++        s.registers[reg::R3] = rn;
++        s.registers[reg::M3] = m;
++        s.registers[reg::X0] = modifier as u32;
++        let mut want = s.registers;
++        {
++            let mut r = DspState::new(MemoryMap::default());
++            r.registers = s.registers;
++            r.update_rn(3, modifier);
++            want[reg::R3] = r.registers[reg::R3];
++        }
++        unsafe { fns[which].1(&mut s) };
++        assert_eq!(
++            s.registers, want,
++            "r {rn:06x} m {m:06x} modifier {modifier}"
++        );
++    }
++}
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+index b09ffd8..93837ac 100644
+--- a/crates/emu/tests/blockdiff.rs
++++ b/crates/emu/tests/blockdiff.rs
+@@ -118,7 +118,14 @@ fn straight_line(inst: &Instruction) -> bool {
+         | ExtractuReg { .. } | ExtractuImm { .. } | InsertReg { .. } | InsertImm { .. }
+         | BsetEa { .. } | BclrEa { .. } | BchgEa { .. } | BtstEa { .. } | BsetAa { .. }
+         | BclrAa { .. } | BchgAa { .. } | BtstAa { .. } => true,
+-        MoveLongDisp { numreg, .. } | MoveShortDisp { numreg, .. } => !ctl(*numreg),
++        MoveLongDisp { numreg, .. }
++        | MoveShortDisp { numreg, .. }
++        | MovecEa { numreg, .. }
++        | MovecAa { numreg, .. } => !ctl(*numreg),
++        MovecImm { dest, .. } => !ctl(*dest),
++        MovecReg {
++            src_reg, dst_reg, ..
++        } => !ctl(*src_reg) && !ctl(*dst_reg),
+         _ => false,
+     }
+ }

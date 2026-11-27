@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/flags.rs b/crates/emu/src/emit/flags.rs
+index bb63747..ba03a2f 100644
+--- a/crates/emu/src/emit/flags.rs
++++ b/crates/emu/src/emit/flags.rs
+@@ -143,8 +143,8 @@ impl<'a> Emitter<'a> {
+             }
+             PendingFlags::NzClearVSm { result56 } => {
+                 self.update_nz_maybe(result56, eunz_dead);
+-                self.clear_v_flag();
+-                self.emit_sm_vl_deferred();
++                let sat = self.take_sm_marker();
++                self.set_v_or_l(sat);
+             }
+             PendingFlags::MacVlSm {
+                 result56,
+@@ -152,13 +152,16 @@ impl<'a> Emitter<'a> {
+                 acc,
+             } => {
+                 self.update_nz_maybe(result56, eunz_dead);
+-                self.mac_set_vl(product, acc, result56);
+-                self.emit_sm_vl_deferred();
++                let ovf = self.mac_overflow(product, acc, result56);
++                let sat = self.take_sm_marker();
++                let x = self.builder.ins().bor(ovf, sat);
++                self.set_v_or_l(x);
+             }
+             PendingFlags::NzVlSm { result56, overflow } => {
+                 self.update_nz_maybe(result56, eunz_dead);
+-                self.set_vl_overflow(overflow);
+-                self.emit_sm_vl_deferred();
++                let sat = self.take_sm_marker();
++                let x = self.builder.ins().bor(overflow, sat);
++                self.set_v_or_l(x);
+             }
+             PendingFlags::NzSm { result56 } => {
+                 self.update_nz_maybe(result56, eunz_dead);
+@@ -565,6 +568,30 @@ impl<'a> Emitter<'a> {
+         self.store_reg(reg::SR, sr);
+     }
+ 
++    /// The SM saturation marker a pending kind recorded (see
++    /// `emit_sm_vl_deferred`).
++    fn take_sm_marker(&mut self) -> Value {
++        match self.pending_sm_marker.take() {
++            Some(v) => v,
++            None => self.builder.use_var(self.sm_needs_sat_var),
++        }
++    }
++
++    /// V := x and L |= x (with any folded sticky L) in one SR update, so
++    /// the flush writes SR once instead of once per bit.
++    fn set_v_or_l(&mut self, x: Value) {
++        let sr = self.clear_sr_flags(1u32 << sr::V);
++        let l = match self.pending_l.take() {
++            Some(l) => self.builder.ins().bor(l, x),
++            None => x,
++        };
++        let v_bit = self.builder.ins().ishl_imm_u(x, sr::V as i64);
++        let l_bit = self.builder.ins().ishl_imm_u(l, sr::L as i64);
++        let bits = self.builder.ins().bor(v_bit, l_bit);
++        let sr = self.builder.ins().bor(sr, bits);
++        self.store_reg(reg::SR, sr);
++    }
++
+     /// Compute V from MAC accumulation overflow (C unchanged).
+     /// Uses standard signed overflow formula: both input signs agree but differ from result.
+     pub(super) fn mac_set_vl(&mut self, product: Value, acc: Value, result: Value) {

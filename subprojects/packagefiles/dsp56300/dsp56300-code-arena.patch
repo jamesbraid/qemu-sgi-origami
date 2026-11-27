@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+index 2b52766..ac88862 100644
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -450,6 +450,12 @@ impl JitEngine {
+             .finish(settings::Flags::new(flag_builder))
+             .unwrap();
+         let builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
++        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++        let builder = {
++            let mut b = builder;
++            b.memory_provider(Box::new(CodeArena::default()));
++            b
++        };
+         JITModule::new(builder)
+     }
+ 
+@@ -1127,6 +1133,99 @@ impl JitEngine {
+     }
+ }
+ 
++/// Blocks packed end to end, not one per page: page-aligned entries share
++/// a few i-cache sets and an iTLB entry each. Mapped RWX once, as TCG does.
++#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++#[derive(Default)]
++struct CodeArena {
++    chunks: Vec<(*mut u8, usize)>,
++    used: usize,
++}
++
++#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++unsafe impl Send for CodeArena {}
++
++#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++mod sys {
++    use std::ffi::c_void;
++    pub const HUGE: usize = 2 << 20;
++    unsafe extern "C" {
++        pub fn mmap(
++            a: *mut c_void,
++            len: usize,
++            prot: i32,
++            flags: i32,
++            fd: i32,
++            off: i64,
++        ) -> *mut c_void;
++        pub fn munmap(a: *mut c_void, len: usize) -> i32;
++        pub fn madvise(a: *mut c_void, len: usize, advice: i32) -> i32;
++    }
++    /// An anonymous read-write-execute mapping of `len` bytes on a
++    /// `HUGE` boundary, advised for transparent huge pages.
++    pub fn map_chunk(len: usize) -> std::io::Result<*mut u8> {
++        const PROT_RWX: i32 = 7;
++        const MAP_PRIVATE_ANON_NORESERVE: i32 = 0x02 | 0x20 | 0x4000;
++        const MADV_HUGEPAGE: i32 = 14;
++        unsafe {
++            let raw = mmap(
++                std::ptr::null_mut(),
++                len + HUGE,
++                PROT_RWX,
++                MAP_PRIVATE_ANON_NORESERVE,
++                -1,
++                0,
++            );
++            if raw as isize == -1 {
++                return Err(std::io::Error::last_os_error());
++            }
++            let start = (raw as usize + HUGE - 1) & !(HUGE - 1);
++            let lead = start - raw as usize;
++            if lead > 0 {
++                munmap(raw, lead);
++            }
++            munmap((start + len) as *mut c_void, HUGE - lead);
++            madvise(start as *mut c_void, len, MADV_HUGEPAGE);
++            Ok(start as *mut u8)
++        }
++    }
++}
++
++#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
++impl cranelift_jit::JITMemoryProvider for CodeArena {
++    fn allocate(
++        &mut self,
++        size: usize,
++        align: u64,
++        _kind: cranelift_jit::JITMemoryKind,
++    ) -> std::io::Result<*mut u8> {
++        const CHUNK: usize = 16 * sys::HUGE;
++        let align = (align as usize).max(1);
++        let mut at = (self.used + align - 1) & !(align - 1);
++        if self.chunks.last().is_none_or(|&(_, len)| at + size > len) {
++            let len = (size.max(CHUNK) + sys::HUGE - 1) & !(sys::HUGE - 1);
++            self.chunks.push((sys::map_chunk(len)?, len));
++            at = 0;
++        }
++        self.used = at + size;
++        Ok(unsafe { self.chunks.last().unwrap().0.add(at) })
++    }
++
++    unsafe fn free_memory(&mut self) {
++        for (p, len) in self.chunks.drain(..) {
++            unsafe { sys::munmap(p.cast(), len) };
++        }
++        self.used = 0;
++    }
++
++    fn finalize(
++        &mut self,
++        _: cranelift_jit::BranchProtection,
++    ) -> cranelift_module::ModuleResult<()> {
++        Ok(())
++    }
++}
++
+ impl Drop for JitEngine {
+     fn drop(&mut self) {
+         // JITModule leaks mmap'd code on drop; explicitly free it.

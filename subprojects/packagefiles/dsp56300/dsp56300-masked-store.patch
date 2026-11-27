@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+index 0820014..7c8c4ed 100644
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -136,7 +136,7 @@ impl<'a> Emitter<'a> {
+             }
+         }
+         let mask = REG_MASKS[idx];
+-        let v = if mask != 0xFFFFFFFF {
++        let v = if mask != 0xFFFFFFFF && !self.masked_within(val, mask) {
+             let m = self.builder.ins().iconst(types::I32, mask as i64);
+             self.builder.ins().band(val, m)
+         } else {
+@@ -156,6 +156,26 @@ impl<'a> Emitter<'a> {
+         }
+     }
+ 
++    /// `val` is an AND with a constant that keeps no bit outside `mask`.
++    fn masked_within(&self, val: Value, mask: u32) -> bool {
++        use cranelift_codegen::ir::{InstructionData, Opcode, ValueDef};
++        let dfg = &self.builder.func.dfg;
++        let ValueDef::Result(inst, _) = dfg.value_def(val) else {
++            return false;
++        };
++        let within = |imm: i64| imm as u32 & !mask == 0;
++        match dfg.insts[inst] {
++            InstructionData::Binary {
++                opcode: Opcode::Band,
++                args,
++            } => args.iter().any(|&a| {
++                matches!(dfg.value_def(a), ValueDef::Result(i, _)
++                    if matches!(dfg.insts[i], InstructionData::UnaryImm { imm, .. } if within(imm.bits())))
++            }),
++            _ => false,
++        }
++    }
++
+     /// Insert a single sub-register value into the promoted i64 accumulator Variable.
+     fn store_acc_subreg(&mut self, idx: usize, val: Value) {
+         let (acc, shift, field_mask): (Accumulator, u32, u64) = match idx {

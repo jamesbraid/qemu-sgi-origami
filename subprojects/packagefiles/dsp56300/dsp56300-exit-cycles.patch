@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+index 1e1e38e..44e164f 100644
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -1813,14 +1813,6 @@ impl<'a> Emitter<'a> {
+     /// Return to the run loop at `next_pc` if a callback asked for it
+     /// (`exit_requested`), with everything the block holds flushed.
+     fn emit_exit_check(&mut self, next_pc: u32) {
+-        // Flush accumulated cycles BEFORE the branch so both
+-        // the early-return and continue paths see the correct
+-        // total_cycles in Cranelift. (pending_cycles is a Rust
+-        // compile-time accumulator; flushing only in early_ret
+-        // would reset it to 0 for the continue path too, losing
+-        // cycles on the normal path.)
+-        self.flush_pending_cycles();
+-
+         let off_exit = offset_of!(DspState, exit_requested) as i32;
+         let exit_val = self
+             .builder
+@@ -1839,7 +1831,9 @@ impl<'a> Emitter<'a> {
+         let saved = self.save_flag_state();
+         self.flush_pending_flags();
+         self.flush_all_to_memory();
+-        let ret_cycles = self.builder.use_var(self.total_cycles);
++        // The continue path keeps accumulating cycles at compile time.
++        let total = self.builder.use_var(self.total_cycles);
++        let ret_cycles = self.builder.ins().iadd_imm_s(total, self.pending_cycles);
+         let next_pc_val = self.builder.ins().iconst(types::I32, next_pc as i64);
+         self.store_pc(next_pc_val);
+         self.builder.ins().return_(&[ret_cycles]);
