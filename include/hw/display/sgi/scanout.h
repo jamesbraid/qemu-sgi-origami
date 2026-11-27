@@ -190,6 +190,9 @@ typedef struct SGIScanout {
     bool rb_marked;             /* a line was marked during it, any thread */
     bool rb_extra;              /* it is the one more read for rb_again */
     void (*rb_finish)(void *opaque); /* the deferred sample's rest */
+    /* An async_tap tap frame: due, and whether the compose out is its. */
+    SGIScanoutFrame tap_frame;
+    bool tap_wide, tap_due, tap_started;
     struct SGIScanoutOverlay *overlay; /* scanout-overlay.h, or NULL */
 } SGIScanout;
 
