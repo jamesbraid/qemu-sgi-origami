@@ -178,11 +178,11 @@ The Prism has no catalogue entry, so the launcher cannot start it.
 Model runs
 ----------
 
-Six runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
+Eight runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
 order: runs 1 to 4 on builds with ``-smp 2`` and ``-m 4096`` (the XG2N node
-had no processors), runs 5 and 6 with ``-smp 4``, all with the XG2N's code 108
+had no processors), runs 5 to 8 with ``-smp 4``, all with the XG2N's code 108
 (runs 1 to 5 spelled ``l1-type-code=108``, the property's earlier, scalar
-form; run 6 ``l1-type-code.0=,l1-type-code.1=108``), with the two
+form; runs 6 to 8 ``l1-type-code.0=,l1-type-code.1=108``), with the two
 flash stores built for two Altix 350 modules, as the functional test
 :ref:`below <prism-functional>` does. Runs 1 to 3 differ in what the TIO
 answers, and run 4 also in the XG2N's L1. None reached ``Shell>``. Runs 1 to 4
@@ -365,6 +365,25 @@ TIO lboard" or "Unable to find host" printed, and there is no "N CPUs on 2
 nodes found" line. What the PROM reads at offset 0 of the TIO's corelet 0,
 which the machine leaves unlinked (the TIOCA is on corelet 2), and whether a
 real TIO's controller answers the version report at all, are *unknown*.
+
+Run 8 ran run 7's command on this branch with the commit "hw/ia64/sgi-tio:
+answer 4-byte corelet ID reads" and the same extra L1 commit, and nothing else
+changed. The TIO answered the 4-byte reads at offset 0 of corelets 0 and 1 with
+0 and one log line each, and the TIOCA on corelet 2 was probed (in a model run; the
+0 is an *approximation*). Node 0's console went on past run 7's last line:
+"Discovering local I/O on nasid 0" completed, "Checking partitioning
+information" printed ``DONE``, and the last line is "Erecting partition fences"
+(in a model run).
+
+QEMU ended itself after 15 seconds, without ``Shell>``. The run's only
+``sgi-tio: unsupported`` line, and so its first, is ``unsupported write at
+0x8d0002010 size 8 value 0x0: register not modelled``, followed by ``ia64: bus
+error on store of 8 bytes at 0x80000048d0002010 (physical 0x48d0002010)
+ip=0x00000000ffa0e650`` (in a model run). A second start under gdb put the store at
+ip ``0xffa0e650``, with ``0xffa0c660`` in ``b0`` (in a model run, bundle
+granularity; the routine was not identified). What sits at offset
+``0xd000_2010`` of the TIO's global window, and what the PROM expects it to
+answer, are *unknown*.
 
 .. _prism-functional:
 
