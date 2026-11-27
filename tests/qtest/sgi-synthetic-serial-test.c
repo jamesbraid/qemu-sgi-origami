@@ -113,6 +113,8 @@ static const TopologyExtra topology_extras[] = {
     { "origin3900-memory-node", "", .unmarked = true },
     /* The Origin 3200's bricks again, with a V12 beside them. */
     { "onyx3000", "", .unmarked = true },
+    /* Its only one-wire parts were the KONA pipe's, which the engine now owns. */
+    { "onyx3400-ir", "", .unmarked = true },
 };
 
 typedef struct MachineCase {

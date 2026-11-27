@@ -51,7 +51,6 @@ qtest-mips64/sgi-heart-test 13
 qtest-mips64/sgi-identity-props-test 60
 qtest-mips64/sgi-ioc3-eth-test 51
 qtest-mips64/sgi-ioc4-test 14
-qtest-mips64/sgi-kona-read-defense-test 12
 qtest-mips64/sgi-l1-pbay-test 35
 qtest-mips64/sgi-mace-test 4
 qtest-mips64/sgi-machine-init-test 7
@@ -107,41 +106,13 @@ qtest-mips64/sn0-module-management-test 206
 qtest-mips64/sn0-mscsi-test 5
 qtest-mips64/sn0-mttcg-test 41
 qtest-mips64/sn0-onyx2-test 3
-# The sn0-origin2000-kona-3d-test groups are estimates, not measurements:
-# the whole test's median of 1113 s in the runs above, shared out by each
-# group's share of its cases' times in one serial run in the CI image
-# (2026-10-18). texture and texture-formats share the old texture
-# group's 160 s in the 375:173 ratio of their 2026-10-24 times alone.
-# The next refresh replaces them.
-qtest-mips64/sn0-origin2000-kona-3d-test-draw 136
-qtest-mips64/sn0-origin2000-kona-3d-test-index 104
-qtest-mips64/sn0-origin2000-kona-3d-test-read 137
-qtest-mips64/sn0-origin2000-kona-3d-test-renderer 149
-qtest-mips64/sn0-origin2000-kona-3d-test-renderer-cpu 118
-qtest-mips64/sn0-origin2000-kona-3d-test-renderer-cpu-fragment 104
-qtest-mips64/sn0-origin2000-kona-3d-test-renderer-fragment 147
-qtest-mips64/sn0-origin2000-kona-3d-test-state 57
-qtest-mips64/sn0-origin2000-kona-3d-test-texture 109
-qtest-mips64/sn0-origin2000-kona-3d-test-texture-formats 51
 qtest-mips64/sn0-origin2000-kona-bringup-test 6
 qtest-mips64/sn0-origin2000-kona-context-test 99
-qtest-mips64/sn0-origin2000-kona-dma-test 2
-# The sn0-origin2000-kona-fill-test groups are estimates until the next
-# refresh: the whole test's 80 s above shared by each group's share of its
-# serial time in the CI image (2026-10-19).
-qtest-mips64/sn0-origin2000-kona-fill-test-box 24
-qtest-mips64/sn0-origin2000-kona-fill-test-line 16
-qtest-mips64/sn0-origin2000-kona-fill-test-point 18
-qtest-mips64/sn0-origin2000-kona-fill-test-semantic 22
-qtest-mips64/sn0-origin2000-kona-gl-test 4
-qtest-mips64/sn0-origin2000-kona-glyph-test 10
 qtest-mips64/sn0-origin2000-kona-pi-credit-test 2
 qtest-mips64/sn0-origin2000-kona-pixel-test 176
 qtest-mips64/sn0-origin2000-kona-scanout-test 5
 qtest-mips64/sn0-origin2000-kona-test 5
-qtest-mips64/sn0-origin2000-kona-textport-test 2
 qtest-mips64/sn0-origin2000-kona-video-test 6
-qtest-mips64/sn0-origin2000-kona-xdma-test 8
 qtest-mips64/sn0-origin2000-pflash-test 4
 qtest-mips64/sn0-origin2000-test 44
 qtest-mips64/sn0-pci-carrier-test 2

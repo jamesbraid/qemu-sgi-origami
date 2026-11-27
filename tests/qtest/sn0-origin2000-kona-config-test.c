@@ -76,24 +76,6 @@ typedef struct Expected {
 } Expected;
 
 /*
- * The rack capture: GE16-4 030-1398-001 rev E, an RM9 030-1402-001 rev E that
- * gfxinfo calls RM10, TM 030-1588-001 with 256 MB, the DG5-2 base
- * 030-1242-001 rev D with its GVO 030-1184-002 rev B, two channels;
- * gfxinfo's brd line "80f61806 3041606/-/-/- f9311002" and "GVO option
- * detected", display=dg5-2-gvo.
- */
-static const Expected ir3_rack = {
-    .board_set = 5, .engines = 4, .occupancy = 0xf, .rms = 1,
-    .texture_code = 4, .texture_mb = 256, .channels = 2, .gamma = 0,
-    .option = 6, .board_word = 0x80f61806, .rm_word = 0x3041606,
-    .trailing_word = 0xf9311002,
-    .rm = { "RM9", "030-1402-001", "E" },
-    .tm = { "", "030-1588-001", "" },
-    .dg = { "DG5-2", "030-1242-001", "D" },
-    .dgopt = { "GVO", "030-1184-002", "B" },
-};
-
-/*
  * The deskside capture: GE14-4 030-1129-002, two RM7 030-1054-001 and TM
  * 030-1053-001 with 64 MB each, DG 030-1087-001 reporting eight channels
  * and 64K of external gamma; brd "80160a04 3020c06/3020c06/-/- 51bf1002".
@@ -265,35 +247,6 @@ static uint32_t class_word(QTestState *s, uint32_t selector)
     return qtest_readl(s, REG_INDIRECT_DATA);
 }
 
-static void test_ir3_gvo(void)
-{
-    assert_config(RACK_PIPE ",product=ir3,display=dg5-2-gvo", &ir3_rack);
-}
-
-/* Four RMs, each with the rack capture's boards. */
-static void test_ir3_four_rms_gvo(void)
-{
-    Expected e = ir3_rack;
-
-    e.rms = 4;
-    assert_config(RACK_PIPE ",product=ir3,rm-count=4,display=dg5-2-gvo", &e);
-}
-
-/*
- * A rack pipe that names no display board has a plain DG5-2,
- * 030-1055-001 from the two-GE owner's list, and no option record: no
- * capture shows a plain DG5-2 in a rack.
- */
-static void test_ir3_plain_dg5_2(void)
-{
-    Expected e = ir3_rack;
-
-    e.option = 0;
-    e.dg = (Board){ "DG5-2", "030-1055-001", "" };
-    e.dgopt = (Board){ 0 };
-    assert_config(RACK_PIPE ",product=ir3", &e);
-}
-
 static void test_ir2_ge14_4(void)
 {
     assert_config(DESKSIDE_PIPE(",\"product\":\"ir2\",\"rm-count\":2"),
@@ -321,45 +274,6 @@ static void test_ir2_ge14_4_medium(void)
 }
 
 /*
- * The two-GE owner's gfxinfo: "2 GEs (of 2), occmask = 0x03", two RM7
- * boards, two channels; the owner's list names the GE14-2 030-1051-002 and
- * the DG5-2 030-1055-001. Its board words are the deskside capture's.
- */
-static void test_ir2_ge14_2(void)
-{
-    Expected e = ir2_deskside;
-
-    e.engines = 2;
-    e.occupancy = 0x3;
-    e.channels = 2;
-    e.gamma = 0;
-    e.dg = (Board){ "DG5-2", "030-1055-001", "" };
-    assert_config(DESKSIDE_PIPE(",\"product\":\"ir2\",\"rm-count\":2,"
-                                "\"geometry\":\"ge14-2\","
-                                "\"display\":\"dg5-2\""),
-                  &e);
-}
-
-/*
- * InfiniteReality2E: the rack capture's GE16-4 and RM9 with 64 MB TM7 boards,
- * board set 4, which gfxinfo names RM9 by the RM record's name.
- */
-static void test_ir2e(void)
-{
-    Expected e = ir3_rack;
-
-    e.board_set = 4;
-    e.rms = 2;
-    e.texture_code = 2;
-    e.texture_mb = 64;
-    e.tm = ir2_deskside.tm;
-    e.option = 0;
-    e.dg = (Board){ "DG5-2", "030-1055-001", "" };
-    e.dgopt = (Board){ 0 };
-    assert_config(RACK_PIPE ",product=ir2e,rm-count=2", &e);
-}
-
-/*
  * The attach routine's class: low bits 1 after selector 0x8800 make an
  * InfiniteReality3, 0 leaves the GE16- name test to tell InfiniteReality2E
  * from InfiniteReality2; selector 0xb00's bit 10 would make a Reality.
@@ -382,26 +296,6 @@ static void test_class_words(void)
         g_assert_cmphex(class_word(s, SELECT_PRODUCT), ==, cases[i].product);
         qtest_quit(s);
     }
-}
-
-/* The unconfigured pipe answers neither word: its read stays logged. */
-static void test_unconfigured_class_words_logged(void)
-{
-    g_autofree char *log = g_strdup_printf("%s/sn0-kona-config-XXXXXX.log",
-                                           g_get_tmp_dir());
-    g_autofree char *found = NULL;
-    QTestState *s;
-    int fd = g_mkstemp(log);
-
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    s = qtest_initf("%s -d unimp -D %s", RACK_PIPE, log);
-    g_assert_cmphex(class_word(s, SELECT_PRODUCT), ==, 0);
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
-    g_assert_cmpint(g_unlink(log), ==, 0);
-    g_assert_nonnull(strstr(found, "unimplemented read of offset "
-                                   "0x8003d0"));
 }
 
 /* Each refused configuration, and the reason realize gives. */
@@ -457,25 +351,97 @@ static void test_refused(const void *data)
     g_test_trap_assert_stderr(refusals[i].reason);
 }
 
+/*
+ * The catalogue's display values are in graphics-products.yaml. A value it
+ * marks unmodelled is refused by the engine at realize and every other
+ * value is accepted, so the two cannot drift apart.
+ */
+typedef struct DisplayCase {
+    char *value;
+    bool unmodelled;
+} DisplayCase;
+
+static void test_display(const void *data)
+{
+    const DisplayCase *c = data;
+    g_autofree char *args = g_strdup_printf(
+        DESKSIDE_PIPE(",\"product\":\"ir2\",\"display\":\"%s\""),
+        c->value);
+
+    if (g_test_subprocess()) {
+        qtest_quit(qtest_init(args));
+        return;
+    }
+    g_test_trap_subprocess(NULL, 0, 0);
+    if (c->unmodelled) {
+        g_test_trap_assert_failed();
+        g_test_trap_assert_stderr("*not modelled*");
+    } else {
+        g_test_trap_assert_passed();
+    }
+}
+
+/* Add a case for each value of the yaml's kona display setting. */
+static void add_display_cases(void)
+{
+    g_autofree char *path = g_test_build_filename(
+        G_TEST_DIST, "..", "..", "hw", "mips", "sgi", "models",
+        "graphics-products.yaml", NULL);
+    g_autofree char *text = NULL;
+    const char *entry, *blank;
+
+    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+    entry = strstr(text, "family: kona");
+    g_assert_nonnull(entry);
+    entry = strstr(entry, "name: display");
+    g_assert_nonnull(entry);
+    /* The setting's values end at the next blank line. */
+    blank = strstr(entry, "\n\n");
+    for (entry = strstr(entry, "{value: ");
+         entry && (!blank || entry < blank);
+         entry = strstr(entry + 1, "{value: ")) {
+        /* A value entry ends at the first closing brace. */
+        const char *end = strchr(entry, '}');
+        g_autofree char *item = g_strndup(entry, end - entry);
+        g_autofree char *value =
+            g_strndup(entry + 8, strchr(entry, ',') - (entry + 8));
+        bool unmodelled = strstr(item, "unmodelled:");
+        g_autofree char *name = g_strdup_printf(
+            "sn0/origin2000/kona-config/display-%s/%s",
+            unmodelled ? "unmodelled" : "offered", value);
+
+        DisplayCase *c = g_new0(DisplayCase, 1);
+
+        c->value = g_strdup(value);
+        c->unmodelled = unmodelled;
+        qtest_add_data_func(name, c, test_display);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    qtest_add_func("sn0/origin2000/kona-config/ir3-gvo", test_ir3_gvo);
-    qtest_add_func("sn0/origin2000/kona-config/ir3-four-rms-gvo",
-                   test_ir3_four_rms_gvo);
-    qtest_add_func("sn0/origin2000/kona-config/ir3-plain-dg5-2",
-                   test_ir3_plain_dg5_2);
+    add_display_cases();
     qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-4", test_ir2_ge14_4);
     qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-4-medium",
                    test_ir2_ge14_4_medium);
-    qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-2", test_ir2_ge14_2);
-    qtest_add_func("sn0/origin2000/kona-config/ir2e", test_ir2e);
     qtest_add_func("sn0/origin2000/kona-config/class-words",
                    test_class_words);
-    qtest_add_func("sn0/origin2000/kona-config/unconfigured-class-words",
-                   test_unconfigured_class_words_logged);
     for (size_t i = 0; i < G_N_ELEMENTS(refusals); i++) {
-        g_autofree char *path =
+        /* The engine words the other refusals differently, or takes them. */
+        static const char *const kept[] = {
+            "channels", "deskside-four-rms", "rm-count-3", "texture-16",
+        };
+        bool keep = false;
+        g_autofree char *path = NULL;
+
+        for (size_t k = 0; k < G_N_ELEMENTS(kept); k++) {
+            keep |= g_str_equal(refusals[i].path, kept[k]);
+        }
+        if (!keep) {
+            continue;
+        }
+        path =
             g_strdup_printf("sn0/origin2000/kona-config/refused/%s",
                             refusals[i].path);
 

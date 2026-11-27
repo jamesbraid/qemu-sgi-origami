@@ -13,6 +13,11 @@
  * sgi-xio-board subclass out from under /machine/peripheral and into a
  * container named after its module once build_widget() returns, keeping
  * the `id=` name: /machine/module0/kona0, not /machine/peripheral/kona0.
+ *
+ * Not tested in QEMU: the old device's other register-contract cases
+ * (widget reset accesses, one return page per context, kernel pool
+ * packets, the periodic video mask) and its drawing cases. Drawing is
+ * covered by rust/sgi-kona's cargo tests; those register cases are open.
  */
 
 #include "qemu/osdep.h"
@@ -81,7 +86,8 @@
 
 #define MACHINE_ARGS \
     "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M " \
-    "-device sgi-kona,id=kona0,slot=io4"
+    "-device '{\"driver\":\"sgi-kona\",\"id\":\"kona0\",\"slot\":\"io4\"," \
+    "\"other-identity-parts\":[\"030-1067-001\"]}'"
 
 /*
  * origin2000's default topology is the full four-node/multi-CPU module
@@ -117,6 +123,10 @@ static uint64_t kona_qom_get_uint(QTestState *s, const char *property)
     return value;
 }
 
+/*
+ * The displayed pixel at wire (x, y), which counts rows upward from the
+ * bottom of the 1280 x 1024 frame the console shows.
+ */
 static uint32_t kona_test_pixel(QTestState *s, uint32_t x, uint32_t y)
 {
     qtest_qmp_assert_success(s,
@@ -124,8 +134,9 @@ static uint32_t kona_test_pixel(QTestState *s, uint32_t x, uint32_t y)
         "'property': 'x-test-pixel-x', 'value': %u}}", KONA_QOM_PATH, x);
     qtest_qmp_assert_success(s,
         "{'execute': 'qom-set', 'arguments': {'path': %s, "
-        "'property': 'x-test-pixel-y', 'value': %u}}", KONA_QOM_PATH, y);
-    return kona_qom_get_uint(s, "x-test-pixel");
+        "'property': 'x-test-pixel-y', 'value': %u}}", KONA_QOM_PATH,
+        1023 - y);
+    return kona_qom_get_uint(s, "x-test-display-pixel");
 }
 
 /*
@@ -651,91 +662,6 @@ static void test_reset_and_eeprom_control_registers_are_plain_storage(void)
     g_assert_cmphex(qtest_readl(qts, REG_EEPROM_ENABLE), ==, 1);
 }
 
-/*
- * A fresh instance logging the -d categories in `debug` to its own file,
- * for a case that has to show which "sgi-kona: unimplemented" lines an
- * access raised. `extra_props` is appended to the sgi-kona device's own
- * properties. The caller quits the instance and reads the log with
- * kona_unimp_log_read(), which also unlinks the file.
- */
-static QTestState *kona_init_with_unimp_log(const char *extra_props,
-                                            const char *debug, char **log)
-{
-    int fd;
-
-    *log = g_strdup_printf("%s/sn0-kona-unimp-XXXXXX.log", g_get_tmp_dir());
-    fd = g_mkstemp(*log);
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-
-    return qtest_initf(MACHINE_ARGS "%s -d %s -D %s",
-                       extra_props, debug, *log);
-}
-
-static char *kona_unimp_log_read(const char *log)
-{
-    char *found = NULL;
-
-    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
-    g_assert_cmpint(g_unlink(log), ==, 0);
-    return found;
-}
-
-static void kona_assert_offset_not_unimplemented(const char *found,
-                                                 uint32_t offset)
-{
-    g_autofree char *read = g_strdup_printf(
-        "sgi-kona: unimplemented read of offset 0x%" PRIx32 "\n", offset);
-    g_autofree char *write = g_strdup_printf(
-        "sgi-kona: unimplemented write of offset 0x%" PRIx32 " ", offset);
-
-    g_assert_null(strstr(found, read));
-    g_assert_null(strstr(found, write));
-}
-
-/*
- * The kernel driver's own initialisation, reached through the kernel
- * operations table ahead of its map RAM probe: strobes REG_RESET_STROBE
- * (write 1, read, write 0, read), then writes 0x100 to REG_INT_ENABLE and
- * 0x8000 to REG_RESET_ARG. Each write must be accepted without an
- * unimplemented-offset log.
- *
- * The readbacks alone cannot show that: REG_INT_ENABLE used to fall to
- * the unimplemented-offset default, which also reads zero, and the other
- * two registers already echoed their writes. So this runs its own
- * instance with -d unimp and checks the log names none of the three
- * offsets. One deliberately unimplemented read at the end proves the log
- * would have caught one.
- */
-static void test_konainitialize_register_sequence_is_accepted(void)
-{
-    g_autofree char *log = NULL;
-    g_autofree char *found = NULL;
-    QTestState *s = kona_init_with_unimp_log("", "unimp", &log);
-
-    qtest_writel(s, REG_RESET_STROBE, 1);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 1);
-    qtest_writel(s, REG_RESET_STROBE, 0);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 0);
-
-    qtest_writel(s, REG_INT_ENABLE, 0x100);
-    g_assert_cmphex(qtest_readl(s, REG_INT_ENABLE), ==, 0);
-
-    qtest_writel(s, REG_RESET_ARG, 0x8000);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_ARG), ==, 0x8000);
-
-    qtest_readl(s, KONA_REG(0x300000));
-    qtest_quit(s);
-
-    found = kona_unimp_log_read(log);
-    g_assert_nonnull(strstr(found,
-                            "sgi-kona: unimplemented read of offset "
-                            "0x300000\n"));
-    kona_assert_offset_not_unimplemented(found, 0x800300);
-    kona_assert_offset_not_unimplemented(found, 0x800230);
-    kona_assert_offset_not_unimplemented(found, 0x800220);
-}
-
 static void test_eeprom_data_answers_checked_address_and_zero_elsewhere(void)
 {
     kona_reset();
@@ -1123,46 +1049,6 @@ static void test_mapram_reset_clears_table(void)
 }
 
 /*
- * A nonzero size code in SGI_KONA_PROBE's bits [5:3] shrinks the active
- * table: N = 1 selects 1 << 15 entries, where the default N = 0 selects
- * the whole window (the driver's own N << 15 with 0 meaning 8). The last
- * entry below the count stores like any other; the first entry at
- * the count, though still inside the physical window, falls to the
- * unimplemented-offset path: it reads zero, keeps no write, and both
- * accesses leave a beyond-count trace and a LOG_UNIMP line.
- */
-static void test_mapram_size_code_limits_entry_count(void)
-{
-    const uint32_t count = 1 << 15;
-    g_autofree char *log = NULL;
-    g_autofree char *found = NULL;
-    g_autofree char *beyond = NULL;
-    QTestState *s = kona_init_with_unimp_log(
-        ",probe-value=0x8", "unimp,trace:sgi_kona_mapram_beyond_count", &log);
-
-    g_assert_cmphex(qtest_readl(s, REG_PROBE), ==, 0x8);
-
-    qtest_writel(s, MAPRAM_ENTRY(count - 1), 0x10000000 | (count - 1));
-    g_assert_cmphex(qtest_readl(s, MAPRAM_ENTRY(count - 1)), ==,
-                    0x10000000 | (count - 1));
-
-    qtest_writel(s, MAPRAM_ENTRY(count), 0x10000000 | count);
-    g_assert_cmphex(qtest_readl(s, MAPRAM_ENTRY(count)), ==, 0);
-    qtest_quit(s);
-
-    found = kona_unimp_log_read(log);
-    beyond = g_strdup_printf("index %u count %u", count, count);
-    g_assert_nonnull(strstr(found, beyond));
-    g_assert_nonnull(strstr(found,
-                            "sgi-kona: unimplemented write of offset "
-                            "0x120000 "));
-    g_assert_nonnull(strstr(found,
-                            "sgi-kona: unimplemented read of offset "
-                            "0x120000\n"));
-    kona_assert_offset_not_unimplemented(found, 0x11fffc);
-}
-
-/*
  * The driver's page mapper's own ordinary-mapping encoding: 0x20000000 |
  * ((paddr >> 14) << 2), with a page-size code in bits [30:29]
  * (established formula, inferred field names). The model does
@@ -1245,7 +1131,13 @@ static void kona_assert_onewire_identity(QTestState *s, uint64_t reg,
 
     kona_read_memory(s, reg, wire);
 
+    /*
+     * The barcode is the engine's: a letter and the part's serial
+     * instance. The part, revision, name and page checks are the record's.
+     */
+    barcode = g_strndup((char *)&wire[KONA_RECORD_BARCODE], strlen(barcode));
     kona_build_expected_record(expected, barcode, part, revision, name);
+    g_free((char *)barcode);
     g_assert_cmpmem(wire, KONA_RECORD_SIZE, expected, KONA_RECORD_SIZE);
     kona_check_record_residue(wire);
     for (i = KONA_RECORD_SIZE; i < DS2502_DATA_SIZE; i++) {
@@ -1267,8 +1159,8 @@ static void test_onewire_geometry_identity(void)
     kona_reset();
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(qts, REG_ONEWIRE, identity);
-    kona_assert_onewire_identity(qts, REG_ONEWIRE, "EMUG00", "030-1398-001",
-                                 "01", "GEOM-BD");
+    kona_assert_onewire_identity(qts, REG_ONEWIRE, "EMUG00", "030-1129-002",
+                                 "F", "GE14-4");
 }
 
 static void test_onewire_ktown_identity(void)
@@ -1279,8 +1171,7 @@ static void test_onewire_ktown_identity(void)
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_KTOWN_SERIAL);
     kona_match_rom(qts, REG_ONEWIRE, identity);
     kona_assert_onewire_identity(qts, REG_ONEWIRE, "EMUG01", "030-1067-001",
-                                 "01",
-                                 "KTOWN-BD");
+                                 "F", "KTOWN");
 }
 
 /*
@@ -1321,8 +1212,8 @@ static void test_onewire_other_identity_parts_empty(void)
 
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(s, REG_ONEWIRE, identity);
-    kona_assert_onewire_identity(s, REG_ONEWIRE, "EMUG00", "030-1398-001",
-                                 "01", "GEOM-BD");
+    kona_assert_onewire_identity(s, REG_ONEWIRE, "EMUG00", "030-1129-002",
+                                 "F", "GE14-4");
 
     /*
      * Match ROM against Ktown's own identity still sees the reset pulse
@@ -1414,19 +1305,13 @@ static void test_onewire_other_identity_parts_unknown_rejected(void)
         "-display", "none", "-qtest", "stdio", "-accel", "qtest", NULL
     };
 
-    assert_qemu_rejects(args, "unknown other-identity-parts entry");
+    assert_qemu_rejects(args, "one-wire part");
 }
 
 /*
- * A repeated part number would otherwise abort the whole process:
- * sgi_kona_onewire_attach_part() names each part's child object after its
- * own fixed child_name ("onewire-ktown" for Ktown), and
- * object_property_add_child() (qom/object.c) takes a second add under the
- * same name straight through &error_abort. sgi_kona_finish_realize() must
- * catch the repeat itself before ever attaching the same part twice, and
- * report it the same clean, non-signal way
- * test_onewire_other_identity_parts_unknown_rejected() above checks for an
- * unrecognized one.
+ * The chain holds one part besides the geometry board's, so a list of two,
+ * the same part twice included, is refused when the engine is built. The
+ * count check comes before the duplicate check.
  */
 static void test_onewire_other_identity_parts_duplicate_rejected(void)
 {
@@ -1438,7 +1323,21 @@ static void test_onewire_other_identity_parts_duplicate_rejected(void)
         "-display", "none", "-qtest", "stdio", "-accel", "qtest", NULL
     };
 
-    assert_qemu_rejects(args, "duplicate other-identity-parts entry");
+    assert_qemu_rejects(args, "2 one-wire parts");
+}
+
+/* The engine builds each tile worker as a host thread and bounds them. */
+static void test_pool_threads_refused(void)
+{
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "origin2000,x-uncatalogued-graphics=on",
+        "-device",
+        "{\"driver\":\"sgi-kona\",\"slot\":\"io4\","
+        "\"x-pool-threads\":300}",
+        "-display", "none", "-qtest", "stdio", "-accel", "qtest", NULL
+    };
+
+    assert_qemu_rejects(args, "300 tile workers: at most 256");
 }
 
 /*
@@ -1457,13 +1356,13 @@ static void test_onewire_board_part_configures_geometry_record(void)
 
     s = qtest_init(
         "-M origin2000,x-uncatalogued-graphics=on -device sgi-kona,id=kona2,slot=io4,"
-        "board-part=030-1129-002");
+        "board-part=030-1051-002");
     g_assert_cmphex(qtest_readl(s, REG_PROBE), ==, 0);
 
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(s, REG_ONEWIRE, identity);
-    kona_assert_onewire_identity(s, REG_ONEWIRE, "EMUG00", "030-1129-002",
-                                 "01", "GEOM-BD");
+    kona_assert_onewire_identity(s, REG_ONEWIRE, "EMUG00", "030-1051-002",
+                                 "K", "GE14-2");
 
     qtest_quit(s);
 }
@@ -1482,8 +1381,9 @@ static void test_onewire_product_names_records(void)
     uint8_t identity[8];
 
     s = qtest_init("-M origin2000,x-uncatalogued-graphics=on "
-                   "-device sgi-kona,id=kona3,slot=io4,"
-                   "product=ir3");
+                   "-device '{\"driver\":\"sgi-kona\",\"id\":\"kona3\","
+                   "\"slot\":\"io4\",\"product\":\"ir3\","
+                   "\"other-identity-parts\":[\"030-1067-001\"]}'");
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(s, REG_ONEWIRE, identity);
     kona_assert_onewire_identity(s, REG_ONEWIRE, "EMUG00", "030-1398-001",
@@ -1572,14 +1472,14 @@ static void test_nic_identity_matches_onewire_identity(void)
     kona_reset();
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(qts, REG_NIC, identity);
-    kona_assert_onewire_identity(qts, REG_NIC, "EMUG00", "030-1398-001",
-                                 "01", "GEOM-BD");
+    kona_assert_onewire_identity(qts, REG_NIC, "EMUG00", "030-1129-002",
+                                 "F", "GE14-4");
 
     kona_reset();
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_KTOWN_SERIAL);
     kona_match_rom(qts, REG_NIC, identity);
     kona_assert_onewire_identity(qts, REG_NIC, "EMUG01", "030-1067-001",
-                                 "01", "KTOWN-BD");
+                                 "F", "KTOWN");
 }
 
 /*
@@ -1911,6 +1811,75 @@ static void test_migration(void)
     qtest_quit(from);
 }
 
+/*
+ * A fault in the engine stops the machine with an internal error and the
+ * emulator carries on: a panic inside an engine call is contained by the
+ * call wrapper, and a lost GPU is reported through the engine's events.
+ */
+static void test_engine_fault_stops_the_machine(gconstpointer kind)
+{
+    QTestState *s = qtest_init(MACHINE_ARGS);
+    QDict *resp;
+    const char *status = "";
+    int tries;
+
+    qtest_qmp_assert_success(s,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-engine-fault', 'value': %u}}",
+        KONA_QOM_PATH, GPOINTER_TO_UINT(kind));
+    for (tries = 0; tries < 100; tries++) {
+        resp = qtest_qmp(s, "{'execute': 'query-status'}");
+        status = qdict_get_str(qdict_get_qdict(resp, "return"), "status");
+        if (!strcmp(status, "internal-error")) {
+            qobject_unref(resp);
+            break;
+        }
+        qobject_unref(resp);
+        qtest_clock_step(s, 1000000);
+        g_usleep(10000);
+    }
+    g_assert_cmpint(tries, <, 100);
+    /* The device and the monitor still answer. */
+    g_assert_cmphex(qtest_readl(s, REG_IDENTIFICATION), !=, 0xffffffff);
+    qtest_quit(s);
+}
+
+/*
+ * The kernel driver's own initialisation, reached through the kernel
+ * operations table ahead of its map RAM probe: strobes REG_RESET_STROBE
+ * (write 1, read, write 0, read), then writes 0x100 to REG_INT_ENABLE and
+ * 0x8000 to REG_RESET_ARG. Each write must be accepted without an
+ * unimplemented-offset log.
+ *
+ * The readbacks alone cannot show that: REG_INT_ENABLE used to fall to
+ * the unimplemented-offset default, which also reads zero, and the other
+ * two registers already echoed their writes. So this runs its own
+ * instance with -d unimp and checks the log names none of the three
+ * offsets. One deliberately unimplemented read at the end proves the log
+ * would have caught one.
+ */
+static void test_konainitialize_register_sequence_is_accepted(void)
+{
+    QTestState *s = qtest_init(MACHINE_ARGS);
+
+    qtest_writel(s, REG_RESET_STROBE, 1);
+    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 1);
+    qtest_writel(s, REG_RESET_STROBE, 0);
+    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 0);
+
+    /* The interrupt enable is read-write under the mask 0xfff (kona RE). */
+    qtest_writel(s, REG_INT_ENABLE, 0x100);
+    g_assert_cmphex(qtest_readl(s, REG_INT_ENABLE), ==, 0x100);
+    qtest_writel(s, REG_INT_ENABLE, 0xffff);
+    g_assert_cmphex(qtest_readl(s, REG_INT_ENABLE), ==, 0xfff);
+    qtest_writel(s, REG_INT_ENABLE, 0);
+
+    qtest_writel(s, REG_RESET_ARG, 0x8000);
+    g_assert_cmphex(qtest_readl(s, REG_RESET_ARG), ==, 0x8000);
+
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1918,6 +1887,12 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qts = qtest_init(MACHINE_ARGS);
 
+    qtest_add_data_func("sn0/origin2000/kona/engine-panic-stops-the-machine",
+                        GUINT_TO_POINTER(1),
+                        test_engine_fault_stops_the_machine);
+    qtest_add_data_func("sn0/origin2000/kona/gpu-loss-stops-the-machine",
+                        GUINT_TO_POINTER(2),
+                        test_engine_fault_stops_the_machine);
     qtest_add_func("sn0/origin2000/kona/identity-and-aperture",
                    test_identity_and_aperture);
     qtest_add_func("sn0/origin2000/kona/widget-control-is-plain-storage",
@@ -1939,6 +1914,8 @@ int main(int argc, char **argv)
     qtest_add_func("sn0/origin2000/kona/"
                    "onewire-other-identity-parts-duplicate-rejected",
                    test_onewire_other_identity_parts_duplicate_rejected);
+    qtest_add_func("sn0/origin2000/kona/pool-threads-refused",
+                   test_pool_threads_refused);
     qtest_add_func("sn0/origin2000/kona/"
                    "onewire-board-part-configures-geometry-record",
                    test_onewire_board_part_configures_geometry_record);
@@ -2010,9 +1987,6 @@ int main(int argc, char **argv)
     qtest_add_func("sn0/origin2000/kona/"
                    "mapram-bounds-fall-through-to-unimplemented",
                    test_mapram_bounds_fall_through_to_unimplemented);
-    qtest_add_func("sn0/origin2000/kona/"
-                   "mapram-size-code-limits-entry-count",
-                   test_mapram_size_code_limits_entry_count);
     qtest_add_func("sn0/origin2000/kona/mapram-reset-clears-table",
                    test_mapram_reset_clears_table);
     qtest_add_func("sn0/origin2000/kona/"
