@@ -11,7 +11,9 @@
 #include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qemu/log.h"
+#include "chardev/char-fe.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "hw/ia64/sgi-shub.h"
@@ -37,7 +39,8 @@
 #define TIO_ITTE_CORELET_SHIFT  12
 #define TIO_ITTE_GIB_MASK       0xff
 #define TIO_WIDGET_SIZE         (4ULL << TIO_BIG_SHIFT)
-#define TIO_STORE_WORDS         1678
+#define TIO_STORE_WORDS         1677
+#define TIO_L1_RX_SIZE          512
 #define TIO_CORETALK_BITS       54
 #define TIO_CORETALK_NASID_SHIFT 40
 #define TIO_CHIPLET_SHIFT       38
@@ -62,7 +65,10 @@ typedef enum {
     ROW_LOCK_STATUS,
     ROW_LINK,
     ROW_FLOW,
+    ROW_L1_TX,
     ROW_L1_STATUS,
+    ROW_L1_RX,
+    ROW_L1_RX_STATUS,
     ROW_PORT_STATUS,
     ROW_SLOT_TARGET,
     ROW_SLOT_IN_USE,
@@ -85,7 +91,11 @@ static const struct TioRun {
     /* Link-quality words of each port, and the controller's status word. */
     { 0xd0001040, 4, 0x10, ROW_FLOW },
     { 0xd0003040, 4, 0x10, ROW_FLOW },
+    /* The controller word link: transmit, its status, receive, its status. */
+    { 0x90038000, 1, 8, ROW_L1_TX },
     { 0x90038080, 1, 8, ROW_L1_STATUS },
+    { 0x90038100, 1, 8, ROW_L1_RX },
+    { 0x90038180, 1, 8, ROW_L1_RX_STATUS },
     { 0x90001080, TIO_SLOTS, 0x100, ROW_SLOT_TARGET },
     { 0x90001800, TIO_SLOTS, 0x80, ROW_SLOT_IN_USE },
     { 0x90001000, TIO_SLOTS, 0x100, ROW_TRIGGER },
@@ -114,7 +124,7 @@ static const struct TioRun {
 /* Single storage words, sorted; they take the first store slots. */
 static const uint32_t tio_words[] = {
     0x90000300, 0x90000480, 0x90000500, 0x90000980, 0x90000a00, 0x90010008,
-    0x90010088, 0x90038180, 0x90050280, 0x90050300, 0x90050380, 0x90050400,
+    0x90010088, 0x90050280, 0x90050300, 0x90050380, 0x90050400,
     0x90050480, 0x90050508, 0x90050588, 0x90050600, 0x90060700, 0x90060f00,
     0x90071000, 0x90071100, 0x90071380, 0x90071900, 0x90071a00, 0x901c0000,
     0x901d0000, 0x901d0080, 0x901d0100,
@@ -152,6 +162,15 @@ struct SGITIOState {
     uint64_t slot_in_use[TIO_SLOTS];
     uint64_t itte[TIO_SLOTS];
     uint64_t store[TIO_STORE_WORDS];
+
+    CharFrontend l1_chr;
+    /* L1 reply bytes, and the word the firmware is looking at. */
+    uint8_t l1_rx[TIO_L1_RX_SIZE];
+    uint32_t l1_rx_len;
+    uint64_t l1_rx_word;
+    bool l1_rx_full;
+    /* Not migrated: only keeps the log to one line. */
+    bool l1_tx_noted;
 };
 
 static unsigned tio_nasid(SGITIOState *s)
@@ -167,6 +186,66 @@ static MemTxResult tio_refuse(hwaddr offset, unsigned size, bool write,
                   " size %u value 0x%" PRIx64 ": %s\n",
                   write ? "write" : "read", offset, size, value, why);
     return r;
+}
+
+/* Present the next eight reply bytes, padded with the frame flag. */
+static void tio_l1_refill(SGITIOState *s)
+{
+    unsigned n = MIN(8, s->l1_rx_len);
+
+    if (s->l1_rx_full || !n) {
+        return;
+    }
+    s->l1_rx_word = 0x7e7e7e7e7e7e7e7eULL;
+    for (unsigned i = 0; i < n; i++) {
+        s->l1_rx_word = deposit64(s->l1_rx_word, 8 * i, 8, s->l1_rx[i]);
+    }
+    s->l1_rx_len -= n;
+    memmove(s->l1_rx, s->l1_rx + n, s->l1_rx_len);
+    s->l1_rx_full = true;
+}
+
+static int tio_l1_can_read(void *opaque)
+{
+    SGITIOState *s = opaque;
+
+    return sizeof(s->l1_rx) - s->l1_rx_len;
+}
+
+static void tio_l1_receive(void *opaque, const uint8_t *buf, int size)
+{
+    SGITIOState *s = opaque;
+
+    memcpy(s->l1_rx + s->l1_rx_len, buf, size);
+    s->l1_rx_len += size;
+    tio_l1_refill(s);
+}
+
+/* A word goes out as eight bytes, the first from bits 7:0. */
+static void tio_l1_send(SGITIOState *s, uint64_t word)
+{
+    uint8_t bytes[8];
+
+    if (!qemu_chr_fe_backend_connected(&s->l1_chr)) {
+        if (!s->l1_tx_noted) {
+            s->l1_tx_noted = true;
+            qemu_log_mask(LOG_UNIMP, "sgi-tio: L1 transmit word dropped, "
+                          "no L1 is attached\n");
+        }
+        return;
+    }
+    stq_le_p(bytes, word);
+    qemu_chr_fe_write_all(&s->l1_chr, bytes, sizeof(bytes));
+}
+
+/* Drop the word held and take the next one, if its bytes have arrived. */
+static void tio_l1_release(SGITIOState *s)
+{
+    s->l1_rx_full = false;
+    tio_l1_refill(s);
+    if (qemu_chr_fe_backend_connected(&s->l1_chr)) {
+        qemu_chr_fe_accept_input(&s->l1_chr);
+    }
 }
 
 static int tio_word_cmp(const void *a, const void *b)
@@ -381,6 +460,31 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
                               MEMTX_ERROR);
         }
         s->lock = 0;
+        return MEMTX_OK;
+    case ROW_L1_TX:
+        if (!write) {
+            return tio_refuse(offset, size, write, in, "register is write-only",
+                              MEMTX_ERROR);
+        }
+        tio_l1_send(s, in);
+        return MEMTX_OK;
+    case ROW_L1_RX:
+        if (write || !s->l1_rx_full) {
+            return tio_refuse(offset, size, write, in, write ?
+                              "register is read-only" :
+                              "no L1 reply word is waiting", MEMTX_ERROR);
+        }
+        *value = s->l1_rx_word;
+        return MEMTX_OK;
+    case ROW_L1_RX_STATUS:
+        if (!write) {
+            *value = s->l1_rx_full;
+        } else if (in) {
+            return tio_refuse(offset, size, write, in, "value not known",
+                              MEMTX_ERROR);
+        } else {
+            tio_l1_release(s);
+        }
         return MEMTX_OK;
     case ROW_TRIGGER:
         return tio_refuse(offset, size, write, in,
@@ -618,6 +722,8 @@ static void tio_realize(DeviceState *dev, Error **errp)
         }
     }
     address_space_init(&s->dma_as, s->dma_mr, "sgi-tio.dma");
+    qemu_chr_fe_set_handlers(&s->l1_chr, tio_l1_can_read, tio_l1_receive, NULL,
+                             NULL, s, NULL, true);
 }
 
 static void tio_unrealize(DeviceState *dev)
@@ -650,12 +756,23 @@ static void tio_reset_hold(Object *obj, ResetType type)
     memset(s->slot_in_use, 0, sizeof(s->slot_in_use));
     memset(s->itte, 0, sizeof(s->itte));
     memset(s->store, 0, sizeof(s->store));
+    s->l1_rx_len = 0;
+    s->l1_rx_word = 0;
+    s->l1_rx_full = false;
+    if (qemu_chr_fe_backend_connected(&s->l1_chr)) {
+        qemu_chr_fe_accept_input(&s->l1_chr);
+    }
     s->node_id = (uint64_t)s->revision << TIO_REVISION_SHIFT;
     sgi_sn2_nasid_changed();
 }
 
 static int tio_post_load(void *opaque, int version_id)
 {
+    SGITIOState *s = opaque;
+
+    if (s->l1_rx_len > sizeof(s->l1_rx)) {
+        return -EINVAL;
+    }
     sgi_sn2_nasid_changed();
     return 0;
 }
@@ -674,12 +791,13 @@ static const Property tio_properties[] = {
                      SysBusDevice *),
     DEFINE_PROP_LINK("dma-memory", SGITIOState, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
+    DEFINE_PROP_CHR("chardev", SGITIOState, l1_chr),
 };
 
 static const VMStateDescription tio_vmstate = {
     .name = "sgi-tio",
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .post_load = tio_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_id, SGITIOState),
@@ -689,6 +807,10 @@ static const VMStateDescription tio_vmstate = {
         VMSTATE_UINT64_ARRAY(slot_in_use, SGITIOState, TIO_SLOTS),
         VMSTATE_UINT64_ARRAY(itte, SGITIOState, TIO_SLOTS),
         VMSTATE_UINT64_ARRAY(store, SGITIOState, TIO_STORE_WORDS),
+        VMSTATE_UINT8_ARRAY(l1_rx, SGITIOState, TIO_L1_RX_SIZE),
+        VMSTATE_UINT32(l1_rx_len, SGITIOState),
+        VMSTATE_UINT64(l1_rx_word, SGITIOState),
+        VMSTATE_BOOL(l1_rx_full, SGITIOState),
         VMSTATE_END_OF_LIST()
     },
 };

@@ -8,6 +8,7 @@
  * coretalk space. "probe" ("r,ADDR,SIZE" or "w,ADDR,SIZE,VALUE") makes one
  * system-space access: see "probe-result". "try-realize" ("REVISION,LINK", "-"
  * for unset, "m" for the link set) realizes a spare TIO: "try-result".
+ * "l1-chardev" names the -chardev the TIO's controller word link uses.
  */
 
 #include "qemu/osdep.h"
@@ -15,7 +16,9 @@
 #include "qemu/cutils.h"
 #include "hw/core/boards.h"
 #include "hw/core/cpu.h"
+#include "chardev/char.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/ia64/sapic.h"
 #include "hw/ia64/sgi-shub.h"
 #include "hw/ia64/sgi-shub-regs.h"
@@ -43,6 +46,7 @@ typedef struct TioTestState {
     uint32_t probe_result;
     uint64_t probe_data;
     uint32_t try_result;
+    char *l1_chardev;
     MemoryRegion ram[2];
     MemoryRegion coretalk_alias;
 } TioTestState;
@@ -93,6 +97,15 @@ static void tio_test_try_realize(Object *obj, const char *value, Error **errp)
     st->try_result = sysbus_realize_and_unref(SYS_BUS_DEVICE(tio), NULL);
 }
 
+static void tio_test_set_l1_chardev(Object *obj, const char *value,
+                                    Error **errp)
+{
+    TioTestState *st = TIO_TEST_MACHINE(obj);
+
+    g_free(st->l1_chardev);
+    st->l1_chardev = g_strdup(value);
+}
+
 /* How often the NASID map was told to rebuild; loads and resets add to it. */
 static void tio_test_get_generation(Object *obj, Visitor *v, const char *name,
                                     void *opaque, Error **errp)
@@ -135,6 +148,9 @@ static void tio_test_init(MachineState *machine)
     qdev_prop_set_uint8(tio, "revision", st->revision);
     object_property_set_link(OBJECT(tio), "dma-memory", OBJECT(memory),
                              &error_abort);
+    if (st->l1_chardev) {
+        qdev_prop_set_chr(tio, "chardev", qemu_chr_find(st->l1_chardev));
+    }
     if (st->tioca) {
         DeviceState *tioca = qdev_new(TYPE_SGI_TIOCA);
 
@@ -201,6 +217,7 @@ static void tio_test_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READWRITE);
     object_property_add_uint32_ptr(obj, "with-tioca", &st->tioca,
                                    OBJ_PROP_FLAG_READWRITE);
+    object_property_add_str(obj, "l1-chardev", NULL, tio_test_set_l1_chardev);
     object_property_add_str(obj, "probe", NULL, tio_test_probe);
     object_property_add_uint32_ptr(obj, "probe-result", &st->probe_result,
                                    OBJ_PROP_FLAG_READ);
