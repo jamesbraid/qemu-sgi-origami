@@ -550,7 +550,8 @@ bool ia64_cpu_has_work(CPUState *cs)
     IA64CPU *cpu = ia64_cpu_from_cpu_state(cs);
     CPUIA64State *env = &cpu->env;
 
-    return !env->checkstopped && cpu_test_interrupt(cs, CPU_INTERRUPT_HARD) &&
+    return !env->checkstopped && !env->parked &&
+           cpu_test_interrupt(cs, CPU_INTERRUPT_HARD) &&
            (ia64_sapic_has_pending(env) ||
             (env->interrupt.sapic_pmi_pending && (env->psr & IA64_PSR_IC)) ||
             (env->interrupt.sapic_init_pending && !(env->psr & IA64_PSR_MC)));

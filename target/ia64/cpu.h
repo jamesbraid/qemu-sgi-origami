@@ -777,6 +777,8 @@ typedef struct CPUArchState {
     uint8_t ca_active;
     /* Checkstopped: stays halted until reset, whatever interrupts. */
     bool checkstopped;
+    /* Parked by an INIT: stays halted until reset, whatever interrupts. */
+    bool parked;
     /*
      * Non-zero when a store needs the ALAT and the cache-array port: bit 0 this
      * CPU holds ALAT entries, bit 1 another CPU exists to log stores for, bit 2
@@ -1333,7 +1335,6 @@ bool ia64_sapic_deliver(IA64SapicDestinationMode destination_mode, uint8_t id,
                         IA64SapicDeliveryMode delivery, uint8_t vector);
 void ia64_sapic_set_xtp(CPUState *cs, uint8_t xtp);
 uint8_t ia64_sapic_get_xtp(CPUState *cs);
-void ia64_sapic_set_init(CPUState *cs, uint8_t reason);
 void ia64_sapic_update_interrupt(CPUIA64State *env);
 bool ia64_sapic_has_pending(CPUIA64State *env);
 bool ia64_sapic_has_pmi(CPUIA64State *env);

@@ -5634,7 +5634,7 @@ static void test_single_step_trap_reports_the_completed_slot(void)
 }
 
 /* Two vCPUs under MTTCG, each running a RAM program from its loader cpu-num. */
-static QTestState *smp_start(void)
+static QTestState *smp_start_with(const char *extra)
 {
     g_autofree char *flash = NULL;
     g_autofree char *args = NULL;
@@ -5647,10 +5647,16 @@ static QTestState *smp_start(void)
     args = g_strdup_printf("-machine altix350 -smp 2 -m 2G -bios %s "
                            "-accel tcg,thread=multi -S "
                            "-device loader,addr=0x2000,cpu-num=0 "
-                           "-device loader,addr=0x4000,cpu-num=1", flash);
+                           "-device loader,addr=0x4000,cpu-num=1 %s",
+                           flash, extra);
     s = qtest_init(args);
     unlink(flash);
     return s;
+}
+
+static QTestState *smp_start(void)
+{
+    return smp_start_with("");
 }
 
 static uint64_t ld8_acq(unsigned dest, unsigned base)
@@ -5710,6 +5716,88 @@ static void test_smp_fetchadd_loses_no_increment(void)
     smp_fetchadd_program(s, 0x4000, 0x1010);
     smp_wait_markers(s, 0x1008, 0x1010);
     g_assert_cmpuint(qtest_readq(s, 0x1000), ==, 8000);
+    qtest_quit(s);
+}
+
+/* Whether @flag ("HALTED: 1") is in processor @cpu's register dump. */
+static bool cpu_dump_has(QTestState *s, unsigned cpu, const char *flag)
+{
+    g_autofree char *regs = qtest_hmp(s, "info registers -a");
+    g_autofree char *tag = g_strdup_printf("CPU#%u", cpu);
+    const char *start = strstr(regs, tag);
+    const char *end;
+    g_autofree char *section = NULL;
+
+    g_assert_nonnull(start);
+    end = strstr(start + 1, "CPU#");
+    section = end ? g_strndup(start, end - start) : g_strdup(start);
+    return strstr(section, flag) != NULL;
+}
+
+static void hook_set(QTestState *s, const char *property, const char *value)
+{
+    qtest_qmp_assert_success(s, "{ 'execute': 'qom-set', 'arguments': "
+                             "{ 'path': '/machine/peripheral/hook', "
+                             "'property': %s, 'value': %s } }",
+                             property, value);
+}
+
+/* INIT to processor 1 once both ran; a panic or shutdown event fails here. */
+static QTestState *smp_init_cpu1(void)
+{
+    QTestState *s = smp_start_with("-action panic=none "
+                                   "-device ia64-purge-test,id=hook");
+    QDict *status;
+
+    smp_fetchadd_program(s, 0x2000, 0x1008);
+    smp_fetchadd_program(s, 0x4000, 0x1010);
+    smp_wait_markers(s, 0x1008, 0x1010);
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    hook_set(s, "init", "1");
+    for (unsigned i = 0; i < 500 && !cpu_dump_has(s, 1, "HALTED: 1"); i++) {
+        g_usleep(10000);
+    }
+    status = qtest_qmp_assert_success_ref(s, "{ 'execute': 'query-status' }");
+    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
+    qobject_unref(status);
+    g_assert_null(qtest_qmp_event_ref(s, "GUEST_PANICKED"));
+    g_assert_null(qtest_qmp_event_ref(s, "SHUTDOWN"));
+    return s;
+}
+
+/* INIT parks the processor it names: no panic, the others keep running. */
+static void test_init_parks_only_its_processor(void)
+{
+    QTestState *s = smp_init_cpu1();
+
+    g_assert_true(cpu_dump_has(s, 1, "HALTED: 1"));
+    g_assert_true(cpu_dump_has(s, 1, "PARKED: 1"));
+    g_assert_true(cpu_dump_has(s, 0, "HALTED: 0"));
+    g_assert_true(cpu_dump_has(s, 0, "PARKED: 0"));
+    qtest_quit(s);
+}
+
+/* A parked processor stays down when an interrupt arrives. */
+static void test_parked_cpu_ignores_interrupts(void)
+{
+    QTestState *s = smp_init_cpu1();
+
+    hook_set(s, "irq", "1,0x40");
+    g_usleep(300000);
+    g_assert_true(cpu_dump_has(s, 1, "HALTED: 1"));
+    g_assert_true(cpu_dump_has(s, 1, "PARKED: 1"));
+    qtest_quit(s);
+}
+
+/* A reset takes the processor out of the park. */
+static void test_reset_unparks_the_cpu(void)
+{
+    QTestState *s = smp_init_cpu1();
+
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    hook_set(s, "reset", "1");
+    g_assert_true(cpu_dump_has(s, 1, "HALTED: 0"));
+    g_assert_true(cpu_dump_has(s, 1, "PARKED: 0"));
     qtest_quit(s);
 }
 
@@ -6636,6 +6724,11 @@ int main(int argc, char **argv)
                    test_sapic_id_is_the_platform_assignment);
     qtest_add_func("ia64/smp-fetchadd-loses-no-increment",
                    test_smp_fetchadd_loses_no_increment);
+    qtest_add_func("ia64/init-parks-only-its-processor",
+                   test_init_parks_only_its_processor);
+    qtest_add_func("ia64/parked-cpu-ignores-interrupts",
+                   test_parked_cpu_ignores_interrupts);
+    qtest_add_func("ia64/reset-unparks-the-cpu", test_reset_unparks_the_cpu);
     qtest_add_func("ia64/smp-lock-gives-mutual-exclusion",
                    test_smp_lock_gives_mutual_exclusion);
     qtest_add_func("ia64/smp-xchg-lock-gives-mutual-exclusion",

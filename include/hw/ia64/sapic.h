@@ -15,6 +15,9 @@ uint16_t ia64_cpu_sapic_id(CPUState *cs);
 /* Latch an external interrupt vector in a processor's SAPIC IRR. */
 void ia64_sapic_set_irq(CPUState *cs, uint8_t vector);
 
+/* Latch an INIT on a processor; it parks until reset (see the CPU page). */
+void ia64_sapic_set_init(CPUState *cs, uint8_t reason);
+
 /*
  * Queue a ptc.g (ptc.ga if alat) on cs for the 1 << ps byte page at va in
  * region rid, without the guest checks. Safe from any thread; lands later.
