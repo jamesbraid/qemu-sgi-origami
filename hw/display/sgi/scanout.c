@@ -1055,10 +1055,10 @@ static bool sgi_scanout_rb_start(SGIScanout *s)
     return started;
 }
 
-/* A GPU family's frame is read back without the main loop waiting. */
+/* A GPU or async_console family makes its frame off the main loop. */
 static bool sgi_scanout_rb_ok(SGIScanout *s)
 {
-    return s->gpu && s->ops->pre_update_async;
+    return (s->gpu || s->ops->async_console) && s->ops->pre_update_async;
 }
 
 static bool sgi_scanout_gfx_update(void *opaque)

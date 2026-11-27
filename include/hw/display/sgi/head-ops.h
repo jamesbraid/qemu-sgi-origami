@@ -106,11 +106,13 @@ typedef struct SGIHeadOps {
     /*
      * Optional: pre_update off the main loop, for a display-shm sample. True:
      * started, and done() runs there when it ends; an update meanwhile waits.
-     * A family with a GPU (sgi_scanout_set_gpu) also gets it for a console
-     * update, so it must hold no lock until done().
+     * A family with a GPU (sgi_scanout_set_gpu) or async_console also gets it
+     * for a console update, so the big lock is not held until done().
      */
     bool (*pre_update_async)(void *opaque, void (*done)(void *done_opaque),
                              void *done_opaque);
+    /* Use pre_update_async for a console update too, as a GPU family does. */
+    bool async_console;
     /* Use pre_update_async for a tap's frame too; it goes out at done(). */
     bool async_tap;
 
