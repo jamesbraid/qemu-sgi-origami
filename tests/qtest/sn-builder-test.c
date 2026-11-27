@@ -1946,7 +1946,7 @@ static void test_odyssey_bad_nic_serial_does_not_leak_fabric(void)
         g_test_trap_subprocess(NULL, 0, 0);
         g_test_trap_assert_failed();
         g_test_trap_assert_stderr(
-            "*the sgi-odyssey one-wire serial*does not fit in 48 bits*");
+            "*the sgi-odyssey one-wire serial*is wider than 48 bits*");
         return;
     }
     s = qtest_init(

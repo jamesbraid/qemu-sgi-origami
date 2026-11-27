@@ -495,17 +495,18 @@ static inline void mgras_dac_reg_write(QTestState *q, uint8_t reg,
  * 0x380 and two line sequences. The first mixes one- and two-halfword
  * entries and has an entry whose first halfword alone has bit 15 set,
  * which does not end the line; the second ends on a one-halfword entry.
- * Each sequence closes with its own address.
+ * Each sequence closes with its own address. Bit 5 of a run's state bits
+ * (0x20) puts its line in the picture, which a frame needs to have a mode.
  */
 static const uint16_t mgras_vt_line_a[] = {
-    (100 << 8) | 0x05, 0x0003,          /* two halfwords, 100 clocks */
+    (100 << 8) | 0x25, 0x0003,          /* two halfwords, 100 clocks */
     0x0080 | (100 << 8),                /* one halfword, 100 clocks */
     0x8000 | (100 << 8) | 0x01, 0x0000, /* bit 15 on the first only */
     0x8080 | (100 << 8),                /* ends the line: 400 clocks */
     0x0000,
 };
 static const uint16_t mgras_vt_line_b[] = {
-    0x0080 | (127 << 8), 0x0080 | (127 << 8), 0x0080 | (127 << 8),
+    0x00a0 | (127 << 8), 0x0080 | (127 << 8), 0x0080 | (127 << 8),
     0x8080 | (19 << 8),                 /* 3 x 127 + 19 = 400 clocks */
     0x0010,
 };

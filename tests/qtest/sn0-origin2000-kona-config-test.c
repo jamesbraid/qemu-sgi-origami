@@ -378,7 +378,10 @@ static void test_display(const void *data)
     g_test_trap_subprocess(NULL, 0, 0);
     if (c->unmodelled) {
         g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*not modelled*");
+        /* Tag v's engine names the option board's missing device instead. */
+        g_test_trap_assert_stderr(strstr(c->value, "gvo") ?
+                                  "*option board's device*" :
+                                  "*not modelled*");
     } else {
         g_test_trap_assert_passed();
     }
