@@ -70,6 +70,7 @@ typedef enum {
     ROW_L1_RX,
     ROW_L1_RX_STATUS,
     ROW_PORT_STATUS,
+    ROW_NI_RESET_EN,
     ROW_SLOT_TARGET,
     ROW_SLOT_IN_USE,
     ROW_TRIGGER,
@@ -88,6 +89,7 @@ static const struct TioRun {
 } tio_runs[] = {
     { 0xd0000000, 2, 0x2000, ROW_LINK },
     { 0xd0000048, 2, 0x2000, ROW_PORT_STATUS },
+    { 0xd0000010, 2, 0x2000, ROW_NI_RESET_EN },
     /* Link-quality words of each port, and the controller's status word. */
     { 0xd0001040, 4, 0x10, ROW_FLOW },
     { 0xd0003040, 4, 0x10, ROW_FLOW },
@@ -158,6 +160,7 @@ struct SGITIOState {
     uint64_t node_id;
     uint64_t lock;
     uint64_t port_status[2];
+    uint64_t ni_reset_en[2];
     uint64_t slot_target[TIO_SLOTS];
     uint64_t slot_in_use[TIO_SLOTS];
     uint64_t itte[TIO_SLOTS];
@@ -305,6 +308,8 @@ static uint64_t *tio_row_word(SGITIOState *s, TioRow row, unsigned i)
     switch (row) {
     case ROW_PORT_STATUS:
         return &s->port_status[i];
+    case ROW_NI_RESET_EN:
+        return &s->ni_reset_en[i];
     case ROW_SLOT_TARGET:
         return &s->slot_target[i];
     case ROW_SLOT_IN_USE:
@@ -757,6 +762,8 @@ static void tio_reset_hold(Object *obj, ResetType type)
 
     s->lock = 0;
     memset(s->port_status, 0, sizeof(s->port_status));
+    /* The SHub twin's reset value; the TIO's has no source. */
+    s->ni_reset_en[0] = s->ni_reset_en[1] = 1;
     memset(s->slot_target, 0, sizeof(s->slot_target));
     memset(s->slot_in_use, 0, sizeof(s->slot_in_use));
     memset(s->itte, 0, sizeof(s->itte));
@@ -808,6 +815,7 @@ static const VMStateDescription tio_vmstate = {
         VMSTATE_UINT64(node_id, SGITIOState),
         VMSTATE_UINT64(lock, SGITIOState),
         VMSTATE_UINT64_ARRAY(port_status, SGITIOState, 2),
+        VMSTATE_UINT64_ARRAY(ni_reset_en, SGITIOState, 2),
         VMSTATE_UINT64_ARRAY(slot_target, SGITIOState, TIO_SLOTS),
         VMSTATE_UINT64_ARRAY(slot_in_use, SGITIOState, TIO_SLOTS),
         VMSTATE_UINT64_ARRAY(itte, SGITIOState, TIO_SLOTS),
