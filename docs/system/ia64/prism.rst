@@ -10,8 +10,8 @@ NUMAlink with an XG2N graphics module, whose TIO chip carries a TIOCA bridge
 and the graphics boards. The ``prism`` machine builds a test configuration of
 two modules so that the stock SHub 1 PROM can run to the point where it
 discovers the TIO and attaches the TIOCA. No Prism has been booted on any
-model, no guest runs on it, and the machine does not reach the EFI shell: see
-the observed runs below.
+model and no guest runs on it. Only the last observed run below reaches the
+PROM's EFI shell prompt, on this model.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. Every
@@ -178,14 +178,14 @@ The Prism has no catalogue entry, so the launcher cannot start it.
 Model runs
 ----------
 
-Eight runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
+Nine runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
 order: runs 1 to 4 on builds with ``-smp 2`` and ``-m 4096`` (the XG2N node
-had no processors), runs 5 to 8 with ``-smp 4``, all with the XG2N's code 108
+had no processors), runs 5 to 9 with ``-smp 4``, all with the XG2N's code 108
 (runs 1 to 5 spelled ``l1-type-code=108``, the property's earlier, scalar
-form; runs 6 to 8 ``l1-type-code.0=,l1-type-code.1=108``), with the two
+form; runs 6 to 9 ``l1-type-code.0=,l1-type-code.1=108``), with the two
 flash stores built for two Altix 350 modules, as the functional test
 :ref:`below <prism-functional>` does. Runs 1 to 3 differ in what the TIO
-answers, and run 4 also in the XG2N's L1. None reached ``Shell>``. Runs 1 to 4
+answers, and run 4 also in the XG2N's L1. Runs 1 to 8 did not reach ``Shell>``. Runs 1 to 4
 each ended itself on a
 bus error on an 8-byte store of the PROM's, which the model logs after
 "firmware fatal-error exit: PAL reported a fault" (in a model run): to physical
@@ -296,7 +296,7 @@ got less far and printed neither. Run 4, with the word link and the L1's second
 link, printed "Found 3 objects" with one iochipset, then the headless-node
 line, which is as far as run 1 went, with one iochipset counted for the first
 time. Run 5, with two processors on the XG2N node, did not take that bus error
-and stopped on a TIO read instead (below). No run reached ``Shell>``.
+and stopped on a TIO read instead (below). Runs 1 to 8 did not reach ``Shell>``.
 
 Run 5 changed one thing against run 4: the XG2N node's processor count, 0 to 2
 (the machine's minimum, maximum and default ``-smp`` moved from 2 to 4 with
@@ -385,6 +385,22 @@ granularity; the routine was not identified). What sits at offset
 ``0xd000_2010`` of the TIO's global window, and what the PROM expects it to
 answer, are *unknown*.
 
+Run 9 ran run 8's command on this branch with the commit "hw/ia64/sgi-tio: add
+the NI port reset-enable registers" and the same extra L1 commit, and nothing
+else changed. The TIO now stores the two 8-byte words at ``0xd000_0010`` and
+``0xd000_2010`` (reset 1), and run 8's store of 0 to the second was accepted.
+"Erecting partition fences" printed ``DONE``; the console went on through
+"Checking for disabled components", "4 CPUs on 3 nodes found." and the loads of
+the SAL runtime, Bios Emulator and EFI, then printed the Altix IO topology table
+and the EFI 1.10 boot manager, and its last line is ``Shell>``, 51 seconds into
+the run, where the runner stopped QEMU (in this model run). The run has
+no ``sgi-tio: unsupported`` line. Its 43 ``sgi-pic`` unsupported lines, reads
+at ``0x290`` and ``0x8`` and writes at ``0x20``, ``0x120`` and ``0x200`` to
+``0x218`` of the widget-mmio of both heads, are the first the page records
+(in a model run); no earlier run got as far as the EFI start. That the PROM reaches
+``Shell>`` shows what the PROM needs from this model, not what a real TIO does
+with those registers.
+
 .. _prism-functional:
 
 Functional test
@@ -399,8 +415,8 @@ neither exists. It runs the PROM from reset on the machine, logs how it stopped
 records, without asserting them, the "Found N objects" line, whether
 ``Shell>`` is reached, "ignoring board type" and "Ignoring probe of rev 1 CA
 bus" (no run has reached the attach, so their absence proves nothing yet), the
-other lines named above and the last console line. The acceptance not yet met
-is ``Shell>``: run 4 printed a "Found N objects" line with an iochipset in it.
+other lines named above and the last console line. The acceptance,
+``Shell>``, was met once, by run 9 by hand; the test does not assert it.
 The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store, since the machine has no catalogue
