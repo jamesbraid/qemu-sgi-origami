@@ -4,14 +4,19 @@
 import importlib.util
 import os
 import runpy
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
 
 SOURCE = Path(__file__).resolve().parents[1]
 provision = runpy.run_path(str(SOURCE / 'scripts/ci/provision-sgi-test-assets.py'))
 find_test_module = provision['find_test_module']
 selected_assets = provision['selected_assets']
+fetch = provision['fetch']
 
 
 class FindTestModuleTests(unittest.TestCase):
@@ -46,6 +51,26 @@ class FindTestModuleTests(unittest.TestCase):
 
     def test_missing_module(self):
         self.assertIsNone(find_test_module(self.tree(), 'nothing'))
+
+
+class FetchTests(unittest.TestCase):
+    def test_http_error_names_the_url(self):
+        def missing(request, timeout):
+            raise HTTPError(request.full_url, 404, 'Not Found', {}, None)
+
+        digest = 'a' * 64
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.dict(fetch.__globals__, urlopen=missing), \
+                contextlib.redirect_stderr(stderr), \
+                self.assertRaises(HTTPError):
+            fetch('functional/fuel/client.qcow2', digest, Path(root), 'token',
+                  'https://forge.example/api/packages/ci/generic')
+        self.assertIn('HTTP 404', stderr.getvalue())
+        self.assertIn('https://forge.example/api/packages/ci/generic/'
+                      f'functional-fuel/{digest}/client.qcow2',
+                      stderr.getvalue())
+        self.assertNotIn('token', stderr.getvalue())
 
 
 @unittest.skipUnless(importlib.util.find_spec('pycotap'),
