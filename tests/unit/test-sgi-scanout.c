@@ -28,6 +28,16 @@ void cpus_set_virtual_clock(int64_t new_time)
     virtual_ns = new_time;
 }
 
+/* The vsync pin: raises are counted, as the pulse's level is back at once. */
+static unsigned vsync_raises;
+static int fake_irq;
+
+void qemu_set_irq(qemu_irq irq, int level)
+{
+    g_assert(irq == (qemu_irq)&fake_irq);
+    vsync_raises += level;
+}
+
 typedef struct Update {
     int y, h;
 } Update;
@@ -145,7 +155,7 @@ void cursor_unref(QEMUCursor *c)
 
 typedef struct Head {
     SGIScanout scanout;
-    unsigned resolved[1024];    /* resolve_row() calls per line */
+    unsigned resolved[2048];    /* resolve_row() calls per line */
     GString *events;            /* swaps and retraces, in order */
 } Head;
 
@@ -195,6 +205,14 @@ static const SGIScanoutMode mgras_1280x1024_60 = {
     .clock_hz = 107250000,
 };
 
+/* 1080i: 1125 lines of 2200 clocks at 74.25 MHz, two fields of 16.67 ms. */
+static const SGIScanoutMode hd_1080i = {
+    .width = 1920, .height = 1080,
+    .frame_clocks = 2200 * 1125,
+    .clock_hz = 74250000,
+    .fields = 2, .lines = 1125,
+};
+
 static Head *head_new(bool composite)
 {
     Head *h = g_new0(Head, 1);
@@ -203,6 +221,8 @@ static Head *head_new(bool composite)
     h->events = g_string_new("");
     h->scanout.composite_cursor = composite;
     sgi_scanout_init(&h->scanout, NULL, &head_ops, h);
+    h->scanout.vsync = (qemu_irq)&fake_irq;
+    vsync_raises = 0;
     return h;
 }
 
@@ -283,6 +303,135 @@ static void test_retrace_period(void)
         .width = 8, .height = 8, .frame_clocks = 1000, .clock_hz = 1000000,
     });
     g_assert_true(timer_pending(s->retrace_timer));
+    head_free(h);
+}
+
+
+/* Two fields retrace twice a frame, the pin pulsing at each. */
+static void test_field_retrace(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+
+    virtual_ns = 5000;
+    sgi_scanout_set_mode(s, &hd_1080i);
+    /* 2475000 clocks at 74.25 MHz is 33.33 ms: 16666666.67 ns a field. */
+    g_assert_cmpint(sgi_scanout_retrace_time(s, 1), ==, 5000 + 16666666);
+    g_assert_cmpint(sgi_scanout_retrace_time(s, 2), ==, 5000 + 33333333);
+    g_assert_cmpint(sgi_scanout_retrace_time(s, 6000), ==,
+                    5000 + 100000000000ll);
+    run_to(5000 + 16666665);
+    g_assert_cmpuint(s->frames, ==, 0);
+    run_to(5000 + 16666666);
+    g_assert_cmpuint(s->frames, ==, 1);
+    run_to(5000 + 33333333);
+    g_assert_cmpstr(h->events->str, ==, "retrace:1 retrace:2 ");
+    g_assert_cmpuint(vsync_raises, ==, 2);
+    g_assert_cmpint(timer_expire_time_ns(s->retrace_timer), ==,
+                    sgi_scanout_retrace_time(s, 3));
+
+    /* One field is a frame: the same mode unlaced retraces at half the rate. */
+    sgi_scanout_set_mode(s, &(SGIScanoutMode) {
+        .width = 1920, .height = 1080, .frame_clocks = 2200 * 1125,
+        .clock_hz = 74250000, .fields = 1, .lines = 1125,
+    });
+    g_assert_cmpint(sgi_scanout_retrace_time(s, 1) - s->epoch, ==, 33333333);
+
+    /* More fields than a format has, or a field too short to arm. */
+    sgi_scanout_set_mode(s, &(SGIScanoutMode) {
+        .width = 8, .height = 8, .frame_clocks = 1000, .clock_hz = 1000,
+        .fields = SGI_SCANOUT_MAX_FIELDS + 1,
+    });
+    g_assert_cmpint(sgi_scanout_retrace_time(s, 1), ==, -1);
+    sgi_scanout_set_mode(s, &(SGIScanoutMode) {
+        .width = 8, .height = 8, .frame_clocks = 1000, .clock_hz = 1000000,
+        .fields = 2,
+    });
+    g_assert_false(timer_pending(s->retrace_timer));
+    sgi_scanout_set_mode(s, &(SGIScanoutMode) {
+        .width = 8, .height = 8, .frame_clocks = 2000, .clock_hz = 1000000,
+        .fields = 2,
+    });
+    g_assert_true(timer_pending(s->retrace_timer));
+    head_free(h);
+}
+
+/* The beam depends on the time asked, not on what the timer has run. */
+static void test_beam(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    SGIScanoutBeam b;
+
+    virtual_ns = 1000;
+    sgi_scanout_set_mode(s, &hd_1080i);
+    g_assert_false(sgi_scanout_beam(s, 999, &b));
+    g_assert_true(sgi_scanout_beam(s, 1000, &b));
+    g_assert_cmpuint(b.retrace, ==, 0);
+    g_assert_cmpint(b.vsync_ns, ==, 1000);
+    g_assert_cmpuint(b.field, ==, 0);
+    g_assert_cmpint(b.line, ==, 0);
+
+    /* 10 ms is 742500 clocks: line 337 of the field. */
+    g_assert_true(sgi_scanout_beam(s, 1000 + 10000000, &b));
+    g_assert_cmpint(b.line, ==, 337);
+    /* The timer has not run, and the answer is the same as if it had. */
+    g_assert_cmpuint(s->frames, ==, 0);
+    g_assert_true(sgi_scanout_beam(s, 1000 + 16666665, &b));
+    g_assert_cmpuint(b.retrace, ==, 0);
+    g_assert_cmpint(b.line, ==, 562);
+
+    /* The second field starts at retrace 1; the third is a frame start. */
+    g_assert_true(sgi_scanout_beam(s, 1000 + 16666666, &b));
+    g_assert_cmpuint(b.retrace, ==, 1);
+    g_assert_cmpuint(b.field, ==, 1);
+    g_assert_cmpint(b.vsync_ns, ==, 1000 + 16666666);
+    g_assert_cmpint(b.line, ==, 0);
+    g_assert_true(sgi_scanout_beam(s, 1000 + 33333334, &b));
+    g_assert_cmpuint(b.retrace, ==, 2);
+    g_assert_cmpuint(b.field, ==, 0);
+    /* Far out, exact where a float would not be. */
+    g_assert_true(sgi_scanout_beam(
+        s, sgi_scanout_retrace_time(s, 10000000001ull), &b));
+    g_assert_cmpuint(b.retrace, ==, 10000000001ull);
+    g_assert_cmpuint(b.field, ==, 1);
+    g_assert_true(sgi_scanout_beam(s,
+                      sgi_scanout_retrace_time(s, 10000000001ull) - 1, &b));
+    g_assert_cmpuint(b.retrace, ==, 10000000000ull);
+
+    /* No line count in the mode: the retrace, and no line. */
+    sgi_scanout_set_mode(s, &mgras_1280x1024_60);
+    g_assert_true(sgi_scanout_beam(s, s->epoch + 20000000, &b));
+    g_assert_cmpuint(b.retrace, ==, 1);
+    g_assert_cmpint(b.line, ==, -1);
+    /* No clock: no beam. */
+    sgi_scanout_set_mode(s, &(SGIScanoutMode) { .width = 8, .height = 8 });
+    g_assert_false(sgi_scanout_beam(s, s->epoch + 1, &b));
+    head_free(h);
+}
+
+GPtrArray *test_pin_names;
+
+/* Head 0's vsync pin is "sgi-vsync"; a later head's is numbered, not a clash. */
+static void test_vsync_pin_names(void)
+{
+    static int fake_dev;
+    SGIScanout a = { 0 }, b = { 0 }, c = { 0 };
+    Head *h = head_new(false);
+
+    test_pin_names = g_ptr_array_new_with_free_func(g_free);
+    sgi_scanout_init_head(&a, (DeviceState *)&fake_dev, 0, &head_ops, h);
+    sgi_scanout_init_head(&b, (DeviceState *)&fake_dev, 1, &head_ops, h);
+    sgi_scanout_init_head(&c, (DeviceState *)&fake_dev, 7, &head_ops, h);
+    g_assert_cmpuint(test_pin_names->len, ==, 3);
+    g_assert_cmpstr(g_ptr_array_index(test_pin_names, 0), ==, "sgi-vsync");
+    g_assert_cmpstr(g_ptr_array_index(test_pin_names, 1), ==, "sgi-vsync-1");
+    g_assert_cmpstr(g_ptr_array_index(test_pin_names, 2), ==, "sgi-vsync-7");
+    sgi_scanout_cleanup(&a);
+    sgi_scanout_cleanup(&b);
+    sgi_scanout_cleanup(&c);
+    g_ptr_array_free(test_pin_names, true);
+    test_pin_names = NULL;
     head_free(h);
 }
 
@@ -728,7 +877,7 @@ static const VMStateDescription vmstate_test_head = {
  * scanout resizes to the saved mode, repaints everything and re-arms at
  * the next retrace of the saved phase.
  */
-static void test_migration(void)
+static void migration_case(const SGIScanoutMode *mode)
 {
     Head *h = head_new(false);
     TestHead src = { .reg = 1 }, dst = { 0 };
@@ -741,7 +890,7 @@ static void test_migration(void)
 
     sgi_scanout_init(s, NULL, &head_ops, h);
     virtual_ns = 100;
-    sgi_scanout_set_mode(s, &mgras_1280x1024_60);
+    sgi_scanout_set_mode(s, mode);
     run_to(sgi_scanout_retrace_time(s, 3));
     sgi_scanout_queue_swap(s, 7, 0x77);
     sgi_scanout_cursor_define(s, 1, 1, 0, 0, image);
@@ -777,19 +926,33 @@ static void test_migration(void)
     object_unref(OBJECT(bioc));
 
     g_assert_cmpuint(dst.reg, ==, 1);
-    g_assert_cmpuint(dst.scanout.mode.width, ==, 1280);
-    g_assert_cmpuint(dst.scanout.frame_width, ==, 1280);
+    g_assert_cmpuint(dst.scanout.mode.width, ==, mode->width);
+    g_assert_cmpuint(dst.scanout.mode.fields, ==, mode->fields);
+    g_assert_cmpuint(dst.scanout.mode.lines, ==, mode->lines);
+    g_assert_cmpuint(dst.scanout.frame_width, ==, mode->width);
     g_assert_cmpuint(dst.scanout.frames, ==, 3);
     g_assert_cmpuint(dst.scanout.swap_count, ==, 1);
     g_assert_cmpint(timer_expire_time_ns(dst.scanout.retrace_timer), ==,
                     next);
-    g_assert_cmpint(find_first_zero_bit(dst.scanout.dirty, 1024), ==, 1024);
+    g_assert_cmpint(find_first_zero_bit(dst.scanout.dirty, mode->height), ==,
+                    mode->height);
     g_assert_cmpint(con.cursor_calls, ==, 1);
     g_assert_cmpint(con.mouse_x, ==, 10);
     g_assert_true(con.mouse_on);
 
     sgi_scanout_cleanup(&dst.scanout);
     head_free(h);
+}
+
+static void test_migration(void)
+{
+    migration_case(&mgras_1280x1024_60);
+}
+
+/* Fields and lines travel in a subsection; a mode without them sends none. */
+static void test_migration_fields(void)
+{
+    migration_case(&hd_1080i);
 }
 
 int main(int argc, char **argv)
@@ -799,6 +962,9 @@ int main(int argc, char **argv)
     qemu_init_clocks(NULL);
     qemu_clock_enable(QEMU_CLOCK_VIRTUAL, true);
     g_test_add_func("/sgi-scanout/retrace-period", test_retrace_period);
+    g_test_add_func("/sgi-scanout/field-retrace", test_field_retrace);
+    g_test_add_func("/sgi-scanout/beam", test_beam);
+    g_test_add_func("/sgi-scanout/vsync-pin-names", test_vsync_pin_names);
     g_test_add_func("/sgi-scanout/swaps", test_swaps);
     g_test_add_func("/sgi-scanout/set-next-retrace", test_set_next_retrace);
     g_test_add_func("/sgi-scanout/dirty-lines", test_dirty_lines);
@@ -807,5 +973,6 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-scanout/cursor-host", test_cursor_host);
     g_test_add_func("/sgi-scanout/cursor-clamp", test_cursor_clamp);
     g_test_add_func("/sgi-scanout/migration", test_migration);
+    g_test_add_func("/sgi-scanout/migration-fields", test_migration_fields);
     return g_test_run();
 }

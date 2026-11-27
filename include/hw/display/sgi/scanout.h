@@ -10,12 +10,22 @@
  *
  * The retrace period is a parameter the family derives from its own mode
  * tables: frame_clocks clocks of a clock_hz clock per frame, blanking
- * included. Retrace n falls at epoch + n * frame_clocks / clock_hz seconds
- * on QEMU_CLOCK_VIRTUAL, computed from the epoch each time so the phase
- * does not drift by a rounded period per frame. A mode with clock_hz 0 has
- * no retrace. The mode may come from guest-programmed tables, so it is
- * checked: a size past SGI_SCANOUT_MAX_DIM presents nothing, and a period
- * under SGI_SCANOUT_MIN_PERIOD_NS has no retrace, each with a guest error.
+ * included, in `fields` evenly spaced retraces (interlaced and
+ * field-sequential formats have more than one). Retrace n falls at
+ * epoch + n * frame_clocks / (fields * clock_hz) seconds on
+ * QEMU_CLOCK_VIRTUAL, from the epoch each time so the phase does not drift;
+ * retrace 0 and every fields-th after it start a frame. A mode with
+ * clock_hz 0 has no retrace. The mode may come from guest-programmed
+ * tables, so it is checked: a size past SGI_SCANOUT_MAX_DIM presents
+ * nothing, and timing the retrace cannot run has none, each with a guest
+ * error.
+ *
+ * Timing and pixels are independent. The retrace runs with nothing looking
+ * at the picture, and lines are resolved only for a console update or a
+ * display-shm sample. After a retrace's swap and family hook the device's
+ * "sgi-vsync" output pulses ("sgi-vsync-N" for head N).
+ * sgi_scanout_beam() gives the line counter and the last edge's stamp as
+ * functions of the mode, the epoch and the time asked.
  *
  * A swap record takes effect at the first retrace after it is queued, one
  * record per retrace, in order: that retrace publishes SWAPPED with the
@@ -44,23 +54,31 @@
 #define HW_DISPLAY_SGI_SCANOUT_H
 
 #include "qemu/timer.h"
+#include "hw/core/irq.h"
 #include "migration/vmstate.h"
 #include "ui/console.h"
 #include "ui/display-shm.h"
 #include "hw/display/sgi/board-memory.h"
 #include "hw/display/sgi/head-ops.h"
+#include "hw/display/sgi/video-timing.h"
 
 #define SGI_CURSOR_MAX 64
 #define SGI_SWAP_MAX 16
 #define SGI_SCANOUT_MAX_DIM 16384
-/* 1 kHz: well above any SGI display's field rate. */
-#define SGI_SCANOUT_MIN_PERIOD_NS 1000000
+#define SGI_SCANOUT_MIN_PERIOD_NS SGI_VIDEO_MIN_PERIOD_NS
+
+#define SGI_SCANOUT_MAX_FIELDS SGI_VIDEO_MAX_FIELDS
 
 typedef struct SGIScanoutMode {
     uint32_t width, height;     /* visible pixels and lines */
     uint64_t frame_clocks;      /* clocks per frame, blanking included */
     uint32_t clock_hz;          /* the clock they count; 0: no retrace */
+    uint32_t fields;            /* retraces per frame; 0 is 1 */
+    uint32_t lines;             /* lines per frame, blanking included; 0: not
+                                   known, so no line counter */
 } SGIScanoutMode;
+
+typedef SGIVideoBeam SGIScanoutBeam;
 
 typedef struct SGISwapRecord {
     uint64_t seq;
@@ -106,6 +124,7 @@ typedef struct SGIScanout {
     const SGIHeadOps *ops;
     void *opaque;
     bool composite_cursor;      /* draw the cursor into the frame */
+    qemu_irq vsync;             /* "sgi-vsync": pulsed at every retrace */
 
     SGIScanoutMode mode;
     uint32_t *frame;            /* width x height of 0x00RRGGBB */
@@ -154,11 +173,21 @@ void sgi_scanout_cleanup(SGIScanout *s);
 
 /* A new mode: new frame, everything dirty, retrace phase restarted now. */
 void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode);
+/* The frame's line count, without restarting the retrace phase. */
+void sgi_scanout_set_lines(SGIScanout *s, uint32_t lines);
 /* Forget swaps and the cursor, repaint, restart the retrace phase. */
 void sgi_scanout_reset(SGIScanout *s);
 
 /* Virtual time of retrace n of the current mode, or -1 with no retrace. */
 int64_t sgi_scanout_retrace_time(const SGIScanout *s, uint64_t n);
+
+/*
+ * The beam at virtual time now_ns, which is not before the epoch: false
+ * with no retrace in the mode. Pure: it reads no timer, so it is exact
+ * for a time between a retrace and the timer running its handler.
+ */
+bool sgi_scanout_beam(const SGIScanout *s, int64_t now_ns,
+                      SGIScanoutBeam *beam);
 
 /*
  * Put the next retrace at virtual time when, with the ones after it a
