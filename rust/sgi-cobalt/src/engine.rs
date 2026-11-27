@@ -1258,6 +1258,21 @@ impl Engine {
         }
     }
 
+    /// The plane Arsenic describes, composed on the GPU into `dst`: see `Gpu3d::compose`.
+    pub fn compose<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        plane: &[u32],
+        dst: &wgpu::Buffer,
+        stride: u32,
+    ) -> Result<Option<(u32, u32)>, String> {
+        self.gpu_settle(mem);
+        match self.gpu.as_mut() {
+            Some(g) => g.compose(mem, plane, dst, stride),
+            None => Ok(None),
+        }
+    }
+
     /// A table entry or descriptor is rewritten: close a batch that reads it.
     fn gpu_table<M: Memory>(&mut self, mem: &mut M, desc: bool, index: usize) {
         if let Some(g) = self.gpu.as_mut().filter(|g| g.uses(desc, index)) {

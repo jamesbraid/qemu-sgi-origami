@@ -265,6 +265,8 @@ struct Shared {
     /// When the engine next looks at a node it waits at, as its last `advance` said.
     deadline: AtomicU64,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Arsenic's plane as the shell last described it (`plane_word` in the Arsenic crate), for head 0.
+    plane: Mutex<Option<Vec<u32>>>,
 }
 
 impl Shared {
@@ -393,6 +395,7 @@ impl Cobalt {
             late_fail: Mutex::new(None),
             deadline: AtomicU64::new(NONE),
             notify,
+            plane: Mutex::new(None),
         });
         let sync_cpu = hooks.and_then(|h| Some((h.sync?, h.user)));
         let thread = hooks.map(|hooks| {
@@ -483,6 +486,21 @@ impl Cobalt {
             });
         }
         None
+    }
+
+    /// Frames the GPU has composed for a display, or None when there is no GPU back end.
+    pub fn gpu_composed(&mut self) -> Option<u64> {
+        self.sync();
+        #[cfg(feature = "gpu")]
+        if let Some(g) = lock(&self.sh.eng).engine().gpu.as_ref() {
+            return Some(g.stats.composed);
+        }
+        None
+    }
+
+    /// The plane of head 0 the shell reads from Arsenic's registers; `None` for no plane.
+    pub fn set_plane(&mut self, words: Option<&[u32]>) {
+        *lock(&self.sh.plane) = words.map(<[u32]>::to_vec);
     }
 
     /// The CPU's access to buffer `id` through its window: see `CobaltEngine::aperture`.
@@ -602,6 +620,52 @@ impl BoardEngine for Cobalt {
 
     fn events_waiting(&self) -> Option<Arc<AtomicBool>> {
         Some(self.waiting.clone())
+    }
+
+    /// Arsenic's picture; `scanout` and `lend_frame` stay with the CPU's compose in Arsenic.
+    fn heads(&self) -> u32 {
+        1
+    }
+
+    fn frame_size(&self, head: u32) -> Option<(u32, u32)> {
+        let plane = lock(&self.sh.plane);
+        let p = plane.as_ref().filter(|_| head == 0)?;
+        (p.len() > 1).then(|| (p[0], p[1]))
+    }
+
+    /// The plane the shell last set, composed into `dst` on the GPU; `None` where
+    /// there is no GPU back end or plane, or the CPU's scan-out has to draw it.
+    fn compose_into(
+        &mut self,
+        head: u32,
+        dst: &dyn std::any::Any,
+        stride_words: u32,
+    ) -> Result<Option<(u32, u32)>, Fault> {
+        #[cfg(feature = "gpu")]
+        {
+            let (Some(plane), None, 0) = (lock(&self.sh.plane).clone(), self.faulted(), head)
+            else {
+                return Ok(None);
+            };
+            let dst = match (
+                dst.downcast_ref::<wgpu::Buffer>(),
+                dst.downcast_ref::<Arc<wgpu::Buffer>>(),
+            ) {
+                (Some(b), _) => b,
+                (_, Some(b)) => b,
+                _ => return Err(Fault("the destination is not a wgpu buffer".into())),
+            };
+            self.sync();
+            let mut eng = lock(&self.sh.eng);
+            let r = eng.compose(&plane, dst, stride_words);
+            self.sh.publish(&eng);
+            return r.map_err(Fault);
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = (head, dst, stride_words);
+            Ok(None)
+        }
     }
 
     fn observe(&mut self, _region: &()) -> Result<(), Fault> {
@@ -857,6 +921,51 @@ pub unsafe extern "C" fn sgi_cobalt_gpu_stats(
             match (e.gpu_stats(), out.is_null()) {
                 (Some(s), false) => {
                     *out = s;
+                    IRIS_ENGINE_OK
+                }
+                _ => IRIS_ENGINE_ERROR,
+            }
+        })
+    }
+}
+
+/// Tell the engine the plane Arsenic's registers describe now (`n` words, `plane` in the Arsenic crate),
+/// or, with NULL, that there is none: head 0's `compose_into` draws it. ERROR on a short plane.
+///
+/// # Safety
+/// `h` is a live Cobalt handle and `words` points to `n` words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_set_plane(
+    h: *mut IrisEngine,
+    words: *const u32,
+    n: usize,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            if words.is_null() {
+                e.set_plane(None);
+                return IRIS_ENGINE_OK;
+            }
+            if n < 2 {
+                return IRIS_ENGINE_ERROR;
+            }
+            e.set_plane(Some(std::slice::from_raw_parts(words, n)));
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// Frames the GPU back end has composed for a display so far. ERROR where there is no GPU back end.
+///
+/// # Safety
+/// `h` is a live Cobalt handle and `out` points to a `uint64_t`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_gpu_composed(h: *mut IrisEngine, out: *mut u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            match (e.gpu_composed(), out.is_null()) {
+                (Some(n), false) => {
+                    *out = n;
                     IRIS_ENGINE_OK
                 }
                 _ => IRIS_ENGINE_ERROR,

@@ -107,6 +107,19 @@ int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
  */
 int sgi_cobalt_gpu_stats(IrisEngine *h, IrisCobaltGpuStats *out);
 
+/*
+ * Tell the engine the plane Arsenic's registers describe now (n words, plane
+ * in the Arsenic crate), or, with NULL, that there is none: head 0's
+ * compose_into draws it. ERROR on a short plane.
+ */
+int sgi_cobalt_set_plane(IrisEngine *h, const uint32_t *words, size_t n);
+
+/*
+ * Frames the GPU back end has composed for a display so far. ERROR where
+ * there is no GPU back end.
+ */
+int sgi_cobalt_gpu_composed(IrisEngine *h, uint64_t *out);
+
 #ifdef __cplusplus
 }
 #endif

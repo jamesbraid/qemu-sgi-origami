@@ -12,6 +12,9 @@ mod batch;
 mod frag_tests;
 mod pool;
 mod raster;
+mod scanout;
+#[cfg(test)]
+mod scanout_tests;
 #[cfg(test)]
 mod tests;
 mod tex;
@@ -147,6 +150,8 @@ pub struct Stats {
     /// Stale pool pages found unchanged, so not uploaded again.
     pub reused: u64,
     pub written_back: u64,
+    /// Frames composed for a display.
+    pub composed: u64,
 }
 
 pub struct Gpu3d {
@@ -174,6 +179,9 @@ pub struct Gpu3d {
     slot: Option<(Slot, u32)>,
     /// The device failed: the CPU draws from now on.
     failed: bool,
+    scanout: Option<scanout::Kernel>,
+    /// A piece of the scan-out kernel's text to replace, for the test that a changed one is caught.
+    scan_patch: Option<(String, String)>,
     pub stats: Stats,
     pub(crate) adapter: String,
 }
@@ -234,6 +242,8 @@ impl Gpu3d {
             tex_reads: None,
             slot: None,
             failed: false,
+            scanout: None,
+            scan_patch: None,
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
@@ -478,13 +488,7 @@ impl Gpu3d {
     }
 
     fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
-        match self.cpu_writes.take() {
-            Changes::All => self.pool.stale_all(),
-            Changes::Pages(p) => p.into_iter().for_each(|p| self.pool.stale(p)),
-        }
-        for pfn in self.writes.drain() {
-            self.pool.stale(pfn);
-        }
+        self.refresh();
         let mut needed: Vec<u64> = self.needed.iter().copied().collect();
         needed.sort_unstable();
         let (loaded, reused) = self.pool.load(mem, &needed)?;
