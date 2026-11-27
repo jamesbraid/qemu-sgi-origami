@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  * SGI Visual Workstation 320 and 540.
  *
- * See docs/system/i386/sgi/visual-workstation.rst. Video in and out and IEEE
- * 1394 have registers only.
+ * See docs/system/i386/sgi/visual-workstation.rst. IEEE 1394 has registers
+ * only; video in and out add a field timer and interrupts.
  */
 
 #include "qemu/osdep.h"
@@ -500,6 +500,11 @@ static void visws_init(MachineState *machine)
     }
     visws_mmio_map_ex(s, SYS_BUS_DEVICE(video), SGI_VIDEO_IO_MMIO_PAIRS,
                       SGI_VIDEO_IO_PAIRS_BASE, 1, false);
+    for (unsigned i = 0; i < SGI_VIDEO_IO_CHANNELS; i++) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(video), i,
+                           visws_cobalt_line(s, cobalt,
+                                             SGI_VIDEO_IO_LINE + i));
+    }
     object_property_add_child(OBJECT(machine), "jack", OBJECT(jack));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(jack), &error_fatal);
     visws_mmio_map(s, SYS_BUS_DEVICE(jack), 0, SGI_JACK_BASE);

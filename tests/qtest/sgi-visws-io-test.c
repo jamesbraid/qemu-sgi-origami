@@ -6,6 +6,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-migrate.h"
 
 #define VIDEO(n) (0xf8000000ULL + (n) * 0x1000000ULL)
 #define PAIR(n) (0xff001340ULL + (n) * 8)
@@ -45,7 +46,7 @@ static void video_registers(const void *machine)
     /* The global sync word is in the first window; the driver stores it. */
     qtest_writel(qts, VIDEO(0) + 0x88, 0xe79);
     g_assert_cmphex(qtest_readl(qts, VIDEO(0) + 0x88), ==, 0xe79);
-    /* Nothing sets a status bit, so a read is always zero. */
+    /* A stopped channel sets no status bit, and a write to it is dropped. */
     qtest_writel(qts, VIDEO(2) + 0x08, 0xffffffff);
     g_assert_cmphex(qtest_readl(qts, VIDEO(2) + 0x08), ==, 0);
     /* Past register 0x11 nothing is decoded. */
@@ -85,13 +86,147 @@ static void video_pairs(const void *machine)
     qtest_quit(qts);
 }
 
+#define FIELD_NS 16683333LL
+#define ST_FIELD 2u
+
+/* A started channel raises its Cobalt entry each field until status is read. */
+static void video_fields(const void *machine)
+{
+    QTestState *qts = start(machine);
+    uint32_t stamp;
+
+    qtest_irq_intercept_in(qts, "/machine/cobalt");
+    for (unsigned n = 0; n < 4; n++) {
+        qtest_writel(qts, VIDEO(n) + 0x00, n < 2 ? 3 : 0x1003);
+    }
+    qtest_clock_step(qts, FIELD_NS - 1000);
+    for (unsigned n = 0; n < 4; n++) {
+        g_assert_false(qtest_get_irq(qts, 16 + n));
+    }
+    qtest_clock_step(qts, 2000);
+    for (unsigned n = 0; n < 4; n++) {
+        g_assert_true(qtest_get_irq(qts, 16 + n));
+        /* The pairs run inputs first. */
+        g_assert_cmpuint(qtest_readl(qts, PAIR((n + 2) % 4) + 4), ==, 2);
+        stamp = qtest_readl(qts, PAIR((n + 2) % 4));
+        g_assert_cmpuint(stamp, >=, FIELD_NS / 1000 - 1);
+        g_assert_cmpuint(stamp, <=, FIELD_NS / 1000 + 2);
+        g_assert_cmphex(qtest_readl(qts, VIDEO(n) + 0x08) & ST_FIELD, ==,
+                        ST_FIELD);
+        g_assert_false(qtest_get_irq(qts, 16 + n));
+        g_assert_cmphex(qtest_readl(qts, VIDEO(n) + 0x08), ==, 0);
+    }
+    /* Stop: no more fields and the line stays low. */
+    qtest_writel(qts, VIDEO(2), 0);
+    qtest_clock_step(qts, 3 * FIELD_NS);
+    g_assert_false(qtest_get_irq(qts, 18));
+    g_assert_cmphex(qtest_readl(qts, VIDEO(2) + 0x08), ==, 0);
+    g_assert_true(qtest_get_irq(qts, 16));
+    qtest_quit(qts);
+}
+
+/* The pointer the driver writes names the field, and the engine takes it. */
+static void video_field_parity(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    qtest_writel(qts, VIDEO(3) + 0x00, 0x1003);
+    qtest_writel(qts, VIDEO(3) + 0x18, 0x2000 | 4 | 2 | 1);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 0x18) & 4, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 0x08), ==,
+                    ST_FIELD | 1u << 17);
+    /* With none pending the parity alternates. */
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 0x08), ==, ST_FIELD);
+    qtest_quit(qts);
+}
+
+static void video_in_service_latch(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    qtest_irq_intercept_in(qts, "/machine/cobalt");
+    qtest_writel(qts, VIDEO(3), 0x1003);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    g_assert_true(qtest_get_irq(qts, 19));
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 8), ==, ST_FIELD);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_false(qtest_get_irq(qts, 19));
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 8), !=, 0);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 8), ==, 0);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_true(qtest_get_irq(qts, 19));
+    qtest_quit(qts);
+}
+
+/* A monitor read of status shows it and leaves the line and the bits alone. */
+static void video_debug_read(const void *machine)
+{
+    QTestState *qts = start(machine);
+    g_autofree char *out = NULL;
+
+    qtest_irq_intercept_in(qts, "/machine/cobalt");
+    qtest_writel(qts, VIDEO(3), 0x1003);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    out = qtest_hmp(qts, "x/1wx 0xfb000008");
+    g_assert_nonnull(strstr(out, "00000002"));
+    g_assert_true(qtest_get_irq(qts, 19));
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_true(qtest_get_irq(qts, 19));
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 8), ==, ST_FIELD | 1u << 17);
+    qtest_quit(qts);
+}
+
+static void video_migrate(const void *machine)
+{
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("visws-video-XXXXXX", &error);
+    g_autofree char *uri = NULL;
+    QTestState *from, *to;
+
+    g_assert_no_error(error);
+    uri = g_strdup_printf("unix:%s/migration.sock", dir);
+    from = qtest_initf("-machine %s -nic none", (const char *)machine);
+    to = qtest_initf("-machine %s -nic none -incoming defer",
+                     (const char *)machine);
+    qtest_irq_intercept_in(from, "/machine/cobalt");
+    qtest_irq_intercept_in(to, "/machine/cobalt");
+    qtest_writel(from, VIDEO(3), 0x1003);
+    qtest_clock_step(from, FIELD_NS + 1000);
+    g_assert_true(qtest_get_irq(from, 19));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_true(qtest_get_irq(to, 19));
+    qtest_clock_step(to, FIELD_NS);
+    g_assert_true(qtest_get_irq(to, 19));
+    g_assert_cmphex(qtest_readl(to, VIDEO(3) + 8), ==, ST_FIELD | 1u << 17);
+    g_assert_cmpuint(qtest_readl(to, PAIR(1) + 4), ==, 5);
+    g_assert_false(qtest_get_irq(to, 19));
+    qtest_writel(to, VIDEO(3), 0);
+    qtest_clock_step(to, 3 * FIELD_NS);
+    g_assert_false(qtest_get_irq(to, 19));
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(dir);
+}
+
 static void video_reset(const void *machine)
 {
     QTestState *qts = start(machine);
 
     qtest_writel(qts, VIDEO(3) + 0x18, 0x1234);
     qtest_writel(qts, PAIR(3), 0x55);
+    qtest_irq_intercept_in(qts, "/machine/cobalt");
+    qtest_writel(qts, VIDEO(0), 3);
+    qtest_clock_step(qts, 2 * FIELD_NS);
+    g_assert_true(qtest_get_irq(qts, 16));
     qtest_system_reset(qts);
+    g_assert_false(qtest_get_irq(qts, 16));
+    qtest_clock_step(qts, 2 * FIELD_NS);
+    g_assert_false(qtest_get_irq(qts, 16));
     g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 0x18), ==, 0);
     g_assert_cmphex(qtest_readl(qts, PAIR(3)), ==, 0);
     qtest_quit(qts);
@@ -251,6 +386,11 @@ int main(int argc, char **argv)
     add("video-registers", video_registers);
     add("video-byte-lanes", video_byte_lanes);
     add("video-pairs", video_pairs);
+    add("video-fields", video_fields);
+    add("video-field-parity", video_field_parity);
+    add("video-in-service-latch", video_in_service_latch);
+    add("video-debug-read", video_debug_read);
+    add("video-migrate", video_migrate);
     add("video-reset", video_reset);
     add("jack-status-idle", jack_status_idle);
     add("jack-chips", jack_chips);
