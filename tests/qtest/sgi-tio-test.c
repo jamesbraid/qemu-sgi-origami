@@ -36,6 +36,8 @@
 #define LOCK_STATUS     0x901d0188ULL
 #define LINK            0xd0000000ULL
 #define PORT_STATUS     0xd0000048ULL
+#define FLOW            0xd0001040ULL
+#define L1_STATUS       0x90038080ULL
 #define SLOT_TARGET     0x90001080ULL
 #define SLOT_TRIGGER    0x90001000ULL
 #define STATUS_WORD     0x90010000ULL
@@ -272,13 +274,21 @@ static void test_link_status(void)
     g_assert_false(vec_request(qts, 0, LINK, true, 0, NULL));
     g_assert_cmpuint(refusals(), ==, 1);
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
+    g_assert_cmphex(vec_rd(qts, FLOW + 0x30), ==, 0x10000);
+    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0);
+    g_assert_false(vec_request(qts, 0, FLOW, true, 0, NULL));
     qtest_quit(qts);
 
     /* A down cable on port 1 only; port 0 carries the requests. */
     qts = start(",peer=1", NULL);
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE) & 0xf, ==, 9);
+    for (unsigned k = 0; k < 4; k++) {
+        g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE + 0x10 * k), ==,
+                        0x10000);
+    }
     cable_down(qts, "/machine/cable2", true);
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE), ==, 0);
+    g_assert_cmphex(vec_rd(qts, FLOW + PORT_STRIDE), ==, 0);
     g_assert_cmphex(vec_rd(qts, LINK) & 0xf, ==, 9);
     cable_down(qts, "/machine/cable2", false);
     g_assert_cmphex(vec_rd(qts, LINK + PORT_STRIDE) & 0xf, ==, 9);
@@ -440,6 +450,11 @@ static void test_refusals(void)
     g_assert_cmphex(v, ==, 0);
     g_assert_cmpuint(log_count("no FPGA port (approximation)"), ==, 1);
     g_assert_cmpuint(refusals(), ==, seen);
+    g_assert_cmpuint(read_at(qts, global(1, L1_STATUS), 8, &v), ==, MEMTX_OK);
+    g_assert_cmphex(v, ==, 0);
+    REFUSED(probe(qts, true, global(1, L1_STATUS), 8, 1, NULL), MEMTX_ERROR);
+    REFUSED(read_at(qts, global(1, L1_STATUS + 8), 8, NULL),
+            MEMTX_DECODE_ERROR);
 #undef REFUSED
     qtest_quit(qts);
 }
