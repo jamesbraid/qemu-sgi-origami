@@ -37,6 +37,8 @@
 #define FLASH_OFFSET 0x7ff800000ULL
 #define FLASH_SIZE (8 * MiB)
 #define FLASH_IMAGE 0x200000
+/* The XG2N is module 1: entry 0 stays empty, as the launcher writes it. */
+#define PRISM_108 "prism,l1-type-code.0=,l1-type-code.1=108"
 /* The node's 16550, one register per 8 bytes. */
 #define UART 0x7fed40000ULL
 #define UART_LSR 0x28
@@ -51,8 +53,8 @@ static QTestState *prism_start(unsigned code, const char *extra)
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u.txt", tmp_dir, log_serial++);
     /* No -smp: the default must already be the four processors. */
-    return qtest_initf("-machine prism,l1-type-code=%u -m 4096 "
-                       "-d unimp,guest_errors -D %s %s", code, log_path,
+    return qtest_initf("-machine prism,l1-type-code.0=,l1-type-code.1=%u "
+                       "-m 4096 -d unimp,guest_errors -D %s %s", code, log_path,
                        extra ? extra : "");
 }
 
@@ -412,10 +414,24 @@ static void test_l1_type_code_refusals(void)
 {
     /* The machine is built outside qtest here, where flashes are needed. */
     expect_startup_error("prism", "", "prism: l1-type-code is required");
+    expect_startup_error("prism,l1-type-code.0=,l1-type-code.1=", "",
+                         "prism: l1-type-code is required");
     /* 99 ('c') is not in the PROM's attach set, so it is refused. */
-    expect_startup_error("prism,l1-type-code=99", "",
+    expect_startup_error("prism,l1-type-code.0=,l1-type-code.1=99", "",
                          "l1-type-code 99 is not accepted; it must be 108 "
                          "('l'), 94 ('^') or 98 ('b')");
+    expect_startup_error("prism,l1-type-code.0=,l1-type-code.1=l", "",
+                         "l1-type-code l is not accepted");
+    /* Only the XG2N's entry is settable: the base module keeps 'O'. */
+    expect_startup_error("prism,l1-type-code.0=108,l1-type-code.1=108", "",
+                         "l1-type-code.0 cannot be set");
+    expect_startup_error("prism,l1-type-code.0=,l1-type-code.1=108,"
+                         "l1-type-code.2=108", "",
+                         "l1-type-code.2 cannot be set");
+    /* The bare spelling is gone: it would give the name a module's meaning. */
+    expect_startup_error("prism,l1-type-code=108", "",
+                         "Invalid parameter type for 'l1-type-code', "
+                         "expected: array");
 }
 
 static void test_refusals(void)
@@ -423,34 +439,34 @@ static void test_refusals(void)
     g_autofree char *f0 = make_flash("one.bin", 0);
     g_autofree char *args = NULL;
 
-    expect_startup_error("prism,l1-type-code=108,nodes=3", "",
+    expect_startup_error(PRISM_108 ",nodes=3", "",
                          "prism: nodes=3 is not supported");
-    expect_startup_error("prism,l1-type-code=108,topology=prism-team", "",
+    expect_startup_error(PRISM_108 ",topology=prism-team", "",
                          "topology 'prism-team' is not supported");
-    expect_startup_error("prism,l1-type-code=108", "-m 2G",
+    expect_startup_error(PRISM_108 "", "-m 2G",
                          "prism: the machine requires exactly 4 GiB RAM");
-    expect_startup_error("prism,l1-type-code=108", "-smp 2",
+    expect_startup_error(PRISM_108 "", "-smp 2",
                          "Invalid SMP CPUs 2");
-    expect_startup_error("prism,l1-type-code=108", "-smp 8",
+    expect_startup_error(PRISM_108 "", "-smp 8",
                          "Invalid SMP CPUs 8");
-    expect_startup_error("prism,l1-type-code=108",
+    expect_startup_error(PRISM_108 "",
                          "-numa node,nodeid=0",
                          "NUMA is not supported by this machine-type");
     args = g_strdup_printf("-kernel %s", stub_bios);
-    expect_startup_error("prism,l1-type-code=108", args,
+    expect_startup_error(PRISM_108 "", args,
                          "prism: direct kernel loading is not supported");
     g_free(args);
     args = g_strdup_printf("-bios %s", stub_bios);
-    expect_startup_error("prism,l1-type-code=108", args,
+    expect_startup_error(PRISM_108 "", args,
                          "prism: -bios is refused; bind node0-flash and "
                          "node1-flash");
     /* A partition is the machine's, 0 on every L1: there is no way to set. */
-    expect_startup_error("prism,l1-type-code=108,partition=1", "",
+    expect_startup_error(PRISM_108 ",partition=1", "",
                          "Property 'prism-machine.partition' not found");
     g_free(args);
     args = g_strdup_printf("-blockdev driver=file,filename=%s,node-name=f0 "
                            "-machine node0-flash=f0", f0);
-    expect_startup_error("prism,l1-type-code=108", args,
+    expect_startup_error(PRISM_108 "", args,
                          "prism: 1 of 2 boot flashes are bound");
     g_unlink(f0);
 }
