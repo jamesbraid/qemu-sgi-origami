@@ -584,6 +584,10 @@ static void test_sgi_swap_on_idle_engine(void)
     for (unsigned i = 0; i < 10 && cpu_frames(qts) == composed; i++) {
         qtest_clock_step(qts, 20000000);
     }
+    /* The compose runs on a pool thread. */
+    for (unsigned i = 0; i < 500 && cpu_frames(qts) == composed; i++) {
+        g_usleep(10000);
+    }
     g_assert_cmpuint(cpu_frames(qts), >, composed);
     v_close(v);
     qtest_quit(qts);
@@ -844,6 +848,164 @@ static void test_sgi_vpro_busy_timer_stops(void)
     qtest_quit(qts);
 }
 
+static void qom_set_u32(QTestState *qts, const char *prop, uint32_t value)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': %s, 'value': %u}}", VPRO_PATH, prop, value);
+}
+
+static bool qom_bool(QTestState *qts, const char *prop)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': %s}}", VPRO_PATH, prop);
+    bool value = qdict_get_bool(rsp, "return");
+
+    qobject_unref(rsp);
+    return value;
+}
+
+/* A running board with a viewer that has its first frame, nothing held. */
+static Viewer *start_running(QTestState *qts, Seen *seen)
+{
+    Viewer *v = open_sgi();
+    VFrame f;
+
+    display_identity(qts);
+    g_assert_true(fresh(v, SGI_HEAD, 0, &f));
+    seen->serial = f.serial;
+    v_release(v, &f);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    return v;
+}
+
+/* A slow compose runs off the main loop: a read answers while it is out. */
+static void test_sgi_vpro_sample_leaves_main_loop(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    VFrame f;
+    int64_t t0;
+
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 2000);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300000);
+    t0 = g_get_monotonic_time();
+    qtest_readl(qts, VPRO_SHORT + 0x1064);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000000);
+    g_assert_false(v_frame(v, &f, V_QUIET_MS));
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/*
+ * A store during a compose marks the picture, and the compose's own resolve
+ * clears the marks: the picture must not be left stale with nothing to wake it.
+ */
+static void test_sgi_vpro_store_during_compose_wakes(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    VFrame f;
+    uint64_t composed;
+
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    composed = cpu_frames(qts);
+    qom_set_u32(qts, "x-test-mark-in-compose", 1);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    seen.serial = f.serial;
+    v_release(v, &f);
+    g_assert_false(qom_bool(qts, "x-test-lost-wake"));
+    /* And the store's picture is composed too. */
+    for (unsigned i = 0; i < 20 && cpu_frames(qts) < composed + 2; i++) {
+        retrace_frames(qts, v, &seen, 1);
+    }
+    g_assert_cmpuint(cpu_frames(qts), >=, composed + 2);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A board busy as the compose began and idle by its end is still watched. */
+static void test_sgi_vpro_idle_during_compose_is_watched(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    uint64_t composed;
+
+    hold_slice(qts, 500);
+    qtest_writel(qts, VPRO_SHORT + ODSY_FIFO, 0);
+    g_usleep(100000);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 1500);
+    composed = cpu_frames(qts);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    /* The compose ends with the board idle; the store drew nothing to show. */
+    for (unsigned i = 0; i < 500 && cpu_frames(qts) == composed; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmpuint(cpu_frames(qts), >, composed);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 0);
+    qtest_clock_step(qts, 20000000);
+    qtest_clock_step(qts, 20000000);
+    g_assert_cmpuint(qom_u64(qts, "x-test-busy-polls"), >, 0);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A tap's update takes the compose in flight: done when the step returns. */
+static void test_sgi_vpro_tap_takes_compose(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    uint64_t composed;
+    VFrame f;
+
+    /* The delay first: the mark of the pixel may start the compose itself. */
+    qom_set_u32(qts, "x-test-compose-delay-ms", 800);
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    tap_on(qts);
+    composed = cpu_frames(qts);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_usleep(200000);
+    g_assert_cmpuint(cpu_frames(qts), ==, composed);
+    qtest_clock_step(qts, 20000000);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), >=, 1);
+    g_assert_cmpuint(cpu_frames(qts), >, composed);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* The display pixel getter waits for the compose it asks for. */
+static void test_sgi_vpro_display_pixel(void)
+{
+    QTestState *qts = start_sgi();
+    QDict *rsp;
+
+    display_identity(qts);
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                    "{'path': %s, 'property': 'x-test-display-pixel'}}",
+                    VPRO_PATH);
+    g_assert_cmphex(qdict_get_uint(rsp, "return"), ==, 0x112233);
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
 /* The destination 0x2000 is the screen display_identity() programs. */
 static void dma_to_screen(QTestState *qts, uint32_t x, uint32_t y)
 {
@@ -898,6 +1060,30 @@ static void test_sgi_vpro_dma_upload_is_shown(void)
     }
     g_assert_cmpuint(qom_u64(qts, "x-test-board-writes"), >, before);
     g_assert_cmpuint(seen.lit, >, 0);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A stop with a compose out waits for it and drains the board's writes. */
+static void test_sgi_vpro_stop_takes_compose(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_busy(qts, &seen);
+    uint64_t before;
+
+    /* The upload waits behind the held slice; the compose starts meanwhile. */
+    dma_to_screen(qts, 5, 100);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 2000);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300000);
+    /* The upload runs; its pump is held back by the compose. */
+    hold_slice(qts, 0);
+    g_usleep(500000);
+    before = qom_u64(qts, "x-test-board-writes");
+    qtest_qmp_assert_success(qts, "{'execute': 'stop'}");
+    g_assert_cmpuint(qom_u64(qts, "x-test-board-writes"), >, before);
     v_close(v);
     qtest_quit(qts);
 }
@@ -1120,8 +1306,20 @@ int main(int argc, char **argv)
                    test_sgi_vpro_busy_board_progress_is_shown);
     qtest_add_func("display-shm-machine/sgi-vpro-busy-timer-stops",
                    test_sgi_vpro_busy_timer_stops);
+    qtest_add_func("display-shm-machine/sgi-vpro-sample-leaves-main-loop",
+                   test_sgi_vpro_sample_leaves_main_loop);
+    qtest_add_func("display-shm-machine/sgi-vpro-store-during-compose",
+                   test_sgi_vpro_store_during_compose_wakes);
+    qtest_add_func("display-shm-machine/sgi-vpro-idle-during-compose",
+                   test_sgi_vpro_idle_during_compose_is_watched);
+    qtest_add_func("display-shm-machine/sgi-vpro-tap-takes-compose",
+                   test_sgi_vpro_tap_takes_compose);
+    qtest_add_func("display-shm-machine/sgi-vpro-display-pixel",
+                   test_sgi_vpro_display_pixel);
     qtest_add_func("display-shm-machine/sgi-vpro-dma-upload",
                    test_sgi_vpro_dma_upload_is_shown);
+    qtest_add_func("display-shm-machine/sgi-vpro-stop-takes-compose",
+                   test_sgi_vpro_stop_takes_compose);
     qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
                    test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",

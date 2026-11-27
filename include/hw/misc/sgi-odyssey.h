@@ -94,6 +94,9 @@ struct SGIOdysseyState {
     bool lend_verify;           /* SGI_GPU_SCANOUT_VERIFY: CPU frame too */
     uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
     struct OdysseyReadback *readback; /* a frame being read back, until done */
+    struct OdysseyCompose *compose; /* a CPU frame on a pool thread */
+    bool pump_late;             /* a pump was skipped while it composed */
+    bool pump_late_sync;
     bool composed_busy;         /* the board was drawing at the last compose */
     bool mem_moved;             /* the board wrote its memory since */
     QEMUTimer *busy_timer;      /* watches a picture composed mid-draw */
@@ -120,6 +123,8 @@ struct SGIOdysseyState {
     uint64_t test_refused;      /* accesses the engine refused or faulted */
     uint32_t test_pixel_x, test_pixel_y;
     uint64_t test_busy_polls;   /* busy timer firings */
+    uint32_t test_compose_delay_ms; /* a compose waits this long to scan */
+    uint8_t test_mark_in_compose;   /* the next compose is marked meanwhile */
     uint64_t test_board_writes; /* dirty runs the engine reported */
     /* The cursor position last reported to the shared-memory display. */
     int32_t cursor_x, cursor_y;
