@@ -140,7 +140,8 @@ are those of the chips README.
        That it takes the lock, copied from the SHub's own pair, is an
        *approximation*, and that the TIO's pair behaves as the SHub's is
        *inferred*; a read of a real TIO or a PROM trace of a real machine
-       would settle both
+       would settle both. The log notes the approximation once a device, so a
+       poll loop does not fill it; refusals are logged every time
    * - ``0x901d_0180``
      - lock release of the same pair
      - a write of 0 frees the lock; any other value and any read are refused

@@ -169,8 +169,9 @@ struct SGITIOState {
     uint32_t l1_rx_len;
     uint64_t l1_rx_word;
     bool l1_rx_full;
-    /* Not migrated: only keeps the log to one line. */
+    /* Not migrated: these only keep the log to one line each. */
     bool l1_tx_noted;
+    bool lock_noted;
 };
 
 static unsigned tio_nasid(SGITIOState *s)
@@ -448,8 +449,11 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
                               MEMTX_ERROR);
         }
         /* A read takes the lock, as the SHub's pair does (inferred). */
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-tio: a lock read takes the lock (approximation)\n");
+        if (!s->lock_noted) {
+            s->lock_noted = true;
+            qemu_log_mask(LOG_UNIMP, "sgi-tio: a lock read takes the lock "
+                          "(approximation)\n");
+        }
         *value = s->lock;
         s->lock = 1;
         return MEMTX_OK;
