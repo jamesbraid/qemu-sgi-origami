@@ -23,6 +23,7 @@ SUBPROJECTS = (
     'probe-0.5-rs',
     'proc-macro2-1-rs',
     'quote-1-rs',
+    'sgi-engines',
     'syn-2-rs',
     'unicode-ident-1-rs',
 )
