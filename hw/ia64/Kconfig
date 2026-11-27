@@ -48,6 +48,7 @@ config ALTIX330
     select SGI_SN2_NODE
     select SGI_L1
     select MPTSAS_SCSI_PCI
+    select IDE_SII680
 
 config ALTIX3000
     bool
