@@ -414,7 +414,8 @@ qtests_ia64 = ['ia64-cpu-test', 'ia64-gdb-test'] + sgi_pic_qtests + \
   (config_all_devices.has_key('CONFIG_ALTIX3000') ?
    ['sgi-altix3000-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ALTIX4700') ?
-   ['sgi-altix4700-test'] : [])
+   ['sgi-altix4700-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_PRISM') ? ['sgi-prism-test'] : [])
 
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \

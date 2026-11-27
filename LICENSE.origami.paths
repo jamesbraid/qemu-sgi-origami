@@ -20,6 +20,7 @@ docs/system/ia64/altix3000.rst
 docs/system/ia64/altix4700.rst
 docs/system/ia64/nl3-router.rst
 docs/system/ia64/nl4-router.rst
+docs/system/ia64/prism.rst
 docs/system/ia64/shub.rst
 docs/system/mips/magnum.rst
 docs/system/ia64/shub2.rst
@@ -169,6 +170,7 @@ hw/ia64/sgi-altix4700.c
 hw/ia64/sgi-mptsas1064.c
 hw/ia64/sgi-nl3-router-test.c
 hw/ia64/sgi-nl4-router-test.c
+hw/ia64/sgi-prism.c
 hw/ia64/sgi-shub-test.c
 hw/ia64/sgi-shub-uart.c
 hw/ia64/sgi-shub.c
@@ -1110,6 +1112,7 @@ tests/qtest/sgi-pci-expansion-ni-fixture.c
 tests/qtest/sgi-pci-expansion-ni-test.c
 tests/qtest/sgi-pic-little-endian-test.c
 tests/qtest/sgi-pic-test.c
+tests/qtest/sgi-prism-test.c
 tests/qtest/sgi-prom-container.h
 tests/qtest/sgi-rad1-pci-test.c
 tests/qtest/sgi-replay-test.c

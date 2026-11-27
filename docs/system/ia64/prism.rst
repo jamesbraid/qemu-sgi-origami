@@ -1,0 +1,230 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _prism:
+
+Prism
+=====
+
+The Prism is SGI's Itanium 2 visualization system: Altix compute modules on
+NUMAlink with an XG2N graphics module, whose TIO chip carries a TIOCA bridge
+and the graphics boards. The ``prism`` machine builds a test configuration of
+two modules so that the stock SHub 1 PROM can run to the point where it
+discovers the TIO and attaches the TIOCA. No Prism has been booted on any
+model, no guest runs on it, and the machine does not reach the EFI shell: see
+the observed runs below.
+
+Facts are rated *established*, *observed*, *software expectation*,
+*inferred*, *approximation* or *unknown*, as on the other SGI pages. Every
+Prism fact below that comes from the PROM or from Linux is a *software
+expectation*, not a fact about the hardware: no Prism specification is held
+and no Prism has been read.
+
+Sources
+-------
+
+- SGI's package statement for snprom 10.54 build 70399 (SAL 5.04) assigns
+  ``shub1snprom.bin`` to the "Prism Rackmount" and "Prism Deskside"
+  (*established* as the image assignment; that the Power and Team racks are
+  what it calls "Rackmount" is *inferred*). That makes the node chip the
+  SHub 1 of :ref:`sgi-shub`, and the image the one the Altix 350 runs.
+- chips ``devices/tio/prom-access-shub1.md`` at ``66230170`` (SAL 5.04, not
+  independently reviewed; later chips revisions no longer hold the file): what
+  the PROM reads and writes on a TIO and a TIOCA, as the TIO and TIOCA pages
+  (:ref:`sgi-tio`, :ref:`sgi-tioca`) take it.
+- The Prism user's guide (007-4701-003, printed pp. 28 to 43 and Tables 3-1
+  and 3-2) for the modules and the printed rackmount limits, and the
+  performance guide (007-4751-001, printed p. 19) for the ``gfxtopology``
+  sample line, which names no L1 type letter.
+
+.. _prism-machine:
+
+The machine
+-----------
+
+``-machine prism,l1-type-code=108,node0-flash=...,node1-flash=...``
+builds two modules:
+
+- the base compute module: node 0 (a SHub 1 and two processors, 2 GiB), its
+  L1 with type letter ``O``, and a PIC on the node's XIO port with the IO9
+  card, as the Altix 350's riser (:ref:`altix350`). The IO9 is the optional
+  card of the guide (007-4701-003 printed p. 31, *established*); the standard
+  IO10 has no model;
+- the XG2N graphics module: node 1 (a SHub 1 with no processors, 2 GiB), its
+  L1, and one TIO on the node's NI1 with one TIOCA on corelet 2 and no card
+  on the TIOCA's bus. Corelets 0, 1 and 3 hold nothing and read as the TIO
+  models them (:ref:`sgi-tio`).
+
+One NUMAlink cable joins node 0's NI0 to node 1's NI0, and one joins node 1's
+NI1 to the TIO's port 0. This is a test configuration and not a printed
+system: the guide prints rings of modules (Table 3-1) and shows no cable end
+for a TIO, so which port of which node a Prism's TIO uses is *unknown*, and the
+choice here is an *approximation*. Figures 3-1 to 3-3 of the guide, or a Prism
+boot console, would settle it. The two modules sit in rack 1, bays 1 and 2,
+and every L1 reports partition 0, which the machine does not let a launch
+change: the PROM's reset path with no L2 sends nothing and parks when an L1
+reports another partition (*software expectation*).
+
+The machine refuses:
+
+- a missing ``l1-type-code``, and any value but 108, 94 and 98 (below);
+- ``nodes`` other than 2 and any topology but ``prism-power``;
+- any ``-m`` other than 4 GiB (2 GiB a node, an *approximation*) and any
+  ``-smp`` other than 2, both processors being on node 0;
+- ``-numa``, with the generic message of a machine that has no NUMA support,
+  and direct kernel loading;
+- ``-bios``, as the multi-node Altix machines do: bind ``node0-flash`` and
+  ``node1-flash``, each holding the PROM, and bind both or neither (only a
+  qtest may start with neither). A ``node0-flash`` that ``-drive if=pflash``
+  also backs is refused too; no test covers that refusal.
+
+``emu-id=`` and ``mac=`` give the IO9 NIC its station address. The processor
+is ``madison-1600-3m`` as on the Altix machines (*approximation*: the
+processors Prism modules shipped with are *unknown*).
+
+The XG2N node has no processors: the guide lists an XG2N with 0 or 2
+processors (007-4701-003 printed p. 32, PDF p. 54, *established* as
+printed). The PROM printed that it was
+initializing a headless node (*observed* in run 1 below), so it has a path for
+a node with none. Whether the module needs two to boot is *unknown*; the runs
+below do not say.
+
+The machine builds its topology itself and does not read the catalogue, as
+the Altix 4700 does. Its flash stores are not checked against a catalogue
+offering: the flash part refuses a store of another size.
+
+.. _prism-l1-type-code:
+
+The XG2N's L1 type
+------------------
+
+The PROM attaches a TIOCA only when its L1 answers request ``0x0013`` for the
+TIO's NASID with ``l`` (108), ``^`` (94) or ``b`` (98) and the TIO's revision
+is 2 or more; any other letter prints "ignoring board type" and attaches
+nothing (*software expectation*, SAL 5.04). Which letter the real module's L1
+reports is *unknown*. The L1 and L2 guide's brick-type table has no XG2N
+(007-3938-004 printed p. 47, *established*). The performance guide's
+``gfxtopology`` sample line (007-4751-001 printed p. 19) gives no evidence for
+it: ``g @ 001c02/1/agp/0a`` is the pipe's location, with ``g`` gfxtopology's
+own pipe-location marker and not an L1 type letter, and ``c @ 001c02/0`` is
+the pipe's logically closest CPUs. Both point at the same brick, 001c02 (rack
+1, slot 2, the brick ID from the L1 display). The guide's page does not name
+the XG2N and shows no L1 type letter (*established* as printed). The value 99
+(``c``) is not in the attach set and is refused.
+
+``l1-type-code`` is the L1 type letter as its ASCII code. It is required and
+has no default, except that a qtest start with none takes 108 (``l``): not a
+statement about the real machine, as the generic qtest walks start every
+machine bare. The refusal is tested outside qtest. On this machine the setting
+addresses the XG2N module's L1 only: the base module's L1 keeps ``O``, the
+letter its PIC attach accepts (*software expectation*). Each of the three
+legal values is *unknown* as the shipped one; a test runs all three.
+
+Which L1 answers the TIO's request is *unknown*: how the PROM reaches the L1
+for an odd NASID is not decoded. The model answers on the XG2N node's L1, an
+*approximation*; only a capture of the L1 link of a Prism would test it. The
+runs below do not show the request.
+
+The TIO's revision is fixed at 2, the lowest the PROM attaches (an
+*approximation*). The discriminating run is the PROM's: with revision 2 the
+TIOCA attaches and no "Ignoring probe of rev 1 CA bus" line is printed. No run
+below reached the attach: the TIOCA saw no access in any of them.
+
+Out of scope
+------------
+
+The graphics board (the ATI FireGL card is not on this branch), a second pipe
+on the XG2N (one TIOCA is fitted, the guide's second pipe's wiring being
+*unknown*), the Deskside, the Team topology, the ImageSync and USB cards, and
+the standard IO10 card have no model. No disk path and no guest are claimed.
+The Prism has no catalogue entry, so the launcher cannot start it.
+
+Model runs
+----------
+
+Three runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, on builds
+with ``l1-type-code=108``, ``-smp 2`` and ``-m 4096``, with the two flash
+stores built for two Altix 350 modules, as the functional test
+:ref:`below <prism-functional>` does. They differ in what the TIO answers.
+None reached ``Shell>``. Each ended itself on a bus error on an 8-byte store of
+the PROM's, which the model logs after "firmware fatal-error exit: PAL
+reported a fault" (*observed*): to physical ``0x8920000000`` in run 1 and
+``0x920000000`` in runs 2 and 3, for a reason that is *unknown*. Node 1's
+console stayed empty and the TIOCA saw no access in any run. None of
+"ignoring board type", "Ignoring probe of rev 1 CA bus", "No TIO lboard" and
+"Unable to find host" was printed in any run (in a model run).
+
+Run 1, with the TIO refusing every access, printed, among the usual PROM
+lines::
+
+    Discovering NUMAlink connectivity .........  cache_advert: timed out locking 0x21 from module/001c01/slab/0/node
+    cache_advert: tio unlock 0x21 from module/001c01/slab/0/node failed
+    discover_object: vector 0x21 from module/001c01/slab/0/node failed: Rtr is not replying--may be dead.
+    DONE
+    Found 2 objects (2 chipsets, 0 routers, 0 iochipsets) in 32695561 usec
+    Waiting for peers to complete discovery....  DONE
+    shub_port_status: vector 0x0/0 NI1 from module/001c01/slab/0/node failed: Hub got HW err accessing rtr.
+    Initializing headless node module/001c02/slab/0/node
+
+and then took the bus error. The TIO refused eight 8-byte reads of
+``0x901d0188`` and eight writes of 0 each to ``0x901d0180`` and
+``0x901d0000``. The count has no iochipset, so the TIO was not counted
+(in a model run); that the PROM gave it up when its lock timed out is *inferred*.
+
+Run 2, with the TIO answering that lock pair, stopped at 16 refused reads:
+``0xd0001040`` eight times, then ``0x90038080`` eight times. Its console
+ended with::
+
+    Discovering NUMAlink connectivity .........  tio_port_status: vector 0x21/0 NI0 from module/001c01/slab/0/node failed: Rtr is not replying--may be dead.
+    tio_port_status: vector 0x21/0 NI1 from module/001c01/slab/0/node failed: Hub got HW err accessing rtr.
+
+Run 3, with the TIO also answering the link-quality words and the controller
+status word, printed the NI1 line alone: the NI0 line is gone (in a model run). It
+stopped after 30 seconds. The model logged one lock read, four link-quality
+reads and two reads of ``0x90038080``. The L1's display trace of runs 2 and 3
+shows ``001c01#0:ERR 8d`` (in a model run); what it reports is *unknown*.
+
+Runs 2 and 3, where the TIO answered, got less far than run 1, where it did
+not (in a model run). They printed none of the discovery line's "DONE", the
+"Found N objects" line, the "Waiting for peers" line and the headless-node
+line that run 1 printed, though the TIO's first refusal came later in them.
+They are not progress. Why is *unknown*; a trace of what the PROM waits on
+after the last line of run 3, or a run with the writes below answered, would
+settle it. Why the NI1 line stays in runs 2 and 3 is also *unknown*: the line
+the SHub's own NI1 printed earlier in each run (``vector 0x0/0 NI1 ... Hub got
+HW err accessing rtr``) has the same text.
+
+The first unsupported access of run 3 is the TIO's, an 8-byte write at
+global-window offset ``0x90038000``: ``sgi-tio: unsupported write at
+0x890038000 size 8 value 0x30006f0ff0f057e: register not modelled``. The PROM
+writes that value eight times, then ``0x7e7e7e7e7e7e2769`` eight times, each
+also unsupported. The SHub logs each as a vector request that "got no
+reply". These are the run's only 16 TIO refusals, and none at ``0x901d0188``
+or ``0x901d0180`` appeared (in a model run). A second start under gdb, stopped on
+a write of that offset, put the access at ip ``0xffa0e650`` (in a model run,
+bundle granularity), the bundle the earlier accesses and the final bus error
+also reported, so it is a shared access routine, not the caller.
+
+``0x9003_8000`` is the base the TIO page puts the system controller's word
+link at, on the layout of the SHub 2's (*inferred*); the writes are the
+PROM's first use of it that the runs showed. What the two values are, whether
+the PROM expects a reply, the caller of the access routine, and whether the
+refusals cause the PROM's final store are *unknown*.
+
+.. _prism-functional:
+
+Functional test
+---------------
+
+``test_prism_prom.py`` (thorough, skipped without ``PRISM_PROM``) runs the PROM
+from reset on the machine and asserts the SAL banner and the start of
+"Discovering NUMAlink connectivity", which every run above printed. It
+records, without asserting them, the "Found N objects" line, whether
+``Shell>`` is reached, "ignoring board type" and "Ignoring probe of rev 1 CA
+bus" (no run has reached the attach, so their absence proves nothing yet), the
+other lines named above and the last console line. The acceptance not yet met
+is ``Shell>`` and a "Found N objects" line with an iochipset in it; run 1
+printed none. The test builds the two flash stores with the
+``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
+flash layout is the same SHub 1 PROM store, since the machine has no catalogue
+entry. The test itself was not run as a test; the runs above were made by hand
+with the same command.
