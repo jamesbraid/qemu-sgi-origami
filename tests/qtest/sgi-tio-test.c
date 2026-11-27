@@ -37,6 +37,7 @@
 #define LINK            0xd0000000ULL
 #define PORT_STATUS     0xd0000048ULL
 #define FLOW            0xd0001040ULL
+#define L1_LINK         0x90038000ULL
 #define L1_STATUS       0x90038080ULL
 #define SLOT_TARGET     0x90001080ULL
 #define SLOT_TRIGGER    0x90001000ULL
@@ -323,7 +324,7 @@ static const struct Group {
 };
 
 static const uint32_t words[] = {
-    0x90060700, 0x90060f00, 0x901c0000, 0x901d0080, 0x901d0100, 0x90038180,
+    0x90060700, 0x90060f00, 0x901c0000, 0x901d0080, 0x901d0100,
     0x90071a00, 0xb0006100, 0xb0008100, 0x90000300, 0x90000480, 0x90000500,
     0x90000980, 0x90000a00, 0x901d0000,
     /* The early set-up tables; 0xd0000048 and 0xd0002048 are port status. */
@@ -373,7 +374,7 @@ static void test_storage(void)
     gpointer key;
 
     set_nasid(qts, 1);
-    g_assert_cmpuint(g_hash_table_size(set), ==, 1704);
+    g_assert_cmpuint(g_hash_table_size(set), ==, 1703);
     g_hash_table_iter_init(&it, set);
     while (g_hash_table_iter_next(&it, &key, NULL)) {
         uint64_t off = GPOINTER_TO_UINT(key);
@@ -455,6 +456,9 @@ static void test_refusals(void)
     REFUSED(probe(qts, true, global(1, L1_STATUS), 8, 1, NULL), MEMTX_ERROR);
     REFUSED(read_at(qts, global(1, L1_STATUS + 8), 8, NULL),
             MEMTX_DECODE_ERROR);
+    qtest_writeq(qts, global(1, L1_LINK), 1);
+    qtest_writeq(qts, global(1, L1_LINK), 2);
+    g_assert_cmpuint(log_count("L1 transmit word dropped"), ==, 1);
 #undef REFUSED
     qtest_quit(qts);
 }
@@ -635,9 +639,14 @@ static void test_slot_trigger(void)
 
 static void test_reset(void)
 {
-    QTestState *qts = start(NULL, NULL);
+    g_autofree char *path = g_strdup_printf("%s/l1.sock", tmp_dir);
+    g_autofree char *chr = g_strdup_printf("-chardev socket,id=l1,path=%s",
+                                           path);
+    int srv = qtest_socket_server(path), fd;
+    QTestState *qts = start(",l1-chardev=l1", chr);
     uint64_t v, before;
 
+    fd = accept(srv, NULL, NULL);
     set_nasid(qts, 1);
     qtest_writeq(qts, global(1, 0x90060700), 0x1234);
     qtest_writeq(qts, global(1, ITTE + 16), 0x10200);
@@ -645,6 +654,14 @@ static void test_reset(void)
     qtest_writeq(qts, global(1, SLOT_TARGET), 0x77);
     qtest_readq(qts, global(1, LOCK_STATUS));
     g_assert_cmpuint(read_at(qts, global(1, IDENTITY), 8, &v), ==, MEMTX_OK);
+    qtest_writeq(qts, global(1, L1_LINK), 0x0807060504030201ULL);
+    g_assert_cmpint(recv(fd, &v, 8, MSG_WAITALL), ==, 8);
+    g_assert_cmphex(GUINT64_FROM_LE(v), ==, 0x0807060504030201ULL);
+    g_assert_cmpint(write(fd, "\1\2\3\4\5\6\7\10\11", 9), ==, 9);
+    for (int i = 0; i < 500 && !vec_rd(qts, L1_LINK + 0x180); i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(vec_rd(qts, L1_LINK + 0x100), ==, 0x0807060504030201ULL);
     before = qom_get_u64(qts, "nasid-generation");
     qtest_system_reset(qts);
     /* The SHub's reset tells the map once; the TIO's is the second. */
@@ -657,6 +674,14 @@ static void test_reset(void)
     g_assert_cmphex(vec_rd(qts, PORT_STATUS), ==, 0);
     g_assert_cmphex(vec_rd(qts, SLOT_TARGET), ==, 0);
     g_assert_cmphex(vec_rd(qts, LOCK_STATUS), ==, 0);
+    /* Reset dropped the held word and its queue: a lone byte is padded. */
+    g_assert_cmpint(write(fd, "\x55", 1), ==, 1);
+    for (int i = 0; i < 500 && !vec_rd(qts, L1_LINK + 0x180); i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(vec_rd(qts, L1_LINK + 0x100), ==, 0x7e7e7e7e7e7e7e55ULL);
+    vec_wr(qts, L1_LINK + 0x180, 0);
+    g_assert_cmphex(vec_rd(qts, L1_LINK + 0x180), ==, 0);
     qtest_quit(qts);
 }
 

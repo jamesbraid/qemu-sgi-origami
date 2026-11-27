@@ -63,12 +63,13 @@ or with a value above 15, does not realize.
 Connections
 -----------
 
-The device has seven properties and no MMIO region. ``revision`` is above.
+The device has eight properties and no MMIO region. ``revision`` is above.
 ``port0-cable`` and ``port1-cable`` are the two NUMAlink ports, each linking an
 ``sgi-net-cable``. ``corelet-0``, ``corelet-1`` and ``corelet-2`` optionally
 link the sysbus device each small window holds, an ``sgi-tioca`` today; the
 model uses its MMIO region 0 as the corelet's 4 GiB widget space, so the
-corelet must be realized first. ``dma-memory`` is the machine's shared memory
+corelet must be realized first. ``chardev`` is the optional controller word link (see Registers).
+``dma-memory`` is the machine's shared memory
 space, a required link: the memory behind coretalk addresses (see Coretalk
 space). The device also makes one memory region, ``sgi-tio.coretalk`` (QOM
 child ``sgi-tio.coretalk[0]``), which a machine links as a corelet's own
@@ -161,14 +162,40 @@ are those of the chips README.
      - the access *software expectation*; that a TIO's port block has the
        SHub's layout is *inferred* (the low offsets are equal); the value is
        *approximation*, the SHub model's rule; what a TIO returns is *unknown*
+   * - ``0x9003_8000``
+     - controller word link, transmit word
+     - an 8-byte write sends its eight bytes, first byte from bits 7:0, to the
+       ``chardev``; with none the word is dropped and logged once as
+       ``sgi-tio: L1 transmit word dropped, no L1 is attached``. A read is
+       refused with a bus error
+     - the write *software expectation*: a model run of the PROM wrote it, 16
+       times, before a bus error. The layout of the four words is *inferred*
+       from the SHub 2's word link (:ref:`sgi-shub2`), not seen on a TIO. What
+       the two values written are is *unknown*: reading them as bytes of
+       ``0x7e``-delimited frames is a reading, not verified; a PROM trace or
+       the controller's own frames would settle it
    * - ``0x9003_8080``
      - system controller status, read by the PROM's status helper
      - reads 0 with one log line marked as an approximation; a write is
-       refused. ``0x9003_8180``, the word beside it, is storage (below)
-     - the access *software expectation*; the value *approximation* (no
-       controller is attached; what a TIO returns is *unknown*); that
-       ``0x9003_8000`` is a controller word link, as on the SHub 2, is
-       *inferred*
+       refused
+     - the access *software expectation*; the value *approximation* (never
+       busy; what a TIO returns is *unknown*); the word's role as the
+       transmit status of the link is *inferred*
+   * - ``0x9003_8100``
+     - controller word link, receive word
+     - the next eight reply bytes from the ``chardev``, first byte in bits
+       7:0, a short last word padded with ``0x7e``. The word stays until it is
+       released; a read with none waiting is refused, and so is a write. Up to
+       512 bytes wait behind it
+     - the helper reads ``0x9003_8180`` as *software expectation*; this word,
+       the padding and the queue follow the SHub 2 and are *inferred*
+   * - ``0x9003_8180``
+     - controller word link, receive status
+     - reads 1 while a word is held, else 0. A write of 0 releases the word and
+       takes the next; any other value is refused. It was storage before the
+       link existed
+     - the access *software expectation*; the bit and the release *inferred*
+       from the SHub 2
    * - ``0xd000_0048`` and ``0xd000_2048``
      - port status
      - storage, reset 0. The PROM clears bit 35 with a write when it reads it
@@ -215,7 +242,7 @@ no test can tell the storage from hardware).
   ``0x9006_0a00``, each plus ``0x80`` i, i < 4; ``0xb000_8880`` and
   ``0xb000_88a0``, each plus 8 i, i < 4.
 - Single words: ``0x9006_0700``, ``0x9006_0f00``, ``0x901c_0000``,
-  ``0x901d_0000``, ``0x901d_0080``, ``0x901d_0100``, ``0x9003_8180``,
+  ``0x901d_0000``, ``0x901d_0080``, ``0x901d_0100``,
   ``0x9007_1a00``, ``0xb000_6100``, ``0xb000_8100``, ``0x9000_0300``,
   ``0x9000_0480``, ``0x9000_0500``, ``0x9000_0980`` and ``0x9000_0a00``.
   The PROM writes 0 to ``0x901d_0000`` after the lock pair (*software
@@ -350,9 +377,10 @@ misaligned offset or a direction it does not take fails with a bus error
 Reset and migration
 -------------------
 
-Reset clears every row and sets ``node_id`` to ``revision << 28``, then moves
-the SHubs' NASID maps. A state load keeps ``node_id``, every storage word,
-``itte`` and the slot words, and moves the maps too. The cable links and the
+Reset clears every row, drops the word held and the reply bytes behind it, and
+sets ``node_id`` to ``revision << 28``, then moves the SHubs' NASID maps. A
+state load keeps ``node_id``, every storage word, ``itte``, the slot words
+and the reply queue, and moves the maps too. The cable links and the
 revision are properties and do not migrate.
 
 Model limits
@@ -366,12 +394,15 @@ error interrupt and the TIOCA's are not raised. The TIOCP, the TIOCE and the
 FPGA port have no model. The route words are storage and no routing comes from
 them. The revision-1 and revision-2 bit brackets the PROM writes around
 ``0xb000_8100`` are stored without effect. The packet source is set but
-nothing reads it yet, and the refusal of an exchange or invalid packet at a
+nothing reads it yet, and the refusals of a read of the transmit word, of a
+receive word read with none waiting and of a non-zero write to the receive
+status, the refusal of an exchange or invalid packet at a
 zero route, the guard that stops a change notice looping round a ring of
 cables, the forwarding of a nibble other than 1 and 2, the refusal of a
 trigger whose target NASID several SHubs hold, and coretalk NASID 0 reaching
-the triggers of a TIO not yet numbered have no test. There is no L1, no slot
-letter and no catalogue entry.
+the triggers of a TIO not yet numbered have no test. The fixture
+attaches no L1 unless a test gives it one, and there is no slot letter and
+no catalogue entry.
 
 A SHub 2 is not found by the trigger lookup, since it is not a subtype of
 ``sgi-shub``, so a TIO on a SHub 2 node cannot raise interrupts yet (*unknown*:
@@ -401,7 +432,8 @@ the identity word for three revisions and its refusal to be written, the
 ``node_id`` read-modify-write, a NASID installed and moved by vector request
 and reached by address, the two route nibbles and a third that gets no reply,
 the link status and link-quality words of both ports with the cable up, down
-and absent, the controller status word, the clear of bit 35 in the port status
+and absent, the controller status word, the controller word link over a unix socket and
+without one, the clear of bit 35 in the port status
 word, the corelet ID word and widths of a linked and of absent corelets, the
 big windows through ``itte`` and each way they refuse, coretalk stores and
 loads to the memory of two nodes and each kind of address it refuses,
