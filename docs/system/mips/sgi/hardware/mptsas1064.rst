@@ -372,10 +372,11 @@ drive the controller: see :ref:`sgi-mptsas1064-linux`.
 What Linux did with the controller
 ==================================
 
-Linux login observed in 6 of 6 runs on the 330 with a developer-derived disk
-(the first with an in-guest initrd rebuild, five with the deterministic mcopy
-disk from the saved initrd), one processor, ELILO default entry ``sn2``.
-:ref:`altix330-linux` has the disks, the build and the limits. Every run's
+Linux login in 6 of 6 model runs on the 330 with a hand-rebuilt boot image,
+not installed from media (the first with an in-guest initrd rebuild, five with
+the initrd copied into the boot partition of the same disk), one processor,
+ELILO default entry ``sn2``. The six runs show that the SAS path works and
+nothing more. :ref:`altix330-linux` has the disks, the build and the limits. Every run's
 kernel (2.6.5-7.244-sn2, SLES 9 SP3 with ProPack 4 SP3) printed::
 
    Fusion MPT base driver 3.02.62suse
@@ -387,9 +388,11 @@ kernel (2.6.5-7.244-sn2, SLES 9 SP3 with ProPack 4 SP3) printed::
 ``/proc/scsi/scsi`` listed the disk at host ``scsi0``, id 1, lun 0, and a 16 MiB
 read of ``/dev/sda`` completed (in a model run, 6 of 6 runs).
 
-The stock initrd cannot reach the disk: an inventory of its contents found none
-of the five MPT modules (*observed*), and the PROM run above stopped at "No
-root device found". The kernel's MPT drivers are modules, and ``mptsas`` needs
+The installed system's stock initrd cannot reach the disk: an inventory of its
+contents found none of the five MPT modules (in a model run), and the PROM run
+above stopped at "No root device found". The boot initrd of the SLES 9 SP3 GM
+CD1 installer has ``mptsas`` (:ref:`altix330-linux`), so the fault was the
+installed system's initrd, not the media. The kernel's MPT drivers are modules, and ``mptsas`` needs
 ``mptscsih``, ``mptbase`` and ``scsi_mod``. ``scsi_transport_sas`` does not
 exist in this kernel (in a model run, from the guest's ``/boot/config`` and
 modules). The initrd that worked comes from an in-guest ``mkinitrd`` run on the

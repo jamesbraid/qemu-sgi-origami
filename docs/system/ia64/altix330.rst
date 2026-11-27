@@ -13,7 +13,8 @@ PIC from the same models as :ref:`altix350`, and puts the SAS controller
 Ethernet, USB and DVD controllers are not modelled, so no network or DVD is
 present. The catalogue lists the SAS controller as the disk adapter
 (:ref:`altix330-disks`) and makes no guest claim. A Linux guest has logged in
-on it from a developer-derived disk (:ref:`altix330-linux`).
+on it from a hand-rebuilt boot image, not installed from media
+(:ref:`altix330-linux`).
 
 Behaviour that no source describes is an *approximation* or *inferred*. The
 table near the end of the page lists the parts that are left out and why.
@@ -157,10 +158,9 @@ The offering ``altix330.1`` lists one disk adapter, the SAS controller's bus
 ``scsi.0``, with boot target 1, and makes no guest claim: its supported guests
 and install media are empty. Like the Altix 350's, it names no disk: the user
 binds one with ``--disk``, and the PROM's EFI shell boots it through the
-disk's own loader. The Altix 350's offering claims ``linux``. Here the stock
-ProPack media does not boot as it is (:ref:`altix330-linux`), and the
-catalogue has no field to say that a media needs an initrd step, so a guest
-claim would mislead. It waits for a disk path that anyone can reproduce.
+disk's own loader. The Altix 350's offering claims ``linux``. Here no guest was
+installed from media and booted (:ref:`altix330-linux`), so a guest claim would
+mislead: there is no guest claim until installed media boots.
 
 .. list-table::
    :header-rows: 1
@@ -182,9 +182,9 @@ claim would mislead. It waits for a disk path that anyone can reproduce.
        ``--disk FILE,vendor=ATA``. No default is listed: the console gives
        neither the product string nor the revision (*unknown*).
    * - Linux on the model
-     - *observed*: a login in 6 of 6 runs with a developer-derived disk, and
-       none with the stock media: :ref:`altix330-linux` has the runs and
-       their limits.
+     - *observed*: a login in 6 of 6 runs with a hand-rebuilt boot image, not
+       installed from media. The runs show the SAS path works and nothing
+       more: :ref:`altix330-linux` has the runs and their limits.
    * - "Not configured at 133 MHz"
      - in a model run: the PROM's own diagnostic of the controller prints it. The
        model's configuration space has no capability list and so no PCI-X
@@ -233,17 +233,19 @@ login. :ref:`sgi-mptsas1064-run` has the details.
 Linux
 -----
 
-Linux login observed in 6 of 6 runs on the 330 with a developer-derived disk
-(the first with an in-guest initrd rebuild, five with the deterministic mcopy
-disk from the saved initrd), one processor, ELILO default entry ``sn2``. Each
+Linux login observed in 6 of 6 runs on the 330 with a hand-rebuilt boot image,
+not installed from media (the first with an in-guest initrd rebuild, five with
+the initrd copied into the boot partition of the same disk), one processor,
+ELILO default entry ``sn2``. The six runs show that the SAS path works and
+nothing more. There is no guest claim until installed media boots. Each
 run booted the stock PROM to ``Shell>``, typed ``fs0:``, ``cd efi\SuSE`` and
 ``elilo.efi`` and nothing at ELILO's prompt, so its default entry ``sn2``
 started after the 5 s timeout. The kernel line was ``root=/dev/sda3
 console=ttyS0,38400n8 ide=nodma maxcpus=1 ro``. The guest is SLES 9 SP3 with
 ProPack 4 SP3, kernel 2.6.5-7.244-sn2.
 
-The stock media do not boot as they are. The stock initrd lacks the Fusion MPT
-modules (*observed*: an inventory of its contents found none of the five MPT
+The stock installed system does not boot as it is. Its initrd lacks the Fusion
+MPT modules (in a model run: an inventory of its contents found none of the five MPT
 modules). The MPT drivers are modules in this kernel, ``FUSION_SAS=m``, and
 ``mptsas`` needs ``mptscsih``, ``mptbase`` and ``scsi_mod``.
 ``scsi_transport_sas`` does not exist in this kernel, only
@@ -261,6 +263,18 @@ modules). The MPT drivers are modules in this kernel, ``FUSION_SAS=m``, and
   disks (in a model run). The two disks are not byte-identical, since the
   in-guest step also rewrote files on the root partition. ELILO reads only the
   boot partition's copy. Neither disk is published.
+
+The fault was the installed system's initrd, not the install media. The boot
+initrd of the SLES 9 SP3 GM CD1 installer (``SLES-9-SP-3-ia64-GM-CD1.iso``,
+SHA256
+``bb6d5e3167ffd089ebafe6831afb544070bab528516bb4a0609699290f6bc0fe``) has
+``mptsas``, with a PCI alias for ``1000:0050``, the SAS1064 (in a model run: the
+initrd's module aliases were read, and the installer was not booted on the
+model). An install from that media would therefore start from an initrd that can
+see the controller. The RC5 CD1 (pre-release base) lacks it: its initrd has
+``mptbase`` and ``mptscsih`` but no ``mptsas`` (in a model run, module names only).
+The installed system above was built from the RC5 base discs and then updated
+to SP3.
 
 Every run printed the controller's banner, attached the disk at ``scsi0``
 channel 0, id 1, lun 0, found three partitions, mounted the root file system
