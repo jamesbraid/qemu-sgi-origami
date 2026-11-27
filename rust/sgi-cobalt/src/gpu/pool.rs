@@ -82,6 +82,13 @@ impl Pool {
         }
     }
 
+    /// Whether the pool holds a current copy of page frame `pfn`.
+    pub fn resident(&self, pfn: u64) -> bool {
+        self.slot_of
+            .get(&pfn)
+            .is_some_and(|&s| self.valid[s as usize])
+    }
+
     pub fn stale_all(&mut self) {
         self.valid.fill(false);
     }

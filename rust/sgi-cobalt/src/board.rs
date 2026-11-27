@@ -149,6 +149,23 @@ impl<M: GuestRam> CobaltEngine<M> {
         }
     }
 
+    /// Arsenic's plane composed on the GPU into `dst`: see `Gpu3d::compose`. The
+    /// released nodes and their interrupt follow, as after a walk.
+    #[cfg(feature = "gpu")]
+    pub fn compose(
+        &mut self,
+        plane: &[u32],
+        dst: &wgpu::Buffer,
+        stride: u32,
+    ) -> Result<Option<(u32, u32)>, String> {
+        if self.fault.get().is_some() {
+            return Ok(None);
+        }
+        let r = self.with_guest(|e, g| e.compose(g, plane, dst, stride));
+        self.sync_irq();
+        r
+    }
+
     /// The CPU's access to buffer `id` through its 16 MiB window; false where
     /// the buffer does not back it (the engine logs that once).
     pub fn aperture(&mut self, id: usize, off: u64, buf: &mut [u8], write: bool) -> bool {
