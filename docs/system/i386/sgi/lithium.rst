@@ -608,8 +608,22 @@ carried.
 Sound 1.1") and its Windows 2000 driver (5.2.2) install from SGI's media on the
 model, start at the next boot, list a playback and a recording device, play the
 start-up sound and a wav file through ``-audiodev wav`` as 44.1 kHz stereo, and
-let Sound Recorder record (*observed* on the model, not on hardware). Neither
+let Sound Recorder record. Neither
 logged an unmodelled access.
+
+A test program that plays 1000, 440, 1500 and 2000 Hz tones at 44.1, 22.05,
+11.025 (8-bit mono) and 48 kHz through ``waveOut`` reaches the wav file at the
+requested frequency to 0.1 Hz and, in Windows 2000, at the requested length.
+The NT 4.0 driver marks a buffer done when its last byte is in the ring, so a
+program that closes the device at once loses up to a ring's worth at the
+end (0.7 s at 11 kHz 8-bit); waiting before the close plays all of it
+(*observed*). Recording runs for the requested time and returns the zeros the
+model writes (*observed*); no host input exists. SGI's Linux 2.6.0-test2
+kernel, booted through the PROM with the INIT change above, prints no
+``AD1843 won't initialize``, takes interrupts on line 22, opens ``/dev/dsp``
+and plays 1 s of 1000 Hz to the wav file. Its driver writes past the end of
+its software buffer when one ``write`` straddles the wrap, which a 4096-byte
+write size avoids (driver behaviour, not the model).
 
 Model limits
 ============

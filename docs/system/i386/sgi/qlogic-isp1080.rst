@@ -103,6 +103,15 @@ PROM 1.1005 with the card at device 0 of bridge A on a ``visws320``:
   SCSI Adapters applet installs QLogic's ``ql1080.sys`` from the OEM disc,
   after which Disk Administrator sees the disk, creates a partition, and
   ``format`` and a file copy compared byte for byte pass.
+- After a clean shutdown the host reads both FAT volumes with mtools and
+  finds a 3 MiB file written by each guest identical to its source. Copies
+  of the installed systems on the card as the only disk, with the ARC
+  variables ``scsi(2)disk(0)rdisk(0)partition(1)`` and ``partition(2)``, boot
+  to the desktop in both guests: Windows 2000's Device Manager lists only
+  ``QEMU QEMU HARDDISK SCSI Disk Device``, and NT 4.0's Disk Administrator
+  lists one disk. NT 4.0 needs ``ql1080.sys`` installed before the copy is
+  made, because the card is port 2 behind the two IDE ports. SGI's NT
+  miniport was not tried on Windows 2000.
 
 Model limits
 ============
