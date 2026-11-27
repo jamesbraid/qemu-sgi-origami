@@ -27,6 +27,7 @@ EXTRA_PAGES = ('docs/system/ia64/altix330.rst',
                'docs/system/ia64/shub2.rst',
                'docs/system/ia64/nl3-router.rst',
                'docs/system/ia64/nl4-router.rst',
+               'docs/system/ia64/prism.rst',
                'docs/system/ia64/tioca.rst',
                'docs/system/ia64/tio.rst',
                'docs/system/mips/magnum.rst')

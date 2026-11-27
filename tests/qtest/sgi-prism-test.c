@@ -1,0 +1,454 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * Prism tests: the two modules, the L1 letters, the TIO and TIOCA, and the
+ * refusals. Test bytes are never executed.
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "qapi/error.h"
+#include "qemu/bswap.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+#include "qobject/qnum.h"
+#include "qemu/units.h"
+
+#define SHUB_LOCAL_MMR 0x8000000000ULL
+#define SHUB_SCRATCH2 0x1101d0100ULL
+#define SHUB_SHUB_ID 0x110060580ULL
+#define VEC_DATA 0x110066000ULL
+#define VEC_PARMS 0x110066080ULL
+#define VEC_ROUTE 0x110066100ULL
+#define VEC_RDDATA 0x110074000ULL
+#define VEC_STATUS 0x110074100ULL
+#define VEC_START (1ULL << 62)
+#define VEC_BUSY (1ULL << 63)
+#define ROUTE_END 0xf00000000ULL
+#define NO_REPLY 0xdeadbeefdeadbeefULL
+#define ID_BASE 0x30000000ULL
+#define NASID_SHIFT 38
+#define GLOBAL(nasid) (0x800000000ULL + ((uint64_t)(nasid) << NASID_SHIFT))
+#define XG2N_NASID 2
+#define TIO_NASID 1
+#define TIO_IDENTITY 0x100000000ULL
+#define TIO_NODE_ID 0x90060e80ULL
+#define TIO_REVISION 2
+#define FLASH_OFFSET 0x7ff800000ULL
+#define FLASH_SIZE (8 * MiB)
+#define FLASH_IMAGE 0x200000
+/* The node's 16550, one register per 8 bytes. */
+#define UART 0x7fed40000ULL
+#define UART_LSR 0x28
+
+static char *tmp_dir;
+static char *stub_bios;
+static char *log_path;
+static unsigned log_serial;
+
+static QTestState *prism_start(unsigned code, const char *extra)
+{
+    g_free(log_path);
+    log_path = g_strdup_printf("%s/log-%u.txt", tmp_dir, log_serial++);
+    return qtest_initf("-machine prism,l1-type-code=%u -m 4096 -smp 2 "
+                       "-d unimp,guest_errors -D %s %s", code, log_path,
+                       extra ? extra : "");
+}
+
+static void assert_running(QTestState *qts)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-status'}");
+    QDict *status = qdict_get_qdict(reply, "return");
+
+    g_assert_cmpstr(qdict_get_str(status, "status"), ==, "running");
+    qobject_unref(reply);
+}
+
+static QList *qom_list(QTestState *qts, const char *path)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-list', 'arguments': "
+                             "{'path': %s}}", path);
+    QList *list = qdict_get_qlist(reply, "return");
+
+    qobject_ref(list);
+    qobject_unref(reply);
+    return list;
+}
+
+static bool has_child(QList *list, const char *name)
+{
+    for (const QListEntry *e = qlist_first(list); e; e = qlist_next(e)) {
+        if (!g_strcmp0(qdict_get_str(qobject_to(QDict, qlist_entry_obj(e)),
+                                     "name"), name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static unsigned count_cables(QList *list)
+{
+    unsigned n = 0;
+
+    for (const QListEntry *e = qlist_first(list); e; e = qlist_next(e)) {
+        n += !g_strcmp0(qdict_get_str(qobject_to(QDict, qlist_entry_obj(e)),
+                                      "type"), "child<sgi-net-cable>");
+    }
+    return n;
+}
+
+static int64_t qom_get_int(QTestState *qts, const char *path,
+                           const char *property)
+{
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': %s, 'property': %s}}", path, property);
+    int64_t value = qnum_get_int(qobject_to(QNum, qdict_get(reply, "return")));
+
+    qobject_unref(reply);
+    return value;
+}
+
+/* A vector request out of node 0's NI0; true when a reply came. */
+static bool vec(QTestState *qts, uint64_t route, uint64_t addr, bool write,
+                uint64_t data, uint64_t *value)
+{
+    uint64_t parms = VEC_BUSY | VEC_START | 0x1c8ULL << 35 | addr | write;
+
+    qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_STATUS, 0);
+    qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_RDDATA, NO_REPLY);
+    qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_DATA, data);
+    qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_ROUTE, route);
+    qtest_writeq(qts, SHUB_LOCAL_MMR + VEC_PARMS, parms);
+    g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + VEC_PARMS) & VEC_BUSY,
+                    ==, 0);
+    if (!(qtest_readq(qts, SHUB_LOCAL_MMR + VEC_STATUS) >> 63)) {
+        return false;
+    }
+    if (!write) {
+        *value = qtest_readq(qts, SHUB_LOCAL_MMR + VEC_RDDATA);
+    }
+    return true;
+}
+
+/* Number the XG2N node, as the PROM does, over its NI0 cable. */
+static void number_xg2n(QTestState *qts)
+{
+    g_assert_true(vec(qts, ROUTE_END, SHUB_SHUB_ID, true,
+                      ID_BASE | (uint64_t)XG2N_NASID << 32, NULL));
+}
+
+/* The route from node 0 to the TIO: NI0, then the XG2N's NI1 (nibble 2). */
+#define TIO_ROUTE (ROUTE_END | 2)
+
+static void number_tio(QTestState *qts)
+{
+    g_assert_true(vec(qts, TIO_ROUTE, TIO_NODE_ID, true,
+                      (uint64_t)TIO_REVISION << 28 |
+                      (uint64_t)TIO_NASID << 32, NULL));
+}
+
+static uint8_t reverse_byte(uint8_t v)
+{
+    v = (v >> 4) | (v << 4);
+    v = ((v & 0xcc) >> 2) | ((v & 0x33) << 2);
+    return ((v & 0xaa) >> 1) | ((v & 0x55) << 1);
+}
+
+static void put_escaped(uint8_t *wire, unsigned *n, uint8_t byte)
+{
+    if (byte == 0x7e || byte == 0x7d) {
+        wire[(*n)++] = 0x7d;
+        byte ^= 0x20;
+    }
+    wire[(*n)++] = byte;
+}
+
+/* HDLC-style frame with the L1's CRC, as the PROM sends it. */
+static unsigned encode_frame(uint8_t *wire, const uint8_t *payload,
+                             unsigned len)
+{
+    uint16_t crc = 0xffff;
+    unsigned n = 0;
+
+    wire[n++] = 0x7e;
+    for (unsigned i = 0; i < len; i++) {
+        crc ^= reverse_byte(payload[i]) << 8;
+        for (unsigned bit = 0; bit < 8; bit++) {
+            crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+        }
+        put_escaped(wire, &n, payload[i]);
+    }
+    put_escaped(wire, &n, reverse_byte(crc >> 8) ^ 0xff);
+    put_escaped(wire, &n, reverse_byte(crc) ^ 0xff);
+    wire[n++] = 0x7e;
+    return n;
+}
+
+/*
+ * Send request @command (no arguments) to the L1's 16550 at @uart and expect
+ * success and two integers, @first then @second.
+ */
+static void l1_expect_pair(QTestState *qts, uint64_t uart, uint16_t command,
+                           uint32_t first, uint32_t second)
+{
+    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, command >> 8, command, 0 };
+    uint8_t reply[16] = { 0x25, 0, 0, 0, 0, 2 };
+    uint8_t wire[64], expect[64];
+    unsigned n, expect_len;
+    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+    stl_be_p(reply + 7, first);
+    stl_be_p(reply + 12, second);
+    n = encode_frame(wire, request, sizeof(request));
+    for (unsigned i = 0; i < n; i++) {
+        qtest_writeb(qts, uart, wire[i]);
+    }
+    expect_len = encode_frame(expect, reply, sizeof(reply));
+    for (unsigned i = 0; i < expect_len; i++) {
+        while (!(qtest_readb(qts, uart + UART_LSR) & 1)) {
+            g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+            g_usleep(1000);
+        }
+        g_assert_cmphex(qtest_readb(qts, uart), ==, expect[i]);
+    }
+    g_assert_cmphex(qtest_readb(qts, uart + UART_LSR) & 1, ==, 0);
+}
+
+static void test_children_and_processors(void)
+{
+    QTestState *qts = prism_start('l', NULL);
+    g_autoptr(QList) machine = qom_list(qts, "/machine");
+    g_autoptr(QList) base = qom_list(qts, "/machine/node0");
+    g_autoptr(QList) xg2n = qom_list(qts, "/machine/node1");
+
+    g_assert_true(has_child(machine, "pic"));
+    /* Node 0 to the XG2N node, and the XG2N node to the TIO: no third. */
+    g_assert_cmpuint(count_cables(machine), ==, 2);
+    /* The two processors are the base module's; the XG2N node has none. */
+    g_assert_true(has_child(base, "cpu0"));
+    g_assert_true(has_child(base, "cpu1"));
+    g_assert_false(has_child(xg2n, "cpu0"));
+    qtest_quit(qts);
+}
+
+/* Both L1s are in rack 1, partition 0, bays 1 and 2, whatever -global says. */
+static void test_l1_places_and_partition(void)
+{
+    QTestState *qts = prism_start('l', "-global sgi-l1-sn2.partition=1");
+
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *path = g_strdup_printf("/machine/node%u-l1", i);
+
+        g_assert_cmpint(qom_get_int(qts, path, "partition"), ==, 0);
+        g_assert_cmpint(qom_get_int(qts, path, "rack"), ==, 1);
+        g_assert_cmpint(qom_get_int(qts, path, "bay"), ==, i + 1);
+    }
+    qtest_quit(qts);
+}
+
+/* The XG2N's L1 answers the chosen letter, and the base module's keeps 'O'. */
+static void test_l1_letters(void)
+{
+    static const unsigned codes[] = { 'l', '^', 'b' };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(codes); i++) {
+        QTestState *qts = prism_start(codes[i], NULL);
+
+        l1_expect_pair(qts, GLOBAL(0) + UART, 0x0013, 0, 'O');
+        l1_expect_pair(qts, GLOBAL(0) + UART, 0x0003, 1 << 6 | 1, 'O');
+        number_xg2n(qts);
+        g_assert_cmphex(qtest_readq(qts, GLOBAL(XG2N_NASID) + SHUB_SCRATCH2),
+                        ==, 1ULL << 26 | 2 << 20 | 0x6c);
+        l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0013, 0, codes[i]);
+        l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0003, 1 << 6 | 2,
+                       codes[i]);
+        qtest_quit(qts);
+    }
+}
+
+/* The TIO is on the XG2N node's NI1, and corelet 2 of it holds the TIOCA. */
+static void test_tio_on_the_cable(void)
+{
+    QTestState *qts = prism_start('l', NULL);
+    const uint64_t window = (uint64_t)TIO_NASID << NASID_SHIFT;
+    uint64_t v = 0;
+
+    number_xg2n(qts);
+    /* Node 0's NI0 reaches the XG2N node, whose NI1 carries the TIO. */
+    g_assert_true(vec(qts, TIO_ROUTE, TIO_IDENTITY, false, 0, &v));
+    g_assert_cmphex(v, ==, 0x4422ULL << 12 | (uint64_t)TIO_REVISION << 28);
+    /* The XG2N node's own route end is its chip word, not a TIO. */
+    g_assert_true(vec(qts, ROUTE_END, TIO_IDENTITY, false, 0, &v));
+    g_assert_cmphex((v >> 12) & 0xffff, !=, 0x4422);
+    /* Not yet numbered: no NASID reaches it. */
+    g_assert_cmpuint(qtest_readq(qts, GLOBAL(TIO_NASID) + TIO_IDENTITY), !=,
+                     0x4422ULL << 12 | (uint64_t)TIO_REVISION << 28);
+    number_tio(qts);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL(TIO_NASID) + TIO_IDENTITY), ==,
+                    0x4422ULL << 12 | (uint64_t)TIO_REVISION << 28);
+    /* The TIOCA on corelet 2 answers its ID word through the numbered TIO. */
+    g_assert_cmphex(qtest_readq(qts, window + (2ULL << 28)), ==,
+                    0xe020ULL << 12 | 0x24 << 1);
+    /* The other corelets hold nothing and read an ID word of 0. */
+    for (unsigned n = 0; n < 4; n += n == 1 ? 2 : 1) {
+        g_assert_cmphex(qtest_readq(qts, window + ((uint64_t)n << 28)), ==, 0);
+    }
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+static char *make_flash(const char *name, uint8_t seed)
+{
+    g_autofree uint8_t *data = g_malloc(FLASH_SIZE);
+    char *path = g_build_filename(tmp_dir, name, NULL);
+
+    memset(data, seed, FLASH_SIZE);
+    g_assert_true(g_file_set_contents(path, (char *)data, FLASH_SIZE, NULL));
+    return path;
+}
+
+/* Each node's flash holds its own store: node0-flash and node1-flash. */
+static void test_flash_stores(void)
+{
+    g_autofree char *f0 = make_flash("flash0.bin", 0xa0);
+    g_autofree char *f1 = make_flash("flash1.bin", 0xb1);
+    g_autofree char *args = g_strdup_printf(
+        "-blockdev driver=file,filename=%s,node-name=f0 "
+        "-blockdev driver=file,filename=%s,node-name=f1 "
+        "-machine node0-flash=f0,node1-flash=f1", f0, f1);
+    QTestState *qts = prism_start('l', args);
+
+    g_assert_cmphex(qtest_readq(qts, SHUB_LOCAL_MMR + FLASH_OFFSET +
+                                FLASH_IMAGE), ==, 0xa0a0a0a0a0a0a0a0ULL);
+    number_xg2n(qts);
+    g_assert_cmphex(qtest_readq(qts, GLOBAL(XG2N_NASID) + FLASH_OFFSET +
+                                FLASH_IMAGE), ==, 0xb1b1b1b1b1b1b1b1ULL);
+    qtest_quit(qts);
+    g_unlink(f0);
+    g_unlink(f1);
+}
+
+/* Expect a startup failure with this stderr text; a start gets "quit". */
+static void expect_startup_error(const char *machine, const char *args,
+                                 const char *text)
+{
+    g_autofree char *cmd = g_strdup_printf("%s -machine %s -display none "
+                                           "-S -monitor stdio %s",
+                                           getenv("QTEST_QEMU_BINARY"),
+                                           machine, args);
+    static const char quit[] = "quit\n";
+    g_auto(GStrv) argv = NULL;
+    GSpawnFlags flags = G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL;
+    g_autoptr(GString) err = g_string_new(NULL);
+    char buf[512];
+    GPid pid;
+    int in_fd, err_fd, status;
+    ssize_t n;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL, flags, NULL, NULL,
+                                           &pid, &in_fd, NULL, &err_fd, NULL));
+    /* A refused start exits first, so a short write is no failure. */
+    signal(SIGPIPE, SIG_IGN);
+    n = qemu_write_full(in_fd, quit, strlen(quit));
+    g_assert_cmpint(n, <=, strlen(quit));
+    close(in_fd);
+    while ((n = read(err_fd, buf, sizeof(buf))) > 0) {
+        g_string_append_len(err, buf, n);
+    }
+    close(err_fd);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_spawn_close_pid(pid);
+    g_assert_true(WIFEXITED(status));
+    g_assert_cmpint(WEXITSTATUS(status), !=, 0);
+    g_assert_nonnull(strstr(err->str, text));
+}
+
+/* Only a qtest may start with no l1-type-code; the XG2N's L1 then says 'l'. */
+static void test_l1_type_code_bare_qtest(void)
+{
+    QTestState *qts = qtest_init("-machine prism");
+
+    number_xg2n(qts);
+    l1_expect_pair(qts, GLOBAL(XG2N_NASID) + UART, 0x0013, 0, 'l');
+    qtest_quit(qts);
+}
+
+static void test_l1_type_code_refusals(void)
+{
+    /* The machine is built outside qtest here, where flashes are needed. */
+    expect_startup_error("prism", "", "prism: l1-type-code is required");
+    /* 99 ('c') is not in the PROM's attach set, so it is refused. */
+    expect_startup_error("prism,l1-type-code=99", "",
+                         "l1-type-code 99 is not accepted; it must be 108 "
+                         "('l'), 94 ('^') or 98 ('b')");
+}
+
+static void test_refusals(void)
+{
+    g_autofree char *f0 = make_flash("one.bin", 0);
+    g_autofree char *args = NULL;
+
+    expect_startup_error("prism,l1-type-code=108,nodes=3", "",
+                         "prism: nodes=3 is not supported");
+    expect_startup_error("prism,l1-type-code=108,topology=prism-team", "",
+                         "topology 'prism-team' is not supported");
+    expect_startup_error("prism,l1-type-code=108", "-m 2G",
+                         "prism: the machine requires exactly 4 GiB RAM");
+    expect_startup_error("prism,l1-type-code=108", "-smp 4",
+                         "Invalid SMP CPUs 4");
+    expect_startup_error("prism,l1-type-code=108", "-smp 1",
+                         "Invalid SMP CPUs 1");
+    expect_startup_error("prism,l1-type-code=108",
+                         "-numa node,nodeid=0",
+                         "NUMA is not supported by this machine-type");
+    args = g_strdup_printf("-kernel %s", stub_bios);
+    expect_startup_error("prism,l1-type-code=108", args,
+                         "prism: direct kernel loading is not supported");
+    g_free(args);
+    args = g_strdup_printf("-bios %s", stub_bios);
+    expect_startup_error("prism,l1-type-code=108", args,
+                         "prism: -bios is refused; bind node0-flash and "
+                         "node1-flash");
+    /* A partition is the machine's, 0 on every L1: there is no way to set. */
+    expect_startup_error("prism,l1-type-code=108,partition=1", "",
+                         "Property 'prism-machine.partition' not found");
+    g_free(args);
+    args = g_strdup_printf("-blockdev driver=file,filename=%s,node-name=f0 "
+                           "-machine node0-flash=f0", f0);
+    expect_startup_error("prism,l1-type-code=108", args,
+                         "prism: 1 of 2 boot flashes are bound");
+    g_unlink(f0);
+}
+
+int main(int argc, char **argv)
+{
+    g_autofree char *directory = NULL;
+    uint8_t stub[4096] = { };
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    directory = g_dir_make_tmp("sgi-prism-test-XXXXXX", NULL);
+    g_assert_nonnull(directory);
+    tmp_dir = directory;
+    stub_bios = g_build_filename(tmp_dir, "stub.bin", NULL);
+    g_assert_true(g_file_set_contents(stub_bios, (char *)stub, sizeof(stub),
+                                      NULL));
+
+    qtest_add_func("/sgi-prism/children-and-processors",
+                   test_children_and_processors);
+    qtest_add_func("/sgi-prism/l1/places-and-partition",
+                   test_l1_places_and_partition);
+    qtest_add_func("/sgi-prism/l1/letters", test_l1_letters);
+    qtest_add_func("/sgi-prism/l1/bare-qtest-default",
+                   test_l1_type_code_bare_qtest);
+    qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
+    qtest_add_func("/sgi-prism/flash-stores", test_flash_stores);
+    qtest_add_func("/sgi-prism/refusals/l1-type-code",
+                   test_l1_type_code_refusals);
+    qtest_add_func("/sgi-prism/refusals/machine", test_refusals);
+    ret = g_test_run();
+    g_unlink(stub_bios);
+    g_free(stub_bios);
+    rmdir(directory);
+    return ret;
+}

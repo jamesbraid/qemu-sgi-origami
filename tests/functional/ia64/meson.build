@@ -7,6 +7,7 @@ test_ia64_timeouts = {
   'altix3300_prom' : 600,
   'altix350_prom' : 600,
   'altix4700_prom' : 600,
+  'prism_prom' : 600,
 }
 
 tests_ia64_system_thorough = [
@@ -14,4 +15,5 @@ tests_ia64_system_thorough = [
   'altix3300_prom',
   'altix350_prom',
   'altix4700_prom',
+  'prism_prom',
 ]
