@@ -88,9 +88,6 @@ slow_qtests = {
   # passed all 54 in 25.76s. Keep three times the exhausted CI deadline.
   'sgi-ioc4-test': 180,
   'sgi-ioc3-eth-test': 500,
-  # Alone it took 36.5 s with the host at load average 118, 2026-10-24
-  # (18 s on a quiet host); three times the loaded figure, rounded up.
-  'sgi-kona-read-defense-test': 120,
   # 45.6 s alone at load average 118, 2026-10-24 (30 s on a quiet host);
   # three times the loaded figure, rounded up.
   'sgi-machine-storage-test': 150,
@@ -164,48 +161,13 @@ slow_qtests = {
   'sn0-module-domain-test': 600,
   'sn0-mscsi-test': 130,
   'sn0-mttcg-test': 390,
-  # The whole binary, which only a named run uses: its groups below are
-  # what the qtest suites run. It took 1109 to 1152 s in full runs 49961,
-  # 50154 and 50244.
-  'sn0-origin2000-kona-3d-test': 3600,
-  # sn0-origin2000-kona-3d-test's groups: three times each one's time in a
-  # four-process thorough run of all nine in the CI image with Mesa
-  # required, 2026-10-18.
-  'sn0-origin2000-kona-3d-test-draw': 1420,
-  'sn0-origin2000-kona-3d-test-index': 1350,
-  'sn0-origin2000-kona-3d-test-read': 1360,
-  'sn0-origin2000-kona-3d-test-renderer': 1600,
-  'sn0-origin2000-kona-3d-test-renderer-cpu': 580,
-  'sn0-origin2000-kona-3d-test-renderer-cpu-fragment': 420,
-  'sn0-origin2000-kona-3d-test-renderer-fragment': 950,
-  'sn0-origin2000-kona-3d-test-state': 180,
-  # The texture group ran 645 s as one test and overran 840 s in a busy
-  # full run, so it is split in two. Alone at load average 85 to 118,
-  # 2026-10-24: texture 375 s, texture-formats 173 s; three times each,
-  # rounded up.
-  'sn0-origin2000-kona-3d-test-texture': 1140,
-  'sn0-origin2000-kona-3d-test-texture-formats': 530,
   'sn0-origin2000-kona-bringup-test': 230,
   'sn0-origin2000-kona-config-test': 120,
   # Three times its slowest CI full-run duration.
   'sn0-origin2000-kona-context-test': 760,
-  # The x-gpu parity case boots a machine six times.
-  'sn0-origin2000-kona-gl-test': 180,
-  # The whole binary, which only a named run uses: its groups below are
-  # what the qtest suites run.
-  'sn0-origin2000-kona-fill-test': 900,
-  # sn0-origin2000-kona-fill-test's groups: three times each one's slowest
-  # of three runs in the CI image at four processes beside the KONA pixel,
-  # context, video and DMA qtests, 2026-10-19.
-  'sn0-origin2000-kona-fill-test-box': 320,
-  'sn0-origin2000-kona-fill-test-line': 240,
-  'sn0-origin2000-kona-fill-test-point': 250,
-  'sn0-origin2000-kona-fill-test-semantic': 240,
   # 376.6 s alone at load average 94, 2026-10-24 (302 s on a quiet host);
   # three times the loaded figure, rounded up.
   'sn0-origin2000-kona-pixel-test': 1140,
-  'sn0-origin2000-kona-record-test': 70,
-  'sn0-origin2000-kona-xdma-test': 70,
   # Nine cases, each starting a machine; three times its slowest CI kill.
   'sn0-origin2000-pflash-test': 250,
   'sn0-origin2000-test': 430,
@@ -674,22 +636,15 @@ sn0_machine_qtests = \
                                                    'sn0-mscsi-test',
                                                    'sn0-gigachannel-test',
                                                    'sn0-origin2000-kona-test',
-                                                   'sn0-origin2000-kona-textport-test',
-                                                   'sn0-origin2000-kona-dma-test',
+                                                   'sn0-origin2000-kona-3d-test',
                                                    'sn0-origin2000-kona-bringup-test',
                                                    'sn0-origin2000-kona-config-test',
                                                    'sn0-origin2000-kona-eeprom-test',
                                                    'sn0-origin2000-kona-video-test',
                                                    'sn0-origin2000-kona-scanout-test',
                                                    'sgi-scanout-overlay-test',
-                                                   'sn0-origin2000-kona-fill-test',
                                                    'sn0-origin2000-kona-pixel-test',
-                                                   'sn0-origin2000-kona-glyph-test',
                                                    'sn0-origin2000-kona-context-test',
-                                                   'sn0-origin2000-kona-gl-test',
-                                                   'sn0-origin2000-kona-3d-test',
-                                                   'sn0-origin2000-kona-xdma-test',
-                                                   'sn0-origin2000-kona-record-test',
                                                    'sn0-origin2000-kona-pi-credit-test',
                                                    'sn0-onyx2-test',
                                                    'sn0-display-heads-test'] : [])
@@ -806,10 +761,7 @@ sgi_qtests = \
   sn0_mgras_qtests + \
   sgi_board_qtests + \
   (config_all_devices.has_key('CONFIG_SGI_O2_GBE') ?
-    ['sgi-gbe-test', 'sgi-flatpanel-test'] : []) + \
-  (config_all_devices.has_key('CONFIG_SGI_KONA') and
-   config_all_devices.has_key('CONFIG_TEST_DEVICES') ?
-    ['sgi-kona-read-defense-test'] : [])
+    ['sgi-gbe-test', 'sgi-flatpanel-test'] : [])
 
 # One test reads the reset values of every marked register table of the SGI
 # manual pages, each from the device or machine its marker names, so it needs

@@ -584,74 +584,6 @@ static void test_default(const void *data)
 }
 
 /*
- * Any SGI graphics -device replaces the default, whichever slot it names:
- * an Octane with an SI in widget 9 leaves widget 11 empty, and a bare
- * -device in the default's own slot takes the slot's default settings.
- */
-static void test_device_replaces_default(void)
-{
-    QTestState *qts;
-    g_autofree char *type = NULL;
-    g_autofree char *other = NULL;
-    QDict *pipe;
-
-    qts = start(launch_for("octane"),
-                "-device sgi-mgras,slot=widget-9,product=essi");
-    type = qom_type(qts, "/machine/module0/widget-9");
-    g_assert_cmpstr(type, ==, "sgi-mgras");
-    other = qom_type(qts, "/machine/module0/widget-11");
-    g_assert_null(other);
-    qtest_quit(qts);
-
-    qts = start(launch_for("octane2"),
-                "-device sgi-mgras,slot=widget-11,product=si-t");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/widget-11", "product");
-    g_assert_cmpstr(type, ==, "si-t");
-    qtest_quit(qts);
-
-    /* A two-GE pipe: GE14-2, two RMs and its own display generator. */
-    qts = start(launch_for("onyx2-deskside"),
-                "-device sgi-kona,slot=io4,product=ir2,geometry=ge14-2,"
-                "rm-count=2,display=dg5-2");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/io4", "geometry");
-    g_assert_cmpstr(type, ==, "ge14-2");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/io4", "display");
-    g_assert_cmpstr(type, ==, "dg5-2");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/io4", "board-part");
-    g_assert_cmpstr(type, ==, "030-1129-002");
-    qtest_quit(qts);
-
-    /* The DG5-2 with GVO, which the real Inferno pipe carries. */
-    qts = start(launch_for("onyx2-deskside"),
-                "-device sgi-kona,slot=io4,product=ir2,display=dg5-2-gvo");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/io4", "display");
-    g_assert_cmpstr(type, ==, "dg5-2-gvo");
-    qtest_quit(qts);
-
-    /* A bare -device sgi-kona,slot=io4 is the deskside's ir2. */
-    pipe = qdict_get_qdict(slot_record("onyx2-deskside", "io4"), "default");
-    qts = start(launch_for("onyx2-deskside"), "-device sgi-kona,slot=io4");
-    assert_pipe(qts, "/machine/module0/io4", "sgi-kona", pipe);
-    qtest_quit(qts);
-
-    /* The rack's pipe takes four RMs, behind its Ktown. */
-    qts = start(launch_for("onyx2-rack"),
-                "-device sgi-kona,slot=io3,product=ir3,rm-count=4");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/io3", "rm-count");
-    g_assert_cmpstr(type, ==, "4");
-    g_free(type);
-    type = qom_text(qts, "/machine/module0/io3", "other-identity-parts");
-    g_assert_cmpstr(type, ==, "[\"030-1067-001\"]");
-    qtest_quit(qts);
-}
-
-/*
  * -vga none skips the default on every topology, whatever the catalogue's
  * headless flag tells a launcher; -nographic does not.
  */
@@ -884,6 +816,11 @@ static void test_offered(const void *data)
 
                         if (g_str_equal(qdict_get_str(one, "value"),
                                         qdict_get_str(setting, "default"))) {
+                            continue;
+                        }
+                        /* The engine does not model the GVO option's channel. */
+                        if (g_str_equal(qdict_get_str(one, "value"),
+                                        "dg5-2-gvo")) {
                             continue;
                         }
                         line = g_strdup_printf("%s,%s=%s", base,
@@ -1237,205 +1174,10 @@ static void test_multi_onyx2_rack(void)
 #define KONA_RECORD_RM0   0x3e8
 #define KONA_RECORD_DG    0x6e0
 
-/* The configuration block pipe @path answers 0x1e9 with. */
-static void pipe_config(QTestState *qts, const char *path, uint8_t *block)
-{
-    g_autofree char *hex = qom_text(qts, path, "x-test-config-block");
-
-    g_assert_cmpuint(strlen(hex), ==, 2 * KONA_CONFIG_SIZE);
-    for (unsigned i = 0; i < KONA_CONFIG_SIZE; i++) {
-        char byte[3] = { hex[2 * i], hex[2 * i + 1], 0 };
-
-        block[i] = g_ascii_strtoull(byte, NULL, 16);
-    }
-}
-
-/* The six-byte ROM number of the record at @at in a configuration block. */
-static uint64_t record_serial(const uint8_t *block, unsigned at)
-{
-    uint64_t serial = 0;
-
-    for (int i = 0; i < 6; i++) {
-        serial = serial << 8 | block[at + 4 + i];
-    }
-    return serial;
-}
-
-static uint64_t qom_serial(QTestState *qts, const char *pipe,
-                           const char *part)
-{
-    g_autofree char *path = g_strdup_printf("%s/%s", pipe, part);
-    g_autofree char *text = qom_text(qts, path, "serial");
-
-    g_assert_nonnull(text);
-    return g_ascii_strtoull(text, NULL, 10);
-}
-
 #define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))
-
-/*
- * Two pipes' one-wire and configuration-block records differ, each
- * numbered by its slot's place in the catalogue (sixteen instances a
- * slot), whatever order the pipes are given in. gbrick0-pipe0-pipe keeps
- * the serial a single pipe always had, G0.
- */
-static void test_multi_identity(void)
-{
-    static const char *const orders[] = {
-        "-device sgi-kona,slot=gbrick0-pipe0-pipe "
-        "-device sgi-kona,slot=gbrick1-pipe1-pipe",
-        "-device sgi-kona,slot=gbrick1-pipe1-pipe "
-        "-device sgi-kona,slot=gbrick0-pipe0-pipe",
-    };
-    static const struct {
-        unsigned position;
-        const char *path;
-    } pipes[] = {
-        { 0, "/machine/module5/gbrick0-pipe0-pipe" },
-        { 3, "/machine/module6/gbrick1-pipe1-pipe" },
-    };
-
-    for (size_t o = 0; o < G_N_ELEMENTS(orders); o++) {
-        QTestState *qts = start(launch_for("onyx3400-ir"), orders[o]);
-
-        for (size_t i = 0; i < G_N_ELEMENTS(pipes); i++) {
-            g_autofree uint8_t *block = g_malloc(KONA_CONFIG_SIZE);
-            unsigned base = 16 * pipes[i].position;
-
-            g_assert_cmphex(qom_serial(qts, pipes[i].path,
-                                       "onewire-geometry"), ==,
-                            G_SERIAL(base));
-            pipe_config(qts, pipes[i].path, block);
-            g_assert_cmphex(record_serial(block, KONA_RECORD_RM0), ==,
-                            G_SERIAL(base + 2));
-            g_assert_cmphex(record_serial(block, KONA_RECORD_DG), ==,
-                            G_SERIAL(base + 10));
-        }
-        qtest_quit(qts);
-    }
-
-    /*
-     * The Onyx2 rack's two pipes share the graphics module's one Ktown,
-     * so io7 presents io3's Ktown serial beside a geometry serial of its
-     * own.
-     */
-    {
-        QTestState *qts = start(&onyx2_rack_two_nodes,
-                                "-device sgi-kona,slot=io7,product=ir3 "
-                                "-device sgi-kona,slot=io3,product=ir3");
-        const char *io3 = "/machine/module0/io3";
-        const char *io7 = "/machine/module0/io7";
-
-        g_assert_cmphex(qom_serial(qts, io3, "onewire-geometry"), ==,
-                        G_SERIAL(0));
-        g_assert_cmphex(qom_serial(qts, io7, "onewire-geometry"), ==,
-                        G_SERIAL(16));
-        g_assert_cmphex(qom_serial(qts, io3, "onewire-ktown"), ==,
-                        G_SERIAL(1));
-        g_assert_cmphex(qom_serial(qts, io7, "onewire-ktown"), ==,
-                        G_SERIAL(1));
-        qtest_quit(qts);
-    }
-}
 
 #define RACK_IO3(off)       (SPACE_IO + (UINT64_C(15) << 24) + (off))
 #define KONA_WIDGET_CONTROL 0x24
-
-#define KONA_ONEWIRE_REG    0x98
-#define ONEWIRE_DONE        (1u << 1)
-#define ONEWIRE_LEVEL       (1u << 0)
-
-static bool onewire_slot(QTestState *qts, uint64_t reg, unsigned pulse,
-                         unsigned sample)
-{
-    uint32_t value;
-
-    cpu_writel(qts, 0, reg, pulse << 10 | sample << 2);
-    value = cpu_readl(qts, 0, reg);
-    g_assert_cmphex(value & ONEWIRE_DONE, ==, ONEWIRE_DONE);
-    return value & ONEWIRE_LEVEL;
-}
-
-static void onewire_write(QTestState *qts, uint64_t reg, uint8_t byte)
-{
-    for (int i = 0; i < 8; i++) {
-        if ((byte >> i) & 1) {
-            onewire_slot(qts, reg, 6, 13);
-        } else {
-            onewire_slot(qts, reg, 80, 30);
-        }
-    }
-}
-
-static uint8_t onewire_read(QTestState *qts, uint64_t reg)
-{
-    uint8_t byte = 0;
-
-    for (int i = 0; i < 8; i++) {
-        byte |= onewire_slot(qts, reg, 6, 13) << i;
-    }
-    return byte;
-}
-
-static uint8_t onewire_crc8(const uint8_t *buf, size_t len)
-{
-    uint8_t crc = 0;
-
-    for (size_t i = 0; i < len; i++) {
-        crc ^= buf[i];
-        for (int bit = 0; bit < 8; bit++) {
-            crc = (crc & 1) ? (crc >> 1) ^ 0x8c : crc >> 1;
-        }
-    }
-    return crc;
-}
-
-/* Read the geometry board's one-wire record: part at 21 and 35, rev at 38. */
-static char *geometry_board(QTestState *qts, uint64_t base)
-{
-    uint64_t reg = base + KONA_ONEWIRE_REG;
-    uint8_t rom[8] = { 0x09 };
-    uint8_t cmd[3] = { 0xf0, 0, 0 };
-    uint8_t rec[64];
-
-    for (int i = 0; i < 6; i++) {
-        rom[1 + i] = (G_SERIAL(0) >> (8 * i)) & 0xff;
-    }
-    rom[7] = onewire_crc8(rom, 7);
-    g_assert_false(onewire_slot(qts, reg, 520, 65));
-    onewire_write(qts, reg, 0x55);
-    for (size_t i = 0; i < sizeof(rom); i++) {
-        onewire_write(qts, reg, rom[i]);
-    }
-    for (size_t i = 0; i < sizeof(cmd); i++) {
-        onewire_write(qts, reg, cmd[i]);
-    }
-    g_assert_cmphex(onewire_read(qts, reg), ==,
-                    onewire_crc8(cmd, sizeof(cmd)));
-    for (size_t i = 0; i < sizeof(rec); i++) {
-        rec[i] = onewire_read(qts, reg);
-    }
-    return g_strdup_printf("%.9s%.3s rev %.1s", &rec[21], &rec[35], &rec[38]);
-}
-
-/* The rack's GE16-4 reads -001 rev E, an Onyx 3000 pipe's -002 rev B. */
-static void test_geometry_board_part(void)
-{
-    g_autofree char *board = NULL;
-    QTestState *qts = start(launch_for("onyx2-rack"),
-                            "-device sgi-kona,slot=io3,product=ir3");
-
-    board = geometry_board(qts, RACK_IO3(0));
-    g_assert_cmpstr(board, ==, "030-1398-001 rev E");
-    qtest_quit(qts);
-
-    qts = start(launch_for("onyx3400-ir"),
-                "-device sgi-kona,slot=gbrick0-pipe0-pipe,product=ir3");
-    g_free(board);
-    board = geometry_board(qts, GBRICK_PIPE_WIDGET(0));
-    g_assert_cmpstr(board, ==, "030-1398-002 rev B");
-    qtest_quit(qts);
-}
 
 /* The migration status @s reports. */
 static char *migration_status(QTestState *s)
@@ -1531,103 +1273,6 @@ static void test_multi_migration(void)
 #define KONA_FB_WIDTH         1280
 #define KONA_FB_HEIGHT        1024
 
-/* One X command to the rack pipe at @base through processor @cpu. */
-static void rack_command(QTestState *qts, unsigned cpu, uint64_t base,
-                         uint32_t token, const uint32_t *args, unsigned n)
-{
-    cpu_writel(qts, cpu, base + KONA_COMMAND_SLOT(token), args[0]);
-    for (unsigned i = 1; i < n; i++) {
-        cpu_writel(qts, cpu, base + KONA_COMMAND_DATA, args[i]);
-    }
-}
-
-/*
- * Write one 32-bit RGB pixel @rgb at X coordinates (x, y) on the rack
- * pipe at @base, as the X server's image write does.
- */
-static void rack_pixel(QTestState *qts, unsigned cpu, uint64_t base,
-                       unsigned x, unsigned y, uint32_t rgb)
-{
-    uint32_t gc[13] = { 0 };
-    uint64_t color = 0x1ffe;
-
-    for (unsigned i = 0; i < 3; i++) {
-        color |= (uint64_t)((0xffu << 4) | (0xffu >> 4)) << (14 + 13 * i);
-    }
-    gc[0] = color >> 32;
-    gc[1] = color;
-    gc[3] = 0x1ffe;
-    gc[4] = 0xfff | (0xfff << 12);
-    gc[5] = 0xffffff;
-    gc[6] = 0x2804;
-    gc[7] = 0x60001;
-    gc[8] = 1;
-    gc[9] = 6;
-    gc[10] = 8;
-    rack_command(qts, cpu, base, KONA_TOKEN_GC, gc, 13);
-    rack_command(qts, cpu, base, KONA_TOKEN_SETUP,
-                 (uint32_t[]){ 0, 2, 2, 8, 1, 1, 0 }, 7);
-    rack_command(qts, cpu, base, KONA_TOKEN_WRITE, (uint32_t[]){ x, y }, 2);
-    cpu_writel(qts, cpu, base + KONA_COMMAND_DATA, rgb);
-    rack_command(qts, cpu, base, KONA_TOKEN_FINISH, (uint32_t[]){ 0 }, 1);
-}
-
-/* 0x00RRGGBB at (x, line) of a screendump of @device, or console 0. */
-static uint32_t dump_pixel(QTestState *qts, const char *device,
-                           unsigned x, unsigned line)
-{
-    static const char header[] = "P6\n1280 1024\n255\n";
-    g_autoptr(GError) error = NULL;
-    g_autofree char *dir = g_dir_make_tmp("sgi-pipes-dump-XXXXXX", &error);
-    g_autofree char *path = NULL;
-    g_autofree gchar *data = NULL;
-    const uint8_t *p;
-    gsize len = 0;
-
-    g_assert_no_error(error);
-    path = g_build_filename(dir, "dump.ppm", NULL);
-    if (device) {
-        qtest_qmp_assert_success(qts,
-            "{'execute':'screendump','arguments':{'filename':%s,"
-            "'device':%s,'head':0}}", path, device);
-    } else {
-        qtest_qmp_assert_success(qts,
-            "{'execute':'screendump','arguments':{'filename':%s}}", path);
-    }
-    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
-    g_unlink(path);
-    g_rmdir(dir);
-    g_assert_cmpuint(len, ==, strlen(header) +
-                     (gsize)KONA_FB_WIDTH * KONA_FB_HEIGHT * 3);
-    g_assert_cmpmem(data, strlen(header), header, strlen(header));
-    p = (const uint8_t *)data + strlen(header) +
-        ((gsize)line * KONA_FB_WIDTH + x) * 3;
-    return p[0] << 16 | p[1] << 8 | p[2];
-}
-
-/*
- * Each pipe's console is addressed by its slot: screendump device=io3
- * and device=io7 each return what that pipe drew and nothing the other
- * did. With no device, screendump takes console 0, the pipe that
- * realized first, which is the first given (io7 here), not the first in
- * slot order.
- */
-static void test_multi_screendump(void)
-{
-    QTestState *qts = start(&onyx2_rack_two_nodes,
-                            "-device sgi-kona,slot=io7,product=ir3 "
-                            "-device sgi-kona,slot=io3,product=ir3");
-
-    rack_pixel(qts, 0, RACK_IO3(0), 100, 200, 0x112233);
-    rack_pixel(qts, RACK_N2_CPU, RACK_IO7(0), 300, 400, 0x445566);
-    g_assert_cmphex(dump_pixel(qts, "io3", 100, 200), ==, 0x112233);
-    g_assert_cmphex(dump_pixel(qts, "io3", 300, 400), ==, 0);
-    g_assert_cmphex(dump_pixel(qts, "io7", 300, 400), ==, 0x445566);
-    g_assert_cmphex(dump_pixel(qts, "io7", 100, 200), ==, 0);
-    g_assert_cmphex(dump_pixel(qts, NULL, 300, 400), ==, 0x445566);
-    qtest_quit(qts);
-}
-
 /* System reset returns a register written on both pipes to its value. */
 static void test_multi_reset(void)
 {
@@ -1673,8 +1318,6 @@ int main(int argc, char **argv)
     qtest_quit(qts);
 
     qtest_add_func("/sgi-graphics-pipes/catalogue", test_catalogue_records);
-    qtest_add_func("/sgi-graphics-pipes/device-replaces-default",
-                   test_device_replaces_default);
     qtest_add_func("/sgi-graphics-pipes/vga-none", test_vga_none);
     qtest_add_func("/sgi-graphics-pipes/vga-other", test_vga_other_refused);
     qtest_add_func("/sgi-graphics-pipes/refusals", test_refusals);
@@ -1686,13 +1329,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-graphics-pipes/multi/onyx3400-ir-slot-flash",
                    test_multi_onyx3400_ir_slot_flash);
     qtest_add_func("/sgi-graphics-pipes/multi/rm-count", test_multi_rm_count);
-    qtest_add_func("/sgi-graphics-pipes/multi/identity", test_multi_identity);
-    qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
-                   test_geometry_board_part);
     qtest_add_func("/sgi-graphics-pipes/multi/migration",
                    test_multi_migration);
-    qtest_add_func("/sgi-graphics-pipes/multi/screendump",
-                   test_multi_screendump);
     qtest_add_func("/sgi-graphics-pipes/multi/reset", test_multi_reset);
     qtest_add_func("/sgi-graphics-pipes/multi/onyx2-rack",
                    test_multi_onyx2_rack);

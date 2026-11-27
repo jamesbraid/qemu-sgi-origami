@@ -112,8 +112,7 @@ static const ReplayHead replay_heads[] = {
         .trace = "-trace enable=sgi_kona_pio_read "
                  "-trace enable=sgi_kona_pio_write",
         .console = "kona0",
-        /* KONA's console displays the native framebuffer directly. */
-        .display_pixel_property = "x-test-pixel",
+        .display_pixel_property = "x-test-display-pixel",
     },
     {
         /*
