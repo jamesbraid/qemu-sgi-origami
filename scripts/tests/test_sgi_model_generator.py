@@ -19,10 +19,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 # The topologies whose offerings start the L2 by default: authored in the
 # model, because a shipped L2 daemon has booted each of them.
-L2_DEFAULT_ON = {"origin3400", "origin3400-two-partitions", "onyx3400-ir"}
-# The router topologies never booted with it: off, authored in the model.
-L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
-                  "origin3800-high-bandwidth", "origin3800-64p",
+L2_DEFAULT_ON = {"origin3400", "origin3400-two-partitions", "onyx3400-ir",
+                 "origin3400-two-routers", "origin3800"}
+# The router topologies not booted with it: off, authored in the model.
+L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p",
                   "origin3800-288p",
                   "origin3800-320p",
@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "45040c8490b1e97243b549e0bca2741e7522d09be9dea6d9ab11d47d5640ce2f"
+    "da5de73413d35884e02d69e4c768f0cf83639cb5bbedab1c52c169437db67c2b"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))

@@ -48540,7 +48540,7 @@
           "required": false
         },
         {
-          "default": "off",
+          "default": "on",
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
@@ -83171,7 +83171,7 @@
           "required": false
         },
         {
-          "default": "off",
+          "default": "on",
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
