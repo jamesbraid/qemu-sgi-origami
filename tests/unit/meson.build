@@ -327,6 +327,7 @@ if have_system
     'test-sgi-video-source': ['../../hw/display/sgi/video-source.c',
                               '../../hw/display/sgi/video-port.c'],
     'test-sgi-scanout': ['../../hw/display/sgi/scanout.c',
+                         '../../hw/display/sgi/video-timing.c',
                          'test-sgi-scanout-stubs.c',
                          '../../ui/display-shm-stub.c',
                          migration, io, pixman, opengl],

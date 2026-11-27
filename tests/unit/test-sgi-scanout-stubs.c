@@ -7,6 +7,8 @@
  */
 #include "qemu/osdep.h"
 #include "ui/sgi-display-shm.h"
+#include "hw/core/qdev.h"
+#include "hw/display/sgi/scanout.h"
 
 struct SGIDisplayRegion {
     void *ptr;
@@ -70,4 +72,15 @@ void sgi_display_head_published(SGIScanout *s)
 bool sgi_display_head_exact(SGIScanout *s)
 {
     return false;
+}
+
+/* A head without a device has no vsync pin; a test points one at a counter. */
+/* The names a head with a device asked for its vsync pin, for the test. */
+extern GPtrArray *test_pin_names;
+
+void qdev_init_gpio_out_named(DeviceState *dev, qemu_irq *pins,
+                              const char *name, int n)
+{
+    g_ptr_array_add(test_pin_names, g_strdup(name));
+    pins[0] = NULL;
 }

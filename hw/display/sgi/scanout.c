@@ -7,38 +7,51 @@
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "qemu/main-loop.h"
+#include "hw/core/qdev.h"
 #include "ui/surface.h"
 #include "ui/sgi-display-shm.h"
 #include "ui/display-shm.h"
 #include "hw/display/sgi/scanout.h"
 #include "trace.h"
 
+static uint32_t sgi_scanout_fields(const SGIScanoutMode *mode)
+{
+    return mode->fields ? mode->fields : 1;
+}
+
+static SGIVideoTiming sgi_scanout_timing(const SGIScanoutMode *mode)
+{
+    return (SGIVideoTiming) {
+        .frame_clocks = mode->frame_clocks, .clock_hz = mode->clock_hz,
+        .fields = mode->fields, .lines = mode->lines,
+    };
+}
+
 int64_t sgi_scanout_retrace_time(const SGIScanout *s, uint64_t n)
 {
-    uint64_t hz = s->mode.clock_hz, fc = s->mode.frame_clocks;
+    SGIVideoTiming t = sgi_scanout_timing(&s->mode);
 
-    if (!hz || !fc) {
-        return -1;
-    }
-    /*
-     * n * fc / hz seconds, exactly, without overflowing for any n a run
-     * reaches: whole seconds' worth of frames first, then the rest, whose
-     * product fits because both factors are below 2^32.
-     */
-    return s->epoch + (n / hz) * fc * NANOSECONDS_PER_SECOND +
-           muldiv64((n % hz) * fc, NANOSECONDS_PER_SECOND, hz);
+    return sgi_video_timing_retrace_time(&t, s->epoch, n);
+}
+
+bool sgi_scanout_beam(const SGIScanout *s, int64_t now_ns,
+                      SGIScanoutBeam *beam)
+{
+    SGIVideoTiming t = sgi_scanout_timing(&s->mode);
+
+    return sgi_video_timing_beam(&t, s->epoch, now_ns, beam);
 }
 
 /*
  * A mode may be derived from guest-programmed timing tables, so it is
  * checked before anything is allocated or armed from it. A size past
- * SGI_SCANOUT_MAX_DIM presents nothing, and a period shorter than
- * SGI_SCANOUT_MIN_PERIOD_NS, which would re-arm the timer faster than the
- * main loop can run it, or a frame too long to count, has no retrace.
- * Returns whether the mode was used as given.
+ * SGI_SCANOUT_MAX_DIM presents nothing, and timing the retrace cannot run
+ * (see sgi_video_timing_sanitize()) has no retrace. Returns whether the
+ * mode was used as given.
  */
 static bool sgi_scanout_sanitize(SGIScanoutMode *mode)
 {
+    SGIVideoTiming t = sgi_scanout_timing(mode);
     bool ok = true;
 
     if (mode->width > SGI_SCANOUT_MAX_DIM ||
@@ -49,16 +62,8 @@ static bool sgi_scanout_sanitize(SGIScanoutMode *mode)
         mode->width = mode->height = 0;
         ok = false;
     }
-    if (mode->clock_hz &&
-        (mode->frame_clocks > UINT32_MAX ||
-         muldiv64(mode->frame_clocks, NANOSECONDS_PER_SECOND,
-                  mode->clock_hz) < SGI_SCANOUT_MIN_PERIOD_NS)) {
-        qemu_log_mask(LOG_GUEST_ERROR, "sgi-scanout: a frame of %" PRIu64
-                      " clocks at %u Hz is outside the retrace periods "
-                      "modelled\n", mode->frame_clocks, mode->clock_hz);
-        mode->clock_hz = 0;
-        ok = false;
-    }
+    ok &= sgi_video_timing_sanitize(&t, "sgi-scanout");
+    mode->clock_hz = t.clock_hz;
     return ok;
 }
 
@@ -109,7 +114,9 @@ static void sgi_scanout_retrace(void *opaque)
     bool swapped = false;
 
     s->frames++;
-    trace_sgi_scanout_retrace(s->frames, s->swap_count);
+    trace_sgi_scanout_retrace(s->frames, s->swap_count,
+                              sgi_scanout_retrace_time(s, s->frames),
+                              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     if (s->swap_count) {
         SGISwapRecord rec = s->swaps[s->swap_head];
 
@@ -129,6 +136,10 @@ static void sgi_scanout_retrace(void *opaque)
     }
     /* A sample that waited for a retrace takes this one, swap included. */
     dshm_head_retrace(s->dshm);
+    /* Last, so a consumer of the edge sees the retrace's state. */
+    if (s->vsync) {
+        qemu_irq_pulse(s->vsync);
+    }
     sgi_scanout_arm(s);
 }
 
@@ -505,12 +516,18 @@ void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode)
     sgi_scanout_sanitize(&s->mode);
     trace_sgi_scanout_mode(s->mode.width, s->mode.height,
                            s->mode.frame_clocks, s->mode.clock_hz);
+    trace_sgi_scanout_fields(sgi_scanout_fields(&s->mode), s->mode.lines);
     sgi_scanout_alloc(s);
     sgi_scanout_publish_mode(s);
     s->cursor_drawn_first = 0;
     s->cursor_drawn_last = -1;
     sgi_scanout_invalidate_all(s);
     sgi_scanout_restart(s);
+}
+
+void sgi_scanout_set_lines(SGIScanout *s, uint32_t lines)
+{
+    s->mode.lines = lines;
 }
 
 void sgi_scanout_reset(SGIScanout *s)
@@ -714,6 +731,13 @@ void sgi_scanout_init_head(SGIScanout *s, DeviceState *dev, uint32_t head,
     s->dev = dev;
     s->cursor_drawn_first = 0;
     s->cursor_drawn_last = -1;
+    if (dev) {
+        /* Head 0's pin is "sgi-vsync"; a device's others are numbered. */
+        g_autofree char *pin = head ? g_strdup_printf("sgi-vsync-%u", head) :
+                                      g_strdup("sgi-vsync");
+
+        qdev_init_gpio_out_named(dev, &s->vsync, pin, 1);
+    }
     s->retrace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sgi_scanout_retrace,
                                     s);
     s->con = qemu_graphic_console_create(dev, head, &sgi_scanout_gfx_ops, s);
@@ -784,6 +808,29 @@ static const VMStateDescription vmstate_sgi_swap_record = {
     },
 };
 
+/*
+ * Only a mode with fields is sent, so a progressive head's stream still loads
+ * in an older build; the family re-derives the line count when it loads.
+ */
+static bool sgi_scanout_timing_needed(void *opaque)
+{
+    SGIScanout *s = opaque;
+
+    return s->mode.fields > 1;
+}
+
+static const VMStateDescription vmstate_sgi_scanout_timing = {
+    .name = "sgi-scanout/timing",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sgi_scanout_timing_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(mode.fields, SGIScanout),
+        VMSTATE_UINT32(mode.lines, SGIScanout),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 const VMStateDescription vmstate_sgi_scanout = {
     .name = "sgi-scanout",
     .version_id = 1,
@@ -810,5 +857,9 @@ const VMStateDescription vmstate_sgi_scanout = {
         VMSTATE_INT32(cursor_y, SGIScanout),
         VMSTATE_BOOL(cursor_on, SGIScanout),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sgi_scanout_timing,
+        NULL
     },
 };
