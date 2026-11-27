@@ -34,7 +34,8 @@ system_ss.add(when: 'CONFIG_SGI_DISPLAY',
                              'sgi/pixel-dma.c',
                              'sgi/render-resource.c',
                              'sgi/render-shadow.c',
-                             'sgi/scanout.c', 'sgi/video-file.c',
+                             'sgi/scanout.c', 'sgi/scanout-test-tap.c',
+                             'sgi/video-file.c',
                              'sgi/video-port.c', 'sgi/video-source.c',
                              'sgi/video-timing.c', 'sgi/x-gc.c'))
 subdir('sgi')

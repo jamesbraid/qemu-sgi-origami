@@ -198,6 +198,26 @@ static const SGIHeadOps head_ops = {
     .retrace = head_retrace,
 };
 
+/* A family with 10-bit maps: the line's colour and two more bits each. */
+static void head_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
+{
+    for (unsigned x = 0; x < ((Head *)opaque)->scanout.mode.width; x++) {
+        uint32_t c = line_colour(y, x), out = 0;
+
+        for (int i = 0; i < 3; i++) {
+            out |= ((((c >> (8 * i)) & 0xff) << 2) | (x & 3)) << (10 * i);
+        }
+        dst[x] = out;
+    }
+}
+
+static const SGIHeadOps head_ops10 = {
+    .publish = head_publish,
+    .resolve_row = head_resolve_row,
+    .resolve_row10 = head_resolve_row10,
+    .retrace = head_retrace,
+};
+
 /* 1280x1024 at 60 on MGRAS: 1680x1065 clocks at the PLL's 107.25 MHz. */
 static const SGIScanoutMode mgras_1280x1024_60 = {
     .width = 1280, .height = 1024,
@@ -213,17 +233,22 @@ static const SGIScanoutMode hd_1080i = {
     .fields = 2, .lines = 1125,
 };
 
-static Head *head_new(bool composite)
+static Head *head_new_ops(bool composite, const SGIHeadOps *ops)
 {
     Head *h = g_new0(Head, 1);
 
     con.updates = g_array_new(false, true, sizeof(Update));
     h->events = g_string_new("");
     h->scanout.composite_cursor = composite;
-    sgi_scanout_init(&h->scanout, NULL, &head_ops, h);
+    sgi_scanout_init(&h->scanout, NULL, ops, h);
     h->scanout.vsync = (qemu_irq)&fake_irq;
     vsync_raises = 0;
     return h;
+}
+
+static Head *head_new(bool composite)
+{
+    return head_new_ops(composite, &head_ops);
 }
 
 static void head_free(Head *h)
@@ -407,6 +432,162 @@ static void test_beam(void)
     /* No clock: no beam. */
     sgi_scanout_set_mode(s, &(SGIScanoutMode) { .width = 8, .height = 8 });
     g_assert_false(sgi_scanout_beam(s, s->epoch + 1, &b));
+    head_free(h);
+}
+
+typedef struct TapLog {
+    Head *head;
+    unsigned frames;
+    SGIScanoutFrame last;
+    uint32_t px;                /* rgb of the first line's column 3 */
+    uint32_t px10;              /* rgb10 of it, or 0 */
+    bool had_rgb10;
+} TapLog;
+
+static void tap_frame(void *opaque, const SGIScanoutFrame *f)
+{
+    TapLog *t = opaque;
+
+    t->frames++;
+    t->last = *f;
+    t->px = f->rgb[3];
+    t->had_rgb10 = f->rgb10;
+    t->px10 = f->rgb10 ? f->rgb10[3] : 0;
+    g_string_append_printf(t->head->events, "tap:%" PRIu64 ":%u ", f->retrace,
+                           f->field);
+}
+
+static unsigned resolved_lines(const Head *h)
+{
+    unsigned n = 0;
+
+    for (unsigned y = 0; y < ARRAY_SIZE(h->resolved); y++) {
+        n += h->resolved[y];
+    }
+    return n;
+}
+
+/* No tap, no line resolved. A frame tap gets every other field's retrace. */
+static void test_taps(void)
+{
+    Head *h = head_new(false);
+    SGIScanout *s = &h->scanout;
+    TapLog frames = { .head = h }, fields = { .head = h };
+    SGIScanoutTap frame_tap = { .frame = tap_frame, .opaque = &frames };
+    SGIScanoutTap field_tap = { .frame = tap_frame, .opaque = &fields,
+                                .every_field = true };
+
+    virtual_ns = 0;
+    sgi_scanout_set_mode(s, &hd_1080i);
+    for (uint64_t n = 1; n <= 100; n++) {
+        run_to(sgi_scanout_retrace_time(s, n));
+    }
+    g_assert_cmpuint(s->frames, ==, 100);
+    g_assert_cmpuint(resolved_lines(h), ==, 0);
+    g_assert_cmpuint(con.updates->len, ==, 0);
+
+    g_string_truncate(h->events, 0);
+    sgi_scanout_tap_add(s, &frame_tap);
+    run_to(sgi_scanout_retrace_time(s, 101));
+    run_to(sgi_scanout_retrace_time(s, 102));
+    g_assert_cmpstr(h->events->str, ==, "retrace:101 retrace:102 tap:102:0 ");
+    g_assert_cmpuint(frames.frames, ==, 1);
+    g_assert_cmpuint(frames.last.width, ==, 1920);
+    g_assert_cmpuint(frames.last.height, ==, 1080);
+    g_assert_cmpuint(frames.last.field, ==, 0);
+    g_assert_cmpuint(frames.last.fields, ==, 2);
+    g_assert_cmpint(frames.last.time_ns, ==, sgi_scanout_retrace_time(s, 102));
+    g_assert_cmpuint(frames.px, ==, line_colour(0, 3));
+    g_assert_false(frames.had_rgb10);
+    /* The whole picture was dirty once; later frames cost no line. */
+    g_assert_cmpuint(resolved_lines(h), ==, 1080);
+    run_to(sgi_scanout_retrace_time(s, 104));
+    g_assert_cmpuint(frames.frames, ==, 2);
+    g_assert_cmpuint(resolved_lines(h), ==, 1080);
+
+    /* A change is resolved at the next retrace a tap wants, and only it. */
+    sgi_scanout_invalidate(s, 40, 2);
+    sgi_scanout_tap_add(s, &field_tap);
+    run_to(sgi_scanout_retrace_time(s, 105));
+    g_assert_cmpuint(fields.frames, ==, 1);
+    g_assert_cmpuint(fields.last.field, ==, 1);
+    g_assert_cmpuint(frames.frames, ==, 2);
+    g_assert_cmpuint(resolved_lines(h), ==, 1082);
+
+    sgi_scanout_tap_remove(s, &field_tap);
+    sgi_scanout_tap_remove(s, &frame_tap);
+    run_to(sgi_scanout_retrace_time(s, 108));
+    g_assert_cmpuint(fields.frames, ==, 1);
+    g_assert_cmpuint(frames.frames, ==, 2);
+    head_free(h);
+}
+
+/* A wide tap gets 10 bits and the 8-bit picture made from them. */
+static void test_wide_taps(void)
+{
+    Head *h = head_new_ops(true, &head_ops10);
+    SGIScanout *s = &h->scanout;
+    TapLog narrow = { .head = h }, wide = { .head = h };
+    SGIScanoutTap narrow_tap = { .frame = tap_frame, .opaque = &narrow };
+    SGIScanoutTap wide_tap = { .frame = tap_frame, .opaque = &wide,
+                               .wide = true };
+    static const uint32_t red[1] = { 0xffff0000 };
+    uint32_t px8, px10;
+
+    virtual_ns = 0;
+    sgi_scanout_set_mode(s, &mgras_1280x1024_60);
+    sgi_scanout_tap_add(s, &narrow_tap);
+    sgi_scanout_tap_add(s, &wide_tap);
+    run_to(sgi_scanout_retrace_time(s, 1));
+    g_assert_cmpuint(narrow.frames, ==, 1);
+    g_assert_cmpuint(wide.frames, ==, 1);
+    g_assert_false(narrow.had_rgb10);
+    g_assert_true(wide.had_rgb10);
+    px8 = wide.px;
+    px10 = wide.px10;
+    for (int i = 0; i < 3; i++) {
+        g_assert_cmpuint((px10 >> (10 * i + 2)) & 0xff, ==,
+                         (px8 >> (8 * i)) & 0xff);
+        g_assert_cmpuint((px10 >> (10 * i)) & 3, ==, 3);
+    }
+
+    /* An opaque cursor is the 8-bit colour widened. */
+    sgi_scanout_cursor_define(s, 1, 1, 0, 0, red);
+    sgi_scanout_cursor_move(s, 3, 0, true);
+    run_to(sgi_scanout_retrace_time(s, 2));
+    g_assert_cmpuint(wide.px, ==, 0xff0000);
+    g_assert_cmpuint(wide.px10, ==, 0x3ff00000);
+    g_assert_cmpuint(narrow.px, ==, 0xff0000);
+    /*
+     * A translucent cursor blends in 10 bits for the wide tap, and the 8-bit
+     * picture it gets is those bits' top 8, whatever rounding the blend did.
+     */
+    {
+        static const uint32_t half[1] = { 0x80ff7f01 };
+
+        sgi_scanout_cursor_define(s, 1, 1, 0, 0, half);
+        run_to(sgi_scanout_retrace_time(s, 3));
+        g_assert_true(wide.had_rgb10);
+        for (int i = 0; i < 3; i++) {
+            g_assert_cmpuint((wide.px10 >> (10 * i + 2)) & 0xff, ==,
+                             (wide.px >> (8 * i)) & 0xff);
+        }
+        g_assert_cmphex(wide.px10, !=, 0x3ff00000);
+    }
+    sgi_scanout_tap_remove(s, &narrow_tap);
+    sgi_scanout_tap_remove(s, &wide_tap);
+    head_free(h);
+
+    /* A family with 8 bits has no wide rows to hand over. */
+    h = head_new(false);
+    s = &h->scanout;
+    wide = (TapLog) { .head = h };
+    sgi_scanout_set_mode(s, &mgras_1280x1024_60);
+    sgi_scanout_tap_add(s, &wide_tap);
+    run_to(sgi_scanout_retrace_time(s, 1));
+    g_assert_cmpuint(wide.frames, ==, 1);
+    g_assert_false(wide.had_rgb10);
+    sgi_scanout_tap_remove(s, &wide_tap);
     head_free(h);
 }
 
@@ -965,6 +1146,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-scanout/field-retrace", test_field_retrace);
     g_test_add_func("/sgi-scanout/beam", test_beam);
     g_test_add_func("/sgi-scanout/vsync-pin-names", test_vsync_pin_names);
+    g_test_add_func("/sgi-scanout/taps", test_taps);
+    g_test_add_func("/sgi-scanout/wide-taps", test_wide_taps);
     g_test_add_func("/sgi-scanout/swaps", test_swaps);
     g_test_add_func("/sgi-scanout/set-next-retrace", test_set_next_retrace);
     g_test_add_func("/sgi-scanout/dirty-lines", test_dirty_lines);

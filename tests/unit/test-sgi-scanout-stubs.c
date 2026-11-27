@@ -84,3 +84,11 @@ void qdev_init_gpio_out_named(DeviceState *dev, qemu_irq *pins,
     g_ptr_array_add(test_pin_names, g_strdup(name));
     pins[0] = NULL;
 }
+
+void sgi_scanout_test_tap_init(SGIScanout *s, uint32_t head)
+{
+}
+
+void sgi_scanout_test_tap_cleanup(SGIScanout *s)
+{
+}

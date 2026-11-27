@@ -85,6 +85,15 @@ typedef struct SGIHeadOps {
     void (*resolve_row)(void *opaque, unsigned y, uint32_t *dst);
 
     /*
+     * Optional, for a family whose colour maps carry 10 bits: display line
+     * y as width pixels of x2r10g10b10 in dst, resolved exactly as
+     * resolve_row() does, which must give the top 8 bits of each channel.
+     * Only taps that ask for wide pixels call it. NULL: the family has no
+     * more than 8 bits.
+     */
+    void (*resolve_row10)(void *opaque, unsigned y, uint32_t *dst);
+
+    /*
      * Scanout: an update is about to resolve the dirty lines. Called once
      * at the start of every sgi_scanout_update(), before any line is
      * resolved, so a family that records drawing as a flag of its own can

@@ -134,6 +134,7 @@ hw/display/sgi/pixel-dma.c
 hw/display/sgi/rasterizer.c
 hw/display/sgi/render-resource.c
 hw/display/sgi/renderer.c
+hw/display/sgi/scanout-test-tap.c
 hw/display/sgi/scanout.c
 hw/display/sgi/trace-events
 hw/display/sgi/trace.h
