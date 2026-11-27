@@ -587,7 +587,7 @@ fn random_full_scenes_match_the_cpu_with_textures_in_the_kernel() {
 
 /// Whether the kernel with `from` replaced by `to` stores other words than the CPU on any of `scenes`.
 pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bool {
-    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
         .unwrap_or_else(|e| panic!("{e}"));
     for s in scenes {
         let (cpu, _, _) = run(s, None);

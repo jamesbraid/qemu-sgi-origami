@@ -656,7 +656,7 @@ fn random_wide_transfers_match_the_cpu() {
 
 /// Whether `from` replaced by `to` in the kernel makes a wide pinning scene store other words or note differently.
 fn wide_caught(a: &Adapter, from: &str, to: &str) -> bool {
-    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
         .unwrap_or_else(|e| panic!("{e}"));
     for s in pinning_scenes()
         .into_iter()
@@ -689,7 +689,7 @@ fn a_changed_wide_row_rule_is_caught() {
 /// Whether the kernel with `from` replaced by `to` stores other words than
 /// the CPU on any of `scenes`.
 fn caught(a: &Adapter, scenes: &[&XScene], from: &str, to: &str) -> bool {
-    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
         .unwrap_or_else(|e| panic!("{e}"));
     for s in scenes {
         let (cpu, _, _, _) = run(s, None);

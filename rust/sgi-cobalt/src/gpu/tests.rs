@@ -314,7 +314,7 @@ impl Lcg {
 }
 
 pub(super) fn new_gpu(a: &Adapter, pages: usize) -> Gpu3d {
-    Gpu3d::new(a, pages, Box::new(AllChanged)).unwrap_or_else(|e| panic!("{e}"))
+    Gpu3d::new(a, pages).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Run both ways and require every byte of RAM to match and the GPU to have
@@ -841,7 +841,7 @@ fn a_changed_kernel_is_caught() {
         let (ok, _) = run(
             noisy(2),
             n,
-            Some(Gpu3d::new(&gpu, POOL_PAGES, Box::new(AllChanged)).unwrap()),
+            Some(Gpu3d::new(&gpu, POOL_PAGES).unwrap()),
         );
         diff("unpatched", c, &ok);
     }
@@ -858,7 +858,7 @@ fn a_changed_kernel_is_caught() {
         ),
     ] {
         let seen = streams.iter().zip(&cpu).any(|(n, c)| {
-            let g = Gpu3d::with_kernel(&gpu, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+            let g = Gpu3d::with_kernel(&gpu, POOL_PAGES, Some((from, to)))
                 .unwrap_or_else(|e| panic!("{e}"));
             run(noisy(2), n, Some(g)).0.bytes != c.bytes
         });
@@ -869,14 +869,6 @@ fn a_changed_kernel_is_caught() {
 #[test]
 fn engine_writes_and_cpu_stores_reach_the_pool() {
     let Some(gpu) = adapter() else { return };
-    // The CPU reports exactly what it stored; an engine write is noted by the engine.
-    struct Reported(Arc<Mutex<Vec<u64>>>);
-    impl CpuWrites for Reported {
-        fn take(&mut self) -> Changes {
-            Changes::Pages(std::mem::take(&mut *self.0.lock().unwrap()))
-        }
-    }
-    let stored = Arc::new(Mutex::new(Vec::new()));
     let a = [
         Vtx(10.0, 10.0, 0.5, RED),
         Vtx(110.0, 10.0, 0.5, GREEN),
@@ -888,7 +880,7 @@ fn engine_writes_and_cpu_stores_reach_the_pool() {
         Vtx(30.0, 120.0, 0.4, GREEN),
     ];
     let setup = Setup::default();
-    let g = Gpu3d::new(&gpu, POOL_PAGES, Box::new(Reported(stored.clone()))).unwrap();
+    let g = Gpu3d::new(&gpu, POOL_PAGES).unwrap();
     let first = packets(&setup, &[tri(TEST | WRITE | mode::SMOOTH, 1, a)]);
     let mut cpu_ram = Ram {
         bytes: noisy(8),
@@ -940,10 +932,6 @@ fn engine_writes_and_cpu_stores_reach_the_pool() {
             }
         }
     }
-    stored
-        .lock()
-        .unwrap()
-        .extend([(SCREEN + 0x4000) >> 12, (DEPTH + 0x4000) >> 12]);
     let second = packets(&setup, &[tri(TEST | WRITE | mode::SMOOTH, 7, b)]);
     for (e, ram) in [(&mut ce, &mut cpu_ram), (&mut ge, &mut gpu_ram)] {
         queue(e, ram, &second[1..], 8);
@@ -1030,7 +1018,7 @@ fn a_small_pool_evicts_and_a_full_batch_closes() {
     let Some(a) = adapter() else { return };
     for seed in 0..12 {
         let (setup, tris) = random_tris(seed);
-        let g = Gpu3d::new(&a, 64, Box::new(AllChanged)).unwrap();
+        let g = Gpu3d::new(&a, 64).unwrap();
         same_on(
             &format!("pool of 64, seed {seed}"),
             noisy(seed),
@@ -1115,32 +1103,6 @@ fn a_ring_back_to_a_held_node_does_not_run_it_twice() {
     nodes.push(packets(&Setup::default(), &[t(130.0)])[1].clone());
     let (_, s) = run_ring(noisy(1), &nodes, Some(new_gpu(&a, POOL_PAGES)), true);
     assert_eq!(s.recorded, 3, "{s:?}");
-}
-
-/// A CPU that stores nothing the engine does not know of.
-struct NoStores;
-
-impl CpuWrites for NoStores {
-    fn take(&mut self) -> Changes {
-        Changes::Pages(Vec::new())
-    }
-}
-
-#[test]
-fn engine_writes_alone_keep_the_pool_current() {
-    let Some(a) = adapter() else { return };
-    let mut gpu = Gpu3d::new(&a, POOL_PAGES, Box::new(NoStores)).unwrap();
-    for seed in 0..40 {
-        let (setup, tris) = random_tris(seed);
-        gpu = same_keep(
-            &format!("no stores, seed {seed}"),
-            noisy(seed),
-            &packets(&setup, &tris),
-            gpu,
-            0,
-        )
-        .1;
-    }
 }
 
 /// `cargo test --release --features gpu -- --ignored --nocapture frame_time`:

@@ -2,7 +2,8 @@
 //! The page pool: guest pages the kernels draw into, in a GPU buffer, and
 //! the table from page frame to pool slot they find them by. The guest's
 //! copy stays the truth; a pool page is a cache, loaded when it is missing
-//! or the guest's copy changed, and written back when a kernel stored to it.
+//! or the guest's copy no longer hashes as the pool's, and written back when
+//! a kernel stored to it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,14 +16,14 @@ pub(super) const PAGE: usize = 4096;
 /// Page frames the table covers: 4 GB of guest memory.
 pub(super) const PFN_LIMIT: u64 = 1 << 20;
 
-/// 64 bits of the page's words, never 0.
+/// 64 bits over the page's words.
 fn page_hash(page: &[u8]) -> u64 {
     let mut h = 0x9e37_79b9_7f4a_7c15u64;
     for c in page.chunks_exact(8) {
         let w = u64::from_le_bytes(c.try_into().unwrap());
         h = (h ^ w).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
     }
-    h | 1
+    h
 }
 
 pub(super) struct Pool {
@@ -36,11 +37,9 @@ pub(super) struct Pool {
     capacity: usize,
     slot_of: HashMap<u64, u32>,
     pfn_of: Vec<u64>,
-    valid: Vec<bool>,
-    /// A hash of what each slot holds, 0 when unknown: a stale page that still
-    /// hashes the same (the engine's own write-back, which the CPU log also
-    /// reports) is not uploaded again.
-    hash: Vec<u64>,
+    /// A hash of what each slot holds, `None` when unknown. Every batch reads
+    /// the guest's copy of each page it needs, and uploads it only if it differs.
+    hash: Vec<Option<u64>>,
     used: Vec<u64>,
     free: Vec<u32>,
     tick: u64,
@@ -62,8 +61,7 @@ impl Pool {
             capacity,
             slot_of: HashMap::new(),
             pfn_of: vec![u64::MAX; capacity],
-            valid: vec![false; capacity],
-            hash: vec![0; capacity],
+            hash: vec![None; capacity],
             used: vec![0; capacity],
             free: (0..capacity as u32).rev().collect(),
             tick: 0,
@@ -75,28 +73,15 @@ impl Pool {
         self.capacity
     }
 
-    /// The guest's copy of page frame `pfn` may differ from the pool's.
-    pub fn stale(&mut self, pfn: u64) {
-        if let Some(&s) = self.slot_of.get(&pfn) {
-            self.valid[s as usize] = false;
-        }
-    }
-
-    /// Whether the pool holds a current copy of page frame `pfn`.
+    /// Whether the pool holds page frame `pfn`.
     pub fn resident(&self, pfn: u64) -> bool {
-        self.slot_of
-            .get(&pfn)
-            .is_some_and(|&s| self.valid[s as usize])
+        self.slot_of.contains_key(&pfn)
     }
 
-    pub fn stale_all(&mut self) {
-        self.valid.fill(false);
-    }
-
-    /// Make every page frame of `needed` resident and current, reading the
-    /// guest's copy of each that is not. A page the guest cannot read stays
+    /// Make every page frame of `needed` resident and equal to the guest's,
+    /// reading the guest's copy of each. A page the guest cannot read stays
     /// out of the pool, which the kernels see as a tile nothing backs. Returns
-    /// the pages uploaded and the stale ones found unchanged.
+    /// the pages uploaded and the ones found unchanged.
     pub fn load<M: Memory>(
         &mut self,
         mem: &mut M,
@@ -107,13 +92,7 @@ impl Pool {
         let mut page = vec![0u8; PAGE];
         for &pfn in needed {
             let slot = match self.slot_of.get(&pfn) {
-                Some(&s) => {
-                    self.used[s as usize] = self.tick;
-                    if self.valid[s as usize] {
-                        continue;
-                    }
-                    s
-                }
+                Some(&s) => s,
                 None => self
                     .take()
                     .ok_or("the batch needs more pages than the pool holds")?,
@@ -127,8 +106,7 @@ impl Pool {
                 self.entries.push((pfn, slot + 1));
             }
             self.used[slot as usize] = self.tick;
-            self.valid[slot as usize] = true;
-            let h = page_hash(&page);
+            let h = Some(page_hash(&page));
             if self.hash[slot as usize] == h {
                 reused += 1;
                 continue;
@@ -153,8 +131,7 @@ impl Pool {
         self.slot_of.remove(&pfn);
         self.entries.push((pfn, 0));
         self.pfn_of[s] = u64::MAX;
-        self.valid[s] = false;
-        self.hash[s] = 0;
+        self.hash[s] = None;
         Some(s as u32)
     }
 
@@ -166,8 +143,7 @@ impl Pool {
             self.entries.push((pfn, 0));
             self.pfn_of[slot as usize] = u64::MAX;
         }
-        self.valid[slot as usize] = false;
-        self.hash[slot as usize] = 0;
+        self.hash[slot as usize] = None;
         self.free.push(slot);
     }
 
@@ -234,7 +210,7 @@ impl Pool {
     /// Page frame `pfn` was written back as `bytes`: the pool's copy is the guest's.
     pub fn wrote(&mut self, pfn: u64, bytes: &[u8]) {
         if let Some(&s) = self.slot_of.get(&pfn) {
-            self.hash[s as usize] = page_hash(bytes);
+            self.hash[s as usize] = Some(page_hash(bytes));
         }
     }
 
@@ -263,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
+    fn a_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
         let opts = GpuOptions {
             software: true,
             ..Default::default()
@@ -275,12 +251,10 @@ mod tests {
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
         assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (2, 0));
-        // The engine's write-back of page 1 is reported as a store, and so is a real one to page 0.
-        pool.wrote(1, &ram.0[PAGE..]);
+        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (0, 2));
+        // The CPU stores into page 0, and a kernel's write-back of page 1 is what the guest holds.
         ram.0[8] ^= 1;
-        pool.stale(0);
-        pool.stale(1);
+        pool.wrote(1, &ram.0[PAGE..]);
         assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (1, 1));
-        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (0, 0));
     }
 }

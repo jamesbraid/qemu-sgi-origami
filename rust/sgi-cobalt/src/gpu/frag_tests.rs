@@ -318,8 +318,8 @@ pub(super) fn same_scene(scene: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
 /// Whether the kernel with `from` replaced by `to` stores other words than the CPU on any of `scenes`.
 fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bool {
     scenes.iter().any(|s| {
-        let g = Gpu3d::with_kernel(a, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
-            .unwrap_or_else(|e| panic!("{e}"));
+        let g =
+            Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
         let (got, _, _) = run_gpu(s, g);
         !compare(&run_cpu(s), &got).is_empty()
     })

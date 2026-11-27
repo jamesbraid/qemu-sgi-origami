@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use sgi_gpu_core::{Fragment, Scanout, ScanoutPipeline, ScanoutShaders};
 
-use super::{pool::PFN_LIMIT, Changes, Gpu3d};
+use super::{pool::PFN_LIMIT, Gpu3d};
 use crate::mem::Memory;
 
 const KERNEL: Fragment = Fragment::new("cobalt_scanout.wgsl", include_str!("shaders/scanout.wgsl"));
@@ -158,7 +158,7 @@ impl Gpu3d {
     /// words a row: its size, or `None` where the CPU's scan-out has to draw it
     /// (the plane's size is not drawn, or a page of it is not RAM). Closes the
     /// open batch first, so the frame buffer is whole in guest memory, and
-    /// loads the pages that changed since the last frame.
+    /// uploads the pages whose contents changed since the last frame.
     pub fn compose<M: Memory>(
         &mut self,
         mem: &mut M,
@@ -180,7 +180,6 @@ impl Gpu3d {
         if r.pages.len() > self.pool.capacity() {
             return Ok(None);
         }
-        self.refresh();
         let needed: Vec<u64> = r.pages.iter().copied().collect();
         let (loaded, reused) = self.pool.load(mem, &needed)?;
         self.stats.loaded += loaded as u64;
@@ -202,16 +201,5 @@ impl Gpu3d {
             .compose_into(&k.pipeline, w, h, &slot, &[&k.group], dst, stride)?;
         self.stats.composed += 1;
         Ok(Some((w, h)))
-    }
-
-    /// The pool pages the guest may have changed since the last look are stale.
-    pub(super) fn refresh(&mut self) {
-        match self.cpu_writes.take() {
-            Changes::All => self.pool.stale_all(),
-            Changes::Pages(p) => p.into_iter().for_each(|p| self.pool.stale(p)),
-        }
-        for pfn in self.writes.drain() {
-            self.pool.stale(pfn);
-        }
     }
 }

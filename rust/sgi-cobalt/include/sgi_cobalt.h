@@ -44,21 +44,6 @@ typedef struct IrisCobaltConfig {
      */
     void (*thread_enter)(void *user);
     void (*thread_leave)(void *user);
-    /*
-     * Optional: for the GPU back end, which keeps copies of RAM pages. Moves up
-     * to cap runs of guest RAM the CPU wrote since the last call into out
-     * (offset is a bus address, runs are whole pages, ascending) and returns
-     * how many; a count below cap says no more. The runs include pages the
-     * engine itself stored to. The first call reports all of RAM. Called on the
-     * engine's thread, with the host's user.
-     */
-    size_t (*cpu_wrote)(void *user, IrisEngineRun *out, size_t cap);
-    /*
-     * Optional, with cpu_wrote: called on the calling thread, with the big
-     * lock, before the engine queues work that may read RAM the CPU wrote, so
-     * the log is current when the engine's thread asks.
-     */
-    void (*cpu_sync)(void *user);
 } IrisCobaltConfig;
 
 /*
@@ -85,7 +70,7 @@ typedef struct IrisCobaltGpuStats {
  * reached through ram_read and ram_write only (bus_read and bus_write are
  * not called) and the notify hook says when the walk is done. common.gpu asks
  * for the 3D triangle back end on a GPU device opened here: it needs mode 1,
- * cpu_wrote and cpu_sync, and a library built without it refuses. NULL on bad
+ * and a library built without it refuses. NULL on bad
  * arguments, a trace file that cannot be created or a GPU back end that cannot
  * be started (the reason goes to the log).
  */
