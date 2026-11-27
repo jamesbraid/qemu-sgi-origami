@@ -342,26 +342,32 @@ fn triangle_texel(r: Rec, s: Slot, w: array<I64, 3>) -> u32 {
     return tex_sample(s.tex, c.u, c.v, c.has_lod, c.lod);
 }
 
+// Whether the window clip drops the pixel: it is inside none of the valid rectangles.
+fn clipped(s: Slot, px: i32, py: i32) -> bool {
+    if s.clip_valid == 0u {
+        return false;
+    }
+    for (var j = 0u; j < 5u; j++) {
+        let c = s.clip[j];
+        if ((s.clip_valid >> j) & 1u) != 0u && px >= c.x && px <= c.z && py >= c.y && py <= c.w {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     let r = recs[p];
     let s = slots[r.slot];
     if px < s.bounds.x || py < s.bounds.y || px > s.bounds.z || py > s.bounds.w {
         return;
     }
-    if s.clip_valid != 0u {
-        var through = false;
-        for (var j = 0u; j < 5u; j++) {
-            let c = s.clip[j];
-            if ((s.clip_valid >> j) & 1u) != 0u && px >= c.x && px <= c.z && py >= c.y && py <= c.w {
-                through = true;
-            }
-        }
-        if !through {
-            return;
-        }
+    // A transfer reads its source before the window clip, as the CPU does.
+    if (s.flags & XFER) != 0u {
+        xfer_pixel(r, s, px, py);
+        return;
     }
-    if (s.flags & XFER) != 0u && r.kind == 1u {
-        xfer_line(r, s, px, py);
+    if clipped(s, px, py) {
         return;
     }
     let sx = px * 64;
@@ -378,10 +384,6 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     }
     let area = I64(r.area_lo, r.area_hi);
     let w = array<I64, 3>(e1, e2, e0);
-    if (s.flags & XFER) != 0u {
-        xfer_tri(r, s, w, area);
-        return;
-    }
     var n = i64_mul(w[0], I64(r.z0, 0u));
     n = i64_add(n, i64_mul(w[1], I64(r.z1, 0u)));
     n = i64_add(n, i64_mul(w[2], I64(r.z2, 0u)));

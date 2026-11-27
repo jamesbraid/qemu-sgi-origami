@@ -76,19 +76,32 @@ fn test_word(p: u32, bpp: u32) -> u32 {
     return p;
 }
 
-// Store the texel `(tx, ty)` at this lane's pixel: the source word as a
-// fragment, then the colour test, blend, logic operation and colour mask.
+// The lane's pixel, and whether the one being drawn is past byte 2048 of a flat row (bit 1 of
+// `flags[0]` notes it).
+var<private> xfer_px: i32;
+var<private> xfer_py: i32;
+var<private> xfer_wide: bool;
+
+// Store the texel `(tx, ty)` at the pixel being drawn: the source word as a
+// fragment, then the window clip, colour test, blend, logic operation and
+// colour mask, in the order of `put` and `Target::pixel`.
 fn xfer_put(s: Slot, tx: I64, ty: I64) {
     // A texel left of or above the source is skipped, as one not backed.
     if i64_is_neg(tx) || i64_is_neg(ty) {
         return;
     }
     let x = s.xf;
+    if x.sflat != 0u && tx.lo * x.sbytes >= 2048u {
+        atomicOr(&flags[0], 2u);
+    }
     let at = locate_cfg(board.descs[x.sid], x.sflat != 0u, tx.lo * x.sbytes, ty.lo);
     if at == NONE {
         return;
     }
     let word = load_pixel(at, x.sbytes);
+    if clipped(s, xfer_px, xfer_py) {
+        return;
+    }
     let bpp = board.colour.bpp;
     var pixel = word;
     var rgba = test_word(word, bpp);
@@ -102,6 +115,9 @@ fn xfer_put(s: Slot, tx: I64, ty: I64) {
     }
     if (s.flags & ALPHA) != 0u && !compare(s.alpha_func, rgba & s.alpha_mask, s.alpha_ref) {
         return;
+    }
+    if xfer_wide {
+        atomicOr(&flags[0], 2u);
     }
     if colour_at == NONE {
         atomicOr(&flags[0], 1u);
@@ -191,4 +207,67 @@ fn xfer_tri(r: Rec, s: Slot, w: array<I64, 3>, area: I64) {
         t[a] = i64_shr(i64_add(I64(f.x, f.y), i64_from_i32(bias)), 16u);
     }
     xfer_put(s, t[0], t[1]);
+}
+
+// The triangle's pixel at `(px, py)`, if it covers it.
+fn xfer_tri_at(r: Rec, s: Slot, px: i32, py: i32) {
+    let sx = px * 64;
+    let sy = py * 64;
+    if sx < min(r.x0, min(r.x1, r.x2)) || sx > max(r.x0, max(r.x1, r.x2)) || sy < min(r.y0, min(r.y1, r.y2)) || sy > max(r.y0, max(r.y1, r.y2)) {
+        return;
+    }
+    let e0 = edge(r.x1 - r.x0, r.y1 - r.y0, r.x0, r.y0, sx, sy);
+    let e1 = edge(r.x2 - r.x1, r.y2 - r.y1, r.x1, r.y1, sx, sy);
+    let e2 = edge(r.x0 - r.x2, r.y0 - r.y2, r.x2, r.y2, sx, sy);
+    if !(inside(e0, r.x1 - r.x0, r.y1 - r.y0) && inside(e1, r.x2 - r.x1, r.y2 - r.y1) && inside(e2, r.x0 - r.x2, r.y0 - r.y2)) {
+        return;
+    }
+    xfer_tri(r, s, array<I64, 3>(e1, e2, e0), I64(r.area_lo, r.area_hi));
+}
+
+fn xfer_at(r: Rec, s: Slot, px: i32, py: i32) {
+    if r.kind == 1u {
+        xfer_line(r, s, px, py);
+    } else {
+        xfer_tri_at(r, s, px, py);
+    }
+}
+
+// This lane's share of a transfer. In a flat colour buffer a pixel past byte 2048 of its row is a
+// later row's memory: the lane that owns the word draws every pixel landing on it, in the CPU's order.
+fn xfer_pixel(r: Rec, s: Slot, px: i32, py: i32) {
+    xfer_px = px;
+    xfer_py = py;
+    xfer_wide = false;
+    if board.colour.flat == 0u {
+        xfer_at(r, s, px, py);
+        return;
+    }
+    let band = i32(2048u / board.colour.bpp);
+    if px >= band {
+        return;
+    }
+    var xmax = max(r.x0, max(r.x1, r.x2)) >> 6u;
+    var up = false;
+    if r.kind == 1u {
+        xmax = max(r.x0, r.x1);
+        // The line's pixels come in the order of the longer axis.
+        if abs(r.x1 - r.x0) >= abs(r.y1 - r.y0) {
+            up = r.x0 < r.x1;
+        } else {
+            up = r.y0 > r.y1;
+        }
+    }
+    let last = max(xmax, 0) / band;
+    for (var n = 0; n <= last; n++) {
+        var j = last - n;
+        if up {
+            j = n;
+        }
+        if py - j < 0 {
+            continue;
+        }
+        xfer_wide = j > 0;
+        xfer_at(r, s, px + j * band, py - j);
+    }
 }

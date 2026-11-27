@@ -18,11 +18,17 @@ pub const SCREEN: u64 = 0x40_0000;
 pub const TEXTURE: u64 = 0x80_0000;
 pub const HOST: u64 = 0x90_0000;
 pub const DEPTH: u64 = 0xc0_0000;
+/// The wide transfer scenes' flat host image (128 rows of 2048 bytes) and a screen 1024 pixels wide
+/// at 32 bits, 256 rows.
+pub const WIDE: u64 = 0xa0_0000;
+pub const WSCREEN: u64 = 0xb0_0000;
 /// Buffer ids: the screen is 3 columns of 512-byte tiles, the depth buffer the same shape.
 pub const SCREEN_ID: u64 = 2;
 pub const DEPTH_ID: u64 = 5;
 pub const HOST_ID: u64 = 11;
 pub const TEXTURE_ID: u64 = 12;
+pub const WIDE_ID: u64 = 13;
+pub const WSCREEN_ID: u64 = 14;
 
 /// Where the engine waits once the node is done: an unowned node.
 const NEXT_POS: u32 = 512;
@@ -71,6 +77,10 @@ pub fn setup_writes() -> Vec<(u64, u32)> {
     w.push(tlb(40, TEXTURE >> 12));
     w.push(desc(HOST_ID, 41 << 21 | 1 << 19));
     w.extend([tlb(41, HOST >> 12), tlb(42, (HOST >> 12) + 1)]);
+    w.push(desc(WIDE_ID, 120 << 21 | 2 << 10));
+    w.extend((0..4).map(|i| tlb(120 + i, (WIDE >> 12) + i * 16)));
+    w.push(desc(WSCREEN_ID, 140 << 21 | 8 << 14 | 1 << 13 | 2 << 10));
+    w.extend((0..16).map(|i| tlb(140 + i, (WSCREEN >> 12) + i * 16)));
     w.push(desc(DEPTH_ID, tiled(80)));
     w.extend((0..24).map(|i| tlb(80 + i, (DEPTH >> 12) + i * 16)));
     w.push((ENABLE, CAUSE_LINE_MASK));
@@ -138,6 +148,8 @@ pub fn region(addr: u64) -> &'static str {
         SCREEN..=0x57_ffff => "screen",
         TEXTURE..=0x80_0fff => "texture",
         HOST..=0x90_1fff => "host",
+        WIDE..=0xa3_ffff => "wide",
+        WSCREEN..=0xbf_ffff => "wscreen",
         DEPTH..=0xd7_ffff => "depth",
         _ => "other",
     }
@@ -1948,25 +1960,31 @@ fn sampling() -> Vec<Scene> {
     vec![a.finish(), b.finish(), c.finish(), d.finish()]
 }
 
+/// A transfer's line from pixel (x0, y) to (x1, y), reading texel row t from s0 to s1.
+fn xfer_line(s: &mut S, x0: f32, x1: f32, y: f32, s0: f32, s1: f32, t: f32) {
+    for (x, st) in [(x0, s0), (x1, s1)] {
+        s.vertex(&V {
+            st: Some([st, t]),
+            ..v(x, y)
+        });
+    }
+}
+
+/// The state of a transfer into `dst` from `src` under mode bits `m`, then a lines primitive.
+fn xfer_setup(s: &mut S, dst: u32, src: u32, m: u32, extra: &[u32]) {
+    s.put(H_FORMAT, &[dst]);
+    s.put(H_MODE, &[mode::TEXTURE | mode::PIXEL_XFER | m]);
+    s.put(H_TEX, &[src, 0, 0, 0]);
+    s.p.extend(extra);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.prim(LINES);
+}
+
 fn transfers() -> Vec<Scene> {
     let host_tex =
         |ty: u32, depth: u32| 0x8000_0000 | ty << 27 | depth << 25 | (HOST_ID as u32) << 19;
-    let line = |s: &mut S, x0: f32, x1: f32, y: f32, s0: f32, s1: f32, t: f32| {
-        for (x, st) in [(x0, s0), (x1, s1)] {
-            s.vertex(&V {
-                st: Some([st, t]),
-                ..v(x, y)
-            });
-        }
-    };
-    let setup = |s: &mut S, dst: u32, src: u32, m: u32, extra: &[u32]| {
-        s.put(H_FORMAT, &[dst]);
-        s.put(H_MODE, &[mode::TEXTURE | mode::PIXEL_XFER | m]);
-        s.put(H_TEX, &[src, 0, 0, 0]);
-        s.p.extend(extra);
-        s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
-        s.prim(LINES);
-    };
+    let line = xfer_line;
+    let setup = xfer_setup;
     // Draw pixels from a host buffer in each texel type, with the colour matrix.
     let mut a = S::new("pin pixel draw: every host texel type into 32 and 16 bits, with the colour matrix, 6f8751802db");
     a.write_words(HOST, &noise(0x405, 2048));
@@ -2043,6 +2061,149 @@ fn transfers() -> Vec<Scene> {
     vec![a.finish(), b.finish(), c.finish()]
 }
 
+/// A flat host image's texture word, or the destination word of a transfer into it.
+fn wide_flat(ty: u32, depth: u32) -> u32 {
+    0x8000_0000 | ty << 27 | depth << 25 | (WIDE_ID as u32) << 19
+}
+
+/// The wide screen as a colour buffer or transfer source of format `fmt`.
+fn wide_screen(fmt: u32) -> u32 {
+    fmt | (WSCREEN_ID as u32) << 19
+}
+
+/// Words of the wide screen: 128 by 128 pixels to a 64 KB tile, eight tiles a row, 32 bits a pixel.
+fn wscreen_at(x: u64, y: u64) -> u64 {
+    WSCREEN + (y / 128 * 8 + x / 128) * 0x1_0000 + y % 128 * 512 + x % 128 * 4
+}
+
+/// The window blits a real driver sends: rows of 640 or 1280 pixels at 32 bits
+/// (2560 and 5120 bytes) through a flat host image whose rows are 2048 bytes
+/// apart, so a row runs into the next ones. The CPU notes it once; each scene
+/// pins that the kernel draws the same words and the same notes.
+fn wide_transfers() -> Vec<Scene> {
+    let line = xfer_line;
+    let setup = xfer_setup;
+    // A host image into the screen: the texel row crosses 2048 bytes.
+    let mut a = S::new("pin wide flat draw: rows of 640 and 1024 pixels from a flat host image, notes the row once");
+    a.write_words(WIDE, &noise(0x70de, 0x4000));
+    setup(&mut a, wide_screen(FMT32), wide_flat(4, 2), 0, &[]);
+    for row in 0..6 {
+        line(&mut a, 0.0, 640.0, row as f32, 0.0, 640.0, row as f32);
+    }
+    setup(&mut a, wide_screen(FMT32), wide_flat(4, 2), 0, &[]);
+    for row in 0..3 {
+        line(&mut a, 0.0, 1024.0, 20.0 + row as f32, 100.0, 1124.0, 8.0 + row as f32);
+    }
+    // The screen into a host image: the pixel at 512 and past it lands in the next row's first pixels.
+    let mut b = S::new("pin wide flat read: rows of 640 pixels into a flat host image, a row over the next");
+    b.write_words(WSCREEN, &noise(0x70df, 0x4000));
+    for y in 0..8u64 {
+        let row: Vec<u32> = noise(0x70e0 + y, 640);
+        for (x, w) in row.iter().enumerate() {
+            b.write(wscreen_at(x as u64, y), &w.to_le_bytes());
+        }
+    }
+    setup(&mut b, wide_flat(5, 2), wide_screen(FMT32), 0, &[]);
+    for row in 0..8 {
+        line(&mut b, 0.0, 640.0, row as f32, 0.0, 640.0, row as f32);
+    }
+    // The same rows, bottom to top: the row below is written first, and the overlap is the upper row's.
+    setup(&mut b, wide_flat(5, 2), wide_screen(FMT32), 0, &[]);
+    for row in (10..18).rev() {
+        line(&mut b, 0.0, 640.0, row as f32, 0.0, 640.0, (row - 10) as f32);
+    }
+    // 1280 pixels cross two rows' worth, and a slanted line crosses rows itself.
+    setup(&mut b, wide_flat(5, 2), wide_screen(FMT32), 0, &[]);
+    line(&mut b, 0.0, 1024.0, 30.0, 0.0, 1024.0, 3.0);
+    line(&mut b, 0.0, 600.0, 33.0, 0.0, 600.0, 4.0);
+    setup(&mut b, wide_flat(5, 2), wide_screen(FMT32), 0, &[]);
+    line(&mut b, 600.0, 520.0, 40.0, 0.0, 80.0, 5.0);
+    line(&mut b, 520.0, 530.0, 50.0, 0.0, 80.0, 6.0);
+    // A line that crosses a row meets its own earlier pixels: leftward and down, and rightward and up.
+    setup(&mut b, wide_flat(5, 2), wide_screen(FMT32), 0, &[]);
+    for (p, q) in [([600.0, 70.0, 0.0, 7.0], [0.0, 72.0, 600.0, 7.0]), ([0.0, 80.0, 0.0, 6.0], [600.0, 78.0, 600.0, 6.0])] {
+        for c in [p, q] {
+            b.vertex(&V {
+                st: Some([c[2], c[3]]),
+                ..v(c[0], c[1])
+            });
+        }
+    }
+    // A blend reads the word it writes: where two rows' pixels land on one word, the order matters.
+    let mut c = S::new("pin wide flat blend: rows over rows with a blend, the overlap takes both in order");
+    for y in 0..4u64 {
+        for (x, w) in noise(0x70f0 + y, 640).iter().enumerate() {
+            c.write(wscreen_at(x as u64, y), &(w | 0x80).to_le_bytes());
+        }
+    }
+    c.write_words(WIDE, &noise(0x70f9, 0x4000));
+    c.put(H_BLEND, &[3 << 28 | 4 << 24, 0x1020_3040]);
+    setup(&mut c, wide_flat(5, 2), wide_screen(FMT32), mode::BLEND, &[]);
+    for row in 0..4 {
+        line(&mut c, 0.0, 640.0, row as f32, 0.0, 640.0, row as f32);
+    }
+    // 16 and 8 bits: the band is 1024 and 2048 pixels, so rows of 1280 and 2600 run on.
+    let mut d = S::new("pin wide flat 16 and 8 bits: rows of 1280 and 2600 pixels into a flat host image");
+    d.write_words(WSCREEN, &noise(0x7100, 0x4000));
+    for y in 0..4u64 {
+        let words = noise(0x7101 + y, 2600);
+        for (x, w) in words.iter().enumerate() {
+            d.write(WSCREEN + (y / 128 * 8 + x as u64 / 512) * 0x1_0000 + y % 128 * 512 + x as u64 % 512, &w.to_le_bytes()[..1]);
+        }
+    }
+    setup(&mut d, wide_flat(2, 1), wide_screen(FMT16), 0, &[]);
+    for row in 0..3 {
+        line(&mut d, 0.0, 1280.0, row as f32, 0.0, 1280.0, row as f32);
+    }
+    setup(&mut d, wide_flat(6, 0), wide_screen(FMT8), 0, &[]);
+    for row in 10..13 {
+        line(&mut d, 0.0, 2600.0, row as f32, 0.0, 2600.0, (row - 10) as f32);
+    }
+    // A rectangle copy: two triangles, the second over the first's overlap.
+    let mut e = S::new("pin wide flat triangles: a 600 by 10 rectangle from the screen into a flat host image");
+    for y in 0..12u64 {
+        for (x, w) in noise(0x7110 + y, 640).iter().enumerate() {
+            e.write(wscreen_at(x as u64, y), &w.to_le_bytes());
+        }
+    }
+    e.put(H_FORMAT, &[wide_flat(5, 2)]);
+    e.mode(mode::TEXTURE | mode::PIXEL_XFER);
+    e.put(H_TEX, &[wide_screen(FMT32), 0, 0, 0]);
+    e.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    for (ox, oy) in [(0.0f32, 0.0f32), (20.0, 5.0)] {
+        // The two triangles of a rectangle.
+        for tri in [[(0.0, 0.0), (600.0, 0.0), (600.0, 10.0)], [(0.0, 0.0), (600.0, 10.0), (0.0, 10.0)]] {
+            e.prim(TRIANGLES);
+            for (cx, cy) in tri {
+                e.vertex(&V {
+                    st: Some([cx + ox, cy + oy / 5.0]),
+                    ..v(cx + ox, cy + oy)
+                });
+            }
+        }
+    }
+    // The window clip and the scissor drop pixels after the texel is read: the CPU still notes
+    // a wide texel there, and does not note a destination it never writes to.
+    let mut f = S::new("pin wide flat source off the scissor: the note follows the read, not the store");
+    f.write_words(WIDE, &noise(0x7120, 0x4000));
+    f.put(H_SCISSOR, &[0, 20 << 16 | 399]);
+    setup(&mut f, wide_screen(FMT32), wide_flat(4, 2), 0, &[]);
+    line(&mut f, 0.0, 640.0, 2.0, 0.0, 640.0, 2.0);
+    let mut g = S::new("pin wide flat colour test: no note when no wide pixel passes");
+    for y in 0..3u64 {
+        for (x, w) in noise(0x7130 + y, 640).iter().enumerate() {
+            let alpha = if x < 512 { 0xff } else { 0 };
+            g.write(wscreen_at(x as u64, y), &(w & !0xff | alpha).to_le_bytes());
+        }
+    }
+    g.put(H_KEY, &[8 << 28 | 4 << 25, 0x7f]);
+    setup(&mut g, wide_flat(5, 2), wide_screen(FMT32), mode::COLOUR_TEST, &[]);
+    for row in 0..3 {
+        line(&mut g, 0.0, 640.0, row as f32, 0.0, 640.0, row as f32);
+    }
+    [a, b, c, d, e, f, g].into_iter().map(S::finish).collect()
+}
+
 /// The hand-built scenes, one for each behaviour a GPU port is likely to get wrong.
 pub fn pinning_scenes() -> Vec<Scene> {
     let mut out = vec![top_left(), snapping()];
@@ -2076,6 +2237,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
     ]);
     out.extend(sampling());
     out.extend(transfers());
+    out.extend(wide_transfers());
     out
 }
 

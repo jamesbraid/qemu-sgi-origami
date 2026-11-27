@@ -1223,6 +1223,7 @@ impl Engine {
         if let Some(g) = self.gpu.as_mut() {
             g.flush(mem);
         }
+        self.note_wide_flat(mem);
     }
 
     /// Record a transfer's primitive for the GPU; otherwise close the open
@@ -1262,6 +1263,7 @@ impl Engine {
         if let Some(g) = self.gpu.as_mut().filter(|g| g.uses(desc, index)) {
             g.flush(mem);
         }
+        self.note_wide_flat(mem);
     }
 }
 

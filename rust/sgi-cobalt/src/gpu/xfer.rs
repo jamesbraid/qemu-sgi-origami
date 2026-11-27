@@ -202,15 +202,11 @@ fn setup(st: &State) -> Result<Setup, Skip> {
 
 /// The pages of the texels `s` (x then y, Q16 each end) can reach, and the
 /// source descriptor: the interpolated coordinate stays between the corners'.
-fn reads(st: &State, su: &Setup, q: [(i64, i64); 2]) -> Option<Reads> {
+fn reads(st: &State, su: &Setup, q: [(i64, i64); 2]) -> Reads {
     let tex = |v: i64, bias: i64| (v + bias) >> 16;
     let lo = [tex(q[0].0, su.bias[0]), tex(q[0].1, su.bias[1])];
     let hi = [tex(q[1].0, su.bias[0]), tex(q[1].1, su.bias[1])];
     let n = i64::from(su.sbytes);
-    // A flat row past 2048 bytes runs into the next, which the CPU notes.
-    if su.src.flat != 0 && hi[0] * n >= 2048 {
-        return None;
-    }
     let mut out = Reads {
         pages: Vec::new(),
         descs: vec![(su.src.id as usize, su.src)],
@@ -226,11 +222,12 @@ fn reads(st: &State, su: &Setup, q: [(i64, i64); 2]) -> Option<Reads> {
             |slot, entry, pfn| out.pages.push((slot, entry, pfn)),
         );
     }
-    Some(out)
+    out
 }
 
 /// The pixels of `reach` the draw can touch, as the batch bins them: nothing,
-/// or beyond the 4096 square grid the batch covers.
+/// or beyond the 4096 square grid the batch covers. A flat buffer's pixel past byte 2048 of its
+/// row is binned where its memory is: `2048 / bpp` pixels left and a row down for each band.
 fn grid(su: &Setup, reach: [i64; 4]) -> Result<[i32; 4], Skip> {
     let [x0, y0, x1, y1] = [
         reach[0].max(su.bounds[0]),
@@ -241,11 +238,23 @@ fn grid(su: &Setup, reach: [i64; 4]) -> Result<[i32; 4], Skip> {
     if x0 > x1 || y0 > y1 {
         return Err(Skip::Nothing);
     }
-    // A flat row past 2048 bytes runs into the next, which the CPU notes.
-    if x1 > EDGE || y1 > EDGE || su.flat && x1 * i64::from(su.dst.bpp) >= 2048 {
+    if x1 > EDGE || y1 > EDGE {
         return Err(Skip::Cpu);
     }
-    Ok([x0, y0, x1, y1].map(|v| v as i32))
+    if !su.flat {
+        return Ok([x0, y0, x1, y1].map(|v| v as i32));
+    }
+    let band = 2048 / i64::from(su.dst.bpp);
+    let (b0, b1) = (x0 / band, x1 / band);
+    if y1 + b1 > EDGE {
+        return Err(Skip::Cpu);
+    }
+    let (c0, c1) = if b0 == b1 {
+        (x0 % band, x1 % band)
+    } else {
+        (0, band - 1)
+    };
+    Ok([c0, y0 + b0, c1, y1 + b1].map(|v| v as i32))
 }
 
 fn finish(st: &State, su: Setup, rec: Rec, reach: [i64; 4], q: [(i64, i64); 2]) -> Prepared {
@@ -254,9 +263,7 @@ fn finish(st: &State, su: Setup, rec: Rec, reach: [i64; 4], q: [(i64, i64); 2]) 
         Err(Skip::Cpu) => return Prepared::Cpu,
         Err(Skip::Nothing) => return Prepared::Nothing,
     };
-    let Some(reads) = reads(st, &su, q) else {
-        return Prepared::Cpu;
-    };
+    let reads = reads(st, &su, q);
     Prepared::Draw(Box::new(Draw {
         rec,
         slot: su.slot,
@@ -266,6 +273,28 @@ fn finish(st: &State, su: Setup, rec: Rec, reach: [i64; 4], q: [(i64, i64); 2]) 
         tex: None,
         reads: Some(reads),
     }))
+}
+
+/// The CPU notes a line whose texel is at or past byte 2048 of a flat source
+/// row, wherever the pixel lands, even off the buffer: the kernel only sees
+/// the pixels it draws, so the note is made here, in the CPU's order.
+fn note_wide_source(su: &Setup, a: &Vertex, b: &Vertex, n: i32) {
+    if su.src.flat == 0 {
+        return;
+    }
+    let at = |a: u32, b: u32, bias: i64, k: i32| {
+        let (n, k) = (i64::from(n), i64::from(k));
+        ((q16(a) * (n - k) + q16(b) * k).div_euclid(n) + bias) >> 16
+    };
+    let wide = |k: i32| {
+        let (s, t) = (at(a[2], b[2], su.bias[0], k), at(a[3], b[3], su.bias[1], k));
+        s >= 0 && t >= 0 && s * i64::from(su.sbytes) >= 2048
+    };
+    // The coordinate is monotone along the line, so the ends bound it.
+    let ends = [0, n - 1].map(|k| at(a[2], b[2], su.bias[0], k) * i64::from(su.sbytes) >= 2048);
+    if ends.contains(&true) && (0..n).any(wide) {
+        crate::surface::note_wide_flat();
+    }
 }
 
 /// A line of the transfer: a row of texels, the end pixel left out.
@@ -283,6 +312,7 @@ pub(super) fn line(st: &State, a: &Vertex, b: &Vertex) -> Prepared {
     if n == 0 {
         return Prepared::Nothing;
     }
+    note_wide_source(&su, a, b, n as i32);
     let (qa, qb) = ([q16(a[2]), q16(a[3])], [q16(b[2]), q16(b[3])]);
     let rec = Rec {
         xy: [x0, y0, x1, y1, 0, 0],

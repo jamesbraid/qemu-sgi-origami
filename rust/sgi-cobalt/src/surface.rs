@@ -48,6 +48,12 @@ thread_local! {
     static WIDE_FLAT: Cell<bool> = const { Cell::new(false) };
 }
 
+/// A flat row ran wide, where a GPU batch (not `locate`) saw it.
+#[cfg(feature = "gpu")]
+pub(crate) fn note_wide_flat() {
+    WIDE_FLAT.with(|w| w.set(true));
+}
+
 /// Whether a flat row ran wide since the last call; the engine logs it once.
 pub fn take_wide_flat() -> bool {
     WIDE_FLAT.with(Cell::take)

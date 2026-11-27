@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use super::frag_tests::notes;
+use super::frag_tests::{notes, run_gpu, same_scene};
 use super::tests::{adapter, new_gpu, Adapter};
 use super::tex_tests::Rng;
 use super::*;
@@ -16,7 +16,8 @@ use crate::engine::Engine;
 use crate::mem::Memory as _;
 use crate::regs::{mode, DESC_BASE, LINK_OWNED, TLB_BASE};
 use crate::tests::gpu_scenes::{
-    compare, report, setup_writes, start_write, Memory, DEPTH, DEPTH_ID, POOL, SCREEN, SCREEN_ID,
+    compare, pinning_scenes, report, run_cpu, setup_writes, start_write, Memory, DEPTH, DEPTH_ID,
+    POOL, SCREEN, SCREEN_ID, WIDE, WIDE_ID, WSCREEN, WSCREEN_ID,
 };
 use crate::xfer;
 
@@ -100,6 +101,9 @@ fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Optio
             (Some(g), P::Tri(t)) => g.xfer_triangle(&e.st, &mut mem, t),
             _ => false,
         };
+        if crate::surface::take_wide_flat() {
+            seen.insert("a flat row ran wide".into());
+        }
         if taken {
             continue;
         }
@@ -119,6 +123,9 @@ fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Optio
     let mut stats = Stats::default();
     if let Some(g) = gpu.as_mut() {
         g.flush(&mut mem);
+        if crate::surface::take_wide_flat() {
+            seen.insert("a flat row ran wide".into());
+        }
         stats = g.stats;
         g.reset();
         g.stats = Stats::default();
@@ -134,6 +141,46 @@ fn same(s: &XScene, gpu: Gpu3d) -> (Stats, Gpu3d) {
     assert_eq!(cn, gn, "{}: the notes differ", s.meta);
     assert_eq!(notes(&cpu), notes(&got), "{}: the logs differ", s.meta);
     (stats, gpu.expect("the back end comes back"))
+}
+
+/// The colour matrix, logic operation, mask, colour test and blend a transfer
+/// may run under, in the order they are drawn from `g`: the mode word.
+fn pixel_states(g: &mut Rng, state: &mut Vec<u32>, meta: &mut String) -> u32 {
+    let mut m = mode::TEXTURE | mode::PIXEL_XFER;
+    if g.chance(20) {
+        m |= mode::LOGIC_OP;
+        state.extend([H_LOGIC, g.below(16) << 28]);
+        *meta += ", logic";
+    }
+    if g.chance(25) {
+        m |= mode::COLOUR_MASK;
+        state.extend([H_MASK, g.u32()]);
+        *meta += ", mask";
+    }
+    if g.chance(25) {
+        m |= mode::COLOUR_MATRIX;
+        state.push(H_CMAT);
+        state.extend((0..20).map(|_| fl(g.float(-1.0, 1.5))));
+        state.extend([0, u32::MAX]);
+        *meta += ", matrix";
+    }
+    if g.chance(20) {
+        m |= mode::COLOUR_TEST;
+        let comp = g.pick(&[8, 15, 1, 2, 4]);
+        state.extend([
+            H_KEY,
+            comp << 28 | g.pick(&[3, 5, 6, 7, 1, 4]) << 25,
+            g.below(0x90),
+        ]);
+        *meta += ", alpha test";
+    }
+    if g.chance(20) {
+        m |= mode::BLEND;
+        let (d, s, eq) = (g.below(12), 1 + g.below(12), g.below(5));
+        state.extend([H_BLEND, d << 28 | s << 24 | eq << 20, g.u32()]);
+        *meta += ", blend";
+    }
+    m
 }
 
 /// A transfer scene: one state, several primitives.
@@ -206,40 +253,7 @@ fn scene(seed: u64) -> XScene {
     };
     let mut meta = format!("transfer {seed} {label}");
     let mut state = vec![H_FORMAT, dst, H_TEX, src, 0, 0, 0];
-    let mut m = mode::TEXTURE | mode::PIXEL_XFER;
-    if g.chance(20) {
-        m |= mode::LOGIC_OP;
-        state.extend([H_LOGIC, g.below(16) << 28]);
-        meta += ", logic";
-    }
-    if g.chance(25) {
-        m |= mode::COLOUR_MASK;
-        state.extend([H_MASK, g.u32()]);
-        meta += ", mask";
-    }
-    if g.chance(25) {
-        m |= mode::COLOUR_MATRIX;
-        state.push(H_CMAT);
-        state.extend((0..20).map(|_| fl(g.float(-1.0, 1.5))));
-        state.extend([0, u32::MAX]);
-        meta += ", matrix";
-    }
-    if g.chance(20) {
-        m |= mode::COLOUR_TEST;
-        let comp = g.pick(&[8, 15, 1, 2, 4]);
-        state.extend([
-            H_KEY,
-            comp << 28 | g.pick(&[3, 5, 6, 7, 1, 4]) << 25,
-            g.below(0x90),
-        ]);
-        meta += ", alpha test";
-    }
-    if g.chance(20) {
-        m |= mode::BLEND;
-        let (d, s, eq) = (g.below(12), 1 + g.below(12), g.below(5));
-        state.extend([H_BLEND, d << 28 | s << 24 | eq << 20, g.u32()]);
-        meta += ", blend";
-    }
+    let m = pixel_states(&mut g, &mut state, &mut meta);
     state.extend([H_MODE, m]);
     state.extend([H_BIAS, fl(0.5), fl(0.5)]);
     if g.chance(20) {
@@ -316,6 +330,72 @@ fn scene(seed: u64) -> XScene {
         prims,
         meta,
     }
+}
+
+/// Rows wider than 2048 bytes in a flat host image, as the destination or the
+/// source: lines and rectangle copies of up to 1000 pixels at 32 bits, 2000 at
+/// 16 and 4000 at 8, under the states of `scene`.
+fn wide_scene(seed: u64) -> XScene {
+    let mut g = Rng(seed ^ 0x71de);
+    let mut mem = Memory::default();
+    let noise = |g: &mut Rng, n: usize| (0..n).map(|_| g.u32() as u8).collect::<Vec<u8>>();
+    mem.write(WSCREEN, &noise(&mut g, 0x10_0000));
+    mem.write(WIDE, &noise(&mut g, 0x4_0000));
+    // Colour type and depth field by pixel size: 8 bits, 16 and 32.
+    let (bits, ct, ty, depth) = g.pick(&[
+        (8u32, 0u32, 0u32, 0u32),
+        (16, 2, 2, 1),
+        (16, 3, 3, 1),
+        (16, 2, 3, 1),
+        (32, 4, 4, 2),
+        (32, 5, 5, 2),
+        (32, 4, 5, 2),
+    ]);
+    let fmt_depth = match bits {
+        8 => 0,
+        16 => 1,
+        _ => 2,
+    };
+    // A row of the wide screen is 4096 bytes.
+    let max_x = 4096 * 8 / bits as i32 - 60;
+    let screen = word(false, ct, fmt_depth, WSCREEN_ID as u32);
+    let host = word(true, ty, depth, WIDE_ID as u32);
+    let draw = g.chance(50);
+    let (dst, src) = if draw { (screen, host) } else { (host, screen) };
+    let mut meta = format!("wide {seed} {} {bits}", if draw { "draw" } else { "read" });
+    let mut state = vec![H_FORMAT, dst, H_TEX, src, 0, 0, 0];
+    let m = pixel_states(&mut g, &mut state, &mut meta);
+    state.extend([H_MODE, m, H_BIAS, fl(0.5), fl(0.5)]);
+    if g.chance(15) {
+        state.extend([H_SCISSOR, 4 << 16 | 4, 60 << 16 | 700]);
+        meta += ", scissor";
+    }
+    if g.chance(10) {
+        state.extend([H_CLIP, 1 << 27, 2 << 16 | 100, 50 << 16 | 600, 0, 0, 0, 0, 0, 0, 0, 0]);
+        meta += ", clip";
+    }
+    let mut prims = Vec::new();
+    for _ in 0..g.int(1, 6) {
+        let width = g.int(200, max_x);
+        let (x, y) = (g.int(0, 40), g.int(0, 40));
+        let (sx, sy) = (g.int(0, 40), g.int(0, 40));
+        let at = |a: i32, b: i32| (a as f32, b as f32);
+        if g.chance(55) {
+            let (x1, dy) = (x + width, if g.chance(15) { g.int(-3, 3) } else { 0 });
+            let (a, b) = (at(x, y), at(x1, y + dy));
+            let (s0, s1) = (at(sx, sy), at(sx + width, sy));
+            prims.push(P::Line(vert(a.0, a.1, s0.0, s0.1), vert(b.0, b.1, s1.0, s1.1)));
+        } else {
+            let h = g.int(1, 12);
+            let c = |dx: i32, dy: i32| {
+                let (p, q) = (at(x + dx, y + dy), at(sx + dx, sy + dy));
+                vert(p.0, p.1, q.0, q.1)
+            };
+            prims.push(P::Tri([c(0, 0), c(width, 0), c(width, h)]));
+            prims.push(P::Tri([c(0, 0), c(width, h), c(0, h)]));
+        }
+    }
+    XScene { memory: mem, state, prims, meta }
 }
 
 /// Copies in a chain: each reads what the one before wrote, or writes what
@@ -491,8 +571,8 @@ fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
             meta: meta.into(),
         }
     };
-    // Clamp bounds the model does not apply, a depth test beside a transfer, a
-    // line over 8192 pixels, and a flat row past 2048 bytes as source and as destination.
+    // Clamp bounds the model does not apply, a depth test beside a transfer, and a
+    // line over 8192 pixels.
     let mut cmat = vec![H_CMAT];
     cmat.extend((0..22).map(|i| fl(if i == 20 { 1.0 } else { 0.25 })));
     let scenes = [
@@ -520,22 +600,6 @@ fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
             0,
             vec![line(0.0, 9000.0, 0.0, 9000.0)],
         ),
-        case(
-            "wide source",
-            screen,
-            host,
-            &[],
-            0,
-            vec![line(0.0, 30.0, 510.0, 540.0)],
-        ),
-        case(
-            "wide destination",
-            word(true, 4, 2, HOST_ID),
-            screen,
-            &[],
-            0,
-            vec![line(500.0, 540.0, 0.0, 40.0)],
-        ),
     ];
     for s in &scenes {
         let (stats, g) = same(s, gpu);
@@ -545,6 +609,80 @@ fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
             "{}: {stats:?}",
             s.meta
         );
+    }
+}
+
+#[test]
+fn wide_flat_rows_draw_on_the_gpu_with_the_cpus_note() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let (mut seen, mut slow) = (0, Vec::new());
+    for s in pinning_scenes()
+        .into_iter()
+        .filter(|s| s.meta.starts_with("pin wide flat"))
+    {
+        let (stats, g) = same_scene(&s, gpu);
+        gpu = g;
+        if stats.transfers == 0 || stats.cpu > 0 {
+            slow.push(format!("{}: {stats:?}", s.meta));
+        }
+        let note = notes(&run_cpu(&s))
+            .0
+            .iter()
+            .any(|l| l.contains("wider than 2048"));
+        assert_eq!(note, !s.meta.contains("no note"), "{}", s.meta);
+        seen += 1;
+    }
+    assert!(slow.is_empty(), "these ran on the CPU:\n{}", slow.join("\n"));
+    assert_eq!(seen, 7);
+}
+
+#[test]
+fn random_wide_transfers_match_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let (mut total, mut cpu, mut noted) = (0, 0, 0);
+    for seed in 0..200 {
+        let s = wide_scene(seed);
+        let (stats, g) = same(&s, gpu);
+        gpu = g;
+        total += stats.transfers;
+        cpu += stats.cpu;
+        noted += u64::from(run(&s, None).1.iter().any(|n| n.contains("ran wide")));
+    }
+    assert!(total > 300 && cpu * 4 < total, "{total} on a kernel, {cpu} on the CPU");
+    assert!(noted > 100, "only {noted} scenes ran a flat row wide");
+}
+
+/// Whether `from` replaced by `to` in the kernel makes a wide pinning scene store other words or note differently.
+fn wide_caught(a: &Adapter, from: &str, to: &str) -> bool {
+    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Box::new(AllChanged), Some((from, to)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    for s in pinning_scenes()
+        .into_iter()
+        .filter(|s| s.meta.starts_with("pin wide flat"))
+    {
+        let (got, _, g) = run_gpu(&s, gpu);
+        gpu = g;
+        if !compare(&run_cpu(&s), &got).is_empty() || notes(&run_cpu(&s)) != notes(&got) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_changed_wide_row_rule_is_caught() {
+    let Some(a) = adapter() else { return };
+    #[rustfmt::skip]
+    let changes: [(&str, &str, &str); 4] = [
+        ("band", "let band = i32(2048u / board.colour.bpp);", "let band = i32(2048u / board.colour.bpp) + 1;"),
+        ("line order", "up = r.x0 < r.x1;", "up = r.x0 > r.x1;"),
+        ("triangle order", "var j = last - n;", "var j = n;"),
+        ("destination note", "if xfer_wide {\n        atomicOr(&flags[0], 2u);", "if xfer_wide {\n        atomicOr(&flags[0], 0u);"),
+    ];
+    for (what, from, to) in changes {
+        assert!(wide_caught(&a, from, to), "a change to the wide {what} ({from:?}) went unnoticed");
     }
 }
 
