@@ -1448,7 +1448,7 @@ static void test_direct64_isp_load(void)
         qtest_writel(qts, PIC_SHORT_CFG(head, 2) + 0x14, 0x05000000);
         qtest_writel(qts, PIC_SHORT_CFG(head, 2) + 4,
                      PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
-        qtest_writeq(qts, CPU_HEAD(head) + 0x20, head ? 4 : 3);
+        qtest_writeq(qts, CPU_HEAD(head) + 0x20, head ? 0x204 : 0x203);
         qtest_writeq(qts, CPU_HEAD(head) + 0x80,
                      (head ? 2ULL : 1ULL) << 20);
         qtest_writeq(qts, CPU_HEAD(head) + 0x208, 1U << 19);
@@ -3084,9 +3084,9 @@ static void test_cpu_word_view_registers(void)
         }
 
         qtest_writeq(qts, CPU_HEAD(head) + 0x20,
-                     UINT64_C(0x1234567800000005));
-        qtest_writel(qts, CPU_HEAD(head) + 0x24, 0x10a);
-        g_assert_cmphex(qtest_readq(qts, CPU_HEAD(head) + 0x20), ==, 0xa);
+                     UINT64_C(0x1234567800000205));
+        qtest_writel(qts, CPU_HEAD(head) + 0x24, 0x30a);
+        g_assert_cmphex(qtest_readq(qts, CPU_HEAD(head) + 0x20), ==, 0x20a);
         qtest_writeq(qts, CPU_HEAD(head) + 0x80,
                      UINT64_C(0x1234567800000007));
         qtest_writel(qts, CPU_HEAD(head) + 0x84, 0x80012345);
@@ -3111,13 +3111,13 @@ static void test_cpu_word_view_registers(void)
         g_assert_cmphex(qtest_readq(qts, CPU_HEAD(head) + 0x618), ==, 0);
     }
 
-    qtest_writel(qts, CPU_HEAD(0) + 0x24, 0x5);
+    qtest_writel(qts, CPU_HEAD(0) + 0x24, 0x205);
     uint64_t control_before[2] = {
         qtest_readq(qts, CPU_HEAD(0) + 0x20),
         qtest_readq(qts, CPU_HEAD(1) + 0x20),
     };
-    g_assert_cmphex(control_before[0], ==, 0x5);
-    g_assert_cmphex(control_before[1], ==, 0xa);
+    g_assert_cmphex(control_before[0], ==, 0x205);
+    g_assert_cmphex(control_before[1], ==, 0x20a);
     qtest_writel(qts, CPU_HEAD(0) + 0x20, 0xffffffff);
     qtest_writel(qts, CPU_HEAD(0) + 0x26, 0xffffffff);
     qtest_writel(qts, CPU_HEAD(0) + 0x22, 0xffffffff);
@@ -3132,7 +3132,7 @@ static void test_cpu_word_view_registers(void)
     g_assert_true(g_file_get_contents(log_path, &log_contents, NULL, &error));
     g_assert_no_error(error);
     g_assert_nonnull(strstr(log_contents,
-                            "offset 0x20 size 8 value 0x10a unsupported"));
+                            "offset 0x20 size 8 value 0x30a unsupported"));
     g_assert_nonnull(strstr(log_contents,
                             "offset 0x80 size 8 value 0x80012345 unsupported"));
     g_assert_nonnull(strstr(log_contents,

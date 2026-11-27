@@ -4427,7 +4427,7 @@ static void test_ip53_static_bcm5701_network_backend(void)
         g_test_message("IP53 RAM map:\n%s", ram_map->str);
     }
 
-    qtest_writeq(fixture->qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 9);
+    qtest_writeq(fixture->qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 0x209);
     qtest_writeq(fixture->qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x80,
                  UINT64_C(15) << 20);
     qtest_writeq(fixture->qts, IP53_IO_SPACE + 0x1400000 + 0x160,
@@ -4641,7 +4641,7 @@ static void test_ip53_bcm5701_direct64_tx(const void *opaque)
     g_assert_cmphex(qtest_readl(fixture->qts, IP53_BCM_CFG + 0x70) & 0x10,
                     ==, 0);
     qtest_qmp_assert_success(fixture->qts, "{ 'execute': 'cont' }");
-    qtest_writeq(fixture->qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 9);
+    qtest_writeq(fixture->qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 0x209);
     qtest_writeq(fixture->qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x80,
                  UINT64_C(15) << 20);
     qtest_writeq(fixture->qts, IP53_IO_SPACE + 0x1400000 + 0x160,
@@ -4954,7 +4954,7 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
     g_assert_cmpstr(isp, ==, "qlogic-isp12160");
     g_assert_cmpstr(bcm, ==, "bcm570x");
 
-    qtest_writeq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 9);
+    qtest_writeq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 0x209);
     qtest_writeq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x80,
                  UINT64_C(15) << 20);
     ip53_runtime_program_interrupt_routes(qts, enabled);
@@ -5540,15 +5540,15 @@ static void test_ip53_widget_zero_pxbow_identity(void)
     g_assert_cmphex((pic_head1 >> 12) & 0xffff, ==, 0xd112);
     g_assert_cmphex((pic_head1 & 0xffe) >> 1, ==, 0x24);
 
-    qtest_writeq(fixture->qts, pic_widget + 0x20, 0x0a);
-    qtest_writeq(fixture->qts, pic_widget + UINT64_C(0x800000) + 0x20, 0x05);
+    qtest_writeq(fixture->qts, pic_widget + 0x20, 0x20a);
+    qtest_writeq(fixture->qts, pic_widget + UINT64_C(0x800000) + 0x20, 0x205);
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0, pic_widget + 0x20,
                                        &pic_control));
-    g_assert_cmphex(pic_control, ==, 0x0a);
+    g_assert_cmphex(pic_control, ==, 0x20a);
     g_assert_true(nasid_test_cpu_readq(fixture->qts, 0,
                                        pic_widget + UINT64_C(0x800000) + 0x20,
                                        &pic_control));
-    g_assert_cmphex(pic_control, ==, 0x05);
+    g_assert_cmphex(pic_control, ==, 0x205);
 
     {
         static const struct {
