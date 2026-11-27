@@ -461,12 +461,15 @@ line's source; the board generation the model wires follows the table.
        them.
      - *software expectation*, HAL
    * - 16, 17
-     - Video output 0 and 1. That the video ports raise them is *inferred*
-       (cobalt 2d-blit-video page, unreviewed, review queued).
-     - *software expectation* for the names
+     - Video output 0 and 1. The video driver asks the HAL for levels 16 and
+       17 for them. That the HAL turns the level into the entry of the same
+       number is *inferred*, and the model raises them from a field clock
+       (:ref:`sgi-visws-video-io`).
+     - *software expectation* for the levels
    * - 18, 19
-     - Video input 0 and 1. Same caveat.
-     - *software expectation* for the names
+     - Video input 0 and 1. Same, with levels 18 and 19. The HAL delivered
+       entry 19 to the driver on the model; the others were not started in a run.
+     - *software expectation* for the levels
    * - 22
      - Lithium audio engine. Linux requests it. The Windows audio driver
        connects no interrupt.
