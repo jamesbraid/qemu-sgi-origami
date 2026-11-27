@@ -943,6 +943,89 @@ fn engine_writes_and_cpu_stores_reach_the_pool() {
     assert!(s.loaded > 0, "{s:?}");
 }
 
+/// Guest memory where the CPU stores a byte of the screen's page just before the engine first writes it back,
+/// as a store that landed while the batch ran.
+struct Racing {
+    ram: Ram,
+    at: u64,
+    hit: bool,
+}
+
+impl Memory for Racing {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        self.ram.read(addr, buf)
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        if !self.hit && addr >> 12 == self.at >> 12 {
+            self.hit = true;
+            self.ram.bytes[self.at as usize] = 0xa5;
+        }
+        self.ram.write(addr, data)
+    }
+
+    fn log(&mut self, kind: LogKind, msg: &str) {
+        self.ram.log(kind, msg)
+    }
+}
+
+#[test]
+fn a_cpu_store_to_the_rest_of_a_page_during_a_batch_is_not_overwritten() {
+    let Some(a) = adapter() else { return };
+    let t = tri(
+        TEST | WRITE | mode::SMOOTH,
+        7,
+        [
+            Vtx(10.0, 10.0, 0.5, RED),
+            Vtx(60.0, 12.0, 0.5, GREEN),
+            Vtx(20.0, 60.0, 0.5, BLUE),
+        ],
+    );
+    let nodes = packets(&Setup::default(), &[t]);
+    // Row 20 of the first tile, past the triangle: the page it shares with the triangle's rows 16 to 23.
+    let at = SCREEN + 20 * 512 + 400;
+    let mut m = Racing {
+        ram: Ram {
+            bytes: noisy(3),
+            log: Vec::new(),
+        },
+        at,
+        hit: false,
+    };
+    let was = m.ram.bytes[at as usize];
+    assert_ne!(was, 0xa5);
+    let mut e = Engine::new();
+    e.gpu = Some(Box::new(new_gpu(&a, POOL_PAGES)));
+    e.write(&mut m, DESC_BASE, 0x5200);
+    e.write(&mut m, TLB_BASE, (POOL >> 12) as u32);
+    for (id, base, slot) in [(SCREEN_ID, SCREEN, 16u64), (DEPTH_ID, DEPTH, 80)] {
+        let desc = (slot << 21) | (3 << 14) | (1 << 13) | (2 << 10);
+        e.write(&mut m, DESC_BASE + u64::from(id) * 8, desc as u32);
+        for i in 0..24 {
+            let entry = (base >> 12) + i * 16;
+            e.write(&mut m, TLB_BASE + (slot + i) * 8, entry as u32);
+        }
+    }
+    e.write(&mut m, ENABLE, CAUSE_LINE_MASK);
+    for (i, p) in nodes.iter().enumerate() {
+        let pos = i as u32 * 128;
+        let link = LINK_OWNED | ((p.len() * 4).div_ceil(32) as u32) << 3 | (pos + 128) << 12;
+        let base = POOL as usize + pos as usize * 32;
+        m.ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+        for (k, v) in p.iter().enumerate() {
+            m.ram.bytes[base + 0x20 + k * 4..][..4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    e.write(&mut m, EXEC, EXEC_START);
+    assert!(m.hit, "the page was written back");
+    assert_eq!(e.gpu.as_ref().unwrap().stats.recorded, 1);
+    assert_eq!(m.ram.bytes[at as usize], 0xa5, "the CPU's store was lost");
+    // The triangle is there: its first row's pixel is not what the noise held.
+    let row = SCREEN as usize + 30 * 512 + 100;
+    let pixel = &m.ram.bytes[row..row + 4];
+    assert_ne!(pixel, &noisy(3)[row..row + 4], "the triangle was not drawn");
+}
+
 fn random_tris(seed: u64) -> (Setup, Vec<Tri>) {
     let mut r = Lcg(seed.wrapping_mul(0x2545_f491) + 1);
     let setup = Setup {

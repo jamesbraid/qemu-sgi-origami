@@ -380,7 +380,7 @@ impl Gpu3d {
     fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
         let mut needed: Vec<u64> = self.needed.iter().copied().collect();
         needed.sort_unstable();
-        let (loaded, reused) = self.pool.load(mem, &needed)?;
+        let (loaded, reused) = self.pool.load(mem, &needed, &self.written)?;
         self.stats.loaded += loaded as u64;
         self.stats.reused += reused as u64;
 
@@ -409,9 +409,7 @@ impl Gpu3d {
         let pages = self.pool.read_pages(&slots)?;
         self.stats.written_back += pages.len() as u64;
         for (pfn, bytes) in pages {
-            // Nothing between the load and here wrote the guest's page, so a failed store loses nothing the CPU would keep.
-            mem.write(pfn << 12, &bytes);
-            self.pool.wrote(pfn, &bytes);
+            self.pool.write_back(mem, pfn, &bytes);
         }
         // Bit 1 is the CPU's note of a flat row past 2048 bytes.
         if fault & 2 != 0 {
