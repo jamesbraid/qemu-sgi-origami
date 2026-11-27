@@ -7,7 +7,9 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/cutils.h"
 #include "qapi/error.h"
+#include "qapi/qapi-visit-common.h"
 #include "qapi/visitor.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
@@ -56,6 +58,8 @@ enum { MODULE_BASE, MODULE_XG2N };
 struct PrismState {
     MachineState parent_obj;
     uint32_t nodes;
+    /* l1-type-code as given, one entry a module, and the XG2N's code. */
+    strList *l1_type_list;
     uint32_t l1_type_code;
     bool l1_type_given;
     MemoryRegion node_ram[PRISM_NODES];
@@ -223,8 +227,9 @@ static void prism_init(MachineState *machine)
         s->l1_type_given = true;
     }
     if (!s->l1_type_given) {
-        error_setg(&error_fatal, "prism: l1-type-code is required: the XG2N "
-                   "module's L1 type, 108 ('l'), 94 ('^') or 98 ('b')");
+        error_setg(&error_fatal, "prism: l1-type-code is required for module "
+                   "%d, the XG2N's L1: 108 ('l'), 94 ('^') or 98 ('b')",
+                   MODULE_XG2N);
     }
     if (s->nodes != PRISM_NODES) {
         error_setg(&error_fatal, "prism: nodes=%u is not supported; the %s "
@@ -346,30 +351,52 @@ static void prism_visit_nodes(Object *obj, Visitor *v, const char *name,
 static void prism_get_l1_type_code(Object *obj, Visitor *v, const char *name,
                                    void *opaque, Error **errp)
 {
-    visit_type_uint32(v, name, &PRISM_MACHINE(obj)->l1_type_code, errp);
+    visit_type_strList(v, name, &PRISM_MACHINE(obj)->l1_type_list, errp);
 }
 
+/* Entry i is module i's code; "" leaves it alone, as in chassis-eeprom. */
 static void prism_set_l1_type_code(Object *obj, Visitor *v, const char *name,
                                    void *opaque, Error **errp)
 {
     PrismState *s = PRISM_MACHINE(obj);
-    uint32_t value;
+    strList *list = NULL, *e;
+    unsigned slot = 0, code = 0;
 
-    if (!visit_type_uint32(v, name, &value, errp)) {
+    if (!visit_type_strList(v, name, &list, errp)) {
         return;
     }
-    if (!prism_l1_type_code_legal(value)) {
-        error_setg(errp, "prism: l1-type-code %u is not accepted; it must be "
-                   "108 ('l'), 94 ('^') or 98 ('b')", value);
-        return;
+    for (e = list; e; e = e->next, slot++) {
+        if (!e->value[0]) {
+            continue;
+        }
+        if (slot != MODULE_XG2N) {
+            error_setg(errp, "prism: l1-type-code.%u cannot be set: only "
+                       "module %d, the XG2N's, takes one", slot, MODULE_XG2N);
+            qapi_free_strList(list);
+            return;
+        }
+        if (qemu_strtoui(e->value, NULL, 10, &code) ||
+            !prism_l1_type_code_legal(code)) {
+            error_setg(errp, "prism: l1-type-code %s is not accepted; it must "
+                       "be 108 ('l'), 94 ('^') or 98 ('b')", e->value);
+            qapi_free_strList(list);
+            return;
+        }
     }
-    s->l1_type_code = value;
-    s->l1_type_given = true;
+    qapi_free_strList(s->l1_type_list);
+    s->l1_type_list = list;
+    s->l1_type_code = code;
+    s->l1_type_given = code;
 }
 
 static void prism_instance_init(Object *obj)
 {
     PRISM_MACHINE(obj)->nodes = PRISM_NODES;
+}
+
+static void prism_instance_finalize(Object *obj)
+{
+    qapi_free_strList(PRISM_MACHINE(obj)->l1_type_list);
 }
 
 static void prism_class_init(ObjectClass *oc, const void *data)
@@ -397,12 +424,13 @@ static void prism_class_init(ObjectClass *oc, const void *data)
                               prism_visit_nodes, NULL, NULL);
     object_class_property_set_description(oc, "nodes",
         "Nodes to fit: 2, the base module's and the XG2N's");
-    object_class_property_add(oc, "l1-type-code", "uint32", NULL,
+    object_class_property_add(oc, "l1-type-code", "strList", NULL,
                               prism_get_l1_type_code, prism_set_l1_type_code,
                               NULL, NULL);
     object_class_property_set_description(oc, "l1-type-code",
-        "The XG2N module's L1 type, as its ASCII code: 108 ('l'), 94 ('^') or "
-        "98 ('b'). Required, no default; the base module's L1 keeps 'O'");
+        "L1 type letters as ASCII codes, one entry a module: entry 1, the "
+        "XG2N's, is 108 ('l'), 94 ('^') or 98 ('b') and is required; entry 0 "
+        "stays empty, the base module's L1 keeping 'O'");
     sgi_board_mac_class_add_property(oc, offsetof(PrismState, mac),
         "The IO9 NIC's station address when -nic gives none (default derived "
         "from emu-id)");
@@ -421,6 +449,7 @@ static const TypeInfo prism_type = {
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(PrismState),
     .instance_init = prism_instance_init,
+    .instance_finalize = prism_instance_finalize,
     .class_init = prism_class_init,
 };
 

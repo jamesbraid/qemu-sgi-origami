@@ -56,8 +56,8 @@ class PrismProm(QemuSystemTest):
         flash = self.make_flash_stores(os.environ['PRISM_PROM'])
         console = self.log_file('console.txt')
         log = self.log_file('qemu.log')
-        self.vm.set_machine('prism,l1-type-code=108,node0-flash=f0,'
-                            'node1-flash=f1')
+        self.vm.set_machine('prism,l1-type-code.0=,l1-type-code.1=108,'
+                            'node0-flash=f0,node1-flash=f1')
         for i, path in enumerate(flash):
             self.vm.add_args(
                 '-blockdev', f'driver=file,filename={path},node-name=f{i}')
