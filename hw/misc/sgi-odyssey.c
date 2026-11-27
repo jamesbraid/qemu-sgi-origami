@@ -58,6 +58,8 @@
 #define ODSY_FIFO_PAGE 0x1000
 #define ODSY_BACKEND_PORT 0x400000
 #define ODSY_COMMAND_STATUS 0x1064
+/* How often a picture composed mid-draw is checked for progress. */
+#define ODSY_BUSY_POLL_NS (16 * SCALE_MS)
 #define ODSY_MEMORY_CONFIG 0x106c
 #define ODSY_USER_CMD_FIFO 0x100000
 #define ODSY_CMD_FIFO 0x110000
@@ -267,6 +269,14 @@ static void odyssey_follow_timing(SGIOdysseyState *s)
 
 static void odyssey_frame_changed(SGIOdysseyState *s);
 
+/* The board wrote its memory: tell QEMU, and note progress for the display. */
+static void odyssey_board_wrote(SGIOdysseyState *s, uint64_t offset,
+                                uint64_t len)
+{
+    memory_region_set_dirty(&s->vram, offset, len);
+    s->mem_moved = true;
+}
+
 /* The engine's dirty runs, reported to QEMU after the device lock drops. */
 static void odyssey_sync_dirty(SGIOdysseyState *s)
 {
@@ -276,7 +286,8 @@ static void odyssey_sync_dirty(SGIOdysseyState *s)
         n = iris_engine_drain_dirty(s->engine, s->runs, s->runs_cap);
     }
     for (size_t i = 0; i < n; i++) {
-        memory_region_set_dirty(&s->vram, s->runs[i].offset, s->runs[i].len);
+        s->test_board_writes++;
+        odyssey_board_wrote(s, s->runs[i].offset, s->runs[i].len);
     }
 }
 
@@ -671,10 +682,30 @@ static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h)
     sgi_scanout_invalidate_all(&s->scanout);
 }
 
-static int odyssey_scanout(SGIOdysseyState *s, uint32_t *w, uint32_t *h)
+static int odyssey_scanout(SGIOdysseyState *s, uint32_t *w, uint32_t *h,
+                           bool *busy)
 {
+    IrisEngineIdle idle;
+
     QEMU_LOCK_GUARD(&s->engine_lock);
+    /* Busy as it begins: a draw ending during it still gets a last one. */
+    iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0,
+                          &idle);
+    *busy = idle.state != IRIS_ENGINE_IDLE;
     return sgi_odyssey_scanout(s->engine, s->frame, s->frame_cap, w, h);
+}
+
+/* Would a compose show something new: a store, or drawing since the last? */
+static bool odyssey_stale(SGIOdysseyState *s)
+{
+    if (s->frame_dirty) {
+        return true;
+    }
+    if (!s->engine || !s->composed_busy) {
+        return false;
+    }
+    odyssey_sync_dirty(s);
+    return s->mem_moved || !odyssey_busy(s);
 }
 
 /* A frame read back on the glue's thread, until its done has run. */
@@ -784,48 +815,69 @@ static bool odyssey_pre_update_async(void *opaque, void (*done)(void *),
     return queued;
 }
 
-/*
- * The engine composes the frame from board memory as the registers describe
- * it. A frame is composed only after the guest has stored to the board, and
- * again while the engine still has work, so an idle desktop costs nothing.
- * This is the CPU frame: it drains the board and, under x-gpu, reads it back.
- */
+/* A frame is composed: note what the board was doing, and watch it if busy. */
+static void odyssey_compose_end(SGIOdysseyState *s, int r, uint32_t w,
+                                uint32_t h, bool busy)
+{
+    s->composed_busy = false;
+    if (r == IRIS_ENGINE_OK && w && h) {
+        s->cpu_frames++;
+        s->wide_stale = true;
+        trace_sgi_odyssey_scanout("cpu", w, h);
+        odyssey_show_size(s, w, h);
+        /* Not stopped: no retrace, so a mark would be sampled at once. */
+        s->composed_busy = runstate_is_running() &&
+                           (busy || odyssey_busy(s));
+    }
+    if (s->composed_busy) {
+        timer_mod(s->busy_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                 ODSY_BUSY_POLL_NS);
+    } else {
+        timer_del(s->busy_timer);
+    }
+}
+
+/* Mark the picture once the board it was composed from moves on. */
+static void odyssey_busy_timer(void *opaque)
+{
+    SGIOdysseyState *s = opaque;
+
+    s->test_busy_polls++;
+    if (!s->composed_busy) {
+        return;
+    }
+    if (odyssey_stale(s)) {
+        odyssey_frame_changed(s);
+        return;
+    }
+    timer_mod(s->busy_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                             ODSY_BUSY_POLL_NS);
+}
+
+/* The CPU frame, composed after a store and while a drawing board moves. */
 static void odyssey_pre_update(void *opaque)
 {
     SGIOdysseyState *s = opaque;
     uint32_t w = 0, h = 0;
+    bool busy;
     int r;
 
     odyssey_readback_wait(s);
-    if (!s->frame_dirty || !s->engine) {
+    if (!s->engine || !odyssey_stale(s)) {
         return;
     }
     sgi_head_work_enter_work();
-    r = odyssey_scanout(s, &w, &h);
+    s->frame_dirty = false;
+    odyssey_sync_dirty(s);
+    s->mem_moved = false;
+    r = odyssey_scanout(s, &w, &h, &busy);
     if (r == IRIS_ENGINE_ERROR && w && h && (uint64_t)w * h > s->frame_cap) {
         g_free(s->frame);
         s->frame_cap = (size_t)w * h;
         s->frame = g_new0(uint32_t, s->frame_cap);
-        r = odyssey_scanout(s, &w, &h);
+        r = odyssey_scanout(s, &w, &h, &busy);
     }
-    if (r != IRIS_ENGINE_OK || !w || !h) {
-        s->frame_dirty = false;
-        sgi_head_work_leave();
-        return;
-    }
-    s->cpu_frames++;
-    s->wide_stale = true;
-    trace_sgi_odyssey_scanout("cpu", w, h);
-    odyssey_show_size(s, w, h);
-    /*
-     * Still drawing: mark the picture after this sample, as a store does. Not
-     * when stopped: there is no retrace then, so the sample would come at once.
-     */
-    s->frame_dirty = false;
-    if (runstate_is_running() && odyssey_busy(s)) {
-        qatomic_set(&s->change_pending, true);
-        qemu_bh_schedule(s->change_bh);
-    }
+    odyssey_compose_end(s, r, w, h, busy);
     sgi_head_work_leave();
 }
 
@@ -1200,6 +1252,7 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     }
     s->engine_version = iris_engine_state_version(s->engine);
     s->pump_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, odyssey_timer, s);
+    s->busy_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, odyssey_busy_timer, s);
     /* Also drops the guard: an access that waits lets the big lock go. */
     memory_region_enable_lockless_io(&s->regs);
     for (unsigned i = 0; s->posted_fifo && i < ARRAY_SIZE(s->fifo_page); i++) {
@@ -1247,6 +1300,10 @@ static void odyssey_unrealize(DeviceState *dev)
     if (s->pump_timer) {
         timer_free(s->pump_timer);
         s->pump_timer = NULL;
+    }
+    if (s->busy_timer) {
+        timer_free(s->busy_timer);
+        s->busy_timer = NULL;
     }
     sgi_gpu_remove_release(&s->release);
     /* Nothing may reach the engine or its host state from here on. */
@@ -1479,6 +1536,11 @@ static void odyssey_test_set_pixel(Object *obj, Visitor *v, const char *name,
 
         stq_he_p(word, (old & ~mask) | (((uint64_t)value << shift) & mask));
     }
+    if (opaque) {
+        /* The board's own write: reported, with no store to mark it. */
+        odyssey_board_wrote(s, off, 4);
+        return;
+    }
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         iris_engine_cpu_wrote(s->engine, off, 4);
     }
@@ -1628,6 +1690,13 @@ static void odyssey_instance_init(Object *obj)
     if (qtest_driver()) {
         object_property_add(obj, "x-test-pixel", "uint32", NULL, NULL,
                             odyssey_test_set_pixel, NULL, NULL);
+        object_property_add(obj, "x-test-board-pixel", "uint32", NULL, NULL,
+                            odyssey_test_set_pixel, NULL, obj);
+        object_property_add_uint64_ptr(obj, "x-test-busy-polls",
+                                       &s->test_busy_polls, OBJ_PROP_FLAG_READ);
+        object_property_add_uint64_ptr(obj, "x-test-board-writes",
+                                       &s->test_board_writes,
+                                       OBJ_PROP_FLAG_READ);
         object_property_add(obj, "x-test-hold-slice-ms", "uint32", NULL, NULL,
                             odyssey_test_set_hold, NULL, NULL);
         object_property_add(obj, "x-test-device-fence", "bool", NULL, NULL,
