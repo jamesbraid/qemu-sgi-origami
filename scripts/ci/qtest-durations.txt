@@ -10,6 +10,8 @@
 #   scripts/ci/sgi-check qtest-durations --source 'actions runs N, M, ...' \
 #       job-1.log job-2.log ...
 # A test missing from this list counts as the median of the others.
+# Six entries are not medians but one full run on 16 and 24 GiB builders,
+# where HOST_MEMORY skips launches of 37 or more nodes (see git log).
 qtest-mips64/bcm570x-test 52
 qtest-mips64/cdrom-test 0
 qtest-mips64/device-introspect-test 179
@@ -38,10 +40,7 @@ qtest-mips64/readconfig-test 0
 qtest-mips64/sgi-bic-board-interface-test 4
 qtest-mips64/sgi-board-test 3
 qtest-mips64/sgi-bridge-bus-test 1
-# sgi-catalogue-launch-test is an estimate, not a measurement: it launches
-# every offering by id, about 250 machines, and ran about 1 s a machine in
-# review runs (2026-11-08). The next refresh replaces it.
-qtest-mips64/sgi-catalogue-launch-test 200
+qtest-mips64/sgi-catalogue-launch-test 120
 qtest-mips64/sgi-command-port-test 2
 qtest-mips64/sgi-crime-test 4
 qtest-mips64/sgi-debug-tools-test 3
@@ -58,14 +57,14 @@ qtest-mips64/sgi-machine-storage-test 13
 qtest-mips64/sgi-mgras-board-test 32
 qtest-mips64/sgi-mgras-irq-test 3
 qtest-mips64/sgi-mgras-migration-test 18
-qtest-mips64/sgi-migration-roundtrip-test 32
+qtest-mips64/sgi-migration-roundtrip-test 116
 qtest-mips64/sgi-o2-rom-test 2
 qtest-mips64/sgi-o2-test 3
 qtest-mips64/sgi-pci-expansion-ni-test 122
 qtest-mips64/sgi-pic-test 18
 qtest-mips64/sgi-replay-test 44
-qtest-mips64/sgi-synthetic-serial-test 137
-qtest-mips64/sn-builder-test 508
+qtest-mips64/sgi-synthetic-serial-test 167
+qtest-mips64/sn-builder-test 195
 qtest-mips64/sn-node-population-test 8
 qtest-mips64/sn-promdata-window-test 6
 qtest-mips64/sn0-address-map-test 11
@@ -125,7 +124,7 @@ qtest-mips64/sn0-widget-decode-test 2
 qtest-mips64/sn0-xbow-test 9
 qtest-mips64/sn0-xbow-transport-test 4
 qtest-mips64/sn0-xframe-test 7
-qtest-mips64/sn1-address-map-test 93
+qtest-mips64/sn1-address-map-test 66
 qtest-mips64/sn1-bedrock-flash-test 31
 qtest-mips64/sn1-bedrock-io-test 8
 qtest-mips64/sn1-bedrock-lb-test 4

@@ -50,10 +50,11 @@ slow_qtests = {
   # On a software Vulkan device with a cold shader cache the first compose
   # compiles for 60-90 s; CI ran the file to 180 s at load, 2026-11-26.
   'sgi-mgras-lend-test': 300,
-  # sgi-catalogue-launch-test builds every catalogue offering by id, 127
-  # machines, and each topology that takes a pipe once more with one. It ran
-  # 196 cases in 300 s at a loaded host, 2026-11-08.
-  'sgi-catalogue-launch-test': 900,
+  # sgi-catalogue-launch-test builds every catalogue offering by id, and each
+  # topology that takes a pipe once more with one. It ran 196 cases in 300 s
+  # at a loaded host, 2026-11-08, 252 in 513 s at one, 2026-11-25, and 260 in
+  # 833 s at one, 2026-11-27; twice that.
+  'sgi-catalogue-launch-test': 1700,
   # Three times its slowest CI full-run duration.
   'sgi-crime-mte-test': 690,
   # Its 27 cases each start a Malta machine. Three times its slowest CI
@@ -147,9 +148,15 @@ slow_qtests = {
   # times the slowest.
   'sgi-altix350-test': 360,
   # 256.6 s in a four-process run of the queue's third qtest share, in the
-  # CI container, 2026-11-10; three times that, rounded up.
-  'sgi-synthetic-serial-test': 780,
-  # Routed cases expand the builder suite beyond its previous budget.
+  # CI container, 2026-11-10; three times that, rounded up. The thorough
+  # speed also builds the 256 to 512 processor machines: 565 s and 888 s on
+  # loaded hosts, 2026-11-25 and 2026-11-27; about twice the larger.
+  'sgi-synthetic-serial-test': 1700,
+  # Routed cases expand the builder suite beyond its previous budget. It
+  # took 464 s at the thorough speed on a loaded host, 2026-11-25, and 676 s
+  # on a CI builder in a full run, 2026-11-26. Launches of 37 or more nodes
+  # skip on a 16 GiB host (HOST_MEMORY in docs/devel/testing/sgi.rst), so this
+  # budget and the one above are not spent there.
   'sn-builder-test': 1650,
   'sn0-address-map-test': 110,
   'sn0-bridge-identity-test': 80,
