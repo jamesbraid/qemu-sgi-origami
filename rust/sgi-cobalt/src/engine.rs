@@ -1197,7 +1197,11 @@ impl Engine {
     /// Record a transfer's primitive for the GPU; otherwise close the open
     /// batch, which the CPU's draw reads and writes the pixels of.
     fn gpu_xfer_triangle<M: Memory>(&mut self, mem: &mut M, t: &[[u32; 4]; 3]) -> bool {
-        if self.gpu.as_mut().is_some_and(|g| g.xfer_triangle(&self.st, mem, t)) {
+        if self
+            .gpu
+            .as_mut()
+            .is_some_and(|g| g.xfer_triangle(&self.st, mem, t))
+        {
             return true;
         }
         self.gpu_sync(mem);
@@ -1205,7 +1209,11 @@ impl Engine {
     }
 
     fn gpu_xfer_line<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) -> bool {
-        if self.gpu.as_mut().is_some_and(|g| g.xfer_line(&self.st, mem, a, b)) {
+        if self
+            .gpu
+            .as_mut()
+            .is_some_and(|g| g.xfer_line(&self.st, mem, a, b))
+        {
             return true;
         }
         self.gpu_sync(mem);
