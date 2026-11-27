@@ -683,13 +683,56 @@ void sgi_scanout_tap_remove(SGIScanout *s, SGIScanoutTap *tap)
     QLIST_REMOVE(tap, next);
 }
 
+/* A frame already resolved, to every tap that wants its retrace. */
+static void sgi_scanout_tap_deliver(SGIScanout *s, SGIScanoutFrame f,
+                                    bool wide)
+{
+    SGIScanoutTap *tap, *next;
+
+    if (!s->frame) {
+        return;
+    }
+    wide = wide && s->ops->resolve_row10;
+    if (wide) {
+        sgi_scanout_resolve_wide(s);
+    }
+    f.width = s->mode.width;
+    f.height = s->mode.height;
+    trace_sgi_scanout_tap(f.retrace, f.field, wide);
+    /* A tap may remove itself from its callback. */
+    QLIST_FOREACH_SAFE(tap, &s->taps, next, next) {
+        if (sgi_scanout_tap_wants(tap, f.field)) {
+            f.rgb10 = wide && tap->wide ? s->frame10 : NULL;
+            f.rgb = f.rgb10 ? s->frame8 : s->frame;
+            tap->frame(tap->opaque, &f);
+        }
+    }
+}
+
+static bool sgi_scanout_rb_start(SGIScanout *s);
+
+/* The due tap frame's compose, off the main loop; false: nothing to compose. */
+static bool sgi_scanout_tap_start(SGIScanout *s)
+{
+    sgi_scanout_overlay_pull(s);
+    s->tap_started = sgi_scanout_rb_start(s);
+    return s->tap_started;
+}
+
+/* The due tap frame, composed here. */
+static void sgi_scanout_tap_now(SGIScanout *s)
+{
+    s->tap_due = s->tap_started = false;
+    sgi_scanout_update(s);
+    sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide);
+}
+
 /* The retrace's picture to every tap that wants this retrace. */
 static void sgi_scanout_tap_frames(SGIScanout *s)
 {
     uint32_t fields = sgi_scanout_fields(&s->mode);
     uint32_t field = s->frames % fields;
-    SGIScanoutTap *tap, *next;
-    SGIScanoutFrame f;
+    SGIScanoutTap *tap;
     bool wanted = false, wide = false;
 
     QLIST_FOREACH(tap, &s->taps, next) {
@@ -701,30 +744,23 @@ static void sgi_scanout_tap_frames(SGIScanout *s)
     if (!wanted) {
         return;
     }
-    sgi_scanout_update(s);
-    if (!s->frame) {
-        return;
+    /* One frame waits at most: the one before goes out first. */
+    if (s->tap_due) {
+        sgi_scanout_tap_now(s);
     }
-    wide = wide && s->ops->resolve_row10;
-    if (wide) {
-        sgi_scanout_resolve_wide(s);
-    }
-    f = (SGIScanoutFrame) {
-        .width = s->mode.width, .height = s->mode.height,
-        .rgb = s->frame,
+    s->tap_frame = (SGIScanoutFrame) {
         .retrace = s->frames,
         .time_ns = sgi_scanout_retrace_time(s, s->frames),
         .field = field, .fields = fields,
     };
-    trace_sgi_scanout_tap(s->frames, field, wide);
-    /* A tap may remove itself from its callback. */
-    QLIST_FOREACH_SAFE(tap, &s->taps, next, next) {
-        if (sgi_scanout_tap_wants(tap, field)) {
-            f.rgb10 = wide && tap->wide ? s->frame10 : NULL;
-            f.rgb = f.rgb10 ? s->frame8 : s->frame;
-            tap->frame(tap->opaque, &f);
-        }
+    s->tap_wide = wide;
+    s->tap_due = true;
+    /* With a compose out already, its done starts this one. */
+    if (s->ops->async_tap && s->ops->pre_update_async &&
+        (s->rb_busy || sgi_scanout_tap_start(s))) {
+        return;
     }
+    sgi_scanout_tap_now(s);
 }
 
 static void sgi_scanout_host_cursor(SGIScanout *s)
@@ -937,9 +973,7 @@ static void sgi_scanout_gfx_invalidate(void *opaque)
     sgi_scanout_invalidate_all(opaque);
 }
 
-static bool sgi_scanout_rb_start(SGIScanout *s);
-
-/* The frame is read: the sample that waited resumes, then the console. */
+/* The frame is read: the tap and sample that waited, then the console. */
 static void sgi_scanout_rb_done(void *opaque)
 {
     SGIScanout *s = opaque;
@@ -948,6 +982,11 @@ static void sgi_scanout_rb_done(void *opaque)
 
     qatomic_set(&s->rb_busy, false);
     s->rb_finish = NULL;
+    if (s->tap_due && s->tap_started) {
+        s->tap_due = s->tap_started = false;
+        sgi_scanout_resolve_dirty(s);
+        sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide);
+    }
     if (finish) {
         dshm_head_sample_resume(s->dshm, finish, s);
     }
@@ -965,6 +1004,10 @@ static void sgi_scanout_rb_done(void *opaque)
         }
         s->rb_console = false;
         qemu_console_hw_update_done(s->con);
+    }
+    /* A tap frame that waited behind this compose. */
+    if (s->tap_due && !s->rb_busy && !sgi_scanout_tap_start(s)) {
+        sgi_scanout_tap_now(s);
     }
 }
 

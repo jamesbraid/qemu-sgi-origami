@@ -111,6 +111,8 @@ typedef struct SGIHeadOps {
      */
     bool (*pre_update_async)(void *opaque, void (*done)(void *done_opaque),
                              void *done_opaque);
+    /* Use pre_update_async for a tap's frame too; it goes out at done(). */
+    bool async_tap;
 
     /*
      * A row of pixels between guest bytes and native plane words.
