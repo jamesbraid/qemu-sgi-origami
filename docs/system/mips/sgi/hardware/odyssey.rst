@@ -888,6 +888,17 @@ engine's own arithmetic.
        where round(255 c) moves 7020 and 60 pixels and floor(255 c) 4644 and
        36 (:src:`odsy 4125a7efd4ed devices/buzz/raster.md`). Those frames
        are the simulator's, so this establishes the simulator only.
+   * - Deep colour store
+     - A store to a 12-bit lane field or a 10:10:10:2 field keeps the
+       fragment's 12 bits, cut to the field's width by dropping the low bits.
+     - *inferred*
+     - The 12-bit width of the pipeline is *established* by the white paper
+       (:src:`sgi-vpro-12bit-whitepaper-j13937`), and the 10- and 12-bit
+       visuals are a *software expectation* from the shipped X server. A
+       window that keeps only eight of the twelve bits is the alternative,
+       and no frame or readback seen tells the two apart. The cut is the
+       8-bit store's rule, floor(256 c), taken at the field's width. A blend
+       over such a window reads it at its own width. V12 tests 1 and 12.
    * - Depth
      - An f32 depth ratio is stored truncated into a 24-bit word of a 6-bit
        exponent and an 18-bit mantissa.
@@ -1037,6 +1048,13 @@ visuals that tests of colour width need
      - A timed vertical-retrace interrupt; for the tiling, a raw
        board-memory read that bypasses the pixel conversion, since no
        converted readback shows it.
+   * - 12
+     - Whether a 10:10:10:2 or 12-bit window stores more than eight bits of a
+       drawn or DMA'd colour, how a 16-bit component is cut to twelve, and
+       how twelve bits reach the gamma table.
+     - A 12-bit and a 10-bit gradient written by DMA and by triangle, read
+       back as unsigned short and as 10_10_10_2, and the colour at the DAC
+       or by CRC.
 
 .. _sgi-odyssey-dma:
 
@@ -1067,6 +1085,25 @@ differ, a *software expectation* from the shipped library. A completed
 transfer that asked for it sends the DMA-done interrupt, if the routing is
 programmed (:ref:`sgi-odyssey-interrupts`). Command word ``0xe03`` is logged
 and does nothing.
+
+A transfer whose pixels have components wider than a byte, 16-bit or 32-bit
+components, or 10:10:10:2, into a window or screen field that keeps more than a
+byte (the 12-bit lanes, the 10:10:10:2 field) is stored at the field's width,
+by the draw drawable and by the screen's address alike: a 10-bit component
+repeats its top bits to twelve, a 16- or 32-bit one is rounded to twelve (the
+scale an 8-bit source takes, at twelve bits), and the field keeps the top ten
+or twelve. A source with no alpha, such as three shorts, stores full alpha
+(*inferred* from GL's rule for a missing alpha). A GL read of
+such a window returns the stored bits: a 10:10:10:2 read of a 30-plane window
+gives the field's word, a 16-bit read of a 12-bit window spreads each twelve
+bits to sixteen by repeating the top four (*approximation*), and a byte read
+gives the top eight. The write and read headers are a *software expectation*
+from the shipped library; that the board keeps the bits is *inferred*, and the
+rounding, the repeat and the read's spreading are each an *approximation* (V12
+test 12). Not modelled at the field's width, so kept at eight bits: a transfer
+with a pixel-transfer scale or bias, a copy between fields of different
+formats or through a filter, a fill or a clear (the clear colour is 8 bits),
+the GPU raster unit, and any window-id or index field.
 
 A transfer to a board buffer lands in board memory at the address word 0
 names (:ref:`sgi-odyssey-memory`). The IRIX 6.5.30 kernel pages objects
@@ -1220,6 +1257,22 @@ ten bits rather than its top eight, the entry layout being the colour-map
 words' (*software expectation*, the same section); its top eight bits are the
 frame's. Whether the board's output carries all ten bits to the DAC is
 *unknown*.
+
+A window whose display format is 10 or 12 and whose colour map group is RGB
+shows each channel at the width its field holds: the 10:10:10:2 field's ten
+bits or the lanes' twelve, widened to twelve bits by repeating their top bits
+and mapped into the gamma table as above, so a wide tap gets ten distinct
+bits a channel and the frame's top eight are the same colour. An 8-bit picture
+in such a window shows what it shows in an 8-bit one, because widening an
+8-bit channel and keeping it twelve bits wide is the same widening. That the
+visuals are 30-plane TrueColor and RGBA 12/12/12/12 is a *software
+expectation* from the shipped X server; that the scan-out takes the field's
+whole width into the table is *inferred* from the table's 12-bit input; the
+repeat-the-top-bits widening is an *approximation*, and how the board reduces
+a 12-bit channel is *unknown* (V12 test 12). The fold is bits 11:9 of the
+display-mode word and the format code bits 12:9, and the 10- and 12-bit
+formats (9 and 6) are never a 4- or 5-bit fold's code, so such a window is
+never folded (the model's decoding of the format codes, *inferred*).
 
 The id byte's layout, main id in bits 7:3 and overlay id in bits 2:0,
 is how the IRIX 6.5.30 X server writes it, a *software expectation*
