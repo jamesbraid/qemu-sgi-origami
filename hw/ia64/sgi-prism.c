@@ -46,6 +46,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(PrismState, PRISM_MACHINE)
 #define PRISM_TIO_PORT 0
 /* The XG2N L1 letter a qtest start takes when none is given: 'l' (108). */
 #define PRISM_QTEST_L1_TYPE 'l'
+/* The XG2N L1's link that carries the TIO's controller word link. */
+#define PRISM_TIO_L1_LINK 1
 /* The lowest TIO revision the PROM attaches a TIOCA for (approximation). */
 #define PRISM_TIO_REVISION 2
 
@@ -87,6 +89,12 @@ static DeviceState *prism_add_l1(PrismState *s, unsigned module,
     qdev_prop_set_uint32(l1, "rack", PRISM_RACK);
     qdev_prop_set_uint32(l1, "bay", module + 1);
     qdev_prop_set_uint32(l1, "partition", PRISM_PARTITION);
+    if (module == MODULE_XG2N) {
+        /* Link 0 is the node's UART, link 1 the TIO's: no CPU or DIMM. */
+        qdev_prop_set_uint32(l1, "links", PRISM_TIO_L1_LINK + 1);
+        qdev_prop_set_uint32(l1, "link1-cpus", 0);
+        qdev_prop_set_bit(l1, "link1-dimms", false);
+    }
     qdev_realize_and_unref(l1, NULL, &error_fatal);
     /* An L1 is released with its node, after the SHub has been reset. */
     qemu_register_resettable(OBJECT(l1));
@@ -153,7 +161,7 @@ static void prism_add_io9(PrismState *s, SGIPICState *pic)
  * TIOCA realizes first: it takes the TIO's coretalk space as its DMA target.
  */
 static void prism_add_tio(PrismState *s, DeviceState *tio_cable,
-                          DeviceState *tio)
+                          DeviceState *tio, DeviceState *xg2n_l1)
 {
     MemoryRegion *coretalk = MEMORY_REGION(object_resolve_path_component(
         OBJECT(tio), "sgi-tio.coretalk[0]"));
@@ -168,6 +176,9 @@ static void prism_add_tio(PrismState *s, DeviceState *tio_cable,
     object_property_set_link(OBJECT(tio), "corelet-2", OBJECT(tioca),
                              &error_abort);
     qdev_prop_set_uint8(tio, "revision", PRISM_TIO_REVISION);
+    qdev_prop_set_chr(tio, "chardev",
+                      sgi_l1_sn2_link_at(SGI_L1_SN2(xg2n_l1),
+                                         PRISM_TIO_L1_LINK));
     object_property_set_link(OBJECT(tio), "dma-memory",
                              OBJECT(get_system_memory()), &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tio), &error_fatal);
@@ -279,7 +290,7 @@ static void prism_init(MachineState *machine)
     object_property_set_link(OBJECT(node[MODULE_XG2N]), "ni1-cable",
                              OBJECT(tio_cable), &error_abort);
     qdev_realize_and_unref(tio_cable, NULL, &error_fatal);
-    prism_add_tio(s, tio_cable, tio);
+    prism_add_tio(s, tio_cable, tio, l1[MODULE_XG2N]);
 
     for (unsigned i = 0; i < PRISM_NODES; i++) {
         DeviceState *dev = node[i];

@@ -32,6 +32,7 @@
 #define TIO_NASID 1
 #define TIO_IDENTITY 0x100000000ULL
 #define TIO_NODE_ID 0x90060e80ULL
+#define TIO_L1_LINK 0x90038000ULL
 #define TIO_REVISION 2
 #define FLASH_OFFSET 0x7ff800000ULL
 #define FLASH_SIZE (8 * MiB)
@@ -296,6 +297,35 @@ static void test_tio_on_the_cable(void)
     qtest_quit(qts);
 }
 
+/* A request on the TIO's word link reaches the XG2N's L1 and is answered. */
+static void test_tio_l1_link(void)
+{
+    /* The type reply, then the slab query: 2 + 2 * links fields, so link 1. */
+    static const uint8_t command[] = { 0x13, 0x10 }, fields[] = { 2, 6 };
+    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0, 0, 0 };
+    uint64_t link = GLOBAL(TIO_NASID) + TIO_L1_LINK;
+
+    for (unsigned k = 0; k < ARRAY_SIZE(command); k++) {
+        uint8_t wire[64] = { };
+        uint8_t reply[8] = { 0x7e, 0x25, 0, 0, 0, 0, fields[k] };
+        QTestState *qts = prism_start('l', NULL);
+        unsigned n;
+
+        request[6] = command[k];
+        n = encode_frame(wire, request, sizeof(request));
+        number_xg2n(qts);
+        number_tio(qts);
+        for (unsigned i = 0; i < n; i += 8) {
+            qtest_writeq(qts, link, ldq_le_p(wire + i));
+        }
+        for (unsigned t = 0; t < 500 && !qtest_readq(qts, link + 0x180); t++) {
+            g_usleep(10000);
+        }
+        g_assert_cmphex(qtest_readq(qts, link + 0x100), ==, ldq_le_p(reply));
+        qtest_quit(qts);
+    }
+}
+
 static char *make_flash(const char *name, uint8_t seed)
 {
     g_autofree uint8_t *data = g_malloc(FLASH_SIZE);
@@ -442,6 +472,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/l1/bare-qtest-default",
                    test_l1_type_code_bare_qtest);
     qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
+    qtest_add_func("/sgi-prism/tio/l1-link", test_tio_l1_link);
     qtest_add_func("/sgi-prism/flash-stores", test_flash_stores);
     qtest_add_func("/sgi-prism/refusals/l1-type-code",
                    test_l1_type_code_refusals);

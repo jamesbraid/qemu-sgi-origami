@@ -64,6 +64,16 @@ and every L1 reports partition 0, which the machine does not let a launch
 change: the PROM's reset path with no L2 sends nothing and parks when an L1
 reports another partition (*software expectation*).
 
+The XG2N's L1 opens two links. Link 0 is the node's UART, as on every node.
+Link 1 is the TIO's controller word link at ``0x9003_8000``: the machine sets
+the TIO's ``chardev`` to it, so a word the PROM writes there reaches this L1
+and the L1's reply comes back through the TIO (:ref:`sgi-tio`). That a TIO
+shares its module's L1, and which link it uses, is *unknown*; the choice is an
+*approximation* that gives the word link an L1 that answers as the node's does.
+Link 1 reports no processor and no memory. A multi-link L1 starts outside
+console mode (the L1 model's rule for several links), so the XG2N's
+console prints nothing until it is entered; a PROM-only run does not enter it.
+
 The machine refuses:
 
 - a missing ``l1-type-code``, and any value but 108, 94 and 98 (below);
