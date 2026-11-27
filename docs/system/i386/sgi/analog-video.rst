@@ -161,10 +161,20 @@ Guest check
 The same Digital Media 5.2.2 pack installs ``sgijack`` in Windows 2000 and
 Windows NT 4.0 on ``visws320``. After the restart both start with no error,
 the driver has run its I2C transfers (the data word at ``0xff005018`` holds
-``0x92``) and both desktops still draw (*observed* on the model, not on
-hardware). NT 4.0 lists the driver as started and Windows 2000 lists it under
-hidden non-Plug and Play drivers with code 24, as for the audio driver. The
-control panel, ``viddiag`` and the user library were not run.
+``0x92`` or ``0x12`` after a run) and both desktops still draw (on
+the model). NT 4.0 lists the driver as started and Windows
+2000 lists it under hidden non-Plug and Play drivers with code 24, as for the
+audio driver.
+
+The control panel (``sgivcp.cpl``, "Silicon Graphics Video Control") opens on
+both systems with the composite and S-Video jacks selectable and the serial
+digital jacks and the reference input marked unavailable, and its color
+controls show the driver's defaults (*observed*). The driver keeps a copy of
+the decoder and encoder registers it wrote under
+``Services\sgijack\Parameters`` in the Windows 2000 registry (*observed*).
+The jack's routing to the video channels is not modelled, so no signal comes
+in. The PROM's ``SGI REV INFO`` node was not read out directly: the driver
+finding the hardware present is the only evidence that it exists (*unverified*).
 
 Tests
 =====

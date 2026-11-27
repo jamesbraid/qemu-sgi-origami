@@ -33,7 +33,8 @@ Which products have it
 
 Both owner's guides list two IEEE 1394 ports as standard (*software
 expectation*), and the one driver pack covers both. The model provides the
-window on ``visws320`` and ``visws540``. Windows NT 4.0 has no driver for it.
+window on ``visws320`` and ``visws540``. Windows NT 4.0 has no 1394 stack
+above it, though the link driver starts there.
 
 The window
 ==========
@@ -139,9 +140,12 @@ SGI's ``Sgi1394.sys`` was copied into a Windows 2000 guest on ``visws320``
 and registered as a system-start driver by hand, because the pack has no
 installer. After the restart the window held ``0xffffffff`` at ``+0x110``,
 ``0x7f0f6003`` at ``+0x128`` and the context control words, which are the
-values the driver's start-up writes, and the desktop still drew (*observed* on
-the model). The bus manager service and a camera were not run. Windows NT 4.0
-has no 1394 driver.
+values the driver's start-up writes, and the desktop still drew (on
+the model). The same file, registered by hand as a manual-start service in
+Windows NT 4.0, also started from the Devices control panel and wrote the same
+values on the model. The guide's statement that NT 4.0 does not support 1394
+therefore reads as being about the stack above the link (*inferred*). The bus
+manager service and a camera were not run.
 
 Tests
 =====
