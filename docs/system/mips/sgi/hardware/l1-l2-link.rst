@@ -78,13 +78,12 @@ controller in the selected topology, the same numbering as
   topologies) name it, off by default. So do the Origin 3400, its
   two-partition form and the Onyx 3400 with InfiniteReality (the
   ``origin3400``, ``origin3400-two-partitions`` and ``onyx3400-ir``
-  topologies), on by default. The two-router Origin 3400 and the Origin
-  3800 topologies (``origin3400-two-routers``, ``origin3800``,
-  ``origin3800-high-bandwidth`` and the multi-rack topologies from
-  ``origin3800-64p`` up to ``origin3800-512p``) name it too, off
-  by default. ``--set l2-controller=on`` is accepted on them and untested;
-  it was refused as an unknown setting before, and they were never booted
-  with the L2.
+  topologies), on by default. So do the two-router Origin 3400 and the
+  32-processor Origin 3800 (``origin3400-two-routers`` and
+  ``origin3800``). The other Origin 3800 topologies
+  (``origin3800-high-bandwidth`` and the multi-rack topologies from
+  ``origin3800-64p`` up to ``origin3800-512p``) name it too, off by
+  default; ``--set l2-controller=on`` is accepted on them and untested.
   The owner's guides split the cases by rack height: the L2 is
   included with every tall rack that holds C-bricks, optional in a short
   rack, and required with an R-brick (:src:`007-4311-002 p. 42`,
@@ -97,15 +96,16 @@ controller in the selected topology, the same numbering as
   its default is an *approximation*. The L2 is the shipped firmware
   running under user-mode emulation behind a model L1 that serves the
   L2's configuration and text-command requests and drops its others
-  (:ref:`sgi-l1-l2-command`). The default is on for the three topologies
+  (:ref:`sgi-l1-l2-command`). The default is on for the five topologies
   above because the PROM booted with the L2 attached on the Origin 3200,
-  the Origin 3400, the two-partition Origin 3400 and the Onyx 3400, and
-  IRIX on the Origin 3200 and the Origin 3400 only. The two-partition
-  Origin 3400 and the Onyx 3400 reached the PROM menu and no further.
-  Apart from timing, NIC ids and the interleaving of one boot line, the
-  console output matched a run without the L2. The Origin 3800 topologies
-  and the two-router Origin 3400 have never been booted with it, so they
-  start without it. This list is written by hand: change it with the
+  the Origin 3400, the two-partition Origin 3400, the two-router Origin
+  3400, the 32-processor Origin 3800 and the Onyx 3400, and IRIX on the
+  Origin 3200, the Origin 3400, the two-router Origin 3400 and the
+  32-processor Origin 3800 only. The others reached the PROM menu and no
+  further. Apart from timing, NIC ids and the interleaving of one
+  boot line, the console output matched a run without the L2. The larger
+  Origin 3800 topologies have never been booted with it, so they start
+  without it. This list is written by hand: change it with the
   ``l2_controller`` record in the model files.
 
 ``controller-l2-partition-flag.N=<index>=<0 to 3>``

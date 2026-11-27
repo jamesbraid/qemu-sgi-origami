@@ -5167,10 +5167,10 @@
         }
       },
       "l2_controller": {
-        "default": "off",
-        "provenance": "unsourced",
+        "default": "on",
+        "provenance": "measured-on-our-model",
         "rating": "approximated",
-        "reason": "Starting the L2 is a launch choice. This topology has never been booted with the L2 attached, so it is not started by default.",
+        "reason": "Starting the L2 is a launch choice backed by model runs, not a hardware fact. The L2 is the shipped firmware under qemu-ppc behind a model L1. On this topology the PROM reached its menu with the daemon attached and printed ALL DIAGS PASSED, the daemon's configuration listed the C-brick L1s and the I-brick, and IRIX 6.5.30 booted and powered off with shutdown -p, which ended QEMU with status 0.",
         "sources": [
           "qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"
         ]
@@ -5258,7 +5258,7 @@
     "kernel_ip": "IP27",
     "model_role": "emulation-target",
     "name": "Origin 3800",
-    "notes": "An Origin 3800 of one compute rack and 32 processors on the two R-bricks its bundle ships: four four-processor C-bricks on ports 2 to 5 of each R-brick, and the R-bricks joined by two cables, port 1 to port 1 and 6 to 6, which is the shipped default (the guide's drawing shows ten cables, the eight C-brick cables and two more, and its bandwidth table joins the routers with two cables unless the high-bandwidth option is bought). The guide numbers no ports; the port numbers and the C-brick ports are those of the preliminary cabling draft and are inferred, not established. The four-cable option is the origin3800-high-bandwidth topology. The default has no third R-brick: every 32-processor bundle ships two. An I-brick sits on the first C-brick's XIO (II) connector at its XBridge port A; a real 3800 puts I-bricks in a separate I/O rack, and which C-brick XIO port its cables reach is unknown, so the I-brick and its module number are model choices. Each R-brick presents all eight ports, as an Origin 3800's does. The rack's L2 controller is not modelled, nor is the R-brick's USB hub traffic to the C-brick L1s. Each C-brick is fitted as the Origin 3200's is, four 400 MHz R12000s with 8 MB secondary caches and 4096 MB in eight 512 MB banks; the bundles ship C-bricks without memory, so the memory is a model choice. The routers answer the model's synthetic diagnostics, which no hardware record settles."
+    "notes": "An Origin 3800 of one compute rack and 32 processors on the two R-bricks its bundle ships: four four-processor C-bricks on ports 2 to 5 of each R-brick, and the R-bricks joined by two cables, port 1 to port 1 and 6 to 6, which is the shipped default (the guide's drawing shows ten cables, the eight C-brick cables and two more, and its bandwidth table joins the routers with two cables unless the high-bandwidth option is bought). The guide numbers no ports; the port numbers and the C-brick ports are those of the preliminary cabling draft and are inferred, not established. The four-cable option is the origin3800-high-bandwidth topology. The default has no third R-brick: every 32-processor bundle ships two. An I-brick sits on the first C-brick's XIO (II) connector at its XBridge port A; a real 3800 puts I-bricks in a separate I/O rack, and which C-brick XIO port its cables reach is unknown, so the I-brick and its module number are model choices. Each R-brick presents all eight ports, as an Origin 3800's does. The rack's L2 controller is not a board here (an option runs its shipped firmware), and the R-brick's USB hub traffic to the C-brick L1s is not modelled. Each C-brick is fitted as the Origin 3200's is, four 400 MHz R12000s with 8 MB secondary caches and 4096 MB in eight 512 MB banks; the bundles ship C-bricks without memory, so the memory is a model choice. The routers answer the model's synthetic diagnostics, which no hardware record settles."
   },
   "model_version": 1,
   "open_questions": [],

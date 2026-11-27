@@ -63,23 +63,28 @@ layer:
         R-brick presents all eight ports: an Origin 3400 R-brick ships with
         two of them switched off, and which two and how is not established
         by any source this tree cites. The rack's L2 controller is not
-        modelled, nor is the R-brick's USB hub traffic to the C-brick L1s.
+        a board here (an option runs its shipped firmware), and the R-brick's
+        USB hub traffic to the C-brick L1s is not modelled.
         Each C-brick is fitted as the Origin 3200's is, four 400 MHz R12000s
         with 8 MB secondary caches and 4096 MB in eight 512 MB banks; the
         bundles ship C-bricks without memory, so the memory is a model
         choice. The routers answer the model's synthetic diagnostics, which
         no hardware record settles.
       emulation:
-        # A rack with an R-brick holds an L2 (established), but starting
-        # one is a launch choice. Nobody has booted this topology with the
-        # L2 attached, so it stays off.
+        # Starting the L2 is a launch choice resting on model runs, so the
+        # default is an approximation; l1-l2-link.rst lists what booted.
         l2_controller:
-          default: "off"
+          default: "on"
           rating: approximated
           reason: >-
-            Starting the L2 is a launch choice. This topology has never been
-            booted with the L2 attached, so it is not started by default.
-          provenance: unsourced
+            Starting the L2 is a launch choice backed by model runs, not a
+            hardware fact. The L2 is the shipped firmware under qemu-ppc
+            behind a model L1. On this topology the PROM reached its menu
+            with the daemon attached and printed ALL DIAGS PASSED, the
+            daemon's configuration listed the C-brick L1s and the I-brick,
+            and IRIX 6.5.30 booted and powered off with shutdown -p, which
+            ended QEMU with status 0.
+          provenance: measured-on-our-model
           sources: ["qemu:docs/system/mips/sgi/hardware/l1-l2-link.rst"]
         bedrock_nodes:
           c0-bedrock: &cbrick-bedrock
