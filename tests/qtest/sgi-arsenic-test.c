@@ -591,6 +591,11 @@ static void scan_out_narrow(void)
     g_assert_cmphex(px(rgb, w, 639, 0), ==, 0x100000);
     g_assert_cmphex(px(rgb, w, 0, 1), ==, 0x200000);
     g_assert_cmphex(px(rgb, w, 1024 - 640, 1), ==, 0x300000);
+    /* The exact width register keeps the column pitch: row 1 is at 1024. */
+    wr(qts, A_ARS_FRM_SIZE_TILE, 0x24);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 0, 1), ==, 0x300000);
     unlink(path);
     qtest_quit(qts);
 }
