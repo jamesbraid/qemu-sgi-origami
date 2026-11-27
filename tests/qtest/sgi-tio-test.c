@@ -439,6 +439,7 @@ static void test_refusals(void)
     REFUSED(probe(qts, true, global(1, LOCK_RELEASE), 8, 1, NULL), MEMTX_ERROR);
     qtest_writeq(qts, global(1, LOCK_RELEASE), 0);
     g_assert_cmphex(qtest_readq(qts, global(1, LOCK_STATUS)), ==, 0);
+    g_assert_cmpuint(log_count("a lock read takes the lock"), ==, 1);
     /* These read 0 without a refusal, and the absent port says so once. */
     for (uint64_t off = STATUS_WORD; off <= STATUS_WORD + 0x80; off += 0x80) {
         g_assert_cmpuint(read_at(qts, global(1, off), 8, &v), ==, MEMTX_OK);
