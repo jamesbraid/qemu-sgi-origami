@@ -1670,6 +1670,21 @@ packing the guide calls the most commonly used and the one the runs above
 need; the packing SGI's programs and Flame choose by default is the RGB one
 just described, which a guest must select with ``x-packing=444_8``.
 
+Flame 9.5.1 sets one whole configuration, closing the open paths, waiting
+and opening them again with a new raster, packing or orientation (*software
+expectation*, :src:`dm2-video-io-flame-9.5.1 0xbbc4040` in libDlVideo.so and
+:src:`dm2-video-io-flame-9.5.1 0xc0ae1c0` in libDlVideoDeviceMl.so; not run
+on hardware). The model
+keeps nothing of a closed path: an abort reports each armed slot as aborted
+and completes none of them later, a store of 0 to the pipe reset word restarts
+the pipe's field counter, and the packing, timing record and start addresses
+are read when a slot completes, so a reopen with a new raster and packing
+carries nothing over from the one before. A change of the packing while a slot
+is armed applies to that slot's frame, as the packing is read at completion,
+an *approximation* (the guide says a packing change at the start of a transfer
+takes seconds to take effect, :src:`007-4317-001 74`). Closing the output
+pipe leaves the input pipe's armed slots and field counter untouched.
+
 For ``444_8`` and ``444_10`` the model converts each pixel's RGB components
 (bytes, or the three 10-bit fields), taken as full-range, to limited-range
 ITU-R BT.601 Y, and a pixel pair's chroma from the average of the pair's RGB
@@ -1679,7 +1694,16 @@ coefficients, offsets, range and filter taps (its colour-space choice among
 known here) are *unknown* in value, so this is an *approximation*: the guide
 names the converters and the programmable layout but the numbers are not
 settled by the sources read. The 7-tap filter the library loads into the
-converter is not used.
+converter is not used. Flame's default colour space is Rec. 709 and it sets
+the video and image colour spaces and, for 4:4:4 wire sampling in a
+non-headroom colour space, the YG, UB and VR lookup tables (*software
+expectation*, :src:`dm2-video-io-flame-9.5.1 0xc0acdf0` and
+:src:`dm2-video-io-flame-9.5.1 0xc095950`, both in libDlVideoDeviceMl.so); the model reads none of them, so
+``444_8`` and ``444_10`` convert with BT.601 whatever Flame chose, and the
+tables stay dropped (:ref:`colour converters <sgi-xt-digvid-converters>`). On the input path the
+model writes RGB with the inverse of the same BT.601 limited-range matrix, an
+*approximation*; the dominance Flame sets is not read either (the first stored
+line is the earlier field, :ref:`sgi-xt-digvid-pipes`).
 
 The frame is read when its slot completes, converted to the console's
 colours (limited-range YCbCr, ITU-R BT.601 up to 720 samples wide and
