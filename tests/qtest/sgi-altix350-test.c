@@ -2346,7 +2346,6 @@ static void test_shub_ipi_unmodelled(void)
     static const uint64_t cases[] = {
         (1ULL << 63) | (0x31ULL << 52) | 2, /* PMI */
         (1ULL << 63) | (0x31ULL << 52) | 4, /* NMI */
-        (1ULL << 63) | (0x31ULL << 52) | 5, /* INIT */
         (1ULL << 63) | (5ULL << 52),        /* reserved vector */
     };
 

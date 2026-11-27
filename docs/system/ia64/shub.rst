@@ -458,8 +458,9 @@ core as a bus error. Access is little endian.
    * - ``ipi_int``
      - ``0x1_1000_0380``
      - Write-only. With the send bit set and delivery type 0, it latches the
-       vector in bits 59:52 on the processor and sets event bit 28. Other
-       types, reserved vectors and a clear send bit are refused.
+       vector in bits 59:52 on the processor and sets event bit 28. Type 5
+       (INIT) parks the processor and sets no event bit. Other types, reserved
+       vectors and a clear send bit are refused.
    * - ``event_occurred`` / ``event_occurred_alias``
      - ``0x1_1001_0000`` / ``0x1_1001_0008``
      - The register reads the pending bits, reset 0. A write to it ORs the
@@ -947,9 +948,13 @@ Model limits
   hardware fires on a passed compare is *unknown*. A compare so far ahead
   it would take years (the driver's all-ones) never fires. The IPI is not
   gated on the IPI enable register, because nothing settles whether it
-  gates (*unknown*). Delivery types other than 0
-  (PMI, NMI, INIT) are refused, because the processor model exports only
-  the vector latch.
+  gates (*unknown*). Type 5 (INIT) is a *software expectation* as the encoding, and a
+  delivery that parks the target and sends no reply is *software expectation*
+  (the stock PROM sends it before a reset and reads nothing back); what the
+  chip does besides is *unknown*, and the park itself is the processor
+  model's *approximation*. PMI and NMI are refused, because the processor
+  model exports only the vector latch. Type 5 reaches the CPU through
+  ``shub_deliver``; the other callers' use of type 5 is not exercised.
 - **Purge.** A purge store completes quietly: it takes no time, the issuer's
   write status reads idle with ``DEADLOCK`` clear afterwards, and so Linux's
   retry through ``ptc_deadlock.S`` never runs (*approximation*: no deadlock

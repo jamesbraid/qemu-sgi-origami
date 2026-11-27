@@ -606,7 +606,9 @@ static bool shub_vector_reserved(unsigned vector)
     return vector != 0 && vector != 2 && vector < 16;
 }
 
-/* Raise the message's vector on the processor its pid names. */
+#define SHUB_IPI_TYPE_INIT 5
+
+/* Raise the message's vector, or an INIT, on the processor its pid names. */
 static MemTxResult shub_deliver(SGIShubState *s, hwaddr offset, uint64_t msg)
 {
     unsigned type = (msg >> SHUB_IPI_INT_TYPE_SHIFT) & SHUB_IPI_INT_TYPE_MASK;
@@ -614,6 +616,10 @@ static MemTxResult shub_deliver(SGIShubState *s, hwaddr offset, uint64_t msg)
     CPUState *cs = shub_cpu_for_pid(s, (msg >> SHUB_IPI_INT_PID_SHIFT) &
                                        SHUB_IPI_INT_PID_MASK);
 
+    if (type == SHUB_IPI_TYPE_INIT && cs) {
+        ia64_sapic_set_init(cs, 0);
+        return MEMTX_OK;
+    }
     if (type != 0) {
         return shub_unmodelled(offset, 8, true, msg,
                                "only the interrupt delivery type is modelled");
