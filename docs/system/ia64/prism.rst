@@ -341,6 +341,31 @@ run 5's capture lacks and took 24 seconds against 18, and the log volume
 differs (run 6's log was 125 MB; run 5's held 34745 lock notes to run 6's one),
 which can shift host timing.
 
+Run 7 ran run 6's command on this
+branch plus one commit that is not part of it, ia64-qemu's ``4de88072b558``
+("hw/misc/sgi-l1-sn2: answer the PROM version report on a TIO's link"). It
+makes the XG2N's L1 answer the PROM's ``0x100b`` version report on link 1, the
+TIO's, which has no processor while link 0 has two; run 6 left it unanswered.
+That commit is the only change against run 6. The L1 answered the request with
+the model's estimate (the reply bytes were not traced) and the PROM did not
+take the node-die path: no bus error at ``0x...50031500`` (in a model run). It
+went on to send 17 requests on link 1 (6 in run 6), and node 0's console ends
+on ``Discovering local I/O on nasid 0 .........`` where run 6's ended on the
+headless-node line. "Found 3 objects (2 chipsets, 0 routers, 1 iochipsets)"
+printed as in run 6 (53615 usec against 43055).
+
+QEMU ended itself after 30 seconds, without ``Shell>``. The run's only
+``sgi-tio: unsupported`` line, and so its first, is ``unsupported read at 0x0
+size 4 value 0x0: no corelet linked``, followed by ``ia64: bus error on load of
+4 bytes at 0x8000004000000000 (physical 0x4000000000) ip=0x00000000ffaaef80``
+(in a model run). A second start under gdb put the read at ip ``0xffaaef80``, with
+``0xffaaebb0`` in ``b0`` (in a model run, bundle granularity; the routine was not
+identified). No "ignoring board type", "Ignoring probe of rev 1 CA bus", "No
+TIO lboard" or "Unable to find host" printed, and there is no "N CPUs on 2
+nodes found" line. What the PROM reads at offset 0 of the TIO's corelet 0,
+which the machine leaves unlinked (the TIOCA is on corelet 2), and whether a
+real TIO's controller answers the version report at all, are *unknown*.
+
 .. _prism-functional:
 
 Functional test
