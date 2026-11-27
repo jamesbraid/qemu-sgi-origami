@@ -17,7 +17,7 @@
  * Not tested in QEMU: the old device's other register-contract cases
  * (widget reset accesses, one return page per context, kernel pool
  * packets, the periodic video mask) and its drawing cases. Drawing is
- * covered by rust/sgi-kona's cargo tests; those register cases are open.
+ * covered by sgi-kona's cargo tests; those register cases are open.
  */
 
 #include "qemu/osdep.h"

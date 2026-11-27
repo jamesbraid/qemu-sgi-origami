@@ -226,8 +226,9 @@ static void test_registers(void)
     g_assert_cmphex(bus_read(s, 0xcf00), ==, 0x0c);
     bus_write(s, 0xcf00, 0xff);
     g_assert_cmphex(bus_read(s, 0xcf00), ==, 0x0c);
+    /* A word no device answers reads back what was written. */
     bus_write(s, 0xc2ff, 0x55);
-    g_assert_cmphex(bus_read(s, 0xc2ff), ==, 0);
+    g_assert_cmphex(bus_read(s, 0xc2ff), ==, 0x55);
     qtest_quit(s);
 }
 
@@ -284,8 +285,9 @@ static int64_t qom_int(QTestState *s, const char *path, const char *prop)
 }
 
 /*
- * The sink gets 10-bit 4:2:2 at 30 Hz: red is BT.601 Y 326, Cb 361, Cr 960,
- * black 64, 512, 512.
+ * The sink gets 10-bit 4:2:2 at 30 Hz. The GVO head carries ten bits and
+ * its red is 0x3fc (0xff, low two bits zero), so red is BT.601 Y 325, Cb
+ * 361, Cr 959; black is 64, 512, 512.
  */
 static void test_video_out(void)
 {
@@ -337,12 +339,12 @@ static void test_video_out(void)
     /* The planes are Y, Cb, Cr, each sample 16 bits; line 1 is red from x 1. */
     g_assert_cmpuint(sample((const uint8_t *)frame), ==, 64);
     g_assert_cmpuint(sample((const uint8_t *)frame + 720 * 486 * 2), ==, 512);
-    g_assert_cmpuint(sample((const uint8_t *)frame + (720 + 2) * 2), ==, 326);
-    g_assert_cmpuint(sample((const uint8_t *)frame + (720 + 719) * 2), ==, 326);
+    g_assert_cmpuint(sample((const uint8_t *)frame + (720 + 2) * 2), ==, 325);
+    g_assert_cmpuint(sample((const uint8_t *)frame + (720 + 719) * 2), ==, 325);
     g_assert_cmpuint(sample((const uint8_t *)frame + 720 * 486 * 2 +
                             (360 + 1) * 2), ==, 361);
     g_assert_cmpuint(sample((const uint8_t *)frame + 720 * 486 * 2 +
-                            360 * 486 * 2 + (360 + 1) * 2), ==, 960);
+                            360 * 486 * 2 + (360 + 1) * 2), ==, 959);
     g_assert_cmpint(g_unlink(path), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }

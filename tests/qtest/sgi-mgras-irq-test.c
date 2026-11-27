@@ -341,7 +341,7 @@ static void test_retrace_period_pair_entry_then_end(void)
 {
     const unsigned int retrace_vector = 54;
     static const MgrasFrameTime t = { 4000 * (127 + 78), 53625000 };
-    static const uint16_t line[] = { 127 << 8, 10 << 8, 0x8080 | (78 << 8) };
+    static const uint16_t line[] = { (127 << 8) | 0x20, 10 << 8, 0x8080 | (78 << 8) };
     static const uint16_t frame[] = { 0x0040, 4000, 0x0000, 0 };
 
     mgras_reset();
