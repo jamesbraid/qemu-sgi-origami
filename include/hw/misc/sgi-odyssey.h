@@ -73,6 +73,10 @@ struct SGIOdysseyState {
     size_t frame_cap;           /* pixels */
     uint32_t frame_width, frame_height;
     bool frame_dirty;           /* the CPU frame is stale */
+    /* Which lines: every one, or the runs the engine named (first, end). */
+    bool damage_all;
+    unsigned damage_runs;
+    uint32_t damage[8][2];
     /* The timing the engine last gave head 0, if it holds one. */
     SGIVideoTiming head_timing;
     int64_t head_epoch;

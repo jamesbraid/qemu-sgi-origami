@@ -214,6 +214,8 @@ static void odyssey_publish_cursor(SGIOdysseyState *s)
     sgi_scanout_cursor_report(&s->scanout, x, y);
 }
 
+static void odyssey_poll_damage(SGIOdysseyState *s);
+
 /*
  * Present a w by h picture on the timing the engine last reported, from the
  * phase it restarted at, else on its default.
@@ -270,6 +272,14 @@ static void odyssey_follow_timing(SGIOdysseyState *s)
 
 static void odyssey_frame_changed(SGIOdysseyState *s);
 
+/* The lines a compose takes: the runs the engine named, or the whole. */
+typedef struct OdysseyDamage {
+    uint32_t runs[8][2];
+    unsigned n;
+    bool all;
+    uint32_t width, height;     /* the frame's size when it was taken */
+} OdysseyDamage;
+
 /* A CPU frame composed on a pool thread, until its done has run. */
 typedef struct OdysseyCompose {
     SGIOdysseyState *s;
@@ -277,6 +287,7 @@ typedef struct OdysseyCompose {
     size_t cap;
     uint32_t w, h;
     bool busy;                  /* the board was drawing as the job began */
+    OdysseyDamage damage;       /* the lines to compose; all if it fell back */
     int r;
     bool job_done;              /* the job has returned; any thread */
     bool finished;              /* a pre_update took the result already */
@@ -338,6 +349,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
         /* A retrace swap changed the picture with no store to say so. */
         odyssey_frame_changed(s);
     }
+    odyssey_poll_damage(s);
     odyssey_drain(s);
     odyssey_follow_timing(s);
     if (sync_dirty) {
@@ -365,7 +377,8 @@ static void odyssey_notify(void *opaque)
     qemu_bh_schedule(s->bh);
 }
 
-static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h);
+static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h,
+                              bool whole);
 
 /* The lend reaches the engine too, so its calls take the device lock. */
 static bool odyssey_lend_size(SGIOdysseyState *s, uint32_t *w, uint32_t *h)
@@ -385,7 +398,7 @@ static void odyssey_bh(void *opaque)
         if (odyssey_lend_size(s, &w, &h)) {
             s->lend_gen = 0;
             s->lend_dirty = true;
-            odyssey_show_size(s, w, h);
+            odyssey_show_size(s, w, h, true);
         }
     }
     odyssey_pump(s, true);
@@ -436,15 +449,88 @@ static uint64_t odyssey_trace_vtime(void)
            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
 }
 
-/* The board changed: the first change since a compose, CPU or lent, marks every line. */
+/* The board changed in a way the engine cannot place: every line is stale. */
 static void odyssey_frame_changed(SGIOdysseyState *s)
 {
-    bool wake = !s->frame_dirty || (s->lend && !s->lend_dirty);
+    bool wake = !s->damage_all || (s->lend && !s->lend_dirty);
 
     s->frame_dirty = true;
     s->lend_dirty = true;
+    s->damage_all = true;
     if (wake) {
         sgi_scanout_invalidate_all(&s->scanout);
+    }
+}
+
+/* Lines first up to end are stale; a full list joins the nearest run. */
+static void odyssey_rows_changed(SGIOdysseyState *s, uint32_t first,
+                                 uint32_t end)
+{
+    unsigned at = 0;
+    uint32_t best = UINT32_MAX;
+
+    s->frame_dirty = true;
+    s->lend_dirty = true;
+    sgi_scanout_invalidate(&s->scanout, first, end - first);
+    if (s->damage_all) {
+        return;
+    }
+    for (unsigned i = 0; i < s->damage_runs; i++) {
+        uint32_t *run = s->damage[i];
+        uint32_t gap = first > run[1] ? first - run[1] :
+                       run[0] > end ? run[0] - end : 0;
+
+        if (gap < best) {
+            best = gap;
+            at = i;
+        }
+    }
+    if (s->damage_runs && (!best || s->damage_runs == ARRAY_SIZE(s->damage))) {
+        s->damage[at][0] = MIN(s->damage[at][0], first);
+        s->damage[at][1] = MAX(s->damage[at][1], end);
+        return;
+    }
+    s->damage[s->damage_runs][0] = first;
+    s->damage[s->damage_runs][1] = end;
+    s->damage_runs++;
+}
+
+/* The CPU frame is as the engine has it: nothing is stale. */
+static void odyssey_frame_clean(SGIOdysseyState *s)
+{
+    s->frame_dirty = false;
+    s->damage_all = false;
+    s->damage_runs = 0;
+}
+
+/*
+ * Mark the lines the engine's stores reached since the last look. A GPU
+ * unit's stores are not seen by the engine, so there every change is the
+ * whole picture (odyssey_frame_changed). A compose job holds the engine:
+ * its end runs the pump, which looks.
+ */
+static void odyssey_poll_damage(SGIOdysseyState *s)
+{
+    uint32_t runs[2 * ARRAY_SIZE(s->damage)];
+    size_t n = 0;
+    int r;
+
+    if (!s->engine || s->gpu_enabled) {
+        return;
+    }
+    if (s->compose && !qatomic_read(&s->compose->job_done)) {
+        s->pump_late = true;
+        return;
+    }
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        r = sgi_odyssey_take_damage(s->engine, runs, ARRAY_SIZE(s->damage),
+                                    &n);
+    }
+    if (r != IRIS_ENGINE_OK) {
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        odyssey_rows_changed(s, runs[2 * i], runs[2 * i + 1]);
     }
 }
 
@@ -580,7 +666,11 @@ static void odyssey_change_bh(void *opaque)
     SGIOdysseyState *s = opaque;
 
     if (qatomic_xchg(&s->change_pending, false)) {
-        odyssey_frame_changed(s);
+        if (s->gpu_enabled) {
+            odyssey_frame_changed(s);
+        } else {
+            odyssey_poll_damage(s);
+        }
     }
 }
 
@@ -606,7 +696,10 @@ static MemTxResult odyssey_mmio_write(void *opaque, hwaddr addr,
     sgi_head_work_enter_work();
     trace_sgi_odyssey_mmio(qatomic_fetch_inc(&s->trace_sequence), addr, size,
                            value, true, odyssey_trace_vtime());
-    odyssey_frame_changed(s);
+    /* A command word's drawing is reported by rows (odyssey_poll_damage). */
+    if (!fifo || s->gpu_enabled) {
+        odyssey_frame_changed(s);
+    }
     for (;;) {
         r = odyssey_try_write(s, addr, size, value);
         if (r != IRIS_ENGINE_BUSY) {
@@ -694,20 +787,49 @@ static bool odyssey_busy(SGIOdysseyState *s)
     return idle.state != IRIS_ENGINE_IDLE;
 }
 
-static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h)
+/* Show a frame of this size: all lines are stale unless only rows composed. */
+static void odyssey_show_size(SGIOdysseyState *s, uint32_t w, uint32_t h,
+                              bool whole)
 {
-    if (w != s->frame_width || h != s->frame_height) {
+    bool resized = w != s->frame_width || h != s->frame_height;
+
+    if (resized) {
         s->frame_width = w;
         s->frame_height = h;
         odyssey_set_mode(s, w, h);
     }
-    sgi_scanout_invalidate_all(&s->scanout);
+    if (resized || whole || s->damage_all || s->gpu_enabled) {
+        sgi_scanout_invalidate_all(&s->scanout);
+    }
 }
 
-/* The frame into frame, on any thread; the big lock is not needed. */
-static int odyssey_scanout(SGIOdysseyState *s, uint32_t *frame, size_t cap,
-                           uint32_t *w, uint32_t *h, bool *busy)
+/* What is stale now, as a compose takes it; the frame is clean after. */
+static OdysseyDamage odyssey_take_damage(SGIOdysseyState *s)
 {
+    OdysseyDamage d = {
+        .n = s->damage_runs, .width = s->frame_width,
+        .height = s->frame_height,
+    };
+
+    QEMU_BUILD_BUG_ON(sizeof(d.runs) != sizeof(s->damage));
+    d.all = s->damage_all || s->gpu_enabled || !d.n;
+    memcpy(d.runs, s->damage, sizeof(d.runs));
+    odyssey_frame_clean(s);
+    return d;
+}
+
+/*
+ * The frame into frame, on any thread; the big lock is not needed. The lines
+ * the engine reported when it can place them, else the whole picture: a size
+ * the frame does not have, or a frame too small, takes the whole picture
+ * (d->all says so).
+ */
+static int odyssey_scanout(SGIOdysseyState *s, uint32_t *frame, size_t cap,
+                           uint32_t *w, uint32_t *h, bool *busy,
+                           OdysseyDamage *d)
+{
+    int r = IRIS_ENGINE_OK;
+
     IrisEngineIdle idle;
 
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
@@ -726,7 +848,18 @@ static int odyssey_scanout(SGIOdysseyState *s, uint32_t *frame, size_t cap,
     if (!s->engine) {
         return IRIS_ENGINE_FAULT;
     }
-    return sgi_odyssey_scanout(s->engine, frame, cap, w, h);
+    for (unsigned i = 0; !d->all && i < d->n; i++) {
+        r = sgi_odyssey_scanout_rows(s->engine, d->runs[i][0], d->runs[i][1],
+                                     frame, cap, w, h);
+        if (r != IRIS_ENGINE_OK) {
+            return r;
+        }
+        d->all = *w != d->width || *h != d->height;
+    }
+    if (d->all) {
+        r = sgi_odyssey_scanout(s->engine, frame, cap, w, h);
+    }
+    return r;
 }
 
 /* Would a compose show something new: a store, or drawing since the last? */
@@ -764,7 +897,7 @@ static void odyssey_readback_finish(OdysseyReadback *r)
         s->cpu_frames++;
         s->wide_stale = true;
         trace_sgi_odyssey_scanout("cpu", r->w, r->h);
-        odyssey_show_size(s, r->w, r->h);
+        odyssey_show_size(s, r->w, r->h, true);
         if (runstate_is_running() && odyssey_busy(s)) {
             qatomic_set(&s->change_pending, true);
             qemu_bh_schedule(s->change_bh);
@@ -841,7 +974,7 @@ static bool odyssey_readback_begin(SGIOdysseyState *s, void (*done)(void *),
     }
     if (queued) {
         /* A store from here on marks the picture again. */
-        s->frame_dirty = false;
+        odyssey_frame_clean(s);
         s->readback = r;
     } else {
         qemu_event_destroy(&r->ran);
@@ -853,14 +986,14 @@ static bool odyssey_readback_begin(SGIOdysseyState *s, void (*done)(void *),
 
 /* A frame is composed: note what the board was doing, and watch it if busy. */
 static void odyssey_compose_end(SGIOdysseyState *s, int r, uint32_t w,
-                                uint32_t h, bool busy)
+                                uint32_t h, bool busy, bool whole)
 {
     s->composed_busy = false;
     if (r == IRIS_ENGINE_OK && w && h) {
         s->cpu_frames++;
         s->wide_stale = true;
         trace_sgi_odyssey_scanout("cpu", w, h);
-        odyssey_show_size(s, w, h);
+        odyssey_show_size(s, w, h, whole);
         /* Not stopped: no retrace, so a mark would be sampled at once. */
         s->composed_busy = runstate_is_running() &&
                            (busy || odyssey_busy(s));
@@ -894,14 +1027,15 @@ static void odyssey_busy_timer(void *opaque)
 
 /* A frame too small for the picture: grow it and compose again. */
 static int odyssey_compose_grow(SGIOdysseyState *s, int r, uint32_t *w,
-                                uint32_t *h, bool *busy)
+                                uint32_t *h, bool *busy, OdysseyDamage *d)
 {
     if (r == IRIS_ENGINE_ERROR && *w && *h &&
         (uint64_t)*w * *h > s->frame_cap) {
         g_free(s->frame);
         s->frame_cap = (size_t)*w * *h;
         s->frame = g_new0(uint32_t, s->frame_cap);
-        r = odyssey_scanout(s, s->frame, s->frame_cap, w, h, busy);
+        d->all = true;
+        r = odyssey_scanout(s, s->frame, s->frame_cap, w, h, busy, d);
     }
     return r;
 }
@@ -909,8 +1043,8 @@ static int odyssey_compose_grow(SGIOdysseyState *s, int r, uint32_t *w,
 static void odyssey_compose_finish(SGIOdysseyState *s, OdysseyCompose *c)
 {
     c->finished = true;
-    c->r = odyssey_compose_grow(s, c->r, &c->w, &c->h, &c->busy);
-    odyssey_compose_end(s, c->r, c->w, c->h, c->busy);
+    c->r = odyssey_compose_grow(s, c->r, &c->w, &c->h, &c->busy, &c->damage);
+    odyssey_compose_end(s, c->r, c->w, c->h, c->busy, c->damage.all);
 }
 
 /* An update or a stop that needs the frame takes the compose first. */
@@ -942,7 +1076,8 @@ static int odyssey_compose_job(void *opaque)
     OdysseyCompose *c = opaque;
     SGIOdysseyState *s = c->s;
 
-    c->r = odyssey_scanout(s, c->frame, c->cap, &c->w, &c->h, &c->busy);
+    c->r = odyssey_scanout(s, c->frame, c->cap, &c->w, &c->h, &c->busy,
+                           &c->damage);
     if (qatomic_xchg(&s->test_mark_in_compose, 0)) {
         OdysseyTestMark mark = { .s = s };
 
@@ -987,7 +1122,12 @@ static bool odyssey_compose_begin(SGIOdysseyState *s, void (*done)(void *),
 {
     OdysseyCompose *c;
 
-    if (!s->engine || s->compose || s->readback || !odyssey_stale(s)) {
+    if (!s->engine || s->compose || s->readback) {
+        return false;
+    }
+    /* Stores since the last pump belong in this frame. */
+    odyssey_poll_damage(s);
+    if (!odyssey_stale(s)) {
         return false;
     }
     c = g_new0(OdysseyCompose, 1);
@@ -997,7 +1137,7 @@ static bool odyssey_compose_begin(SGIOdysseyState *s, void (*done)(void *),
     };
     qemu_event_init(&c->ran, false);
     /* A store from here on marks the picture again. */
-    s->frame_dirty = false;
+    c->damage = odyssey_take_damage(s);
     odyssey_sync_dirty(s);
     s->mem_moved = false;
     s->compose = c;
@@ -1022,21 +1162,24 @@ static void odyssey_pre_update(void *opaque)
 {
     SGIOdysseyState *s = opaque;
     uint32_t w = 0, h = 0;
+    OdysseyDamage damage;
     bool busy;
     int r;
 
     odyssey_readback_wait(s);
     odyssey_compose_wait(s);
+    /* Stores since the last pump belong in this frame. */
+    odyssey_poll_damage(s);
     if (!s->engine || !odyssey_stale(s)) {
         return;
     }
     sgi_head_work_enter_work();
-    s->frame_dirty = false;
+    damage = odyssey_take_damage(s);
     odyssey_sync_dirty(s);
     s->mem_moved = false;
-    r = odyssey_scanout(s, s->frame, s->frame_cap, &w, &h, &busy);
-    r = odyssey_compose_grow(s, r, &w, &h, &busy);
-    odyssey_compose_end(s, r, w, h, busy);
+    r = odyssey_scanout(s, s->frame, s->frame_cap, &w, &h, &busy, &damage);
+    r = odyssey_compose_grow(s, r, &w, &h, &busy, &damage);
+    odyssey_compose_end(s, r, w, h, busy, damage.all);
     sgi_head_work_leave();
 }
 
@@ -1062,7 +1205,7 @@ static void odyssey_pre_sample(void *opaque, bool cpu, bool gpu)
     if (sized && !s->readback &&
         (w != s->frame_width || h != s->frame_height)) {
         s->lend_gen = 0;
-        odyssey_show_size(s, w, h);
+        odyssey_show_size(s, w, h, true);
     }
     /* No store or swap since the last compose and no work left: it stands. */
     if (generation == s->lend_gen && !s->lend_busy) {
@@ -1429,7 +1572,7 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
     s->frame_width = ODSY_BOOT_WIDTH;
     s->frame_height = ODSY_BOOT_HEIGHT;
     odyssey_set_mode(s, ODSY_BOOT_WIDTH, ODSY_BOOT_HEIGHT);
-    s->frame_dirty = s->lend_dirty = true;
+    s->frame_dirty = s->lend_dirty = s->damage_all = true;
     if (s->gpu_enabled) {
         s->lend_verify = getenv("SGI_GPU_SCANOUT_VERIFY");
         s->engine_lend = sgi_gpu_vpro_lend_new(s->engine, s->gpu);
@@ -1540,7 +1683,7 @@ static void odyssey_reset_hold(Object *obj, ResetType type)
     }
     s->fault_reported = false;
     odyssey_pump(s, true);
-    s->frame_dirty = s->lend_dirty = true;
+    s->frame_dirty = s->lend_dirty = s->damage_all = true;
     sgi_scanout_reset(&s->scanout);
 }
 
@@ -1553,7 +1696,7 @@ static void odyssey_test_get_display_pixel(Object *obj, Visitor *v,
     uint32_t value = 0;
 
     if (DEVICE(obj)->realized) {
-        s->frame_dirty = true;
+        s->frame_dirty = s->damage_all = true;
         qemu_console_hw_update(s->scanout.con);
         /* The update returns before a compose on another thread has landed. */
         AIO_WAIT_WHILE_UNLOCKED(NULL, s->readback != NULL ||
@@ -2000,7 +2143,7 @@ static int odyssey_post_load(void *opaque, int version_id)
     g_free(s->saved_state);
     s->saved_state = NULL;
     s->saved_len = 0;
-    s->frame_dirty = s->lend_dirty = true;
+    s->frame_dirty = s->lend_dirty = s->damage_all = true;
     odyssey_pump(s, false);
     return ret;
 }

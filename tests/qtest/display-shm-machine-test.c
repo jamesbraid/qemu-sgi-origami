@@ -16,6 +16,7 @@
 #define VPRO_SHORT 0x1b000000ULL
 #define VPRO_PATH "/machine/module0/widget-11"
 #define ODSY_BACKEND_SELECT 0x400000
+#define VPRO_CMD_FIFO 0x110000
 #define ODSY_BACKEND_HDR(index, count) \
     (0x30000000u | ((uint32_t)(index) << 14) | (count))
 #define ODSY_DISPMODE_RGB 0x009655a6u
@@ -209,6 +210,66 @@ static void test_sgi_resolve(void)
     check_against_dump(v, &g, &d);
     g_assert_cmphex(v_px(v, &g, 5, 100), !=, 0x112233);
     g_free(d.rgb);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/*
+ * One RGB QUADS fill of [x0, x1) x [y0, y1) into the 1280 by 1024 screen of
+ * 16-byte pixels at base 0x2000, pushed on the command FIFO: the destination
+ * select, then the primitive.
+ */
+static void vpro_fill(QTestState *qts, uint32_t rgb, unsigned x0, unsigned y0,
+                      unsigned x1, unsigned y1)
+{
+    const unsigned xs[] = { x0, x1, x1, x0 }, ys[] = { y0, y0, y1, y1 };
+    const uint32_t words[] = {
+        0x00011017, 0x2000, 80, 0x00406d50, 0,
+        0x00014400, 0x7, 0xc580cc08, rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff,
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(words); i++) {
+        qtest_writel(qts, VPRO_SHORT + VPRO_CMD_FIFO, words[i]);
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writel(qts, VPRO_SHORT + VPRO_CMD_FIFO, 0x8080c800);
+        qtest_writel(qts, VPRO_SHORT + VPRO_CMD_FIFO, xs[i]);
+        qtest_writel(qts, VPRO_SHORT + VPRO_CMD_FIFO, ys[i]);
+    }
+    qtest_writel(qts, VPRO_SHORT + VPRO_CMD_FIFO, 0x00014001);
+}
+
+/* A draw marks the lines it stored, and the frame is a whole compose's. */
+static void test_sgi_vpro_draw_marks_its_rows(void)
+{
+    QTestState *qts = start_sgi();
+    Viewer *v = open_sgi();
+    VFrame f, g;
+    Dump d;
+    uint64_t n, produced;
+
+    display_identity(qts);
+    g_assert_true(fresh(v, SGI_HEAD, 0, &f));
+    n = f.serial;
+    v_release(v, &f);
+
+    produced = v_stats(v).lines_produced;
+    vpro_fill(qts, 0x4080c0, 300, 500, 310, 510);
+    g_assert_true(fresh(v, SGI_HEAD, n, &g));
+    produced = v_stats(v).lines_produced - produced;
+    g_assert_cmphex(v_px(v, &g, 305, 505), ==, 0x4080c0);
+    g_assert_cmphex(v_px(v, &g, 305, 400), ==, 0);
+    /* The rows it reached, one or two 16-line bands, not 1,024 lines. */
+    g_assert_cmpuint(produced, >, 0);
+    g_assert_cmpuint(produced, <=, 32);
+
+    /* A whole compose of the same board draws the same picture. */
+    g_free(qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': {'path': %s, "
+                     "'property': 'x-test-display-pixel'}}", VPRO_PATH));
+    dump_take(qts, &d);
+    check_against_dump(v, &g, &d);
+    g_free(d.rgb);
+    v_release(v, &g);
     v_close(v);
     qtest_quit(qts);
 }
@@ -1276,6 +1337,8 @@ int main(int argc, char **argv)
     sock_path = g_build_filename(sock_dir, "d.sock", NULL);
 
     qtest_add_func("display-shm-machine/sgi-resolve", test_sgi_resolve);
+    qtest_add_func("display-shm-machine/vpro-draw-marks-its-rows",
+                   test_sgi_vpro_draw_marks_its_rows);
     qtest_add_func("display-shm-machine/sgi-cursor-block",
                    test_sgi_cursor_block);
     qtest_add_func("display-shm-machine/sgi-impact-cursor-position",
