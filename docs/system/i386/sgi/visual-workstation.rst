@@ -818,6 +818,18 @@ change to the TCG memory path, commit ``85d895a2561``). To drop
 it, have the PROM's parse tolerate QEMU's answer or set the table words from
 firmware, then delete the two properties and the two compatibility lines.
 
+The 540's Pentium III reports SSE in CPUID leaf 1, and NT 4.0 never enables
+it: its kernel and SGI's NT 4.0 HAL write ``CR4`` only for the global-page,
+page-size and virtual-8086 bits, while Windows 2000 sets ``OSFXSR`` and
+``OSXMMEXCPT`` (*observed*, disassembly of both kernels and the HAL, ``CR4``
+read from a Windows 2000 guest). SGI's OpenGL driver takes its SSE path from
+CPUID alone unless the environment variable ``__GL_FORCE_KNI`` is ``0``
+(*software expectation*, ``sgcoicd.dll`` 5.2.4). On ``visws540`` NT 4.0
+therefore ends ``gltest2.exe`` in Dr. Watson, exception ``0xc000001d`` at a
+``movss``, and the same program runs after ``set __GL_FORCE_KNI=0``
+(*observed*). A real Pentium III would fault the same way (*inferred*; no
+540 was run), so the processor type is not at fault.
+
 The PROM's second-level cache hook reads and writes the P6 model-specific
 registers ``0x17``, ``0x2a``, ``0x88`` to ``0x8b``, ``0x116``, ``0x118`` to
 ``0x11b`` and ``0x11e`` on processors it takes for a P6 (*software
