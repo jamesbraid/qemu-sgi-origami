@@ -108,6 +108,8 @@ void sgi_scanout_set_next_retrace(SGIScanout *s, int64_t when)
     sgi_scanout_arm(s);
 }
 
+static void sgi_scanout_tap_frames(SGIScanout *s);
+
 static void sgi_scanout_retrace(void *opaque)
 {
     SGIScanout *s = opaque;
@@ -133,6 +135,9 @@ static void sgi_scanout_retrace(void *opaque)
     /* The family flipped what the lines resolve to: repaint them all. */
     if (swapped) {
         sgi_scanout_invalidate_all(s);
+    }
+    if (!QLIST_EMPTY(&s->taps)) {
+        sgi_scanout_tap_frames(s);
     }
     /* A sample that waited for a retrace takes this one, swap included. */
     dshm_head_retrace(s->dshm);
@@ -356,6 +361,132 @@ void sgi_scanout_update(SGIScanout *s)
     sgi_scanout_resolve_dirty(s);
 }
 
+/* An 8-bit channel as a 10-bit one, the top bits repeated below. */
+static unsigned sgi_scanout_widen(unsigned c8)
+{
+    return (c8 << 2) | (c8 >> 6);
+}
+
+/* sgi_scanout_blend() for x2r10g10b10 pixels under an 8-bit cursor. */
+static uint32_t sgi_scanout_blend10(uint32_t src, uint32_t dst)
+{
+    unsigned a = src >> 24;
+    uint32_t out = 0;
+
+    for (int i = 0; i < 3; i++) {
+        unsigned s10 = sgi_scanout_widen((src >> (8 * i)) & 0xff);
+        unsigned d10 = (dst >> (10 * i)) & 0x3ff;
+
+        out |= ((s10 * a + d10 * (255 - a) + 127) / 255) << (10 * i);
+    }
+    return out;
+}
+
+static void sgi_scanout_draw_cursor_row10(SGIScanout *s, int y, uint32_t *dst)
+{
+    int left = s->cursor_x - s->cursor_hot_x;
+    int top = s->cursor_y - s->cursor_hot_y;
+    int w = s->mode.width;
+    const uint32_t *src;
+
+    if (!s->cursor_on || y < top || y > top + (int)s->cursor_h - 1) {
+        return;
+    }
+    src = &s->cursor_image[(y - top) * s->cursor_w];
+    for (int i = 0; i < (int)s->cursor_w; i++) {
+        int x = left + i;
+
+        if (x < 0 || x >= w || !(src[i] >> 24)) {
+            continue;
+        }
+        dst[x] = sgi_scanout_blend10(src[i], dst[x]);
+    }
+}
+
+/* Every line again as wide pixels: no dirty marks, as only a tap reads them. */
+static void sgi_scanout_resolve_wide(SGIScanout *s)
+{
+    uint32_t w = s->mode.width, h = s->mode.height;
+
+    if (!s->frame10) {
+        s->frame10 = g_new(uint32_t, (size_t)w * h);
+        s->frame8 = g_new(uint32_t, (size_t)w * h);
+    }
+    for (uint32_t y = 0; y < h; y++) {
+        uint32_t *dst = &s->frame10[(size_t)y * w];
+        uint32_t *dst8 = &s->frame8[(size_t)y * w];
+
+        s->ops->resolve_row10(s->opaque, y, dst);
+        if (s->composite_cursor) {
+            sgi_scanout_draw_cursor_row10(s, y, dst);
+        }
+        /* The 8-bit picture a wide tap sees is the wide one's top bits. */
+        for (uint32_t x = 0; x < w; x++) {
+            dst8[x] = (((dst[x] >> 22) & 0xff) << 16) |
+                      (((dst[x] >> 12) & 0xff) << 8) | ((dst[x] >> 2) & 0xff);
+        }
+    }
+}
+
+static bool sgi_scanout_tap_wants(const SGIScanoutTap *tap, uint32_t field)
+{
+    return tap->every_field || field == 0;
+}
+
+void sgi_scanout_tap_add(SGIScanout *s, SGIScanoutTap *tap)
+{
+    QLIST_INSERT_HEAD(&s->taps, tap, next);
+}
+
+void sgi_scanout_tap_remove(SGIScanout *s, SGIScanoutTap *tap)
+{
+    QLIST_REMOVE(tap, next);
+}
+
+/* The retrace's picture to every tap that wants this retrace. */
+static void sgi_scanout_tap_frames(SGIScanout *s)
+{
+    uint32_t fields = sgi_scanout_fields(&s->mode);
+    uint32_t field = s->frames % fields;
+    SGIScanoutTap *tap, *next;
+    SGIScanoutFrame f;
+    bool wanted = false, wide = false;
+
+    QLIST_FOREACH(tap, &s->taps, next) {
+        if (sgi_scanout_tap_wants(tap, field)) {
+            wanted = true;
+            wide |= tap->wide;
+        }
+    }
+    if (!wanted) {
+        return;
+    }
+    sgi_scanout_update(s);
+    if (!s->frame) {
+        return;
+    }
+    wide = wide && s->ops->resolve_row10;
+    if (wide) {
+        sgi_scanout_resolve_wide(s);
+    }
+    f = (SGIScanoutFrame) {
+        .width = s->mode.width, .height = s->mode.height,
+        .rgb = s->frame,
+        .retrace = s->frames,
+        .time_ns = sgi_scanout_retrace_time(s, s->frames),
+        .field = field, .fields = fields,
+    };
+    trace_sgi_scanout_tap(s->frames, field, wide);
+    /* A tap may remove itself from its callback. */
+    QLIST_FOREACH_SAFE(tap, &s->taps, next, next) {
+        if (sgi_scanout_tap_wants(tap, field)) {
+            f.rgb10 = wide && tap->wide ? s->frame10 : NULL;
+            f.rgb = f.rgb10 ? s->frame8 : s->frame;
+            tap->frame(tap->opaque, &f);
+        }
+    }
+}
+
 static void sgi_scanout_host_cursor(SGIScanout *s)
 {
     /* An empty image is one transparent pixel, replacing the old image. */
@@ -482,6 +613,9 @@ static void sgi_scanout_alloc(SGIScanout *s)
     }
     g_free(s->dirty);
     g_free(s->row);
+    g_free(s->frame10);
+    g_free(s->frame8);
+    s->frame10 = s->frame8 = NULL;
     s->row = NULL;
     s->frame = NULL;
     s->frame_region = NULL;
@@ -731,6 +865,7 @@ void sgi_scanout_init_head(SGIScanout *s, DeviceState *dev, uint32_t head,
     s->dev = dev;
     s->cursor_drawn_first = 0;
     s->cursor_drawn_last = -1;
+    QLIST_INIT(&s->taps);
     if (dev) {
         /* Head 0's pin is "sgi-vsync"; a device's others are numbered. */
         g_autofree char *pin = head ? g_strdup_printf("sgi-vsync-%u", head) :
@@ -745,10 +880,14 @@ void sgi_scanout_init_head(SGIScanout *s, DeviceState *dev, uint32_t head,
     sgi_display_head_bind(s, SGI_SHM_FAMILY_XRGB, 1);
     s->dshm = dshm_head_add(s->con, &sgi_scanout_dshm_ops, s, "sgi");
     dshm_head_set_steerable(s->dshm, true);
+    sgi_scanout_test_tap_init(s, head);
 }
 
 void sgi_scanout_cleanup(SGIScanout *s)
 {
+    sgi_scanout_test_tap_cleanup(s);
+    /* A tap that outlives the head would be handed a freed frame. */
+    assert(QLIST_EMPTY(&s->taps));
     if (s->gpu) {
         /* Jobs already queued as bottom halves find the scanout gone. */
         s->gpu->ops->quiesce(s->gpu->opaque);
@@ -768,7 +907,10 @@ void sgi_scanout_cleanup(SGIScanout *s)
     sgi_display_region_free(s->frame_region);
     g_free(s->dirty);
     g_free(s->row);
+    g_free(s->frame10);
+    g_free(s->frame8);
     s->frame = NULL;
+    s->frame10 = s->frame8 = NULL;
     s->frame_region = NULL;
     s->dirty = NULL;
     s->row = NULL;

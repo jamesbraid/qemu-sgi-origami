@@ -242,6 +242,120 @@ static void test_sgi_retrace_pacing(void)
     qtest_quit(qts);
 }
 
+static uint64_t cpu_frames(QTestState *qts)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': 'x-test-cpu-frames'}}",
+                           VPRO_PATH);
+    uint64_t n = qdict_get_int(rsp, "return");
+
+    qobject_unref(rsp);
+    return n;
+}
+
+static uint64_t qom_u64(QTestState *qts, const char *prop)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': %s}}", VPRO_PATH, prop);
+    uint64_t n = qdict_get_uint(rsp, "return");
+
+    qobject_unref(rsp);
+    return n;
+}
+
+/* FNV-1a 64 over a frame's 0x00RRGGBB words: the tap's hash. */
+static uint64_t frame_hash(Viewer *v, const VFrame *f)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+
+    for (unsigned y = 0; y < v->head[SGI_HEAD].height; y++) {
+        for (unsigned x = 0; x < v->head[SGI_HEAD].width; x++) {
+            h = (h ^ v_px(v, f, x, y)) * 0x100000001b3ull;
+        }
+    }
+    return h;
+}
+
+static void tap_on(QTestState *qts)
+{
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-tap', 'value': true}}", VPRO_PATH);
+}
+
+/*
+ * Seven retraces of the VPro's 16.67 ms frame fall inside 120 ms. With
+ * nothing attached they pulse sgi-vsync and resolve no picture. With a tap
+ * each hands one over, composed once for the board's drawing and not again
+ * while it idles.
+ */
+static void test_sgi_tap_without_viewer(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("display-shm-tap-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "trace", NULL);
+    g_autofree char *text = NULL;
+    QTestState *qts = qtest_initf("-M octane2 -m 256M -cpu %s -bios %s -S "
+                                  "-display none -serial none -monitor none "
+                                  "-trace enable=sgi_scanout_retrace -D %s",
+                                  OCTANE2_CPU, prom_path, log);
+    uint64_t composed, hash, retraces = 0;
+
+    qtest_irq_intercept_out_named(qts, VPRO_PATH, "sgi-vsync");
+    display_identity(qts);
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    composed = cpu_frames(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_clock_step(qts, 120000000);
+    g_assert_cmpuint(cpu_frames(qts), ==, composed);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 7);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), ==, 0);
+
+    tap_on(qts);
+    qtest_clock_step(qts, 120000000);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), ==, 7);
+    g_assert_cmpuint(cpu_frames(qts), >, composed);
+    hash = qom_u64(qts, "x-test-tap-hash");
+    g_assert_cmpuint(hash, !=, 0);
+    composed = cpu_frames(qts);
+    qtest_clock_step(qts, 120000000);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), ==, 14);
+    g_assert_cmpuint(cpu_frames(qts), ==, composed);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-hash"), ==, hash);
+    qtest_quit(qts);
+
+    /* The retrace ran throughout: 360 ms of 16.67 ms frames. */
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    for (char *p = text; (p = strstr(p, "sgi_scanout_retrace ")); p++) {
+        retraces++;
+    }
+    g_assert_cmpuint(retraces, ==, 21);
+    g_assert_cmpint(g_unlink(log), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* A viewer and a tap on one head see the one picture the board drew. */
+static void test_sgi_tap_with_viewer(void)
+{
+    QTestState *qts = start_sgi();
+    Viewer *v = open_sgi();
+    VFrame f;
+
+    display_identity(qts);
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    tap_on(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    /* The sample waits for a retrace; the tap takes the same one. */
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, 0, 0, 0);
+    qtest_clock_step(qts, 20000000);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
+    g_assert_cmpuint(qom_u64(qts, "x-test-tap-frames"), ==, 1);
+    g_assert_cmphex(qom_u64(qts, "x-test-tap-hash"), ==, frame_hash(v, &f));
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* ---- A 2D PCI device --------------------------------------------------- */
 
 static QTestState *start_malta(void)
@@ -298,6 +412,10 @@ int main(int argc, char **argv)
                    test_sgi_cursor_block);
     qtest_add_func("display-shm-machine/sgi-retrace-pacing",
                    test_sgi_retrace_pacing);
+    qtest_add_func("display-shm-machine/sgi-tap-without-viewer",
+                   test_sgi_tap_without_viewer);
+    qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
+                   test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);
     ret = g_test_run();
 

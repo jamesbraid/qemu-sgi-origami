@@ -21,11 +21,11 @@
  * error.
  *
  * Timing and pixels are independent. The retrace runs with nothing looking
- * at the picture, and lines are resolved only for a console update or a
- * display-shm sample. After a retrace's swap and family hook the device's
- * "sgi-vsync" output pulses ("sgi-vsync-N" for head N).
- * sgi_scanout_beam() gives the line counter and the last edge's stamp as
- * functions of the mode, the epoch and the time asked.
+ * at the picture, and lines are resolved only for a console update, a
+ * display-shm sample or a tap (below). After a retrace's swap, family hook
+ * and taps the device's "sgi-vsync" output pulses ("sgi-vsync-N" for head
+ * N). sgi_scanout_beam() gives the line counter and the last edge's stamp
+ * as functions of the mode, the epoch and the time asked.
  *
  * A swap record takes effect at the first retrace after it is queued, one
  * record per retrace, in order: that retrace publishes SWAPPED with the
@@ -54,6 +54,7 @@
 #define HW_DISPLAY_SGI_SCANOUT_H
 
 #include "qemu/timer.h"
+#include "qemu/queue.h"
 #include "hw/core/irq.h"
 #include "migration/vmstate.h"
 #include "ui/console.h"
@@ -79,6 +80,34 @@ typedef struct SGIScanoutMode {
 } SGIScanoutMode;
 
 typedef SGIVideoBeam SGIScanoutBeam;
+
+/* A picture handed to a tap: complete, cursor drawn, rows from the top. */
+typedef struct SGIScanoutFrame {
+    uint32_t width, height;
+    const uint32_t *rgb;        /* 0x00RRGGBB */
+    /*
+     * x2r10g10b10 words (red 29:20, green 19:10, blue 9:0), or NULL when
+     * the family resolves no more than 8 bits or the tap did not ask. Then
+     * rgb is made from these: each channel is the top 8 bits of this one.
+     */
+    const uint32_t *rgb10;
+    uint64_t retrace;           /* the retrace that took it */
+    int64_t time_ns;            /* its virtual time */
+    uint32_t field, fields;     /* which field's retrace, of how many */
+} SGIScanoutFrame;
+
+/*
+ * Something that consumes the picture. frame() runs in the main loop at
+ * each retrace the tap wants, after the family's retrace() hook and the
+ * swap it published, and must not keep the frame past its return.
+ */
+typedef struct SGIScanoutTap {
+    void (*frame)(void *opaque, const SGIScanoutFrame *f);
+    void *opaque;
+    bool every_field;           /* each retrace; else frame starts only */
+    bool wide;                  /* wants rgb10 where the family has it */
+    QLIST_ENTRY(SGIScanoutTap) next;
+} SGIScanoutTap;
 
 typedef struct SGISwapRecord {
     uint64_t seq;
@@ -125,6 +154,9 @@ typedef struct SGIScanout {
     void *opaque;
     bool composite_cursor;      /* draw the cursor into the frame */
     qemu_irq vsync;             /* "sgi-vsync": pulsed at every retrace */
+    QLIST_HEAD(, SGIScanoutTap) taps;
+    uint32_t *frame10, *frame8; /* the last wide tap frame, and its 8 bits */
+    void *test_tap;             /* scanout-test-tap.c, under qtest */
 
     SGIScanoutMode mode;
     uint32_t *frame;            /* width x height of 0x00RRGGBB */
@@ -188,6 +220,18 @@ int64_t sgi_scanout_retrace_time(const SGIScanout *s, uint64_t n);
  */
 bool sgi_scanout_beam(const SGIScanout *s, int64_t now_ns,
                       SGIScanoutBeam *beam);
+
+/*
+ * Add or remove a consumer of the picture. A tap's memory is the caller's
+ * and stays valid while it is added. The first tap makes every retrace of
+ * the wanted kind resolve the dirty lines, as a console update would.
+ */
+void sgi_scanout_tap_add(SGIScanout *s, SGIScanoutTap *tap);
+void sgi_scanout_tap_remove(SGIScanout *s, SGIScanoutTap *tap);
+
+/* Under qtest, a device's first head gets properties that drive a tap. */
+void sgi_scanout_test_tap_init(SGIScanout *s, uint32_t head);
+void sgi_scanout_test_tap_cleanup(SGIScanout *s);
 
 /*
  * Put the next retrace at virtual time when, with the ones after it a
