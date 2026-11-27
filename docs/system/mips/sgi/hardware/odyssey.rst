@@ -1196,14 +1196,14 @@ shared scan-out, which owns the console and the shared-memory display
 stored to the board. A frame composed while the board was drawing is composed
 again only once the board has written its memory or finished: a board that
 stays busy and changes nothing keeps its picture.
-The CPU frame is composed on a pool thread, so the main loop is free meanwhile.
-The engine's device lock is not: a guest access to the board that is neither a
-status poll nor a command-FIFO word holds the big lock while it waits for the
-rest of the compose.
+The CPU frame is composed on a pool thread, on a reader of the engine's own that
+takes neither the big lock nor the device lock for the compose, so guest
+accesses, the retrace and the interrupts the engine raises go on meanwhile. The
+job takes the device lock only briefly, to ask whether the board is idle.
 
 The engine also says which picture lines a store reached
 (``sgi_odyssey_take_damage``), and the shell composes only those
-(``sgi_odyssey_scanout_rows``). A store to the frame buffer or the window-id
+(``sgi_odyssey_composer_scanout_rows``). A store to the frame buffer or the window-id
 buffer marks the 16-line bands under it; a change to a register, the video
 mode, the displayed-buffer bits or the colour maps the scan-out reads marks
 every line, and so does a GPU raster unit or GPU scan-out, whose stores the
