@@ -487,36 +487,42 @@ static void test_corelets(void)
 {
     QTestState *qts = start(",with-tioca=1", CARD);
     uint64_t card = widget(2ULL << 28), v = 1;
-    unsigned seen = 0, refused;
+    unsigned seen = 0, refused = 0;
     /* Window w, 1 to 7, reads at w GiB; the BAR is 1 GiB up in the corelet. */
     static const struct { unsigned w; uint64_t entry; } bad[] = {
-        { 1, 0 }, { 3, 2 << 12 | 1 }, { 4, ENTRY(1, 1) }, { 5, 2 << 12 | 1 },
+        { 1, 0 }, { 3, 2 << 12 | 1 }, { 5, 2 << 12 | 1 },
         { 6, ENTRY(2, 4) }, { 7, ENTRY(2, 1) },
+    };
+    static const struct { uint64_t off; unsigned size; } unlinked[] = {
+        { 0, 8 }, { 0, 4 }, { 8, 8 },
     };
 
     set_nasid(qts, 1);
     place_card(qts);
     g_assert_cmpuint(read_at(qts, card, 8, &v), ==, MEMTX_OK);
     g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1);
-    /* The TIOCA's own refusal of a 4-byte ID read comes back unchanged. */
-    g_assert_cmpuint(read_at(qts, card, 4, NULL), ==, MEMTX_ERROR);
-    /* Corelets 0, 1 and 3 hold nothing: an ID word of 0, and nothing else. */
+    /* The PROM loads the ID word at 4 bytes: the same low half. */
+    v = 1;
+    g_assert_cmpuint(read_at(qts, card, 4, &v), ==, MEMTX_OK);
+    g_assert_cmphex(v, ==, 0xe020ULL << 12 | 0x24 << 1);
+    /* Corelets 0, 1 and 3 hold nothing: reads of 4 or 8 bytes give 0. */
     for (unsigned n = 0; n < 4; n++) {
         uint64_t base = widget((uint64_t)n << 28);
 
         if (n == 2) {
             continue;
         }
-        g_assert_cmpuint(read_at(qts, base, 8, &v), ==, MEMTX_OK);
-        g_assert_cmphex(v, ==, 0);
-        g_assert_cmpuint(log_count("no corelet linked: ID word read as 0"), ==,
-                         ++seen);
-        g_assert_cmpuint(read_at(qts, base + 8, 8, NULL), ==,
-                         MEMTX_DECODE_ERROR);
-        g_assert_cmpuint(read_at(qts, base, 4, NULL), ==, MEMTX_DECODE_ERROR);
+        for (unsigned i = 0; i < ARRAY_SIZE(unlinked); i++) {
+            v = 1;
+            g_assert_cmpuint(read_at(qts, base + unlinked[i].off,
+                                     unlinked[i].size, &v), ==, MEMTX_OK);
+            g_assert_cmphex(v, ==, 0);
+            g_assert_cmpuint(log_count("no corelet linked: ID word read as 0"),
+                             ==, ++seen);
+        }
         g_assert_cmpuint(probe(qts, true, base, 8, 1, NULL), ==,
                          MEMTX_DECODE_ERROR);
-        g_assert_cmpuint(refusals(), ==, 3 * seen);
+        g_assert_cmpuint(refusals(), ==, ++refused);
     }
     /* Widths reach the card as they are: BAR 1 holds 0x0123456789abcdef. */
     card += LEGACY_WINDOW + PCI_BAR1;
@@ -533,7 +539,7 @@ static void test_corelets(void)
     g_assert_cmpuint(read_at(qts, widget(6ULL << 30 | PCI_BAR1), 8, &v), ==,
                      MEMTX_OK);
     g_assert_cmphex(v, ==, CARD_BAR1);
-    /* No or invalid entry, unlinked corelet, past 4 GiB, entry 7. */
+    /* No or invalid entry, past 4 GiB, entry 7. */
     refused = refusals();
     for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
         qtest_writeq(qts, global(1, ITTE + 8 * bad[i].w), bad[i].entry);
