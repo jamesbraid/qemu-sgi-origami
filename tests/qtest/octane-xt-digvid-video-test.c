@@ -49,7 +49,9 @@
 #define F_VALID         0x1u
 #define F_TX            0x40000u
 #define F_INPUT_OFF     0x4u
+#define F_PARITY        0x40u
 #define F_RX            0x80000u
+#define F_FIELD         0x80u
 #define F_DONE(k)       (0x100u << (k))
 #define FIELD_NS        16683333    /* 525 timing, 1001/60000 s */
 
@@ -463,76 +465,102 @@ static int sample(const uint8_t *p, unsigned i, unsigned step)
     return step == 1 ? p[i] : p[2 * i] | (p[2 * i + 1] << 8);
 }
 
-/*
- * An RGB packing, a 720 by 486 frame: 444_8 (what Flame 9.0 asks for, 3
- * bytes a pixel, 1,049,760 in all) or 444_10 (a 32-bit word a pixel, the
- * 10_10_10_2 layout), reaches the sink as 4:2:2 Y4M of the same depth. The
- * BT.601 conversion pinned here is a model choice (an approximation), not the
- * board's.
- */
-static void rgb_output(const char *packing, unsigned depth)
+/* The 1080i 59.94 record: 2200 by 1125 samples, 74.25 MHz / 1.001. */
+static void send_record_1080i(void)
 {
-    enum { RW = 720, RH = 486, PAGES = 86 };
+    static const uint8_t m[24] = {
+        18, 0, 0xa2, 5, 0x08, 0x98, 0x07, 0x80, 0x04, 0x65, 0x02, 0x1c,
+        0x02, 0x34, 0x02, 0x1c, 20, 20, 4,
+    };
+
+    send_record_bytes(m);
+}
+
+/*
+ * An RGB packing, a frame of rw by rh pixels: 444_8 (3 bytes a pixel,
+ * 1,049,760 for 720 by 486) or 444_10 (a 32-bit word a pixel, the
+ * 10_10_10_2 layout), reaches the sink as 4:2:2 Y4M of the same depth. @hd
+ * sends the 1080i record, else the 525 one. @bottom_up stores the frame as
+ * a Flame run was seen to, from offset 0 with the starts on the last two
+ * lines.
+ * The BT.601 conversion pinned here is a model choice (an approximation),
+ * not the board's.
+ */
+static void rgb_frame(const char *packing, unsigned depth, bool hd,
+                      bool bottom_up)
+{
+    const unsigned rw = hd ? 1920 : 720, rh = hd ? 1080 : 486;
     unsigned bpp = depth == 8 ? 3 : 4, step = depth == 8 ? 1 : 2;
     unsigned scale = depth == 8 ? 1 : 4, tol = depth == 8 ? 1 : 2;
+    size_t row = rw * bpp, off = bottom_up ? 0 : 0x1000;
+    unsigned pages = (off + row * rh + 0x3fff) >> 14;
     g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
     g_autofree char *cmd = g_strdup_printf(
         "-device sgi-video-file-sink,id=rec,path=%s", path);
     g_autofree char *props = g_strdup_printf("out-sink=rec,x-packing=%s",
                                              packing);
-    g_autofree uint8_t *mem = g_malloc0(RW * RH * bpp);
+    g_autofree uint8_t *mem = g_malloc0(row * rh);
     g_autofree char *data = NULL;
     g_autofree char *header = g_strdup_printf(
-        "YUV4MPEG2 W720 H486 F30000:1001 It A0:0 C422%s\n",
+        "YUV4MPEG2 W%u H%u F30000:1001 It A0:0 C422%s\n", rw, rh,
         depth == 8 ? "" : "p10");
     const uint8_t *p;
     gsize len;
 
-    for (unsigned y = 0; y < RH; y++) {
-        for (unsigned x = 0; x < RW; x++) {
+    for (unsigned y = 0; y < rh; y++) {
+        for (unsigned x = 0; x < rw; x++) {
             double c[3];
+            uint8_t *px = mem + (bottom_up ? rh - 1 - y : y) * row + bpp * x;
 
             rgb_at(x, y, c);
             if (depth == 8) {
                 for (int k = 0; k < 3; k++) {
-                    mem[3 * (y * RW + x) + k] = c[k];
+                    px[k] = c[k];
                 }
             } else {
-                stl_be_p(mem + 4 * (y * RW + x),
-                         ((unsigned)c[0] * 4 << 22) |
-                         ((unsigned)c[1] * 4 << 12) |
-                         ((unsigned)c[2] * 4 << 2));
+                stl_be_p(px, ((unsigned)c[0] * 4 << 22) |
+                             ((unsigned)c[1] * 4 << 12) |
+                             ((unsigned)c[2] * 4 << 2));
             }
         }
     }
-    g_assert_cmpuint(RW * RH * 3, ==, 1049760);
+    if (!hd && depth == 8) {
+        g_assert_cmpuint(row * rh, ==, 1049760);
+    }
     start(props, cmd);
     slot_host = RAM + 0x1000000;
-    for (unsigned i = 0; i < PAGES; i++) {
+    for (unsigned i = 0; i < pages; i++) {
         wr(MAP(0x1400 + i), MAP_VALID_ENTRY(slot_host + i * 0x4000));
     }
-    send_record(RW, RH / 2);
-    play(mem, RW * RH * bpp, 2);
+    if (hd) {
+        send_record_1080i();
+    } else {
+        send_record(rw, rh / 2);
+    }
+    if (bottom_up) {
+        wr(GIF(0x24), (rh - 1) * row);
+    }
+    play_at(mem, row * rh, off, bottom_up ? (rh - 2) * row : off, 2);
     sink_wait(1);
     slot_host = SLOT0_HOST;
     g_assert_true(g_file_get_contents(path, &data, &len, NULL));
-    g_assert_cmpuint(len, ==, strlen(header) + 6 + RW * RH * 2 * step);
+    g_assert_cmpuint(len, ==, strlen(header) + 6 + rw * rh * 2 * step);
     g_assert_cmpmem(data, strlen(header), header, strlen(header));
     p = (const uint8_t *)data + strlen(header) + 6;
-    for (unsigned y = 0; y < RH; y++) {
-        for (unsigned x = 0; x < RW; x++) {
+    for (unsigned y = 0; y < rh; y++) {
+        for (unsigned x = 0; x < rw; x++) {
             double c[3], o[3];
 
             rgb_at(x, y, c);
             bt601(c, o);
-            g_assert_cmpint(abs(sample(p, y * RW + x, step) -
+            g_assert_cmpint(abs(sample(p, y * rw + x, step) -
                                 (int)lround(o[0] * scale)), <=, tol);
         }
-        for (unsigned i = 0; i < RW / 2; i++) {
+        for (unsigned i = 0; i < rw / 2; i++) {
             double c[3], a[3], b[3];
-            unsigned cb = RW * RH + y * RW / 2 + i;
-            unsigned cr = cb + RW * RH / 2;
+            unsigned cb = rw * rh + y * rw / 2 + i;
+            unsigned cr = cb + rw * rh / 2;
 
             rgb_at(2 * i, y, c);
             bt601(c, a);
@@ -551,6 +579,11 @@ static void rgb_output(const char *packing, unsigned depth)
     g_rmdir(dir);
 }
 
+static void rgb_output(const char *packing, unsigned depth)
+{
+    rgb_frame(packing, depth, false, false);
+}
+
 static void test_rgb_444_8(void)
 {
     rgb_output("444_8", 8);
@@ -559,6 +592,23 @@ static void test_rgb_444_8(void)
 static void test_rgb_444_10(void)
 {
     rgb_output("444_10", 10);
+}
+
+/* Flame's HD raster: 1080i, 2200 by 1125 samples, a frame of 6.2 or 8.3 MB. */
+static void test_rgb_444_8_1080(void)
+{
+    rgb_frame("444_8", 8, true, false);
+}
+
+static void test_rgb_444_10_1080(void)
+{
+    rgb_frame("444_10", 10, true, false);
+}
+
+/* The bottom-up start rule at 1080 lines, the starts 8 MB into the slot. */
+static void test_rgb_444_10_1080_bottom_up(void)
+{
+    rgb_frame("444_10", 10, true, true);
 }
 
 /*
@@ -660,6 +710,150 @@ static void test_no_flip_422(void)
     starts_frame("8", false, 0, y);
     g_assert_cmpint(y[0], ==, 16 + 8 * 14);
     g_assert_cmpint(y[1], ==, 16 + 8 * 15);
+}
+
+/*
+ * Flame applies a new video configuration by closing the path and opening it
+ * again with the new raster and packing. A slot aborted by the close reports
+ * aborted and completes nothing afterwards; the next stream's frame has the
+ * new raster in the new packing and the field counter restarts.
+ */
+static void test_reopen_new_config(void)
+{
+    enum { NW = 32, NH = 16 };
+    const char *header = "YUV4MPEG2 W32 H16 F30000:1001 It A0:0 C422p10\n";
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s", path);
+    uint8_t mem[NW * NH * 4] = { 0 };
+    g_autofree char *data = NULL;
+    const uint8_t *p;
+    uint32_t grey = 100 * 4;
+    gsize len;
+
+    start("out-sink=rec,x-packing=8", cmd);
+    send_record(16, 8);
+    /* Stream one: arm slot 1, then close before a field has run. */
+    wr(RING_RESET_OUT, 0);
+    ring_idx[0] = 0;
+    wr(START_OUT, 0x1000);
+    wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(ring_pop(0) & F_PARITY, ==, F_PARITY);
+    wr(CTL_OUT, 0xea040 | 0x10000 | 0x10);
+    g_assert_cmphex(ring_pop(0) & (F_VALID | 0x2000), ==, F_VALID | 0x2000);
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_clock_step(qts, FIELD_NS);
+    }
+    g_assert_cmphex(ring_pop(0) & F_VALID, ==, 0);
+    g_assert_cmpuint(sink_get("frames"), ==, 0);
+
+    /* Stream two: another raster and packing, the pipe reset first. */
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-packing','value':'444_10'}}", PATH);
+    send_record(NW, NH / 2);
+    wr(GIF(0x7c), 0);
+    for (unsigned i = 0; i < NW * NH; i++) {
+        stl_be_p(mem + 4 * i, (grey << 22) | (grey << 12) | (grey << 2));
+    }
+    /* One field ran before the close, so only the reset gives parity 1. */
+    qtest_memwrite(qts, slot_host + 0x1000, mem, sizeof(mem));
+    wr(RING_RESET_OUT, 0);
+    ring_idx[0] = 0;
+    wr(START_OUT, 0x1000);
+    wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(ring_pop(0) & (F_FIELD | F_PARITY), ==, F_FIELD | F_PARITY);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(ring_pop(0) & (F_FIELD | F_PARITY), ==, F_FIELD);
+    sink_wait(1);
+    g_assert_cmpuint(sink_get("frames"), ==, 1);
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, strlen(header) + 6 + NW * NH * 2 * 2);
+    g_assert_cmpmem(data, strlen(header), header, strlen(header));
+    p = (const uint8_t *)data + strlen(header) + 6;
+    g_assert_cmpint(abs(sample(p, 0, 2) / 4 - grey_y(100)), <=, 1);
+    g_assert_cmpint(abs(sample(p, NW * NH - 1, 2) / 4 - grey_y(100)), <=, 1);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
+ * Flame also changes the sync: the path is closed, and reopened under 1080i
+ * 25 with 10-bit RGB after a 525 stream began. The new record sets the field
+ * period (20 ms, not the 525's 16.68 ms) and the 1080 frame is what the sink
+ * gets.
+ */
+static void test_reopen_new_sync(void)
+{
+    enum { HW = 1920, HH = 1080 };
+    static const uint8_t m1080i25[24] = {
+        18, 0, 0xa2, 5, 0x0a, 0x50, 0x07, 0x80, 0x04, 0x65, 0x02, 0x1c,
+        0x02, 0x34, 0x02, 0x1c, 20, 20, 5,
+    };
+    const char *header = "YUV4MPEG2 W1920 H1080 F25:1 It A0:0 C422p10\n";
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.y4m", NULL);
+    g_autofree char *cmd = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s", path);
+    g_autofree uint8_t *mem = g_malloc(HW * HH * 4);
+    g_autofree char *data = NULL;
+    uint32_t grey = 100 * 4;
+    unsigned pages = (0x1000 + HW * HH * 4 + 0x3fff) >> 14;
+    const uint8_t *p;
+    gsize len;
+
+    start("out-sink=rec,x-packing=444_8", cmd);
+    send_record(720, 243);
+    wr(RING_RESET_OUT, 0);
+    ring_idx[0] = 0;
+    wr(START_OUT, 0x1000);
+    wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(ring_pop(0) & F_PARITY, ==, F_PARITY);
+    wr(CTL_OUT, 0xea040 | 0x10000 | 0x10);
+    g_assert_cmphex(ring_pop(0) & (F_VALID | 0x2000), ==, F_VALID | 0x2000);
+
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-packing','value':'444_10'}}", PATH);
+    send_record_bytes(m1080i25);
+    wr(GIF(0x7c), 0);
+    for (unsigned i = 0; i < HW * HH; i++) {
+        stl_be_p(mem + 4 * i, (grey << 22) | (grey << 12) | (grey << 2));
+    }
+    slot_host = RAM + 0x1000000;
+    for (unsigned i = 0; i < pages; i++) {
+        wr(MAP(0x1400 + i), MAP_VALID_ENTRY(slot_host + i * 0x4000));
+    }
+    qtest_memwrite(qts, slot_host + 0x1000, mem, HW * HH * 4);
+    wr(RING_RESET_OUT, 0);
+    ring_idx[0] = 0;
+    wr(START_OUT, 0x1000);
+    wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(ring_pop(0) & F_VALID, ==, 0);
+    qtest_clock_step(qts, 20000000 - FIELD_NS);
+    g_assert_cmphex(ring_pop(0) & (F_VALID | F_FIELD | F_PARITY), ==,
+                    F_VALID | F_FIELD | F_PARITY);
+    qtest_clock_step(qts, 20000000);
+    g_assert_cmphex(ring_pop(0) & (F_VALID | F_FIELD | F_DONE(1)), ==,
+                    F_VALID | F_FIELD | F_DONE(1));
+    sink_wait(1);
+    slot_host = SLOT0_HOST;
+    g_assert_cmpuint(sink_get("frames"), ==, 1);
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, strlen(header) + 6 + HW * HH * 2 * 2);
+    g_assert_cmpmem(data, strlen(header), header, strlen(header));
+    p = (const uint8_t *)data + strlen(header) + 6;
+    g_assert_cmpint(abs(sample(p, 0, 2) / 4 - grey_y(100)), <=, 1);
+    g_assert_cmpint(abs(sample(p, HW * HH - 1, 2) / 4 - grey_y(100)), <=, 1);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
 }
 
 /*
@@ -1164,27 +1358,78 @@ static void test_source_pattern(void)
 }
 
 /*
+ * Flame recreates only the output paths when the output filter, edge
+ * enhancement or transfer mode changes. Closing and resetting the output pipe
+ * must leave the input pipe's armed slot and field counter alone: the slot
+ * completes on schedule with the source's next frame.
+ */
+static void test_output_close_leaves_input(void)
+{
+    enum { FRAMES = 3 };
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    Frame *f = frame_new(SD_W, SD_H, 8, 6);
+    g_autofree uint8_t *want = NULL, *got = NULL;
+    size_t len;
+    uint32_t e;
+
+    write_clip(path, FRAMES, 5);
+    start_source(path, "", "", "");
+    wait_queued(FRAMES);
+    send_record(16, 8);
+    /* Frame 0 completes; frame 1's slot is armed and one field has run. */
+    capture(true);
+    ring_pop(1);
+    ring_pop(1);
+    wr(CTL_IN, (1u << 1) | 0xa040 | 0x10000);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(ring_pop(1) & F_FIELD, ==, F_FIELD);
+    /* The output path closes with a slot armed, and its pipe is reset. */
+    wr(RING_RESET_OUT, 0);
+    ring_idx[0] = 0;
+    wr(START_OUT, 0x1000);
+    wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
+    wr(CTL_OUT, 0xea040 | 0x10000 | 0x10);
+    wr(GIF(0x7c), 0);
+    g_assert_cmphex(qtest_readl(qts, BOARD + CTL_IN) & 2, ==, 2);
+    /* The input slot completes on its second field, with no new parity. */
+    qtest_clock_step(qts, FIELD_NS);
+    e = ring_pop(1);
+    g_assert_cmphex(e & (F_DONE(1) | F_PARITY), ==, F_DONE(1));
+    want = frame_pack(f, P8, &len);
+    got = guest_read(IN_HOST, len);
+    g_assert_cmpmem(got, len, want, len);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "frames"), ==, 2);
+    g_assert_cmpuint(prop_get("/machine/peripheral/src", "repeated"), ==, 0);
+    qtest_quit(qts);
+    frame_free(f);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/*
  * The input pipe in an RGB packing: a flat SD frame of one 4:2:2 colour
  * arrives as RGB pixels of standard BT.601, limited range, in the packing's
  * depth. That conversion is the model's choice (an approximation), the
  * inverse of the output rule.
  */
-static void source_rgb(const char *packing, unsigned depth)
+static void source_rgb(const char *packing, unsigned depth, unsigned w,
+                       unsigned h)
 {
-    enum { PAGES = 86 };
     unsigned bpp = depth == 8 ? 3 : 4, scale = depth == 8 ? 1 : 4;
+    unsigned pages = (w * h * bpp + 0x3fff) >> 14;
     g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
     g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
     g_autofree uint8_t *got = NULL;
-    Frame *f = frame_new(SD_W, SD_H, 8, 0);
+    Frame *f = frame_new(w, h, 8, 0);
     GString *file = y4m_header(f);
     double l, want[3];
 
-    for (unsigned i = 0; i < SD_W * SD_H; i++) {
+    for (unsigned i = 0; i < w * h; i++) {
         f->y[i] = 126;
     }
-    for (unsigned i = 0; i < SD_W * SD_H / 2; i++) {
+    for (unsigned i = 0; i < w * h / 2; i++) {
         f->cb[i] = 90;
         f->cr[i] = 190;
     }
@@ -1192,18 +1437,18 @@ static void source_rgb(const char *packing, unsigned depth)
     g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
     start_source(path, "", dm2, "");
     wait_queued(1);
-    for (unsigned i = 0; i < PAGES; i++) {
+    for (unsigned i = 0; i < pages; i++) {
         wr(MAP(0x1000000 / 0x4000 + i),
            MAP_VALID_ENTRY(IN_HOST + i * 0x4000ULL));
     }
     capture(true);
-    got = guest_read(IN_HOST, SD_W * SD_H * bpp);
+    got = guest_read(IN_HOST, w * h * bpp);
     l = 255.0 / 219 * (126 - 16);
     want[0] = l + 255.0 / 224 * 1.402 * (190 - 128);
     want[1] = l - 255.0 / 224 * 0.344136 * (90 - 128) -
               255.0 / 224 * 0.714136 * (190 - 128);
     want[2] = l + 255.0 / 224 * 1.772 * (90 - 128);
-    for (unsigned i = 0; i < SD_W * SD_H; i++) {
+    for (unsigned i = 0; i < w * h; i++) {
         for (int k = 0; k < 3; k++) {
             int v = depth == 8 ? got[3 * i + k] :
                     (ldl_be_p(got + 4 * i) >> (22 - 10 * k)) & 0x3ff;
@@ -1225,12 +1470,18 @@ static void source_rgb(const char *packing, unsigned depth)
 
 static void test_source_rgb_444_8(void)
 {
-    source_rgb("444_8", 8);
+    source_rgb("444_8", 8, SD_W, SD_H);
 }
 
 static void test_source_rgb_444_10(void)
 {
-    source_rgb("444_10", 10);
+    source_rgb("444_10", 10, SD_W, SD_H);
+}
+
+/* A 1080i source: the RGB word of a 1920 by 1080 frame, 8.3 MB, in the slot. */
+static void test_source_rgb_444_10_1080(void)
+{
+    source_rgb("444_10", 10, 1920, 1080);
 }
 
 /*
@@ -1834,6 +2085,12 @@ int main(int argc, char **argv)
     qtest_add_func("/octane2/xt-digvid-video/packings", test_packings);
     qtest_add_func("/octane2/xt-digvid-video/rgb-444-8", test_rgb_444_8);
     qtest_add_func("/octane2/xt-digvid-video/rgb-444-10", test_rgb_444_10);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-444-8-1080",
+                   test_rgb_444_8_1080);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-444-10-1080",
+                   test_rgb_444_10_1080);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-444-10-1080-bottom-up",
+                   test_rgb_444_10_1080_bottom_up);
     qtest_add_func("/octane2/xt-digvid-video/rgb-bottom-up",
                    test_rgb_bottom_up);
     qtest_add_func("/octane2/xt-digvid-video/rgb-10-bottom-up",
@@ -1843,6 +2100,10 @@ int main(int argc, char **argv)
     qtest_add_func("/octane2/xt-digvid-video/no-flip-422", test_no_flip_422);
     qtest_add_func("/octane2/xt-digvid-video/mismatched-packing",
                    test_mismatched_packing);
+    qtest_add_func("/octane2/xt-digvid-video/reopen-new-config",
+                   test_reopen_new_config);
+    qtest_add_func("/octane2/xt-digvid-video/reopen-new-sync",
+                   test_reopen_new_sync);
     qtest_add_func("/octane2/xt-digvid-video/sink-exact-frames",
                    test_sink_exact_frames);
     qtest_add_func("/octane2/xt-digvid-video/sink-repeat-index",
@@ -1865,10 +2126,14 @@ int main(int argc, char **argv)
                    test_no_timing_no_frame);
     qtest_add_func("/octane2/xt-digvid-video/source-pattern",
                    test_source_pattern);
+    qtest_add_func("/octane2/xt-digvid-video/output-close-leaves-input",
+                   test_output_close_leaves_input);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-8",
                    test_source_rgb_444_8);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-10",
                    test_source_rgb_444_10);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-10-1080",
+                   test_source_rgb_444_10_1080);
     qtest_add_func("/octane2/xt-digvid-video/source-to-sink-lockstep",
                    test_source_to_sink_lockstep);
     qtest_add_func("/octane2/xt-digvid-video/source-repeats-when-behind",
