@@ -1052,9 +1052,9 @@ or more (about 4 million pixels), whose weights need 128-bit products, and:
 - a texture whose levels are flat (linear) runs of rows, whose descriptors
   the engine cannot decode or run past 63, or whose levels need more pages
   than the pool holds;
-- a transfer into a flat buffer that reaches past pixel 4095 or a row of 2048
-  bytes (the CPU notes the second), a source flat row past 2048 bytes, a
-  line over 8192 pixels, a triangle over 4096 pixels;
+- a transfer into a flat buffer that reaches past pixel 4095 (or a row below
+  it, once the rows it runs into are counted), a line over 8192 pixels, a
+  triangle over 4096 pixels;
 - a primitive that reads pages it also stores to: a texture that is the
   buffer drawn into, or a copy whose source and destination share a page.
   The CPU's order within such a primitive is the pixel order, which parallel
@@ -1114,6 +1114,26 @@ any draw outside the tiles. The pages of every level the sampler can reach
 (levels ``lowest`` to ``highest``, in the descriptors and from the rows the
 Texturing section gives) are loaded with the batch, and the descriptors are
 sent decoded in the board buffer.
+
+A flat buffer's row is 2048 bytes apart, and a pixel at or past byte 2048 of
+its row, as a window blit of 640 pixels at 32 bits sends, lands on the memory
+of a later row (*inferred*; the driver is read to split a host offset that
+way). The CPU draws it there and notes it once. The kernel does the same for a
+flat source texel and a flat destination pixel, with the same note: tiles run
+in parallel, so the batch bins such a pixel where its memory is, ``2048 / bpp``
+pixels left and a row down for each band, and the lane that owns the word draws
+every pixel of the primitive that lands on it in the CPU's order (a triangle's
+rows from the top, a line from its first pixel). A pixel of a row that the next
+row's pixels overwrite is therefore overwritten, and a blend reads the word the
+earlier pixel stored. The note is the CPU's: a destination pixel notes when it
+passes the colour test, the kernel reports it in bit 1 of its flag word, and the
+engine logs it when the batch has run; a source texel notes when it is read,
+before the window clip, so a line's reads are checked when the line is recorded
+(the kernel never sees its pixels outside the scissor). The log line therefore
+appears when the batch closes rather than during the packet, never in a
+different place for a source read (*approximation*). Seven pinning scenes in
+``src/tests/gpu_scenes.rs`` and 200 random scenes fix this, on the software
+adapter and on an RTX 4090.
 
 A transfer's line or triangle becomes one primitive. A line takes the inverse
 of the CPU's walk, the step ``k`` of ``x0 + (x1 - x0) * k / n`` that a pixel is,
