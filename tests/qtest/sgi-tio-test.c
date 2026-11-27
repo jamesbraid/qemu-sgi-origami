@@ -36,6 +36,7 @@
 #define LOCK_STATUS     0x901d0188ULL
 #define LINK            0xd0000000ULL
 #define PORT_STATUS     0xd0000048ULL
+#define NI_RESET_EN     0xd0000010ULL
 #define FLOW            0xd0001040ULL
 #define L1_LINK         0x90038000ULL
 #define L1_STATUS       0x90038080ULL
@@ -303,6 +304,7 @@ static const struct Group {
     unsigned step;
 } groups[] = {
     { 0xd0000048, 2, 0x2000 },
+    { 0xd0000010, 2, 0x2000 },
     { 0x90001080, 8, 0x100 },
     { 0x90001800, 8, 0x80 },
     { 0xb0008800, 8, 8 },
@@ -374,7 +376,7 @@ static void test_storage(void)
     gpointer key;
 
     set_nasid(qts, 1);
-    g_assert_cmpuint(g_hash_table_size(set), ==, 1703);
+    g_assert_cmpuint(g_hash_table_size(set), ==, 1705);
     g_hash_table_iter_init(&it, set);
     while (g_hash_table_iter_next(&it, &key, NULL)) {
         uint64_t off = GPOINTER_TO_UINT(key);
@@ -404,6 +406,23 @@ static void test_storage(void)
         }
     }
     g_hash_table_destroy(set);
+    qtest_quit(qts);
+}
+
+static void test_ni_reset_en(void)
+{
+    QTestState *qts = start(NULL, NULL);
+    uint64_t r = global(1, NI_RESET_EN + PORT_STRIDE);
+
+    set_nasid(qts, 1);
+    g_assert_cmphex(qtest_readq(qts, r), ==, 1);
+    qtest_writeq(qts, r, 0);
+    g_assert_cmphex(qtest_readq(qts, r), ==, 0);
+    g_assert_cmpuint(probe(qts, true, r, 4, 1, NULL), ==, MEMTX_ERROR);
+    g_assert_cmpuint(read_at(qts, r - 8, 8, NULL), ==, MEMTX_DECODE_ERROR);
+    qtest_system_reset(qts);
+    g_assert_cmphex(vec_rd(qts, NI_RESET_EN), ==, 1);
+    g_assert_cmphex(vec_rd(qts, NI_RESET_EN + PORT_STRIDE), ==, 1);
     qtest_quit(qts);
 }
 
@@ -769,6 +788,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tio/vector/read-and-forward", test_vector_forward);
     qtest_add_func("/sgi-tio/ports/link-status", test_link_status);
     qtest_add_func("/sgi-tio/registers/storage", test_storage);
+    qtest_add_func("/sgi-tio/registers/ni-reset-enable", test_ni_reset_en);
     qtest_add_func("/sgi-tio/registers/refusals", test_refusals);
     qtest_add_func("/sgi-tio/corelet", test_corelets);
     qtest_add_func("/sgi-tio/coretalk/memory", test_coretalk_memory);

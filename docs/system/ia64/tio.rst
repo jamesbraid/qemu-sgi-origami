@@ -203,6 +203,16 @@ are those of the chips README.
        set and writes 0 here in its set-up tables
      - *software expectation* for the accesses, *approximation* for the
        storage; what would settle it is a hardware read after that clear
+   * - ``0xd000_0010`` and ``0xd000_2010``
+     - NI0 and NI1 LLP reset enable of port 0 and port 1
+     - storage, no side effect; reads 1 until written. The PROM stores each
+       once in its partition-fence step (0 for a port with nothing or another
+       partition behind it, else 1) and never reads it back;
+       ``0xd000_0008`` and ``0xd000_2008`` stay refused
+     - the accesses *software expectation*; the one field, OK in bit 0, is
+       a *software expectation* (chips ``b8079876``); that it allows a warm reset is
+       *inferred* from the SHub's twin. The reset value is *unknown*: the
+       model reads 1, the twin's, an *approximation*
    * - ``0x9000_1080`` + ``0x100`` i, i < 8
      - interrupt slot target
      - storage; a trigger store reads the target NASID from bits 63:50 and the
