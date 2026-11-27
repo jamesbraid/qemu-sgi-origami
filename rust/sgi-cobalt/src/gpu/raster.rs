@@ -12,7 +12,7 @@ use crate::engine::State;
 use crate::pixel::{colour_to_pixel, test_mask, Depth};
 use crate::regs::{mode, TLB_ENTRIES};
 use crate::rendering_engine::{
-    color_format, color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, sz_format,
+    color_format, color_test_mode, depth_test, logic_op, prim_mode, sz_format,
     tlb_desc,
 };
 
@@ -32,12 +32,10 @@ const EDGE: i64 = 4095;
 /// Doubled areas from here up need 128-bit products in the kernel.
 pub(super) const AREA_LIMIT: i64 = 1 << 34;
 
-/// State bits a triangle must not have for the kernel to draw it: each one
-/// is a fragment stage or a logged note the kernel does not have.
-const CPU_ONLY: u32 = mode::PIXEL_XFER
-    | mode::POLY_STIPPLE
-    | 1 << m::en_depth_offset::SHIFT
-    | 1 << m::en_dither::SHIFT;
+/// State bits a triangle must not have for the kernel to draw it. Polygon
+/// offset, dither and stipple are no-ops in the CPU reference, which only
+/// notes them, so the kernel draws those and the engine adds the note.
+const CPU_ONLY: u32 = mode::PIXEL_XFER;
 
 pub(super) const SMOOTH: u32 = 1;
 pub(super) const TEST: u32 = 2;

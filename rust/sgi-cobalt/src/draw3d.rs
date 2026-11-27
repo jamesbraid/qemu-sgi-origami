@@ -84,6 +84,15 @@ const IGNORED: [(u32, &str); 3] = [
     (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
 ];
 
+/// Note each unmodelled state a 3D draw has on; the GPU path adds the same notes.
+pub(crate) fn ignored(st: &State, notes: &mut Notes) {
+    for (bit, what) in IGNORED {
+        if st.mode & bit != 0 {
+            notes.push((0x8_0000 + bit.trailing_zeros(), what));
+        }
+    }
+}
+
 /// A colour of four floats as bytes, red in the top byte.
 pub fn pack_colour(c: [u32; 4]) -> u32 {
     c.iter().fold(0, |w, &v| w << 8 | byte(v))
@@ -264,11 +273,8 @@ impl<'a> Target<'a> {
         notes: &mut Notes,
         xfer: bool,
     ) -> Option<Target<'a>> {
-        for (bit, what) in IGNORED {
-            if st.mode & bit != 0 && !xfer {
-                let key = 0x8_0000 + bit.trailing_zeros();
-                notes.push((key, what));
-            }
+        if !xfer {
+            ignored(st, notes);
         }
         // Draw-pixels keeps the context's depth, stencil and fog bits; a transfer's
         // lines carry no depth to test.

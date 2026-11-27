@@ -10,6 +10,7 @@ use sgi_gpu_core::{Gpu, GpuOptions};
 use super::*;
 use crate::engine::Engine;
 use crate::regs::*;
+use crate::rendering_engine::draw_mode as m;
 
 const RAM: usize = 16 << 20;
 const POOL: u64 = 0x10_0000;
@@ -745,10 +746,10 @@ fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
         Vtx(120.0, 30.0, 0.4, GREEN),
         Vtx(30.0, 120.0, 0.4, GREEN),
     ];
-    // A polygon-stippled triangle between two the GPU draws, over the first and under the third.
+    // A triangle the GPU cannot take (a texture with none bound) between two it draws.
     let tris = [
         tri(TEST | WRITE | mode::SMOOTH, 1, va),
-        tri(TEST | WRITE | mode::POLY_STIPPLE, 1, vb),
+        tri(TEST | WRITE | mode::TEXTURE, 1, vb),
         tri(
             TEST | WRITE | mode::SMOOTH,
             1,
@@ -772,6 +773,25 @@ fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
     ];
     let s = same(&a, "mixed", noisy(5), &Setup::default(), &tris, 2);
     assert_eq!(s.cpu, 3, "{s:?}");
+}
+
+#[test]
+fn the_states_the_model_only_notes_draw_on_the_gpu() {
+    let Some(a) = adapter() else { return };
+    let v = [
+        Vtx(10.0, 10.0, 0.3, RED),
+        Vtx(90.0, 20.0, 0.5, GREEN),
+        Vtx(30.0, 80.0, 0.9, BLUE),
+    ];
+    // A real GL driver keeps dither on; the CPU draws these without the state and notes it.
+    let on = [
+        1 << m::en_dither::SHIFT,
+        1 << m::en_depth_offset::SHIFT,
+        mode::POLY_STIPPLE,
+    ];
+    let tris = on.map(|bit| tri(TEST | WRITE | mode::SMOOTH | bit, 1, v));
+    let s = same(&a, "noted", noisy(5), &Setup::default(), &tris, 3);
+    assert_eq!(s.cpu, 0, "{s:?}");
 }
 
 #[test]
