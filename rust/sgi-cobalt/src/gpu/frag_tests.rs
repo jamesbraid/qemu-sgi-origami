@@ -392,7 +392,7 @@ fn a_changed_fragment_stage_is_caught() {
     // One change to a constant or an operand in each stage, and the words a scene's
     // description must contain to be one that pins it.
     #[rustfmt::skip]
-    let changes: [(&str, &[&str], &str, &str); 17] = [
+    let changes: [(&str, &[&str], &str, &str); 19] = [
         ("colour sum", &["pin colour sum"], "((a >> 8u) & 0xffu) + ((b >> 8u) & 0xffu), 255u)", "((a >> 8u) & 0xffu) + ((b >> 8u) & 0xffu), 254u)"),
         ("flat colour sum", &["sum 1", "full seed"], "var sec = r.flat_sec;", "var sec = r.sec0;"),
         ("fog", &["pin fog"], "(255u - f) * ((fog >> sh) & 0xffu) + 127u", "(255u - f) * ((fog >> sh) & 0xffu) + 128u"),
@@ -410,6 +410,8 @@ fn a_changed_fragment_stage_is_caught() {
         ("stencil depth-fail operation", &["pin stencil"], "out = stencil_update(out, (s.stencil_a >> 24u) & 15u", "out = stencil_update(out, (s.stencil_a >> 20u) & 15u"),
         ("stencil read mask", &["pin stencil"], "(out >> 24u) & smask", "(out >> 24u)"),
         ("stencil test function", &["pin stencil"], "compare((s.stencil_a >> 16u) & 15u", "compare((s.stencil_a >> 17u) & 15u"),
+        ("fifth window clip rectangle", &["pin five window clip"], "for (var j = 0u; j < 5u; j++) {", "for (var j = 0u; j < 4u; j++) {"),
+        ("last translation-table entry", &["pin last translation-table"], "if slot >= 2048u {", "if slot >= 2047u {"),
     ];
     for (stage, keys, from, to) in changes {
         let scenes: Vec<&Scene> = pool

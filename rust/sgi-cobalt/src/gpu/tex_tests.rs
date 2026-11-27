@@ -549,7 +549,7 @@ fn random_texture_scenes_match_the_cpu() {
     let Some(a) = adapter() else { return };
     let mut gpu = new_gpu(&a, POOL_PAGES);
     let (mut drawn, mut persp) = (0, 0);
-    for seed in 0..120 {
+    for seed in (0..120).chain([993]) {
         let s = texture_scene(seed);
         let (stats, g) = same_texture_scene(&s, gpu);
         gpu = g;
@@ -603,7 +603,8 @@ pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bo
 #[test]
 fn a_changed_sampler_constant_is_caught() {
     let Some(a) = adapter() else { return };
-    let mut scenes: Vec<Scene> = (0..60).map(texture_scene).collect();
+    // Seed 993 has a bilinear sum whose fraction is 0x7fff, which rounds down.
+    let mut scenes: Vec<Scene> = (0..60).chain([993]).map(texture_scene).collect();
     scenes.extend(
         pinning_scenes()
             .into_iter()
@@ -611,11 +612,12 @@ fn a_changed_sampler_constant_is_caught() {
     );
     let all: Vec<&Scene> = scenes.iter().collect();
     #[rustfmt::skip]
-    let changes: [(&str, &str, &str); 24] = [
+    let changes: [(&str, &str, &str); 25] = [
         ("repeat wrap", "case 0u: { return i & (size - 1); }", "case 0u: { return i & (size - 2); }"),
         ("edge clamp", "default: { return clamp(i, 0, size - 1); }", "default: { return clamp(i, 0, size - 2); }"),
         ("border colour", "return t.border;", "return t.border & 0xfefefefeu;"),
         ("linear rounding", "(sum + vec4<u32>(32768u))", "(sum + vec4<u32>(32767u))"),
+        ("linear rounding, the other side", "(sum + vec4<u32>(32768u))", "(sum + vec4<u32>(32769u))"),
         ("linear weight", "if ox == 1 { wx = fx; }", "if ox == 1 { wx = 255u - fx; }"),
         ("nearest texel", "return fetch(t, k, bitcast<i32>(i64_shr(u, 16u).lo)", "return fetch(t, k, 1 + bitcast<i32>(i64_shr(u, 16u).lo)"),
         ("nearest-level rounding", "(lam + 128) >> 8u", "lam >> 8u"),
