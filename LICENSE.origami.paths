@@ -436,6 +436,7 @@ hw/misc/sgi-xbow.c
 hw/misc/sgi-xbridge-xbow.c
 hw/misc/sgi-xt-digvid.c
 hw/ide/sgi-ioc4-ata.c
+hw/ide/sii680.c
 hw/net/bcm570x.c
 hw/net/bcm570x_phy.c
 hw/net/dp83840.c
@@ -1049,6 +1050,7 @@ tests/qtest/qtest-irq-test.c
 tests/qtest/r10000-identity-test.c
 tests/qtest/rc4030-reset-test.c
 tests/qtest/scsi-tape-test.c
+tests/qtest/sgi-altix330-sii680-test.c
 tests/qtest/sgi-altix330-test.c
 tests/qtest/sgi-altix3000-test.c
 tests/qtest/sgi-altix350-multimodule-test.c

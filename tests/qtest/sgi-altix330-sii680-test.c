@@ -1,0 +1,451 @@
+/*
+ * SPDX-License-Identifier: BSD-3-Clause
+ * SiI680 stage 1 tests: the controller on the Altix 330's PIC head 1, with an
+ * ATAPI DVD-ROM as primary master, driven the way the stock PROM drives it.
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qemu/bswap.h"
+
+#define PIC_WIDGET (0x800000000ULL + (15ULL << 24))
+#define PIC_HEAD(head) (PIC_WIDGET + (head) * 0x800000ULL)
+#define PIC_CFG(head, device) (PIC_HEAD(head) + 0x20000 + (device) * 0x1000)
+/* Short window 0 decodes PCI I/O space from 0 once its device register is 0. */
+#define PIC_SHORT_DEVICE0(head) (PIC_HEAD(head) + 0x200)
+#define PIC_IO(head) (PIC_HEAD(head) + 0x200000)
+
+#define IDE_HEAD 1
+#define IDE_DEVICE 4
+#define IDE_CFG PIC_CFG(IDE_HEAD, IDE_DEVICE)
+#define SAS_CFG PIC_CFG(0, 1)
+
+static const uint32_t bar_base[5] = { 0x1000, 0x1100, 0x1200, 0x1300, 0x1400 };
+static const uint32_t bar_size[5] = { 8, 4, 8, 4, 16 };
+
+/* Task file registers and status bits, as the PROM uses them. */
+#define TF_DATA 0
+#define TF_FEATURES 1
+#define TF_LCYL 4
+#define TF_HCYL 5
+#define TF_DEVICE 6
+#define TF_STATUS 7
+#define TF_COMMAND 7
+#define ST_ERR 0x01
+#define ST_DRQ 0x08
+#define ST_BSY 0x80
+#define ST_READY 0x50
+#define CMD_PACKET 0xa0
+
+#define SECTORS 20
+#define SECTOR_SIZE 2048
+
+static char *tmp_dir;
+static char *iso_path;
+
+static QTestState *ide_start(const char *extra)
+{
+    return qtest_initf("-machine altix330 "
+                       "-device sii680,bus=pic-head-1.0,addr=4,id=ide0 "
+                       "-drive if=none,id=cd0,format=raw,media=cdrom,"
+                       "readonly=on,file=%s "
+                       "-device ide-cd,bus=ide0.0,unit=0,drive=cd0 %s",
+                       iso_path, extra);
+}
+
+static uint32_t cfg_r(QTestState *qts, unsigned reg)
+{
+    return qtest_readl(qts, IDE_CFG + reg);
+}
+
+static void cfg_w(QTestState *qts, unsigned reg, uint32_t val)
+{
+    qtest_writel(qts, IDE_CFG + reg, val);
+}
+
+/* Give BARs 0 to 4 their bases and set the command register. */
+static void ide_enable(QTestState *qts, uint16_t command)
+{
+    qtest_writeq(qts, PIC_SHORT_DEVICE0(IDE_HEAD), 0);
+    for (unsigned i = 0; i < 5; i++) {
+        cfg_w(qts, 0x10 + 4 * i, bar_base[i]);
+    }
+    cfg_w(qts, 4, command);
+}
+
+static uint64_t tf(unsigned reg)
+{
+    return PIC_IO(IDE_HEAD) + bar_base[0] + reg;
+}
+
+static uint8_t tf_r(QTestState *qts, unsigned reg)
+{
+    return qtest_readb(qts, tf(reg));
+}
+
+static void tf_w(QTestState *qts, unsigned reg, uint8_t val)
+{
+    qtest_writeb(qts, tf(reg), val);
+}
+
+/* Poll the status until the bits in @mask equal @want, as the PROM polls. */
+static uint8_t wait_status(QTestState *qts, uint8_t mask, uint8_t want)
+{
+    for (unsigned i = 0; i < 2000; i++) {
+        uint8_t st = tf_r(qts, TF_STATUS);
+
+        if ((st & mask) == want) {
+            return st;
+        }
+        qtest_clock_step(qts, 1000000);
+    }
+    g_assert_not_reached();
+}
+
+/*
+ * One ATAPI command in the PROM's order: device/head, features, byte count
+ * limit, a stray device/head write, PACKET, the CDB as six words, then the
+ * data in blocks sized by cylinder low and high. Returns the final status.
+ */
+static uint8_t atapi_limit(QTestState *qts, const uint8_t cdb[12],
+                           uint8_t *buf, unsigned buflen, unsigned limit,
+                           unsigned *got, unsigned *blocks)
+{
+    unsigned n = 0, nblocks = 0;
+
+    wait_status(qts, ST_BSY | ST_DRQ, 0);
+    tf_w(qts, TF_DEVICE, 0xa0);
+    tf_w(qts, TF_FEATURES, 0);
+    tf_w(qts, TF_LCYL, limit & 0xff);
+    tf_w(qts, TF_HCYL, limit >> 8);
+    tf_w(qts, TF_DEVICE, 0x0a);
+    tf_w(qts, TF_COMMAND, CMD_PACKET);
+    wait_status(qts, ST_BSY | ST_DRQ, ST_DRQ);
+    for (unsigned i = 0; i < 12; i += 2) {
+        qtest_writew(qts, tf(TF_DATA), lduw_le_p(cdb + i));
+    }
+    for (;;) {
+        uint8_t st = wait_status(qts, ST_BSY, 0);
+        unsigned count, off;
+
+        if (!(st & ST_DRQ)) {
+            break;
+        }
+        count = tf_r(qts, TF_LCYL) | tf_r(qts, TF_HCYL) << 8;
+        g_assert_cmpuint(n + count, <=, buflen);
+        nblocks++;
+        for (off = 0; off < count; off += 2) {
+            stw_le_p(buf + n + off, qtest_readw(qts, tf(TF_DATA)));
+        }
+        n += count;
+    }
+    if (got) {
+        *got = n;
+    }
+    if (blocks) {
+        *blocks = nblocks;
+    }
+    return tf_r(qts, TF_STATUS);
+}
+
+static uint8_t atapi(QTestState *qts, const uint8_t cdb[12], uint8_t *buf,
+                     unsigned buflen, unsigned *got)
+{
+    return atapi_limit(qts, cdb, buf, buflen, 0xfffe, got, NULL);
+}
+
+static void test_identity(void)
+{
+    QTestState *qts = ide_start("");
+
+    g_assert_cmphex(cfg_r(qts, 0), ==, 0x06801095);
+    /* Revision 2, interface 0x85, class IDE. */
+    g_assert_cmphex(cfg_r(qts, 8), ==, 0x01018502);
+    /* One function, and INTA. */
+    g_assert_cmphex((cfg_r(qts, 0xc) >> 16) & 0xff, ==, 0);
+    g_assert_cmphex((cfg_r(qts, 0x3c) >> 8) & 0xff, ==, 1);
+    g_assert_cmphex(cfg_r(qts, 0x2c), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_bars(void)
+{
+    QTestState *qts = ide_start("");
+
+    for (unsigned i = 0; i < 5; i++) {
+        uint32_t mask;
+
+        cfg_w(qts, 0x10 + 4 * i, 0xffffffff);
+        mask = cfg_r(qts, 0x10 + 4 * i);
+        cfg_w(qts, 0x10 + 4 * i, 0);
+        g_assert_cmphex(mask & 3, ==, 1);
+        g_assert_cmpuint(~(mask & ~3u) + 1, ==, bar_size[i]);
+    }
+    cfg_w(qts, 0x24, 0xffffffff);
+    g_assert_cmphex(cfg_r(qts, 0x24), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The I/O BAR answers only once the command register enables I/O. */
+static void test_bar0_gated_by_command(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 0);
+    g_assert_cmphex(tf_r(qts, TF_STATUS), ==, 0);
+    cfg_w(qts, 4, 1);
+    g_assert_cmphex(tf_r(qts, TF_STATUS), ==, ST_READY);
+    qtest_quit(qts);
+}
+
+/* BARs 1 to 4 read 0 and keep nothing; the model logs the access. */
+static void test_unmodelled_bars(void)
+{
+    g_autofree char *log = g_build_filename(tmp_dir, "unmodelled.log", NULL);
+    g_autofree char *args = g_strdup_printf("-d unimp -D %s", log);
+    g_autofree char *text = NULL;
+    QTestState *qts = ide_start(args);
+
+    ide_enable(qts, 1);
+    for (unsigned bar = 1; bar < 5; bar++) {
+        uint64_t base = PIC_IO(IDE_HEAD) + bar_base[bar];
+
+        for (unsigned off = 0; off < bar_size[bar]; off++) {
+            qtest_writeb(qts, base + off, 0xa5);
+            g_assert_cmphex(qtest_readb(qts, base + off), ==, 0);
+        }
+    }
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "sii680: read of unmodelled BAR 1-4"));
+    g_assert_nonnull(strstr(text, "sii680: write of unmodelled BAR 1-4"));
+    unlink(log);
+}
+
+/* Only 8-bit task file and 16-bit data accesses exist: others read ones. */
+static void test_unsupported_widths(void)
+{
+    g_autofree char *log = g_build_filename(tmp_dir, "widths.log", NULL);
+    g_autofree char *args = g_strdup_printf("-d unimp -D %s", log);
+    g_autofree char *text = NULL;
+    QTestState *qts = ide_start(args);
+
+    ide_enable(qts, 1);
+    g_assert_cmphex(qtest_readl(qts, tf(0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readw(qts, tf(2)), ==, 0xffff);
+    g_assert_cmphex(qtest_readb(qts, tf(TF_DATA)), ==, 0xff);
+    qtest_writel(qts, tf(0), 0x12345678);
+    g_assert_cmphex(tf_r(qts, TF_STATUS), ==, ST_READY);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "sii680: unsupported 4-byte read"));
+    g_assert_nonnull(strstr(text, "sii680: unsupported 4-byte write"));
+    unlink(log);
+}
+
+/* The PROM's device control writes land on device/head: unit 0 stays. */
+static void test_stray_device_head_writes(void)
+{
+    static const uint8_t strays[] = { 0x0a, 0x06, 0x02 };
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 1);
+    for (unsigned i = 0; i < sizeof(strays); i++) {
+        tf_w(qts, TF_DEVICE, strays[i]);
+        /* Unit 1 has no drive: its status would read 0. */
+        g_assert_cmphex(tf_r(qts, TF_STATUS), ==, ST_READY);
+    }
+    tf_w(qts, TF_DEVICE, 0xb0);
+    g_assert_cmphex(tf_r(qts, TF_STATUS), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_inquiry(void)
+{
+    static const uint8_t cdb[12] = { 0x12, 0, 0, 0, 96, 0 };
+    uint8_t buf[96];
+    unsigned got;
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    g_assert_cmphex(atapi(qts, cdb, buf, sizeof(buf), &got) & ST_ERR, ==, 0);
+    g_assert_cmpuint(got, >=, 36);
+    /* Peripheral type 5, CD-ROM, qualifier 0. */
+    g_assert_cmphex(buf[0], ==, 0x05);
+    qtest_quit(qts);
+}
+
+static void test_unit_ready_and_sense(void)
+{
+    static const uint8_t tur[12] = { 0x00 };
+    static const uint8_t sense_cdb[12] = { 0x03, 0, 0, 0, 18, 0 };
+    uint8_t buf[18];
+    unsigned got;
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    g_assert_cmphex(atapi(qts, tur, NULL, 0, &got) & ST_ERR, ==, 0);
+    g_assert_cmpuint(got, ==, 0);
+    g_assert_cmphex(atapi(qts, sense_cdb, buf, sizeof(buf), &got) & ST_ERR,
+                    ==, 0);
+    g_assert_cmpuint(got, >=, 8);
+    /* Fixed format, current, and no sense key after a good command. */
+    g_assert_cmphex(buf[0] & 0x7f, ==, 0x70);
+    g_assert_cmphex(buf[2] & 0xf, ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_read_capacity(void)
+{
+    static const uint8_t cdb[12] = { 0x25 };
+    uint8_t buf[8];
+    unsigned got;
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    g_assert_cmphex(atapi(qts, cdb, buf, sizeof(buf), &got) & ST_ERR, ==, 0);
+    g_assert_cmpuint(got, ==, 8);
+    g_assert_cmpuint(ldl_be_p(buf), ==, SECTORS - 1);
+    g_assert_cmpuint(ldl_be_p(buf + 4), ==, SECTOR_SIZE);
+    qtest_quit(qts);
+}
+
+/* READ(10) of the volume descriptor sector, a block counted in 2048s. */
+static void test_read10(void)
+{
+    uint8_t cdb[12] = { 0x28 };
+    uint8_t buf[SECTOR_SIZE];
+    unsigned got;
+    QTestState *qts = ide_start("");
+
+    stl_be_p(cdb + 2, 16);
+    stw_be_p(cdb + 7, 1);
+    ide_enable(qts, 7);
+    g_assert_cmphex(atapi(qts, cdb, buf, sizeof(buf), &got) & ST_ERR, ==, 0);
+    g_assert_cmpuint(got, ==, SECTOR_SIZE);
+    g_assert_cmpmem(buf + 1, 5, "CD001", 5);
+
+    stl_be_p(cdb + 2, 3);
+    g_assert_cmphex(atapi(qts, cdb, buf, sizeof(buf), &got) & ST_ERR, ==, 0);
+    g_assert_cmpuint(got, ==, SECTOR_SIZE);
+    g_assert_cmphex(buf[0], ==, 3);
+    g_assert_cmphex(buf[SECTOR_SIZE - 1], ==, 3);
+    qtest_quit(qts);
+}
+
+/* The byte count of each block comes from cylinder low and high. */
+static void test_byte_count_blocks(void)
+{
+    uint8_t cdb[12] = { 0x28 };
+    uint8_t buf[SECTOR_SIZE];
+    unsigned got, blocks;
+    QTestState *qts = ide_start("");
+
+    stl_be_p(cdb + 2, 5);
+    stw_be_p(cdb + 7, 1);
+    ide_enable(qts, 7);
+    /* A 512-byte limit splits the 2048-byte sector into four blocks. */
+    atapi_limit(qts, cdb, buf, sizeof(buf), 512, &got, &blocks);
+    g_assert_cmpuint(got, ==, SECTOR_SIZE);
+    g_assert_cmpuint(blocks, ==, 4);
+    g_assert_cmphex(buf[0], ==, 5);
+    g_assert_cmphex(buf[SECTOR_SIZE - 1], ==, 5);
+    qtest_quit(qts);
+}
+
+/* A system reset clears the BARs and returns the drive to its signature. */
+static void test_reset(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 1);
+    tf_w(qts, TF_LCYL, 0x55);
+    g_assert_cmphex(tf_r(qts, TF_LCYL), ==, 0x55);
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    g_assert_cmphex(cfg_r(qts, 0x10), ==, 1);
+    g_assert_cmphex(cfg_r(qts, 4) & 0xffff, ==, 0);
+    ide_enable(qts, 1);
+    /* The ATAPI signature is 0x14 and 0xeb. */
+    g_assert_cmphex(tf_r(qts, TF_LCYL), ==, 0x14);
+    g_assert_cmphex(tf_r(qts, TF_HCYL), ==, 0xeb);
+    g_assert_cmphex(tf_r(qts, TF_STATUS), ==, ST_READY);
+    qtest_quit(qts);
+}
+
+/* Device 4 of head 1 answers; every other function is empty. */
+static void test_placement(void)
+{
+    QTestState *qts = ide_start("");
+
+    for (unsigned head = 0; head < 2; head++) {
+        for (unsigned device = 1; device < 8; device++) {
+            for (unsigned function = 0; function < 8; function++) {
+                uint64_t cfg = PIC_CFG(head, device) + function * 0x100;
+                uint32_t want = 0xffffffff;
+
+                if (head == 0 && device == 1 && function == 0) {
+                    want = 0x00501000;
+                } else if (head == IDE_HEAD && device == IDE_DEVICE &&
+                           function == 0) {
+                    want = 0x06801095;
+                }
+                g_assert_cmphex(qtest_readl(qts, cfg), ==, want);
+            }
+        }
+    }
+    g_assert_cmphex(qtest_readl(qts, SAS_CFG), ==, 0x00501000);
+    qtest_quit(qts);
+}
+
+static void make_iso(void)
+{
+    g_autofree uint8_t *data = g_malloc0(SECTORS * SECTOR_SIZE);
+    FILE *f;
+
+    for (unsigned s = 0; s < SECTORS; s++) {
+        memset(data + s * SECTOR_SIZE, s, SECTOR_SIZE);
+    }
+    data[16 * SECTOR_SIZE] = 1;
+    memcpy(data + 16 * SECTOR_SIZE + 1, "CD001", 5);
+    iso_path = g_build_filename(tmp_dir, "medium.iso", NULL);
+    f = fopen(iso_path, "wb");
+    g_assert_nonnull(f);
+    g_assert_cmpuint(fwrite(data, SECTOR_SIZE, SECTORS, f), ==, SECTORS);
+    fclose(f);
+}
+
+int main(int argc, char **argv)
+{
+    int ret;
+
+    g_test_init(&argc, &argv, NULL);
+    tmp_dir = g_dir_make_tmp("sgi-altix330-sii680-test-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+    make_iso();
+
+    qtest_add_func("/sgi-altix330-sii680/identity", test_identity);
+    qtest_add_func("/sgi-altix330-sii680/bars", test_bars);
+    qtest_add_func("/sgi-altix330-sii680/bar0-gated",
+                   test_bar0_gated_by_command);
+    qtest_add_func("/sgi-altix330-sii680/unmodelled-bars",
+                   test_unmodelled_bars);
+    qtest_add_func("/sgi-altix330-sii680/unsupported-widths",
+                   test_unsupported_widths);
+    qtest_add_func("/sgi-altix330-sii680/stray-device-head",
+                   test_stray_device_head_writes);
+    qtest_add_func("/sgi-altix330-sii680/atapi/inquiry", test_inquiry);
+    qtest_add_func("/sgi-altix330-sii680/atapi/unit-ready-and-sense",
+                   test_unit_ready_and_sense);
+    qtest_add_func("/sgi-altix330-sii680/atapi/read-capacity",
+                   test_read_capacity);
+    qtest_add_func("/sgi-altix330-sii680/atapi/read10", test_read10);
+    qtest_add_func("/sgi-altix330-sii680/atapi/byte-count-blocks",
+                   test_byte_count_blocks);
+    qtest_add_func("/sgi-altix330-sii680/reset", test_reset);
+    qtest_add_func("/sgi-altix330-sii680/placement", test_placement);
+    ret = g_test_run();
+    unlink(iso_path);
+    rmdir(tmp_dir);
+    return ret;
+}
