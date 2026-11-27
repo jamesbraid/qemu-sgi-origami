@@ -1076,11 +1076,20 @@ missed, and a store that lands while the batch reads is seen by the next one.
 Reading and hashing a page costs about a microsecond, paid for each page of a
 batch whether or not it changed (*observed*: 1.5 to 1.6 ms for the 1536 pages,
 6 MB, of a 1024 by 768 screen and depth buffer, on the development host). A
-change to a single 64-bit word always changes the hash; two pages that differ in several words
-could collide with probability about 2\ :sup:`-64`, which would leave the old
-pixels in the pool until the next change (*approximation*). A failure of the
-device drops the batch being run, logs it, and leaves later triangles to the
-CPU.
+change to a single 64-bit word always changes the hash (each word is mixed in
+by a bijection); two pages that differ in several words could collide with
+probability about 2\ :sup:`-64` (*approximation*), which would leave the old
+pixels in the pool until the next change.
+
+Only the bytes the kernels changed go back to the guest. The batch keeps the
+guest's copy of each page it stores to, as it read it, and writes back the runs
+of bytes where the kernels' page differs, so a CPU store to other bytes of the
+page while the batch runs stays, as a device's DMA to part of a page would. A
+store to the very bytes a kernel draws is the engine's, as the later write. A
+page with more than 16 such runs is written from its first changed byte to its
+last, which also rewrites the unchanged bytes between them with the values the
+batch read (*approximation*). A failure of the device drops the batch being
+run, logs it, and leaves later triangles to the CPU.
 
 A draw into pixels the guest's tables do not back is logged once a batch
 rather than once a triangle. Two buffers that share pages, or a draw whose

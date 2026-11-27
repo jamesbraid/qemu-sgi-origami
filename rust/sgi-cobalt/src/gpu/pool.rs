@@ -5,7 +5,7 @@
 //! or the guest's copy no longer hashes as the pool's, and written back when
 //! a kernel stored to it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sgi_gpu_core::{Gpu, GpuMemory};
@@ -26,6 +26,52 @@ fn page_hash(page: &[u8]) -> u64 {
     h
 }
 
+/// A page with more runs of changed bytes than this is written as one run, which
+/// also rewrites the unchanged bytes between them.
+const RUNS_MAX: usize = 16;
+
+/// The runs of bytes (start, end) where `was` and `now`, of one page, differ.
+fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
+    let n = was.len().min(now.len());
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    loop {
+        let from = scan(was, now, at, false);
+        if from >= n {
+            break;
+        }
+        at = scan(was, now, from, true);
+        runs.push((from, at));
+    }
+    if runs.len() > RUNS_MAX {
+        runs = vec![(runs[0].0, runs[runs.len() - 1].1)];
+    }
+    runs
+}
+
+/// The first index from `at` where the bytes of `a` and `b` agree (`same`) or differ, else the length.
+fn scan(a: &[u8], b: &[u8], mut at: usize, same: bool) -> usize {
+    let n = a.len().min(b.len());
+    let word = |s: &[u8], i: usize| u64::from_le_bytes(s[i..i + 8].try_into().unwrap());
+    while at + 8 <= n {
+        let d = word(a, at) ^ word(b, at);
+        // A zero byte of the difference is an agreeing byte.
+        let hit = if same {
+            d.wrapping_sub(0x0101_0101_0101_0101) & !d & 0x8080_8080_8080_8080
+        } else {
+            d
+        };
+        if hit != 0 {
+            return at + (hit.trailing_zeros() / 8) as usize;
+        }
+        at += 8;
+    }
+    while at < n && (a[at] == b[at]) != same {
+        at += 1;
+    }
+    at
+}
+
 pub(super) struct Pool {
     gpu: Arc<Gpu>,
     pub pages: GpuMemory,
@@ -40,6 +86,8 @@ pub(super) struct Pool {
     /// A hash of what each slot holds, `None` when unknown. Every batch reads
     /// the guest's copy of each page it needs, and uploads it only if it differs.
     hash: Vec<Option<u64>>,
+    /// The guest's copy of the pages a batch stores to, as the batch read it.
+    before: HashMap<u64, Vec<u8>>,
     used: Vec<u64>,
     free: Vec<u32>,
     tick: u64,
@@ -62,6 +110,7 @@ impl Pool {
             slot_of: HashMap::new(),
             pfn_of: vec![u64::MAX; capacity],
             hash: vec![None; capacity],
+            before: HashMap::new(),
             used: vec![0; capacity],
             free: (0..capacity as u32).rev().collect(),
             tick: 0,
@@ -81,13 +130,16 @@ impl Pool {
     /// Make every page frame of `needed` resident and equal to the guest's,
     /// reading the guest's copy of each. A page the guest cannot read stays
     /// out of the pool, which the kernels see as a tile nothing backs. Returns
-    /// the pages uploaded and the ones found unchanged.
+    /// the pages uploaded and the ones found unchanged. The pages of `store`
+    /// are kept as read, for `write_back` to diff against.
     pub fn load<M: Memory>(
         &mut self,
         mem: &mut M,
         needed: &[u64],
+        store: &HashSet<u64>,
     ) -> Result<(usize, usize), String> {
         self.tick += 1;
+        self.before.clear();
         let (mut loaded, mut reused) = (0, 0);
         let mut page = vec![0u8; PAGE];
         for &pfn in needed {
@@ -106,6 +158,9 @@ impl Pool {
                 self.entries.push((pfn, slot + 1));
             }
             self.used[slot as usize] = self.tick;
+            if store.contains(&pfn) {
+                self.before.insert(pfn, page.clone());
+            }
             let h = Some(page_hash(&page));
             if self.hash[slot as usize] == h {
                 reused += 1;
@@ -207,6 +262,23 @@ impl Pool {
             .collect())
     }
 
+    /// Write page frame `pfn`, as the kernels left it, back to the guest: only
+    /// the bytes that differ from what the batch read, so other stores stay.
+    pub fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8]) {
+        let base = pfn << 12;
+        match self.before.get(&pfn) {
+            Some(was) => {
+                for (from, to) in changed_runs(was, bytes) {
+                    mem.write(base + from as u64, &bytes[from..to]);
+                }
+            }
+            None => {
+                mem.write(base, bytes);
+            }
+        }
+        self.wrote(pfn, bytes);
+    }
+
     /// Page frame `pfn` was written back as `bytes`: the pool's copy is the guest's.
     pub fn wrote(&mut self, pfn: u64, bytes: &[u8]) {
         if let Some(&s) = self.slot_of.get(&pfn) {
@@ -239,6 +311,26 @@ mod tests {
     }
 
     #[test]
+    fn changed_bytes_are_found_as_runs() {
+        let was = vec![7u8; PAGE];
+        assert!(changed_runs(&was, &was).is_empty());
+        let mut now = was.clone();
+        now[0] = 1;
+        now[1] = 2;
+        now[100] = 3;
+        now[PAGE - 1] = 4;
+        assert_eq!(
+            changed_runs(&was, &now),
+            [(0, 2), (100, 101), (PAGE - 1, PAGE)]
+        );
+        // Many runs are written as one, from the first changed byte to the last.
+        for i in 0..40 {
+            now[200 + 2 * i] = 9;
+        }
+        assert_eq!(changed_runs(&was, &now), [(0, PAGE)]);
+    }
+
+    #[test]
     fn a_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
         let opts = GpuOptions {
             software: true,
@@ -250,11 +342,20 @@ mod tests {
         };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
-        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (2, 0));
-        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (0, 2));
+        assert_eq!(
+            pool.load(&mut ram, &[0, 1], &HashSet::new()).unwrap(),
+            (2, 0)
+        );
+        assert_eq!(
+            pool.load(&mut ram, &[0, 1], &HashSet::new()).unwrap(),
+            (0, 2)
+        );
         // The CPU stores into page 0, and a kernel's write-back of page 1 is what the guest holds.
         ram.0[8] ^= 1;
         pool.wrote(1, &ram.0[PAGE..]);
-        assert_eq!(pool.load(&mut ram, &[0, 1]).unwrap(), (1, 1));
+        assert_eq!(
+            pool.load(&mut ram, &[0, 1], &HashSet::new()).unwrap(),
+            (1, 1)
+        );
     }
 }
