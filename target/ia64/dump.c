@@ -107,8 +107,9 @@ void ia64_cpu_dump_state(CPUState *cs, FILE *f, int flags)
         ia64_sync_rotating_fr(&cpu->env);
     }
 
-    qemu_fprintf(f, "IP: 0x%016" PRIx64 "  PSR: 0x%016" PRIx64 "  HALTED: %u\n",
-                 cpu->env.ip, cpu->env.psr, cs->halted);
+    qemu_fprintf(f, "IP: 0x%016" PRIx64 "  PSR: 0x%016" PRIx64 "  HALTED: %u"
+                 "  PARKED: %u\n", cpu->env.ip, cpu->env.psr, cs->halted,
+                 cpu->env.parked);
     qemu_fprintf(f,
                  "exception: %" PRIu32 " fault_ip: 0x%016" PRIx64
                  " fault_imm: 0x%016" PRIx64 " fault_tmpl: 0x%016" PRIx64 "\n",

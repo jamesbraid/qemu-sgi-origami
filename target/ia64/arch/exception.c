@@ -177,6 +177,18 @@ G_NORETURN void ia64_cpu_checkstop(CPUIA64State *env, const char *why)
     cpu_loop_exit(cs);
 }
 
+/* Approximation: an accepted INIT parks the CPU; PALE_INIT is not entered. */
+static G_NORETURN void ia64_cpu_park(CPUIA64State *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    qemu_log_mask(LOG_UNIMP, "ia64: INIT parks the processor, PALE_INIT is "
+                  "not implemented ip=0x%016" PRIx64 "\n", env->ip);
+    cs->halted = 1;
+    env->parked = true;
+    cpu_loop_exit(cs);
+}
+
 /* Approximation: the PROM needs the reserved M word not to fault; traced. */
 void ia64_reserved_noop(CPUIA64State *env, uint64_t ip, uint32_t slot,
                         uint64_t word)
@@ -653,7 +665,8 @@ bool ia64_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
     }
 
     if (ia64_sapic_has_init(&cpu->env) && !(cpu->env.psr & IA64_PSR_MC)) {
-        ia64_cpu_checkstop(&cpu->env, "PALE_INIT delivery is not implemented");
+        ia64_sapic_accept_init(&cpu->env);
+        ia64_cpu_park(&cpu->env);
     }
 
     if (ia64_sapic_has_pmi(&cpu->env) && (cpu->env.psr & IA64_PSR_IC)) {

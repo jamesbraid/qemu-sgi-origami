@@ -104,8 +104,19 @@ The runtime adaptations are:
 * Built-in PAL, FPSWA and firmware-assist dispatch, synthetic identity mappings,
   boot-info reset, firmware debug state, unaligned emulation and bare-loader
   exception suppression are removed. No donor virtual-PC ABI header is needed.
-  PAL-based INIT/MCA/PMI delivery checkstops explicitly until its hardware entry
+  PAL-based MCA/PMI delivery checkstops explicitly until its hardware entry
   mechanism is implemented; it does not invoke an in-process SAL handler.
+* A pending INIT with ``psr.mc`` clear parks the CPU: it is accepted and
+  halted, and stays halted whatever interrupts arrive, until a reset clears
+  the ``parked`` flag (*approximation*; the flag is not migrated). Hardware
+  enters PALE_INIT, at ``0xffffffa0`` (*inferred* from the neighbouring
+  ``0xffffffb0`` reset entry; no held document states it), and the SAL INIT
+  handler decides what happens next. None of that is modelled, so no OS INIT
+  handler (crash dump, NMI button) can run, and the state PAL leaves at entry
+  is *unknown*. The stock PROM sends INIT to every other processor just
+  before it asks the controller for a system reset (*software expectation*:
+  chips ``devices/shub/interrupts.md`` at ``2043fd65``), so parking is the
+  same outcome until that reset.
 
 The qtest programs supply their own PC. Madison's ``0xffffffb0`` reset entry
 is an explicitly inferred diagnostic choice; initial register/PSR state remains
