@@ -15,6 +15,7 @@
 #include "qemu/qtree.h"
 #include "r10k.h"
 #include "rm7000a_state.h"
+#include "r3k.h"
 
 typedef struct CPUMIPSTLBContext CPUMIPSTLBContext;
 
@@ -171,6 +172,8 @@ typedef struct MIPSCPUConfig {
     /* Status and Cause bits the model does not implement; writes are logged. */
     uint32_t unmodelled_status_bits;
     uint32_t unmodelled_cause_bits;
+    /* MIPS I coprocessor 0: a KU/IE stack in Status, RFE, no EXL/ERL/Count. */
+    bool mips1_cp0;
 } MIPSCPUConfig;
 
 /* MSA Context */
@@ -1538,6 +1541,8 @@ typedef struct CPUArchState {
      * unrealize; NULL on every other processor.
      */
     R10KState *r10k;
+    /* R3000 state, allocated by mips_r3k_cpu_init(); NULL elsewhere. */
+    R3KState *r3k;
     /*
      * Deadline for the next IP[7] edge a live R10000 performance counter
      * will produce: crossing into bit 31, or wrapping back out of it.
@@ -1642,6 +1647,8 @@ struct ArchCPU {
     MemoryRegion staged_code;
     AddressSpace cache_backing_as;
     bool staged_window_initialized;
+    /* What an isolated R3000 data reference reaches in place of memory. */
+    MemoryRegion r3k_cache_window;
 #endif
 };
 
@@ -1656,6 +1663,8 @@ enum {
     MIPSASIdx_UNCACHED = 1,
     MIPSASIdx_STAGED = 2,
     MIPSASIdx_CODE = 3,
+    /* The R3000's isolated caches use the slot, as no CPU has both. */
+    MIPSASIdx_ISOLATED = MIPSASIdx_STAGED,
     MIPSASIdx_MAX = MIPSASIdx_CODE,
 };
 

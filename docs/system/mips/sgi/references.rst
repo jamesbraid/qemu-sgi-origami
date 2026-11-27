@@ -628,6 +628,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``ics1890-rev-g``
    *ICS1890 10Base-T/100Base-TX Integrated PHYceiver, revision G, 1997-10-21*. Integrated Circuit Systems. Part datasheet, cited by page. `<https://www.datasheetarchive.com/datasheet/ICS1890/Integrated-Circuit-Systems?term=ics1890&version=1>`__ SHA-256 ``382e7b14076bec05bb9a7f7b118738903c1f7278071159bee73a1d580e812653``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-idt-r30xx-software-reference-1-0:
+
+``idt-r30xx-software-reference-1.0``
+   *IDT R30xx Family Software Reference Manual, revision 1.0, 1994*. Integrated Device Technology. Manual, cited by page. `<https://erikarn.github.io/sgi/cpus/R3000.pdf>`__ SHA-256 ``921bbff6fec5c6fb953a0fefbc4c62e99cdd1d422ad8c6dd2d73892a23d8bcaa``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-intel-i960rx-272736-002:
 
 ``intel-i960rx-272736-002``

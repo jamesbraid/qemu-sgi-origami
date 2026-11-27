@@ -84,8 +84,13 @@ static void mips_store_status(CPUMIPSState *env, target_ulong val)
     }
 
     env->CP0_Status = (old & ~mask) | (val & mask);
+    if (env->cfg.mips1_cp0) {
+        mips_r3k_status_changed(env, old);
+    }
 #if defined(TARGET_MIPS64)
-    if ((env->CP0_Status ^ old) & (old & (7 << CP0St_UX))) {
+    /* Bit 5 is the MIPS I KUo, not UX. */
+    if (!env->cfg.mips1_cp0 &&
+        (env->CP0_Status ^ old) & (old & (7 << CP0St_UX))) {
         /* Access to at least one of the 64-bit segments has been disabled */
         if (env->r10k) {
             r10k_segments_disabled(env, old & ~env->CP0_Status);

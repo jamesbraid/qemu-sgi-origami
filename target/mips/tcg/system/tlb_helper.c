@@ -764,6 +764,8 @@ void mmu_init(CPUMIPSState *env, const mips_def_t *def)
         fixed_mmu_init(env, def);
         break;
     case MMU_TYPE_R3000:
+        r3k_mmu_init(env);
+        break;
     case MMU_TYPE_R6000:
     case MMU_TYPE_R8000:
     default:
@@ -850,6 +852,12 @@ static void raise_mmu_exception(CPUMIPSState *env, target_ulong address,
         break;
     }
     /* Raise exception */
+    if (env->cfg.mips1_cp0) {
+        r3k_mmu_exception_regs(env, address, tlb_error);
+        cs->exception_index = exception;
+        env->error_code = error_code;
+        return;
+    }
     if (!(env->hflags & MIPS_HFLAG_DM)) {
         env->CP0_BadVAddr = address;
     }
@@ -1360,6 +1368,10 @@ void mips_cpu_do_interrupt(CPUState *cs)
     int cause = -1;
     uint64_t last_pc = env->active_tc.PC;
 
+    if (env->cfg.mips1_cp0) {
+        r3k_do_interrupt(cs);
+        return;
+    }
     env->timer_adjacent_pending = false;
     env->timer_window_pending = false;
 

@@ -288,6 +288,9 @@ int get_physical_address(CPUMIPSState *env, hwaddr *physical,
                                           env->CP0_SegCtl0, 0x1FFFFFFF,
                                           attrs);
     }
+    if (env->cfg.mips1_cp0 && ret == TLBRET_MATCH) {
+        r3k_isolate_attrs(env, access_type, attrs);
+    }
     return ret;
 }
 
@@ -299,11 +302,11 @@ bool mips_cpu_translate_for_debug(CPUState *cs, vaddr addr,
     hwaddr phys_addr;
     int prot;
 
+    attrs.debug = true;
     if (get_physical_address(env, &phys_addr, &prot, addr, MMU_DATA_LOAD,
                              mips_env_mmu_index(env), &attrs) != 0) {
         return false;
     }
-    attrs.debug = true;
     *result = (TranslateForDebugResult) {
         .physaddr = phys_addr,
         .lg_page_size = TARGET_PAGE_BITS,

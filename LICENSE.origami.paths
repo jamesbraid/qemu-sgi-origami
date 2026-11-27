@@ -61,6 +61,7 @@ docs/system/mips/sgi/hardware/ds1685.rst
 docs/system/mips/sgi/hardware/heart.rst
 docs/system/mips/sgi/hardware/pbay.rst
 docs/system/mips/sgi/hardware/r10000.rst
+docs/system/mips/sgi/hardware/r3000.rst
 docs/system/mips/sgi/hardware/rad1-audio.rst
 docs/system/mips/sgi/hardware/sgi-dm8.rst
 docs/system/mips/sgi/hardware/sonic-hdsp.rst
@@ -820,6 +821,8 @@ subprojects/packagefiles/sgi-engines/meson.build
 target/ia64/README.rst
 target/mips/r10k.h
 target/mips/r10k_cpu.c
+target/mips/r3k.h
+target/mips/r3k_cpu.c
 target/mips/system/r10k_addr.c
 target/mips/system/r10k_migrate.c
 target/mips/system/r10k_perf.c
@@ -827,6 +830,7 @@ target/mips/tcg/system/debug.c
 target/mips/tcg/system/idle-detect-stub.c
 target/mips/tcg/system/idle-detect.c
 target/mips/tcg/system/idle-detect.h
+target/mips/tcg/system/r3k_helper.c
 tests/audio/audio-test.h
 tests/data/mgras/char-modes.replay
 tests/data/mgras/cmap-high-byte.replay
@@ -1140,6 +1144,7 @@ tests/qtest/psitech-rad4-test.c
 tests/qtest/qlogic-isp-test.c
 tests/qtest/qtest-irq-test.c
 tests/qtest/r10000-identity-test.c
+tests/qtest/r3000-cpu-test.c
 tests/qtest/rc4030-reset-test.c
 tests/qtest/scsi-tape-test.c
 tests/qtest/sgi-altix330-sii680-test.c

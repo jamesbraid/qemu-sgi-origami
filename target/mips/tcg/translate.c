@@ -5236,9 +5236,40 @@ static inline void gen_mfc0_unimplemented(DisasContext *ctx, TCGv arg)
     }
 }
 
+/* The R3000's register map is small and not the R4000's: its own helpers. */
+static void gen_mfc0_mips1(DisasContext *ctx, TCGv arg, int reg)
+{
+    translator_io_start(&ctx->base);
+    gen_helper_r3k_mfc0(arg, tcg_env, tcg_constant_i32(reg));
+}
+
+static void gen_mtc0_mips1(DisasContext *ctx, TCGv arg, int reg)
+{
+    bool icount = translator_io_start(&ctx->base);
+
+    save_cpu_state(ctx, 1);
+    if (reg == CP0_REGISTER_12) {
+        gen_helper_mtc0_status(tcg_env, arg);
+    } else if (reg == CP0_REGISTER_13) {
+        gen_helper_mtc0_cause(tcg_env, arg);
+    } else {
+        gen_helper_r3k_mtc0(tcg_env, arg, tcg_constant_i32(reg));
+    }
+    /* Status changes hflags and can unmask an interrupt, Cause can raise. */
+    if (reg == CP0_REGISTER_12 || (reg == CP0_REGISTER_13 && icount)) {
+        gen_save_pc(ctx->base.pc_next + 4);
+        ctx->base.is_jmp = DISAS_EXIT;
+    }
+}
+
 static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
 {
     const char *register_name = "invalid";
+
+    if (ctx->mips1_cp0) {
+        gen_mfc0_mips1(ctx, arg, reg);
+        return;
+    }
 
     if (reg == CP0_REGISTER_25 && ctx->performance_counter_pairs &&
         sel >= ctx->performance_counter_pairs * 2) {
@@ -5993,6 +6024,11 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
 {
     const char *register_name = "invalid";
     bool icount;
+
+    if (ctx->mips1_cp0) {
+        gen_mtc0_mips1(ctx, arg, reg);
+        return;
+    }
 
     if (reg == CP0_REGISTER_25 && ctx->performance_counter_pairs &&
         sel >= ctx->performance_counter_pairs * 2) {
@@ -8630,6 +8666,23 @@ static void gen_cp0(CPUMIPSState *env, DisasContext *ctx, uint32_t opc,
     if (ctx->rm7000a_cp0 && gen_cp0_rm7000a(ctx, rt, rd)) {
         return;
     }
+    if (ctx->mips1_cp0) {
+        /* The MIPS I coprocessor 0 has no other operations. */
+        switch (opc) {
+        case OPC_MFC0:
+        case OPC_MTC0:
+        case OPC_TLBWI:
+        case OPC_TLBWR:
+        case OPC_TLBP:
+        case OPC_TLBR:
+        case OPC_RFE:
+            break;
+        default:
+            MIPS_INVAL("mips1 cp0");
+            gen_reserved_instruction(ctx);
+            return;
+        }
+    }
     switch (opc) {
     case OPC_MFC0:
         if (rt == 0) {
@@ -8776,6 +8829,16 @@ static void gen_cp0(CPUMIPSState *env, DisasContext *ctx, uint32_t opc,
         }
         gen_helper_tlbr(tcg_env);
         break;
+    case OPC_RFE:
+        opn = "rfe";
+        if (!ctx->mips1_cp0) {
+            goto die;
+        }
+        gen_helper_rfe(tcg_env);
+        /* The popped Status changes hflags and can unmask an interrupt. */
+        gen_save_pc(ctx->base.pc_next + 4);
+        ctx->base.is_jmp = DISAS_EXIT;
+        break;
     case OPC_ERET: /* OPC_ERETNC */
         if ((ctx->insn_flags & ISA_MIPS_R6) &&
             (ctx->hflags & MIPS_HFLAG_BMASK)) {
@@ -8867,6 +8930,7 @@ static void gen_compute_branch1(DisasContext *ctx, uint32_t op,
         tcg_gen_extu_i32_tl(bcond, t0);
         goto not_likely;
     case OPC_BC1FL:
+        check_insn(ctx, ISA_MIPS2);
         tcg_gen_shri_i32(t0, fpu_fcr31, get_fp_bit(cc));
         tcg_gen_not_i32(t0, t0);
         tcg_gen_andi_i32(t0, t0, 1);
@@ -8878,6 +8942,7 @@ static void gen_compute_branch1(DisasContext *ctx, uint32_t op,
         tcg_gen_extu_i32_tl(bcond, t0);
         goto not_likely;
     case OPC_BC1TL:
+        check_insn(ctx, ISA_MIPS2);
         tcg_gen_shri_i32(t0, fpu_fcr31, get_fp_bit(cc));
         tcg_gen_andi_i32(t0, t0, 1);
         tcg_gen_extu_i32_tl(bcond, t0);
@@ -9496,6 +9561,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_SQRT_S:
+        check_insn(ctx, ISA_MIPS2);
         {
             TCGv_i32 fp0 = tcg_temp_new_i32();
 
@@ -9603,6 +9669,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_ROUND_W_S:
+        check_insn(ctx, ISA_MIPS2);
         {
             TCGv_i32 fp0 = tcg_temp_new_i32();
 
@@ -9616,6 +9683,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_TRUNC_W_S:
+        check_insn(ctx, ISA_MIPS2);
         {
             TCGv_i32 fp0 = tcg_temp_new_i32();
 
@@ -9629,6 +9697,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CEIL_W_S:
+        check_insn(ctx, ISA_MIPS2);
         {
             TCGv_i32 fp0 = tcg_temp_new_i32();
 
@@ -9642,6 +9711,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_FLOOR_W_S:
+        check_insn(ctx, ISA_MIPS2);
         {
             TCGv_i32 fp0 = tcg_temp_new_i32();
 
@@ -9990,6 +10060,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_SQRT_D:
+        check_insn(ctx, ISA_MIPS2);
         check_cp1_registers(ctx, fs | fd);
         {
             TCGv_i64 fp0 = tcg_temp_new_i64();
@@ -10097,6 +10168,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_ROUND_W_D:
+        check_insn(ctx, ISA_MIPS2);
         check_cp1_registers(ctx, fs);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
@@ -10112,6 +10184,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_TRUNC_W_D:
+        check_insn(ctx, ISA_MIPS2);
         check_cp1_registers(ctx, fs);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
@@ -10127,6 +10200,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_CEIL_W_D:
+        check_insn(ctx, ISA_MIPS2);
         check_cp1_registers(ctx, fs);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
@@ -10142,6 +10216,7 @@ static void gen_farith(DisasContext *ctx, enum fopcode op1,
         }
         break;
     case OPC_FLOOR_W_D:
+        check_insn(ctx, ISA_MIPS2);
         check_cp1_registers(ctx, fs);
         {
             TCGv_i32 fp32 = tcg_temp_new_i32();
@@ -14531,6 +14606,37 @@ static void decode_opc_special3(CPUMIPSState *env, DisasContext *ctx)
     }
 }
 
+#ifndef CONFIG_USER_ONLY
+/* MIPS I coprocessors 2 and 3 are not modelled; LDC2 and SDC2 are MIPS II. */
+static bool decode_mips1_cop23(DisasContext *ctx, uint32_t op)
+{
+    unsigned int z;
+
+    switch (op) {
+    case OPC_CP2:
+    case OPC_LWC2:
+    case OPC_SWC2:
+        z = 2;
+        break;
+    case OPC_CP3:
+    case OPC_PREF: /* LWC3 */
+    case OPC_PCREL: /* SWC3 */
+        z = 3;
+        break;
+    case OPC_LDC2:
+    case OPC_SDC2:
+        gen_reserved_instruction(ctx);
+        return true;
+    default:
+        return false;
+    }
+    save_cpu_state(ctx, 1);
+    gen_helper_r3k_cop23(tcg_env, tcg_constant_i32(z));
+    ctx->base.is_jmp = DISAS_NORETURN;
+    return true;
+}
+#endif
+
 static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
 {
     int32_t offset;
@@ -14544,6 +14650,11 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
     rd = (ctx->opcode >> 11) & 0x1f;
     sa = (ctx->opcode >> 6) & 0x1f;
     imm = (int16_t)ctx->opcode;
+#ifndef CONFIG_USER_ONLY
+    if (ctx->mips1_cp0 && decode_mips1_cop23(ctx, op)) {
+        return true;
+    }
+#endif
     switch (op) {
     case OPC_SPECIAL:
         decode_opc_special(env, ctx);
@@ -14815,6 +14926,7 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
             gen_compute_compact_branch(ctx, op, rs, rt, imm << 2);
         } else {
             /* OPC_BLEZL */
+            check_insn(ctx, ISA_MIPS2);
             gen_compute_branch(ctx, op, 4, rs, rt, imm << 2, 4);
         }
         break;
@@ -14828,6 +14940,7 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
             gen_compute_compact_branch(ctx, op, rs, rt, imm << 2);
         } else {
             /* OPC_BGTZL */
+            check_insn(ctx, ISA_MIPS2);
             gen_compute_branch(ctx, op, 4, rs, rt, imm << 2, 4);
         }
         break;
@@ -15437,6 +15550,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->no_mdmx = env->cfg.no_mdmx;
     ctx->has_r10k_prefetch = env->cfg.has_r10k_prefetch;
     ctx->cop0_branches_reserved = env->cfg.cop0_branches_reserved;
+    ctx->mips1_cp0 = env->cfg.mips1_cp0;
     ctx->diagnostic_rw_bitmask = env->cfg.diagnostic_rw_bitmask;
 #ifndef CONFIG_USER_ONLY
     ctx->has_store_transaction = env_archcpu(env)->store_transaction != NULL;

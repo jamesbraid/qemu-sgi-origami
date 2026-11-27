@@ -385,6 +385,10 @@ void cpu_mips_clock_init(MIPSCPU *cpu)
 {
     CPUMIPSState *env = &cpu->env;
 
+    /* The R3000 has no Count or Compare, so no timer drives IP7. */
+    if (env->cfg.mips1_cp0) {
+        return;
+    }
     env->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, &mips_timer_cb, env);
     cpu_mips_r10k_perf_clock_init(cpu);
 }

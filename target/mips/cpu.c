@@ -273,6 +273,7 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
     /* Reset registers to their default values */
     env->CP0_PRid = env->cpu_model->CP0_PRid;
     mips_r10k_cpu_reset(cpu);
+    mips_r3k_cpu_reset(cpu);
     env->CP0_Config0 = deposit32(env->cpu_model->CP0_Config0,
                                  CP0C0_BE, 1, cpu->is_big_endian);
     env->CP0_Config0 = mips_r5000_config_reset(cpu, env->CP0_Config0);
@@ -388,7 +389,8 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
     }
     env->CP0_EntryHi_ASID_mask = (env->CP0_Config5 & (1 << CP0C5_MI)) ?
             0x0 : (env->CP0_Config4 & (1 << CP0C4_AE)) ? 0x3ff : 0xff;
-    env->CP0_Status = (1 << CP0St_BEV) | (1 << CP0St_ERL);
+    env->CP0_Status = (1 << CP0St_BEV) |
+                      (env->cfg.mips1_cp0 ? 0 : 1 << CP0St_ERL);
     if (env->insn_flags & INSN_LOONGSON2F) {
         /* Loongson-2F has those bits hardcoded to 1 */
         env->CP0_Status |= (1 << CP0St_KX) | (1 << CP0St_SX) |
@@ -534,6 +536,7 @@ static void mips_cpu_finalize(Object *obj)
 
     mips_octeon_destroy_llm_state(&cpu->env.octeon_crypto);
     mips_r10k_cpu_finalize(cpu);
+    mips_r3k_cpu_finalize(cpu);
 }
 
 static void mips_cpu_disas_set_info(const CPUState *cs, disassemble_info *info)
@@ -679,6 +682,11 @@ static void mips_cpu_realizefn(DeviceState *dev, Error **errp)
     if (env->r10k) {
         r10k_staged_window_init(cpu);
     }
+    if (env->r3k) {
+        r3k_cache_window_init(cpu);
+        cpu_address_space_init(cs, MIPSASIdx_ISOLATED, "cpu-isolated",
+                               &cpu->r3k_cache_window);
+    }
 #endif
     /*
      * With an uncached view linked, both spaces exist before the vCPU
@@ -748,6 +756,7 @@ static void mips_cpu_initfn(Object *obj)
     env->cpu_model = MIPS_CPU_GET_CLASS(cpu)->cpu_def;
     cpu->is_big_endian = target_big_endian();
     mips_r10k_cpu_init(cpu);
+    mips_r3k_cpu_init(cpu);
 #ifndef CONFIG_USER_ONLY
     qdev_init_gpio_in_named(DEVICE(obj), mips_cpu_set_nmi, "nmi", 1);
 #endif
@@ -780,6 +789,9 @@ static int mips_asidx_from_attrs(CPUState *cs, MemTxAttrs attrs)
     if (cpu->env.r10k && cpu->env.r10k->staging && mips_attrs_staged(attrs)) {
         return mips_attrs_staged_code(attrs) ? MIPSASIdx_CODE :
                                                MIPSASIdx_STAGED;
+    }
+    if (cpu->env.r3k && mips_attrs_staged(attrs)) {
+        return MIPSASIdx_ISOLATED;
     }
     return attrs.mips_uncached && cpu->uncached_memory ?
            MIPSASIdx_UNCACHED : MIPSASIdx_CACHED;
