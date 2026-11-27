@@ -20,7 +20,9 @@ request (:ref:`sgi-odyssey-placement`). Each board is one :term:`XIO` widget who
 graphics engine gfxinfo calls BUZZ and whose display back end it calls
 PB&J. QEMU models the board as ``sgi-odyssey``: a shell in
 ``hw/misc/sgi-odyssey.c`` over the VPro engine in ``rust/sgi-odyssey``, the
-engine the iris emulator also uses (:ref:`sgi-odyssey-engine`). No register
+engine the iris emulator also uses (:ref:`sgi-odyssey-engine`). The engine
+is Rust, so a build without the Rust library (``HAVE_SGI_GPU``) has no
+``sgi-odyssey``. No register
 specification of any VPro board is public. The model is a functional profile
 built from the public OpenBSD console driver, published inventories of real
 boards and the behaviour of the shipped IRIX 6.5.30 kernel, X server and GL
@@ -246,8 +248,23 @@ On the Octane2 the processor reaches the board through the short
 window at physical ``0x1b000000`` and the long window at
 ``0xb000000000`` (:ref:`sgi-ip30-graphics`). On the :term:`SN1` machines a
 processor store that the processor interface marks as counted returns
-one graphics credit through the ``pi`` link: at once for a register store,
-and for a command FIFO store when the engine has run it.
+one graphics credit through the ``pi`` link as the board takes it: at once
+for a register store, and for a command FIFO store when the FIFO takes the
+word, before it runs. The odsy notes grade that return time as *inferred*:
+the FIFO, about 32,768 words, is far deeper than the host's credit window
+of 100 to 256 doublewords, so a board that keeps up never holds a credit
+for its work (:src:`odsy 4125a7efd4ed devices/board/interrupts-fifo-reset.md`).
+The model's FIFO is the engine's queue, which takes a word unless it is
+full; a full queue holds the store, and its credit, until it has room. The
+queue's depth and that hold are an *approximation*: the queue holds 64 K
+stores of any width, at least twice the board's inferred 32,768 words, and
+what a real FIFO does when full is *unknown* (:ref:`sgi-odyssey-commands`).
+In ``tests/qtest/sn1-pi-gfx-test.c``,
+``ip53-counted-burst-stays-above-bias`` checks the return time and
+``ip53-credit-source-across-a-wait`` the hold. IRIX 6.5.30 on the
+``tezro`` gives each processor 256 credits over a bias of 68, so 189 words
+in flight cross the bias, and it then reports ``gfx credits below bias``
+and a graphics error, a *software expectation* seen in model runs.
 
 .. _sgi-odyssey-engine:
 
@@ -282,9 +299,20 @@ The shell owns:
   physical address space directly, not an XIO path.
 - The clock. The shell gives the engine the machine's virtual clock at each
   pump and arms a timer for the engine's next deadline, which is the retrace.
-  A status read pumps first.
+  A read pumps first, so it sees a due retrace. The command status
+  (``0x1064``) and the level word (``0x106c``) are answered without a pump
+  when no event is waiting in the engine, and the timer delivers the retrace
+  (*approximation*). When a real board raises the retrace relative to a status
+  read is *unknown*.
 - The processor interface's credits for counted stores, returned when the
-  engine retires the store.
+  engine's queue takes the store.
+- The wait. An access the engine answers busy waits with the big lock let go,
+  woken by the engine's events and rechecking every 2 ms, so other processors,
+  the timers and the monitor go on. A stop or reset still waits for the
+  waiting access to end. An access that sees no event from the engine for 30
+  seconds stops the machine with an internal error naming the cause, so a
+  guest that keeps the engine busy forever cannot hang it (*approximation*,
+  the limit is the model's).
 - Quiescence at VM stop, reset and migration, and the engine's fault: a device
   fault, a lost GPU or a panic on an engine thread stops the machine with an
   internal error.
@@ -301,8 +329,19 @@ command FIFO and the raster unit on threads of its own. A store then returns
 before its drawing runs, and an access that needs the drawing is answered busy
 until the stores before it have run, which the shell retries. That ordering is
 the model's, an *approximation*: the hardware's is *unknown*. ``x-test-*``
-properties are host-only and give qtests the composed pixel, the last
-interrupt packet and counted stores.
+properties are host-only, exist only under qtest, and give qtests the
+composed pixel, a pixel store, the last interrupt packet, counted stores and
+``x-test-hold-slice-ms``, which keeps the engine's next slice open so an
+access waits. ``x-test-busy-timing`` and ``x-test-busy-ns`` count the host
+time the shell spends inside register accesses, the pump and the frames it
+composes, shared with the other heads, and the time the engine's own threads
+spend running work while timing is on. ``x-dma-stats``, which exists outside
+qtest too, is a read-only JSON string (``qom-get``) of the DMA descriptors the
+guest has run, by destination and source pixel size, with how many went by
+whole-row stores (screen) or run stores (draw-sentinel upload) and why the
+other screen ones did not. ``seen`` counts descriptors when
+they start and the cells when they complete; ``declined`` counts those the
+board does not model.
 
 .. _sgi-odyssey-registers:
 
@@ -1117,7 +1156,23 @@ Display
 The engine composes the frame from board memory and the shell gives it to the
 shared scan-out, which owns the console and the shared-memory display
 (:ref:`display-shm`). The shell asks for a frame only after the guest has
-stored to the board, and again while the engine is still drawing.
+stored to the board. A frame composed while the board was drawing is composed
+again only once the board has written its memory or finished: a board that
+stays busy and changes nothing keeps its picture.
+The CPU frame is composed on a pool thread, so the main loop is free meanwhile.
+The engine's device lock is not: a guest access to the board that is neither a
+status poll nor a command-FIFO word holds the big lock while it waits for the
+rest of the compose.
+
+The engine also says which picture lines a store reached
+(``sgi_odyssey_take_damage``), and the shell composes only those
+(``sgi_odyssey_scanout_rows``). A store to the frame buffer or the window-id
+buffer marks the 16-line bands under it; a change to a register, the video
+mode, the displayed-buffer bits or the colour maps the scan-out reads marks
+every line, and so does a GPU raster unit or GPU scan-out, whose stores the
+CPU does not see. This is the model's bookkeeping and no hardware behaviour,
+so it carries no rating: the picture is what a whole compose makes, which the
+``marked_rows_equal_the_whole_frame`` test checks for each kind of change.
 
 .. _sgi-odyssey-scanout:
 
@@ -1210,6 +1265,12 @@ display channel size does too. For a table or a clock the guest has not
 programmed the engine uses the 1280 by 1024 60 Hz timing, 1688 by 1066 total
 pixels at 107,964,476 Hz. One retrace comes each frame period. A mode whose
 period is under 1 ms, or whose frame is too long to count, has no retrace.
+The shell's scan-out follows the engine: its retrace paces the
+shared-memory display's viewers, any tap and the ``sgi-vsync`` output, and
+takes the mode the engine adopted (its frame clocks, pixel clock, fields and
+lines) with the phase the engine restarted at, so the two retraces fall
+together. A mode of more than one field retraces once per field in both. Until
+the engine has a mode the scan-out runs the default above (*approximation*).
 The table addresses and the pixel-clock relation match the video format
 files read in the odsy display notes
 (:src:`odsy 4125a7efd4ed devices/display/README.md`), which classify
@@ -1262,8 +1323,10 @@ entries ``0x2500`` to ``0x25ff``, is drawn into the picture the engine
 composes, over the main and overlay planes after colour resolution; its glyph,
 plane, colour and position layouts are the engine's, each an *approximation*,
 and the position is read as x in bits 31:16 and y in bits 15:0, as signed
-values. The shell does not report the cursor's position to the shared-memory
-display (:ref:`display-shm`), so a viewer cannot find the cursor from it.
+values. The shell reports the glyph's top-left pixel to the shared-memory
+display (:ref:`display-shm`) as the cursor's position, so a viewer can
+steer an absolute pointer by it; the board has no hot spot, so the pointer
+lands the hot spot's offset in the glyph away (*approximation*).
 
 .. _sgi-odyssey-gpu:
 
@@ -1286,6 +1349,22 @@ the GPU batches that touch it. A lost GPU device stops the machine, since
 GPU-only blocks cannot be recovered. At VM stop the shell quiesces the engine
 and brings every GPU-drawn block back into the lent board memory before
 migration's last pass; the stream is then the one the CPU back end writes.
+
+The engine is built on the same host device that exports the shared-memory
+display's GPU images, so a viewer that imports them (:ref:`display-shm`)
+is lent the picture by the engine's scan-out pass drawing straight into the
+image (made at the engine's size), with no readback, no CPU scan-out and no
+second pass. The CPU frame is made only for a viewer
+on shared memory, a screendump or a console, by a readback that waits for the
+GPU on another thread. The compose is still submitted under the big lock and
+the device lock, which is not bounded (it waits for the engine's current batch
+and, on a software adapter with a cold shader cache, for the driver). A tap's
+per-retrace update waits for a read in flight, under the big lock, and then
+reads back under it as well. If the adapter cannot export its images the
+viewer gets shared memory, as for every board.
+With viewers of both kinds each sample makes both frames. The engine shares
+the display's device, so a loss of that device from display work also faults the
+engine and stops the machine, as a loss of the engine's own device did.
 
 .. _sgi-odyssey-reset:
 
@@ -1481,8 +1560,6 @@ Model limits
 - The identity record names the Octane board on every machine.
 - Stereo and the right-eye bits are folded onto the left eye.
 - Back-end indices outside the ones the back end lists are not decoded.
-- The shell does not report the hardware cursor's position to the
-  shared-memory display.
 - Accesses to an offset or width the map does not list are logged, read zero
   and drop writes without a bus error. Each offset and direction is logged
   once, up to 64 distinct reports; undecoded command words have their own
