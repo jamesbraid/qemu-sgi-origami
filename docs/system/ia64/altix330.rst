@@ -134,8 +134,11 @@ What the board carries behind the PIC is known only in part:
      - Absent.
    * - Silicon Image PCI-to-IDE, behind the other bridge
      - A SiI680 at ``0000:d1:04.0``, revision 2, base clock 133, driving the
-       DVD-ROM (*observed*, same console). Its ids (``1095:0680``) are
-       *inferred*. The tree has no SiI680 model.
+       DVD-ROM (*observed*, same console). Its ids (``1095:0680``) are a
+       *software expectation* (the PROM matches them). The tree has no
+       SiI680 model; the device page (:doc:`/system/mips/sgi/hardware/sii680`)
+       is the contract one would be written against, in two stages: what the
+       PROM touches, then what a Linux driver needs.
      - Absent.
    * - Two PCI-to-PCI bridges, to the 33 MHz segments
      - Bridge parts *unknown*. The two segments are buses ``d0`` and ``d1``
