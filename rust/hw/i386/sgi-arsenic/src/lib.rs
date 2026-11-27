@@ -209,7 +209,11 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     };
     // A width with a remainder keeps lines whole columns apart; a rounded
     // one packs them at the shown width, as SGI's boot video lays them out.
-    let pitch = if remainder != 0 { columns * TILE_BYTES } else { width << depth };
+    let pitch = if remainder != 0 {
+        columns * TILE_BYTES
+    } else {
+        width << depth
+    };
     let geometry = Geometry {
         width,
         height,
@@ -800,6 +804,33 @@ mod tests {
             let w = w as usize;
             assert_eq!((dst[w - 1], dst[w]), (0x0001_0000, 0x0003_0000));
             assert!(!dst.contains(&0x0002_0000));
+        }
+    }
+
+    #[test]
+    fn linear_pitch_by_depth_and_register_form() {
+        // (size register, mode word, window width, shown width, pitch)
+        for (size, word, w, shown, pitch) in [
+            (0x48, 3, 1280, 1280, 1536),
+            (0x60, 3, 1280, 1280, 1280),
+            (0x62, 3, 1600, 1600, 2048),
+            (0x80, 3, 1600, 1600, 1600),
+            (0x60 | 1 << 13, 0x1b, 640, 640, 1280),
+            (0xa0 | 2 << 13, 0x17, 640, 640, 2560),
+            (0xc4 | 2 << 13, 0x17, 800, 800, 3584),
+            (0xe0 | 2 << 13, 0x17, 800, 800, 3200),
+            // A remainder under 32 bytes floors to 0 and reads as rounded.
+            (0x40, 3, 1040, 1024, 1024),
+        ] {
+            let mut reg = block();
+            linear(&mut reg, size, w, 480);
+            reg[MODE_WORDS] = word;
+            // A horizontal total wide enough for 1600.
+            reg[TOTALS] = (800 << 12) | 2048;
+            reg[HPIXEN] = (1900 << 12) | ((1900 + w - 2) % 2048);
+            let (code, mode, g) = geometry(&reg);
+            assert_eq!((code, mode.width as usize), (MODE_OK, shown), "{size:#x}");
+            assert_eq!(g.unwrap().pitch, pitch, "{size:#x}");
         }
     }
 

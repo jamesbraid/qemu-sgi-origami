@@ -53,12 +53,13 @@ This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
 commit ``1cc0cc99f375``, files ``devices/cobalt-graphics/framebuffer-driver-floor.md``
 (the "floor" page), ``devices/cobalt-graphics/display-engine.md``,
 ``devices/cobalt-graphics/prom-init.md``, ``devices/cobalt-graphics/board-data.md``
-and ``devices/cobalt-graphics/README.md``. The visible rectangle and line pitch rules
-are from the display engine page at commit ``27c59a5`` ("Frame width, line
-pitch and the visible rectangle"). Those pages read SGI's NT 4.0 display
+and ``devices/cobalt-graphics/README.md``. The visible rectangle rules
+are from the display engine page at commit ``27c59a5``, the linear line pitch
+rule from commit ``38fa8a8`` and the one firmware copy path that does not fit
+it from commit ``3318a17``. Those pages read SGI's NT 4.0 display
 miniport and display driver, the Windows 2000 boot video driver and frame
 buffer miniport, the NT 4.0 HAL and PROM 1.1005 (PROM 1.0006 where named), by
-disassembly. The floor page's independent review is queued, so a fact that
+disassembly. The floor page is unreviewed, so a fact that
 rests only on it is marked "floor, unreviewed". The chips repository pages named
 on the board page give the Cobalt side, and its ``software/visws/prom-console-path.md``
 gives the PROM's self-test walk (not yet re-reviewed). Its ``software/visws/boot-path.md``
@@ -317,11 +318,17 @@ item says otherwise).
   lines at the visible width in bytes: 640 at 640 pixels (the boot video's
   drawing routines step lines by the mode width, ``sgibvid.dll`` 5.00.2172.1
   at image offsets ``0xd78`` and ``0x1349``; only its allocation is rounded to
-  512-byte rows, and its Windows 2000 splash shows whole at that pitch and
-  sheared at 1024). The model's pitch follows that split (*inferred*: it fits
-  every shipped writer, no register or document states it). Linux and both
-  Windows 2000 drivers set bit 1; SGI's NT 4.0 miniport uses the tile list
-  instead.
+  512-byte rows, and a memory dump of its Windows 2000 splash renders whole
+  at that pitch and sheared at 1024 on the model). The model's pitch follows that split
+  (*inferred*: it fits every writer except one untraced PROM console copy
+  branch, and no register or document states it). When the exact width falls
+  1 to 31 bytes past a whole column, the register floors to a remainder of 0
+  and looks like a rounded one; no shipped mode falls in that window. Linux
+  packs at the width it requests, which is the visible width only when it
+  matches the timing's: if Linux asks for less, its line length is the
+  requested width but the window is the timing's, so the packed pitch does not
+  follow the visible width then. Linux and both Windows 2000 drivers set bit 1;
+  SGI's NT 4.0 miniport uses the tile list instead.
 - **Visible rectangle.** It comes from the pixel-enable windows, not from the
   tile registers. Every writer programs ``0x10034`` and ``0x10038`` with the
   active width less 2 and the active height. The width is ``(OFF - ON) mod
@@ -868,7 +875,9 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A frame buffer capture from a real machine
    * - Linear pitch rule (whole tile columns with a remainder in the width
-       register, the visible width without one), and the windows' modulus (the total, not the total plus one) and inclusive OFF
+       register, the visible width without one; every writer except one
+       untraced PROM console copy branch fits), and the windows' modulus
+       (the total, not the total plus one) and inclusive OFF
      - *inferred*
      - The specification, or a capture of a real machine at a mode whose width
        is not a multiple of 512 bytes
