@@ -178,10 +178,11 @@ The Prism has no catalogue entry, so the launcher cannot start it.
 Model runs
 ----------
 
-Five runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
+Six runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
 order: runs 1 to 4 on builds with ``-smp 2`` and ``-m 4096`` (the XG2N node
-had no processors), run 5 with ``-smp 4``, all with the XG2N's code 108 (spelled
-``l1-type-code=108``, the property's earlier, scalar form), with the two
+had no processors), runs 5 and 6 with ``-smp 4``, all with the XG2N's code 108
+(runs 1 to 5 spelled ``l1-type-code=108``, the property's earlier, scalar
+form; run 6 ``l1-type-code.0=,l1-type-code.1=108``), with the two
 flash stores built for two Altix 350 modules, as the functional test
 :ref:`below <prism-functional>` does. Runs 1 to 3 differ in what the TIO
 answers, and run 4 also in the XG2N's L1. None reached ``Shell>``. Runs 1 to 4
@@ -294,14 +295,15 @@ iochipset and the headless-node line. Runs 2 and 3, with the TIO answering,
 got less far and printed neither. Run 4, with the word link and the L1's second
 link, printed "Found 3 objects" with one iochipset, then the headless-node
 line, which is as far as run 1 went, with one iochipset counted for the first
-time. Run 5, with two processors on the XG2N node, printed no headless-node
-line and did not take that bus error (below). No run reached ``Shell>``.
+time. Run 5, with two processors on the XG2N node, did not take that bus error
+and stopped on a TIO read instead (below). No run reached ``Shell>``.
 
 Run 5 changed one thing against run 4: the XG2N node's processor count, 0 to 2
 (the machine's minimum, maximum and default ``-smp`` moved from 2 to 4 with
 it), in one run. It printed "Found 3 objects (2 chipsets, 0 routers, 1
 iochipsets) in 43747 usec" and "Waiting for peers to complete discovery....
-DONE", and no "Initializing headless node" line. QEMU ended itself after 18
+DONE"; its console capture ends there, with no "Initializing headless node"
+line. QEMU ended itself after 18
 seconds, without ``Shell>``. The run's first unsupported access, and its only
 TIO one, is ``sgi-tio: unsupported read at 0x950031500 size 8 value 0x0:
 register not modelled``, followed by ``ia64: bus error on load of 8 bytes at
@@ -313,6 +315,31 @@ stayed empty, which says nothing for the reason above. What the register at
 ``0x950031500`` is, why the earlier store vanished with two processors, and
 whether the XG2N's NASID 2 window plays a part were not tested and are
 *unknown*.
+
+Run 6 ran the machine as it is in this page: two processors on each node (as
+run 5), the TIO logging its lock-read note once, and the XG2N's code set
+through the list property. By design only the processor count could move the
+result (the same in runs 5 and 6); the other two change a log line and the
+property's spelling. Run 6 stopped on the same access as run 5 after 24
+seconds: the same one ``sgi-tio: unsupported`` line, ``unsupported read at
+0x950031500 size 8 value 0x0: register not modelled``, the same bus error and
+``ip=0x00000000ffa0e140`` in the log line (in a model run; no second start under
+gdb was made). The two consoles differ: run 6 has a last line that run 5's
+capture lacks, ``Initializing headless node module/001l02/slab/1/xtalk``, which
+names the XG2N's ``xtalk`` and not the node of runs 1 and 4; the two node
+banner lines appear in a different order; and the "in N usec" figure of "Found
+3 objects" differs (43055 against 43747). Whether run 5 reached that line
+before its exit is *unknown*; that the line's absence from run 5's capture was
+the capture's is *inferred*, not shown. No "ignoring board type", "Ignoring
+probe of rev 1 CA bus", "No TIO lboard" or "Unable to find host" printed, there
+is no "N CPUs on 2 nodes found" line, and no ``Shell>`` (in a model run). The TIO
+logged its lock-read note once (34745 times in run 5); the SHub's own note, a
+different line, 9546 times. The XG2N's L1 saw 44 requests on its node link and
+6 on link 1. Run 6 got as far as run 5 did. That the log and spelling changes
+did not move that result is *inferred*, not shown: run 6 reached a console line
+run 5's capture lacks and took 24 seconds against 18, and the log volume
+differs (run 6's log was 125 MB; run 5's held 34745 lock notes to run 6's one),
+which can shift host timing.
 
 .. _prism-functional:
 
