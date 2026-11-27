@@ -1729,6 +1729,38 @@ static void test_target_delivers_to_the_pid_named_processor(void)
     qtest_quit(qts);
 }
 
+static bool cpu1_parked(QTestState *qts)
+{
+    g_autofree char *regs = qtest_hmp(qts, "info registers -a");
+    return g_pattern_match_simple("*HALTED: 0  PARKED: 0*"
+                                  "HALTED: 1  PARKED: 1*", regs);
+}
+
+static void test_ipi_init_parks(void)
+{
+    QTestState *qts = qtest_initf("-machine x-shub1-test -smp 2 -accel tcg -S "
+                                  "-action panic=none -d unimp -D %s "
+                                  "-device loader,addr=0x500,cpu-num=0 "
+                                  "-device loader,addr=0x500,cpu-num=1",
+                                  unimp_log_next());
+    const uint64_t send = (1ULL << 63) | 0x1000;    /* pid 0x100: slice 2 */
+    const uint64_t refused[] = { send | 2, send | 4, (send + 0x1000) | 5 };
+    bundle(qts, 0x500, 0x11, NOP, NOP, branch(0));
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
+        qtest_writeq(qts, LOCAL + IPI_INT, refused[i]);
+        assert_unmodelled(qts);
+    }
+    qtest_writeq(qts, LOCAL + IPI_INT, send | 5);
+    for (unsigned i = 0; i < 500 && !cpu1_parked(qts); i++) {
+        g_usleep(10000);
+    }
+    g_assert_true(cpu1_parked(qts));
+    g_assert_null(qtest_qmp_event_ref(qts, "GUEST_PANICKED"));
+    g_assert_null(qtest_qmp_event_ref(qts, "SHUTDOWN"));
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -1740,6 +1772,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/ii/llp-status-follows-the-xio-peer",
                    test_llp_status_follows_the_xio_peer);
     qtest_add_func("/sgi-shub/two-processors", test_two_processors);
+    qtest_add_func("/sgi-shub/ipi-init-parks", test_ipi_init_parks);
     qtest_add_func("/sgi-shub/uart/ier-rearm", test_uart_ier_rearm);
     qtest_add_func("/sgi-shub/uart/event-bit-20", test_uart_event_bit_20);
     qtest_add_func("/sgi-shub/uart/ier-rearm-skips-the-divisor-latch",
