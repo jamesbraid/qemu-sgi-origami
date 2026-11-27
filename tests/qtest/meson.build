@@ -162,6 +162,9 @@ slow_qtests = {
   'sn0-origin2000-kona-config-test': 120,
   # Three times its slowest CI full-run duration.
   'sn0-origin2000-kona-context-test': 760,
+  # The compose tests wait out held composes in wall time: 37 s alone at
+  # load average 200, and over 60 s on a CI runner; 120 keeps three times that.
+  'sn0-origin2000-kona-gvo-test': 120,
   # 376.6 s alone at load average 94, 2026-10-24 (302 s on a quiet host);
   # three times the loaded figure, rounded up.
   'sn0-origin2000-kona-pixel-test': 1140,
@@ -1153,6 +1156,7 @@ if host_os == 'darwin'
                            modules: ['IOSurface', 'CoreFoundation'])
   foreach t : ['display-shm-test', 'display-shm-machine-test',
                'sn0-origin2000-kona-scanout-test',
+               'sn0-origin2000-kona-gvo-test',
                'sn1-odyssey-test', 'sgi-odyssey-lend-test',
                'sgi-kona-lend-test', 'sgi-mgras-lend-test']
     qtests += {t: [mach_viewer]}

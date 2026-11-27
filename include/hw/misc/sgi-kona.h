@@ -53,6 +53,9 @@ typedef struct SGIKonaHead {
     uint32_t *wide_frame;       /* the 10-bit frame a tap asked for */
     size_t wide_cap;            /* pixels */
     bool wide_stale;            /* the CPU frame changed since the wide one */
+    bool wide_fresh;            /* a compose off the main loop made it */
+    struct KonaCompose *compose; /* that compose, until its done has run */
+    uint32_t late_first, late_end; /* rows marked while it was out */
 } SGIKonaHead;
 
 struct SGIKonaState {
@@ -135,6 +138,8 @@ struct SGIKonaState {
     uint64_t cpu_frames;        /* CPU scan-outs (x-test-cpu-frames) */
     uint64_t wide_frames;       /* wide scan-outs (x-test-wide-frames) */
     uint64_t test_composed_rows;
+    uint32_t test_compose_delay_ms;
+    uint32_t test_compose_reads;  /* composes past their read: qatomic */
 
     /* The GVO board of a display=dg5-2-gvo pipe, and the tap on its head. */
     struct SGIKonaGvoState *gvo;

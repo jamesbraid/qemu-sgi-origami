@@ -23,6 +23,8 @@
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-kona.h"
 #include "hw/misc/sgi-kona-gvo.h"
+#include "qemu/aio-wait.h"
+#include "block/thread-pool.h"
 #include "sgi_kona.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -56,6 +58,8 @@
 #define KONA_HELD_WAIT_NS (100 * SCALE_US)
 /* The GVO channel's video output chip id, which names it in a request. */
 #define KONA_GVO_VOC_ID 0xc6
+/* The GVO's control register, which forms the low bits of its output. */
+#define KONA_GVO_CONTROL 0xc006
 
 /* The engine has stopped: say why once, and stop the machine. */
 static void kona_fault(SGIKonaState *s, const char *why)
@@ -188,6 +192,12 @@ static void kona_drain(SGIKonaState *s)
 static void kona_rows_dirty(SGIKonaHead *head, int first, int count)
 {
     head->wide_stale = true;
+    head->wide_fresh = false;
+    /* A compose out misses them, and its resolve clears them: mark again. */
+    if (head->compose && count > 0) {
+        head->late_first = MIN(head->late_first, (uint32_t)MAX(first, 0));
+        head->late_end = MAX(head->late_end, (uint32_t)MAX(first + count, 0));
+    }
     sgi_scanout_invalidate(&head->scanout, first, count);
 }
 
@@ -750,55 +760,87 @@ static bool kona_busy(SGIKonaState *s)
     return idle.state != IRIS_ENGINE_IDLE;
 }
 
+/* x-test-compose-delay-ms, after a read, so a test can draw behind it. */
+static void kona_test_delay(SGIKonaState *s)
+{
+    if (s->test_compose_delay_ms) {
+        g_usleep(s->test_compose_delay_ms * 1000);
+    }
+}
+
+/* The compose itself, on any thread: rows of the head's picture into frame. */
+static int kona_scan_rows(SGIKonaHead *head, IrisKonaScan *scan,
+                          uint32_t first, uint32_t end, uint32_t *frame,
+                          size_t cap, uint32_t *w, uint32_t *h)
+{
+    int64_t t0 = get_clock();
+    int r;
+
+    r = sgi_kona_scan_rows(scan, head->index, first, end, frame, cap, w, h);
+    qatomic_inc(&head->kona->test_compose_reads);
+    kona_test_delay(head->kona);
+    trace_sgi_kona_compose(head->index, "rows", first, end,
+                           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                           get_clock() - t0);
+    return r;
+}
+
 /* Rows of the head's picture into its frame, the big lock let go meanwhile. */
 static int kona_scan(SGIKonaHead *head, IrisKonaScan *scan, uint32_t first,
                      uint32_t end, uint32_t *w, uint32_t *h)
 {
-    SGIKonaState *s = head->kona;
-    uint32_t *frame = head->frame;
-    size_t cap = head->frame_cap;
     bool locked = bql_locked();
     int r;
 
     if (locked) {
         bql_unlock();
     }
-    r = sgi_kona_scan_rows(scan, head->index, first, end, frame, cap, w, h);
+    r = kona_scan_rows(head, scan, first, end, head->frame, head->frame_cap,
+                       w, h);
     if (locked) {
         bql_lock();
     }
-    s->test_composed_rows += end - first;
+    head->kona->test_composed_rows += end - first;
     return r;
 }
 
-/* Compose the rows marked since the last update; the scan-out resolves them. */
-static void kona_pre_update(void *opaque)
+/*
+ * The marked rows' span and a scan source, or NULL: nothing to compose. With
+ * wide, the GVO tap's 10-bit frame counts as something when it is stale.
+ */
+static IrisKonaScan *kona_compose_begin(SGIKonaHead *head, bool *wide,
+                                        unsigned long *first,
+                                        unsigned long *end)
 {
-    SGIKonaHead *head = opaque;
     SGIKonaState *s = head->kona;
-    unsigned long first, end;
+    unsigned long lines = head->scanout.mode.height;
     IrisKonaScan *scan;
-    uint32_t w = 0, h = 0;
-    int r;
 
     if (!s->engine) {
-        return;
+        return NULL;
     }
     kona_poll_damage(s);
-    if (!head->scanout.dirty) {
-        return;
+    *wide = *wide && s->gvo_tap_head == (int)head->index && head->wide_stale;
+    *first = head->scanout.dirty ? find_first_bit(head->scanout.dirty, lines)
+                                 : lines;
+    if (*first >= lines && !*wide) {
+        return NULL;
     }
-    first = find_first_bit(head->scanout.dirty, head->scanout.mode.height);
-    if (first >= head->scanout.mode.height) {
-        return;
-    }
-    end = find_last_bit(head->scanout.dirty, head->scanout.mode.height) + 1;
+    *end = *first < lines ? find_last_bit(head->scanout.dirty, lines) + 1
+                          : *first;
     scan = sgi_kona_scan_begin(s->engine);
     if (!scan) {
         kona_check_fault(s);
-        return;
     }
-    r = kona_scan(head, scan, first, end, &w, &h);
+    return scan;
+}
+
+/* After the rows: another size composes the whole picture, then it shows. */
+static void kona_compose_end(SGIKonaHead *head, IrisKonaScan *scan, int r,
+                             uint32_t w, uint32_t h, bool rows)
+{
+    SGIKonaState *s = head->kona;
+
     if (w && h && (r == IRIS_ENGINE_ERROR || w != head->frame_width ||
                    h != head->frame_height)) {
         /* Another size: the whole picture, in a buffer that holds it. */
@@ -808,9 +850,10 @@ static void kona_pre_update(void *opaque)
             head->frame = g_new0(uint32_t, head->frame_cap);
         }
         r = kona_scan(head, scan, 0, h, &w, &h);
+        rows = true;
     }
     sgi_kona_scan_end(scan);
-    if (r != IRIS_ENGINE_OK || !w || !h || !head->frame_width) {
+    if (r != IRIS_ENGINE_OK || !w || !h || !head->frame_width || !rows) {
         /* No picture, or a processor blanked the head meanwhile. */
         return;
     }
@@ -818,6 +861,192 @@ static void kona_pre_update(void *opaque)
     kona_set_size(head, w, h);
     s->cpu_frames++;
     trace_sgi_kona_scanout("cpu", head->frame_width, head->frame_height);
+}
+
+/* A head's compose on a pool thread, until its done has run. */
+typedef struct KonaCompose {
+    SGIKonaHead *head;
+    IrisKonaScan *scan;
+    uint32_t first, end, w, h;
+    uint32_t *frame;
+    size_t cap;
+    int r;
+    bool wide;                  /* the GVO tap's 10-bit frame too */
+    uint32_t control;           /* the GVO's control register for it */
+    uint32_t *wide_frame;
+    size_t wide_cap;
+    uint32_t ww, wh;
+    int wr;
+    bool claimed;               /* a thread has taken the compose to run */
+    bool finished;              /* a pre_update took the result already */
+    QemuEvent ran;
+    void (*done)(void *opaque);
+    void *done_opaque;
+} KonaCompose;
+
+static void kona_compose_finish(KonaCompose *c)
+{
+    SGIKonaHead *head = c->head;
+
+    c->finished = true;
+    head->kona->test_composed_rows += c->end - c->first;
+    kona_compose_end(head, c->scan, c->r, c->w, c->h, c->end > c->first);
+    if (!c->wide) {
+        return;
+    }
+    if (c->wr == IRIS_ENGINE_OK && c->ww == head->frame_width &&
+        c->wh == head->frame_height) {
+        head->wide_fresh = true;
+        head->kona->wide_frames++;
+    } else {
+        head->wide_stale = true;
+    }
+}
+
+/* The compose, on whichever thread claims it first. */
+static void kona_compose_run(KonaCompose *c)
+{
+    if (qatomic_xchg(&c->claimed, true)) {
+        return;
+    }
+    c->r = kona_scan_rows(c->head, c->scan, c->first, c->end, c->frame, c->cap,
+                          &c->w, &c->h);
+    if (c->wide) {
+        int64_t t0 = get_clock();
+
+        c->wr = sgi_kona_scan_wide(c->scan, c->head->index, c->control,
+                                   c->wide_frame, c->wide_cap, &c->ww, &c->wh);
+        kona_test_delay(c->head->kona);
+        trace_sgi_kona_compose(c->head->index, "wide", 0, c->wh,
+                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                               get_clock() - t0);
+    }
+    qemu_event_set(&c->ran);
+}
+
+static int kona_compose_job(void *opaque)
+{
+    kona_compose_run(opaque);
+    return 0;
+}
+
+/*
+ * An update that composes here takes the one on a pool thread first, and
+ * runs it itself if no pool thread has started it (one may need the loop).
+ */
+static bool kona_compose_wait(SGIKonaHead *head)
+{
+    KonaCompose *c = head->compose;
+
+    if (c && !c->finished) {
+        bool locked = bql_locked();
+
+        if (locked) {
+            bql_unlock();
+        }
+        kona_compose_run(c);
+        if (locked) {
+            bql_lock();
+        }
+        qemu_event_wait(&c->ran);
+        kona_compose_finish(c);
+    }
+    return c;
+}
+
+static void kona_compose_done(void *opaque, int ret)
+{
+    KonaCompose *c = opaque;
+    SGIKonaHead *head = c->head;
+    uint32_t first, end;
+
+    if (!c->finished) {
+        kona_compose_finish(c);
+    }
+    head->compose = NULL;
+    /* Taken first: done() may start the next compose, which resets them. */
+    first = head->late_first;
+    end = head->late_end;
+    c->done(c->done_opaque);
+    if (end > first) {
+        kona_rows_dirty(head, first, end - first);
+    }
+    qemu_event_destroy(&c->ran);
+    g_free(c);
+}
+
+/* pre_update on a pool thread, so no timer waits for the compose. */
+static bool kona_pre_update_async(void *opaque, void (*done)(void *),
+                                  void *done_opaque)
+{
+    SGIKonaHead *head = opaque;
+    SGIKonaState *s = head->kona;
+    unsigned long first, end;
+    IrisKonaScan *scan;
+    KonaCompose *c;
+    bool wide = head->scanout.tap_due;
+    uint32_t control = 0;
+
+    if (head->compose) {
+        return false;
+    }
+    scan = kona_compose_begin(head, &wide, &first, &end);
+    if (!scan) {
+        return false;
+    }
+    if (wide) {
+        if (head->wide_cap < head->frame_cap) {
+            g_free(head->wide_frame);
+            head->wide_cap = head->frame_cap;
+            head->wide_frame = g_new0(uint32_t, head->wide_cap);
+        }
+        sgi_kona_gvo_bus_read(s->gvo, KONA_GVO_CONTROL, &control);
+        head->wide_stale = false;
+    }
+    c = g_new0(KonaCompose, 1);
+    *c = (KonaCompose) {
+        .head = head, .scan = scan, .first = first, .end = end,
+        .frame = head->frame, .cap = head->frame_cap,
+        .wide = wide, .control = control,
+        .wide_frame = head->wide_frame, .wide_cap = head->wide_cap,
+        .done = done, .done_opaque = done_opaque,
+    };
+    qemu_event_init(&c->ran, false);
+    head->late_first = UINT32_MAX;
+    head->late_end = 0;
+    head->compose = c;
+    thread_pool_submit_aio(kona_compose_job, c, kona_compose_done, c);
+    return true;
+}
+
+/* Compose the rows marked since the last update; the scan-out resolves them. */
+static void kona_pre_update(void *opaque)
+{
+    SGIKonaHead *head = opaque;
+    unsigned long first, end;
+    IrisKonaScan *scan;
+    uint32_t w = 0, h = 0;
+    bool wide = false, waited;
+    int r;
+
+    waited = kona_compose_wait(head);
+    scan = kona_compose_begin(head, &wide, &first, &end);
+    if (!scan) {
+        return;
+    }
+    if (waited) {
+        /* Its rows stay marked until the resolve: compose only later marks. */
+        first = MAX(first, head->late_first);
+        end = MIN(end, head->late_end);
+        head->late_first = UINT32_MAX;
+        head->late_end = 0;
+        if (first >= end) {
+            sgi_kona_scan_end(scan);
+            return;
+        }
+    }
+    r = kona_scan(head, scan, first, end, &w, &h);
+    kona_compose_end(head, scan, r, w, h, true);
 }
 
 /* Before a GPU sample of head 0: make the CPU frame if cpu; mark the lent one if gpu. */
@@ -923,7 +1152,8 @@ static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
     uint32_t w = 0, h = 0;
 
     /* Only a frame that changed since the last one is composed again. */
-    if (y == 0 && s->engine && (head->wide_stale || !head->wide_frame)) {
+    if (y == 0 && s->engine && !head->wide_fresh &&
+        (head->wide_stale || !head->wide_frame)) {
         if (head->wide_cap < head->frame_cap) {
             g_free(head->wide_frame);
             head->wide_cap = head->frame_cap;
@@ -931,8 +1161,12 @@ static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
         }
         iris_engine_scanout10(s->engine, head->index, head->wide_frame,
                               head->frame_cap, &w, &h);
+        kona_test_delay(s);
         head->wide_stale = false;
         s->wide_frames++;
+    }
+    if (y == 0) {
+        head->wide_fresh = false;
     }
     if (y < head->frame_height && head->wide_frame) {
         memcpy(dst, &head->wide_frame[(size_t)y * head->frame_width],
@@ -950,6 +1184,9 @@ static void kona_publish(void *opaque, const SGICompletion *c)
 static const SGIHeadOps kona_head_ops = {
     .publish = kona_publish,
     .pre_update = kona_pre_update,
+    .pre_update_async = kona_pre_update_async,
+    .async_console = true,
+    .async_tap = true,
     .resolve_row = kona_resolve_row,
     .resolve_row10 = kona_resolve_row10,
     .retrace = kona_retrace,
@@ -1368,11 +1605,23 @@ static void kona_realize(DeviceState *dev, Error **errp)
     kona_pump(s);
 }
 
+static bool kona_composing(SGIKonaState *s)
+{
+    for (unsigned i = 0; i < s->live_heads; i++) {
+        if (s->heads[i].compose) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void kona_unrealize(DeviceState *dev)
 {
     SGIKonaClass *kc = SGI_KONA_GET_CLASS(dev);
     SGIKonaState *s = SGI_KONA(dev);
 
+    /* A compose on a pool thread still holds a frame and calls back. */
+    AIO_WAIT_WHILE_UNLOCKED(NULL, kona_composing(s));
     if (s->vm_state) {
         qemu_del_vm_change_state_handler(s->vm_state);
         s->vm_state = NULL;
@@ -1551,6 +1800,8 @@ static void kona_test_get_display_pixel(Object *obj, Visitor *v,
         }
         kona_rows_dirty(&s->heads[0], 0, scanout->mode.height);
         qemu_console_hw_update(scanout->con);
+        /* The update returns before a compose on a pool thread has landed. */
+        AIO_WAIT_WHILE_UNLOCKED(NULL, s->heads[0].compose != NULL);
         if (scanout->frame && s->test_pixel_x < scanout->mode.width &&
             s->test_pixel_y < scanout->mode.height) {
             value = scanout->frame[s->test_pixel_y * scanout->mode.width +
@@ -1645,6 +1896,12 @@ static void kona_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-composed-rows",
                                    &s->test_composed_rows, OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "x-test-compose-delay-ms",
+                                   &s->test_compose_delay_ms,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "x-test-compose-reads",
+                                   &s->test_compose_reads,
+                                   OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-test-lent-frames", "uint64", NULL,
                         kona_test_get_lent, NULL, NULL, NULL);
     object_property_add(obj, "x-test-display-pixel", "uint32", NULL,

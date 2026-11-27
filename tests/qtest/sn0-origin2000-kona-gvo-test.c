@@ -9,6 +9,7 @@
 #include "qemu/bswap.h"
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
+#include "display-shm-viewer.h"
 
 #define REG_KICK            KONA_REG(0xc00108)
 #define REG_COMMAND         KONA_REG(0xc10000)
@@ -92,17 +93,17 @@ static void bus_write(QTestState *s, uint32_t addr, uint32_t value)
 }
 
 /*
- * A red box over the managed area; its fill rule leaves the left column and
- * top line black.
+ * A box of red level red over the managed area; its fill rule leaves the
+ * left column and top line black.
  */
-static void draw_red_box(QTestState *s)
+static void draw_box(QTestState *s, uint32_t red)
 {
-    static const struct {
+    const struct {
         uint32_t selector;
         uint32_t args[4];
         unsigned argc;
     } steps[] = {
-        { 0x3, { 6, 0xff << 2, 0, 0 }, 4 },
+        { 0x3, { 6, red << 2, 0, 0 }, 4 },
         { 0x2, { 6 }, 1 },
         { 0x5, { 0, 0, 1279, 1022 }, 4 },
     };
@@ -305,11 +306,14 @@ static void test_video_out(void)
     load_format(s, 0, 1280, 1024, 60, 1);
     load_format(s, GVO_ID, 720, 486, 30, 2);
     resize(s, GVO_ID, 0, 1023, 720, 486);
-    draw_red_box(s);
+    draw_box(s, 0xff);
     qtest_clock_step(s, 200 * 1000 * 1000);
-    /* The writer thread is real time: wait until it has what was sent. */
+    /* Frames go out as their composes land, then the writer is real time. */
+    for (int i = 0; i < 3000 && qom_int(s, GVO_QOM_PATH, "frames") < 5; i++) {
+        g_usleep(10000);
+    }
     sent = qom_int(s, GVO_QOM_PATH, "frames");
-    for (int i = 0; i < 500 &&
+    for (int i = 0; i < 3000 &&
          qom_int(s, SINK_QOM_PATH, "written") +
          qom_int(s, SINK_QOM_PATH, "dropped") < sent; i++) {
         g_usleep(10000);
@@ -340,6 +344,230 @@ static void test_video_out(void)
     g_assert_cmpuint(sample((const uint8_t *)frame + 720 * 486 * 2 +
                             360 * 486 * 2 + (360 + 1) * 2), ==, 960);
     g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+static void set_delay(QTestState *s, unsigned ms)
+{
+    qtest_qmp_assert_success(s, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': %s, 'property': "
+                             "'x-test-compose-delay-ms', 'value': %u}}",
+                             KONA_QOM_PATH, ms);
+}
+
+static void wait_frames(QTestState *s, int64_t n)
+{
+    for (int i = 0; i < 3000 && qom_int(s, GVO_QOM_PATH, "frames") < n; i++) {
+        g_usleep(10000);
+    }
+}
+
+static QTestState *start_gvo_with(const char *path, const char *extra)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-device sgi-video-file-sink,id=rec,path=%s %s " PIPE_ARGS(
+            "dg5-2-gvo", ",\"video-sink\":\"rec\""), path, extra);
+    QTestState *s = qtest_init(args);
+
+    register_return_page(s, RETURN_PAGE);
+    video_send(s, REQ_VIDEO_INIT, (uint32_t[]){ 0 }, 1);
+    load_format(s, 0, 1280, 1024, 60, 1);
+    load_format(s, GVO_ID, 720, 486, 30, 2);
+    resize(s, GVO_ID, 0, 1023, 720, 486);
+    draw_box(s, 0xff);
+    qtest_clock_step(s, 100 * 1000 * 1000);
+    return s;
+}
+
+/* Step a millisecond at a time to a GVO frame start. */
+static void align_to_frame(QTestState *s)
+{
+    int64_t sent = qom_int(s, GVO_QOM_PATH, "frames");
+
+    for (int i = 0; i < 40; i++) {
+        qtest_clock_step(s, 1000 * 1000);
+        for (int j = 0; j < 200; j++) {
+            if (qom_int(s, GVO_QOM_PATH, "frames") > sent) {
+                return;
+            }
+            g_usleep(1000);
+        }
+    }
+    g_assert_not_reached();
+}
+
+/* Wait until a compose has read the store since `before` reads. */
+static void wait_compose_read(QTestState *s, int64_t before)
+{
+    for (int i = 0; i < 3000 &&
+         qom_int(s, KONA_QOM_PATH, "x-test-compose-reads") <= before; i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmpint(qom_int(s, KONA_QOM_PATH, "x-test-compose-reads"), >,
+                    before);
+}
+
+/* The GVO head's red level at the box's centre, from a screendump. */
+static unsigned gvo_head_red(QTestState *s, const char *dump)
+{
+    g_autofree char *data = NULL;
+    size_t hdr = strlen("P6\n720 486\n255\n");
+    gsize len;
+
+    kona_fence_at(s, KONA_QOM_PATH);
+    qtest_qmp_assert_success(s, "{'execute': 'screendump', 'arguments': "
+                             "{'filename': %s, 'device': 'kona0', 'head': 1}}",
+                             dump);
+    g_assert_true(g_file_get_contents(dump, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, hdr + 720 * 486 * 3);
+    g_unlink(dump);
+    return (uint8_t)data[hdr + (243 * 720 + 360) * 3];
+}
+
+/*
+ * The tap's compose, made slow, runs off the main loop: a clock step over
+ * one frame returns while it is out, and the frame reaches the sink after.
+ */
+static void test_slow_compose_holds_no_retrace(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-kona-gvo-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "gvo.y4m", NULL);
+    QTestState *s = start_gvo_with(path, "");
+    int64_t sent, t0;
+
+    align_to_frame(s);
+    sent = qom_int(s, GVO_QOM_PATH, "frames");
+    set_delay(s, 1000);
+    draw_box(s, 0x80);
+    t0 = g_get_monotonic_time();
+    qtest_clock_step(s, 34 * 1000 * 1000);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 800000);
+    wait_frames(s, sent + 1);
+    g_assert_cmpint(qom_int(s, GVO_QOM_PATH, "frames"), ==, sent + 1);
+    qtest_quit(s);
+    g_unlink(path);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/*
+ * Rows drawn behind a slow viewer compose of the GVO head, with a tap frame
+ * due behind it that starts as the compose lands, are composed again.
+ */
+static void test_draw_behind_compose_reaches_gvo_head(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-kona-gvo-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "gvo.y4m", NULL);
+    g_autofree char *dump = g_build_filename(dir, "head1.ppm", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *dshm = g_strdup_printf(
+        "-device display-shm,path=%s,x-test=on", sock);
+    QTestState *s = start_gvo_with(path, dshm);
+    Viewer *v = v_open(sock, (VOpts) { .credit = 1, .test = true });
+    int64_t reads, sent;
+
+    align_to_frame(s);
+    draw_box(s, 0x40);
+    kona_fence_at(s, KONA_QOM_PATH);
+    set_delay(s, 2000);
+    reads = qom_int(s, KONA_QOM_PATH, "x-test-compose-reads");
+    v_request(v, 1, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    wait_compose_read(s, reads);
+    draw_box(s, 0x80);
+    kona_fence_at(s, KONA_QOM_PATH);
+    sent = qom_int(s, GVO_QOM_PATH, "frames");
+    /* A GVO frame start, and head 0 retraces that take the draw's marks. */
+    qtest_clock_step(s, 34 * 1000 * 1000);
+    wait_frames(s, sent + 1);
+    set_delay(s, 0);
+    g_assert_cmphex(gvo_head_red(s, dump), ==, 0x80);
+    v_close(v);
+    qtest_quit(s);
+    g_unlink(path);
+    g_unlink(sock);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/*
+ * The GVO tap's 10-bit frame is composed off the main loop too: with the
+ * wide compose made slow, no QMP round trip waits for it.
+ */
+static void test_wide_compose_holds_no_retrace(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-kona-gvo-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "gvo.y4m", NULL);
+    QTestState *s = start_gvo_with(path, "");
+    int64_t sent, longest = 0;
+
+    align_to_frame(s);
+    sent = qom_int(s, GVO_QOM_PATH, "frames");
+    set_delay(s, 3000);
+    draw_box(s, 0x80);
+    kona_fence_at(s, KONA_QOM_PATH);
+    qtest_clock_step(s, 34 * 1000 * 1000);
+    for (int i = 0; i < 3000; i++) {
+        int64_t t0 = g_get_monotonic_time();
+        bool out = qom_int(s, GVO_QOM_PATH, "frames") > sent;
+
+        longest = MAX(longest, g_get_monotonic_time() - t0);
+        if (out) {
+            break;
+        }
+        g_usleep(10000);
+    }
+    g_assert_cmpint(qom_int(s, GVO_QOM_PATH, "frames"), ==, sent + 1);
+    g_assert_cmpint(longest, <, 2000000);
+    set_delay(s, 0);
+    qtest_quit(s);
+    g_unlink(path);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* A console compose of the GVO head makes no 10-bit frame; a tap frame does. */
+static void test_wide_frame_only_for_the_tap(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-kona-gvo-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "gvo.y4m", NULL);
+    g_autofree char *dump = g_build_filename(dir, "head1.ppm", NULL);
+    QTestState *s = start_gvo_with(path, "");
+    int64_t wide, sent;
+
+    align_to_frame(s);
+    wide = qom_int(s, KONA_QOM_PATH, "x-test-wide-frames");
+    draw_box(s, 0x80);
+    g_assert_cmphex(gvo_head_red(s, dump), ==, 0x80);
+    g_assert_cmpint(qom_int(s, KONA_QOM_PATH, "x-test-wide-frames"), ==, wide);
+    sent = qom_int(s, GVO_QOM_PATH, "frames");
+    qtest_clock_step(s, 34 * 1000 * 1000);
+    wait_frames(s, sent + 1);
+    g_assert_cmpint(qom_int(s, KONA_QOM_PATH, "x-test-wide-frames"), ==,
+                    wide + 1);
+    qtest_quit(s);
+    g_unlink(path);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/*
+ * Two GVO frames due behind one slow compose both reach the sink: the
+ * first goes out before the second is taken.
+ */
+static void test_two_frames_behind_one_compose(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-kona-gvo-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "gvo.y4m", NULL);
+    QTestState *s = start_gvo_with(path, "");
+    int64_t sent;
+
+    g_usleep(200000);
+    sent = qom_int(s, GVO_QOM_PATH, "frames");
+    set_delay(s, 500);
+    draw_box(s, 0x80);
+    /* Two frame periods at 30 Hz: exactly two frame starts. */
+    qtest_clock_step(s, 66666667);
+    wait_frames(s, sent + 2);
+    g_usleep(700000);
+    g_assert_cmpint(qom_int(s, GVO_QOM_PATH, "frames"), ==, sent + 2);
+    qtest_quit(s);
+    g_unlink(path);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
@@ -428,6 +656,16 @@ int main(int argc, char **argv)
                    test_no_channel_without_probe);
     qtest_add_func("sn0/origin2000/kona-gvo/video-out", test_video_out);
     qtest_add_func("sn0/origin2000/kona-gvo/missing-sink", test_missing_sink);
+    qtest_add_func("sn0/origin2000/kona-gvo/draw-behind-compose",
+                   test_draw_behind_compose_reaches_gvo_head);
+    qtest_add_func("sn0/origin2000/kona-gvo/wide-compose-holds-no-retrace",
+                   test_wide_compose_holds_no_retrace);
+    qtest_add_func("sn0/origin2000/kona-gvo/wide-frame-only-for-the-tap",
+                   test_wide_frame_only_for_the_tap);
+    qtest_add_func("sn0/origin2000/kona-gvo/two-frames-behind-one-compose",
+                   test_two_frames_behind_one_compose);
+    qtest_add_func("sn0/origin2000/kona-gvo/slow-compose-holds-no-retrace",
+                   test_slow_compose_holds_no_retrace);
     qtest_add_func("sn0/origin2000/kona-gvo/sink-needs-the-gvo",
                    test_sink_needs_the_gvo);
     qtest_add_func("sn0/origin2000/kona-gvo/migration", test_migration);
