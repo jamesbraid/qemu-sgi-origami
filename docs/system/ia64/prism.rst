@@ -28,7 +28,7 @@ Sources
   what it calls "Rackmount" is *inferred*). That makes the node chip the
   SHub 1 of :ref:`sgi-shub`, and the image the one the Altix 350 runs.
 - chips ``devices/tio/prom-access-shub1.md`` at ``66230170`` (SAL 5.04, not
-  independently reviewed; later chips revisions no longer hold the file): what
+  independently reviewed): what
   the PROM reads and writes on a TIO and a TIOCA, as the TIO and TIOCA pages
   (:ref:`sgi-tio`, :ref:`sgi-tioca`) take it.
 - The Prism user's guide (007-4701-003, printed pp. 28 to 43 and Tables 3-1
@@ -49,7 +49,7 @@ builds two modules:
   card, as the Altix 350's riser (:ref:`altix350`). The IO9 is the optional
   card of the guide (007-4701-003 printed p. 31, *established*); the standard
   IO10 has no model;
-- the XG2N graphics module: node 1 (a SHub 1 with no processors, 2 GiB), its
+- the XG2N graphics module: node 1 (a SHub 1 and two processors, 2 GiB), its
   L1, and one TIO on the node's NI1 with one TIOCA on corelet 2 and no card
   on the TIOCA's bus. Corelets 0, 1 and 3 hold nothing and read as the TIO
   models them (:ref:`sgi-tio`).
@@ -79,7 +79,7 @@ The machine refuses:
 - a missing ``l1-type-code``, and any value but 108, 94 and 98 (below);
 - ``nodes`` other than 2 and any topology but ``prism-power``;
 - any ``-m`` other than 4 GiB (2 GiB a node, an *approximation*) and any
-  ``-smp`` other than 2, both processors being on node 0;
+  ``-smp`` other than 4, two processors on each node;
 - ``-numa``, with the generic message of a machine that has no NUMA support,
   and direct kernel loading;
 - ``-bios``, as the multi-node Altix machines do: bind ``node0-flash`` and
@@ -91,12 +91,19 @@ The machine refuses:
 is ``madison-1600-3m`` as on the Altix machines (*approximation*: the
 processors Prism modules shipped with are *unknown*).
 
-The XG2N node has no processors: the guide lists an XG2N with 0 or 2
-processors (007-4701-003 printed p. 32, PDF p. 54, *established* as
-printed). The PROM printed that it was
-initializing a headless node (*observed* in run 1 below), so it has a path for
-a node with none. Whether the module needs two to boot is *unknown*; the runs
-below do not say.
+Each node holds two processors. The guide prints the XG2N's node board with
+zero or two processors, and a base module with an XG2N alone as holding at
+most 4 processors and 48 GB (007-4701-003 printed p. 32, PDF p. 54). Its Table
+3-1 (printed p. 60, PDF p. 82) is the table for Power Systems, the ring
+topology, with 4 to 8 processors, so the 4-processor minimum is the Power
+System's: Team Systems are Table 3-2. The pages were read directly in the PDF,
+and the printed content is *established*. That the XG2N of the smallest build
+holds two is *inferred* from those; both printed counts are possible, and
+which shipped is *unknown*. Two were chosen because with none the PROM printed
+that it was initializing a headless node and then took a bus error on a store
+in runs 1 and 4, and that exit did not recur with two in run 5. Why the store
+vanished is not *established*: run 5 changed nothing else, but it is one run.
+The count is an *approximation*.
 
 The machine builds its topology itself and does not read the catalogue, as
 the Altix 4700 does. Its flash stores are not checked against a catalogue
@@ -152,11 +159,13 @@ The Prism has no catalogue entry, so the launcher cannot start it.
 Model runs
 ----------
 
-Four runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, on builds
-with ``l1-type-code=108``, ``-smp 2`` and ``-m 4096``, with the two flash
-stores built for two Altix 350 modules, as the functional test
-:ref:`below <prism-functional>` does. They differ in what the TIO answers, and
-run 4 also in the XG2N's L1. None reached ``Shell>``. Each ended itself on a
+Five runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, in this
+order: runs 1 to 4 on builds with ``l1-type-code=108``, ``-smp 2`` and ``-m
+4096`` (the XG2N node had no processors), run 5 with ``-smp 4``, with the two
+flash stores built for two Altix 350 modules, as the functional test
+:ref:`below <prism-functional>` does. Runs 1 to 3 differ in what the TIO
+answers, and run 4 also in the XG2N's L1. None reached ``Shell>``. Runs 1 to 4
+each ended itself on a
 bus error on an 8-byte store of the PROM's, which the model logs after
 "firmware fatal-error exit: PAL reported a fault" (in a model run): to physical
 ``0x8920000000`` in runs 1 and 4 and ``0x920000000`` in runs 2 and 3, for a
@@ -265,7 +274,25 @@ iochipset and the headless-node line. Runs 2 and 3, with the TIO answering,
 got less far and printed neither. Run 4, with the word link and the L1's second
 link, printed "Found 3 objects" with one iochipset, then the headless-node
 line, which is as far as run 1 went, with one iochipset counted for the first
-time. No run reached ``Shell>``.
+time. Run 5, with two processors on the XG2N node, printed no headless-node
+line and did not take that bus error (below). No run reached ``Shell>``.
+
+Run 5 changed one thing against run 4: the XG2N node's processor count, 0 to 2
+(the machine's minimum, maximum and default ``-smp`` moved from 2 to 4 with
+it), in one run. It printed "Found 3 objects (2 chipsets, 0 routers, 1
+iochipsets) in 43747 usec" and "Waiting for peers to complete discovery....
+DONE", and no "Initializing headless node" line. QEMU ended itself after 18
+seconds, without ``Shell>``. The run's first unsupported access, and its only
+TIO one, is ``sgi-tio: unsupported read at 0x950031500 size 8 value 0x0:
+register not modelled``, followed by ``ia64: bus error on load of 8 bytes at
+0x8000004950031500 (physical 0x4950031500) ip=0x00000000ffa0e140``
+(in a model run); a second start under gdb put the read at CPU 0, ip ``0xffa0e140``,
+through the SHub's remote access path (in a model run, bundle granularity). The
+TIO answered the lock read 34745 times (once in run 4). Node 1's console file
+stayed empty, which says nothing for the reason above. What the register at
+``0x950031500`` is, why the earlier store vanished with two processors, and
+whether the XG2N's NASID 2 window plays a part were not tested and are
+*unknown*.
 
 .. _prism-functional:
 

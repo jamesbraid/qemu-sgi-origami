@@ -50,7 +50,8 @@ static QTestState *prism_start(unsigned code, const char *extra)
 {
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u.txt", tmp_dir, log_serial++);
-    return qtest_initf("-machine prism,l1-type-code=%u -m 4096 -smp 2 "
+    /* No -smp: the default must already be the four processors. */
+    return qtest_initf("-machine prism,l1-type-code=%u -m 4096 "
                        "-d unimp,guest_errors -D %s %s", code, log_path,
                        extra ? extra : "");
 }
@@ -224,10 +225,14 @@ static void test_children_and_processors(void)
     g_assert_true(has_child(machine, "pic"));
     /* Node 0 to the XG2N node, and the XG2N node to the TIO: no third. */
     g_assert_cmpuint(count_cables(machine), ==, 2);
-    /* The two processors are the base module's; the XG2N node has none. */
+    /* Two processors on each node, and the XG2N's L1 counts its own. */
     g_assert_true(has_child(base, "cpu0"));
     g_assert_true(has_child(base, "cpu1"));
-    g_assert_false(has_child(xg2n, "cpu0"));
+    g_assert_false(has_child(base, "cpu2"));
+    g_assert_true(has_child(xg2n, "cpu0"));
+    g_assert_true(has_child(xg2n, "cpu1"));
+    g_assert_false(has_child(xg2n, "cpu2"));
+    g_assert_cmpint(qom_get_int(qts, "/machine/node1-l1", "cpus"), ==, 2);
     qtest_quit(qts);
 }
 
@@ -424,10 +429,10 @@ static void test_refusals(void)
                          "topology 'prism-team' is not supported");
     expect_startup_error("prism,l1-type-code=108", "-m 2G",
                          "prism: the machine requires exactly 4 GiB RAM");
-    expect_startup_error("prism,l1-type-code=108", "-smp 4",
-                         "Invalid SMP CPUs 4");
-    expect_startup_error("prism,l1-type-code=108", "-smp 1",
-                         "Invalid SMP CPUs 1");
+    expect_startup_error("prism,l1-type-code=108", "-smp 2",
+                         "Invalid SMP CPUs 2");
+    expect_startup_error("prism,l1-type-code=108", "-smp 8",
+                         "Invalid SMP CPUs 8");
     expect_startup_error("prism,l1-type-code=108",
                          "-numa node,nodeid=0",
                          "NUMA is not supported by this machine-type");

@@ -1,8 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * SGI Prism: a test configuration of a base compute module with the IO9 and a
- * headless XG2N module whose TIO carries one TIOCA on an empty bus.
+ * SGI Prism: a test configuration of a base compute module with the IO9 and an
+ * XG2N module whose TIO carries one TIOCA on an empty bus.
  */
 
 #include "qemu/osdep.h"
@@ -214,7 +214,8 @@ static void prism_init(MachineState *machine)
     DeviceState *node[PRISM_NODES], *l1[PRISM_NODES];
     DeviceState *numalink, *tio_cable, *tio;
     SGISN2Fabric *fabric = sgi_sn2_fabric_new(memory);
-    static const unsigned cpus[PRISM_NODES] = { 2, 0 };
+    /* Both nodes hold two: the page says why the XG2N's are not none. */
+    static const unsigned cpus[PRISM_NODES] = { 2, 2 };
 
     /* The generic qtest walks start every machine bare. */
     if (!s->l1_type_given && qtest_enabled()) {
@@ -379,9 +380,9 @@ static void prism_class_init(ObjectClass *oc, const void *data)
     mc->init = prism_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";
     mc->valid_cpu_types = prism_valid_cpu_types;
-    mc->default_cpus = 2;
-    mc->min_cpus = 2;
-    mc->max_cpus = 2;
+    mc->default_cpus = 4;
+    mc->min_cpus = 4;
+    mc->max_cpus = 4;
     mc->default_ram_size = PRISM_NODES * PRISM_NODE_RAM;
     mc->default_ram_id = "prism.ram";
     mc->no_floppy = true;
