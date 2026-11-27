@@ -12,8 +12,7 @@ use crate::engine::State;
 use crate::pixel::{colour_to_pixel, test_mask, Depth};
 use crate::regs::{mode, TLB_ENTRIES};
 use crate::rendering_engine::{
-    color_format, color_test_mode, depth_test, logic_op, prim_mode, sz_format,
-    tlb_desc,
+    color_format, color_test_mode, depth_test, logic_op, prim_mode, sz_format, tlb_desc,
 };
 
 // The `Win` layout `draw3d::window` writes.

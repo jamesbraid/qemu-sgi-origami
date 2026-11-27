@@ -626,8 +626,10 @@ static void apertures(void)
     g_assert_cmphex(qtest_readl(qts, POOL_FLUSH + 0x42010), ==, 0xcafe0001);
     qtest_writel(qts, POOL_FLUSH + 0x42014, 0xcafe0002);
     g_assert_cmphex(qtest_readl(qts, APERTURE(0) + 0x42014), ==, 0xcafe0002);
-    /* Past the screen's three tile columns, and on a buffer with no
-     * descriptor, nothing is backed: reads give 0 and the log says so once. */
+    /*
+     * Past the screen's three tile columns, and on a buffer with no
+     * descriptor, nothing is backed: reads give 0 and the log says so once.
+     */
     qtest_writel(qts, APERTURE(2) + 3 * 512, 1);
     g_assert_cmphex(qtest_readl(qts, APERTURE(2) + 3 * 512), ==, 0);
     g_assert_cmphex(qtest_readl(qts, APERTURE(5)), ==, 0);
